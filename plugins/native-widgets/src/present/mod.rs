@@ -374,6 +374,11 @@ pub enum AlertOutcome {
 /// menu.
 pub const MAX_SHEET_ACTIONS: usize = 3;
 
+/// SPIKE (not shipped): the platform-view type of the 1x1 anchor slot whose
+/// overlay surface the Android embedding re-homes into a
+/// [`SheetSpec::with_frust_content`] sheet's content host.
+pub const SHEET_ANCHOR_VIEW_TYPE: &str = "dev.frust.nativewidgets.FrustSheetAnchorFactory";
+
 /// A sheet's content — the constrained schema a native sheet renders with
 /// platform views only (decision D4): a title, a message, an optional image
 /// and up to [`MAX_SHEET_ACTIONS`] action rows, laid out top to bottom in
@@ -596,6 +601,9 @@ pub struct SheetSpec {
     pub dark: Option<bool>,
     on_detent: Option<DetentListener>,
     row_taps: Vec<RowTap>,
+    /// SPIKE (not shipped): the body below the native title is a host for a
+    /// frust-drawn view instead of the native rows. Android only.
+    frust_content: bool,
 }
 
 impl SheetSpec {
@@ -615,7 +623,20 @@ impl SheetSpec {
             dark: None,
             on_detent: None,
             row_taps: Vec::new(),
+            frust_content: false,
         }
+    }
+
+    /// SPIKE (not shipped): give the sheet a frust-content host below its
+    /// native title. On Android the host is filled by the overlay surface
+    /// cut above a [`SHEET_ANCHOR_VIEW_TYPE`] platform-view slot that the app
+    /// paints, with its frust content, in a floated surface at the window's
+    /// origin; touches on the host are forwarded to the main frust surface.
+    /// Needs `FRUST_OVERLAYS=1` at build time. Ignored on Apple targets.
+    #[must_use]
+    pub fn with_frust_content(mut self) -> Self {
+        self.frust_content = true;
+        self
     }
 
     /// Replace the detents.
@@ -1683,6 +1704,9 @@ pub(crate) mod wire {
         }
         if let Some(dark) = spec.dark {
             put("dark", &dark.to_string());
+        }
+        if spec.frust_content {
+            put("frustContent", "true");
         }
         out.push('}');
         out

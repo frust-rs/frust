@@ -66,6 +66,11 @@ class FrustViewHost(
     /** Live slots by Frust slot id. */
     private val slots = HashMap<Long, Slot>()
 
+    init {
+        // SPIKE: lets the sheet host setter re-home already-live overlays.
+        liveHosts.add(java.lang.ref.WeakReference(this))
+    }
+
     /**
      * Whether any native sibling is currently hosted. Read once per frame by
      * `FrustSurfaceView.sampleFrameTimeline` to scope the
@@ -339,6 +344,14 @@ class FrustViewHost(
         val rect = cmd.optJSONArray("rect")
         val existing = overlays[overlayId]
         val overlay = existing ?: createOverlay(overlayId, aboveSlot) ?: return
+        if (isSheetAnchor(aboveSlot)) {
+            // SPIKE: the overlay above a sheet anchor lives in the sheet's
+            // content host (or nowhere while there is none), sized by it.
+            overlay.aboveSlot = aboveSlot
+            placeSheetOverlay(overlay)
+            syncOverlayVisibility(aboveSlot)
+            return
+        }
         if (existing != null && existing.aboveSlot != aboveSlot) {
             // Re-stacked above another slot: move it directly above that one.
             existing.aboveSlot = aboveSlot
@@ -408,7 +421,36 @@ class FrustViewHost(
         val overlay = overlays.remove(cmd.optLong("overlay")) ?: return
         surfaceView.overlaySurfaceDestroyed(overlay.id)
         overlay.view.holder.removeCallback(overlay.callback)
-        root.removeView(overlay.view)
+        (overlay.view.parent as? android.view.ViewGroup)?.removeView(overlay.view)
+    }
+
+    /** SPIKE: whether slot [slotId]'s hosted view is a sheet anchor. */
+    private fun isSheetAnchor(slotId: Long): Boolean = slots[slotId]?.view?.tag == SHEET_ANCHOR_TAG
+
+    /**
+     * SPIKE: move a sheet-anchor overlay into [sheetOverlayHost] filling it,
+     * or detach it while there is no host (its surface is then destroyed and
+     * rebuilt on the way in, through [OverlayCallback]).
+     */
+    private fun placeSheetOverlay(overlay: Overlay) {
+        val host = sheetOverlayHost
+        val parent = overlay.view.parent as? android.view.ViewGroup
+        if (parent === host && host != null) return
+        parent?.removeView(overlay.view)
+        overlay.view.translationX = 0f
+        overlay.view.translationY = 0f
+        if (host != null) {
+            host.addView(
+                overlay.view,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+            )
+            Log.i(TAG, "frust-sheet-spike: overlay ${overlay.id} re-homed into the sheet host")
+        }
+    }
+
+    /** SPIKE: re-place every sheet-anchor overlay after the host changed. */
+    private fun rehomeSheetOverlays() {
+        for (overlay in overlays.values) if (isSheetAnchor(overlay.aboveSlot)) placeSheetOverlay(overlay)
     }
 
     /**
@@ -496,6 +538,32 @@ class FrustViewHost(
 
         /** The [dev.frust] package prefix every `viewType` must carry (CODE_STANDARDS LAW). */
         private const val FACTORY_PACKAGE_PREFIX = "dev.frust."
+
+        /**
+         * SPIKE (not shipped): the tag a sheet anchor slot's view carries. The
+         * overlay surface the differ cuts above such a slot is hosted in
+         * [sheetOverlayHost] instead of above the slot.
+         */
+        const val SHEET_ANCHOR_TAG = "dev.frust.sheetAnchor"
+
+        private val liveHosts = ArrayList<java.lang.ref.WeakReference<FrustViewHost>>()
+
+        /**
+         * SPIKE: the native container (a sheet's content area, in the sheet
+         * dialog's own window) sheet-anchor overlays are hosted in; `null`
+         * detaches them. Main thread only.
+         */
+        @JvmStatic
+        var sheetOverlayHost: android.view.ViewGroup? = null
+            set(value) {
+                field = value
+                liveHosts.removeAll { it.get() == null }
+                for (host in liveHosts) host.get()?.rehomeSheetOverlays()
+            }
+
+        /** SPIKE: the frust surface a sheet host forwards its touches to. */
+        @JvmStatic
+        fun sheetTouchTarget(): View? = liveHosts.firstNotNullOfOrNull { it.get()?.surfaceView }
     }
 }
 

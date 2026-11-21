@@ -54,6 +54,8 @@ import com.google.android.material.color.MaterialColors
 import com.google.android.material.shape.MaterialShapeDrawable
 import com.google.android.material.snackbar.BaseTransientBottomBar
 import com.google.android.material.snackbar.Snackbar
+import dev.frust.FrustPlatformViewFactory
+import dev.frust.FrustViewHost
 import org.json.JSONObject
 import java.lang.ref.WeakReference
 import kotlin.math.max
@@ -430,7 +432,12 @@ object FrustNativePresenter {
             val selected = spec.optInt("selected").coerceIn(detents.indices)
             val dismissible = spec.optBoolean("dismissible", true)
             val dialog = BottomSheetDialog(sheetContext(activity, spec))
-            dialog.setContentView(sheetContent(dialog, spec, image, generation))
+            // SPIKE: a frust-content sheet gets a host the embedding re-homes
+            // the anchor slot's overlay surface into (see FrustSheetContentHost).
+            val frustHost = if (spec.optBoolean("frustContent", false)) FrustSheetContentHost(dialog.context) else null
+            dialog.setContentView(
+                if (frustHost != null) frustSheetContent(dialog, spec, frustHost) else sheetContent(dialog, spec, image, generation),
+            )
             val sheet =
                 dialog.findViewById<FrameLayout>(com.google.android.material.R.id.design_bottom_sheet)
                     ?: error("BottomSheetDialog has no design_bottom_sheet")
@@ -459,6 +466,9 @@ object FrustNativePresenter {
             )
             dialog.setOnCancelListener { resolveSheet(generation, OUTCOME_CANCELLED, -1) }
             dialog.setOnDismissListener {
+                // SPIKE: hand the overlay surface back (it detaches until the
+                // frust side unmounts the content and disposes the overlay).
+                if (frustHost != null && FrustViewHost.sheetOverlayHost === frustHost) FrustViewHost.sheetOverlayHost = null
                 val action = live.pendingAction
                 if (action >= 0) {
                     resolveSheet(generation, OUTCOME_ACTION, action)
@@ -468,6 +478,7 @@ object FrustNativePresenter {
             }
             liveSheet = live
             dialog.show()
+            if (frustHost != null) FrustViewHost.sheetOverlayHost = frustHost
         } catch (t: Throwable) {
             Log.w(TAG, "Frust: native sheet failed to show (the app theme must derive from Theme.Material3.*): $t")
             liveSheet = null
@@ -581,6 +592,26 @@ object FrustNativePresenter {
         column.orientation = LinearLayout.VERTICAL
         if (grabber) column.addView(BottomSheetDragHandleView(context))
         column.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        return column
+    }
+
+    /**
+     * SPIKE: the frust-content body — the grabber, the native title row and
+     * [host] filling the rest of the sheet. The host stays empty until the
+     * embedding re-homes the anchor slot's overlay surface into it.
+     */
+    private fun frustSheetContent(dialog: BottomSheetDialog, spec: JSONObject, host: FrustSheetContentHost): View {
+        val context = dialog.context
+        val column = LinearLayout(context)
+        column.orientation = LinearLayout.VERTICAL
+        if (spec.optBoolean("grabber", true)) column.addView(BottomSheetDragHandleView(context))
+        spec.optString("title").takeIf { it.isNotEmpty() }?.let {
+            val title = textRow(context, it, com.google.android.material.R.attr.textAppearanceTitleLarge)
+            val inset = dp(context, SHEET_INSET_DP)
+            title.setPadding(inset, 0, inset, dp(context, SHEET_ROW_SPACING_DP))
+            column.addView(title)
+        }
+        column.addView(host, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         return column
     }
 
@@ -1063,4 +1094,51 @@ object FrustNativePresenter {
                 }
             }
         }
+}
+
+/**
+ * SPIKE (not shipped): the platform-view factory of the 1x1 anchor slot a
+ * frust-content sheet's frust side paints right before its content, so the
+ * overlay surface the shell cuts above it carries exactly that content. Its
+ * view is tagged so [FrustViewHost] recognises the slot and re-homes the
+ * overlay into [FrustViewHost.sheetOverlayHost].
+ */
+class FrustSheetAnchorFactory : FrustPlatformViewFactory {
+    override fun createView(activity: Activity, context: Context, paramsJson: String): View =
+        View(context).apply {
+            tag = FrustViewHost.SHEET_ANCHOR_TAG
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+}
+
+/**
+ * SPIKE (not shipped): the sheet's frust-content area. The overlay surface
+ * it holds is input-transparent, so every touch lands here and is forwarded,
+ * unchanged, to the Activity's frust surface: the content is painted at the
+ * frust window's origin, so the host's local coordinates ARE frust window
+ * coordinates (HACK: only while the host's width equals the window's).
+ *
+ * It claims to be a nested-scrolling child that can always scroll, and
+ * disallows its parents' intercept on a down, so BottomSheetBehavior never
+ * steals a drag that starts on frust content: the sheet is dragged by its
+ * grabber and title only (HACK: a real host would answer canScrollVertically
+ * from the frust scroll state and dispatch nested pre-scroll).
+ */
+private class FrustSheetContentHost(context: Context) : FrameLayout(context) {
+    init {
+        isNestedScrollingEnabled = true
+    }
+
+    override fun canScrollVertically(direction: Int): Boolean = true
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = true
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) parent?.requestDisallowInterceptTouchEvent(true)
+        val target = FrustViewHost.sheetTouchTarget() ?: return false
+        val copy = MotionEvent.obtain(event)
+        target.dispatchTouchEvent(copy)
+        copy.recycle()
+        return true
+    }
 }
