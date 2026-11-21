@@ -36,7 +36,12 @@ use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use frust::{AnyView, FlexChild, Get, GetUntracked, Set, Theme, button, inflexible};
+use frust::{
+    AnyView, Axis, ButtonStyle, CrossAxisAlignment, EdgeInsets, FlexChild, FlexView, Get,
+    GetUntracked, OverlayAlign, OverlayPlacement, OverlaySide, Padding, Set, Theme, any, button,
+    flexible, inflexible, list_view, overlay_portal, platform_view, text, text_input,
+};
+use frust_native_widgets::present::SHEET_ANCHOR_VIEW_TYPE;
 use frust_native_widgets::{
     ActionRole, AlertSpec, Detent, PresentError, Presentation, SheetContent, SheetHandle,
     SheetOutcome, SheetSpec, show_native_alert, show_native_sheet,
@@ -46,8 +51,8 @@ use crate::push_toast;
 
 use super::alerts::note_outcome;
 use super::common::{
-    S, block, caption, demo_image_bytes, gap, label, local_sig, page_column, page_header, readout,
-    theme,
+    S, block, caption, chip, demo_image_bytes, gap, label, local_sig, page_column, page_header,
+    readout, row, theme,
 };
 
 /// This page's index in [`SECTION_LABELS`](crate::SECTION_LABELS).
@@ -81,6 +86,98 @@ local_sig!(confirm_status_sig, String, "No request yet.".to_string());
 local_sig!(confirm_order_sig, Vec<String>, Vec::new());
 local_sig!(confirm_probe_sig, String, "(not probed yet)".to_string());
 local_sig!(confirm_sheet_sig, Option<SheetHandle>, None);
+
+// SPIKE (not shipped): frust content inside the native sheet container.
+local_sig!(frust_sheet_open_sig, bool, false);
+local_sig!(frust_sheet_handle_sig, Option<SheetHandle>, None);
+local_sig!(frust_sheet_taps_sig, u32, 0);
+local_sig!(frust_sheet_last_sig, String, "(none)".to_string());
+local_sig!(frust_sheet_text_sig, String, String::new());
+
+/// SPIKE: rows in the frust list inside the sheet.
+const FRUST_SHEET_ROWS: usize = 40;
+
+/// SPIKE: the frust body of the frust-content sheet. Painted by the main
+/// root in a floated surface at the window's origin, filling the window; the
+/// 1x1 anchor slot painted first makes the shell cut everything after it
+/// onto an overlay surface, which the Android embedding hosts in the sheet.
+/// It paints no background: the sheet's own material shows through.
+fn frust_sheet_body() -> AnyView<S> {
+    let taps = frust_sheet_taps_sig().get();
+    let last = frust_sheet_last_sig().get();
+    let rows = list_view(FRUST_SHEET_ROWS, 52.0, |i| {
+        Padding(
+            EdgeInsets::symmetric(16.0, 6.0),
+            row(vec![
+                flexible(1, text(format!("Frust row {i}")).size(15.0)),
+                inflexible(chip("Tap", move |_: &mut S| {
+                    frust_sheet_taps_sig().set(frust_sheet_taps_sig().get_untracked() + 1);
+                    frust_sheet_last_sig().set(format!("row {i}"));
+                })),
+            ]),
+        )
+    });
+    let head = FlexView::new(
+        Axis::Vertical,
+        vec![
+            inflexible(readout(format!(
+                "Shared app state: {taps} taps, last {last}"
+            ))),
+            gap(8.0),
+            inflexible(
+                text_input(frust_sheet_text_sig().get(), |_: &mut S, value: String| {
+                    frust_sheet_text_sig().set(value)
+                })
+                .placeholder("A frust text field (IME probe)"),
+            ),
+            gap(8.0),
+            inflexible(
+                button("Done (a frust button)", |_: &mut S| {
+                    if let Some(handle) = frust_sheet_handle_sig().get_untracked() {
+                        handle.dismiss();
+                    }
+                })
+                .style(ButtonStyle::Primary),
+            ),
+        ],
+    )
+    .cross_axis(CrossAxisAlignment::Stretch);
+    any(FlexView::new(
+        Axis::Vertical,
+        vec![
+            inflexible(platform_view(SHEET_ANCHOR_VIEW_TYPE).size(1.0, 1.0)),
+            inflexible(Padding(EdgeInsets::symmetric(16.0, 4.0), head)),
+            flexible(1, rows),
+        ],
+    )
+    .cross_axis(CrossAxisAlignment::Stretch))
+}
+
+/// SPIKE: present the frust-content sheet and mount its frust body while it
+/// is up.
+fn present_frust_sheet(theme: &Theme) {
+    let spec = SheetSpec::new(SheetContent::new().with_title("Frust content, native sheet"))
+        .with_theme(theme)
+        .with_frust_content()
+        .on_detent(|detent| detent_sig().set(format!("{detent:?}")));
+    outcome_sig().set(None);
+    let presentation = show_native_sheet(spec);
+    let handle = presentation.sheet_handle();
+    frust_sheet_handle_sig().set(handle);
+    if handle.is_some() {
+        frust_sheet_open_sig().set(true);
+        status_sig().set("Frust content: presented".to_string());
+    }
+    frust::spawn_local(async move {
+        let result = presentation.await;
+        frust_sheet_open_sig().set(false);
+        frust_sheet_handle_sig().set(None);
+        match result {
+            Ok(outcome) => outcome_sig().set(Some(outcome)),
+            Err(err) => status_sig().set(format!("Frust content: refused: {err}")),
+        }
+    });
+}
 
 /// The shared content: title, message, the demo image and three action rows.
 fn content() -> SheetContent {
@@ -386,6 +483,38 @@ pub fn section(state: &S) -> Vec<FlexChild<S>> {
         move |state: &mut S| present_confirm_sheet(state, &t6, true),
     );
 
+    // SPIKE: the frust-content sheet's trigger anchors the floated body; the
+    // placement clamps a window-filling body to the window's origin.
+    let t7 = active.clone();
+    let mut placement = OverlayPlacement::on(OverlaySide::Top);
+    placement.align = OverlayAlign::Start;
+    placement.offset = 0.0;
+    placement.flip = false;
+    placement.clamp = true;
+    placement.padding = 0.0;
+    let frust_sheet = block(vec![
+        inflexible(label("Frust content in the native sheet (spike)")),
+        gap(4.0),
+        inflexible(caption(
+            "A BottomSheetDialog whose body is a frust list, field and button drawn by the main \
+             root onto an overlay surface hosted in the sheet. Needs FRUST_OVERLAYS=1.",
+        )),
+        gap(6.0),
+        inflexible(
+            overlay_portal(button("Show frust-content sheet", move |_: &mut S| {
+                present_frust_sheet(&t7)
+            }))
+            .overlay(frust_sheet_open_sig().get().then(frust_sheet_body))
+            .placement(placement),
+        ),
+        gap(4.0),
+        inflexible(readout(format!(
+            "Frust sheet shared state: {} taps, field \"{}\"",
+            frust_sheet_taps_sig().get(),
+            frust_sheet_text_sig().get()
+        ))),
+    ]);
+
     let confirm_order = confirm_order_sig().get();
     let confirm_readouts = block(vec![
         inflexible(label("Alert over a sheet \u{2014} readout")),
@@ -449,6 +578,7 @@ pub fn section(state: &S) -> Vec<FlexChild<S>> {
     );
 
     vec![
+        frust_sheet,
         readouts,
         arms,
         standard,
