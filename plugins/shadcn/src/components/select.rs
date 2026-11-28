@@ -221,7 +221,7 @@ pub fn select<State: 'static, F: Fn(&mut State, usize) + 'static>(
     // The list lines up with the trigger's leading edge, not its centre.
     let placement = OverlayPlacement::default().align(OverlayAlign::Start);
     SelectView {
-        inner: anchored(content).placement(placement),
+        inner: anchored(content).placement(placement).focus_on_appear(true),
         style,
         placement,
     }
@@ -840,20 +840,15 @@ mod tests {
     }
 
     #[test]
-    fn escape_closes_an_open_list_once_a_press_has_focused_it() {
+    fn escape_closes_an_open_list_with_no_press_inside_it() {
         let mut h = Harness::new();
         h.click(40.0, 18.0);
         assert!(h.state.open);
-        // Escape needs a focus chain into the overlay, and the framework has no
-        // focus-on-appear hook: the trigger still holds focus here.
+        // The list asked for focus as it appeared; the next rebuild grants it.
+        h.pass();
         h.event(escape());
-        assert!(h.state.open, "no chain into the list yet");
-
-        // One press inside the list (no release, so nothing commits) records it.
-        let row = first_row(&h);
-        h.event(pointer(PointerPhase::Down, row.x, row.y));
-        h.event(escape());
-        assert!(!h.state.opens.last().unwrap(), "the last report is a close");
+        assert!(!h.state.open, "closed by Escape alone");
+        assert_eq!(h.state.opens, vec![true, false]);
     }
 
     #[test]

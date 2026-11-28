@@ -74,10 +74,12 @@
 //!   `Down` *inside* the content routes to the content and, if nothing there
 //!   takes it, is swallowed — pressing a panel's own background never dismisses.
 //! - **Escape**: dismisses once the host holds focus. The host claims focus on
-//!   every `Down` it sees (the `frust_material::dialog` precedent), so — exactly
-//!   as for every modal widget in the workspace — a caller must complete one
-//!   pointer interaction with the overlay before Escape does anything. There is
-//!   still no auto-focus-on-appear hook in the framework.
+//!   every `Down` it sees (the `frust_material::dialog` precedent). A host built
+//!   with [`AnchoredOverlayView::focus_on_appear`] also takes the focus session
+//!   as it opens, so Escape works with no press first, and focus returns to the
+//!   trigger once it closes; the popover, menus and select opt in. The default
+//!   leaves focus alone until a press inside: a tooltip or hover card must never
+//!   take it, and a combobox or command field keeps its own typing session.
 //! - **Move/Scroll pass through**: only `Down` (and a focus-routed `Escape`) is
 //!   consumed outside the content. A `Move` outside is reported
 //!   [`EventResult::Ignored`] and the host claims no hover of its own, so a
@@ -97,10 +99,10 @@
 use std::rc::Rc;
 
 use frust::authoring::{
-    AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, ErasedCallback, EventCtx,
-    EventResult, InputEvent, Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, Point, PointerPhase,
-    Rect, SemanticsCtx, Size, View, Widget, any, build_child, erase_callback, rebuild_child,
-    route_event_single, teardown_child, visit_children,
+    AnyView, AppearFocus, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, ErasedCallback,
+    EventCtx, EventResult, FocusScopeKey, InputEvent, Key, LayoutCtx, NamedKey, PaintCtx,
+    PaintScene, Point, PointerPhase, Rect, SemanticsCtx, Size, View, Widget, any, build_child,
+    erase_callback, rebuild_child, route_event_single, teardown_child, visit_children,
 };
 
 use super::finite_or_zero;
@@ -432,6 +434,7 @@ pub fn anchored<State: 'static, V: View<State>>(content: V) -> AnchoredOverlayVi
         anchor: OverlayAnchor::new(),
         placement: OverlayPlacement::default(),
         open: true,
+        focus_on_appear: false,
         on_dismiss: None,
     }
 }
@@ -442,6 +445,7 @@ pub struct AnchoredOverlayView<State: 'static> {
     anchor: OverlayAnchor,
     placement: OverlayPlacement,
     open: bool,
+    focus_on_appear: bool,
     on_dismiss: Option<OnDismiss<State>>,
 }
 
@@ -466,6 +470,18 @@ impl<State: 'static> AnchoredOverlayView<State> {
         self
     }
 
+    /// Take the focus session as the overlay opens, so Escape dismisses with
+    /// no press first and keys stop reaching the control behind it, and hand
+    /// focus back to the control that held it once the overlay closes. The
+    /// content's own keys (a menu's arrows) still wait for a press that
+    /// focuses the content itself. Default `false`: a tooltip or a hover card
+    /// must never take focus, and an overlay whose trigger is a text field
+    /// leaves the typing session where it is.
+    pub fn focus_on_appear(mut self, focus_on_appear: bool) -> Self {
+        self.focus_on_appear = focus_on_appear;
+        self
+    }
+
     /// Set the dismiss callback: a press outside the placed content, or Escape
     /// once the host holds focus.
     pub fn on_dismiss<F: Fn(&mut State) + 'static>(mut self, on_dismiss: F) -> Self {
@@ -482,6 +498,13 @@ pub struct AnchoredOverlayWidget {
     /// Whether the overlay is open. `false` makes the host inert without
     /// unmounting it — the kept-mounted pattern the module docs describe.
     open: bool,
+    /// See [`AnchoredOverlayView::focus_on_appear`].
+    focus_on_appear: bool,
+    /// Takes the focus session as an opted-in overlay opens.
+    appear: AppearFocus,
+    /// This mount's focus-return scope, registered while an opted-in overlay
+    /// is open.
+    focus_scope: FocusScopeKey,
     on_dismiss: Option<ErasedCallback>,
     /// The placed content rect, in this host's own coordinate space.
     rect: Rect,
@@ -518,6 +541,9 @@ impl<State: 'static> View<State> for AnchoredOverlayView<State> {
             anchor: self.anchor.clone(),
             placement: self.placement,
             open: self.open,
+            focus_on_appear: self.focus_on_appear,
+            appear: AppearFocus::new(),
+            focus_scope: FocusScopeKey::new(),
             on_dismiss: self.on_dismiss.as_ref().map(erase_callback),
             rect: Rect::ZERO,
             anchor_used: Rect::ZERO,
@@ -539,6 +565,10 @@ impl<State: 'static> View<State> for AnchoredOverlayView<State> {
         if element.open != self.open {
             element.open = self.open;
             // The paint is what starts the content's exit (or entrance) ramp.
+            flags |= ChangeFlags::PAINT;
+        }
+        if element.focus_on_appear != self.focus_on_appear {
+            element.focus_on_appear = self.focus_on_appear;
             flags |= ChangeFlags::PAINT;
         }
         element.anchor = self.anchor.clone();
@@ -588,6 +618,16 @@ impl Widget for AnchoredOverlayWidget {
             self.host_origin = ctx.origin();
             ctx.request_layout();
         }
+        // Before the content paints: the scope first, so it records the
+        // trigger that held focus as the overlay opened, then the focus
+        // request, which a field inside that autofocuses as it mounts beats.
+        // A closed host still paints, which is what lets `appear` see the
+        // closed edge before a reopen.
+        let takes_focus = self.open && self.focus_on_appear;
+        if takes_focus {
+            ctx.register_focus_scope(self.focus_scope);
+        }
+        self.appear.paint(ctx, takes_focus);
         // The host has no chrome of its own — no scrim, no panel. Everything
         // visible is the content's.
         self.content.paint_child(ctx, scene);
@@ -1046,6 +1086,251 @@ mod tests {
         h.root.paint(&mut rec, FrameTime::ZERO);
         let expected = place(h.anchor.rect(), CONTENT, AREA, OverlayPlacement::default());
         assert_eq!(rec.rects[0].0, expected.origin());
+    }
+
+    // ---- focus on appear ---------------------------------------------------
+
+    #[derive(Default)]
+    struct FocusState {
+        open: bool,
+        dismissed: u32,
+        /// Activations of the button trigger.
+        presses: u32,
+        /// Edits the text-field trigger took.
+        typed: u32,
+    }
+
+    /// What a [`FocusTree`] mounts: a button or a text field as the trigger,
+    /// the host's `focus_on_appear`, and whether the host is kept mounted
+    /// (handed the flag) or mounted only while open.
+    #[derive(Clone, Copy)]
+    struct Mount {
+        field_trigger: bool,
+        focus_on_appear: bool,
+        kept: bool,
+    }
+
+    /// A full-area `Stack`: the trigger, then the host over it, dismissing
+    /// into the app's open flag.
+    struct FocusTree {
+        root: RenderRoot<FocusState, frust::StackView<FocusState>>,
+        state: FocusState,
+        tcx: TextContext,
+        anchor: OverlayAnchor,
+        mount: Mount,
+        clock: u64,
+    }
+
+    impl FocusTree {
+        fn new(mount: Mount) -> Self {
+            let mut tree = FocusTree {
+                root: RenderRoot::new(),
+                state: FocusState::default(),
+                tcx: TextContext::new(),
+                anchor: OverlayAnchor::new(),
+                mount,
+                clock: 0,
+            };
+            tree.root.set_theme(Box::new(crate::theme()));
+            tree.frames(2);
+            tree
+        }
+
+        /// `n` whole frames: rebuild, layout, paint.
+        fn frames(&mut self, n: u32) {
+            for _ in 0..n {
+                let (anchor, mount) = (self.anchor.clone(), self.mount);
+                let mut logic = move |s: &mut FocusState| {
+                    let trigger = if mount.field_trigger {
+                        any(frust_widgets::text_input("", |s: &mut FocusState, _| {
+                            s.typed += 1
+                        }))
+                    } else {
+                        any(crate::components::button::button(
+                            "Open",
+                            |s: &mut FocusState| {
+                                s.presses += 1;
+                                s.open = !s.open;
+                            },
+                        ))
+                    };
+                    let host = (mount.kept || s.open).then(|| {
+                        anchored(frust::SizedBox(Some(CONTENT.width), Some(CONTENT.height)))
+                            .anchor(&anchor)
+                            .focus_on_appear(mount.focus_on_appear)
+                            .open(s.open)
+                            .on_dismiss(|s: &mut FocusState| {
+                                s.dismissed += 1;
+                                s.open = false;
+                            })
+                    });
+                    frust::stack()
+                        .child(frust::column().child(anchor_view(&anchor, trigger)))
+                        .children(host)
+                };
+                self.root.rebuild(&mut logic, &mut self.state);
+                self.root
+                    .layout_with_text(WINDOW, &mut self.tcx as &mut dyn Any);
+                self.root.paint(
+                    &mut Recorder::default(),
+                    FrameTime::from_nanos(self.clock * 1_000_000),
+                );
+                self.clock += 16;
+            }
+        }
+
+        fn send(&mut self, event: InputEvent) {
+            self.root.event(&mut self.state, &event);
+            self.frames(3);
+        }
+
+        fn key(&mut self, key: Key) {
+            self.send(InputEvent::Key(KeyEvent {
+                key,
+                modifiers: Modifiers::default(),
+                repeat: false,
+            }));
+        }
+
+        fn tap_trigger(&mut self) {
+            let at = self.anchor.rect().center();
+            for phase in [PointerPhase::Down, PointerPhase::Up] {
+                self.send(InputEvent::Pointer(PointerEvent {
+                    phase,
+                    position: at,
+                    button: PointerButton::Primary,
+                }));
+            }
+        }
+
+        fn open(&mut self) {
+            self.state.open = true;
+            self.frames(3);
+        }
+    }
+
+    /// [`anchor`], under a name the tree builder can call beside its own
+    /// `anchor` binding.
+    fn anchor_view<V: View<FocusState>>(
+        cell: &OverlayAnchor,
+        child: V,
+    ) -> OverlayAnchorView<FocusState> {
+        anchor(cell, child)
+    }
+
+    const POPOVER: Mount = Mount {
+        field_trigger: false,
+        focus_on_appear: true,
+        kept: false,
+    };
+
+    #[test]
+    fn escape_dismisses_a_popover_with_no_pointer_interaction() {
+        for kept in [false, true] {
+            let mut tree = FocusTree::new(Mount { kept, ..POPOVER });
+            // Opened, closed and opened again from app state alone: the
+            // reopen proves the host saw the closed edge in between.
+            for round in 1..=2 {
+                tree.open();
+                tree.key(Key::Named(NamedKey::Escape));
+                assert_eq!(tree.state.dismissed, round, "kept: {kept}, round {round}");
+                assert!(!tree.state.open);
+            }
+        }
+    }
+
+    #[test]
+    fn focus_returns_to_the_trigger_when_the_popover_closes() {
+        for kept in [false, true] {
+            let mut tree = FocusTree::new(Mount { kept, ..POPOVER });
+            tree.tap_trigger();
+            assert_eq!(tree.state.presses, 1);
+            assert!(tree.state.open, "the tap opened it");
+            for round in 1..=2 {
+                tree.key(Key::Named(NamedKey::Enter));
+                assert_eq!(
+                    tree.state.presses, round,
+                    "kept: {kept}: the open popover holds the keys"
+                );
+                tree.key(Key::Named(NamedKey::Escape));
+                assert_eq!(tree.state.dismissed, round);
+                // Back on the trigger: Enter presses it, which reopens.
+                tree.key(Key::Named(NamedKey::Enter));
+                assert_eq!(tree.state.presses, round + 1, "kept: {kept}, round {round}");
+                assert!(tree.state.open);
+            }
+        }
+    }
+
+    #[test]
+    fn focus_on_appear_false_leaves_the_triggers_session_alone() {
+        for focus_on_appear in [false, true] {
+            let mut tree = FocusTree::new(Mount {
+                field_trigger: true,
+                focus_on_appear,
+                kept: true,
+            });
+            tree.tap_trigger();
+            tree.key(Key::Character("x".to_string()));
+            assert_eq!(tree.state.typed, 1, "the field holds the session");
+            tree.open();
+            tree.key(Key::Character("y".to_string()));
+            let expected = if focus_on_appear { 1 } else { 2 };
+            assert_eq!(
+                tree.state.typed, expected,
+                "focus_on_appear({focus_on_appear}): typing while it is open"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tooltip_never_takes_focus() {
+        use crate::components::tooltip::{TooltipHover, tooltip, tooltip_trigger};
+        let hover = TooltipHover::new();
+        let mut root: RenderRoot<FocusState, frust::StackView<FocusState>> = RenderRoot::new();
+        root.set_theme(Box::new(crate::theme()));
+        let mut state = FocusState::default();
+        let mut tcx = TextContext::new();
+        let mut frame = |root: &mut RenderRoot<_, _>, state: &mut FocusState, ms: u64| {
+            let hover = hover.clone();
+            let mut logic = move |_s: &mut FocusState| {
+                let trigger =
+                    crate::components::button::button("Save", |s: &mut FocusState| s.presses += 1);
+                frust::stack()
+                    .child(frust::column().child(tooltip_trigger(&hover, trigger).open(Some(true))))
+                    .child(tooltip(&hover, "Save the draft"))
+            };
+            root.rebuild(&mut logic, state);
+            root.layout_with_text(WINDOW, &mut tcx as &mut dyn Any);
+            root.paint(
+                &mut Recorder::default(),
+                FrameTime::from_nanos(ms * 1_000_000),
+            );
+        };
+        for ms in [0, 16] {
+            frame(&mut root, &mut state, ms);
+        }
+        let at = hover.anchor().center();
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            let press = PointerEvent {
+                phase,
+                position: at,
+                button: PointerButton::Primary,
+            };
+            root.event(&mut state, &InputEvent::Pointer(press));
+        }
+        for ms in [32, 48, 64, 80] {
+            frame(&mut root, &mut state, ms);
+        }
+        assert!(hover.is_open(), "the tooltip is showing");
+        assert_eq!(state.presses, 1);
+        let enter = KeyEvent {
+            key: Key::Named(NamedKey::Enter),
+            modifiers: Modifiers::default(),
+            repeat: false,
+        };
+        root.event(&mut state, &InputEvent::Key(enter));
+        assert_eq!(state.presses, 2, "the trigger kept the keys");
     }
 
     // ---- the trigger-side capture -----------------------------------------

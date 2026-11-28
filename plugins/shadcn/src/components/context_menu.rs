@@ -81,7 +81,7 @@ pub fn context_menu<State: 'static, F: Fn(&mut State, usize) + 'static>(
         .align(OverlayAlign::Start)
         .offset(0.0);
     ContextMenuView {
-        inner: anchored(content).placement(placement),
+        inner: anchored(content).placement(placement).focus_on_appear(true),
         style,
         placement,
     }
@@ -438,19 +438,13 @@ mod tests {
 
         h.event(secondary(PointerPhase::Down, 80.0, 90.0));
         // The anchor moves on the paint after the press, and the host re-places
-        // itself on the layout after that — one more pass settles it.
+        // itself on the layout after that — one more pass settles it, and its
+        // rebuild grants the focus the host asked for as it appeared.
         h.pass();
-        // One press inside the panel focuses the host, which is what Escape
-        // travels down (the framework has no focus-on-appear hook).
-        let panel = h.anchor.rect();
-        h.event(pointer(
-            PointerPhase::Down,
-            panel.x0 + 20.0,
-            panel.y0 + 12.0,
-        ));
-        h.event(pointer(PointerPhase::Up, panel.x0 + 20.0, panel.y0 + 12.0));
+        // No press inside the menu: Escape reaches the host all the same.
         h.event(escape());
-        assert!(!h.state.opens.last().unwrap(), "the last report is a close");
+        assert_eq!(h.state.opens, vec![true, false, true, false]);
+        assert!(!h.state.open);
     }
 
     #[test]

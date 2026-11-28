@@ -542,7 +542,7 @@ pub struct PopoverView<State: 'static> {
 pub fn popover<State: 'static, V: View<State>>(content: V) -> PopoverView<State> {
     let style: PanelHandle = Rc::new(RefCell::new(PanelStyle::popover()));
     PopoverView {
-        inner: anchored(panel(content, style.clone())),
+        inner: anchored(panel(content, style.clone())).focus_on_appear(true),
         style,
         placement: OverlayPlacement::default(),
     }
