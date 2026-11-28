@@ -326,6 +326,7 @@ pub struct MenuView<State: 'static> {
     style: MenuColorStyle,
     selected: Option<String>,
     open: bool,
+    focus_on_appear: bool,
     placement: OverlayPlacement,
     anchor: OverlayAnchor,
     on_select: TypedArgCallback<State, MenuSelection>,
@@ -346,6 +347,10 @@ type OnDismiss<State> = Rc<dyn Fn(&mut State)>;
 /// The default placement is the reference's `bottomStart`
 /// (`m3e_menus.dart:38`): below the trigger, leading edges flush, at the 4dp
 /// anchor gap.
+///
+/// The menu takes the focus session as it opens, so Escape dismisses it and
+/// keys stop at it with no press first, and focus goes back to the trigger as
+/// it closes (see [`MenuView::focus_on_appear`]).
 pub fn menu<State: 'static, F: Fn(&mut State, MenuSelection) + 'static>(
     nodes: Vec<MenuNode>,
     on_select: F,
@@ -355,6 +360,7 @@ pub fn menu<State: 'static, F: Fn(&mut State, MenuSelection) + 'static>(
         style: MenuColorStyle::default(),
         selected: None,
         open: true,
+        focus_on_appear: true,
         placement: OverlayPlacement::default()
             .align(OverlayAlign::Start)
             .offset(OVERLAY_ANCHOR_GAP),
@@ -412,8 +418,17 @@ impl<State: 'static> MenuView<State> {
         self
     }
 
+    /// Whether the menu takes the focus session as it opens and returns it to
+    /// the trigger as it closes (`true` by default; see
+    /// [`crate::overlay::AnchoredOverlayView::focus_on_appear`]). Turn it off
+    /// for a menu whose trigger is a text field the user keeps typing into.
+    pub fn focus_on_appear(mut self, focus_on_appear: bool) -> Self {
+        self.focus_on_appear = focus_on_appear;
+        self
+    }
+
     /// Set the dismiss callback: a press outside the menu, or Escape once the
-    /// host holds focus.
+    /// host holds focus — which an opened menu does from its first frame.
     pub fn on_dismiss<F: Fn(&mut State) + 'static>(mut self, on_dismiss: F) -> Self {
         self.on_dismiss = Some(Rc::new(on_dismiss));
         self
@@ -431,7 +446,8 @@ impl<State: 'static> MenuView<State> {
         let mut host = anchored_overlay(panel)
             .anchor(&self.anchor)
             .placement(self.placement)
-            .open(self.open);
+            .open(self.open)
+            .focus_on_appear(self.focus_on_appear);
         if let Some(on_dismiss) = self.on_dismiss.clone() {
             host = host.on_dismiss(move |state: &mut State| on_dismiss(state));
         }
@@ -464,8 +480,9 @@ impl<State: 'static> View<State> for MenuView<State> {
 mod tests {
     use super::*;
     use frust::authoring::{
-        Color, InputEvent, PaintScene, Point, PointerButton, PointerEvent, PointerPhase, Rect,
-        Size, text::TextContext,
+        BoxConstraints, Color, EventCtx, EventResult, InputEvent, Key, KeyEvent, LayoutCtx,
+        Modifiers, NamedKey, PaintCtx, PaintScene, Point, PointerButton, PointerEvent,
+        PointerPhase, Rect, Size, Widget, text::TextContext,
     };
     use frust::{Brightness, FrameTime};
     use frust_core::RenderRoot;
@@ -602,6 +619,8 @@ mod tests {
     struct AppState {
         dismissed: u32,
         selections: Vec<MenuSelection>,
+        /// The focus tests' kept-mounted menu's open flag.
+        open: bool,
     }
 
     #[derive(Default)]
@@ -778,5 +797,213 @@ mod tests {
         assert_eq!(SELECTED_CHECK_SCALE, 0.9);
         // The reference's own 0.38, which this crate already names.
         assert_eq!(DISABLED_CONTENT_OPACITY, 0.38);
+    }
+
+    // ---- focus on appear ------------------------------------------------------
+
+    /// A focusable trigger at the window's top-left, bound to its own handle: a
+    /// press claims focus and opens the menu.
+    struct Trigger(frust::FocusHandle);
+
+    /// The retained half of [`Trigger`].
+    struct TriggerWidget(frust::FocusHandle);
+
+    impl View<AppState> for Trigger {
+        type Element = TriggerWidget;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> TriggerWidget {
+            TriggerWidget(self.0.clone())
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            element: &mut TriggerWidget,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            element.0 = self.0.clone();
+            ChangeFlags::NONE
+        }
+    }
+
+    impl Widget for TriggerWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(Size::new(40.0, 40.0))
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+            ctx.bind_focus_handle(&self.0);
+        }
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            if matches!(event, InputEvent::Pointer(p) if p.phase == PointerPhase::Down) {
+                ctx.request_focus();
+                ctx.state_mut::<AppState>().open = true;
+                return EventResult::Handled;
+            }
+            EventResult::Ignored
+        }
+        fn is_focusable(&self) -> bool {
+            true
+        }
+    }
+
+    /// The trigger under a kept-mounted menu that follows `AppState::open` and
+    /// closes on a dismiss or a selection.
+    struct FocusHarness {
+        root: RenderRoot<AppState, frust::StackView<AppState>>,
+        state: AppState,
+        tcx: TextContext,
+        anchor: OverlayAnchor,
+        trigger: frust::FocusHandle,
+        clock_ms: u64,
+    }
+
+    impl FocusHarness {
+        fn new() -> Self {
+            let anchor = OverlayAnchor::new();
+            anchor.set(ANCHOR);
+            let mut h = FocusHarness {
+                root: RenderRoot::new(),
+                state: AppState::default(),
+                tcx: TextContext::new(),
+                anchor,
+                trigger: frust::FocusHandle::new(),
+                clock_ms: 0,
+            };
+            h.settle();
+            h
+        }
+
+        fn settle(&mut self) {
+            for _ in 0..8 {
+                let (anchor, trigger) = (self.anchor.clone(), self.trigger.clone());
+                let mut logic = move |s: &mut AppState| {
+                    frust::stack().child(Trigger(trigger.clone())).child(
+                        menu(
+                            vec![menu_entry("Cut").into()],
+                            |s: &mut AppState, selection| {
+                                s.selections.push(selection);
+                                s.open = false;
+                            },
+                        )
+                        .anchor(&anchor)
+                        .open(s.open)
+                        .on_dismiss(|s: &mut AppState| {
+                            s.dismissed += 1;
+                            s.open = false;
+                        }),
+                    )
+                };
+                self.root.rebuild(&mut logic, &mut self.state);
+                self.root
+                    .layout_with_text(WINDOW, &mut self.tcx as &mut dyn Any);
+                self.clock_ms += 100;
+                self.root.paint(
+                    &mut Recorder::default(),
+                    FrameTime::from_nanos(self.clock_ms * 1_000_000),
+                );
+            }
+        }
+
+        fn click(&mut self, x: f64, y: f64) {
+            for phase in [PointerPhase::Down, PointerPhase::Up] {
+                self.root.event(
+                    &mut self.state,
+                    &InputEvent::Pointer(PointerEvent {
+                        phase,
+                        position: Point::new(x, y),
+                        button: PointerButton::Primary,
+                    }),
+                );
+            }
+            self.settle();
+        }
+
+        fn escape(&mut self) {
+            self.root.event(
+                &mut self.state,
+                &InputEvent::Key(KeyEvent {
+                    key: Key::Named(NamedKey::Escape),
+                    modifiers: Modifiers::default(),
+                    repeat: false,
+                }),
+            );
+            self.settle();
+        }
+    }
+
+    #[test]
+    fn escape_dismisses_a_menu_with_no_pointer_interaction() {
+        // Mounted on open, with nothing focused before it.
+        let mut h = Harness::new(vec![menu_entry("Cut").into()]);
+        h.paint();
+        h.pass(vec![menu_entry("Cut").into()]);
+        h.paint();
+        h.root.event(
+            &mut h.state,
+            &InputEvent::Key(KeyEvent {
+                key: Key::Named(NamedKey::Escape),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            }),
+        );
+        assert_eq!(h.state.dismissed, 1, "no press inside the menu first");
+        assert!(h.state.selections.is_empty());
+    }
+
+    #[test]
+    fn focus_returns_to_the_trigger_when_the_menu_closes() {
+        let mut h = FocusHarness::new();
+        h.click(5.0, 5.0);
+        assert!(h.state.open, "the trigger opened the menu");
+        assert!(!h.trigger.is_focused(), "the menu took the session");
+        h.escape();
+        assert_eq!(h.state.dismissed, 1);
+        assert!(h.trigger.is_focused(), "an Escape gives it back");
+
+        h.click(5.0, 5.0);
+        assert!(!h.trigger.is_focused(), "a reopen takes it again");
+        let c = first_row_center();
+        h.click(c.x, c.y);
+        assert_eq!(h.state.selections.len(), 1);
+        assert!(!h.state.open);
+        assert!(h.trigger.is_focused(), "so does a selection that closes it");
+    }
+
+    #[test]
+    fn a_menu_opted_out_leaves_focus_on_its_trigger() {
+        let anchor = OverlayAnchor::new();
+        anchor.set(ANCHOR);
+        let trigger = frust::FocusHandle::new();
+        let mut root: RenderRoot<AppState, frust::StackView<AppState>> = RenderRoot::new();
+        let mut state = AppState::default();
+        let mut tcx = TextContext::new();
+        let (cell, handle) = (anchor.clone(), trigger.clone());
+        let mut logic = move |s: &mut AppState| {
+            frust::stack().child(Trigger(handle.clone())).child(
+                menu(vec![menu_entry("Cut").into()], |_s: &mut AppState, _| {})
+                    .anchor(&cell)
+                    .open(s.open)
+                    .focus_on_appear(false),
+            )
+        };
+        let mut frame = |root: &mut RenderRoot<_, _>, state: &mut AppState| {
+            root.rebuild(&mut logic, state);
+            root.layout_with_text(WINDOW, &mut tcx as &mut dyn Any);
+            root.paint(&mut Recorder::default(), FrameTime::ZERO);
+        };
+        frame(&mut root, &mut state);
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            root.event(
+                &mut state,
+                &InputEvent::Pointer(PointerEvent {
+                    phase,
+                    position: Point::new(5.0, 5.0),
+                    button: PointerButton::Primary,
+                }),
+            );
+        }
+        for _ in 0..4 {
+            frame(&mut root, &mut state);
+        }
+        assert!(state.open);
+        assert!(trigger.is_focused(), "an opted-out menu takes nothing");
     }
 }
