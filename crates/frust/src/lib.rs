@@ -164,7 +164,7 @@ pub use frust_widgets::{
     GlassSurfaceWidget, HIGHLIGHT_FALLBACK, HeroView, Icon, IconButton, IconButtonView, IconData,
     IconElement, IconElementStyle, IconPaint, IconShape, IconSource, IconView, IconWidget, Image,
     ImageError, ImageFit, ImageSource, ImageView, IndexedStack, IndexedStackView, KeepAliveHandle,
-    KeepAliveView, KeepFocusView, ListView, ListViewWidget, LongPressEndDetails,
+    KeepAliveView, KeepFocusView, KeyEventResult, ListView, ListViewWidget, LongPressEndDetails,
     LongPressMoveDetails, MAX_FLING_VELOCITY, MIN_FLING_VELOCITY, MainAxisAlignment,
     MouseRegionView, NavigatorController, NavigatorId, NavigatorView, NeverScrollable,
     OverlayAlign, OverlayPlacement, OverlayPortalView, OverlaySide, OverscrollEffect, Padding,
