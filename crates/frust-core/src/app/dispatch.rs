@@ -36,6 +36,8 @@ struct DispatchFrame {
     hover_ends: bool,
     hover_epoch: u64,
     hover_was_active: bool,
+    /// The link identity before this pass; a change away from `Some` asks for the frame.
+    hover_link_before: Option<u64>,
     root_identity: u64,
     /// Any claimant `Move`, captured included, so a drag keeps its cursor outside its bounds.
     cursor_pass: bool,
@@ -336,6 +338,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             hover_ends,
             hover_epoch: self.hover_epoch,
             hover_was_active: self.hover_active,
+            hover_link_before: self.hover_link,
             root_identity: self.root_identity,
             cursor_pass: !secondary && is_move,
             contacts_captor_is_root: self.capture_claimant.is_some()
@@ -1043,14 +1046,15 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     }
 
     /// The pass's outcome, folding in the overlay route's `carried` outside-tap outcome. A hover
-    /// that ended with nothing taking it is the one repaint no widget can request.
+    /// that ended, or moved to another claimant, is a repaint the losing widget cannot request.
     fn build_outcome(
         &self,
         frame: &DispatchFrame,
         root: &RootDispatch,
         carried: EventOutcome,
     ) -> EventOutcome {
-        let needs_redraw = root.needs_redraw || (frame.hover_was_active && !self.hover_active);
+        let needs_redraw = root.needs_redraw
+            || (frame.hover_link_before.is_some() && self.hover_link != frame.hover_link_before);
         EventOutcome {
             handled: root.handled || carried.handled,
             needs_redraw: needs_redraw || carried.needs_redraw,

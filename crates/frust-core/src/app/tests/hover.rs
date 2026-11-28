@@ -698,9 +698,10 @@ fn hover_gain_is_repainted_by_the_consumers_own_flag() {
 }
 
 #[test]
-fn a_claimant_without_its_own_flag_gets_only_the_loss_frame() {
-    // Negative control: leaves that claim hover but keep no flag. The root's mirror is
-    // identity-free, so gain and handoff repaint nothing; hence the latch is normative.
+fn a_claimant_without_its_own_flag_gets_the_loss_and_handoff_frames() {
+    // Negative control: leaves that claim hover but keep no flag. A gain repaints nothing,
+    // since the root cannot know a widget wants it; hence the latch is normative. A handoff
+    // and a loss are the edges the root covers, because the loser cannot see them.
     let mut h = HoverHarness::without_consumer_flag();
     let gain = h.move_over(Leaf::Top);
     assert!(h.root.is_hover_active());
@@ -708,12 +709,37 @@ fn a_claimant_without_its_own_flag_gets_only_the_loss_frame() {
 
     let handoff = h.move_over(Leaf::Bottom);
     assert!(h.root.is_hover_active());
-    assert!(!handoff.needs_redraw, "a handoff is `true` → `true` here");
+    assert!(
+        handoff.needs_redraw,
+        "the root asks for the frame when a claimant lost the link"
+    );
 
     // Loss is the one edge the root does cover, since no widget can see it.
     let loss = h.dispatch(PointerPhase::Move, 50.0, 200.0);
     assert!(!h.root.is_hover_active());
     assert!(loss.needs_redraw, "the root manufactures the loss frame");
+}
+
+#[test]
+fn a_handoff_repaints_the_widget_that_lost_the_link() {
+    let mut h = HoverHarness::without_consumer_flag();
+    h.move_over(Leaf::Top);
+    let handoff = h.move_over(Leaf::Bottom);
+    assert!(
+        handoff.needs_redraw,
+        "the departing claimant cannot ask, so the root does"
+    );
+    let back = h.move_over(Leaf::Top);
+    assert!(back.needs_redraw, "the handoff back repaints as well");
+}
+
+#[test]
+fn a_move_over_the_same_claimant_requests_no_frame() {
+    let mut h = HoverHarness::without_consumer_flag();
+    h.move_over(Leaf::Top);
+    let again = h.dispatch(PointerPhase::Move, 60.0, 20.0);
+    assert!(h.root.is_hover_active());
+    assert!(!again.needs_redraw, "the link did not change");
 }
 
 #[test]
