@@ -3634,11 +3634,19 @@ where
             // over it either, so stop re-dispatching `Hover` on motion and tell
             // the tree the drag ended (`Cancel`), exactly as
             // `HoveredFileCancelled` would — one arriving afterwards finds the
-            // latch down and dispatches nothing more.
+            // latch down and dispatches nothing more. After that, the pointer
+            // itself has left: `pointer_left` ends any live hover and resets the
+            // cursor shape (keeping a captured drag's), asking for a repaint when
+            // something changed, and the OS cursor is re-synced either way.
             WindowEvent::CursorLeft { .. } => {
                 if let Some(cancel) = self.file_hover.cancel_at(self.cursor) {
                     self.dispatch(&window, InputEvent::FileDrop(cancel));
                 }
+                if self.root.pointer_left() {
+                    self.other_frame_cause = true;
+                    window.request_redraw();
+                }
+                self.sync_cursor(&window);
             }
 
             // winit delivers one `HoveredFile` per file in the drag, with no
