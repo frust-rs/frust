@@ -50,6 +50,7 @@ mod indexed_stack;
 mod keep_focus;
 mod list_view;
 pub mod motion;
+mod mouse_region;
 pub mod nav;
 mod overlay;
 mod padding;
@@ -132,6 +133,7 @@ pub use image::{Image, ImageError, ImageFit, ImageSource, ImageView, ImageWidget
 pub use indexed_stack::{IndexedStack, IndexedStackView, IndexedStackWidget, indexed_stack};
 pub use keep_focus::{KeepFocusView, KeepFocusWidget, keep_focus};
 pub use list_view::{ListView, ListViewWidget, list_view};
+pub use mouse_region::{MouseRegionView, MouseRegionWidget, mouse_region};
 pub use nav::hero::{HeroView, HeroWidget, hero};
 pub use nav::navigator::{
     BackPolicy, NavigatorController, NavigatorId, NavigatorView, NavigatorWidget, PageBuilder,

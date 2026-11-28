@@ -446,6 +446,19 @@ impl<S: 'static, V: View<S>> Tester<S, V> {
         owner.with(|| root.event(state, event))
     }
 
+    /// Simulate the pointer leaving the window (`RenderRoot::pointer_left`): the hover link ends
+    /// and the cursor resets. Returns whether a hover link ended, which asks for a repaint; pump
+    /// to see it.
+    pub fn pointer_leave(&mut self) -> bool {
+        self.root.pointer_left()
+    }
+
+    /// The cursor the tree last asked the host to show; see
+    /// [`RenderRoot::cursor`](frust_core::RenderRoot::cursor).
+    pub fn cursor(&self) -> frust_core::CursorIcon {
+        self.root.cursor()
+    }
+
     /// Simulate window focus loss: release every held key and shortcut, delivering each pending
     /// `KeyUp` and hold-binding `false` once. A no-op when nothing is held.
     pub fn cancel_held_keys(&mut self) -> EventOutcome {
