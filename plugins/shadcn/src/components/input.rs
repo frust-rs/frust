@@ -243,6 +243,7 @@ pub(crate) fn field_radius(theme: Option<&Theme>) -> f64 {
 /// build).
 type OnText<State> = Rc<dyn Fn(&mut State, String)>;
 type OnFlag<State> = Rc<dyn Fn(&mut State, bool)>;
+type OnKey<State> = Rc<dyn Fn(&mut State, &frust::authoring::KeyEvent) -> frust::KeyEventResult>;
 
 /// A declarative shadcn text field. See the [module docs](self).
 pub struct InputView<State: 'static> {
@@ -254,6 +255,7 @@ pub struct InputView<State: 'static> {
     flush: bool,
     on_change: OnText<State>,
     on_submit: Option<OnText<State>>,
+    on_key: Option<OnKey<State>>,
     focus_handle: Option<FocusHandle>,
     autofocus: bool,
     on_focus_change: Option<OnFlag<State>>,
@@ -279,6 +281,7 @@ pub fn input<State: 'static, F: Fn(&mut State, String) + 'static>(
         flush: false,
         on_change: Rc::new(on_change),
         on_submit: None,
+        on_key: None,
         focus_handle: None,
         autofocus: false,
         on_focus_change: None,
@@ -297,6 +300,18 @@ impl<State: 'static> InputView<State> {
     /// Set the Enter handler (the baseline field's `on_submit`).
     pub fn on_submit<F: Fn(&mut State, String) + 'static>(mut self, on_submit: F) -> Self {
         self.on_submit = Some(Rc::new(on_submit));
+        self
+    }
+
+    /// Consult `on_key` before the field's own key handling (the baseline
+    /// field's `on_key`; see `TextInputView::on_key` for the semantics).
+    pub fn on_key<
+        F: Fn(&mut State, &frust::authoring::KeyEvent) -> frust::KeyEventResult + 'static,
+    >(
+        mut self,
+        on_key: F,
+    ) -> Self {
+        self.on_key = Some(Rc::new(on_key));
         self
     }
 
@@ -374,6 +389,9 @@ impl<State: 'static> InputView<State> {
         .corner_radius(ShadcnRadius::shadcn().md);
         if let Some(on_submit) = self.on_submit.clone() {
             field = field.on_submit(move |state: &mut State, text| on_submit(state, text));
+        }
+        if let Some(on_key) = self.on_key.clone() {
+            field = field.on_key(move |state: &mut State, key| on_key(state, key));
         }
         if let Some(handle) = self.focus_handle.clone() {
             field = field.focus_handle(handle);
@@ -956,5 +974,71 @@ mod tests {
             "the input's text",
             themed_field,
         );
+    }
+
+    #[test]
+    fn on_key_reaches_the_inner_field() {
+        use frust::KeyEventResult;
+        use frust::authoring::{Key, KeyEvent, Modifiers, NamedKey};
+
+        /// Click into a field over "ab", press ArrowLeft, then type "X":
+        /// whether the arrow was answered and the text the field ended on.
+        fn run(hooked: bool) -> (bool, String) {
+            let mut root: RenderRoot<String, InputView<String>> = RenderRoot::new();
+
+            let mut state = "ab".to_string();
+            let mut tcx = TextContext::new();
+            let mut logic = move |state: &mut String| {
+                let view = input::<String, _>(state.clone(), |s: &mut String, t| *s = t);
+                if hooked {
+                    view.on_key(|_: &mut String, key: &KeyEvent| {
+                        if matches!(key.key, Key::Named(NamedKey::ArrowLeft)) {
+                            KeyEventResult::SkipRemainingHandlers
+                        } else {
+                            KeyEventResult::Ignored
+                        }
+                    })
+                } else {
+                    view
+                }
+            };
+            root.rebuild(&mut logic, &mut state);
+            root.layout_with_text(WINDOW, &mut tcx as &mut dyn Any);
+            for phase in [PointerPhase::Down, PointerPhase::Up] {
+                root.event(
+                    &mut state,
+                    &InputEvent::Pointer(PointerEvent {
+                        phase,
+                        position: Point::new(40.0, 18.0),
+                        button: PointerButton::Primary,
+                    }),
+                );
+            }
+            let mut key = |key: Key| {
+                root.event(
+                    &mut state,
+                    &InputEvent::Key(KeyEvent {
+                        key,
+                        modifiers: Modifiers::default(),
+                        repeat: false,
+                    }),
+                )
+                .handled
+            };
+            let handled = key(Key::Named(NamedKey::ArrowLeft));
+            key(Key::Character("X".to_string()));
+            (handled, state)
+        }
+
+        let (handled, text) = run(false);
+        assert!(handled, "without a hook the field answers ArrowLeft");
+        assert_eq!(text, "aXb", "and ArrowLeft moved the caret");
+
+        let (handled, text) = run(true);
+        assert!(
+            !handled,
+            "the hook declined ArrowLeft before the field saw it"
+        );
+        assert_eq!(text, "abX", "the caret stayed where the click left it");
     }
 }
