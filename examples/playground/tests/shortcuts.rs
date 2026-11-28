@@ -36,9 +36,6 @@ const SECTION: usize = 17;
 /// header "Palette" button comes first, then the focus row `Button, Checkbox, Radio, Slider, TextInput`.
 const TABS_TO_INPUT: usize = 6;
 
-/// Where a probe click may land inside the palette while it is open.
-const PALETTE_SCAN_Y: std::ops::Range<usize> = 40..280;
-
 /// Where a probe click may land on the focus row: below the header button and
 /// above the control row's bottom edge.
 const CONTROL_ROW_SCAN_Y: std::ops::Range<usize> = 56..104;
@@ -123,6 +120,9 @@ impl Harness {
             }),
         );
         self.frame();
+        // A focus request made by the rebuild (autofocus, focus return) is
+        // granted on the following frame, as in a running app.
+        self.frame();
         outcome.handled
     }
 
@@ -189,27 +189,8 @@ impl Harness {
         }
     }
 
-    /// Move focus onto the palette's filter input by clicking inside the open
-    /// palette until a typed probe character lands in the filter, then
-    /// removing it again.
-    fn focus_palette_input(&mut self) {
-        let sc = self.state.shortcuts;
-        for y in PALETTE_SCAN_Y.step_by(8) {
-            for x in (20..420).step_by(20) {
-                self.click(x as f64, y as f64);
-                self.send(Key::Character("z".into()), Modifiers::default());
-                if sc.query.get_untracked() == "z" {
-                    self.send(Key::Named(NamedKey::Backspace), Modifiers::default());
-                    assert_eq!(sc.query.get_untracked(), "");
-                    return;
-                }
-            }
-        }
-        panic!("no click inside the palette focused its filter input");
-    }
-
     /// Click the focus row's Checkbox: scan the row from the left until a click
-    /// flips the value, as `focus_palette_input` does for the filter.
+    /// flips the value.
     fn click_checkbox(&mut self) {
         let sc = self.state.shortcuts;
         for y in CONTROL_ROW_SCAN_Y.step_by(4) {
@@ -261,12 +242,6 @@ fn the_helpers_reach_the_intended_widgets() {
     h.focus_page_input();
     let e = h.press(ch("a"), Modifiers::default());
     assert_eq!(e.field, "a");
-
-    // The palette filter input takes typed text once clicked.
-    let mut h = Harness::new();
-    h.press(ch("k"), Harness::mod_keys());
-    assert!(h.state.shortcuts.palette_open.get_untracked());
-    h.focus_palette_input();
 }
 
 /// One matrix cell: the setup, the key and the expected effect.
@@ -280,17 +255,14 @@ struct Cell {
 
 fn run(cell: &Cell) -> Effect {
     let mut h = Harness::new();
+    if cell.input_focused && !cell.palette_open {
+        h.focus_page_input();
+    }
     if cell.palette_open {
+        // The filter autofocuses on open, so an open palette always has a
+        // focused input.
         h.press(ch("k"), Harness::mod_keys());
         assert!(h.state.shortcuts.palette_open.get_untracked());
-        // Re-mark the readout so a masked key shows no change.
-    }
-    if cell.input_focused {
-        if cell.palette_open {
-            h.focus_palette_input();
-        } else {
-            h.focus_page_input();
-        }
     }
     h.press(cell.key.clone(), cell.mods)
 }
@@ -305,8 +277,10 @@ fn cells() -> Vec<Cell> {
         ("a", ch("a"), Modifiers::default()),
     ];
     let mut out = Vec::new();
-    for input_focused in [false, true] {
-        for palette_open in [false, true] {
+    // Nothing focused with the palette open is unreachable: the filter
+    // autofocuses on open.
+    for (input_focused, palette_open) in [(false, false), (true, false), (true, true)] {
+        {
             for (name, key, mods) in &keys {
                 out.push(Cell {
                     input_focused,
@@ -344,7 +318,7 @@ fn describe(e: &Effect) -> String {
 fn precedence_matrix() {
     const OPEN: &str = "Button: open palette";
     #[rustfmt::skip]
-    let expected: [(bool, bool, &str, String); 24] = [
+    let expected: [(bool, bool, &str, String); 18] = [
         // -- nothing focused, palette closed: the registry owns the chords.
         (false, false, "Mod+K",  "handled consumer=Mod+K: palette opened palette=open pane=off tab=0 query=\"\" field=\"\"".into()),
         (false, false, "Mod+B",  "handled consumer=Mod+B: pane toggled palette=closed pane=on tab=0 query=\"\" field=\"\"".into()),
@@ -354,15 +328,6 @@ fn precedence_matrix() {
         (false, false, "Escape", "ignored consumer=- palette=closed pane=off tab=0 query=\"\" field=\"\"".into()),
         (false, false, "Tab",    format!("handled consumer=- palette=open pane=off tab=0 query=\"\" field=\"\" focus->{OPEN}")),
         (false, false, "a",      "ignored consumer=- palette=closed pane=off tab=0 query=\"\" field=\"\"".into()),
-        // -- nothing focused, palette open: the modal masks every page chord.
-        (false, true,  "Mod+K",  "ignored consumer=- palette=open pane=off tab=0 query=\"\" field=\"\"".into()),
-        (false, true,  "Mod+B",  "ignored consumer=- palette=open pane=off tab=0 query=\"\" field=\"\"".into()),
-        (false, true,  "1",      "ignored consumer=- palette=open pane=off tab=0 query=\"\" field=\"\"".into()),
-        // Escape reaches the modal surface even though nothing is focused.
-        (false, true,  "Escape", "handled consumer=Escape: palette closed palette=closed pane=off tab=0 query=\"\" field=\"\"".into()),
-        // Tab traversal is confined to the modal: it lands on the filter.
-        (false, true,  "Tab",    "handled consumer=- palette=open pane=off tab=0 query=\" \" field=\"\" focus->palette filter".into()),
-        (false, true,  "a",      "ignored consumer=- palette=open pane=off tab=0 query=\"\" field=\"\"".into()),
         // -- page TextInput focused, palette closed: the input is first in line.
         // It declines a chord it does not decode (never typed), so the
         // registry still opens the palette and toggles the pane.
@@ -409,11 +374,37 @@ fn precedence_matrix() {
 fn a_single_escape_closes_the_palette_with_the_filter_focused() {
     let mut h = Harness::new();
     h.press(ch("k"), Harness::mod_keys());
-    h.focus_palette_input();
     let e = h.press(named(NamedKey::Escape), Modifiers::default());
     assert!(e.handled, "the modal's close hook consumed the Escape");
     assert!(!e.palette_open, "the first Escape closes the palette");
     assert_eq!(e.consumer.as_deref(), Some("Escape: palette closed"));
+    assert_eq!(e.query, "");
+}
+
+/// Opening the palette focuses its filter: typed text lands there at once.
+#[test]
+fn the_palette_filter_is_focused_on_open_and_takes_typed_text() {
+    let mut h = Harness::new();
+    h.press(ch("k"), Harness::mod_keys());
+    assert!(h.state.shortcuts.palette_open.get_untracked());
+    for c in ["p", "a"] {
+        h.send(ch(c), Modifiers::default());
+    }
+    assert_eq!(h.state.shortcuts.query.get_untracked(), "pa");
+    assert_eq!(h.probe_focus(), "palette filter");
+}
+
+/// Closing the palette returns focus to the page control that had it.
+#[test]
+fn focus_returns_to_the_page_input_when_the_palette_closes() {
+    let mut h = Harness::new();
+    h.focus_page_input();
+    h.press(ch("k"), Harness::mod_keys());
+    assert!(h.state.shortcuts.palette_open.get_untracked());
+    let e = h.press(named(NamedKey::Escape), Modifiers::default());
+    assert!(!e.palette_open);
+    let e = h.press(ch("a"), Modifiers::default());
+    assert_eq!(e.field, "a", "typed text reaches the page input again");
     assert_eq!(e.query, "");
 }
 
@@ -462,22 +453,9 @@ fn function_and_symbol_chords_follow_precedence() {
     assert_eq!(e.consumer.as_deref(), Some("TextInput: typed text"));
     assert_eq!(e.field, "?");
 
-    // Palette open, nothing focused: the modal masks F2 and `?`.
-    let mut h = Harness::new();
-    h.press(ch("k"), Harness::mod_keys());
-    let e = h.press(named(NamedKey::F2), Modifiers::default());
-    assert!(!e.handled);
-    assert_eq!(e.consumer, None);
-    assert!(!h.state.shortcuts.renamed.get_untracked());
-    let e = h.press(ch("?"), shift);
-    assert!(!e.handled);
-    assert_eq!(e.consumer, None);
-    assert!(e.palette_open);
-
     // Palette open, filter focused: F2 is declined and masked; `?` is typed into the filter.
     let mut h = Harness::new();
     h.press(ch("k"), Harness::mod_keys());
-    h.focus_palette_input();
     let e = h.press(named(NamedKey::F2), Modifiers::default());
     assert!(!e.handled);
     assert!(!h.state.shortcuts.renamed.get_untracked());
@@ -529,7 +507,6 @@ fn the_palette_lists_hints_and_the_filter_narrows_them() {
             .iter()
             .any(|hint| hint.chord.display() == shown && hint.label == "Toggle side pane")
     );
-    h.focus_palette_input();
     for c in ["p", "a", "n", "e"] {
         h.send(ch(c), Modifiers::default());
     }
@@ -563,6 +540,9 @@ impl Harness {
             &mut self.state,
             &InputEvent::Key(Self::key_event(key, repeat)),
         );
+        self.frame();
+        // A focus request made by the rebuild (autofocus, focus return) is
+        // granted on the following frame, as in a running app.
         self.frame();
         outcome.handled
     }
