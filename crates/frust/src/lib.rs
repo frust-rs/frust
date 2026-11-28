@@ -994,6 +994,10 @@ pub mod authoring {
     /// surface is a scope already).
     pub use frust_core::FocusScopeKey;
 
+    /// Takes the focus session for a modal or popover host that is no Tab stop as it appears,
+    /// through [`PaintCtx::bind_focus_host`]; call its `paint` every paint, before the content.
+    pub use frust_core::AppearFocus;
+
     /// The paint vocabulary [`PaintScene`]'s per-corner and dashed methods name
     /// — `fill_rounded_rect_radii`/`push_clip_rounded_radii` take a
     /// [`CornerRadii`], `stroke_path_dashed` a [`DashPattern`]. Lifted for the

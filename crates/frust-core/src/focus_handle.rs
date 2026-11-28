@@ -3,6 +3,7 @@
 //! handle is attached); the last call wins. A focusable widget binds the handle every paint with
 //! [`PaintCtx::bind_focus_handle`](crate::widget::PaintCtx::bind_focus_handle); the root takes
 //! the stop from the pod that painted it. An unbound handle is inert and keeps its request.
+//! A host that is no Tab stop binds with `bind_focus_host` instead (see [`AppearFocus`]).
 //! The root grants a request at the next rebuild or end of an event pass (where a focus return
 //! runs) and asks for the frame to get there. The grant is one traversal pass: a stop the walk
 //! does not reach (outside a trapping modal, disabled) refuses it. A request made in an event
@@ -129,16 +130,19 @@ impl FocusHandle {
     }
 }
 
-/// A bound handle with its pod's traversal stop (`inspect_id`, `0` for the root widget).
+/// A bound handle with its pod's traversal stop (`inspect_id`, `0` for the root widget); `host`
+/// makes that pod a grantable stop that Tab never lands on.
 #[derive(Clone, Debug)]
 pub(crate) struct BoundHandle {
     pub(crate) handle: FocusHandle,
     pub(crate) stop: u64,
+    pub(crate) host: bool,
 }
 
 pub(crate) struct Binding {
     handle: FocusHandle,
     stop: Option<u64>,
+    host: bool,
 }
 
 /// The keep-focus state of the pointer `Down` being dispatched.
@@ -165,6 +169,7 @@ impl FocusBindPass {
                 Some(BoundHandle {
                     handle: binding.handle,
                     stop: binding.stop?,
+                    host: binding.host,
                 })
             })
             .collect()
@@ -172,11 +177,17 @@ impl FocusBindPass {
 }
 
 pub(crate) fn bind(handle: &FocusHandle) {
+    bind_as(handle, false);
+}
+
+/// [`bind`], making the painting pod a host stop when `host`.
+pub(crate) fn bind_as(handle: &FocusHandle, host: bool) {
     thread_state::with(|t| {
         let mut bindings = t.bindings.take();
         bindings.push(Binding {
             handle: handle.clone(),
             stop: None,
+            host,
         });
         t.bindings.set(bindings);
     });
@@ -208,6 +219,37 @@ pub(crate) fn resolve_binds(mark: usize, stop: impl FnOnce() -> u64) {
         }
         t.bindings.set(bindings);
     });
+}
+
+/// Takes the focus session for a host that is no Tab stop (a modal or popover) as it appears.
+///
+/// Call [`AppearFocus::paint`] every paint, before painting the content, so a field inside that
+/// requests focus as it mounts (an `autofocus`) binds later and wins over the host's request.
+/// The host requests once per open, only when its path holds no session yet.
+#[derive(Debug, Default)]
+pub struct AppearFocus {
+    handle: FocusHandle,
+    was_open: bool,
+}
+
+impl AppearFocus {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Bind the host's handle while `open`, requesting on the closed-to-open edge; a close drops
+    /// a request still pending.
+    pub fn paint(&mut self, ctx: &mut crate::widget::PaintCtx, open: bool) {
+        if open {
+            ctx.bind_focus_host(&self.handle);
+            if !self.was_open && !ctx.has_focus() {
+                self.handle.request();
+            }
+        } else if self.was_open {
+            self.handle.take_intent();
+        }
+        self.was_open = open;
+    }
 }
 
 pub(crate) struct FocusNoticePass {
@@ -297,12 +339,13 @@ mod tests {
         let outer_mark = bind_mark();
         bind(&outer);
         let inner_mark = bind_mark();
-        bind(&inner);
+        bind_as(&inner, true);
         resolve_binds(inner_mark, || 7);
         resolve_binds(outer_mark, || 3);
         let bound = pass.take();
         assert_eq!(bound.len(), 2);
         assert_eq!((bound[0].stop, bound[1].stop), (3, 7));
+        assert_eq!((bound[0].host, bound[1].host), (false, true));
     }
 
     #[test]

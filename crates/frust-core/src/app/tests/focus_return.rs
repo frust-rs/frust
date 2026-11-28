@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 
 use super::*;
+use crate::focus_handle::AppearFocus;
 use crate::focus_scope::FocusScopeKey;
 use crate::overlay::{OverlayBand, OverlayKeys, OverlayPod};
 use crate::widget::{ChildPod, PaintOutcome, Widget};
@@ -262,6 +263,65 @@ fn scope_host(name: &'static str, spec: ScopeSpec, log: &Shared) -> ChildPod {
         key: FocusScopeKey::new(),
         spec,
         was_open: false,
+        log: Rc::clone(log),
+    }))
+}
+
+/// A main-tree scope host that is no stop and takes focus through `AppearFocus` as it opens,
+/// over a column; a key reaching it activates it, and Escape releases and closes it.
+struct AppearHost {
+    name: &'static str,
+    key: FocusScopeKey,
+    appear: AppearFocus,
+    column: Column,
+    log: Shared,
+}
+
+impl Widget for AppearHost {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.constrain(self.column.layout(ctx, bc))
+    }
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        let open = self.log.borrow().open.contains(self.name);
+        self.appear.paint(ctx, open);
+        if !open {
+            return;
+        }
+        ctx.register_focus_scope(self.key);
+        if ctx.has_focus() {
+            let entry = (self.name, ctx.is_focused_for_ring());
+            self.log.borrow_mut().focused.push(entry);
+        }
+        self.column.paint(ctx, scene);
+    }
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        let inner = self.column.children.iter().any(ChildPod::holds_live_focus);
+        match event {
+            InputEvent::Key(key) if !inner && key.key == Key::Named(NamedKey::Escape) => {
+                ctx.release_focus();
+                self.log.borrow_mut().open.remove(self.name);
+                EventResult::Handled
+            }
+            InputEvent::Key(_) if !inner => {
+                self.log.borrow_mut().activated.push(self.name);
+                EventResult::Handled
+            }
+            _ => self.column.event(ctx, event),
+        }
+    }
+    fn visit_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
+        if self.log.borrow().open.contains(self.name) {
+            self.column.visit_children(visitor);
+        }
+    }
+}
+
+fn appear_host(name: &'static str, children: Vec<ChildPod>, log: &Shared) -> ChildPod {
+    ChildPod::new(Box::new(AppearHost {
+        name,
+        key: FocusScopeKey::new(),
+        appear: AppearFocus::new(),
+        column: column(children),
         log: Rc::clone(log),
     }))
 }
@@ -952,5 +1012,78 @@ fn a_target_kept_through_a_pointer_press_comes_back_without_the_keyboard_ring() 
     assert!(
         h.ringed().is_empty(),
         "the press that opened it was a pointer"
+    );
+}
+
+#[test]
+fn focus_returns_to_the_opener_when_an_appear_focused_scope_closes() {
+    let mut h = Harness::new(|log| {
+        let dialog = appear_host("dialog", vec![field("d1", log)], log);
+        column(vec![field("field", log), dialog])
+    });
+    h.tap(5.0, 5.0);
+    h.open("dialog");
+    h.frame();
+    assert_eq!(h.focused(), Some("dialog"));
+    h.send(&key(NamedKey::Enter));
+    assert_eq!(h.log.borrow().activated, ["dialog"], "keys need no press");
+
+    h.escape();
+    assert!(!h.root.is_focus_active());
+    h.rebuild();
+    h.paint();
+    assert_eq!(h.focused(), Some("field"));
+}
+
+#[test]
+fn a_nested_scope_returns_focus_to_the_outer_host() {
+    let mut h = Harness::new(|log| {
+        let inner = appear_host("inner", vec![field("i1", log)], log);
+        let outer = appear_host("outer", vec![field("o1", log), inner], log);
+        column(vec![field("field", log), outer])
+    });
+    h.tap(5.0, 5.0);
+    h.open("outer");
+    h.frame();
+    h.open("inner");
+    h.frame();
+    assert_eq!(h.focused(), Some("inner"));
+
+    h.escape();
+    h.rebuild();
+    h.paint();
+    assert_eq!(h.log.borrow().focused, [("outer", false)]);
+    h.escape();
+    h.rebuild();
+    h.paint();
+    assert_eq!(h.focused(), Some("field"));
+}
+
+#[test]
+fn a_host_opened_as_another_closes_takes_the_session_and_returns_to_neither() {
+    let mut h = Harness::new(|log| {
+        let children = vec![
+            field("field", log),
+            appear_host("p", Vec::new(), log),
+            appear_host("q", Vec::new(), log),
+        ];
+        column(children)
+    });
+    h.tap(5.0, 5.0);
+    h.open("p");
+    h.frame();
+    assert_eq!(h.focused(), Some("p"));
+
+    h.log.borrow_mut().open.remove("p");
+    h.open("q");
+    h.frame();
+    assert_eq!(h.focused(), Some("q"), "the grant beats the return p owed");
+
+    h.escape();
+    h.rebuild();
+    h.paint();
+    assert!(
+        !h.root.is_focus_active(),
+        "q returns to p, which is gone, so the field is not reached"
     );
 }

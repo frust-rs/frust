@@ -3,6 +3,7 @@
 //! focus-ring policy.
 
 use super::*;
+use crate::focus_handle::FocusHandle;
 use crate::overlay::{OverlayBand, OverlayKeys, OverlayPod};
 use crate::shortcuts::{Chord, ShortcutDecl, ShortcutId, ShortcutScope};
 use crate::widget::{ChildPod, Widget};
@@ -17,6 +18,7 @@ struct Log {
     answered: Vec<&'static str>,
     /// Whether a Tab-declaring leaf answers its shortcut.
     shortcut_answers: bool,
+    host: FocusHandle,
 }
 
 type Shared = Rc<RefCell<Log>>;
@@ -124,12 +126,13 @@ fn boxed(widget: Box<dyn Widget>) -> ChildPod {
 }
 
 /// A vertical stack routing like `frust-widgets`' helpers: broadcasts to every child, focus-routed
-/// input to the child holding live focus, pointers by hit test. Logs its paint when focusable;
-/// `deaf` drops shortcut broadcasts while still exposing its children to the focus walk.
+/// input to the child holding live focus, pointers by hit test. Logs its paint when focusable or
+/// a host; `deaf` drops shortcut broadcasts while still exposing its children to the focus walk.
 struct Column {
     name: &'static str,
     focusable: bool,
     deaf: bool,
+    host: Option<FocusHandle>,
     children: Vec<ChildPod>,
     log: Shared,
 }
@@ -145,7 +148,10 @@ impl Widget for Column {
         bc.constrain(Size::new(200.0, y))
     }
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
-        if self.focusable {
+        if let Some(handle) = &self.host {
+            ctx.bind_focus_host(handle);
+        }
+        if self.focusable || self.host.is_some() {
             let entry = (self.name, ctx.has_focus(), ctx.is_focused_for_ring());
             self.log.borrow_mut().painted.push(entry);
         }
@@ -188,6 +194,7 @@ fn column(name: &'static str, children: Vec<ChildPod>, log: &Shared) -> Column {
         name,
         focusable: false,
         deaf: false,
+        host: None,
         children,
         log: Rc::clone(log),
     }
@@ -535,6 +542,40 @@ fn the_old_session_is_released_before_the_grant_claims_a_fresh_one() {
     h.frame();
     assert_eq!(h.focused(), Some("b"));
     assert!(h.root.ime_state().is_some(), "b publishes its own surface");
+}
+
+#[test]
+fn tab_from_a_focused_host_lands_on_its_first_stop_and_never_on_the_host() {
+    for backward in [false, true] {
+        let mut h = Harness::new(|log| {
+            let mut panel = column(
+                "host",
+                vec![leaf("m1", FOCUSABLE, log), leaf("m2", FOCUSABLE, log)],
+                log,
+            );
+            panel.host = Some(log.borrow().host.clone());
+            let modal = float_host(OverlayInput::Interactive, OverlayKeys::Modal, false, panel);
+            column("root", vec![leaf("a", FOCUSABLE, log), modal], log)
+        });
+        h.log.borrow().host.request();
+        h.frame();
+        assert_eq!(h.focused(), Some("host"));
+        assert!(h.log.borrow().host.is_focused());
+
+        let mut order = Vec::new();
+        for _ in 0..3 {
+            let outcome = if backward { h.shift_tab() } else { h.tab() };
+            assert!(outcome.handled);
+            order.push(h.focused().unwrap());
+        }
+        let expected = if backward {
+            ["m2", "m1", "m2"]
+        } else {
+            ["m1", "m2", "m1"]
+        };
+        assert_eq!(order, expected, "backward: {backward}");
+        assert!(!h.log.borrow().host.is_focused());
+    }
 }
 
 fn pair(log: &Shared) -> Column {
