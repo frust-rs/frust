@@ -45,10 +45,13 @@
 //!   with [`OverlayModalConfig::drag`] on it is also the drag affordance
 //!   (below).
 //!
-//! plus **Escape**, once the modal holds focus — claimed on every `Down`, the
-//! [`mod@crate::dialog`]/[`crate::sheet`] opt-in, with the same documented gap:
-//! there is no auto-focus-on-appear hook in the framework, so a caller must
-//! complete one pointer interaction with the modal before Escape does anything.
+//! plus **Escape**. The modal takes the focus session as it appears (an
+//! [`AppearFocus`] bound before the content paints, so a field inside that
+//! autofocuses binds later and keeps it), so Escape dismisses and keys stop at
+//! the barrier with no press first; it still re-claims focus on every `Down`.
+//! While open it registers a [`FocusScopeKey`], up to and including the paint
+//! that fires its close, so focus goes back to the control that held it as the
+//! modal opened.
 //!
 //! [`OverlayModalView::dismissable`] (default `true`) is the one flag over all
 //! of them: `false` disables the scrim tap, the close button, the handle, the
@@ -62,7 +65,12 @@
 //! falling through to whatever sits behind the modal. Content-first routing is
 //! unchanged — a focused field inside the panel sees every keystroke, and only
 //! what it declines reaches the barrier, where Escape dismisses and everything
-//! else is absorbed.
+//! else is absorbed. The one exception is a bare Tab or Shift+Tab on the
+//! [`show_overlay_modal`] path: the barrier leaves it for the root's focus
+//! traversal, which walks only the modal's own page while it is on top, so
+//! Tab moves between the panel's controls (from the host itself, onto the
+//! first). A modal mounted any other way (a `Stack`) shares the walk with the
+//! page behind it, so there the barrier keeps swallowing Tab.
 //!
 //! # Motion
 //!
@@ -299,11 +307,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use frust::authoring::{
-    Affine, AnyView, BezPath, BoxConstraints, Brush, BuildCtx, ChangeFlags, ChildPod, Color,
-    CornerRadii, CursorIcon, ErasedCallback, EventCtx, EventResult, InputEvent, Key, LayoutCtx,
-    NamedKey, PaintCtx, PaintScene, Point, PointerPhase, Rect, Role, SemanticsCtx, Size, View,
-    Widget, any, build_child, erase_callback, rebuild_child, route_event_single, teardown_child,
-    visit_children,
+    Affine, AnyView, AppearFocus, BezPath, BoxConstraints, Brush, BuildCtx, ChangeFlags, ChildPod,
+    Color, CornerRadii, CursorIcon, ErasedCallback, EventCtx, EventResult, FocusScopeKey,
+    InputEvent, Key, KeyEvent, LayoutCtx, NamedKey, PaintCtx, PaintScene, Point, PointerPhase,
+    Rect, Role, SemanticsCtx, Size, View, Widget, any, build_child, erase_callback, rebuild_child,
+    route_event_single, teardown_child, visit_children,
 };
 use frust::input::{TOUCH_SLOP, VelocityTracker};
 use frust::motion::detent::{self, DetentRelease, Detents, DismissPolicy};
@@ -1221,6 +1229,9 @@ impl<State: 'static, V: View<State, Element = OverlayModalWidget>> View<State> f
         // this widget is not a back press aimed at it.
         widget.last_seen_dismiss = self.dismiss_signal.as_ref().map_or(0, |s| s.get());
         widget.dismiss_signal = self.dismiss_signal.clone();
+        // A navigator page is the whole focus walk while it is on top, so Tab
+        // can move between the panel's controls without leaving it.
+        widget.tab_walks_panel = true;
         widget
     }
 
@@ -1386,6 +1397,16 @@ pub struct OverlayModalWidget {
     /// precedent).
     tracker: VelocityTracker,
     last_frame_time: FrameTime,
+    /// Takes the focus session as the modal appears (see the module docs).
+    /// Built with the widget, so each open is a fresh closed-to-open edge.
+    appear: AppearFocus,
+    /// The focus-return scope registered every paint the modal is open.
+    focus_scope: FocusScopeKey,
+    /// Whether a bare Tab or Shift+Tab is left for the root's traversal rather
+    /// than swallowed by the barrier: set on the [`show_overlay_modal`] path,
+    /// whose page bounds the walk. Elsewhere (a `Stack` mount) the walk spans
+    /// the page behind too, so the barrier keeps swallowing it.
+    tab_walks_panel: bool,
 }
 
 impl OverlayModalWidget {
@@ -1933,6 +1954,9 @@ impl<State: 'static> View<State> for OverlayModalView<State> {
             drag_moved: false,
             tracker: VelocityTracker::new(),
             last_frame_time: FrameTime::ZERO,
+            appear: AppearFocus::new(),
+            focus_scope: FocusScopeKey::new(),
+            tab_walks_panel: false,
         }
     }
 
@@ -2148,6 +2172,12 @@ fn hit(rect: Option<Rect>, pos: Point) -> bool {
     rect.is_some_and(|r| r.contains(pos))
 }
 
+/// A bare Tab or Shift+Tab: the keys the root's focus traversal answers.
+fn is_traversal_key(key: &KeyEvent) -> bool {
+    let mods = key.modifiers;
+    key.key == Key::Named(NamedKey::Tab) && !(mods.ctrl || mods.alt || mods.meta)
+}
+
 impl Widget for OverlayModalWidget {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         let area = Size::new(
@@ -2165,6 +2195,9 @@ impl Widget for OverlayModalWidget {
         // an event pass.
         self.observe_dismiss_signal(ctx);
         self.observe_paint_dismiss_request(ctx);
+        // Read before the exit can settle below, so the focus scope is held
+        // through the paint that fires the close and ends on the next.
+        let open = !self.closed;
         // Authoritative hover read: a pointer that left this widget sends it no
         // event at all, so the chrome's latched flags are cleared whenever the
         // hover path no longer runs through here. It cannot *set* them — the
@@ -2257,6 +2290,13 @@ impl Widget for OverlayModalWidget {
             }
         }
         let progress = self.progress;
+        // Before the content paints: a field inside that autofocuses binds
+        // after the host and wins, and a scope nested inside registers after
+        // this one (outermost first).
+        self.appear.paint(ctx, open);
+        if open {
+            ctx.register_focus_scope(self.focus_scope);
+        }
 
         // The scrim fades with the panel, and covers the whole area.
         scene.fill_rect(origin, size, scale_alpha(scrim, progress as f32));
@@ -2383,6 +2423,10 @@ impl Widget for OverlayModalWidget {
         if let InputEvent::Key(key) = event {
             if key.key == Key::Named(NamedKey::Escape) {
                 self.request_dismiss(ctx);
+            }
+            if self.tab_walks_panel && is_traversal_key(key) {
+                // Left for the root's traversal, which walks only this page.
+                return EventResult::Ignored;
             }
             // The barrier swallows every other key too: nothing behind a modal
             // may act on a keystroke its content declined.
@@ -5095,5 +5139,356 @@ mod tests {
         let mut seen = 0usize;
         Widget::visit_children(&w, &mut |_pod| seen += 1);
         assert_eq!(seen, 1);
+    }
+
+    // ---- focus on appear ------------------------------------------------------
+
+    /// What the focus tests' probes saw, and how often the navigator delivered
+    /// a popped modal's result.
+    #[derive(Default)]
+    struct FocusState {
+        /// The probe each key reached, by name, in order.
+        keys: Vec<&'static str>,
+        popped: u32,
+    }
+
+    /// A focusable leaf bound to its own handle: a press claims focus, and it
+    /// takes every key but Escape and Tab, which it declines as a field does.
+    #[derive(Clone)]
+    struct Probe {
+        name: &'static str,
+        handle: frust::FocusHandle,
+        size: Size,
+    }
+
+    fn probe(name: &'static str, handle: &frust::FocusHandle, size: Size) -> Probe {
+        Probe {
+            name,
+            handle: handle.clone(),
+            size,
+        }
+    }
+
+    /// The retained half of [`Probe`].
+    struct ProbeWidget(Probe);
+
+    impl View<FocusState> for Probe {
+        type Element = ProbeWidget;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> ProbeWidget {
+            ProbeWidget(self.clone())
+        }
+        fn rebuild(
+            &self,
+            _p: &Self,
+            element: &mut ProbeWidget,
+            _c: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            element.0 = self.clone();
+            ChangeFlags::NONE
+        }
+    }
+
+    impl Widget for ProbeWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(self.0.size)
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+            ctx.bind_focus_handle(&self.0.handle);
+        }
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            match event {
+                InputEvent::Pointer(p) if p.phase == PointerPhase::Down => {
+                    ctx.request_focus();
+                    EventResult::Handled
+                }
+                InputEvent::Key(key)
+                    if matches!(key.key, Key::Named(NamedKey::Escape | NamedKey::Tab)) =>
+                {
+                    EventResult::Ignored
+                }
+                InputEvent::Key(_) => {
+                    ctx.state_mut::<FocusState>().keys.push(self.0.name);
+                    EventResult::Handled
+                }
+                _ => EventResult::Ignored,
+            }
+        }
+        fn is_focusable(&self) -> bool {
+            true
+        }
+    }
+
+    /// A navigator rooted on one full-window probe, `page` — the control a
+    /// modal is opened over — driven frame by frame the way a shell drives it.
+    struct FocusHarness {
+        controller: NavigatorController<FocusState>,
+        root: RenderRoot<FocusState, NavigatorView<FocusState>>,
+        state: FocusState,
+        tcx: TextContext,
+        page: frust::FocusHandle,
+        clock_ms: u64,
+    }
+
+    impl FocusHarness {
+        fn new() -> Self {
+            let mut h = FocusHarness {
+                controller: NavigatorController::new(),
+                root: RenderRoot::new(),
+                state: FocusState::default(),
+                tcx: TextContext::new(),
+                page: frust::FocusHandle::new(),
+                clock_ms: 0,
+            };
+            h.settle();
+            h
+        }
+
+        /// One rebuild, layout and paint.
+        fn frame(&mut self) {
+            let ctrl = self.controller.clone();
+            let page = self.page.clone();
+            let mut app = move |_: &mut FocusState| {
+                let page = page.clone();
+                navigator(&ctrl, move || {
+                    core_any::<FocusState, _>(probe("page", &page, WINDOW))
+                })
+            };
+            self.root.rebuild(&mut app, &mut self.state);
+            self.root
+                .layout_with_text(WINDOW, &mut self.tcx as &mut dyn Any);
+            self.clock_ms += 100;
+            self.root
+                .paint(&mut Recorder::default(), ft_ms(self.clock_ms as f64));
+        }
+
+        /// A second of frames: past every ramp, and past the rebuild a grant
+        /// or a focus return is owed to. A fixed count, since a focused
+        /// field's caret keeps asking for frames.
+        fn settle(&mut self) {
+            for _ in 0..10 {
+                self.frame();
+            }
+        }
+
+        fn tap(&mut self, x: f64, y: f64) {
+            self.root
+                .event(&mut self.state, &pointer(PointerPhase::Down, x, y));
+            self.root
+                .event(&mut self.state, &pointer(PointerPhase::Up, x, y));
+            self.settle();
+        }
+
+        /// Send `key` with no modifiers, then settle; whether anything took it.
+        fn key(&mut self, key: Key) -> bool {
+            let event = InputEvent::Key(KeyEvent {
+                key,
+                modifiers: Modifiers::default(),
+                repeat: false,
+            });
+            let handled = self.root.event(&mut self.state, &event).handled;
+            self.settle();
+            handled
+        }
+
+        fn escape(&mut self) {
+            self.key(Key::Named(NamedKey::Escape));
+        }
+
+        fn show<V, B>(&mut self, build: B)
+        where
+            V: OverlayModalContent<FocusState>,
+            B: Fn() -> V + 'static,
+        {
+            show_overlay_modal(&self.controller, build, |s: &mut FocusState, _| {
+                s.popped += 1
+            });
+            self.settle();
+        }
+
+        /// Show a dialog-shaped modal over two probes, `m1` above `m2`.
+        fn show_probes(&mut self, m1: &frust::FocusHandle, m2: &frust::FocusHandle) {
+            let (m1, m2) = (m1.clone(), m2.clone());
+            self.show(move || {
+                let content = frust_widgets::column()
+                    .child(probe("m1", &m1, Size::new(120.0, 40.0)))
+                    .child(probe("m2", &m2, Size::new(120.0, 40.0)));
+                overlay_modal(
+                    content,
+                    OverlayModalConfig::centered(OVERLAY_DIALOG_MAX_WIDTH),
+                )
+            });
+        }
+    }
+
+    #[test]
+    fn escape_dismisses_a_modal_with_no_pointer_interaction() {
+        let mut h = FocusHarness::new();
+        let (m1, m2) = (frust::FocusHandle::new(), frust::FocusHandle::new());
+        h.show_probes(&m1, &m2);
+        assert_eq!(h.controller.depth(), 2, "the modal is up");
+        assert!(h.root.is_focus_active(), "the host took the session");
+        assert!(!m1.is_focused() && !m2.is_focused(), "on itself");
+
+        h.escape();
+        assert_eq!(h.controller.depth(), 1, "one Escape, no press");
+        assert_eq!(h.state.popped, 1);
+    }
+
+    #[test]
+    fn a_key_typed_on_appear_does_not_reach_the_page_behind() {
+        let mut h = FocusHarness::new();
+        h.tap(5.0, 5.0);
+        assert!(h.page.is_focused());
+        assert!(h.key(Key::Character("a".into())));
+        assert_eq!(h.state.keys, ["page"], "the page answers while on top");
+
+        let (m1, m2) = (frust::FocusHandle::new(), frust::FocusHandle::new());
+        h.show_probes(&m1, &m2);
+        assert!(!h.page.is_focused(), "the modal took the session");
+        assert!(h.key(Key::Character("x".into())), "the barrier took it");
+        assert_eq!(h.state.keys, ["page"], "nothing behind the modal saw it");
+    }
+
+    #[test]
+    fn tab_on_appear_lands_on_the_first_control_inside() {
+        let mut h = FocusHarness::new();
+        h.tap(5.0, 5.0);
+        let (m1, m2) = (frust::FocusHandle::new(), frust::FocusHandle::new());
+        h.show_probes(&m1, &m2);
+
+        assert!(h.key(Key::Named(NamedKey::Tab)));
+        assert!(m1.is_focused(), "the first control inside");
+        assert!(h.key(Key::Named(NamedKey::Tab)));
+        assert!(m2.is_focused());
+        assert!(h.key(Key::Named(NamedKey::Tab)));
+        assert!(m1.is_focused(), "the walk wraps inside the modal's page");
+        assert!(!h.page.is_focused(), "and never reaches the page behind");
+
+        h.key(Key::Character("k".into()));
+        assert_eq!(h.state.keys, ["m1"]);
+        h.escape();
+        assert_eq!(h.controller.depth(), 1, "Escape from a probe dismisses");
+    }
+
+    #[test]
+    fn an_autofocus_input_inside_the_modal_holds_focus_on_appear_and_one_escape_closes() {
+        let mut h = FocusHarness::new();
+        let field = frust::FocusHandle::new();
+        let handle = field.clone();
+        h.show(move || {
+            overlay_modal(
+                crate::text_field::text_field("", |_: &mut FocusState, _| {})
+                    .autofocus(true)
+                    .focus_handle(handle.clone()),
+                OverlayModalConfig::centered(OVERLAY_DIALOG_MAX_WIDTH),
+            )
+        });
+        assert!(field.is_focused(), "the field's later grant wins");
+        h.frame();
+        assert!(field.is_focused(), "and the host never takes it back");
+
+        h.escape();
+        assert_eq!(
+            h.controller.depth(),
+            1,
+            "one Escape left the field and closed"
+        );
+        assert_eq!(h.state.popped, 1);
+    }
+
+    #[test]
+    fn focus_returns_to_the_opener_after_an_unclicked_modal_closes() {
+        let mut h = FocusHarness::new();
+        h.tap(5.0, 5.0);
+        assert!(h.page.is_focused());
+        let (m1, m2) = (frust::FocusHandle::new(), frust::FocusHandle::new());
+        h.show_probes(&m1, &m2);
+        assert!(!h.page.is_focused());
+
+        h.escape();
+        assert_eq!(h.controller.depth(), 1);
+        assert!(h.page.is_focused(), "focus went back to the opener");
+        h.key(Key::Character("z".into()));
+        assert_eq!(h.state.keys, ["page"], "keys reach it again");
+    }
+
+    #[test]
+    fn a_reopened_modal_takes_focus_again() {
+        let mut h = FocusHarness::new();
+        h.tap(5.0, 5.0);
+        let (m1, m2) = (frust::FocusHandle::new(), frust::FocusHandle::new());
+        for round in 0..2 {
+            h.show_probes(&m1, &m2);
+            assert!(!h.page.is_focused(), "round {round}: the modal took it");
+            h.escape();
+            assert_eq!(h.controller.depth(), 1, "round {round}");
+            assert!(h.page.is_focused(), "round {round}: and gave it back");
+        }
+        assert_eq!(h.state.popped, 2);
+    }
+
+    #[test]
+    fn a_material_dialog_closes_on_escape_with_no_press() {
+        let mut h = FocusHarness::new();
+        h.tap(5.0, 5.0);
+        crate::dialog::show_dialog(
+            &h.controller,
+            || {
+                crate::dialog::dialog()
+                    .title("Delete?")
+                    .body("This can't be undone.")
+            },
+            |s: &mut FocusState, _| s.popped += 1,
+        );
+        h.settle();
+        assert_eq!(h.controller.depth(), 2);
+        h.key(Key::Character("x".into()));
+        assert!(h.state.keys.is_empty(), "the page behind saw nothing");
+
+        h.escape();
+        assert_eq!(h.controller.depth(), 1);
+        assert_eq!(h.state.popped, 1);
+        assert!(h.page.is_focused());
+    }
+
+    #[test]
+    fn focus_returns_to_the_opener_after_an_action_inside_pops_the_modal() {
+        // The press re-claims the session for the host, and the action pops the
+        // page at once, unstaged: the host unmounts holding it.
+        let mut h = FocusHarness::new();
+        h.tap(5.0, 5.0);
+        let ctrl = h.controller.clone();
+        h.show(move || {
+            let ctrl = ctrl.clone();
+            overlay_modal(
+                frust_widgets::button("OK", move |_: &mut FocusState| ctrl.pop()),
+                settled(OverlayModalConfig::centered(OVERLAY_DIALOG_MAX_WIDTH)),
+            )
+        });
+        assert!(!h.page.is_focused());
+        // Inside the button: the panel is centred, the button at its leading
+        // edge, and the panel is exactly as tall as the button.
+        h.tap(CENTERED_MARGIN + 8.0, WINDOW.height / 2.0);
+        assert_eq!(h.controller.depth(), 1, "the action popped the modal");
+        assert!(h.page.is_focused(), "focus went back to the opener");
+    }
+
+    #[test]
+    fn a_modal_mounted_outside_a_navigator_still_swallows_tab() {
+        let mut w = build(&view(settled(OverlayModalConfig::centered(
+            OVERLAY_DIALOG_MAX_WIDTH,
+        ))));
+        layout(&mut w);
+        let tab = InputEvent::Key(KeyEvent {
+            key: Key::Named(NamedKey::Tab),
+            modifiers: Modifiers::default(),
+            repeat: false,
+        });
+        let mut state = Flags::default();
+        assert_eq!(
+            dispatch(&mut w, &mut state, &tab),
+            EventResult::Handled,
+            "its walk would reach the page behind"
+        );
     }
 }

@@ -1952,7 +1952,9 @@ impl<State: 'static> SplitButtonView<State> {
     /// segment. Mount it separately (the top of the app's own [`frust::Stack`],
     /// or a transparent navigator page) and keep it mounted, toggling the
     /// `open` flag [`split_button`] takes rather than unmounting it, for the
-    /// host's exit ramp. See the [module docs](self)' Menu styles section.
+    /// host's exit ramp. The menu takes the focus session as it opens, so keys
+    /// stop at it rather than reaching the page, and gives it back as it
+    /// closes. See the [module docs](self)' Menu styles section.
     pub fn popup_menu(&self) -> AnyView<State> {
         let on_select = self.on_select.clone();
         any(
@@ -1963,7 +1965,9 @@ impl<State: 'static> SplitButtonView<State> {
             })
             .anchor(&self.menu_anchor)
             .selected(self.selected_value.clone())
-            .open(self.open),
+            .open(self.open)
+            // A menu whose trigger is a button, never a text field.
+            .focus_on_appear(true),
         )
     }
 
@@ -3169,6 +3173,30 @@ mod tests {
         assert_eq!(state.selections.len(), 1);
         assert_eq!(state.selections[0].label, "Save as");
         assert_eq!(state.selections[0].value(), Some("save-as"));
+    }
+
+    #[test]
+    fn the_popup_menu_takes_focus_as_it_opens() {
+        let anchor = OverlayAnchor::new();
+        anchor.set(Rect::new(40.0, 100.0, 160.0, 140.0));
+        let mut root: frust_core::RenderRoot<Log, frust::StackView<Log>> =
+            frust_core::RenderRoot::new();
+        let mut state = Log::default();
+        let mut tcx = TextContext::new();
+        let cell = anchor.clone();
+        let mut logic = move |_s: &mut Log| {
+            frust::stack().child(with_items(true).menu_anchor(&cell).popup_menu())
+        };
+        assert!(!root.is_focus_active());
+        for _ in 0..3 {
+            root.rebuild(&mut logic, &mut state);
+            root.layout_with_text(Size::new(400.0, 600.0), &mut tcx as &mut dyn Any);
+            root.paint(&mut Recorder::default(), FrameTime::ZERO);
+        }
+        assert!(
+            root.is_focus_active(),
+            "the open menu holds the session with no press"
+        );
     }
 
     #[test]
