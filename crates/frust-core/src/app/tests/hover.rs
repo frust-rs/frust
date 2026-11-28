@@ -877,3 +877,48 @@ fn event_ctx_hover_reports_the_previous_pass_not_this_ones_claim() {
         "the link recorded last pass is visible to this pass's handler"
     );
 }
+
+#[test]
+fn pointer_left_ends_a_live_hover_and_asks_for_a_repaint() {
+    let mut h = HoverHarness::nested_group_claiming(GroupClaim::AfterRouting);
+    h.move_over(Leaf::Top);
+    h.paint();
+    assert!(h.top.painted_hovered.get() && h.group.painted_hovered.get());
+
+    assert!(h.root.pointer_left(), "a live hover needs a repaint");
+    assert!(!h.root.is_hover_active());
+    h.paint();
+    assert!(!h.top.painted_hovered.get(), "the claimant lost the link");
+    assert!(!h.group.painted_hovered.get(), "so did its ancestor");
+}
+
+#[test]
+fn pointer_left_with_no_hover_is_a_no_op() {
+    let mut h = HoverHarness::new(false);
+    assert!(!h.root.pointer_left());
+    assert!(!h.root.is_hover_active());
+    h.move_over(Leaf::Top);
+    assert!(h.root.pointer_left());
+    assert!(!h.root.pointer_left(), "idempotent once ended");
+}
+
+#[test]
+fn a_move_after_pointer_left_claims_again() {
+    let mut h = HoverHarness::new(false);
+    h.move_over(Leaf::Top);
+    h.root.pointer_left();
+    h.move_over(Leaf::Bottom);
+    assert!(h.root.is_hover_active());
+    assert_eq!(h.painted(), (false, true));
+}
+
+#[test]
+fn pointer_left_bumps_the_paint_epoch_for_a_retained_page() {
+    let mut h = HoverHarness::new(false);
+    h.move_over(Leaf::Top);
+    h.paint();
+    let before = h.root.paint_epoch;
+    h.root.pointer_left();
+    h.paint();
+    assert_ne!(h.root.paint_epoch, before, "retained pages re-record");
+}
