@@ -186,7 +186,7 @@ pub use event::{
 pub use feedback::{
     HapticFeedback, HapticSink, haptic_sink_installed, perform_haptic, set_haptic_sink,
 };
-pub use focus_handle::FocusHandle;
+pub use focus_handle::{AppearFocus, FocusHandle};
 pub use focus_scope::FocusScopeKey;
 #[cfg(feature = "hotpatch")]
 pub use hotpatch::{LayoutMismatch, SeamWitness, build_erased, set_patch_listener};

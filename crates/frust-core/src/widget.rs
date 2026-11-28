@@ -1062,6 +1062,14 @@ impl<'a> PaintCtx<'a> {
         crate::focus_handle::bind(handle);
     }
 
+    /// [`PaintCtx::bind_focus_handle`] for a widget that is no traversal stop, such as a modal or
+    /// popover host: its pod becomes a stop a request can grant and Tab never lands on, so keys
+    /// route to it with no press. Prefer [`AppearFocus`](crate::focus_handle::AppearFocus).
+    pub fn bind_focus_host(&mut self, handle: &crate::focus_handle::FocusHandle) {
+        self.note_publication();
+        crate::focus_handle::bind_as(handle, true);
+    }
+
     /// Publish this frame's focused-field verbs and menu anchor for the
     /// platform edit menu. A focused field publishes every paint, so hardware
     /// shortcuts stay answerable; no publish means nothing is focused.
