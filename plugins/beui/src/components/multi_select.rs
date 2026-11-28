@@ -30,8 +30,11 @@
 //! * [`multi_select`] — the filtered panel, whose rows *toggle* rather than
 //!   commit, so it stays open across a change. By default its
 //!   [`crate::overlay::anchored`](mod@crate::overlay::anchored) host is
-//!   inline, mounted as the top child of a full-area [`frust::Stack`];
-//!   [`MultiSelectView::floating`] switches it to the floating host.
+//!   inline, mounted as the top child of a full-area [`frust::Stack`], and
+//!   takes the focus session off the token field as the panel opens, so Escape
+//!   closes it with no press on the panel, handing focus back as it closes;
+//!   [`MultiSelectView::floating`] switches it to the floating host, which
+//!   leaves focus on the token field.
 //!
 //! # Floating
 //!
@@ -980,7 +983,7 @@ pub fn multi_select<State: 'static, F: Fn(&mut State, usize) + 'static>(
         .align(OverlayAlign::Start)
         .offset(combobox::PANEL_OFFSET);
     MultiSelectView {
-        inner: anchored(content).placement(placement),
+        inner: anchored(content).placement(placement).focus_on_appear(true),
         config,
         placement,
     }

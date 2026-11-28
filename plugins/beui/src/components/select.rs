@@ -95,11 +95,15 @@
 //! An outside press and Escape on the panel both dismiss through
 //! [`crate::overlay::anchored`](mod@crate::overlay::anchored)'s host — once, and reported as
 //! `on_open_change(state, false)` — which is why a press landing on the panel's
-//! own background is swallowed by the host rather than by the list. The
-//! dismissals this module owns are on the focused trigger, reported through
-//! the trigger's own `on_open_change`: Escape with the panel open, in either
-//! mode, and Tab with a floating panel open (see [*Floating*](#floating)). The
-//! panel's host never holds focus while the trigger does.
+//! own background is swallowed by the host rather than by the list. The inline
+//! host takes the focus session off the trigger as the panel opens, so that
+//! Escape reaches it with no press on the panel, and hands focus back as it
+//! closes. The dismissals this module owns are on the focused trigger,
+//! reported through the trigger's own `on_open_change`: Escape with the panel
+//! open, which a floating panel leaves on the trigger and an inline one meets
+//! once something gives the trigger focus back, and Tab with a floating panel
+//! open (see [*Floating*](#floating)). The panel's host never holds focus while
+//! the trigger does.
 //!
 //! # v1 boundaries, adopted from the sibling catalog
 //!
@@ -969,7 +973,7 @@ pub fn select<State: 'static, F: Fn(&mut State, usize) + 'static>(
         .align(OverlayAlign::Start)
         .offset(PANEL_GAP);
     SelectView {
-        inner: anchored(content).placement(placement),
+        inner: anchored(content).placement(placement).focus_on_appear(true),
         config,
         placement,
         variant: SelectVariant::Default,

@@ -35,8 +35,10 @@
 //!
 //! The panel mounts through [`crate::overlay::anchored`], the seam's non-modal
 //! host; this component builds no host of its own. The host contributes the
-//! placement ([`crate::overlay::place`]), the light dismiss, the Escape arm and
-//! the wrapper's own spring-in/eased-out staging. This module contributes the
+//! placement ([`crate::overlay::place`]), the light dismiss, the Escape arm,
+//! focus on appear (the panel takes the focus session as it opens and hands it
+//! back to the trigger as it closes) and the wrapper's own spring-in/eased-out
+//! staging. This module contributes the
 //! panel: its surface, hairline, shadow, padding, and the morph the whole thing
 //! is revealed through.
 //!
@@ -367,7 +369,8 @@ pub fn popover<State: 'static, V: View<State>>(content: V) -> PopoverView<State>
     PopoverView {
         inner: anchored(panel)
             .placement(placement)
-            .exit(Ramp::eased(POPOVER_MORPH_CLOSE, EASE_OUT)),
+            .exit(Ramp::eased(POPOVER_MORPH_CLOSE, EASE_OUT))
+            .focus_on_appear(true),
         config,
         placement,
     }
@@ -454,8 +457,8 @@ impl<State: 'static> PopoverView<State> {
         self
     }
 
-    /// Set the open-change callback: a press outside the panel, or Escape once
-    /// the host holds focus, reports `false`.
+    /// Set the open-change callback: a press outside the panel, or Escape
+    /// (the host takes focus as the panel opens), reports `false`.
     pub fn on_open_change<F: Fn(&mut State, bool) + 'static>(mut self, on_open_change: F) -> Self {
         self.inner = self
             .inner
