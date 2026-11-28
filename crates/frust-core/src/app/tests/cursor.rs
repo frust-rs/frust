@@ -361,3 +361,23 @@ fn a_new_shape_resolves_like_any_other() {
     root.event(&mut state, &event);
     assert_eq!(root.cursor(), CursorIcon::Crosshair);
 }
+
+#[test]
+fn pointer_left_resets_the_cursor_to_default() {
+    let mut h = CursorHarness::new(ContainerCursor::Silent, false);
+    h.move_over(Leaf::Top);
+    assert_eq!(h.cursor(), CursorIcon::Pointer);
+    h.root.pointer_left();
+    assert_eq!(h.cursor(), CursorIcon::Default);
+}
+
+#[test]
+fn pointer_left_keeps_a_captured_drags_cursor() {
+    let mut h = CursorHarness::new(ContainerCursor::Silent, true);
+    h.move_over(Leaf::Top);
+    h.dispatch(PointerPhase::Down, 50.0, 15.0);
+    h.dispatch(PointerPhase::Move, 50.0, 16.0);
+    assert_eq!(h.cursor(), CursorIcon::Grabbing);
+    h.root.pointer_left();
+    assert_eq!(h.cursor(), CursorIcon::Grabbing);
+}
