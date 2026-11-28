@@ -44,10 +44,14 @@
 //!   host's: once the fold-back settles, focus returns to the control that held
 //!   it as the modal opened, upstream's return to the trigger
 //!   ([`CenterMorphModalView::return_focus`] turns it off).
-//! - **No auto-focus on open.** Upstream focuses the first focusable descendant
-//!   on the frame the modal appears. There is no auto-focus-on-appear hook; the
-//!   host claims focus on the first press that lands on it, which is what makes
-//!   Escape reachable.
+//! - **Focus on open lands on the host, not the first control.** Upstream
+//!   focuses the first focusable descendant on the frame the modal appears.
+//!   Here the host takes the focus session as it opens
+//!   ([`crate::overlay::modal`]'s own focus on appear), so Escape dismisses with
+//!   no press first; a field inside that asks for focus as it mounts keeps it
+//!   instead. The panel binds no focus of its own: holding the session itself
+//!   would hand Enter and Space to the close control the moment the modal
+//!   appears.
 //! - **`drop-shadow-2xl` reads the clipped silhouette upstream.** The shadow
 //!   here is the `.glass` chrome recipe cast from the *unfolding rect*, so it
 //!   grows with the surface — the same effect, from a rounded-rect shadow rather
@@ -665,12 +669,46 @@ mod tests {
         opens: Vec<bool>,
     }
 
+    /// A full-window focusable leaf bound to `handle`: the control the modal
+    /// surface is opened over. A press claims focus.
+    struct Opener(frust::FocusHandle);
+    struct OpenerW(frust::FocusHandle);
+    impl View<App> for Opener {
+        type Element = OpenerW;
+        fn build(&self, _c: &mut BuildCtx<'_>) -> OpenerW {
+            OpenerW(self.0.clone())
+        }
+        fn rebuild(&self, _p: &Self, _e: &mut OpenerW, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+    impl Widget for OpenerW {
+        fn layout(&mut self, _c: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.max()
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+            ctx.bind_focus_handle(&self.0);
+        }
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            if matches!(event, InputEvent::Pointer(p) if p.phase == PointerPhase::Down) {
+                ctx.request_focus();
+                return EventResult::Handled;
+            }
+            EventResult::Ignored
+        }
+        fn is_focusable(&self) -> bool {
+            true
+        }
+    }
+
     struct Harness {
         root: RenderRoot<App, frust::StackView<App>>,
         state: App,
         tcx: TextContext,
         backdrop: MorphingBackdrop,
         close_button: bool,
+        /// A focusable control under the modal, when a test asks for one.
+        opener: Option<frust::FocusHandle>,
     }
 
     impl Harness {
@@ -684,17 +722,42 @@ mod tests {
                 tcx: TextContext::new(),
                 backdrop: MorphingBackdrop::default(),
                 close_button: true,
+                opener: None,
             };
             h.root.set_theme(Box::new(light()));
             h.frame(0.0);
             h
         }
 
+        /// A closed modal over a full-window [`Opener`] bound to `opener`.
+        fn with_opener(opener: &frust::FocusHandle) -> Self {
+            let mut h = Harness {
+                root: RenderRoot::new(),
+                state: App::default(),
+                tcx: TextContext::new(),
+                backdrop: MorphingBackdrop::default(),
+                close_button: true,
+                opener: Some(opener.clone()),
+            };
+            h.root.set_theme(Box::new(light()));
+            h.frame(0.0);
+            h
+        }
+
+        /// Frames on a clock that keeps moving, past every ramp and the
+        /// rebuild a grant or a focus return is owed to.
+        fn run(&mut self, from_ms: f64) {
+            for i in 0..12 {
+                self.frame(from_ms + i as f64 * 100.0);
+            }
+        }
+
         fn frame(&mut self, ms: f64) {
             let backdrop = self.backdrop;
             let close_button = self.close_button;
+            let opener = self.opener.clone();
             let mut logic = move |s: &mut App| {
-                frust::stack().child(
+                frust::stack().children(opener.clone().map(Opener)).child(
                     center_morph_modal(SizedBox(Some(300.0), Some(200.0)))
                         .backdrop(backdrop)
                         .close_button(close_button)
@@ -941,6 +1004,42 @@ mod tests {
         h.event(pointer(PointerPhase::Down, 4.0, 4.0));
         h.event(escape());
         assert_eq!(h.state.opens, vec![false]);
+    }
+
+    #[test]
+    fn escape_dismisses_center_morph_modal_with_no_pointer_interaction() {
+        let mut h = Harness::new();
+        h.run(0.0);
+        assert!(h.root.is_focus_active(), "the host took the session");
+        h.event(escape());
+        assert_eq!(h.state.opens, vec![false], "one Escape, no press");
+
+        // The same kept-mounted modal, reopened: Escape works again.
+        h.run(2_000.0);
+        h.state.open = true;
+        h.run(4_000.0);
+        h.event(escape());
+        assert_eq!(h.state.opens, vec![false, false]);
+    }
+
+    #[test]
+    fn focus_returns_to_the_opener_when_center_morph_modal_closes() {
+        let opener = frust::FocusHandle::new();
+        let mut h = Harness::with_opener(&opener);
+        h.run(0.0);
+        h.event(pointer(PointerPhase::Down, 4.0, 4.0));
+        h.event(pointer(PointerPhase::Up, 4.0, 4.0));
+        h.run(2_000.0);
+        assert!(opener.is_focused(), "the opener holds the session");
+        for round in 0..2 {
+            let t = 4_000.0 + round as f64 * 4_000.0;
+            h.state.open = true;
+            h.run(t);
+            assert!(!opener.is_focused(), "round {round}: the modal took it");
+            h.event(escape());
+            h.run(t + 2_000.0);
+            assert!(opener.is_focused(), "round {round}: and handed it back");
+        }
     }
 
     #[test]

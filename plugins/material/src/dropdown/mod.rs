@@ -151,16 +151,22 @@
 //! is one relayout per animated frame, which the field asks for from its own
 //! paint pass.
 //!
-//! # Keyboard, and the focus gap
+//! # Keyboard, and focus on appear
 //!
 //! Up/Down move the panel's highlight, Enter activates it, Escape closes
 //! through the host. This is an **addition**: the reference ships no keyboard
-//! handling for the dropdown at all. It is also gated on the framework's focus
-//! seam — the panel only sees key events once it holds focus, which it claims on
-//! a press inside itself, so a caller must complete one pointer interaction with
-//! the panel (or its search field) before the arrows do anything. There is no
-//! auto-focus-on-appear hook and no focus-traversal seam in the framework, the
-//! same gap [`crate::overlay::anchored`] records for Escape.
+//! handling for the dropdown at all. The panel sees key events once it holds
+//! focus. In the plain, non-editable form it takes the focus session as it
+//! opens, so the arrows and Escape work with no press first. In the editable
+//! form — [`DropdownView::searchable`], where the user types to filter — it
+//! takes no focus as it opens, so focus stays where it was (an app filtering
+//! from its own text field keeps typing there); a press inside the panel, or
+//! on its search field, hands the keys over. Either way a press inside the
+//! panel claims focus, and while open the panel registers a focus-return
+//! scope, so as it closes focus goes back to the control that held it as it
+//! opened. The [`crate::overlay::anchored`] host itself is not opted into
+//! [`AnchoredOverlayView::focus_on_appear`]: a key it held would never reach
+//! the panel's rows.
 
 pub mod field;
 pub mod panel;
@@ -896,8 +902,9 @@ impl<State: 'static> DropdownView<State> {
     }
 
     /// Set the open callback. Fired with `false` by a light dismiss, by Escape
-    /// once the host holds focus, and by a single-select activation — the
-    /// reference's `_selectSingleItem` closes the dropdown after picking.
+    /// once the panel holds focus (see the module docs' keyboard note), and by
+    /// a single-select activation — the reference's `_selectSingleItem`
+    /// closes the dropdown after picking.
     pub fn on_open<F: Fn(&mut State, bool) + 'static>(mut self, on_open: F) -> Self {
         self.on_open = Some(Rc::new(on_open));
         self
@@ -1159,12 +1166,14 @@ mod tests {
             anchor: &OverlayAnchor,
             multi: bool,
             searchable: bool,
+            opener: Option<frust::FocusHandle>,
             state: &AppState,
         ) -> frust::StackView<AppState> {
             let selected = state.selected.clone();
             let open = state.open;
             let query = state.query.clone();
             frust::stack()
+                .children(opener.map(Opener))
                 .child(
                     dropdown_field::<AppState>(items())
                         .anchor(anchor)
@@ -1187,6 +1196,50 @@ mod tests {
                 )
         }
 
+        /// A full-window focusable leaf bound to `handle`: the control focused
+        /// before the dropdown opens. A press claims focus.
+        struct Opener(frust::FocusHandle);
+        struct OpenerW(frust::FocusHandle);
+        impl View<AppState> for Opener {
+            type Element = OpenerW;
+            fn build(&self, _c: &mut BuildCtx<'_>) -> OpenerW {
+                OpenerW(self.0.clone())
+            }
+            fn rebuild(&self, _p: &Self, _e: &mut OpenerW, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+                ChangeFlags::NONE
+            }
+        }
+        impl frust::authoring::Widget for OpenerW {
+            fn layout(
+                &mut self,
+                _c: &mut frust::authoring::LayoutCtx,
+                bc: &frust::authoring::BoxConstraints,
+            ) -> Size {
+                bc.max()
+            }
+            fn paint(
+                &mut self,
+                ctx: &mut frust::authoring::PaintCtx,
+                _scene: &mut dyn frust::authoring::PaintScene,
+            ) {
+                ctx.bind_focus_handle(&self.0);
+            }
+            fn event(
+                &mut self,
+                ctx: &mut frust::authoring::EventCtx,
+                event: &InputEvent,
+            ) -> frust::authoring::EventResult {
+                if matches!(event, InputEvent::Pointer(p) if p.phase == PointerPhase::Down) {
+                    ctx.request_focus();
+                    return frust::authoring::EventResult::Handled;
+                }
+                frust::authoring::EventResult::Ignored
+            }
+            fn is_focusable(&self) -> bool {
+                true
+            }
+        }
+
         struct Harness {
             root: RenderRoot<AppState, frust::StackView<AppState>>,
             state: AppState,
@@ -1194,6 +1247,9 @@ mod tests {
             anchor: OverlayAnchor,
             multi: bool,
             searchable: bool,
+            /// A focusable control under the whole tree, when a test asks for
+            /// one.
+            opener: Option<frust::FocusHandle>,
         }
 
         impl Harness {
@@ -1209,6 +1265,21 @@ mod tests {
                     anchor: OverlayAnchor::new(),
                     multi,
                     searchable,
+                    opener: None,
+                };
+                h.pass();
+                h
+            }
+
+            fn with_opener(searchable: bool, opener: frust::FocusHandle) -> Self {
+                let mut h = Harness {
+                    root: RenderRoot::new(),
+                    state: AppState::default(),
+                    tcx: TextContext::new(),
+                    anchor: OverlayAnchor::new(),
+                    multi: false,
+                    searchable,
+                    opener: Some(opener),
                 };
                 h.pass();
                 h
@@ -1221,7 +1292,10 @@ mod tests {
                 let anchor = self.anchor.clone();
                 let multi = self.multi;
                 let searchable = self.searchable;
-                let mut logic = move |state: &mut AppState| tree(&anchor, multi, searchable, state);
+                let opener = self.opener.clone();
+                let mut logic = move |state: &mut AppState| {
+                    tree(&anchor, multi, searchable, opener.clone(), state)
+                };
                 self.root.rebuild(&mut logic, &mut self.state);
                 self.root
                     .layout_with_text(WINDOW, &mut self.tcx as &mut dyn Any);
@@ -1358,6 +1432,65 @@ mod tests {
             h.pointer(PointerPhase::Down, 10.0, WINDOW.height - 10.0);
             assert!(!h.state.open);
             assert!(h.state.selected.is_empty());
+        }
+
+        // ---- Focus on appear: no press needed ----------------------------
+
+        /// Focus the opener with a press far below the closed dropdown.
+        fn focus_the_opener(h: &mut Harness, opener: &frust::FocusHandle) {
+            h.click(10.0, WINDOW.height - 10.0);
+            h.pass();
+            assert!(opener.is_focused(), "the opener holds the session");
+        }
+
+        /// The app opens the dropdown itself — no press on the trigger.
+        fn open(h: &mut Harness) {
+            h.state.open = true;
+            h.pass();
+            h.pass();
+        }
+
+        #[test]
+        fn escape_dismisses_dropdown_with_no_pointer_interaction() {
+            let mut h = Harness::new(false);
+            open(&mut h);
+            assert!(h.root.is_focus_active(), "the panel took the session");
+            h.key(NamedKey::Escape);
+            assert!(!h.state.open, "one Escape, through the host");
+            h.pass();
+            h.pass();
+
+            // Reopened, still with no press: the arrows reach the rows.
+            open(&mut h);
+            h.key(NamedKey::ArrowDown);
+            h.key(NamedKey::ArrowDown);
+            h.key(NamedKey::Enter);
+            assert_eq!(h.state.selected, vec!["banana".to_string()]);
+            assert!(!h.state.open);
+        }
+
+        #[test]
+        fn focus_returns_to_the_opener_when_dropdown_closes() {
+            let opener = frust::FocusHandle::new();
+            let mut h = Harness::with_opener(false, opener.clone());
+            focus_the_opener(&mut h, &opener);
+            for round in 0..2 {
+                open(&mut h);
+                assert!(!opener.is_focused(), "round {round}: the panel took it");
+                h.key(NamedKey::Escape);
+                h.pass();
+                h.pass();
+                assert!(opener.is_focused(), "round {round}: and handed it back");
+            }
+        }
+
+        #[test]
+        fn a_searchable_dropdown_leaves_the_session_where_it_was() {
+            let opener = frust::FocusHandle::new();
+            let mut h = Harness::with_opener(true, opener.clone());
+            focus_the_opener(&mut h, &opener);
+            open(&mut h);
+            assert!(opener.is_focused(), "the editable form takes no focus");
         }
 
         #[test]

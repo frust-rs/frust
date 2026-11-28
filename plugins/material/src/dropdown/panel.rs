@@ -54,19 +54,22 @@
 //! Up/Down move the highlight over the selectable rows, Enter activates it, and
 //! Escape is deliberately left [`EventResult::Ignored`] so
 //! [`crate::overlay::anchored`] dismisses the whole overlay with it. The
-//! reference has no keyboard handling to port here; the gap this shares with
-//! every other overlay in the catalog is that the panel only receives key
-//! events once it holds focus, which it claims on a press inside itself and
-//! outside the search field (see [`super`]'s keyboard note).
+//! reference has no keyboard handling to port here. The panel receives key
+//! events once it holds focus: it takes the focus session as it opens (an
+//! [`AppearFocus`]) unless it is [`searchable`](DropdownPanelView::searchable),
+//! and claims it on a press inside itself outside the search field either way.
+//! While open it registers a [`FocusScopeKey`], held one paint past the close,
+//! so focus goes back to the control that held it as the panel opened (see
+//! [`super`]'s keyboard note).
 
 use frust::Theme;
 use frust::authoring::text::TextStyle;
 use frust::authoring::{
-    Action, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, Color, CornerRadii,
-    CursorIcon, ErasedArgCallback, EventCtx, EventResult, InputEvent, Key, LayoutCtx, NamedKey,
-    PaintCtx, PaintScene, Point, PointerEvent, PointerPhase, Rect, Role, ScrollDelta, SemanticsCtx,
-    Size, TypedArgCallback, View, Widget, any, build_child, erase_callback_arg, rebuild_children,
-    route_event_single, teardown_child, visit_children,
+    Action, AnyView, AppearFocus, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, Color,
+    CornerRadii, CursorIcon, ErasedArgCallback, EventCtx, EventResult, FocusScopeKey, InputEvent,
+    Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, Point, PointerEvent, PointerPhase, Rect, Role,
+    ScrollDelta, SemanticsCtx, Size, TypedArgCallback, View, Widget, any, build_child,
+    erase_callback_arg, rebuild_children, route_event_single, teardown_child, visit_children,
 };
 use frust::input::WHEEL_LINE_PX;
 
@@ -388,6 +391,14 @@ pub struct DropdownPanelWidget {
     content_height: f64,
     width: f64,
     height: f64,
+    /// Takes the focus session as a non-searchable panel opens; replaced on
+    /// every reopen, since a settled closed host stops painting the panel and
+    /// so never shows it the closed edge.
+    appear: AppearFocus,
+    /// The focus-return scope registered every paint the panel is open.
+    focus_scope: FocusScopeKey,
+    /// Whether the last paint registered [`Self::focus_scope`].
+    scope_registered: bool,
 }
 
 impl DropdownPanelWidget {
@@ -621,7 +632,8 @@ impl DropdownPanelWidget {
                 if !presses(p) {
                     return EventResult::Ignored;
                 }
-                // Claimed so the arrow keys have somewhere to route; a press
+                // Claimed (on top of the focus a non-searchable panel took as
+                // it opened) so the arrow keys have somewhere to route; a press
                 // that lands in the search field has already been routed there
                 // and never reaches this arm.
                 ctx.request_focus();
@@ -736,6 +748,9 @@ impl<State: 'static> View<State> for DropdownPanelView<State> {
             content_height: 0.0,
             width: 0.0,
             height: 0.0,
+            appear: AppearFocus::new(),
+            focus_scope: FocusScopeKey::new(),
+            scope_registered: false,
         }
     }
 
@@ -788,7 +803,10 @@ impl<State: 'static> View<State> for DropdownPanelView<State> {
         }
         if element.open != self.open {
             element.open = self.open;
-            if !self.open {
+            if self.open {
+                // A fresh open episode is a fresh focus-on-appear edge.
+                element.appear = AppearFocus::new();
+            } else {
                 element.reset_interaction();
                 flags |= ChangeFlags::PAINT;
             }
@@ -972,6 +990,22 @@ impl Widget for DropdownPanelWidget {
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        // Before the search field paints. The scope first, so it records the
+        // opener, held through the first closed paint too: a row press claims
+        // the session after the last open paint and closes the panel in the
+        // same pass, and the scope only gives back a session its last
+        // registered paint saw. Then the host's bind — only for the
+        // non-editable form, so a searchable panel leaves the session where
+        // the user is typing.
+        let lingering = !self.open && self.scope_registered;
+        if self.open || lingering {
+            ctx.register_focus_scope(self.focus_scope);
+        }
+        if lingering {
+            ctx.request_frame();
+        }
+        self.scope_registered = self.open;
+        self.appear.paint(ctx, self.open && self.search.is_empty());
         // Authoritative hover read: a pointer that left this panel sends it
         // nothing, so the latched row is cleared from path membership.
         if !ctx.is_hovered() {

@@ -171,18 +171,18 @@
 //!
 //! # Keyboard operability
 //!
-//! **Escape-to-dismiss now works, once the sheet has focus.** A `Down`
-//! anywhere in the sheet (scrim, handle, or panel background) claims focus
-//! via `EventCtx::request_focus` — the sheet already captures its whole area,
-//! so this is a pure opt-in with no new hit-testing. Once focused, a
-//! focus-routed `Key(Escape)` invokes the *same* dismiss path as a scrim tap
-//! or handle drag (`on_dismiss`) — unless the sheet's `content` itself holds
-//! the deeper focus path, in which case content gets first crack at the key
-//! (mirroring how an action consumes an event before the dialog's modal
-//! barrier does). **There is still no hook to focus the sheet on appear**
-//! (auto-focus-on-appear) — a caller must complete one pointer interaction
-//! with the sheet before Escape does anything; that gap is deferred to a
-//! future focus-manager work item.
+//! **Escape dismisses the sheet with no press first.** The sheet takes the
+//! focus session as it appears (an [`AppearFocus`] bound before the content
+//! paints, so a field inside that autofocuses binds later and keeps it), and
+//! still re-claims focus on every `Down` anywhere in it (scrim, handle, or
+//! panel background) via `EventCtx::request_focus`. A focus-routed
+//! `Key(Escape)` invokes the *same* dismiss path as a scrim tap or handle drag
+//! (`on_dismiss`, or the staged pop) — unless the sheet's `content` itself
+//! holds the deeper focus path, in which case content gets first crack at the
+//! key (mirroring how an action consumes an event before the dialog's modal
+//! barrier does). While open it registers a [`FocusScopeKey`], up to and
+//! including the paint that fires its staged pop, so focus goes back to the
+//! control that held it as the sheet opened.
 //!
 //! The accesskit **modal** flag set above is nonetheless **kept deliberately**,
 //! not dropped. No platform `accesskit_*` adapter is wired yet (see
@@ -277,8 +277,9 @@ use std::time::Duration;
 use frust::Theme;
 use frust::authoring::Role;
 use frust::authoring::{
-    AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent,
-    Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View, Widget, any,
+    AnyView, AppearFocus, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult,
+    FocusScopeKey, InputEvent, Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerPhase,
+    SemanticsCtx, View, Widget, any,
 };
 use frust::input::{TOUCH_SLOP, VelocityTracker};
 use kurbo::{Point, Rect, RoundedRect, RoundedRectRadii, Shape, Size};
@@ -668,6 +669,14 @@ pub struct BottomSheetWidget {
     /// Whether that press started outside the panel (only an outside press
     /// released outside dismisses).
     scrim_down_outside: bool,
+
+    /// Takes the focus session as the sheet appears (see the module docs'
+    /// *Keyboard operability*); each mount is a fresh widget, so each open is
+    /// a fresh edge.
+    appear: AppearFocus,
+    /// The focus-return scope registered every paint until the staged pop
+    /// fires, that paint included.
+    focus_scope: FocusScopeKey,
 }
 
 impl<State: 'static> View<State> for BottomSheetView<State> {
@@ -712,6 +721,8 @@ impl<State: 'static> View<State> for BottomSheetView<State> {
             last_frame_time: FrameTime::ZERO,
             scrim_captured: false,
             scrim_down_outside: false,
+            appear: AppearFocus::new(),
+            focus_scope: FocusScopeKey::new(),
         }
     }
 
@@ -1104,6 +1115,9 @@ impl Widget for BottomSheetWidget {
         // ordering, mirrored).
         self.observe_dismiss_signal(ctx);
         self.observe_paint_dismiss_request(ctx);
+        // Read before the exit can settle below, so the focus scope is held
+        // through the paint that fires the staged pop and ends on the next.
+        let scope_open = !self.closed;
         self.last_frame_time = ctx.frame_time();
         // Every theme read in one scope: `Theme::from_paint_ctx` ties its
         // returned reference to *this* borrow of `ctx`, and the frame-request/
@@ -1156,6 +1170,14 @@ impl Widget for BottomSheetWidget {
         // content placement here rather than waiting a frame for the next
         // `layout`.
         self.reposition(ctx.size());
+        // Before the content paints: the scope first, so it records the
+        // opener, then the host's own bind, so a field inside that autofocuses
+        // binds later and wins.
+        if scope_open {
+            ctx.register_focus_scope(self.focus_scope);
+        }
+        let appearing = !self.closed && !self.exiting && !self.dismissed;
+        self.appear.paint(ctx, appearing);
 
         // Scrim over the whole area, fading with the panel's own progress.
         scene.fill_rect(
@@ -2142,8 +2164,149 @@ mod tests {
         );
     }
 
+    /// A full-window focusable leaf bound to `handle`: the control a sheet is
+    /// opened over. A press claims focus.
+    struct Opener(frust::FocusHandle);
+    struct OpenerW(frust::FocusHandle);
+    impl<S: 'static> View<S> for Opener {
+        type Element = OpenerW;
+        fn build(&self, _c: &mut BuildCtx<'_>) -> OpenerW {
+            OpenerW(self.0.clone())
+        }
+        fn rebuild(&self, _p: &Self, _e: &mut OpenerW, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+    impl Widget for OpenerW {
+        fn layout(&mut self, _c: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.max()
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+            ctx.bind_focus_handle(&self.0);
+        }
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            if matches!(event, InputEvent::Pointer(p) if p.phase == PointerPhase::Down) {
+                ctx.request_focus();
+                return EventResult::Handled;
+            }
+            EventResult::Ignored
+        }
+        fn is_focusable(&self) -> bool {
+            true
+        }
+    }
+
+    /// A navigator rooted on one full-window [`Opener`], driven frame by
+    /// frame on a clock that keeps moving.
+    struct FocusFixture {
+        controller: NavigatorController<NavState>,
+        root: RenderRoot<NavState, NavigatorView<NavState>>,
+        state: NavState,
+        tcx: TextContext,
+        opener: frust::FocusHandle,
+        clock_ms: u64,
+    }
+
+    impl FocusFixture {
+        fn new() -> Self {
+            let mut f = FocusFixture {
+                controller: NavigatorController::new(),
+                root: RenderRoot::new(),
+                state: NavState::default(),
+                tcx: TextContext::new(),
+                opener: frust::FocusHandle::new(),
+                clock_ms: 0,
+            };
+            f.settle();
+            f
+        }
+
+        /// Two seconds of frames: past the spring, and past the rebuild a
+        /// grant or a focus return is owed to.
+        fn settle(&mut self) {
+            for _ in 0..40 {
+                let ctrl = self.controller.clone();
+                let opener = self.opener.clone();
+                let mut app = move |_: &mut NavState| {
+                    let opener = opener.clone();
+                    navigator(&ctrl, move || {
+                        core_any::<NavState, _>(Opener(opener.clone()))
+                    })
+                };
+                self.root.rebuild(&mut app, &mut self.state);
+                self.root
+                    .layout_with_text(Size::new(400.0, 600.0), &mut self.tcx as &mut dyn Any);
+                self.clock_ms += 50;
+                self.root.paint(&mut Recorder::default(), ft(self.clock_ms));
+                self.root
+                    .event(&mut self.state, &ev(PointerPhase::Move, 5.0, 5.0));
+            }
+        }
+
+        fn show(&mut self) {
+            show_bottom_sheet(
+                &self.controller,
+                || bottom_sheet(bg_page(400.0, 200.0)),
+                |state: &mut NavState, result: PopResult| {
+                    state.results.push(result.take::<i32>());
+                },
+            );
+            self.settle();
+        }
+    }
+
     #[test]
-    fn escape_without_a_prior_press_does_nothing() {
+    fn escape_dismisses_bottom_sheet_with_no_pointer_interaction() {
+        let mut f = FocusFixture::new();
+        f.show();
+        assert_eq!(f.controller.depth(), 2, "the sheet is up");
+        assert!(f.root.is_focus_active(), "the sheet took the session");
+        // No press anywhere: the sheet holds the keys from its first frames.
+        f.root.event(&mut f.state, &escape_event());
+        f.settle();
+        assert_eq!(f.controller.depth(), 1, "one Escape dismissed it");
+        assert_eq!(f.state.results, vec![None]);
+
+        // A second sheet is a fresh widget, and takes the session again.
+        f.show();
+        f.root.event(&mut f.state, &escape_event());
+        f.settle();
+        assert_eq!(f.state.results, vec![None, None]);
+    }
+
+    #[test]
+    fn focus_returns_to_the_opener_when_bottom_sheet_closes() {
+        let mut f = FocusFixture::new();
+        f.root
+            .event(&mut f.state, &ev(PointerPhase::Down, 5.0, 5.0));
+        f.root.event(&mut f.state, &ev(PointerPhase::Up, 5.0, 5.0));
+        f.settle();
+        assert!(f.opener.is_focused(), "the opener holds the session");
+        f.show();
+        assert!(!f.opener.is_focused(), "the sheet took the session");
+        f.root.event(&mut f.state, &escape_event());
+        f.settle();
+        assert_eq!(f.controller.depth(), 1);
+        assert!(f.opener.is_focused(), "and handed it back as it left");
+    }
+
+    #[test]
+    fn a_stack_mounted_bottom_sheet_takes_focus_and_escape_dismisses_it() {
+        fn logic(state: &mut FieldState) -> BottomSheetView<FieldState> {
+            field_sheet_logic(state).on_dismiss(|s: &mut FieldState| s.dismissed = true)
+        }
+        let mut root: RenderRoot<FieldState, BottomSheetView<FieldState>> = RenderRoot::new();
+        let mut state = FieldState::default();
+        root.rebuild(&mut logic, &mut state);
+        settle_navigator_frame(&mut root, Size::new(400.0, 600.0));
+        root.rebuild(&mut logic, &mut state);
+        assert!(root.is_focus_active(), "the sheet took the session");
+        root.event(&mut state, &escape_event());
+        assert!(state.dismissed, "Escape dismisses it with no press");
+    }
+
+    #[test]
+    fn escape_with_no_prior_press_dismisses_through_on_dismiss() {
         let controller: NavigatorController<NavState> = NavigatorController::new();
         let mut root: RenderRoot<NavState, NavigatorView<NavState>> = RenderRoot::new();
         let mut app = {
@@ -2176,18 +2339,22 @@ mod tests {
             );
         }
         root.rebuild(&mut app, &mut state);
+        settle_navigator_frame(&mut root, area);
+        // The frame the sheet's focus-on-appear request asked for.
+        root.rebuild(&mut app, &mut state);
         root.layout_with_text(area, &mut tcx as &mut dyn Any);
 
-        // No press yet — the sheet never claimed focus, so Escape has no focus
-        // chain to travel and is dropped.
+        // No press yet — the sheet took focus as it appeared, so Escape
+        // reaches it and dismisses through `on_dismiss`.
         root.event(&mut state, &escape_event());
         root.rebuild(&mut app, &mut state);
         root.layout_with_text(area, &mut tcx as &mut dyn Any);
         root.event(&mut state, &ev(PointerPhase::Move, 5.0, 5.0));
 
-        assert!(
-            state.results.is_empty(),
-            "Escape without prior focus is a no-op"
+        assert_eq!(
+            state.results,
+            vec![None],
+            "Escape with no prior press dismisses"
         );
     }
 
@@ -2276,6 +2443,9 @@ mod tests {
 
         root.rebuild(&mut field_sheet_logic, &mut state);
         settle_navigator_frame(&mut root, area);
+        // The frame the sheet's focus-on-appear request asked for: the
+        // rebuild grants it, so the sheet holds the session before the tap.
+        root.rebuild(&mut field_sheet_logic, &mut state);
 
         // Focus the field with a tap inside the content slot (panel height
         // 248, so content spans y in [400, 600] — well clear of the handle
@@ -2323,6 +2493,8 @@ mod tests {
         let area = Size::new(400.0, 600.0);
         root.rebuild(&mut logic, &mut state);
         settle_navigator_frame(&mut root, area);
+        // The frame the sheet's focus-on-appear request asked for.
+        root.rebuild(&mut logic, &mut state);
 
         // The field (content spans y in [400, 600]), then the handle strip.
         root.event(&mut state, &ev(PointerPhase::Down, 200.0, 500.0));
