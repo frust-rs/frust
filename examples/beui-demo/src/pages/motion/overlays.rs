@@ -551,8 +551,9 @@ fn center_modals(state: &State) -> impl View<State> {
         "center_morph_modal",
         "The sibling morph with a different source rect \u{2014} its own centre \
          rather than a trigger. The close mark is drawn rather than an icon; \
-         there is no focus trap and no auto-focus on open, though focus returns \
-         to the control that held it when the modal closes \
+         there is no focus trap, but the modal takes focus as it opens, so \
+         Escape closes it with no press first, and focus returns to the \
+         control that held it when the modal closes \
          (the host's barrier is what keeps interaction inside the panel), and \
          reduced motion fades instead of unfolding, which is upstream's own \
          reduced branch.",

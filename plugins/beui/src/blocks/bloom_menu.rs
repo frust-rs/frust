@@ -52,8 +52,9 @@
 //! - **The outside press only reaches the centring box.** Upstream listens for
 //!   `pointerdown` on `window`; a widget here sees only what is routed to it, so
 //!   a press inside the box but outside the panel dismisses, and a press
-//!   elsewhere on screen is the app's business. Escape (once the menu holds
-//!   focus) and the header's close mark are the other two ways out.
+//!   elsewhere on screen is the app's business. Escape and the header's close
+//!   mark are the other two ways out: the menu holds focus from its trigger
+//!   press, and takes it as it opens when the app opened it instead.
 //! - **No blur on the item reveal.** `filter: blur(6px)` has no `PaintScene`
 //!   primitive; the opacity and the `scale: 0.85` halves are kept.
 //! - **The icons are caller-supplied views**, the child protocol
@@ -76,10 +77,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use frust::authoring::{
-    Action, Affine, AnyView, BezPath, BoxConstraints, Brush, BuildCtx, ChangeFlags, ChildPod,
-    Color, ErasedArgCallback, EventCtx, EventResult, InputEvent, Key, LayoutCtx, NamedKey,
-    PaintCtx, PaintScene, Point, PointerEvent, PointerPhase, Rect, Role, SemanticsCtx, Size, Vec2,
-    View, Widget, any, build_child, erase_callback_arg, rebuild_children, teardown_child,
+    Action, Affine, AnyView, AppearFocus, BezPath, BoxConstraints, Brush, BuildCtx, ChangeFlags,
+    ChildPod, Color, ErasedArgCallback, EventCtx, EventResult, InputEvent, Key, LayoutCtx,
+    NamedKey, PaintCtx, PaintScene, Point, PointerEvent, PointerPhase, Rect, Role, SemanticsCtx,
+    Size, Vec2, View, Widget, any, build_child, erase_callback_arg, rebuild_children,
+    teardown_child,
     text::{FontWeight, TextStyle},
     visit_children,
 };
@@ -436,6 +438,8 @@ pub struct BloomMenuWidget {
     pressed: bool,
     on_select: ErasedArgCallback<usize>,
     on_open_change: ErasedArgCallback<bool>,
+    /// Takes the focus session as the menu opens without a press on it.
+    appear: AppearFocus,
 }
 
 impl BloomMenuWidget {
@@ -538,6 +542,7 @@ impl<State: 'static> View<State> for BloomMenuView<State> {
             pressed: false,
             on_select: erase_callback_arg(&self.on_select),
             on_open_change: erase_callback_arg(&self.on_open_change),
+            appear: AppearFocus::new(),
         }
     }
 
@@ -694,6 +699,9 @@ impl Widget for BloomMenuWidget {
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        // The menu takes the session as it opens unless its own trigger press
+        // already holds it, so an app-opened menu answers its keys at once.
+        self.appear.paint(ctx, self.config.open);
         let theme = Theme::from_paint_ctx(ctx);
         let chrome = resolve_panel(theme);
         let reduce = theme.is_some_and(|t| t.motion.reduce_motion);
@@ -1568,6 +1576,31 @@ mod tests {
         h.open();
         h.event(escape());
         assert_eq!(h.state.opens, vec![true, false]);
+    }
+
+    #[test]
+    fn an_app_opened_menu_takes_focus_and_answers_its_keys_with_no_press() {
+        let mut h = Harness::new();
+        h.state.open = true;
+        h.step(0.0);
+        h.settle();
+        assert!(h.root.is_focus_active(), "the menu took the session");
+        h.event(escape());
+        assert_eq!(h.state.opens, vec![false], "Escape closes it");
+
+        // Reopened the same way: the arrows walk the grid and Enter commits.
+        h.settle();
+        h.state.open = true;
+        h.step(0.0);
+        h.settle();
+        h.key(NamedKey::ArrowRight);
+        h.event(InputEvent::Key(KeyEvent {
+            key: Key::Named(NamedKey::Enter),
+            modifiers: Modifiers::default(),
+            repeat: false,
+        }));
+        assert_eq!(h.state.selected.len(), 1, "a cell was committed");
+        assert_eq!(h.state.opens, vec![false, false], "and the menu closed");
     }
 
     #[test]
