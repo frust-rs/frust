@@ -144,9 +144,10 @@ pub fn page(state: &mut State) -> impl View<AppState> + use<> {
         .child(SizedBox(None, Some(16.0)))
         .child(
             text(
-                "Overlays here need one pointer press inside them before Escape \
-             or an arrow key does anything — no auto-focus-on-appear hook \
-             exists in the framework yet.",
+                "The popover, menus and select take the keyboard as they open, so \
+             Escape closes one with no press first and focus goes back to its \
+             trigger; a menu's arrow keys still wait for one press inside its \
+             list, and the combobox keeps typing in its own field.",
             )
             .size(12.0),
         )
@@ -159,7 +160,7 @@ pub fn page(state: &mut State) -> impl View<AppState> + use<> {
              ramp had got to.",
         ))
         .child(gap())
-        // --- Popover: placement knobs + light-dismiss + Escape-after-press ---
+        // --- Popover: placement knobs + light-dismiss + Escape on open ---
         .child(
             row()
                 .child(anchor(
