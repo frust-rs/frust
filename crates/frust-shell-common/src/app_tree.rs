@@ -16,7 +16,7 @@ use frust_core::insets::WindowInsets;
 use frust_core::selection_toolbar::SelectionToolbarRequest;
 use frust_core::view::{ChangeFlags, View};
 use frust_core::widget::PlatformViewFrame;
-use frust_core::{PaintOutcome, PaintScene, RenderRoot, SemanticsUpdate};
+use frust_core::{Modifiers, PaintOutcome, PaintScene, RenderRoot, SemanticsUpdate};
 use kurbo::Size;
 
 /// Type-erased app tree: the one seam that lets a shell's native handle stay
@@ -188,6 +188,14 @@ pub trait AppTree {
     /// platform input method. Delegates to [`RenderRoot::ime_state`]; `None` when
     /// nothing is focused or no IME surface was published.
     fn ime_state(&self) -> Option<ImeState>;
+
+    /// Store the held modifier chord (delegates to [`RenderRoot::set_modifiers`]);
+    /// returns whether it changed. Dirties nothing and delivers no event.
+    fn set_modifiers(&mut self, modifiers: Modifiers) -> bool;
+
+    /// Release every key the root recorded as held, then forget them (delegates to
+    /// [`RenderRoot::cancel_held_keys`]); the shell calls it on focus loss.
+    fn cancel_held_keys(&mut self) -> EventOutcome;
 
     /// Take (and clear) the text a widget asked to put on the host clipboard
     /// (delegates to [`RenderRoot::take_clipboard_write`]).
@@ -515,6 +523,14 @@ where
         self.root.ime_state()
     }
 
+    fn set_modifiers(&mut self, modifiers: Modifiers) -> bool {
+        self.root.set_modifiers(modifiers)
+    }
+
+    fn cancel_held_keys(&mut self) -> EventOutcome {
+        self.root.cancel_held_keys(&mut self.state)
+    }
+
     fn take_clipboard_write(&mut self) -> Option<String> {
         self.root.take_clipboard_write()
     }
@@ -728,6 +744,12 @@ mod tests {
             unimplemented!()
         }
         fn ime_state(&self) -> Option<ImeState> {
+            unimplemented!()
+        }
+        fn set_modifiers(&mut self, _modifiers: Modifiers) -> bool {
+            unimplemented!()
+        }
+        fn cancel_held_keys(&mut self) -> EventOutcome {
             unimplemented!()
         }
         // The clipboard drains answer honestly instead of panicking like their

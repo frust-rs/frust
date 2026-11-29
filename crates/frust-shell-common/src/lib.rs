@@ -78,6 +78,8 @@ pub mod frame_gate;
 /// this crate names no GPU type (see the module's own docs).
 #[cfg(feature = "gpu")]
 pub mod gpu;
+/// Maps mobile hardware-key data to key events and routes each press.
+pub mod hardware_key;
 mod locale_default;
 pub mod overlay;
 pub mod perf;
