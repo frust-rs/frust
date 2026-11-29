@@ -290,6 +290,15 @@ pub use frust_core::event::{PointerId, PointerSource, ScaleEvent, ScalePhase};
 /// flat for [`EditCommand`]'s reason.
 pub use frust_core::{Chord, FocusRingPolicy, OverlayKeys, ShortcutHint, ShortcutScope};
 
+/// Set when the focused control draws its ring ([`FocusRingPolicy`]) for the app's windows, from
+/// setup or any UI-thread handler. Applied at each window's next frame, which is repainted. UI
+/// thread only: an off-thread call affects nothing. Until called, a window keeps its own policy.
+pub use frust_core::set_app_focus_ring_policy as set_focus_ring_policy;
+
+/// Switch Tab/Shift+Tab focus traversal on (the default) or off; off, a Tab nothing handled stays
+/// unhandled for the host's own tab order. Same contract as [`set_focus_ring_policy`].
+pub use frust_core::set_app_tab_traversal as set_tab_traversal;
+
 /// The shortcut hints a command palette or help sheet lists: every shortcut the
 /// last paint declared, in paint order, then each enabled menu command's chord.
 ///
