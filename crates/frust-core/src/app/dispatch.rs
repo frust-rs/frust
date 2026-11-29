@@ -162,6 +162,41 @@ fn replay_key(chord: &Chord) -> Key {
     }
 }
 
+/// The root with `menu_replay` naming the item being replayed; dropping it clears the marker on
+/// every exit path, an unwinding handler included.
+struct MenuReplay<'a, State: 'static, V: View<State>>(&'a mut RenderRoot<State, V>);
+
+impl<'a, State: 'static, V: View<State>> MenuReplay<'a, State, V> {
+    fn enter(root: &'a mut RenderRoot<State, V>, item: Rc<str>) -> Self {
+        root.menu_replay = Some(item);
+        Self(root)
+    }
+}
+
+impl<State: 'static, V: View<State>> Drop for MenuReplay<'_, State, V> {
+    fn drop(&mut self) {
+        self.0.menu_replay = None;
+    }
+}
+
+/// Log, once per chord, the enabled menu items that share it.
+fn warn_duplicate_chords(commands: &[MenuCommand]) {
+    let enabled = |c: &&MenuCommand| c.enabled && c.chord.is_some();
+    for (i, command) in commands.iter().enumerate().filter(|(_, c)| enabled(c)) {
+        let same = |c: &&MenuCommand| enabled(c) && c.chord == command.chord;
+        if commands[..i].iter().any(|c| same(&c)) {
+            continue;
+        }
+        let ids: Vec<&str> = commands.iter().filter(same).map(|c| &*c.id).collect();
+        if ids.len() > 1 {
+            log::warn!(
+                "frust-core: menu items {ids:?} share a chord; its key fires the first, {}",
+                ids[0]
+            );
+        }
+    }
+}
+
 /// A pointer `Down`, bare or routed to a floated surface: what ends a keyboard-origin focus.
 fn is_pointer_down(event: &InputEvent) -> bool {
     let pointer = match event {
@@ -203,6 +238,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// `Key` is held (`held_keys`) until its `KeyUp`, delivered with the release of the shortcut
     /// that answered it; a `KeyUp` for a key not held, or a native menu chord's `Key`, is dropped.
     pub fn event(&mut self, state: &mut State, event: &InputEvent) -> EventOutcome {
+        self.apply_app_focus_options();
         let _hints = AmbientHints::enter(&self.last_hints);
         let _modifiers = ModifiersPass::enter(pass_modifiers(event, self.modifiers));
         let outcome = match event {
@@ -911,19 +947,11 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// native or is the item being replayed.
     fn menu_item_for(&self, key: &KeyEvent) -> Option<Rc<str>> {
         let replay = self.menu_replay.as_deref();
-        let mut matching = self.menu_commands.iter().filter(|command| {
+        let first = self.menu_commands.iter().find(|command| {
             command.enabled
                 && (!command.native || Some(&*command.id) == replay)
                 && command.chord.as_ref().is_some_and(|c| c.matches(key))
-        });
-        let first = matching.next()?;
-        #[cfg(debug_assertions)]
-        if matching.next().is_some() {
-            log::warn!(
-                "frust-core: several menu items match {:?}; the first in the table wins",
-                key.key
-            );
-        }
+        })?;
         Some(Rc::clone(&first.id))
     }
 
@@ -948,10 +976,12 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         carried.needs_redraw = true;
     }
 
-    /// Replace the app menu table; its chords join the hints from the next paint.
+    /// Replace the app menu table; its chords join the hints from the next paint. A chord shared
+    /// by several enabled items is logged once here; its key fires the first in table order.
     pub fn set_menu_commands(&mut self, commands: Vec<MenuCommand>) {
         self.menu_commands = commands;
         self.pending |= ChangeFlags::PAINT;
+        warn_duplicate_chords(&self.menu_commands);
     }
 
     /// The app menu table [`RenderRoot::set_menu_commands`] installed.
@@ -964,16 +994,17 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         std::mem::take(&mut self.menu_activations)
     }
 
-    /// Activate menu item `id`; an unknown or disabled id does nothing. An `Accelerator` with a
-    /// chord replays the chord's press and release through [`RenderRoot::event`], so the focus
-    /// path and the shortcut tiers see the key first and the item fires only if they decline it;
-    /// otherwise the item fires directly.
+    /// Activate menu item `id`; an unknown or disabled id does nothing. An `Accelerator` of a
+    /// native item replays the chord's press and release through [`RenderRoot::event`] (the host
+    /// menu consumed that key), so the focus path and the shortcut tiers see the key first and the
+    /// item fires only if they decline it; otherwise the item fires directly.
     pub fn activate_menu_item(
         &mut self,
         state: &mut State,
         id: &str,
         trigger: MenuTrigger,
     ) -> EventOutcome {
+        self.apply_app_focus_options();
         let _hints = AmbientHints::enter(&self.last_hints);
         let command = self
             .menu_commands
@@ -982,18 +1013,19 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         let Some(command) = command else {
             return EventOutcome::default();
         };
-        let (item, chord) = (Rc::clone(&command.id), command.chord.clone());
+        let item = Rc::clone(&command.id);
+        let chord = command.chord.clone().filter(|_| command.native);
         if let (MenuTrigger::Accelerator, Some(chord)) = (trigger, chord) {
             let key = KeyEvent {
                 key: replay_key(&chord),
                 modifiers: chord.mods,
                 repeat: false,
             };
-            self.menu_replay = Some(item);
-            let mut outcome = self.event(state, &InputEvent::Key(key.clone()));
-            let up = self.event(state, &InputEvent::KeyUp(key));
+            let replay = MenuReplay::enter(self, item);
+            let root = &mut *replay.0;
+            let mut outcome = root.event(state, &InputEvent::Key(key.clone()));
+            let up = root.event(state, &InputEvent::KeyUp(key));
             outcome.needs_redraw |= up.needs_redraw;
-            self.menu_replay = None;
             return outcome;
         }
         let _modifiers = ModifiersPass::enter(self.modifiers);

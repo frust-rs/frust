@@ -32,16 +32,29 @@ pub(crate) fn menu_commands(
         .collect()
 }
 
-/// The fired menu item ids still owed to the `menu_events()` signal, oldest first.
+/// How many fired ids [`MenuSignalQueue`] holds; a held non-native chord queues one per
+/// auto-repeat while the queue drains one per frame.
+const MENU_SIGNAL_CAPACITY: usize = 64;
+
+/// The fired menu item ids still owed to the `menu_events()` signal, oldest first, at most
+/// [`MENU_SIGNAL_CAPACITY`].
 #[derive(Debug, Default)]
 pub(crate) struct MenuSignalQueue {
     pending: VecDeque<Rc<str>>,
 }
 
 impl MenuSignalQueue {
-    /// Queue `ids` behind whatever is already waiting, in order.
+    /// Queue `ids` behind whatever is already waiting, in order, then drop the oldest past the
+    /// capacity, logging once per call that dropped any.
     pub(crate) fn push_all(&mut self, ids: Vec<Rc<str>>) {
         self.pending.extend(ids);
+        let excess = self.pending.len().saturating_sub(MENU_SIGNAL_CAPACITY);
+        if excess > 0 {
+            self.pending.drain(..excess);
+            log::warn!(
+                "frust-shell-desktop: menu signal queue full; dropped the {excess} oldest item id(s)"
+            );
+        }
     }
 
     /// The oldest waiting id, removed from the queue.
@@ -110,5 +123,23 @@ mod tests {
         assert_eq!(queue.pop_one().as_deref(), Some("open"));
         assert_eq!(queue.pop_one(), None);
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn the_signal_queue_drops_the_oldest_past_its_cap() {
+        let mut queue = MenuSignalQueue::default();
+        let ids = |range: std::ops::Range<usize>| -> Vec<Rc<str>> {
+            range.map(|i| Rc::from(i.to_string())).collect()
+        };
+        queue.push_all(ids(0..MENU_SIGNAL_CAPACITY));
+        queue.push_all(ids(MENU_SIGNAL_CAPACITY..MENU_SIGNAL_CAPACITY + 3));
+        let drained: Vec<String> = std::iter::from_fn(|| queue.pop_one()).collect();
+        assert_eq!(drained.len(), MENU_SIGNAL_CAPACITY);
+        assert_eq!(drained[0], "3", "the three oldest went");
+        let newest = (MENU_SIGNAL_CAPACITY + 2).to_string();
+        assert_eq!(drained.last(), Some(&newest), "the newest stayed");
+
+        queue.push_all(ids(0..MENU_SIGNAL_CAPACITY * 2));
+        assert_eq!(queue.pop_one(), Some(MENU_SIGNAL_CAPACITY.to_string()));
     }
 }

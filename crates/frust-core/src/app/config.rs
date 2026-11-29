@@ -23,8 +23,8 @@ pub enum FocusRingPolicy {
 
 /// Choose when the focused widget draws a ring, for every root on this thread, from setup or any
 /// UI-thread handler (see [`RenderRoot::set_focus_ring_policy`]). Each root applies it at the top
-/// of its next rebuild or paint and a repaint is requested. UI-thread only: called from another
-/// thread it affects nothing.
+/// of its next event, menu activation, rebuild or paint, and a repaint is requested. UI-thread
+/// only: called from another thread it affects nothing.
 pub fn set_app_focus_ring_policy(policy: FocusRingPolicy) {
     if bump_app_options(|o| o.1 = Some(policy)) {
         crate::repaint::request_repaint();

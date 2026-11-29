@@ -758,6 +758,19 @@ fn tab_traversal_off_leaves_tab_unhandled() {
 }
 
 #[test]
+fn an_app_tab_traversal_change_applies_to_the_next_event_without_a_frame() {
+    let mut h = Harness::new(pair);
+    assert!(h.tab().handled);
+    assert_eq!(h.focused(), Some("a"));
+    crate::set_app_tab_traversal(false);
+    let outcome = h.root.event(&mut (), &tab_key(false));
+    assert!(!outcome.handled, "no rebuild or paint ran in between");
+    assert!(!h.root.tab_traversal());
+    h.frame();
+    assert_eq!(h.focused(), Some("a"), "focus did not move");
+}
+
+#[test]
 fn a_root_never_given_an_app_policy_keeps_its_own_setting() {
     let mut h = Harness::new(pair);
     h.root.set_focus_ring_policy(FocusRingPolicy::Never);

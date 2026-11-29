@@ -14,6 +14,7 @@ struct Slot {
     menu: Option<&'static str>,
     answers: bool,
     eats_keys: bool,
+    panics: bool,
 }
 
 impl Slot {
@@ -25,6 +26,7 @@ impl Slot {
             menu: None,
             answers: true,
             eats_keys: false,
+            panics: false,
         }
     }
 
@@ -101,6 +103,7 @@ impl crate::widget::Widget for Leaf {
         let (seen, handled) = match event {
             InputEvent::Key(key) => (Seen::Key(key.key.clone()), slot.eats_keys),
             InputEvent::KeyUp(key) => (Seen::Up(key.key.clone()), false),
+            InputEvent::Shortcut(id) if *id == slot.id && slot.panics => panic!("{}", slot.name),
             InputEvent::Shortcut(id) if *id == slot.id => (Seen::Fired, slot.answers),
             InputEvent::Pointer(p) if p.phase == PointerPhase::Down => {
                 ctx.request_focus();
@@ -449,6 +452,48 @@ fn an_accelerator_activation_replays_the_chord_through_the_focus_path_first() {
 }
 
 #[test]
+fn an_accelerator_activation_of_a_non_native_item_fires_directly() {
+    let mut menu = Menu::new(
+        vec![
+            Slot::new("field").eats_keys(),
+            Slot::new("handler").handles("copy"),
+        ],
+        vec![Child::Leaf("field"), Child::Leaf("handler")],
+        vec![command("copy", Some("Ctrl+C"), false)],
+    );
+    menu.focus_row(0);
+    let outcome = menu.activate("copy", MenuTrigger::Accelerator);
+    assert!(outcome.handled && outcome.needs_redraw);
+    assert_eq!(
+        menu.log(),
+        [("handler", Seen::Fired)],
+        "the host never took the key, so none is replayed to the field"
+    );
+    assert_eq!(menu.activations(), ["copy"]);
+    assert!(menu.root.held_keys().is_empty());
+}
+
+#[test]
+fn a_replay_whose_handler_panics_still_clears_the_replay_marker() {
+    let mut menu = Menu::new(
+        vec![Slot::new("field"), Slot::new("handler").handles("copy")],
+        vec![Child::Leaf("field"), Child::Leaf("handler")],
+        vec![command("copy", Some("Ctrl+C"), true)],
+    );
+    edit(&menu.shared, "handler", |s| s.panics = true);
+    let replay = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        menu.activate("copy", MenuTrigger::Accelerator)
+    }));
+    assert!(replay.is_err(), "the handler panicked mid-replay");
+    menu.clear();
+    assert_eq!(menu.press("Ctrl+C"), EventOutcome::default());
+    assert!(
+        menu.log().is_empty(),
+        "the native chord's key is dropped again"
+    );
+}
+
+#[test]
 fn an_accelerator_replay_leaves_no_key_held() {
     let mut menu = Menu::new(
         vec![Slot::new("field"), Slot::new("handler").handles("copy")],
@@ -465,6 +510,12 @@ fn an_accelerator_replay_leaves_no_key_held() {
             ("field", Seen::Key(character("c"))),
             ("field", Seen::Up(character("c")))
         ]
+    );
+    menu.clear();
+    assert_eq!(
+        menu.press("Ctrl+C"),
+        EventOutcome::default(),
+        "the replay marker is gone: the raw native key is dropped again"
     );
 }
 
@@ -626,4 +677,38 @@ fn a_handler_that_stops_declaring_stops_answering_after_the_next_paint() {
     assert!(menu.activate("save", MenuTrigger::Pointer).handled);
     assert!(menu.fired().is_empty(), "the next paint dropped it");
     assert_eq!(menu.activations(), ["save"]);
+}
+
+#[test]
+fn set_menu_commands_keeps_table_order_for_a_duplicate_chord() {
+    let mut menu = Menu::new(
+        vec![
+            Slot::new("first").handles("save"),
+            Slot::new("second").handles("save_as"),
+        ],
+        vec![Child::Leaf("first"), Child::Leaf("second")],
+        vec![
+            command("save", Some("Ctrl+S"), false),
+            command("save_as", Some("Ctrl+S"), false),
+        ],
+    );
+    assert!(menu.press("Ctrl+S").handled);
+    assert_eq!(
+        menu.fired(),
+        ["first"],
+        "the first enabled item in the table"
+    );
+    assert_eq!(menu.activations(), ["save"]);
+    let up = InputEvent::KeyUp(Menu::key("Ctrl+S", false));
+    menu.root.event(&mut (), &up);
+
+    menu.root.set_menu_commands(vec![
+        command("save_as", Some("Ctrl+S"), false),
+        command("save", Some("Ctrl+S"), false),
+    ]);
+    menu.frame();
+    menu.clear();
+    assert!(menu.press("Ctrl+S").handled);
+    assert_eq!(menu.fired(), ["second"], "the reordered table's first");
+    assert_eq!(menu.activations(), ["save_as"]);
 }
