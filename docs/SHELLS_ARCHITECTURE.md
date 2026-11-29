@@ -483,29 +483,29 @@ hidden slot) are in [LIMITATIONS.md](LIMITATIONS.md) § `apple-overlay-limits`.
   `preferredWindowingControlStyle(for:)` and `windowScene.sizeRestrictions`; it stores the surface as `frustViewController` and roots the
   window at `makeWindowRootViewController(hosting:)` (default: that controller; a plugin may re-root).
 - **Android edge-to-edge:** `FrustActivity`, not the manifest theme, owns edge-to-edge — `onCreate` calls androidx
-  `enableEdgeToEdge` with transparent `SystemBarStyle`s, then on API < 35 adds `FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS` and
-  (API 29+) clears the bar contrast scrim, so transparent bars and real insets arrive regardless of the manifest
-  theme; API 35+ enforces it platform-side. A legacy theme (missing `windowDrawsSystemBarBackgrounds`) keeps working
-  but logs one warning naming the migration recipe ([SHELLS_DEVELOPMENT.md](SHELLS_DEVELOPMENT.md)).
-- **Theme and brightness** reach widgets through `RenderRoot::set_theme` and app code through a
-  re-provide under the root owner; on desktop a third path fires the per-OS brightness hook, gated on
-  the resolved brightness actually moving so an override swapping one dark theme for another fires
-  nothing. Android also reads the resolved brightness back over JNI after every appearance change and on
-  any frame whose `nativeFrameSync` word reports a flip, so a Rust-forced theme reaches the status bar.
+  `enableEdgeToEdge` with transparent `SystemBarStyle`s, then on API < 35 adds `FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS` and (API 29+)
+  clears the bar contrast scrim, so transparent bars and real insets arrive whatever the manifest theme; API 35+ enforces it.
+  A legacy theme (no `windowDrawsSystemBarBackgrounds`) works but logs one warning naming the migration ([SHELLS_DEVELOPMENT.md](SHELLS_DEVELOPMENT.md)).
+- **Theme and brightness** reach widgets through `RenderRoot::set_theme` and app code through a re-provide under the root
+  owner; on desktop a third path fires the per-OS brightness hook only when the resolved brightness moves (one dark theme
+  swapped for another fires nothing). Android also reads the resolved brightness back over JNI after every appearance change
+  and on any frame whose `nativeFrameSync` word reports a flip, so a Rust-forced theme reaches the status bar.
 - **Accessibility:** semantics `bounds` are logical, accesskit wants physical: all three shells push one assembly
   (`build_tree_update` / `tree_update_from_parts`) whose root carries `Affine::scale(sanitize_scale(scale))` (none at 1.0) —
-  window scale factor on desktop, display scale on iOS, the frame's density on Android.
+  window scale factor on desktop, display scale on iOS, the frame's density on Android. Each queues a platform `ActionRequest`
+  whole and drains the queue into `AppTree::perform_accessibility_action(target, action, data)` with no rebuild between requests.
+  On macOS only, the desktop shell clears the string value of a node with Increment or Decrement and a numeric value: published
+  as `AXValue`, that string leaves VoiceOver sending no decrement, so VoiceOver speaks such a control as a percent of its range.
 - **Reduced motion** has its own sensor: Android watches the animator duration scale (`ContentObserver` plus an
   `onResume` re-read), iOS the UIKit notification plus an activation re-read, desktop nothing. Delivery bypasses the
   theme-override path (which would latch an override and pin brightness): each shell edits the motion field directly
   and marks appearance dirty so the gate cannot skip the tick.
-- **OS text scale** follows that shape. Android pushes the effective scale at body size (16sp through
-  `displayMetrics` / 16dp, so Android 14+ nonlinear curves count) after `nativeInit`, in `onResume` and
-  `onConfigurationChanged` (`fontScale` in `android:configChanges` keeps the activity). iOS pushes the
-  `UIFontMetrics` body ratio (`scaledValue(for: 17)/17`) at the surface seed, on `appDidBecomeActive`
-  and `UIContentSizeCategory.didChangeNotification`. Desktop and web report none (1.0). Both mobile
-  shells compose `Theme::with_text_scale` over `Theme::authored_type_scale`, dedupe on their stored,
-  clamped `os_text_scale`, and re-apply it on every whole-theme install beside the reduce-motion floor.
+- **OS text scale** follows that shape. Android pushes the effective scale at body size (16sp through `displayMetrics` /
+  16dp, so Android 14+ nonlinear curves count) after `nativeInit`, in `onResume` and `onConfigurationChanged` (`fontScale` in
+  `android:configChanges` keeps the activity). iOS pushes the `UIFontMetrics` body ratio (`scaledValue(for: 17)/17`) at the
+  surface seed, on `appDidBecomeActive` and `UIContentSizeCategory.didChangeNotification`. Desktop and web report none (1.0).
+  Both mobile shells compose `Theme::with_text_scale` over `Theme::authored_type_scale`, dedupe on their stored, clamped
+  `os_text_scale`, and re-apply it on every whole-theme install beside the reduce-motion floor.
 - **IME content type:** each focused widget publishes a content type (Normal/Password/ NoSuggestions/Terminal) and
   each shell destructures the editing state into its platform's payload — Android into `EditorInfo` input-type and IME
   flags (restarting the connection when the type changes on a steady-focused field), iOS into the `UITextInputTraits`

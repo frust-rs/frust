@@ -50,7 +50,7 @@ use anyhow::Result;
 use frust_core::FrameTime;
 use frust_core::RenderRoot;
 use frust_core::SemanticsUpdate;
-use frust_core::accesskit::TreeUpdate;
+use frust_core::accesskit::{Action, Node, TreeUpdate};
 use frust_core::event::{
     CursorIcon, EditCommand, EventOutcome, FileDropEvent, FileDropPhase, ImeContentType, ImeEvent,
     InputEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton, PointerEvent, PointerPhase,
@@ -2927,16 +2927,18 @@ where
                 adapter.update_if_active(|| build_tree_update(&update, scale));
             }
             AccessibilityWindowEvent::ActionRequested(request) => {
-                // Same reactive-owner wrap as `dispatch`: the action is routed
-                // through synthesized pointer events, so it lands in the very
-                // same `Widget::event` handlers a real click would and needs the
-                // ambient `Owner` just as much (see [`event_under_owner`]).
+                // Same reactive-owner wrap as `dispatch`: a click or focus lands
+                // as synthesized pointer events and any other action as a
+                // semantics event, always in the same `Widget::event` handlers
+                // real input reaches, which need the ambient `Owner` just as
+                // much (see [`event_under_owner`]).
                 let runtime = self.runtime;
                 let outcome = runtime.with_owner(|| {
-                    self.root.perform_accessibility_action(
+                    self.root.perform_accessibility_action_with_data(
                         &mut self.state,
                         request.target_node,
                         request.action,
+                        request.data,
                     )
                 });
                 if outcome.needs_redraw
@@ -3030,7 +3032,31 @@ fn queue_menu_activations<State: 'static, V: View<State>>(
 /// which is always finite and strictly positive — the shared helper's
 /// sanitised-scale contract.
 fn build_tree_update(update: &SemanticsUpdate, scale: f64) -> TreeUpdate {
-    frust_shell_common::build_tree_update(update, scale)
+    let mut tree_update = frust_shell_common::build_tree_update(update, scale);
+    strip_adjustable_string_values(&mut tree_update, cfg!(target_os = "macos"));
+    tree_update
+}
+
+/// Whether `node` is an adjustable control with a numeric value.
+///
+/// The macOS adapter publishes a string value as `AXValue` in place of the
+/// number; VoiceOver then sends no decrement and a stray set-value. Dropping
+/// the string for such nodes keeps the number as `AXValue`.
+fn is_adjustable_with_number(node: &Node) -> bool {
+    (node.supports_action(Action::Increment) || node.supports_action(Action::Decrement))
+        && node.numeric_value().is_some()
+}
+
+/// Clear the string value of every adjustable numeric node when `on_macos`.
+fn strip_adjustable_string_values(tree_update: &mut TreeUpdate, on_macos: bool) {
+    if !on_macos {
+        return;
+    }
+    for (_, node) in &mut tree_update.nodes {
+        if is_adjustable_with_number(node) {
+            node.clear_value();
+        }
+    }
 }
 
 /// The devtools UI-thread view of this shell (see
@@ -4442,13 +4468,14 @@ mod tests {
         map_gesture_phase, map_key_event, map_key_release, map_modifiers, map_mouse_button,
         map_named_key, map_scroll_delta, map_wheel_scale_delta, mouse_button_should_dispatch,
         parse_window_maximized, paste_answer_dispatch, paste_input_event, physical_to_logical,
-        push_modifiers, resolved_window_knob, theme_after_override_poll, wheel_zoom_chord_held,
-        window_attributes, winit_cursor_for,
+        push_modifiers, resolved_window_knob, strip_adjustable_string_values,
+        theme_after_override_poll, wheel_zoom_chord_held, window_attributes, winit_cursor_for,
     };
     use crate::config::Decorations;
     use frust_core::SemanticsUpdate;
     use frust_core::accesskit::{
-        Affine as AccessKitAffine, Node, NodeId, Rect as AccessKitRect, Role, TreeId, TreeInfo,
+        Action, Affine as AccessKitAffine, Node, NodeId, Rect as AccessKitRect, Role, TreeId,
+        TreeInfo, TreeUpdate,
     };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -6005,6 +6032,83 @@ mod tests {
         // SemanticsUpdate::focus_id() defaults to root — accesskit's `focus`
         // field is non-optional and must always name some target.
         assert_eq!(tree_update.focus, root_id);
+    }
+
+    // --- build_tree_update: adjustable string value on macOS ---
+
+    fn slider_node() -> Node {
+        let mut node = Node::new(Role::Slider);
+        node.set_label("Exposure");
+        node.set_value("+0.35 EV");
+        node.set_numeric_value(0.35);
+        node.set_min_numeric_value(-2.0);
+        node.set_max_numeric_value(2.0);
+        node.set_numeric_value_step(0.05);
+        node.add_action(Action::Increment);
+        node.add_action(Action::Decrement);
+        node
+    }
+
+    fn one_node_update(node: Node) -> TreeUpdate {
+        let id = NodeId(1);
+        build_tree_update(
+            &SemanticsUpdate {
+                nodes: vec![(id, node)],
+                root: id,
+                focus: None,
+            },
+            1.0,
+        )
+    }
+
+    #[test]
+    fn an_adjustable_node_with_a_number_loses_its_string_value() {
+        let mut update = one_node_update(slider_node());
+        strip_adjustable_string_values(&mut update, true);
+        let node = &update.nodes[0].1;
+        assert_eq!(node.value(), None);
+        assert_eq!(node.numeric_value(), Some(0.35));
+        assert_eq!(node.min_numeric_value(), Some(-2.0));
+        assert_eq!(node.max_numeric_value(), Some(2.0));
+        assert_eq!(node.numeric_value_step(), Some(0.05));
+        assert_eq!(node.label(), Some("Exposure"));
+        assert!(node.supports_action(Action::Increment));
+        assert!(node.supports_action(Action::Decrement));
+    }
+
+    #[test]
+    fn a_string_only_adjustable_node_keeps_its_string() {
+        let mut node = Node::new(Role::Slider);
+        node.set_value("Medium");
+        node.add_action(Action::Increment);
+        node.add_action(Action::Decrement);
+        let mut update = one_node_update(node);
+        strip_adjustable_string_values(&mut update, true);
+        assert_eq!(update.nodes[0].1.value(), Some("Medium"));
+    }
+
+    #[test]
+    fn a_non_adjustable_node_keeps_its_string() {
+        let mut node = Node::new(Role::ProgressIndicator);
+        node.set_value("40 percent");
+        node.set_numeric_value(0.4);
+        let mut update = one_node_update(node);
+        strip_adjustable_string_values(&mut update, true);
+        assert_eq!(update.nodes[0].1.value(), Some("40 percent"));
+        assert_eq!(update.nodes[0].1.numeric_value(), Some(0.4));
+    }
+
+    #[test]
+    fn the_string_is_stripped_only_under_the_macos_gate() {
+        let mut update = one_node_update(slider_node());
+        strip_adjustable_string_values(&mut update, false);
+        assert_eq!(update.nodes[0].1.value(), Some("+0.35 EV"));
+        // The production call site feeds the host gate.
+        let built = one_node_update(slider_node());
+        assert_eq!(
+            built.nodes[0].1.value().is_none(),
+            cfg!(target_os = "macos")
+        );
     }
 
     // --- build_tree_update: HiDPI root transform ---

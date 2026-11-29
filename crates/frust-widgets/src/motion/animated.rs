@@ -339,9 +339,11 @@ impl<State: 'static> AnimatedOpacityView<State> {
 
 /// The retained widget for an [`AnimatedOpacityView`].
 ///
-/// Keyboard input (`Shortcut`, `Key`, `Ime`, `EditCommand`) reaches the child
-/// and the child is a Tab stop only while the fade is above opacity 0; an
-/// invisible child answers no chord and takes no grant.
+/// Keyboard input (`Shortcut`, `Key`, `Ime`, `EditCommand`) reaches the child,
+/// and the child is a Tab stop, only while the fade is above opacity 0; an
+/// invisible child answers no chord and takes no grant. A routed accessibility
+/// action (`Semantics`) reaches it at any opacity: the child stays in the
+/// semantics tree at 0, so what it advertises there is what it answers.
 pub struct AnimatedOpacityWidget {
     child: ChildPod,
     explicit_timing: Option<Timing>,
@@ -429,7 +431,8 @@ impl Widget for AnimatedOpacityWidget {
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
         // Fully faded out the child still paints but is invisible: it must not
-        // answer a chord or a key (see the type docs).
+        // answer a chord or a key. It still publishes its nodes, so a routed
+        // accessibility action still reaches it (see the type docs).
         if self.anim.value() <= 0.0
             && matches!(
                 event,
@@ -671,6 +674,38 @@ mod tests {
         assert!(fire(0.0).is_empty(), "an invisible child must not answer");
         assert_eq!(fire(1.0), vec![7], "a visible child still answers");
         assert_eq!(fire(0.4), vec![7], "a partly faded child still answers");
+    }
+
+    #[test]
+    fn a_fully_faded_out_child_answers_the_actions_it_publishes() {
+        use frust_core::RenderRoot;
+        use frust_core::accesskit::Action;
+        let step = |target: f64| {
+            let mut logic = move |_: &mut u32| {
+                let dial = crate::semantics(crate::SizedBox::<u32>(Some(20.0), Some(20.0)))
+                    .label("dial")
+                    .on_increment(|n: &mut u32| *n += 1);
+                animated_opacity(target, dial)
+            };
+            let mut root: RenderRoot<u32, AnimatedOpacityView<u32>> = RenderRoot::new();
+            let mut steps = 0u32;
+            root.rebuild(&mut logic, &mut steps);
+            root.layout(Size::new(50.0, 50.0));
+            let update = root.semantics();
+            let (id, _) = update
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some("dial"))
+                .expect("the wrapper is published");
+            root.perform_accessibility_action(&mut steps, *id, Action::Increment);
+            steps
+        };
+        assert_eq!(
+            step(0.0),
+            1,
+            "still published at opacity 0, so still answered"
+        );
+        assert_eq!(step(1.0), 1, "a visible child answers");
     }
 
     #[test]

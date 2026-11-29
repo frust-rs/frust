@@ -372,16 +372,19 @@ pub trait AppTree {
     /// Perform a platform accessibility action delivered by the shell's
     /// `accesskit_*` adapter (an `ActionRequest`), threading the erased `State`
     /// the same way [`AppTree::event`] does (delegates to
-    /// [`RenderRoot::perform_accessibility_action`]).
+    /// [`RenderRoot::perform_accessibility_action_with_data`]).
     ///
     /// `node_id` is the raw accesskit id the adapter reported; `action` is the
-    /// requested [`accesskit::Action`]. Returns the same [`EventOutcome`] as
-    /// [`AppTree::event`] — its `needs_redraw` tells the shell whether to schedule
-    /// a frame. An unknown node or unmodelled action is a benign no-op.
+    /// requested [`accesskit::Action`]; `data` is the request's payload (for
+    /// example the number a `SetValue` carries), forwarded untouched. Returns
+    /// the same [`EventOutcome`] as [`AppTree::event`] — its `needs_redraw`
+    /// tells the shell whether to schedule a frame. An unknown node or
+    /// unmodelled action is a benign no-op.
     fn perform_accessibility_action(
         &mut self,
         node_id: u64,
         action: accesskit::Action,
+        data: Option<accesskit::ActionData>,
     ) -> EventOutcome;
 
     /// The [`PlatformViewFrame`]s the tree published during the most recent
@@ -577,9 +580,14 @@ where
         &mut self,
         node_id: u64,
         action: accesskit::Action,
+        data: Option<accesskit::ActionData>,
     ) -> EventOutcome {
-        self.root
-            .perform_accessibility_action(&mut self.state, accesskit::NodeId(node_id), action)
+        self.root.perform_accessibility_action_with_data(
+            &mut self.state,
+            accesskit::NodeId(node_id),
+            action,
+            data,
+        )
     }
 
     fn platform_view_frames(&self) -> &[PlatformViewFrame] {
@@ -750,6 +758,7 @@ mod tests {
             &mut self,
             _node_id: u64,
             _action: accesskit::Action,
+            _data: Option<accesskit::ActionData>,
         ) -> EventOutcome {
             unimplemented!()
         }
@@ -864,6 +873,84 @@ mod tests {
         app.event(&InputEvent::EditCommand(frust_core::EditCommand::SelectAll));
         assert!(app.take_paste_request());
         assert!(!app.take_paste_request());
+    }
+
+    /// A slider-like leaf: advertises `SetValue` and records the number it carries.
+    struct SliderWidget(std::rc::Rc<std::cell::Cell<f64>>);
+    impl Widget for SliderWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(Size::new(40.0, 20.0))
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+        fn event(
+            &mut self,
+            _ctx: &mut frust_core::EventCtx,
+            event: &InputEvent,
+        ) -> frust_core::EventResult {
+            let InputEvent::Semantics(routed) = event else {
+                return frust_core::EventResult::Ignored;
+            };
+            match (routed.action, routed.numeric_value()) {
+                (accesskit::Action::SetValue, Some(value)) => {
+                    self.0.set(value);
+                    frust_core::EventResult::Handled
+                }
+                _ => frust_core::EventResult::Ignored,
+            }
+        }
+        fn semantics(&self, ctx: &mut frust_core::SemanticsCtx) {
+            ctx.push_node(accesskit::Role::Slider, |n| {
+                n.set_label("volume");
+                n.add_action(accesskit::Action::SetValue);
+            });
+        }
+    }
+
+    struct SliderView(std::rc::Rc<std::cell::Cell<f64>>);
+    impl View<NonDefaultState> for SliderView {
+        type Element = SliderWidget;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> SliderWidget {
+            SliderWidget(self.0.clone())
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _element: &mut SliderWidget,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+
+    #[test]
+    fn erased_app_forwards_action_data() {
+        let value = std::rc::Rc::new(std::cell::Cell::new(0.0));
+        let seen = value.clone();
+        let mut app = new_boxed_app_with(
+            || NonDefaultState { label: "slider" },
+            move |_state: &mut NonDefaultState| SliderView(seen.clone()),
+        );
+        app.rebuild();
+        app.layout(Size::new(100.0, 100.0), &mut () as &mut dyn Any);
+        let update = app.semantics();
+        let node = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("volume"))
+            .map(|(id, _)| id.0)
+            .expect("the slider publishes a node");
+
+        let none = app.perform_accessibility_action(node, accesskit::Action::SetValue, None);
+        assert!(!none.handled, "no payload, nothing to apply");
+        assert_eq!(value.get(), 0.0);
+
+        let outcome = app.perform_accessibility_action(
+            node,
+            accesskit::Action::SetValue,
+            Some(accesskit::ActionData::NumericValue(0.75)),
+        );
+        assert!(outcome.handled);
+        assert_eq!(value.get(), 0.75);
     }
 
     #[test]

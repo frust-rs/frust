@@ -90,6 +90,16 @@
 //! today with none of the machinery. The ring's geometry is pinned by
 //! `core`'s own tests, so it is correct the day focus can reach here.
 //!
+//! # Screen readers step it
+//!
+//! The node advertises `Increment`, `Decrement` and `SetValue` while enabled
+//! (and is marked disabled otherwise). A step is one division on a discrete
+//! slider and a twentieth of the range on a continuous one; every action goes
+//! through the same admission test a drag does (`core::accept_value`), and is
+//! a whole gesture: `on_changed` then `on_change_end`, with no haptic, no value
+//! indicator and no capture. The node's value text is the [`SliderView::label`]
+//! override when the app set one; otherwise the numeric value speaks.
+//!
 //! # Not ported
 //!
 //! `thumbBuilder`/`trackBuilder`/`dotBuilder` (per-instance paint overrides),
@@ -109,8 +119,8 @@ use std::rc::Rc;
 
 use frust::authoring::text::{TextContext, TextLayout, TextStyle};
 use frust::authoring::{
-    BoxConstraints, BuildCtx, ChangeFlags, EventCtx, EventResult, InputEvent, LayoutCtx, PaintCtx,
-    PaintScene, PointerPhase, Role, SemanticsCtx, View, Widget,
+    Action, BoxConstraints, BuildCtx, ChangeFlags, EventCtx, EventResult, InputEvent, LayoutCtx,
+    PaintCtx, PaintScene, PointerPhase, Role, SemanticsAction, SemanticsCtx, View, Widget,
 };
 use frust::{AnimationController, Curve, IconData, IconSource, Theme};
 use kurbo::{Affine, Point, RoundedRect, Shape, Size, Vec2};
@@ -127,7 +137,7 @@ use self::core::{
     ICON_EDGE_INSET, ICON_SIZE_DEFAULT, IconDockInput, PRESS_MORPH_DURATION, PRESSED_HANDLE_WIDTH,
     STOP_INDICATOR_SIZE, STOP_INDICATOR_TRAILING_SPACE, SegmentRole, SliderGeometry, TICK_SIZE,
     TRACK_CORNER_RADIUS, TRACK_HEIGHT, TRACK_ICON_SIZE, TrackMetrics, VALUE_INDICATOR_PAD_X,
-    VALUE_INDICATOR_PAD_Y, VALUE_INDICATOR_RADIUS, ValueSpec,
+    VALUE_INDICATOR_PAD_Y, VALUE_INDICATOR_RADIUS, ValueSpec, accept_value,
 };
 use self::variants::{AxisMap, SliderAxis, WAVE_AMPLITUDE, WaveClock, WaveOverrides};
 
@@ -813,6 +823,9 @@ pub struct SliderWidget {
     /// The wave's repeating phase clock; idle (never stepped) unless wavy.
     wave_clock: WaveClock,
     enabled: bool,
+    /// The app's [`SliderView::label`] override, published as the semantics
+    /// value text; `None` leaves the numeric value to speak for itself.
+    label: Option<String>,
     overrides: Overrides,
     haptic: HapticSignal,
     icon: Option<IconSource>,
@@ -828,6 +841,10 @@ pub struct SliderWidget {
     /// The last value reported this drag — what a change deduplicates against
     /// until `rebuild` confirms one (see the [module docs](self)).
     last_reported: Option<f64>,
+    /// The last value reported since the view last supplied `value`: what an accessibility
+    /// step starts from. Unlike [`Self::last_reported`], every rebuild clears it, so a step
+    /// never builds on a value the app refused.
+    step_baseline: Option<f64>,
     /// `0.0` resting → `1.0` pressed, over 100ms of ease-out: the handle's
     /// width compression (`m3e_slider_thumb.dart:76-85`).
     press_anim: AnimationController,
@@ -866,6 +883,7 @@ impl<State: 'static> View<State> for SliderView<State> {
             amplitude_for_progress: self.amplitude_for_progress.clone(),
             wave_clock: WaveClock::new(),
             enabled: self.enabled,
+            label: self.label.clone(),
             overrides: self.overrides,
             haptic: self.haptic,
             icon: self.icon,
@@ -876,6 +894,7 @@ impl<State: 'static> View<State> for SliderView<State> {
             drag: Drag::default(),
             interaction: InteractionState::new(),
             last_reported: None,
+            step_baseline: None,
             press_anim: AnimationController::new(PRESS_MORPH_DURATION).with_curve(Curve::EaseOut),
             press_target: false,
             dock_anim: AnimationController::new(std::time::Duration::ZERO),
@@ -907,6 +926,9 @@ impl<State: 'static> View<State> for SliderView<State> {
         // value callbacks above. A wavy slider repaints every frame anyway, so
         // an adopted curve is on screen by the next one.
         element.amplitude_for_progress = self.amplitude_for_progress.clone();
+        // Cleared even when the app kept the old value, so a refused step never moves the
+        // accessibility baseline (the drag's own dedup baseline below is left as it was).
+        element.step_baseline = None;
         let mut flags = ChangeFlags::NONE;
 
         // The value indicator's label is shaped at layout time, so anything
@@ -916,6 +938,12 @@ impl<State: 'static> View<State> for SliderView<State> {
         if element.indicator.content != text {
             element.indicator.set_content(&text);
             flags |= ChangeFlags::LAYOUT;
+        }
+        if prev.label != self.label {
+            // The override is also the node's value text, which can change
+            // without the indicator's (a label equal to the formatted value).
+            element.label = self.label.clone();
+            flags |= ChangeFlags::PAINT;
         }
         if prev.value != self.value {
             element.value = self.value;
@@ -1036,6 +1064,7 @@ impl SliderWidget {
                 self.haptics.queue(self.haptic, cadence);
             }
             self.last_reported = Some(value);
+            self.step_baseline = Some(value);
             (self.on_changed)(ctx, value);
         }
         if out.end {
@@ -1047,6 +1076,39 @@ impl SliderWidget {
         self.interaction.set_pressed(self.drag.pressed);
         self.interaction.set_dragged(self.drag.dragging);
         ctx.request_redraw();
+        EventResult::Handled
+    }
+
+    /// Answer an accessibility action on this slider's own node: step by
+    /// [`ValueSpec::semantic_step`] or jump to `SetValue`'s number, both
+    /// through the drag's admission test. The baseline is the last value
+    /// reported since the last rebuild, so two actions before a rebuild both
+    /// count and a step after a rebuild starts from the app's value. An action is a
+    /// whole gesture: `on_changed` then `on_change_end`, and no haptic, value
+    /// indicator or capture (see the [module docs](self)).
+    fn semantics_action(&mut self, ctx: &mut EventCtx, routed: &SemanticsAction) -> EventResult {
+        if !self.enabled || ctx.semantics_slot() != Some(0) {
+            return EventResult::Ignored;
+        }
+        let current = self.step_baseline.unwrap_or(self.value);
+        let raw = match routed.action {
+            Action::Increment => self.spec.semantic_step().map(|step| current + step),
+            Action::Decrement => self.spec.semantic_step().map(|step| current - step),
+            Action::SetValue => routed.numeric_value(),
+            _ => return EventResult::Ignored,
+        };
+        let Some(raw) = raw else {
+            return EventResult::Ignored;
+        };
+        if let Some(value) = accept_value(&self.spec, current, raw) {
+            (self.on_changed)(ctx, value);
+            if let Some(on_change_end) = &mut self.on_change_end {
+                on_change_end(ctx, value);
+            }
+            self.last_reported = Some(value);
+            self.step_baseline = Some(value);
+            ctx.request_redraw();
+        }
         EventResult::Handled
     }
 }
@@ -1214,8 +1276,10 @@ impl Widget for SliderWidget {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-        let InputEvent::Pointer(p) = event else {
-            return EventResult::Ignored;
+        let p = match event {
+            InputEvent::Pointer(p) => p,
+            InputEvent::Semantics(routed) => return self.semantics_action(ctx, routed),
+            _ => return EventResult::Ignored,
         };
         let map = self.axis_map(ctx.size());
         let extent = map.extent();
@@ -1255,6 +1319,19 @@ impl Widget for SliderWidget {
             node.set_numeric_value(self.value);
             node.set_min_numeric_value(self.spec.min);
             node.set_max_numeric_value(self.spec.max);
+            if let Some(step) = self.spec.semantic_step() {
+                node.set_numeric_value_step(step);
+            }
+            if let Some(label) = &self.label {
+                node.set_value(label.as_str());
+            }
+            if self.enabled {
+                node.add_action(Action::Increment);
+                node.add_action(Action::Decrement);
+                node.add_action(Action::SetValue);
+            } else {
+                node.set_disabled();
+            }
         });
     }
 }
@@ -2317,6 +2394,210 @@ mod tests {
         assert_eq!(node.numeric_value(), Some(4.0));
         assert_eq!(node.min_numeric_value(), Some(0.0));
         assert_eq!(node.max_numeric_value(), Some(10.0));
+    }
+
+    // -- accessibility actions ------------------------------------------------
+
+    /// Route `action` to `w` as the pod would for its own node (slot 0).
+    fn act(
+        w: &mut SliderWidget,
+        state: &mut Val,
+        action: Action,
+        data: Option<frust::authoring::ActionData>,
+    ) -> EventResult {
+        let state_any: &mut dyn Any = state;
+        let mut ctx = EventCtx::new(state_any, Point::ZERO, SIZE).with_semantics_slot(0);
+        let routed = InputEvent::Semantics(SemanticsAction {
+            target: frust::authoring::NodeId(1 << 16),
+            action,
+            data,
+        });
+        w.event(&mut ctx, &routed)
+    }
+
+    fn set_to(v: f64) -> Option<frust::authoring::ActionData> {
+        Some(frust::authoring::ActionData::NumericValue(v))
+    }
+
+    /// The single `Role::Slider` node `view` publishes under a real root.
+    fn slider_node(view: SliderView<Val>) -> frust::authoring::Node {
+        let mut root: frust_core::RenderRoot<Val, SliderView<Val>> = frust_core::RenderRoot::new();
+        let mut state = Val::default();
+        let mut tcx = TextContext::new();
+        let mut view = Some(view);
+        root.rebuild(
+            &mut |_: &mut Val| view.take().expect("one build"),
+            &mut state,
+        );
+        root.layout_with_text(Size::new(300.0, 200.0), &mut tcx as &mut dyn Any);
+        root.semantics()
+            .nodes
+            .into_iter()
+            .find(|(_, n)| n.role() == Role::Slider)
+            .expect("a Role::Slider node")
+            .1
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn a_continuous_slider_steps_by_a_twentieth_of_its_range() {
+        let node = slider_node(view(40.0).range(0.0, 100.0));
+        assert_eq!(node.numeric_value_step(), Some(5.0));
+        for action in [Action::Increment, Action::Decrement, Action::SetValue] {
+            assert!(node.supports_action(action), "{action:?} is advertised");
+        }
+
+        let mut w = build(&view(40.0).range(0.0, 100.0));
+        let mut state = Val::default();
+        assert!(matches!(
+            act(&mut w, &mut state, Action::Increment, None),
+            EventResult::Handled
+        ));
+        assert_eq!(state.changes, vec![45.0]);
+
+        let mut w = build(&view(40.0).range(0.0, 100.0));
+        let mut state = Val::default();
+        act(&mut w, &mut state, Action::Decrement, None);
+        assert_eq!(state.changes, vec![35.0]);
+    }
+
+    #[test]
+    fn a_discrete_slider_steps_by_one_division() {
+        let node = slider_node(view(4.0).range(0.0, 10.0).divisions(5));
+        assert_eq!(node.numeric_value_step(), Some(2.0));
+
+        let mut w = build(&view(4.0).range(0.0, 10.0).divisions(5));
+        let mut state = Val::default();
+        act(&mut w, &mut state, Action::Increment, None);
+        assert_eq!(state.changes, vec![6.0]);
+
+        // At the bound a step is accepted but reports nothing.
+        let mut w = build(&view(10.0).range(0.0, 10.0).divisions(5));
+        let mut state = Val::default();
+        assert!(matches!(
+            act(&mut w, &mut state, Action::Increment, None),
+            EventResult::Handled
+        ));
+        assert!(state.changes.is_empty() && state.ends.is_empty());
+    }
+
+    #[test]
+    fn set_value_snaps_to_a_division() {
+        let mut w = build(&view(0.0).range(0.0, 10.0).divisions(10));
+        let mut state = Val::default();
+        act(&mut w, &mut state, Action::SetValue, set_to(3.3));
+        assert_eq!(state.changes, vec![3.0]);
+        act(&mut w, &mut state, Action::SetValue, set_to(42.0));
+        assert_eq!(state.changes, vec![3.0, 10.0], "clamped into the bounds");
+        // No number, no change.
+        assert!(matches!(
+            act(&mut w, &mut state, Action::SetValue, None),
+            EventResult::Ignored
+        ));
+        assert_eq!(state.changes.len(), 2);
+    }
+
+    #[test]
+    fn an_action_fires_change_then_change_end() {
+        #[derive(Default)]
+        struct Log(Vec<&'static str>);
+        let v = slider::<Log, _>(0.5, |s: &mut Log, _| s.0.push("change"))
+            .on_change_end(|s: &mut Log, _| s.0.push("end"));
+        let mut counter = 0u64;
+        let mut w = View::<Log>::build(&v, &mut BuildCtx::new(&mut counter));
+        let mut log = Log::default();
+        let state_any: &mut dyn Any = &mut log;
+        let mut ctx = EventCtx::new(state_any, Point::ZERO, SIZE).with_semantics_slot(0);
+        let routed = InputEvent::Semantics(SemanticsAction {
+            target: frust::authoring::NodeId(1 << 16),
+            action: Action::Increment,
+            data: None,
+        });
+        w.event(&mut ctx, &routed);
+        assert!(ctx.needs_redraw(), "a change requests a redraw");
+        assert!(!w.drag.pressed, "no value-indicator bubble");
+        assert_eq!(log.0, vec!["change", "end"]);
+    }
+
+    #[test]
+    fn two_actions_before_a_rebuild_both_count() {
+        let mut w = build(&view(0.0).range(0.0, 10.0).divisions(10));
+        let mut state = Val::default();
+        act(&mut w, &mut state, Action::Increment, None);
+        act(&mut w, &mut state, Action::Increment, None);
+        assert_eq!(state.changes, vec![1.0, 2.0]);
+        assert_eq!(state.ends, vec![1.0, 2.0]);
+
+        // A continuous one too, off the last report rather than `value`.
+        let mut w = widget(0.0);
+        let mut state = Val::default();
+        act(&mut w, &mut state, Action::Increment, None);
+        act(&mut w, &mut state, Action::Increment, None);
+        assert_eq!(state.changes.len(), 2);
+        assert!(close(state.changes[1], 0.1), "{:?}", state.changes);
+    }
+
+    #[test]
+    fn a_refused_step_does_not_move_the_baseline() {
+        let v = view(4.0).range(0.0, 10.0).divisions(10);
+        let mut w = build(&v);
+        let mut state = Val::default();
+        act(&mut w, &mut state, Action::Increment, None);
+        assert_eq!(state.changes, vec![5.0]);
+
+        // The app kept 4: a rebuild with the unchanged value resets the baseline to it.
+        let mut counter = 0u64;
+        View::<Val>::rebuild(&v, &v, &mut w, &mut BuildCtx::new(&mut counter));
+        act(&mut w, &mut state, Action::Increment, None);
+        assert_eq!(
+            state.changes,
+            vec![5.0, 5.0],
+            "the step starts from 4 again"
+        );
+    }
+
+    #[test]
+    fn a_disabled_slider_is_marked_disabled_and_inert() {
+        let node = slider_node(view(0.5).enabled(false));
+        assert!(node.is_disabled());
+        assert!(!node.supports_action(Action::Increment));
+        assert!(!node.supports_action(Action::SetValue));
+
+        let mut w = build(&view(0.5).enabled(false));
+        let mut state = Val::default();
+        for (action, data) in [
+            (Action::Increment, None),
+            (Action::Decrement, None),
+            (Action::SetValue, set_to(0.9)),
+        ] {
+            assert!(matches!(
+                act(&mut w, &mut state, action, data),
+                EventResult::Ignored
+            ));
+        }
+        assert!(state.changes.is_empty() && state.ends.is_empty());
+
+        // An action addressed to another node of the pod is not this one's.
+        let mut w = widget(0.5);
+        let state_any: &mut dyn Any = &mut state;
+        let mut ctx = EventCtx::new(state_any, Point::ZERO, SIZE);
+        let routed = InputEvent::Semantics(SemanticsAction {
+            target: frust::authoring::NodeId(1 << 16),
+            action: Action::Increment,
+            data: None,
+        });
+        assert!(matches!(w.event(&mut ctx, &routed), EventResult::Ignored));
+    }
+
+    #[test]
+    fn the_label_override_is_the_value_text() {
+        assert_eq!(slider_node(view(0.5)).value(), None, "no override, no text");
+        let node = slider_node(view(0.5).label("Half"));
+        assert_eq!(node.value(), Some("Half"));
+        assert_eq!(node.numeric_value(), Some(0.5), "the number stays");
     }
 
     // -- haptics ------------------------------------------------------------

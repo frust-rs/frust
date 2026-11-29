@@ -213,7 +213,7 @@ pub use selection_toolbar::{
     lock_selection_toolbar_policy, selection_toolbar_builder, selection_toolbar_policy,
     set_selection_toolbar_builder, set_selection_toolbar_policy,
 };
-pub use semantics::{SemanticsCtx, SemanticsUpdate};
+pub use semantics::{SemanticsAction, SemanticsCtx, SemanticsUpdate};
 pub use shortcuts::{
     Chord, ChordParseError, MenuCommand, MenuTrigger, ShortcutDecl, ShortcutHint, ShortcutId,
     ShortcutScope, shortcut_hints,

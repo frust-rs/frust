@@ -1,5 +1,6 @@
 //! A semantics wrapper turns a tappable child into one labelled accessibility element, and an
-//! accessibility click on it reaches the child's tap handler.
+//! accessibility click on it reaches the child's tap handler. Wrapped as a slider, a canvas is
+//! stepped by a screen reader and speaks the value text the app derives from its state.
 //!
 //! Needs the facade's `test-support` feature (`cargo test -p frust-ui --features test-support`);
 //! without it the file compiles to nothing.
@@ -8,10 +9,12 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use frust::accesskit::{Action, Role};
+use frust::authoring::{PaintCtx, PaintScene};
 use frust::testing::{Tester, find};
-use frust::{GestureDetector, SizedBox, semantics};
+use frust::{GestureDetector, SizedBox, canvas, semantics};
 use kurbo::Size;
 
 #[derive(Default)]
@@ -43,4 +46,47 @@ fn clicking_a_button_wrapper_runs_the_childs_tap_handler_once() {
 
     tester.perform_action(find::label(Role::Button, "Open"), Action::Click);
     assert_eq!(seen.get(), 1, "the tap handler runs exactly once");
+}
+
+struct Hue {
+    degrees: u32,
+}
+
+#[test]
+fn a_canvas_wrapped_as_a_slider_steps_and_speaks_its_value() {
+    let mut tester = Tester::new(
+        Hue { degrees: 40 },
+        |hue: &mut Hue| {
+            semantics(
+                canvas(|_: &mut dyn PaintScene, _: Size, _: &PaintCtx| {})
+                    .size(Size::new(200.0, 40.0)),
+            )
+            .label("Hue")
+            .value(format!("{} degrees", hue.degrees))
+            .numeric_value(f64::from(hue.degrees), 0.0, 360.0)
+            .step(10.0)
+            .on_increment(|hue: &mut Hue| hue.degrees = (hue.degrees + 10).min(360))
+            .on_decrement(|hue: &mut Hue| hue.degrees = hue.degrees.saturating_sub(10))
+        },
+        Size::new(400.0, 300.0),
+    );
+    let slider = find::label(Role::Slider, "Hue");
+    assert_eq!(tester.find(&find::value("40 degrees")).len(), 1);
+
+    let outcome = tester.perform_action(&slider, Action::Increment);
+    assert!(outcome.handled && outcome.needs_redraw, "{outcome:?}");
+    assert_eq!(tester.state().degrees, 50);
+    tester.pump(Duration::from_millis(16));
+    assert_eq!(
+        tester.find(&find::value("50 degrees")).len(),
+        1,
+        "the spoken value follows the state: {:?}",
+        tester.texts()
+    );
+
+    tester.perform_action(&slider, Action::Decrement);
+    tester.perform_action(&slider, Action::Decrement);
+    tester.pump(Duration::from_millis(16));
+    assert_eq!(tester.state().degrees, 30);
+    assert_eq!(tester.find(&find::value("30 degrees")).len(), 1);
 }

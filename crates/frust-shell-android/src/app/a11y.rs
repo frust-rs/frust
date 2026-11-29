@@ -8,9 +8,7 @@ use std::sync::{Arc, Mutex};
 use accesskit_android::InjectingAdapter;
 use accesskit_android::jni as ak_jni;
 use frust_core::SemanticsUpdate;
-use frust_core::accesskit::{
-    Action, ActionHandler, ActionRequest, ActivationHandler, NodeId, TreeUpdate,
-};
+use frust_core::accesskit::{ActionHandler, ActionRequest, ActivationHandler, TreeUpdate};
 use frust_shell_common::{sanitize_scale, tree_update_from_parts};
 
 use super::AndroidAppHandle;
@@ -48,7 +46,7 @@ pub(super) struct AndroidA11y {
     /// Actions requested by assistive tech: pushed by the adapter's
     /// `ActionHandler` ([`ForgeActionHandler::do_action`]) and drained by the
     /// frame loop ([`AndroidAppHandle::apply_pending_accessibility_actions`]).
-    pending_actions: Arc<Mutex<VecDeque<(NodeId, Action)>>>,
+    pending_actions: Arc<Mutex<VecDeque<ActionRequest>>>,
     /// The latest full accessibility tree, published by the frame loop and read
     /// by the adapter's `ActivationHandler`
     /// ([`ForgeActivationHandler::request_initial_tree`]) the moment a screen
@@ -78,7 +76,7 @@ impl AndroidA11y {
     /// `dev.accesskit.android.Delegate` class); the caller's `guard` wrapper
     /// catches it, leaving the handle with no a11y rather than failing.
     fn new(env: &mut ak_jni::JNIEnv, host: &ak_jni::objects::JObject) -> Self {
-        let pending_actions: Arc<Mutex<VecDeque<(NodeId, Action)>>> =
+        let pending_actions: Arc<Mutex<VecDeque<ActionRequest>>> =
             Arc::new(Mutex::new(VecDeque::new()));
         let tree_snapshot: Arc<Mutex<Option<TreeUpdate>>> = Arc::new(Mutex::new(None));
         let adapter = InjectingAdapter::new(
@@ -122,13 +120,13 @@ impl ActivationHandler for ForgeActivationHandler {
 /// cannot alias the `&mut self` frame pass that drains it. Runs on the Android
 /// UI thread, the same thread as that frame pass.
 struct ForgeActionHandler {
-    pending_actions: Arc<Mutex<VecDeque<(NodeId, Action)>>>,
+    pending_actions: Arc<Mutex<VecDeque<ActionRequest>>>,
 }
 
 impl ActionHandler for ForgeActionHandler {
     fn do_action(&mut self, request: ActionRequest) {
         if let Ok(mut queue) = self.pending_actions.lock() {
-            queue.push_back((request.target_node, request.action));
+            queue.push_back(request);
         }
     }
 }
@@ -186,7 +184,7 @@ impl AndroidAppHandle {
     /// feeds into `FrameInputs::a11y_action_performed` so an assistive-tech
     /// action forces the frame to run (the state it mutated must be reflected).
     pub(super) fn apply_pending_accessibility_actions(&mut self) -> bool {
-        let drained: Vec<(NodeId, Action)> = match self.a11y.as_ref() {
+        let drained: Vec<ActionRequest> = match self.a11y.as_ref() {
             Some(a11y) => match a11y.pending_actions.lock() {
                 Ok(mut queue) => queue.drain(..).collect(),
                 Err(_) => Vec::new(),
@@ -195,12 +193,17 @@ impl AndroidAppHandle {
         };
         let performed = !drained.is_empty();
         let app = &mut self.app;
-        // An accessibility action is routed through synthesized pointer events,
-        // landing in the very same handlers a real tap would — so it needs the
-        // ambient `Owner` just as much (see [`under_root_owner`]).
+        // A click or focus lands as synthesized pointer events and any other
+        // action as a semantics event, in the very same handlers real input
+        // reaches — so it needs the ambient `Owner` just as much (see
+        // [`under_root_owner`]).
         under_root_owner(|| {
-            for (node_id, action) in drained {
-                let _ = app.perform_accessibility_action(node_id.0, action);
+            for request in drained {
+                let _ = app.perform_accessibility_action(
+                    request.target_node.0,
+                    request.action,
+                    request.data,
+                );
             }
         });
         performed
@@ -262,9 +265,15 @@ impl AndroidAppHandle {
 /// type-checked without an explicit `--all-targets`.
 #[cfg(test)]
 mod tests {
-    use super::tree_update_from_semantics;
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    use super::{ForgeActionHandler, tree_update_from_semantics};
     use frust_core::SemanticsUpdate;
-    use frust_core::accesskit::{Affine, Node, NodeId, Rect, Role, TreeId, TreeInfo};
+    use frust_core::accesskit::{
+        Action, ActionData, ActionHandler, ActionRequest, Affine, Node, NodeId, Rect, Role, TreeId,
+        TreeInfo,
+    };
 
     /// A Pixel 5's display density: the scale the root must carry so a logical
     /// rect becomes the physical one `accesskit_android` reports.
@@ -310,5 +319,23 @@ mod tests {
             tree_update.nodes[0].1.transform(),
             Some(&Affine::scale(PIXEL_5_DENSITY))
         );
+    }
+
+    #[test]
+    fn the_action_handler_keeps_request_data() {
+        let pending = Arc::new(Mutex::new(VecDeque::new()));
+        let mut handler = ForgeActionHandler {
+            pending_actions: pending.clone(),
+        };
+        handler.do_action(ActionRequest {
+            action: Action::SetValue,
+            target_tree: TreeId::ROOT,
+            target_node: NodeId(7),
+            data: Some(ActionData::NumericValue(0.75)),
+        });
+        let queued = pending.lock().unwrap().pop_front().expect("queued");
+        assert_eq!(queued.target_node, NodeId(7));
+        assert_eq!(queued.action, Action::SetValue);
+        assert_eq!(queued.data, Some(ActionData::NumericValue(0.75)));
     }
 }

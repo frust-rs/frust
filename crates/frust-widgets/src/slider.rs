@@ -8,9 +8,17 @@
 //! its own source of truth — it fires `on_change` and the next rebuild feeds the
 //! new value back in. Horizontal only for v1.
 //!
-//! A slider is a Tab stop; while focused, a bare Left/Down arrow requests the value `0.05`
-//! lower, Right/Up `0.05` higher, Home `0.0` and End `1.0` (auto-repeat included). A primary
-//! mouse press also takes focus, so the next Tab continues from here; a touch tap never claims it.
+//! A slider is a Tab stop; while focused, a bare Left/Down arrow requests the value one step
+//! (default `0.05`, see [`SliderView::step`]) lower, Right/Up one step higher, Home `0.0` and
+//! End `1.0` (auto-repeat included). A primary mouse press also takes focus, so the next Tab
+//! continues from here; a touch tap never claims it.
+//!
+//! A screen reader sees a slider with an optional [`SliderView::label`] and
+//! [`SliderView::value_text`], and can Increment, Decrement or SetValue it; those actions
+//! need no focus and report through `on_change` like a key does. A step starts from the last
+//! value the slider reported since the view last supplied one, so several steps a shell
+//! drains before the next rebuild each count; that rebuild resets the baseline to the app's
+//! value.
 //!
 //! # Design-language branch
 //!
@@ -39,7 +47,7 @@
 
 use std::rc::Rc;
 
-use frust_core::accesskit::Role;
+use frust_core::accesskit::{Action, Role};
 use frust_core::{
     BoxConstraints, BuildCtx, ChangeFlags, EventCtx, EventResult, InputEvent, Key, KeyEvent,
     LayoutCtx, Modifiers, NamedKey, PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View, Widget,
@@ -51,7 +59,8 @@ use peniko::{Brush, Color, Gradient};
 use crate::authoring::presses;
 use crate::shortcuts::press_claims_focus;
 
-/// How far one arrow key moves a focused slider: twenty steps across the track.
+/// How far one arrow key or accessibility increment moves a slider by default: twenty steps
+/// across the track.
 const KEY_STEP: f64 = 0.05;
 /// Slider control height, in logical px.
 const HEIGHT: f64 = 24.0;
@@ -148,6 +157,40 @@ type OnChange<State> = Rc<dyn Fn(&mut State, f64)>;
 pub struct SliderView<State: 'static> {
     value: f64,
     on_change: OnChange<State>,
+    label: Option<String>,
+    value_text: Option<String>,
+    step: f64,
+}
+
+impl<State: 'static> SliderView<State> {
+    /// The accessible name a screen reader announces for the slider.
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// The spoken value (for example `"+0.35 EV"`). Without it no string value is published,
+    /// so the platform keeps announcing the numeric percentage.
+    pub fn value_text(mut self, text: impl Into<String>) -> Self {
+        self.value_text = Some(text.into());
+        self
+    }
+
+    /// The step for arrow keys and accessibility increments; a non-positive or non-finite
+    /// step falls back to the default `0.05`.
+    pub fn step(mut self, step: f64) -> Self {
+        self.step = sanitize_step(step);
+        self
+    }
+}
+
+/// `step` when it is a positive finite number, else [`KEY_STEP`].
+fn sanitize_step(step: f64) -> f64 {
+    if step.is_finite() && step > 0.0 {
+        step
+    } else {
+        KEY_STEP
+    }
 }
 
 /// Create a slider at `value` (clamped to `0.0..=1.0`) that fires
@@ -159,6 +202,9 @@ pub fn slider<State: 'static, F: Fn(&mut State, f64) + 'static>(
     SliderView {
         value: value.clamp(0.0, 1.0),
         on_change: Rc::new(on_change),
+        label: None,
+        value_text: None,
+        step: KEY_STEP,
     }
 }
 
@@ -174,15 +220,21 @@ pub fn Slider<State: 'static, F: Fn(&mut State, f64) + 'static>(
 /// The retained widget for a [`SliderView`].
 pub struct SliderWidget {
     value: f64,
+    /// The last value this widget reported since the view last supplied `value`: the baseline an
+    /// accessibility step starts from, so steps a shell drains before a rebuild all count.
+    reported: f64,
     /// Armed by a `Down` (alongside `capture_pointer`), cleared on `Up`/`Cancel`.
     /// Gates `Move` so a hover `Move` (no prior press) never fires `on_change`;
     /// a `Down` still jumps to and reports the tapped value regardless.
     captured: bool,
     on_change: crate::authoring::ErasedArgCallback<f64>,
+    label: Option<String>,
+    value_text: Option<String>,
+    step: f64,
 }
 
 /// The value a bare navigation `key` asks for from `value`, or `None` for any other key.
-fn value_from_key(key: &KeyEvent, value: f64) -> Option<f64> {
+fn value_from_key(key: &KeyEvent, value: f64, step: f64) -> Option<f64> {
     if key.modifiers != Modifiers::default() {
         return None;
     }
@@ -190,8 +242,8 @@ fn value_from_key(key: &KeyEvent, value: f64) -> Option<f64> {
         return None;
     };
     let next = match named {
-        NamedKey::ArrowLeft | NamedKey::ArrowDown => value - KEY_STEP,
-        NamedKey::ArrowRight | NamedKey::ArrowUp => value + KEY_STEP,
+        NamedKey::ArrowLeft | NamedKey::ArrowDown => value - step,
+        NamedKey::ArrowRight | NamedKey::ArrowUp => value + step,
         NamedKey::Home => 0.0,
         NamedKey::End => 1.0,
         _ => return None,
@@ -214,8 +266,12 @@ impl<State: 'static> View<State> for SliderView<State> {
     fn build(&self, _ctx: &mut BuildCtx<'_>) -> SliderWidget {
         SliderWidget {
             value: self.value,
+            reported: self.value,
             captured: false,
             on_change: crate::authoring::erase_callback_arg(&self.on_change),
+            label: self.label.clone(),
+            value_text: self.value_text.clone(),
+            step: self.step,
         }
     }
 
@@ -226,12 +282,31 @@ impl<State: 'static> View<State> for SliderView<State> {
         _ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
         element.on_change = crate::authoring::erase_callback_arg(&self.on_change);
+        let mut flags = ChangeFlags::NONE;
+        // Reset even when the app kept the old value, so a refused step never moves the baseline.
+        element.reported = self.value;
         if prev.value != self.value {
             element.value = self.value;
-            ChangeFlags::PAINT
-        } else {
-            ChangeFlags::NONE
+            flags = ChangeFlags::PAINT;
         }
+        if element.label != self.label
+            || element.value_text != self.value_text
+            || element.step != self.step
+        {
+            element.label = self.label.clone();
+            element.value_text = self.value_text.clone();
+            element.step = self.step;
+            flags = ChangeFlags::PAINT;
+        }
+        flags
+    }
+}
+
+impl SliderWidget {
+    /// Fire `on_change` with `value` and remember it as the accessibility step baseline.
+    fn report(&mut self, ctx: &mut EventCtx, value: f64) {
+        self.reported = value;
+        (self.on_change)(ctx, value);
     }
 }
 
@@ -311,13 +386,34 @@ impl Widget for SliderWidget {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if let InputEvent::Semantics(action) = event {
+            if ctx.semantics_slot() != Some(0) {
+                return EventResult::Ignored;
+            }
+            let next = match action.action {
+                Action::Increment => self.reported + self.step,
+                Action::Decrement => self.reported - self.step,
+                Action::SetValue => match action.numeric_value() {
+                    Some(v) => v,
+                    None => return EventResult::Ignored,
+                },
+                _ => return EventResult::Ignored,
+            }
+            .clamp(0.0, 1.0);
+            if next != self.reported {
+                self.report(ctx, next);
+                ctx.request_redraw();
+            }
+            return EventResult::Handled;
+        }
         if let InputEvent::Key(key) = event {
-            let Some(v) = value_from_key(key, self.value).filter(|_| ctx.has_focus()) else {
+            let Some(v) = value_from_key(key, self.value, self.step).filter(|_| ctx.has_focus())
+            else {
                 return EventResult::Ignored;
             };
             // An arrow at either end is still answered, so it never scrolls an ancestor.
             if v != self.value {
-                (self.on_change)(ctx, v);
+                self.report(ctx, v);
                 ctx.request_redraw();
             }
             return EventResult::Handled;
@@ -336,7 +432,7 @@ impl Widget for SliderWidget {
                 self.captured = true;
                 ctx.capture_pointer();
                 let v = value_from_x(p.position.x, ctx.size().width);
-                (self.on_change)(ctx, v);
+                self.report(ctx, v);
                 ctx.request_redraw();
                 EventResult::Handled
             }
@@ -346,7 +442,7 @@ impl Widget for SliderWidget {
                     return EventResult::Ignored;
                 }
                 let v = value_from_x(p.position.x, ctx.size().width);
-                (self.on_change)(ctx, v);
+                self.report(ctx, v);
                 ctx.request_redraw();
                 EventResult::Handled
             }
@@ -367,6 +463,17 @@ impl Widget for SliderWidget {
             node.set_numeric_value(self.value);
             node.set_min_numeric_value(0.0);
             node.set_max_numeric_value(1.0);
+            node.set_numeric_value_step(self.step);
+            if let Some(label) = &self.label {
+                node.set_label(label.as_str());
+            }
+            // A string value would make Android drop the percent range and set-level action.
+            if let Some(text) = &self.value_text {
+                node.set_value(text.as_str());
+            }
+            node.add_action(Action::Increment);
+            node.add_action(Action::Decrement);
+            node.add_action(Action::SetValue);
         });
         if ctx.has_focus() {
             ctx.set_focused(id);
@@ -414,6 +521,251 @@ mod tests {
             position: Point::new(x, 12.0),
             button: frust_core::PointerButton::Secondary,
         })
+    }
+
+    fn action(action: Action, data: Option<frust_core::accesskit::ActionData>) -> InputEvent {
+        InputEvent::Semantics(frust_core::SemanticsAction {
+            target: frust_core::accesskit::NodeId(0),
+            action,
+            data,
+        })
+    }
+
+    /// Dispatch a routed action to slot `slot`; returns the result and whether a redraw was asked.
+    fn act(
+        w: &mut SliderWidget,
+        state: &mut Val,
+        slot: Option<u16>,
+        event: &InputEvent,
+    ) -> (EventResult, bool) {
+        let state_any: &mut dyn Any = state;
+        let mut ctx = EventCtx::new(state_any, Point::ZERO, Size::new(200.0, HEIGHT));
+        if let Some(slot) = slot {
+            ctx = ctx.with_semantics_slot(slot);
+        }
+        let r = w.event(&mut ctx, event);
+        (r, ctx.needs_redraw())
+    }
+
+    fn published(view: SliderView<Val>) -> frust_core::accesskit::Node {
+        let mut view = Some(view);
+        let mut logic = move |_: &mut Val| view.take().expect("one rebuild");
+        let mut root: frust_core::RenderRoot<Val, SliderView<Val>> = frust_core::RenderRoot::new();
+        let mut state = Val::default();
+        root.rebuild(&mut logic, &mut state);
+        root.layout(Size::new(200.0, 100.0));
+        root.semantics()
+            .nodes
+            .into_iter()
+            .map(|(_, n)| n)
+            .find(|n| n.role() == Role::Slider)
+            .expect("slider node")
+    }
+
+    fn view(value: f64) -> SliderView<Val> {
+        slider::<Val, _>(value, |s: &mut Val, v: f64| {
+            s.value = v;
+            s.changes += 1;
+        })
+    }
+
+    #[test]
+    fn semantics_advertises_step_and_the_three_actions() {
+        let node = published(view(0.4));
+        assert_eq!(node.numeric_value(), Some(0.4));
+        assert_eq!(node.min_numeric_value(), Some(0.0));
+        assert_eq!(node.max_numeric_value(), Some(1.0));
+        assert_eq!(node.numeric_value_step(), Some(KEY_STEP));
+        for a in [Action::Increment, Action::Decrement, Action::SetValue] {
+            assert!(node.supports_action(a), "{a:?}");
+        }
+    }
+
+    #[test]
+    fn increment_and_decrement_move_by_the_step_and_clamp() {
+        let mut w = widget(0.5);
+        let mut state = Val::default();
+        let (r, redraw) = act(
+            &mut w,
+            &mut state,
+            Some(0),
+            &action(Action::Increment, None),
+        );
+        assert!(matches!(r, EventResult::Handled) && redraw);
+        assert!((state.value - 0.55).abs() < 1e-9);
+        let (_, _) = act(
+            &mut w,
+            &mut state,
+            Some(0),
+            &action(Action::Decrement, None),
+        );
+        // Steps from the value it last reported, not the stale `0.5` no rebuild replaced.
+        assert!((state.value - 0.5).abs() < 1e-9);
+
+        let mut top = widget(1.0);
+        let mut state = Val::default();
+        let (r, redraw) = act(
+            &mut top,
+            &mut state,
+            Some(0),
+            &action(Action::Increment, None),
+        );
+        assert!(matches!(r, EventResult::Handled));
+        assert!(!redraw && state.changes == 0, "no change at the end stop");
+        let mut bottom = widget(0.02);
+        act(
+            &mut bottom,
+            &mut state,
+            Some(0),
+            &action(Action::Decrement, None),
+        );
+        assert_eq!(state.value, 0.0);
+    }
+
+    #[test]
+    fn two_steps_before_a_rebuild_both_count() {
+        let mut w = widget(0.5);
+        let mut state = Val::default();
+        let mut reports = Vec::new();
+        for _ in 0..2 {
+            act(
+                &mut w,
+                &mut state,
+                Some(0),
+                &action(Action::Increment, None),
+            );
+            reports.push(state.value);
+        }
+        assert!((reports[0] - 0.55).abs() < 1e-9, "{reports:?}");
+        assert!((reports[1] - 0.6).abs() < 1e-9, "{reports:?}");
+
+        // A rebuild that kept the old value (the app refused both) resets the baseline to it.
+        let mut counter = 0u64;
+        View::<Val>::rebuild(
+            &view(0.5),
+            &view(0.5),
+            &mut w,
+            &mut BuildCtx::new(&mut counter),
+        );
+        act(
+            &mut w,
+            &mut state,
+            Some(0),
+            &action(Action::Increment, None),
+        );
+        assert!((state.value - 0.55).abs() < 1e-9, "{}", state.value);
+    }
+
+    #[test]
+    fn set_value_clamps_and_ignores_a_missing_number() {
+        use frust_core::accesskit::ActionData;
+        let mut w = widget(0.5);
+        let mut state = Val::default();
+        act(
+            &mut w,
+            &mut state,
+            Some(0),
+            &action(Action::SetValue, Some(ActionData::NumericValue(7.0))),
+        );
+        assert_eq!(state.value, 1.0);
+        act(
+            &mut w,
+            &mut state,
+            Some(0),
+            &action(Action::SetValue, Some(ActionData::NumericValue(-3.0))),
+        );
+        assert_eq!(state.value, 0.0);
+        let changes = state.changes;
+        for data in [None, Some(ActionData::NumericValue(f64::NAN))] {
+            let (r, _) = act(&mut w, &mut state, Some(0), &action(Action::SetValue, data));
+            assert!(matches!(r, EventResult::Ignored));
+        }
+        assert_eq!(state.changes, changes);
+        let (r, _) = act(&mut w, &mut state, Some(0), &action(Action::Click, None));
+        assert!(matches!(r, EventResult::Ignored));
+        let (r, _) = act(
+            &mut w,
+            &mut state,
+            Some(1),
+            &action(Action::Increment, None),
+        );
+        assert!(
+            matches!(r, EventResult::Ignored),
+            "another slot is not ours"
+        );
+    }
+
+    #[test]
+    fn an_action_needs_no_focus() {
+        let mut w = widget(0.5);
+        let mut state = Val::default();
+        let state_any: &mut dyn Any = &mut state;
+        let mut ctx =
+            EventCtx::new(state_any, Point::ZERO, Size::new(200.0, HEIGHT)).with_semantics_slot(0);
+        assert!(!ctx.has_focus());
+        let r = w.event(&mut ctx, &action(Action::Increment, None));
+        assert!(matches!(r, EventResult::Handled));
+        assert!(!w.captured);
+        assert_eq!(state.changes, 1);
+    }
+
+    #[test]
+    fn a_custom_step_drives_keys_and_actions_alike() {
+        let v = view(0.5).step(0.1);
+        let mut counter = 0u64;
+        let mut w = View::<Val>::build(&v, &mut BuildCtx::new(&mut counter));
+        let mut state = Val::default();
+        act(
+            &mut w,
+            &mut state,
+            Some(0),
+            &action(Action::Increment, None),
+        );
+        assert!((state.value - 0.6).abs() < 1e-9);
+        let right = KeyEvent {
+            key: Key::Named(NamedKey::ArrowRight),
+            modifiers: Modifiers::default(),
+            repeat: false,
+        };
+        assert!((value_from_key(&right, 0.5, w.step).unwrap() - 0.6).abs() < 1e-9);
+        assert_eq!(
+            published(view(0.5).step(0.1)).numeric_value_step(),
+            Some(0.1)
+        );
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(view(0.5).step(bad).step, KEY_STEP);
+        }
+    }
+
+    #[test]
+    fn label_and_value_text_are_published_and_republish_on_change() {
+        let node = published(view(0.5).label("Exposure").value_text("+0.35 EV"));
+        assert_eq!(node.label(), Some("Exposure"));
+        assert_eq!(node.value(), Some("+0.35 EV"));
+
+        let prev = view(0.5).label("Exposure").value_text("+0.35 EV");
+        let mut counter = 0u64;
+        let mut w = View::<Val>::build(&prev, &mut BuildCtx::new(&mut counter));
+        let same = view(0.5).label("Exposure").value_text("+0.35 EV");
+        let flags = View::<Val>::rebuild(&same, &prev, &mut w, &mut BuildCtx::new(&mut counter));
+        assert!(!flags.needs_paint());
+        for next in [
+            view(0.5).label("Gain").value_text("+0.35 EV"),
+            view(0.5).label("Exposure").value_text("+0.40 EV"),
+            view(0.5).label("Exposure").value_text("+0.35 EV").step(0.1),
+        ] {
+            let flags =
+                View::<Val>::rebuild(&next, &prev, &mut w, &mut BuildCtx::new(&mut counter));
+            assert!(flags.needs_paint());
+            w = View::<Val>::build(&prev, &mut BuildCtx::new(&mut counter));
+        }
+    }
+
+    #[test]
+    fn no_value_text_means_no_string_value() {
+        let node = published(view(0.5).label("Exposure"));
+        assert_eq!(node.value(), None);
+        assert_eq!(node.numeric_value(), Some(0.5));
     }
 
     fn dispatch(w: &mut SliderWidget, state: &mut Val, event: &InputEvent) {
@@ -779,19 +1131,19 @@ mod tests {
                 modifiers: shift,
                 repeat: false,
             };
-            assert_eq!(value_from_key(&chorded, 0.5), None);
+            assert_eq!(value_from_key(&chorded, 0.5, KEY_STEP), None);
             let enter = KeyEvent {
                 key: Key::Named(NamedKey::Enter),
                 modifiers: Modifiers::default(),
                 repeat: false,
             };
-            assert_eq!(value_from_key(&enter, 0.5), None);
+            assert_eq!(value_from_key(&enter, 0.5, KEY_STEP), None);
             let left = KeyEvent {
                 key: Key::Named(NamedKey::ArrowLeft),
                 ..enter
             };
             assert_eq!(
-                value_from_key(&left, 0.02),
+                value_from_key(&left, 0.02, KEY_STEP),
                 Some(0.0),
                 "clamped at the start"
             );

@@ -88,7 +88,7 @@ use std::hash::{Hash, Hasher};
 
 pub use align::{Align, AlignView, AlignWidget, Alignment};
 pub use button::{Button, ButtonStyle, ButtonView, ButtonWidget, button};
-pub use canvas::{CanvasView, CanvasWidget, canvas};
+pub use canvas::{CanvasSemantics, CanvasView, CanvasWidget, canvas};
 pub use checkbox::{Checkbox, CheckboxView, CheckboxWidget, checkbox};
 pub use clip::{ClipView, ClipWidget, clip};
 pub use container::{BorderStyle, ContainerView, ContainerWidget, colored_box, container};

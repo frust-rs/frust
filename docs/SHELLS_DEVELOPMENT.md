@@ -132,28 +132,14 @@ is a person-driven check:
   Responsive: in a windowed scene the corner-insets line shows a non-zero TL (TR under RTL) and the
   home bar's brand slot sits clear of the window control; full screen reads zeros.
 
-**Android: run 2026-11-12** on a Pixel 4a (Android 16), `adb`-driven with screenshots read by
-eye, against `examples/playground` built from `0f55c1af`. Safe-area (portrait and both landscape
-rotations clear the status bar and cutout; the tab bar sits above the gesture bar), back (Tabs page
-at depth 3 pops 3 → 2 → 1, then leaves to the launcher), density refresh (`wm density 330` rescales
-in the same process) and bar region pass. Keyboard is partial: it shows on focus, soft-key typing
-inserts at the caret and the layout returns on dismiss; **not checked:** content shifting clear of
-the keyboard, since no playground page had a text field near the bottom. Defects seen on this run
-(open): after the keyboard is dismissed with back, a tap on the same still-focused field does not
-reopen it until focus has moved away; `adb shell input text` inserts nothing into a focused field;
-the density change put the playground back on its first page.
-
-**Android: re-run 2026-11-12 on the Forms page** on the same Pixel 4a (Android 16), `adb`-driven
-with screenshots read by eye, against `examples/playground` built from `bc46fc9b`; the keyboard
-state is read from `dumpsys input_method` (`mInputShown`). Keyboard reopen passes (fields A and C:
-tap, back, tap again shows it; a caption tap does not raise it; on the build from `b9f2e896` a
-scroll after back leaves it hidden; the reopen leg also passes on a OnePlus 9, Android 15), and back
-passes (depth 3: the back key pops 3 → 2, the left-edge gesture 2 → 1, back at the root leaves to
-the launcher). **Fail:** keyboard over the bottom field: field D scrolled to the end and tapped, the
-keyboard shows and the tab bar hides, but the page does not scroll and D stays under the keyboard; a
-scroll drag with the keyboard up hides the keyboard instead of revealing D; the layout returns on
-dismiss. Not run: moving focus with Return or Next (the page cannot move focus from app code, so
-Return only counts a press) and typing with a composing keyboard.
+**Android: run 2026-11-12** on a Pixel 4a (Android 16), `adb`-driven with screenshots read by eye, against
+`examples/playground` built from `0f55c1af`, then its Forms page from `bc46fc9b` (keyboard state read from `dumpsys
+input_method`'s `mInputShown`). Pass: safe-area (portrait and both landscape rotations clear the status bar and cutout; the tab
+bar sits above the gesture bar), back (depth 3: the back key pops 3 → 2, the left-edge gesture 2 → 1, back at the root leaves to
+the launcher), density refresh (`wm density 330` rescales in the same process), bar region, and keyboard reopen (tap, back, tap
+again shows it; a caption tap does not raise it; also on a OnePlus 9, Android 15). Open defects: `adb shell input text` inserts
+nothing into a focused field, and the density change put the playground back on its first page. Not run: moving focus with
+Return or Next (the page cannot move focus from app code).
 
 **Android: re-run 2026-11-12 after the keyboard edge and the caret reveal** on the same Pixel 4a
 (Android 16), against `examples/playground` built from `ae10e573`, Forms page; all checks pass:
@@ -309,6 +295,19 @@ mouse and keys. Results read from the page's status block, dumps and screenshots
 | 9 iPhone console | iOS PASS: `frust run -d <iPhone>` printed the app's log lines while it ran |
 | 10 Apple compile checks | PASS: `cargo clippy -p <pkg> --target aarch64-apple-ios-sim -- -D warnings` for frust-core, frust-widgets, frust-ui and frust-photo-library, and `cargo check -p <pkg> --target aarch64-apple-ios` for frust-beui, frust-shadcn and frust-material all exit 0 (Cargo prints unused-dependency warnings only) |
 | 11 Android accessibility | Pixel 5, Android 14, playground A11y page, TalkBack touched by hand. Before: `uiautomator` shows each label in `content-desc` and each value in `text` (button "All, 8" / "Selected", role-less "Volume" / "40 percent"), and TalkBack drops the value: "Filters, Button. Double tap to activate", "All 8, button. Double tap to activate", "Volume". Fixed by the vendored delegate moving a non-editable node's value into its state description (API 30+). After: "80% battery", "filters, button. double tap to activate", "Selected, All, 8, double tap to activate", "40%, Volume"; the value now comes first, "button" was not heard on the "All, 8" node and the merged cell's hint was not heard |
+
+## Adjustable controls screen-reader gate (macOS + Android + iOS)
+
+On `examples/playground`'s A11y page, *Adjustable controls* section (fixtures, captions and gate rows in its README). macOS ran
+on macOS 27.2.1 (Apple M4) with VoiceOver driven by synthetic Control+Option keys and speech read from its caption panel
+(nobody listened to the audio); some steps went through the accessibility API directly.
+
+| Platform | Result |
+|---|---|
+| macOS stepping | PASS after a fix: each number-valued slider steps one unit per VoiceOver command both ways, quick and held repeats all counting, and the Material time-picker hours dial steps while its dialog is open. The first walk failed: the macOS adapter published a value text as `AXValue` in place of the number, and VoiceOver sent no decrement (over 0..1, a stray set-value of 0.05). With the desktop shell's fix ([SHELLS_ARCHITECTURE.md](SHELLS_ARCHITECTURE.md) Accessibility) every text-valued fixture steps one unit per command both ways with no set-value; the Accessibility Inspector check passes |
+| macOS speech | VoiceOver speaks the percent of the range, never the value text: "58.7%" for an exposure of +0.35 EV, "58.3%" for a hue of 210 of 0..360, "30%" for "3 of 10", "90.9%" for the hours dial at 11 of 1..12. The disabled slider is spoken "no action available" and the section heading as a heading with no level. The non-adjustable groups "Battery" / "80 percent" and "Volume" / "40 percent" keep their text in the tree, but VoiceOver speaks only "Battery, group"; not known to be new |
+| Android (TalkBack) | NOT RUN: needs a person to hear the speech |
+| iPhone and iPad (VoiceOver) | NOT RUN: needs a person to hear the speech; no iPad attached |
 
 ## Per-OS desktop shell gate (macOS + Windows + Linux)
 

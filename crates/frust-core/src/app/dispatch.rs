@@ -3,6 +3,7 @@
 //! bookkeeping the root keeps across passes.
 
 use std::any::Any;
+use std::num::NonZeroU64;
 use std::rc::{Rc, Weak};
 
 use kurbo::Point;
@@ -17,6 +18,7 @@ use crate::focus_handle::{Deferral, Intent, PressPass};
 use crate::focus_scope::FocusTarget;
 use crate::input::{MOUSE_SLOP, TOUCH_SLOP};
 use crate::overlay::{OutsideTap, OverlayHit, OverlayInput, OverlayKey, OverlayPod};
+use crate::semantics::{note_action_handled, owned_slot};
 use crate::shortcuts::{
     AmbientHints, Chord, DeliveryProbe, KeyForwardPass, MenuCommand, MenuTrigger, ShortcutId,
 };
@@ -50,6 +52,8 @@ struct DispatchFrame {
     /// A traversal grant pass (`traverse_focus`); `root_grant` when the root widget is its target.
     grant: bool,
     root_grant: bool,
+    /// The root pod's semantics base, matched against a routed action's target.
+    root_semantics_id: Option<NonZeroU64>,
 }
 
 /// What the root widget's dispatch reported, read off its `EventCtx`.
@@ -419,6 +423,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             press_down: is_pointer_down(event),
             grant: grant.is_some(),
             root_grant: grant == Some(true),
+            root_semantics_id: self.root_semantics_id.get(),
         }
     }
 
@@ -452,6 +457,11 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         {
             ctx.set_focus_changed(true);
         }
+        let owned_slot = match event {
+            InputEvent::Semantics(action) => owned_slot(frame.root_semantics_id, action),
+            _ => None,
+        };
+        ctx.set_semantics_slot(owned_slot);
         // Attributes a `capture_contacts` made by the root widget itself to the root.
         let contact_frame = ContactFrame::enter(frame.contacts_captor_is_root);
         let result = if frame.secondary && !frame.contacts_captor_is_root {
@@ -472,6 +482,9 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         let kept_focus = press.kept();
         drop(press);
         let handled = matches!(result, EventResult::Handled);
+        if handled && owned_slot.is_some() {
+            note_action_handled();
+        }
         // Fold every dirtying channel into `LAYOUT` (mirror of `paint_main_tree`'s
         // fold); the root sits in no pod, so its own consumption counts too.
         if ctx.needs_layout() || ctx.is_layout_path_dirty() || handled || ctx.needs_redraw() {
@@ -540,8 +553,9 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
                     contact_pass,
                 );
             }
-            // Hit-tested and focus-routed input, the file-drop `Ended` broadcast, and a
-            // shortcut (a key press: its declarer may move focus, e.g. to a search field).
+            // Hit-tested and focus-routed input, the file-drop `Ended` broadcast, a shortcut
+            // (a key press: its declarer may move focus, e.g. to a search field) and a routed
+            // accessibility action (its owner may claim focus likewise).
             InputEvent::Scroll { .. }
             | InputEvent::Scale(_)
             | InputEvent::FileDrop(_)
@@ -550,7 +564,8 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             | InputEvent::Ime(_)
             | InputEvent::EditCommand(_)
             | InputEvent::Shortcut(_)
-            | InputEvent::ShortcutReleased(_) => {
+            | InputEvent::ShortcutReleased(_)
+            | InputEvent::Semantics(_) => {
                 focus_claim_honoured = self.commit_focus_request(root);
             }
             // A broadcast opens no gesture, claims no focus and blurs nothing; only
@@ -1340,7 +1355,8 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             | InputEvent::Housekeeping
             | InputEvent::Overlay(_)
             | InputEvent::Shortcut(_)
-            | InputEvent::ShortcutReleased(_) => {
+            | InputEvent::ShortcutReleased(_)
+            | InputEvent::Semantics(_) => {
                 return OverlayRoute::Continue(EventOutcome::default());
             }
         };

@@ -36,13 +36,24 @@
 //! documented there: a `Cancel` reports nothing (it may not reach app state),
 //! and a drag deduplicates against the last pair it reported rather than the
 //! app-confirmed one, since a rebuild is a frame away rather than synchronous.
+//!
+//! # Screen readers: a group of two sliders
+//!
+//! No platform role carries a pair, so the widget publishes a `Role::Group`
+//! holding one `Role::Slider` per thumb, start then end, each named by
+//! [`RangeSliderView::semantic_labels`] ("Start"/"End" by default) and
+//! steppable with `Increment`, `Decrement` and `SetValue`. An action goes
+//! through the same no-cross clamp a drag does, so a thumb stops at its
+//! neighbour, and is a whole gesture: `on_changed` then `on_change_end`, with
+//! no haptic, value indicator or capture. A thumb's value text is its
+//! [`RangeSliderView::labels`] entry only when the app set labels.
 
 use std::rc::Rc;
 
 use frust::Theme;
 use frust::authoring::{
-    BoxConstraints, BuildCtx, ChangeFlags, EventCtx, EventResult, InputEvent, LayoutCtx, PaintCtx,
-    PaintScene, PointerPhase, Role, SemanticsCtx, View, Widget,
+    Action, BoxConstraints, BuildCtx, ChangeFlags, EventCtx, EventResult, InputEvent, LayoutCtx,
+    Node, PaintCtx, PaintScene, PointerPhase, Role, SemanticsAction, SemanticsCtx, View, Widget,
 };
 use kurbo::Size;
 
@@ -152,6 +163,7 @@ pub struct RangeSliderView<State: 'static> {
     amplitude_for_progress: Option<AmplitudeCurve>,
     enabled: bool,
     labels: Option<(String, String)>,
+    semantic_labels: (String, String),
     haptic: HapticSignal,
     overrides: Overrides,
     on_changed: OnRange<State>,
@@ -178,6 +190,7 @@ pub fn range_slider<State: 'static, F: Fn(&mut State, SliderRange) + 'static>(
         amplitude_for_progress: None,
         enabled: true,
         labels: None,
+        semantic_labels: ("Start".to_string(), "End".to_string()),
         haptic: HapticSignal::None,
         overrides: Overrides::default(),
         on_changed: Rc::new(on_changed),
@@ -232,6 +245,13 @@ impl<State: 'static> RangeSliderView<State> {
     /// shown is the dragged thumb's.
     pub fn labels(mut self, start: impl Into<String>, end: impl Into<String>) -> Self {
         self.labels = Some((start.into(), end.into()));
+        self
+    }
+
+    /// Name the two thumbs' accessibility nodes, defaulting to "Start" and
+    /// "End". See the [module docs](self)' *Screen readers* section.
+    pub fn semantic_labels(mut self, start: impl Into<String>, end: impl Into<String>) -> Self {
+        self.semantic_labels = (start.into(), end.into());
         self
     }
 
@@ -374,6 +394,11 @@ pub struct RangeSliderWidget {
     /// Both labels, kept so a press can shape the right one without waiting
     /// for the app to hand one down.
     labels: (String, String),
+    /// Whether the app set [`RangeSliderView::labels`]: only then are they
+    /// each thumb node's value text.
+    labels_set: bool,
+    /// The two thumb nodes' names ([`RangeSliderView::semantic_labels`]).
+    semantic_labels: (String, String),
     on_changed: frust::authoring::ErasedArgCallback<SliderRange>,
     on_change_end: Option<frust::authoring::ErasedArgCallback<SliderRange>>,
 }
@@ -411,6 +436,8 @@ impl<State: 'static> View<State> for RangeSliderView<State> {
             indicator,
             indicator_thumb: Thumb::End,
             labels,
+            labels_set: self.labels.is_some(),
+            semantic_labels: self.semantic_labels.clone(),
             on_changed: frust::authoring::erase_callback_arg(&self.on_changed),
             on_change_end: self
                 .on_change_end
@@ -444,6 +471,14 @@ impl<State: 'static> View<State> for RangeSliderView<State> {
             // The shown label is shaped at layout time, so a changed one
             // forces a relayout rather than a bare repaint.
             flags |= ChangeFlags::LAYOUT;
+        }
+        if element.labels_set != self.labels.is_some()
+            || element.semantic_labels != self.semantic_labels
+        {
+            // Semantics only: neither is painted.
+            element.labels_set = self.labels.is_some();
+            element.semantic_labels = self.semantic_labels.clone();
+            flags |= ChangeFlags::PAINT;
         }
         if prev.spec != self.spec {
             element.spec = self.spec;
@@ -747,8 +782,10 @@ impl Widget for RangeSliderWidget {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-        let InputEvent::Pointer(p) = event else {
-            return EventResult::Ignored;
+        let p = match event {
+            InputEvent::Pointer(p) => p,
+            InputEvent::Semantics(routed) => return self.semantics_action(ctx, routed),
+            _ => return EventResult::Ignored,
         };
         let extent = ctx.size().width;
         let primary = p.position.x;
@@ -795,20 +832,95 @@ impl Widget for RangeSliderWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
-        // Two thumbs, one node: no platform role carries a pair, so the node
-        // reports the track's own bounds with the high thumb as its numeric
-        // value, and announces the pair as one string — upstream's own
-        // fallback (`m3e_range_slider.dart:298-300`).
-        ctx.push_node(Role::Slider, |node| {
-            node.set_numeric_value(self.values.end);
-            node.set_min_numeric_value(self.spec.min);
-            node.set_max_numeric_value(self.spec.max);
-            node.set_value(format!("{} – {}", self.values.start, self.values.end));
-        });
+        // A group (slot 0) of the start (slot 1) and end (slot 2) thumbs: see
+        // the module docs' *Screen readers* section, and `SEMANTIC_SLOTS`.
+        ctx.push_container(
+            Role::Group,
+            |node| {
+                if !self.enabled {
+                    node.set_disabled();
+                }
+            },
+            |ctx| {
+                for (_, thumb) in SEMANTIC_SLOTS {
+                    ctx.push_node(Role::Slider, |node| self.thumb_node(thumb, node));
+                }
+            },
+        );
     }
 }
 
+/// The semantics slots [`RangeSliderWidget::semantics`] pushes the two thumb
+/// nodes at, in push order after the group's own slot `0`.
+const SEMANTIC_SLOTS: [(u16, Thumb); 2] = [(1, Thumb::Start), (2, Thumb::End)];
+
 impl RangeSliderWidget {
+    /// Fill one thumb's `Role::Slider` node: its name, its app-confirmed value,
+    /// the whole track's `min`/`max` (both thumbs publish the same bounds, not
+    /// the narrower span the other thumb leaves this one), the step, and the
+    /// three actions (or the disabled flag).
+    fn thumb_node(&self, thumb: Thumb, node: &mut Node) {
+        let (name, value, text) = match thumb {
+            Thumb::Start => (&self.semantic_labels.0, self.values.start, &self.labels.0),
+            Thumb::End => (&self.semantic_labels.1, self.values.end, &self.labels.1),
+        };
+        node.set_label(name.as_str());
+        node.set_numeric_value(value);
+        node.set_min_numeric_value(self.spec.min);
+        node.set_max_numeric_value(self.spec.max);
+        if let Some(step) = self.spec.semantic_step() {
+            node.set_numeric_value_step(step);
+        }
+        if self.labels_set {
+            node.set_value(text.as_str());
+        }
+        if self.enabled {
+            node.add_action(Action::Increment);
+            node.add_action(Action::Decrement);
+            node.add_action(Action::SetValue);
+        } else {
+            node.set_disabled();
+        }
+    }
+
+    /// Answer an accessibility action on a thumb's node: step it by
+    /// `ValueSpec::semantic_step` or jump it to `SetValue`'s number, through
+    /// [`Self::accept`]'s no-cross clamp, so a thumb stops at its neighbour.
+    /// The baseline is the last pair reported; an action is a whole gesture
+    /// (`on_changed` then `on_change_end`, no haptic or capture).
+    fn semantics_action(&mut self, ctx: &mut EventCtx, routed: &SemanticsAction) -> EventResult {
+        let slot = ctx.semantics_slot();
+        let Some(&(_, thumb)) = SEMANTIC_SLOTS.iter().find(|(s, _)| Some(*s) == slot) else {
+            return EventResult::Ignored;
+        };
+        if !self.enabled {
+            return EventResult::Ignored;
+        }
+        let live = self.live();
+        let current = match thumb {
+            Thumb::Start => live.start,
+            Thumb::End => live.end,
+        };
+        let raw = match routed.action {
+            Action::Increment => self.spec.semantic_step().map(|step| current + step),
+            Action::Decrement => self.spec.semantic_step().map(|step| current - step),
+            Action::SetValue => routed.numeric_value(),
+            _ => return EventResult::Ignored,
+        };
+        let Some(raw) = raw else {
+            return EventResult::Ignored;
+        };
+        if let Some(values) = self.accept(thumb, raw) {
+            (self.on_changed)(ctx, values);
+            if let Some(on_change_end) = &mut self.on_change_end {
+                on_change_end(ctx, values);
+            }
+            self.last_reported = Some(values);
+            ctx.request_redraw();
+        }
+        EventResult::Handled
+    }
+
     /// Mirror the drag flags into the interaction model, owe `on_change_end`
     /// when the interaction settled, and request the follow-up frame.
     fn settle(&mut self, ctx: &mut EventCtx, ended: bool) -> EventResult {
@@ -1326,5 +1438,135 @@ mod tests {
             w.haptics.take(FrameTime::from_nanos(10_000_000)).is_none(),
             "a continuous drag ticks at most once per 60ms"
         );
+    }
+}
+
+#[cfg(test)]
+mod semantics_tests {
+    use super::*;
+    use frust::authoring::text::TextContext;
+    use frust::authoring::{ActionData, NodeId};
+    use frust_core::RenderRoot;
+    use std::any::Any;
+
+    #[derive(Default)]
+    struct Val {
+        changes: Vec<SliderRange>,
+        ends: Vec<SliderRange>,
+    }
+
+    type Root = RenderRoot<Val, RangeSliderView<Val>>;
+
+    /// A laid-out root over a fixed `make()` view, so a test can read its tree
+    /// and route actions through the real pod.
+    fn mount(make: fn() -> RangeSliderView<Val>) -> (Root, Val) {
+        let mut root: Root = RenderRoot::new();
+        let mut state = Val::default();
+        root.rebuild(&mut |_: &mut Val| make(), &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(300.0, 200.0), &mut tcx as &mut dyn Any);
+        (root, state)
+    }
+
+    fn base(start: f64, end: f64) -> RangeSliderView<Val> {
+        range_slider::<Val, _>(SliderRange::new(start, end), |s: &mut Val, v| {
+            s.changes.push(v)
+        })
+        .on_change_end(|s: &mut Val, v| s.ends.push(v))
+    }
+
+    /// The group and its two thumb nodes, in push order.
+    fn nodes(root: &mut Root) -> (Node, Vec<(NodeId, Node)>) {
+        let update = root.semantics();
+        let (_, group) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Group)
+            .cloned()
+            .expect("a Role::Group container");
+        let sliders: Vec<_> = update
+            .nodes
+            .into_iter()
+            .filter(|(_, n)| n.role() == Role::Slider)
+            .collect();
+        (group, sliders)
+    }
+
+    #[test]
+    fn two_thumbs_publish_a_group_and_two_sliders() {
+        let (mut root, _) = mount(|| base(2.0, 8.0).range(0.0, 10.0).divisions(5));
+        let (group, sliders) = nodes(&mut root);
+        assert_eq!(sliders.len(), 2, "one slider per thumb");
+        assert_eq!(group.children(), &[sliders[0].0, sliders[1].0][..]);
+        for ((_, node), value) in sliders.iter().zip([2.0, 8.0]) {
+            assert_eq!(node.numeric_value(), Some(value));
+            assert_eq!(node.min_numeric_value(), Some(0.0));
+            assert_eq!(node.max_numeric_value(), Some(10.0));
+            assert_eq!(node.numeric_value_step(), Some(2.0));
+            assert_eq!(node.value(), None, "no app labels, no value text");
+            for action in [Action::Increment, Action::Decrement, Action::SetValue] {
+                assert!(node.supports_action(action));
+            }
+        }
+
+        let (mut root, _) = mount(|| base(0.2, 0.8).labels("Low", "High"));
+        let (_, sliders) = nodes(&mut root);
+        assert_eq!(sliders[0].1.value(), Some("Low"));
+        assert_eq!(sliders[1].1.value(), Some("High"));
+
+        let (mut root, mut state) = mount(|| base(0.2, 0.8).enabled(false));
+        let (group, sliders) = nodes(&mut root);
+        assert!(group.is_disabled());
+        for (id, node) in &sliders {
+            assert!(node.is_disabled());
+            assert!(!node.supports_action(Action::Increment));
+            root.perform_accessibility_action(&mut state, *id, Action::Increment);
+        }
+        assert!(state.changes.is_empty());
+    }
+
+    #[test]
+    fn an_action_on_the_start_thumb_cannot_pass_the_end_thumb() {
+        let (mut root, mut state) = mount(|| base(3.0, 5.0).range(0.0, 10.0).divisions(10));
+        let (_, sliders) = nodes(&mut root);
+        let (start, end) = (sliders[0].0, sliders[1].0);
+        for _ in 0..3 {
+            root.perform_accessibility_action(&mut state, start, Action::Increment);
+        }
+        assert_eq!(
+            state.changes,
+            vec![SliderRange::new(4.0, 5.0), SliderRange::new(5.0, 5.0)],
+            "the start thumb meets the end thumb and stops"
+        );
+        assert_eq!(state.ends, state.changes, "each action is a whole gesture");
+
+        let outcome = root.perform_accessibility_action_with_data(
+            &mut state,
+            start,
+            Action::SetValue,
+            Some(ActionData::NumericValue(9.0)),
+        );
+        assert!(outcome.handled);
+        assert_eq!(
+            state.changes.len(),
+            2,
+            "clamped onto the end thumb: no change"
+        );
+
+        root.perform_accessibility_action(&mut state, end, Action::Increment);
+        assert_eq!(state.changes.last(), Some(&SliderRange::new(5.0, 6.0)));
+    }
+
+    #[test]
+    fn semantic_labels_name_the_thumbs() {
+        let (mut root, _) = mount(|| base(0.2, 0.8));
+        let (_, sliders) = nodes(&mut root);
+        assert_eq!(sliders[0].1.label(), Some("Start"));
+        assert_eq!(sliders[1].1.label(), Some("End"));
+
+        let (mut root, _) = mount(|| base(0.2, 0.8).semantic_labels("Minimum", "Maximum"));
+        let (_, sliders) = nodes(&mut root);
+        assert_eq!(sliders[0].1.label(), Some("Minimum"));
+        assert_eq!(sliders[1].1.label(), Some("Maximum"));
     }
 }

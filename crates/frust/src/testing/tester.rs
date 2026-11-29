@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use frust_core::accesskit::{Action, NodeId};
+use frust_core::accesskit::{Action, ActionData, NodeId};
 use frust_core::{
     EventOutcome, FocusInfo, FrameTime, InputEvent, InspectNode, Modifiers, PaintOutcome,
     RenderRoot, SemanticsUpdate, View, WindowInsets, WindowMetrics,
@@ -494,10 +494,13 @@ impl<S: 'static, V: View<S>> Tester<S, V> {
     /// platform screen reader would.
     ///
     /// `target` is a [`NodeId`] or a [`Finder`](super::Finder) (by value or by reference), which
-    /// resolves to the first node it matches. The root honours two actions, each synthesised as
-    /// pointer input at the centre of the node's bounds: [`Action::Click`] (a `Down` then an
-    /// `Up`, a real tap) and [`Action::Focus`] (a `Down` then a `Cancel`, which claims focus
-    /// without pressing). Any other action, or a node not in the tree, is a no-op.
+    /// resolves to the first node it matches. [`Action::Click`] (a `Down` then an `Up`, a real
+    /// tap) and [`Action::Focus`] (a `Down` then a `Cancel`, which claims focus without
+    /// pressing) are synthesised as pointer input at the centre of the node's bounds. Any other
+    /// action reaches the widget that published the node as `InputEvent::Semantics`, unless the
+    /// node does not advertise it, is disabled, or sits outside the topmost modal surface while
+    /// one is open; a node not in the tree is a no-op.
+    /// [`perform_action_with`](Self::perform_action_with) adds action data.
     ///
     /// # Panics
     ///
@@ -513,6 +516,26 @@ impl<S: 'static, V: View<S>> Tester<S, V> {
             root, state, owner, ..
         } = self;
         owner.with(|| root.perform_accessibility_action(state, node, action))
+    }
+
+    /// [`perform_action`](Self::perform_action) carrying `data`, such as
+    /// `ActionData::NumericValue` for [`Action::SetValue`]; `Click` and `Focus` ignore it.
+    ///
+    /// # Panics
+    ///
+    /// As [`perform_action`](Self::perform_action).
+    #[track_caller]
+    pub fn perform_action_with(
+        &mut self,
+        target: impl Into<super::find::ActionTarget>,
+        action: Action,
+        data: ActionData,
+    ) -> EventOutcome {
+        let node: NodeId = self.resolve_node(target.into());
+        let Self {
+            root, state, owner, ..
+        } = self;
+        owner.with(|| root.perform_accessibility_action_with_data(state, node, action, Some(data)))
     }
 
     /// One frame at the current clock, recorded and checked.

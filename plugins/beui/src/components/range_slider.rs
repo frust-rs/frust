@@ -502,6 +502,23 @@ impl<State: 'static> RangeSliderView<State> {
     }
 }
 
+impl<State: 'static> RangeSliderView<State> {
+    /// The string published as the node's value text: the readout, then the
+    /// unit. `None` for a plain numeric slider, so a platform keeps deriving
+    /// its own percentage from the numeric range.
+    fn value_text(&self) -> Option<String> {
+        if self.format.is_none() && self.unit.is_none() {
+            return None;
+        }
+        let mut text = self.readout();
+        if let Some(unit) = &self.unit {
+            text.push(' ');
+            text.push_str(unit);
+        }
+        Some(text)
+    }
+}
+
 /// `use-slider`'s range collapse: an inverted or empty range has one point.
 fn effective_range(min: f64, max: f64) -> (f64, f64) {
     (min, if max > min { max } else { min })
@@ -688,6 +705,7 @@ impl<State: 'static> View<State> for RangeSliderView<State> {
         let fraction = fraction_of(self.current(), lo, hi);
         RangeSliderWidget {
             value: self.current(),
+            reported: self.current(),
             min: lo,
             max: hi,
             step: effective_step(self.step),
@@ -708,6 +726,7 @@ impl<State: 'static> View<State> for RangeSliderView<State> {
             velocity: 0.0,
             dragging: false,
             drag_anchor: None,
+            value_text: self.value_text(),
             readout: ShapedText::new(self.readout()),
             unit_text: self.unit.as_ref().map(ShapedText::new),
             fluid_label_on_track: ShapedText::new(self.label.clone().unwrap_or_default()),
@@ -729,6 +748,8 @@ impl<State: 'static> View<State> for RangeSliderView<State> {
     ) -> ChangeFlags {
         // Closures aren't comparable, so the adapter is reinstalled every pass.
         element.on_value_change = erase_callback_arg(&self.on_value_change);
+        // Reset even when the app kept the old value, so a refused step never moves the baseline.
+        element.reported = self.current();
         let mut flags = ChangeFlags::NONE;
         let (lo, hi) = effective_range(self.min, self.max);
         let step = effective_step(self.step);
@@ -827,6 +848,11 @@ impl<State: 'static> View<State> for RangeSliderView<State> {
             element.fluid_value_on_fill.set_content(readout);
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
+        let value_text = self.value_text();
+        if element.value_text != value_text {
+            element.value_text = value_text;
+            flags |= ChangeFlags::PAINT;
+        }
         flags
     }
 }
@@ -854,6 +880,9 @@ fn fraction_of(value: f64, lo: f64, hi: f64) -> f64 {
 pub struct RangeSliderWidget {
     /// The app-confirmed value (source of truth; adopted on `rebuild`).
     value: f64,
+    /// The last value this widget reported since the view last supplied `value`: the baseline an
+    /// accessibility step starts from, so steps a shell drains before a rebuild all count.
+    reported: f64,
     min: f64,
     max: f64,
     step: f64,
@@ -884,6 +913,9 @@ pub struct RangeSliderWidget {
     dragging: bool,
     /// The ruler's grab: the pointer x and the fraction the strip sat at.
     drag_anchor: Option<(f64, f64)>,
+    /// The readout and unit published as the node's value text, when the app
+    /// authored a format or a unit.
+    value_text: Option<String>,
     readout: ShapedText,
     unit_text: Option<ShapedText>,
     fluid_label_on_track: ShapedText,
@@ -969,6 +1001,19 @@ impl RangeSliderWidget {
         if snapped == self.value {
             return false;
         }
+        self.reported = snapped;
+        (self.on_value_change)(ctx, snapped);
+        true
+    }
+
+    /// [`commit`](Self::commit) for an accessibility action: suppressed when `value` snaps to
+    /// the last reported value instead of the confirmed one.
+    fn commit_accessible(&mut self, ctx: &mut EventCtx, value: f64) -> bool {
+        let snapped = snap_value(value, self.min, self.max, self.step);
+        if snapped == self.reported {
+            return false;
+        }
+        self.reported = snapped;
         (self.on_value_change)(ctx, snapped);
         true
     }
@@ -1015,6 +1060,13 @@ impl RangeSliderWidget {
     fn nudge(&mut self, ctx: &mut EventCtx, steps: f64) -> bool {
         let next = self.value + self.step * steps;
         self.commit(ctx, next)
+    }
+
+    /// Step by `steps` steps from the last reported value (an accessibility Increment or
+    /// Decrement) and report it.
+    fn nudge_reported(&mut self, ctx: &mut EventCtx, steps: f64) -> bool {
+        let next = self.reported + self.step * steps;
+        self.commit_accessible(ctx, next)
     }
 
     /// Rebuild the ruler's tick list if the scale it was built for changed.
@@ -1252,6 +1304,26 @@ impl Widget for RangeSliderWidget {
         if self.disabled {
             return EventResult::Ignored;
         }
+        if let InputEvent::Semantics(ev) = event {
+            if ctx.semantics_slot() != Some(0) {
+                return EventResult::Ignored;
+            }
+            // An assistive-technology action is a value change, not a gesture:
+            // it starts no drag, grab or bubble animation and captures nothing.
+            let changed = match ev.action {
+                Action::Increment => self.nudge_reported(ctx, 1.0),
+                Action::Decrement => self.nudge_reported(ctx, -1.0),
+                Action::SetValue => match ev.numeric_value() {
+                    Some(value) => self.commit_accessible(ctx, value),
+                    None => return EventResult::Ignored,
+                },
+                _ => return EventResult::Ignored,
+            };
+            if changed {
+                ctx.request_redraw();
+            }
+            return EventResult::Handled;
+        }
         let size = ctx.size();
         match event {
             InputEvent::Key(key) => {
@@ -1381,6 +1453,9 @@ impl Widget for RangeSliderWidget {
                 node.set_label(label.as_str());
             }
             node.set_numeric_value(self.value);
+            if let Some(text) = &self.value_text {
+                node.set_value(text.as_str());
+            }
             node.set_min_numeric_value(self.min);
             node.set_max_numeric_value(self.max);
             node.set_numeric_value_step(self.step);
@@ -2616,13 +2691,17 @@ mod tests {
 
     impl Harness {
         fn new(variant: RangeSliderVariant) -> Self {
+            Self::with_view(move || view(50.0, variant))
+        }
+
+        fn with_view(make: impl Fn() -> RangeSliderView<Values> + 'static) -> Self {
             let mut h = Harness {
                 root: RenderRoot::new(),
                 state: Values::default(),
                 tcx: TextContext::new(),
             };
             h.root.set_theme(Box::new(crate::theme()));
-            let mut logic = move |_s: &mut Values| view(50.0, variant);
+            let mut logic = move |_s: &mut Values| make();
             h.root.rebuild(&mut logic, &mut h.state);
             h.root
                 .layout_with_text(Size::new(WIDTH, 200.0), &mut h.tcx as &mut dyn Any);
@@ -2678,6 +2757,151 @@ mod tests {
         h.dispatch(&pointer(PointerPhase::Down, 120.0, 20.0));
         h.dispatch(&pointer(PointerPhase::Move, 130.0, 20.0));
         assert_eq!(h.root.cursor(), CursorIcon::Grabbing);
+    }
+
+    /// The slider node's published value text, if any.
+    fn value_text_of(h: &Harness) -> Option<String> {
+        let update = h.semantics();
+        let (_, node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Slider)
+            .expect("a Role::Slider node");
+        node.value().map(str::to_owned)
+    }
+
+    fn action(action: Action, data: Option<frust::authoring::ActionData>) -> InputEvent {
+        InputEvent::Semantics(frust::authoring::SemanticsAction {
+            target: frust::authoring::NodeId(1 << 16),
+            action,
+            data,
+        })
+    }
+
+    /// Dispatch an accessibility action to a bare widget, as its pod would
+    /// for slot 0.
+    fn act(w: &mut RangeSliderWidget, state: &mut Values, event: &InputEvent) -> EventResult {
+        let state_any: &mut dyn Any = state;
+        let mut ctx =
+            EventCtx::new(state_any, Point::ZERO, Size::new(WIDTH, 40.0)).with_semantics_slot(0);
+        w.event(&mut ctx, event)
+    }
+
+    #[test]
+    fn increment_and_decrement_stride_by_the_effective_step() {
+        let (mut w, _) = laid_out(&view(50.0, RangeSliderVariant::Default).step(5.0));
+        let mut state = Values::default();
+        assert_eq!(
+            act(&mut w, &mut state, &action(Action::Increment, None)),
+            EventResult::Handled
+        );
+        assert_eq!(state.last, Some(55.0));
+        act(&mut w, &mut state, &action(Action::Decrement, None));
+        // No rebuild ran, so the step builds on the 55 it last reported.
+        assert_eq!(state.last, Some(50.0));
+
+        // A non-positive step strides by one.
+        let (mut w, _) = laid_out(&view(50.0, RangeSliderVariant::Default).step(0.0));
+        act(&mut w, &mut state, &action(Action::Increment, None));
+        assert_eq!(state.last, Some(51.0));
+    }
+
+    #[test]
+    fn two_steps_before_a_rebuild_both_count() {
+        let prev = view(50.0, RangeSliderVariant::Default).step(5.0);
+        let (mut w, _) = laid_out(&prev);
+        let mut state = Values::default();
+        act(&mut w, &mut state, &action(Action::Increment, None));
+        assert_eq!(state.last, Some(55.0));
+        act(&mut w, &mut state, &action(Action::Increment, None));
+        assert_eq!(state.last, Some(60.0), "the second step counts too");
+        assert_eq!(state.count, 2);
+
+        // A rebuild that kept the old value (the app refused both) resets the baseline to it.
+        let next = view(50.0, RangeSliderVariant::Default).step(5.0);
+        let mut counter = 0u64;
+        View::<Values>::rebuild(&next, &prev, &mut w, &mut BuildCtx::new(&mut counter));
+        act(&mut w, &mut state, &action(Action::Increment, None));
+        assert_eq!(state.last, Some(55.0));
+    }
+
+    #[test]
+    fn set_value_snaps_to_the_grid() {
+        let (mut w, _) = laid_out(&view(50.0, RangeSliderVariant::Default).step(5.0));
+        let mut state = Values::default();
+        let set = |v| {
+            action(
+                Action::SetValue,
+                Some(frust::authoring::ActionData::NumericValue(v)),
+            )
+        };
+        assert_eq!(act(&mut w, &mut state, &set(62.0)), EventResult::Handled);
+        assert_eq!(state.last, Some(60.0));
+        act(&mut w, &mut state, &set(900.0));
+        assert_eq!(state.last, Some(100.0));
+        // No usable number: declined, nothing reported.
+        let count = state.count;
+        assert_eq!(
+            act(&mut w, &mut state, &action(Action::SetValue, None)),
+            EventResult::Ignored
+        );
+        assert_eq!(
+            act(&mut w, &mut state, &set(f64::NAN)),
+            EventResult::Ignored
+        );
+        assert_eq!(state.count, count);
+    }
+
+    #[test]
+    fn a_formatted_slider_publishes_its_readout_and_unit() {
+        let h = Harness::with_view(|| {
+            view(50.0, RangeSliderVariant::Default).format(|v| format!("{v:.0} of 100"))
+        });
+        assert_eq!(value_text_of(&h).as_deref(), Some("50 of 100"));
+        let h = Harness::with_view(|| view(50.0, RangeSliderVariant::Default).unit("dB"));
+        assert_eq!(value_text_of(&h).as_deref(), Some("50 dB"));
+        let h = Harness::with_view(|| {
+            view(50.0, RangeSliderVariant::Ruler)
+                .format(|v| format!("{v:.1}"))
+                .unit("kg")
+        });
+        assert_eq!(value_text_of(&h).as_deref(), Some("50.0 kg"));
+    }
+
+    #[test]
+    fn an_unformatted_slider_publishes_no_string_value() {
+        let h = Harness::new(RangeSliderVariant::Default);
+        assert_eq!(value_text_of(&h), None);
+    }
+
+    #[test]
+    fn a_disabled_slider_answers_no_action() {
+        let (mut w, _) = laid_out(&view(50.0, RangeSliderVariant::Default).disabled(true));
+        let mut state = Values::default();
+        for ev in [
+            action(Action::Increment, None),
+            action(Action::Decrement, None),
+            action(
+                Action::SetValue,
+                Some(frust::authoring::ActionData::NumericValue(10.0)),
+            ),
+        ] {
+            assert_eq!(act(&mut w, &mut state, &ev), EventResult::Ignored);
+        }
+        assert_eq!(state.count, 0);
+    }
+
+    #[test]
+    fn an_action_starts_no_drag_state() {
+        for variant in [RangeSliderVariant::Default, RangeSliderVariant::Ruler] {
+            let (mut w, _) = laid_out(&view(50.0, variant));
+            let mut state = Values::default();
+            act(&mut w, &mut state, &action(Action::Increment, None));
+            assert_eq!(state.last, Some(51.0));
+            assert!(!w.dragging && w.drag_anchor.is_none(), "{variant:?}");
+            assert_eq!(w.grab.target(), 0.0, "{variant:?}");
+            assert_eq!(w.bubble.target(), 0.0, "{variant:?}");
+        }
     }
 
     #[test]

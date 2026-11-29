@@ -316,6 +316,18 @@ impl ValueSpec {
         self.min + ((clamped - self.min) / step).round() * step
     }
 
+    /// How far one accessibility `Increment`/`Decrement` moves: one division
+    /// when discrete, else a twentieth of the range. `None` for a degenerate
+    /// (`max <= min` or non-finite) range, which has nowhere to step to.
+    pub(crate) fn semantic_step(&self) -> Option<f64> {
+        let span = self.max - self.min;
+        if !(span.is_finite() && span > 0.0) {
+            return None;
+        }
+        let parts = self.divisions.filter(|d| *d > 0).unwrap_or(20);
+        Some(span / f64::from(parts))
+    }
+
     /// The tick fractions a discrete slider marks — `divisions + 1` marks,
     /// endpoints inclusive (`M3ESliderMath.tickFractions`). Empty when
     /// continuous.
@@ -1229,6 +1241,19 @@ mod tests {
         assert_eq!(accept_value(&SPEC_UNIT, 0.5, 0.5), None);
         assert_eq!(accept_value(&SPEC_UNIT, 0.5, 0.6), Some(0.6));
         assert_eq!(accept_value(&SPEC_UNIT, 0.5, 9.0), Some(1.0), "clamped");
+    }
+
+    #[test]
+    fn the_semantic_step_is_one_division_or_a_twentieth_of_the_range() {
+        assert_eq!(spec(0.0, 10.0, Some(5)).semantic_step(), Some(2.0));
+        assert_eq!(spec(0.0, 100.0, None).semantic_step(), Some(5.0));
+        assert_eq!(
+            spec(0.0, 100.0, Some(0)).semantic_step(),
+            Some(5.0),
+            "zero divisions is continuous"
+        );
+        assert_eq!(spec(5.0, 5.0, None).semantic_step(), None, "empty range");
+        assert_eq!(spec(f64::NAN, 1.0, None).semantic_step(), None);
     }
 
     // -- track anatomy ------------------------------------------------------

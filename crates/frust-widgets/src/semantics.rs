@@ -39,14 +39,31 @@
 //! wrapper simply does not descend into the child's semantics, so neither the
 //! container node nor any node of the subtree is present in the published
 //! tree. The child still lays out, paints and receives events.
+//!
+//! # Adjustable controls
+//!
+//! The step builders ([`on_increment`](SemanticsView::on_increment), Flutter's `onIncrease`, and
+//! its siblings) make the wrapper, typically over a [`canvas`](crate::canvas), a control a screen
+//! reader steps. The action reaches the wrapper itself, not as a tap at the centre as
+//! [`tappable`](SemanticsView::tappable) does. Unroled it is a [`Role::Slider`], the one role
+//! both iOS and Android make adjustable.
+
+use std::rc::Rc;
 
 use frust_core::{
     BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent, LayoutCtx,
-    PaintCtx, PaintScene, SemanticsCtx, View, Widget, any,
+    PaintCtx, PaintScene, SemanticsAction, SemanticsCtx, View, Widget, any,
 };
 use kurbo::{Point, Size};
 
 use frust_core::accesskit::{Action, Node, Role};
+
+use crate::authoring::{
+    ErasedArgCallback, ErasedCallback, TypedArgCallback, erase_callback, erase_callback_arg,
+};
+
+/// A view-held step callback, erased on build.
+type StepCallback<State> = Rc<dyn Fn(&mut State)>;
 
 /// The values a [`SemanticsView`] publishes, shared by the view and its widget.
 #[derive(Clone, PartialEq)]
@@ -64,24 +81,42 @@ struct Published {
     /// (heading, image, button); cleared by `role`.
     merge_implied: bool,
     tappable: bool,
+    /// Whether a step or set-value callback is installed (closures are not
+    /// comparable, so the diff sees these instead).
+    increment: bool,
+    decrement: bool,
+    set_value: bool,
+    /// `[value, min, max]`.
+    numeric: Option<[f64; 3]>,
+    /// Only a positive, finite step is kept.
+    step: Option<f64>,
+    disabled: bool,
 }
 
 impl Published {
+    /// Whether any adjustable-control callback is installed.
+    fn adjustable(&self) -> bool {
+        self.increment || self.decrement || self.set_value
+    }
+
     /// Whether the wrapper is published as one leaf. An explicit request
     /// decides alone; an implied one also needs a label or value, so the
     /// child's text is not lost behind a nameless leaf.
     fn is_merged(&self) -> bool {
+        let implied = self.merge_implied || (self.role.is_none() && self.adjustable());
         match self.merged {
             Some(explicit) => explicit,
-            None => self.merge_implied && (self.label.is_some() || self.value.is_some()),
+            None => implied && (self.label.is_some() || self.value.is_some()),
         }
     }
 
-    /// The explicit role, else [`Role::Group`] when any descriptive text is
-    /// set, else [`Role::GenericContainer`] (a pure pass-through).
+    /// The explicit role, else [`Role::Slider`] for an adjustable wrapper,
+    /// else [`Role::Group`] when any descriptive text is set, else
+    /// [`Role::GenericContainer`] (a pure pass-through).
     fn resolved_role(&self) -> Role {
         match self.role {
             Some(role) => role,
+            None if self.adjustable() => Role::Slider,
             None if self.label.is_some() || self.value.is_some() || self.hint.is_some() => {
                 Role::Group
             }
@@ -90,6 +125,19 @@ impl Published {
     }
 
     fn fill(&self, node: &mut Node) {
+        if let Some([value, min, max]) = self.numeric {
+            node.set_numeric_value(value);
+            node.set_min_numeric_value(min);
+            node.set_max_numeric_value(max);
+        }
+        if let Some(step) = self.step {
+            node.set_numeric_value_step(step);
+        }
+        if self.disabled {
+            node.set_disabled();
+        } else {
+            self.add_actions(node);
+        }
         if let Some(label) = &self.label {
             node.set_label(label.as_str());
         }
@@ -102,8 +150,18 @@ impl Published {
         if let Some(level) = self.level {
             node.set_level(level);
         }
-        if self.tappable {
-            node.add_action(Action::Click);
+    }
+
+    fn add_actions(&self, node: &mut Node) {
+        for (on, action) in [
+            (self.tappable, Action::Click),
+            (self.increment, Action::Increment),
+            (self.decrement, Action::Decrement),
+            (self.set_value, Action::SetValue),
+        ] {
+            if on {
+                node.add_action(action);
+            }
         }
     }
 }
@@ -112,6 +170,9 @@ impl Published {
 pub struct SemanticsView<State: 'static> {
     child: frust_core::AnyView<State>,
     props: Published,
+    on_increment: Option<StepCallback<State>>,
+    on_decrement: Option<StepCallback<State>>,
+    on_set_value: Option<TypedArgCallback<State, f64>>,
 }
 
 /// Wrap `child` so its accessibility subtree sits under one container node
@@ -130,7 +191,16 @@ pub fn semantics<State: 'static, V: View<State>>(child: V) -> SemanticsView<Stat
             merged: None,
             merge_implied: false,
             tappable: false,
+            increment: false,
+            decrement: false,
+            set_value: false,
+            numeric: None,
+            step: None,
+            disabled: false,
         },
+        on_increment: None,
+        on_decrement: None,
+        on_set_value: None,
     }
 }
 
@@ -154,13 +224,15 @@ impl<State: 'static> SemanticsView<State> {
         self
     }
 
-    /// Set the role of the node. Unset, the role is [`Role::Group`] when a
-    /// label, value or hint is set and [`Role::GenericContainer`] otherwise.
+    /// Set the role of the node. Unset, the role is [`Role::Slider`] when a
+    /// step or set-value callback is installed, [`Role::Group`] when a label,
+    /// value or hint is set and [`Role::GenericContainer`] otherwise.
     /// A role other than [`Role::Heading`] drops any level set earlier by
     /// [`heading`](Self::heading), so the last call wins. Setting a role also
     /// drops the merging that [`heading`](Self::heading),
-    /// [`image`](Self::image) or [`button`](Self::button) implied; an
-    /// explicit [`merged`](Self::merged) is kept.
+    /// [`image`](Self::image), [`button`](Self::button),
+    /// [`slider`](Self::slider) or a step callback implied; an explicit
+    /// [`merged`](Self::merged) is kept.
     pub fn role(mut self, role: Role) -> Self {
         if role != Role::Heading {
             self.props.level = None;
@@ -252,12 +324,132 @@ impl<State: 'static> SemanticsView<State> {
         self.props.hidden = hidden;
         self
     }
+
+    /// Advertise [`Action::Increment`] and run `f` when a screen reader steps
+    /// the control up (a swipe up on iOS). Flutter calls
+    /// this `onIncrease`. The action reaches this wrapper directly, never as a
+    /// tap on the child. With no explicit [`role`](Self::role) the node is a
+    /// [`Role::Slider`], merged into one leaf when it has a
+    /// [`label`](Self::label) or [`value`](Self::value).
+    pub fn on_increment<F: Fn(&mut State) + 'static>(mut self, f: F) -> Self {
+        self.on_increment = Some(Rc::new(f));
+        self.props.increment = true;
+        self
+    }
+
+    /// Advertise [`Action::Decrement`] and run `f` when a screen reader steps
+    /// the control down. Flutter calls this `onDecrease`. See
+    /// [`on_increment`](Self::on_increment).
+    pub fn on_decrement<F: Fn(&mut State) + 'static>(mut self, f: F) -> Self {
+        self.on_decrement = Some(Rc::new(f));
+        self.props.decrement = true;
+        self
+    }
+
+    /// Advertise [`Action::SetValue`] and run `f` with the number a platform
+    /// asks for (Android's set-progress). `f` is called only with a finite
+    /// number, clamped into the range [`numeric_value`](Self::numeric_value)
+    /// publishes; with no range published it is passed through and the app
+    /// clamps it into its own. See [`on_increment`](Self::on_increment).
+    pub fn on_set_value<F: Fn(&mut State, f64) + 'static>(mut self, f: F) -> Self {
+        self.on_set_value = Some(Rc::new(f));
+        self.props.set_value = true;
+        self
+    }
+
+    /// Publish a numeric `value` within `min..=max`. The spoken value text
+    /// stays [`value`](Self::value); on Android a value text replaces the
+    /// percent this range would otherwise be read as.
+    pub fn numeric_value(mut self, value: f64, min: f64, max: f64) -> Self {
+        self.props.numeric = Some([value, min, max]);
+        self
+    }
+
+    /// Publish the size of one step of the numeric value. Ignored unless
+    /// positive and finite.
+    pub fn step(mut self, step: f64) -> Self {
+        self.props.step = (step.is_finite() && step > 0.0).then_some(step);
+        self
+    }
+
+    /// An adjustable slider: [`Role::Slider`], implying
+    /// [`merged`](Self::merged) as [`button`](Self::button) does.
+    pub fn slider(mut self) -> Self {
+        self.props.role = Some(Role::Slider);
+        self.props.level = None;
+        self.props.merge_implied = true;
+        self
+    }
+
+    /// Mark the node disabled. A disabled wrapper advertises no action, so a
+    /// screen reader can neither tap nor step it.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.props.disabled = disabled;
+        self
+    }
+
+    fn erase_handlers(&self) -> Handlers {
+        Handlers {
+            increment: self.on_increment.as_ref().map(erase_callback),
+            decrement: self.on_decrement.as_ref().map(erase_callback),
+            set_value: self.on_set_value.as_ref().map(erase_callback_arg),
+        }
+    }
+}
+
+/// The erased adjustable-control callbacks a [`SemanticsWidget`] runs.
+struct Handlers {
+    increment: Option<ErasedCallback>,
+    decrement: Option<ErasedCallback>,
+    set_value: Option<ErasedArgCallback<f64>>,
 }
 
 /// The retained widget for a [`SemanticsView`].
 pub struct SemanticsWidget {
     child: ChildPod,
     props: Published,
+    handlers: Handlers,
+}
+
+/// `value` clamped into the published `min..=max`, either order; passed through with no
+/// range, or with any NaN bound, which orders nothing.
+fn clamp_to_published(value: f64, numeric: Option<[f64; 3]>) -> f64 {
+    let Some([_, min, max]) = numeric else {
+        return value;
+    };
+    // Checked first: `f64::min`/`max` return the non-NaN operand, so one NaN bound would
+    // otherwise collapse every value onto the other bound.
+    if min.is_nan() || max.is_nan() {
+        return value;
+    }
+    value.clamp(min.min(max), min.max(max))
+}
+
+impl SemanticsWidget {
+    /// Run the callback matching a routed action on this wrapper's own node.
+    fn perform(&mut self, ctx: &mut EventCtx, routed: &SemanticsAction) -> EventResult {
+        if self.props.disabled {
+            return EventResult::Ignored;
+        }
+        let handlers = &mut self.handlers;
+        let ran = match routed.action {
+            Action::Increment => handlers.increment.as_mut().map(|f| f(ctx)).is_some(),
+            Action::Decrement => handlers.decrement.as_mut().map(|f| f(ctx)).is_some(),
+            Action::SetValue => match (handlers.set_value.as_mut(), routed.numeric_value()) {
+                (Some(f), Some(value)) => {
+                    f(ctx, clamp_to_published(value, self.props.numeric));
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        if !ran {
+            return EventResult::Ignored;
+        }
+        ctx.request_redraw();
+        EventResult::Handled
+    }
 }
 
 impl<State: 'static> View<State> for SemanticsView<State> {
@@ -267,6 +459,7 @@ impl<State: 'static> View<State> for SemanticsView<State> {
         SemanticsWidget {
             child: crate::authoring::build_child(&self.child, ctx),
             props: self.props.clone(),
+            handlers: self.erase_handlers(),
         }
     }
 
@@ -284,6 +477,8 @@ impl<State: 'static> View<State> for SemanticsView<State> {
         if published_changed {
             element.props = self.props.clone();
         }
+        // Closures are not comparable: reinstall them on every rebuild.
+        element.handlers = self.erase_handlers();
         let mut flags =
             crate::authoring::rebuild_child(&prev.child, &self.child, &mut element.child, ctx);
         if published_changed {
@@ -309,6 +504,12 @@ impl Widget for SemanticsWidget {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        // Slot 0 is this wrapper's own node; any deeper target is the child's.
+        if let InputEvent::Semantics(routed) = event
+            && ctx.semantics_slot() == Some(0)
+        {
+            return self.perform(ctx, routed);
+        }
         crate::authoring::route_event_single(&mut self.child, ctx, event)
     }
 
@@ -556,6 +757,7 @@ mod tests {
         hint: Option<&'static str>,
         merged: bool,
         tappable: bool,
+        numeric: f64,
     }
 
     fn base() -> Knobs {
@@ -569,6 +771,7 @@ mod tests {
             hint: None,
             merged: false,
             tappable: false,
+            numeric: 0.4,
         }
     }
 
@@ -944,5 +1147,259 @@ mod tests {
         assert!(headings[0].children().is_empty());
         let update = gated_update(implied, &base(), &bare).expect("shape change is published");
         assert_eq!(find_role(&update, Role::Heading)[0].children().len(), 1);
+    }
+
+    #[derive(Default)]
+    struct Dial {
+        steps: i32,
+        taps: u32,
+        set: Vec<f64>,
+    }
+
+    fn dial_child() -> impl View<Dial> {
+        crate::GestureDetector::<Dial, _>(crate::SizedBox::<Dial>(Some(100.0), Some(40.0)))
+            .on_tap(|s: &mut Dial| s.taps += 1)
+    }
+
+    fn hue(_: &mut Dial) -> SemanticsView<Dial> {
+        semantics(dial_child())
+            .label("Hue")
+            .value("40%")
+            .numeric_value(40.0, 0.0, 100.0)
+            .on_increment(|s: &mut Dial| s.steps += 1)
+            .on_set_value(|s: &mut Dial, v| s.set.push(v))
+    }
+
+    /// Mount `view` and return the root, its state and the slider node's id.
+    fn mount(
+        mut view: impl FnMut(&mut Dial) -> SemanticsView<Dial>,
+    ) -> (
+        RenderRoot<Dial, SemanticsView<Dial>>,
+        Dial,
+        frust_core::accesskit::NodeId,
+    ) {
+        let mut root = RenderRoot::new();
+        let mut state = Dial::default();
+        root.rebuild(&mut view, &mut state);
+        root.layout(Size::new(200.0, 200.0));
+        let update = root.semantics();
+        let (id, _) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Hue"))
+            .expect("the wrapper's node");
+        (root, state, *id)
+    }
+
+    #[test]
+    fn step_callbacks_default_the_role_to_slider_and_merge() {
+        let update = semantics_of(|_| {
+            semantics(crate::button("go", |_: &mut ()| {}))
+                .label("Hue")
+                .on_increment(|_: &mut ()| {})
+                .on_decrement(|_: &mut ()| {})
+        });
+        let sliders = find_role(&update, Role::Slider);
+        assert_eq!(sliders.len(), 1);
+        assert!(sliders[0].children().is_empty(), "one leaf");
+        assert!(sliders[0].supports_action(Action::Increment));
+        assert!(sliders[0].supports_action(Action::Decrement));
+        assert!(!sliders[0].supports_action(Action::SetValue));
+        assert!(!sliders[0].supports_action(Action::Click));
+        assert_eq!(count(&update, Role::Button), 0);
+        assert_eq!(update.nodes.len(), 2);
+
+        // Without a label or value the slider stays a container over the child.
+        let bare = semantics_of(|_| semantics(child_text()).on_set_value(|_: &mut (), _| {}));
+        let sliders = find_role(&bare, Role::Slider);
+        assert_eq!(sliders.len(), 1);
+        assert_eq!(sliders[0].children().len(), 1);
+        assert!(sliders[0].supports_action(Action::SetValue));
+
+        // An explicit `merged(false)` keeps a container that still carries the actions.
+        let open = semantics_of(|_| {
+            semantics(child_text())
+                .label("Hue")
+                .on_increment(|_: &mut ()| {})
+                .merged(false)
+        });
+        let sliders = find_role(&open, Role::Slider);
+        assert_eq!(sliders[0].children().len(), 1);
+        assert!(sliders[0].supports_action(Action::Increment));
+    }
+
+    #[test]
+    fn an_explicit_role_survives_step_callbacks() {
+        for update in [
+            semantics_of(|_| {
+                semantics(leaf(10.0, 10.0))
+                    .label("Count")
+                    .role(Role::SpinButton)
+                    .on_increment(|_: &mut ()| {})
+            }),
+            semantics_of(|_| {
+                semantics(leaf(10.0, 10.0))
+                    .label("Count")
+                    .on_increment(|_: &mut ()| {})
+                    .role(Role::SpinButton)
+            }),
+        ] {
+            let spins = find_role(&update, Role::SpinButton);
+            assert_eq!(spins.len(), 1);
+            assert!(spins[0].supports_action(Action::Increment));
+            assert_eq!(count(&update, Role::Slider), 0);
+        }
+        let slider = semantics_of(|_| semantics(child_text()).slider().label("Hue"));
+        let sliders = find_role(&slider, Role::Slider);
+        assert_eq!(sliders.len(), 1);
+        assert!(sliders[0].children().is_empty(), "slider() implies merging");
+    }
+
+    #[test]
+    fn increment_runs_the_callback_and_not_the_childs_pointer_path() {
+        let (mut root, mut state, id) = mount(hue);
+        let outcome = root.perform_accessibility_action(&mut state, id, Action::Increment);
+        assert!(outcome.handled && outcome.needs_redraw, "{outcome:?}");
+        assert_eq!(state.steps, 1);
+        assert_eq!(state.taps, 0, "no tap is synthesized at the centre");
+
+        let outcome = root.perform_accessibility_action(&mut state, id, Action::Decrement);
+        assert!(!outcome.handled, "an action without a callback is refused");
+        assert_eq!(state.steps, 1);
+
+        // A real tap still reaches the child.
+        let outcome = root.perform_accessibility_action(&mut state, id, Action::Click);
+        assert_eq!(state.taps, 1, "{outcome:?}");
+        assert_eq!(state.steps, 1);
+    }
+
+    #[test]
+    fn a_set_value_outside_the_published_range_is_clamped() {
+        use frust_core::accesskit::ActionData;
+        let (mut root, mut state, id) = mount(hue);
+        for (asked, delivered) in [(250.0, 100.0), (-3.0, 0.0), (42.5, 42.5)] {
+            let data = Some(ActionData::NumericValue(asked));
+            let outcome =
+                root.perform_accessibility_action_with_data(&mut state, id, Action::SetValue, data);
+            assert!(outcome.handled, "{asked}");
+            assert_eq!(state.set.last(), Some(&delivered), "{asked}");
+        }
+
+        // With no range published the number passes through for the app to clamp.
+        let (mut root, mut state, id) = mount(|_| {
+            semantics(dial_child())
+                .label("Hue")
+                .on_set_value(|s: &mut Dial, v| s.set.push(v))
+        });
+        let data = Some(ActionData::NumericValue(250.0));
+        root.perform_accessibility_action_with_data(&mut state, id, Action::SetValue, data);
+        assert_eq!(state.set, vec![250.0], "passed through, not clamped");
+    }
+
+    #[test]
+    fn a_single_nan_bound_passes_the_value_through() {
+        for (min, max) in [(f64::NAN, 100.0), (0.0, f64::NAN), (f64::NAN, f64::NAN)] {
+            for value in [-3.0, 42.5, 250.0] {
+                assert_eq!(
+                    clamp_to_published(value, Some([0.0, min, max])),
+                    value,
+                    "{min}..{max} orders nothing, so {value} passes"
+                );
+            }
+        }
+        assert_eq!(clamp_to_published(250.0, Some([0.0, 100.0, 0.0])), 100.0);
+    }
+
+    #[test]
+    fn set_value_passes_only_a_finite_number() {
+        use frust_core::accesskit::ActionData;
+        let (mut root, mut state, id) = mount(hue);
+        let outcome = root.perform_accessibility_action_with_data(
+            &mut state,
+            id,
+            Action::SetValue,
+            Some(ActionData::NumericValue(25.0)),
+        );
+        assert!(outcome.handled);
+        assert_eq!(state.set, vec![25.0]);
+        for data in [Some(ActionData::NumericValue(f64::NAN)), None] {
+            let outcome =
+                root.perform_accessibility_action_with_data(&mut state, id, Action::SetValue, data);
+            assert!(
+                !outcome.handled,
+                "only a finite number reaches the callback"
+            );
+        }
+        assert_eq!(state.set, vec![25.0]);
+    }
+
+    #[test]
+    fn a_disabled_wrapper_advertises_no_actions() {
+        let (mut root, mut state, id) = mount(|s| {
+            hue(s)
+                .on_decrement(|s: &mut Dial| s.steps -= 1)
+                .tappable(true)
+                .disabled(true)
+        });
+        let update = root.semantics();
+        let (_, node) = update
+            .nodes
+            .iter()
+            .find(|(nid, _)| *nid == id)
+            .expect("node");
+        assert!(node.is_disabled());
+        for action in [
+            Action::Click,
+            Action::Increment,
+            Action::Decrement,
+            Action::SetValue,
+        ] {
+            assert!(!node.supports_action(action), "{action:?}");
+        }
+        let outcome = root.perform_accessibility_action(&mut state, id, Action::Increment);
+        assert!(!outcome.handled);
+        assert_eq!(state.steps, 0);
+    }
+
+    fn numeric(k: &Knobs) -> SemanticsView<Knobs> {
+        semantics(leaf_knobs())
+            .label("Hue")
+            .numeric_value(k.numeric, 0.0, 1.0)
+            .step(0.1)
+            .on_increment(|_: &mut Knobs| {})
+    }
+
+    fn leaf_knobs() -> impl View<Knobs> {
+        crate::SizedBox::<Knobs>(Some(10.0), Some(10.0))
+    }
+
+    #[test]
+    fn a_changed_numeric_value_republishes() {
+        let second = Knobs {
+            numeric: 0.6,
+            ..base()
+        };
+        let update = gated_update(numeric, &base(), &second).expect("value change is published");
+        let (_, node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Slider)
+            .expect("slider");
+        assert_eq!(node.numeric_value(), Some(0.6));
+        assert_eq!(node.min_numeric_value(), Some(0.0));
+        assert_eq!(node.max_numeric_value(), Some(1.0));
+        assert_eq!(node.numeric_value_step(), Some(0.1));
+        assert!(gated_update(numeric, &base(), &base()).is_none());
+    }
+
+    #[test]
+    fn a_step_that_is_not_positive_and_finite_is_dropped() {
+        for step in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let update = semantics_of(|_| semantics(leaf(10.0, 10.0)).slider().step(step));
+            assert_eq!(
+                find_role(&update, Role::Slider)[0].numeric_value_step(),
+                None
+            );
+        }
     }
 }

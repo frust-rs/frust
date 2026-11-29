@@ -678,3 +678,416 @@ fn focus_info_clears_after_escape() {
     assert_eq!(root.focus_info(), None);
     assert_eq!(root.semantics().focus, None);
 }
+
+// Routed actions: any action other than Click and Focus reaches the widget that
+// published the target node as `InputEvent::Semantics`, with its slot.
+
+/// What the routed-action fixtures observed: every delivery with the slot it carried,
+/// plus the state a handled action moved.
+#[derive(Default)]
+struct Routed {
+    seen: Vec<(&'static str, Option<u16>)>,
+    container_slots: Vec<Option<u16>>,
+    increments: u32,
+    value: Option<f64>,
+}
+
+type SharedRouted = Rc<RefCell<Routed>>;
+
+/// A two-node widget: a `Group` (slot 0) over a `Slider` (slot 1) advertising
+/// Increment and SetValue; it answers only an action its own pod owns.
+struct Stepper {
+    name: &'static str,
+    disabled: bool,
+    shared: SharedRouted,
+}
+
+impl crate::widget::Widget for Stepper {
+    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.constrain(Size::new(40.0, 20.0))
+    }
+    fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        let InputEvent::Semantics(routed) = event else {
+            return EventResult::Ignored;
+        };
+        let mut shared = self.shared.borrow_mut();
+        shared.seen.push((self.name, ctx.semantics_slot()));
+        if ctx.semantics_slot() != Some(1) {
+            return EventResult::Ignored;
+        }
+        match routed.action {
+            Action::Increment => shared.increments += 1,
+            Action::SetValue => match routed.numeric_value() {
+                Some(value) => shared.value = Some(value),
+                None => return EventResult::Ignored,
+            },
+            _ => return EventResult::Ignored,
+        }
+        EventResult::Handled
+    }
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        let (name, disabled) = (self.name, self.disabled);
+        ctx.push_node(Role::Group, |n| n.set_label(name));
+        ctx.push_node(Role::Slider, |n| {
+            n.set_label(format!("{name} value"));
+            n.add_action(Action::Increment);
+            n.add_action(Action::SetValue);
+            if disabled {
+                n.set_disabled();
+            }
+        });
+    }
+}
+
+/// A column forwarding every broadcast to each child pod; publishes no node.
+struct RoutedColumn {
+    children: Vec<crate::widget::ChildPod>,
+    shared: SharedRouted,
+}
+
+impl crate::widget::Widget for RoutedColumn {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let mut y = 0.0;
+        for pod in &mut self.children {
+            let size = pod.layout_child(ctx, &BoxConstraints::loose(Size::new(200.0, 200.0)));
+            pod.set_origin(Point::new(0.0, y));
+            y += size.height;
+        }
+        bc.constrain(Size::new(200.0, y))
+    }
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        for pod in &mut self.children {
+            pod.paint_child(ctx, scene);
+        }
+    }
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if matches!(event, InputEvent::Semantics(_)) {
+            let slot = ctx.semantics_slot();
+            self.shared.borrow_mut().container_slots.push(slot);
+        }
+        if event.is_broadcast() {
+            for pod in &mut self.children {
+                pod.event_child(ctx, event);
+            }
+        }
+        EventResult::Ignored
+    }
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        for pod in &self.children {
+            pod.semantics_child(ctx);
+        }
+    }
+}
+
+/// Builds whatever widget its closure makes; the root view of every routed fixture.
+struct RoutedHost(Box<dyn crate::widget::Widget>);
+
+impl crate::widget::Widget for RoutedHost {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        self.0.layout(ctx, bc)
+    }
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        self.0.paint(ctx, scene);
+    }
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        self.0.event(ctx, event)
+    }
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.0.semantics(ctx);
+    }
+}
+
+type MakeWidget = Rc<dyn Fn(&mut BuildCtx<'_>) -> Box<dyn crate::widget::Widget>>;
+
+struct RoutedView(MakeWidget);
+
+impl<S: 'static> View<S> for RoutedView {
+    type Element = RoutedHost;
+    fn build(&self, ctx: &mut BuildCtx<'_>) -> RoutedHost {
+        RoutedHost((self.0)(ctx))
+    }
+    fn rebuild(&self, _p: &Self, _e: &mut RoutedHost, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+        ChangeFlags::NONE
+    }
+}
+
+fn stepper(name: &'static str, disabled: bool, shared: &SharedRouted) -> crate::widget::ChildPod {
+    crate::widget::ChildPod::new(Box::new(Stepper {
+        name,
+        disabled,
+        shared: Rc::clone(shared),
+    }))
+}
+
+fn column(children: Vec<crate::widget::ChildPod>, shared: &SharedRouted) -> RoutedColumn {
+    RoutedColumn {
+        children,
+        shared: Rc::clone(shared),
+    }
+}
+
+/// Two steppers (`a` enabled, `b` disabled) under two container levels.
+fn nested_steppers(shared: &SharedRouted) -> RoutedView {
+    let shared = Rc::clone(shared);
+    RoutedView(Rc::new(move |_ctx| {
+        let inner = column(
+            vec![stepper("a", false, &shared), stepper("b", true, &shared)],
+            &shared,
+        );
+        let inner = crate::widget::ChildPod::new(Box::new(inner));
+        Box::new(column(vec![inner], &shared))
+    }))
+}
+
+fn routed_root(view: RoutedView) -> RenderRoot<(), RoutedView> {
+    let mut root: RenderRoot<(), RoutedView> = RenderRoot::new();
+    let mut view = Some(view);
+    root.rebuild(&mut |_: &mut ()| view.take().expect("one build"), &mut ());
+    root.layout(Size::new(200.0, 200.0));
+    root.paint(&mut RecordingScene::default(), FrameTime::ZERO);
+    root
+}
+
+fn node_labelled(update: &SemanticsUpdate, label: &str) -> NodeId {
+    update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some(label))
+        .map(|(id, _)| *id)
+        .unwrap_or_else(|| panic!("a node labelled {label:?} is present"))
+}
+
+#[test]
+fn increment_action_reaches_the_owning_widget_with_its_slot() {
+    let shared = SharedRouted::default();
+    let mut root = routed_root(nested_steppers(&shared));
+    let target = node_labelled(&root.semantics(), "a value");
+
+    let outcome = root.perform_accessibility_action(&mut (), target, Action::Increment);
+    assert!(outcome.handled && outcome.needs_redraw, "{outcome:?}");
+    let routed = shared.borrow();
+    assert_eq!(routed.increments, 1);
+    assert_eq!(
+        routed.seen,
+        vec![("a", Some(1)), ("b", None)],
+        "the owner sees its second node's slot; its sibling instance sees none"
+    );
+    assert_eq!(
+        routed.container_slots.len(),
+        2,
+        "both container levels forwarded it"
+    );
+    assert!(
+        routed.container_slots.iter().all(Option::is_none),
+        "a widget that pushes no node never owns a slot"
+    );
+}
+
+#[test]
+fn set_value_carries_its_number() {
+    let shared = SharedRouted::default();
+    let mut root = routed_root(nested_steppers(&shared));
+    let target = node_labelled(&root.semantics(), "a value");
+    let set = |root: &mut RenderRoot<(), RoutedView>, data| {
+        root.perform_accessibility_action_with_data(&mut (), target, Action::SetValue, data)
+    };
+
+    let outcome = set(&mut root, Some(accesskit::ActionData::NumericValue(42.5)));
+    assert!(outcome.handled && outcome.needs_redraw);
+    assert_eq!(shared.borrow().value, Some(42.5));
+
+    for data in [
+        None,
+        Some(accesskit::ActionData::NumericValue(f64::NAN)),
+        Some(accesskit::ActionData::NumericValue(f64::INFINITY)),
+    ] {
+        let outcome = set(&mut root, data);
+        assert!(!outcome.handled, "no usable number: the owner declines");
+        assert_eq!(
+            shared.borrow().value,
+            Some(42.5),
+            "and the state is untouched"
+        );
+    }
+}
+
+#[test]
+fn routed_action_is_refused_when_unadvertised_disabled_or_unknown() {
+    let shared = SharedRouted::default();
+    let mut root = routed_root(nested_steppers(&shared));
+    let update = root.semantics();
+    let enabled = node_labelled(&update, "a value");
+    let group = node_labelled(&update, "a");
+    let disabled = node_labelled(&update, "b value");
+    let refused = [
+        (enabled, Action::Decrement),
+        (group, Action::Increment),
+        (disabled, Action::Increment),
+        (NodeId(999_999), Action::Increment),
+    ];
+    for (node, action) in refused {
+        let outcome = root.perform_accessibility_action(&mut (), node, action);
+        assert_eq!(outcome, EventOutcome::default(), "{node:?} {action:?}");
+    }
+    let outcome = root.perform_accessibility_action_with_data(
+        &mut (),
+        disabled,
+        Action::SetValue,
+        Some(accesskit::ActionData::NumericValue(1.0)),
+    );
+    assert_eq!(outcome, EventOutcome::default());
+    let routed = shared.borrow();
+    assert!(
+        routed.seen.is_empty(),
+        "a refused action is never dispatched"
+    );
+    assert_eq!((routed.increments, routed.value), (0, None));
+}
+
+/// A stepper beside a widget floating an inert surface, modal when `modal` is set.
+fn stepper_beside_a_surface(shared: &SharedRouted, modal: bool) -> RoutedView {
+    use crate::overlay::{OverlayBand, OverlayKeys};
+
+    struct Inert;
+    impl crate::widget::Widget for Inert {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(Size::new(50.0, 50.0))
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    }
+
+    struct SurfaceOwner {
+        key: OverlayKey,
+        pod: crate::overlay::OverlayPod,
+        modal: bool,
+    }
+    impl crate::widget::Widget for SurfaceOwner {
+        fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            let window = BoxConstraints::loose(ctx.window_size());
+            self.pod.borrow_mut().layout_child(ctx, &window);
+            bc.constrain(Size::new(10.0, 10.0))
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+            ctx.register_overlay(OverlayEntry {
+                key: self.key,
+                band: OverlayBand::Floating,
+                input: OverlayInput::Interactive,
+                outside_tap: OutsideTap::Ignore,
+                keys: if self.modal {
+                    OverlayKeys::Modal
+                } else {
+                    OverlayKeys::Pass
+                },
+                window_rect: Rect::new(120.0, 120.0, 170.0, 170.0),
+                pod: Rc::clone(&self.pod),
+                insets: ctx.window_insets(),
+            });
+        }
+    }
+
+    let shared = Rc::clone(shared);
+    RoutedView(Rc::new(move |_ctx| {
+        let owner = SurfaceOwner {
+            key: OverlayKey::next(),
+            pod: Rc::new(RefCell::new(crate::widget::ChildPod::new(Box::new(Inert)))),
+            modal,
+        };
+        let owner = crate::widget::ChildPod::new(Box::new(owner));
+        Box::new(column(vec![stepper("a", false, &shared), owner], &shared))
+    }))
+}
+
+#[test]
+fn routed_action_is_refused_under_a_modal_overlay() {
+    for modal in [false, true] {
+        let shared = SharedRouted::default();
+        let mut root = routed_root(stepper_beside_a_surface(&shared, modal));
+        let target = node_labelled(&root.semantics(), "a value");
+        let outcome = root.perform_accessibility_action(&mut (), target, Action::Increment);
+        let routed = shared.borrow();
+        if modal {
+            assert_eq!(
+                outcome,
+                EventOutcome::default(),
+                "a modal surface consumes it"
+            );
+            assert!(routed.seen.is_empty());
+            assert_eq!(routed.increments, 0);
+        } else {
+            assert!(
+                outcome.handled,
+                "a non-modal surface leaves the tree reachable"
+            );
+            assert_eq!(routed.increments, 1);
+        }
+    }
+}
+
+#[test]
+fn routed_action_reaches_the_root_widget() {
+    let shared = SharedRouted::default();
+    let view = {
+        let shared = Rc::clone(&shared);
+        RoutedView(Rc::new(move |_ctx| {
+            Box::new(Stepper {
+                name: "root",
+                disabled: false,
+                shared: Rc::clone(&shared),
+            })
+        }))
+    };
+    let mut root = routed_root(view);
+    let target = node_labelled(&root.semantics(), "root value");
+    let outcome = root.perform_accessibility_action(&mut (), target, Action::Increment);
+    assert!(outcome.handled && outcome.needs_redraw, "{outcome:?}");
+    let routed = shared.borrow();
+    assert_eq!(routed.seen, vec![("root", Some(1))]);
+    assert_eq!(routed.increments, 1);
+}
+
+#[test]
+fn routed_action_crosses_a_component_boundary() {
+    struct Boundary(MakeWidget);
+    impl crate::component::Component for Boundary {
+        type State = u32;
+        fn init(&self) -> u32 {
+            0
+        }
+        fn build(&self, _state: &mut u32) -> impl View<u32> {
+            RoutedView(Rc::clone(&self.0))
+        }
+    }
+
+    let shared = SharedRouted::default();
+    let view = {
+        let shared = Rc::clone(&shared);
+        RoutedView(Rc::new(move |ctx| {
+            let inner = Rc::clone(&shared);
+            let body: MakeWidget = Rc::new(move |_ctx| {
+                Box::new(column(
+                    vec![
+                        stepper("inner", false, &inner),
+                        stepper("peer", false, &inner),
+                    ],
+                    &inner,
+                ))
+            });
+            let boundary = crate::component::component(Boundary(body));
+            let widget = View::<()>::build(&boundary, ctx);
+            let pod = crate::widget::ChildPod::new(Box::new(widget));
+            Box::new(column(vec![stepper("outer", false, &shared), pod], &shared))
+        }))
+    };
+    let mut root = routed_root(view);
+    let target = node_labelled(&root.semantics(), "inner value");
+    let outcome = root.perform_accessibility_action(&mut (), target, Action::Increment);
+    assert!(outcome.handled && outcome.needs_redraw, "{outcome:?}");
+    let routed = shared.borrow();
+    assert_eq!(routed.increments, 1);
+    assert_eq!(
+        routed.seen,
+        vec![("outer", None), ("inner", Some(1)), ("peer", None)],
+        "the inner context carries the owner's slot and the handled answer back out"
+    );
+}
