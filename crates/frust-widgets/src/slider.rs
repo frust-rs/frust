@@ -9,12 +9,16 @@
 //! new value back in. Horizontal only for v1.
 //!
 //! A slider is a Tab stop; while focused, a bare Left/Down arrow requests the value one step
-//! (default `0.05`, see [`SliderView::step`]) lower, Right/Up one step higher, Home `0.0` and End `1.0` (auto-repeat included). A primary
-//! mouse press also takes focus, so the next Tab continues from here; a touch tap never claims it.
+//! (default `0.05`, see [`SliderView::step`]) lower, Right/Up one step higher, Home `0.0` and
+//! End `1.0` (auto-repeat included). A primary mouse press also takes focus, so the next Tab
+//! continues from here; a touch tap never claims it.
 //!
 //! A screen reader sees a slider with an optional [`SliderView::label`] and
 //! [`SliderView::value_text`], and can Increment, Decrement or SetValue it; those actions
-//! need no focus and report through `on_change` like a key does.
+//! need no focus and report through `on_change` like a key does. A step starts from the last
+//! value the slider reported since the view last supplied one, so several steps a shell
+//! drains before the next rebuild each count; that rebuild resets the baseline to the app's
+//! value.
 //!
 //! # Design-language branch
 //!
@@ -216,6 +220,9 @@ pub fn Slider<State: 'static, F: Fn(&mut State, f64) + 'static>(
 /// The retained widget for a [`SliderView`].
 pub struct SliderWidget {
     value: f64,
+    /// The last value this widget reported since the view last supplied `value`: the baseline an
+    /// accessibility step starts from, so steps a shell drains before a rebuild all count.
+    reported: f64,
     /// Armed by a `Down` (alongside `capture_pointer`), cleared on `Up`/`Cancel`.
     /// Gates `Move` so a hover `Move` (no prior press) never fires `on_change`;
     /// a `Down` still jumps to and reports the tapped value regardless.
@@ -259,6 +266,7 @@ impl<State: 'static> View<State> for SliderView<State> {
     fn build(&self, _ctx: &mut BuildCtx<'_>) -> SliderWidget {
         SliderWidget {
             value: self.value,
+            reported: self.value,
             captured: false,
             on_change: crate::authoring::erase_callback_arg(&self.on_change),
             label: self.label.clone(),
@@ -275,6 +283,8 @@ impl<State: 'static> View<State> for SliderView<State> {
     ) -> ChangeFlags {
         element.on_change = crate::authoring::erase_callback_arg(&self.on_change);
         let mut flags = ChangeFlags::NONE;
+        // Reset even when the app kept the old value, so a refused step never moves the baseline.
+        element.reported = self.value;
         if prev.value != self.value {
             element.value = self.value;
             flags = ChangeFlags::PAINT;
@@ -289,6 +299,14 @@ impl<State: 'static> View<State> for SliderView<State> {
             flags = ChangeFlags::PAINT;
         }
         flags
+    }
+}
+
+impl SliderWidget {
+    /// Fire `on_change` with `value` and remember it as the accessibility step baseline.
+    fn report(&mut self, ctx: &mut EventCtx, value: f64) {
+        self.reported = value;
+        (self.on_change)(ctx, value);
     }
 }
 
@@ -373,8 +391,8 @@ impl Widget for SliderWidget {
                 return EventResult::Ignored;
             }
             let next = match action.action {
-                Action::Increment => self.value + self.step,
-                Action::Decrement => self.value - self.step,
+                Action::Increment => self.reported + self.step,
+                Action::Decrement => self.reported - self.step,
                 Action::SetValue => match action.numeric_value() {
                     Some(v) => v,
                     None => return EventResult::Ignored,
@@ -382,8 +400,8 @@ impl Widget for SliderWidget {
                 _ => return EventResult::Ignored,
             }
             .clamp(0.0, 1.0);
-            if next != self.value {
-                (self.on_change)(ctx, next);
+            if next != self.reported {
+                self.report(ctx, next);
                 ctx.request_redraw();
             }
             return EventResult::Handled;
@@ -395,7 +413,7 @@ impl Widget for SliderWidget {
             };
             // An arrow at either end is still answered, so it never scrolls an ancestor.
             if v != self.value {
-                (self.on_change)(ctx, v);
+                self.report(ctx, v);
                 ctx.request_redraw();
             }
             return EventResult::Handled;
@@ -414,7 +432,7 @@ impl Widget for SliderWidget {
                 self.captured = true;
                 ctx.capture_pointer();
                 let v = value_from_x(p.position.x, ctx.size().width);
-                (self.on_change)(ctx, v);
+                self.report(ctx, v);
                 ctx.request_redraw();
                 EventResult::Handled
             }
@@ -424,7 +442,7 @@ impl Widget for SliderWidget {
                     return EventResult::Ignored;
                 }
                 let v = value_from_x(p.position.x, ctx.size().width);
-                (self.on_change)(ctx, v);
+                self.report(ctx, v);
                 ctx.request_redraw();
                 EventResult::Handled
             }
@@ -581,7 +599,8 @@ mod tests {
             Some(0),
             &action(Action::Decrement, None),
         );
-        assert!((state.value - 0.45).abs() < 1e-9);
+        // Steps from the value it last reported, not the stale `0.5` no rebuild replaced.
+        assert!((state.value - 0.5).abs() < 1e-9);
 
         let mut top = widget(1.0);
         let mut state = Val::default();
@@ -601,6 +620,40 @@ mod tests {
             &action(Action::Decrement, None),
         );
         assert_eq!(state.value, 0.0);
+    }
+
+    #[test]
+    fn two_steps_before_a_rebuild_both_count() {
+        let mut w = widget(0.5);
+        let mut state = Val::default();
+        let mut reports = Vec::new();
+        for _ in 0..2 {
+            act(
+                &mut w,
+                &mut state,
+                Some(0),
+                &action(Action::Increment, None),
+            );
+            reports.push(state.value);
+        }
+        assert!((reports[0] - 0.55).abs() < 1e-9, "{reports:?}");
+        assert!((reports[1] - 0.6).abs() < 1e-9, "{reports:?}");
+
+        // A rebuild that kept the old value (the app refused both) resets the baseline to it.
+        let mut counter = 0u64;
+        View::<Val>::rebuild(
+            &view(0.5),
+            &view(0.5),
+            &mut w,
+            &mut BuildCtx::new(&mut counter),
+        );
+        act(
+            &mut w,
+            &mut state,
+            Some(0),
+            &action(Action::Increment, None),
+        );
+        assert!((state.value - 0.55).abs() < 1e-9, "{}", state.value);
     }
 
     #[test]

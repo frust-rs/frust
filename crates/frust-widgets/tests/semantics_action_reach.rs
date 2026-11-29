@@ -1,10 +1,12 @@
 //! A routed accessibility action reaches an adjustable `semantics` wrapper
 //! through every container that forwards the broadcast: a scroll view, a list
-//! view row, the top navigator page, the selected indexed-stack child and a
-//! clip. A covered navigator page publishes no node, so nothing reaches it.
+//! view row, the top navigator page, the selected indexed-stack child, a clip
+//! and a fully faded-out opacity, which still publishes its child. A covered
+//! navigator page publishes no node, so nothing reaches it.
 
 use frust_core::accesskit::{Action, NodeId};
 use frust_core::{DiscardScene, EventOutcome, FrameTime, RenderRoot, SemanticsUpdate, View};
+use frust_widgets::motion::animated_opacity;
 use frust_widgets::{
     NavigatorController, NavigatorView, SemanticsView, SizedBox, clip, indexed_stack, list_view,
     navigator, scroll_view, semantics,
@@ -101,6 +103,13 @@ fn an_action_reaches_the_selected_indexed_stack_child() {
 fn an_action_reaches_a_wrapper_inside_a_clip() {
     let (outcome, hits) = increment_in(|_: &mut Hits| clip(dial("clipped")), "clipped");
     assert_reached(outcome, &hits, "clipped");
+}
+
+#[test]
+fn a_fully_faded_out_child_answers_the_actions_it_publishes() {
+    let (outcome, hits) =
+        increment_in(|_: &mut Hits| animated_opacity(0.0, dial("faded")), "faded");
+    assert_reached(outcome, &hits, "faded");
 }
 
 #[test]

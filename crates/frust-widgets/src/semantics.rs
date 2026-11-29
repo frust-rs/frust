@@ -348,8 +348,9 @@ impl<State: 'static> SemanticsView<State> {
 
     /// Advertise [`Action::SetValue`] and run `f` with the number a platform
     /// asks for (Android's set-progress). `f` is called only with a finite
-    /// number and the number is NOT clamped: the app clamps it into its own
-    /// range. See [`on_increment`](Self::on_increment).
+    /// number, clamped into the range [`numeric_value`](Self::numeric_value)
+    /// publishes; with no range published it is passed through and the app
+    /// clamps it into its own. See [`on_increment`](Self::on_increment).
     pub fn on_set_value<F: Fn(&mut State, f64) + 'static>(mut self, f: F) -> Self {
         self.on_set_value = Some(Rc::new(f));
         self.props.set_value = true;
@@ -410,6 +411,16 @@ pub struct SemanticsWidget {
     handlers: Handlers,
 }
 
+/// `value` clamped into the published `min..=max`, either order; passed through with no
+/// range, or with a NaN bound that orders nothing.
+fn clamp_to_published(value: f64, numeric: Option<[f64; 3]>) -> f64 {
+    let Some([_, min, max]) = numeric else {
+        return value;
+    };
+    let (lo, hi) = (min.min(max), min.max(max));
+    if lo <= hi { value.clamp(lo, hi) } else { value }
+}
+
 impl SemanticsWidget {
     /// Run the callback matching a routed action on this wrapper's own node.
     fn perform(&mut self, ctx: &mut EventCtx, routed: &SemanticsAction) -> EventResult {
@@ -422,7 +433,7 @@ impl SemanticsWidget {
             Action::Decrement => handlers.decrement.as_mut().map(|f| f(ctx)).is_some(),
             Action::SetValue => match (handlers.set_value.as_mut(), routed.numeric_value()) {
                 (Some(f), Some(value)) => {
-                    f(ctx, value);
+                    f(ctx, clamp_to_published(value, self.props.numeric));
                     true
                 }
                 _ => false,
@@ -1259,17 +1270,40 @@ mod tests {
     }
 
     #[test]
-    fn set_value_passes_the_number_through() {
+    fn a_set_value_outside_the_published_range_is_clamped() {
+        use frust_core::accesskit::ActionData;
+        let (mut root, mut state, id) = mount(hue);
+        for (asked, delivered) in [(250.0, 100.0), (-3.0, 0.0), (42.5, 42.5)] {
+            let data = Some(ActionData::NumericValue(asked));
+            let outcome =
+                root.perform_accessibility_action_with_data(&mut state, id, Action::SetValue, data);
+            assert!(outcome.handled, "{asked}");
+            assert_eq!(state.set.last(), Some(&delivered), "{asked}");
+        }
+
+        // With no range published the number passes through for the app to clamp.
+        let (mut root, mut state, id) = mount(|_| {
+            semantics(dial_child())
+                .label("Hue")
+                .on_set_value(|s: &mut Dial, v| s.set.push(v))
+        });
+        let data = Some(ActionData::NumericValue(250.0));
+        root.perform_accessibility_action_with_data(&mut state, id, Action::SetValue, data);
+        assert_eq!(state.set, vec![250.0], "passed through, not clamped");
+    }
+
+    #[test]
+    fn set_value_passes_only_a_finite_number() {
         use frust_core::accesskit::ActionData;
         let (mut root, mut state, id) = mount(hue);
         let outcome = root.perform_accessibility_action_with_data(
             &mut state,
             id,
             Action::SetValue,
-            Some(ActionData::NumericValue(250.0)),
+            Some(ActionData::NumericValue(25.0)),
         );
         assert!(outcome.handled);
-        assert_eq!(state.set, vec![250.0], "passed through, not clamped");
+        assert_eq!(state.set, vec![25.0]);
         for data in [Some(ActionData::NumericValue(f64::NAN)), None] {
             let outcome =
                 root.perform_accessibility_action_with_data(&mut state, id, Action::SetValue, data);
@@ -1278,7 +1312,7 @@ mod tests {
                 "only a finite number reaches the callback"
             );
         }
-        assert_eq!(state.set, vec![250.0]);
+        assert_eq!(state.set, vec![25.0]);
     }
 
     #[test]

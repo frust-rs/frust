@@ -1,14 +1,28 @@
 //! `RenderRoot`'s accessibility surface: the pull-based semantics tree, its
 //! dirty gate, and platform actions routed through the normal event path.
 
+use std::rc::Weak;
+
 use kurbo::Point;
 
 use super::RenderRoot;
 use crate::event::{EventOutcome, InputEvent, PointerButton, PointerEvent, PointerPhase};
+use crate::overlay::OverlayPod;
 use crate::semantics::{
     ROOT_NODE_ID, SemanticsAction, SemanticsCtx, SemanticsProbe, SemanticsUpdate,
 };
 use crate::view::View;
+
+/// Where a routed action's target sits relative to the topmost modal surface.
+pub(super) enum ModalReach {
+    /// No modal surface is registered.
+    NoModal,
+    /// Inside the topmost modal surface's pod, which the action is delivered to over the
+    /// application state (a pod built over a substituted state is handed it all the same).
+    Inside(OverlayPod),
+    /// Under the topmost modal: the main tree, or a surface below it.
+    Outside,
+}
 
 /// The live focus, from [`RenderRoot::focus_info`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +112,35 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         (self.semantics_gen != last_seen).then(|| self.semantics())
     }
 
+    /// Whether `target` was published from inside the topmost modal surface's pod, decided by
+    /// collecting that pod's nodes alone: node ids are cached per pod, so they match the ones
+    /// its owner published. Walks one pod, and only for a routed action while a modal is open.
+    pub(super) fn modal_reach(&self, target: accesskit::NodeId) -> ModalReach {
+        let Some(index) = self.overlay_hits.iter().rposition(|hit| hit.is_modal()) else {
+            return ModalReach::NoModal;
+        };
+        // `overlay_pods` runs parallel to `overlay_hits`: both come from one paint's entries.
+        let Some(pod) = self.overlay_pods.get(index).and_then(Weak::upgrade) else {
+            return ModalReach::Outside;
+        };
+        let inside = {
+            let Ok(floated) = pod.try_borrow() else {
+                return ModalReach::Outside;
+            };
+            let mut ctx = SemanticsCtx::new(self.window_size, self.semantics_alloc.get());
+            floated.semantics_child(&mut ctx);
+            // A pod its owner never published takes fresh bases here; never reuse them.
+            self.semantics_alloc.set(ctx.next_base());
+            let nodes = ctx.finish(ROOT_NODE_ID).nodes;
+            nodes.iter().any(|(id, _)| *id == target)
+        };
+        if inside {
+            ModalReach::Inside(pod)
+        } else {
+            ModalReach::Outside
+        }
+    }
+
     /// [`RenderRoot::perform_accessibility_action_with_data`] with no action data.
     pub fn perform_accessibility_action(
         &mut self,
@@ -108,18 +151,18 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         self.perform_accessibility_action_with_data(state, node_id, action, None)
     }
 
-    /// Perform a platform accessibility action through [`RenderRoot::event`], returning the
-    /// combined [`EventOutcome`]. `Click` and `Focus` synthesize pointer input at the node's
-    /// bounds center (`data` is ignored):
+    /// Perform a platform accessibility action through [`RenderRoot::event`]. `Click` and
+    /// `Focus` synthesize pointer input at the node's bounds center, ignoring `data`: `Click`
+    /// is `Down` then `Up`, a real tap; `Focus` is `Down` (claiming focus for a widget that opts
+    /// in on `Down`) then `Cancel` (releasing capture, firing no on-press).
     ///
-    /// * [`accesskit::Action::Click`] → `Down` then `Up`, as a real tap.
-    /// * [`accesskit::Action::Focus`] → `Down` then `Cancel`: the `Down` claims focus for a
-    ///   widget that opts in on `Down`; the `Cancel` releases capture, firing no on-press.
-    ///
-    /// Any other action is broadcast as [`InputEvent::Semantics`] to the widget whose pod
-    /// published `node_id` ([`EventCtx::semantics_slot`](crate::event::EventCtx::semantics_slot));
-    /// it is refused when the node is not in the tree, does not advertise the action, is
-    /// disabled, or a modal surface is open. Requires a prior [`RenderRoot::layout`].
+    /// Any other action is routed as [`InputEvent::Semantics`] to the widget whose pod published
+    /// `node_id` ([`EventCtx::semantics_slot`](crate::event::EventCtx::semantics_slot)): through
+    /// the main tree, or straight into the topmost modal surface's pod for a node inside it. It
+    /// is refused when the node is not in the tree, does not advertise the action or is disabled,
+    /// and, while a modal is open, when it is not inside the topmost modal surface, as touch is.
+    /// `handled` means the owner answered, not that a value changed. Requires a prior
+    /// [`RenderRoot::layout`].
     pub fn perform_accessibility_action_with_data(
         &mut self,
         state: &mut State,
@@ -133,11 +176,11 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             return EventOutcome::default();
         };
         if !matches!(action, accesskit::Action::Click | accesskit::Action::Focus) {
-            // Parity with touch, which a modal surface consumes before the main tree.
-            if !node.supports_action(action)
-                || node.is_disabled()
-                || self.overlay_hits.iter().any(|hit| hit.is_modal())
-            {
+            if !node.supports_action(action) || node.is_disabled() {
+                return EventOutcome::default();
+            }
+            // Parity with touch, which the topmost modal surface consumes before what is under it.
+            if matches!(self.modal_reach(node_id), ModalReach::Outside) {
                 return EventOutcome::default();
             }
             let probe = SemanticsProbe::enter();

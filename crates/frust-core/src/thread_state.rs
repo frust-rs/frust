@@ -74,6 +74,7 @@ pub(crate) struct CoreLocals {
     /// Raised when a widget answers a shortcut delivery `Handled` (containers drop the result).
     pub(crate) shortcut_handled: Cell<bool>,
 
+    /// Raised by the pod that answers a routed accessibility action; `SemanticsProbe` brackets it.
     pub(crate) semantics_action_handled: Cell<bool>,
 
     /// The pod this event pass asked declined keys be forwarded to.
