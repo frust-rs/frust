@@ -216,6 +216,16 @@ open class FrustViewController: UIViewController {
     private var statusBarHidden = false
     private var homeIndicatorAutoHidden = false
 
+    /// HID usages of the hardware-key presses a widget handled
+    /// (`frust_key` verdict 2): `pressesBegan` kept them from `super`, so their
+    /// `pressesEnded` is kept from it too. Removed as each press ends; cleared
+    /// on `pressesCancelled`.
+    private var swallowedUsages: Set<Int> = []
+
+    /// The raw `UIKeyModifierFlags` last passed to `frust_key`, by any phase,
+    /// so a touch sends a modifiers-only update only when the chord changed.
+    private var lastSentModifierFlags: UInt32 = 0
+
     /// UIKit's designated initializer, re-declared `public` so an app module can
     /// construct (or subclass) this controller across the package boundary — a
     /// type's members are `internal` by default and would otherwise be invisible
@@ -354,6 +364,17 @@ open class FrustViewController: UIViewController {
             }
         }
 
+        // Bridge the modifiers held at a touch-down (a Shift- or Command-click
+        // with a hardware keyboard attached) as a modifiers-only `frust_key`,
+        // sent only when the chord differs from the last one sent.
+        forgeView.onModifiers = { [weak self] flags in
+            guard let self, let handle = self.handle else { return }
+            let raw = UInt32(truncatingIfNeeded: flags)
+            guard raw != self.lastSentModifierFlags else { return }
+            self.lastSentModifierFlags = raw
+            _ = frust_key(handle, 2, 0, raw, nil, nil)
+        }
+
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(appWillResignActive),
@@ -433,6 +454,112 @@ open class FrustViewController: UIViewController {
         super.viewDidLayoutSubviews()
         updateSurface()
         pushCornerInsets()
+    }
+
+    public override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        claimKeyResponderIfIdle()
+    }
+
+    // MARK: - Hardware keyboard
+    //
+    // `FrustView` is first responder only while a field is focused, so with
+    // no field focused it sees no key at all. This controller sits above it
+    // in the responder chain and receives presses in both cases, which makes
+    // it the one interception point: it becomes first responder itself
+    // whenever nothing else is, and offers each press to the tree through
+    // `frust_key`. The Rust router keeps typing, Backspace, Return, the edit
+    // chords and the caret keys on the UIKit text routes while a field is
+    // focused, so they come back "not delivered" and go on to `super`.
+
+    /// Lets the controller hold the keys while no field is focused.
+    public override var canBecomeFirstResponder: Bool { true }
+
+    /// Become first responder, but only when nothing is: never takes the
+    /// responder from `forgeView` or a hosted native view.
+    private func claimKeyResponderIfIdle() {
+        guard viewIfLoaded?.window != nil, !isFirstResponder else { return }
+        // A nil-target action with no first responder can surface at a chain
+        // root (window, scene, application or its delegate): none of those is
+        // a responder holding keys, so each counts as idle.
+        let idle = UIResponder.frustCurrentFirstResponder().map {
+            $0 is UIWindow || $0 is UIScene || $0 is UIApplication || $0 is UIApplicationDelegate
+        } ?? true
+        if idle {
+            becomeFirstResponder()
+        }
+    }
+
+    /// Whether a hosted native text input (a responder other than this
+    /// controller and `forgeView`) holds first responder and keeps its keys.
+    private func hostedTextInputHoldsKeys() -> Bool {
+        if isFirstResponder || forgeView.isFirstResponder { return false }
+        guard let current = UIResponder.frustCurrentFirstResponder() else { return false }
+        return current !== self && current !== forgeView && current is UIKeyInput
+    }
+
+    /// Offer one key to the tree; returns the `frust_key` verdict.
+    private func sendKey(_ handle: UnsafeMutableRawPointer, phase: UInt8, key: UIKey) -> UInt8 {
+        let usage = UInt32(truncatingIfNeeded: key.keyCode.rawValue)
+        let flags = UInt32(truncatingIfNeeded: key.modifierFlags.rawValue)
+        lastSentModifierFlags = flags
+        return key.characters.withCString { typed in
+            key.charactersIgnoringModifiers.withCString { base in
+                frust_key(handle, phase, usage, flags, typed, base)
+            }
+        }
+    }
+
+    public override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard let handle, !hostedTextInputHoldsKeys() else {
+            super.pressesBegan(presses, with: event)
+            return
+        }
+        var unhandled = Set<UIPress>()
+        for press in presses {
+            guard let key = press.key else {
+                unhandled.insert(press)
+                continue
+            }
+            // A new press of a usage retires any swallow left from an earlier
+            // one: UIKit may send no `pressesEnded` for a key held under Command.
+            swallowedUsages.remove(key.keyCode.rawValue)
+            if sendKey(handle, phase: 0, key: key) == 2 {
+                swallowedUsages.insert(key.keyCode.rawValue)
+            } else {
+                unhandled.insert(press)
+            }
+        }
+        if !unhandled.isEmpty {
+            super.pressesBegan(unhandled, with: event)
+        }
+    }
+
+    public override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var unhandled = Set<UIPress>()
+        for press in presses {
+            if let key = press.key {
+                if let handle {
+                    _ = sendKey(handle, phase: 1, key: key)
+                }
+                if swallowedUsages.remove(key.keyCode.rawValue) != nil {
+                    continue
+                }
+            }
+            unhandled.insert(press)
+        }
+        if !unhandled.isEmpty {
+            super.pressesEnded(unhandled, with: event)
+        }
+    }
+
+    public override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if let handle {
+            _ = frust_key(handle, 3, 0, 0, nil, nil)
+        }
+        swallowedUsages.removeAll()
+        lastSentModifierFlags = 0
+        super.pressesCancelled(presses, with: event)
     }
 
     /// SafeArea change (rotation, notch/Dynamic Island layout change, a
@@ -833,6 +960,7 @@ open class FrustViewController: UIViewController {
                 forgeView.resignFirstResponder()
                 lastAppliedContentType = nil
                 lastAppliedSuppressSoftKeyboard = nil
+                claimKeyResponderIfIdle()
             }
             return
         }
@@ -916,6 +1044,8 @@ open class FrustViewController: UIViewController {
             lastAppliedSuppressSoftKeyboard = suppressSoftKeyboard
             forgeView.resignFirstResponder()
             forgeView.becomeFirstResponder()
+            // A no-op when the become landed; holds the keys if it did not.
+            claimKeyResponderIfIdle()
         } else {
             // Steady active, same classification: reconcile the mirror to
             // the focused field's published state — a field switch between
@@ -1400,6 +1530,7 @@ open class FrustViewController: UIViewController {
         // Same for Dynamic Type: the content-size notification may not be
         // delivered while suspended.
         pushTextScale()
+        claimKeyResponderIfIdle()
     }
 
     /// The platform's light/dark appearance preference changed —
@@ -1452,5 +1583,24 @@ open class FrustViewController: UIViewController {
         if let handle {
             frust_destroy(handle)
         }
+    }
+}
+
+private extension UIResponder {
+    /// The responder `frustCurrentFirstResponder()` last captured.
+    static weak var frustCapturedFirstResponder: UIResponder?
+
+    /// The current first responder, found through the public
+    /// `sendAction(_:to:from:for:)` route: a nil-target action goes to the
+    /// first responder, which records itself. `nil` when there is none.
+    static func frustCurrentFirstResponder() -> UIResponder? {
+        frustCapturedFirstResponder = nil
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.frustCaptureFirstResponder(_:)), to: nil, from: nil, for: nil)
+        return frustCapturedFirstResponder
+    }
+
+    @objc func frustCaptureFirstResponder(_ sender: Any?) {
+        UIResponder.frustCapturedFirstResponder = self
     }
 }

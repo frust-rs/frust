@@ -52,6 +52,17 @@ uint8_t frust_render_frame(void *handle, uint64_t timestamp_ns);
 // `x`/`y` are logical points (`touch.location(in:)`) — already density-scaled,
 // so the Rust side passes them through without dividing by the display scale.
 void  frust_dispatch_touch(void *handle, uint32_t phase, uint32_t pointer_id, float x, float y);
+// Hardware keyboard, from FrustViewController's pressesBegan/pressesEnded/
+// pressesCancelled. `phase` is a fixed numeric ABI shared with the Rust
+// key router — DO NOT renumber without changing both sides:
+//   0 = began, 1 = ended, 2 = modifiers only, 3 = cancel every held key.
+// `usage` is UIKey.keyCode (a USB HID usage), `modifier_flags` the raw
+// UIKeyModifierFlags; `characters` and `characters_ignoring_modifiers` are
+// UIKey's UTF-8 strings and may be NULL. Returns 0 = not delivered, 1 =
+// delivered, 2 = handled (a widget took the key; do not pass the press on to
+// super). Typing, Backspace, Return, Cmd+C/X/V/A and the caret keys are never
+// delivered while a field is focused: they stay on the UIKit text routes.
+uint8_t frust_key(void *handle, uint8_t phase, uint32_t usage, uint32_t modifier_flags, const char *characters, const char *characters_ignoring_modifiers);
 void  frust_pause(void *handle);
 void  frust_resume(void *handle);
 // App lifecycle pushes (Flutter iOS mapping): didEnterBackground -> Paused,

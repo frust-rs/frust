@@ -1,5 +1,5 @@
-//! Input delivery: the touch path (raw or resampler-buffered), the mobile
-//! IME state-sync pair, the clipboard/system-edit-menu channel, and
+//! Input delivery: the touch path (raw or resampler-buffered), hardware keys,
+//! the mobile IME state-sync pair, the clipboard/system-edit-menu channel, and
 //! [`under_root_owner`] — the reactive-owner wrap every event pass in this
 //! shell runs under.
 
@@ -9,6 +9,10 @@ use frust_core::event::{
 };
 use frust_core::selection_toolbar::SelectionToolbarRequest;
 use frust_reactive::ReactiveRuntime;
+use frust_shell_common::hardware_key::{
+    KeyAction, KeyVerdict, MobilePlatform, modifiers_from_uikit_flags, named_from_hid_usage,
+    resolve_key,
+};
 use frust_shell_common::resample::RawPointerSample;
 use kurbo::Point;
 
@@ -135,6 +139,48 @@ impl IosAppHandle {
             let app = &mut self.app;
             let _ = under_root_owner(|| app.event(&event));
         }
+    }
+
+    /// Feed one hardware-key callback from the Swift `FrustViewController`
+    /// (`frust_key`) to the tree through the shared
+    /// [`HardwareKeys`](frust_shell_common::hardware_key::HardwareKeys) router,
+    /// which owns the mapping and the rule that typing, Backspace, Return, the
+    /// edit chords and the caret keys stay on UIKit's text routes while an
+    /// editable is focused.
+    ///
+    /// `usage` is `UIKey.keyCode` (a USB HID usage), `flags` the raw
+    /// `UIKeyModifierFlags`, `typed`/`base` `characters` and
+    /// `charactersIgnoringModifiers`. `repeat` is always `false`: UIKit sends no
+    /// repeated `pressesBegan`. Runs under [`under_root_owner`] and latches the
+    /// frame gate like the other input entry points.
+    pub(crate) fn hardware_key(
+        &mut self,
+        action: KeyAction,
+        usage: u32,
+        flags: u32,
+        typed: &str,
+        base: &str,
+    ) -> KeyVerdict {
+        let mods = modifiers_from_uikit_flags(flags);
+        let key = match action {
+            KeyAction::Down => {
+                let editable_focused = self.app.ime_state().is_some_and(|ime| ime.active);
+                resolve_key(
+                    named_from_hid_usage(usage),
+                    typed,
+                    base,
+                    mods,
+                    editable_focused,
+                )
+            }
+            _ => None,
+        };
+        self.events_since_last_frame = true;
+        let keys = &mut self.hardware_keys;
+        let app = self.app.as_mut();
+        under_root_owner(|| {
+            keys.dispatch(app, action, usage, key, mods, false, MobilePlatform::Ios)
+        })
     }
 
     /// Push a whole editing state from the platform IME mirror into the focused

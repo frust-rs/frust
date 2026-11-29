@@ -22,7 +22,7 @@
 //! | [`executor`] | The render path: the split/inline executors, the scene handoff payload, and the shared encode→acquire→submit tail |
 //! | [`frame`] | The `CADisplayLink` frame body and the frame-gate input gathering |
 //! | [`theme`] | The default-theme precedence ladder, appearance + reduced-motion arms, theme delivery |
-//! | [`input`] | Touch dispatch (raw/resampled), the IME state-sync pair, and the reactive-owner event wrap |
+//! | [`input`] | Touch dispatch (raw/resampled), hardware keys, the IME state-sync pair, and the reactive-owner event wrap |
 //! | [`a11y`] | The accesskit adapter attach and the generation-gated semantics push |
 //! | [`surface`] | Surface + pause/resume lifecycle, resolved-translucency sync, insets/window metrics |
 //! | [`present_sync`] | iOS-only: the render→UI present handoff for `presentsWithTransaction` hosts |
@@ -157,6 +157,7 @@ use frust_reactive::{TrackedScope, provide_context};
 use frust_render::SurfaceAlphaRequest;
 use frust_scene::Scene;
 use frust_shell_common::font_registry::FontRegistryWatcher;
+use frust_shell_common::hardware_key::HardwareKeys;
 use frust_shell_common::platform_view::FramePairing;
 use frust_shell_common::resample::{PointerResampler, ResampledPointer};
 use frust_shell_common::{
@@ -409,6 +410,10 @@ pub struct IosAppHandle {
     /// Scratch buffer the resampler drains into each frame, reused (cleared, not
     /// reallocated) so a drag's per-frame resample allocates nothing.
     pointer_scratch: Vec<ResampledPointer>,
+    /// The hardware-keyboard state behind `frust_key`: the presses delivered to
+    /// the tree, keyed by HID usage so a release names the key that went down,
+    /// and the modifier chord last pushed (see [`Self::hardware_key`]).
+    hardware_keys: HardwareKeys,
     /// The previous `CADisplayLink` tick timestamp (ns), for the deadline-aware
     /// pacing estimate: the tick-to-tick delta is this
     /// frame's deadline budget (see `resample::frame_interval_nanos`). `None`
@@ -665,6 +670,7 @@ impl IosAppHandle {
             resampler: PointerResampler::new(),
             resample_clock: Instant::now(),
             pointer_scratch: Vec::new(),
+            hardware_keys: HardwareKeys::new(),
             last_frame_time_nanos: None,
             deadline_overruns: 0,
             surface_alpha,
