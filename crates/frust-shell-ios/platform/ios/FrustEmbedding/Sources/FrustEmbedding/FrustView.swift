@@ -419,6 +419,12 @@ final class FrustView: UIView {
     // additional live contact — the convention the Android shell shares).
     var onTouch: ((UInt32, UInt32, CGPoint) -> Void)?
 
+    /// Set by the view controller: receives the raw `UIKeyModifierFlags` held
+    /// when a touch begins, so a Shift- or Command-click reaches the tree with
+    /// its modifiers. Called before the touch itself is forwarded; the
+    /// controller sends only a value that differs from the last one it sent.
+    var onModifiers: ((UInt) -> Void)?
+
     /// Per-gesture touch identity → slot map. `UITouch` isn't `Hashable`, but
     /// UIKit reuses the same instance for a contact's whole
     /// began/moved/…/ended lifetime, so `ObjectIdentifier(touch)` is a stable
@@ -468,6 +474,9 @@ final class FrustView: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let flags = event?.modifierFlags {
+            onModifiers?(UInt(bitPattern: flags.rawValue))
+        }
         forward(touches, phase: 0)
     }
 

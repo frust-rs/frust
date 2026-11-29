@@ -90,6 +90,7 @@ pub use frust_shell_common::{AppTree, new_boxed_app, new_boxed_app_with};
 /// Stamps out the `frust_*` symbols the generated Swift app declares
 /// (the lifecycle/input exports, the four text-input exports —
 /// `frust_ime_apply`, `frust_ime_action`, `frust_ime_state_json`, `frust_string_free` —
+/// `frust_key` (the hardware-keyboard export — see `ffi_glue::key`),
 /// the four clipboard/system-edit-menu exports — `frust_edit_command`,
 /// `frust_take_clipboard_write`, `frust_take_paste_request` and
 /// `frust_selection_toolbar_json`, the route that keeps every paste exempt
@@ -409,6 +410,47 @@ macro_rules! ios_app {
             // SAFETY: forwarded unchanged under this fn's documented contract.
             unsafe {
                 $crate::ffi_glue::edit_command(handle, cmd, text)
+            }
+        }
+
+        /// `frust_key`: one hardware-keyboard callback from the Swift
+        /// `FrustViewController`.
+        ///
+        /// `phase` is the shared key-action ABI — `0`=began, `1`=ended,
+        /// `2`=modifiers only, `3`=cancel every held key; `usage` the HID usage
+        /// (`UIKey.keyCode`); `modifier_flags` the raw `UIKeyModifierFlags`.
+        /// Returns `0` not delivered, `1` delivered, `2` handled — see
+        /// `ffi_glue::key`.
+        ///
+        /// # Safety
+        ///
+        /// `handle` must be null (treated as no live handle and ignored) or a pointer
+        /// returned by `frust_init` that has not been passed to `frust_destroy`. The call must be
+        /// made on the main thread, with no other export active for the same `handle`,
+        /// on the stack or concurrently (it is reborrowed as a `&mut IosAppHandle`).
+        /// `characters` and `characters_ignoring_modifiers` must each be null or a
+        /// NUL-terminated C string valid for the duration of the call; invalid UTF-8 is
+        /// replaced lossily.
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn frust_key(
+            handle: *mut ::core::ffi::c_void,
+            phase: u8,
+            usage: u32,
+            modifier_flags: u32,
+            characters: *const ::core::ffi::c_char,
+            characters_ignoring_modifiers: *const ::core::ffi::c_char,
+        ) -> u8 {
+            // SAFETY: forwarded unchanged under this fn's documented contract.
+            unsafe {
+                $crate::ffi_glue::key(
+                    handle,
+                    phase,
+                    usage,
+                    modifier_flags,
+                    characters,
+                    characters_ignoring_modifiers,
+                )
             }
         }
 
