@@ -163,30 +163,31 @@ pub use frust_widgets::{
     FocusHandle, GHOST_OPACITY, GestureDetector, GestureDetectorView, GlassSurfaceView,
     GlassSurfaceWidget, HIGHLIGHT_FALLBACK, HeroView, Icon, IconButton, IconButtonView, IconData,
     IconElement, IconElementStyle, IconPaint, IconShape, IconSource, IconView, IconWidget, Image,
-    ImageError, ImageFit, ImageSource, ImageView, IndexedStack, IndexedStackView, KeepAliveHandle,
-    KeepAliveView, KeepFocusView, KeyEventResult, ListView, ListViewWidget, LongPressEndDetails,
-    LongPressMoveDetails, MAX_FLING_VELOCITY, MIN_FLING_VELOCITY, MainAxisAlignment,
-    MouseRegionView, NavigatorController, NavigatorId, NavigatorView, NeverScrollable,
-    OverlayAlign, OverlayPlacement, OverlayPortalView, OverlaySide, OverscrollEffect, Padding,
-    PaddingView, PageBuilder, PageController, PageSnap, PageTransition, PageView, PageVisibility,
-    PopResult, PushOptions, Radio, RadioView, RadioWidget, ReorderableListView,
-    RepaintBoundaryView, ResultCallback, RichTextView, Row, RubberBand, SafeAreaView, ScaffoldView,
-    ScrollAxis, ScrollController, ScrollInfo, ScrollMetrics, ScrollPhysics, ScrollSubscription,
-    ScrollView, ScrollbarShow, ScrollbarStyle, SemanticsLabelView, SemanticsView, ShortcutsView,
-    Simulation, SizedBox, SizedBoxView, Slider, SliderView, SliverBoxView, SliverFillRemainingView,
-    SliverFixedExtentListView, SliverGridDelegate, SliverGridView, SliverListView,
-    SliverPaddingView, SliverPersistentHeaderDelegate, SliverPersistentHeaderView, SourceFeedback,
-    SpanView, SpringDescription, Stack, StackView, StrokedIconSource, TapDownDetails, TapUpDetails,
-    TextInput, TextInputView, TextView, Timing, Tolerance, TransitionSpec, TransitionState,
-    VisibilityCallback, WindowDragRegionView, WrapAlignment, WrapCrossAlignment, WrapView,
-    WrapWidget, auto_scroll_zone, button, checkbox, clip, colored_box, column, container,
-    custom_scroll_view, divider, drag_target, draggable, flexible, glass_surface, hero, icon,
-    icon_button, indexed_stack, inflexible, keep_alive, keep_focus, keyed, list_view, mouse_region,
-    overlay_portal, page_view, radio, reorderable_list, repaint_boundary, rich_text, row,
-    safe_area, scaffold, scroll_view, semantics, semantics_label, shortcuts, slider, sliver_box,
-    sliver_fill_remaining, sliver_fixed_extent_list, sliver_fixed_extent_list_keyed, sliver_grid,
-    sliver_grid_keyed, sliver_list, sliver_padding, sliver_persistent_header, span, stack, text,
-    text_input, window_drag_region, wrap,
+    ImageError, ImageFit, ImageSource, ImageView, IndexedStack, IndexedStackView, ItemSnap,
+    ItemStrip, ItemStripWidget, KeepAliveHandle, KeepAliveView, KeepFocusView, KeyEventResult,
+    ListView, ListViewWidget, LongPressEndDetails, LongPressMoveDetails, MAX_FLING_VELOCITY,
+    MIN_FLING_VELOCITY, MainAxisAlignment, MouseRegionView, NavigatorController, NavigatorId,
+    NavigatorView, NeverScrollable, OverlayAlign, OverlayPlacement, OverlayPortalView, OverlaySide,
+    OverscrollEffect, Padding, PaddingView, PageBuilder, PageController, PageSnap, PageTransition,
+    PageView, PageVisibility, PopResult, PushOptions, Radio, RadioView, RadioWidget,
+    ReorderableListView, RepaintBoundaryView, ResultCallback, RichTextView, Row, RubberBand,
+    SafeAreaView, ScaffoldView, ScrollAxis, ScrollController, ScrollInfo, ScrollMetrics,
+    ScrollPhysics, ScrollSubscription, ScrollView, ScrollbarShow, ScrollbarStyle,
+    SemanticsLabelView, SemanticsView, ShortcutsView, Simulation, SizedBox, SizedBoxView, Slider,
+    SliderView, SliverBoxView, SliverFillRemainingView, SliverFixedExtentListView,
+    SliverGridDelegate, SliverGridView, SliverListView, SliverPaddingView,
+    SliverPersistentHeaderDelegate, SliverPersistentHeaderView, SnapOffsets, SnapPoints,
+    SourceFeedback, SpanView, SpringDescription, Stack, StackView, StrokedIconSource,
+    TapDownDetails, TapUpDetails, TextInput, TextInputView, TextView, Timing, Tolerance,
+    TransitionSpec, TransitionState, VisibilityCallback, WindowDragRegionView, WrapAlignment,
+    WrapCrossAlignment, WrapView, WrapWidget, auto_scroll_zone, button, checkbox, clip,
+    colored_box, column, container, custom_scroll_view, divider, drag_target, draggable, flexible,
+    glass_surface, hero, icon, icon_button, indexed_stack, inflexible, item_strip, keep_alive,
+    keep_focus, keyed, list_view, mouse_region, overlay_portal, page_view, radio, reorderable_list,
+    repaint_boundary, rich_text, row, safe_area, scaffold, scroll_view, semantics, semantics_label,
+    shortcuts, slider, sliver_box, sliver_fill_remaining, sliver_fixed_extent_list,
+    sliver_fixed_extent_list_keyed, sliver_grid, sliver_grid_keyed, sliver_list, sliver_padding,
+    sliver_persistent_header, span, stack, text, text_input, window_drag_region, wrap,
 };
 // [`ItemAlignment`] (the alignment `ScrollController::scroll_to_item` lands a
 // row at) is not in `frust_widgets`'s own flat re-export list, so the block
@@ -4260,6 +4261,25 @@ mod custom_scroll_view_reexport {
             .overscroll_effect(OverscrollEffect::None)
             .controller(ScrollController::new());
         let _ = view;
+    }
+}
+
+/// Facade-level check that the item strip and snap-point vocabulary resolves
+/// through the `frust` facade.
+#[cfg(test)]
+mod item_strip_reexport {
+    use crate::{
+        Bouncing, ItemSnap, ItemStrip, ScrollController, SnapOffsets, SnapPoints, item_strip, text,
+    };
+
+    #[test]
+    fn item_strip_and_snap_points_resolve_through_facade() {
+        let view: ItemStrip<()> = item_strip([(1u64, text("a")), (2u64, text("b"))])
+            .snap(ItemSnap::Center)
+            .controller(ScrollController::new());
+        let _ = view;
+        let physics = SnapPoints::new(SnapOffsets::new()).chain(Bouncing::new());
+        let _ = physics;
     }
 }
 

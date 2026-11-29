@@ -642,6 +642,42 @@ fn scroll_page_jump_moves_the_controller_offset() {
     );
 }
 
+/// The "Scroll" section's parameter strip attaches and honours a centring request headless:
+/// asks its controller (the handle a chip tap drives) to centre a far chip, runs frames to
+/// apply it, and asserts the strip moved off zero and stays within its range.
+#[test]
+fn scroll_page_strip_centres_a_selected_chip() {
+    let _owner = setup();
+    let mut tcx = TextContext::new();
+    let scroll_index = pages::section_index_for("scroll").expect("scroll is a known section");
+
+    let mut root: RenderRoot<PlaygroundState, AnyView<PlaygroundState>> = RenderRoot::new();
+    let mut state = PlaygroundState::new();
+    let mut logic = |s: &mut PlaygroundState| pages::current(scroll_index, s);
+    let _ = frame_at(&mut root, &mut logic, &mut state, &mut tcx, 0);
+    assert!(
+        state.strip_controller.is_attached(),
+        "the strip attaches to its controller"
+    );
+    assert_eq!(
+        state.strip_controller.offset(),
+        0.0,
+        "the strip starts at 0"
+    );
+
+    state.strip_selected.set(8);
+    state
+        .strip_controller
+        .scroll_to_item(8usize, frust::ItemAlignment::Center, false);
+    let _ = frame_at(&mut root, &mut logic, &mut state, &mut tcx, 16);
+    let _ = frame_at(&mut root, &mut logic, &mut state, &mut tcx, 32);
+    let offset = state.strip_controller.offset();
+    assert!(
+        offset > 0.0 && offset <= state.strip_controller.max_offset(),
+        "centring chip 8 must move the strip inside its range, got {offset}"
+    );
+}
+
 /// The "Drag" section's kanban board actually reads live state end to end,
 /// headless: mounts the page, moves a card between columns straight through
 /// [`PlaygroundState::kanban_columns`] (the same public field the board's own

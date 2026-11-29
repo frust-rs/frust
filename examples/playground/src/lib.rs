@@ -404,6 +404,16 @@ pub struct PlaygroundState {
     /// plain field so the handler's write wakes the shell like every other
     /// field here.
     pub exact_visible_range: RwSignal<Option<(usize, usize)>>,
+    /// The "Scroll" section's parameter-strip `ScrollController`, attached to its
+    /// `item_strip` — the clone-shares-one-handle shape
+    /// [`PlaygroundState::scroll_controller`] uses.
+    pub strip_controller: ScrollController,
+    /// The strip chip last tapped (its index); it is the one drawn selected.
+    pub strip_selected: RwSignal<usize>,
+    /// Whether the strip snaps a chip to the centre on release.
+    pub strip_snap: RwSignal<bool>,
+    /// Whether the strip pads its ends so the first and last chips can centre.
+    pub strip_pad_ends: RwSignal<bool>,
     /// The "Drag" section's shared [`DragCoordinator`], ambient over all
     /// three of that section's demos (kanban board, reorderable list,
     /// desktop file drop) — type-gating on each target's own payload keeps
@@ -484,6 +494,10 @@ impl PlaygroundState {
             scroll_subscription,
             exact_scroll_controller: ScrollController::new(),
             exact_visible_range: RwSignal::new(None),
+            strip_controller: ScrollController::new(),
+            strip_selected: RwSignal::new(0),
+            strip_snap: RwSignal::new(true),
+            strip_pad_ends: RwSignal::new(true),
             drag_coordinator: DragCoordinator::new(),
             kanban_columns: RwSignal::new(pages::drag_drop::initial_kanban_columns()),
             kanban_scroll_controllers: vec![
