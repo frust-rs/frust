@@ -48,9 +48,9 @@
 //!   names a row by its [`ChildKey`], which only a keyed
 //!   [`ListView`](crate::ListView) can resolve. The queue therefore holds a
 //!   wider crate-internal command type than the offset-only `ScrollCommand`
-//!   a `ScrollView` matches on: the `ScrollView` drain filters item commands
-//!   out (ignoring each with a debug-build log) and keeps the offset ones in
-//!   recording order, so `ScrollView` never sees — and never has to match
+//!   a `ScrollView` matches on. A surface that resolves no keys ignores each
+//!   item command with a debug-build log, and the offset commands around it
+//!   keep their order, so that surface never sees — and never has to match
 //!   on — a variant it cannot act on.
 //! - **The end is resolved when the command drains.**
 //!   [`ScrollController::jump_to_end`] and [`ScrollController::animate_to_end`]
@@ -146,8 +146,8 @@ impl ScrollCommand {
 pub(crate) enum ControllerCommand {
     /// A jump/animate to an offset, applied by every surface.
     Offset(ScrollCommand),
-    /// Bring a keyed row into view — applied by a keyed `ListView`, ignored
-    /// (with a debug-build log) by a `ScrollView`.
+    /// Bring a keyed row into view — applied by a keyed `ListView`; any surface
+    /// that resolves no keys ignores it with a debug-build log.
     ScrollToItem(ScrollToItem),
 }
 
@@ -436,11 +436,11 @@ impl ScrollController {
     ///   user's own fling, settle or drag is left alone. `Nearest` on a row
     ///   already fully visible behaves the same way.
     /// - **Keyed lists only.** Only a keyed [`ListView`](crate::ListView)
-    ///   honours this request. A [`ScrollView`](crate::ScrollView) holding this
-    ///   handle ignores it (debug-build log), and a
-    ///   [`CustomScrollView`](crate::CustomScrollView) drops it without a log;
-    ///   their offset commands are unaffected. To bring a sliver grid cell into
-    ///   view, compute its offset with
+    ///   honours this request. A surface that resolves no keys ignores it with
+    ///   a debug-build log, as a [`ScrollView`](crate::ScrollView) or a
+    ///   [`CustomScrollView`](crate::CustomScrollView) holding this handle
+    ///   does; offset commands around it keep their order. To bring a sliver
+    ///   grid cell into view, compute its offset with
     ///   [`SliverGridDelegate::offset_of_index`](crate::SliverGridDelegate::offset_of_index)
     ///   and pass the result to [`jump_to`](Self::jump_to) or
     ///   [`animate_to`](Self::animate_to).
@@ -658,7 +658,7 @@ impl ScrollBinding {
     /// Take every queued **offset** command, in recording order — empty unless
     /// this binding is current. The `ScrollView` drain: an item command
     /// ([`ScrollController::scroll_to_item`]) has no rows to resolve against
-    /// here, so it is dropped with a debug-build log while the offset commands
+    /// here, so it is ignored with a debug-build log while the offset commands
     /// around it keep their order.
     pub(crate) fn take_commands(&self) -> Vec<ScrollCommand> {
         self.take_all_commands()
@@ -723,16 +723,26 @@ impl ScrollBinding {
     }
 }
 
-/// Report an item command a surface with no keyed rows dropped — a wiring gap
+/// The debug-build log line for an item command a surface with no keyed rows
+/// ignored. It names no concrete surface: every surface that resolves no keys
+/// reaches it, not only a `ScrollView`.
+#[cfg(any(debug_assertions, test))]
+fn ignored_item_message(item: &ScrollToItem) -> String {
+    format!(
+        "scroll_to_item({:?}, {:?}) ignored: the attached scroll surface resolves no item \
+         keys (only a keyed ListView does)",
+        item.key, item.alignment
+    )
+}
+
+/// Report an item command a surface with no keyed rows ignored — a wiring gap
 /// worth hearing about in a debug build, not an error a release build can act
 /// on (the `selection_toolbar` precedent).
 fn ignore_item_command(_item: &ScrollToItem) {
     #[cfg(debug_assertions)]
     eprintln!(
-        "frust-widgets: ScrollController::scroll_to_item({:?}, {:?}) ignored: the attached \
-         surface is a ScrollView, which has no keyed rows (attach the handle to a keyed \
-         ListView instead)",
-        _item.key, _item.alignment
+        "frust-widgets: ScrollController::{}",
+        ignored_item_message(_item)
     );
 }
 
@@ -792,6 +802,28 @@ mod tests {
         assert!(
             !binding.has_pending(),
             "the item command was drained, not left queued"
+        );
+    }
+
+    #[test]
+    fn ignored_item_message_names_no_concrete_surface() {
+        let item = ScrollToItem {
+            key: ChildKey::new(7u64),
+            alignment: ItemAlignment::Center,
+            animated: true,
+        };
+        let message = ignored_item_message(&item);
+        assert!(
+            message.contains(&format!("{:?}", item.key)),
+            "the message names the key: {message}"
+        );
+        assert!(
+            message.contains(&format!("{:?}", item.alignment)),
+            "the message names the alignment: {message}"
+        );
+        assert!(
+            !message.contains("is a ScrollView"),
+            "the message names no concrete surface: {message}"
         );
     }
 
