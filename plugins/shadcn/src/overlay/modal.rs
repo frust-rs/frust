@@ -32,11 +32,11 @@
 //!   [`ModalConfig::handle`] is on. A press and release on it dismisses; with
 //!   [`ModalConfig::drag`] on it is also the drag affordance (below).
 //!
-//! plus **Escape**, once the modal holds focus — claimed on every `Down`, the
-//! `frust_material::dialog` opt-in, with the same documented gap: there is no
-//! auto-focus-on-appear hook in the framework, so a caller must complete one
-//! pointer interaction with the modal before Escape does anything — and a
-//! **back press**, on a page [`show_modal`] pushed: the page carries
+//! plus **Escape**, which needs no press first: the panel takes the focus
+//! session as it appears (an [`AppearFocus`] painted before the content, so a
+//! field inside that autofocuses keeps the session instead) and re-claims it on
+//! every `Down`, the `frust_material::dialog` opt-in — and a **back press**, on
+//! a page [`show_modal`] pushed: the page carries
 //! [`BackPolicy::DismissAnimated`], so the navigator bumps a shared
 //! dismiss-signal cell instead of popping, and the host stages the same exit a
 //! scrim tap stages. The panel animates out and *then* pops.
@@ -73,7 +73,11 @@
 //! than falling through to whatever sits behind the modal. Content-first
 //! routing is unchanged — a focused field inside the panel sees every
 //! keystroke, and only what it declines reaches the barrier, where Escape
-//! dismisses and everything else is absorbed.
+//! dismisses and everything else is absorbed. The one exception is Tab and
+//! Shift+Tab on a page [`show_modal`] pushed: the barrier declines them so the
+//! root's traversal runs, and the navigator confines that walk to the modal's
+//! own page, so focus moves among the panel's controls and never behind it. A
+//! modal mounted any other way still absorbs them.
 //!
 //! # Entrance motion
 //!
@@ -160,8 +164,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use frust::authoring::{
-    Affine, AnyView, BezPath, BoxConstraints, Brush, BuildCtx, ChangeFlags, ChildPod, Chord, Color,
-    CursorIcon, DismissCause, DismissDecision, ErasedCallback, EventCtx, EventResult,
+    Affine, AnyView, AppearFocus, BezPath, BoxConstraints, Brush, BuildCtx, ChangeFlags, ChildPod,
+    Chord, Color, CursorIcon, DismissCause, DismissDecision, ErasedCallback, EventCtx, EventResult,
     FocusScopeKey, InputEvent, Key, KeyEvent, LayoutCtx, Modifiers, NamedKey, PaintCtx, PaintScene,
     Point, PointerPhase, Rect, Role, RoundedRect, SemanticsCtx, Shape, ShortcutDecl, ShortcutId,
     ShortcutScope, Size, ThemeTextColor, ThemeTextType, View, ViewSeq, Widget, any, build_child,
@@ -970,6 +974,8 @@ pub struct ModalWidget {
     return_focus: bool,
     /// This mount's focus-return scope, allocated at build.
     focus_scope: FocusScopeKey,
+    /// Takes the focus session as the panel appears (see the module docs).
+    appear: AppearFocus,
     /// The shared back-press dismiss-signal cell [`show_modal`] installs, and
     /// the last generation observed from it.
     dismiss_signal: Option<Rc<Cell<u64>>>,
@@ -1415,6 +1421,7 @@ impl<State: 'static> View<State> for ModalView<State> {
             escape_leaves_field_first: self.escape_leaves_field_first,
             return_focus: self.return_focus,
             focus_scope: FocusScopeKey::new(),
+            appear: AppearFocus::new(),
             dismiss_signal: None,
             last_seen_dismiss: 0,
             pending_back: false,
@@ -1655,6 +1662,13 @@ fn is_bare(key: &KeyEvent) -> bool {
     key.modifiers == Modifiers::default()
 }
 
+/// A Tab or Shift+Tab with no other modifier: the keys the root's focus
+/// traversal answers once every widget has declined them.
+fn is_traversal(key: &KeyEvent) -> bool {
+    let m = key.modifiers;
+    key.key == Key::Named(NamedKey::Tab) && !(m.ctrl || m.alt || m.meta)
+}
+
 impl Widget for ModalWidget {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         let area = Size::new(
@@ -1755,6 +1769,9 @@ impl Widget for ModalWidget {
         if scope_open {
             ctx.register_focus_scope(self.focus_scope);
         }
+        // After the scope, so it records the opener; before the content, so a
+        // field that autofocuses as it mounts binds later and wins.
+        self.appear.paint(ctx, !self.closed && !self.exiting);
         if self.escape_armed {
             if ctx.has_focus() {
                 // Focus came back to the panel: Escape reaches it again
@@ -1911,6 +1928,12 @@ impl Widget for ModalWidget {
                 return EventResult::Handled;
             }
             InputEvent::Key(key) => {
+                if self.dismiss_signal.is_some() && is_traversal(key) {
+                    // A `show_modal` page: the navigator walks only this
+                    // page, so the root's traversal moves focus among the
+                    // panel's own controls and never behind it.
+                    return EventResult::Ignored;
+                }
                 if key.key == Key::Named(NamedKey::Escape) && self.dismissable() {
                     if self.escape_leaves_field_first
                         && content_focused
@@ -2859,7 +2882,8 @@ pub(crate) mod tests {
         assert_eq!(
             dispatch(&mut w, &mut state, &tab),
             EventResult::Handled,
-            "a modal barrier absorbs keys as well as pointers"
+            "a modal barrier absorbs keys as well as pointers (Tab too, off a \
+             `show_modal` page)"
         );
         assert_eq!(state.dismissed, 0, "and only Escape dismisses");
     }
@@ -3765,13 +3789,11 @@ pub(crate) mod tests {
         assert_eq!(nav.controller.depth(), 1, "the second one dismissed");
         assert_eq!(nav.state.results, vec![None]);
 
-        // No field focused: one Escape, once the panel holds focus.
+        // No field focused: one Escape, the panel holding focus since it
+        // appeared.
         let mut nav = over_main(|| {
             crate::components::dialog::dialog((draft_panel(),)).escape_leaves_field_first(true)
         });
-        let inside = panel_background(&nav);
-        tap(&mut nav, inside);
-        drive(&mut nav, 1000);
         nav.send(&escape());
         drive(&mut nav, 2000);
         assert_eq!(nav.controller.depth(), 1);
@@ -3874,8 +3896,8 @@ pub(crate) mod tests {
                     focus_draft(&mut nav);
                 }
                 if matches!(exit, Exit::Escape) || press {
-                    // Escape needs the panel's focus path; a press is a claim
-                    // with no paint before the dismissal.
+                    // Escape goes straight in on the field's focus path; a
+                    // press is a claim with no paint before the dismissal.
                 } else {
                     drive(&mut nav, 1500);
                 }
@@ -3926,6 +3948,185 @@ pub(crate) mod tests {
         drive(&mut nav, 2000);
         assert_eq!(nav.controller.depth(), 1);
         assert_eq!(focused(&mut nav), None);
+    }
+
+    // ---- Focus on appear: no press needed ---------------------------------
+
+    fn named_key(named: NamedKey) -> InputEvent {
+        InputEvent::Key(KeyEvent {
+            key: Key::Named(named),
+            modifiers: Modifiers::default(),
+            repeat: false,
+        })
+    }
+
+    fn draft_dialog_view() -> crate::components::dialog::DialogView<App> {
+        crate::components::dialog::dialog((draft_panel(),)).label("Edit")
+    }
+
+    #[test]
+    fn escape_dismisses_a_modal_with_no_pointer_interaction() {
+        // Not one press anywhere: not on the page, not on the modal.
+        let mut nav = Nav::new();
+        show(&mut nav, draft_dialog_view);
+        nav.send(&escape());
+        drive(&mut nav, 2000);
+        assert_eq!(nav.controller.depth(), 1, "one Escape closed it");
+        assert_eq!(nav.state.results, vec![None]);
+    }
+
+    #[test]
+    fn a_key_typed_on_appear_does_not_reach_the_page_behind() {
+        let mut nav = over_main(draft_dialog_view);
+        assert_eq!(focused(&mut nav), None, "the barrier ate the key");
+        assert_eq!(nav.controller.depth(), 2, "and the key closed nothing");
+
+        // Over a `Stack`, the page behind stays in the tree that keys route
+        // through: only the session the panel took keeps the key from Main.
+        let mut tree = Mounted {
+            root: RenderRoot::new(),
+            state: App::default(),
+            tcx: TextContext::new(),
+        };
+        drive(&mut tree, 0);
+        let main = labelled(&tree, "Main").center();
+        tap(&mut tree, main);
+        drive(&mut tree, 0);
+        assert_eq!(focused(&mut tree), Some("Main"));
+        tree.state.open = true;
+        drive(&mut tree, 1000);
+        assert_eq!(focused(&mut tree), None, "the panel took the session");
+        tree.send(&escape());
+        drive(&mut tree, 2000);
+        assert_eq!(tree.state.dismissed, 1, "and Escape reached it");
+        assert_eq!(focused(&mut tree), Some("Main"));
+    }
+
+    #[test]
+    fn tab_on_appear_lands_on_the_first_control_inside() {
+        let mut nav = over_main(draft_dialog_view);
+        nav.send(&named_key(NamedKey::Tab));
+        drive(&mut nav, 2000);
+        assert_eq!(focused(&mut nav), Some("Draft"));
+        // The walk covers the modal's page only: Tab wraps onto the same
+        // field rather than reaching Main behind the scrim.
+        nav.send(&named_key(NamedKey::Tab));
+        drive(&mut nav, 3000);
+        assert_eq!(focused(&mut nav), Some("Draft"));
+        assert_eq!(nav.controller.depth(), 2);
+    }
+
+    #[test]
+    fn escape_dismisses_modal_after_tab_focuses_a_control_inside() {
+        let mut nav = Nav::new();
+        show(&mut nav, || {
+            crate::components::dialog::dialog((frust_widgets::button("Close", |_: &mut App| {}),))
+                .label("Edit")
+        });
+        nav.send(&named_key(NamedKey::Tab));
+        drive(&mut nav, 1000);
+        let focused = nav.root.focus_info().and_then(|info| info.node);
+        let close = nav
+            .semantics()
+            .nodes
+            .into_iter()
+            .find(|(id, _)| Some(*id) == focused);
+        assert_eq!(
+            close
+                .and_then(|(_, node)| node.label().map(str::to_string))
+                .as_deref(),
+            Some("Close"),
+            "Tab moved the session inside the modal"
+        );
+        nav.send(&escape());
+        drive(&mut nav, 2000);
+        assert_eq!(
+            nav.controller.depth(),
+            1,
+            "the declined Escape is the modal's"
+        );
+        assert_eq!(nav.state.results, vec![None]);
+    }
+
+    #[test]
+    fn an_autofocus_input_inside_the_modal_holds_focus_on_appear_and_one_escape_closes() {
+        let mut nav = over_main(|| {
+            crate::components::dialog::dialog((Padding(
+                EdgeInsets::all(24.0),
+                field("Draft").autofocus(true),
+            ),))
+        });
+        assert_eq!(
+            focused(&mut nav),
+            Some("Draft"),
+            "the field's own request beat the host's"
+        );
+        nav.send(&escape());
+        drive(&mut nav, 2000);
+        assert_eq!(
+            nav.controller.depth(),
+            1,
+            "one Escape left the field and closed"
+        );
+        assert_eq!(focused(&mut nav), Some("Main"));
+    }
+
+    #[test]
+    fn focus_returns_to_the_opener_after_an_unclicked_modal_closes() {
+        for return_focus in [true, false] {
+            let mut nav = over_main(move || draft_dialog_view().return_focus(return_focus));
+            nav.send(&escape());
+            drive(&mut nav, 2000);
+            assert_eq!(nav.controller.depth(), 1);
+            let expected = return_focus.then_some("Main");
+            assert_eq!(focused(&mut nav), expected, "return_focus({return_focus})");
+        }
+    }
+
+    #[test]
+    fn the_alert_dialog_takes_focus_but_only_escape_dismisses() {
+        let alert = || crate::components::alert_dialog::alert_dialog((draft_panel(),));
+        let mut nav = over_main(alert);
+        tap(&mut nav, Point::new(5.0, 5.0));
+        drive(&mut nav, 1000);
+        assert_eq!(nav.controller.depth(), 2, "a scrim tap does not dismiss it");
+
+        // No press at all: the alert holds the keys from its first frames.
+        let mut nav = over_main(alert);
+        nav.send(&escape());
+        drive(&mut nav, 2000);
+        assert_eq!(nav.controller.depth(), 1, "Escape does");
+        assert_eq!(focused(&mut nav), Some("Main"));
+    }
+
+    #[test]
+    fn a_modal_pushed_through_show_modal_takes_focus_during_its_entrance() {
+        let mut nav = Nav::new();
+        let main = labelled(&nav, "Main").center();
+        tap(&mut nav, main);
+        drive(&mut nav, 0);
+        assert_eq!(focused(&mut nav), Some("Main"));
+        show_modal(
+            &nav.controller,
+            draft_dialog_view,
+            |s: &mut App, r: PopResult| s.results.push(r.take::<i32>()),
+        );
+        // The push, then two frames well inside the 200 ms entrance.
+        for ms in [2000, 2016] {
+            nav.pass();
+            nav.paint_at(ms);
+        }
+        nav.pass();
+        let mut rec = Recorder::default();
+        nav.root
+            .paint(&mut rec, FrameTime::from_nanos(2_032_000_000));
+        assert!(!rec.layers.is_empty(), "the panel is still fading in");
+        assert_eq!(nav.controller.depth(), 2);
+        assert_eq!(focused(&mut nav), None, "the panel already holds the keys");
+        nav.send(&escape());
+        drive(&mut nav, 3000);
+        assert_eq!(nav.controller.depth(), 1, "Escape mid-entrance closed it");
+        assert_eq!(focused(&mut nav), Some("Main"));
     }
 
     /// A full-area `Stack` holding the `"Main"` field, with the modal mounted

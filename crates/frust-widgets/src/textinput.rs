@@ -455,9 +455,9 @@ use frust_core::event::PointerSource;
 use frust_core::{
     AnyView, BoxConstraints, BuildCtx, ChangeFlags, CornerRadii, EditCommand, EditingState,
     EventCtx, EventResult, FocusHandle, FrameTime, ImeContentType, ImeEvent, ImeState, InputEvent,
-    Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerPhase, SelectionToolbarActions,
-    SelectionToolbarPolicy, SelectionToolbarRequest, SemanticsCtx, TOUCH_SLOP, View, Widget,
-    selection_toolbar_builder, selection_toolbar_policy,
+    Key, KeyEvent, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerPhase,
+    SelectionToolbarActions, SelectionToolbarPolicy, SelectionToolbarRequest, SemanticsCtx,
+    TOUCH_SLOP, View, Widget, selection_toolbar_builder, selection_toolbar_policy,
 };
 use frust_text::{
     EditOp, EditingStateBytes, TextContext, TextEditor, TextStyle, sanitize_paste, utf16_to_byte,
@@ -665,6 +665,32 @@ pub struct CaretInfo {
 /// A view-held, typed text callback (erased on build).
 type OnText<State> = Rc<dyn Fn(&mut State, String)>;
 
+/// What a [`TextInputView::on_key`] handler did with a key.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum KeyEventResult {
+    /// The handler did not act: the field handles the key exactly as it
+    /// would without a handler.
+    Ignored,
+    /// The handler consumed the key: the field does nothing with it and
+    /// reports it handled, so nothing above the field sees it.
+    Handled,
+    /// The field does nothing with the key and declines it, so the root's
+    /// declined-key chain (forward target, modal Escape, `shortcuts` tiers,
+    /// Tab traversal) sees it as if the field had never been focused.
+    SkipRemainingHandlers,
+}
+
+/// A view-held, typed key hook (erased on build).
+type OnKey<State> = Rc<dyn Fn(&mut State, &KeyEvent) -> KeyEventResult>;
+
+/// The widget-held, `State`-erased form of [`OnKey`].
+type ErasedOnKey = Box<dyn FnMut(&mut EventCtx, &KeyEvent) -> KeyEventResult>;
+
+fn erase_on_key<State: 'static>(callback: &OnKey<State>) -> ErasedOnKey {
+    let callback = callback.clone();
+    Box::new(move |ctx: &mut EventCtx, key: &KeyEvent| callback(ctx.state_mut::<State>(), key))
+}
+
 /// A declarative text field, single-line by default. See the [module docs](self).
 pub struct TextInputView<State: 'static> {
     value: String,
@@ -722,6 +748,7 @@ pub struct TextInputView<State: 'static> {
     focus_ring_width: Option<f64>,
     on_change: OnText<State>,
     on_submit: Option<OnText<State>>,
+    on_key: Option<OnKey<State>>,
     on_caret_change: Option<crate::authoring::TypedArgCallback<State, CaretInfo>>,
     on_composing_change: Option<crate::authoring::TypedArgCallback<State, bool>>,
     on_focus_change: Option<crate::authoring::TypedArgCallback<State, bool>>,
@@ -765,6 +792,7 @@ pub fn text_input<State: 'static, F: Fn(&mut State, String) + 'static>(
         focus_ring_width: None,
         on_change: Rc::new(on_change),
         on_submit: None,
+        on_key: None,
         on_caret_change: None,
         on_composing_change: None,
         on_focus_change: None,
@@ -808,6 +836,65 @@ impl<State: 'static> TextInputView<State> {
     /// [`on_composing_change`](Self::on_composing_change).
     pub fn on_submit<F: Fn(&mut State, String) + 'static>(mut self, on_submit: F) -> Self {
         self.on_submit = Some(Rc::new(on_submit));
+        self
+    }
+
+    /// See every key press (and auto-repeat) the focused field receives,
+    /// before the field's own key handling.
+    ///
+    /// `handler(state, key)` decides what happens to the key through its
+    /// [`KeyEventResult`]: [`Ignored`](KeyEventResult::Ignored) leaves it to
+    /// the field as if no handler were set; [`Handled`](KeyEventResult::Handled)
+    /// consumes it; [`SkipRemainingHandlers`](KeyEventResult::SkipRemainingHandlers)
+    /// declines it so the keys bound around the field (a
+    /// [`shortcuts`](crate::shortcuts) wrapper, a modal's Escape, Tab
+    /// traversal) take it. In both of the last two the field does nothing
+    /// with the key: the text, caret and selection stay as they are, and the
+    /// field keeps its focus. Inside a design-system modal the modal's
+    /// barrier answers every key except Escape and a bare Tab, so a
+    /// `shortcuts(..)` wrapper must sit inside the panel, around the field,
+    /// to see a skipped key.
+    ///
+    /// Returning `Handled` for character keys stops typing. Enter reaches the
+    /// handler before [`on_submit`](Self::on_submit), so a handler can take
+    /// it instead. The handler runs for a [read-only](Self::read_only) field
+    /// too. It is not consulted while the field owns a live IME preedit (the
+    /// input method owns those keys), and it never sees a key release, an
+    /// IME event or a clipboard edit command.
+    ///
+    /// A command palette that keeps the caret in its search field, and lets
+    /// Left/Right change a value on the selected result row:
+    ///
+    /// ```
+    /// use frust_core::{Key, KeyEvent, NamedKey};
+    /// use frust_widgets::{KeyEventResult, shortcuts, text_input};
+    ///
+    /// struct Palette {
+    ///     query: String,
+    ///     level: i32,
+    /// }
+    ///
+    /// let field = text_input(String::new(), |p: &mut Palette, q: String| p.query = q)
+    ///     .on_key(|_: &mut Palette, key: &KeyEvent| {
+    ///         let horizontal = matches!(
+    ///             key.key,
+    ///             Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight)
+    ///         );
+    ///         if horizontal && key.modifiers == Default::default() {
+    ///             KeyEventResult::SkipRemainingHandlers
+    ///         } else {
+    ///             KeyEventResult::Ignored
+    ///         }
+    ///     });
+    /// let _ = shortcuts(field)
+    ///     .on("ArrowLeft", "Decrease", |p: &mut Palette| p.level -= 1)
+    ///     .on("ArrowRight", "Increase", |p: &mut Palette| p.level += 1);
+    /// ```
+    pub fn on_key(
+        mut self,
+        handler: impl Fn(&mut State, &KeyEvent) -> KeyEventResult + 'static,
+    ) -> Self {
+        self.on_key = Some(Rc::new(handler));
         self
     }
 
@@ -1358,6 +1445,8 @@ pub struct TextInputWidget {
     last_input_time: FrameTime,
     on_change: crate::authoring::ErasedArgCallback<String>,
     on_submit: Option<crate::authoring::ErasedArgCallback<String>>,
+    /// See [`TextInputView::on_key`].
+    on_key: Option<ErasedOnKey>,
     on_caret_change: Option<crate::authoring::ErasedArgCallback<CaretInfo>>,
     on_composing_change: Option<crate::authoring::ErasedArgCallback<bool>>,
     on_focus_change: Option<crate::authoring::ErasedArgCallback<bool>>,
@@ -2610,6 +2699,7 @@ impl<State: 'static> View<State> for TextInputView<State> {
                 .on_submit
                 .as_ref()
                 .map(crate::authoring::erase_callback_arg::<State, String>),
+            on_key: self.on_key.as_ref().map(erase_on_key::<State>),
             on_caret_change: self
                 .on_caret_change
                 .as_ref()
@@ -2648,6 +2738,7 @@ impl<State: 'static> View<State> for TextInputView<State> {
             .on_submit
             .as_ref()
             .map(crate::authoring::erase_callback_arg::<State, String>);
+        element.on_key = self.on_key.as_ref().map(erase_on_key::<State>);
         element.on_caret_change = self
             .on_caret_change
             .as_ref()
@@ -3628,6 +3719,19 @@ impl TextInputWidget {
                     return EventResult::Ignored;
                 }
                 self.focused = true;
+                // The app's hook goes first, except while the input method
+                // owns the keys of a live preedit.
+                let preedit_live = self.editor.has_preedit() && !self.composing_stale;
+                // The hook had `&mut State`, so whatever it answered may need rendering.
+                if !preedit_live && let Some(on_key) = &mut self.on_key {
+                    let answer = on_key(ctx, k);
+                    ctx.request_redraw();
+                    match answer {
+                        KeyEventResult::Ignored => {}
+                        KeyEventResult::Handled => return EventResult::Handled,
+                        KeyEventResult::SkipRemainingHandlers => return EventResult::Ignored,
+                    }
+                }
                 self.last_tap = None;
                 self.handle_key(ctx, &k.key, k.modifiers)
             }
@@ -3808,6 +3912,10 @@ mod tests {
         carets: Vec<CaretInfo>,
         order: Vec<&'static str>,
         composing_log: Vec<String>,
+        /// What the `on_key` hook of [`hooked`] answers; `None` is `Ignored`.
+        key_answer: Option<KeyEventResult>,
+        /// Every key the `on_key` hook of [`hooked`] was consulted for.
+        keys_seen: Vec<KeyEvent>,
     }
 
     fn build(state: &mut AppState) -> TextInputView<AppState> {
@@ -4406,6 +4514,229 @@ mod tests {
         );
         assert_eq!(state.submits, 2);
         assert!(!widget(&root).editor.text().contains('\r'));
+    }
+
+    /// [`build`] plus an `on_key` hook that logs each key and answers
+    /// `state.key_answer`.
+    fn hooked(state: &mut AppState) -> TextInputView<AppState> {
+        build(state).on_key(|s: &mut AppState, k: &KeyEvent| {
+            s.keys_seen.push(k.clone());
+            s.key_answer.unwrap_or(KeyEventResult::Ignored)
+        })
+    }
+
+    fn hooked_harness(state: &mut AppState) -> RenderRoot<AppState, TextInputView<AppState>> {
+        let mut root = RenderRoot::new();
+        root.rebuild(&mut hooked, state);
+        root.layout(Size::new(300.0, 200.0));
+        root
+    }
+
+    /// A focused field holding `text`, caret at its end, typed with the
+    /// hook (if any) answering `Ignored`.
+    fn focused_with(
+        mut root: RenderRoot<AppState, TextInputView<AppState>>,
+        state: &mut AppState,
+        text: &str,
+    ) -> RenderRoot<AppState, TextInputView<AppState>> {
+        root.event(state, &pointer(PointerPhase::Down, 10.0, 10.0));
+        for c in text.chars() {
+            root.event(state, &ch(&c.to_string()));
+        }
+        root
+    }
+
+    fn caret(root: &RenderRoot<AppState, TextInputView<AppState>>) -> (usize, usize) {
+        let es = widget(root).editor.editing_state_bytes();
+        (es.base, es.extent)
+    }
+
+    /// The same key script on a field with and without an `Ignored` hook;
+    /// returns each key's `handled` flag, the final text, caret, submit
+    /// count and focus.
+    fn key_script(
+        mut root: RenderRoot<AppState, TextInputView<AppState>>,
+        state: &mut AppState,
+    ) -> (Vec<bool>, String, (usize, usize), u32, bool) {
+        let none = Modifiers::default();
+        let mut handled = Vec::new();
+        root = focused_with(root, state, "abc");
+        for event in [
+            named(NamedKey::ArrowLeft, none),
+            named(NamedKey::ArrowUp, none),
+            named(NamedKey::ArrowDown, none),
+            ch("x"),
+            named(NamedKey::Backspace, none),
+            named(NamedKey::Enter, none),
+            key_up_event(),
+        ] {
+            handled.push(root.event(state, &event).handled);
+        }
+        let mid = (
+            widget(&root).editor.text().to_string(),
+            caret(&root),
+            state.submits,
+        );
+        handled.push(root.event(state, &named(NamedKey::Escape, none)).handled);
+        (handled, mid.0, mid.1, mid.2, root.is_focus_active())
+    }
+
+    #[test]
+    fn a_field_without_on_key_behaves_as_before() {
+        let mut state = AppState::default();
+        let root = harness(&mut state);
+        let (handled, text, caret, submits, focused) = key_script(root, &mut state);
+        assert_eq!(
+            handled,
+            [true, false, false, true, true, true, false, false],
+            "Left, typing, Backspace and Enter are answered; Up, Down, a \
+             release and a bare Escape are declined"
+        );
+        assert_eq!(text, "abc");
+        assert_eq!(caret, (2, 2), "Left moved the caret, x went in and out");
+        assert_eq!(submits, 1);
+        assert!(!focused, "Escape blurred the field");
+    }
+
+    #[test]
+    fn on_key_ignored_leaves_every_key_to_the_field() {
+        let mut without = AppState::default();
+        let expected = key_script(harness(&mut without), &mut without);
+
+        let mut state = AppState::default();
+        let got = key_script(hooked_harness(&mut state), &mut state);
+
+        assert_eq!(got, expected, "an Ignored hook changes nothing");
+        assert_eq!(
+            state.keys_seen.len(),
+            3 + 6 + 1,
+            "consulted for each press (typing, the script, Escape), never the release"
+        );
+        assert_eq!(state.keys_seen[3].key, Key::Named(NamedKey::ArrowLeft));
+    }
+
+    #[test]
+    fn on_key_handled_stops_the_field_and_consumes_the_key() {
+        let mut state = AppState::default();
+        let mut root = focused_with(hooked_harness(&mut state), &mut state, "ab");
+        let changes = state.changes;
+        state.key_answer = Some(KeyEventResult::Handled);
+        let none = Modifiers::default();
+
+        for event in [
+            ch("c"),
+            named(NamedKey::ArrowLeft, none),
+            named(NamedKey::Backspace, none),
+            named(NamedKey::ArrowUp, none),
+            named(NamedKey::Escape, none),
+        ] {
+            let outcome = root.event(&mut state, &event);
+            assert!(outcome.handled, "the hook's Handled is the answer");
+            assert!(outcome.needs_redraw, "and it asks for a redraw");
+        }
+
+        assert_eq!(
+            widget(&root).editor.text(),
+            "ab",
+            "nothing was typed or deleted"
+        );
+        assert_eq!(state.changes, changes, "on_change never fired");
+        assert_eq!(caret(&root), (2, 2), "the caret stayed put");
+        assert!(root.is_focus_active(), "Escape did not blur the field");
+        assert_eq!(state.keys_seen.len(), 2 + 5);
+    }
+
+    #[test]
+    fn on_key_skip_declines_the_key_and_leaves_the_caret_alone() {
+        let mut state = AppState::default();
+        let mut root = focused_with(hooked_harness(&mut state), &mut state, "ab");
+        state.key_answer = Some(KeyEventResult::SkipRemainingHandlers);
+        let none = Modifiers::default();
+
+        for event in [
+            named(NamedKey::ArrowLeft, none),
+            named(NamedKey::ArrowRight, none),
+            ch("c"),
+            named(NamedKey::Enter, none),
+        ] {
+            assert!(
+                !root.event(&mut state, &event).handled,
+                "a skipped key is declined"
+            );
+        }
+
+        assert_eq!(caret(&root), (2, 2), "the caret stayed put");
+        assert_eq!(widget(&root).editor.text(), "ab");
+        assert_eq!(state.submits, 0, "a skipped Enter does not submit");
+        assert!(root.is_focus_active(), "the field keeps its focus");
+    }
+
+    #[test]
+    fn on_key_is_not_consulted_while_a_preedit_is_live() {
+        let mut state = AppState::default();
+        let mut root = focused_with(hooked_harness(&mut state), &mut state, "");
+        state.key_answer = Some(KeyEventResult::SkipRemainingHandlers);
+        compose(&mut root, &mut state, "ni");
+
+        let outcome = root.event(&mut state, &named(NamedKey::Enter, Modifiers::default()));
+
+        assert!(state.keys_seen.is_empty(), "the input method owns the keys");
+        assert!(outcome.handled, "Enter confirms the candidate as before");
+        assert!(widget(&root).editor.has_preedit(), "composition untouched");
+        assert_eq!(state.submits, 0);
+
+        commit(&mut root, &mut state, "\u{4f60}");
+        root.event(&mut state, &named(NamedKey::Enter, Modifiers::default()));
+        assert_eq!(state.keys_seen.len(), 1, "consulted again once it ends");
+        assert_eq!(state.submits, 0, "and its Skip held back the submit");
+    }
+
+    #[test]
+    fn on_key_can_intercept_enter_before_on_submit() {
+        let mut state = AppState::default();
+        let mut root = RenderRoot::new();
+        let mut view = |s: &mut AppState| {
+            build(s).on_key(|s: &mut AppState, k: &KeyEvent| {
+                if k.key == Key::Named(NamedKey::Enter) {
+                    s.order.push("hook");
+                    KeyEventResult::Handled
+                } else {
+                    KeyEventResult::Ignored
+                }
+            })
+        };
+        root.rebuild(&mut view, &mut state);
+        root.layout(Size::new(300.0, 200.0));
+        let mut root = focused_with(root, &mut state, "hi");
+
+        let outcome = root.event(&mut state, &named(NamedKey::Enter, Modifiers::default()));
+
+        assert!(outcome.handled);
+        assert_eq!(state.order, ["hook"]);
+        assert_eq!(state.submits, 0, "on_submit never ran");
+        assert_eq!(state.value, "hi", "typing still reached the field");
+        assert!(root.is_focus_active());
+    }
+
+    #[test]
+    fn on_key_runs_for_a_read_only_field() {
+        let mut state = AppState {
+            value: "ab".to_string(),
+            key_answer: Some(KeyEventResult::Handled),
+            ..AppState::default()
+        };
+        let mut root = RenderRoot::new();
+        let mut view = |s: &mut AppState| hooked(s).read_only(true);
+        root.rebuild(&mut view, &mut state);
+        root.layout(Size::new(300.0, 200.0));
+        let mut root = focused_with(root, &mut state, "");
+
+        root.event(
+            &mut state,
+            &named(NamedKey::ArrowLeft, Modifiers::default()),
+        );
+
+        assert_eq!(state.keys_seen.len(), 1);
     }
 
     /// A field that logs `on_change` and `on_composing_change` into one list.

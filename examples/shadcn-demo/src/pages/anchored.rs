@@ -144,9 +144,10 @@ pub fn page(state: &mut State) -> impl View<AppState> + use<> {
         .child(SizedBox(None, Some(16.0)))
         .child(
             text(
-                "Overlays here need one pointer press inside them before Escape \
-             or an arrow key does anything — no auto-focus-on-appear hook \
-             exists in the framework yet.",
+                "The popover, menus and select take the keyboard as they open, so \
+             Escape closes one with no press first and focus goes back to its \
+             trigger; a menu's arrow keys still wait for one press inside its \
+             list, and the combobox keeps typing in its own field.",
             )
             .size(12.0),
         )
@@ -159,7 +160,7 @@ pub fn page(state: &mut State) -> impl View<AppState> + use<> {
              ramp had got to.",
         ))
         .child(gap())
-        // --- Popover: placement knobs + light-dismiss + Escape-after-press ---
+        // --- Popover: placement knobs + light-dismiss + Escape on open ---
         .child(
             row()
                 .child(anchor(
@@ -235,6 +236,7 @@ pub fn page(state: &mut State) -> impl View<AppState> + use<> {
             &select_anchor,
             select_trigger(&select_anchor, fruit_options(), select_value)
                 .placeholder("Pick a fruit")
+                .open(select_open)
                 .on_open_change(move |s: &mut AppState, open: bool| {
                     s.anchored.select_open = open;
                 }),
@@ -245,6 +247,7 @@ pub fn page(state: &mut State) -> impl View<AppState> + use<> {
             &combobox_anchor,
             combobox_trigger::<AppState>(&combobox_anchor, combobox_value.clone())
                 .placeholder("Search fruit…")
+                .open(combobox_open)
                 .on_open_change(move |s: &mut AppState, open: bool| {
                     s.anchored.combobox_open = open;
                 }),
@@ -358,7 +361,10 @@ pub fn page(state: &mut State) -> impl View<AppState> + use<> {
                 },
             )
             .anchor(&select_anchor)
-            .open(select_open),
+            .open(select_open)
+            .on_open_change(|s: &mut AppState, open: bool| {
+                s.anchored.select_open = open;
+            }),
         )
         .child(
             combobox(
@@ -374,7 +380,10 @@ pub fn page(state: &mut State) -> impl View<AppState> + use<> {
                 },
             )
             .anchor(&combobox_anchor)
-            .open(combobox_open),
+            .open(combobox_open)
+            .on_open_change(|s: &mut AppState, open: bool| {
+                s.anchored.combobox_open = open;
+            }),
         )
 }
 

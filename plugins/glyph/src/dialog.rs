@@ -86,6 +86,15 @@
 //! afterwards. Tapping dialog chrome is how a user dismisses the keyboard
 //! without answering the dialog.
 //!
+//! # Focus on appear
+//!
+//! The dialog takes the focus session as it appears (an [`AppearFocus`] bound
+//! before the content paints, so a field inside that autofocuses binds later
+//! and keeps it), so Escape cancels and keys stop at the barrier with no press
+//! first; it still re-claims focus on every `Down`. Until its exit lands it
+//! registers a [`FocusScopeKey`], so focus goes back to the control that held
+//! it as the dialog opened, whichever way the dialog closed.
+//!
 //! # Keyboard avoidance
 //!
 //! The panel centers in the **keyboard-free band**, not the whole window:
@@ -143,9 +152,9 @@ use frust::Theme;
 use frust::authoring::Role;
 use frust::authoring::text::{FontWeight, LineHeight};
 use frust::authoring::{
-    AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EditingState, EventCtx, EventResult,
-    ImeState, InputEvent, Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerPhase,
-    SemanticsCtx, View, ViewSeq, Widget, any,
+    AnyView, AppearFocus, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EditingState, EventCtx,
+    EventResult, FocusScopeKey, ImeState, InputEvent, Key, LayoutCtx, NamedKey, PaintCtx,
+    PaintScene, PointerPhase, SemanticsCtx, View, ViewSeq, Widget, any,
 };
 use frust::{Curve, FrameTime};
 use kurbo::{Affine, Point, Rect, RoundedRect, Shape, Size};
@@ -617,6 +626,12 @@ pub struct GlyphDialogWidget {
     /// Whether that press started outside the panel (only an outside press
     /// released outside cancels).
     scrim_down_outside: bool,
+    /// Takes the focus session as the dialog appears (see the [module
+    /// docs](self)'s "Focus on appear"). Built with the widget, and every
+    /// pushed dialog is a fresh widget, so each open is a fresh edge.
+    appear: AppearFocus,
+    /// The focus-return scope registered every paint until the exit lands.
+    focus_scope: FocusScopeKey,
 }
 
 /// Reconcile one optional text child (title/body) in place.
@@ -767,6 +782,8 @@ impl<State: 'static> View<State> for GlyphDialogView<State> {
             driver: None,
             scrim_captured: false,
             scrim_down_outside: false,
+            appear: AppearFocus::new(),
+            focus_scope: FocusScopeKey::new(),
         }
     }
 
@@ -1012,9 +1029,20 @@ impl Widget for GlyphDialogWidget {
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         self.observe_dismiss_signal();
-        let theme = Theme::from_paint_ctx(ctx);
-        let (enter, exit) = resolve_timings(theme);
+        // Read before the exit can land below, so the scope is held through
+        // the paint that fires the close and ends on the next one.
+        let scope_open = self.phase != Phase::Dismissed;
+        let (enter, exit) = resolve_timings(Theme::from_paint_ctx(ctx));
         let (scale, scrim_frac, animating) = self.advance(ctx.frame_time(), enter, exit);
+        // Before the content paints: the scope first, so it records the
+        // opener; then the host's own bind, so a field inside that
+        // autofocuses binds later and wins.
+        if scope_open {
+            ctx.register_focus_scope(self.focus_scope);
+        }
+        let appearing = matches!(self.phase, Phase::Enter | Phase::Shown);
+        self.appear.paint(ctx, appearing);
+        let theme = Theme::from_paint_ctx(ctx);
 
         // Scrim fills the whole area (the modal barrier) — its own fade, never
         // scaled with the panel.
@@ -1111,7 +1139,8 @@ impl Widget for GlyphDialogWidget {
         {
             return EventResult::Handled;
         }
-        // Escape (once focused) begins the exit/cancel — gated by `dismissable`
+        // Escape (focused from the dialog's first frames, see the module docs'
+        // "Focus on appear") begins the exit/cancel — gated by `dismissable`
         // (a non-dismissable dialog ignores it, same as the scrim).
         if let InputEvent::Key(key_event) = event {
             if self.dismissable && key_event.key == Key::Named(NamedKey::Escape) {
@@ -1847,6 +1876,202 @@ mod tests {
         );
     }
 
+    // -- Focus on appear: no press needed --
+
+    /// A full-page focusable leaf bound to `handle`: the control a dialog is
+    /// opened over. A press claims focus.
+    struct Opener(frust::FocusHandle);
+    struct OpenerW(frust::FocusHandle);
+    impl View<NavState> for Opener {
+        type Element = OpenerW;
+        fn build(&self, _c: &mut BuildCtx<'_>) -> OpenerW {
+            OpenerW(self.0.clone())
+        }
+        fn rebuild(&self, _p: &Self, _e: &mut OpenerW, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+    impl Widget for OpenerW {
+        fn layout(&mut self, _c: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.max()
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+            ctx.bind_focus_handle(&self.0);
+        }
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            if matches!(event, InputEvent::Pointer(p) if p.phase == PointerPhase::Down) {
+                ctx.request_focus();
+                return EventResult::Handled;
+            }
+            EventResult::Ignored
+        }
+        fn is_focusable(&self) -> bool {
+            true
+        }
+    }
+
+    /// A navigator rooted on one full-page [`Opener`], driven frame by frame.
+    struct FocusFixture {
+        controller: NavigatorController<NavState>,
+        root: RenderRoot<NavState, NavigatorView<NavState>>,
+        state: NavState,
+        tcx: TextContext,
+        opener: frust::FocusHandle,
+        clock_ms: f64,
+    }
+
+    impl FocusFixture {
+        fn new() -> Self {
+            let mut f = FocusFixture {
+                controller: NavigatorController::new(),
+                root: RenderRoot::new(),
+                state: NavState::default(),
+                tcx: TextContext::new(),
+                opener: frust::FocusHandle::new(),
+                clock_ms: 0.0,
+            };
+            f.settle();
+            f
+        }
+
+        /// A second of frames: past every ramp, and past the rebuild a grant
+        /// or a focus return is owed to.
+        fn settle(&mut self) {
+            for _ in 0..10 {
+                let ctrl = self.controller.clone();
+                let opener = self.opener.clone();
+                let mut app = move |_: &mut NavState| {
+                    let opener = opener.clone();
+                    navigator(&ctrl, move || {
+                        core_any::<NavState, _>(Opener(opener.clone()))
+                    })
+                };
+                self.root.rebuild(&mut app, &mut self.state);
+                self.root
+                    .layout_with_text(Size::new(400.0, 600.0), &mut self.tcx as &mut dyn Any);
+                self.clock_ms += 100.0;
+                self.root
+                    .paint(&mut Recorder::default(), ft_ms(self.clock_ms));
+                self.root
+                    .event(&mut self.state, &ev(PointerPhase::Move, 5.0, 5.0));
+            }
+        }
+
+        fn focus_the_opener(&mut self) {
+            self.root
+                .event(&mut self.state, &ev(PointerPhase::Down, 5.0, 5.0));
+            self.root
+                .event(&mut self.state, &ev(PointerPhase::Up, 5.0, 5.0));
+            self.settle();
+            assert!(self.opener.is_focused(), "the opener holds the session");
+        }
+
+        fn show(&mut self) {
+            show_glyph_dialog(
+                &self.controller,
+                || glyph_dialog().title("Confirm"),
+                |state: &mut NavState, result: PopResult| state.results.push(result.take::<bool>()),
+            );
+            self.settle();
+        }
+
+        /// Show a dialog whose one action is a Tab stop bound to `stop`: a
+        /// Close button's stand-in, declining every key as a button declines
+        /// Escape.
+        fn show_over_a_stop(&mut self, stop: &frust::FocusHandle) {
+            let stop = stop.clone();
+            show_glyph_dialog(
+                &self.controller,
+                move || glyph_dialog().title("Confirm").action(Stop(stop.clone())),
+                |state: &mut NavState, result: PopResult| state.results.push(result.take::<bool>()),
+            );
+            self.settle();
+        }
+
+        fn escape(&mut self) {
+            self.root.event(&mut self.state, &escape_event());
+            self.settle();
+        }
+
+        fn tab(&mut self) {
+            let tab = InputEvent::Key(KeyEvent {
+                key: Key::Named(NamedKey::Tab),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            });
+            self.root.event(&mut self.state, &tab);
+            self.settle();
+        }
+    }
+
+    /// A 120x40 Tab stop bound to its handle that declines every event.
+    struct Stop(frust::FocusHandle);
+    struct StopW(frust::FocusHandle);
+    impl View<NavState> for Stop {
+        type Element = StopW;
+        fn build(&self, _c: &mut BuildCtx<'_>) -> StopW {
+            StopW(self.0.clone())
+        }
+        fn rebuild(&self, _p: &Self, _e: &mut StopW, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+    impl Widget for StopW {
+        fn layout(&mut self, _c: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(Size::new(120.0, 40.0))
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+            ctx.bind_focus_handle(&self.0);
+        }
+        fn is_focusable(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn escape_dismisses_glyph_dialog_after_tab_focuses_a_control_inside() {
+        let mut f = FocusFixture::new();
+        let stop = frust::FocusHandle::new();
+        f.show_over_a_stop(&stop);
+        assert_eq!(f.controller.depth(), 2, "the dialog is up");
+        f.tab();
+        assert!(stop.is_focused(), "Tab moved the session inside the dialog");
+        f.escape();
+        assert_eq!(
+            f.controller.depth(),
+            1,
+            "the declined Escape is the dialog's"
+        );
+        assert_eq!(f.state.results, vec![None]);
+    }
+
+    #[test]
+    fn escape_dismisses_glyph_dialog_with_no_pointer_interaction() {
+        let mut f = FocusFixture::new();
+        f.show();
+        assert_eq!(f.controller.depth(), 2, "the dialog is up");
+        assert!(f.root.is_focus_active(), "the dialog took the session");
+        f.escape();
+        assert_eq!(f.controller.depth(), 1, "one Escape, no press");
+        assert_eq!(f.state.results, vec![None]);
+
+        // A second dialog is a fresh widget, and takes the session again.
+        f.show();
+        f.escape();
+        assert_eq!(f.state.results, vec![None, None]);
+    }
+
+    #[test]
+    fn focus_returns_to_the_opener_when_glyph_dialog_closes() {
+        let mut f = FocusFixture::new();
+        f.focus_the_opener();
+        f.show();
+        assert!(!f.opener.is_focused(), "the dialog took the session");
+        f.escape();
+        assert_eq!(f.controller.depth(), 1);
+        assert!(f.opener.is_focused(), "and handed it back as it left");
+    }
+
     #[test]
     fn action_pops_with_a_value_via_navigator() {
         let controller: NavigatorController<NavState> = NavigatorController::new();
@@ -2352,6 +2577,12 @@ mod tests {
         root.layout_with_text(area, &mut tcx as &mut dyn Any);
         root.paint(&mut Recorder::default(), ft_ms(0.0));
         root.paint(&mut Recorder::default(), ft_ms(400.0)); // settled: Shown
+        // The frame the dialog's focus-on-appear request asked for: the
+        // rebuild grants it, so the dialog holds the session before the tap.
+        root.rebuild(&mut field_dialog, &mut state);
+        root.layout_with_text(area, &mut tcx as &mut dyn Any);
+        root.paint(&mut Recorder::default(), ft_ms(416.0));
+        assert!(root.is_focus_active(), "the dialog took the session");
 
         let (field, dead, action) = {
             let w = dialog_widget(&root);

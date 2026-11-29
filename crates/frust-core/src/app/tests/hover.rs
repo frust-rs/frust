@@ -698,9 +698,10 @@ fn hover_gain_is_repainted_by_the_consumers_own_flag() {
 }
 
 #[test]
-fn a_claimant_without_its_own_flag_gets_only_the_loss_frame() {
-    // Negative control: leaves that claim hover but keep no flag. The root's mirror is
-    // identity-free, so gain and handoff repaint nothing; hence the latch is normative.
+fn a_claimant_without_its_own_flag_gets_the_loss_and_handoff_frames() {
+    // Negative control: leaves that claim hover but keep no flag. A gain repaints nothing,
+    // since the root cannot know a widget wants it; hence the latch is normative. A handoff
+    // and a loss are the edges the root covers, because the loser cannot see them.
     let mut h = HoverHarness::without_consumer_flag();
     let gain = h.move_over(Leaf::Top);
     assert!(h.root.is_hover_active());
@@ -708,12 +709,37 @@ fn a_claimant_without_its_own_flag_gets_only_the_loss_frame() {
 
     let handoff = h.move_over(Leaf::Bottom);
     assert!(h.root.is_hover_active());
-    assert!(!handoff.needs_redraw, "a handoff is `true` → `true` here");
+    assert!(
+        handoff.needs_redraw,
+        "the root asks for the frame when a claimant lost the link"
+    );
 
     // Loss is the one edge the root does cover, since no widget can see it.
     let loss = h.dispatch(PointerPhase::Move, 50.0, 200.0);
     assert!(!h.root.is_hover_active());
     assert!(loss.needs_redraw, "the root manufactures the loss frame");
+}
+
+#[test]
+fn a_handoff_repaints_the_widget_that_lost_the_link() {
+    let mut h = HoverHarness::without_consumer_flag();
+    h.move_over(Leaf::Top);
+    let handoff = h.move_over(Leaf::Bottom);
+    assert!(
+        handoff.needs_redraw,
+        "the departing claimant cannot ask, so the root does"
+    );
+    let back = h.move_over(Leaf::Top);
+    assert!(back.needs_redraw, "the handoff back repaints as well");
+}
+
+#[test]
+fn a_move_over_the_same_claimant_requests_no_frame() {
+    let mut h = HoverHarness::without_consumer_flag();
+    h.move_over(Leaf::Top);
+    let again = h.dispatch(PointerPhase::Move, 60.0, 20.0);
+    assert!(h.root.is_hover_active());
+    assert!(!again.needs_redraw, "the link did not change");
 }
 
 #[test]
@@ -850,4 +876,49 @@ fn event_ctx_hover_reports_the_previous_pass_not_this_ones_claim() {
         h.top.event_hovered.get(),
         "the link recorded last pass is visible to this pass's handler"
     );
+}
+
+#[test]
+fn pointer_left_ends_a_live_hover_and_asks_for_a_repaint() {
+    let mut h = HoverHarness::nested_group_claiming(GroupClaim::AfterRouting);
+    h.move_over(Leaf::Top);
+    h.paint();
+    assert!(h.top.painted_hovered.get() && h.group.painted_hovered.get());
+
+    assert!(h.root.pointer_left(), "a live hover needs a repaint");
+    assert!(!h.root.is_hover_active());
+    h.paint();
+    assert!(!h.top.painted_hovered.get(), "the claimant lost the link");
+    assert!(!h.group.painted_hovered.get(), "so did its ancestor");
+}
+
+#[test]
+fn pointer_left_with_no_hover_is_a_no_op() {
+    let mut h = HoverHarness::new(false);
+    assert!(!h.root.pointer_left());
+    assert!(!h.root.is_hover_active());
+    h.move_over(Leaf::Top);
+    assert!(h.root.pointer_left());
+    assert!(!h.root.pointer_left(), "idempotent once ended");
+}
+
+#[test]
+fn a_move_after_pointer_left_claims_again() {
+    let mut h = HoverHarness::new(false);
+    h.move_over(Leaf::Top);
+    h.root.pointer_left();
+    h.move_over(Leaf::Bottom);
+    assert!(h.root.is_hover_active());
+    assert_eq!(h.painted(), (false, true));
+}
+
+#[test]
+fn pointer_left_bumps_the_paint_epoch_for_a_retained_page() {
+    let mut h = HoverHarness::new(false);
+    h.move_over(Leaf::Top);
+    h.paint();
+    let before = h.root.paint_epoch;
+    h.root.pointer_left();
+    h.paint();
+    assert_ne!(h.root.paint_epoch, before, "retained pages re-record");
 }

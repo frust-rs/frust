@@ -68,15 +68,16 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     }
 
     /// Whether the last hover pass left a widget holding the hover link; a rebuild removing the
-    /// claimant ends it. A touch drag raises it too (LIMITATIONS `hover-window-leave-standing`).
+    /// claimant ends it, and so does [`RenderRoot::pointer_left`]. A touch drag raises it too.
     pub fn is_hover_active(&self) -> bool {
         self.hover_active
     }
 
     /// The cursor the tree last asked the host to show: re-resolved on every pointer `Move`
     /// ([`CursorIcon::Default`] when nothing asked) and standing through every other pass.
-    /// Residual: a widget that is torn down (or moves out from under a stationary pointer) while
-    /// its request stands leaves the last shape in place until the next `Move` re-resolves it.
+    /// [`RenderRoot::pointer_left`] resets it. Residual: a widget that is torn down (or moves out
+    /// from under a stationary pointer) while its request stands leaves the last shape in place
+    /// until the next `Move` re-resolves it.
     pub fn cursor(&self) -> CursorIcon {
         self.cursor
     }
@@ -194,6 +195,22 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             self.focus_epoch,
             self.focus_epoch,
         );
+    }
+
+    /// The pointer left the window: end the standing hover link and drop the cursor shape. Not an
+    /// event, so no widget code runs and no focus or IME state moves; idempotent, and a later
+    /// `Move` re-derives hover normally. A captured drag keeps its cursor until its next `Move`.
+    /// The shell calls this on the platform's cursor-left signal, re-syncs the cursor, and
+    /// requests a redraw when it returns true (a hover link ended).
+    pub fn pointer_left(&mut self) -> bool {
+        if self.capture_claimant.is_none() {
+            self.cursor = CursorIcon::Default;
+        }
+        if !self.hover_active {
+            return false;
+        }
+        self.end_hover_link();
+        true
     }
 
     /// End the standing hover link outside a hover pass: advance the epoch (stranding every stamp

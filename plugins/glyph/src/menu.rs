@@ -83,6 +83,15 @@
 //! pass observes (`observe_dismiss_signal`, dialog/palette's identical back-press
 //! handling) and stages the same animated exit a scrim tap or `Escape` does.
 //!
+//! # Focus on appear
+//!
+//! The menu takes the focus session as it appears (an [`AppearFocus`]), so
+//! Escape cancels it with no press first; it still re-claims focus on every
+//! `Down`. Until its exit lands it registers a [`FocusScopeKey`], so focus goes
+//! back to the control that held it as the menu opened — the trigger, or for a
+//! trigger that takes focus on a press without being a traversal stop, the last
+//! stop before it.
+//!
 //! # Leading icon slot
 //!
 //! Glyph's overflow-menu design draws a leading icon per row: [`MenuItem::icon`]
@@ -127,8 +136,9 @@ use frust::authoring::text::{
 };
 use frust::authoring::{Action, Role};
 use frust::authoring::{
-    BoxConstraints, BuildCtx, ChangeFlags, EventCtx, EventResult, InputEvent, Key, LayoutCtx,
-    NamedKey, PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View, Widget, any,
+    AppearFocus, BoxConstraints, BuildCtx, ChangeFlags, EventCtx, EventResult, FocusScopeKey,
+    InputEvent, Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View,
+    Widget, any,
 };
 use frust::{AnimationController, Curve, FrameTime};
 use kurbo::{Affine, Point, Rect, RoundedRect, Shape, Size, Vec2};
@@ -703,6 +713,11 @@ pub struct GlyphMenuWidget {
     pressed_row: Option<usize>,
     /// A scrim (outside-panel) press is in flight.
     scrim_captured: bool,
+    /// Takes the focus session as the menu appears (see the [module
+    /// docs](self)'s "Focus on appear"); every pushed menu is a fresh widget.
+    appear: AppearFocus,
+    /// The focus-return scope registered every paint until the exit lands.
+    focus_scope: FocusScopeKey,
 }
 
 impl GlyphMenuWidget {
@@ -802,6 +817,8 @@ impl<State: 'static> View<State> for GlyphMenuView {
             pending_result: None,
             pressed_row: None,
             scrim_captured: false,
+            appear: AppearFocus::new(),
+            focus_scope: FocusScopeKey::new(),
         }
     }
 
@@ -913,10 +930,19 @@ impl Widget for GlyphMenuWidget {
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         self.observe_dismiss_signal();
+        // Read before the exit can land below, so the scope is held through
+        // the paint that fires the close and ends on the next one.
+        let scope_open = self.phase != Phase::Dismissed;
+        let (enter, exit) = resolve_timings(Theme::from_paint_ctx(ctx));
+        let (scale, progress, panel_animating) = self.advance(ctx.frame_time(), enter, exit);
+        // The scope first, so it records the opener, then the host's bind.
+        if scope_open {
+            ctx.register_focus_scope(self.focus_scope);
+        }
+        let appearing = matches!(self.phase, Phase::Enter | Phase::Shown);
+        self.appear.paint(ctx, appearing);
         let theme = Theme::from_paint_ctx(ctx);
         let reduce_motion = theme.map(|t| t.motion.reduce_motion).unwrap_or(false);
-        let (enter, exit) = resolve_timings(theme);
-        let (scale, progress, panel_animating) = self.advance(ctx.frame_time(), enter, exit);
 
         // The stagger is a decoupled timeline (see the module docs): a
         // 3+-item cascade (90ms/item) outlives the panel's enter phase, so it
@@ -1042,8 +1068,9 @@ impl Widget for GlyphMenuWidget {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-        // Claim focus on every Down. Load-bearing: the root treats a Down
-        // that bubbles no claim as a blur (`release_focus_session` drops
+        // Claim focus on every Down, on top of the focus the menu took as it
+        // appeared. Load-bearing: the root treats a Down that bubbles no claim
+        // as a blur (`release_focus_session` drops
         // focus + IME state), so the re-claim is what keeps the session alive
         // while this menu is up. Re-claiming while already focused is a
         // change-guarded no-op (no generation bump) — do not add a
@@ -1683,6 +1710,168 @@ mod tests {
             vec![None],
             "back request dismisses with no selection"
         );
+    }
+
+    // -- Focus on appear: no press needed --
+
+    /// A full-page focusable leaf bound to `handle`: the control the menu is
+    /// opened over. A press claims focus.
+    struct Opener(frust::FocusHandle);
+    struct OpenerW(frust::FocusHandle);
+    impl View<NavState> for Opener {
+        type Element = OpenerW;
+        fn build(&self, _c: &mut BuildCtx<'_>) -> OpenerW {
+            OpenerW(self.0.clone())
+        }
+        fn rebuild(&self, _p: &Self, _e: &mut OpenerW, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+    impl Widget for OpenerW {
+        fn layout(&mut self, _c: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.max()
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+            ctx.bind_focus_handle(&self.0);
+        }
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            if matches!(event, InputEvent::Pointer(p) if p.phase == PointerPhase::Down) {
+                ctx.request_focus();
+                return EventResult::Handled;
+            }
+            EventResult::Ignored
+        }
+        fn is_focusable(&self) -> bool {
+            true
+        }
+    }
+
+    /// A navigator rooted on one full-page [`Opener`], driven frame by frame.
+    struct FocusFixture {
+        controller: NavigatorController<NavState>,
+        root: RenderRoot<NavState, NavigatorView<NavState>>,
+        state: NavState,
+        tcx: TextContext,
+        opener: frust::FocusHandle,
+        clock_ms: f64,
+    }
+
+    impl FocusFixture {
+        fn new() -> Self {
+            let mut f = FocusFixture {
+                controller: NavigatorController::new(),
+                root: RenderRoot::new(),
+                state: NavState::default(),
+                tcx: TextContext::new(),
+                opener: frust::FocusHandle::new(),
+                clock_ms: 0.0,
+            };
+            f.settle();
+            f
+        }
+
+        /// A second of frames: past every ramp, and past the rebuild a grant
+        /// or a focus return is owed to.
+        fn settle(&mut self) {
+            for _ in 0..10 {
+                let ctrl = self.controller.clone();
+                let opener = self.opener.clone();
+                let mut app = move |_: &mut NavState| {
+                    let opener = opener.clone();
+                    navigator(&ctrl, move || {
+                        core_any::<NavState, _>(Opener(opener.clone()))
+                    })
+                };
+                self.root.rebuild(&mut app, &mut self.state);
+                self.root
+                    .layout_with_text(Size::new(400.0, 600.0), &mut self.tcx as &mut dyn Any);
+                self.clock_ms += 100.0;
+                self.root
+                    .paint(&mut Recorder::default(), ft_ms(self.clock_ms));
+                self.root
+                    .event(&mut self.state, &ev(PointerPhase::Move, 5.0, 5.0));
+            }
+        }
+
+        fn focus_the_opener(&mut self) {
+            let (x, y) = (5.0, 300.0);
+            self.root
+                .event(&mut self.state, &ev(PointerPhase::Down, x, y));
+            self.root
+                .event(&mut self.state, &ev(PointerPhase::Up, x, y));
+            self.settle();
+            assert!(self.opener.is_focused(), "the opener holds the session");
+        }
+
+        fn show(&mut self) {
+            show_glyph_menu(
+                &self.controller,
+                Rect::new(360.0, 10.0, 392.0, 42.0),
+                three_items,
+                |state: &mut NavState, result: PopResult| {
+                    state.results.push(result.take::<usize>());
+                },
+            );
+            self.settle();
+        }
+
+        fn escape(&mut self) {
+            self.root.event(&mut self.state, &escape_event());
+            self.settle();
+        }
+
+        fn tab(&mut self) {
+            let tab = InputEvent::Key(KeyEvent {
+                key: Key::Named(NamedKey::Tab),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            });
+            self.root.event(&mut self.state, &tab);
+            self.settle();
+        }
+    }
+
+    /// The menu's items are painted, not child widgets, so a Tab finds no
+    /// control inside to land on: the session stays on the menu, and Escape
+    /// still dismisses it.
+    #[test]
+    fn escape_dismisses_glyph_menu_after_a_tab() {
+        let mut f = FocusFixture::new();
+        f.focus_the_opener();
+        f.show();
+        f.tab();
+        assert!(f.root.is_focus_active(), "the session stayed inside");
+        assert!(!f.opener.is_focused(), "and never reached the page behind");
+        f.escape();
+        assert_eq!(f.controller.depth(), 1, "one Escape after the Tab");
+        assert_eq!(f.state.results, vec![None]);
+    }
+
+    #[test]
+    fn escape_dismisses_glyph_menu_with_no_pointer_interaction() {
+        let mut f = FocusFixture::new();
+        f.show();
+        assert_eq!(f.controller.depth(), 2, "the menu is up");
+        assert!(f.root.is_focus_active(), "the menu took the session");
+        f.escape();
+        assert_eq!(f.controller.depth(), 1, "one Escape, no press");
+        assert_eq!(f.state.results, vec![None]);
+
+        // A second menu is a fresh widget, and takes the session again.
+        f.show();
+        f.escape();
+        assert_eq!(f.state.results, vec![None, None]);
+    }
+
+    #[test]
+    fn focus_returns_to_the_opener_when_glyph_menu_closes() {
+        let mut f = FocusFixture::new();
+        f.focus_the_opener();
+        f.show();
+        assert!(!f.opener.is_focused(), "the menu took the session");
+        f.escape();
+        assert_eq!(f.controller.depth(), 1);
+        assert!(f.opener.is_focused(), "and handed it back as it left");
     }
 
     // -- Escape (once focused) begins the exit -------------------------

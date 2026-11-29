@@ -51,9 +51,10 @@
 //! row (or opens its submenu), `ArrowRight`/`ArrowLeft` open/close a submenu, and
 //! `Escape` is **left unhandled** so the enclosing [`crate::overlay::anchored`]
 //! host dismisses on it — the same contract [`crate::command`] documents. The
-//! keys arrive only once the list holds focus, which its own `Down` arm claims;
-//! there is no focus-on-appear hook in the framework, so a menu opened by a click
-//! on its trigger needs one press inside itself before the arrows work.
+//! host takes focus as the menu opens, so Escape needs no press first, but the
+//! arrows and `Enter` arrive only once the list itself holds focus, which its
+//! own `Down` arm claims: a menu opened by a click on its trigger still needs
+//! one press inside itself before the arrows work.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -1172,7 +1173,7 @@ pub fn dropdown_menu<State: 'static, F: Fn(&mut State, usize) + 'static>(
     // A menu lines up with the trigger's leading edge, not its centre.
     let placement = OverlayPlacement::default().align(OverlayAlign::Start);
     DropdownMenuView {
-        inner: anchored(content).placement(placement),
+        inner: anchored(content).placement(placement).focus_on_appear(true),
         style,
         placement,
     }

@@ -201,27 +201,29 @@
 //!
 //! # Keyboard operability
 //!
-//! **Escape-to-dismiss now works, once the menu has focus.** A `Down` on the
+//! **Escape dismisses the open menu with no press first.** A `Down` on the
 //! trigger, or (while `open`) on an item or the scrim, claims focus via
 //! `EventCtx::request_focus` — the same opt-in
 //! [`mod@crate::dialog`]/[`crate::sheet`]/
 //! `frust_cupertino::alert_dialog`/`frust_cupertino::action_sheet` (the
 //! four modal widgets `docs/ARCHITECTURE.md`'s Semantics section names) use;
-//! this widget now joins that set. Once focused, a focus-routed
-//! `Key(Escape)` fires the same `on_toggle` callback a scrim/item/trigger tap
-//! would, but only while `open` — a closed menu has nothing to dismiss, so
-//! Escape is ignored outright regardless of focus. As with the other four
-//! modal widgets, there is still no hook to auto-focus the menu on open; a
-//! caller must complete one pointer interaction with the open menu before
-//! Escape does anything.
+//! and a menu the app opens without a trigger press takes the focus session
+//! as it opens (an [`AppearFocus`]). A focus-routed `Key(Escape)` fires the
+//! same `on_toggle` callback a scrim/item/trigger tap would, but only while
+//! `open` — a closed menu has nothing to dismiss, so Escape is ignored
+//! outright regardless of focus. While open the menu registers a
+//! [`FocusScopeKey`], so as it closes focus goes back to the control that held
+//! it as the menu opened; when that was the menu's own trigger press (the
+//! menu is no traversal stop), it goes to the last stop before the menu.
 
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use frust::authoring::{Action, Role};
 use frust::authoring::{
-    AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent,
-    Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View, Widget,
+    AnyView, AppearFocus, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult,
+    FocusScopeKey, InputEvent, Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerPhase,
+    SemanticsCtx, View, Widget,
 };
 use frust::{AnimationController, FrameTime, SpringDesc, Theme};
 use kurbo::{Affine, BezPath, Point, Rect, Size};
@@ -671,6 +673,12 @@ pub struct FabMenuWidget {
     /// (always `true` for [`Target::Scrim`] — see [`Widget::event`]).
     pressed_inside: bool,
     on_toggle: frust::authoring::ErasedCallback,
+    /// Takes the focus session as the menu opens (see the module docs'
+    /// Keyboard operability). The menu paints while closed too, so each open
+    /// is a fresh closed-to-open edge.
+    appear: AppearFocus,
+    /// The focus-return scope registered every paint the menu is open.
+    focus_scope: FocusScopeKey,
 }
 
 impl FabMenuWidget {
@@ -776,6 +784,8 @@ impl<State: 'static> View<State> for FabMenuView<State> {
             armed: None,
             pressed_inside: false,
             on_toggle: frust::authoring::erase_callback(&self.on_toggle),
+            appear: AppearFocus::new(),
+            focus_scope: FocusScopeKey::new(),
         }
     }
 
@@ -948,6 +958,14 @@ impl Widget for FabMenuWidget {
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        // Every paint, before the items and trigger paint: a closed paint is
+        // what arms the next open as a fresh edge. The scope first, so it
+        // records the opener; then the host's bind, which asks only when the
+        // trigger press did not already give the menu the session.
+        if self.open {
+            ctx.register_focus_scope(self.focus_scope);
+        }
+        self.appear.paint(ctx, self.open);
         // Resolve every theme-derived value up front — `theme` borrows `ctx`
         // immutably, which would otherwise conflict with the mutable
         // `pod.*.paint_child(ctx, ...)` calls and `ctx.request_layout()`
@@ -1675,6 +1693,144 @@ mod tests {
             state.toggles, 1,
             "Escape reaches the now-focused, still-open menu and requests a close"
         );
+    }
+
+    // --- Focus on appear: no press needed. ---
+
+    #[derive(Default)]
+    struct OpenState {
+        open: bool,
+        toggles: u32,
+    }
+
+    /// A full-window focusable leaf bound to `handle`: the control the menu is
+    /// opened over. A press claims focus.
+    struct Opener(frust::FocusHandle);
+    struct OpenerW(frust::FocusHandle);
+    impl View<OpenState> for Opener {
+        type Element = OpenerW;
+        fn build(&self, _c: &mut BuildCtx<'_>) -> OpenerW {
+            OpenerW(self.0.clone())
+        }
+        fn rebuild(&self, _p: &Self, _e: &mut OpenerW, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+    impl Widget for OpenerW {
+        fn layout(&mut self, _c: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.max()
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+            ctx.bind_focus_handle(&self.0);
+        }
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            if matches!(event, InputEvent::Pointer(p) if p.phase == PointerPhase::Down) {
+                ctx.request_focus();
+                return EventResult::Handled;
+            }
+            EventResult::Ignored
+        }
+        fn is_focusable(&self) -> bool {
+            true
+        }
+    }
+
+    /// The menu over a full-window [`Opener`], opened and closed by the app's
+    /// own flag, driven frame by frame.
+    struct FocusFixture {
+        root: RenderRoot<OpenState, frust::StackView<OpenState>>,
+        state: OpenState,
+        tcx: frust::authoring::text::TextContext,
+        opener: frust::FocusHandle,
+        clock_ms: u64,
+    }
+
+    impl FocusFixture {
+        fn new() -> Self {
+            let mut f = FocusFixture {
+                root: RenderRoot::new(),
+                state: OpenState::default(),
+                tcx: frust::authoring::text::TextContext::new(),
+                opener: frust::FocusHandle::new(),
+                clock_ms: 0,
+            };
+            f.settle();
+            f
+        }
+
+        fn settle(&mut self) {
+            for _ in 0..10 {
+                let opener = self.opener.clone();
+                let mut app = move |s: &mut OpenState| {
+                    frust::stack()
+                        .child(Opener(opener.clone()))
+                        .child(fab_menu::<OpenState, _>(
+                            icon_stub::<OpenState>(),
+                            s.open,
+                            vec![fab_menu_item(
+                                icon_stub::<OpenState>(),
+                                "Item",
+                                |_s: &mut OpenState| {},
+                            )],
+                            |s: &mut OpenState| {
+                                s.open = !s.open;
+                                s.toggles += 1;
+                            },
+                        ))
+                };
+                self.root.rebuild(&mut app, &mut self.state);
+                self.root
+                    .layout_with_text(Size::new(400.0, 600.0), &mut self.tcx as &mut dyn Any);
+                self.clock_ms += 100;
+                self.root.paint(
+                    &mut frust_widgets::test_support::RecordingScene::default(),
+                    FrameTime::from_nanos(self.clock_ms * 1_000_000),
+                );
+            }
+        }
+
+        /// The app opens the menu itself — no press on the trigger.
+        fn open(&mut self) {
+            self.state.open = true;
+            self.settle();
+        }
+
+        fn escape(&mut self) {
+            self.root.event(&mut self.state, &escape_event());
+            self.settle();
+        }
+    }
+
+    #[test]
+    fn escape_dismisses_fab_menu_with_no_pointer_interaction() {
+        let mut f = FocusFixture::new();
+        f.open();
+        assert!(f.root.is_focus_active(), "the open menu took the session");
+        f.escape();
+        assert_eq!(f.state.toggles, 1, "one Escape requested the close");
+        assert!(!f.state.open);
+
+        // The same widget reopened: the closed paints re-armed the edge.
+        f.open();
+        assert!(f.root.is_focus_active(), "the reopened menu took it again");
+        f.escape();
+        assert_eq!(f.state.toggles, 2);
+    }
+
+    #[test]
+    fn focus_returns_to_the_opener_when_fab_menu_closes() {
+        let mut f = FocusFixture::new();
+        f.root
+            .event(&mut f.state, &ev(PointerPhase::Down, 5.0, 5.0));
+        f.root.event(&mut f.state, &ev(PointerPhase::Up, 5.0, 5.0));
+        f.settle();
+        assert!(f.opener.is_focused(), "the opener holds the session");
+        for round in 0..2 {
+            f.open();
+            assert!(!f.opener.is_focused(), "round {round}: the menu took it");
+            f.escape();
+            assert!(f.opener.is_focused(), "round {round}: and handed it back");
+        }
     }
 
     #[test]

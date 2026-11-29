@@ -452,12 +452,11 @@ hidden slot) are in [LIMITATIONS.md](LIMITATIONS.md) § `apple-overlay-limits`.
   recorded under it, so the release comes late but is never lost (macOS desktop sends it while Cmd is still held). A source with
   no release path sends the press then its release at once: the Android and iOS soft-keyboard action (Enter), web's DOM-carried
   keys and devtools-injected text.
-- **Desktop file drop:** winit's `HoveredFile`/`DroppedFile`/`HoveredFileCancelled` events map onto
-  `InputEvent::FileDrop`'s three `FileDropPhase`s. Files arrive one event each with no "that's
-  everything" signal, so only a hover's first arrival dispatches (`Hover`, empty `paths`) and a
-  `FileDropAccumulator` batches one drop's files into a single `Drop`. `position` is the last known
-  cursor position (a `FileHoverLatch` re-dispatches `Hover` on each `CursorMoved`);
-  `HoveredFileCancelled`, `CursorLeft` and any real mouse button each unlatch and dispatch one `Cancel`.
+- **Desktop file drop:** winit's `HoveredFile`/`DroppedFile`/`HoveredFileCancelled` events map onto `InputEvent::FileDrop`'s
+  three `FileDropPhase`s. Files arrive one event each with no "that's everything" signal, so only a hover's first arrival
+  dispatches (`Hover`, empty `paths`) and a `FileDropAccumulator` batches one drop's files into a single `Drop`. `position` is
+  the last known cursor position (a `FileHoverLatch` re-dispatches `Hover` on each `CursorMoved`); `HoveredFileCancelled`,
+  `CursorLeft` and any real mouse button each unlatch and dispatch one `Cancel` (`CursorLeft` then clears hover, see Cursor).
 - **App lifecycle:** shells push `AppLifecycleState` (`push_app_lifecycle`) and `MemoryPressure`
   (`push_memory_pressure`, never moves the state; [CORE_ARCHITECTURE.md](CORE_ARCHITECTURE.md) § App Lifecycle):
 
@@ -511,10 +510,10 @@ hidden slot) are in [LIMITATIONS.md](LIMITATIONS.md) § `apple-overlay-limits`.
   IME mirror on a per-frame poll behind a divergence guard. The iOS text-input view reports no text to accessibility (the
   field's node, masked for a password, is the source). The Swift half is device-checked for password-field traits and a
   programmatic focus move; a Return-key focus move is not — [LIMITATIONS.md](LIMITATIONS.md) `ime-ios-content-type-unverified`.
-- **Cursor:** desktop and web read `RenderRoot::cursor()` after every event dispatch (`sync_cursor`, beside `sync_ime`) and
-  apply it through winit's `Window::set_cursor` only when it differs from the shape last pushed (on web, the canvas's CSS
-  `cursor`); each shell's `winit_cursor_for` maps every `CursorIcon` shape onto winit's own, and a mobile shell never reads it.
-  See [CORE_ARCHITECTURE.md](CORE_ARCHITECTURE.md)'s Hover and Cursor section.
+- **Cursor:** desktop and web read `RenderRoot::cursor()` after every dispatch (`sync_cursor`, beside `sync_ime`) and push it
+  through winit's `Window::set_cursor` (web: the canvas's CSS `cursor`) only on change, `winit_cursor_for` mapping each shape;
+  mobile never reads it. On `CursorLeft` (web: a non-touch canvas `pointerout`) both call `RenderRoot::pointer_left`, re-sync
+  the cursor and redraw if a hover ended. See [CORE_ARCHITECTURE.md](CORE_ARCHITECTURE.md)'s Hover and Cursor section.
 - **Clipboard:** the framework side is two one-shot slots plus one inbound verb —
   `AppTree::take_clipboard_write`/`take_paste_request`, drained after a dispatch, and
   `InputEvent::EditCommand`, dispatched back. [CORE_ARCHITECTURE.md](CORE_ARCHITECTURE.md) owns

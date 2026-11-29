@@ -27,15 +27,16 @@
 //!
 //! # Keyboard operability
 //!
-//! **Escape-to-dismiss now works, once the alert has focus.** A `Down`
-//! anywhere in the alert (scrim, panel background, or an action) claims focus
-//! via `EventCtx::request_focus` — the alert already captures its whole area,
-//! so this is a pure opt-in with no new hit-testing. Once focused, a
-//! focus-routed `Key(Escape)` invokes the same `controller.pop()` dismiss path
-//! as a scrim tap. **There is still no hook to focus the alert on appear**
-//! (auto-focus-on-appear) — a caller must complete one pointer interaction
-//! with the alert before Escape does anything; that gap is deferred to
-//! future focus-manager work.
+//! **Escape dismisses the alert with no press first.** The alert takes the
+//! focus session as it appears (an [`AppearFocus`]), so a focus-routed
+//! `Key(Escape)` reaches it from its first frames and invokes the same
+//! `controller.pop()` dismiss path as a scrim tap. It still claims focus on
+//! every `Down` anywhere in it (scrim, panel, or a row) via
+//! `EventCtx::request_focus` — the alert already captures its whole area,
+//! so this keeps the root's session alive with no new hit-testing. For as
+//! long as its page is mounted — the navigator's exit included — it registers
+//! a [`FocusScopeKey`], so once the page is gone focus goes back to the
+//! control that held it as the alert opened.
 //!
 //! Its semantics node carries [`Role::AlertDialog`] but **no** accesskit modal
 //! flag (unlike a Material `dialog`/`sheet`), so
@@ -78,9 +79,9 @@
 use frust::authoring::Role;
 use frust::authoring::text::{FontWeight, LineHeight};
 use frust::authoring::{
-    AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent,
-    Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerPhase, SemanticsCtx, ThemeTextColor,
-    ThemeTextType, View, Widget,
+    AnyView, AppearFocus, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult,
+    FocusScopeKey, InputEvent, Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerPhase,
+    SemanticsCtx, ThemeTextColor, ThemeTextType, View, Widget,
 };
 use frust::{
     Brightness, GlassFill, GlassMaterial, NavigatorController, PopResult, ShapeScale, Theme, text,
@@ -297,6 +298,14 @@ pub struct CupertinoAlertDialogWidget<State: 'static> {
     action_rects: Vec<Rect>,
     /// Armed by a `Down`, cleared on `Up`/`Cancel` (fire-on-up-inside).
     captured: bool,
+    /// Set the moment this alert pops itself: from the next paint on it asks
+    /// for no focus, while the navigator plays its exit.
+    popped: bool,
+    /// Takes the focus session as the alert appears (see the module docs'
+    /// Keyboard operability note); every pushed alert is a fresh widget.
+    appear: AppearFocus,
+    /// The focus-return scope registered every paint the page is mounted.
+    focus_scope: FocusScopeKey,
 }
 
 /// Return `color` with its alpha channel replaced by `alpha` (mirrors a
@@ -377,6 +386,9 @@ impl<State: 'static> View<State> for CupertinoAlertDialogView<State> {
             panel_rect: Rect::ZERO,
             action_rects: Vec::new(),
             captured: false,
+            popped: false,
+            appear: AppearFocus::new(),
+            focus_scope: FocusScopeKey::new(),
         }
     }
 
@@ -498,6 +510,14 @@ impl<State: 'static> Widget for CupertinoAlertDialogWidget<State> {
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        // Before anything paints: the scope first, so it records the opener,
+        // then the host's own bind, so the alert holds the keys from its
+        // first frames. The scope is held for as long as the page paints —
+        // through the navigator's exit too — so it closes once that page is
+        // gone and the opener is back in the traversal walk; the session
+        // itself is dropped as the alert pops.
+        ctx.register_focus_scope(self.focus_scope);
+        self.appear.paint(ctx, !self.popped);
         let theme = Theme::from_paint_ctx(ctx);
         let scrim_base = theme.map(|t| t.scheme().scrim).unwrap_or(Color::BLACK);
 
@@ -591,10 +611,12 @@ impl<State: 'static> Widget for CupertinoAlertDialogWidget<State> {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-        // Escape (once focused) dismisses through the same `controller.pop()`
-        // path as a scrim tap — see the module docs' Keyboard operability note.
+        // Escape (focused from the first frames) dismisses through the same
+        // `controller.pop()` path as a scrim tap — see the module docs'
+        // Keyboard operability note.
         if let InputEvent::Key(key_event) = event {
             if key_event.key == Key::Named(NamedKey::Escape) {
+                self.popped = true;
                 self.controller.pop();
                 ctx.request_redraw();
                 return EventResult::Handled;
@@ -641,10 +663,12 @@ impl<State: 'static> Widget for CupertinoAlertDialogWidget<State> {
                 let pos = p.position;
                 if let Some(idx) = self.action_rects.iter().position(|r| r.contains(pos)) {
                     // An action was tapped: pop carrying its index.
+                    self.popped = true;
                     self.controller.pop_with_result(PopResult::of(idx));
                     ctx.request_redraw();
                 } else if !self.panel_rect.contains(pos) {
                     // A scrim tap dismisses (empty result).
+                    self.popped = true;
                     self.controller.pop();
                     ctx.request_redraw();
                 }
@@ -922,6 +946,10 @@ mod tests {
         state: DialogState,
         tcx: frust::authoring::text::TextContext,
         probe: CupertinoAlertDialogWidget<()>,
+        /// The base page's focusable control, when a test asks for one.
+        opener: Option<frust::FocusHandle>,
+        /// The clock [`ModalHarness::frames`] advances.
+        clock: f64,
     }
 
     impl ModalHarness {
@@ -943,12 +971,34 @@ mod tests {
                 state: DialogState::default(),
                 tcx: frust::authoring::text::TextContext::new(),
                 probe,
+                opener: None,
+                clock: 2.0,
             }
         }
 
         fn app(&self) -> impl FnMut(&mut DialogState) -> NavigatorView<DialogState> + use<> {
             let ctrl = self.controller.clone();
-            move |_: &mut DialogState| navigator(&ctrl, || text("base").size(17.0))
+            let opener = self.opener.clone();
+            move |_: &mut DialogState| {
+                let opener = opener.clone();
+                navigator(&ctrl, move || match &opener {
+                    Some(handle) => frust::authoring::any::<DialogState, _>(Opener(handle.clone())),
+                    None => frust::authoring::any::<DialogState, _>(text("base").size(17.0)),
+                })
+            }
+        }
+
+        /// Frames on a clock that keeps moving: past the navigator's exit and
+        /// the rebuild a focus grant or return is owed to.
+        fn frames(&mut self) {
+            for _ in 0..10 {
+                self.clock += 0.25;
+                let mut scene = frust_widgets::test_support::RecordingScene::default();
+                self.root.paint(&mut scene, ft_secs(self.clock));
+                self.rebuild_layout();
+                self.root
+                    .event(&mut self.state, &ev(PointerPhase::Move, 1.0, 1.0));
+            }
         }
 
         fn rebuild_layout(&mut self) {
@@ -1130,16 +1180,94 @@ mod tests {
         assert_eq!(nav.state.received, None, "Escape carries no action index");
     }
 
+    /// A full-window focusable leaf bound to `handle`: the control a modal is
+    /// opened over. A press claims focus.
+    struct Opener(frust::FocusHandle);
+    struct OpenerW(frust::FocusHandle);
+    impl<S: 'static> View<S> for Opener {
+        type Element = OpenerW;
+        fn build(&self, _c: &mut BuildCtx<'_>) -> OpenerW {
+            OpenerW(self.0.clone())
+        }
+        fn rebuild(&self, _p: &Self, _e: &mut OpenerW, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+    impl Widget for OpenerW {
+        fn layout(&mut self, _c: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.max()
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+            ctx.bind_focus_handle(&self.0);
+        }
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            if matches!(event, InputEvent::Pointer(p) if p.phase == PointerPhase::Down) {
+                ctx.request_focus();
+                return EventResult::Handled;
+            }
+            EventResult::Ignored
+        }
+        fn is_focusable(&self) -> bool {
+            true
+        }
+    }
+
     #[test]
-    fn escape_without_a_prior_tap_does_nothing() {
+    fn escape_dismisses_alert_dialog_with_no_pointer_interaction() {
         let mut nav = ModalHarness::new();
         nav.show();
         nav.settle();
-        // No prior tap — the alert never claimed focus, so Escape has no
-        // focus chain to travel and is dropped.
+        nav.frames();
+        assert!(nav.root.is_focus_active(), "the alert took the session");
+        // No tap anywhere: the alert holds the keys from its first frames.
         nav.root.event(&mut nav.state, &escape_event());
         nav.drain();
-        assert_eq!(nav.state.calls, 0, "Escape without prior focus is a no-op");
+        assert_eq!(nav.state.calls, 1, "one Escape dismissed it");
+        assert_eq!(nav.state.received, None, "Escape carries no action index");
+    }
+
+    /// The action rows are labels, not Tab stops, so a Tab finds no control
+    /// inside to land on: the session stays on the alert, and Escape still
+    /// dismisses it.
+    #[test]
+    fn escape_dismisses_alert_dialog_after_a_tab() {
+        let opener = frust::FocusHandle::new();
+        let mut nav = ModalHarness::new();
+        nav.opener = Some(opener.clone());
+        nav.frames();
+        nav.show();
+        nav.frames();
+        let tab = InputEvent::Key(KeyEvent {
+            key: Key::Named(NamedKey::Tab),
+            modifiers: Modifiers::default(),
+            repeat: false,
+        });
+        nav.root.event(&mut nav.state, &tab);
+        nav.frames();
+        assert!(nav.root.is_focus_active(), "the session stayed inside");
+        assert!(!opener.is_focused(), "and never reached the page behind");
+        nav.root.event(&mut nav.state, &escape_event());
+        nav.drain();
+        assert_eq!(nav.state.calls, 1, "one Escape after the Tab dismissed it");
+        assert_eq!(nav.state.received, None, "Escape carries no action index");
+    }
+
+    #[test]
+    fn focus_returns_to_the_opener_when_alert_dialog_closes() {
+        let opener = frust::FocusHandle::new();
+        let mut nav = ModalHarness::new();
+        nav.opener = Some(opener.clone());
+        nav.frames();
+        nav.tap(5.0, 5.0);
+        nav.frames();
+        assert!(opener.is_focused(), "the opener holds the session");
+        nav.show();
+        nav.frames();
+        assert!(!opener.is_focused(), "the alert took the session");
+        nav.root.event(&mut nav.state, &escape_event());
+        nav.frames();
+        assert_eq!(nav.state.calls, 1);
+        assert!(opener.is_focused(), "and handed it back as it left");
     }
 
     #[test]

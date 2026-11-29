@@ -22,15 +22,16 @@
 //!
 //! # Keyboard operability
 //!
-//! **Escape-to-dismiss now works, once the action sheet has focus.** A `Down`
-//! anywhere in the sheet (scrim, panel background, cancel row, or an action
-//! row) claims focus via `EventCtx::request_focus` — the sheet already
-//! captures its whole area, so this is a pure opt-in with no new hit-testing.
-//! Once focused, a focus-routed `Key(Escape)` invokes the same
-//! `controller.pop()` dismiss path as a scrim tap or the cancel row. **There
-//! is still no hook to focus the sheet on appear** (auto-focus-on-appear) — a
-//! caller must complete one pointer interaction with the sheet before Escape
-//! does anything; that gap is deferred to future focus-manager work.
+//! **Escape dismisses the action sheet with no press first.** The sheet takes
+//! the focus session as it appears (an [`AppearFocus`]), so a focus-routed
+//! `Key(Escape)` reaches it from its first frames and invokes the same
+//! `controller.pop()` dismiss path as a scrim tap or the cancel row. It still
+//! claims focus on every `Down` anywhere in it (scrim, panel, or a row) via
+//! `EventCtx::request_focus` — the sheet already captures its whole area, so
+//! this keeps the root's session alive with no new hit-testing. For as long as
+//! its page is mounted — the navigator's exit included — it registers a
+//! [`FocusScopeKey`], so once the page is gone focus goes back to the control
+//! that held it as the sheet opened.
 //!
 //! Its semantics node is a [`Role::Menu`] container with **no** accesskit
 //! modal flag, so there is no modal-audience concern to reconcile.
@@ -65,8 +66,9 @@
 
 use frust::authoring::Role;
 use frust::authoring::{
-    AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent,
-    Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View, Widget,
+    AnyView, AppearFocus, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult,
+    FocusScopeKey, InputEvent, Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerPhase,
+    SemanticsCtx, View, Widget,
 };
 use frust::{
     Brightness, GlassFill, GlassMaterial, NavigatorController, PopResult, ShapeScale, Theme,
@@ -170,6 +172,14 @@ pub struct CupertinoActionSheetWidget<State: 'static> {
     cancel_rect: Option<Rect>,
     /// Armed by a `Down`, cleared on `Up`/`Cancel` (fire-on-up-inside).
     captured: bool,
+    /// Set the moment this sheet pops itself: from the next paint on it asks
+    /// for no focus, while the navigator plays its exit.
+    popped: bool,
+    /// Takes the focus session as the sheet appears (see the module docs'
+    /// Keyboard operability note); every pushed sheet is a fresh widget.
+    appear: AppearFocus,
+    /// The focus-return scope registered every paint the page is mounted.
+    focus_scope: FocusScopeKey,
 }
 
 /// Return `color` with its alpha channel replaced by `alpha` (mirrors
@@ -294,6 +304,9 @@ impl<State: 'static> View<State> for CupertinoActionSheetView<State> {
             action_rects: Vec::new(),
             cancel_rect: None,
             captured: false,
+            popped: false,
+            appear: AppearFocus::new(),
+            focus_scope: FocusScopeKey::new(),
         }
     }
 
@@ -398,6 +411,14 @@ impl<State: 'static> Widget for CupertinoActionSheetWidget<State> {
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        // Before anything paints: the scope first, so it records the opener,
+        // then the host's own bind, so the sheet holds the keys from its
+        // first frames. The scope is held for as long as the page paints —
+        // through the navigator's exit too — so it closes once that page is
+        // gone and the opener is back in the traversal walk; the session
+        // itself is dropped as the sheet pops.
+        ctx.register_focus_scope(self.focus_scope);
+        self.appear.paint(ctx, !self.popped);
         let theme = Theme::from_paint_ctx(ctx);
         let scrim_base = theme.map(|t| t.scheme().scrim).unwrap_or(Color::BLACK);
 
@@ -485,11 +506,12 @@ impl<State: 'static> Widget for CupertinoActionSheetWidget<State> {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-        // Escape (once focused) dismisses through the same `controller.pop()`
-        // path as a scrim tap / cancel row — see the module docs' Keyboard
-        // operability note.
+        // Escape (focused from the first frames) dismisses through the same
+        // `controller.pop()` path as a scrim tap / cancel row — see the
+        // module docs' Keyboard operability note.
         if let InputEvent::Key(key_event) = event {
             if key_event.key == Key::Named(NamedKey::Escape) {
+                self.popped = true;
                 self.controller.pop();
                 ctx.request_redraw();
                 return EventResult::Handled;
@@ -535,14 +557,17 @@ impl<State: 'static> Widget for CupertinoActionSheetWidget<State> {
                 self.captured = false;
                 let pos = p.position;
                 if let Some(idx) = self.action_rects.iter().position(|r| r.contains(pos)) {
+                    self.popped = true;
                     self.controller.pop_with_result(PopResult::of(idx));
                     ctx.request_redraw();
                 } else if self.cancel_rect.map(|r| r.contains(pos)).unwrap_or(false) {
                     // Cancel row → dismiss (empty result).
+                    self.popped = true;
                     self.controller.pop();
                     ctx.request_redraw();
                 } else if !self.main_rect.contains(pos) {
                     // Scrim tap → dismiss.
+                    self.popped = true;
                     self.controller.pop();
                     ctx.request_redraw();
                 }
@@ -795,6 +820,10 @@ mod tests {
         state: SheetState,
         tcx: frust::authoring::text::TextContext,
         probe: CupertinoActionSheetWidget<()>,
+        /// The base page's focusable control, when a test asks for one.
+        opener: Option<frust::FocusHandle>,
+        /// The clock [`Harness::frames`] advances.
+        clock: f64,
     }
 
     impl Harness {
@@ -811,12 +840,34 @@ mod tests {
                 state: SheetState::default(),
                 tcx: frust::authoring::text::TextContext::new(),
                 probe,
+                opener: None,
+                clock: 2.0,
             }
         }
 
         fn app(&self) -> impl FnMut(&mut SheetState) -> NavigatorView<SheetState> + use<> {
             let ctrl = self.controller.clone();
-            move |_: &mut SheetState| navigator(&ctrl, || frust::text("base").size(17.0))
+            let opener = self.opener.clone();
+            move |_: &mut SheetState| {
+                let opener = opener.clone();
+                navigator(&ctrl, move || match &opener {
+                    Some(handle) => frust::authoring::any::<SheetState, _>(Opener(handle.clone())),
+                    None => frust::authoring::any::<SheetState, _>(frust::text("base").size(17.0)),
+                })
+            }
+        }
+
+        /// Frames on a clock that keeps moving: past the navigator's exit and
+        /// the rebuild a focus grant or return is owed to.
+        fn frames(&mut self) {
+            for _ in 0..10 {
+                self.clock += 0.25;
+                let mut scene = frust_widgets::test_support::RecordingScene::default();
+                self.root.paint(&mut scene, ft_secs(self.clock));
+                self.rebuild_layout();
+                self.root
+                    .event(&mut self.state, &Self::ev(PointerPhase::Move, 1.0, 1.0));
+            }
         }
 
         fn rebuild_layout(&mut self) {
@@ -942,16 +993,94 @@ mod tests {
         assert_eq!(h.state.received, None, "Escape carries no action index");
     }
 
+    /// A full-window focusable leaf bound to `handle`: the control a modal is
+    /// opened over. A press claims focus.
+    struct Opener(frust::FocusHandle);
+    struct OpenerW(frust::FocusHandle);
+    impl<S: 'static> View<S> for Opener {
+        type Element = OpenerW;
+        fn build(&self, _c: &mut BuildCtx<'_>) -> OpenerW {
+            OpenerW(self.0.clone())
+        }
+        fn rebuild(&self, _p: &Self, _e: &mut OpenerW, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+    impl Widget for OpenerW {
+        fn layout(&mut self, _c: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.max()
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+            ctx.bind_focus_handle(&self.0);
+        }
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            if matches!(event, InputEvent::Pointer(p) if p.phase == PointerPhase::Down) {
+                ctx.request_focus();
+                return EventResult::Handled;
+            }
+            EventResult::Ignored
+        }
+        fn is_focusable(&self) -> bool {
+            true
+        }
+    }
+
     #[test]
-    fn escape_without_a_prior_press_does_nothing() {
+    fn escape_dismisses_action_sheet_with_no_pointer_interaction() {
         let mut h = Harness::new();
         h.show();
         h.settle();
-        // No prior press — the sheet never claimed focus, so Escape has no
-        // focus chain to travel and is dropped.
+        h.frames();
+        assert!(h.root.is_focus_active(), "the sheet took the session");
+        // No press anywhere: the sheet holds the keys from its first frames.
         h.root.event(&mut h.state, &escape_event());
         h.drain();
-        assert_eq!(h.state.calls, 0, "Escape without prior focus is a no-op");
+        assert_eq!(h.state.calls, 1, "one Escape dismissed it");
+        assert_eq!(h.state.received, None, "Escape carries no action index");
+    }
+
+    /// The action rows are labels, not Tab stops, so a Tab finds no control
+    /// inside to land on: the session stays on the sheet, and Escape still
+    /// dismisses it.
+    #[test]
+    fn escape_dismisses_action_sheet_after_a_tab() {
+        let opener = frust::FocusHandle::new();
+        let mut h = Harness::new();
+        h.opener = Some(opener.clone());
+        h.frames();
+        h.show();
+        h.frames();
+        let tab = InputEvent::Key(KeyEvent {
+            key: Key::Named(NamedKey::Tab),
+            modifiers: Modifiers::default(),
+            repeat: false,
+        });
+        h.root.event(&mut h.state, &tab);
+        h.frames();
+        assert!(h.root.is_focus_active(), "the session stayed inside");
+        assert!(!opener.is_focused(), "and never reached the page behind");
+        h.root.event(&mut h.state, &escape_event());
+        h.drain();
+        assert_eq!(h.state.calls, 1, "one Escape after the Tab dismissed it");
+        assert_eq!(h.state.received, None, "Escape carries no action index");
+    }
+
+    #[test]
+    fn focus_returns_to_the_opener_when_action_sheet_closes() {
+        let opener = frust::FocusHandle::new();
+        let mut h = Harness::new();
+        h.opener = Some(opener.clone());
+        h.frames();
+        h.tap(5.0, 5.0);
+        h.frames();
+        assert!(opener.is_focused(), "the opener holds the session");
+        h.show();
+        h.frames();
+        assert!(!opener.is_focused(), "the sheet took the session");
+        h.root.event(&mut h.state, &escape_event());
+        h.frames();
+        assert_eq!(h.state.calls, 1);
+        assert!(opener.is_focused(), "and handed it back as it left");
     }
 
     #[test]

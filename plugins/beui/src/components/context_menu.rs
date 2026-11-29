@@ -71,13 +71,18 @@
 //!   moves DOM focus between item buttons; the whole menu is one widget here, so
 //!   there is no per-item focus target. The visible effect — the pill following
 //!   the active row on `SPRING_LAYOUT` — is the same.
-//! - **The keyboard is reachable only once the menu holds focus.** Upstream
-//!   focuses the first enabled item on the frame the menu opens; frust has no
-//!   auto-focus-on-appear hook, which [`crate::overlay::anchored`] records as its
-//!   own limitation, and the trigger still holds the focus its secondary press
-//!   claimed. The host claims focus on the first press that lands *on the panel*,
-//!   and the arrow keys reach the rows from there. Nothing else about the
-//!   navigation differs.
+//! - **Focus on open lands on the panel, not the first item.** Upstream
+//!   focuses the first enabled item on the frame the menu opens. Here the panel
+//!   takes the focus session from the trigger's secondary press as it opens (an
+//!   [`AppearFocus`]), so the arrow keys reach the rows and Escape closes the
+//!   menu with no press on the panel first; nothing is active until an arrow
+//!   key says so. A press on the panel still claims focus. While open the panel
+//!   registers a [`FocusScopeKey`], held one paint past the close, so focus goes
+//!   back to the control that held it as the menu opened — for the trigger,
+//!   which takes focus on a press without being a traversal stop, the last stop
+//!   before it. The host is not opted into
+//!   [`AnchoredOverlayView::focus_on_appear`]: a key it held would never reach
+//!   the panel's rows.
 //! - **The staggered item entrance is an addition.** Upstream fades the whole
 //!   panel's contents with the clip, uniformly. The porting card asks for a
 //!   stagger, so the rows arrive [`CONTEXT_MENU_STAGGER`] apart on top of the
@@ -94,10 +99,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use frust::authoring::{
-    Action, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, ErasedArgCallback, EventCtx,
-    EventResult, InputEvent, Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, Point, PointerButton,
-    PointerPhase, Rect, Role, SemanticsCtx, Size, Vec2, View, Widget, any, build_child,
-    erase_callback_arg, rebuild_child, route_event_single, teardown_child,
+    Action, AnyView, AppearFocus, BoxConstraints, BuildCtx, ChangeFlags, ChildPod,
+    ErasedArgCallback, EventCtx, EventResult, FocusScopeKey, InputEvent, Key, LayoutCtx, NamedKey,
+    PaintCtx, PaintScene, Point, PointerButton, PointerPhase, Rect, Role, SemanticsCtx, Size, Vec2,
+    View, Widget, any, build_child, erase_callback_arg, rebuild_child, route_event_single,
+    teardown_child,
     text::{FontWeight, TextStyle},
     visit_children,
 };
@@ -474,6 +480,14 @@ pub struct ContextMenuPanelWidget {
     /// When the current entrance started, for the row stagger.
     entered_at: Option<FrameTime>,
     on_select: ErasedArgCallback<usize>,
+    /// Takes the focus session as the menu opens; replaced on every reopen,
+    /// since a settled closed host stops painting the panel and so never shows
+    /// it the closed edge.
+    appear: AppearFocus,
+    /// The focus-return scope registered every paint the menu is open.
+    focus_scope: FocusScopeKey,
+    /// Whether the last paint registered [`Self::focus_scope`].
+    scope_registered: bool,
 }
 
 impl ContextMenuPanelWidget {
@@ -607,6 +621,9 @@ impl<State: 'static> View<State> for ContextMenuPanelView<State> {
             pill_alpha: Lane::at_rest(Ramp::spring(SPRING_LAYOUT), 0.0),
             entered_at: None,
             on_select: erase_callback_arg(&self.on_select),
+            appear: AppearFocus::new(),
+            focus_scope: FocusScopeKey::new(),
+            scope_registered: false,
         }
     }
 
@@ -641,6 +658,7 @@ impl<State: 'static> View<State> for ContextMenuPanelView<State> {
                 element.entered_at = None;
                 element.active = None;
                 element.armed = None;
+                element.appear = AppearFocus::new();
                 element.pill = Lane::at_rest(Ramp::spring(SPRING_LAYOUT), 0.0);
                 element.pill_alpha = Lane::at_rest(Ramp::spring(SPRING_LAYOUT), 0.0);
                 element.pill_from = Rect::ZERO;
@@ -735,6 +753,22 @@ impl Widget for ContextMenuPanelWidget {
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        // Every paint, before the invisible early return below. The scope
+        // first, so it records the opener, held through the first closed paint
+        // too: a row press claims the session after the last open paint and
+        // closes the menu in the same pass, and the scope only gives back a
+        // session its last registered paint saw. Then the panel's own bind,
+        // which takes the session from the trigger's press.
+        let open = self.config.open;
+        let lingering = !open && self.scope_registered;
+        if open || lingering {
+            ctx.register_focus_scope(self.focus_scope);
+        }
+        if lingering {
+            ctx.request_frame();
+        }
+        self.scope_registered = open;
+        self.appear.paint(ctx, open);
         let chrome = resolve_panel(Theme::from_paint_ctx(ctx));
         let reduce = Theme::from_paint_ctx(ctx).is_some_and(|t| t.motion.reduce_motion);
         self.sync_motion(reduce);
@@ -820,7 +854,8 @@ impl Widget for ContextMenuPanelWidget {
                     PointerPhase::Down => {
                         // A press inside the panel is the panel's: swallowed so
                         // the host's light dismiss never sees it, and claimed
-                        // for focus so the arrow keys reach these rows. The
+                        // for focus (on top of the focus the panel took as it
+                        // opened) so the arrow keys reach these rows. The
                         // host claims focus for *itself* on the same press, and
                         // a focus-routed key it holds is never handed on to its
                         // content — both pods sit on one chain and the deeper
@@ -1221,12 +1256,46 @@ mod tests {
         ]
     }
 
+    /// A full-window focusable leaf bound to `handle`: the control focused
+    /// before the menu opens. A press claims focus.
+    struct Opener(frust::FocusHandle);
+    struct OpenerW(frust::FocusHandle);
+    impl View<App> for Opener {
+        type Element = OpenerW;
+        fn build(&self, _c: &mut BuildCtx<'_>) -> OpenerW {
+            OpenerW(self.0.clone())
+        }
+        fn rebuild(&self, _p: &Self, _e: &mut OpenerW, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+    impl Widget for OpenerW {
+        fn layout(&mut self, _c: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.max()
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+            ctx.bind_focus_handle(&self.0);
+        }
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            if matches!(event, InputEvent::Pointer(p) if p.phase == PointerPhase::Down) {
+                ctx.request_focus();
+                return EventResult::Handled;
+            }
+            EventResult::Ignored
+        }
+        fn is_focusable(&self) -> bool {
+            true
+        }
+    }
+
     struct Harness {
         root: RenderRoot<App, frust::StackView<App>>,
         state: App,
         tcx: TextContext,
         anchor: OverlayAnchor,
         theme: Theme,
+        /// A focusable control under the whole tree, when a test asks for one.
+        opener: Option<frust::FocusHandle>,
     }
 
     impl Harness {
@@ -1241,6 +1310,7 @@ mod tests {
                 tcx: TextContext::new(),
                 anchor: OverlayAnchor::new(),
                 theme: theme.clone(),
+                opener: None,
             };
             h.root.set_theme(Box::new(theme));
             h.frame(0.0);
@@ -1249,8 +1319,10 @@ mod tests {
 
         fn frame(&mut self, ms: f64) {
             let anchor = self.anchor.clone();
+            let opener = self.opener.clone();
             let mut logic = move |s: &mut App| {
                 frust::stack()
+                    .children(opener.clone().map(Opener))
                     .child(frust::Padding(
                         frust::EdgeInsets::all(INSET),
                         context_menu_trigger(
@@ -1692,6 +1764,60 @@ mod tests {
             h.state.selected.is_empty(),
             "the row under the release is not the row that was armed"
         );
+    }
+
+    // ---- Focus on appear: no press on the panel needed ------------------
+
+    #[test]
+    fn escape_dismisses_context_menu_with_no_pointer_interaction() {
+        let mut h = Harness::new();
+        // The app opens it itself: no press anywhere, not even on the trigger.
+        h.state.open = true;
+        h.frame(0.0);
+        h.frame(16.0);
+        h.frame(2_000.0);
+        assert!(h.root.is_focus_active(), "the panel took the session");
+        h.event(escape());
+        assert_eq!(h.state.opens, vec![false], "one Escape, through the host");
+
+        // Reopened by the trigger: the arrows reach the rows with no press on
+        // the panel, the secondary press's focus notwithstanding.
+        h.frame(2_016.0);
+        h.frame(4_000.0);
+        h.open_at(INSET + 10.0, INSET + 10.0);
+        h.event(arrow_down());
+        h.event(arrow_down());
+        h.frame(4_016.0);
+        h.event(enter());
+        assert_eq!(h.state.selected, vec![4], "`Back`, then `Reload`");
+    }
+
+    #[test]
+    fn focus_returns_to_the_opener_when_context_menu_closes() {
+        let opener = frust::FocusHandle::new();
+        let mut h = Harness::new();
+        h.opener = Some(opener.clone());
+        h.frame(0.0);
+        h.frame(16.0);
+        // The opener sits under the trigger region, outside its inset.
+        h.event(pointer(PointerPhase::Down, 4.0, 4.0));
+        h.event(pointer(PointerPhase::Up, 4.0, 4.0));
+        h.frame(32.0);
+        h.frame(48.0);
+        assert!(opener.is_focused(), "the opener holds the session");
+        for round in 0..2 {
+            let t = 1_000.0 + round as f64 * 4_000.0;
+            h.state.open = true;
+            for ms in [t, t + 16.0, t + 2_000.0] {
+                h.frame(ms);
+            }
+            assert!(!opener.is_focused(), "round {round}: the panel took it");
+            h.event(escape());
+            for ms in [t + 2_016.0, t + 2_032.0, t + 3_000.0] {
+                h.frame(ms);
+            }
+            assert!(opener.is_focused(), "round {round}: and handed it back");
+        }
     }
 
     #[test]

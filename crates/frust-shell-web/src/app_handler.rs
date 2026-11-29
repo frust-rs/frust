@@ -2570,13 +2570,25 @@ mod browser_loop {
                     }
                 }
 
+                // winit's web backend maps a non-touch canvas `pointerout` to
+                // `CursorLeft`. The tree ends its hover link and drops the
+                // cursor shape without running widget code; nothing moved, so
+                // neither the IME nor the clipboard sync runs here.
+                WindowEvent::CursorLeft { .. } => {
+                    let hover_ended = self.root.pointer_left();
+                    super::sync_cursor(&window, &mut self.cursor_icon, self.root.cursor());
+                    if hover_ended {
+                        window.request_redraw();
+                    }
+                }
+
                 // `WindowEvent::Ime` is never emitted by winit's web backend
                 // (verified against the pinned 0.30.13 — see the module doc),
                 // so there is nothing to wire it to: composition reaches this
                 // shell through `crate::ime`'s hidden-input overlay instead,
                 // drained in `dispatch` and `frame` rather than arriving as a
                 // window event at all. Every other variant (window focus,
-                // cursor enter/leave, drag-and-drop, gesture events winit
+                // cursor enter, drag-and-drop, gesture events winit
                 // reports on other backends) is unhandled by design.
                 _ => {}
             }

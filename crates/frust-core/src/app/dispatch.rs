@@ -36,6 +36,8 @@ struct DispatchFrame {
     hover_ends: bool,
     hover_epoch: u64,
     hover_was_active: bool,
+    /// The link identity before this pass; a change away from `Some` asks for the frame.
+    hover_link_before: Option<u64>,
     root_identity: u64,
     /// Any claimant `Move`, captured included, so a drag keeps its cursor outside its bounds.
     cursor_pass: bool,
@@ -79,11 +81,15 @@ struct FocusStop {
     current: bool,
     /// Whether this stop is the session's holder: the deepest `current` stop of the walk.
     holder: bool,
+    /// A focusable pod Tab may land on; `false` for a host bound by `PaintCtx::bind_focus_host`.
+    tab: bool,
 }
 
-/// The traversal walk's state: the floated pods the last paint drew, and the stops so far.
+/// The traversal walk's state: the floated pods the last paint drew, the host-bound stop ids,
+/// and the stops so far.
 struct FocusWalk<'a> {
     floated: &'a [(OverlayPod, OverlayHit)],
+    hosts: &'a [u64],
     stops: Vec<FocusStop>,
 }
 
@@ -103,13 +109,14 @@ impl FocusWalk<'_> {
         }
         let chain = chain && pod.holds_live_focus();
         let widget = pod.widget();
-        if widget.is_focusable() {
-            let id = pod.inspect_id().0;
+        let tab = widget.is_focusable();
+        if tab || (!self.hosts.is_empty() && self.hosts.contains(&pod.inspect_id().0)) {
             self.stops.push(FocusStop {
-                id,
+                id: pod.inspect_id().0,
                 surface,
                 current: chain,
                 holder: false,
+                tab,
             });
         }
         widget.visit_focus_children(&mut |child| self.visit(child, chain, surface));
@@ -336,6 +343,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             hover_ends,
             hover_epoch: self.hover_epoch,
             hover_was_active: self.hover_active,
+            hover_link_before: self.hover_link,
             root_identity: self.root_identity,
             cursor_pass: !secondary && is_move,
             contacts_captor_is_root: self.capture_claimant.is_some()
@@ -854,7 +862,9 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// (`focus_epoch` advanced, IME surface and key forward dropped) and the claim committed, so a
     /// landing step advances the epoch twice. A missed stop is skipped, short of the focused one.
     fn traverse_focus(&mut self, state: &mut State, backward: bool, carried: &mut EventOutcome) {
-        let stops = self.focus_stops();
+        // A host is grantable but never a step, so with only a host current Tab starts afresh.
+        let mut stops = self.focus_stops();
+        stops.retain(|stop| stop.tab);
         let len = stops.len();
         let current = stops.iter().rposition(|stop| stop.current);
         let next = match current {
@@ -985,9 +995,9 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         self.dispatch_pass(state, &delivery, Some(root_is_target)).1
     }
 
-    /// The traversal walk: focusable pods in pre-order over `Widget::visit_focus_children`,
-    /// from the main root (itself a stop when focusable), or from the topmost modal pod alone
-    /// while one is registered.
+    /// The traversal walk: focusable and host-bound pods in pre-order over
+    /// `Widget::visit_focus_children`, from the main root (itself a stop when focusable or a
+    /// host), or from the topmost modal pod alone while one is registered.
     fn focus_stops(&self) -> Vec<FocusStop> {
         self.publish_focus_session();
         let floated: Vec<(OverlayPod, OverlayHit)> = self
@@ -996,8 +1006,15 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             .zip(&self.overlay_hits)
             .filter_map(|(weak, hit)| Some((weak.upgrade()?, *hit)))
             .collect();
+        let hosts: Vec<u64> = self
+            .focus_handles
+            .iter()
+            .filter(|bound| bound.host)
+            .map(|bound| bound.stop)
+            .collect();
         let mut walk = FocusWalk {
             floated: &floated,
+            hosts: &hosts,
             stops: Vec::new(),
         };
         let chain = self.focus_active;
@@ -1009,12 +1026,14 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
                 walk.visit(&pod, chain, None);
             }
         } else if let Some(root) = self.root_id.and_then(|id| self.tree.pod(id)) {
-            if root.widget().is_focusable() {
+            let tab = root.widget().is_focusable();
+            if tab || hosts.contains(&ROOT_STOP) {
                 walk.stops.push(FocusStop {
                     id: ROOT_STOP,
                     surface: None,
                     current: chain,
                     holder: false,
+                    tab,
                 });
             }
             root.widget()
@@ -1043,14 +1062,15 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     }
 
     /// The pass's outcome, folding in the overlay route's `carried` outside-tap outcome. A hover
-    /// that ended with nothing taking it is the one repaint no widget can request.
+    /// that ended, or moved to another claimant, is a repaint the losing widget cannot request.
     fn build_outcome(
         &self,
         frame: &DispatchFrame,
         root: &RootDispatch,
         carried: EventOutcome,
     ) -> EventOutcome {
-        let needs_redraw = root.needs_redraw || (frame.hover_was_active && !self.hover_active);
+        let needs_redraw = root.needs_redraw
+            || (frame.hover_link_before.is_some() && self.hover_link != frame.hover_link_before);
         EventOutcome {
             handled: root.handled || carried.handled,
             needs_redraw: needs_redraw || carried.needs_redraw,

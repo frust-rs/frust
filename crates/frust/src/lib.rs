@@ -164,16 +164,16 @@ pub use frust_widgets::{
     GlassSurfaceWidget, HIGHLIGHT_FALLBACK, HeroView, Icon, IconButton, IconButtonView, IconData,
     IconElement, IconElementStyle, IconPaint, IconShape, IconSource, IconView, IconWidget, Image,
     ImageError, ImageFit, ImageSource, ImageView, IndexedStack, IndexedStackView, KeepAliveHandle,
-    KeepAliveView, KeepFocusView, ListView, ListViewWidget, LongPressEndDetails,
+    KeepAliveView, KeepFocusView, KeyEventResult, ListView, ListViewWidget, LongPressEndDetails,
     LongPressMoveDetails, MAX_FLING_VELOCITY, MIN_FLING_VELOCITY, MainAxisAlignment,
-    NavigatorController, NavigatorId, NavigatorView, NeverScrollable, OverlayAlign,
-    OverlayPlacement, OverlayPortalView, OverlaySide, OverscrollEffect, Padding, PaddingView,
-    PageBuilder, PageController, PageSnap, PageTransition, PageView, PageVisibility, PopResult,
-    PushOptions, Radio, RadioView, RadioWidget, ReorderableListView, RepaintBoundaryView,
-    ResultCallback, RichTextView, Row, RubberBand, SafeAreaView, ScaffoldView, ScrollAxis,
-    ScrollController, ScrollInfo, ScrollMetrics, ScrollPhysics, ScrollSubscription, ScrollView,
-    ScrollbarShow, ScrollbarStyle, SemanticsLabelView, SemanticsView, ShortcutsView, Simulation,
-    SizedBox, SizedBoxView, Slider, SliderView, SliverBoxView, SliverFillRemainingView,
+    MouseRegionView, NavigatorController, NavigatorId, NavigatorView, NeverScrollable,
+    OverlayAlign, OverlayPlacement, OverlayPortalView, OverlaySide, OverscrollEffect, Padding,
+    PaddingView, PageBuilder, PageController, PageSnap, PageTransition, PageView, PageVisibility,
+    PopResult, PushOptions, Radio, RadioView, RadioWidget, ReorderableListView,
+    RepaintBoundaryView, ResultCallback, RichTextView, Row, RubberBand, SafeAreaView, ScaffoldView,
+    ScrollAxis, ScrollController, ScrollInfo, ScrollMetrics, ScrollPhysics, ScrollSubscription,
+    ScrollView, ScrollbarShow, ScrollbarStyle, SemanticsLabelView, SemanticsView, ShortcutsView,
+    Simulation, SizedBox, SizedBoxView, Slider, SliderView, SliverBoxView, SliverFillRemainingView,
     SliverFixedExtentListView, SliverGridDelegate, SliverGridView, SliverListView,
     SliverPaddingView, SliverPersistentHeaderDelegate, SliverPersistentHeaderView, SourceFeedback,
     SpanView, SpringDescription, Stack, StackView, StrokedIconSource, TapDownDetails, TapUpDetails,
@@ -181,7 +181,7 @@ pub use frust_widgets::{
     VisibilityCallback, WindowDragRegionView, WrapAlignment, WrapCrossAlignment, WrapView,
     WrapWidget, auto_scroll_zone, button, checkbox, clip, colored_box, column, container,
     custom_scroll_view, divider, drag_target, draggable, flexible, glass_surface, hero, icon,
-    icon_button, indexed_stack, inflexible, keep_alive, keep_focus, keyed, list_view,
+    icon_button, indexed_stack, inflexible, keep_alive, keep_focus, keyed, list_view, mouse_region,
     overlay_portal, page_view, radio, reorderable_list, repaint_boundary, rich_text, row,
     safe_area, scaffold, scroll_view, semantics, semantics_label, shortcuts, slider, sliver_box,
     sliver_fill_remaining, sliver_fixed_extent_list, sliver_fixed_extent_list_keyed, sliver_grid,
@@ -993,6 +993,10 @@ pub mod authoring {
     /// the control that held it as the scope opened (an Interactive [`OverlayKeys::Modal`]
     /// surface is a scope already).
     pub use frust_core::FocusScopeKey;
+
+    /// Takes the focus session for a modal or popover host that is no Tab stop as it appears,
+    /// through [`PaintCtx::bind_focus_host`]; call its `paint` every paint, before the content.
+    pub use frust_core::AppearFocus;
 
     /// The paint vocabulary [`PaintScene`]'s per-corner and dashed methods name
     /// — `fill_rounded_rect_radii`/`push_clip_rounded_radii` take a

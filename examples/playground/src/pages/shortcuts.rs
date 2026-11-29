@@ -21,8 +21,9 @@
 //! An [`overlay_portal`] anchored to the page header, mounted while
 //! [`ShortcutsState::palette_open`] is set, with [`OverlayKeys::Modal`]: while
 //! it is open the page's chords are masked, and `Escape` closes it through
-//! [`on_escape`](frust::OverlayPortalView::on_escape) whether or not the filter
-//! is focused. It holds a text input (the filter) and a list of the live
+//! [`on_escape`](frust::OverlayPortalView::on_escape). It holds a text input (the
+//! filter, autofocused on open so typing starts at once; focus returns to the
+//! previously focused page control on close) and a list of the live
 //! shortcut hints, each labelled with [`Chord::display`]. The hints come from
 //! `BuildCtx::shortcut_hints()` — the *previous* frame's declarations in paint
 //! order — read by [`WithHints`], a one-view adapter that hands them to a
@@ -36,7 +37,7 @@
 //! stop). A focused text input consumes typed text, declines Tab and every
 //! chord it does not decode (so `Mod+K`, `Mod+B` and `F2` still fire while it
 //! has focus). A bare Escape blurs it and is declined, so an open palette closes
-//! on the first press even with its filter focused. Bare `1`/`2`/`3`, `?` and
+//! on the first press while its (autofocused) filter has focus. Bare `1`/`2`/`3`, `?` and
 //! typed text reach the registry only when no focused widget takes them. A press
 //! on a baseline control keeps keyboard focus on it, so Tab continues from
 //! there. The readout line names the last consumer; `tests/shortcuts.rs` pins
@@ -255,7 +256,8 @@ fn palette(sc: ShortcutsState, hints: &[ShortcutHint]) -> impl View<PlaygroundSt
                         sc.query.set(value);
                     },
                 )
-                .placeholder("Filter shortcuts"),
+                .placeholder("Filter shortcuts")
+                .autofocus(true),
             )
             .child(SizedBox(None, Some(8.0)))
             .child(list),

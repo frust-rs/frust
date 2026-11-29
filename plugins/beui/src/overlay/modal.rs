@@ -62,8 +62,16 @@
 //! - **Escape**, and **every other key**: Escape dismisses a
 //!   [`dismissable`](ModalConfig::dismissable) modal; any other key the content
 //!   declined is swallowed, because nothing behind a modal may act on a
-//!   keystroke aimed at it. The host claims focus on every `Down`, which is what
-//!   makes Escape reachable at all.
+//!   keystroke aimed at it. The host takes the focus session as it opens
+//!   (through [`AppearFocus`]), so Escape and the swallowed keys reach it with
+//!   no press first, and it claims focus again on every `Down`, which keeps
+//!   the session on it after a press the content declined. A field inside the
+//!   panel that asks for focus as it mounts (an `autofocus`) keeps it instead.
+//!   The one key left through is a bare Tab or Shift+Tab the content declined
+//!   on a page [`show_modal`] pushed: the root's focus walk is that page alone,
+//!   so its traversal moves focus through the panel's controls. A
+//!   `Stack`-mounted host swallows it, since nothing bounds the walk to the
+//!   panel there.
 //! - **A backdrop click** — press *and* release outside the panel, matching
 //!   upstream's backdrop being a `<button onClick>` rather than a pointerdown
 //!   listener (which is what the anchored host's light dismiss ports instead).
@@ -112,7 +120,10 @@
 //! the control that held it as the modal opened — the field on the page below
 //! a [`show_modal`] page, or beside a `Stack`-mounted host. A kept-mounted host
 //! closed and reopened opens a fresh scope; one reopened before its exit
-//! settles keeps the first. [`ModalView::return_focus`] turns it off.
+//! settles keeps the first. [`ModalView::return_focus`] turns it off. The
+//! session the host takes as it opens is inside the scope, so a modal closed
+//! with nothing pressed still hands focus back. On a [`show_modal`] page a Tab
+//! from it lands on the first control inside the panel.
 //!
 //! An Escape or backdrop dismissal hands the host's focus back as it starts (a
 //! pointer dismissal on the next key pass); a back press, reaching the host on
@@ -126,17 +137,18 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use frust::authoring::{
-    Affine, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, Chord, DismissCause,
-    DismissDecision, ErasedCallback, EventCtx, EventResult, FocusScopeKey, InputEvent, Key,
-    LayoutCtx, NamedKey, PaintCtx, PaintScene, Point, PointerPhase, Rect, Role, SemanticsCtx, Size,
-    Vec2, View, Widget, any, build_child, erase_callback, mark_pending_result_flush, rebuild_child,
-    route_event_single, teardown_child, visit_children,
+    Affine, AnyView, AppearFocus, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, Chord,
+    DismissCause, DismissDecision, ErasedCallback, EventCtx, EventResult, FocusScopeKey,
+    InputEvent, Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, Point, PointerPhase, Rect, Role,
+    SemanticsCtx, Size, Vec2, View, Widget, any, build_child, erase_callback,
+    mark_pending_result_flush, rebuild_child, route_event_single, teardown_child, visit_children,
 };
 use frust::authoring::{Modifiers, ShortcutDecl, ShortcutId, ShortcutScope};
 use frust::{
     BackPolicy, FrameTime, NavigatorController, PopResult, PushOptions, Theme, TransitionSpec,
 };
 
+use super::anchored::is_traversal_key;
 use super::finite_or_zero;
 use crate::motion::{Presence, PresencePhase, Ramp};
 use crate::style;
@@ -805,6 +817,11 @@ pub struct ModalWidget {
     /// focus session, so the next Escape reaches the host as this shortcut
     /// rather than down a focus path.
     escape_armed: bool,
+    /// Takes the focus session as the modal opens.
+    appear: AppearFocus,
+    /// Whether [`show_modal`] pushed this host as a navigator page, the one
+    /// mount whose focus walk is the panel alone (see the module docs).
+    paged: bool,
 }
 
 impl ModalWidget {
@@ -1135,6 +1152,8 @@ impl<State: 'static> View<State> for ModalView<State> {
             scope_key: FocusScopeKey::new(),
             escape_shortcut: ShortcutId::next(),
             escape_armed: false,
+            appear: AppearFocus::new(),
+            paged: false,
         }
     }
 
@@ -1239,6 +1258,11 @@ impl Widget for ModalWidget {
                 scope: ShortcutScope::Local,
             });
         }
+        // Focus on appear, before the content so a field inside that asks for
+        // focus as it mounts binds later and wins. A closed or exiting host is
+        // painted too, which is what lets a reopen request again.
+        let appearing = self.is_visible() && self.panel.phase() != PresencePhase::Exiting;
+        self.appear.paint(ctx, appearing);
 
         if self.scrim.is_visible() && self.config.scrim {
             let color = super::scrim(Theme::from_paint_ctx(ctx));
@@ -1348,8 +1372,9 @@ impl Widget for ModalWidget {
             }
             return EventResult::Ignored;
         }
-        // Claim focus on every `Down` — what makes Escape reachable, and what
-        // keeps the root's focus session alive while the modal is up.
+        // Claim focus on every `Down` — what keeps the root's focus session on
+        // the host after a press the content declined (the session it took as
+        // it opened is what makes Escape reachable before any press).
         // Re-claiming while focused is a no-op.
         if matches!(event, InputEvent::Pointer(p) if p.phase == PointerPhase::Down) {
             ctx.request_focus();
@@ -1388,6 +1413,10 @@ impl Widget for ModalWidget {
                 } else {
                     ctx.request_redraw();
                 }
+            } else if self.paged && is_traversal_key(key) {
+                // A pushed page is the root's whole focus walk, so the root's
+                // own traversal of a declined Tab stays inside the panel.
+                return EventResult::Ignored;
             }
             // Every other key is swallowed too: nothing behind a modal may act
             // on a keystroke its content declined.
@@ -1488,6 +1517,7 @@ impl<State: 'static, V: ModalContent<State>> View<State> for StagedExit<V> {
         let mut widget = self.inner.build(ctx);
         widget.set_on_close(Some(self.on_close.clone()));
         widget.set_dismiss_signal(self.dismiss_signal.clone());
+        widget.paged = true;
         widget
     }
 
@@ -3447,6 +3477,199 @@ mod tests {
         h.frame(10_000 + SETTLED + EXIT_SPAN);
         h.frame(10_000 + SETTLED + EXIT_SPAN * 2);
         h.pass();
+        assert_eq!(typed_into(&mut h.root, &mut h.state), Some("below"));
+    }
+
+    // ---- focus on appear ---------------------------------------------------
+
+    impl FieldStack {
+        /// Focus the field below, then open the host with no press on it and
+        /// run it to rest.
+        fn open_unpressed(&mut self, from_ms: u64) {
+            self.click(Point::new(10.0, 10.0));
+            self.frame(from_ms);
+            assert_eq!(focused_label(&self.root).as_deref(), Some("below"));
+            self.state.open = true;
+            self.frame(from_ms + 10);
+            self.frame(from_ms + SETTLED);
+        }
+
+        /// Run a dismissed host's exit, close its scope and let the return land.
+        fn run_close(&mut self, from_ms: u64) {
+            self.frame(from_ms);
+            self.frame(from_ms + EXIT_SPAN);
+            self.frame(from_ms + EXIT_SPAN * 2);
+            self.pass();
+        }
+    }
+
+    impl NavHarness {
+        fn tab(&mut self) {
+            self.root.event(
+                &mut self.state,
+                &InputEvent::Key(KeyEvent {
+                    key: Key::Named(NamedKey::Tab),
+                    modifiers: Modifiers::default(),
+                    repeat: false,
+                }),
+            );
+        }
+    }
+
+    #[test]
+    fn escape_dismisses_a_modal_with_no_pointer_interaction() {
+        let mut h = FieldStack::new(true);
+        h.state.open = true;
+        h.frame(10);
+        h.frame(SETTLED);
+        h.escape();
+        assert_eq!(h.state.dismissed, 1, "the host took focus as it opened");
+
+        // The same through `show_modal`, over an opaque page.
+        let mut h = NavHarness::new();
+        show_modal(
+            &h.controller,
+            || modal(Block(Size::new(200.0, 120.0)), ModalConfig::centered()),
+            |state: &mut NavState, result: PopResult| state.results.push(result.take::<i32>()),
+        );
+        h.drive(0);
+        h.escape();
+        h.drive(1_000);
+        assert_eq!(h.controller.depth(), 1, "one Escape popped it");
+        assert_eq!(h.state.results, vec![None]);
+    }
+
+    #[test]
+    fn escape_dismisses_modal_after_tab_focuses_a_control_inside() {
+        let mut h = NavHarness::new();
+        show_modal(
+            &h.controller,
+            || {
+                modal(
+                    frust_widgets::button("Close", |_: &mut NavState| {}),
+                    ModalConfig::centered(),
+                )
+            },
+            |state: &mut NavState, result: PopResult| state.results.push(result.take::<i32>()),
+        );
+        h.drive(0);
+        h.tab();
+        h.drive(500);
+        assert_eq!(
+            h.focused().as_deref(),
+            Some("Close"),
+            "Tab moved the session inside the modal"
+        );
+        h.escape();
+        h.drive(1_000);
+        assert_eq!(
+            h.controller.depth(),
+            1,
+            "the declined Escape is the modal's"
+        );
+        assert_eq!(h.state.results, vec![None]);
+    }
+
+    #[test]
+    fn a_key_typed_on_appear_does_not_reach_the_page_behind() {
+        let mut h = FieldStack::new(true);
+        h.open_unpressed(10);
+        assert_eq!(
+            typed_into(&mut h.root, &mut h.state),
+            None,
+            "the field below lost the session to the host"
+        );
+        assert!(h.root.is_focus_active(), "the host holds it");
+    }
+
+    #[test]
+    fn tab_on_appear_lands_on_the_first_control_inside() {
+        let mut h = NavHarness::over_a_field();
+        h.click(10.0, 10.0);
+        h.drive_fields(0);
+        assert_eq!(h.focused().as_deref(), Some("below"));
+        push_field_modal(&h, |m| m);
+        h.drive_fields(500);
+        h.tab();
+        h.drive_fields(1_000);
+        assert_eq!(h.typed(), Some("inside"), "the Tab moved into the panel");
+        assert_eq!(h.controller.depth(), 2, "and dismissed nothing");
+
+        // A Stack-mounted host has no walk bounded to its panel: it swallows
+        // the Tab rather than let it move focus behind itself.
+        let mut h = FieldStack::new(true);
+        h.open_unpressed(10);
+        h.root.event(
+            &mut h.state,
+            &InputEvent::Key(KeyEvent {
+                key: Key::Named(NamedKey::Tab),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            }),
+        );
+        h.frame(SETTLED + 20);
+        assert_eq!(typed_into(&mut h.root, &mut h.state), None);
+    }
+
+    #[test]
+    fn an_autofocus_input_inside_the_modal_holds_focus_on_appear_and_one_escape_closes() {
+        let mut h = NavHarness::over_a_field();
+        h.click(10.0, 10.0);
+        h.drive_fields(0);
+        show_modal(
+            &h.controller,
+            || modal(field("inside").autofocus(true), ModalConfig::centered()),
+            |state: &mut NavState, result: PopResult| state.results.push(result.take::<i32>()),
+        );
+        h.drive_fields(500);
+        assert_eq!(h.typed(), Some("inside"), "the field's own request won");
+        h.escape();
+        h.drive_fields(1_000);
+        assert_eq!(h.controller.depth(), 1, "one Escape closed the dialog");
+        assert_eq!(h.typed(), Some("below"), "and focus came back");
+    }
+
+    #[test]
+    fn focus_returns_to_the_opener_after_an_unclicked_modal_closes() {
+        let mut h = FieldStack::new(true);
+        h.open_unpressed(10);
+        h.escape();
+        assert_eq!(h.state.dismissed, 1);
+        h.run_close(SETTLED + 20);
+        assert_eq!(typed_into(&mut h.root, &mut h.state), Some("below"));
+
+        // Closed by the app rather than by a key: the session the host took
+        // is inside its scope, so it is handed back all the same.
+        let mut h = FieldStack::new(true);
+        h.open_unpressed(10);
+        h.state.open = false;
+        h.run_close(SETTLED + 20);
+        assert_eq!(typed_into(&mut h.root, &mut h.state), Some("below"));
+
+        // Pushed with `show_modal` over a focused field.
+        let mut h = over_a_focused_field(|m| m);
+        h.escape();
+        h.drive_fields(1_000);
+        assert_eq!(h.controller.depth(), 1);
+        assert_eq!(h.typed(), Some("below"));
+    }
+
+    #[test]
+    fn a_kept_mounted_modal_refocuses_on_each_reopen() {
+        let mut h = FieldStack::new(true);
+        h.open_unpressed(10);
+        h.escape();
+        h.run_close(SETTLED + 20);
+        assert_eq!(typed_into(&mut h.root, &mut h.state), Some("below"));
+
+        // A second episode on the same widget, still with no press on it.
+        h.state.open = true;
+        h.frame(10_000);
+        h.frame(10_000 + SETTLED);
+        assert_eq!(typed_into(&mut h.root, &mut h.state), None, "taken again");
+        h.escape();
+        assert_eq!(h.state.dismissed, 2, "the reopened host answered Escape");
+        h.run_close(10_000 + SETTLED + 20);
         assert_eq!(typed_into(&mut h.root, &mut h.state), Some("below"));
     }
 }

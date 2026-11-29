@@ -50,6 +50,7 @@ mod indexed_stack;
 mod keep_focus;
 mod list_view;
 pub mod motion;
+mod mouse_region;
 pub mod nav;
 mod overlay;
 mod padding;
@@ -110,13 +111,13 @@ pub use flex::{
     Axis, Column, CrossAxisAlignment, FlexChild, FlexView, FlexWidget, MainAxisAlignment, Row,
     column, flexible, inflexible, keyed, row,
 };
-pub use frust_core::FocusHandle;
 /// Whether a floated surface claims keys as a modal, re-exported for
 /// [`OverlaySlot::set_keys`] and [`OverlayPortalView::keys`].
 pub use frust_core::OverlayKeys;
 /// The axis a [`CustomScrollView`] scrolls along, re-exported so its
 /// [`axis`](CustomScrollView::axis) builder needs no direct `frust-core` import.
 pub use frust_core::ScrollAxis;
+pub use frust_core::{AppearFocus, FocusHandle};
 pub use gesture::{
     DoubleTapDetails, DragEndDetails, DragStartBehavior, DragStartDetails, DragUpdateDetails,
     GestureDetector, GestureDetectorView, GestureDetectorWidget, LongPressEndDetails,
@@ -132,6 +133,7 @@ pub use image::{Image, ImageError, ImageFit, ImageSource, ImageView, ImageWidget
 pub use indexed_stack::{IndexedStack, IndexedStackView, IndexedStackWidget, indexed_stack};
 pub use keep_focus::{KeepFocusView, KeepFocusWidget, keep_focus};
 pub use list_view::{ListView, ListViewWidget, list_view};
+pub use mouse_region::{MouseRegionView, MouseRegionWidget, mouse_region};
 pub use nav::hero::{HeroView, HeroWidget, hero};
 pub use nav::navigator::{
     BackPolicy, NavigatorController, NavigatorId, NavigatorView, NavigatorWidget, PageBuilder,
@@ -200,7 +202,9 @@ pub use slivers::{
 };
 pub use stack::{Stack, StackView, StackWidget, stack};
 pub use text::{TextView, TextWidget, text};
-pub use textinput::{CaretInfo, TextInput, TextInputView, TextInputWidget, text_input};
+pub use textinput::{
+    CaretInfo, KeyEventResult, TextInput, TextInputView, TextInputWidget, text_input,
+};
 pub use texture_view::{TextureFit, TextureView, TextureWidget, texture_fit_rect, texture_view};
 pub use viewport::{CustomScrollView, DEFAULT_CACHE_EXTENT, ViewportWidget, custom_scroll_view};
 pub use window_drag_region::{WindowDragRegionView, WindowDragRegionWidget, window_drag_region};

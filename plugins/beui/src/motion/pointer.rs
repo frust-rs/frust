@@ -34,11 +34,9 @@
 //! 3. [`reset`](PointerTracker::reset) for a consumer that knows on its own that
 //!    it has stopped being pointed at (an overlay closing under the cursor).
 //!
-//! Residual: with the pointer outside the window entirely and no further move
-//! arriving, frust's own hover link can stand until the next in-window move —
-//! `docs/LIMITATIONS.md`'s `hover-window-leave-standing`. Nothing this tracker
-//! can do resolves it; the paint-time sync inherits whatever the framework
-//! reports.
+//! When the pointer leaves the window entirely, the shell tells the root
+//! (`RenderRoot::pointer_left`), which ends frust's hover link; the paint-time
+//! sync then reports the loss like any other.
 //!
 //! # Touch
 //!

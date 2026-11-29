@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::*;
-use crate::focus_handle::FocusHandle;
+use crate::focus_handle::{AppearFocus, FocusHandle};
 use crate::overlay::{OverlayBand, OverlayKeys, OverlayPod};
 use crate::widget::{ChildPod, PaintOutcome, Widget};
 
@@ -37,6 +37,13 @@ struct Log {
     enabling: Vec<&'static str>,
     /// `(widget, has_focus)` for each deferred focus-change delivery.
     notices: Vec<(&'static str, bool)>,
+    /// Hosts that take focus through `AppearFocus`, and those that bind their handle plainly.
+    appears: HashSet<&'static str>,
+    plain: HashSet<&'static str>,
+    /// Fields that request their handle on the next paint that binds it.
+    autofocus: HashSet<&'static str>,
+    /// Hosts a `Key` reached.
+    keys: Vec<&'static str>,
 }
 
 type Shared = Rc<RefCell<Log>>;
@@ -60,8 +67,16 @@ impl Widget for Field {
         bc.constrain(Size::new(40.0, 20.0))
     }
     fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
-        if let Some(handle) = self.log.borrow().handles.get(self.name) {
-            ctx.bind_focus_handle(handle);
+        let (handle, autofocus) = {
+            let mut log = self.log.borrow_mut();
+            let handle = log.handles.get(self.name).cloned();
+            (handle, log.autofocus.remove(self.name))
+        };
+        if let Some(handle) = handle {
+            ctx.bind_focus_handle(&handle);
+            if autofocus && !ctx.has_focus() {
+                handle.request();
+            }
         }
         if ctx.has_focus() {
             self.log.borrow_mut().focused.push(self.name);
@@ -133,6 +148,81 @@ impl Widget for Holder {
     fn visit_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
         self.inner.iter().for_each(visitor);
     }
+}
+
+/// No traversal stop: while open it shows a column and binds its handle as a host (plainly when
+/// in `plain`), or takes focus through `AppearFocus` when in `appears`; it answers keys but Tab.
+struct Host {
+    name: &'static str,
+    appear: AppearFocus,
+    column: Column,
+    log: Shared,
+}
+
+impl Widget for Host {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.constrain(self.column.layout(ctx, bc))
+    }
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        let log = self.log.borrow();
+        let open = log.open.contains(self.name);
+        let (appears, plain) = (
+            log.appears.contains(self.name),
+            log.plain.contains(self.name),
+        );
+        let handle = log.handles.get(self.name).cloned();
+        drop(log);
+        if appears {
+            self.appear.paint(ctx, open);
+        } else if let Some(handle) = handle.filter(|_| open) {
+            if plain {
+                ctx.bind_focus_handle(&handle);
+            } else {
+                ctx.bind_focus_host(&handle);
+            }
+        }
+        if !open {
+            return;
+        }
+        if ctx.has_focus() {
+            self.log.borrow_mut().focused.push(self.name);
+        }
+        self.column.paint(ctx, scene);
+    }
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        let inner = self.column.children.iter().any(ChildPod::holds_live_focus);
+        if let InputEvent::Key(key) = event
+            && key.key != Key::Named(NamedKey::Tab)
+            && !inner
+        {
+            self.log.borrow_mut().keys.push(self.name);
+            return EventResult::Handled;
+        }
+        self.column.event(ctx, event)
+    }
+    fn visit_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
+        if self.log.borrow().open.contains(self.name) {
+            self.column.visit_children(visitor);
+        }
+    }
+}
+
+fn host(name: &'static str, fields: &[&'static str], log: &Shared) -> ChildPod {
+    ChildPod::new(Box::new(Host {
+        name,
+        appear: AppearFocus::new(),
+        column: column(fields.iter().map(|name| field(name, log)).collect()),
+        log: Rc::clone(log),
+    }))
+}
+
+/// Fields `a` and `b`, then a host `dlg` holding field `m1`.
+fn fields_and_host(log: &Shared) -> Column {
+    column(vec![
+        field("a", log),
+        field("b", log),
+        host("dlg", &["m1"], log),
+    ])
 }
 
 /// A control that is no traversal stop: a press may keep focus, claim it, or request a handle.
@@ -1004,4 +1094,85 @@ fn key(named: NamedKey) -> InputEvent {
         modifiers: Modifiers::default(),
         repeat: false,
     })
+}
+
+#[test]
+fn a_host_bound_handle_is_granted_without_being_a_tab_stop() {
+    let log = log_with_handles(&["dlg"]);
+    let mut h = Harness::with_log(log, fields_and_host);
+    h.open("dlg");
+    h.handle("dlg").request();
+    h.pump();
+    assert!(h.root.is_focus_active());
+    assert!(h.handle("dlg").is_focused());
+    assert_eq!(h.focused(), Some("dlg"));
+    h.send(&key(NamedKey::Enter));
+    assert_eq!(h.log.borrow().keys, ["dlg"], "keys route to the host");
+
+    let mut order = Vec::new();
+    for _ in 0..4 {
+        assert!(h.send(&key(NamedKey::Tab)).handled);
+        order.push(h.focused().unwrap());
+    }
+    assert_eq!(order, ["a", "b", "m1", "a"]);
+    assert!(!h.handle("dlg").is_focused());
+}
+
+#[test]
+fn a_plain_bound_handle_on_a_non_focusable_widget_is_still_refused() {
+    let log = log_with_handles(&["dlg"]);
+    log.borrow_mut().plain.insert("dlg");
+    let mut h = Harness::with_log(log, fields_and_host);
+    h.open("dlg");
+    h.handle("dlg").request();
+    h.pump();
+    assert!(!h.root.is_focus_active());
+    assert!(!h.handle("dlg").is_focused());
+    assert!(!h.handle("dlg").has_pending(), "dropped, not kept");
+}
+
+#[test]
+fn appear_focus_requests_once_per_open_and_again_after_a_close() {
+    let log = log_with_handles(&[]);
+    log.borrow_mut().appears.insert("dlg");
+    let mut h = Harness::with_log(log, fields_and_host);
+    assert!(!h.root.is_focus_active(), "closed: no request");
+
+    h.open("dlg");
+    assert!(h.root.is_focus_active());
+    assert_eq!(h.focused(), Some("dlg"));
+    assert!(!h.root.keyboard_focus);
+
+    h.tap(5.0, row(0));
+    h.asked = true;
+    h.pump();
+    assert_eq!(h.focused(), Some("a"), "still open: no second request");
+
+    h.log.borrow_mut().open.remove("dlg");
+    h.asked = true;
+    h.pump();
+    assert_eq!(h.focused(), Some("a"));
+    h.open("dlg");
+    assert_eq!(h.log.borrow().focused, ["dlg"], "a reopen requests again");
+}
+
+#[test]
+fn an_autofocus_stop_bound_after_the_host_takes_the_session_and_the_host_stays_on_the_path() {
+    let log = log_with_handles(&["m1"]);
+    log.borrow_mut().appears.insert("dlg");
+    log.borrow_mut().autofocus.insert("m1");
+    let mut h = Harness::with_log(log, fields_and_host);
+    h.open("dlg");
+    assert!(h.handle("m1").is_focused(), "the later grant wins");
+    assert_eq!(
+        h.log.borrow().focused,
+        ["dlg", "m1"],
+        "the host is on the path"
+    );
+
+    h.asked = true;
+    h.pump();
+    assert!(h.handle("m1").is_focused(), "no repeat request");
+    h.send(&key(NamedKey::Enter));
+    assert!(h.log.borrow().keys.is_empty(), "keys reach the field");
 }
