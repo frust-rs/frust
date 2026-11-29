@@ -138,9 +138,8 @@ off this index — read this plus the one that covers what you are touching:
 - **UTF-16 at the FFI seam, bytes inside.** `EditingState`'s `selection_*`/`composing_*` indices are
   UTF-16 code-unit indexed wherever they cross a shell boundary; convert to/from byte offsets only
   inside `frust-text`'s `TextEditor`.
-- **Hand-roll JSON at the mobile FFI boundary — no `serde` in shell crates.**
-  `frust-shell-android`/`frust-shell-ios` serialize `ImeState` with a small hand-written
-  escaper/builder for a handful of fixed fields.
+- **Hand-roll JSON at the mobile FFI boundary — no `serde` in shell crates.** `frust-shell-android`/
+  `frust-shell-ios` serialize `ImeState` with a small hand-written escaper/builder for a handful of fixed fields.
 - **Type-erase to avoid a downstream crate dependency**, not to avoid writing a type. When a lower
   layer threads a resource owned by a higher layer, pass it as `&mut dyn Any` and recover it at the
   one call site that knows the concrete type via a documented, panic-on-mismatch `downcast_mut::<T>()`.
