@@ -11,7 +11,7 @@ use frust_core::{
     PointerPhase, RenderRoot, ScrollAxis, any,
 };
 use frust_widgets::{
-    Column, ItemSnap, ItemStrip, Row, ScrollController, SizedBox, item_strip, scroll_view,
+    Column, ItemSnap, ItemStrip, ScrollController, SizedBox, column, item_strip, row, scroll_view,
 };
 use kurbo::{Point, Rect, Size};
 
@@ -192,10 +192,9 @@ fn strip_over_sibling(heights: &Rc<RefCell<Vec<f64>>>) -> Harness {
     let heights = Rc::clone(heights);
     Harness::new(Size::new(400.0, 600.0), move |_| {
         let sizes: Vec<(f64, f64)> = heights.borrow().iter().map(|&h| (60.0, h)).collect();
-        any(Column(vec![
-            any(boxes(&sizes)),
-            any(SizedBox::<()>(Some(100.0), Some(20.0))),
-        ]))
+        any(column()
+            .child(boxes(&sizes))
+            .child(SizedBox::<()>(Some(100.0), Some(20.0))))
     })
 }
 
@@ -216,9 +215,7 @@ fn hugs_tallest_child_under_unbounded_cross() {
 #[test]
 fn hugs_widest_child_vertical_axis() {
     let h = Harness::new(Size::new(400.0, 600.0), |_| {
-        any(Row(vec![any(
-            boxes(&[(30.0, 60.0), (50.0, 60.0)]).axis(ScrollAxis::Vertical)
-        )]))
+        any(row().child(boxes(&[(30.0, 60.0), (50.0, 60.0)]).axis(ScrollAxis::Vertical)))
     });
     assert_eq!(strip_bounds(&h), Rect::new(0.0, 0.0, 50.0, 600.0));
     let items = item_bounds(&h);
@@ -229,9 +226,8 @@ fn hugs_widest_child_vertical_axis() {
 #[test]
 fn tight_cross_fills_and_stretches_children() {
     let h = Harness::new(Size::new(400.0, 600.0), |_| {
-        any(Column(vec![any(
-            SizedBox::<()>(None, Some(80.0)).child(boxes(&[(60.0, 30.0), (60.0, 50.0)]))
-        )]))
+        any(column()
+            .child(SizedBox::<()>(None, Some(80.0)).child(boxes(&[(60.0, 30.0), (60.0, 50.0)]))))
     });
     assert_eq!(strip_bounds(&h), Rect::new(0.0, 0.0, 400.0, 80.0));
     let items = item_bounds(&h);
@@ -243,7 +239,7 @@ fn tight_cross_fills_and_stretches_children() {
 fn unbounded_main_and_cross_shrink_wraps_both() {
     let h = Harness::new(Size::new(400.0, 600.0), |_| {
         let strip = boxes(&[(60.0, 30.0), (80.0, 50.0), (40.0, 20.0)]).gap(10.0);
-        any(Column(vec![any(Row(vec![any(strip)]))]))
+        any(column().child(row().child(strip)))
     });
     assert_eq!(strip_bounds(&h), Rect::new(0.0, 0.0, 200.0, 50.0));
     let items = item_bounds(&h);
