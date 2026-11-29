@@ -19,6 +19,17 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `with_chord(Chord)`, and `MenuItemSpec::Item::accelerator: Option<String>` becomes
   `shortcut: Option<Chord>`. The shortcut uses the shortcut chord grammar. Migration: write
   `Mod+O`, not `CmdOrCtrl+O`; `with_shortcut` panics on a spec that does not parse.
+- Menu chords on macOS and Windows: an item's chord becomes a native accelerator only when the
+  platform can take it without stealing typed keys (macOS: Command or Control, or a function key;
+  Windows: Ctrl plus a letter, digit, Space or named key, or a function key other than bare F10 and
+  Alt+F4). Any other chord shows no shortcut in the menu and fires the item through the shared key
+  path, after the focused widget and the app's own shortcuts decline it. A native accelerator is
+  also offered to the focused widget first, so Cmd+C or Ctrl+C in a text field with a selection
+  copies and does not fire a Copy item; a click on the item still fires it. Migration: give an item
+  that must fire while a field is focused a chord the field declines.
+- `RenderRoot::shortcut_hints`, `BuildCtx::shortcut_hints` and `PaintCtx::shortcut_hints` list each
+  enabled menu item's chord, as `AppGlobal`, after the paint's own declarations. Migration: a
+  palette that already adds its menu entries by hand drops them.
 - `InputEvent` gains `KeyUp(KeyEvent)`, a key's release routed down the focus path, and
   `ShortcutReleased(ShortcutId)`, a broadcast naming the shortcut whose key was released;
   `OverlayEventKind` gains `ShortcutReleased(ShortcutId)`. Neither enum is `#[non_exhaustive]`, so
@@ -74,7 +85,17 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `menu_events()` reports it. `shortcuts(..).on_menu` answers a menu item from the widget tree.
   `DesktopExtensions` gains `native_accelerator` and `take_menu_activation` (with
   `MenuActivation` and `MenuTrigger`), so a per-OS shell hands its native activations to the
-  shared core, which routes them and delivers the menu event itself.
+  shared core, which routes them and delivers the menu event itself. In `frust-core`,
+  `RenderRoot::set_menu_commands` installs the menu table (`MenuCommand`), `activate_menu_item`
+  routes one activation, `take_menu_activations` drains the ids that fired, and
+  `PaintCtx::register_menu_handler` declares a widget's handler for an item; `MenuSpec::app_items`
+  and `config::accelerator_shorthand` serve a per-OS shell.
+- `frust::shortcut_hints()` lists the hints a palette or help sheet shows from `Component::build`
+  or an event handler: the last paint's shortcut declarations, then the menu chords. It lags one
+  paint and re-runs the build when the set changes.
+- `frust::set_focus_ring_policy` and `frust::set_tab_traversal` choose when the focused control
+  draws its ring and whether Tab moves focus, for every window, from setup or any UI-thread handler;
+  each window applies the setting at its next event or frame.
 
 ### Changed
 
