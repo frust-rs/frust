@@ -910,6 +910,28 @@ impl Component for PlaygroundApp {
     }
 }
 
+/// The desktop menu: one "Demo" submenu that is the Shortcuts page's menu fixture.
+///
+/// Each app item is bound on the page with `on_menu`; the chords cover a plain
+/// native chord, the text-field precedence probe, a non-native chord and the
+/// disabled and chord-less cases.
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+pub fn demo_menu() -> frust::MenuSpec {
+    use frust::{MenuItemSpec, MenuSpec};
+    let demo = MenuSpec::new()
+        .with_item(MenuItemSpec::item("demo.palette", "Palette").with_shortcut("Mod+Shift+P"))
+        .with_item(MenuItemSpec::item("demo.count", "Count").with_shortcut("Mod+J"))
+        .with_item(MenuItemSpec::item("demo.copy", "Copy probe").with_shortcut("Mod+C"))
+        .with_item(MenuItemSpec::item("demo.help", "Help").with_shortcut("?"))
+        .with_item(
+            MenuItemSpec::item("demo.disabled", "Disabled")
+                .with_shortcut("Mod+D")
+                .disabled(),
+        )
+        .with_item(MenuItemSpec::item("demo.nochord", "No chord"));
+    MenuSpec::new().with_item(MenuItemSpec::submenu("Demo", demo))
+}
+
 // The generated app's sole entry point: one line binds
 // `PlaygroundApp` to all three platforms — the Android JNI exports
 // (`target_os = "android"` only), the iOS C-ABI exports (self-gated to
@@ -930,6 +952,7 @@ frust::app!(
             .with_persist_window_state(true)
             .with_min_size(Size::new(480.0, 320.0))
             .with_max_size(Size::new(3840.0, 2160.0))
+            .with_menu_spec(demo_menu())
     },
     setup = {
         frust::set_default_theme(frust_material::baseline());
