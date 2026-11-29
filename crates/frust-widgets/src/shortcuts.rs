@@ -208,6 +208,17 @@ impl<State: 'static, V> ShortcutsView<State, V> {
     }
 }
 
+/// Whether two targets listen for the same chord in the same scope; the label is display only.
+fn same_key(old: &Target, new: &Target) -> bool {
+    matches!(
+        (old, new),
+        (
+            Target::Chord { chord: a, scope: sa, .. },
+            Target::Chord { chord: b, scope: sb, .. },
+        ) if a == b && sa == sb
+    )
+}
+
 fn parse(spec: &str) -> Chord {
     Chord::parse(spec).unwrap_or_else(|err| panic!("invalid shortcut chord `{spec}`: {err}"))
 }
@@ -284,11 +295,11 @@ impl<State: 'static, V: View<State>> View<State> for ShortcutsView<State, V> {
             match element.entries.get_mut(i) {
                 Some(entry) => {
                     // The flag belongs to the binding, not the slot: keep it only when the
-                    // same chord and scope stays a hold here (a menu binding never is one).
+                    // same chord and scope stays a hold here, whatever its label (a menu
+                    // binding never is one).
                     let held = entry.handler.is_held()
                         && matches!(binding.handler, Handler::Hold(_))
-                        && matches!(binding.target, Target::Chord { .. })
-                        && entry.target == binding.target;
+                        && same_key(&entry.target, &binding.target);
                     *entry = binding.entry(entry.id, held);
                 }
                 None => element
@@ -719,6 +730,24 @@ mod tests {
         assert_eq!(app.holds, [true], "the held flag survived the rebuild");
         root.event(&mut app, &key_up("k"));
         assert_eq!(app.holds, [true, false]);
+    }
+
+    #[test]
+    fn a_held_hold_binding_keeps_its_flag_when_only_the_label_changes() {
+        let label = Cell::new("Compare");
+        let mut root: RenderRoot<App, ShortcutsView<App, crate::TextView>> = RenderRoot::new();
+        let mut logic = |_: &mut App| {
+            shortcuts(text("body")).on_hold("Ctrl+K", label.get(), |app: &mut App, held| {
+                app.holds.push(held);
+            })
+        };
+        frame(&mut root, &mut logic);
+        let mut app = App::default();
+        root.event(&mut app, &ctrl("k"));
+        label.set("Compare again");
+        frame(&mut root, &mut logic);
+        root.event(&mut app, &key_up("k"));
+        assert_eq!(app.holds, [true, false], "the release reaches the handler");
     }
 
     #[test]
