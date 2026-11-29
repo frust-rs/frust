@@ -705,6 +705,7 @@ impl<State: 'static> View<State> for RangeSliderView<State> {
         let fraction = fraction_of(self.current(), lo, hi);
         RangeSliderWidget {
             value: self.current(),
+            reported: self.current(),
             min: lo,
             max: hi,
             step: effective_step(self.step),
@@ -747,6 +748,8 @@ impl<State: 'static> View<State> for RangeSliderView<State> {
     ) -> ChangeFlags {
         // Closures aren't comparable, so the adapter is reinstalled every pass.
         element.on_value_change = erase_callback_arg(&self.on_value_change);
+        // Reset even when the app kept the old value, so a refused step never moves the baseline.
+        element.reported = self.current();
         let mut flags = ChangeFlags::NONE;
         let (lo, hi) = effective_range(self.min, self.max);
         let step = effective_step(self.step);
@@ -877,6 +880,9 @@ fn fraction_of(value: f64, lo: f64, hi: f64) -> f64 {
 pub struct RangeSliderWidget {
     /// The app-confirmed value (source of truth; adopted on `rebuild`).
     value: f64,
+    /// The last value this widget reported since the view last supplied `value`: the baseline an
+    /// accessibility step starts from, so steps a shell drains before a rebuild all count.
+    reported: f64,
     min: f64,
     max: f64,
     step: f64,
@@ -995,6 +1001,19 @@ impl RangeSliderWidget {
         if snapped == self.value {
             return false;
         }
+        self.reported = snapped;
+        (self.on_value_change)(ctx, snapped);
+        true
+    }
+
+    /// [`commit`](Self::commit) for an accessibility action: suppressed when `value` snaps to
+    /// the last reported value instead of the confirmed one.
+    fn commit_accessible(&mut self, ctx: &mut EventCtx, value: f64) -> bool {
+        let snapped = snap_value(value, self.min, self.max, self.step);
+        if snapped == self.reported {
+            return false;
+        }
+        self.reported = snapped;
         (self.on_value_change)(ctx, snapped);
         true
     }
@@ -1041,6 +1060,13 @@ impl RangeSliderWidget {
     fn nudge(&mut self, ctx: &mut EventCtx, steps: f64) -> bool {
         let next = self.value + self.step * steps;
         self.commit(ctx, next)
+    }
+
+    /// Step by `steps` steps from the last reported value (an accessibility Increment or
+    /// Decrement) and report it.
+    fn nudge_reported(&mut self, ctx: &mut EventCtx, steps: f64) -> bool {
+        let next = self.reported + self.step * steps;
+        self.commit_accessible(ctx, next)
     }
 
     /// Rebuild the ruler's tick list if the scale it was built for changed.
@@ -1285,10 +1311,10 @@ impl Widget for RangeSliderWidget {
             // An assistive-technology action is a value change, not a gesture:
             // it starts no drag, grab or bubble animation and captures nothing.
             let changed = match ev.action {
-                Action::Increment => self.nudge(ctx, 1.0),
-                Action::Decrement => self.nudge(ctx, -1.0),
+                Action::Increment => self.nudge_reported(ctx, 1.0),
+                Action::Decrement => self.nudge_reported(ctx, -1.0),
                 Action::SetValue => match ev.numeric_value() {
-                    Some(value) => self.commit(ctx, value),
+                    Some(value) => self.commit_accessible(ctx, value),
                     None => return EventResult::Ignored,
                 },
                 _ => return EventResult::Ignored,
@@ -2771,12 +2797,32 @@ mod tests {
         );
         assert_eq!(state.last, Some(55.0));
         act(&mut w, &mut state, &action(Action::Decrement, None));
-        assert_eq!(state.last, Some(45.0));
+        // No rebuild ran, so the step builds on the 55 it last reported.
+        assert_eq!(state.last, Some(50.0));
 
         // A non-positive step strides by one.
         let (mut w, _) = laid_out(&view(50.0, RangeSliderVariant::Default).step(0.0));
         act(&mut w, &mut state, &action(Action::Increment, None));
         assert_eq!(state.last, Some(51.0));
+    }
+
+    #[test]
+    fn two_steps_before_a_rebuild_both_count() {
+        let prev = view(50.0, RangeSliderVariant::Default).step(5.0);
+        let (mut w, _) = laid_out(&prev);
+        let mut state = Values::default();
+        act(&mut w, &mut state, &action(Action::Increment, None));
+        assert_eq!(state.last, Some(55.0));
+        act(&mut w, &mut state, &action(Action::Increment, None));
+        assert_eq!(state.last, Some(60.0), "the second step counts too");
+        assert_eq!(state.count, 2);
+
+        // A rebuild that kept the old value (the app refused both) resets the baseline to it.
+        let next = view(50.0, RangeSliderVariant::Default).step(5.0);
+        let mut counter = 0u64;
+        View::<Values>::rebuild(&next, &prev, &mut w, &mut BuildCtx::new(&mut counter));
+        act(&mut w, &mut state, &action(Action::Increment, None));
+        assert_eq!(state.last, Some(55.0));
     }
 
     #[test]

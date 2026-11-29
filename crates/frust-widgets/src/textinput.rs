@@ -265,17 +265,17 @@
 //! this one and is not attempted here; the gap is stated rather than papered
 //! over with an invented range.
 //!
-//! **What is still missing is the dispatch, and it does not live here.** A
-//! platform adapter reports an invoked custom action as an
-//! `accesskit::ActionRequest` carrying `Action::CustomAction` plus the id in
-//! its `data`, but the shell-to-core seam
-//! (`AppTree::perform_accessibility_action`) forwards only `(node_id, action)`
-//! and drops `data`, and `RenderRoot::perform_accessibility_action` models only
-//! `Click` and `Focus`. Until both are widened, these actions are advertised
-//! but cannot be delivered. The field's own half is complete: every verb has a
-//! route into [`handle_command`](TextInputWidget::handle_command) the moment
-//! one arrives as an [`InputEvent::EditCommand`], which is exactly what a shell
-//! already dispatches for a platform edit menu.
+//! **What is still missing is the field's answer.** A platform adapter reports
+//! an invoked custom action as an `accesskit::ActionRequest` carrying
+//! `Action::CustomAction` plus the id in its `data`. The shell-to-core seam
+//! (`AppTree::perform_accessibility_action`) forwards that data, and
+//! `RenderRoot::perform_accessibility_action_with_data` routes every advertised
+//! action other than `Click` and `Focus` to the publishing widget as an
+//! [`InputEvent::Semantics`]. This field does not handle that event, so its
+//! custom actions are advertised but still do not reach it. Every verb already
+//! has a route into [`handle_command`](TextInputWidget::handle_command) the
+//! moment one arrives as an [`InputEvent::EditCommand`], which is exactly what a
+//! shell dispatches for a platform edit menu.
 //!
 //! # Clipping and scrolling
 //!

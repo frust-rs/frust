@@ -84,7 +84,7 @@
 //! # let _ = graph;
 //! ```
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -152,31 +152,33 @@ pub struct CanvasSemantics<'a> {
     ctx: &'a mut SemanticsCtx,
     /// The canvas's absolute bounds: the local-to-absolute offset and the clip.
     bounds: Rect,
-    published: usize,
+    /// The next declaration index: every [`CanvasSemantics::node`] call takes one.
+    declared: usize,
+    /// The declaration index of each published node, in push (slot) order.
+    published: Vec<usize>,
 }
 
 impl CanvasSemantics<'_> {
-    /// What [`CanvasSemantics::node`] returns for a skipped node; no
-    /// published node and no routed action ever carries it.
-    pub const SKIPPED: usize = usize::MAX;
-
     /// Publish a leaf node of `role` over `rect`, in canvas-local space (the
     /// paint closure's), clipped to the canvas bounds; `build` sets its label,
     /// value and actions, and runs after the bounds are set. Returns the
-    /// node's index (`0, 1, ..` in declaration order), the one
+    /// node's declaration index (`0, 1, ..`, one per call), the one
     /// [`CanvasView::on_semantics_action`] receives. A rect that is not
     /// finite, has no area, or lies wholly outside the canvas is skipped: it
-    /// publishes nothing, takes no index and returns [`Self::SKIPPED`].
+    /// still takes its index, so later nodes keep theirs, but publishes
+    /// nothing and so answers no action.
     pub fn node(&mut self, role: Role, rect: Rect, build: impl FnOnce(&mut Node)) -> usize {
+        let index = self.declared;
+        self.declared += 1;
         let finite = [rect.x0, rect.y0, rect.x1, rect.y1]
             .iter()
             .all(|v| v.is_finite());
         if !finite || rect.width() <= 0.0 || rect.height() <= 0.0 {
-            return Self::SKIPPED;
+            return index;
         }
         let clipped = (rect + self.bounds.origin().to_vec2()).intersect(self.bounds);
         if clipped.width() <= 0.0 || clipped.height() <= 0.0 {
-            return Self::SKIPPED;
+            return index;
         }
         self.ctx.push_node(role, |node| {
             node.set_bounds(AccessRect {
@@ -187,9 +189,8 @@ impl CanvasSemantics<'_> {
             });
             build(node);
         });
-        // The canvas pushes nothing else into its pod, so the index is the slot.
-        let index = self.published;
-        self.published += 1;
+        // The canvas pushes nothing else into its pod, so the push order is the slot.
+        self.published.push(index);
         index
     }
 }
@@ -324,9 +325,9 @@ pub struct CanvasWidget {
     on_pointer: Option<crate::authoring::ErasedArgCallback<PointerEvent>>,
     semantics: Option<SemanticsBuilder>,
     on_semantics_action: Option<ErasedSemanticsAction>,
-    /// How many nodes the last semantics pass published; a routed action at
-    /// or past it names no declared node.
-    published: Cell<usize>,
+    /// The declaration index of each node the last semantics pass published, by slot; a
+    /// routed action on a slot past its end names no declared node.
+    published: RefCell<Vec<usize>>,
     size: CanvasSize,
     repaint_key: Option<u64>,
     /// Armed by a hit-passing `Down` (alongside `capture_pointer`), cleared
@@ -347,12 +348,12 @@ impl CanvasWidget {
     /// Hand a routed action on one of this canvas's own nodes to the
     /// callback; an undeclared index or an unhandled action is `Ignored`.
     fn semantics_action(&mut self, ctx: &mut EventCtx, action: &SemanticsAction) -> EventResult {
-        let Some(index) = ctx.semantics_slot().map(usize::from) else {
+        let Some(slot) = ctx.semantics_slot().map(usize::from) else {
             return EventResult::Ignored;
         };
-        if index >= self.published.get() {
+        let Some(index) = self.published.borrow().get(slot).copied() else {
             return EventResult::Ignored;
-        }
+        };
         let Some(callback) = &self.on_semantics_action else {
             return EventResult::Ignored;
         };
@@ -381,7 +382,7 @@ impl<State: 'static> View<State> for CanvasView<State> {
                 .on_semantics_action
                 .as_ref()
                 .map(erase_semantics_action),
-            published: Cell::new(0),
+            published: RefCell::new(Vec::new()),
             size: self.size,
             repaint_key: self.repaint_key,
             captured: false,
@@ -459,7 +460,7 @@ impl Widget for CanvasWidget {
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
         let Some(builder) = &self.semantics else {
-            self.published.set(0);
+            self.published.borrow_mut().clear();
             return;
         };
         let size = ctx.size();
@@ -467,10 +468,11 @@ impl Widget for CanvasWidget {
         let mut nodes = CanvasSemantics {
             ctx,
             bounds,
-            published: 0,
+            declared: 0,
+            published: Vec::new(),
         };
         builder(&mut nodes, size);
-        self.published.set(nodes.published);
+        *self.published.borrow_mut() = nodes.published;
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
@@ -1007,6 +1009,54 @@ mod tests {
             assert!(other.seen.is_empty());
         }
 
+        #[test]
+        fn a_skipped_rect_keeps_its_declaration_index() {
+            fn logic(_: &mut Knobs) -> CanvasView<Knobs> {
+                canvas(|_scene, _size, _ctx| {})
+                    .size(Size::new(100.0, 50.0))
+                    .semantics(|nodes, _size| {
+                        for (label, rect) in [
+                            ("A", Rect::new(0.0, 0.0, 20.0, 20.0)),
+                            ("B", Rect::new(30.0, 0.0, 30.0, 20.0)),
+                            ("C", Rect::new(60.0, 0.0, 80.0, 20.0)),
+                        ] {
+                            nodes.node(Role::Slider, rect, |n| {
+                                n.set_label(label);
+                                n.add_action(Action::SetValue);
+                            });
+                        }
+                    })
+                    .on_semantics_action(|s: &mut Knobs, index, action| {
+                        s.seen.push((index, action.numeric_value()));
+                        true
+                    })
+            }
+            let mut state = Knobs::default();
+            let mut root: RenderRoot<Knobs, CanvasView<Knobs>> = RenderRoot::new();
+            root.rebuild(&mut logic, &mut state);
+            root.layout(Size::new(200.0, 200.0));
+            let update = root.semantics();
+            let labels: Vec<_> = update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == Role::Slider)
+                .map(|(id, n)| (*id, n.label().map(str::to_owned)))
+                .collect();
+            assert_eq!(labels.len(), 2, "the degenerate B publishes nothing");
+            let (c, _) = labels
+                .iter()
+                .find(|(_, label)| label.as_deref() == Some("C"))
+                .expect("C is published");
+            let outcome = root.perform_accessibility_action_with_data(
+                &mut state,
+                *c,
+                Action::SetValue,
+                Some(ActionData::NumericValue(0.5)),
+            );
+            assert!(outcome.handled);
+            assert_eq!(state.seen, vec![(2, Some(0.5))], "C is declaration 2");
+        }
+
         /// A bare canvas with a callback, for the pod-less dispatch above.
         fn knobs_canvas() -> CanvasView<Knobs> {
             canvas(|_scene, _size, _ctx| {})
@@ -1071,11 +1121,10 @@ mod tests {
             root.rebuild(&mut logic, &mut ());
             root.layout(Size::new(100.0, 100.0));
             let update = root.semantics();
-            let skipped = CanvasSemantics::SKIPPED;
             assert_eq!(
                 *returned.borrow(),
-                vec![skipped, skipped, skipped, skipped, 0],
-                "empty, non-finite and out-of-canvas rects take no index"
+                vec![0, 1, 2, 3, 4],
+                "empty, non-finite and out-of-canvas rects still take their index"
             );
             let buttons: Vec<_> = update
                 .nodes

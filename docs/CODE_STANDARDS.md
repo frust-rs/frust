@@ -125,9 +125,9 @@ off this index — read this plus the one that covers what you are touching:
   of poisoning shared state. `frust-shell-macos` and `frust-shell-windows` depend on neither
   `frust-shell-common` nor each other, so their native-callback boundaries can't route through `guard`;
   each applies the same contract locally — `appkit_glue`'s AppKit notification callback hand-rolls its
-  own `catch_unwind` around the observer body. The one exception is muda's menu-event handler (both
-  crates' `menu` modules), panic-free by construction: an infallible mutex-guarded queue push plus a
-  redraw request. Texture release callbacks
+  own `catch_unwind` around the observer body, as do macOS's muda menu handlers. The one exception is
+  `frust-shell-windows`' muda handler, panic-free by construction: an infallible mutex-guarded queue
+  push plus a redraw request. Texture release callbacks
   (`TextureFrame`/`SourceFrame`, run from `Drop`) must not panic: the `catch_unwind` in
   `run_release` is a last line of defence in unwinding builds only.
 - **State-sync, not op-forwarding, across a mobile IME bridge.** Android/iOS platform text input

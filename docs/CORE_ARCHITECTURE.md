@@ -22,7 +22,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for how CORE relates to the other units.
 | `frust-core::hotpatch` (feature `hotpatch`) | The hot-patch seam. `build_erased::<C>` routes `Component::build` through the jump table and erases the view **inside** the hot function (L1: the return type crossing the patch boundary is the fixed `Result<AnyView<State>, LayoutMismatch>`; the call carries the `// erasure: keep hot-patch boundary type must be layout-fixed` tripwire marker). `init` never goes through it and never re-runs on a patch. A `SeamWitness` (size/align of `C::State` and `C`) is written by the image that creates the state and checked before any `C`-generic code touches it; on a difference the toucher calls `report_layout_mismatch` and backs off — `rebuild` is skipped, `teardown` does not proceed, and `Drop` disposes the owner but leaks the state box (`mem::forget`) because `ComponentWidget` stores it as `Option<Box<State>>`, keeping `frust-core` `unsafe`-free. This witness (L2) covers only components hosted in their own `Box<dyn Widget>` (including a typed child pod); inline hosts (`Either`/`EitherOfN`, an app `View` whose `Element` embeds a child element) are covered by the host's layout gate (L3) alone, and soundness rests on L1 plus L3, with L2 a backstop. `set_patch_listener(Arc<dyn Fn() + Send + Sync>)` registers a callback (appended, not replaced) that runs on the thread that applied the patch and must only signal; each shell supplies one, see [SHELLS_ARCHITECTURE.md](SHELLS_ARCHITECTURE.md). `set_anchor` registers the app's `__frust_hotpatch_anchor` (defined by `frust::app!` in debug builds, registered through a `#[doc(hidden)]` facade fn that is a no-op without the feature) |
 | `frust-core::sliver` | The sliver layout protocol, opt-in beside `Widget::layout` and never inside it: `SliverConstraints` in, `SliverGeometry` out (Flutter's `RenderSliver`), `ScrollAxis`/`GrowthDirection` (Forward only)/`ScrollDirection`, and the `SliverWidget` trait; consumed by WIDGETS' sliver viewport |
 | `frust-core::event` / `animation` / `semantics` | Input/gesture routing, animation curve vocabulary, window insets (incl. window-control corners), and pull-based accesskit semantics (`RenderRoot::focus_info` -> `FocusInfo`, `SemanticsCtx::has_focus`: baseline Button, Checkbox, Radio and Slider publish their focused node). `event/` splits into `pointer`, `key`, `ime`, `input`, `flags`, `pass`, `contact` and `ctx` |
-| `frust-core::shortcuts` | `Chord` (spec parsing and display), `ShortcutDecl`/`ShortcutId`/`ShortcutScope`/`ShortcutHint`, and the per-paint declaration table the root matches declined keys against — see Keyboard Shortcuts and Traversal |
+| `frust-core::shortcuts` | `Chord` (spec parsing and display), `ShortcutDecl`/`ShortcutId`/`ShortcutScope`/`ShortcutHint`, the app menu vocabulary (`MenuCommand`/`MenuTrigger`), the per-paint table of shortcut and menu-handler declarations the root matches declined keys and menu activations against, and the ambient `shortcut_hints()` reader — see Keyboard Shortcuts and Traversal |
 | `frust-scene::scene` / `builder` | `Scene`/`SceneBuilder`/`Command` — the renderer-agnostic vector display list consumed by `frust-render`. `Command::SceneTexture { id, dest, transform }` draws a caller-owned GPU texture scaled to fill `dest`; `id` is opaque scene-layer data (the same precedent `ShaderProgram`'s own id sets) only the render backend resolves — an unregistered id draws nothing. `Command::ShaderQuad`'s fragment-shader output is treated as premultiplied alpha and rendered by the engine into such a texture ahead of the scene pass |
 | `frust-scene::glyph` / `shader` | Carries shaped text and opaque WGSL shader handles from `frust-text` through the `Scene` |
 | `frust-reactive::runtime` | Process-wide `ReactiveRuntime`: background executor, root `Owner`, and the `FrameWaker` rebuild-wake bridge |
@@ -138,20 +138,14 @@ index; CORE itself never depends on either.
   the serial the page was recorded under. A hover-link change (claimant pod) or focus-epoch advance bumps
   the paint epoch at the start of paint, so every boundary re-records once per transition (same-claimant
   moves cost nothing).
-- `RenderRoot` keeps a **scaled animation clock**: `PaintCtx::frame_time()` is that clock and
-  `PaintCtx::input_time()` the raw shell clock (gesture timers, velocity stamps, caret blink). The scale is a
-  process-wide slot, `set_animation_time_scale(f64) -> bool` / `animation_time_scale()`, accepting
-  `MIN_ANIMATION_TIME_SCALE` (0.01) ..= `MAX_ANIMATION_TIME_SCALE` (100.0) and refusing anything else; tests
-  override it per thread (`anim::with_thread_animation_time_scale`) behind `cfg(test)`/`test-support`, or
-  hold a lock and restore 1.0. The scale is global by design (one value for every `RenderRoot`): after any run
-  at another scale the scaled clock keeps a permanent offset from raw time; back at 1.0 it adds raw deltas
-  1:1 and a backward raw step adds zero.
-- `AnimationController::velocity()` reports value units per second of scaled animation time at the last advance
-  (analytic for fling and spring drives, an eased-curve central difference for duration and repeat drives, 0 idle,
-  never NaN). `spring_to(target, SpringDesc)` and `spring_to_with_velocity(target, velocity, SpringDesc)` retarget
-  from the current value carrying velocity (unclamped target, a non-finite input is a no-op, status
-  Forward/Reverse while moving, Completed/Dismissed on settle; `forward()` always settles Completed and `reverse()` Dismissed, even from an out-of-range start); a gesture's release velocity is measured on the raw
-  input clock, equal to the animation clock at scale 1.0.
+- `RenderRoot` keeps a **scaled animation clock**: `PaintCtx::frame_time()` is that clock and `PaintCtx::input_time()` the raw
+  shell clock (gesture timers, velocity stamps, caret blink). The scale is one process-wide value, `set_animation_time_scale(f64)
+  -> bool` / `animation_time_scale()`, accepting `MIN_ANIMATION_TIME_SCALE` (0.01) ..= `MAX_ANIMATION_TIME_SCALE` (100.0) and
+  refusing anything else (tests override it per thread behind `cfg(test)`/`test-support`); after a run at another scale the
+  scaled clock keeps a permanent offset from raw time. `AnimationController::velocity()` reports value units per second of scaled
+  animation time at the last advance (0 idle, never NaN); `spring_to(target, SpringDesc)`/`spring_to_with_velocity` retarget from
+  the current value carrying velocity (a non-finite input is a no-op; `forward()` always settles Completed and `reverse()`
+  Dismissed); a gesture's release velocity is measured on the raw input clock, equal to the animation clock at scale 1.0.
 - The `feedback` module is the haptic seam: a `#[non_exhaustive]` `HapticFeedback` vocabulary (`Selection`,
   `Light`, `Medium`, `Heavy`, `Success`, `Warning`, `Error`), a `HapticSink` fn pointer installed with the
   last-wins `set_haptic_sink`, and `perform_haptic()` (a no-op without a sink; `haptic_sink_installed()`
@@ -197,8 +191,6 @@ index; CORE itself never depends on either.
   modules so neither depends on the other — e.g. `router_glue`'s `RouteObserver`, a `Copy`/`Send`/`Sync` reactive face over
   `frust-widgets`' signal-free route-state publish (`NavigatorView::on_route_change`), reachable via `provide_context` and
   attached with `.observe(view)`; `RouterDeepLinks::routes()` hands out the one wired to its own router.
-- `frust-paths`' dir/atomic-write helpers back GPU pipeline-cache persistence and preference storage in the shells and plugins
-  that consume it.
 - **Multi-contact pointer routing.** A `PointerId` (`PointerSource::Mouse`/`Touch` plus a slot) names a live contact;
   `PointerEvent` itself carries no identity. A shell reports a non-mouse contact as `InputEvent::PointerContact { pointer_id,
   event }`; the root unwraps it and delivers the plain `InputEvent::Pointer` a widget already handles, with
@@ -318,17 +310,12 @@ a same-value republish, such as the paint pass re-publishing an unchanged surfac
 it.
 
 **A session has an identity, not just a flag.** `RenderRoot` carries a `focus_epoch` — focus's analog of the hover epoch below —
-and a `ChildPod` stamps it beside the link it records (`ChildPod::set_focused`), so a link names *which* session it belongs to
-rather than merely that one existed. A dispatch stamps claims with a candidate one step ahead: an honoured claim commits it, a
-session that ends inside the dispatch lands one step past it (so nothing that pass stamped survives), a dispatch that does neither
-keeps the live epoch, and a release outside a dispatch (an orphan drain) advances it once; a traversal grant's candidate sits two
-steps ahead while a session is live, leaving room for the release inside its pass. Every older link strands by arithmetic:
-`ChildPod::holds_live_focus` is the falsifiable read every routing decision takes, while the raw `is_focused` flag survives for
-the few things that legitimately want it (a paint-time cull exemption, a container's own sweep). Arithmetic rather than a sweep is
-what makes it work off-tree — a pod floated through the Overlay Portal is reachable by no container's blur sweep, and the root
-retires its stale link the next time it holds the pod. The paint seed is composed the same way, per link: `paint_child` ANDs the
-pod's own flag, its stamp against the live epoch, and the ancestor chain, so a branch proves its own claim instead of the root
-vouching for it from a frame behind.
+and a `ChildPod` stamps it beside the link it records (`ChildPod::set_focused`), so a link names *which* session it belongs to. A
+dispatch stamps claims with a candidate epoch ahead of the live one, committed only by an honoured claim, so every older link
+strands by arithmetic: `ChildPod::holds_live_focus` is the falsifiable read every routing decision takes, while the raw
+`is_focused` flag survives for a paint-time cull exemption or a container's own sweep. Arithmetic rather than a sweep is what makes
+it work off-tree: a pod floated through the Overlay Portal is reachable by no container's blur sweep. The paint seed is composed
+the same way per link: `paint_child` ANDs the pod's own flag, its stamp against the live epoch, and the ancestor chain.
 
 A structural rebuild that tears down, type-swaps, or clears the `focused` flag of a pod holding the recorded focus path — *on the
 live focus chain* — runs inside a state-free view diff with no `RenderRoot` handle to release the session itself. Liveness is
@@ -373,9 +360,11 @@ it re-records. One made while the root paints a floated pod is stamped with that
 `Chord::display` renders ⌘K or Ctrl+K by the same rule. A symbol key — a character neither alphanumeric nor whitespace, such as
 `?` or `+` — is Shift-insensitive, since shells report Shift for the keys that need it: `Chord::new` clears Shift and `matches`
 ignores it, so `"Shift+?"` is `"?"`; letters, digits, Space and named keys compare exactly. `RenderRoot::shortcut_hints(filter)`,
-`BuildCtx::shortcut_hints()` and `PaintCtx::shortcut_hints()` return the *previous* paint's declarations in paint order, masked
-and unreachable ones included, for a palette or help surface. The snapshot is per root: `RenderRoot` owns it and seeds its build
-and paint contexts (a component's inner build included); a context no root seeded reads empty.
+`BuildCtx`/`PaintCtx::shortcut_hints()` and the ambient `shortcut_hints()` (flat in the facade, for `Component::build` and
+handlers) return the *previous* paint's declarations in paint order, masked and unreachable ones included, then each enabled
+menu command's chord as `AppGlobal`, for a palette or help surface. The snapshot is per root: `RenderRoot` seeds its contexts
+with it and holds it as the ambient one during its rebuild, event pass or menu activation (empty outside any). Reading the
+ambient one subscribes a tracked build, which re-runs once a paint publishes a set that differs by value.
 
 **The declined-key chain.** A `Key` no widget on the focus path handled (a `text_input` whose `on_key` answers
 `SkipRemainingHandlers` declines it too) is offered on, each offer a full dispatch of its own, until one is answered:
@@ -389,40 +378,47 @@ and paint contexts (a component's inner build included); a context no root seede
    enclosing one for the same chord; while a modal pod is open only its own tier is tried. Each candidate gets an
    `InputEvent::Shortcut(id)` broadcast (an `OverlayEventKind::Shortcut` through the owner's slot for a stamped one); its declarer
    answers that id alone `Handled`, which the `ChildPod` dispatch probe reports to the root past containers that return `Ignored`,
-   and an unanswered delivery falls through to the next candidate; 4. a bare Tab or Shift+Tab, to focus traversal — unless
-   `RenderRoot::set_tab_traversal(false)` leaves it unhandled for the host.
+   and an unanswered delivery falls through to the next candidate; 4. to the app menu table (below): the first enabled item in
+   table order whose chord it presses fires; 5. a bare Tab or Shift+Tab, to focus traversal — unless it is switched off
+   (`RenderRoot::set_tab_traversal(false)` or the app-level setter below), which leaves it unhandled for the host.
+
+**Menu commands.** A shell installs the app menu with `RenderRoot::set_menu_commands`: one `MenuCommand` per item (id, label,
+optional chord, enabled, and `native` when the host menu consumes the chord's key and reports an activation instead), with a chord
+shared by enabled items logged there. `event` drops a `Key` pressing an enabled native item's chord, so it is never held or
+offered. `activate_menu_item(id, MenuTrigger)` ignores an unknown or disabled id; an `Accelerator` of a native item replays the
+chord's press and release through `event`, so the focus path and the shortcut tiers see the key first (a focused field keeps its
+Copy) and the item fires only at step 4; a `Pointer` activation, or one of a non-native item, fires it directly. Firing records the
+id (`take_menu_activations`, drained by the desktop shell into `menu_events()`) and offers `InputEvent::Shortcut(id)` to the handlers
+widgets declared with `PaintCtx::register_menu_handler(id, item)` — the topmost pod's, then (unless a modal pod is open) the main
+tree's, newest first — and answers the key or activation whether or not one handles it.
 
 **Traversal.** The walk is pre-order over `Widget::visit_focus_children` (default: `visit_children`) and stops on pods whose
-widget answers `Widget::is_focusable` (default `false`) or that bound a host stop (below), the root widget included; `Box<dyn Widget>`, `Either`/`EitherOfN` and the
-`shortcuts` wrapper forward both, and a container showing only some children narrows the visit (WIDGETS_CODE_STANDARDS.md's
-Keyboard Focus and Shortcuts). While a modal pod is open the walk runs inside it alone; a Transparent pod is never a stop, and a
-non-modal floated pod is reached through its owner — the portal calls `OverlaySlot::visit_focus_pod` after its child, so the pod's
-stops follow the owner's. Movement wraps; with nothing focused Tab lands on the first stop and Shift+Tab on the last. Each step
-delivers a grant — an `InputEvent::Shortcut` carrying an id private to the root, addressed to the target pod — that the pod
-records like `EventCtx::request_focus`. Only a landing grant releases the old session and commits the claim, so a step that lands
-from a live session advances `focus_epoch` twice; a stop the grant cannot reach is skipped for the next, and when none lands short
-of the focused stop the session, `focus_epoch` and the keyboard flag stay untouched and Tab is reported unhandled. A paint that
-registers an Interactive `OverlayKeys::Modal` pod ends a main-tree session at once (one a floated pod holds survives), so a field
-behind the modal takes no more keys. Focus returns when a focus-return scope (`focus_scope`) closes: an Interactive `Modal` entry
-is one implicitly, a widget opts in with `PaintCtx::register_focus_scope(FocusScopeKey)` every paint it is open. The root records
-the deepest traversal stop of the last committed claim or Tab grant with its keyboard flag (a user blur forgets it; a structural
-release keeps it, and so does a claim by a control that is no stop, made under the same innermost open scope); the return runs at
-the end of `RenderRoot::event` (after the event that beat the rebuild is routed) and in `rebuild`, granting that stop once if it
-is still in the current walk. A session started elsewhere is never taken over; one still held inside the closing scope is ended
-and replaced, and so is the invoker's own (unchanged since the open) when it sits on no stop.
+widget answers `Widget::is_focusable` (default `false`) or that bound a host stop (below), the root included; `Box<dyn Widget>`,
+`Either`/`EitherOfN` and `shortcuts` forward both, and a container showing only some children narrows the visit
+(WIDGETS_CODE_STANDARDS.md's Keyboard Focus and Shortcuts). An open modal pod confines the walk; a Transparent pod is never a
+stop, and a non-modal floated pod's stops follow its owner's (`OverlaySlot::visit_focus_pod`). Movement wraps; with nothing
+focused Tab lands on the first stop and Shift+Tab on the last. Each step delivers a grant (an `InputEvent::Shortcut` with an id
+private to the root, addressed to the target pod) that the pod records like `EventCtx::request_focus`; only a landing grant
+releases the old session, a stop it cannot reach is skipped, and when none lands Tab is reported unhandled with the session
+untouched. A paint registering an Interactive `OverlayKeys::Modal` pod ends a main-tree session at once, so a field behind it
+takes no more keys. Focus returns when a focus-return scope closes (an Interactive `Modal` entry implicitly, or a widget's
+`PaintCtx::register_focus_scope(FocusScopeKey)` every paint it is open): at the end of `event` and in `rebuild` the root grants,
+once, the deepest stop of the last committed claim or Tab grant if it is still in the walk (a user blur forgets it). A session
+started elsewhere is never taken over; one still held inside the closing scope is replaced.
 
-**Host stops.** A modal or popover host that is no Tab stop binds a handle with `PaintCtx::bind_focus_host`: its pod is a stop
-a request can grant and the focus path runs through, so keys reach the host with no press, but Tab never lands on it (with only
-a host current, Tab starts afresh). `AppearFocus` packages it: called every paint before the content, inside the floated pod's
-content for a floated surface (a modal's walk starts at its pod), it requests once per closed-to-open edge and only when the
-host's path holds no session, so a field inside that autofocuses wins. It must keep running with `open: false` while closed or
-a reopen sees no edge, and a host closing in the frame another opens hands that host the session and drops the return owed to
-the first host's opener.
+**Host stops.** A modal or popover host that is no Tab stop binds a handle with `PaintCtx::bind_focus_host`: a request can grant
+its pod and the focus path runs through it, so keys reach the host with no press, but Tab never lands on it. `AppearFocus`
+packages it: called every paint before the content (inside the pod's content for a floated surface), it requests once per
+closed-to-open edge and only while the host's path holds no session, so a field inside that autofocuses wins; it must keep
+running with `open: false` while closed, or a reopen sees no edge.
 
 **Focus ring.** `PaintCtx::is_focused_for_ring()` is `has_focus` gated by the root's `FocusRingPolicy` (`Never`, `KeyboardOnly` by
 default, `Always`; `RenderRoot::set_focus_ring_policy`). Under `KeyboardOnly` it holds while the live focus came from a landing
 traversal grant; a pointer `Down`, any claim honoured outside a grant and any session release clear that flag — the analog of CSS
 `:focus-visible`. A ring change bumps the paint epoch, so retained pages re-record. The facade re-exports this vocabulary flat and under `frust::authoring`.
+App code sets the policy and Tab traversal for every root on the UI thread with `set_app_focus_ring_policy`/`set_app_tab_traversal`
+(facade `frust::set_focus_ring_policy`/`set_tab_traversal`; off the UI thread a no-op): each root applies the latest at the top
+of its next event, menu activation, rebuild or paint, a repaint is requested, and a root keeps its own setting until one is called.
 
 ## Held Modifiers and Key Release
 
@@ -440,7 +436,8 @@ key not held is dropped, so a press is released at most once. Then, handled or n
 letting a modifier go first strands nothing; containers forward it to every child. `KeyUp` means "no longer down", not "press
 completed": the root synthesizes one, with no modifiers, for a fresh press of a key still held (a lost release self-heals) and for
 every held key, oldest first, on `RenderRoot::cancel_held_keys` (window focus loss). An auto-repeat never opens an entry: a repeat
-of a held key is offered to shortcuts as usual, one of a key not held reaches the focus path and forward target but no shortcut.
+of a held key is offered to shortcuts as usual, one of a key not held reaches the focus path and forward target but no shortcut
+or menu item.
 A source with no release path sends the press and its release at once (SHELLS_ARCHITECTURE.md's Cross-cutting host signals).
 
 ## Hover and Cursor
@@ -582,6 +579,7 @@ one binary cannot fight over it and an app's explicit choice survives a catalog 
 | `OverlayEntry` / `OverlayKey` / `OverlayBand` / `OverlayInput` / `OutsideTap` / `OverlayKeys` | One floated surface's registration and the five rules the root reads back from it — owner identity, z-band, whether it hit-tests at all, what a press outside every surface delivers (see Overlay Portal), and whether it is modal for keys |
 | `OverlayEvent` / `OverlayEventKind` | What a routed overlay broadcast carries, always in absolute window space: `Pointer`, `Scroll`, `Scale`, the positionless `OutsideDown` light-dismiss notification, and the key-side `Shortcut`/`ShortcutReleased`/`Key` deliveries (see Keyboard Shortcuts and Traversal) |
 | `Modifiers` / `Chord` / `ShortcutDecl` / `ShortcutId` / `ShortcutScope` / `ShortcutHint` / `FocusRingPolicy` | The held chord (flat in the facade too), the shortcut vocabulary (a key plus its exact modifiers, one declaration, its identity, its tier, and the read-only listing a palette shows) and when the focused widget draws a ring — see Keyboard Shortcuts and Traversal |
+| `MenuCommand` / `MenuTrigger` | One app menu item as the root's menu table holds it (id, label, chord, enabled, native) and how an activation arrived (`Pointer`, `Accelerator`) — see Keyboard Shortcuts and Traversal's Menu commands |
 | `SelectionToolbarRequest` / `SelectionToolbarActions` / `SelectionToolbarPolicy` | What a field with a selection publishes each paint (window-space anchor plus the enabled verb set) and who draws the bar for it — a `Framework` pod or the platform's `Native` menu |
 | `PaintCtx` / `PaintScene` / `PaintOutcome` | Paint-pass context and the renderer-agnostic paint target; `PaintCtx::is_hovered` is the authoritative hover read, `PaintCtx::origin` the absolute window-space origin (see Data Flow). `PaintScene` additionally carries `fill_rounded_rect_radii`/`push_clip_rounded_radii`/`stroke_path_dashed` — default, delegating methods, so no third-party sink is forced to implement per-corner rounding or dashing itself. `draw_scene_texture(id, dest)` composites an externally bound texture, `id` a `SceneTextureId::get()` from the `frust::gpu` `ExternalPass` seam (see RENDER_ARCHITECTURE.md); an unbound id draws nothing and is warned once by the engine, the paint is always blended, and the method is itself defaulted to a no-op. The retained and clip/blur methods default too: `push_retained`/`pop_retained`/`draw_retained` (the default pair emulates a bracket as transform plus layer; `SceneBuilder` records `PushRetained`/`PopRetained`/`DrawRetained`), `current_transform()` (`None` unless the sink tracks one; `SceneBuilder` answers its own), `push_clip_path(origin, &BezPath)` (default: the path's bbox as a rect clip) and `backdrop_blur(origin, size, radius)` (default no-op). Contract: a renderer that does not retain and never publishes a ledger paints every `PushRetained` body inline and is never sent `DrawRetained`; a renderer that publishes a ledger must serve every key it lists or refuse the frame |
 | `DiscardScene` | frust-core's all-no-op `PaintScene` sink: runs a subtree's paint pass purely for its side effects (hero-rect capture through `PaintCtx::with_hero_registry`, paint-time widget state) with no scene command emitted — see WIDGETS_ARCHITECTURE.md's "Alpha-zero paint redirect" for the consumer-side detail |

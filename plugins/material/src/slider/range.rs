@@ -855,8 +855,10 @@ impl Widget for RangeSliderWidget {
 const SEMANTIC_SLOTS: [(u16, Thumb); 2] = [(1, Thumb::Start), (2, Thumb::End)];
 
 impl RangeSliderWidget {
-    /// Fill one thumb's `Role::Slider` node: its name, value, bounds, step,
-    /// and the three actions (or the disabled flag).
+    /// Fill one thumb's `Role::Slider` node: its name, its app-confirmed value,
+    /// the whole track's `min`/`max` (both thumbs publish the same bounds, not
+    /// the narrower span the other thumb leaves this one), the step, and the
+    /// three actions (or the disabled flag).
     fn thumb_node(&self, thumb: Thumb, node: &mut Node) {
         let (name, value, text) = match thumb {
             Thumb::Start => (&self.semantic_labels.0, self.values.start, &self.labels.0),
