@@ -145,8 +145,8 @@ use crate::physics::{ScrollPhysics, default_overscroll_effect};
 use crate::scroll::{InnerScrollState, ScrollInfo, ambient_scroll_claim};
 use crate::scroll_controller::{ItemAlignment, ScrollController, ScrollToItem};
 use crate::scroll_core::{
-    BallisticState, ControllerMotion, ScrollSurface, ScrollSurfaceCore, aligned_item_offset,
-    nearest_item_alignment,
+    BallisticState, ControllerMotion, ITEM_SETTLE_TOLERANCE_PX, ScrollSurface, ScrollSurfaceCore,
+    aligned_item_offset, nearest_item_alignment,
 };
 use crate::slivers::adapter::{
     axis_point, box_child_origin, box_geometry, finite_extent, non_negative,
@@ -175,6 +175,18 @@ type OnRefresh<State> = Rc<dyn Fn(&mut State)>;
 /// [`ScrollController::scroll_to_item`] can resolve against it; `None` for a
 /// key no item carries. See [`ViewportWidget::set_item_resolver`].
 pub(crate) type ItemResolver = Rc<dyn Fn(ChildKey) -> Option<(f64, f64)>>;
+
+/// What decided the position last, of the controller commands a viewport
+/// drained: read by a composing widget that tracks the item it rests on
+/// ([`ViewportWidget::take_placement`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ItemPlacement {
+    /// An item command jumped or is tweening to put `key` at `alignment`
+    /// (`Nearest` already resolved).
+    Item(ChildKey, ItemAlignment),
+    /// An offset command, or an item command that moved nothing.
+    Offset,
+}
 
 /// A declarative scroll surface over a sequence of slivers. See the
 /// [module docs](self).
@@ -360,6 +372,8 @@ pub struct ViewportWidget {
     /// The composing widget's key-to-span map; `None` (a plain
     /// [`CustomScrollView`]) drops item commands at drain time.
     item_resolver: Option<ItemResolver>,
+    /// What the last drained controller command did, until taken.
+    placement: Option<ItemPlacement>,
     /// The theme's controller motion tokens, resolved at every layout and
     /// paint (see [`ControllerMotion`]).
     motion: ControllerMotion,
@@ -385,6 +399,7 @@ impl ViewportWidget {
             arming_down: false,
             down_inner_axis: None,
             item_resolver: None,
+            placement: None,
             motion: ControllerMotion::default(),
             core: ScrollSurfaceCore::with_axis(axis),
         }
@@ -434,6 +449,12 @@ impl ViewportWidget {
     /// debug-build log, as a plain [`CustomScrollView`] drops them.
     pub(crate) fn set_item_resolver(&mut self, resolver: Option<ItemResolver>) {
         self.item_resolver = resolver;
+    }
+
+    /// What decided the position among the controller commands drained since
+    /// the last call — the latest one wins — or `None` when none was.
+    pub(crate) fn take_placement(&mut self) -> Option<ItemPlacement> {
+        self.placement.take()
     }
 
     /// Mark every child's pod layout-dirty, so the next layout lays each out
@@ -942,12 +963,18 @@ impl ScrollSurface for ViewportWidget {
         self.item_resolver.is_some()
     }
 
+    fn before_offset_command(&mut self) {
+        self.placement = Some(ItemPlacement::Offset);
+    }
+
     /// Resolve the key through the composing widget's resolver, decide
     /// `Nearest`, and jump or tween to the aligned offset; the layout's
     /// post-drain pass shows the move in the same frame. An unknown key, or
     /// `Nearest` on a fully visible item, moves nothing but still stops a
-    /// controller tween in flight, as a list's item request does.
+    /// controller tween in flight, as a list's item request does. Either way
+    /// the outcome is recorded for [`ViewportWidget::take_placement`].
     fn apply_item_command(&mut self, request: ScrollToItem) {
+        self.placement = Some(ItemPlacement::Offset);
         let span = self
             .item_resolver
             .as_ref()
@@ -965,7 +992,9 @@ impl ScrollSurface for ViewportWidget {
         };
         let alignment = match request.alignment {
             ItemAlignment::Nearest => {
-                match nearest_item_alignment(start, extent, self.offset, self.viewport_main, 0.5) {
+                let (position, window) = (self.offset, self.viewport_main);
+                let tolerance = ITEM_SETTLE_TOLERANCE_PX;
+                match nearest_item_alignment(start, extent, position, window, tolerance) {
                     Some(alignment) => alignment,
                     None => {
                         self.supersede_controller_tween();
@@ -988,6 +1017,7 @@ impl ScrollSurface for ViewportWidget {
         } else {
             self.apply_jump(target);
         }
+        self.placement = Some(ItemPlacement::Item(request.key, alignment));
     }
 
     /// The sliver under the pointer, hit-tested against each child's hit

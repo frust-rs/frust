@@ -533,7 +533,8 @@ use crate::physics::{ScrollPhysics, default_overscroll_effect};
 use crate::scroll::ScrollInfo;
 use crate::scroll_controller::{ItemAlignment, ScrollController, ScrollToItem};
 use crate::scroll_core::{
-    ControllerMotion, ScrollSurface, ScrollSurfaceCore, aligned_item_offset, nearest_item_alignment,
+    ControllerMotion, ITEM_SETTLE_TOLERANCE_PX, ScrollSurface, ScrollSurfaceCore,
+    aligned_item_offset, nearest_item_alignment,
 };
 use crate::scrollbar::ScrollbarStyle;
 use crate::slivers::reconcile::{self, ItemViews, LiveRows, Measured};
@@ -597,11 +598,6 @@ const EXACT_EXTENT_INVALID_MSG: &str = "ListView::item_extent_of returned a nega
 /// whose own extent and the extents above it were all estimates. See the
 /// [module docs](self)' *Programmatic scrolling* section.
 const ITEM_SETTLE_MAX_FRAMES: u8 = 4;
-
-/// How far (logical px) a settling [`ScrollController::scroll_to_item`] row
-/// may sit from its aligned position and still count as landed — half a
-/// pixel, below anything a correction jump could visibly improve.
-const ITEM_SETTLE_TOLERANCE_PX: f64 = 0.5;
 
 /// How far (logical px) short of its end a [`ListView::stick_to_end`] list
 /// may sit and still count as *at* the end: a user's move that leaves it
