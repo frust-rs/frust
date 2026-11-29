@@ -1146,23 +1146,26 @@ impl GlyphSheetWidget {
         }
         // 3. Fresh events.
         let InputEvent::Pointer(p) = event else {
-            // Escape (when the sheet itself, not deeper content, holds the
-            // focus path) begins the exit/cancel — content gets first crack
-            // at it if it holds the deeper focus path (mirrors
-            // `crate::material::sheet`'s identical routing precedence). The
-            // live link, never the raw flag: a press on the sheet's own chrome
-            // takes the session from a focused field without routing to it,
-            // so the field's flag stays set, stranded, and must not swallow
-            // the sheet's Escape.
-            if let InputEvent::Key(key_event) = event
-                && self.dismissable
-                && key_event.key == Key::Named(NamedKey::Escape)
-                && !self.content.holds_live_focus()
-            {
+            // Escape begins the exit/cancel: at once when the sheet itself
+            // holds the focus path, else once the content holding it declines
+            // the key and still holds it — a control a Tab reached. An Escape
+            // that only took the content out of a field is that, and no more.
+            // The live link, never the raw flag: a press on the sheet's own
+            // chrome takes the session from a focused field without routing
+            // to it, so the field's flag stays set, stranded, and must not
+            // swallow the sheet's Escape.
+            let escape = self.dismissable
+                && matches!(event, InputEvent::Key(k) if k.key == Key::Named(NamedKey::Escape));
+            if escape && !self.content.holds_live_focus() {
                 self.begin_exit();
                 return EventResult::Handled;
             }
-            return frust::authoring::route_event_single(&mut self.content, ctx, event);
+            let routed = frust::authoring::route_event_single(&mut self.content, ctx, event);
+            if escape && routed == EventResult::Ignored && self.content.holds_live_focus() {
+                self.begin_exit();
+                return EventResult::Handled;
+            }
+            return routed;
         };
         match p.phase {
             PointerPhase::Down => {
@@ -1640,6 +1643,37 @@ mod tests {
             Phase::Exit,
             "Escape begins the exit"
         );
+    }
+
+    /// A focused field takes an Escape to leave itself, and the sheet stays up:
+    /// the field declines the key, but no longer holds the session.
+    #[test]
+    fn escape_leaves_a_focused_field_before_it_dismisses_the_sheet() {
+        let area = Size::new(400.0, 600.0);
+        let mut root: RenderRoot<FieldState, GlyphSheetView<FieldState>> = RenderRoot::new();
+        let mut state = FieldState::default();
+        let mut tcx = TextContext::new();
+        root.rebuild(&mut field_sheet, &mut state);
+        root.layout_with_text(area, &mut tcx as &mut dyn Any);
+        root.paint(&mut Recorder::default(), ft_ms(0.0));
+        root.paint(&mut Recorder::default(), ft_ms(400.0));
+        root.rebuild(&mut field_sheet, &mut state);
+        root.layout_with_text(area, &mut tcx as &mut dyn Any);
+        let field = {
+            let c = &sheet_widget(&root).content;
+            Point::new(
+                c.origin().x + c.size().width / 2.0,
+                c.origin().y + c.size().height / 2.0,
+            )
+        };
+        root.event(&mut state, &ev(PointerPhase::Down, field.x, field.y));
+        root.event(&mut state, &ev(PointerPhase::Up, field.x, field.y));
+        assert!(sheet_widget(&root).content.holds_live_focus());
+
+        root.event(&mut state, &escape_event());
+        let w = sheet_widget(&root);
+        assert!(!w.content.holds_live_focus(), "the Escape left the field");
+        assert_eq!(w.phase, Phase::Shown, "and no more");
     }
 
     #[test]
@@ -2574,10 +2608,73 @@ mod tests {
             self.settle();
         }
 
+        /// Show a sheet over one Tab stop bound to `stop`: a Close button's
+        /// stand-in, declining every key as a button declines Escape.
+        fn show_over_a_stop(&mut self, stop: &frust::FocusHandle) {
+            let stop = stop.clone();
+            show_glyph_sheet(
+                &self.controller,
+                move || glyph_sheet(Stop(stop.clone())),
+                |state: &mut NavState, _result: PopResult| state.results += 1,
+            );
+            self.settle();
+        }
+
         fn escape(&mut self) {
             self.root.event(&mut self.state, &escape_event());
             self.settle();
         }
+
+        fn tab(&mut self) {
+            let tab = InputEvent::Key(KeyEvent {
+                key: Key::Named(NamedKey::Tab),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            });
+            self.root.event(&mut self.state, &tab);
+            self.settle();
+        }
+    }
+
+    /// A 120x40 Tab stop bound to its handle that declines every event.
+    struct Stop(frust::FocusHandle);
+    struct StopW(frust::FocusHandle);
+    impl View<NavState> for Stop {
+        type Element = StopW;
+        fn build(&self, _c: &mut BuildCtx<'_>) -> StopW {
+            StopW(self.0.clone())
+        }
+        fn rebuild(&self, _p: &Self, _e: &mut StopW, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+    impl Widget for StopW {
+        fn layout(&mut self, _c: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(Size::new(120.0, 40.0))
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+            ctx.bind_focus_handle(&self.0);
+        }
+        fn is_focusable(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn escape_dismisses_glyph_sheet_after_tab_focuses_a_control_inside() {
+        let mut f = FocusFixture::new();
+        let stop = frust::FocusHandle::new();
+        f.show_over_a_stop(&stop);
+        assert_eq!(f.controller.depth(), 2, "the sheet is up");
+        f.tab();
+        assert!(stop.is_focused(), "Tab moved the session inside the sheet");
+        f.escape();
+        assert_eq!(
+            f.controller.depth(),
+            1,
+            "the declined Escape is the sheet's"
+        );
+        assert_eq!(f.state.results, 1);
     }
 
     #[test]

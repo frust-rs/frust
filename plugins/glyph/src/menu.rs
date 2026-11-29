@@ -1819,6 +1819,32 @@ mod tests {
             self.root.event(&mut self.state, &escape_event());
             self.settle();
         }
+
+        fn tab(&mut self) {
+            let tab = InputEvent::Key(KeyEvent {
+                key: Key::Named(NamedKey::Tab),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            });
+            self.root.event(&mut self.state, &tab);
+            self.settle();
+        }
+    }
+
+    /// The menu's items are painted, not child widgets, so a Tab finds no
+    /// control inside to land on: the session stays on the menu, and Escape
+    /// still dismisses it.
+    #[test]
+    fn escape_dismisses_glyph_menu_after_a_tab() {
+        let mut f = FocusFixture::new();
+        f.focus_the_opener();
+        f.show();
+        f.tab();
+        assert!(f.root.is_focus_active(), "the session stayed inside");
+        assert!(!f.opener.is_focused(), "and never reached the page behind");
+        f.escape();
+        assert_eq!(f.controller.depth(), 1, "one Escape after the Tab");
+        assert_eq!(f.state.results, vec![None]);
     }
 
     #[test]
