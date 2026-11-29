@@ -2916,8 +2916,7 @@ seam declines six things, each named in its own source:
 2. **Declined-key forwarding carries keys only, on request.** Key, IME and edit-command events
    stay focus-routed (`InputEvent::is_focus_routed`). A declined `Key` reaches a pod only when its
    owner asked for the focus session's declined keys (`EventCtx::forward_declined_keys_to`) or, for
-   an Escape, when the pod is modal; IME and edit commands are never re-offered, and PageUp/PageDown
-   cannot be forwarded at all because `NamedKey` has no such keys.
+   an Escape, when the pod is modal; IME and edit commands are never re-offered.
 3. **The catalogs' own hosts are not on it by default.** All six `overlay::anchored`/`overlay::modal`
    hosts across `frust_shadcn`, `frust_material` and `frust_beui` place and paint their surfaces
    in-tree, except that `frust_beui`'s anchored host floats its content onto the portal when a
@@ -2993,8 +2992,8 @@ costs");
 `plugins/material/src/tooltip.rs`'s `TooltipWidget`/`RichTooltipWidget` `semantics` methods and
 their pre-port use of `crate::overlay::anchored` (for item (4)'s regression above).
 
-**Trigger for removal**: per item — auto-focus for a modal pod, forwarding for IME,
-edit commands and the missing named keys, the catalog hosts
+**Trigger for removal**: per item — auto-focus for a modal pod, forwarding for IME and
+edit commands, the catalog hosts
 ported onto `OverlaySlot`, an overlay-aware semantics and inspection path, and a keyed dispatch
 that reaches an owner without a full walk.
 
@@ -3007,7 +3006,7 @@ floated toolbar and nothing else. There are no draggable handles at the selectio
 only pointer route that adjusts a selection is a drag still belonging to the press that made it
 (by word after a long-press, by cluster otherwise) — once the finger is up, a selection can be
 re-made but not adjusted, since the next primary `Down` puts the bar away and starts over. A
-hardware keyboard's Shift+arrows still extend one. A selectable `rich_text` block does draw a
+hardware keyboard's Shift+arrows still extend one (on Android they reach the field as key events; no device has run that). A selectable `rich_text` block does draw a
 handle at each end of its selection on touch (an Android-shaped stem and knob, dragged by grapheme),
 so a block's selection can be adjusted after the finger lifts. Neither widget has a magnifier loupe
 over the caret or the grab point, so on a touch device the finger covers exactly what it is
