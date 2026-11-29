@@ -4211,8 +4211,9 @@ only, with these gaps:
 - a gap above row 0 wider than the scroll position (rows above measured shorter than estimated) in a
   `sliver_list` closes with a visible shift, as in Flutter;
 - a horizontal viewport needs a bounded height;
-- `scroll_to_item` is ignored by `CustomScrollView` (item commands are list-only); a controller
-  `animate_to` ignores a scroll-offset correction (absolute target, as in Flutter);
+- a plain `custom_scroll_view` ignores `scroll_to_item` (only a keyed `ListView` or an `item_strip`
+  resolves keys); a controller `animate_to` ignores a scroll-offset correction (absolute target, as
+  in Flutter);
 - the shared core is built per axis and follows an axis change on rebuild; only the stretch
   overscroll transform is still transposed for a horizontal viewport. `SliverConstraints` has no
   constructor (needed before it could become `#[non_exhaustive]`).
@@ -4962,7 +4963,7 @@ independently rather than adopting shadcn's engine or waiting on a shared one.
 **Applies to**: `frust-shadcn`'s `carousel()` and `frust_material`'s `carousel`/`extended_carousel`;
 each one's feel (snap timing, flick threshold, settle curve) is tuned and tested independently of
 every other scroll surface in the framework — including each other — and neither can pick up a
-`ScrollPhysics` change, including `PageSnap` (the snap physics they could now compose over),
+`ScrollPhysics` change, including `PageSnap` or `SnapPoints` (the snap physics they could now compose over),
 automatically.
 
 **Why accepted**: `PageSnap` (`crates/frust-widgets/src/physics/page_snap.rs`) now ships the page/
@@ -4970,7 +4971,7 @@ fixed-extent snap on the `ScrollPhysics` chaining seam, but neither carousel has
 neither upstream's scroll engine (embla for shadcn, M3E's
 own weighted-carousel math for material) has a frust-side package to wrap — both ports' own module
 docs record the re-implementation as a deliberate v1 choice. Migrating either onto the physics seam
-is future work on top of `PageSnap`; the two hand-rolled engines are not required to converge
+is future work on top of `PageSnap`/`SnapPoints`; the two hand-rolled engines are not required to converge
 with each other first.
 
 **Evidence**: `plugins/shadcn/src/components/carousel.rs` module docs (*Drag, and what ends it*,

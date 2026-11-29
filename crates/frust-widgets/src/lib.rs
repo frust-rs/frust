@@ -47,6 +47,7 @@ mod icon_button;
 pub mod icons;
 mod image;
 mod indexed_stack;
+pub mod item_strip;
 mod keep_focus;
 mod list_view;
 pub mod motion;
@@ -131,6 +132,7 @@ pub use icon::{
 pub use icon_button::{IconButton, IconButtonView, IconButtonWidget, icon_button};
 pub use image::{Image, ImageError, ImageFit, ImageSource, ImageView, ImageWidget};
 pub use indexed_stack::{IndexedStack, IndexedStackView, IndexedStackWidget, indexed_stack};
+pub use item_strip::{ItemSnap, ItemStrip, ItemStripWidget, item_strip};
 pub use keep_focus::{KeepFocusView, KeepFocusWidget, keep_focus};
 pub use list_view::{ListView, ListViewWidget, list_view};
 pub use mouse_region::{MouseRegionView, MouseRegionWidget, mouse_region};
@@ -164,6 +166,7 @@ pub use physics::parity::{
     AlwaysScrollable, Bouncing, Clamping, DecelerationRate, NeverScrollable,
 };
 pub use physics::rubber_band::RubberBand;
+pub use physics::snap_points::{SnapOffsets, SnapPoints};
 pub use physics::{
     MAX_FLING_VELOCITY, MIN_FLING_VELOCITY, ScrollMetrics, ScrollPhysics, Simulation,
     SpringDescription, Tolerance,

@@ -523,7 +523,7 @@ use frust_core::{
     LayoutCtx, PaintCtx, PaintScene, PointerButton, PointerEvent, PointerPhase, SemanticsCtx, View,
     Widget,
 };
-use frust_theme::{MotionScheme, Theme};
+use frust_theme::Theme;
 use kurbo::{Point, Size};
 
 use crate::ChildKey;
@@ -531,8 +531,11 @@ use crate::authoring::{ErasedArgCallback, ErasedCallback};
 use crate::physics::effect::OverscrollEffect;
 use crate::physics::{ScrollPhysics, default_overscroll_effect};
 use crate::scroll::ScrollInfo;
-use crate::scroll_controller::{AnimateTo, ItemAlignment, ScrollController, ScrollToItem};
-use crate::scroll_core::{ScrollSurface, ScrollSurfaceCore};
+use crate::scroll_controller::{ItemAlignment, ScrollController, ScrollToItem};
+use crate::scroll_core::{
+    ControllerMotion, ITEM_SETTLE_TOLERANCE_PX, ScrollSurface, ScrollSurfaceCore,
+    aligned_item_offset, nearest_item_alignment,
+};
 use crate::scrollbar::ScrollbarStyle;
 use crate::slivers::reconcile::{self, ItemViews, LiveRows, Measured};
 // The in-file tests reach these through `use super::*`; production code here
@@ -541,6 +544,8 @@ use crate::slivers::reconcile::{self, ItemViews, LiveRows, Measured};
 use crate::physics::MOMENTUM_RETAIN_VELOCITY_THRESHOLD_FACTOR;
 #[cfg(test)]
 use crate::scroll::{METRICS_FALLBACK_DPR, crossed_refresh_trigger};
+#[cfg(test)]
+use crate::scroll_controller::AnimateTo;
 #[cfg(test)]
 use frust_core::{FrameTime, ScrollDelta, TOUCH_SLOP};
 
@@ -593,11 +598,6 @@ const EXACT_EXTENT_INVALID_MSG: &str = "ListView::item_extent_of returned a nega
 /// whose own extent and the extents above it were all estimates. See the
 /// [module docs](self)' *Programmatic scrolling* section.
 const ITEM_SETTLE_MAX_FRAMES: u8 = 4;
-
-/// How far (logical px) a settling [`ScrollController::scroll_to_item`] row
-/// may sit from its aligned position and still count as landed — half a
-/// pixel, below anything a correction jump could visibly improve.
-const ITEM_SETTLE_TOLERANCE_PX: f64 = 0.5;
 
 /// How far (logical px) short of its end a [`ListView::stick_to_end`] list
 /// may sit and still count as *at* the end: a user's move that leaves it
@@ -678,36 +678,6 @@ fn prefix_top(prefix: &[f64], index: usize) -> f64 {
 /// [`prefix_top`]: `0` for a row at or past the item count.
 fn prefix_extent(prefix: &[f64], index: usize) -> f64 {
     prefix_top(prefix, index.saturating_add(1)) - prefix_top(prefix, index)
-}
-
-/// The motion tokens a controller command is applied with, resolved from the
-/// theme at every layout and paint and cached on the widget so the
-/// rebuild-time drain (whose `BuildCtx` threads no theme) applies a command
-/// with the same tokens the surrounding passes would.
-#[derive(Clone, Copy, Debug)]
-struct ControllerMotion {
-    /// The theme's `motion.reduce_motion`: collapses every tween to a jump.
-    reduce_motion: bool,
-    /// The tween an `animated` [`ScrollController::scroll_to_item`] runs:
-    /// `motion.durations.slow` eased by `motion.easing.spatial` — a spatial
-    /// move across possibly many rows, so the slow spatial pair rather than a
-    /// hand-rolled duration.
-    item_animation: AnimateTo,
-}
-
-impl ControllerMotion {
-    /// The tokens `theme` carries, or [`MotionScheme::neutral`]'s when no
-    /// theme is threaded (the unthemed fallback, rather than a local constant).
-    fn from_theme(theme: Option<&Theme>) -> Self {
-        let motion = theme.map_or(MotionScheme::neutral(), |theme| theme.motion);
-        Self {
-            reduce_motion: motion.reduce_motion,
-            item_animation: AnimateTo {
-                duration_ms: motion.durations.slow,
-                curve: motion.easing.spatial,
-            },
-        }
-    }
 }
 
 /// A [`ScrollController::scroll_to_item`] request still settling: the row's
@@ -2712,13 +2682,13 @@ impl ListViewWidget {
     /// `[0, max_offset]`.
     fn aligned_offset(&self, index: usize, alignment: ItemAlignment) -> f64 {
         let (top, extent) = self.item_span(index);
-        let viewport = self.viewport.height;
-        let raw = match alignment {
-            ItemAlignment::Start | ItemAlignment::Nearest => top,
-            ItemAlignment::Center => top + (extent - viewport) / 2.0,
-            ItemAlignment::End => top + extent - viewport,
-        };
-        raw.clamp(0.0, self.max_offset())
+        aligned_item_offset(
+            top,
+            extent,
+            self.viewport.height,
+            self.max_offset(),
+            alignment,
+        )
     }
 
     /// What [`ItemAlignment::Nearest`] means for item `index` right now:
@@ -2727,16 +2697,13 @@ impl ListViewWidget {
     /// [`ItemAlignment::End`] when it sits below.
     fn nearest_alignment(&self, index: usize) -> Option<ItemAlignment> {
         let (top, extent) = self.item_span(index);
-        let viewport = self.viewport.height;
-        let position = self.placement_offset();
-        let tolerance = ITEM_SETTLE_TOLERANCE_PX;
-        if top >= position - tolerance && top + extent <= position + viewport + tolerance {
-            None
-        } else if top < position || extent > viewport {
-            Some(ItemAlignment::Start)
-        } else {
-            Some(ItemAlignment::End)
-        }
+        nearest_item_alignment(
+            top,
+            extent,
+            self.placement_offset(),
+            self.viewport.height,
+            ITEM_SETTLE_TOLERANCE_PX,
+        )
     }
 
     /// Whether item `index` is in the materialized window (and so, after a

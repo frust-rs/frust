@@ -241,6 +241,14 @@ The repository already contains substantial non-pixel coverage:
   async, and architecture integration tests driven through `RenderRoot`.
 - `crates/frust/tests/` and `crates/frust/src/testing/`: facade-level interaction and text-input
   integration, plus the `frust::testing` `Tester` driver's own tests.
+- `crates/frust-widgets/src/item_strip.rs` (unit tests), `crates/frust-widgets/tests/item_strip.rs`
+  and `crates/frust-widgets/src/physics/snap_points.rs` (unit tests): the item strip's layout, snap
+  alignment, `pad_ends`, item commands and re-anchoring at rest, and the `SnapPoints` target rule
+  (nearest at rest; never behind the travel direction on a fling).
+- `crates/frust/tests/item_strip.rs` (`test-support`): the item strip through `Tester` — a tapped
+  chip centres, a fling settles with a chip centred, only `pad_ends` lets the first chip centre, and
+  a vertical drag over the strip scrolls the page. Run
+  `cargo test -p frust-ui --features test-support --test item_strip`.
 - `crates/frust/tests/comment_density_budget.rs`: source-scan gate over `crates/frust-core`;
   comments stay at most 25 % of any region of 80+ lines, `///`/`//` runs at most 12 lines, `//!`
   runs at most 24, and per-file caps only tighten. Run

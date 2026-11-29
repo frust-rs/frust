@@ -54,6 +54,7 @@ use frust_core::{
     PointerPhase, ScrollAxis, ScrollDelta, TOUCH_SLOP, VelocityTracker, WHEEL_LINE_PX, fling_decay,
     fling_displacement,
 };
+use frust_theme::{MotionScheme, Theme};
 use kurbo::{Affine, Point, Size};
 
 use crate::authoring::{ErasedArgCallback, ErasedCallback, presses};
@@ -69,7 +70,8 @@ use crate::scroll::{
     with_scroll_claim, with_scroll_veto,
 };
 use crate::scroll_controller::{
-    AnimateTo, ControllerCommand, ScrollBinding, ScrollCommand, ScrollController, ScrollToItem,
+    AnimateTo, ControllerCommand, ItemAlignment, ScrollBinding, ScrollCommand, ScrollController,
+    ScrollToItem,
 };
 use crate::scrollbar::{BarEvent, ScrollbarShow, ScrollbarState, ScrollbarStyle};
 
@@ -1490,6 +1492,89 @@ pub(crate) trait ScrollSurface {
     }
 }
 
+/// The motion tokens a controller command is applied with, resolved from the
+/// theme at every layout and paint and cached on the widget so the
+/// rebuild-time drain (whose `BuildCtx` threads no theme) applies a command
+/// with the same tokens the surrounding passes would.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ControllerMotion {
+    /// The theme's `motion.reduce_motion`: collapses every tween to a jump.
+    pub(crate) reduce_motion: bool,
+    /// The tween an `animated` [`ScrollController::scroll_to_item`] runs:
+    /// `motion.durations.slow` eased by `motion.easing.spatial` — a spatial
+    /// move across possibly many items, so the slow spatial pair rather than
+    /// a hand-rolled duration.
+    pub(crate) item_animation: AnimateTo,
+}
+
+impl ControllerMotion {
+    /// The tokens `theme` carries, or [`MotionScheme::neutral`]'s when no
+    /// theme is threaded (the unthemed fallback, rather than a local constant).
+    pub(crate) fn from_theme(theme: Option<&Theme>) -> Self {
+        let motion = theme.map_or(MotionScheme::neutral(), |theme| theme.motion);
+        Self {
+            reduce_motion: motion.reduce_motion,
+            item_animation: AnimateTo {
+                duration_ms: motion.durations.slow,
+                curve: motion.easing.spatial,
+            },
+        }
+    }
+}
+
+impl Default for ControllerMotion {
+    /// The unthemed tokens: [`ControllerMotion::from_theme`]`(None)`.
+    fn default() -> Self {
+        Self::from_theme(None)
+    }
+}
+
+/// The offset that puts an item spanning `[start, start + extent)` at
+/// `alignment` in a `viewport`-long window, clamped to `[0, max]`. `Nearest`
+/// must be resolved first ([`nearest_item_alignment`]); passed here it reads
+/// as `Start`.
+pub(crate) fn aligned_item_offset(
+    start: f64,
+    extent: f64,
+    viewport: f64,
+    max: f64,
+    alignment: ItemAlignment,
+) -> f64 {
+    let raw = match alignment {
+        ItemAlignment::Start | ItemAlignment::Nearest => start,
+        ItemAlignment::Center => start + (extent - viewport) / 2.0,
+        ItemAlignment::End => start + extent - viewport,
+    };
+    raw.clamp(0.0, max.max(0.0))
+}
+
+/// How far (logical px) an item may sit from its aligned position and still
+/// count as there — half a pixel, below anything a correction jump could
+/// visibly improve. Both the `Nearest` decision ([`nearest_item_alignment`])
+/// and a list's settling item request read it.
+pub(crate) const ITEM_SETTLE_TOLERANCE_PX: f64 = 0.5;
+
+/// What [`ItemAlignment::Nearest`] means for an item spanning
+/// `[start, start + extent)` with the window at `position`: `None` when the
+/// item is already fully inside it (within `tolerance`),
+/// [`ItemAlignment::Start`] when it sits before it or is longer than it,
+/// [`ItemAlignment::End`] when it sits after.
+pub(crate) fn nearest_item_alignment(
+    start: f64,
+    extent: f64,
+    position: f64,
+    viewport: f64,
+    tolerance: f64,
+) -> Option<ItemAlignment> {
+    if start >= position - tolerance && start + extent <= position + viewport + tolerance {
+        None
+    } else if start < position || extent > viewport {
+        Some(ItemAlignment::Start)
+    } else {
+        Some(ItemAlignment::End)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1817,6 +1902,40 @@ mod tests {
         assert!(
             !probe.core.scroll_notify_owed,
             "a fling waits for the next event"
+        );
+    }
+
+    #[test]
+    fn aligned_item_offset_matches_each_alignment() {
+        // A 100 px item at 1000 in a 400 px window over a 5000 px range.
+        let at = |alignment| aligned_item_offset(1000.0, 100.0, 400.0, 5000.0, alignment);
+        assert_eq!(at(ItemAlignment::Start), 1000.0);
+        assert_eq!(at(ItemAlignment::Nearest), 1000.0);
+        assert_eq!(at(ItemAlignment::Center), 850.0);
+        assert_eq!(at(ItemAlignment::End), 700.0);
+        // Clamped at both ends of the range.
+        assert_eq!(
+            aligned_item_offset(0.0, 100.0, 400.0, 5000.0, ItemAlignment::Center),
+            0.0
+        );
+        assert_eq!(
+            aligned_item_offset(4900.0, 100.0, 400.0, 4600.0, ItemAlignment::Start),
+            4600.0
+        );
+    }
+
+    #[test]
+    fn nearest_item_alignment_three_way() {
+        // Window [500, 900).
+        let nearest = |start, extent| nearest_item_alignment(start, extent, 500.0, 400.0, 0.5);
+        assert_eq!(nearest(600.0, 100.0), None, "fully visible");
+        assert_eq!(nearest(499.6, 100.0), None, "inside the tolerance");
+        assert_eq!(nearest(400.0, 200.0), Some(ItemAlignment::Start), "before");
+        assert_eq!(nearest(850.0, 100.0), Some(ItemAlignment::End), "after");
+        assert_eq!(
+            nearest(600.0, 500.0),
+            Some(ItemAlignment::Start),
+            "longer than the window"
         );
     }
 }
