@@ -55,11 +55,18 @@
 //! [`frust::ListView::on_visible_range`] into
 //! [`crate::PlaygroundState::exact_visible_range`]; that delivery is one
 //! event late, so the line catches up on the next event after a scroll.
+//!
+//! # Parameter strip
+//!
+//! A horizontal `item_strip` of [`STRIP_LABELS`] chips of unequal width, in a
+//! [`STRIP_H`]-tall box (the strip needs a bounded cross extent). A tap selects
+//! a chip and `scroll_to_item`s it to the centre, animated; the toggles switch
+//! centre snapping and `pad_ends` on and off.
 
 use frust::{
-    AnimateTo, ButtonStyle, ChildKey, Color, Curve, EdgeInsets, Get, ItemAlignment, ListView,
-    Padding, ScrollbarShow, ScrollbarStyle, Set, SizedBox, Theme, View, button, column, row,
-    scroll_view, text, use_context, wrap,
+    AnimateTo, ButtonStyle, ChildKey, Color, Curve, EdgeInsets, Get, ItemAlignment, ItemSnap,
+    ListView, Padding, ScrollbarShow, ScrollbarStyle, Set, SizedBox, Theme, View, button, checkbox,
+    column, item_strip, row, scroll_view, text, use_context, wrap,
 };
 
 use crate::PlaygroundState;
@@ -84,6 +91,15 @@ const TALL_ROW_PERIOD: usize = 7;
 /// un-sized scrolling child here would read an unbounded height instead of a
 /// real window to scroll within.
 const VIEWPORT_H: f64 = 420.0;
+
+/// The parameter strip's chips; the labels differ in length, so the chips differ in width.
+const STRIP_LABELS: [&str; 14] = [
+    "Aurora", "Sky", "Meadow", "Ember", "Tide", "Quartz", "Fern", "Dusk", "Mist", "Saffron",
+    "Lagoon", "Ash", "Cinnamon", "Opal",
+];
+
+/// The parameter strip's height: it needs a bounded cross extent.
+const STRIP_H: f64 = 56.0;
 
 /// This row's height: [`TALL_ROW_EXTENT`] every [`TALL_ROW_PERIOD`]th row,
 /// [`ROW_EXTENT`] otherwise.
@@ -260,6 +276,42 @@ pub fn page(state: &PlaygroundState) -> impl View<PlaygroundState> {
         );
     }
 
+    let selected = state.strip_selected.get();
+    let chips = STRIP_LABELS.iter().enumerate().map(|(index, label)| {
+        let controller = state.strip_controller.clone();
+        let chip = button(*label, move |state: &mut PlaygroundState| {
+            state.strip_selected.set(index);
+            controller.scroll_to_item(index, ItemAlignment::Center, true);
+        })
+        .style(if index == selected {
+            ButtonStyle::Primary
+        } else {
+            ButtonStyle::Secondary
+        });
+        (index, chip)
+    });
+    let mut strip = item_strip(chips)
+        .gap(8.0)
+        .insets(16.0, 16.0)
+        .pad_ends(state.strip_pad_ends.get())
+        .controller(state.strip_controller.clone());
+    if state.strip_snap.get() {
+        strip = strip.snap(ItemSnap::Center);
+    }
+    let strip_box = SizedBox::<PlaygroundState>(None, Some(STRIP_H)).child(strip);
+    let strip_toggles = row()
+        .child(checkbox(
+            state.strip_snap.get(),
+            "snap",
+            |state: &mut PlaygroundState, on| state.strip_snap.set(on),
+        ))
+        .child(SizedBox(Some(16.0), None))
+        .child(checkbox(
+            state.strip_pad_ends.get(),
+            "pad ends",
+            |state: &mut PlaygroundState, on| state.strip_pad_ends.set(on),
+        ));
+
     // Scrollbar showcase: a plain `ScrollView` with the default
     // (`WhileScrolling`) bar and one with the `Always` variant. The list above
     // carries the default bar too.
@@ -333,6 +385,22 @@ pub fn page(state: &PlaygroundState) -> impl View<PlaygroundState> {
             .child(text(visible_label).size(12.0))
             .child(SizedBox(None, Some(8.0)))
             .child(exact_jumps)
+            .child(SizedBox(None, Some(16.0)))
+            .child(text("Parameter strip").size(13.0).color(accent))
+            .child(
+                text(
+                    "A horizontal item strip of chips of unequal width. A tap selects a \
+                     chip and eases it to the centre; a fling settles with a chip \
+                     centred while snap is on, and the first and last chips reach the \
+                     centre only with pad ends on.",
+                )
+                .size(11.0)
+                .color(muted),
+            )
+            .child(SizedBox(None, Some(8.0)))
+            .child(strip_box)
+            .child(SizedBox(None, Some(8.0)))
+            .child(strip_toggles)
             .child(SizedBox(None, Some(16.0)))
             .child(text("Scrollbars").size(13.0).color(accent))
             .child(
