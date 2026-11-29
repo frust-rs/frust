@@ -43,6 +43,26 @@
 //! changed. Leaving it unset means the canvas repaints only when something
 //! else already triggers one (e.g. the first build, or a `.size` change).
 //!
+//! # Accessibility nodes, opt in
+//!
+//! A canvas publishes no accessibility node unless it is given a builder.
+//! [`CanvasView::semantics`] takes `Fn(&mut CanvasSemantics, Size)`, run with
+//! the laid-out size on every semantics pass; each
+//! [`CanvasSemantics::node`] call publishes one leaf node from a rect in the
+//! same local space the paint closure uses (converted to absolute and clipped
+//! to the canvas bounds), so a painted multi-part control (the points of a
+//! tone curve, several wheels in one canvas) is reachable by a screen reader.
+//! A node advertises its actions in its build closure (`add_action`), and
+//! [`CanvasView::on_semantics_action`] receives a routed action with the
+//! node's index, its position in declaration order. `Click` and `Focus` are
+//! not routed: the root synthesizes a pointer press at the node's center,
+//! which reaches [`CanvasView::on_tap`]/[`CanvasView::on_pointer`] as usual.
+//!
+//! The builder is no more comparable than the paint closure, so the tree
+//! republishes on the same signal as paint: a changed `repaint_key` (or a
+//! builder added or removed). Builder output that depends on data the key
+//! does not cover goes stale until something else republishes the tree.
+//!
 //! ```
 //! use frust_core::{PaintCtx, PaintScene, View};
 //! use frust_widgets::canvas;
@@ -64,14 +84,16 @@
 //! # let _ = graph;
 //! ```
 
+use std::cell::Cell;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
+use frust_core::accesskit::{Node, Rect as AccessRect, Role};
 use frust_core::{
     BoxConstraints, BuildCtx, ChangeFlags, EventCtx, EventResult, InputEvent, LayoutCtx, PaintCtx,
-    PaintScene, PointerEvent, PointerPhase, View, Widget,
+    PaintScene, PointerEvent, PointerPhase, SemanticsAction, SemanticsCtx, View, Widget,
 };
-use kurbo::{Affine, Point, Size};
+use kurbo::{Affine, Point, Rect, Size};
 
 use crate::authoring::presses;
 
@@ -104,12 +126,82 @@ type TapCallback<State> = Rc<dyn Fn(&mut State)>;
 /// build) — see [`CanvasView::on_pointer`].
 type PointerCallback<State> = Rc<dyn Fn(&mut State, PointerEvent)>;
 
+/// The accessibility-node builder — see [`CanvasView::semantics`].
+type SemanticsBuilder = Rc<dyn Fn(&mut CanvasSemantics<'_>, Size)>;
+
+/// A view-held accessibility-action callback, given the node index — see
+/// [`CanvasView::on_semantics_action`].
+type SemanticsActionCallback<State> = Rc<dyn Fn(&mut State, usize, &SemanticsAction) -> bool>;
+
+/// [`SemanticsActionCallback`] with its state type erased on build.
+type ErasedSemanticsAction = Box<dyn Fn(&mut EventCtx, usize, &SemanticsAction) -> bool>;
+
+fn erase_semantics_action<State: 'static>(
+    callback: &SemanticsActionCallback<State>,
+) -> ErasedSemanticsAction {
+    let callback = callback.clone();
+    Box::new(move |ctx: &mut EventCtx, index, action| {
+        callback(ctx.state_mut::<State>(), index, action)
+    })
+}
+
+/// Publishes a canvas's accessibility nodes, handed to the
+/// [`CanvasView::semantics`] builder. See the
+/// [module docs](self#accessibility-nodes-opt-in).
+pub struct CanvasSemantics<'a> {
+    ctx: &'a mut SemanticsCtx,
+    /// The canvas's absolute bounds: the local-to-absolute offset and the clip.
+    bounds: Rect,
+    published: usize,
+}
+
+impl CanvasSemantics<'_> {
+    /// What [`CanvasSemantics::node`] returns for a skipped node; no
+    /// published node and no routed action ever carries it.
+    pub const SKIPPED: usize = usize::MAX;
+
+    /// Publish a leaf node of `role` over `rect`, in canvas-local space (the
+    /// paint closure's), clipped to the canvas bounds; `build` sets its label,
+    /// value and actions, and runs after the bounds are set. Returns the
+    /// node's index (`0, 1, ..` in declaration order), the one
+    /// [`CanvasView::on_semantics_action`] receives. A rect that is not
+    /// finite, has no area, or lies wholly outside the canvas is skipped: it
+    /// publishes nothing, takes no index and returns [`Self::SKIPPED`].
+    pub fn node(&mut self, role: Role, rect: Rect, build: impl FnOnce(&mut Node)) -> usize {
+        let finite = [rect.x0, rect.y0, rect.x1, rect.y1]
+            .iter()
+            .all(|v| v.is_finite());
+        if !finite || rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return Self::SKIPPED;
+        }
+        let clipped = (rect + self.bounds.origin().to_vec2()).intersect(self.bounds);
+        if clipped.width() <= 0.0 || clipped.height() <= 0.0 {
+            return Self::SKIPPED;
+        }
+        self.ctx.push_node(role, |node| {
+            node.set_bounds(AccessRect {
+                x0: clipped.x0,
+                y0: clipped.y0,
+                x1: clipped.x1,
+                y1: clipped.y1,
+            });
+            build(node);
+        });
+        // The canvas pushes nothing else into its pod, so the index is the slot.
+        let index = self.published;
+        self.published += 1;
+        index
+    }
+}
+
 /// A declarative custom-painting canvas. See the [module docs](self).
 pub struct CanvasView<State: 'static> {
     paint: CanvasPaint,
     hit: Option<HitTest>,
     on_tap: Option<TapCallback<State>>,
     on_pointer: Option<PointerCallback<State>>,
+    semantics: Option<SemanticsBuilder>,
+    on_semantics_action: Option<SemanticsActionCallback<State>>,
     size: CanvasSize,
     /// A hashed fingerprint of whatever external data the paint closure
     /// reads — see [`CanvasView::repaint_key`].
@@ -129,6 +221,8 @@ where
         hit: None,
         on_tap: None,
         on_pointer: None,
+        semantics: None,
+        on_semantics_action: None,
         size: CanvasSize::Expand,
         repaint_key: None,
     }
@@ -189,6 +283,30 @@ impl<State: 'static> CanvasView<State> {
         self.repaint_key = Some(hasher.finish());
         self
     }
+
+    /// Publish accessibility nodes: `f(nodes, size)` runs with the laid-out
+    /// size on every semantics pass and declares each node with
+    /// [`CanvasSemantics::node`]. Without it the canvas publishes nothing.
+    /// The tree republishes when [`CanvasView::repaint_key`] changes, so key
+    /// whatever the builder reads. See the
+    /// [module docs](self#accessibility-nodes-opt-in).
+    pub fn semantics<F: Fn(&mut CanvasSemantics<'_>, Size) + 'static>(mut self, f: F) -> Self {
+        self.semantics = Some(Rc::new(f));
+        self
+    }
+
+    /// Answer a routed accessibility action (`SetValue`, `Increment`, ..) on
+    /// one of the [`CanvasView::semantics`] nodes: `f(state, index, action)`
+    /// gets the node's declaration index and returns `true` when it handled
+    /// the action, which also requests a redraw. An action naming an index
+    /// the last published tree did not declare is ignored.
+    pub fn on_semantics_action<F>(mut self, f: F) -> Self
+    where
+        F: Fn(&mut State, usize, &SemanticsAction) -> bool + 'static,
+    {
+        self.on_semantics_action = Some(Rc::new(f));
+        self
+    }
 }
 
 /// `true` when `pos` falls within `size`'s rectangular bounds — the default
@@ -204,6 +322,11 @@ pub struct CanvasWidget {
     hit: Option<HitTest>,
     on_tap: Option<crate::authoring::ErasedCallback>,
     on_pointer: Option<crate::authoring::ErasedArgCallback<PointerEvent>>,
+    semantics: Option<SemanticsBuilder>,
+    on_semantics_action: Option<ErasedSemanticsAction>,
+    /// How many nodes the last semantics pass published; a routed action at
+    /// or past it names no declared node.
+    published: Cell<usize>,
     size: CanvasSize,
     repaint_key: Option<u64>,
     /// Armed by a hit-passing `Down` (alongside `capture_pointer`), cleared
@@ -220,6 +343,25 @@ impl CanvasWidget {
             None => inside(point, size),
         }
     }
+
+    /// Hand a routed action on one of this canvas's own nodes to the
+    /// callback; an undeclared index or an unhandled action is `Ignored`.
+    fn semantics_action(&mut self, ctx: &mut EventCtx, action: &SemanticsAction) -> EventResult {
+        let Some(index) = ctx.semantics_slot().map(usize::from) else {
+            return EventResult::Ignored;
+        };
+        if index >= self.published.get() {
+            return EventResult::Ignored;
+        }
+        let Some(callback) = &self.on_semantics_action else {
+            return EventResult::Ignored;
+        };
+        if !callback(ctx, index, action) {
+            return EventResult::Ignored;
+        }
+        ctx.request_redraw();
+        EventResult::Handled
+    }
 }
 
 impl<State: 'static> View<State> for CanvasView<State> {
@@ -234,6 +376,12 @@ impl<State: 'static> View<State> for CanvasView<State> {
                 .on_pointer
                 .as_ref()
                 .map(crate::authoring::erase_callback_arg),
+            semantics: self.semantics.clone(),
+            on_semantics_action: self
+                .on_semantics_action
+                .as_ref()
+                .map(erase_semantics_action),
+            published: Cell::new(0),
             size: self.size,
             repaint_key: self.repaint_key,
             captured: false,
@@ -259,6 +407,11 @@ impl<State: 'static> View<State> for CanvasView<State> {
             .on_pointer
             .as_ref()
             .map(crate::authoring::erase_callback_arg);
+        element.semantics = self.semantics.clone();
+        element.on_semantics_action = self
+            .on_semantics_action
+            .as_ref()
+            .map(erase_semantics_action);
 
         if prev.size != self.size {
             element.size = self.size;
@@ -268,7 +421,12 @@ impl<State: 'static> View<State> for CanvasView<State> {
         // See the module docs' "Repaint-on-rebuild only" section: a changed
         // (or newly set/cleared) repaint_key is the only signal that content
         // behind the otherwise-incomparable paint closure actually changed.
-        if prev.repaint_key != self.repaint_key {
+        // The same flag republishes the semantics nodes (any returned flag
+        // bumps the root's semantics generation), as does a builder that came
+        // or went.
+        if prev.repaint_key != self.repaint_key
+            || prev.semantics.is_some() != self.semantics.is_some()
+        {
             flags |= ChangeFlags::PAINT;
         }
         element.repaint_key = self.repaint_key;
@@ -299,7 +457,26 @@ impl Widget for CanvasWidget {
         scene.pop_transform();
     }
 
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        let Some(builder) = &self.semantics else {
+            self.published.set(0);
+            return;
+        };
+        let size = ctx.size();
+        let bounds = Rect::from_origin_size(ctx.origin(), size);
+        let mut nodes = CanvasSemantics {
+            ctx,
+            bounds,
+            published: 0,
+        };
+        builder(&mut nodes, size);
+        self.published.set(nodes.published);
+    }
+
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if let InputEvent::Semantics(action) = event {
+            return self.semantics_action(ctx, action);
+        }
         let InputEvent::Pointer(p) = event else {
             return EventResult::Ignored;
         };
@@ -697,5 +874,216 @@ mod tests {
             state.taps, 0,
             "an Up after Cancel is a no-op (not captured)"
         );
+    }
+
+    // -- semantics -------------------------------------------------------------
+
+    mod semantics {
+        use super::*;
+        use frust_core::RenderRoot;
+        use frust_core::accesskit::{Action, ActionData, NodeId};
+
+        #[derive(Default)]
+        struct Knobs {
+            /// How many knobs the builder declares; also the repaint key.
+            count: usize,
+            /// Every routed action, as `(index, numeric value)`.
+            seen: Vec<(usize, Option<f64>)>,
+        }
+
+        /// A 30 px spacer canvas above a 100x80 canvas declaring
+        /// `state.count` 20x20 knobs along its top edge, 30 px apart.
+        fn knobs(state: &mut Knobs) -> crate::FlexView<Knobs> {
+            let count = state.count;
+            crate::column()
+                .child(canvas(|_scene, _size, _ctx| {}).size(Size::new(100.0, 30.0)))
+                .child(
+                    canvas(|_scene, _size, _ctx| {})
+                        .size(Size::new(100.0, 80.0))
+                        .semantics(move |nodes, _size| {
+                            for i in 0..count {
+                                let x = 30.0 * i as f64;
+                                nodes.node(Role::Slider, Rect::new(x, 0.0, x + 20.0, 20.0), |n| {
+                                    n.set_label(format!("knob {i}"));
+                                    n.add_action(Action::SetValue);
+                                });
+                            }
+                        })
+                        .on_semantics_action(|s: &mut Knobs, index, action| {
+                            s.seen.push((index, action.numeric_value()));
+                            true
+                        })
+                        .repaint_key(count),
+                )
+        }
+
+        fn laid_out(state: &mut Knobs) -> RenderRoot<Knobs, crate::FlexView<Knobs>> {
+            let mut root = RenderRoot::new();
+            root.rebuild(&mut knobs, state);
+            root.layout(Size::new(200.0, 200.0));
+            root
+        }
+
+        fn sliders(update: &frust_core::SemanticsUpdate) -> Vec<(NodeId, AccessRect)> {
+            update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == Role::Slider)
+                .map(|(id, n)| (*id, n.bounds().expect("a declared node has bounds")))
+                .collect()
+        }
+
+        fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> AccessRect {
+            AccessRect { x0, y0, x1, y1 }
+        }
+
+        #[test]
+        fn a_canvas_without_a_builder_publishes_nothing() {
+            fn logic(_: &mut ()) -> CanvasView<()> {
+                canvas(|_scene, _size, _ctx| {}).size(Size::new(50.0, 50.0))
+            }
+            let mut root: RenderRoot<(), CanvasView<()>> = RenderRoot::new();
+            root.rebuild(&mut logic, &mut ());
+            root.layout(Size::new(100.0, 100.0));
+            let update = root.semantics();
+            assert_eq!(update.nodes.len(), 1, "only the window node");
+            assert_eq!(update.nodes[0].0, update.root);
+        }
+
+        #[test]
+        fn declared_nodes_get_absolute_bounds_from_local_rects() {
+            let mut state = Knobs {
+                count: 4,
+                ..Knobs::default()
+            };
+            let root = laid_out(&mut state);
+            let found = sliders(&root.semantics());
+            // Knob 3 (90..110) is clipped to the 100 px canvas width; the
+            // canvas sits 30 px down, below the spacer.
+            assert_eq!(
+                found.iter().map(|(_, b)| *b).collect::<Vec<_>>(),
+                vec![
+                    rect(0.0, 30.0, 20.0, 50.0),
+                    rect(30.0, 30.0, 50.0, 50.0),
+                    rect(60.0, 30.0, 80.0, 50.0),
+                    rect(90.0, 30.0, 100.0, 50.0),
+                ]
+            );
+        }
+
+        #[test]
+        fn an_action_arrives_with_the_declared_index() {
+            let mut state = Knobs {
+                count: 3,
+                ..Knobs::default()
+            };
+            let mut root = laid_out(&mut state);
+            let found = sliders(&root.semantics());
+            let outcome = root.perform_accessibility_action_with_data(
+                &mut state,
+                found[1].0,
+                Action::SetValue,
+                Some(ActionData::NumericValue(0.25)),
+            );
+            assert!(outcome.handled && outcome.needs_redraw);
+            assert_eq!(state.seen, vec![(1, Some(0.25))]);
+
+            // A slot past the declared nodes is ignored, never handed over.
+            let mut w = build(&knobs_canvas());
+            let routed = InputEvent::Semantics(SemanticsAction {
+                target: found[0].0,
+                action: Action::SetValue,
+                data: None,
+            });
+            let mut other = Knobs::default();
+            let state_any: &mut dyn Any = &mut other;
+            let mut ctx = EventCtx::new(state_any, Point::ZERO, Size::new(100.0, 80.0))
+                .with_semantics_slot(0);
+            assert_eq!(
+                w.event(&mut ctx, &routed),
+                EventResult::Ignored,
+                "no semantics pass has published a node yet"
+            );
+            assert!(other.seen.is_empty());
+        }
+
+        /// A bare canvas with a callback, for the pod-less dispatch above.
+        fn knobs_canvas() -> CanvasView<Knobs> {
+            canvas(|_scene, _size, _ctx| {})
+                .semantics(|nodes, size| {
+                    nodes.node(
+                        Role::Slider,
+                        Rect::from_origin_size(Point::ZERO, size),
+                        |_| {},
+                    );
+                })
+                .on_semantics_action(|s: &mut Knobs, index, _| {
+                    s.seen.push((index, None));
+                    true
+                })
+        }
+
+        #[test]
+        fn a_changed_repaint_key_republishes_the_nodes() {
+            let mut state = Knobs {
+                count: 1,
+                ..Knobs::default()
+            };
+            let mut root = laid_out(&mut state);
+            let seen = root.semantics_generation();
+            assert_eq!(sliders(&root.semantics()).len(), 1);
+
+            root.rebuild(&mut knobs, &mut state);
+            assert!(
+                root.semantics_if_changed(seen).is_none(),
+                "an unchanged key keeps the published tree"
+            );
+
+            state.count = 2;
+            root.rebuild(&mut knobs, &mut state);
+            root.layout(Size::new(200.0, 200.0));
+            let update = root
+                .semantics_if_changed(seen)
+                .expect("a changed key republishes the tree");
+            assert_eq!(sliders(&update).len(), 2);
+        }
+
+        #[test]
+        fn a_degenerate_rect_is_skipped() {
+            let returned = Rc::new(RefCell::new(Vec::new()));
+            let returned_cb = returned.clone();
+            let mut logic = move |_: &mut ()| {
+                let returned = returned_cb.clone();
+                canvas(|_scene, _size, _ctx| {})
+                    .size(Size::new(50.0, 50.0))
+                    .semantics(move |nodes, size| {
+                        let mut out = returned.borrow_mut();
+                        out.clear();
+                        let mut push = |r: Rect| out.push(nodes.node(Role::Button, r, |_| {}));
+                        push(Rect::new(5.0, 5.0, 5.0, 15.0));
+                        push(Rect::new(f64::NAN, 0.0, 10.0, 10.0));
+                        push(Rect::new(0.0, 0.0, f64::INFINITY, 10.0));
+                        push(Rect::new(60.0, 0.0, 70.0, 10.0));
+                        push(Rect::new(0.0, 0.0, size.width, size.height));
+                    })
+            };
+            let mut root: RenderRoot<(), CanvasView<()>> = RenderRoot::new();
+            root.rebuild(&mut logic, &mut ());
+            root.layout(Size::new(100.0, 100.0));
+            let update = root.semantics();
+            let skipped = CanvasSemantics::SKIPPED;
+            assert_eq!(
+                *returned.borrow(),
+                vec![skipped, skipped, skipped, skipped, 0],
+                "empty, non-finite and out-of-canvas rects take no index"
+            );
+            let buttons: Vec<_> = update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == Role::Button)
+                .collect();
+            assert_eq!(buttons.len(), 1);
+            assert_eq!(buttons[0].1.bounds(), Some(rect(0.0, 0.0, 50.0, 50.0)));
+        }
     }
 }

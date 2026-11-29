@@ -483,8 +483,10 @@ pub use frust_widgets::{PlatformViewView, ShieldView, platform_view, shield};
 /// its own size is clipped, never a bug to chase) — flat-re-exported from
 /// `frust-widgets` so app code never names that crate directly. See
 /// [`CanvasView`]'s own doc for the full builder contract (`.size`/`.expand`
-/// sizing, `.on_hit`-gated `.on_tap`/`.on_pointer`, and `.repaint_key` for
-/// paint-only dirtying driven by data outside the ordinary `View` diff).
+/// sizing, `.on_hit`-gated `.on_tap`/`.on_pointer`, `.repaint_key` for
+/// paint-only dirtying driven by data outside the ordinary `View` diff, and
+/// the opt-in `.semantics`/`.on_semantics_action` pair that publishes
+/// [`CanvasSemantics`] nodes for a screen reader).
 ///
 /// ```no_run
 /// use frust::authoring::{PaintCtx, PaintScene};
@@ -520,7 +522,7 @@ pub use frust_widgets::{PlatformViewView, ShieldView, platform_view, shield};
 /// frust::app!(Clock);
 /// # fn main() {}
 /// ```
-pub use frust_widgets::{CanvasView, CanvasWidget, canvas};
+pub use frust_widgets::{CanvasSemantics, CanvasView, CanvasWidget, canvas};
 
 /// A leaf drawing an externally rendered scene texture — a video frame, a
 /// camera preview, a 3D view — by the id its producer registered it under
