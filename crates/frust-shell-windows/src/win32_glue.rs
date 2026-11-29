@@ -81,6 +81,12 @@ impl AcceleratorTable {
     fn get(&self) -> isize {
         self.0.get()
     }
+
+    /// Whether a live menu's table is published, i.e. whether the hook
+    /// translates anything at all.
+    pub(crate) fn is_published(&self) -> bool {
+        self.get() != 0
+    }
 }
 
 /// Give the process an explicit AppUserModelID, so the taskbar groups this
@@ -154,9 +160,13 @@ pub(crate) fn install_accelerator_hook(
 /// dirty. `TranslateAcceleratorW` turns it into a `WM_COMMAND` the window
 /// procedure feeds to muda, whose handler queues the activation in
 /// [`crate::menu`]'s bridge and requests the redraw that delivers it — the same
-/// path a mouse click on the menu takes.
+/// path a mouse click on the menu takes. `crate::menu::TRANSLATING` is raised
+/// for exactly the span of the call, because `TranslateAcceleratorW` sends
+/// that `WM_COMMAND` synchronously: the handler reads the flag to tag the
+/// activation as an accelerator rather than a click.
 #[cfg(target_os = "windows")]
 fn translate_accelerator(table: &AcceleratorTable, msg: *const std::ffi::c_void) -> bool {
+    use std::sync::atomic::Ordering;
     use windows_sys::Win32::UI::WindowsAndMessaging::{HACCEL, MSG, TranslateAcceleratorW};
 
     let haccel = table.get();
@@ -164,6 +174,7 @@ fn translate_accelerator(table: &AcceleratorTable, msg: *const std::ffi::c_void)
         return false;
     }
     let msg = msg.cast::<MSG>();
+    crate::menu::TRANSLATING.store(true, Ordering::Release);
     // SAFETY: winit's `with_msg_hook` contract is that it passes a pointer to
     // the `MSG` it just took from `PeekMessageW`, valid for this call; `MSG` is
     // a plain C struct with one layout, so reading it through this crate's own
@@ -171,7 +182,9 @@ fn translate_accelerator(table: &AcceleratorTable, msg: *const std::ffi::c_void)
     // makes. `haccel` is non-zero and belongs to a `muda::Menu` the extension
     // still holds (`AcceleratorTable::clear` runs when that menu is dropped).
     // `TranslateAcceleratorW` only reads through both pointers.
-    unsafe { TranslateAcceleratorW((*msg).hwnd, haccel as HACCEL, msg) == 1 }
+    let translated = unsafe { TranslateAcceleratorW((*msg).hwnd, haccel as HACCEL, msg) == 1 };
+    crate::menu::TRANSLATING.store(false, Ordering::Release);
+    translated
 }
 
 /// Attach a native menu bar to the window's `HWND`.
@@ -317,5 +330,15 @@ mod tests {
         assert_eq!(hook_side.get(), 0x1234);
         table.clear();
         assert_eq!(hook_side.get(), 0);
+    }
+
+    #[test]
+    fn a_table_is_published_only_while_it_holds_a_handle() {
+        let table = AcceleratorTable::new();
+        assert!(!table.is_published());
+        table.set(0x1234);
+        assert!(table.is_published());
+        table.clear();
+        assert!(!table.is_published());
     }
 }
