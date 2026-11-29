@@ -70,7 +70,7 @@ use dispatch2::{
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSApplication, NSApplicationDidBecomeActiveNotification, NSView};
+use objc2_app_kit::{NSApplication, NSApplicationDidBecomeActiveNotification, NSEventType, NSView};
 use objc2_foundation::{NSBundle, NSNotification, NSNotificationCenter, NSString};
 
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -255,6 +255,21 @@ pub(crate) fn terminate_app() -> bool {
     };
     NSApplication::sharedApplication(mtm).terminate(None);
     true
+}
+
+/// Whether the event AppKit is dispatching right now is a key press.
+///
+/// `muda`'s menu handler runs synchronously inside AppKit's dispatch of the event that chose the
+/// item, so this tells a key equivalent (`KeyDown`) from a click on the item (a mouse event).
+/// `false` off the main thread, and when no event is being dispatched. Safe bindings throughout,
+/// so this adds no `unsafe` site.
+pub(crate) fn current_event_is_key_down() -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    NSApplication::sharedApplication(mtm)
+        .currentEvent()
+        .is_some_and(|event| event.r#type() == NSEventType::KeyDown)
 }
 
 /// The label of the private serial queue the memory-pressure handler runs on.

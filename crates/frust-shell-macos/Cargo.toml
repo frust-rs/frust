@@ -14,7 +14,7 @@ readme = "README.md"
 [dependencies]
 # DesktopExtensions trait + winit core; unconditional since `frust-shell-desktop` compiles on every non-mobile host.
 frust-shell-desktop = { workspace = true }
-# `MacosExtensions::pump` reports menu activations via `push_menu_event`.
+# `MacosExtensions::pump` delivers memory pressure via `push_memory_pressure`; the menu Quit asks `request_app_exit`.
 frust-reactive = { workspace = true }
 # Names `ViewCommand` (payload of `on_platform_view_commands`); unconditional since the hook signature exists on every target.
 frust-shell-common = { workspace = true }
@@ -37,8 +37,8 @@ objc2-foundation = { workspace = true, features = [
     "NSGeometry",
     "objc2-core-foundation",
 ] }
-# Crate-local short list, not the default set: `NSApplication` (did-become-active; winit 0.30 has no reopen event),
-# `NSWindow`/`NSButton`/`NSControl` (window-button placement), `NSScreen` (`window_is_zoomed`: visible frame), plus their bases.
+# Crate-local short list, not the default set: `NSApplication` (did-become-active; winit 0.30 has no reopen event), `NSEvent`
+# (menu key equivalent vs click), `NSWindow`/`NSButton`/`NSControl` (button placement), `NSScreen` (`window_is_zoomed`), bases.
 # Version literal repeated: Cargo forbids overriding a workspace dep's `default-features` unless the workspace sets it; keep in step with the root pin.
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",
@@ -50,6 +50,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSButton",
     "NSControl",
     "NSScreen",
+    "NSEvent",
 ] }
 # Memory-pressure source: libdispatch `DISPATCH_SOURCE_TYPE_MEMORYPRESSURE` plus the handler block.
 # Version literals repeated (the narrowed feature sets match `plugins/connectivity`); keep in step with the root pins.
