@@ -33,7 +33,8 @@
 //! # Semantics
 //!
 //! - Enter and exit strictly alternate: an exit is never delivered without a preceding enter, and
-//!   an enter is never repeated before an exit.
+//!   an enter is never repeated before an exit. A move back in before an owed exit is delivered
+//!   cancels that exit and fires no second enter.
 //! - Exit is delivered on the next housekeeping pass after the hover link is seen to have left
 //!   the region at paint, so a test pumps after the move. It is never run from paint itself.
 //! - While a control inside the region holds a press, the region stays hovered, so a
@@ -209,8 +210,10 @@ impl Widget for MouseRegionWidget {
                     ctx.claim_hover();
                     if !self.hovered {
                         self.hovered = true;
-                        self.exit_owed = false;
-                        if let Some(on_enter) = self.on_enter.as_mut() {
+                        // Back in before the owed exit ran: the app is still entered.
+                        if !std::mem::take(&mut self.exit_owed)
+                            && let Some(on_enter) = self.on_enter.as_mut()
+                        {
                             on_enter(ctx);
                         }
                         ctx.request_redraw();
