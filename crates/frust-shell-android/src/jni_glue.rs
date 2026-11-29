@@ -68,6 +68,7 @@ use frust_reactive::thread_policy::{
 };
 use frust_reactive::{ReactiveRuntime, handles_back, push_back_press, push_deep_link};
 use frust_scene::Scene;
+use frust_shell_common::hardware_key::KeyAction;
 use frust_shell_common::perf::{self, FrameStats, StartupSpans};
 use frust_shell_common::{
     AppTree, RenderCommand, RenderPhase, RenderReceiver, SceneReturnSender, SurfaceMode,
@@ -2820,6 +2821,77 @@ fn native_edit_command(mut env: EnvUnowned, handle: jlong, cmd: jint, text: JStr
             app.edit_command(command);
         }
     });
+}
+
+/// `nativeOnKey`: one hardware or injected key callback from
+/// `FrustSurfaceView`'s `onKeyPreIme`/`onKeyDown`/`onKeyUp` (or a modifier-only
+/// push from `onTouchEvent`), answered with a
+/// [`KeyVerdict`](frust_shell_common::hardware_key::KeyVerdict) code the view
+/// reads to decide whether the platform still sees the event.
+///
+/// `action` is the fixed `KeyAction` ABI (0 down, 1 up, 2 modifiers, 3 cancel)
+/// shared with the Kotlin `KEY_ACTION_*` constants; `unicode_char`/`base_char`
+/// are `KeyEvent.getUnicodeChar` with and without Ctrl/Meta/Alt, `0` for none
+/// or a dead key. All mapping and routing lives in
+/// `frust_shell_common::hardware_key`. Hand-written for the clipboard route's
+/// reason: it takes only the opaque handle and names no app type. A missing
+/// handle or an unknown action answers `0` (not delivered), so the platform
+/// keeps the key. The key's text is never logged.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeOnKey<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    action: jint,
+    key_code: jint,
+    unicode_char: jint,
+    base_char: jint,
+    meta_state: jint,
+    repeat_count: jint,
+) -> jint {
+    native_on_key(
+        handle,
+        action,
+        key_code,
+        unicode_char,
+        base_char,
+        meta_state,
+        repeat_count,
+    )
+}
+
+/// Body of [`Java_dev_frust_FrustSurfaceView_nativeOnKey`].
+fn native_on_key(
+    handle: jlong,
+    action: jint,
+    key_code: jint,
+    unicode_char: jint,
+    base_char: jint,
+    meta_state: jint,
+    repeat_count: jint,
+) -> jint {
+    guard("nativeOnKey", 0, || {
+        pump_reactive_runtime();
+        frame_sync_latch().mark_ime_dirty();
+        let Some(action) = KeyAction::from_code(action as u32) else {
+            log::warn!("frust-shell-android: nativeOnKey dropped unknown action code {action}");
+            return 0;
+        };
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        let Some(app) = (unsafe { handle_mut(handle) }) else {
+            return 0;
+        };
+        let verdict = app.hardware_key(
+            action,
+            key_code,
+            unicode_char,
+            base_char,
+            meta_state,
+            repeat_count,
+        );
+        jint::from(verdict.code())
+    })
 }
 
 /// `nativeSetAppearance`: flip the app's theme brightness (config/uiMode
