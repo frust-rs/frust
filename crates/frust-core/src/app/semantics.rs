@@ -6,8 +6,11 @@ use std::rc::Weak;
 use kurbo::Point;
 
 use super::RenderRoot;
-use crate::event::{EventOutcome, InputEvent, PointerButton, PointerEvent, PointerPhase};
-use crate::overlay::OverlayPod;
+use crate::event::{
+    EventOutcome, InputEvent, OverlayEvent, OverlayEventKind, PointerButton, PointerEvent,
+    PointerPhase,
+};
+use crate::overlay::OverlayKey;
 use crate::semantics::{
     ROOT_NODE_ID, SemanticsAction, SemanticsCtx, SemanticsProbe, SemanticsUpdate,
 };
@@ -17,9 +20,9 @@ use crate::view::View;
 pub(super) enum ModalReach {
     /// No modal surface is registered.
     NoModal,
-    /// Inside the topmost modal surface's pod, which the action is delivered to over the
-    /// application state (a pod built over a substituted state is handed it all the same).
-    Inside(OverlayPod),
+    /// Inside the topmost modal surface's pod: the action goes through the owner holding this
+    /// key, over the state and reactive owner its other overlay events get.
+    Inside(OverlayKey),
     /// Under the topmost modal: the main tree, or a surface below it.
     Outside,
 }
@@ -135,7 +138,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             nodes.iter().any(|(id, _)| *id == target)
         };
         if inside {
-            ModalReach::Inside(pod)
+            ModalReach::Inside(self.overlay_hits[index].key)
         } else {
             ModalReach::Outside
         }
@@ -158,11 +161,11 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     ///
     /// Any other action is routed as [`InputEvent::Semantics`] to the widget whose pod published
     /// `node_id` ([`EventCtx::semantics_slot`](crate::event::EventCtx::semantics_slot)): through
-    /// the main tree, or straight into the topmost modal surface's pod for a node inside it. It
-    /// is refused when the node is not in the tree, does not advertise the action or is disabled,
-    /// and, while a modal is open, when it is not inside the topmost modal surface, as touch is.
-    /// `handled` means the owner answered, not that a value changed. Requires a prior
-    /// [`RenderRoot::layout`].
+    /// the main tree, or as [`OverlayEventKind::Semantics`] through the topmost modal surface's
+    /// owner for a node inside it. It is refused when the node is not in the tree, does not
+    /// advertise the action or is disabled, and, while a modal is open, when it is not inside the
+    /// topmost modal surface (as touch is) or no owner delivers it. `handled` means the owner
+    /// answered, not that a value changed. Requires a prior [`RenderRoot::layout`].
     pub fn perform_accessibility_action_with_data(
         &mut self,
         state: &mut State,
@@ -179,16 +182,23 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             if !node.supports_action(action) || node.is_disabled() {
                 return EventOutcome::default();
             }
-            // Parity with touch, which the topmost modal surface consumes before what is under it.
-            if matches!(self.modal_reach(node_id), ModalReach::Outside) {
-                return EventOutcome::default();
-            }
-            let probe = SemanticsProbe::enter();
-            let routed = InputEvent::Semantics(SemanticsAction {
+            let routed = SemanticsAction {
                 target: node_id,
                 action,
                 data,
-            });
+            };
+            // Parity with touch, which the topmost modal surface consumes before what is under it.
+            // A floated pod is reached only through its owner's slot, never by a bare broadcast:
+            // with no owner holding the key, nothing answers and the action stays refused.
+            let routed = match self.modal_reach(node_id) {
+                ModalReach::Outside => return EventOutcome::default(),
+                ModalReach::NoModal => InputEvent::Semantics(routed),
+                ModalReach::Inside(key) => InputEvent::Overlay(OverlayEvent {
+                    key,
+                    kind: OverlayEventKind::Semantics(routed),
+                }),
+            };
+            let probe = SemanticsProbe::enter();
             let outcome = self.event(state, &routed);
             let handled = probe.handled();
             return EventOutcome {

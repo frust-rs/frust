@@ -54,9 +54,6 @@ struct DispatchFrame {
     root_grant: bool,
     /// The root pod's semantics base, matched against a routed action's target.
     root_semantics_id: Option<NonZeroU64>,
-    /// The topmost modal surface's pod when a routed action's target is inside it: no owner
-    /// forwards an [`InputEvent::Semantics`] into its floated pod, so the root delivers it there.
-    action_surface: Option<OverlayPod>,
 }
 
 /// What the root widget's dispatch reported, read off its `EventCtx`.
@@ -427,13 +424,6 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             grant: grant.is_some(),
             root_grant: grant == Some(true),
             root_semantics_id: self.root_semantics_id.get(),
-            action_surface: match event {
-                InputEvent::Semantics(action) => match self.modal_reach(action.target) {
-                    super::semantics::ModalReach::Inside(pod) => Some(pod),
-                    _ => None,
-                },
-                _ => None,
-            },
         }
     }
 
@@ -474,13 +464,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         ctx.set_semantics_slot(owned_slot);
         // Attributes a `capture_contacts` made by the root widget itself to the root.
         let contact_frame = ContactFrame::enter(frame.contacts_captor_is_root);
-        let result = if let Some(surface) = &frame.action_surface {
-            // Instead of the main tree, which holds no node of the surface's to answer it.
-            match surface.try_borrow_mut() {
-                Ok(mut floated) => floated.event_child(&mut ctx, event),
-                Err(_) => EventResult::Ignored,
-            }
-        } else if frame.secondary && !frame.contacts_captor_is_root {
+        let result = if frame.secondary && !frame.contacts_captor_is_root {
             // A walk that reached no pod falls back (see `ChildPod::event_child`).
             let widget = pod.widget_mut();
             let carrier = crate::event::secondary_walk_carrier();

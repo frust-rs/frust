@@ -99,9 +99,10 @@ the Tester's owner so signals and contexts it creates belong to that Tester.
   event carries its own chord's. Type text with `send` of a `Key::Character` (`Chord::parse`
   lowercases). `hover` is a bare `Move`: pump before asserting hover chrome.
 - `find::text` matches a label or a value; also `value`, `label_text`, `role`, `by_type_name`. A
-  `Finder` or a `NodeId` is accepted by `perform_action` (the root honours Click and Focus) and as a
-  gesture `Target`; `set_metrics` / `resize` support rotation tests; `scene`, `semantics`,
-  `inspect`, `send` expose the raw surfaces.
+  `Finder` or a `NodeId` is accepted by `perform_action` (Click and Focus as pointer input, any other
+  advertised action routed to the publishing widget; `perform_action_with` adds data) and as a gesture
+  `Target`; `set_metrics` / `resize` support rotation tests; `scene`, `semantics`, `inspect`, `send`
+  expose the raw surfaces.
 - A frame the engine would refuse fails the test. Every frame the Tester paints (`new`, `pump`, `scene`) is checked with
   `frust_render::validate_scene` at the extent a shell hands the renderer, the logical size times the scale: the target size,
   non-finite transforms and geometry, and the per-frame backdrop-blur cap (a process-wide limit, not per Tester). A refusal
@@ -145,7 +146,7 @@ follows.
 | Pointer events built by hand | `tap`, `press`, `long_press`, `drag`, `timed_drag`, `hover`, `scroll_at`, `pointer_leave`; `start_gesture` then `move_by`, `move_to`, `up`, `cancel`; `cursor()` reads the requested shape |
 | Key presses, releases and held modifiers | `key_down`, `key_up`, `key_repeat`, `key`, `cancel_held_keys`; `set_modifiers`, `with_modifiers` |
 | Any other `InputEvent`, such as typed text | `send(&event)` |
-| Accessibility action | `perform_action(target, action)` |
+| Accessibility action | `perform_action(target, action)`; `perform_action_with(target, action, data)` for a `SetValue` number |
 | Read the semantics tree | `semantics()`; `find(&finder)`, `get_semantics`, `bounds`, `texts` |
 | Read the recorded scene | `scene()` |
 | Walk the retained tree | `inspect()` |

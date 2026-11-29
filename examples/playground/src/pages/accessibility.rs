@@ -489,6 +489,10 @@ fn adjustable(state: &PlaygroundState) -> impl View<PlaygroundState> + use<> {
     column()
         .child(text("Adjustable controls").size(16.0).heading(2))
         .child(caption("\"Adjustable controls, heading level 2\""))
+        .child(caption(
+            "on macOS, VoiceOver speaks the percent of the range for a control with a value \
+             text, not the text",
+        ))
         .child(sized(brightness_slider))
         .child(readout(format!(
             "Brightness: {} percent",
@@ -500,13 +504,15 @@ fn adjustable(state: &PlaygroundState) -> impl View<PlaygroundState> + use<> {
         .child(sized(exposure_slider))
         .child(readout(format!("Exposure: {}", ev_text(ev))))
         .child(caption(
-            "\"Exposure, +0.35 EV\"; one step up reads \"+0.40 EV\"",
+            "\"Exposure, +0.35 EV\"; one step up reads \"+0.40 EV\" (VoiceOver on macOS \
+             speaks the percent of the range instead)",
         ))
         .child(hue_control)
         .child(SizedBox(None, Some(4.0)))
         .child(readout(format!("Hue: {hue_value} degrees")))
         .child(caption(
-            "\"Hue, 210 degrees, slider\"; one step is 5 degrees, and it stops at 0 and 360",
+            "\"Hue, 210 degrees, slider\"; one step is 5 degrees, and it stops at 0 and 360 \
+             (VoiceOver on macOS speaks the percent of the range instead, 58.3%)",
         ))
         .child(tone_curve)
         .child(SizedBox(None, Some(4.0)))
@@ -516,13 +522,15 @@ fn adjustable(state: &PlaygroundState) -> impl View<PlaygroundState> + use<> {
         .child(caption(
             "three sliders in one drawing, \"Shadows, 25\", \"Midtones, 50\" and \
              \"Highlights, 75\", each reached at its handle; one step is 1 and moves only \
-             that point",
+             that point (VoiceOver on macOS speaks the percent of the range instead, 50% for \
+             Midtones)",
         ))
         .child(text("Material discrete").size(12.0))
         .child(sized(rating_slider))
         .child(readout(format!("Rating: {tenths} of 10")))
         .child(caption(
-            "a slider with the value \"3 of 10\"; one step is one division, \"4 of 10\"",
+            "a slider with the value \"3 of 10\"; one step is one division, \"4 of 10\" \
+             (VoiceOver on macOS speaks the percent of the range instead)",
         ))
         .child(text("Material range").size(12.0))
         .child(sized(span_slider))

@@ -42,6 +42,9 @@ pub enum OverlayEventKind {
     ShortcutReleased(ShortcutId),
     /// A key the focus path declined (see [`crate::overlay`]); answer via `consume_overlay_key`.
     Key(KeyEvent),
+    /// An accessibility action whose target the topmost modal pod published; the owner forwards
+    /// it as [`InputEvent::Semantics`], so the pod's handlers run over the owner's state and scope.
+    Semantics(SemanticsAction),
 }
 
 /// The phase of a desktop OS file drag over the window. A shell publishes `Hover`, `Drop` and
