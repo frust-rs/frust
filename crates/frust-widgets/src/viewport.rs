@@ -289,8 +289,10 @@ impl<State: 'static> CustomScrollView<State> {
 
     /// Attach a [`ScrollController`] — the same build/rebuild contract as
     /// [`ScrollView::controller`](crate::ScrollView::controller). Item commands
-    /// ([`ScrollController::scroll_to_item`]) are list-only: this surface
-    /// resolves no keys, so it ignores each with a debug-build log.
+    /// ([`ScrollController::scroll_to_item`]) need keys: this surface
+    /// resolves none, so it ignores each with a debug-build log. For keyed
+    /// items along either axis, [`item_strip`](crate::item_strip) is the keyed
+    /// alternative.
     pub fn controller(mut self, controller: ScrollController) -> Self {
         self.controller = Some(controller);
         self
@@ -430,10 +432,6 @@ impl ViewportWidget {
     /// resolves a key through. A widget composing this viewport sets it, so
     /// item commands work on either axis; with none they are dropped with a
     /// debug-build log, as a plain [`CustomScrollView`] drops them.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "the seam a composing widget wires up")
-    )]
     pub(crate) fn set_item_resolver(&mut self, resolver: Option<ItemResolver>) {
         self.item_resolver = resolver;
     }

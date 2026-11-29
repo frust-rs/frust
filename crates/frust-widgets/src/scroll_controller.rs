@@ -44,9 +44,10 @@
 //!   republishes its live state onto the freshly bound handle right after
 //!   binding, so a real in-flight tween is still reported, just under the
 //!   new current binding instead of the old one.
-//! - **Item commands are list-only.** [`ScrollController::scroll_to_item`]
+//! - **Item commands need keys.** [`ScrollController::scroll_to_item`]
 //!   names a row by its [`ChildKey`], which only a keyed
-//!   [`ListView`](crate::ListView) can resolve. The queue therefore holds a
+//!   [`ListView`](crate::ListView) or an [`ItemStrip`](crate::ItemStrip) can
+//!   resolve. The queue therefore holds a
 //!   wider crate-internal command type than the offset-only `ScrollCommand`
 //!   a `ScrollView` matches on. A surface that resolves no keys ignores each
 //!   item command with a debug-build log, and the offset commands around it
@@ -138,7 +139,8 @@ impl ScrollCommand {
 
 /// Every command a [`ScrollController`] queues: an offset command any
 /// surface applies, or an item command only a keyed
-/// [`ListView`](crate::ListView) can resolve. Kept apart from
+/// [`ListView`](crate::ListView) or an [`ItemStrip`](crate::ItemStrip) can
+/// resolve. Kept apart from
 /// [`ScrollCommand`] so the `ScrollView` drain — which matches exhaustively on
 /// that offset-only enum — never has to grow an arm for a key it has no
 /// rows to resolve against (see the [module docs](self)).
@@ -146,8 +148,9 @@ impl ScrollCommand {
 pub(crate) enum ControllerCommand {
     /// A jump/animate to an offset, applied by every surface.
     Offset(ScrollCommand),
-    /// Bring a keyed row into view — applied by a keyed `ListView`; any surface
-    /// that resolves no keys ignores it with a debug-build log.
+    /// Bring a keyed row into view — applied by a keyed `ListView` or an
+    /// `ItemStrip`; any surface that resolves no keys ignores it with a
+    /// debug-build log.
     ScrollToItem(ScrollToItem),
 }
 
@@ -435,8 +438,8 @@ impl ScrollController {
     ///   stops where it stands and an earlier request stops correcting, while a
     ///   user's own fling, settle or drag is left alone. `Nearest` on a row
     ///   already fully visible behaves the same way.
-    /// - **Keyed lists only.** Only a keyed [`ListView`](crate::ListView)
-    ///   honours this request. A surface that resolves no keys ignores it with
+    /// - **Keyed lists only.** Only a keyed [`ListView`](crate::ListView) or
+    ///   an [`ItemStrip`](crate::ItemStrip) honours this request. A surface that resolves no keys ignores it with
     ///   a debug-build log, as a [`ScrollView`](crate::ScrollView) or a
     ///   [`CustomScrollView`](crate::CustomScrollView) holding this handle
     ///   does; offset commands around it keep their order. To bring a sliver
