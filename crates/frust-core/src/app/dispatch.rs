@@ -3,7 +3,7 @@
 //! bookkeeping the root keeps across passes.
 
 use std::any::Any;
-use std::rc::Weak;
+use std::rc::{Rc, Weak};
 
 use kurbo::Point;
 
@@ -17,7 +17,9 @@ use crate::focus_handle::{Deferral, Intent, PressPass};
 use crate::focus_scope::FocusTarget;
 use crate::input::{MOUSE_SLOP, TOUCH_SLOP};
 use crate::overlay::{OutsideTap, OverlayHit, OverlayInput, OverlayKey, OverlayPod};
-use crate::shortcuts::{DeliveryProbe, KeyForwardPass};
+use crate::shortcuts::{
+    Chord, DeliveryProbe, KeyForwardPass, MenuCommand, MenuTrigger, ShortcutId,
+};
 use crate::tree::WidgetPod;
 use crate::view::{ChangeFlags, View};
 use crate::widget::{ChildPod, FocusGrant};
@@ -135,6 +137,31 @@ fn traversal_direction(key: &KeyEvent) -> Option<bool> {
     (key.key == Key::Named(NamedKey::Tab) && bare).then_some(mods.shift)
 }
 
+/// `id`'s delivery: bare, or through the owner of the floated pod that stamped it.
+fn shortcut_delivery(id: ShortcutId, overlay: Option<OverlayKey>) -> InputEvent {
+    match overlay {
+        None => InputEvent::Shortcut(id),
+        Some(key) => InputEvent::Overlay(OverlayEvent {
+            key,
+            kind: OverlayEventKind::Shortcut(id),
+        }),
+    }
+}
+
+/// The key a replay of `chord` presses: a single letter uppercased when Shift is held.
+fn replay_key(chord: &Chord) -> Key {
+    match &chord.key {
+        Key::Character(text)
+            if chord.mods.shift
+                && text.chars().count() == 1
+                && text.chars().all(char::is_alphabetic) =>
+        {
+            Key::Character(text.to_uppercase())
+        }
+        key => key.clone(),
+    }
+}
+
 /// A pointer `Down`, bare or routed to a floated surface: what ends a keyboard-origin focus.
 fn is_pointer_down(event: &InputEvent) -> bool {
     let pointer = match event {
@@ -174,10 +201,13 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// [`FileDropPhase::Drop`]/`Cancel` is followed in the same call by a [`FileDropPhase::Ended`]
     /// broadcast; an unhandled `Key` goes on (`dispatch_declined_key`); the outcome folds all. A
     /// `Key` is held (`held_keys`) until its `KeyUp`, delivered with the release of the shortcut
-    /// that answered it; a `KeyUp` for a key not held is dropped.
+    /// that answered it; a `KeyUp` for a key not held, or a native menu chord's `Key`, is dropped.
     pub fn event(&mut self, state: &mut State, event: &InputEvent) -> EventOutcome {
         let _modifiers = ModifiersPass::enter(pass_modifiers(event, self.modifiers));
         let outcome = match event {
+            InputEvent::Key(key) if self.menu_replay.is_none() && self.native_menu_key(key) => {
+                return EventOutcome::default();
+            }
             InputEvent::Key(key) => self.press_key(state, event, key),
             InputEvent::KeyUp(key) => match self.release_key(state, key) {
                 Some(outcome) => outcome,
@@ -791,9 +821,10 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// Offer a `Key` the focus path declined, each delivery a full pass of its own, until one is
     /// answered: as `OverlayEventKind::Key` to the focus session's forward target, then (an
     /// Escape) to the topmost modal pod, then to the last paint's shortcut declarations in tier
-    /// order (`ShortcutTable::candidates`), masked to the modal pod's own, then (a bare Tab or
-    /// Shift+Tab, unless [`RenderRoot::set_tab_traversal`] is off) to `traverse_focus`. Only an
-    /// interactive pod takes keys. Folds every delivery's outcome into `carried`.
+    /// order (`ShortcutTable::candidates`), masked to the modal pod's own, then to the menu item
+    /// it presses (`menu_item_for`), then (a bare Tab or Shift+Tab, unless
+    /// [`RenderRoot::set_tab_traversal`] is off) to `traverse_focus`. Only an interactive pod
+    /// takes keys. Folds every delivery's outcome into `carried`.
     fn dispatch_declined_key(
         &mut self,
         state: &mut State,
@@ -804,8 +835,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             return carried;
         };
         let interactive = |hit: &&OverlayHit| hit.input == OverlayInput::Interactive;
-        let modal = self.overlay_hits.iter().rev().find(|hit| hit.is_modal());
-        let modal = modal.map(|hit| hit.key);
+        let (modal, top_overlay) = self.key_reach();
         let forward = self.live_key_forward().filter(|pod| {
             self.overlay_hits
                 .iter()
@@ -820,33 +850,155 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
                 return carried;
             }
         }
-        let top_overlay = modal.or_else(|| {
-            let top = self.overlay_hits.iter().rev().find(interactive);
-            top.map(|hit| hit.key)
-        });
         // A repeat of a key not held has no entry to record a shortcut against, so is offered none.
         let offered = !key.repeat || self.key_is_held(&key.key);
         let candidates =
             offered.then(|| self.shortcuts.candidates(key, top_overlay, modal.is_some()));
         for (id, overlay) in candidates.into_iter().flatten() {
             // A floated pod is reached only through its owner's slot, never by a bare broadcast.
-            let delivery = match overlay {
-                None => InputEvent::Shortcut(id),
-                Some(key) => InputEvent::Overlay(OverlayEvent {
-                    key,
-                    kind: OverlayEventKind::Shortcut(id),
-                }),
-            };
+            let delivery = shortcut_delivery(id, overlay);
             if self.deliver_declined(state, &delivery, &mut carried) {
                 // Recorded for the key's release, which is delivered by this id, not a re-match.
                 self.record_held_shortcut(state, &key.key, (id, overlay), &mut carried);
                 return carried;
             }
         }
+        if let Some(item) = offered.then(|| self.menu_item_for(key)).flatten() {
+            self.fire_menu_item(state, item, top_overlay, modal.is_some(), &mut carried);
+            return carried;
+        }
         if let Some(backward) = traversal_direction(key).filter(|_| self.tab_traversal) {
             self.traverse_focus(state, backward, &mut carried);
         }
         carried
+    }
+
+    /// The topmost modal pod, and the pod whose declarations a key reaches first: that modal pod,
+    /// else the topmost interactive one.
+    fn key_reach(&self) -> (Option<OverlayKey>, Option<OverlayKey>) {
+        let modal = self.overlay_hits.iter().rev().find(|hit| hit.is_modal());
+        let modal = modal.map(|hit| hit.key);
+        let top = modal.or_else(|| {
+            let interactive = |hit: &&OverlayHit| hit.input == OverlayInput::Interactive;
+            self.overlay_hits
+                .iter()
+                .rev()
+                .find(interactive)
+                .map(|hit| hit.key)
+        });
+        (modal, top)
+    }
+
+    /// Whether `key` presses an enabled native menu item's chord: the host menu consumes that
+    /// key and reports an activation, so `event` drops it before it is held.
+    fn native_menu_key(&self, key: &KeyEvent) -> bool {
+        let native = self.menu_commands.iter().find(|command| {
+            command.enabled
+                && command.native
+                && command.chord.as_ref().is_some_and(|c| c.matches(key))
+        });
+        if let Some(command) = native {
+            log::debug!(
+                "frust-core: key belongs to native menu item {}; dropped",
+                command.id
+            );
+        }
+        native.is_some()
+    }
+
+    /// The first enabled menu item, in table order, whose chord `key` presses and which is not
+    /// native or is the item being replayed.
+    fn menu_item_for(&self, key: &KeyEvent) -> Option<Rc<str>> {
+        let replay = self.menu_replay.as_deref();
+        let mut matching = self.menu_commands.iter().filter(|command| {
+            command.enabled
+                && (!command.native || Some(&*command.id) == replay)
+                && command.chord.as_ref().is_some_and(|c| c.matches(key))
+        });
+        let first = matching.next()?;
+        #[cfg(debug_assertions)]
+        if matching.next().is_some() {
+            log::warn!(
+                "frust-core: several menu items match {:?}; the first in the table wins",
+                key.key
+            );
+        }
+        Some(Rc::clone(&first.id))
+    }
+
+    /// Fire menu `item`: record the activation, then offer it to the handlers declared for it
+    /// (`ShortcutTable::menu_handlers`) until one answers. Answered whether or not one does.
+    fn fire_menu_item(
+        &mut self,
+        state: &mut State,
+        item: Rc<str>,
+        top_overlay: Option<OverlayKey>,
+        masked: bool,
+        carried: &mut EventOutcome,
+    ) {
+        let handlers = self.shortcuts.menu_handlers(&item, top_overlay, masked);
+        self.menu_activations.push(item);
+        for (id, overlay) in handlers {
+            if self.deliver_declined(state, &shortcut_delivery(id, overlay), carried) {
+                break;
+            }
+        }
+        carried.handled = true;
+        carried.needs_redraw = true;
+    }
+
+    /// Replace the app menu table; its chords join the hints from the next paint.
+    pub fn set_menu_commands(&mut self, commands: Vec<MenuCommand>) {
+        self.menu_commands = commands;
+        self.pending |= ChangeFlags::PAINT;
+    }
+
+    /// The app menu table [`RenderRoot::set_menu_commands`] installed.
+    pub fn menu_commands(&self) -> &[MenuCommand] {
+        &self.menu_commands
+    }
+
+    /// Drain the ids of the menu items that fired, oldest first.
+    pub fn take_menu_activations(&mut self) -> Vec<Rc<str>> {
+        std::mem::take(&mut self.menu_activations)
+    }
+
+    /// Activate menu item `id`; an unknown or disabled id does nothing. An `Accelerator` with a
+    /// chord replays the chord's press and release through [`RenderRoot::event`], so the focus
+    /// path and the shortcut tiers see the key first and the item fires only if they decline it;
+    /// otherwise the item fires directly.
+    pub fn activate_menu_item(
+        &mut self,
+        state: &mut State,
+        id: &str,
+        trigger: MenuTrigger,
+    ) -> EventOutcome {
+        let command = self
+            .menu_commands
+            .iter()
+            .find(|c| &*c.id == id && c.enabled);
+        let Some(command) = command else {
+            return EventOutcome::default();
+        };
+        let (item, chord) = (Rc::clone(&command.id), command.chord.clone());
+        if let (MenuTrigger::Accelerator, Some(chord)) = (trigger, chord) {
+            let key = KeyEvent {
+                key: replay_key(&chord),
+                modifiers: chord.mods,
+                repeat: false,
+            };
+            self.menu_replay = Some(item);
+            let mut outcome = self.event(state, &InputEvent::Key(key.clone()));
+            let up = self.event(state, &InputEvent::KeyUp(key));
+            outcome.needs_redraw |= up.needs_redraw;
+            self.menu_replay = None;
+            return outcome;
+        }
+        let _modifiers = ModifiersPass::enter(self.modifiers);
+        let (modal, top_overlay) = self.key_reach();
+        let mut outcome = EventOutcome::default();
+        self.fire_menu_item(state, item, top_overlay, modal.is_some(), &mut outcome);
+        self.finish_event(state, outcome)
     }
 
     /// Move focus to the next (`backward`: previous) stop in walk order, wrapping; with nothing

@@ -1033,7 +1033,16 @@ impl<'a> PaintCtx<'a> {
     /// `InputEvent::Shortcut` with `Handled`.
     pub fn register_shortcut(&mut self, decl: crate::shortcuts::ShortcutDecl) {
         self.note_publication();
-        crate::shortcuts::register(decl);
+        crate::shortcuts::register(crate::shortcuts::Declared::Shortcut(decl));
+    }
+
+    /// Declare the handler of menu item `item` for this frame, re-declared every paint like a
+    /// shortcut: an activation of the item delivers `InputEvent::Shortcut(id)`, which the
+    /// handler answers `Handled` ([`RenderRoot::activate_menu_item`](crate::app::RenderRoot::activate_menu_item)).
+    pub fn register_menu_handler(&mut self, id: crate::shortcuts::ShortcutId, item: &str) {
+        self.note_publication();
+        let item = item.into();
+        crate::shortcuts::register(crate::shortcuts::Declared::MenuHandler { id, item });
     }
 
     /// Hold the focus-return scope `key` open for this frame (see [`crate::focus_scope`]). A

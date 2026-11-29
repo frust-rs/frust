@@ -94,7 +94,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         drop(entries);
         // After the pods, so their (stamped) declarations are in the snapshot too.
         self.shortcuts = ShortcutTable::new(shortcut_pass.take());
-        self.last_hints = self.shortcuts.publish();
+        self.last_hints = self.shortcuts.publish(&self.menu_commands);
         // Before the session settles below; a closed scope's return runs on the frame this wakes.
         if self.settle_focus_scopes(scope_pass.take()) {
             outcome.needs_frame = true;

@@ -32,7 +32,7 @@ use crate::focus_scope::FocusReturns;
 use crate::insets::WindowInsets;
 use crate::overlay::{OverlayHit, OverlayKey};
 use crate::selection_toolbar::SelectionToolbarRequest;
-use crate::shortcuts::{ShortcutHint, ShortcutId, ShortcutTable};
+use crate::shortcuts::{MenuCommand, ShortcutHint, ShortcutId, ShortcutTable};
 use crate::tree::WidgetTree;
 use crate::view::{ChangeFlags, View, WidgetId};
 use crate::widget::{ChildPod, PlatformViewFrame};
@@ -165,8 +165,13 @@ pub struct RenderRoot<State: 'static, V: View<State>> {
     overlay_hits: Vec<OverlayHit>,
     /// The shortcut declarations the last paint made, matched against unhandled keys.
     shortcuts: ShortcutTable,
-    /// `shortcuts` as the snapshot this root's build and paint contexts hand out.
+    /// `shortcuts`, then the menu chords, as the snapshot this root's contexts hand out.
     last_hints: Rc<[ShortcutHint]>,
+    menu_commands: Vec<MenuCommand>,
+    /// The menu item ids that fired since the last [`RenderRoot::take_menu_activations`].
+    menu_activations: Vec<Rc<str>>,
+    /// The item whose chord an accelerator activation is replaying.
+    menu_replay: Option<Rc<str>>,
     /// The focused field's selection-toolbar request from the last paint; a release clears it.
     selection_toolbar: Option<SelectionToolbarRequest>,
     /// Bumped on every actual change of `selection_toolbar`, a clear included.
@@ -246,6 +251,9 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             overlay_hits: Vec::new(),
             shortcuts: ShortcutTable::default(),
             last_hints: Rc::from(Vec::new()),
+            menu_commands: Vec::new(),
+            menu_activations: Vec::new(),
+            menu_replay: None,
             selection_toolbar: None,
             selection_toolbar_gen: 0,
             layout_epoch: 1,
@@ -270,7 +278,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         crate::repaint::repaint_generation() != self.painted_repaint
     }
 
-    /// The last paint's shortcut declarations `filter` keeps, in paint order: a palette's list.
+    /// The last paint's declarations, then its menu chords, that `filter` keeps: a palette's list.
     pub fn shortcut_hints(
         &self,
         mut filter: impl FnMut(&ShortcutHint) -> bool,

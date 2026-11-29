@@ -211,7 +211,7 @@ mod tests {
     use crate::insets::WindowInsets;
     use crate::layout::BoxConstraints;
     use crate::overlay::{OutsideTap, OverlayBand, OverlayInput, OverlayKeys};
-    use crate::shortcuts::{Chord, ShortcutDecl, ShortcutScope};
+    use crate::shortcuts::{Chord, Declared, ShortcutDecl, ShortcutScope};
     use crate::widget::{LayoutCtx, PaintCtx, PaintScene, Widget};
 
     /// A leaf whose drop reaches back into the per-thread state, as a user callback may.
@@ -247,12 +247,12 @@ mod tests {
                 ))))),
                 insets: WindowInsets::default(),
             });
-            crate::shortcuts::register(ShortcutDecl {
+            crate::shortcuts::register(Declared::Shortcut(ShortcutDecl {
                 id: ShortcutId::next(),
                 chord: Chord::parse("Mod+K").expect("a valid chord"),
                 label: "Search".into(),
                 scope: ShortcutScope::Local,
-            });
+            }));
             crate::focus_scope::register(FocusScopeKey::new(), true);
             crate::focus_handle::bind(&handle);
             with(|t| {
