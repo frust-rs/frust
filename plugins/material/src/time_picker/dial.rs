@@ -66,15 +66,24 @@
 //! which only ever changes from a header-field tap (`_buildField`'s `onTap`).
 //! This port matches, and `committing_an_hour_does_not_auto_advance_the_mode`
 //! pins it, so a later divergence is a deliberate change rather than a drift.
+//!
+//! # Screen readers step the ring
+//!
+//! The ring's `Role::Slider` node publishes the unit being edited with its
+//! bounds (hours `0..=23`, or `1..=12` in 12-hour mode; minutes `0..=59`) and a
+//! step of 1, and answers `Increment`/`Decrement` by requesting the next or
+//! previous hour or minute through `on_change`, wrapping at either end. In
+//! 12-hour mode the step stays inside the current period, as a ring press does.
+//! There is no `SetValue`.
 
 use std::f64::consts::PI;
 use std::rc::Rc;
 
 use frust::authoring::text::{FontFamily, FontWeight, TextContext, TextLayout, TextStyle};
 use frust::authoring::{
-    BoxConstraints, BuildCtx, ChangeFlags, ErasedArgCallback, EventCtx, EventResult, InputEvent,
-    LayoutCtx, PaintCtx, PaintScene, PointerPhase, Role, SemanticsCtx, TypedArgCallback, View,
-    Widget, erase_callback_arg,
+    Action, BoxConstraints, BuildCtx, ChangeFlags, ErasedArgCallback, EventCtx, EventResult,
+    InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerPhase, Role, SemanticsAction, SemanticsCtx,
+    TypedArgCallback, View, Widget, erase_callback_arg,
 };
 use frust::{Color, Theme};
 use kurbo::{Point, Rect, Size};
@@ -625,6 +634,69 @@ impl TimeDialWidget {
             TimePickerMode::Minute => &self.strings.minute_mode_announcement,
         }
     }
+
+    /// Whether the AM/PM radios are shown, and so published.
+    fn shows_period(&self) -> bool {
+        !self.use_24_hour
+    }
+
+    /// The ring slider's semantics slot: after the group (`0`) and the hour
+    /// and minute fields (`1`, `2`), and after the AM/PM radios (`3`, `4`)
+    /// when [`Self::shows_period`], the condition `semantics` pushes them on.
+    fn ring_slot(&self) -> u16 {
+        if self.shows_period() { 5 } else { 3 }
+    }
+
+    /// The ring's inclusive bounds for the unit being edited.
+    fn ring_bounds(&self) -> (u8, u8) {
+        match (self.mode, self.use_24_hour) {
+            (TimePickerMode::Hour, true) => (0, 23),
+            (TimePickerMode::Hour, false) => (1, 12),
+            (TimePickerMode::Minute, _) => (0, 59),
+        }
+    }
+
+    /// The ring's current number, within [`Self::ring_bounds`].
+    fn ring_number(&self) -> u8 {
+        match (self.mode, self.use_24_hour) {
+            (TimePickerMode::Hour, true) => self.value.hour(),
+            (TimePickerMode::Hour, false) => self.value.hour_of_12(),
+            (TimePickerMode::Minute, _) => self.value.minute(),
+        }
+    }
+
+    /// The time one ring step of `delta` away, wrapping within
+    /// [`Self::ring_bounds`]; a 12-hour step keeps the period.
+    fn ring_stepped(&self, delta: i16) -> TimeOfDay {
+        let (lo, hi) = self.ring_bounds();
+        let span = i16::from(hi) - i16::from(lo) + 1;
+        let offset = (i16::from(self.ring_number()) - i16::from(lo) + delta).rem_euclid(span);
+        let next = (i16::from(lo) + offset) as u8;
+        match (self.mode, self.use_24_hour) {
+            (TimePickerMode::Hour, true) => self.value.with_hour(next),
+            (TimePickerMode::Hour, false) => {
+                TimeOfDay::from_hour_12(next, self.value.is_pm(), self.value.minute())
+            }
+            (TimePickerMode::Minute, _) => self.value.with_minute(next),
+        }
+    }
+
+    /// Answer `Increment`/`Decrement` on the ring's node by requesting the
+    /// stepped time; every other action or node is not the ring's.
+    fn semantics_action(&mut self, ctx: &mut EventCtx, routed: &SemanticsAction) -> EventResult {
+        if ctx.semantics_slot() != Some(self.ring_slot()) {
+            return EventResult::Ignored;
+        }
+        let delta = match routed.action {
+            Action::Increment => 1,
+            Action::Decrement => -1,
+            _ => return EventResult::Ignored,
+        };
+        let requested = self.ring_stepped(delta);
+        (self.on_change)(ctx, requested);
+        ctx.request_redraw();
+        EventResult::Handled
+    }
 }
 
 /// Resolved ink for one paint pass.
@@ -889,8 +961,10 @@ impl Widget for TimeDialWidget {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-        let InputEvent::Pointer(p) = event else {
-            return EventResult::Ignored;
+        let p = match event {
+            InputEvent::Pointer(p) => p,
+            InputEvent::Semantics(routed) => return self.semantics_action(ctx, routed),
+            _ => return EventResult::Ignored,
         };
         match p.phase {
             PointerPhase::Down => {
@@ -963,7 +1037,7 @@ impl Widget for TimeDialWidget {
                     node.set_label(minute_label);
                     node.set_selected(!hour_active);
                 });
-                if !self.use_24_hour {
+                if self.shows_period() {
                     let is_pm = self.value.is_pm();
                     ctx.push_node(Role::RadioButton, |node| {
                         node.set_label(self.strings.am.clone());
@@ -974,12 +1048,16 @@ impl Widget for TimeDialWidget {
                         node.set_selected(is_pm);
                     });
                 }
+                // Slot `ring_slot()`: the event path reads it back.
                 ctx.push_node(Role::Slider, |node| {
+                    let (lo, hi) = self.ring_bounds();
                     node.set_label(self.ring_label().to_string());
-                    node.set_numeric_value(f64::from(match self.mode {
-                        TimePickerMode::Hour => self.value.hour(),
-                        TimePickerMode::Minute => self.value.minute(),
-                    }));
+                    node.set_numeric_value(f64::from(self.ring_number()));
+                    node.set_min_numeric_value(f64::from(lo));
+                    node.set_max_numeric_value(f64::from(hi));
+                    node.set_numeric_value_step(1.0);
+                    node.add_action(Action::Increment);
+                    node.add_action(Action::Decrement);
                 });
             },
         );
@@ -1585,6 +1663,115 @@ mod tests {
                 .iter()
                 .any(|(_, n)| n.role() == Role::Slider && n.label() == Some("Select hours"))
         );
+    }
+
+    // ---- accessibility actions on the ring ----------------------------------
+
+    /// Route `action` to `widget` as its pod would for the node at `slot`.
+    fn act(widget: &mut TimeDialWidget, state: &mut App, slot: u16, action: Action) -> EventResult {
+        let state_any: &mut dyn Any = state;
+        let mut ctx = EventCtx::new(state_any, Point::ZERO, Size::new(400.0, 400.0))
+            .with_semantics_slot(slot);
+        let routed = InputEvent::Semantics(SemanticsAction {
+            target: frust::authoring::NodeId((1 << 16) | u64::from(slot)),
+            action,
+            data: None,
+        });
+        widget.event(&mut ctx, &routed)
+    }
+
+    /// The time one `action` on the ring of a fresh dial at `value` requests.
+    fn stepped(value: TimeOfDay, use_24_hour: bool, minutes: bool, action: Action) -> TimeOfDay {
+        let (mut widget, _tcx) = mount(value, use_24_hour);
+        if minutes {
+            widget.mode = TimePickerMode::Minute;
+        }
+        let mut state = App::default();
+        let slot = widget.ring_slot();
+        assert!(matches!(
+            act(&mut widget, &mut state, slot, action),
+            EventResult::Handled
+        ));
+        assert_eq!(state.changes, 1, "one request per action");
+        assert_eq!(widget.value, value, "the dial never rewrites its own value");
+        state.value
+    }
+
+    #[test]
+    fn increment_advances_the_active_ring_and_wraps() {
+        use Action::{Decrement, Increment};
+        let t = TimeOfDay::new;
+        // 24-hour hours wrap 23 -> 0 and back.
+        assert_eq!(stepped(t(9, 15), true, false, Increment), t(10, 15));
+        assert_eq!(stepped(t(23, 15), true, false, Increment), t(0, 15));
+        assert_eq!(stepped(t(0, 15), true, false, Decrement), t(23, 15));
+        // 12-hour hours run 1..=12 inside the current period.
+        assert_eq!(stepped(t(10, 30), false, false, Increment), t(11, 30));
+        assert_eq!(
+            stepped(t(11, 30), false, false, Increment),
+            t(0, 30),
+            "12 AM"
+        );
+        assert_eq!(
+            stepped(t(12, 30), false, false, Increment),
+            t(13, 30),
+            "1 PM"
+        );
+        assert_eq!(stepped(t(1, 0), false, false, Decrement), t(0, 0), "12 AM");
+        // Minutes step by one, not by the ring's five, and wrap.
+        assert_eq!(stepped(t(10, 7), false, true, Increment), t(10, 8));
+        assert_eq!(stepped(t(10, 59), false, true, Increment), t(10, 0));
+        assert_eq!(stepped(t(10, 0), true, true, Decrement), t(10, 59));
+
+        // No SetValue, and nothing for another node of the dial.
+        let (mut widget, _tcx) = mount(t(10, 30), false);
+        let mut state = App::default();
+        assert!(matches!(
+            act(&mut widget, &mut state, 5, Action::SetValue),
+            EventResult::Ignored
+        ));
+        assert!(matches!(
+            act(&mut widget, &mut state, 3, Action::Increment),
+            EventResult::Ignored
+        ));
+        assert_eq!(state.changes, 0);
+    }
+
+    #[test]
+    fn the_ring_slot_follows_the_period_radios() {
+        for (use_24_hour, slot, bounds) in [(false, 5u64, (1.0, 12.0)), (true, 3, (0.0, 23.0))] {
+            let mut root: frust_core::RenderRoot<App, TimeDialView<App>> =
+                frust_core::RenderRoot::new();
+            let mut state = App {
+                value: TimeOfDay::new(10, 30),
+                changes: 0,
+            };
+            let mut logic = |s: &mut App| {
+                time_dial(s.value, |s: &mut App, t: TimeOfDay| {
+                    s.value = t;
+                    s.changes += 1;
+                })
+                .use_24_hour(use_24_hour)
+            };
+            root.rebuild(&mut logic, &mut state);
+            let mut tcx = TextContext::new();
+            root.layout_with_text(Size::new(400.0, 800.0), &mut tcx as &mut dyn Any);
+            let (id, node) = root
+                .semantics()
+                .nodes
+                .into_iter()
+                .find(|(_, n)| n.role() == Role::Slider)
+                .expect("the ring slider");
+            assert_eq!(id.0 & 0xFFFF, slot, "24-hour {use_24_hour}");
+            assert_eq!(node.min_numeric_value(), Some(bounds.0));
+            assert_eq!(node.max_numeric_value(), Some(bounds.1));
+            assert_eq!(node.numeric_value_step(), Some(1.0));
+            assert!(!node.supports_action(Action::SetValue));
+
+            let outcome = root.perform_accessibility_action(&mut state, id, Action::Increment);
+            assert!(outcome.handled, "the routed slot reaches the ring");
+            assert_eq!(state.value, TimeOfDay::new(11, 30));
+        }
     }
 
     // ---- MaterialStrings: setter > ambient theme > English ------------------
