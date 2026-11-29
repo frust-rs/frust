@@ -15,6 +15,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Breaking
 
+- `MenuItemSpec::with_accelerator(&str)` is replaced by `with_shortcut(&str)` and
+  `with_chord(Chord)`, and `MenuItemSpec::Item::accelerator: Option<String>` becomes
+  `shortcut: Option<Chord>`. The shortcut uses the shortcut chord grammar. Migration: write
+  `Mod+O`, not `CmdOrCtrl+O`; `with_shortcut` panics on a spec that does not parse.
 - `InputEvent` gains `KeyUp(KeyEvent)`, a key's release routed down the focus path, and
   `ShortcutReleased(ShortcutId)`, a broadcast naming the shortcut whose key was released;
   `OverlayEventKind` gains `ShortcutReleased(ShortcutId)`. Neither enum is `#[non_exhaustive]`, so

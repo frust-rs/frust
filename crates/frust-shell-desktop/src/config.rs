@@ -32,6 +32,9 @@
 
 use kurbo::Size;
 
+pub use frust_core::Chord;
+use frust_core::{Key, NamedKey};
+
 /// The window title used when no [`DesktopConfig::app_name`] is configured —
 /// the dev-preview shell's historical hardcoded title, preserved so the
 /// zero-config path is unchanged.
@@ -380,6 +383,101 @@ impl MenuSpec {
     }
 }
 
+impl MenuSpec {
+    /// Every app item ([`MenuItemSpec::Item`]) in the menu, depth-first in
+    /// display order, submenus flattened. Role items, separators and submenu
+    /// headers are not listed.
+    pub fn app_items(&self) -> Vec<MenuAppItem<'_>> {
+        let mut out = Vec::new();
+        self.collect_app_items(&mut out);
+        out
+    }
+
+    fn collect_app_items<'a>(&'a self, out: &mut Vec<MenuAppItem<'a>>) {
+        for item in &self.items {
+            match item {
+                MenuItemSpec::Item {
+                    id,
+                    label,
+                    shortcut,
+                    enabled,
+                } => out.push(MenuAppItem {
+                    id,
+                    label,
+                    shortcut: shortcut.as_ref(),
+                    enabled: *enabled,
+                }),
+                MenuItemSpec::Submenu { menu, .. } => menu.collect_app_items(out),
+                MenuItemSpec::Role { .. } | MenuItemSpec::Separator => {}
+            }
+        }
+    }
+}
+
+/// One app item as listed by [`MenuSpec::app_items`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MenuAppItem<'a> {
+    /// The app's own id for the item.
+    pub id: &'a str,
+    /// The text shown in the menu.
+    pub label: &'a str,
+    /// The item's shortcut, if any.
+    pub shortcut: Option<&'a Chord>,
+    /// Whether the item is selectable.
+    pub enabled: bool,
+}
+
+/// Serialize `chord` in the menu backend's accelerator shorthand
+/// (`"CTRL+SHIFT+P"`), or `None` when the backend cannot express it.
+///
+/// Modifiers come in the order `CTRL+ALT+SHIFT+SUPER+`, then the key: a
+/// single-character key verbatim (a space as `Space`; `+` yields a string
+/// ending `++`, or exactly `+`), a named key by its name (`Enter`, `ArrowLeft`,
+/// `F5`, ...). The clipboard keys (`Copy`/`Cut`/`Paste`), multi-character keys
+/// and any named key not listed return `None`.
+pub fn accelerator_shorthand(chord: &Chord) -> Option<String> {
+    let key = match &chord.key {
+        Key::Character(text) => {
+            let mut chars = text.chars();
+            match (chars.next(), chars.next()) {
+                (Some(' '), None) => "Space".to_string(),
+                (Some(_), None) => text.clone(),
+                _ => return None,
+            }
+        }
+        Key::Named(named) => match named {
+            NamedKey::Enter => "Enter".to_string(),
+            NamedKey::Backspace => "Backspace".to_string(),
+            NamedKey::Delete => "Delete".to_string(),
+            NamedKey::ArrowLeft => "ArrowLeft".to_string(),
+            NamedKey::ArrowRight => "ArrowRight".to_string(),
+            NamedKey::ArrowUp => "ArrowUp".to_string(),
+            NamedKey::ArrowDown => "ArrowDown".to_string(),
+            NamedKey::Home => "Home".to_string(),
+            NamedKey::End => "End".to_string(),
+            NamedKey::Escape => "Escape".to_string(),
+            NamedKey::Tab => "Tab".to_string(),
+            NamedKey::Insert => "Insert".to_string(),
+            NamedKey::Copy | NamedKey::Cut | NamedKey::Paste => return None,
+            other => format!("F{}", other.function_number()?),
+        },
+    };
+    let mods = &chord.mods;
+    let mut out = String::new();
+    for (held, name) in [
+        (mods.ctrl, "CTRL+"),
+        (mods.alt, "ALT+"),
+        (mods.shift, "SHIFT+"),
+        (mods.meta, "SUPER+"),
+    ] {
+        if held {
+            out.push_str(name);
+        }
+    }
+    out.push_str(&key);
+    Some(out)
+}
+
 /// One entry in a [`MenuSpec`].
 ///
 /// Deliberately **not** `#[non_exhaustive]`: a per-OS shell must match it
@@ -395,16 +493,15 @@ pub enum MenuItemSpec {
         id: String,
         /// The text shown in the menu.
         label: String,
-        /// An accelerator in the cross-platform `"CmdOrCtrl+Shift+P"` shorthand
-        /// (`Cmd`/`Ctrl`/`Alt`/`Shift` + a key, joined by `+`), or `None` for
-        /// no keyboard shortcut.
+        /// The keyboard shortcut, in the shortcut chord vocabulary (`Mod+O`,
+        /// `Ctrl+Shift+P`), or `None` for no shortcut.
         ///
-        /// Kept a string rather than a parsed chord type because this crate
-        /// binds no menu library: the per-OS shell parses it with whatever its
-        /// menu backend already accepts, and is also where an unparseable
-        /// accelerator is reported — validating it twice, in two vocabularies,
-        /// would only let the two disagree.
-        accelerator: Option<String>,
+        /// A parsed [`Chord`], so a malformed spec fails where it is written
+        /// ([`with_shortcut`](MenuItemSpec::with_shortcut)) rather than in a
+        /// per-OS shell. A shell turns it into its menu backend's accelerator
+        /// with [`accelerator_shorthand`]; a chord the backend cannot express
+        /// installs the item without a shortcut.
+        shortcut: Option<Chord>,
         /// Whether the item is selectable. `false` renders it greyed out.
         enabled: bool,
     },
@@ -435,7 +532,7 @@ impl MenuItemSpec {
         Self::Item {
             id: id.into(),
             label: label.into(),
-            accelerator: None,
+            shortcut: None,
             enabled: true,
         }
     }
@@ -458,24 +555,35 @@ impl MenuItemSpec {
         }
     }
 
-    /// Attach a keyboard accelerator (see
-    /// [`Item::accelerator`](MenuItemSpec::Item::accelerator)).
+    /// Attach a keyboard shortcut parsed from the chord grammar (`"Mod+O"`).
     ///
     /// Returns the item unchanged for every other variant: a role item's
-    /// shortcut is the platform's own (⌘Q for Quit), and a separator/submenu
+    /// shortcut is the platform's own (Cmd+Q for Quit), and a separator/submenu
     /// has nothing to activate.
-    pub fn with_accelerator(mut self, accelerator: impl Into<String>) -> Self {
-        if let Self::Item {
-            accelerator: slot, ..
-        } = &mut self
-        {
-            *slot = Some(accelerator.into());
+    ///
+    /// # Panics
+    ///
+    /// Panics when `chord` is not a valid [`Chord::parse`] spec; a menu is
+    /// declared in code, so a typo is a programming error.
+    pub fn with_shortcut(self, chord: &str) -> Self {
+        match Chord::parse(chord) {
+            Ok(parsed) => self.with_chord(parsed),
+            Err(err) => panic!("invalid menu shortcut {chord:?}: {err}"),
+        }
+    }
+
+    /// Attach an already-built [`Chord`] as the item's shortcut. A no-op on
+    /// every variant but [`MenuItemSpec::Item`] (see
+    /// [`with_shortcut`](Self::with_shortcut)).
+    pub fn with_chord(mut self, chord: Chord) -> Self {
+        if let Self::Item { shortcut, .. } = &mut self {
+            *shortcut = Some(chord);
         }
         self
     }
 
     /// Mark the item greyed out. Returns the item unchanged for every variant
-    /// but [`MenuItemSpec::Item`] (see [`with_accelerator`](Self::with_accelerator)).
+    /// but [`MenuItemSpec::Item`] (see [`with_shortcut`](Self::with_shortcut)).
     pub fn disabled(mut self) -> Self {
         if let Self::Item { enabled, .. } = &mut self {
             *enabled = false;
@@ -661,7 +769,7 @@ mod tests {
     #[test]
     fn menu_items_build_the_full_item_vocabulary() {
         let file = MenuSpec::new()
-            .with_item(MenuItemSpec::item("file.open", "Open…").with_accelerator("CmdOrCtrl+O"))
+            .with_item(MenuItemSpec::item("file.open", "Open…").with_shortcut("Mod+O"))
             .with_item(MenuItemSpec::item("file.export", "Export").disabled())
             .with_item(MenuItemSpec::separator())
             .with_item(MenuItemSpec::role(MenuRole::Quit));
@@ -679,13 +787,13 @@ mod tests {
 
     #[test]
     fn an_app_item_carries_its_id_accelerator_and_enabled_state() {
-        let item = MenuItemSpec::item("file.open", "Open…").with_accelerator("CmdOrCtrl+O");
+        let item = MenuItemSpec::item("file.open", "Open…").with_shortcut("Mod+O");
         assert_eq!(
             item,
             MenuItemSpec::Item {
                 id: "file.open".to_string(),
                 label: "Open…".to_string(),
-                accelerator: Some("CmdOrCtrl+O".to_string()),
+                shortcut: Some(Chord::parse("Mod+O").unwrap()),
                 enabled: true,
             }
         );
@@ -711,11 +819,131 @@ mod tests {
         // Documented no-ops (see each builder's doc comment), pinned so a
         // future edit can't silently start mutating a role/separator instead.
         let role = MenuItemSpec::role(MenuRole::Quit);
-        assert_eq!(role.clone().with_accelerator("CmdOrCtrl+Q"), role);
+        assert_eq!(role.clone().with_shortcut("Mod+Q"), role);
         assert_eq!(role.clone().disabled(), role);
         assert_eq!(MenuItemSpec::separator().with_label("nope"), {
             MenuItemSpec::Separator
         });
+    }
+
+    #[test]
+    fn with_shortcut_parses_a_chord_onto_an_item() {
+        let item = MenuItemSpec::item("a", "A").with_shortcut("Ctrl+Shift+P");
+        let MenuItemSpec::Item { shortcut, .. } = item else {
+            panic!("not an item");
+        };
+        assert_eq!(shortcut, Some(Chord::parse("Ctrl+Shift+P").unwrap()));
+        let chord = Chord::parse("Alt+F4").unwrap();
+        let item = MenuItemSpec::item("a", "A").with_chord(chord.clone());
+        assert!(matches!(item, MenuItemSpec::Item { shortcut: Some(c), .. } if c == chord));
+    }
+
+    #[test]
+    fn with_shortcut_leaves_other_variants_unchanged() {
+        for spec in [
+            MenuItemSpec::role(MenuRole::Quit),
+            MenuItemSpec::separator(),
+            MenuItemSpec::submenu("File", MenuSpec::new()),
+        ] {
+            assert_eq!(spec.clone().with_shortcut("Ctrl+O"), spec);
+            assert_eq!(
+                spec.clone().with_chord(Chord::parse("Ctrl+O").unwrap()),
+                spec
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid menu shortcut")]
+    fn with_shortcut_panics_on_an_invalid_spec() {
+        let _ = MenuItemSpec::item("a", "A").with_shortcut("CmdOrCtrl+Nope");
+    }
+
+    fn shorthand(spec: &str) -> Option<String> {
+        accelerator_shorthand(&Chord::parse(spec).unwrap())
+    }
+
+    #[test]
+    fn accelerator_shorthand_serializes_modifiers_in_muda_order() {
+        assert_eq!(
+            shorthand("Shift+Alt+Ctrl+P").as_deref(),
+            Some("CTRL+ALT+SHIFT+p")
+        );
+        let all = Chord::new(
+            Key::Character("k".to_string()),
+            frust_core::Modifiers {
+                shift: true,
+                ctrl: true,
+                alt: true,
+                meta: true,
+            },
+        );
+        assert_eq!(
+            accelerator_shorthand(&all).as_deref(),
+            Some("CTRL+ALT+SHIFT+SUPER+k")
+        );
+        assert_eq!(shorthand("o").as_deref(), Some("o"));
+    }
+
+    #[test]
+    fn accelerator_shorthand_spells_space_plus_and_named_keys() {
+        assert_eq!(shorthand("Ctrl+Space").as_deref(), Some("CTRL+Space"));
+        assert_eq!(shorthand("Ctrl++").as_deref(), Some("CTRL++"));
+        assert_eq!(shorthand("+").as_deref(), Some("+"));
+        assert_eq!(shorthand("Enter").as_deref(), Some("Enter"));
+        assert_eq!(shorthand("Left").as_deref(), Some("ArrowLeft"));
+        assert_eq!(shorthand("Alt+Esc").as_deref(), Some("ALT+Escape"));
+        assert_eq!(shorthand("Del").as_deref(), Some("Delete"));
+        assert_eq!(shorthand("Ctrl+F1").as_deref(), Some("CTRL+F1"));
+        assert_eq!(shorthand("F24").as_deref(), Some("F24"));
+        for name in [
+            "Backspace",
+            "Up",
+            "Right",
+            "Down",
+            "Home",
+            "End",
+            "Tab",
+            "Insert",
+        ] {
+            assert!(shorthand(name).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn accelerator_shorthand_refuses_clipboard_keys() {
+        for name in ["Copy", "Cut", "Paste", "Ctrl+Paste"] {
+            assert_eq!(shorthand(name), None, "{name}");
+        }
+        let long = Chord {
+            key: Key::Character("ab".to_string()),
+            mods: frust_core::Modifiers::default(),
+        };
+        assert_eq!(accelerator_shorthand(&long), None);
+    }
+
+    #[test]
+    fn app_items_lists_nested_items_in_display_order() {
+        let menu = MenuSpec::new()
+            .with_item(MenuItemSpec::submenu(
+                "File",
+                MenuSpec::new()
+                    .with_item(MenuItemSpec::item("a", "A").with_shortcut("Ctrl+A"))
+                    .with_item(MenuItemSpec::separator())
+                    .with_item(MenuItemSpec::submenu(
+                        "Recent",
+                        MenuSpec::new().with_item(MenuItemSpec::item("b", "B").disabled()),
+                    ))
+                    .with_item(MenuItemSpec::role(MenuRole::Quit)),
+            ))
+            .with_item(MenuItemSpec::item("c", "C"));
+        let items = menu.app_items();
+        let ids: Vec<_> = items.iter().map(|i| i.id).collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert_eq!(items[0].label, "A");
+        assert_eq!(items[0].shortcut, Some(&Chord::parse("Ctrl+A").unwrap()));
+        assert!(items[0].enabled && !items[1].enabled);
+        assert_eq!(items[2].shortcut, None);
     }
 
     #[test]

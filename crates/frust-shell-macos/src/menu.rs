@@ -283,7 +283,7 @@ mod platform {
 
     use std::sync::Once;
 
-    use frust_shell_desktop::config::{MenuItemSpec, MenuRole, MenuSpec};
+    use frust_shell_desktop::config::{MenuItemSpec, MenuRole, MenuSpec, accelerator_shorthand};
     use muda::accelerator::Accelerator;
     use muda::{IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 
@@ -402,10 +402,14 @@ mod platform {
             MenuItemSpec::Item {
                 id,
                 label,
-                accelerator,
+                shortcut,
                 enabled,
             } => {
-                let accelerator = accelerator.as_deref().and_then(parse_accelerator);
+                let accelerator = shortcut
+                    .as_ref()
+                    .and_then(accelerator_shorthand)
+                    .as_deref()
+                    .and_then(parse_accelerator);
                 container.append_item(&MenuItem::with_id(
                     id.as_str(),
                     label,
@@ -447,13 +451,9 @@ mod platform {
         }
     }
 
-    /// Parse the cross-platform accelerator shorthand, reporting an
-    /// unparseable one and installing the item without a shortcut rather than
-    /// failing the whole menu.
-    ///
-    /// This is the one place the shorthand is validated (see
-    /// `MenuItemSpec::Item::accelerator`'s docs — the vocabulary crate binds no
-    /// menu library and deliberately does not validate it twice).
+    /// Parse the accelerator shorthand `accelerator_shorthand` produced from an
+    /// item's chord, reporting an unparseable one and installing the item
+    /// without a shortcut rather than failing the whole menu.
     fn parse_accelerator(accelerator: &str) -> Option<Accelerator> {
         match accelerator.parse::<Accelerator>() {
             Ok(parsed) => Some(parsed),
@@ -526,7 +526,7 @@ mod tests {
     #[test]
     fn only_app_items_contribute_an_id_and_submenus_are_walked() {
         let file = MenuSpec::new()
-            .with_item(MenuItemSpec::item("file.open", "Open…").with_accelerator("CmdOrCtrl+O"))
+            .with_item(MenuItemSpec::item("file.open", "Open…").with_shortcut("Mod+O"))
             .with_item(MenuItemSpec::separator())
             .with_item(MenuItemSpec::role(MenuRole::CloseWindow))
             .with_item(MenuItemSpec::submenu(

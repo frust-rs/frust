@@ -2574,7 +2574,7 @@ macro_rules! web_app {
 /// use frust::{Decorations, DesktopConfig, MenuItemSpec, MenuRole, MenuSpec, TitleButtons};
 ///
 /// let file = MenuSpec::new()
-///     .with_item(MenuItemSpec::item("file.open", "Open…").with_accelerator("CmdOrCtrl+O"))
+///     .with_item(MenuItemSpec::item("file.open", "Open…").with_shortcut("Mod+O"))
 ///     .with_item(MenuItemSpec::separator())
 ///     .with_item(MenuItemSpec::role(MenuRole::Quit));
 ///
@@ -3562,8 +3562,7 @@ mod macro_expansion_desktop_config {
                     "File",
                     crate::MenuSpec::new()
                         .with_item(
-                            crate::MenuItemSpec::item("file.open", "Open…")
-                                .with_accelerator("CmdOrCtrl+O"),
+                            crate::MenuItemSpec::item("file.open", "Open…").with_shortcut("Mod+O"),
                         )
                         .with_item(crate::MenuItemSpec::separator())
                         .with_item(crate::MenuItemSpec::role(crate::MenuRole::Quit)),
