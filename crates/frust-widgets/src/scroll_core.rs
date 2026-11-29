@@ -1548,6 +1548,12 @@ pub(crate) fn aligned_item_offset(
     raw.clamp(0.0, max.max(0.0))
 }
 
+/// How far (logical px) an item may sit from its aligned position and still
+/// count as there — half a pixel, below anything a correction jump could
+/// visibly improve. Both the `Nearest` decision ([`nearest_item_alignment`])
+/// and a list's settling item request read it.
+pub(crate) const ITEM_SETTLE_TOLERANCE_PX: f64 = 0.5;
+
 /// What [`ItemAlignment::Nearest`] means for an item spanning
 /// `[start, start + extent)` with the window at `position`: `None` when the
 /// item is already fully inside it (within `tolerance`),

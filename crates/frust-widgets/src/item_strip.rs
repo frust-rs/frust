@@ -10,10 +10,14 @@
 //!
 //! [`ItemStrip::snap`] opts into [`SnapPoints`] physics over one offset per
 //! item (the offset that aligns it, clamped to the range), so a release
-//! settles with an item aligned. With snap on, a strip at rest stays on its
-//! item across a resize or a keyed reorder: the layout jumps back to that
-//! item's new aligned offset. [`ItemStrip::pad_ends`] pads the ends so the
-//! first and last items can reach that alignment too.
+//! settles with an item aligned. With snap on, a strip stays on its item
+//! across a resize or a keyed reorder: the first layout at rest after the
+//! change (one made mid-motion included) jumps back to that item's new
+//! aligned offset. The item is the one an item command named, at the
+//! command's alignment, until the user scrolls or an offset command moves
+//! the strip; otherwise the item whose snap offset is nearest the rest
+//! position, at the snap alignment. [`ItemStrip::pad_ends`] pads the ends so
+//! the first and last items can reach the snap alignment too.
 //!
 //! Like [`PageView`](crate::PageView), an [`ItemStrip`] composes
 //! [`custom_scroll_view`] over one crate-private sliver rather than embedding
@@ -43,9 +47,9 @@ use crate::physics::snap_points::{SnapOffsets, SnapPoints};
 use crate::physics::{ScrollPhysics, default_overscroll_effect, default_physics};
 use crate::scroll::ScrollInfo;
 use crate::scroll_controller::{ItemAlignment, ScrollController};
-use crate::scroll_core::{ScrollSurface, aligned_item_offset};
+use crate::scroll_core::{ITEM_SETTLE_TOLERANCE_PX, ScrollSurface, aligned_item_offset};
 use crate::slivers::adapter::{axis_point, box_geometry, finite_extent, non_negative};
-use crate::viewport::{CustomScrollView, ViewportWidget, custom_scroll_view};
+use crate::viewport::{CustomScrollView, ItemPlacement, ViewportWidget, custom_scroll_view};
 
 /// Where [`ItemStrip::snap`] settles an item in the viewport.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,10 +300,16 @@ pub struct ItemStripWidget {
     offsets: SnapOffsets,
     /// Each item's aligned offset from the last layout (empty without snap).
     item_offsets: Vec<f64>,
-    /// The geometry generation and viewport extent of the last layout.
+    /// The geometry generation and viewport extent the re-anchor last
+    /// reconciled. A change seen while the strip moves stays unreconciled
+    /// until the first layout at rest.
     signature: Option<(u64, f64)>,
-    /// The item whose snap offset was nearest the position at rest.
+    /// The item the strip rests on: the commanded item while `anchor` holds,
+    /// else the item whose snap offset was nearest the position at rest.
     rest_key: Option<ChildKey>,
+    /// The item and alignment the last item command placed the strip at,
+    /// until an offset command or the user moves the strip.
+    anchor: Option<(ChildKey, ItemAlignment)>,
 }
 
 impl ItemStripWidget {
@@ -365,20 +375,56 @@ impl ItemStripWidget {
         self.offsets.set(self.item_offsets.iter().copied());
     }
 
-    /// The rest item's new aligned offset, when the strip should jump back to
-    /// it.
-    fn re_anchor_target(&self) -> Option<f64> {
-        self.snap?;
-        let key = self.rest_key?;
-        let index = self.geometry.borrow().keys.iter().position(|k| *k == key)?;
-        let target = *self.item_offsets.get(index)?;
-        ((target - self.viewport.offset()).abs() > 0.5).then_some(target)
+    /// The geometry generation and viewport extent right now.
+    fn current_signature(&self) -> (u64, f64) {
+        let generation = self.geometry.borrow().generation;
+        (generation, self.viewport.viewport_extent())
     }
 
-    /// At rest, remember the item whose snap offset is nearest the position.
+    /// The rest item's new aligned offset, when the strip should jump back to
+    /// it: at the commanded alignment while an item command's anchor holds,
+    /// else at the snap alignment.
+    fn re_anchor_target(&self) -> Option<f64> {
+        self.snap?;
+        let target = match self.anchor {
+            Some((key, alignment)) => {
+                let (start, extent) = self.geometry.borrow().span_of(key)?;
+                let viewport = self.viewport.viewport_extent();
+                let max = self.viewport.max_offset();
+                aligned_item_offset(start, extent, viewport, max, alignment)
+            }
+            None => {
+                let key = self.rest_key?;
+                let index = self.geometry.borrow().keys.iter().position(|k| *k == key)?;
+                *self.item_offsets.get(index)?
+            }
+        };
+        let off = (target - self.viewport.offset()).abs() > ITEM_SETTLE_TOLERANCE_PX;
+        off.then_some(target)
+    }
+
+    /// Take what the viewport's last drained controller command decided: an
+    /// item command anchors the strip on its item, an offset command frees it.
+    fn take_placement(&mut self) {
+        match self.viewport.take_placement() {
+            Some(ItemPlacement::Item(key, alignment)) => self.anchor = Some((key, alignment)),
+            Some(ItemPlacement::Offset) => self.anchor = None,
+            None => {}
+        }
+    }
+
+    /// At rest, remember the item the strip rests on: the anchored item while
+    /// it is still in the strip, else the item whose snap offset is nearest.
     fn observe_rest(&mut self) {
         if !self.at_rest() {
             return;
+        }
+        if let Some((key, _)) = self.anchor {
+            if self.geometry.borrow().span_of(key).is_some() {
+                self.rest_key = Some(key);
+                return;
+            }
+            self.anchor = None;
         }
         let offset = self.viewport.offset();
         let nearest = self
@@ -451,6 +497,7 @@ impl<State: 'static> View<State> for ItemStrip<State> {
             item_offsets: Vec::new(),
             signature: None,
             rest_key: None,
+            anchor: None,
         };
         widget.attach(self.physics.as_ref(), self.effect);
         widget
@@ -492,36 +539,53 @@ impl Widget for ItemStripWidget {
     }
 
     /// Lay the viewport out, rewrite the snap offsets, and re-anchor a strip
-    /// at rest on its item when the geometry or the viewport extent changed —
-    /// unless a queued controller command is about to decide the position.
+    /// on its item once it is at rest after the geometry or the viewport
+    /// extent changed — a change seen mid-motion waits for the first layout at
+    /// rest — unless a queued controller command decides the position.
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         let pending = self.viewport.core().has_pending_commands();
         let mut size = self.layout_viewport(ctx, bc);
+        self.take_placement();
         self.refresh_offsets();
-        let signature = (
-            self.geometry.borrow().generation,
-            self.viewport.viewport_extent(),
-        );
-        if self.signature != Some(signature)
-            && !pending
-            && self.at_rest()
-            && let Some(target) = self.re_anchor_target()
-        {
-            self.viewport.apply_jump(target);
-            size = self.layout_viewport(ctx, bc);
+        let signature = self.current_signature();
+        let reconcile = !pending && self.at_rest();
+        if self.signature != Some(signature) && (pending || reconcile) {
+            if reconcile && let Some(target) = self.re_anchor_target() {
+                self.viewport.apply_jump(target);
+                size = self.layout_viewport(ctx, bc);
+                self.take_placement();
+            }
+            self.signature = Some(signature);
         }
-        self.signature = Some(signature);
         self.observe_rest();
         size
     }
 
+    /// Paint, and ask for the layout that reconciles a change the strip saw
+    /// while it moved, once the motion has ended.
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         self.viewport.paint(ctx, scene);
+        self.take_placement();
         self.observe_rest();
+        if self.at_rest() && self.signature != Some(self.current_signature()) {
+            ctx.request_layout();
+        }
     }
 
+    /// Route the event; one that scrolls the strip, or stops its motion,
+    /// frees it from the last item command's anchor.
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        let moving = |strip: &Self| {
+            let core = strip.viewport.core();
+            core.settling || core.is_flinging()
+        };
+        let (offset, was_moving) = (self.viewport.offset(), moving(self));
         let result = self.viewport.event(ctx, event);
+        let caught = was_moving && !moving(self);
+        if self.viewport.core().scrolling || self.viewport.offset() != offset || caught {
+            self.anchor = None;
+        }
+        self.take_placement();
         self.observe_rest();
         result
     }
@@ -840,6 +904,8 @@ mod tests {
         pad_ends: bool,
         snap: Option<ItemSnap>,
         order: Rc<RefCell<Vec<usize>>>,
+        /// Each item's main-axis extent, by index; [`WIDTHS`] unless changed.
+        widths: Rc<RefCell<Vec<f64>>>,
         controller: ScrollController,
     }
 
@@ -853,18 +919,20 @@ mod tests {
                 pad_ends: false,
                 snap: Some(ItemSnap::Center),
                 order: Rc::new(RefCell::new((0..WIDTHS.len()).collect())),
+                widths: Rc::new(RefCell::new(WIDTHS.to_vec())),
                 controller: ScrollController::new(),
             }
         }
 
         fn view(&self) -> ItemStrip<()> {
             let axis = self.axis;
+            let widths = self.widths.borrow();
             let items: Vec<_> = self
                 .order
                 .borrow()
                 .iter()
                 .map(|&i| {
-                    let size = axis.size(WIDTHS[i], 10.0);
+                    let size = axis.size(widths[i], 10.0);
                     (i, leaf(size.width, size.height))
                 })
                 .collect();
@@ -1356,6 +1424,73 @@ mod tests {
         let rig = Rig::strip(&setup);
         assert_eq!(rig.offset(), 270.0);
         assert!(near(rig.centre(3), VIEWPORT / 2.0));
+    }
+
+    #[test]
+    fn a_resize_during_a_fling_still_ends_on_a_snap_offset() {
+        let setup = Setup::new();
+        let mut rig = Rig::strip(&setup);
+        rig.fling(250.0, 60.0, 8.0);
+        rig.frame(16.0);
+        rig.frame(16.0);
+        assert!(
+            rig.widget().viewport.is_flinging(),
+            "the fling is in flight"
+        );
+        let before = rig.widget().snap_offsets();
+        // Item 0 grows: every later item's snap offset moves on by 40 px.
+        setup.widths.borrow_mut()[0] = 100.0;
+        rig.frame(16.0);
+        assert!(
+            rig.widget().viewport.is_flinging(),
+            "the change landed mid-flight"
+        );
+        let after = rig.widget().snap_offsets();
+        assert_ne!(before, after);
+        rig.settle();
+        let rest = rig.offset();
+        assert!(
+            after.iter().any(|&o| near(o, rest)),
+            "rested at {rest}, current offsets {after:?}"
+        );
+    }
+
+    #[test]
+    fn an_item_command_with_another_alignment_keeps_its_item_across_a_resize() {
+        let setup = Setup::new();
+        let mut rig = Rig::strip(&setup);
+        // Item 2 at the start, 220: item 3's centre offset, 270, is nearer.
+        setup
+            .controller
+            .scroll_to_item(key(2), ItemAlignment::Start, false);
+        rig.frame(16.0);
+        assert_eq!(rig.offset(), 220.0);
+        rig.settle();
+        assert_eq!(rig.offset(), 220.0, "nothing re-settles it");
+        assert_eq!(rig.widget().rest_key, Some(key(2)));
+        let lead = |rig: &Rig<ItemStrip<()>>| {
+            let (start, _) = rig.widget().item_span(key(2)).expect("item 2");
+            start - rig.offset()
+        };
+        rig.viewport = 200.0;
+        rig.frame(16.0);
+        assert!(
+            near(lead(&rig), 0.0),
+            "viewport resize: lead {}",
+            lead(&rig)
+        );
+        setup.widths.borrow_mut()[0] = 100.0;
+        rig.frame(16.0);
+        assert_eq!(rig.offset(), 260.0);
+        assert!(near(lead(&rig), 0.0), "item resize: lead {}", lead(&rig));
+        assert_eq!(rig.widget().rest_key, Some(key(2)));
+        // Once the user scrolls the strip, a release snaps it again.
+        rig.fling(150.0, 30.0, 2000.0);
+        rig.settle();
+        let rest = rig.offset();
+        let offsets = rig.widget().snap_offsets();
+        assert!(offsets.iter().any(|&o| near(o, rest)), "rested at {rest}");
+        assert_ne!(rig.widget().rest_key, Some(key(2)));
     }
 
     #[test]

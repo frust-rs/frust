@@ -438,9 +438,10 @@ impl ScrollController {
     ///   stops where it stands and an earlier request stops correcting, while a
     ///   user's own fling, settle or drag is left alone. `Nearest` on a row
     ///   already fully visible behaves the same way.
-    /// - **Keyed lists only.** Only a keyed [`ListView`](crate::ListView) or
-    ///   an [`ItemStrip`](crate::ItemStrip) honours this request. A surface that resolves no keys ignores it with
-    ///   a debug-build log, as a [`ScrollView`](crate::ScrollView) or a
+    /// - **Keyed surfaces only.** Only a keyed [`ListView`](crate::ListView)
+    ///   or an [`ItemStrip`](crate::ItemStrip) honours this request. A surface
+    ///   that resolves no keys ignores it with a debug-build log, as a
+    ///   [`ScrollView`](crate::ScrollView) or a
     ///   [`CustomScrollView`](crate::CustomScrollView) holding this handle
     ///   does; offset commands around it keep their order. To bring a sliver
     ///   grid cell into view, compute its offset with
@@ -733,7 +734,7 @@ impl ScrollBinding {
 fn ignored_item_message(item: &ScrollToItem) -> String {
     format!(
         "scroll_to_item({:?}, {:?}) ignored: the attached scroll surface resolves no item \
-         keys (only a keyed ListView does)",
+         keys (only a keyed ListView or an ItemStrip does)",
         item.key, item.alignment
     )
 }
@@ -827,6 +828,10 @@ mod tests {
         assert!(
             !message.contains("is a ScrollView"),
             "the message names no concrete surface: {message}"
+        );
+        assert!(
+            message.contains("ItemStrip"),
+            "the message names every keyed surface: {message}"
         );
     }
 

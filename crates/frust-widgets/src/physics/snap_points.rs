@@ -2,6 +2,16 @@
 //! list of scroll offsets: the sibling of [`PageSnap`](super::page_snap::PageSnap)
 //! for items of unequal extent.
 //!
+//! **Direction rule:** a fling never settles behind its release in the fling
+//! direction. It lands on the offset nearest where the parent's fling would
+//! rest when that offset is ahead, else on the next offset ahead; with no
+//! offset ahead it is handed to the parent physics and rests where the parent
+//! would, within range. A release with no fling direction takes the nearest
+//! offset, except past the last offset (or before the first) and inside the
+//! range, where it stays put — so the tail of an item longer than the
+//! viewport can rest in view. The exact thresholds are on
+//! [`SnapPoints::create_ballistic_simulation`].
+//!
 //! The offsets live in a cloneable [`SnapOffsets`] handle, so a widget or an
 //! app rewrites them after layout and the next release reads the new list.
 //! Like `PageSnap`, it overrides only [`ScrollPhysics::create_ballistic_simulation`]
@@ -129,10 +139,24 @@ impl ScrollPhysics for SnapPoints {
         Some(self.parent.as_ref())
     }
 
-    /// A spring from the release onto the chosen offset. An out-of-range
-    /// release, an empty list or an unusable range is the parent's; any other
-    /// in-range release is owned (never `None`), so a surface never falls
-    /// through to its legacy fling and rests between offsets.
+    /// A spring from the release onto the chosen offset, or the parent's
+    /// motion where no offset may be chosen. An out-of-range release, an
+    /// empty list or an unusable range is the parent's outright. Otherwise,
+    /// over the list clamped to the range, with `d` the distance tolerance:
+    ///
+    /// - **A slow release** (speed at most the velocity tolerance) springs to
+    ///   the nearest offset — unless it lies more than `d` past the last
+    ///   offset or before the first, where it stays put (the parent's motion).
+    /// - **A fling** springs to the offset nearest the parent's projected
+    ///   rest when that offset lies more than `d` ahead of the release in the
+    ///   fling direction, else to the first offset that does. When no offset
+    ///   lies ahead it is the parent's motion, so it never settles behind its
+    ///   release.
+    ///
+    /// Every in-range release is owned (never `None`): where the parent's
+    /// motion is taken and the parent builds nothing, a simulation already at
+    /// rest on the release is returned, so a surface never falls through to
+    /// its legacy fling.
     fn create_ballistic_simulation(
         &self,
         metrics: &ScrollMetrics,
@@ -146,46 +170,42 @@ impl ScrollPhysics for SnapPoints {
             return parent();
         }
         let candidates = self.offsets.clamped(min, max);
+        let list = candidates.get();
+        let (Some(&first), Some(&last)) = (list.first(), list.last()) else {
+            return parent();
+        };
         let pixels = metrics.pixels;
         let tol = self.tolerance_for(metrics);
         let target = if velocity.abs() <= tol.velocity {
-            candidates.nearest(pixels)
+            let outside = pixels > last + tol.distance || pixels < first - tol.distance;
+            (!outside).then(|| candidates.nearest(pixels)).flatten()
         } else {
-            let list = candidates.get();
             let nearest = candidates.nearest(self.projected_rest(metrics, velocity));
-            // A fling never settles behind where it was released.
             if velocity > 0.0 {
                 let ahead = pixels + tol.distance;
-                nearest.and_then(|t| {
-                    if t > ahead {
-                        Some(t)
-                    } else {
-                        let next = list.iter().copied().find(|&o| o > ahead);
-                        next.or(list.last().copied())
-                    }
-                })
+                nearest
+                    .filter(|&t| t > ahead)
+                    .or_else(|| list.iter().copied().find(|&o| o > ahead))
             } else {
                 let ahead = pixels - tol.distance;
-                nearest.and_then(|t| {
-                    if t < ahead {
-                        Some(t)
-                    } else {
-                        let behind = list.iter().rev().copied().find(|&o| o < ahead);
-                        behind.or(list.first().copied())
-                    }
-                })
+                nearest
+                    .filter(|&t| t < ahead)
+                    .or_else(|| list.iter().rev().copied().find(|&o| o < ahead))
             }
         };
-        let Some(target) = target else {
-            return parent();
+        let spring = |target: f64, velocity: f64| -> Box<dyn Simulation> {
+            Box::new(ScrollSpringSimulation::new(
+                self.spring(),
+                pixels,
+                target,
+                velocity,
+                tol,
+            ))
         };
-        Some(Box::new(ScrollSpringSimulation::new(
-            self.spring(),
-            pixels,
-            target,
-            velocity,
-            tol,
-        )))
+        match target {
+            Some(target) => Some(spring(target, velocity)),
+            None => parent().or_else(|| Some(spring(pixels, 0.0))),
+        }
     }
 }
 
@@ -292,6 +312,99 @@ mod tests {
             assert_eq!(settle(&p, 1000.0, 2000.0), Some(1000.0));
             assert_eq!(settle(&p, 0.0, -2000.0), Some(0.0));
         }
+    }
+
+    /// Metrics over `[0, max]` in the 300 px window.
+    fn metrics_to(pixels: f64, max: f64) -> ScrollMetrics {
+        ScrollMetrics {
+            max_scroll_extent: max,
+            ..metrics(pixels)
+        }
+    }
+
+    /// [`settle`] over `[0, max]`.
+    fn settle_to(physics: &SnapPoints, pixels: f64, max: f64, velocity: f64) -> Option<f64> {
+        let sim = physics.create_ballistic_simulation(&metrics_to(pixels, max), velocity)?;
+        Some(sim.x(100.0))
+    }
+
+    /// Where `parent` alone rests a release over `[0, max]`: the release
+    /// position when it builds nothing.
+    fn parent_rest(parent: &dyn ScrollPhysics, pixels: f64, max: f64, velocity: f64) -> f64 {
+        parent
+            .create_ballistic_simulation(&metrics_to(pixels, max), velocity)
+            .map_or(pixels, |sim| sim.x(100.0))
+    }
+
+    #[test]
+    fn a_forward_fling_with_no_snap_point_ahead_does_not_reverse() {
+        // Start snap, no end padding, one 400 px item in the 300 px window:
+        // the range is [0, 100] and the only snap offset is 0.
+        let parents: [Rc<dyn ScrollPhysics>; 2] =
+            [Rc::new(Bouncing::new()), Rc::new(Clamping::new())];
+        for parent in parents {
+            let p = SnapPoints::new(handle(&[0.0])).chain_shared(Rc::clone(&parent));
+            let weak = velocity_tolerance(&p) * 1.5;
+            for v in [weak, 400.0, 1500.0, 6000.0] {
+                let x = settle_to(&p, 50.0, 100.0, v).expect("an in-range release is owned");
+                assert!(x >= 50.0, "v {v}: released at 50, pulled back to {x}");
+                let rest = parent_rest(parent.as_ref(), 50.0, 100.0, v);
+                assert!(
+                    (x - rest).abs() < 1e-6,
+                    "v {v}: rests at {x}, parent at {rest}"
+                );
+            }
+            // A fling released past the last of several offsets is the same.
+            let p = SnapPoints::new(handle(&OFFSETS[..4])).chain_shared(Rc::clone(&parent));
+            let x = settle(&p, 300.0, 900.0).expect("owned");
+            assert!(x >= 300.0, "released at 300, pulled back to {x}");
+        }
+    }
+
+    #[test]
+    fn a_backward_fling_with_no_snap_point_behind_does_not_reverse() {
+        // End snap over the same one 400 px item: the only offset is 100.
+        let parents: [Rc<dyn ScrollPhysics>; 2] =
+            [Rc::new(Bouncing::new()), Rc::new(Clamping::new())];
+        for parent in parents {
+            let p = SnapPoints::new(handle(&[100.0])).chain_shared(Rc::clone(&parent));
+            let weak = velocity_tolerance(&p) * 1.5;
+            for v in [-weak, -400.0, -1500.0, -6000.0] {
+                let x = settle_to(&p, 50.0, 100.0, v).expect("an in-range release is owned");
+                assert!(x <= 50.0, "v {v}: released at 50, pushed on to {x}");
+                let rest = parent_rest(parent.as_ref(), 50.0, 100.0, v);
+                assert!(
+                    (x - rest).abs() < 1e-6,
+                    "v {v}: rests at {x}, parent at {rest}"
+                );
+            }
+            let p = SnapPoints::new(handle(&OFFSETS[2..])).chain_shared(Rc::clone(&parent));
+            let x = settle(&p, 150.0, -900.0).expect("owned");
+            assert!(x <= 150.0, "released at 150, pushed on to {x}");
+        }
+    }
+
+    #[test]
+    fn a_slow_release_past_the_last_snap_point_stays_put() {
+        let p = SnapPoints::new(handle(&[0.0])).chain(Bouncing::new());
+        let slow = velocity_tolerance(&p) * 0.5;
+        for v in [0.0, slow, -slow] {
+            // The tail of the 400 px item rests in view.
+            assert_eq!(settle_to(&p, 80.0, 100.0, v), Some(80.0), "v {v}");
+            assert_eq!(settle_to(&p, 100.0, 100.0, v), Some(100.0), "v {v}");
+        }
+        let sim = p
+            .create_ballistic_simulation(&metrics_to(80.0, 100.0), 0.0)
+            .expect("an in-range release is owned");
+        assert!(sim.is_done(0.0));
+        // Before the first offset is the mirror case.
+        let p = SnapPoints::new(handle(&[100.0])).chain(Bouncing::new());
+        assert_eq!(settle_to(&p, 20.0, 100.0, 0.0), Some(20.0));
+        // Between the first and last offsets a slow release still snaps.
+        let p = SnapPoints::new(handle(&[0.0, 60.0])).chain(Bouncing::new());
+        assert_eq!(settle_to(&p, 20.0, 100.0, 0.0), Some(0.0));
+        assert_eq!(settle_to(&p, 40.0, 100.0, 0.0), Some(60.0));
+        assert_eq!(settle_to(&p, 90.0, 100.0, 0.0), Some(90.0));
     }
 
     #[test]
