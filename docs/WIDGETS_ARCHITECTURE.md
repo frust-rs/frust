@@ -20,7 +20,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for how WIDGETS relates to the other unit
 | `frust-widgets` (baseline) | Baseline layout containers and interactive leaf widgets (text, forms, gestures — every details struct carries `modifiers`, the chord held at the event behind that callback, sampled per event so a mid-drag change shows on the next update — incl. vertical/horizontal/pan drag callbacks (18 px axis slop, 36 px pan, first to cross wins; release velocity on the raw input clock; a same-axis scroll view takes the drag first; `drag_start_behavior` picks the start point; `cancel` runs on the next state-bearing pass), `on_double_tap` (300 ms window; `on_tap` waits for it) and `on_tap_down`/`on_tap_up`/`on_tap_cancel` press state (exactly one up or cancel per down; a second contact cancels when a pinch/pan-zoom sits below), `on_long_press_move_update`/`on_long_press_end`/`on_long_press_cancel` for a fired long press (a scroll veto, see *Long-press Follow-ups*), scrolling, `wrap()` (children flow along a main axis and break into runs, Flutter's `Wrap`), a virtualized `ListView`, a four-slot `Scaffold`, `IndexedStack`, `container`/`colored_box` (each corner radius clamps to half the shorter side: infinity is a capsule, NaN or negative is square, and `TextureView` clamps alike), `divider`, `icon_button`), plus the `shortcuts` chord-binding wrapper (press bindings, the `on_hold`/`global_hold`/`bind_hold` family reporting `true` when the chord goes down and `false` once on its release or a held-key cancel, and `on_menu`, the handler of a desktop menu item by id) and the baseline Tab stops (`Button`, `Checkbox`, `Radio` and `Slider` publish their focused semantics node) — see WIDGETS_CODE_STANDARDS.md's Keyboard Focus and Shortcuts |
 | `frust-widgets::clip` | `clip(child)` (`.radius(..)`) clips the child's overflow to the view's own bounds; a rounded clip takes the largest resolved corner for all four; layout, events and semantics pass through, except that a press outside the bounds never reaches the child (a held capture keeps its events) |
 | `frust-widgets::keep_focus` | `keep_focus(child)` (`KeepFocusView`): a press inside it keeps the live focus session, so a focused field keeps its caret and keyboard while the child still handles the press (`EventCtx::keep_focus`; see CORE_ARCHITECTURE.md's Focus/IME Lifecycle). It is not `overlay_portal(..).preserve_focus(..)`, which decides whether a floated surface's own presses move focus |
-| `frust-widgets::canvas` | `CanvasView`/`CanvasWidget` — declarative custom painting over `PaintScene`, local-space, no semantics node; `semantics(child)` (`label`/`value`/`hint`/`role`/`heading`/`merged`/`tappable`/`image`/`button`/`hidden`) and `semantics_label(text)` are the semantics-only counterpart, no painting |
+| `frust-widgets::canvas` | `CanvasView`/`CanvasWidget` — declarative custom painting over `PaintScene`, local-space, publishing accessibility nodes only through the opt-in `.semantics`/`.on_semantics_action` pair (`CanvasSemantics`, see *Data Flow*); `semantics(child)` (`label`/`value`/`hint`/`role`/`heading`/`merged`/`tappable`/`image`/`button`/`hidden`/`disabled`, and the adjustable `on_increment`/`on_decrement`/`on_set_value`/`numeric_value`/`step`/`slider`) and `semantics_label(text)` are the semantics-only counterpart, no painting |
 | `frust-widgets::repaint_boundary` | `repaint_boundary(child)` (`.alpha(f32)`) and the shared `RetainedBoundary`: per frame `DrawRetained` when the subtree is clean, its transform's linear part unchanged, nothing inside published a paint and the ledger holds (key, extent, scale from `PaintScene::current_transform()`) and covers the serial it recorded under (runs of consecutive recordings at one origin, size and linear part; the first draw confirms; it must have recorded on the immediately previous paint; serial 0 = bare ctx skips the check); else `PushRetained`+body+`PopRetained` when recording is allowed and the body is visible, else direct paint (kill switch `FRUST_NO_RETAINED_LAYERS` → plain bodies). `motion::AnimatedOpacity::cached(bool)` opts an opacity animation in (`AnimatedScale` unchanged) |
 | `frust-widgets::glass_surface` | `glass_surface(child)` (`.tier(GlassTier)`, `.corner_radius`, `.material`) paints one `GlassScale` tier behind its child: shadow (clipped outside the surface), rounded clip, `backdrop_blur` + fills, child, hairline; an explicit material beats the theme tier, and with neither it paints an opaque fill. Each surface spends one of the per-frame backdrops (RENDER unit); blur intent is sigma in logical px; the corner radius clamps like `ShapeScale::resolve` (infinite is a capsule, NaN or negative square), and under a transform the sigma follows its mean scale while the lens samples the rotated rectangle's device bounding box |
 | `frust-widgets::pinch` | `PinchRecognizer` (a pure two-contact state machine) and `pinch_detector`, the wrapper feeding it from a gesture's contacts |
@@ -67,10 +67,9 @@ re-export: the seam any third-party design system builds against (see *External 
   `Text`/`TextInput` scale at layout through `frust_theme::scale_style` (body-role clamp); explicit sizes never scale, and catalogs
   pass explicit sizes from the already-scaled `TypeScale`. A theme read from context may go back to `set_app_theme` without
   compounding (`Theme::authored_type_scale`).
-- Introspection flow: a container implements `Widget::visit_children` (CORE unit) via the authoring toolkit's `VisitPods`
-  trait and `visit_children!` macro (one line naming its `ChildPod` fields; a hand-rolled child list implements `VisitPods` by
-  hand) so `RenderRoot::inspect()` can enumerate its children. The baseline set and all five plugins use it; see
-  WIDGETS_CODE_STANDARDS.md.
+- Introspection flow: a container implements `Widget::visit_children` (CORE unit) via the toolkit's `VisitPods` trait and
+  `visit_children!` macro (one line naming its `ChildPod` fields; a hand-rolled list implements `VisitPods`) so
+  `RenderRoot::inspect()` can enumerate its children; the baseline set and all five plugins use it (WIDGETS_CODE_STANDARDS.md).
 - Design-system layering: the five design-system plugins (PLUGINS unit) assemble their own `Theme` via `ThemeBuilder`'s
   editors over `frust-theme`'s neutral floor; `frust-cupertino` owns its "Liquid Glass" `GlassScale` recipe, degrading to the
   neutral `GlassScale::opaque_material()` where unsupported.
@@ -91,15 +90,13 @@ re-export: the seam any third-party design system builds against (see *External 
     page. Fractional slides sit up to half a pixel off; a boundary cannot see a clip above it, so it may record a body the engine
     then refuses to retain.
   - **Navigator observation seams:** `NavigatorController::transition()` publishes a `Copy` `TransitionState` (active,
-    progress, direction, depth pair, generation) on an `Rc<Cell<_>>` for chrome outside the subtree: reads during paint from a
-    widget painted *after* the navigator are frame-exact, reads during `Component::build` one frame stale.
-    `PushOptions::on_visibility` and `PageVisibility` (Current/Visible/Covered) observe page visibility; the opt-in
-    `cull_covered_builds` (default false) skips rebuilds for covered pages, but `on_cleanup` does **not** fire under a covering
-    push.
-  - **Pop-result delivery:** `push_for_result`'s `on_result` needs `&mut State`, which the state-free view diff lacks, so a
-    pop queues it and raises CORE's pending-result-flush flag, drained by the rebuild's `Housekeeping` broadcast (see
-    CORE_ARCHITECTURE.md): an eager pop delivers in that rebuild, an edge-swipe pop on its settle frame. `pop_with_result` is
-    single-shot per page: an immediate repeat for the same top page before the first applies is dropped, its result discarded.
+    progress, direction, depth pair, generation) on an `Rc<Cell<_>>` for chrome outside the subtree: frame-exact read in the paint
+    of a widget painted *after* the navigator, one frame stale in `Component::build`. `PushOptions::on_visibility` and
+    `PageVisibility` (Current/Visible/Covered) observe page visibility; the opt-in `cull_covered_builds` (default false) skips
+    covered pages' rebuilds, but `on_cleanup` does **not** fire under a covering push.
+  - **Pop-result delivery:** `push_for_result`'s `on_result` needs `&mut State`, so a pop queues it behind CORE's
+    pending-result-flush flag, drained by the rebuild's `Housekeeping` broadcast: an eager pop delivers in that rebuild, an
+    edge-swipe pop on its settle frame. `pop_with_result` is single-shot per page; a repeat before the first applies is dropped.
   - **RouteNavigator:** an `Arc<Mutex<Vec<NavRequest>>>` handle with no closures or reactive types (`Send + Sync`, any thread); its requests wake the shell and apply in the next rebuild.
   - **Route params:** Query parameters merge **under** path captures (a capture wins); `path_for_name` round-trips unused params as query.
   - **Route-state observable (R-B1):** `NavigatorController::route_stack()`/`route_generation()` publish a `RouteStack` (route
@@ -119,37 +116,33 @@ re-export: the seam any third-party design system builds against (see *External 
     facade from `cfg!(target_os = "ios")`) > preset default (on for `PageTransition::IosPush`). Under `reduce_motion` an armed
     swipe collapses to `ReducedCrossfade` on its first paint. **R-B3-inner:** a left-edge `Down` does not capture, so a nested
     navigator underneath can arm too; the outer only defers at the `Move` steal, after reading back the inner's claim.
-  - **overlay_host() constructor:** A `NavigatorView` with pop_swipe disabled and no-op transition (not a new widget). Back-button
-    interest is arbitrated by **rank taken from the wiring entry point**, never from when or how often a controller wires: an
-    overlay host outranks a plain navigator, and among navigator peers the order is **innermost-first** (most-recently-wired wins),
-    mirroring Android's `OnBackPressedDispatcher`. A host with no overlays reports no interest. Registrants are released by mount
-    liveness (`NavigatorController::is_mounted()`), not a wire-count heuristic.
+  - **overlay_host() constructor:** a `NavigatorView` with pop_swipe disabled and a no-op transition. Back interest is ranked by
+    **the wiring entry point**, never by when or how often a controller wires: an overlay host outranks a plain navigator, and
+    navigator peers go **innermost-first** (most-recently-wired wins), like Android's `OnBackPressedDispatcher`. A host with no
+    overlays reports no interest; registrants are released by mount liveness (`NavigatorController::is_mounted()`).
   - **Fallback rank:** a `BackFallback` (an app rule, e.g. back at a tab root returns home) ranks after every navigator and claims
     only when none does; it is live while a `frust::back_fallback(&handle, child)` wrapper is mounted (plus a first-wire grace),
     even in a hidden branch, so gate its interest.
   - **Back reach follows input routing (R23):** ranking decides who wins *among* claimants; a reach check decides who may claim. A
     navigator whose hosting page is not in its host's `input_routed_pages()` reports `back_interest() == false`, so a press never
-    pops an off-screen nested stack. Reach is input routing, not painting: a page under a *transparent* overlay is still
-    `PageVisibility::Visible` but claims no back. `IndexedStack` is the second reach installer; a top-level navigator is always
-    reachable.
+    pops an off-screen nested stack; a page under a *transparent* overlay is `PageVisibility::Visible` yet claims no back.
+    `IndexedStack` is the second reach installer; a top-level navigator is always reachable.
   - **Controller binding is structural:** a `NavigatorView`'s published cells (depth, back interest, transition, mount count) bind
     to the `NavigatorController` it was last built against; a swap is detected by identity and re-bound in the same rebuild pass, so
     ops and published state never target different controllers and the old one reports unmounted.
   - **NavigatorWidget semantics (R23):** `Widget::semantics` forwards via `ChildPod::semantics_child` to exactly the pages
     input routing can reach (covered pages and pages under modals omitted), CODE_STANDARDS.md's input-parity invariant; back
     arbitration's reach check reads the same `input_routed_pages()` set, the one reach definition for input, semantics and back.
-- IndexedStack flow: `IndexedStack(index, children)` builds and rebuilds every child (each keeps its state, e.g. a tab's
-  navigator stack) but paints, routes input to and exposes semantics for the selected one only; broadcasts reach all. Hidden tabs
-  are skipped by the per-pod layout rule and reuse their cached layout when revealed unchanged. Deselecting cancels the child's
-  capture and focus and hides its IME.
+- IndexedStack flow: `IndexedStack(index, children)` builds every child (each keeps its state, e.g. a tab's navigator stack)
+  but paints, routes input to and exposes semantics for the selected one only; broadcasts reach all. Hidden tabs keep their cached
+  layout through the per-pod skip rule; deselecting cancels the child's capture and focus and hides its IME.
 - Safe-area flow: `safe_area(child)` pads by the resolved `WindowInsets` on its enabled edges, then **removes** what it consumed
-  from its subtree via `WindowInsets::consuming` (installed through `LayoutCtx::with_window_insets`/`PaintCtx::with_window_insets`),
-  so a self-insetting descendant or nested `safe_area` does not inset the same edge twice. `.minimum` is extra padding, never
-  consumed; `view_insets` (the IME) flows through unchanged unless `.keyboard(true)` (default off) lifts the bottom edge to
+  from its subtree via `WindowInsets::consuming` (installed through `LayoutCtx`/`PaintCtx::with_window_insets`), so a
+  self-insetting descendant or nested `safe_area` does not inset the same edge twice. `.minimum` is extra padding, never consumed;
+  `view_insets` (the IME) flows through unchanged unless `.keyboard(true)` (default off) lifts the bottom edge to
   `max(view_padding.bottom, view_insets.bottom)` and consumes both. A pod floated through the overlay portal carries its owner's
-  consumed `WindowInsets` in its `OverlayEntry`, so paint-time reads agree with layout-time ones; hit testing is unaffected.
-  `WindowInsets` also carries `corner_insets: CornerInsets` (four physical corners, each the window control's protrusion beyond
-  the safe area in logical px); `safe_area` neither pads by nor removes them and `padding()` ignores them.
+  consumed insets in its `OverlayEntry`, so paint-time reads agree with layout-time ones; `corner_insets` (each window control's
+  protrusion beyond the safe area, logical px) are ignored by `safe_area` and `padding()`.
 - Scaffold flow: `scaffold(body)` assembles the four fixed chrome slots (`app_bar`/`body`/`bottom_bar`/`fab`), theme-agnostic (a
   design system's bars plug into the slots from app code). **R-B4-inset:** the Scaffold itself consumes no window inset;
   `app_bar` and `bottom_bar` self-size for the top/bottom inset by reading `ctx.window_insets()` in their own `layout` (Material's
@@ -190,7 +183,15 @@ re-export: the seam any third-party design system builds against (see *External 
   origin and clips to its bounds first, so painting happens entirely in local space. `.size(Size)`/`.expand()` (default)
   pick the sizing policy; `.on_hit(Fn(Point, Size) -> bool)` narrows hit-testing and gates `.on_tap`/`.on_pointer`;
   `.repaint_key(impl Hash)` requests a repaint when an external fingerprint changes, since the paint closure itself is
-  not comparable across a rebuild.
+  not comparable across a rebuild; it also republishes `.semantics(|nodes, size| ..)`, whose `CanvasSemantics::node(role, rect,
+  build)` declares local-space leaves clipped to the canvas. `.on_semantics_action(|state, index, action| -> bool)` answers a
+  routed action by declaration index; an empty or outside rect publishes nothing but still uses up its index.
+- Adjustable flow: an unroled `semantics(child)` with a step or set-value callback is a `Role::Slider` whose actions reach the
+  wrapper itself, not as a tap; `on_set_value` gets a finite number clamped into a published `numeric_value` range (passed through
+  with none or a NaN bound), and a disabled wrapper advertises nothing. The baseline `Slider` (`label`, `value_text`, `step`) and
+  the shadcn slider, beUI range slider and Material slider, range slider and time-picker dial answer what they advertise, each
+  stepping from the last value it reported since the last rebuild, so actions a shell drains in one batch all count; the Material
+  range slider publishes a `Role::Group` over a start and an end `Role::Slider`. A faded-out `AnimatedOpacity` child still answers.
 - Pinch flow: `PinchRecognizer::handle(PointerId, &PointerEvent, time_ms) -> Option<ScaleEvent>` reduces a gesture's first two
   contacts (in `Down` order) to the desktop `ScaleEvent`/`ScalePhase` stream. `pinch_detector(child)` captures the pointer and
   calls `EventCtx::capture_contacts()` on the first primary `Down`, forwards the first contact to the child unchanged, and steals
@@ -334,11 +335,10 @@ since only a shell may read the host clipboard. Its labels are English-only on p
 view through `set_selection_toolbar_builder` (or the cooperative set-if-unset install), where localisation belongs.
 
 The same verbs are published on the field's **own** semantics node as accesskit custom actions, under the predicates the bar is built from
-rather than on whether the bar is up — the floated pod contributes no semantics, so a screen-reader user can reach nothing on the bar
-itself. **Those actions are advertised but not invocable today:** the shell-to-core accessibility seam carries `(node_id, action)` and drops
-the `ActionRequest::data` a custom-action id rides in, so nothing delivers them; the field's half is complete once one arrives as an
-`EditCommand`. The selection range is not published either — accesskit models one as positions into `Role::TextRun` nodes, and this field
-contributes a single leaf carrying its text as a plain value.
+rather than on whether the bar is up, since the floated pod contributes no semantics. **They are advertised but not invocable:** the root
+routes a custom action and its id to the field as `InputEvent::Semantics`, which the field does not answer, though every verb lands once it
+arrives as an `EditCommand`. The selection range is not published either — accesskit models one as positions into `Role::TextRun` nodes,
+and this field contributes a single leaf carrying its text as a plain value.
 
 ### Rich Text: Spans, Links and Selection
 `SpanView::background`/`themed_background` fill a padded rounded rect per line fragment (paint-only, layout unchanged; an explicit

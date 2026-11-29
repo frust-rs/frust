@@ -21,7 +21,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for how CORE relates to the other units.
 | `frust-core::retained` | `RetainedLedger`/`RetainedEntry` (`from_entries`, keyed by `RetainedKey`) — the renderer's resident-key ledger (each retained page's key, extent and scale as rasterized), published by the shell after submit and threaded into every paint through `PaintCtx::with_retained_ledger`; empty until a shell publishes |
 | `frust-core::hotpatch` (feature `hotpatch`) | The hot-patch seam. `build_erased::<C>` routes `Component::build` through the jump table and erases the view **inside** the hot function (L1: the return type crossing the patch boundary is the fixed `Result<AnyView<State>, LayoutMismatch>`; the call carries the `// erasure: keep hot-patch boundary type must be layout-fixed` tripwire marker). `init` never goes through it and never re-runs on a patch. A `SeamWitness` (size/align of `C::State` and `C`) is written by the image that creates the state and checked before any `C`-generic code touches it; on a difference the toucher calls `report_layout_mismatch` and backs off — `rebuild` is skipped, `teardown` does not proceed, and `Drop` disposes the owner but leaks the state box (`mem::forget`) because `ComponentWidget` stores it as `Option<Box<State>>`, keeping `frust-core` `unsafe`-free. This witness (L2) covers only components hosted in their own `Box<dyn Widget>` (including a typed child pod); inline hosts (`Either`/`EitherOfN`, an app `View` whose `Element` embeds a child element) are covered by the host's layout gate (L3) alone, and soundness rests on L1 plus L3, with L2 a backstop. `set_patch_listener(Arc<dyn Fn() + Send + Sync>)` registers a callback (appended, not replaced) that runs on the thread that applied the patch and must only signal; each shell supplies one, see [SHELLS_ARCHITECTURE.md](SHELLS_ARCHITECTURE.md). `set_anchor` registers the app's `__frust_hotpatch_anchor` (defined by `frust::app!` in debug builds, registered through a `#[doc(hidden)]` facade fn that is a no-op without the feature) |
 | `frust-core::sliver` | The sliver layout protocol, opt-in beside `Widget::layout` and never inside it: `SliverConstraints` in, `SliverGeometry` out (Flutter's `RenderSliver`), `ScrollAxis`/`GrowthDirection` (Forward only)/`ScrollDirection`, and the `SliverWidget` trait; consumed by WIDGETS' sliver viewport |
-| `frust-core::event` / `animation` / `semantics` | Input/gesture routing, animation curve vocabulary, window insets (incl. window-control corners), and pull-based accesskit semantics (`RenderRoot::focus_info` -> `FocusInfo`, `SemanticsCtx::has_focus`: baseline Button, Checkbox, Radio and Slider publish their focused node). `event/` splits into `pointer`, `key`, `ime`, `input`, `flags`, `pass`, `contact` and `ctx` |
+| `frust-core::event` / `animation` / `semantics` | Input/gesture routing, animation curve vocabulary, window insets (incl. window-control corners), and pull-based accesskit semantics (`RenderRoot::focus_info` -> `FocusInfo`, `SemanticsCtx::has_focus`: baseline Button, Checkbox, Radio and Slider publish their focused node; `SemanticsAction`, a platform action routed to the widget that published its target — see Data Flow's Accessibility actions). `event/` splits into `pointer`, `key`, `ime`, `input`, `flags`, `pass`, `contact` and `ctx` |
 | `frust-core::shortcuts` | `Chord` (spec parsing and display), `ShortcutDecl`/`ShortcutId`/`ShortcutScope`/`ShortcutHint`, the app menu vocabulary (`MenuCommand`/`MenuTrigger`), the per-paint table of shortcut and menu-handler declarations the root matches declined keys and menu activations against, and the ambient `shortcut_hints()` reader — see Keyboard Shortcuts and Traversal |
 | `frust-scene::scene` / `builder` | `Scene`/`SceneBuilder`/`Command` — the renderer-agnostic vector display list consumed by `frust-render`. `Command::SceneTexture { id, dest, transform }` draws a caller-owned GPU texture scaled to fill `dest`; `id` is opaque scene-layer data (the same precedent `ShaderProgram`'s own id sets) only the render backend resolves — an unregistered id draws nothing. `Command::ShaderQuad`'s fragment-shader output is treated as premultiplied alpha and rendered by the engine into such a texture ahead of the scene pass |
 | `frust-scene::glyph` / `shader` | Carries shaped text and opaque WGSL shader handles from `frust-text` through the `Scene` |
@@ -162,23 +162,26 @@ index; CORE itself never depends on either.
   three routing classes: hit-tested (pointer/scroll), focus-routed (`Key`/`KeyUp`/`Ime`/`EditCommand`, `is_focus_routed()`,
   delivered down the recorded focus path to whatever widget holds focus *at delivery* — a clipboard verb belongs here because it
   is *about the selection*, which lives wherever focus is), and **broadcast** — `Housekeeping`, `Overlay`, `Shortcut`,
-  `ShortcutReleased` and a file drop's `FileDropPhase::Ended` follow-up, events every container forwards ahead of its
+  `ShortcutReleased`, `Semantics` and a file drop's `FileDropPhase::Ended` follow-up, events every container forwards ahead of its
   capture/focus/hit-test logic and never consumes. A broadcast reaches every child except `Shortcut`, which a container narrows to
   the children that take input (a navigator's Current page, an `IndexedStack`'s selected child) so a hidden declarer never
   answers. An unhandled `Key` goes on to the declined-key chain (see Keyboard Shortcuts and Traversal). Per pointer event,
   `ChildPod` records the smallest hit-testing pod (`Widget::hit_test_self`; layout wrappers opt out) for
   `EventCtx::track_pointer_hits`, a pass-scoped side channel.
+- **Accessibility actions.** `RenderRoot::perform_accessibility_action_with_data` (`perform_accessibility_action` without data)
+  synthesizes `Click` and `Focus` as pointer input at the node's centre; any other action is an `InputEvent::Semantics`
+  broadcast of a `SemanticsAction { target, action, data }` that only the pod which published `target` answers, reading the
+  node's push order in it from `EventCtx::semantics_slot()`. It is refused when the node is absent, does not advertise it, is disabled,
+  or sits outside the topmost open modal surface; one inside rides `OverlayEventKind::Semantics` through the main tree to the
+  owner's slot (component state and reactive owners apply), refused if no owner delivers it. `handled` means the owner answered.
 - `RenderRoot::rebuild` dispatches a `Housekeeping` broadcast when a per-thread flag
   (`mark_pending_result_flush`/`take_pending_result_flush`) is set — the seam a widget uses to run a deferred callback that needs
   `&mut State` but was queued during the state-free view diff (a navigator's pop-result and `frust-widgets`' gesture long-press
   latch are the shipped producers; see WIDGETS_ARCHITECTURE.md). It then re-runs the root component's `build` + the view diff so
   the same frame reflects the mutated state, bounded at `MAX_PENDING_RESULT_FLUSH_PASSES` (3) passes; a remainder past the cap
-  folds into `paint`'s `needs_frame` so a dirty-driven desktop loop still wakes for it next frame. The dispatch's `EventOutcome`
-  is propagated as part of the same contract: a `needs_redraw` it reports folds into `ChangeFlags::PAINT` and the deferred-frame
-  flag, so a flushed callback whose only effect is `EventCtx::request_redraw` (no state the view diff can see) still wakes both
-  the mobile frame gate and the desktop `Wait` loop. A non-draining peek, `has_pending_result_flush`, lets the mobile frame gate's
-  `deferred_callbacks_pending` input force a run before a skipped frame ever reaches the `rebuild` that would otherwise drain the
-  mark.
+  folds into `paint`'s `needs_frame`. A `needs_redraw` the dispatch reports folds into `ChangeFlags::PAINT` and the
+  deferred-frame flag, so a flushed callback whose only effect is `EventCtx::request_redraw` still wakes the mobile frame gate and
+  the desktop `Wait` loop; `has_pending_result_flush`, a non-draining peek, feeds the gate's `deferred_callbacks_pending` input.
 - Every per-thread mark, registry and id counter in this crate is a field of one private `CoreLocals` struct behind a single
   `thread_local!` static (`thread_state.rs`; the reactive, widgets, facade, shell-common and native-widgets crates each keep
   one such struct): on Android each static takes one of the process's 128 pthread keys. Once a thread's teardown starts
@@ -282,16 +285,13 @@ cancels a group of that work earlier; work meant to outlive the component is arm
 **Orientation is derived, not platform-sourced:** a shell furnishes only `(width, height, scale)`, and `Orientation::from_size()`
 answers portrait when `height >= width` (exact squares included), never tracking a device orientation-lock — a test-pinned rule.
 
-**Context is not reactive.** `provide_context` is a plain insert into the owner's context map — it notifies nothing — and
-`use_context` creates no subscription, so a metrics write neither marks the tracked scope dirty nor wakes a frame. A new value
-therefore becomes visible only on the **next** rebuild, which the resize or inset change that produced it already drives. Delivery
-is pull-on-next-frame, not push; do not write code that assumes writing a context triggers a rebuild. (Signal writes are the
-reactive path and do wake — but only `deep_link`, `back` and `app_lifecycle` are signals.) The app default locale is not a context
-either: it is a `frust-text` process value read on the shaping thread (see [RENDER_ARCHITECTURE.md](RENDER_ARCHITECTURE.md)).
+**Context is not reactive.** `provide_context` is a plain insert that notifies nothing and `use_context` subscribes to nothing,
+so a new value is seen only on the **next** rebuild, which the resize or inset change that produced it already drives; never
+assume a context write triggers one (only `deep_link`, `back` and `app_lifecycle` are signals). The app default locale is not a
+context either: it is a `frust-text` process value read on the shaping thread (see [RENDER_ARCHITECTURE.md](RENDER_ARCHITECTURE.md)).
 
-A shell must still re-provide only on actual change (`WindowMetricsPublisher`'s check), for FFI cost, not a rebuild storm: a
-per-frame re-provide would burn a lock write plus an allocation every mobile frame. A rebuild, when it runs, rebuilds the whole
-app (no per-component skipping), affordable only because builds are cheap by construction.
+A shell still re-provides only on actual change (`WindowMetricsPublisher`'s check), sparing a lock write plus an allocation every
+mobile frame; a rebuild, when it runs, rebuilds the whole app, affordable only because builds are cheap by construction.
 
 ## Focus/IME Lifecycle
 
@@ -545,8 +545,8 @@ An entry's `OverlayKeys` (default `Pass`) says whether it claims declined keys (
 v1 deliberately excludes three things: no auto-focus (a modal pod masks shortcuts, confines traversal and ends a
 main-tree session, but focuses nothing on open unless a host inside binds `AppearFocus`; focus returns on dismiss); no nesting (a
 surface that itself needs one registers both from the single owner); and no visibility to `RenderRoot::inspect()` or
-the semantics pass — a floated pod publishes no accessibility node and devtools sees the owner, not the surface, so an
-assistive-technology user reaches a floated surface through the owner's own node.
+the semantics pass — the root walks no floated pod and devtools sees the owner, not the surface, so an assistive-technology
+user reaches a floated surface only through nodes its owner publishes (a design system's anchored host publishes its pod's).
 
 The selection toolbar is the first consumer. A field publishes one `SelectionToolbarRequest` per
 paint (`PaintCtx::publish_selection_toolbar` — the selection's window-space anchor plus the verb set
@@ -570,14 +570,14 @@ one binary cannot fight over it and an app's explicit choice survives a catalog 
 | `Component` / `ComponentView` / `ComponentWidget` | Stateful widget analog with a per-instance reactive `Owner`; `build` returns `impl View<Self::State>` |
 | `AnyView<State>` / `any()` | Type-erased `View` (`Element = Box<dyn Widget>`); construction is idempotent, so erasure happens once at an API boundary |
 | `ViewSeq<State, M>` / `views()` | Child-sequence trait a container's list parameter takes (`impl ViewSeq<State, M>`, `M` an inference marker): a `View`, a tuple ≤ 12, `Vec`, array, `Option`, or `views(iter)`; `extend_views` erases each element once into the container's `Vec<AnyView>` |
-| `EventCtx` / `EventOutcome` / `InputEvent` | Event-pass context, result, and input vocabulary — including the broadcast variants (`Housekeeping`, `Overlay`, `Shortcut`, `ShortcutReleased`; a file drop's `Ended` phase also broadcasts) and the focus-routed `KeyUp` and `EditCommand` (see Data Flow), the pass-scoped `modifiers()` (see Held Modifiers and Key Release), declined-key forwarding (`forward_declined_keys_to`/`consume_overlay_key`), opt-in hover claiming (`claim_hover`/`is_hovered`), the multi-contact pair (`pointer_id`/`capture_contacts`), and the per-pass request channels (`set_cursor`, `write_clipboard`, `request_paste`, `dispatch_edit_command`) |
+| `EventCtx` / `EventOutcome` / `InputEvent` | Event-pass context, result, and input vocabulary — including the broadcast variants (`Housekeeping`, `Overlay`, `Shortcut`, `ShortcutReleased`, `Semantics` carrying a `SemanticsAction` its publisher reads with `semantics_slot`; a file drop's `Ended` phase also broadcasts) and the focus-routed `KeyUp` and `EditCommand` (see Data Flow), the pass-scoped `modifiers()` (see Held Modifiers and Key Release), declined-key forwarding (`forward_declined_keys_to`/`consume_overlay_key`), opt-in hover claiming (`claim_hover`/`is_hovered`), the multi-contact pair (`pointer_id`/`capture_contacts`), and the per-pass request channels (`set_cursor`, `write_clipboard`, `request_paste`, `dispatch_edit_command`) |
 | `PointerId` / `PointerSource` | A pointer contact's identity (device plus slot), riding beside a `PointerEvent` and read via `EventCtx::pointer_id()` — see Data Flow's Multi-contact pointer routing |
 | `ScaleEvent` / `ScalePhase` | A pinch/zoom gesture event, hit-tested and bubbling like `Scroll` — see Data Flow's Scale gestures |
 | `FileDropEvent` / `FileDropPhase` | A desktop OS file-drag event (`Hover`/`Drop`/`Cancel`), hit-tested and bubbling like `Scroll`, bypassing the overlay pre-pass, plus the root's broadcast-only `Ended` follow-up to every `Drop`/`Cancel` — see Data Flow's Desktop file drop |
 | `frust_core::hit::point_in_transformed_rect` / `checked_inverse` | Hit-testing helpers for content drawn under an arbitrary `Affine` — what `ChildPod::set_transform` uses internally, exposed for a canvas hit closure or pan/zoom container |
 | `EditCommand` | The four clipboard/selection verbs a shell or a floated toolbar hands the focused editable: `Copy`/`Cut` carry nothing (the widget owns the selection and answers into the clipboard slot), `Paste(text)` carries text already read by the shell, `SelectAll` is pure selection. `Debug` redacts the paste payload |
 | `OverlayEntry` / `OverlayKey` / `OverlayBand` / `OverlayInput` / `OutsideTap` / `OverlayKeys` | One floated surface's registration and the five rules the root reads back from it — owner identity, z-band, whether it hit-tests at all, what a press outside every surface delivers (see Overlay Portal), and whether it is modal for keys |
-| `OverlayEvent` / `OverlayEventKind` | What a routed overlay broadcast carries, always in absolute window space: `Pointer`, `Scroll`, `Scale`, the positionless `OutsideDown` light-dismiss notification, and the key-side `Shortcut`/`ShortcutReleased`/`Key` deliveries (see Keyboard Shortcuts and Traversal) |
+| `OverlayEvent` / `OverlayEventKind` | What a routed overlay broadcast carries, always in absolute window space: `Pointer`, `Scroll`, `Scale`, the positionless `OutsideDown` light-dismiss notification, the key-side `Shortcut`/`ShortcutReleased`/`Key` deliveries (see Keyboard Shortcuts and Traversal) and `Semantics`, an accessibility action aimed into the topmost modal surface (see Data Flow) |
 | `Modifiers` / `Chord` / `ShortcutDecl` / `ShortcutId` / `ShortcutScope` / `ShortcutHint` / `FocusRingPolicy` | The held chord (flat in the facade too), the shortcut vocabulary (a key plus its exact modifiers, one declaration, its identity, its tier, and the read-only listing a palette shows) and when the focused widget draws a ring — see Keyboard Shortcuts and Traversal |
 | `MenuCommand` / `MenuTrigger` | One app menu item as the root's menu table holds it (id, label, chord, enabled, native) and how an activation arrived (`Pointer`, `Accelerator`) — see Keyboard Shortcuts and Traversal's Menu commands |
 | `SelectionToolbarRequest` / `SelectionToolbarActions` / `SelectionToolbarPolicy` | What a field with a selection publishes each paint (window-space anchor plus the enabled verb set) and who draws the bar for it — a `Framework` pod or the platform's `Native` menu |
