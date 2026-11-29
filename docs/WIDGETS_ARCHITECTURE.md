@@ -25,12 +25,13 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for how WIDGETS relates to the other unit
 | `frust-widgets::glass_surface` | `glass_surface(child)` (`.tier(GlassTier)`, `.corner_radius`, `.material`) paints one `GlassScale` tier behind its child: shadow (clipped outside the surface), rounded clip, `backdrop_blur` + fills, child, hairline; an explicit material beats the theme tier, and with neither it paints an opaque fill. Each surface spends one of the per-frame backdrops (RENDER unit); blur intent is sigma in logical px; the corner radius clamps like `ShapeScale::resolve` (infinite is a capsule, NaN or negative square), and under a transform the sigma follows its mean scale while the lens samples the rotated rectangle's device bounding box |
 | `frust-widgets::pinch` | `PinchRecognizer` (a pure two-contact state machine) and `pinch_detector`, the wrapper feeding it from a gesture's contacts |
 | `frust-widgets::pan_zoom` | `PanZoomView`/`PanZoomWidget` — one child under a pan/pinch-or-wheel-zoom transform, with inertia and a `PanZoomController` handle |
-| `frust-widgets::motion` | Implicit-animation and transition vocabulary, `card_switcher` (see *Card Switcher*), `detent` (pure `Detents` snap-point math + headless `DetentController`) and `presence(open, child)` (`.timing`, `.on_exited`): kept-mounted and owner-controlled — always built and laid out, painted only while visible, input only while open, semantics only while visible; `on_exited` rides the next Housekeeping flush and fires only once an exit is painted (a cleanup cue); core retains no absent view. `MotionExtras` (`extended` 800, `reduced_fade` 120 ms; 0 snaps) sets every reduce-motion collapse |
+| `frust-widgets::motion` | Implicit-animation and transition vocabulary, `card_switcher` (see *Card Switcher*), `detent` (pure `Detents` snap-point math, driving the shadcn and Material modals, + a headless `DetentController`, Provisional with no in-tree consumer) and `presence(open, child)` (`.timing`, `.on_exited`): kept-mounted and owner-controlled — always built and laid out, painted only while visible, input only while open, semantics only while visible; `on_exited` rides the next Housekeeping flush and fires only once an exit is painted (a cleanup cue); core retains no absent view. `MotionExtras` (`extended` 800, `reduced_fade` 120 ms; 0 snaps) sets every reduce-motion collapse |
 | `frust-widgets::nav` | Imperative page-stack navigator, declarative router, and shared-element hero transitions — internally split across six private `nav/*.rs` files (stack core, ambient-context idioms, options/callbacks, controller, view constructors, edge-swipe driver); single public path via `navigator.rs`'s re-exports. A page's transition resolves `Router::push_with` options, then `Route::transition`, then the navigator default (all collapse under reduce motion). `PushOptions::barrier`/`barrier_dismissible` give a page a route-owned scrim painted under it: never moved by the page's transition, alpha following the route's eased progress (instant under `TransitionSpec::NONE`); an unhandled press and release that lands on no content (layout wrappers are transparent) dismisses through the page's `BackPolicy`, and taps are ignored while a transition is in flight |
 | `frust-widgets::physics` | Pluggable scroll-motion strategy (`ScrollPhysics`, `OverscrollEffect`, `Simulation` ports, platform-adaptive defaults) the scroll surfaces consult — see *Scroll Physics* |
 | `frust-widgets::page_view` | `page_view` + `PageController` (Flutter `PageView` parity: `viewport_fraction`, `pad_ends`, `on_page_changed`, `animate_to_page`/`jump_to_page`, live fractional `page()`, both axes) over `custom_scroll_view` with a crate-private page sliver; `on_page_changed` fires once the page has settled, not mid-drag; eager children only (`page-view-eager-children`) |
+| `frust-widgets::item_strip` | `item_strip` (`ItemStrip`, `ItemSnap`): an eager keyed strip of unequal items over `custom_scroll_view` with optional item snapping and item commands — see *Slivers and the viewport* |
 | `frust-widgets::viewport` / `slivers` | `CustomScrollView`/`ViewportWidget` (the sliver viewport) and the sliver family (`slivers::adapter` holds `sliver_box`); `scroll_core` holds the shared `ScrollSurfaceCore` — see *Slivers and the viewport* |
-| `frust-widgets::scroll_controller` | `ScrollController` — a cloneable, reactive-free handle onto a `ScrollView` or `ListView`'s offset/item position — see *Scroll Physics* and *Virtualized ListView* below |
+| `frust-widgets::scroll_controller` | `ScrollController` — a cloneable, reactive-free handle onto a scroll surface's offset and a keyed `ListView` or `ItemStrip`'s item position — see *Scroll Physics* and *Virtualized ListView* below |
 | `frust-widgets::scrollbar` | The opt-in overlay scrollbar for the vertical `ScrollView`/`ListView` (`.scrollbar(ScrollbarStyle)`; no horizontal or `CustomScrollView` bar): thumb geometry, hover widening, a paint-clock fade (`reduce_motion` snaps it), thumb drag and track paging written through the bound `ScrollController`'s `jump_to`; its state lives on `ScrollSurfaceCore`, and without the call nothing paints, hit-tests or binds |
 | `frust-widgets::overlay` | The widget-author face of CORE's overlay portal: anchored placement geometry (`place`/`OverlayPlacement`), the `OverlaySlot` a widget hosting its own floated pod keeps, and the declarative `overlay_portal` wrapper |
 | `frust-widgets::drag` | Drag-and-drop session model: `DragCoordinator`, `draggable()` source, `drag_target()` target, `auto_scroll_zone()`, `reorderable_list()` — single public path `drag`, re-exported flat from the crate root and the `frust` facade |
@@ -222,9 +223,10 @@ re-export: the seam any third-party design system builds against (see *External 
 | authoring module (`build_child`/`rebuild_child`/`teardown_child` generic over the child view, `rebuild_children`, `route_event`, `VisitPods`/`visit_children!`) | The sanctioned seam for authoring any widget against `frust-core`, including child-introspection |
 | `Navigator` / `Router` / `hero()` | Page-stack and declarative routing plus shared-element transitions; a custom transition is authored through the facade's `Layer` + `resolve_layers` |
 | `ButtonStyle`, `ScrollInfo`, `ScrollbarStyle`/`ScrollbarShow`, `IconData`/`IconSource`/`StrokedIconSource`/`IconElement`, `ImageSource`/`ImageFit` | Small per-widget config/state types shared across the baseline widget set (`ScrollbarShow`: `Never`, `WhileScrolling` — the default — `Hover`, `Always`); an icon is a filled `IconSource` or a stroked, multi-element `StrokedIconSource` (round caps/joins, scaled with the icon, inked in the resolved icon colour; an `IconElement` may carry opacity, one dash pattern and its own stroke width, runtime-built through `IconData::from_styled_elements`; `IconData::resolve` returns one fillable outline, each stroke expanded at 0.02 design units, which fill-only slots ink filled, baking the dash and dropping opacity, and ignore `stroke_width` overrides for) |
-| `ScrollController` / `ScrollSubscription` / `AnimateTo` / `ItemAlignment` | Programmatic-scroll handle for `ScrollView`/`ListView`, its `on_change` guard, the animate-to duration/curve, and the keyed-row landing alignment — see *Scroll Physics* and *Virtualized ListView* |
+| `ScrollController` / `ScrollSubscription` / `AnimateTo` / `ItemAlignment` | Programmatic-scroll handle for every scroll surface, its `on_change` guard, the animate-to duration/curve, and the keyed-item landing alignment (keyed `ListView`, `ItemStrip`) — see *Scroll Physics* and *Virtualized ListView* |
 | `ListView` / `ListViewWidget` | Baseline virtualized list: windowed rebuild-time materialization, positional or keyed (`ChildKey`) row identity, optional variable (estimated keyed) or exact declared extents, `on_visible_range`, refresh/overscroll parity with `ScrollView` |
 | `CustomScrollView` / `ViewportWidget` / `SliverBoxView` / `ScrollAxis` | Sliver viewport and its box adapter (`ViewportWidget`, `SliverBoxWidget` are frust-widgets-only); `ScrollAxis` is re-exported flat from frust-widgets and the facade |
+| `ItemStrip` / `ItemStripWidget` / `ItemSnap`; `SnapPoints` / `SnapOffsets` | Keyed strip of unequal items and its snap alignment; the uneven-offset snap physics over a shared, rewritable offset list (see *Scroll Physics*) |
 | `NavigatorController::transition()` / `TransitionState` / `PageVisibility`; `route_stack()` / `RouteStack` / `NavChange` | Navigation state observation seams; the route-state observable is the page stack as route identities with a diffed change label (see Data Flow) |
 | `RouteNavigator` / `NavRequest` | Off-thread-safe navigation handle (Arc-backed plain data, no reactive types) |
 | `shell_route()` | Pathless route binding a subtree to a second, app-owned `NavigatorController` — nested-navigator ("shell") composition |
@@ -403,9 +405,8 @@ focus outright regardless of `read_only`.
 child origins, list windowing) around one `ScrollSurfaceCore` plus the `ScrollSurface` trait in `scroll_core.rs` (crate-internal,
 not facade API). The core is the single copy of the drag accumulator and edge pull, the takeover with claim and veto,
 fling/settle/ballistic, controller attach/drain/jump/animate/publish, and the `on_scroll` owed-notification rule. Each owner
-supplies only its position arithmetic (`pixels`, `displacement`, `set_allowed_position`, `decay_displacement`, `settle_to_edge`,
-base offset): `ScrollWidget` keeps an out-of-range offset, `ListViewWidget` a clamped offset plus `overscroll`. A new surface
-implements `ScrollSurface` and copies none of the machinery.
+supplies only its position arithmetic: `ScrollWidget` keeps an out-of-range offset, `ListViewWidget` a clamped offset plus
+`overscroll`. A new surface implements `ScrollSurface` and copies none of the machinery.
 
 The feel is a pluggable strategy (`crate::physics`, mirroring Flutter): a `ScrollPhysics` trait (drag mapping, boundary rejection,
 ballistic simulation, fling thresholds, spring; composed with `.chain(parent)`, never inheritance) is orthogonal to
@@ -413,8 +414,10 @@ ballistic simulation, fling thresholds, spring; composed with `.chain(parent)`, 
 (Friction/Spring/Clamping/Bouncing ports). `default_physics()`/`default_overscroll_effect()` pick the pair per platform (Android
 `Clamping` + `Stretch`; elsewhere `Bouncing` + `Translate`) unless the app names its own. `RubberBand` is an explicit opt-in only,
 and the only physics still on the legacy fling/settle path (`create_ballistic_simulation` returns `None` by design). `PageSnap`
-(`physics/page_snap.rs`; `fraction(f)` or `extent(px)`) chains over `default_physics()` or a named parent, overriding only
-`create_ballistic_simulation` so an in-range release ends on a page boundary. Wheel input is a physics-independent hard clamp
+(`fraction(f)` or `extent(px)`) and `SnapPoints` (over a shared `SnapOffsets` list) chain over `default_physics()` or a named
+parent, overriding only `create_ballistic_simulation` so an in-range release ends on a page boundary or a listed offset: the
+nearest at rest; on a fling the one nearest the parent's projected rest, never behind the travel (none ahead: the parent's own
+rest); a slow release past the last offset or before the first stays put. Wheel input is a physics-independent hard clamp
 offered to the content under the pointer first — the innermost surface that can move takes the notch, one at its pushed edge
 passes it outward (`ScrollSurface::route_wheel`). A release carries interrupted momentum forward only when it plainly continues it
 (Flutter's `ScrollDragController.end`).
@@ -443,10 +446,10 @@ lag when an ancestor moves without repainting and is inexact under a scaled ance
 state-bearing pass after a system cancel; `Tester::long_press_then_drag` drives the sequence.
 
 **Programmatic scroll (`scroll_controller.rs`).** `ScrollController` is a cloneable, reactive-free handle that
-`ScrollView`/`ListView`/`CustomScrollView::controller` attaches; one surface holds a handle at a time (the latest attach wins) and
+every scroll surface's `.controller` attaches; one surface holds a handle at a time (the latest attach wins) and
 dropping the widget detaches it. With `.scrollbar(..)` and no app handle, a surface binds an internal controller only while the
 bar is enabled; bar writes are user-move `jump_to`s, so `on_scroll` hears them. Writes (`jump_to`/`animate_to`, plus `scroll_to_item`
-on a keyed list) are recorded, not applied: the surface drains them at its next layout or paint (a `ListView` also at rebuild), so
+on a keyed surface) are recorded, not applied: the surface drains them at its next layout or paint (a `ListView` also at rebuild), so
 the clamp lands against fresh extents, and recording raises CORE's pending-result-flush flag so a frame-gated mobile shell runs
 the applying frame. The queue is bounded by superseding within a segment (the offset commands since the last item command): a jump
 supersedes every earlier offset command, an animate an earlier animate but not a preceding jump, and nothing crosses a queued
@@ -455,8 +458,9 @@ max_offset]`, stops any fling or settle, and (like `animate_to` and `scroll_to_i
 remaining `Move`s and `Up` fall through to the child. `animate_to` runs a `TweenSimulation`
 on the release fling's ballistic pump; a user `Down` or wheel interrupts it, a later command replaces it, `reduce_motion`
 collapses it to a jump, and a fling, a settle and a tween are never live together. A moving tween owes each frame's Housekeeping
-flush, so `on_scroll` arrives with no input event (flings and settles stay one event late). `scroll_to_item` is list-only. A write into an empty queue requests a repaint, so a command
-wakes an idle desktop loop (`PanZoomController` does not, and waits for the next frame); the rest is in the controller's rustdoc.
+flush, so `on_scroll` arrives with no input event (flings and settles stay one event late). Only a keyed `ListView` or an
+`ItemStrip` resolves `scroll_to_item`; a surface that resolves no keys ignores it with a debug-build log. A write into an empty
+queue requests a repaint, waking an idle desktop loop (`PanZoomController` waits for the next frame); more in the rustdoc.
 
 **End commands.** `jump_to_end`/`animate_to_end` resolve the end against the maximum when applied, not when recorded, and supersede
 as a jump and an animate; a keyed variable-extent list follows the measured end (stuck under `stick_to_end`, else re-pinned for a
@@ -471,20 +475,18 @@ child is blocked (a tap closes) but only within the pattern's bounds (`blocked_p
 ramp (a `make_driver` + `Tween`; `reduce_motion` snaps geometry and cross-fades alphas over
 `MotionExtras::reduced_fade`). Peers sit in a horizontal `ScrollSurfaceCore` strip on
 `PageSnap::extent(stride)` over the default physics (Android clamps the ends) with tap-only
-selection: a fling never selects, taps during a centring tween are ignored, the strip's `forward_wheel` does
-not scroll it, and it registers no nested claim. `expanding(i)` fades the slots while a peer opens (the handshake with `on_select`),
-`.dots_for(count, current)` fills the indicator slot and `.on_center_changed` follows the strip with
-a one-Housekeeping-pass lag. Bounds in `card-switcher-blocking-bounded`,
+selection: a fling never selects, taps during a centring tween are ignored, a wheel does not
+scroll it, and it registers no nested claim. `expanding(i)` fades the slots while a peer opens
+(the `on_select` handshake), `.dots_for(count, current)` fills the indicator slot and
+`.on_center_changed` follows the strip a Housekeeping pass late. Bounds in `card-switcher-blocking-bounded`,
 `card-switcher-tap-only-selection` and `card-switcher-android-strip-ends-clamp`.
 
 ### Virtualized ListView (baseline)
-`ListView`/`ListViewWidget`/`list_view()` live in `frust-widgets` proper (`list_view.rs`); the facade re-exports
-them unconditionally. `frust_material::list_view` is a `#[deprecated]` alias. Each `rebuild` reads the retained
-widget's scroll offset and cached viewport to materialize only the visible window plus a buffer; with
-`sliver_fixed_extent_list` it is among the few `View`s that read retained element state during `rebuild`. Layout
-measures only existing pods and paint builds nothing, so the row builder runs only in `rebuild`. Refresh,
-overscroll, claim/veto and physics come from the shared core; the clamped-windowing/paint-only-overscroll split
-survives.
+`ListView`/`ListViewWidget`/`list_view()` (`list_view.rs`, re-exported by the facade; `frust_material::list_view`
+is a `#[deprecated]` alias): each `rebuild` reads the retained widget's offset and cached viewport to materialize
+only the visible window plus a buffer (with `sliver_fixed_extent_list`, among the few `View`s reading retained
+state in `rebuild`). Layout measures only existing pods and paint builds nothing, so the row builder runs only
+in `rebuild`. Refresh, overscroll, claim/veto and physics come from the shared core.
 
 **Two row-identity models.** `ListView::builder` reconciles by raw index (right for append-only, truncate-only
 or full-replace data; a mid-list mutation reattaches state to whatever now sits at the index). `builder_keyed`
@@ -517,11 +519,10 @@ the viewport (cache buffer excluded; a row only touching an edge is not visible)
 `on_near_start`/`on_near_end`: computed at layout, delivered one event late through the same flush, and only on change.
 
 **Scroll-to-item.** `scroll_to_item(key, ItemAlignment, animated)` (`Start`/`Center`/`End`/`Nearest`) resolves
-`key` from measured extents plus the estimate for unlaid rows; a key outside the window costs one O(item count)
-`key_of` scan, not per frame. The jump lands on the estimate first when rows ahead were never measured, then
-settle-and-correct re-resolves each following layout, bounded to 4 layouts or within 0.5px, so an animated
-request over unmeasured rows can end with a small correction snap. An unknown key, or any key on a positional
-list, is a no-op (debug log).
+`key` from measured extents plus the estimate for unlaid rows (one O(item count) scan for a key outside the
+window). Over unmeasured rows the jump lands on the estimate, then settle-and-correct re-resolves for up to 4
+layouts (or within 0.5px), so an animated request can end with a small correction snap. An unknown key, or any
+key on a positional list, is a no-op (debug log).
 
 **Stick to end.** `.stick_to_end(true)` (default off) keeps a keyed variable-extent list on its live edge, e.g. a transcript;
 exact-extent, unkeyed and `sliver_list` lists are not covered and ignore it. The list opens at its end and is *stuck*: whenever a
@@ -537,14 +538,10 @@ finds the end moved, so an app turns the mode off first. `on_stick_change(|state
 ### Slivers and the viewport
 `custom_scroll_view((slivers...))` (`viewport.rs`, `CustomScrollView`/`ViewportWidget`, the third
 `ScrollSurface`; `.axis(ScrollAxis)`, `.cache_extent`, `.controller`) composes children that speak
-the sliver protocol (`frust_core::sliver`, see CORE_ARCHITECTURE.md). The layout loop:
-
-1. Sanitise `SliverConstraints` per child from the running scroll/overlap/cache state.
-2. Lay each child out via `ChildPod::layout_sliver_child`; a plain box child is wrapped by
-   `sliver_box`, any non-forwarding wrapper is laid out as a box at that geometry.
-3. A `scroll_offset_correction` restarts the pass (10 cycles max; debug asserts, release keeps the last).
-4. Clamp, drain the controller, relayout once if the position moved.
-5. Place children in layout only: paint requests a layout, so paint-driven motion shows a frame late.
+the sliver protocol (`frust_core::sliver`, see CORE_ARCHITECTURE.md). Layout hands each child
+sanitised `SliverConstraints` (a plain box child is wrapped by `sliver_box`, a non-forwarding wrapper
+is laid out as a box), restarts on a `scroll_offset_correction` (10 cycles max), clamps, drains the
+controller and places children in layout only, so paint-driven motion shows a frame late.
 
 Paint runs last to first, hit-testing first to last, within `hit_test_extent`; the semantics node is
 `Role::ScrollView` with `scroll_x`/`scroll_y` per axis. An unbounded main axis shrink-wraps; a
@@ -565,35 +562,39 @@ horizontal viewport builds its core on its own axis (only the stretch overscroll
 `[scroll_offset + cache_origin, + remaining_cache_extent)`; the viewport's `cache_extent`
 (`DEFAULT_CACHE_EXTENT`, frust-widgets-only) is the buffer, with no separate constant. Rows are built only at rebuild
 from the last layout's constraints; paint requests one more frame until the rows cover the window
-(`ListView`'s catch-up). `ListView` and the sliver lists share the windowed reconcilers and the
-`probe_key`/`locate_key` lookup in `slivers/reconcile.rs`. Near-edge callbacks are checked at layout,
-only once the list has moved, and delivered through the Housekeeping broadcast.
+(`ListView`'s catch-up). `ListView` and the sliver lists share the windowed reconcilers and key
+lookup. Near-edge callbacks are checked at layout, once the list has moved, and ride Housekeeping.
 
 **Correction-based anchoring.** `sliver_list` anchors on a row. Keyed prepends and removals
 above the anchor (and a leading edge disagreeing with the list's start) are reported as
-`scroll_offset_correction` and applied by the retry loop, not a private nudge. It applies only while the
-list's start is at or above the viewport's leading edge; `locate_key` scans up to 64 items around the anchor.
+`scroll_offset_correction` and applied by the retry loop, not a private nudge, only while the
+list's start is at or above the viewport's leading edge.
 
 **Persistent header.** The child is laid out tight at `max(min, max - shrink)`,
 `shrink = min(scroll_offset, max)`. Pinned: `paint_origin = overlap` (pinned headers stack), the
 header paints at least `min_extent` while its layout extent shrinks to 0, so the next sliver scrolls
 under it (`overlaps_content = overlap > 0`). Floating: it keeps its own effective offset and reveals
 only under a Forward `user_scroll_direction`, which the viewport sets only during a drag or fling;
-floating+pinned never paints below `min_extent`. Layout records shrink and `overlaps_content`; paint
-requests a frame when stale; the next `View::rebuild` calls `build` (against the previous view's, as
-`ListView` does), so `build` must be pure and the content lags geometry by one frame. A change under a
-0.5 px tolerance (`SHRINK_REBUILD_TOLERANCE`, crate-internal) skips the rebuild unless it lands on 0 or
-`max_extent`. An outside sliver can hold `SliverPersistentHeaderWidget` (frust-widgets-only; not yet in
-the facade) as a geometry core, as Material's `sliver_app_bar` does.
+floating+pinned never paints below `min_extent`. Layout records shrink and `overlaps_content` and
+the next `View::rebuild` calls `build`, so `build` must be pure and content lags geometry by a frame
+(a sub-pixel change skips it). An outside sliver can hold `SliverPersistentHeaderWidget`
+(frust-widgets-only, not in the facade) as a geometry core, as Material's `sliver_app_bar` does.
 
-**Item commands.** `ScrollController::scroll_to_item` reaches only a keyed `ListView`; a `CustomScrollView` drops it
-(offset commands still work), hence `offset_of_index` for grid cells.
+**Item strip.** `item_strip(items)` composes `custom_scroll_view` over a private sliver, like
+`page_view`: eager, uniquely keyed items of unequal extent back to back (`.gap`, `.insets`, either
+axis), hugging the largest under an unbounded cross axis. It installs the viewport's item resolver, so
+`scroll_to_item` reaches it (a plain `CustomScrollView` has none: `offset_of_index` for grid cells).
+`.snap(ItemSnap)` chains `SnapPoints` over each item's aligned offset (the release spring runs under
+`reduce_motion` too); `.pad_ends` lets the end items reach it; without snap nothing re-centres. At
+rest a snapping strip re-anchors across a resize or keyed reorder (a change mid-motion waits for
+rest) on an item command's item until the user or an offset command moves it, else on the snap
+offset it rests on; a tail rest past the last offset or before the first keeps its position. Sized
+for tens of items: no virtualisation, settled-item callback or right-to-left order.
 
 **Forwarding wrappers** forward `Widget::as_sliver`: `Either`/`EitherOf3..8`, `hero`, `shield`,
 `auto_scroll_zone`, `GestureDetector`, plus `AnyView`/component boundaries (CORE). Others are boxes.
 
-**Reference surface and limits.** The playground Slivers page (`examples/playground/src/pages/slivers.rs`)
-composes a pinned Material `sliver_app_bar`, a floating `sliver_persistent_header`, a variable-extent
-`sliver_list`, a 4-column `sliver_grid` and `sliver_fill_remaining` under a `ScrollController`; its
-smoke test covers bar heights, wheel, jumps and zero layout-audit mismatches. v1 scope limits:
-`sliver-v1-scope`; `ScrollView`/`ListView` are not yet viewport-based.
+**Reference surface and limits.** The playground Slivers page composes a pinned `sliver_app_bar`,
+a floating header, `sliver_list`, `sliver_grid` and `sliver_fill_remaining` under a `ScrollController`;
+its smoke test pins bar heights, wheel, jumps and zero layout-audit mismatches. v1 limits:
+`sliver-v1-scope`; `ScrollView`/`ListView` are not viewport-based.
