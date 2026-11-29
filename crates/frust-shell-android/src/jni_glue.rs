@@ -2428,10 +2428,13 @@ pub fn native_on_start(handle: jlong) {
 /// then flushes the font cache at that `Hidden` edge: a process killed in the
 /// background loses the session's unwritten font answers. The flush runs on the
 /// UI thread, which owns the text context; nothing is flushed at `onPause`.
+/// Every held hardware key is released first (a repeat of the `onPause`
+/// release, harmless since a cancel is idempotent).
 pub fn native_on_stop(handle: jlong) {
     guard("nativeOnStop", (), || {
         // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
         if let Some(app) = unsafe { handle_mut(handle) } {
+            app.hardware_keys_cancel();
             crate::lifecycle::apply(|f| f.started = false, |_| true);
             let started = std::time::Instant::now();
             let outcome = BACKGROUND_FLUSH.went_to_background_outcome(&mut [&mut app.text_ctx]);
@@ -2519,12 +2522,14 @@ pub fn native_on_resume(handle: jlong) {
 /// linger on top of whatever now shows behind the (possibly composited-away)
 /// frust surface. It also closes the performance-hint session: a paused activity
 /// runs no frame loop to hint for. An inactive-only pause flushes no font cache:
-/// that waits for the `Hidden` edge in [`native_on_stop`].
+/// that waits for the `Hidden` edge in [`native_on_stop`]. Before all of that,
+/// every held hardware key is released and the modifiers reset to none.
 pub fn native_on_pause(handle: jlong) {
     guard("nativeOnPause", (), || {
         // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
         if let Some(app) = unsafe { handle_mut(handle) } {
             log::debug!("frust-shell-android: onPause");
+            app.hardware_keys_cancel();
             crate::lifecycle::apply(|f| f.resumed = false, |_| true);
             app.suspend_platform_views();
             crate::adpf::suspend();

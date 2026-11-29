@@ -183,6 +183,29 @@ impl IosAppHandle {
         })
     }
 
+    /// Release every held hardware key and reset the modifiers to none: a
+    /// [`KeyAction::Cancel`] through the same router and owner wrap as
+    /// [`Self::hardware_key`]. The lifecycle edges call it (`willResignActive`,
+    /// `didEnterBackground`) so a key held as the app leaves the foreground
+    /// never stays down in the tree. Idempotent: with nothing held a second
+    /// call delivers no event.
+    pub(crate) fn hardware_keys_cancel(&mut self) {
+        self.events_since_last_frame = true;
+        let keys = &mut self.hardware_keys;
+        let app = self.app.as_mut();
+        let _ = under_root_owner(|| {
+            keys.dispatch(
+                app,
+                KeyAction::Cancel,
+                0,
+                None,
+                Modifiers::NONE,
+                false,
+                MobilePlatform::Ios,
+            )
+        });
+    }
+
     /// Push a whole editing state from the platform IME mirror into the focused
     /// widget (the mobile state-sync path). Delegates to
     /// `AppTree::ime_apply`; the `EditingState`'s selection/composing indices are

@@ -1574,11 +1574,25 @@ class FrustSurfaceView(
 
     /** Release every held key and modifier on the framework side. */
     private fun cancelHeldKeys() {
-        consumedDownKeys.clear()
-        lastSentMetaState = 0
+        clearKeyBookkeeping()
         if (handle != 0L) {
             nativeOnKey(handle, KEY_ACTION_CANCEL, 0, 0, 0, 0, 0)
         }
+    }
+
+    /**
+     * Forget this view's own key state: the consumed downs, the pre-IME
+     * marker and the meta state last sent. The framework side is released
+     * separately ([cancelHeldKeys], or `nativeOnPause`/`nativeOnStop`, which
+     * cancel in Rust).
+     */
+    private fun clearKeyBookkeeping() {
+        consumedDownKeys.clear()
+        preImeEventTime = -1L
+        preImeKeyCode = -1
+        preImeAction = -1
+        preImeRepeatCount = -1
+        lastSentMetaState = 0
     }
 
     /** One `frust-keys` trace line: stage, route and verdict, never the character. */
@@ -2429,6 +2443,8 @@ class FrustSurfaceView(
     /** Called by `FrustActivity.onStop` — feeds the lifecycle state machine. */
     fun onStop() {
         activityStarted = false
+        // `nativeOnStop` releases every held key on the framework side.
+        clearKeyBookkeeping()
         if (handle != 0L) {
             nativeOnStop(handle)
         }
@@ -2487,6 +2503,8 @@ class FrustSurfaceView(
         // A fresh one is created lazily ([clipboardWorker]) the next time a
         // URI-backed paste is actually asked for after [onResume].
         shutdownClipboardExecutor()
+        // `nativeOnPause` releases every held key on the framework side.
+        clearKeyBookkeeping()
         if (handle != 0L) {
             nativeOnPause(handle)
         }
