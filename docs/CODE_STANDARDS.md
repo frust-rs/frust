@@ -127,13 +127,14 @@ off this index — read this plus the one that covers what you are touching:
   each applies the same contract locally — `appkit_glue`'s AppKit notification callback hand-rolls its
   own `catch_unwind` around the observer body, as do macOS's muda menu handlers. The one exception is
   `frust-shell-windows`' muda handler, panic-free by construction: an infallible mutex-guarded queue
-  push plus a redraw request. Texture release callbacks
-  (`TextureFrame`/`SourceFrame`, run from `Drop`) must not panic: the `catch_unwind` in
-  `run_release` is a last line of defence in unwinding builds only.
+  push plus a redraw request. Texture release callbacks (`TextureFrame`/`SourceFrame`, run from
+  `Drop`) must not panic: the `catch_unwind` in `run_release` is a last line of defence in unwinding builds only.
 - **State-sync, not op-forwarding, across a mobile IME bridge.** Android/iOS platform text input
   doesn't send individual keystrokes across the FFI boundary — the platform owns composition
   (Gboard, CJK marked text) against a local mirror, then hands the framework a whole reconciled
-  `EditingState` and reads one back — never add a per-keystroke op-forwarding path.
+  `EditingState` and reads one back — never add a per-keystroke op-forwarding path. A hardware
+  keyboard's non-text keys cross as key events, routed only by `frust_shell_common::hardware_key`,
+  which keeps every press the platform text system owns off that path while an editable is focused.
 - **UTF-16 at the FFI seam, bytes inside.** `EditingState`'s `selection_*`/`composing_*` indices are
   UTF-16 code-unit indexed wherever they cross a shell boundary; convert to/from byte offsets only
   inside `frust-text`'s `TextEditor`.
