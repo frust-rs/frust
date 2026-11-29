@@ -259,6 +259,13 @@ The repository already contains substantial non-pixel coverage:
   plus, under `test-support`, the facade-level menu path: a chord with no native menu, an accelerator
   replayed into a focused `text_input`, a pointer activation, modal masking and menu chords in
   `shortcut_hints()`. Run `cargo test -p frust-ui --features test-support --test menu_dispatch_conformance`.
+- `crates/frust-shell-android/tests/hardware_keys.rs` and `crates/frust-shell-ios/tests/hardware_keys_contract.rs`: source
+  scans of the mobile hardware-key path no cargo gate compiles (Kotlin, Swift, the C header, the hand-written JNI export): both
+  export signatures, the `KeyAction`/`KeyVerdict` codes against `frust_shell_common::hardware_key`, the Android offer order and
+  gating (edit chords first, the pre-IME stage only with no editable, system keys never offered, the text fallback), that only
+  the iOS view controller overrides presses and each override reaches `super`, and every site that releases held keys. The
+  mapping and routing are unit tests in `frust-shell-common`. Run `cargo test -p frust-shell-android --test hardware_keys` and
+  `cargo test -p frust-shell-ios --test hardware_keys_contract`.
 - `crates/frust-tui/tests/snapshots.rs`: terminal rendering snapshots using
   ratatui's `TestBackend` and `insta`.
 - `crates/frust-render`: render-path selection, the engine's adapter capability gate, and
