@@ -13,15 +13,14 @@
 //! unit-testable on the Linux dev host, where the whole native half is
 //! compiled out.
 //!
-//! # Accelerators are carried, not parsed, by the plan
+//! # Shortcuts are carried as chords by the plan
 //!
-//! An accelerator stays the app's own `"CmdOrCtrl+Shift+P"` string all the way
-//! into `muda::accelerator::Accelerator::from_str`, whose vocabulary is
-//! precisely the one [`MenuItemSpec::Item::accelerator`] documents. Validating
-//! it here as well would be a second grammar that could disagree with the
-//! backend's — the config type's own docs make the backend the single
-//! validator. An unparseable accelerator therefore degrades to an item with no
-//! keyboard shortcut, logged, never to a menu that fails to install.
+//! An item's shortcut stays the app's own [`Chord`] in the plan.
+//! At install time it is serialized with
+//! [`accelerator_shorthand`](frust_shell_desktop::config::accelerator_shorthand)
+//! and handed to `muda::accelerator::Accelerator::from_str`. A chord muda
+//! cannot take (no shorthand, or a key its parser rejects) degrades to an item
+//! with no keyboard shortcut, logged, never to a menu that fails to install.
 //!
 //! # Push, not poll: why activations do not go through `MenuEvent::receiver`
 //!
@@ -71,7 +70,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use frust_shell_desktop::config::{MenuItemSpec, MenuRole, MenuSpec};
+use frust_shell_desktop::config::{Chord, MenuItemSpec, MenuRole, MenuSpec};
 use winit::window::Window;
 
 use crate::win32_glue::AcceleratorTable;
@@ -124,9 +123,8 @@ pub(crate) enum PlannedItem {
     Item {
         id: String,
         label: String,
-        /// The app's accelerator shorthand, still unparsed (see the module
-        /// docs).
-        accelerator: Option<String>,
+        /// The app's shortcut chord (see the module docs).
+        shortcut: Option<Chord>,
         enabled: bool,
     },
     /// A platform-implemented item. Reports no activation.
@@ -207,12 +205,12 @@ fn plan_items(items: &[MenuItemSpec]) -> Vec<PlannedItem> {
             MenuItemSpec::Item {
                 id,
                 label,
-                accelerator,
+                shortcut,
                 enabled,
             } => Some(PlannedItem::Item {
                 id: id.clone(),
                 label: label.clone(),
-                accelerator: accelerator.clone(),
+                shortcut: shortcut.clone(),
                 enabled: *enabled,
             }),
             MenuItemSpec::Role { role, label } => plan_role(*role, label.clone()),
@@ -373,10 +371,14 @@ fn append_items(target: &dyn MenuContainer, items: &[PlannedItem]) -> muda::Resu
             PlannedItem::Item {
                 id,
                 label,
-                accelerator,
+                shortcut,
                 enabled,
             } => {
-                let accelerator = accelerator.as_deref().and_then(parse_accelerator);
+                let accelerator = shortcut
+                    .as_ref()
+                    .and_then(frust_shell_desktop::config::accelerator_shorthand)
+                    .as_deref()
+                    .and_then(parse_accelerator);
                 target.append_item(&muda::MenuItem::with_id(
                     id.as_str(),
                     label,
@@ -419,7 +421,7 @@ fn append_items(target: &dyn MenuContainer, items: &[PlannedItem]) -> muda::Resu
     Ok(())
 }
 
-/// Parse an app accelerator string, or `None` (logged) if muda will not take
+/// Parse an accelerator shorthand string, or `None` (logged) if muda will not take
 /// it — the documented degrade: the item still appears, without a shortcut.
 #[cfg(target_os = "windows")]
 fn parse_accelerator(accelerator: &str) -> Option<muda::accelerator::Accelerator> {
@@ -694,7 +696,7 @@ mod tests {
     #[test]
     fn an_app_item_keeps_its_id_label_accelerator_and_enabled_state() {
         let spec = MenuSpec::new()
-            .with_item(item("file.open", "Open…").with_accelerator("CmdOrCtrl+O"))
+            .with_item(item("file.open", "Open…").with_shortcut("Mod+O"))
             .with_item(item("file.export", "Export").disabled());
         let plan = MenuPlan::from_spec(Some(&spec));
 
@@ -704,14 +706,13 @@ mod tests {
                 PlannedItem::Item {
                     id: "file.open".to_string(),
                     label: "Open…".to_string(),
-                    // Carried verbatim — muda's parser is the only validator.
-                    accelerator: Some("CmdOrCtrl+O".to_string()),
+                    shortcut: Some(Chord::parse("Mod+O").unwrap()),
                     enabled: true,
                 },
                 PlannedItem::Item {
                     id: "file.export".to_string(),
                     label: "Export".to_string(),
-                    accelerator: None,
+                    shortcut: None,
                     enabled: false,
                 },
             ]
@@ -735,7 +736,7 @@ mod tests {
                     PlannedItem::Item {
                         id: "file.open".to_string(),
                         label: "Open…".to_string(),
-                        accelerator: None,
+                        shortcut: None,
                         enabled: true,
                     },
                     PlannedItem::Separator,
