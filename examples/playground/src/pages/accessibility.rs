@@ -16,17 +16,60 @@
 //!    with a label only ("Filters, button"), a button with the label "All, 8" and the value
 //!    "Selected", and a node with the label "Volume" and the value "40 percent" and no role;
 //! 8. a status line showing the tap counter.
+//!
+//! Below them, an "Adjustable controls" section the device gates step with a screen reader
+//! (swipe up and down on iOS, volume keys or the slider gesture on Android, VO+arrows on
+//! macOS). Each control is followed by a visible value line and a caption:
+//!
+//! 9. a baseline `slider(..).label("Brightness")` with no value text, so the platform
+//!    speaks the percentage: "Brightness, 40 percent, slider";
+//! 10. a baseline `slider` mapped onto -2.0..=+2.0 EV with a value text and a 0.05 EV
+//!     step: "Exposure, +0.35 EV", one step up "+0.40 EV";
+//! 11. `semantics(canvas(..)).slider()` over a painted hue strip, stepping 5 degrees
+//!     through `on_increment` / `on_decrement`: "Hue, 210 degrees";
+//! 12. one tone-curve `canvas` whose `.semantics(..)` declares three slider nodes,
+//!     "Shadows", "Midtones" and "Highlights", each stepping by 1 through
+//!     `on_semantics_action`;
+//! 13. Material sliders: a discrete one (`divisions(10)`), a range slider (two thumb
+//!     nodes in a group) and a disabled one (no step actions);
+//! 14. a status line, "Last adjust: <control> <value>", naming the last control that moved.
 
+use frust::authoring::{Action, PaintCtx, PaintScene, Point, Rect, Role, SemanticsAction, Size};
 use frust::{
-    ButtonStyle, Color, EdgeInsets, GestureDetector, Get, Image, ImageFit, ImageSource, Padding,
-    RwSignal, SizedBox, Theme, Update, View, button, colored_box, column, container, row,
-    semantics, text, use_context,
+    ButtonStyle, Color, EdgeInsets, GestureDetector, Get, GetUntracked, Image, ImageFit,
+    ImageSource, Padding, RwSignal, Set, SizedBox, Theme, Update, View, button, canvas,
+    colored_box, column, container, row, semantics, slider, text, use_context,
 };
+use frust_material::SliderRange;
 
 use crate::PlaygroundState;
 
 /// Edge of the sample image, in pixels.
 const IMAGE_PX: u32 = 8;
+
+/// The exposure slider's range, in EV, either side of zero.
+const EV_SPAN: f64 = 2.0;
+
+/// One exposure step, in EV.
+const EV_STEP: f64 = 0.05;
+
+/// One hue step, in degrees.
+const HUE_STEP: i32 = 5;
+
+/// The tone-curve points, in declaration (and node index) order.
+const TONE_NAMES: [&str; 3] = ["Shadows", "Midtones", "Highlights"];
+
+/// The tone-curve canvas size.
+const TONE_SIZE: Size = Size::new(280.0, 140.0);
+
+/// Inset of the tone curve's 0..=100 band from the canvas's top and bottom edges.
+const TONE_PAD: f64 = 14.0;
+
+/// Edge of a tone-curve handle's accessibility rect, centred on the drawn handle.
+const TONE_HIT: f64 = 32.0;
+
+/// Width given to each slider fixture.
+const CONTROL_W: f64 = 280.0;
 
 /// The "A11y" section's state, owned by [`PlaygroundState`].
 #[derive(Clone)]
@@ -35,10 +78,25 @@ pub struct A11yState {
     pub taps: RwSignal<u32>,
     /// The sample gradient, built once so the image keeps one identity.
     image: ImageSource,
+    /// The baseline Brightness slider, `0.0..=1.0`.
+    brightness: RwSignal<f64>,
+    /// The Exposure slider, in EV (`-2.0..=+2.0`).
+    exposure: RwSignal<f64>,
+    /// The Hue strip, in degrees (`0..=360`).
+    hue: RwSignal<i32>,
+    /// The tone-curve points, `0..=100`, in [`TONE_NAMES`] order.
+    tone: RwSignal<[i32; 3]>,
+    /// The discrete Material slider, `0.0..=1.0` in tenths.
+    rating: RwSignal<f64>,
+    /// The Material range slider's two thumbs.
+    span: RwSignal<SliderRange>,
+    /// The status line: the last control that moved and its new value.
+    last_adjust: RwSignal<String>,
 }
 
 impl A11yState {
-    /// Fresh state: no taps, and the sample gradient.
+    /// Fresh state: no taps, the sample gradient, and each adjustable control at the value
+    /// its caption names.
     pub fn new() -> Self {
         let mut pixels = Vec::with_capacity((IMAGE_PX * IMAGE_PX * 4) as usize);
         for y in 0..IMAGE_PX {
@@ -49,6 +107,13 @@ impl A11yState {
         A11yState {
             taps: RwSignal::new(0),
             image: ImageSource::from_rgba8(pixels, IMAGE_PX, IMAGE_PX),
+            brightness: RwSignal::new(0.4),
+            exposure: RwSignal::new(0.35),
+            hue: RwSignal::new(210),
+            tone: RwSignal::new([25, 50, 75]),
+            rating: RwSignal::new(0.3),
+            span: RwSignal::new(SliderRange::new(0.2, 0.8)),
+            last_adjust: RwSignal::new("none".to_string()),
         }
     }
 }
@@ -182,6 +247,299 @@ pub fn page(state: &PlaygroundState) -> impl View<PlaygroundState> {
             .child(no_role)
             .child(SizedBox(None, Some(4.0)))
             .child(caption("the label \"Volume\" and the value \"40 percent\""))
-            .child(text(format!("Taps: {count}")).size(14.0)),
+            .child(text(format!("Taps: {count}")).size(14.0))
+            .child(SizedBox(None, Some(24.0)))
+            .child(adjustable(state)),
     )
+}
+
+/// A visible value line: what the gate runner compares the spoken value against.
+fn readout(content: String) -> impl View<PlaygroundState> + use<> {
+    column()
+        .child(text(content).size(14.0))
+        .child(SizedBox(None, Some(4.0)))
+}
+
+/// A control at the fixture width.
+fn sized<V: View<PlaygroundState>>(control: V) -> impl View<PlaygroundState> {
+    SizedBox(Some(CONTROL_W), None).child(control)
+}
+
+/// A whole-number percentage of a `0.0..=1.0` value.
+fn percent(value: f64) -> i64 {
+    (value * 100.0).round() as i64
+}
+
+/// `value` rounded to hundredths, without a negative zero (which would print as `-0.00`).
+fn hundredths(value: f64) -> f64 {
+    let rounded = (value * 100.0).round() / 100.0;
+    if rounded == 0.0 { 0.0 } else { rounded }
+}
+
+/// The spoken and shown exposure value, for example `+0.35 EV`.
+fn ev_text(ev: f64) -> String {
+    format!("{ev:+.2} EV")
+}
+
+/// The colour of `degrees` on a hue wheel, at high saturation.
+fn hue_color(degrees: f64) -> Color {
+    let sector = degrees.rem_euclid(360.0) / 60.0;
+    let chroma = 0.85;
+    let x = chroma * (1.0 - (sector % 2.0 - 1.0).abs());
+    let (r, g, b) = match sector as u32 {
+        0 => (chroma, x, 0.0),
+        1 => (x, chroma, 0.0),
+        2 => (0.0, chroma, x),
+        3 => (0.0, x, chroma),
+        4 => (x, 0.0, chroma),
+        _ => (chroma, 0.0, x),
+    };
+    let channel = |c: f64| ((c + 0.1) * 255.0).round() as u8;
+    Color::from_rgb8(channel(r), channel(g), channel(b))
+}
+
+/// The centre of tone-curve point `index` at `value` (`0..=100`) in a canvas of `size`.
+fn tone_point(index: usize, value: i32, size: Size) -> Point {
+    let x = size.width * (index as f64 + 1.0) / 4.0;
+    let band = size.height - 2.0 * TONE_PAD;
+    Point::new(x, TONE_PAD + band * (1.0 - f64::from(value) / 100.0))
+}
+
+/// The hue strip's paint closure: the spectrum in 36 bands, and a marker at `hue` degrees.
+fn paint_hue_strip(hue: i32) -> impl Fn(&mut dyn PaintScene, Size, &PaintCtx) + 'static {
+    move |scene: &mut dyn PaintScene, size: Size, _ctx: &PaintCtx| {
+        let bands = 36;
+        let band_w = size.width / f64::from(bands);
+        for i in 0..bands {
+            let degrees = 360.0 * (f64::from(i) + 0.5) / f64::from(bands);
+            scene.fill_rect(
+                Point::new(band_w * f64::from(i), 0.0),
+                Size::new(band_w + 0.5, size.height),
+                hue_color(degrees),
+            );
+        }
+        let marker_x = size.width * f64::from(hue) / 360.0;
+        scene.fill_rect(
+            Point::new((marker_x - 2.0).max(0.0), 0.0),
+            Size::new(4.0, size.height),
+            Color::WHITE,
+        );
+    }
+}
+
+/// The tone curve's paint closure: a line from the bottom-left corner through the three
+/// points to the top-right one, and a handle on each point. `colors` is the background, the
+/// line and the handles.
+fn paint_tone_curve(
+    values: [i32; 3],
+    colors: [Color; 3],
+) -> impl Fn(&mut dyn PaintScene, Size, &PaintCtx) + 'static {
+    let [track, ink, handle] = colors;
+    move |scene: &mut dyn PaintScene, size: Size, _ctx: &PaintCtx| {
+        scene.fill_rounded_rect(Point::ZERO, size, 8.0, track);
+        let mut from = Point::new(0.0, size.height - TONE_PAD);
+        for (index, &value) in values.iter().enumerate() {
+            let to = tone_point(index, value, size);
+            scene.stroke_line(from, to, 2.0, ink);
+            from = to;
+        }
+        scene.stroke_line(from, Point::new(size.width, TONE_PAD), 2.0, ink);
+        for (index, &value) in values.iter().enumerate() {
+            let at = tone_point(index, value, size);
+            scene.fill_rounded_rect(
+                Point::new(at.x - 8.0, at.y - 8.0),
+                Size::new(16.0, 16.0),
+                8.0,
+                handle,
+            );
+        }
+    }
+}
+
+/// The "Adjustable controls" section: see items 9 to 14 of the [module docs](self).
+fn adjustable(state: &PlaygroundState) -> impl View<PlaygroundState> + use<> {
+    let theme = use_context::<Theme>().unwrap_or_else(frust_material::baseline);
+    let scheme = theme.scheme();
+    let a11y = &state.a11y;
+    let last = a11y.last_adjust;
+
+    let brightness = a11y.brightness;
+    let brightness_value = brightness.get();
+    let brightness_slider = slider(
+        brightness_value,
+        move |_state: &mut PlaygroundState, v: f64| {
+            let v = hundredths(v);
+            brightness.set(v);
+            last.set(format!("Brightness {} percent", percent(v)));
+        },
+    )
+    .label("Brightness");
+
+    let exposure = a11y.exposure;
+    let ev = exposure.get();
+    let exposure_slider = slider(
+        (ev + EV_SPAN) / (2.0 * EV_SPAN),
+        move |_state: &mut PlaygroundState, v: f64| {
+            let ev = hundredths(v * 2.0 * EV_SPAN - EV_SPAN);
+            exposure.set(ev);
+            last.set(format!("Exposure {}", ev_text(ev)));
+        },
+    )
+    .label("Exposure")
+    .step(EV_STEP / (2.0 * EV_SPAN))
+    .value_text(ev_text(ev));
+
+    let hue = a11y.hue;
+    let hue_value = hue.get();
+    let step_hue = move |delta: i32| {
+        let next = (hue.get_untracked() + delta).clamp(0, 360);
+        hue.set(next);
+        last.set(format!("Hue {next} degrees"));
+    };
+    let hue_strip = canvas(paint_hue_strip(hue_value))
+        .size(Size::new(CONTROL_W, 40.0))
+        .repaint_key(hue_value);
+    let hue_control = semantics(hue_strip)
+        .slider()
+        .label("Hue")
+        .value(format!("{hue_value} degrees"))
+        .numeric_value(f64::from(hue_value), 0.0, 360.0)
+        .step(f64::from(HUE_STEP))
+        .on_increment(move |_state: &mut PlaygroundState| step_hue(HUE_STEP))
+        .on_decrement(move |_state: &mut PlaygroundState| step_hue(-HUE_STEP));
+
+    let tone = a11y.tone;
+    let tone_values = tone.get();
+    let tone_curve = canvas(paint_tone_curve(
+        tone_values,
+        [
+            scheme.surface_container_high,
+            scheme.outline,
+            scheme.primary,
+        ],
+    ))
+    .size(TONE_SIZE)
+    .semantics(move |nodes, size| {
+        for (index, (&name, &value)) in TONE_NAMES.iter().zip(tone_values.iter()).enumerate() {
+            let at = tone_point(index, value, size);
+            let half = TONE_HIT / 2.0;
+            let rect = Rect::new(at.x - half, at.y - half, at.x + half, at.y + half);
+            nodes.node(Role::Slider, rect, |node| {
+                node.set_label(name);
+                node.set_value(value.to_string());
+                node.set_numeric_value(f64::from(value));
+                node.set_min_numeric_value(0.0);
+                node.set_max_numeric_value(100.0);
+                node.set_numeric_value_step(1.0);
+                node.add_action(Action::Increment);
+                node.add_action(Action::Decrement);
+            });
+        }
+    })
+    .on_semantics_action(
+        move |_state: &mut PlaygroundState, index: usize, routed: &SemanticsAction| {
+            let delta = match routed.action {
+                Action::Increment => 1,
+                Action::Decrement => -1,
+                _ => return false,
+            };
+            let Some(&name) = TONE_NAMES.get(index) else {
+                return false;
+            };
+            let mut values = tone.get_untracked();
+            values[index] = (values[index] + delta).clamp(0, 100);
+            let value = values[index];
+            tone.set(values);
+            last.set(format!("{name} {value}"));
+            true
+        },
+    )
+    .repaint_key(tone_values);
+
+    let rating = a11y.rating;
+    let rating_value = rating.get();
+    let tenths = (rating_value * 10.0).round() as i64;
+    let rating_slider =
+        frust_material::slider(rating_value, move |_state: &mut PlaygroundState, v: f64| {
+            rating.set(v);
+            last.set(format!("Rating {} of 10", (v * 10.0).round() as i64));
+        })
+        .divisions(10)
+        .label(format!("{tenths} of 10"));
+
+    let span = a11y.span;
+    let span_value = span.get();
+    let span_slider = frust_material::range_slider(
+        span_value,
+        move |_state: &mut PlaygroundState, next: SliderRange| {
+            span.set(next);
+            last.set(format!(
+                "Range {} to {} percent",
+                percent(next.start),
+                percent(next.end)
+            ));
+        },
+    )
+    .semantic_labels("Range start", "Range end");
+
+    let disabled_slider =
+        frust_material::slider(0.5, |_state: &mut PlaygroundState, _v: f64| {}).enabled(false);
+
+    let [shadows, midtones, highlights] = tone_values;
+    column()
+        .child(text("Adjustable controls").size(16.0).heading(2))
+        .child(caption("\"Adjustable controls, heading level 2\""))
+        .child(sized(brightness_slider))
+        .child(readout(format!(
+            "Brightness: {} percent",
+            percent(brightness_value)
+        )))
+        .child(caption(
+            "\"Brightness, 40 percent, slider\"; one step is 5 percent",
+        ))
+        .child(sized(exposure_slider))
+        .child(readout(format!("Exposure: {}", ev_text(ev))))
+        .child(caption(
+            "\"Exposure, +0.35 EV\"; one step up reads \"+0.40 EV\"",
+        ))
+        .child(hue_control)
+        .child(SizedBox(None, Some(4.0)))
+        .child(readout(format!("Hue: {hue_value} degrees")))
+        .child(caption(
+            "\"Hue, 210 degrees, slider\"; one step is 5 degrees, and it stops at 0 and 360",
+        ))
+        .child(tone_curve)
+        .child(SizedBox(None, Some(4.0)))
+        .child(readout(format!(
+            "Shadows: {shadows}  Midtones: {midtones}  Highlights: {highlights}"
+        )))
+        .child(caption(
+            "three sliders in one drawing, \"Shadows, 25\", \"Midtones, 50\" and \
+             \"Highlights, 75\", each reached at its handle; one step is 1 and moves only \
+             that point",
+        ))
+        .child(text("Material discrete").size(12.0))
+        .child(sized(rating_slider))
+        .child(readout(format!("Rating: {tenths} of 10")))
+        .child(caption(
+            "a slider with the value \"3 of 10\"; one step is one division, \"4 of 10\"",
+        ))
+        .child(text("Material range").size(12.0))
+        .child(sized(span_slider))
+        .child(readout(format!(
+            "Range: {} to {} percent",
+            percent(span_value.start),
+            percent(span_value.end)
+        )))
+        .child(caption(
+            "two sliders, \"Range start, 20 percent\" and \"Range end, 80 percent\"; one step \
+             is 5 percent, and neither thumb passes the other",
+        ))
+        .child(text("Material disabled").size(12.0))
+        .child(sized(disabled_slider))
+        .child(readout("Disabled: 50 percent".to_string()))
+        .child(caption(
+            "a slider at 50 percent that is dimmed (unavailable); stepping it does nothing",
+        ))
+        .child(text(format!("Last adjust: {}", last.get())).size(14.0))
 }

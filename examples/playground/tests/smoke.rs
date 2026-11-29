@@ -1217,3 +1217,149 @@ fn slivers_page_collapses_its_pinned_bar_and_jumps_through_the_controller() {
         "the layout audit found pods laid out stale on the Slivers page"
     );
 }
+
+/// The A11y section's adjustable controls, headless through the published
+/// accessibility tree: each screen-reader step lands on its own control and
+/// the next frame republishes the spoken value, and the disabled Material
+/// slider offers no step.
+#[test]
+fn a11y_adjustable_fixtures_step() {
+    use frust_core::SemanticsUpdate;
+    use frust_core::accesskit::{Action, Node, NodeId, Role};
+
+    let _owner = setup();
+    let mut tcx = TextContext::new();
+    let a11y_index = pages::section_index_for("A11y").expect("A11y is a known section");
+
+    let mut root: RenderRoot<PlaygroundState, AnyView<PlaygroundState>> = RenderRoot::new();
+    let mut state = PlaygroundState::new();
+    let mut logic = |s: &mut PlaygroundState| pages::current(a11y_index, s);
+    // Tall enough that the whole page, the adjustable section included, lays out on screen.
+    let size = Size::new(W, 3200.0);
+    let mut t_ms = 0;
+    let mut frame = |root: &mut RenderRoot<PlaygroundState, AnyView<PlaygroundState>>,
+                     state: &mut PlaygroundState| {
+        t_ms += 16;
+        frame_at_size(root, &mut logic, state, &mut tcx, size, t_ms);
+    };
+    frame(&mut root, &mut state);
+
+    fn slider<'a>(update: &'a SemanticsUpdate, label: &str) -> (NodeId, &'a Node) {
+        update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Slider && n.label() == Some(label))
+            .map(|(id, n)| (*id, n))
+            .unwrap_or_else(|| panic!("no slider labelled {label:?}"))
+    }
+    fn value_of(update: &SemanticsUpdate, label: &str) -> Option<String> {
+        slider(update, label).1.value().map(str::to_string)
+    }
+
+    let update = root.semantics();
+
+    // Every fixture has a caption.
+    let captions: Vec<&str> = update
+        .nodes
+        .iter()
+        .filter_map(|(_, n)| n.value())
+        .filter(|v| v.starts_with("Announces: "))
+        .collect();
+    for fixture in [
+        "Adjustable controls",
+        "Brightness",
+        "Exposure",
+        "Hue",
+        "Midtones",
+        "3 of 10",
+        "Range start",
+        "dimmed",
+    ] {
+        assert!(
+            captions.iter().any(|c| c.contains(fixture)),
+            "no caption names {fixture:?}: {captions:?}"
+        );
+    }
+
+    let (_, brightness) = slider(&update, "Brightness");
+    assert_eq!(brightness.value(), None, "Brightness speaks its percentage");
+    assert!(brightness.supports_action(Action::Increment));
+
+    // Exposure: one step up reads +0.40 EV.
+    assert_eq!(value_of(&update, "Exposure").as_deref(), Some("+0.35 EV"));
+    let (exposure, _) = slider(&update, "Exposure");
+    assert!(
+        root.perform_accessibility_action(&mut state, exposure, Action::Increment)
+            .handled
+    );
+    frame(&mut root, &mut state);
+    let update = root.semantics();
+    assert_eq!(value_of(&update, "Exposure").as_deref(), Some("+0.40 EV"));
+
+    // Hue: one step up reads 215 degrees.
+    assert_eq!(value_of(&update, "Hue").as_deref(), Some("210 degrees"));
+    let (hue, _) = slider(&update, "Hue");
+    assert!(
+        root.perform_accessibility_action(&mut state, hue, Action::Increment)
+            .handled
+    );
+    frame(&mut root, &mut state);
+    let update = root.semantics();
+    assert_eq!(value_of(&update, "Hue").as_deref(), Some("215 degrees"));
+
+    // Tone curve: stepping Midtones moves only Midtones.
+    let tone = |update: &SemanticsUpdate| {
+        ["Shadows", "Midtones", "Highlights"].map(|name| value_of(update, name))
+    };
+    let some = |v: &str| Some(v.to_string());
+    assert_eq!(tone(&update), [some("25"), some("50"), some("75")]);
+    let (midtones, _) = slider(&update, "Midtones");
+    assert!(
+        root.perform_accessibility_action(&mut state, midtones, Action::Increment)
+            .handled
+    );
+    frame(&mut root, &mut state);
+    let update = root.semantics();
+    assert_eq!(tone(&update), [some("25"), some("51"), some("75")]);
+    assert_eq!(value_of(&update, "Exposure").as_deref(), Some("+0.40 EV"));
+    assert_eq!(value_of(&update, "Hue").as_deref(), Some("215 degrees"));
+    assert!(
+        update
+            .nodes
+            .iter()
+            .any(|(_, n)| n.value() == Some("Last adjust: Midtones 51")),
+        "the status line names the last control that moved"
+    );
+
+    // The disabled Material slider is present and offers no step.
+    let disabled: Vec<&Node> = update
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .filter(|n| n.role() == Role::Slider && n.is_disabled())
+        .collect();
+    assert_eq!(disabled.len(), 1, "exactly one disabled slider");
+    assert!(!disabled[0].supports_action(Action::Increment));
+    assert!(!disabled[0].supports_action(Action::Decrement));
+
+    // The discrete Material slider steps one division.
+    let (rating, _) = update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::Slider && n.value() == Some("3 of 10"))
+        .map(|(id, n)| (*id, n))
+        .expect("the discrete Material slider");
+    assert!(
+        root.perform_accessibility_action(&mut state, rating, Action::Increment)
+            .handled
+    );
+    frame(&mut root, &mut state);
+    let update = root.semantics();
+    assert!(
+        update
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == Role::Slider && n.value() == Some("4 of 10")),
+        "one division up reads 4 of 10"
+    );
+}
