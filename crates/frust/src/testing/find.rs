@@ -153,7 +153,8 @@ pub struct Match {
     pub bounds: Rect,
 }
 
-/// What [`Tester::perform_action`] acts on: a semantics node, by id or by [`Finder`].
+/// What [`Tester::perform_action`] and [`Tester::perform_action_with`] act on: a semantics
+/// node, by id or by [`Finder`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum ActionTarget {
     /// This node.

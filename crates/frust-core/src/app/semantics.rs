@@ -5,7 +5,9 @@ use kurbo::Point;
 
 use super::RenderRoot;
 use crate::event::{EventOutcome, InputEvent, PointerButton, PointerEvent, PointerPhase};
-use crate::semantics::{ROOT_NODE_ID, SemanticsCtx, SemanticsUpdate};
+use crate::semantics::{
+    ROOT_NODE_ID, SemanticsAction, SemanticsCtx, SemanticsProbe, SemanticsUpdate,
+};
 use crate::view::View;
 
 /// The live focus, from [`RenderRoot::focus_info`].
@@ -96,31 +98,62 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         (self.semantics_gen != last_seen).then(|| self.semantics())
     }
 
-    /// Perform a platform accessibility action by synthesizing pointer input at
-    /// the node's bounds center through [`RenderRoot::event`], returning the
-    /// combined [`EventOutcome`]. Handles `Click` and `Focus` only:
-    ///
-    /// * [`accesskit::Action::Click`] → `Down` then `Up`, as a real tap.
-    /// * [`accesskit::Action::Focus`] → `Down` then `Cancel`: the `Down` claims
-    ///   focus for a widget that opts in on `Down`; the `Cancel` releases its
-    ///   capture without touching focus or firing an on-press callback.
-    ///
-    /// Any other action, or a `node_id` not in the tree, is a no-op. Requires a
-    /// prior [`RenderRoot::layout`]; a widget needing a real drag is not operable.
+    /// [`RenderRoot::perform_accessibility_action_with_data`] with no action data.
     pub fn perform_accessibility_action(
         &mut self,
         state: &mut State,
         node_id: accesskit::NodeId,
         action: accesskit::Action,
     ) -> EventOutcome {
+        self.perform_accessibility_action_with_data(state, node_id, action, None)
+    }
+
+    /// Perform a platform accessibility action through [`RenderRoot::event`], returning the
+    /// combined [`EventOutcome`]. `Click` and `Focus` synthesize pointer input at the node's
+    /// bounds center (`data` is ignored):
+    ///
+    /// * [`accesskit::Action::Click`] → `Down` then `Up`, as a real tap.
+    /// * [`accesskit::Action::Focus`] → `Down` then `Cancel`: the `Down` claims focus for a
+    ///   widget that opts in on `Down`; the `Cancel` releases capture, firing no on-press.
+    ///
+    /// Any other action is broadcast as [`InputEvent::Semantics`] to the widget whose pod
+    /// published `node_id` ([`EventCtx::semantics_slot`](crate::event::EventCtx::semantics_slot));
+    /// it is refused when the node is not in the tree, does not advertise the action, is
+    /// disabled, or a modal surface is open. Requires a prior [`RenderRoot::layout`].
+    pub fn perform_accessibility_action_with_data(
+        &mut self,
+        state: &mut State,
+        node_id: accesskit::NodeId,
+        action: accesskit::Action,
+        data: Option<accesskit::ActionData>,
+    ) -> EventOutcome {
         // A fresh pass keeps the bounds in step with the live tree, no cache.
         let update = self.semantics();
-        let Some(bounds) = update
-            .nodes
-            .iter()
-            .find(|(id, _)| *id == node_id)
-            .and_then(|(_, node)| node.bounds())
-        else {
+        let Some((_, node)) = update.nodes.iter().find(|(id, _)| *id == node_id) else {
+            return EventOutcome::default();
+        };
+        if !matches!(action, accesskit::Action::Click | accesskit::Action::Focus) {
+            // Parity with touch, which a modal surface consumes before the main tree.
+            if !node.supports_action(action)
+                || node.is_disabled()
+                || self.overlay_hits.iter().any(|hit| hit.is_modal())
+            {
+                return EventOutcome::default();
+            }
+            let probe = SemanticsProbe::enter();
+            let routed = InputEvent::Semantics(SemanticsAction {
+                target: node_id,
+                action,
+                data,
+            });
+            let outcome = self.event(state, &routed);
+            let handled = probe.handled();
+            return EventOutcome {
+                handled,
+                needs_redraw: outcome.needs_redraw || handled,
+            };
+        }
+        let Some(bounds) = node.bounds() else {
             return EventOutcome::default();
         };
         let center = Point::new((bounds.x0 + bounds.x1) / 2.0, (bounds.y0 + bounds.y1) / 2.0);
@@ -131,26 +164,21 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
                 button: PointerButton::Primary,
             })
         };
-        match action {
-            accesskit::Action::Click => {
-                let down = self.event(state, &synth(PointerPhase::Down));
-                let up = self.event(state, &synth(PointerPhase::Up));
-                EventOutcome {
-                    handled: down.handled || up.handled,
-                    needs_redraw: down.needs_redraw || up.needs_redraw,
-                }
-            }
-            accesskit::Action::Focus => {
-                // `Cancel` clears `active` and `capture_claimant` but never
-                // `focused`/`focus_active`; without it the widget keeps capture.
-                let down = self.event(state, &synth(PointerPhase::Down));
-                let cancel = self.event(state, &synth(PointerPhase::Cancel));
-                EventOutcome {
-                    handled: down.handled || cancel.handled,
-                    needs_redraw: down.needs_redraw || cancel.needs_redraw,
-                }
-            }
-            _ => EventOutcome::default(),
+        if action == accesskit::Action::Click {
+            let down = self.event(state, &synth(PointerPhase::Down));
+            let up = self.event(state, &synth(PointerPhase::Up));
+            return EventOutcome {
+                handled: down.handled || up.handled,
+                needs_redraw: down.needs_redraw || up.needs_redraw,
+            };
+        }
+        // `Cancel` clears `active` and `capture_claimant` but never
+        // `focused`/`focus_active`; without it the widget keeps capture.
+        let down = self.event(state, &synth(PointerPhase::Down));
+        let cancel = self.event(state, &synth(PointerPhase::Cancel));
+        EventOutcome {
+            handled: down.handled || cancel.handled,
+            needs_redraw: down.needs_redraw || cancel.needs_redraw,
         }
     }
 }

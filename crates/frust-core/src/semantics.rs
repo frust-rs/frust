@@ -37,6 +37,67 @@ pub(crate) fn compose_node_id(base: NonZeroU64, slot: u16) -> NodeId {
     NodeId((base.get() << SLOT_BITS) | slot as u64)
 }
 
+/// The inverse of [`compose_node_id`]: `(base, slot)`.
+pub(crate) fn split_node_id(id: NodeId) -> (u64, u16) {
+    (id.0 >> SLOT_BITS, (id.0 & ((1u64 << SLOT_BITS) - 1)) as u16)
+}
+
+/// A platform accessibility action routed to the widget that published `target`, delivered
+/// as [`InputEvent::Semantics`](crate::event::InputEvent::Semantics); the owner reads its
+/// slot from [`EventCtx::semantics_slot`](crate::event::EventCtx::semantics_slot).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SemanticsAction {
+    /// The node the platform named, as published in the last semantics pass.
+    pub target: NodeId,
+    pub action: accesskit::Action,
+    /// The platform's payload, such as `NumericValue` for `SetValue`.
+    pub data: Option<accesskit::ActionData>,
+}
+
+impl SemanticsAction {
+    /// `Some(v)` for a finite `ActionData::NumericValue(v)`, else `None`.
+    pub fn numeric_value(&self) -> Option<f64> {
+        match self.data {
+            Some(accesskit::ActionData::NumericValue(v)) if v.is_finite() => Some(v),
+            _ => None,
+        }
+    }
+}
+
+/// Brackets one routed action's handled flag: enter lowers it, drop restores the enclosing
+/// value. Raised by a pod whose widget answers its [`SemanticsAction`] `Handled`.
+pub(crate) struct SemanticsProbe(bool);
+
+impl SemanticsProbe {
+    pub(crate) fn enter() -> Self {
+        SemanticsProbe(crate::thread_state::with(|t| {
+            t.semantics_action_handled.replace(false)
+        }))
+    }
+
+    /// Whether the owning widget answered this action.
+    pub(crate) fn handled(&self) -> bool {
+        crate::thread_state::with(|t| t.semantics_action_handled.get())
+    }
+}
+
+impl Drop for SemanticsProbe {
+    fn drop(&mut self) {
+        crate::thread_state::with(|t| t.semantics_action_handled.set(self.0));
+    }
+}
+
+/// Record that the pod owning a routed action's target answered it `Handled`.
+pub(crate) fn note_action_handled() {
+    crate::thread_state::with(|t| t.semantics_action_handled.set(true));
+}
+
+/// The slot of `action`'s target within the pod `base`, if that pod published it.
+pub(crate) fn owned_slot(base: Option<NonZeroU64>, action: &SemanticsAction) -> Option<u16> {
+    let (target_base, slot) = split_node_id(action.target);
+    base.filter(|b| b.get() == target_base).map(|_| slot)
+}
+
 /// A collected accessibility tree from
 /// [`RenderRoot::semantics`](crate::app::RenderRoot::semantics).
 #[derive(Clone, Debug, PartialEq)]
@@ -407,6 +468,19 @@ mod tests {
         let a = NonZeroU64::new(2).unwrap();
         let b = NonZeroU64::new(3).unwrap();
         assert!(compose_node_id(a, u16::MAX).0 < compose_node_id(b, 0).0);
+    }
+
+    #[test]
+    fn split_node_id_inverts_compose_node_id() {
+        let base = NonZeroU64::new(41).unwrap();
+        for slot in [0u16, 1, 7, u16::MAX] {
+            assert_eq!(split_node_id(compose_node_id(base, slot)), (41, slot));
+        }
+        assert_eq!(
+            split_node_id(ROOT_NODE_ID).0,
+            0,
+            "the window node has no pod base"
+        );
     }
 
     #[test]

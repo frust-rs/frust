@@ -945,8 +945,8 @@ pub mod authoring {
         AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, DiscardScene, EventCtx,
         EventOutcome, EventResult, HeroDirective, HeroFrames, InputEvent, Key, KeyEvent, LayoutCtx,
         Modifiers, NamedKey, PaintCtx, PaintOutcome, PaintScene, PointerButton, PointerEvent,
-        PointerPhase, ScrollDelta, SemanticsCtx, SemanticsUpdate, TickClass, View, ViewSeq, Widget,
-        WidgetId, any, views,
+        PointerPhase, ScrollDelta, SemanticsAction, SemanticsCtx, SemanticsUpdate, TickClass, View,
+        ViewSeq, Widget, WidgetId, any, views,
     };
     /// The retained widget a [`text`](crate::text) view builds, lifted so a widget-tree query
     /// (`frust::testing::find::by_type::<TextWidget>()`) or an inspector can name it.
@@ -1084,10 +1084,11 @@ pub mod authoring {
     /// the `build` closure actually reaches for — `node.add_action(Action::Click)`
     /// is in eight of `frust-widgets`' own widgets, and a list of exports that
     /// stopped at `Node` would not be closed over `Node`'s own signature.
+    /// `ActionData` is what an `InputEvent::Semantics` [`SemanticsAction`] carries.
     ///
     /// For the rest of the crate, use the whole-crate
     /// [`frust::accesskit`](crate::accesskit) valve.
-    pub use frust_core::accesskit::{Action, Live, Node, NodeId, Role, Toggled};
+    pub use frust_core::accesskit::{Action, ActionData, Live, Node, NodeId, Role, Toggled};
 
     // tier 2 — child/event/callback plumbing, verbatim
     pub use frust_widgets::authoring::*;
