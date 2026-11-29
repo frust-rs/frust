@@ -498,8 +498,9 @@ impl<S: 'static, V: View<S>> Tester<S, V> {
     /// tap) and [`Action::Focus`] (a `Down` then a `Cancel`, which claims focus without
     /// pressing) are synthesised as pointer input at the centre of the node's bounds. Any other
     /// action reaches the widget that published the node as `InputEvent::Semantics`, unless the
-    /// node does not advertise it, is disabled, or a modal surface is open; a node not in the
-    /// tree is a no-op. [`perform_action_with`](Self::perform_action_with) adds action data.
+    /// node does not advertise it, is disabled, or sits outside the topmost modal surface while
+    /// one is open; a node not in the tree is a no-op.
+    /// [`perform_action_with`](Self::perform_action_with) adds action data.
     ///
     /// # Panics
     ///
