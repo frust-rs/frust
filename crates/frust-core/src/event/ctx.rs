@@ -102,6 +102,7 @@ pub struct EventCtx<'a> {
     hover_epoch: u64,
     hover_root: u64,
     ime_state: Option<ImeState>,
+    semantics_slot: Option<u16>,
     origin: Point,
     size: Size,
 }
@@ -130,6 +131,7 @@ impl<'a> EventCtx<'a> {
             hover_epoch: 0,
             hover_root: 0,
             ime_state: None,
+            semantics_slot: None,
             origin,
             size,
         }
@@ -459,6 +461,23 @@ impl<'a> EventCtx<'a> {
         });
     }
 
+    /// During an [`InputEvent::Semantics`](super::InputEvent::Semantics) whose target node this
+    /// widget's pod published, that node's slot (`0` is the first node it pushed); else `None`.
+    pub fn semantics_slot(&self) -> Option<u16> {
+        self.semantics_slot
+    }
+
+    /// This context marked as owning slot `slot` of the routed action's target: the seam a
+    /// host or unit test without a pod uses. Never inherited by a child context.
+    pub fn with_semantics_slot(mut self, slot: u16) -> Self {
+        self.semantics_slot = Some(slot);
+        self
+    }
+
+    pub(crate) fn set_semantics_slot(&mut self, slot: Option<u16>) {
+        self.semantics_slot = slot;
+    }
+
     /// The widget's origin in its **parent's** space, not window space (unlike `PaintCtx::origin`).
     /// Event positions are already local; compute window-anchored rects from `PaintCtx` in `paint`.
     pub fn origin(&self) -> Point {
@@ -499,6 +518,7 @@ impl<'a> EventCtx<'a> {
             hover_epoch: self.hover_epoch,
             hover_root: self.hover_root,
             ime_state: None,
+            semantics_slot: None,
             origin,
             size,
         }

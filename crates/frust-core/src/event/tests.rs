@@ -731,6 +731,65 @@ fn a_shortcut_release_is_a_broadcast() {
     assert_eq!(routed.translated(Vec2::new(5.0, 5.0)), routed);
 }
 
+#[test]
+fn a_semantics_action_is_a_positionless_broadcast() {
+    let routed = InputEvent::Semantics(crate::semantics::SemanticsAction {
+        target: accesskit::NodeId(7 << 16),
+        action: accesskit::Action::SetValue,
+        data: Some(accesskit::ActionData::NumericValue(3.0)),
+    });
+    assert!(
+        routed.is_broadcast(),
+        "it reaches every pod, the owner among them"
+    );
+    assert!(!routed.is_focus_routed());
+    assert_eq!(routed.position(), Point::ZERO);
+    assert_eq!(routed.translated(Vec2::new(10.0, 20.0)), routed);
+    assert_eq!(routed.transformed(&Affine::scale(2.0)), routed);
+}
+
+#[test]
+fn numeric_value_is_only_a_finite_number() {
+    let with = |data| crate::semantics::SemanticsAction {
+        target: accesskit::NodeId(7 << 16),
+        action: accesskit::Action::SetValue,
+        data,
+    };
+    use accesskit::ActionData;
+    assert_eq!(
+        with(Some(ActionData::NumericValue(2.5))).numeric_value(),
+        Some(2.5)
+    );
+    assert_eq!(
+        with(Some(ActionData::NumericValue(f64::NAN))).numeric_value(),
+        None
+    );
+    assert_eq!(
+        with(Some(ActionData::NumericValue(f64::INFINITY))).numeric_value(),
+        None
+    );
+    assert_eq!(
+        with(Some(ActionData::Value("2".into()))).numeric_value(),
+        None
+    );
+    assert_eq!(with(None).numeric_value(), None);
+}
+
+#[test]
+fn the_semantics_slot_is_seeded_only_by_its_seam_and_never_inherited() {
+    let mut state = ();
+    let ctx = EventCtx::new(&mut state, Point::ZERO, Size::ZERO);
+    assert_eq!(ctx.semantics_slot(), None);
+    let mut ctx = ctx.with_semantics_slot(2);
+    assert_eq!(ctx.semantics_slot(), Some(2));
+    let child = ctx.child_ctx(Point::ZERO, Size::ZERO, false, false, false);
+    assert_eq!(
+        child.semantics_slot(),
+        None,
+        "a child context starts unowned"
+    );
+}
+
 /// An overlay event standing in for one routed into a floated surface.
 fn overlay(kind: OverlayEventKind) -> InputEvent {
     InputEvent::Overlay(OverlayEvent {

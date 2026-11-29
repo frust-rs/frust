@@ -74,6 +74,8 @@ pub(crate) struct CoreLocals {
     /// Raised when a widget answers a shortcut delivery `Handled` (containers drop the result).
     pub(crate) shortcut_handled: Cell<bool>,
 
+    pub(crate) semantics_action_handled: Cell<bool>,
+
     /// The pod this event pass asked declined keys be forwarded to.
     pub(crate) key_forward: Cell<Option<OverlayKey>>,
 
@@ -171,6 +173,7 @@ impl CoreLocals {
             shortcut_pass_open: Cell::new(false),
             current_overlay: Cell::new(None),
             shortcut_handled: Cell::new(false),
+            semantics_action_handled: Cell::new(false),
             key_forward: Cell::new(None),
             key_forward_open: Cell::new(false),
             next_focus_scope_key: Cell::new(1),

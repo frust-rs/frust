@@ -2203,11 +2203,21 @@ impl ChildPod {
             {
                 child_ctx.request_focus();
             }
+            let owned_slot = match local {
+                InputEvent::Semantics(action) => {
+                    crate::semantics::owned_slot(self.semantics_id.get(), action)
+                }
+                _ => None,
+            };
+            child_ctx.set_semantics_slot(owned_slot);
             // Attributes a `capture_contacts` call to this child or below.
             let frame = crate::event::ContactFrame::enter(self.active && self.contacts_captor);
             let result = self.widget.event(&mut child_ctx, local);
             if matches!(local, InputEvent::Shortcut(_)) && result == EventResult::Handled {
                 crate::shortcuts::note_handled();
+            }
+            if owned_slot.is_some() && result == EventResult::Handled {
+                crate::semantics::note_action_handled();
             }
             let (opted_in, opted_in_at_or_below) = frame.close();
             // A press that keeps focus ignores every claim on its path; later pods see the flag.
