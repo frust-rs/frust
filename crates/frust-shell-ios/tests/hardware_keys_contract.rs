@@ -229,3 +229,49 @@ fn the_key_window_observer_is_registered_and_removed() {
         "deinit removes every observer",
     );
 }
+
+#[test]
+fn a_touch_down_claims_the_key_responder() {
+    let view = swift("FrustView.swift");
+    let began = body(&view, "override func touchesBegan(");
+    let claim = began
+        .find("onTouchDown?()")
+        .expect("touchesBegan calls onTouchDown");
+    let forward = began.find("forward(touches, phase: 0)").expect("forward");
+    assert!(
+        claim < forward,
+        "the claim runs before the touch is forwarded"
+    );
+    for sig in [
+        "override func touchesMoved(",
+        "override func touchesEnded(",
+        "override func touchesCancelled(",
+    ] {
+        assert!(
+            !body(&view, sig).contains("onTouchDown"),
+            "{sig}: only a touch-down claims"
+        );
+    }
+    let ctl = swift("FrustViewController.swift");
+    assert_has(
+        &squash(&ctl),
+        "forgeView.onTouchDown = { [weak self] in self?.claimKeyResponderIfIdle() }",
+        "the controller wires the touch-down to the guarded claim",
+    );
+}
+
+#[test]
+fn the_claim_keeps_its_guards() {
+    let ctl = swift("FrustViewController.swift");
+    let claim = squash(body(&ctl, "private func claimKeyResponderIfIdle("));
+    assert_has(
+        &claim,
+        "guard viewIfLoaded?.window != nil, !isFirstResponder else { return }",
+        "window and self guard",
+    );
+    assert_has(
+        &claim,
+        "let idle = UIResponder.frustCurrentFirstResponder().map { $0 is UIWindow || $0 is UIScene || $0 is UIApplication || $0 is UIApplicationDelegate } ?? true if idle { becomeFirstResponder() }",
+        "the claim takes the responder only from a chain root or nobody",
+    );
+}

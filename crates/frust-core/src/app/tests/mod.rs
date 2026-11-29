@@ -436,6 +436,12 @@ impl crate::widget::Widget for OverlayOwnerWidget {
                     .borrow_mut()
                     .event_child(ctx, &InputEvent::Key(key.clone()));
             }
+            OverlayEventKind::Semantics(action) => {
+                surface
+                    .pod
+                    .borrow_mut()
+                    .event_child(ctx, &InputEvent::Semantics(action.clone()));
+            }
         }
         // A broadcast is never consumed, whatever the pod returned.
         EventResult::Ignored

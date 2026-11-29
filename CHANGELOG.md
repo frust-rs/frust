@@ -41,22 +41,47 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust-shell-web`: the public `InputState` no longer derives `Copy` or `PartialEq`, because it
   now records the keys held. Migration: `.clone()` where a value was copied, and compare the
   fields you need.
+- `InputEvent` gains `Semantics(SemanticsAction)`, a broadcast carrying an accessibility action to
+  the widget that published its target node, and `OverlayEventKind` gains `Semantics(SemanticsAction)`
+  for an action aimed into a modal surface. An exhaustive `match` on either no longer compiles.
+  Migration: add the arms. A container forwards `Semantics` to every child like any other broadcast
+  (`is_broadcast()`); an overlay owner forwards `OverlayEventKind::Semantics(action)` into its pod as
+  `InputEvent::Semantics(action)`.
+- `AppTree::perform_accessibility_action` takes the request's `Option<accesskit::ActionData>` as a
+  third argument; the desktop, Android and iOS shells pass it. Migration: a custom shell passes
+  `request.data`, a test `None`.
+- `AppTree` gains two required methods, `set_modifiers(Modifiers) -> bool` and
+  `cancel_held_keys() -> EventOutcome`, which the mobile shells call for hardware keys. Migration: a
+  custom `AppTree` delegates them to `RenderRoot::set_modifiers` and `RenderRoot::cancel_held_keys`;
+  a test double answers `false` and `EventOutcome::default()`.
 
 ### Added
 
 - Held modifiers: `EventCtx::modifiers()` reads the chord held for the event being handled — a key
-  event's own chord, otherwise the chord the desktop or web shell last saw (`Modifiers::NONE`
-  outside an event pass, and on Android and iOS). Every gesture details struct gains `modifiers`,
+  event's own chord, otherwise the chord the shell last saw (`Modifiers::NONE` outside an event
+  pass). Every gesture details struct gains `modifiers`,
   the chord at the event behind that callback, and `Modifiers` is re-exported flat as
   `frust::Modifiers`, with `NONE`, `SHIFT`, `CTRL`, `ALT` and `META` constants. On desktop ctrl
   (⌘ on macOS) plus the wheel is a `Scale` gesture, so use Alt or Shift for a wheel chord. Shells
   push the chord with `RenderRoot::set_modifiers`.
-- Key release: the desktop and web shells deliver one `InputEvent::KeyUp` per press, naming the key
-  that went down, then `InputEvent::ShortcutReleased` for the shortcut that answered it. A window
+- Key release: every shell delivers one `InputEvent::KeyUp` per press (on Android and iOS, per
+  hardware key press), naming the key that went down, then `InputEvent::ShortcutReleased` for the shortcut that answered it. A window
   losing focus releases every held key (`RenderRoot::cancel_held_keys`; `RenderRoot::held_keys`
   lists them). The Android and iOS soft-keyboard action, keys the browser carries through the DOM
-  and devtools-injected text send their release right after the press, and the web shell releases
-  the keys pressed under Cmd when Cmd lifts, for a browser that sends no key-up there.
+  and devtools-injected text send their release right after the press, and the web and iOS shells
+  release the keys pressed under Cmd when Cmd lifts, for a browser or UIKit sending no key-up there.
+- Hardware keyboards on Android and iOS: presses and releases reach the app as `InputEvent::Key` and
+  `KeyUp`, so shortcuts, menu chords, Tab traversal, Escape and the arrow keys work with a keyboard
+  attached to a phone or tablet. With a text field focused, typing, Enter, Backspace, Delete and the
+  clipboard and select-all chords stay with the platform's text input (on iOS the caret keys too),
+  so a modified Enter, Backspace or Delete does not reach the app from a focused field. iOS sends no
+  auto-repeat. A key held when the app pauses, goes to the background or loses key focus is
+  released. Not yet run on a device.
+- `NamedKey::PageUp` and `NamedKey::PageDown`, delivered by every shell. Chord specs accept
+  `PageUp`/`PgUp` and `PageDown`/`PgDn`, displayed ⇞/⇟ on Apple and PgUp/PgDn elsewhere, and the
+  desktop menu accelerators name them.
+- Modifiers for pointer input on Android and iOS: a Shift-, Ctrl- or Command-tap with a hardware
+  keyboard attached reads its chord through `EventCtx::modifiers()` and the gesture details.
 - Hold bindings: `shortcuts(child).on_hold(spec, label, |state, held| ..)`, `.global_hold(..)` and
   `.bind_hold(..)` report `true` when the chord goes down and `false` once when its key is released
   or the window loses focus; auto-repeat does not call the handler again. A wrapper unmounted while
@@ -96,6 +121,28 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust::set_focus_ring_policy` and `frust::set_tab_traversal` choose when the focused control
   draws its ring and whether Tab moves focus, for every window, from setup or any UI-thread handler;
   each window applies the setting at its next event or frame.
+- Adjustable accessibility actions: a screen reader's Increment, Decrement, SetValue and other
+  actions besides Click and Focus reach the widget that published the node, as
+  `InputEvent::Semantics`; the widget reads which of its nodes from `EventCtx::semantics_slot()`
+  (`with_semantics_slot` in a unit test). `RenderRoot::perform_accessibility_action_with_data`
+  carries the action data. An action is refused when the node does not advertise it, is disabled,
+  or sits outside the topmost open modal surface. Click and Focus still land as a tap at the node's
+  centre. `frust::authoring` re-exports `SemanticsAction` and `ActionData`.
+- `semantics(child).on_increment(..)`, `.on_decrement(..)` and `.on_set_value(..)` make the wrapper a
+  control a screen reader steps (a slider unless a role is set); `on_set_value` gets a finite number,
+  clamped into the range `.numeric_value(value, min, max)` publishes. Also `.step`, `.slider()` and
+  `.disabled(bool)`.
+- Canvas semantics: `canvas(..).semantics(|nodes, size| ..)` declares accessibility nodes over
+  canvas-local rects with `CanvasSemantics::node`, and `.on_semantics_action(|state, index, action|
+  ..)` answers an action by the node's declaration index. The nodes republish when `repaint_key`
+  changes.
+- Sliders: the baseline `slider` gains `.label`, `.value_text` and `.step` and answers Increment,
+  Decrement and SetValue. The shadcn slider, the beUI range slider, and the Material slider, range
+  slider and time-picker dial answer the actions they advertise. Several actions a shell delivers
+  before the next rebuild each count. On macOS VoiceOver speaks a stepped slider's value as a
+  percent of its range, not its value text.
+- `frust::testing::Tester::perform_action` routes actions other than Click and Focus to the
+  publishing widget, and `perform_action_with` carries action data.
 
 ### Changed
 
@@ -105,6 +152,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   do (tooltips never take focus). A bare Tab moves between a modal's controls when the modal is
   pushed as a page. The Glyph bottom and side sheets and the Material bottom sheet also close on an
   Escape that a Tab-focused control inside declines.
+- The Material range slider publishes a group holding one slider node per thumb (named by
+  `RangeSliderView::semantic_labels`, "Start" and "End" by default), each stepping its own thumb,
+  in place of one slider node announcing the pair as one string.
 
 ## 0.6.7 — 2026-11-28
 

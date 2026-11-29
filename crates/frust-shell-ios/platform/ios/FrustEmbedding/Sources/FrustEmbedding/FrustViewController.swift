@@ -375,6 +375,14 @@ open class FrustViewController: UIViewController {
             _ = frust_key(handle, 2, 0, raw, nil, nil)
         }
 
+        // A touch on frust content takes the key responder back when nothing
+        // holds keys (a hosted text input resigned, or UIKit resigned
+        // `forgeView`), so hardware keys never wait for a lifecycle edge. The
+        // claim's own guards keep it off a live field and a hosted input.
+        forgeView.onTouchDown = { [weak self] in
+            self?.claimKeyResponderIfIdle()
+        }
+
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(appWillResignActive),

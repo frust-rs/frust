@@ -127,19 +127,19 @@ off this index — read this plus the one that covers what you are touching:
   each applies the same contract locally — `appkit_glue`'s AppKit notification callback hand-rolls its
   own `catch_unwind` around the observer body, as do macOS's muda menu handlers. The one exception is
   `frust-shell-windows`' muda handler, panic-free by construction: an infallible mutex-guarded queue
-  push plus a redraw request. Texture release callbacks
-  (`TextureFrame`/`SourceFrame`, run from `Drop`) must not panic: the `catch_unwind` in
-  `run_release` is a last line of defence in unwinding builds only.
+  push plus a redraw request. Texture release callbacks (`TextureFrame`/`SourceFrame`, run from
+  `Drop`) must not panic: the `catch_unwind` in `run_release` is a last line of defence in unwinding builds only.
 - **State-sync, not op-forwarding, across a mobile IME bridge.** Android/iOS platform text input
   doesn't send individual keystrokes across the FFI boundary — the platform owns composition
   (Gboard, CJK marked text) against a local mirror, then hands the framework a whole reconciled
-  `EditingState` and reads one back — never add a per-keystroke op-forwarding path.
+  `EditingState` and reads one back — never add a per-keystroke op-forwarding path. A hardware
+  keyboard's non-text keys cross as key events, routed only by `frust_shell_common::hardware_key`,
+  which keeps every press the platform text system owns off that path while an editable is focused.
 - **UTF-16 at the FFI seam, bytes inside.** `EditingState`'s `selection_*`/`composing_*` indices are
   UTF-16 code-unit indexed wherever they cross a shell boundary; convert to/from byte offsets only
   inside `frust-text`'s `TextEditor`.
-- **Hand-roll JSON at the mobile FFI boundary — no `serde` in shell crates.**
-  `frust-shell-android`/`frust-shell-ios` serialize `ImeState` with a small hand-written
-  escaper/builder for a handful of fixed fields.
+- **Hand-roll JSON at the mobile FFI boundary — no `serde` in shell crates.** `frust-shell-android`/
+  `frust-shell-ios` serialize `ImeState` with a small hand-written escaper/builder for a handful of fixed fields.
 - **Type-erase to avoid a downstream crate dependency**, not to avoid writing a type. When a lower
   layer threads a resource owned by a higher layer, pass it as `&mut dyn Any` and recover it at the
   one call site that knows the concrete type via a documented, panic-on-mismatch `downcast_mut::<T>()`.
@@ -345,12 +345,12 @@ Conventions for `Widget::event` implementations in every interactive `frust-widg
   value win next frame.
 
 - **A container checks `InputEvent::is_broadcast()` before anything else.** A broadcast
-  (`Housekeeping`, `Overlay`, `Shortcut`, `ShortcutReleased`, a file drop's `Ended`) is not user
-  input: routing helpers forward it ahead of the capture/focus/hit-test branches below, never
+  (`Housekeeping`, `Overlay`, `Shortcut`, `ShortcutReleased`, `Semantics`, a file drop's `Ended`) is
+  not user input: routing helpers forward it ahead of the capture/focus/hit-test branches below, never
   consume or short-circuit it, and report `Ignored` whatever children returned. It reaches *every* child except a `Shortcut`,
-  which a hidden or covered child must not receive; only the owner an `Overlay` quotes acts on it,
-  and a declarer answers only its own `ShortcutId` `Handled`, never a blanket `Handled`
-  (`docs/CORE_ARCHITECTURE.md`'s event-routing data flow).
+  which a hidden or covered child must not receive; only the owner an `Overlay` quotes acts on it, a
+  declarer answers only its own `ShortcutId` and a `Semantics` only where `EventCtx::semantics_slot()`
+  is `Some`, never a blanket `Handled` (`docs/CORE_ARCHITECTURE.md`'s event-routing data flow).
 
 - **Focus routes by recorded path, like capture; `Key`/`KeyUp`/`Ime`/`EditCommand` events never hit-test.**
   A container forwards them to its focused child; a `Down` that doesn't (re)claim focus on the child
@@ -364,10 +364,9 @@ Conventions for `Widget::event` implementations in every interactive `frust-widg
   binds a container that publishes a cleared IME surface** (the navigator's `needs_ime_clear`
   producers, `PatternSwitcher`'s): an inactive publish *is* a session release, so raise it only for
   an outgoing/covered subtree that was itself on the live chain — on a push, the page being
-  **covered**. One severing path is registered rather than fixed: a type swap inside a wrapper view
-  re-boxing an `AnyView` under its own `Box<dyn Widget>` (`docs/LIMITATIONS.md`,
-  `focus-wrapper-erasure-swap-blind`). One more is latent and unregistered: the hand-rolled navbar/tabbar
-  item lists never clear or mark a truncated item's focus link, harmless only while nav items never take focus.
+  **covered**. One severing path is registered: a type swap inside a wrapper re-boxing an `AnyView`
+  (`docs/LIMITATIONS.md`, `focus-wrapper-erasure-swap-blind`). One is latent and unregistered: the hand-rolled
+  navbar/tabbar item lists never clear a truncated item's focus link, harmless while nav items take no focus.
 
 - **A focusable control answers `Widget::is_focusable` and activates only on a bare, non-repeat
   Space/Enter while focused;** its keyboard-focus look reads `PaintCtx::is_focused_for_ring`, while
@@ -464,12 +463,13 @@ Conventions for `Widget::semantics` (see `docs/CORE_ARCHITECTURE.md`'s `semantic
   justification is **input parity**, not "it isn't painted": offering a screen reader a
   control the user cannot activate is worse than omitting it. A container that does *not*
   gate input has no such exception — forward every child.
-- **Keep it minimal: role, label, state, and bounds only.** This gives the per-shell adapter
-  just enough to build on — no live-region announcements, custom actions, or adapter wiring
-  belong here; that integration lives in a shell, not `frust-core`.
-- **A platform adapter gates its pushes on `semantics_generation`, not on pushing every
-  frame unconditionally.** All three shipping adapters compare the last-seen generation
-  before rebuilding a `TreeUpdate`.
+- **Keep it minimal: role, label, value, state and bounds, plus only the actions the widget
+  answers.** Click and Focus arrive as pointer input; any other advertised action arrives in
+  `Widget::event` as `InputEvent::Semantics` and must be answered there, since an action offered and
+  then ignored is worse than none. A multi-node widget maps `semantics_slot()` to its parts by push
+  order and binds the two with a test. Live-region announcements and adapter wiring live in a shell.
+- **A platform adapter gates its pushes on `semantics_generation`**, comparing the last-seen
+  generation before rebuilding a `TreeUpdate`, never pushing every frame unconditionally.
 
 ## Instrumentation & Frame-Gate Conventions
 

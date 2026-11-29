@@ -109,10 +109,9 @@ adb shell dumpsys window windows  # the app's window fl= carries DRAWS_SYSTEM_BA
 
 ## Safe-area / keyboard / back manual test (Android + iOS)
 
-A device/emulator gate for the inset and back contracts (see
-[SHELLS_ARCHITECTURE.md](SHELLS_ARCHITECTURE.md)'s cross-cutting host-signal flow), against an
-installed app (`frust run -d <device>`) — no CLI trigger like the deep-link gate above, so each
-is a person-driven check:
+A device/emulator gate for the inset and back contracts (see [SHELLS_ARCHITECTURE.md](SHELLS_ARCHITECTURE.md)'s cross-cutting
+host-signal flow), against an installed app (`frust run -d <device>`) — no CLI trigger like the deep-link gate above, so each is a
+person-driven check:
 
 - **Safe-area:** rotate the device; confirm top/bottom-anchored content reflows around
   the status bar/notch/gesture-nav insets in both orientations.
@@ -125,99 +124,71 @@ is a person-driven check:
 - **Bar region (Android):** confirm no black band shows behind the status bar or gesture/nav bar
   in either orientation — `scripts/testing/android-smoke.sh` is the automated equivalent of this
   leg (see [TESTING.md](TESTING.md) § Android Emulator GPU Lab).
-- **iPad (iPadOS 26+):** run the playground on the iOS 27.0 iPad Simulator with a local, uncommitted
-  opaque-surface flip (translucent Mode B rendered black on earlier Simulator runs and no longer
-  reproduces; the opaque flip stays the deterministic recipe): set
-  `translucentSurface` to `false` in `examples/playground/ios/Runner/SceneDelegate.swift`. Open
-  Responsive: in a windowed scene the corner-insets line shows a non-zero TL (TR under RTL) and the
-  home bar's brand slot sits clear of the window control; full screen reads zeros.
+- **iPad (iPadOS 26+):** run the playground on the iOS 27.0 iPad Simulator with a local, uncommitted opaque-surface flip
+  (translucent Mode B rendered black on earlier Simulator runs and no longer reproduces; the opaque flip stays the deterministic
+  recipe): set `translucentSurface` to `false` in `examples/playground/ios/Runner/SceneDelegate.swift`. Open Responsive: in a
+  windowed scene the corner-insets line shows a non-zero TL (TR under RTL) and the home bar's brand slot sits clear of the window
+  control; full screen reads zeros.
 
-**Android: run 2026-11-12** on a Pixel 4a (Android 16), `adb`-driven with screenshots read by
-eye, against `examples/playground` built from `0f55c1af`. Safe-area (portrait and both landscape
-rotations clear the status bar and cutout; the tab bar sits above the gesture bar), back (Tabs page
-at depth 3 pops 3 → 2 → 1, then leaves to the launcher), density refresh (`wm density 330` rescales
-in the same process) and bar region pass. Keyboard is partial: it shows on focus, soft-key typing
-inserts at the caret and the layout returns on dismiss; **not checked:** content shifting clear of
-the keyboard, since no playground page had a text field near the bottom. Defects seen on this run
-(open): after the keyboard is dismissed with back, a tap on the same still-focused field does not
-reopen it until focus has moved away; `adb shell input text` inserts nothing into a focused field;
-the density change put the playground back on its first page.
+**Android: run 2026-11-12** on a Pixel 4a (Android 16), `adb`-driven with screenshots read by eye, against
+`examples/playground` built from `0f55c1af`, then its Forms page from `bc46fc9b` (keyboard state read from `dumpsys
+input_method`'s `mInputShown`). Pass: safe-area (portrait and both landscape rotations clear the status bar and cutout; the tab
+bar sits above the gesture bar), back (depth 3: the back key pops 3 → 2, the left-edge gesture 2 → 1, back at the root leaves to
+the launcher), density refresh (`wm density 330` rescales in the same process), bar region, and keyboard reopen (tap, back, tap
+again shows it; a caption tap does not raise it; also on a OnePlus 9, Android 15). Open defects: `adb shell input text` inserted
+nothing into a focused field (the hardware-key text fallback is built to commit it; not re-run), and the density change put the playground back on its first page. Not run: moving focus with
+Return or Next (the page cannot move focus from app code).
 
-**Android: re-run 2026-11-12 on the Forms page** on the same Pixel 4a (Android 16), `adb`-driven
-with screenshots read by eye, against `examples/playground` built from `bc46fc9b`; the keyboard
-state is read from `dumpsys input_method` (`mInputShown`). Keyboard reopen passes (fields A and C:
-tap, back, tap again shows it; a caption tap does not raise it; on the build from `b9f2e896` a
-scroll after back leaves it hidden; the reopen leg also passes on a OnePlus 9, Android 15), and back
-passes (depth 3: the back key pops 3 → 2, the left-edge gesture 2 → 1, back at the root leaves to
-the launcher). **Fail:** keyboard over the bottom field: field D scrolled to the end and tapped, the
-keyboard shows and the tab bar hides, but the page does not scroll and D stays under the keyboard; a
-scroll drag with the keyboard up hides the keyboard instead of revealing D; the layout returns on
-dismiss. Not run: moving focus with Return or Next (the page cannot move focus from app code, so
-Return only counts a press) and typing with a composing keyboard.
+**Android: re-run 2026-11-12 after the keyboard edge and the caret reveal** on the same Pixel 4a (Android 16), against
+`examples/playground` built from `ae10e573`, Forms page; all checks pass: field D sits above the keyboard with its caption and
+caret, the content moving up, typed text appears and dismissing keeps the scroll; with D focused a drag scrolls and keeps the
+keyboard (on that build later keys did not reach the field; on `82c88a60` they do, and a downward drag from a caption dismisses,
+an upward one does not); keyboard reopen and back (key 3 → 2, gesture 2 → 1) pass; field C with three characters typed reports
+three bullets, `password="true"` and the name "Field C", without the typed text.
 
-**Android: re-run 2026-11-12 after the keyboard edge and the caret reveal** on the same Pixel 4a
-(Android 16), against `examples/playground` built from `ae10e573`, Forms page; all checks pass:
-field D sits above the keyboard with its caption and caret, the content moving up, typed text
-appears and dismissing keeps the scroll; with D focused a drag scrolls and keeps the keyboard (on
-that build later keys did not reach the field; on `82c88a60` they do, and a downward drag from a
-caption dismisses, an upward one does not); keyboard reopen and back (key 3 → 2, gesture 2 → 1)
-pass; field C with three characters typed reports three bullets, `password="true"` and the name
-"Field C", without the typed text.
+**iOS: run 2026-11-12, does not pass** on an iPhone 13 mini (iOS 27.2), XCUITest-driven with the hand-run legs noted, against
+`examples/playground` built from `355d6f1a` with Xcode 27.0 and a third-party keyboard. Safe-area passes (portrait and
+landscape-left clear the notch and home indicator, the layout switches to the side rail; landscape-right not tried). Keyboard is
+partial (focus raises it, dismissing restores the layout; **not checked:** content clearing the keyboard, no field near the bottom
+of a page). **Back fails:** Tabs page at depth 3, four synthetic edge drags and a hand-run edge swipe left the depth at 3; the
+root leg was not reached. Density refresh not run (no external display). Text input is partial: the Swift half builds, links and
+runs; typing reaches the field; autocorrect and dictation work (hand-run); a re-tap brings back a dismissed keyboard; **not run:**
+IME composition, a password-classified field, a direct field-to-field focus move. The back failure is not yet attributed: the Tabs
+navigators sit 16 pt in from the screen edge and the edge swipe arms only near the navigator's own left edge, so the fixture's
+geometry and a real defect are not told apart.
 
-**iOS: run 2026-11-12, does not pass** on an iPhone 13 mini (iOS 27.2), XCUITest-driven with the
-hand-run legs noted, against `examples/playground` built from `355d6f1a` with Xcode 27.0 and a
-third-party keyboard. Safe-area passes (portrait and landscape-left clear the notch and home
-indicator, the layout switches to the side rail; landscape-right not tried). Keyboard is partial
-(focus raises it, dismissing restores the layout; **not checked:** content clearing the keyboard, no
-field near the bottom of a page). **Back fails:** Tabs page at depth 3, four synthetic edge drags
-and a hand-run edge swipe left the depth at 3; the root leg was not reached. Density refresh not run
-(no external display). Text input is partial: the Swift half builds, links and runs; typing reaches
-the field; autocorrect and dictation work (hand-run); a re-tap brings back a dismissed keyboard;
-**not run:** IME composition, a password-classified field, a direct field-to-field focus move. The
-back failure is not yet attributed: the Tabs navigators sit 16 pt in from the screen edge and the
-edge swipe arms only near the navigator's own left edge, so the fixture's geometry and a real defect
-are not told apart.
+**iOS: re-run 2026-11-12 on the Forms page, does not pass** on the same iPhone 13 mini (iOS 27.2), against `examples/playground`
+built from `f36a8cbd`, with the Apple keyboard; every leg XCUITest-driven, none by hand. **Fail:** keyboard over the bottom field:
+field D scrolled to the end and tapped, the keyboard shows and D ends 171 pt below the keyboard's top edge; the content moves 34
+pt down on focus, not up (seen twice from a clean launch). Keyboard reopen passes (a drag dismisses, a tap brings it back). Back
+passes: full-width navigator at depth 3, edge drags from x = 3 and x = 1 pop to depth 1; on the Tabs page (navigators inset 16 pt)
+drags starting at x = 18 and x = 24 pop one level when they start within the navigator's height, starts at x = 14, 40 or 3 do not.
+Text input is partial: typed in A, tapped B, typed one character, B holds only that and A keeps its text; field C draws dots,
+Dictate is disabled, the keyboard is left out of screenshots; the suggestion bar was not seen; **not run:** IME composition,
+Return or Next between fields. The earlier back failure is explained for the synthetic drags: they started below the Tabs
+navigator, whose hit area ends at the bottom of its short content. The hand-run failure of that pass has not been repeated or
+explained; a hand swipe low on that page would fail the same way.
 
-**iOS: re-run 2026-11-12 on the Forms page, does not pass** on the same iPhone 13 mini (iOS 27.2),
-against `examples/playground` built from `f36a8cbd`, with the Apple keyboard; every leg
-XCUITest-driven, none by hand. **Fail:** keyboard over the bottom field: field D scrolled to the end
-and tapped, the keyboard shows and D ends 171 pt below the keyboard's top edge; the content moves
-34 pt down on focus, not up (seen twice from a clean launch). Keyboard reopen passes (a drag
-dismisses, a tap brings it back). Back passes: full-width navigator at depth 3, edge drags from
-x = 3 and x = 1 pop to depth 1; on the Tabs page (navigators inset 16 pt) drags starting at x = 18
-and x = 24 pop one level when they start within the navigator's height, starts at x = 14, 40 or 3
-do not. Text input is partial: typed in A, tapped B, typed one character, B holds only that and A
-keeps its text; field C draws dots, Dictate is disabled, the keyboard is left out of screenshots;
-the suggestion bar was not seen; **not run:** IME composition, Return or Next between fields. The
-earlier back failure is explained for the synthetic drags: they started below the Tabs navigator,
-whose hit area ends at the bottom of its short content. The hand-run failure of that pass has not
-been repeated or explained; a hand swipe low on that page would fail the same way.
-
-**iOS: re-run 2026-11-12 after the keyboard edge, the caret reveal and the accessibility fix** on
-the same iPhone 13 mini (iOS 27.2), against `examples/playground` built from `26a3dfb7`, Forms page,
-XCUITest-driven; nothing by hand. Pass: field D ends 89 pt above the keyboard (tab bar directly
-above it, content up 245 pt) and typed text appears; field C with `pw1` typed exposes no value
-anywhere, shows three bullets, disables Dictate and is left out of screenshots; a caption tap
-dismisses; back pops 3 → 2 → 1 by edge drags; two-field input lands in B only (**not verified:**
-autocorrect, composition). **Scroll while typing failed on this build, passes on `1799e148`:** keys
-typed after a drag did not reach the field and it drew the unfocused border; on `1799e148` an upward
-drag from a filler row keeps the keyboard and the next character appends (`abcx`), and a downward
-drag from a filler row or the focused field dismisses. Outside the checks: a scroll drag that begins
-on an unfocused text field focuses it, the keyboard opens, and the field can end below the shrunken
-page body until a key is typed.
+**iOS: re-run 2026-11-12 after the keyboard edge, the caret reveal and the accessibility fix** on the same iPhone 13 mini
+(iOS 27.2), against `examples/playground` built from `26a3dfb7`, Forms page, XCUITest-driven; nothing by hand. Pass: field D ends 89 pt
+above the keyboard (tab bar directly above it, content up 245 pt) and typed text appears; field C with `pw1` typed exposes no
+value anywhere, shows three bullets, disables Dictate and is left out of screenshots; a caption tap dismisses; back pops 3 → 2 → 1
+by edge drags; two-field input lands in B only (**not verified:** autocorrect, composition). **Scroll while typing failed on this
+build, passes on `1799e148`:** keys typed after a drag did not reach the field and it drew the unfocused border; on `1799e148` an
+upward drag from a filler row keeps the keyboard and the next character appends (`abcx`), and a downward drag from a filler row or
+the focused field dismisses. Outside the checks: a scroll drag that begins on an unfocused text field focuses it, the keyboard
+opens, and the field can end below the shrunken page body until a key is typed.
 
 ## Clipboard manual test (Android + iOS)
 
-A device gate for the two mobile clipboard routes, against an installed app (`frust run -d
-<device>`) with a `TextInput` on screen. **Not run yet on either platform** — no clipboard behaviour
-has been observed on a physical Android device or on an iPhone, so nothing below is known to pass;
-record the outcome here once a run happens.
+A device gate for the two mobile clipboard routes, against an installed app (`frust run -d <device>`) with a `TextInput` on
+screen. **Not run yet on either platform** — no clipboard behaviour has been observed on a physical Android device or on an
+iPhone, so nothing below is known to pass; record the outcome here once a run happens.
 
-The two platforms are gated separately because they take opposite selection-toolbar policies: the
-Android shell leaves the framework's own toolbar in place and drains the tree's clipboard slots
-itself, while the iOS shell declares the native policy and presents UIKit's own edit menu at the
-anchor the focused field publishes (a paste is exempt from the iOS 14+ banner and the iOS 16+
-permission alert only while it is system-initiated).
+The two platforms are gated separately because they take opposite selection-toolbar policies: the Android shell leaves the
+framework's own toolbar in place and drains the tree's clipboard slots itself, while the iOS shell declares the native policy and
+presents UIKit's own edit menu at the anchor the focused field publishes (a paste is exempt from the iOS 14+ banner and the iOS
+16+ permission alert only while it is system-initiated).
 
 - **Android — one toolbar, not two:** long-press a word; the framework's toolbar appears over the
   selection and no second, native `ActionMode` bar competes with it or steals the gesture.
@@ -226,15 +197,13 @@ permission alert only while it is system-initiated).
 - **Android — the IME's own verbs:** drive Copy/Paste from Gboard's clipboard chip / its own paste
   action rather than the framework bar; both must reach the focused field.
 - **Android — hardware chords:** with a physical keyboard attached, `Ctrl`+`C`/`X`/`V`/`A` act on
-  the focused field, and with no field focused they fall through untouched (the chords are
-  intercepted only while an editable holds focus).
-- **Android — empty clipboard:** with nothing on the clipboard, Paste inserts nothing and clears no
-  selection.
-- **Android — a URI-backed clip:** copy a *photo or file* in another app (not text), focus a field
-  and paste. It resolves off the UI thread, so watch for two things: the app must not freeze while
-  the source app answers, and the text must land in the field you asked from. Then repeat and switch
-  to a different field while it is still resolving — the paste must be discarded, not delivered to
-  the field you moved to.
+  the focused field; with no field focused they reach the app as key events and, unhandled, fall
+  through to the platform (they become edit commands only while an editable holds focus).
+- **Android — empty clipboard:** with nothing on the clipboard, Paste inserts nothing and clears no selection.
+- **Android — a URI-backed clip:** copy a *photo or file* in another app (not text), focus a field and paste. It resolves off the
+  UI thread, so watch for two things: the app must not freeze while the source app answers, and the text must land in the field
+  you asked from. Then repeat and switch to a different field while it is still resolving — the paste must be discarded, not
+  delivered to the field you moved to.
 - **iOS — the system menu:** long-press or double-tap a word; UIKit's own edit menu appears at the
   selection and the framework floats no toolbar of its own. The menu offers Copy/Cut/Paste/Select
   All and nothing else, and offers only the verbs the field allows.
@@ -243,51 +212,67 @@ permission alert only while it is system-initiated).
   either one appearing means the pasteboard was read outside the system-initiated path.
 - **iOS — Paste is offered only when there is something to paste:** with no string on the
   pasteboard, the item is absent from the menu.
-- **iOS — hardware chords, with NO menu on screen:** tap a field to focus it, do not long-press,
-  and press `Cmd`+`V` on a hardware keyboard. It must paste. Then `Cmd`+`A`, `Cmd`+`C`, `Cmd`+`X`.
-  Run this leg *before* any leg that opens the menu: the verbs are published as a level by a focused
-  field, and a bug that gated them on a menu being open passes every menu-first test and fails only
-  this one. `Cmd`+`V` is also one of just two paste routes iOS exempts from its per-app permission
-  alert, so this leg doubles as the check that no alert appears.
+- **iOS — hardware chords, with NO menu on screen:** tap a field to focus it, do not long-press, and press `Cmd`+`V` on a hardware
+  keyboard. It must paste. Then `Cmd`+`A`, `Cmd`+`C`, `Cmd`+`X`. Run this leg *before* any leg that opens the menu: the verbs are
+  published as a level by a focused field, and a bug that gated them on a menu being open passes every menu-first test and fails
+  only this one. `Cmd`+`V` is also one of just two paste routes iOS exempts from its per-app permission alert, so this leg doubles
+  as the check that no alert appears.
 - **iOS — hardware chords with the menu up:** the same four chords match the menu's own verbs.
-- **iOS — the menu goes away:** collapsing the selection, blurring the field, or any gesture that
-  withdraws the field's request (a scroll, a text change) puts it away; it never stands over a
-  field that no longer has a selection.
+- **iOS — the menu goes away:** collapsing the selection, blurring the field, or any gesture that withdraws the field's request (a
+  scroll, a text change) puts it away; it never stands over a field that no longer has a selection.
 - **iOS 15 (separate device):** the menu comes up through the older `UIMenuController` route rather
   than `UIEditMenuInteraction` — run the legs above again on a 15 device if one is available.
 - **Both — obscured fields:** a field built `obscured(true)` offers no Copy/Cut anywhere (bar, menu,
   or assistive-technology action) and puts nothing on the host clipboard.
 
+## Hardware keyboard manual test (Android and iOS)
+
+A device gate for the mobile key path ([SHELLS_ARCHITECTURE.md](SHELLS_ARCHITECTURE.md) § Cross-cutting host signals, Hardware
+keyboard) on `examples/playground`'s Shortcuts page: bare `I`/`Z` counters, `Mod+K`/`Mod+B`/`F2`, and the Key probe, whose readouts
+and `playground-keys:` log lines (logcat, the Xcode console) show the last press and release, the keys held and the modifiers at
+the last pointer down. Rows live in its README. On Android, `adb shell setprop log.tag.frust-keys DEBUG` turns on one
+`frust-keys` logcat line per key (stage, route, verdict; never the character), and `adb shell input keyevent` presses stand in
+for a keyboard for the routing legs. Legs, per device:
+
+- **No field focused:** `I` and `Z` bump their counters; `Mod+K` opens the palette and Escape closes it; Tab/Shift+Tab move
+  focus; on the probe, arrows, PageUp/PageDown and F-keys each read back with their release. A held key repeats on Android only.
+- **Field focused:** typing, Backspace, Enter (submit) and the clipboard chords act as the platform's own text input, with no
+  double insert and no counter moving on `I`; Tab leaves the field; Escape blurs it and never navigates back; `Mod+K` still opens
+  the palette. Android: arrows and Shift+arrows move and extend the caret; `adb shell input text` lands in the field once.
+- **Modifiers and release edges:** hold Shift or Ctrl/Command and tap the probe, which reads the chord; hold a key and leave the
+  app (home, notification shade, an iPad window losing key status), then return: nothing reads held.
+- **Platform keys:** volume, media and back (Android) keep their system behaviour; a hosted native text field (iOS) keeps its keys;
+  with the keyboard detached, on-screen typing is unchanged.
+
+**Run state: NOT RUN** on an Android phone or tablet with a hardware keyboard, an iPad with a hardware keyboard, and an iPhone
+with a Bluetooth keyboard; no key has been pressed on any device. Host-side evidence only: both shells' source-scan contract
+tests, the Android `cargo ndk` check and Kotlin compile, the iOS device and simulator checks, and an Xcode 27.2 (iOS SDK 27) build
+of the playground for a device and a simulator with no Swift or header warnings (compiled and linked, nothing installed or run).
+
 ## Pinch / pan-zoom manual test (Android + iOS + desktop)
 
-A device/emulator and desktop gate for the multi-contact pointer routing, touch ABI change, and
-desktop scale-gesture mapping (see [SHELLS_ARCHITECTURE.md](SHELLS_ARCHITECTURE.md)'s Touch
-contacts and resampling / Desktop scale gestures), using `examples/playground`'s Graph page (the
-"Graph" section — a `pan_zoom`-wrapped `canvas`) as the vehicle. **iOS: passed 2026-10-02**
-on an iPhone SE (iOS 26.7, human-run, all legs) and the iOS Simulator (iOS 26.2, single-contact
-legs only; pinch not run), against `8a263d79` built with Xcode 27.0 — per-leg results in
-`examples/playground/README.md`'s gate checklist. The iPhone SE re-ran the pinch legs at
-`f47a9828` (after the multi-contact scroll veto) and passed: a pinch that starts on a node keeps
-the gesture through vertical travel, and a one-finger drag still scrolls the page. **Android: passed
-2026-10-02** on a Pixel 5 (Android 14; human-run pinch legs, `adb`-driven single-contact legs;
-Xiaomi 12 not run) — same checklist. **Desktop: not run yet.**
+A device/emulator and desktop gate for the multi-contact pointer routing, touch ABI change, and desktop scale-gesture mapping (see
+[SHELLS_ARCHITECTURE.md](SHELLS_ARCHITECTURE.md)'s Touch contacts and resampling / Desktop scale gestures), using
+`examples/playground`'s Graph page (the "Graph" section — a `pan_zoom`-wrapped `canvas`) as the vehicle. **iOS: passed
+2026-10-02** on an iPhone SE (iOS 26.7, human-run, all legs) and the iOS Simulator (iOS 26.2, single-contact legs only; pinch not
+run), against `8a263d79` built with Xcode 27.0 — per-leg results in `examples/playground/README.md`'s gate checklist. The iPhone
+SE re-ran the pinch legs at `f47a9828` (after the multi-contact scroll veto) and passed: a pinch that starts on a node keeps the
+gesture through vertical travel, and a one-finger drag still scrolls the page. **Android: passed 2026-10-02** on a Pixel 5
+(Android 14; human-run pinch legs, `adb`-driven single-contact legs; Xiaomi 12 not run) — same checklist. **Desktop: not run
+yet.**
 
-- **Android (Pixel 5, Xiaomi 12):** two-finger pinch zooms the graph about the gesture's midpoint
-  and drag-pans it with one finger; after lifting to one finger mid-gesture, panning continues with
-  no jump.
-- **Android — single-finger regression:** on an unrelated screen with an ordinary tap target and a
-  `ScrollView`, confirm tap and single-finger scroll are unaffected by the touch-ABI change
-  (`nativeOnTouch`'s added `pointerId` argument) — both devices.
-- **iOS (device or Simulator):** a two-finger pinch zooms the graph about the gesture's midpoint; a
-  single-finger drag pans it; a plain tap elsewhere is unaffected. Xcode 27 ships no Simulator
-  app, so Option-drag is unavailable; `idb` drives single contacts only, and on Xcode 27 it needs
-  `DEVELOPER_DIR` pointed at a copy whose `Library/PrivateFrameworks` links
+- **Android (Pixel 5, Xiaomi 12):** two-finger pinch zooms the graph about the gesture's midpoint and drag-pans it with one
+  finger; after lifting to one finger mid-gesture, panning continues with no jump.
+- **Android — single-finger regression:** on an unrelated screen with an ordinary tap target and a `ScrollView`, confirm tap and
+  single-finger scroll are unaffected by the touch-ABI change (`nativeOnTouch`'s added `pointerId` argument) — both devices.
+- **iOS (device or Simulator):** a two-finger pinch zooms the graph about the gesture's midpoint; a single-finger drag pans it; a
+  plain tap elsewhere is unaffected. Xcode 27 ships no Simulator app, so Option-drag is unavailable; `idb` drives single contacts
+  only, and on Xcode 27 it needs `DEVELOPER_DIR` pointed at a copy whose `Library/PrivateFrameworks` links
   `SharedFrameworks/SimulatorKit.framework`. Pinch therefore needs a physical device.
-- **Desktop (Linux, macOS, Windows):** ctrl+wheel (Linux/Windows) or ⌘+wheel (macOS) zooms the
-  graph about the cursor; a plain unmodified wheel still scrolls where applicable; drag-pans with
-  the primary button. macOS additionally: a two-finger trackpad pinch zooms the graph (winit's
-  `PinchGesture`); Linux/Windows have no trackpad-pinch source yet (`desktop-pinch-linux-windows-unavailable`
-  in [LIMITATIONS.md](LIMITATIONS.md)) — ctrl/⌘+wheel is the only route there.
+- **Desktop (Linux, macOS, Windows):** ctrl+wheel (Linux/Windows) or ⌘+wheel (macOS) zooms the graph about the cursor; a plain
+  unmodified wheel still scrolls where applicable; drag-pans with the primary button. macOS additionally: a two-finger trackpad
+  pinch zooms the graph (winit's `PinchGesture`); Linux/Windows have no trackpad-pinch source yet
+  (`desktop-pinch-linux-windows-unavailable` in [LIMITATIONS.md](LIMITATIONS.md)) — ctrl/⌘+wheel is the only route there.
 
 ## Text field focus, composition and long-press drag manual test (Android + iOS + macOS)
 
@@ -309,6 +294,19 @@ mouse and keys. Results read from the page's status block, dumps and screenshots
 | 9 iPhone console | iOS PASS: `frust run -d <iPhone>` printed the app's log lines while it ran |
 | 10 Apple compile checks | PASS: `cargo clippy -p <pkg> --target aarch64-apple-ios-sim -- -D warnings` for frust-core, frust-widgets, frust-ui and frust-photo-library, and `cargo check -p <pkg> --target aarch64-apple-ios` for frust-beui, frust-shadcn and frust-material all exit 0 (Cargo prints unused-dependency warnings only) |
 | 11 Android accessibility | Pixel 5, Android 14, playground A11y page, TalkBack touched by hand. Before: `uiautomator` shows each label in `content-desc` and each value in `text` (button "All, 8" / "Selected", role-less "Volume" / "40 percent"), and TalkBack drops the value: "Filters, Button. Double tap to activate", "All 8, button. Double tap to activate", "Volume". Fixed by the vendored delegate moving a non-editable node's value into its state description (API 30+). After: "80% battery", "filters, button. double tap to activate", "Selected, All, 8, double tap to activate", "40%, Volume"; the value now comes first, "button" was not heard on the "All, 8" node and the merged cell's hint was not heard |
+
+## Adjustable controls screen-reader gate (macOS + Android + iOS)
+
+On `examples/playground`'s A11y page, *Adjustable controls* section (fixtures, captions and gate rows in its README). macOS ran
+on macOS 27.2.1 (Apple M4) with VoiceOver driven by synthetic Control+Option keys and speech read from its caption panel
+(nobody listened to the audio); some steps went through the accessibility API directly.
+
+| Platform | Result |
+|---|---|
+| macOS stepping | PASS after a fix: each number-valued slider steps one unit per VoiceOver command both ways, quick and held repeats all counting, and the Material time-picker hours dial steps while its dialog is open. The first walk failed: the macOS adapter published a value text as `AXValue` in place of the number, and VoiceOver sent no decrement (over 0..1, a stray set-value of 0.05). With the desktop shell's fix ([SHELLS_ARCHITECTURE.md](SHELLS_ARCHITECTURE.md) Accessibility) every text-valued fixture steps one unit per command both ways with no set-value; the Accessibility Inspector check passes |
+| macOS speech | VoiceOver speaks the percent of the range, never the value text: "58.7%" for an exposure of +0.35 EV, "58.3%" for a hue of 210 of 0..360, "30%" for "3 of 10", "90.9%" for the hours dial at 11 of 1..12. The disabled slider is spoken "no action available" and the section heading as a heading with no level. The non-adjustable groups "Battery" / "80 percent" and "Volume" / "40 percent" keep their text in the tree, but VoiceOver speaks only "Battery, group"; not known to be new |
+| Android (TalkBack) | NOT RUN: needs a person to hear the speech |
+| iPhone and iPad (VoiceOver) | NOT RUN: needs a person to hear the speech; no iPad attached |
 
 ## Per-OS desktop shell gate (macOS + Windows + Linux)
 

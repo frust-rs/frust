@@ -2916,8 +2916,7 @@ seam declines six things, each named in its own source:
 2. **Declined-key forwarding carries keys only, on request.** Key, IME and edit-command events
    stay focus-routed (`InputEvent::is_focus_routed`). A declined `Key` reaches a pod only when its
    owner asked for the focus session's declined keys (`EventCtx::forward_declined_keys_to`) or, for
-   an Escape, when the pod is modal; IME and edit commands are never re-offered, and PageUp/PageDown
-   cannot be forwarded at all because `NamedKey` has no such keys.
+   an Escape, when the pod is modal; IME and edit commands are never re-offered.
 3. **The catalogs' own hosts are not on it by default.** All six `overlay::anchored`/`overlay::modal`
    hosts across `frust_shadcn`, `frust_material` and `frust_beui` place and paint their surfaces
    in-tree, except that `frust_beui`'s anchored host floats its content onto the portal when a
@@ -2993,8 +2992,8 @@ costs");
 `plugins/material/src/tooltip.rs`'s `TooltipWidget`/`RichTooltipWidget` `semantics` methods and
 their pre-port use of `crate::overlay::anchored` (for item (4)'s regression above).
 
-**Trigger for removal**: per item — auto-focus for a modal pod, forwarding for IME,
-edit commands and the missing named keys, the catalog hosts
+**Trigger for removal**: per item — auto-focus for a modal pod, forwarding for IME and
+edit commands, the catalog hosts
 ported onto `OverlaySlot`, an overlay-aware semantics and inspection path, and a keyed dispatch
 that reaches an owner without a full walk.
 
@@ -3007,7 +3006,7 @@ floated toolbar and nothing else. There are no draggable handles at the selectio
 only pointer route that adjusts a selection is a drag still belonging to the press that made it
 (by word after a long-press, by cluster otherwise) — once the finger is up, a selection can be
 re-made but not adjusted, since the next primary `Down` puts the bar away and starts over. A
-hardware keyboard's Shift+arrows still extend one. A selectable `rich_text` block does draw a
+hardware keyboard's Shift+arrows still extend one (on Android they reach the field as key events; no device has run that). A selectable `rich_text` block does draw a
 handle at each end of its selection on touch (an Android-shaped stem and knob, dragged by grapheme),
 so a block's selection can be adjusted after the finger lifts. Neither widget has a magnifier loupe
 over the caret or the grab point, so on a touch device the finger covers exactly what it is
@@ -3047,9 +3046,8 @@ exactly: no semantics are published for a registered pod and it is not reached b
 `Role::Group` target labelled `"accepts drop"`/`"drop target"` — so an assistive-technology user
 never reaches the ghost itself, only the source and target it moves between. The richer per-verb
 surface those nodes would ideally advertise (`accesskit::Action::CustomAction` for
-`lift`/`drop`/`cancel` individually) is not wired to anything either: `frust-core`'s
-`perform_accessibility_action` matches only `Action::Click`/`Action::Focus` and drops a custom
-action's id (the same gap `selection-verbs-advertised-not-invocable` records for `TextInput`).
+`lift`/`drop`/`cancel` individually) is not offered: neither node publishes a custom action, so
+none reaches them as a routed `InputEvent::Semantics`.
 Both nodes' `Click` are genuine drop verbs, not mere activations: the target's own primary `Up`
 handler drops a live, accepting *keyboard* session (a pointer session's `Up` belongs to the
 source that captured it and passes through every ancestor target untouched), and the source
@@ -3069,18 +3067,16 @@ accessibility-action seams, not a per-shell one.
 
 **Why accepted**: the ghost is a visual affordance only; the session's real state already has an
 accessible home on the source/target nodes, so publishing a second, floated accessibility node for
-the ghost would be a duplicate read rather than new information. Wiring a richer custom-action set
-needs the same framework-wide accessibility-action seam change `selection-verbs-advertised-not-
-invocable` is waiting on, not a drag-specific fix.
+the ghost would be a duplicate read rather than new information. A richer custom-action set is a
+change to the source and target widgets, which would publish the actions and answer them.
 
 **Evidence**: `crates/frust-widgets/src/drag/draggable.rs`'s "Semantics" and "Ghost and source
 feedback" module-doc sections; `crates/frust-widgets/src/drag/target.rs`'s "Click-to-drop and
 semantics" section; `crates/frust-core/src/overlay.rs`'s per-pass registry contract (no semantics,
 no `inspect()` visibility for any registered pod).
 
-**Trigger for removal**: the same accessibility-action seam widening `selection-verbs-advertised-
-not-invocable` names, after which a custom `lift`/`drop`/`cancel` action could reach these nodes
-too.
+**Trigger for removal**: the source and target publish and answer custom `lift`/`drop`/`cancel`
+actions.
 
 ---
 
@@ -3254,41 +3250,35 @@ accessibility node instead, as accesskit custom actions — accesskit models non
 natively, so each is a stable id plus a label the client reads out. Only enabled verbs are offered
 and the offer never depends on the bar being up, so the advertisement itself is correct. **It
 cannot be acted on.** A platform adapter reports an invoked custom action as an
-`accesskit::ActionRequest` carrying `Action::CustomAction` plus the id in its `data`; the
-shell-to-core seam `AppTree::perform_accessibility_action` forwards only `(node_id, action)` and
-drops `data`, and `RenderRoot::perform_accessibility_action` models `Click` and `Focus` and nothing
-else. A screen-reader user therefore sees four verbs on the field and gets silence from all four —
-in one respect a worse failure than never advertising them, since the field's own rule is that an
-action offered and then refused is worse than one never offered, and this is that case one layer
-down. It is recorded here rather than left silent for exactly that reason. (2026-09-12)
+`accesskit::ActionRequest` carrying `Action::CustomAction` plus the id in its `data`; the shells
+forward that data and `RenderRoot::perform_accessibility_action_with_data` routes the action to the
+field as an `InputEvent::Semantics`, but the field does not handle that event, so nothing answers
+it. A screen-reader user therefore sees four verbs on the field and gets silence from all four — by
+the field's own rule, an action offered and then refused is worse than one never offered.
 
 A selectable `rich_text` block has the same gap: it publishes Copy (while a selection exists) and
-Select all (while it is not wholly selected) on its paragraph node under the same ids, and the same
-dropped `data` leaves both uninvocable. The open finding for this seam is not fixed and covers both
-widgets.
+Select all (while it is not wholly selected) on its paragraph node under the same ids, and does not
+handle the routed event either.
 
-**Applies to**: every platform with an accessibility adapter — the desktop shells and both mobile
-bridges alike, since the seam that drops `data` is the shared one — for `TextInput` and for
-`RichTextView::selectable`. Each widget's own half is complete: every verb already has a route into
-its command handler the moment one arrives as an `InputEvent::EditCommand`, which is precisely what
-a shell dispatches for a platform edit menu.
+**Applies to**: every platform with an accessibility adapter, for `TextInput` and
+`RichTextView::selectable`. Each widget already has a route from every verb into its command
+handler once it arrives as an `InputEvent::EditCommand`, which is what a shell dispatches for a
+platform edit menu.
 
-**Why accepted**: closing it is not a widget change. `RenderRoot::perform_accessibility_action`,
-`AppTree::perform_accessibility_action` and the `Widget` trait have to widen together — the seam
-must carry the action's data, the root must route a custom action to the node that published it,
-and a widget needs a hook to receive one — which is a framework-wide seam change rather than
-something a text field can do from inside itself.
+**Why accepted**: the framework half is in place; what remains is each widget answering the routed
+custom action by mapping its id onto that command route, Paste through the host clipboard read a
+shell performs (`EventCtx::request_paste`) since a widget cannot read the clipboard itself. That
+widget change has not been made.
 
 **Evidence**: `crates/frust-widgets/src/textinput.rs`'s "The clipboard verbs and assistive
-technology" section ("What is still missing is the dispatch, and it does not live here") and its
-`A11Y_CUT_ID` neighbours' `set_custom_actions` publication;
-`crates/frust-shell-common/src/app_tree.rs`'s `AppTree::perform_accessibility_action` signature;
-`crates/frust-core/src/app/semantics.rs`'s `RenderRoot::perform_accessibility_action` (a `Click` arm, a
-`Focus` arm, nothing else); `crates/frust-widgets/src/rich_text.rs`'s "Selection" section (the block's
-custom actions) and `crates/frust-widgets/src/text_selection.rs`'s shared id space.
+technology" section ("What is still missing is the field's answer") and its `A11Y_CUT_ID`
+neighbours' `set_custom_actions` publication; `crates/frust-core/src/app/semantics.rs`'s
+`RenderRoot::perform_accessibility_action_with_data` (the routed arm);
+`crates/frust-widgets/src/rich_text.rs`'s "Selection" section (the block's custom actions) and
+`crates/frust-widgets/src/text_selection.rs`'s shared id space.
 
-**Trigger for removal**: the three widened together, proven by a custom action invoked from a real
-screen reader landing as an `EditCommand` in the focused field or selectable block.
+**Trigger for removal**: both widgets answer the routed custom action, proven by one invoked from a
+real screen reader landing as an `EditCommand` in the focused field or selectable block.
 
 ---
 
@@ -6996,20 +6986,6 @@ heavily under fat LTO's dead-code elimination and identical-code folding, leavin
 
 ---
 
-### `canvas-view-no-semantics-node` — `CanvasWidget` publishes no accessibility node
-
-**Observed**: `canvas()` builds a `CanvasWidget` that implements no `Widget::semantics` override, so arbitrary painted content (a chart, a node-and-edge graph, a game board) is invisible to `RenderRoot::inspect()` and to an assistive-technology client.
-
-**Applies to**: every `CanvasView`/`CanvasWidget` instance, including `pan_zoom`'s typical child.
-
-**Why accepted**: there is no generic accessible role for arbitrary painted content — a `canvas` caller who needs one composes it from ordinary semantics-carrying widgets instead, or layers its own `Widget::semantics` implementation outside this helper.
-
-**Trigger for removal**: `CanvasView` grows an opt-in semantics builder (a label/role/bounds callback) a caller can attach.
-
-**Evidence**: `crates/frust-widgets/src/canvas.rs` — no `semantics` method on `CanvasWidget`.
-
----
-
 ### `secondary-contact-walk-overlay-fallback` — a captor inside a floated overlay surface is reached through the ordinary-delivery fallback, re-admitting ancestor visibility of the other contact
 
 **Observed**: `ChildPod::walk_secondary`'s forward-only walk hands each container between the root and the captor an inert `InputEvent::Overlay` broadcast instead of its own pointer handling; when a container on the path does not forward that broadcast to its children (an overlay owner whose captured pod is a floated surface, which does not route an arbitrary-key broadcast to an arbitrary descendant), the walk falls back to delivering the real event to that one child directly — re-admitting that ancestor's ordinary pointer-handling visibility of the other contact for that configuration, the thing the forward-only walk otherwise exists to prevent.
@@ -8706,7 +8682,7 @@ viewport-top row, so the gap does not apply while it is stuck.
 
 ### `a11y-wrapper-phone-exposure-unverified` — the `semantics(child)` wrapper is checked in the phones' accessibility trees only; what VoiceOver and TalkBack speak is not observed
 
-**Observed**: the wrapper's nodes reach the platform accessibility tree on both phones. A `uiautomator` dump on Android and an XCUITest accessibility snapshot on iOS of the playground's A11y page each show one element for a heading, a labelled image, a merged cell (label and value), a button tile and a labelled group with its two children, and none for a hidden subtree; on iOS an accessibility tap on the tile runs its handler. Not observed on either phone: what the screen reader speaks, the hint, and the heading trait (neither tool reports them); on Android, activating a tappable wrapper through the accessibility action.
+**Observed**: the wrapper's nodes reach the platform accessibility tree on both phones. A `uiautomator` dump on Android and an XCUITest accessibility snapshot on iOS of the playground's A11y page each show one element for a heading, a labelled image, a merged cell (label and value), a button tile and a labelled group with its two children, and none for a hidden subtree; on iOS an accessibility tap on the tile runs its handler. Not observed on either phone: what the screen reader speaks, the hint, and the heading trait (neither tool reports them); on Android, activating a tappable wrapper through the accessibility action; on either phone, stepping an adjustable wrapper (`on_increment` and its siblings) with TalkBack or VoiceOver.
 
 **Applies to**: apps that rely on `semantics(child)`, `TextView::heading` or `ImageView::label` for screen-reader users on Android and iOS.
 
@@ -8722,15 +8698,15 @@ viewport-top row, so the gap does not apply while it is stuck.
 
 ### `a11y-click-is-positional` — an accessibility tap action lands at the centre of the node
 
-**Observed**: a click action from a screen reader (an activate on TalkBack or VoiceOver) is delivered as a pointer tap at the centre of the node's bounds, not as a call on the widget that owns the action. A tappable child that does not cover the node's centre, or a node whose centre is covered by another view, receives no tap.
+**Observed**: a click action from a screen reader (an activate on TalkBack or VoiceOver) is delivered as a pointer tap at the centre of the node's bounds, not as a call on the widget that owns the action. A tappable child that does not cover the node's centre, or a node whose centre is covered by another view, receives no tap. Focus is synthesized the same way. Every other action (Increment, Decrement, SetValue, custom actions) is not positional: it is routed to the widget that published the node.
 
 **Applies to**: nodes made `tappable(true)` or `button()` on the `semantics(child)` wrapper, and any node with a click action.
 
 **Workaround**: make the tappable child cover the wrapper's centre, and keep the centre of a tappable node unobstructed.
 
-**Why accepted**: actions are delivered through the same hit-testing path as a finger, which keeps one dispatch route; a direct call into the widget would need a per-widget action contract.
+**Why accepted**: a click goes through the same hit-testing path as a finger, so every tappable widget answers it with no action handling of its own; routing it like the other actions would need each tappable widget to answer it directly.
 
-**Trigger for removal**: a per-widget action contract that does not go through hit testing.
+**Trigger for removal**: Click routed to the publishing widget, as the other actions are.
 
 **Evidence**: `crates/frust-core/src/app/semantics.rs` (click delivery) and `crates/frust-widgets/src/semantics.rs` (`tappable`). Code and headless tests; not run on a device.
 

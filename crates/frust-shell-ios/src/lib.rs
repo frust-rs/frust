@@ -90,7 +90,6 @@ pub use frust_shell_common::{AppTree, new_boxed_app, new_boxed_app_with};
 /// Stamps out the `frust_*` symbols the generated Swift app declares
 /// (the lifecycle/input exports, the four text-input exports —
 /// `frust_ime_apply`, `frust_ime_action`, `frust_ime_state_json`, `frust_string_free` —
-/// `frust_key` (the hardware-keyboard export — see `ffi_glue::key`),
 /// the four clipboard/system-edit-menu exports — `frust_edit_command`,
 /// `frust_take_clipboard_write`, `frust_take_paste_request` and
 /// `frust_selection_toolbar_json`, the route that keeps every paste exempt
@@ -116,9 +115,10 @@ pub use frust_shell_common::{AppTree, new_boxed_app, new_boxed_app_with};
 /// present-sync latch and its per-tick UI-thread present — see
 /// `ffi_glue::set_present_sync`/`ffi_glue::present_frame`)),
 /// each delegating to the non-generic runtime in
-/// [`ffi_glue`]. `frust_init` constructs the app's erased view tree and returns
-/// an opaque handle; the rest operate on that handle. It also initializes the
-/// process-wide
+/// [`ffi_glue`]. The macro stamps out `frust_key`, the hardware-keyboard
+/// export, the same way (see `ffi_glue::key`). `frust_init` constructs the
+/// app's erased view tree and returns an opaque handle; the rest operate on
+/// that handle. `frust_init` also initializes the process-wide
 /// [`frust_reactive::ReactiveRuntime`] (idempotent, framework-side inside
 /// [`ffi_glue::init`] rather than emitted here, so both arms below get it with
 /// no macro duplication) before the state/view tree is constructed.
