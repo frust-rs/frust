@@ -182,6 +182,13 @@ The sections, in order:
     while one has focus, and it types `?` as text; an open palette masks them,
     filter focused or not. A bare Escape blurs a focused filter and is declined,
     so the modal's close hook takes the same press.
+    The desktop app also installs a "Demo" menu (`demo_menu` in `lib.rs`):
+    Palette `Mod+Shift+P`, Count `Mod+J`, Copy probe `Mod+C`, Help `?`, a
+    disabled item (`Mod+D`) and a chord-less item. The page binds each with
+    `on_menu`, the palette lists `frust::shortcut_hints()` (menu chords
+    included), the readouts show a per-item handler count and the last
+    `menu_events()` id and sequence, and two buttons cycle
+    `frust::set_focus_ring_policy` and toggle `frust::set_tab_traversal`.
 19. **Network** — the lifecycle and connectivity gate harness. It shows the live
     `AppLifecycleState`, `Connectivity::current()` (refreshed on every event),
     and a newest-first log (50 rows, ms since the page mounted) of every
@@ -404,6 +411,7 @@ trackpad, or touchscreen. Rows marked OWED have not been run:
 | Shortcuts: the same chords with ⌘ in place of Ctrl, ⌘K / ⌘B hint labels, plus F2, `?`, single Escape with the filter focused, and press focus | macOS 27.0.1, 2026-10-18 | PASSED (⌘K opens the palette listing ⌘K, ?, ⌘B, 1/2/3 and F2 with the ⌘ labels and Escape closes it; ⌘B toggles the pane; 1/2/3 select tabs; F2 renames tab one to One*; Shift+/ opens the palette; with the filter clicked and typed into one Escape closes it; a click on Check then Tab and Enter selects Radio, Shift+Tab ×2 and Enter presses the button; with the text field focused ⌘K opens the palette, one Escape closes it and ⌘B toggles the pane. Observed: the palette paints across the full window width rather than its 360 px) |
 | Shortcuts: the same chords with Ctrl, Tab ring, plus F2, `?`, single Escape with the filter focused, and press focus | Windows (e-g2) | PASSED 2026-10-18 (dell_mini_pc: Ctrl+K palette lists the Ctrl+K, ?, Ctrl+B, 1/2/3 and F2 hints and Escape closes it; F2 renames tab one; 2 selects tab two; Shift+/ opens the palette; a mouse click on Check then Tab and Enter selects Radio; with the text field focused Ctrl+K opens the palette and one Escape closes it) |
 | Shortcuts: hold `\` to compare (the swatch reads "comparing" while the key is down and "released" after; auto-repeat changes nothing; losing window focus while held releases it) | macOS 27.2.1, 2026-11-28 | PASSED (synthetic input posted at the HID event tap; no hardware key was pressed: "comparing" while `\` is down, unchanged through 18 auto-repeats, "released" on key up; held across Cmd-Tab it is released while away and reads released on return; Shift+`\` does not start the hold; it never stuck on comparing) |
+| Shortcuts: the Demo menu (menu-bar clicks and chords: Count and Palette fire once, Copy probe loses to a focused text field on its chord and fires from the menu bar, Help `?` is answered by the page's own `?` first, Disabled never fires, No chord is menu-bar only; the palette lists the menu chords; the readouts record the handler counts and the last menu id and sequence; the focus-ring and Tab-traversal buttons change Tab behaviour) | macOS, Windows, Linux | NOT RUN (fixture only) |
 | Drag: desktop pointer drag (kanban card between columns, edge auto-scroll, highlight) | Linux desktop (X11, NVIDIA T400), 2026-10-06 | PASS (card lands in Doing/Done incl. a drag with a vertical leg; ghost, source dim, column highlight; edge auto-scroll not exercisable — the demo columns never overflow) |
 | Drag: Escape cancels a live pointer drag | Linux desktop (X11, NVIDIA T400), 2026-10-06 | PASS (ghost + highlight clear with the button still held) |
 | Drag: keyboard reorder (lift/cycle/drop) on the reorderable list | Linux desktop (X11, NVIDIA T400), 2026-10-06 | PASS (Enter / ArrowDown ×4 / Enter → "Last move: 0 → 2") |

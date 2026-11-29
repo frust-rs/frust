@@ -11,6 +11,16 @@
 //! | `F2`        | [`ShortcutScope::Local`]     | toggles the `One*` rename of tab one   |
 //! | `1`/`2`/`3` | [`ShortcutScope::Local`]     | selects tab one, two or three          |
 //! | `\` (hold)  | [`ShortcutScope::Local`]     | shows "comparing" while held, "released" after |
+//! | `Mod+Shift+P` | menu `demo.palette`        | opens the palette (native chord)       |
+//! | `Mod+J`     | menu `demo.count`            | counts the activation (native chord)   |
+//! | `Mod+C`     | menu `demo.copy`             | copy probe: a focused field keeps the key |
+//! | `?`         | menu `demo.help`             | non-native chord; the page's own `?` answers the key first |
+//! | `Mod+D`     | menu `demo.disabled`         | disabled: never fires                  |
+//! | (none)      | menu `demo.nochord`          | pointer only                           |
+//!
+//! The "Demo" menu is declared in `lib.rs` (`demo_menu`); every item is bound
+//! with `on_menu`, and the readouts show a per-item handler count plus the last
+//! `menu_events()` id and sequence.
 //!
 //! `Mod` is Command on macOS/iOS and Ctrl elsewhere. `Mod+B` stays the pane
 //! toggle, chosen before function keys existed; `F2` is the page's function-key
@@ -25,9 +35,8 @@
 //! filter, autofocused on open so typing starts at once; focus returns to the
 //! previously focused page control on close) and a list of the live
 //! shortcut hints, each labelled with [`Chord::display`]. The hints come from
-//! `BuildCtx::shortcut_hints()` — the *previous* frame's declarations in paint
-//! order — read by [`WithHints`], a one-view adapter that hands them to a
-//! closure on every build and rebuild.
+//! ambient `frust::shortcut_hints()` — the *previous* frame's declarations in
+//! paint order, then the menu chords.
 //!
 //! # Focus and precedence
 //!
@@ -43,21 +52,27 @@
 //! there. The readout line names the last consumer; `tests/shortcuts.rs` pins
 //! the whole matrix.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
-use frust::authoring::{BuildCtx, ChangeFlags};
 use frust::{
-    ButtonStyle, Chord, Color, EdgeInsets, Either, Get, OverlayKeys, OverlayPlacement, OverlaySide,
-    Padding, RwSignal, Set, ShortcutHint, ShortcutScope, SizedBox, Theme, Update, View, button,
-    checkbox, column, container, overlay_portal, radio, row, shortcuts, slider, text, text_input,
-    use_context,
+    ButtonStyle, Chord, Color, EdgeInsets, Either, FocusRingPolicy, Get, OverlayKeys,
+    OverlayPlacement, OverlaySide, Padding, RwSignal, Set, ShortcutHint, ShortcutScope, SizedBox,
+    Theme, Update, View, button, checkbox, column, container, menu_events, overlay_portal, radio,
+    row, shortcuts, slider, text, text_input, use_context,
 };
 
 use crate::PlaygroundState;
 
 /// The tab labels, selected by the `1`/`2`/`3` chords.
 pub const TAB_LABELS: [&str; 3] = ["One", "Two", "Three"];
+
+/// The ids of the `Demo` menu's items (see `demo_menu` in `lib.rs`), in menu order.
+pub const MENU_IDS: [&str; 6] = [
+    "demo.palette",
+    "demo.count",
+    "demo.copy",
+    "demo.help",
+    "demo.disabled",
+    "demo.nochord",
+];
 
 /// The palette's fixed width, in logical px.
 const PALETTE_W: f64 = 360.0;
@@ -93,6 +108,12 @@ pub struct ShortcutsState {
     pub field: RwSignal<String>,
     /// Whether the `\` hold binding is down: the compare swatch shows "comparing".
     pub comparing: RwSignal<bool>,
+    /// How many times each [`MENU_IDS`] item's `on_menu` handler ran.
+    pub menu_counts: RwSignal<[usize; 6]>,
+    /// The focus-ring policy the page's button last set.
+    pub ring_policy: RwSignal<FocusRingPolicy>,
+    /// Whether the page's button left Tab traversal on.
+    pub tab_traversal: RwSignal<bool>,
 }
 
 impl ShortcutsState {
@@ -111,6 +132,9 @@ impl ShortcutsState {
             level: RwSignal::new(0.5),
             field: RwSignal::new(String::new()),
             comparing: RwSignal::new(false),
+            menu_counts: RwSignal::new([0; 6]),
+            ring_policy: RwSignal::new(FocusRingPolicy::default()),
+            tab_traversal: RwSignal::new(true),
         }
     }
 }
@@ -118,62 +142,6 @@ impl ShortcutsState {
 impl Default for ShortcutsState {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-/// A view that hands the previous frame's shortcut hints to `make` on every
-/// build and rebuild and delegates to what it returns.
-///
-/// `BuildCtx::shortcut_hints` is only reachable from a `View`'s own
-/// `build`/`rebuild`, so this is the seam through which page code reads it.
-struct WithHints<F, V> {
-    make: F,
-    /// The view `make` produced for the latest build/rebuild, kept so the next
-    /// rebuild can diff against it (`rebuild` receives only `&prev`).
-    last: RefCell<Option<Rc<V>>>,
-}
-
-fn with_hints<F, V>(make: F) -> WithHints<F, V> {
-    WithHints {
-        make,
-        last: RefCell::new(None),
-    }
-}
-
-impl<F, V> View<PlaygroundState> for WithHints<F, V>
-where
-    F: Fn(Rc<[ShortcutHint]>) -> V + 'static,
-    V: View<PlaygroundState>,
-{
-    type Element = V::Element;
-
-    fn build(&self, ctx: &mut BuildCtx<'_>) -> Self::Element {
-        let view = Rc::new((self.make)(ctx.shortcut_hints()));
-        let element = view.build(ctx);
-        *self.last.borrow_mut() = Some(view);
-        element
-    }
-
-    fn rebuild(
-        &self,
-        prev: &Self,
-        element: &mut Self::Element,
-        ctx: &mut BuildCtx<'_>,
-    ) -> ChangeFlags {
-        let view = Rc::new((self.make)(ctx.shortcut_hints()));
-        let prev_view = prev.last.borrow().clone();
-        let flags = match prev_view {
-            Some(prev_view) => view.rebuild(&prev_view, element, ctx),
-            None => ChangeFlags::LAYOUT.union(ChangeFlags::PAINT),
-        };
-        *self.last.borrow_mut() = Some(view);
-        flags
-    }
-
-    fn teardown(&self, element: &mut Self::Element, ctx: &mut BuildCtx<'_>) {
-        if let Some(view) = self.last.borrow().clone() {
-            view.teardown(element, ctx);
-        }
     }
 }
 
@@ -228,8 +196,9 @@ fn matching(hints: &[ShortcutHint], query: &str) -> Vec<(String, String)> {
 }
 
 /// The command palette: a filter input over the hint list.
-fn palette(sc: ShortcutsState, hints: &[ShortcutHint]) -> impl View<PlaygroundState> + use<> {
-    let rows = matching(hints, &sc.query.get());
+fn palette(sc: ShortcutsState) -> impl View<PlaygroundState> + use<> {
+    let hints = frust::shortcut_hints();
+    let rows = matching(&hints, &sc.query.get());
     let empty = rows.is_empty();
     let mut list = column();
     for (chord, label) in rows {
@@ -405,6 +374,67 @@ fn compare(sc: ShortcutsState) -> impl View<PlaygroundState> + use<> {
         .child(text(format!("Hold \\ to compare: {label}")).size(12.0))
 }
 
+/// The next focus-ring policy in the page's cycle.
+fn next_policy(policy: FocusRingPolicy) -> FocusRingPolicy {
+    match policy {
+        FocusRingPolicy::KeyboardOnly => FocusRingPolicy::Always,
+        FocusRingPolicy::Always => FocusRingPolicy::Never,
+        FocusRingPolicy::Never => FocusRingPolicy::KeyboardOnly,
+    }
+}
+
+/// The menu readouts and the two focus-behaviour buttons.
+fn menu_panel(sc: ShortcutsState) -> impl View<PlaygroundState> + use<> {
+    let counts = sc.menu_counts.get();
+    let names = ["palette", "count", "copy", "help", "disabled", "nochord"];
+    let counts_line = names
+        .iter()
+        .zip(counts)
+        .map(|(name, n)| format!("{name} {n}"))
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let last = match menu_events().latest.get() {
+        Some(event) => format!("{} #{}", event.id, event.sequence),
+        None => String::from("none"),
+    };
+    let policy = sc.ring_policy.get();
+    let traversal = sc.tab_traversal.get();
+    column()
+        .child(text(format!("Menu handler counts: {counts_line}")).size(12.0))
+        .child(text(format!("Last menu event: {last}")).size(12.0))
+        .child(SizedBox(None, Some(8.0)))
+        .child(
+            row()
+                .child(
+                    button(
+                        format!("Focus ring: {policy:?}"),
+                        move |state: &mut PlaygroundState| {
+                            let next = next_policy(sc.ring_policy.get());
+                            sc.ring_policy.set(next);
+                            frust::set_focus_ring_policy(next);
+                            consumed(state, format!("Button: focus ring {next:?}"));
+                        },
+                    )
+                    .style(ButtonStyle::Secondary)
+                    .small(),
+                )
+                .child(SizedBox(Some(8.0), None))
+                .child(
+                    button(
+                        format!("Tab traversal: {}", if traversal { "on" } else { "off" }),
+                        move |state: &mut PlaygroundState| {
+                            let next = !sc.tab_traversal.get();
+                            sc.tab_traversal.set(next);
+                            frust::set_tab_traversal(next);
+                            consumed(state, format!("Button: tab traversal {next}"));
+                        },
+                    )
+                    .style(ButtonStyle::Secondary)
+                    .small(),
+                ),
+        )
+}
+
 /// The page body under the palette portal's header.
 fn body(sc: ShortcutsState) -> impl View<PlaygroundState> + use<> {
     let readout = format!("Last key consumer: {}", sc.last_consumer.get());
@@ -425,7 +455,9 @@ fn body(sc: ShortcutsState) -> impl View<PlaygroundState> + use<> {
         .child(SizedBox(None, Some(12.0)))
         .child(text(readout).size(12.0))
         .child(SizedBox(None, Some(12.0)))
-        .child(compare(sc));
+        .child(compare(sc))
+        .child(SizedBox(None, Some(12.0)))
+        .child(menu_panel(sc));
     row()
         .child(SizedBox(Some(560.0), None).child(main))
         .child(SizedBox(Some(12.0), None))
@@ -439,10 +471,10 @@ fn body(sc: ShortcutsState) -> impl View<PlaygroundState> + use<> {
 /// See the page-fn contract in [`crate::pages`].
 pub fn page(state: &PlaygroundState) -> impl View<PlaygroundState> {
     let sc = state.shortcuts;
-    with_hints(move |hints: Rc<[ShortcutHint]>| {
+    {
         let open = sc.palette_open.get();
         let portal = overlay_portal(header(sc))
-            .overlay(open.then(|| palette(sc, &hints)))
+            .overlay(open.then(|| palette(sc)))
             .placement(OverlayPlacement::on(OverlaySide::Bottom))
             .keys(if open {
                 OverlayKeys::Modal
@@ -454,7 +486,7 @@ pub fn page(state: &PlaygroundState) -> impl View<PlaygroundState> {
                 sc.query.set(String::new());
                 consumed(state, "Escape: palette closed");
             });
-        shortcuts(Padding(
+        let mut view = shortcuts(Padding(
             EdgeInsets::all(16.0),
             column()
                 .child(portal)
@@ -523,6 +555,16 @@ pub fn page(state: &PlaygroundState) -> impl View<PlaygroundState> {
                 sc.renamed.update(|on| *on = !*on);
                 consumed(state, "F2: tab one rename toggled");
             },
-        )
-    })
+        );
+        for (index, id) in MENU_IDS.into_iter().enumerate() {
+            view = view.on_menu(id, move |state: &mut PlaygroundState| {
+                sc.menu_counts.update(|counts| counts[index] += 1);
+                if index == 0 {
+                    sc.palette_open.set(true);
+                }
+                consumed(state, format!("Menu: {id}"));
+            });
+        }
+        view
+    }
 }
