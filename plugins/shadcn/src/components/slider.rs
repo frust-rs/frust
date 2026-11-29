@@ -380,6 +380,18 @@ impl SliderWidget {
         self.report(ctx, next)
     }
 
+    /// The thumb a semantics `slot` names, mirroring the push order in
+    /// `semantics`: one thumb is slot 0; several thumbs sit behind a group at
+    /// slot 0, thumb `i` at slot `i + 1`.
+    fn thumb_for_slot(&self, slot: Option<u16>) -> Option<usize> {
+        let slot = usize::from(slot?);
+        match self.values.len() {
+            0 => None,
+            1 => (slot == 0).then_some(0),
+            len => slot.checked_sub(1).filter(|index| *index < len),
+        }
+    }
+
     /// Set the latched hovered thumb, reporting whether it changed.
     fn set_hovered(&mut self, hovered: Option<usize>) -> bool {
         let changed = self.hovered != hovered;
@@ -520,6 +532,32 @@ impl Widget for SliderWidget {
         if self.disabled {
             return EventResult::Ignored;
         }
+        if let InputEvent::Semantics(action) = event {
+            let Some(index) = self.thumb_for_slot(ctx.semantics_slot()) else {
+                return EventResult::Ignored;
+            };
+            match action.action {
+                Action::Increment | Action::Decrement => {
+                    self.focused_thumb = index;
+                    let steps = if action.action == Action::Increment {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    self.nudge(ctx, steps);
+                }
+                Action::SetValue => {
+                    let Some(number) = action.numeric_value() else {
+                        return EventResult::Ignored;
+                    };
+                    let value = self.quantize(number);
+                    let next = self.with_thumb(index, value);
+                    self.report(ctx, next);
+                }
+                _ => return EventResult::Ignored,
+            }
+            return EventResult::Handled;
+        }
         let size = ctx.size();
         match event {
             InputEvent::Key(key) => {
@@ -613,7 +651,7 @@ impl Widget for SliderWidget {
     fn semantics(&self, ctx: &mut SemanticsCtx) {
         // One thumb is one `Role::Slider` node; a multi-thumb slider wraps its
         // thumbs in a group, since accesskit has no multi-value slider.
-        let push_thumb = |ctx: &mut SemanticsCtx, index: usize, value: f64| {
+        let push_thumb = |ctx: &mut SemanticsCtx, value: f64| {
             ctx.push_node(Role::Slider, |node| {
                 if let Some(label) = &self.label {
                     node.set_label(label.as_str());
@@ -631,11 +669,10 @@ impl Widget for SliderWidget {
                     node.add_action(Action::Decrement);
                     node.add_action(Action::SetValue);
                 }
-                let _ = index;
             });
         };
         match self.values.len() {
-            1 => push_thumb(ctx, 0, self.values[0]),
+            1 => push_thumb(ctx, self.values[0]),
             _ => {
                 ctx.push_container(
                     Role::Group,
@@ -648,8 +685,8 @@ impl Widget for SliderWidget {
                         }
                     },
                     |ctx| {
-                        for (index, value) in self.values.iter().enumerate() {
-                            push_thumb(ctx, index, *value);
+                        for value in &self.values {
+                            push_thumb(ctx, *value);
                         }
                     },
                 );
@@ -1328,5 +1365,108 @@ mod tests {
             .find(|(_, n)| n.role() == Role::Group)
             .expect("a multi-thumb slider wraps its thumbs");
         assert_eq!(group.1.children().len(), 2);
+    }
+
+    // ---- Accessibility actions ------------------------------------------------
+
+    fn slider_nodes(h: &Harness) -> Vec<frust::accesskit::NodeId> {
+        h.semantics()
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Slider)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    fn act(
+        h: &mut Harness,
+        node: frust::accesskit::NodeId,
+        action: Action,
+        data: Option<frust::accesskit::ActionData>,
+    ) -> EventOutcome {
+        h.root
+            .perform_accessibility_action_with_data(&mut h.state, node, action, data)
+    }
+
+    fn harness_with(view_fn: impl Fn() -> SliderView<Values> + 'static) -> Harness {
+        let mut h = Harness {
+            root: frust_core::RenderRoot::new(),
+            state: Values::default(),
+        };
+        h.root.set_theme(Box::new(crate::theme()));
+        let mut logic = move |_s: &mut Values| view_fn();
+        h.root.rebuild(&mut logic, &mut h.state);
+        h.root.layout(Size::new(WIDTH, 100.0));
+        h
+    }
+
+    #[test]
+    fn increment_on_a_single_thumb_nudges_by_one_step() {
+        let mut h = harness_with(|| view(vec![50.0]).step(5.0));
+        let node = slider_nodes(&h)[0];
+        let outcome = act(&mut h, node, Action::Increment, None);
+        assert!(outcome.handled);
+        assert_eq!(h.state.last, Some(vec![55.0]));
+        act(&mut h, node, Action::Decrement, None);
+        act(&mut h, node, Action::Decrement, None);
+        assert_eq!(h.state.last, Some(vec![45.0]));
+    }
+
+    #[test]
+    fn an_action_on_the_second_thumb_moves_only_that_thumb() {
+        let mut h = harness_with(|| view(vec![20.0, 80.0]).step(10.0));
+        let nodes = slider_nodes(&h);
+        assert_eq!(nodes.len(), 2);
+        act(&mut h, nodes[1], Action::Decrement, None);
+        assert_eq!(h.state.last, Some(vec![20.0, 70.0]));
+        act(&mut h, nodes[0], Action::Increment, None);
+        assert_eq!(h.state.last, Some(vec![30.0, 80.0]));
+    }
+
+    #[test]
+    fn set_value_quantizes_and_cannot_cross_a_neighbour() {
+        let mut h = harness_with(|| view(vec![20.0, 80.0]).step(10.0));
+        let nodes = slider_nodes(&h);
+        let set = |v: f64| Some(frust::accesskit::ActionData::NumericValue(v));
+        act(&mut h, nodes[0], Action::SetValue, set(43.0));
+        assert_eq!(h.state.last, Some(vec![40.0, 80.0]));
+        act(&mut h, nodes[0], Action::SetValue, set(95.0));
+        assert_eq!(h.state.last, Some(vec![80.0, 80.0]));
+        let before = h.state.count;
+        let outcome = act(&mut h, nodes[0], Action::SetValue, None);
+        assert!(!outcome.handled, "a missing number is refused");
+        assert_eq!(h.state.count, before);
+    }
+
+    #[test]
+    fn the_group_node_answers_no_action() {
+        let mut h = harness_with(|| view(vec![20.0, 80.0]));
+        let group = h
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Group)
+            .map(|(id, _)| *id)
+            .unwrap();
+        let outcome = act(&mut h, group, Action::Increment, None);
+        assert!(!outcome.handled);
+        assert_eq!(h.state.count, 0);
+    }
+
+    #[test]
+    fn a_disabled_slider_answers_no_action() {
+        let mut h = harness_with(|| view(vec![50.0]).disabled(true));
+        let node = slider_nodes(&h)[0];
+        let outcome = act(&mut h, node, Action::Increment, None);
+        assert!(!outcome.handled);
+        assert_eq!(h.state.count, 0);
+    }
+
+    #[test]
+    fn a_zero_step_slider_increments_by_one() {
+        let mut h = harness_with(|| view(vec![50.0]).step(0.0));
+        let node = slider_nodes(&h)[0];
+        act(&mut h, node, Action::Increment, None);
+        assert_eq!(h.state.last, Some(vec![51.0]));
     }
 }
