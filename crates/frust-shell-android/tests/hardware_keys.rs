@@ -1,0 +1,302 @@
+//! Hardware-key path contract, checked on the host.
+//!
+//! No cargo gate compiles the Kotlin view, and the JNI export is hand-written,
+//! so this file pins on the source (precedent: `tests/frame_sync.rs`) what a
+//! host build cannot reach: the export's home and signature, the numeric ABI
+//! shared with `frust_shell_common::hardware_key`, the order and gating of the
+//! offers in `FrustSurfaceView`, and the places that release held keys.
+
+const LIB: &str = include_str!("../src/lib.rs");
+const GLUE: &str = include_str!("../src/jni_glue.rs");
+const COMMON: &str = include_str!("../../frust-shell-common/src/hardware_key.rs");
+const KOTLIN: &str = include_str!(
+    "../platform/android/frust-embedding/src/main/kotlin/dev/frust/FrustSurfaceView.kt"
+);
+
+/// `source` with every comment-only line dropped (`//`, `/*` and `*` lines).
+fn code(source: &str) -> String {
+    source
+        .lines()
+        .filter(|line| {
+            let line = line.trim_start();
+            !(line.starts_with("//") || line.starts_with("/*") || line.starts_with('*'))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `source` with all runs of whitespace collapsed to one space.
+fn squash(source: &str) -> String {
+    source.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The text from the first occurrence of `signature` to the end of the brace
+/// block that follows it.
+fn block<'a>(source: &'a str, signature: &str) -> &'a str {
+    let start = source
+        .find(signature)
+        .unwrap_or_else(|| panic!("`{signature}` not found"));
+    let open = start + source[start..].find('{').expect("block opens");
+    let mut depth = 0usize;
+    for (offset, ch) in source[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &source[start..open + offset + 1];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unterminated block after `{signature}`");
+}
+
+/// The text from `from` up to (not including) the next `until` after it, for
+/// expression-bodied Kotlin functions that have no brace block.
+fn span<'a>(source: &'a str, from: &str, until: &str) -> &'a str {
+    let start = source
+        .find(from)
+        .unwrap_or_else(|| panic!("`{from}` not found"));
+    let end = start
+        + source[start..]
+            .find(until)
+            .unwrap_or_else(|| panic!("`{until}` not found after `{from}`"));
+    &source[start..end]
+}
+
+/// The offset of `needle` in `haystack`, or a panic naming it.
+fn at(haystack: &str, needle: &str) -> usize {
+    haystack
+        .find(needle)
+        .unwrap_or_else(|| panic!("`{needle}` not found"))
+}
+
+fn assert_has(haystack: &str, needle: &str, why: &str) {
+    assert!(haystack.contains(needle), "{why}: missing `{needle}`");
+}
+
+#[test]
+fn the_export_is_hand_written_in_the_glue() {
+    let glue = code(GLUE);
+    assert_has(
+        &glue,
+        "pub extern \"system\" fn Java_dev_frust_FrustSurfaceView_nativeOnKey<",
+        "the export lives in jni_glue.rs",
+    );
+    assert!(
+        !code(LIB).contains("nativeOnKey"),
+        "lib.rs must not declare nativeOnKey: it is hand-written in the glue"
+    );
+}
+
+#[test]
+fn kotlin_declares_the_same_signature() {
+    let kotlin = squash(&code(KOTLIN));
+    assert_has(
+        &kotlin,
+        "private external fun nativeOnKey( handle: Long, action: Int, keyCode: Int, \
+         unicodeChar: Int, baseChar: Int, metaState: Int, repeatCount: Int, ): Int",
+        "Kotlin declaration",
+    );
+    let export = squash(block(
+        &code(GLUE),
+        "pub extern \"system\" fn Java_dev_frust_FrustSurfaceView_nativeOnKey<",
+    ));
+    let head = squash(span(
+        &code(GLUE),
+        "pub extern \"system\" fn Java_dev_frust_FrustSurfaceView_nativeOnKey<",
+        "{\n    native_on_key(",
+    ));
+    assert_has(
+        &head,
+        "handle: jlong, action: jint, key_code: jint, unicode_char: jint, base_char: jint, \
+         meta_state: jint, repeat_count: jint, ) -> jint",
+        "Rust export parameters mirror the Kotlin ones, in order",
+    );
+    assert_has(
+        &export,
+        "native_on_key( handle, action, key_code, unicode_char, base_char, meta_state, repeat_count, )",
+        "the export forwards every argument in order",
+    );
+}
+
+/// `NAME = <n>` for a Kotlin const or a Rust enum variant (whole-word match).
+fn number_after(source: &str, name: &str) -> u32 {
+    let pat = format!("{name} = ");
+    let mut from = 0;
+    let start = loop {
+        let found = from
+            + source[from..]
+                .find(&pat)
+                .unwrap_or_else(|| panic!("`{name}` not found"));
+        let boundary = source[..found]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+        if boundary {
+            break found + pat.len();
+        }
+        from = found + pat.len();
+    };
+    let digits: String = source[start..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits
+        .parse()
+        .unwrap_or_else(|_| panic!("`{name}` has no numeric value"))
+}
+
+#[test]
+fn action_and_verdict_codes_match_shell_common() {
+    let kotlin = code(KOTLIN);
+    let common = code(COMMON);
+    let actions = block(&common, "pub enum KeyAction");
+    for (k, r) in [
+        ("KEY_ACTION_DOWN", "Down"),
+        ("KEY_ACTION_UP", "Up"),
+        ("KEY_ACTION_MODIFIERS", "Modifiers"),
+        ("KEY_ACTION_CANCEL", "Cancel"),
+    ] {
+        assert_eq!(
+            number_after(&kotlin, k),
+            number_after(actions, r),
+            "{k} must equal KeyAction::{r}"
+        );
+    }
+    let verdicts = block(&common, "pub enum KeyVerdict");
+    for (k, r) in [
+        ("KEY_VERDICT_NOT_DELIVERED", "NotDelivered"),
+        ("KEY_VERDICT_DELIVERED", "Delivered"),
+        ("KEY_VERDICT_HANDLED", "Handled"),
+    ] {
+        assert_eq!(
+            number_after(&kotlin, k),
+            number_after(verdicts, r),
+            "{k} must equal KeyVerdict::{r}"
+        );
+    }
+}
+
+#[test]
+fn existing_enter_and_edit_chords_run_before_the_offer() {
+    let kotlin = code(KOTLIN);
+    let body = block(&kotlin, "override fun onKeyDown(");
+    let enter = at(body, "nativeImeAction(handle, EditorInfo.IME_ACTION_DONE)");
+    let chord = at(body, "dispatchEditCommand(command)");
+    let offer = at(body, "offerKey(event)");
+    assert!(
+        enter < chord && chord < offer,
+        "Enter and the Ctrl edit chords must run before the key is offered"
+    );
+}
+
+#[test]
+fn edit_command_codes_are_unchanged() {
+    let kotlin = code(KOTLIN);
+    for (name, value) in [
+        ("EDIT_COMMAND_COPY", 0),
+        ("EDIT_COMMAND_CUT", 1),
+        ("EDIT_COMMAND_PASTE", 2),
+        ("EDIT_COMMAND_SELECT_ALL", 3),
+    ] {
+        assert_eq!(number_after(&kotlin, name), value, "{name}");
+    }
+}
+
+#[test]
+fn pre_ime_offer_is_gated_on_no_editable() {
+    let kotlin = code(KOTLIN);
+    let body = squash(block(&kotlin, "override fun onKeyPreIme("));
+    assert_has(
+        &body,
+        "if (handle == 0L || imeActive || !offerable(event)) { return super.onKeyPreIme(keyCode, event) }",
+        "the pre-IME offer is skipped while an editable is active",
+    );
+}
+
+#[test]
+fn system_keys_are_never_offered() {
+    let kotlin = code(KOTLIN);
+    let guard = span(
+        &kotlin,
+        "private fun offerable(",
+        "private fun offeredPreIme(",
+    );
+    assert_has(guard, "!event.isSystem", "offerable guard");
+    assert_has(guard, "!neverIntercepted(event.keyCode)", "offerable guard");
+    let never = block(&kotlin, "private fun neverIntercepted(");
+    for key in [
+        "KEYCODE_BACK",
+        "KEYCODE_VOLUME_UP",
+        "KEYCODE_MEDIA_PLAY_PAUSE",
+    ] {
+        assert_has(never, key, "neverIntercepted list");
+    }
+}
+
+#[test]
+fn every_offer_reconciles_the_ime() {
+    let kotlin = code(KOTLIN);
+    let body = block(&kotlin, "private fun offerKey(");
+    assert!(
+        at(body, "nativeOnKey(") < at(body, "pollImeAfterDispatch()"),
+        "offerKey must reconcile the IME after handing the key over"
+    );
+}
+
+#[test]
+fn native_on_key_marks_the_ime_poll_due() {
+    let glue = code(GLUE);
+    let body = block(&glue, "fn native_on_key(");
+    assert_has(body, "frame_sync_latch().mark_ime_dirty()", "native_on_key");
+    assert_has(
+        body,
+        "app.hardware_key(",
+        "native_on_key routes to the handle",
+    );
+}
+
+#[test]
+fn text_fallback_commits_through_the_connection() {
+    let kotlin = code(KOTLIN);
+    let body = block(&kotlin, "private fun hardwareTextFallback(");
+    assert_has(body, "connection.commitHardwareText(", "typed text");
+    assert_has(body, "connection.deleteAtSelection(", "deletes");
+    assert!(
+        !body.contains("nativeOnKey"),
+        "typed text goes to the connection, never through nativeOnKey"
+    );
+    let offer = block(&kotlin, "private fun offerKey(");
+    assert!(
+        !offer.contains("commitHardwareText"),
+        "the offer carries a key, not committed text"
+    );
+}
+
+#[test]
+fn lifecycle_bodies_cancel_held_keys() {
+    let kotlin = code(KOTLIN);
+    let cancel = block(&kotlin, "private fun cancelHeldKeys(");
+    assert_has(
+        &squash(cancel),
+        "nativeOnKey(handle, KEY_ACTION_CANCEL, 0, 0, 0, 0, 0)",
+        "cancelHeldKeys",
+    );
+    assert_has(cancel, "clearKeyBookkeeping()", "cancelHeldKeys");
+    for sig in [
+        "override fun onFocusChanged(",
+        "fun onActivityWindowFocusChanged(",
+    ] {
+        assert_has(block(&kotlin, sig), "cancelHeldKeys()", sig);
+    }
+    for sig in ["fun onPause()", "fun onStop()"] {
+        assert_has(block(&kotlin, sig), "clearKeyBookkeeping()", sig);
+    }
+    let glue = code(GLUE);
+    for sig in ["pub fn native_on_pause(", "pub fn native_on_stop("] {
+        assert_has(block(&glue, sig), "app.hardware_keys_cancel()", sig);
+    }
+}
