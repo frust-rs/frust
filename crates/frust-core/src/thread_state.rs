@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use reactive_graph::signal::ArcTrigger;
 
+use crate::app::FocusRingPolicy;
 use crate::event::{
     ContactFrameState, ContactPassState, CursorIcon, EditCommand, Modifiers, SecondaryWalkFrame,
 };
@@ -142,6 +143,10 @@ pub(crate) struct CoreLocals {
     /// The running root pass's hints and the trigger a changed set fires (`shortcut_hints`).
     pub(crate) ambient_hints: RefCell<Option<Rc<[ShortcutHint]>>>,
     pub(crate) hints_changed: OnceCell<ArcTrigger>,
+
+    /// The app's focus options as `(generation, ring policy, Tab traversal)`; generation 0 means
+    /// never set (`set_app_focus_ring_policy`, `set_app_tab_traversal`).
+    pub(crate) app_focus_options: Cell<(u64, Option<FocusRingPolicy>, Option<bool>)>,
 }
 
 impl CoreLocals {
@@ -189,6 +194,7 @@ impl CoreLocals {
             focus_grant: Cell::new(None),
             ambient_hints: RefCell::new(None),
             hints_changed: OnceCell::new(),
+            app_focus_options: Cell::new((0, None, None)),
         }
     }
 }

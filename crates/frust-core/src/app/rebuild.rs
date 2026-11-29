@@ -87,6 +87,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         build: &mut impl FnMut(&mut State) -> V,
         state: &mut State,
     ) -> ChangeFlags {
+        self.apply_app_focus_options();
         let _hints = AmbientHints::enter(&self.last_hints);
         // First: a pod the diff severs reads this root's session from its destructor.
         self.publish_focus_session();

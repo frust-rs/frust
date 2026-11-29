@@ -37,7 +37,7 @@ use crate::tree::WidgetTree;
 use crate::view::{ChangeFlags, View, WidgetId};
 use crate::widget::{ChildPod, PlatformViewFrame};
 
-pub use config::FocusRingPolicy;
+pub use config::{FocusRingPolicy, set_app_focus_ring_policy, set_app_tab_traversal};
 use held_keys::HeldKeys;
 use layout::LayoutAudit;
 pub use metrics::{Orientation, WindowMetrics};
@@ -125,6 +125,8 @@ pub struct RenderRoot<State: 'static, V: View<State>> {
     focus_returns: FocusReturns,
     /// Whether a declined bare Tab/Shift+Tab runs traversal ([`RenderRoot::set_tab_traversal`]).
     tab_traversal: bool,
+    /// The generation of the app focus options this root last applied (0: none yet).
+    applied_app_options: u64,
     hover_active: bool,
     /// Identity of the latest hover pass; a pod's hover stamp counts only while it equals this.
     hover_epoch: u64,
@@ -228,6 +230,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             burned_epoch: 0,
             focus_returns: FocusReturns::default(),
             tab_traversal: true,
+            applied_app_options: 0,
             hover_active: false,
             hover_epoch: 1,
             root_identity: NEXT_ROOT_IDENTITY.fetch_add(1, Ordering::Relaxed),
