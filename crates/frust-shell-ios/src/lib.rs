@@ -115,10 +115,10 @@ pub use frust_shell_common::{AppTree, new_boxed_app, new_boxed_app_with};
 /// present-sync latch and its per-tick UI-thread present — see
 /// `ffi_glue::set_present_sync`/`ffi_glue::present_frame`)),
 /// each delegating to the non-generic runtime in
-/// [`ffi_glue`]. It stamps out `frust_key`, the hardware-keyboard export, the
-/// same way (see `ffi_glue::key`). `frust_init` constructs the app's erased view tree and returns
-/// an opaque handle; the rest operate on that handle. It also initializes the
-/// process-wide
+/// [`ffi_glue`]. The macro stamps out `frust_key`, the hardware-keyboard
+/// export, the same way (see `ffi_glue::key`). `frust_init` constructs the
+/// app's erased view tree and returns an opaque handle; the rest operate on
+/// that handle. `frust_init` also initializes the process-wide
 /// [`frust_reactive::ReactiveRuntime`] (idempotent, framework-side inside
 /// [`ffi_glue::init`] rather than emitted here, so both arms below get it with
 /// no macro duplication) before the state/view tree is constructed.
