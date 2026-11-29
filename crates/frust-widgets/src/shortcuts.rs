@@ -7,6 +7,10 @@
 //! an unmounted wrapper stops declaring at the next paint. The child is held inline, not in a
 //! pod, so the wrapper is transparent to layout, hit testing, focus traversal and slivers.
 //!
+//! A menu binding ([`ShortcutsView::on_menu`]) declares a native menu item id through
+//! [`PaintCtx::register_menu_handler`]; core delivers the same [`InputEvent::Shortcut`] when the
+//! item fires, by activation or by its chord.
+//!
 //! A hold binding ([`ShortcutsView::on_hold`]) reports `true` once when its chord goes down and
 //! `false` once when the key is released or held keys are cancelled; auto-repeat is answered but
 //! does not re-fire.
@@ -30,10 +34,19 @@ use crate::authoring::{
 
 /// One binding as the view holds it: what to declare, and the typed handler.
 struct Binding<State> {
-    chord: Chord,
-    label: String,
-    scope: ShortcutScope,
+    target: Target,
     handler: Handler<State>,
+}
+
+/// What a binding listens for: a key chord, or a native menu item id.
+#[derive(Clone, PartialEq)]
+enum Target {
+    Chord {
+        chord: Chord,
+        label: String,
+        scope: ShortcutScope,
+    },
+    Menu(String),
 }
 
 /// How a binding reacts: once per press (and repeat), or as a held-state toggle.
@@ -59,7 +72,8 @@ pub struct ShortcutsView<State: 'static, V> {
 /// let _ = shortcuts(text("Editor"))
 ///     .global("Mod+K", "Open palette", |app: &mut App| app.0 = true)
 ///     .on("Escape", "Close palette", |app: &mut App| app.0 = false)
-///     .on_hold("Space", "Hold to compare", |app: &mut App, held| app.0 = held);
+///     .on_hold("Space", "Hold to compare", |app: &mut App, held| app.0 = held)
+///     .on_menu("file.open", |app: &mut App| app.0 = true);
 /// ```
 pub fn shortcuts<State: 'static, V: View<State>>(child: V) -> ShortcutsView<State, V> {
     ShortcutsView {
@@ -109,6 +123,20 @@ impl<State: 'static, V> ShortcutsView<State, V> {
         handler: impl Fn(&mut State) + 'static,
     ) -> Self {
         self.push(chord, label, scope, Handler::Press(Rc::new(handler)))
+    }
+
+    /// Bind the native menu item `item` (e.g. `"file.open"`): `handler` runs when the item is
+    /// activated, or when its chord is pressed. A nested wrapper binding the same id wins.
+    pub fn on_menu(
+        mut self,
+        item: impl Into<String>,
+        handler: impl Fn(&mut State) + 'static,
+    ) -> Self {
+        self.bindings.push(Binding {
+            target: Target::Menu(item.into()),
+            handler: Handler::Press(Rc::new(handler)),
+        });
+        self
     }
 
     /// Bind `chord` in the [`ShortcutScope::Local`] tier as a hold: `handler` gets `true` once
@@ -169,9 +197,11 @@ impl<State: 'static, V> ShortcutsView<State, V> {
         handler: Handler<State>,
     ) -> Self {
         self.bindings.push(Binding {
-            chord,
-            label: label.into(),
-            scope,
+            target: Target::Chord {
+                chord,
+                label: label.into(),
+                scope,
+            },
             handler,
         });
         self
@@ -184,7 +214,8 @@ fn parse(spec: &str) -> Chord {
 
 /// One binding as the widget keeps it: its declaration (stable id) and erased handler.
 struct Entry {
-    decl: ShortcutDecl,
+    id: ShortcutId,
+    target: Target,
     handler: EntryHandler,
 }
 
@@ -213,12 +244,8 @@ impl<State: 'static> Binding<State> {
     /// An entry for this binding; a hold starts with `held` as given.
     fn entry(&self, id: ShortcutId, held: bool) -> Entry {
         Entry {
-            decl: ShortcutDecl {
-                id,
-                chord: self.chord.clone(),
-                label: self.label.clone(),
-                scope: self.scope,
-            },
+            id,
+            target: self.target.clone(),
             handler: match &self.handler {
                 Handler::Press(callback) => EntryHandler::Press(erase_callback(callback)),
                 Handler::Hold(callback) => EntryHandler::Hold {
@@ -251,25 +278,25 @@ impl<State: 'static, V: View<State>> View<State> for ShortcutsView<State, V> {
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
         let mut flags = self.child.rebuild(&prev.child, &mut element.child, ctx);
-        let before: Vec<ShortcutDecl> = element.entries.iter().map(|e| e.decl.clone()).collect();
+        let before: Vec<Target> = element.entries.iter().map(|e| e.target.clone()).collect();
         element.entries.truncate(self.bindings.len());
         for (i, binding) in self.bindings.iter().enumerate() {
             match element.entries.get_mut(i) {
                 Some(entry) => {
                     // The flag belongs to the binding, not the slot: keep it only when the
-                    // same chord and scope stays a hold here.
+                    // same chord and scope stays a hold here (a menu binding never is one).
                     let held = entry.handler.is_held()
                         && matches!(binding.handler, Handler::Hold(_))
-                        && entry.decl.chord == binding.chord
-                        && entry.decl.scope == binding.scope;
-                    *entry = binding.entry(entry.decl.id, held);
+                        && matches!(binding.target, Target::Chord { .. })
+                        && entry.target == binding.target;
+                    *entry = binding.entry(entry.id, held);
                 }
                 None => element
                     .entries
                     .push(binding.entry(ShortcutId::next(), false)),
             }
         }
-        if element.entries.iter().map(|e| &e.decl).ne(before.iter()) {
+        if element.entries.iter().map(|e| &e.target).ne(before.iter()) {
             flags |= ChangeFlags::PAINT;
         }
         flags
@@ -291,7 +318,19 @@ impl<W: Widget> Widget for ShortcutsWidget<W> {
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         for entry in &self.entries {
-            ctx.register_shortcut(entry.decl.clone());
+            match &entry.target {
+                Target::Chord {
+                    chord,
+                    label,
+                    scope,
+                } => ctx.register_shortcut(ShortcutDecl {
+                    id: entry.id,
+                    chord: chord.clone(),
+                    label: label.clone(),
+                    scope: *scope,
+                }),
+                Target::Menu(item) => ctx.register_menu_handler(entry.id, item),
+            }
         }
         self.child.paint(ctx, scene);
     }
@@ -299,7 +338,7 @@ impl<W: Widget> Widget for ShortcutsWidget<W> {
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
         match event {
             InputEvent::Shortcut(id) => {
-                if let Some(entry) = self.entries.iter_mut().find(|e| e.decl.id == *id) {
+                if let Some(entry) = self.entries.iter_mut().find(|e| e.id == *id) {
                     match &mut entry.handler {
                         EntryHandler::Press(callback) => callback(ctx),
                         EntryHandler::Hold { callback, held } => {
@@ -314,7 +353,7 @@ impl<W: Widget> Widget for ShortcutsWidget<W> {
                 }
             }
             InputEvent::ShortcutReleased(id) => {
-                if let Some(entry) = self.entries.iter_mut().find(|e| e.decl.id == *id)
+                if let Some(entry) = self.entries.iter_mut().find(|e| e.id == *id)
                     && let EntryHandler::Hold { callback, held } = &mut entry.handler
                 {
                     if *held {
@@ -463,7 +502,7 @@ mod tests {
         let mut counter = 0u64;
         let view = bound();
         let mut widget = view.build(&mut BuildCtx::new(&mut counter));
-        let (open, close) = (widget.entries[0].decl.id, widget.entries[1].decl.id);
+        let (open, close) = (widget.entries[0].id, widget.entries[1].id);
         let mut app = App::default();
         let deliver = |widget: &mut ShortcutsWidget<_>, app: &mut App, id| {
             let state: &mut dyn Any = app;
@@ -550,7 +589,7 @@ mod tests {
             let pod = root.tree().pod(root.root_id().unwrap()).unwrap();
             let widget = (pod.widget() as &dyn Any)
                 .downcast_ref::<ShortcutsWidget<ShortcutsWidget<crate::TextWidget>>>();
-            widget.unwrap().child.entries[0].decl.id
+            widget.unwrap().child.entries[0].id
         };
         let before = id(&root);
         inner_label.set("Renamed");
@@ -740,7 +779,7 @@ mod tests {
             let mut ctx = EventCtx::new(state, kurbo::Point::ZERO, Size::new(10.0, 10.0));
             widget.event(&mut ctx, &event)
         };
-        let own = widget.entries[0].decl.id;
+        let own = widget.entries[0].id;
         let foreign = ShortcutId::next();
         let released = InputEvent::ShortcutReleased(foreign);
         assert_eq!(deliver(&mut widget, released), EventResult::Ignored);
@@ -767,5 +806,107 @@ mod tests {
     #[should_panic(expected = "invalid shortcut chord `F25`")]
     fn on_hold_panics_on_a_bad_chord() {
         let _ = shortcuts::<App, _>(text("x")).on_hold("F25", "Rename", |_, _| {});
+    }
+
+    fn command(id: &str, chord: Option<&str>) -> frust_core::MenuCommand {
+        frust_core::MenuCommand {
+            id: id.into(),
+            label: id.to_string(),
+            chord: chord.map(parse),
+            enabled: true,
+            native: false,
+        }
+    }
+
+    fn menu_id(root: &RenderRoot<App, ShortcutsView<App, crate::TextView>>) -> ShortcutId {
+        let pod = root.tree().pod(root.root_id().unwrap()).unwrap();
+        let widget =
+            (pod.widget() as &dyn Any).downcast_ref::<ShortcutsWidget<crate::TextWidget>>();
+        widget.unwrap().entries[0].id
+    }
+
+    #[test]
+    fn on_menu_runs_its_handler_for_a_pointer_activation() {
+        let mut root: RenderRoot<App, ShortcutsView<App, crate::TextView>> = RenderRoot::new();
+        root.set_menu_commands(vec![command("file.open", None)]);
+        let mut logic = |_: &mut App| {
+            shortcuts(text("body")).on_menu("file.open", |app: &mut App| app.opened += 1)
+        };
+        frame(&mut root, &mut logic);
+        let mut app = App::default();
+        let outcome =
+            root.activate_menu_item(&mut app, "file.open", frust_core::MenuTrigger::Pointer);
+        assert!(outcome.handled);
+        assert_eq!(app.opened, 1);
+        let outcome =
+            root.activate_menu_item(&mut app, "file.nope", frust_core::MenuTrigger::Pointer);
+        assert!(!outcome.handled);
+        assert_eq!(app.opened, 1);
+    }
+
+    #[test]
+    fn on_menu_runs_once_for_a_non_native_chord_press() {
+        let mut root: RenderRoot<App, ShortcutsView<App, crate::TextView>> = RenderRoot::new();
+        root.set_menu_commands(vec![command("file.open", Some("Ctrl+O"))]);
+        let mut logic = |_: &mut App| {
+            shortcuts(text("body")).on_menu("file.open", |app: &mut App| app.opened += 1)
+        };
+        frame(&mut root, &mut logic);
+        let mut app = App::default();
+        assert!(root.event(&mut app, &ctrl("o")).handled);
+        assert_eq!(app.opened, 1, "the chord press fires the item once");
+    }
+
+    #[test]
+    fn a_nested_on_menu_wins_over_an_enclosing_one() {
+        let mut root: RenderRoot<App, ShortcutsView<App, ShortcutsView<App, crate::TextView>>> =
+            RenderRoot::new();
+        root.set_menu_commands(vec![command("file.open", None)]);
+        let mut logic = |_: &mut App| {
+            let inner = shortcuts(text("x")).on_menu("file.open", |a: &mut App| a.closed += 1);
+            shortcuts(inner).on_menu("file.open", |a: &mut App| a.opened += 1)
+        };
+        frame(&mut root, &mut logic);
+        let mut app = App::default();
+        root.activate_menu_item(&mut app, "file.open", frust_core::MenuTrigger::Pointer);
+        assert_eq!(
+            (app.opened, app.closed),
+            (0, 1),
+            "the inner declaration is newer"
+        );
+    }
+
+    #[test]
+    fn on_menu_ids_survive_a_rebuild_and_a_changed_id_repaints() {
+        let mut root: RenderRoot<App, ShortcutsView<App, crate::TextView>> = RenderRoot::new();
+        root.set_menu_commands(vec![command("file.open", None), command("file.save", None)]);
+        let item = Cell::new("file.open");
+        let mut logic =
+            |_: &mut App| shortcuts(text("body")).on_menu(item.get(), |a: &mut App| a.opened += 1);
+        frame(&mut root, &mut logic);
+        let before = menu_id(&root);
+        frame(&mut root, &mut logic);
+        assert_eq!(menu_id(&root), before, "a rebuild keeps the id");
+
+        let mut counter = 0u64;
+        let mut ctx = BuildCtx::new(&mut counter);
+        let prev = shortcuts(text("body")).on_menu("a", |_: &mut App| {});
+        let mut widget = prev.build(&mut ctx);
+        let same = shortcuts(text("body")).on_menu("a", |_: &mut App| {});
+        assert_eq!(
+            same.rebuild(&prev, &mut widget, &mut ctx),
+            ChangeFlags::NONE
+        );
+        let other = shortcuts(text("body")).on_menu("b", |_: &mut App| {});
+        assert!(other.rebuild(&same, &mut widget, &mut ctx).needs_paint());
+
+        item.set("file.save");
+        frame(&mut root, &mut logic);
+        assert_eq!(menu_id(&root), before);
+        let mut app = App::default();
+        root.activate_menu_item(&mut app, "file.open", frust_core::MenuTrigger::Pointer);
+        assert_eq!(app.opened, 0, "the old id no longer has a handler");
+        root.activate_menu_item(&mut app, "file.save", frust_core::MenuTrigger::Pointer);
+        assert_eq!(app.opened, 1);
     }
 }
