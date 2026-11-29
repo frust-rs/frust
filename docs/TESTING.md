@@ -252,6 +252,12 @@ The repository already contains substantial non-pixel coverage:
   crate's per-thread struct or use `frust::thread_slot!`; add a list line only for a static that
   is test-only, platform-only or a plugin, and raise a budget only with the device key count.
   Run `cargo test -p frust-ui --test thread_local_budget`.
+- `crates/frust/tests/menu_dispatch_conformance.rs`: two source scans, so the Linux runner checks the
+  macOS and Windows shells it cannot compile (only `frust-shell-desktop`'s `app_handler.rs` calls
+  `push_menu_event`; both native shells implement `take_menu_activation` and `native_accelerator`),
+  plus, under `test-support`, the facade-level menu path: a chord with no native menu, an accelerator
+  replayed into a focused `text_input`, a pointer activation, modal masking and menu chords in
+  `shortcut_hints()`. Run `cargo test -p frust-ui --features test-support --test menu_dispatch_conformance`.
 - `crates/frust-tui/tests/snapshots.rs`: terminal rendering snapshots using
   ratatui's `TestBackend` and `insta`.
 - `crates/frust-render`: render-path selection, the engine's adapter capability gate, and

@@ -43,10 +43,10 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for how SHELLS relates to the other units
 | `frust-shell-common::overlay` | The platform-neutral overlay core every overlay host shares: `OverlayTable<L, S>` (per overlay id a layer plus its surface; see Native-view hosting), the `OverlaySwitch` parser for `FRUST_OVERLAYS` (first non-blank source wins: runtime then compile-time `FRUST_OVERLAYS`, then the `FRUST_OVERLAY_SPIKE` alias the same way, so a runtime `FRUST_OVERLAY_SPIKE=0` switches off a baked-in alias), the `FrameRequest` latch, `assemble_overlay_cuts` and the `SkewWindow` present-skew report. Generic over layer and surface, no GPU or platform type, no `unsafe` |
 | `frust-shell-desktop` | The shared winit core: event loop, UI-thread/render-thread surface split, accessibility adapter, paced wake, pipeline-cache and window-state persistence — plus the `DesktopExtensions` seam and the `DesktopConfig`/`MenuSpec` vocabulary the per-OS crates read. Also the zero-config dev-preview entry point |
 | `frust-shell-desktop::platform_view` | The OS-neutral desktop platform-view host: owns the shared differ, ingesting each paint's frames right after `RenderRoot::paint` and draining the batch to the per-OS hook right after the frame is submitted, then acknowledging it; plus the two lifecycle resets (replay on surface re-create, drop-everything on suspend) |
-| `frust-shell-macos` | AppKit integration: the native menu bar (a standard application menu plus the app's own spec), hide-on-close and Dock-reopen lifecycle, the reopen observer in its `appkit_glue` unsafe zone, and the platform-view host below |
+| `frust-shell-macos` | AppKit integration: the native menu bar (a standard application menu plus the app's own spec, qualifying chords as key equivalents), hide-on-close and Dock-reopen lifecycle, the reopen observer in its `appkit_glue` unsafe zone, and the platform-view host below |
 | `frust-shell-macos::platform_view` | The AppKit (Mode A) native-view host: resolves a slot's `view_type` to a plugin factory, parents the returned `NSView` above winit's content view, and places/shows/disposes it from every later command. Its slot bookkeeping, geometry mapping and retain accounting sit behind a `NativeViewOps` seam and compile on every host; only the AppKit implementation is `cfg(target_os = "macos")` |
-| `frust-shell-windows` | Win32 integration: taskbar identity, window/taskbar icons, an `HMENU` menu bar with keyboard accelerators, and titlebar brightness — every `unsafe` and every `windows-sys` call confined to `win32_glue` |
-| `frust-shell-linux` | Wayland `app_id`/X11 `WM_CLASS` plus the X11 window icon, through winit's own cross-platform API. Deliberately thin: no GTK/X11 binding, no native menu (the menu is widget-drawn), no `unsafe`, one hook implemented |
+| `frust-shell-windows` | Win32 integration: taskbar identity, window/taskbar icons, an `HMENU` menu bar with chord accelerators, and titlebar brightness — every `unsafe` and every `windows-sys` call confined to `win32_glue` |
+| `frust-shell-linux` | Wayland `app_id`/X11 `WM_CLASS` plus the X11 window icon, through winit's own cross-platform API. Deliberately thin: no GTK/X11 binding, no native menu bar (menu chords fire through the core's key path), no `unsafe`, one hook implemented |
 | `frust-shell-android` | Sanctioned-unsafe JNI FFI boundary, app-binding macro, and Choreographer-synced frame pipeline; carries the theme precedence ladder and the conformance-pinned resolved-surface-mode publish site; hosts the host-testable `overlay_state` (`OverlayLedger`, `OverlayMode`, `pair_cuts`) and segmented render tail (see Native-view hosting) and calls `frust_render::native_import::install` first in `render_scene`; the logger initialisation that runs first in `JNI_OnLoad` also installs, once, a panic hook (`panic_hook`) that logs one error-priority line under the `frust` tag with the panic location, thread name and message (cut at 1024 bytes, logged in every build mode), then chains to the previous hook, so `panic=abort` and the unwind guard are unchanged; an app's later `std::panic::set_hook` replaces it |
 | Render-thread scheduling (`schedule_render_thread`, Android and iOS) | Each mobile `render_loop` starts by putting its thread in `frust_reactive::thread_policy`'s `Frame` class (Android: nice `min(inherited, -4)`, so the UI thread's inherited -10 is kept; iOS: `QOS_CLASS_USER_INTERACTIVE`); Android logs `thread_policy::runtime_policy_summary()` there. The background runtime keeps tokio's blocking-pool size (no cap, no thread-start hook) and lowers only blocking-pool threads, once each on their first job, inside the `spawn_blocking` facade (`Background`: nice reference + 10 / `QOS_CLASS_UTILITY`; idle keep-alive `BLOCKING_KEEP_ALIVE`, 10 s); its async workers keep what they inherit. `FRUST_NO_THREAD_TUNING` restores the fixed render-thread priority (Android's -4 written over the inherited value) and tokio's defaults; desktop and web schedule nothing |
 | `frust-shell-android` pipeline-cache persistence (`jni_glue::CachePersistence`) | The split render thread persists the Vulkan pipeline-cache blob once per surface after the warm-up is done (checked after each frame), again on `SurfaceDestroyed` after the ack and on a stray `Pause`, only when it differs from the bytes the file holds — a slot a writer updates only after its write succeeded. Writers run detached (`frust pipeline-cache writer`) with a generation ticket taken on the reading thread, so writes serialize and an older blob never lands over a newer one; a persisted blob also seeds the process's next install, and a writer thread the OS refuses is retried on the next frame. Log lines: `pipeline cache persisting N B <after warm-up\|on surface destroy\|on pause> (<n> pipelines)`, then `pipeline cache written N B <moment> to <path>`, or `… (unchanged, not rewritten; …)`. The inline `FRUST_NO_RENDER_THREAD` path persists once at install (`… at install`); iOS has no blob (Metal lacks `PIPELINE_CACHE`) |
@@ -87,7 +87,7 @@ unconditionally. Platform FFI lives only in the concrete shells — `winit` + `a
 adapter) in `frust-shell-web`, and the per-OS desktop bindings below.
 
 **The three per-OS desktop crates depend only on `frust-shell-desktop`** plus `winit`, whatever
-narrow seam they push into or are handed (`frust-reactive` for menu activations, `frust-theme` for
+narrow seam they push into or are handed (`frust-reactive` for macOS memory pressure and Quit, `frust-theme` for
 the Windows brightness hook, and on macOS `frust-shell-common` for the `ViewCommand` vocabulary its
 platform-view hook receives) and their own native bindings — never on each other, and nothing in
 the shared core depends on them.
@@ -105,30 +105,25 @@ identity would be a resolution hazard.
 
 **Hot patching is an opt-in feature chain, never default.** `frust`'s `hotpatch` forwards to
 `hotpatch` on `frust-core`, `frust-shell-common`, `frust-shell-desktop`, `frust-shell-android` and
-`frust-shell-ios`; each shell's own `hotpatch` implies `devtools` and forwards `frust-core/hotpatch`
-and `frust-shell-common/hotpatch`. The shared leaf's feature carries the in-app apply (chunk
-decode, the unix loopback patch-file hand-off, a safe entry into `frust-hotpatch`) over the
-devtools transport ([DEVTOOLS_ARCHITECTURE.md](DEVTOOLS_ARCHITECTURE.md)); absent it
-`frust-hotpatch` is not in the graph. Each shell registers one `frust_core::set_patch_listener`
-callback, which runs on the applying thread and must only signal: desktop sends
-`ShellUserEvent::HotPatched` through its winit proxy, Android and iOS raise their frame gate's
-signals-dirty input (`request_patch_frame`). The seam, layout witness and `__frust_hotpatch_anchor`
-are CORE's ([CORE_ARCHITECTURE.md](CORE_ARCHITECTURE.md)).
+`frust-shell-ios`; each shell's own `hotpatch` implies `devtools`. The shared leaf's feature carries
+the in-app apply (chunk decode, the unix loopback patch-file hand-off, a safe entry into
+`frust-hotpatch`) over the devtools transport ([DEVTOOLS_ARCHITECTURE.md](DEVTOOLS_ARCHITECTURE.md));
+absent it `frust-hotpatch` is not in the graph. Each shell registers one `frust_core::set_patch_listener`
+callback that only signals: desktop sends `ShellUserEvent::HotPatched` through its winit proxy,
+Android and iOS raise their frame gate's signals-dirty input (`request_patch_frame`). The seam,
+layout witness and `__frust_hotpatch_anchor` are CORE's ([CORE_ARCHITECTURE.md](CORE_ARCHITECTURE.md)).
 
 ### Target gating
 
 The `frust` facade is the only place that names a per-OS or per-tier shell crate. It gates each
 dependency and the matching extension-selection/entry-point arm under the identical
-`cfg(target_os = …)` — or `cfg(target_arch = "wasm32")` for the browser tier — so a build resolves
-only its own host's native bindings: `crates/frust/Cargo.toml`'s `[target.'cfg(not(any(target_os =
-"android", target_os = "ios", target_arch = "wasm32")))'.dependencies]` table carries
-`frust-shell-desktop` (excluding it from `wasm32`), and a separate `[target.'cfg(target_arch =
-"wasm32")'.dependencies]` table carries `frust-shell-web` instead.
+`cfg(target_os = …)` — or `cfg(target_arch = "wasm32")` for the browser tier, whose own target
+table carries `frust-shell-web` where the non-mobile, non-wasm table carries `frust-shell-desktop`.
 
 | Target | Shell composition |
 |--------|-------------------|
 | macOS / Windows / Linux | shared desktop core + that OS's extension crate |
-| other desktop hosts (BSDs) | shared desktop core + the whole-set no-op extensions — window, input, theme and accessibility all work; only native identity/menu integration is absent |
+| other desktop hosts (BSDs) | shared desktop core + the whole-set no-op extensions — window, input, theme and accessibility all work; only native identity and a native menu bar are absent (menu chords still fire through the core's key path) |
 | Android | `frust-shell-android` only; the desktop core is excluded (winit's `android-activity` edge does not build there and the app is JNI-driven) |
 | iOS | `frust-shell-ios` only; the desktop core is excluded, keeping winit and `accesskit_winit` out of an iOS build entirely. The `app!` macro still emits a `__frust_main` **stub** on iOS, because the generated `main.rs` binary target Xcode builds calls it — it logs and exits non-zero rather than looking like an app that started and vanished |
 | Web (`wasm32-unknown-unknown`) | `frust-shell-web` only; the desktop core is excluded (see the Overview, and `crates/frust-shell-web/Cargo.toml`'s own header). `frust::web_app!` mirrors `android_app!`/`ios_app!`: an unconditional, self-gating invocation whose generated `#[wasm_bindgen(start)]` shim expands to nothing off `wasm32`, and `app!` emits it under the identical gate |
@@ -143,17 +138,17 @@ builder parses the target triple, and the web shell at compile time (`frust-hotp
 
 Each concrete shell confines all unsafe/FFI code to one named module — `jni_glue` on Android,
 `ffi_glue` on iOS, `appkit_glue` on macOS, `win32_glue` on Windows — so each platform boundary is
-auditable as a single surface. The exceptions are on iOS: `accessibility`'s `IosA11yAdapter::new` holds one block, and the `ios_app!` wrappers forward into `ffi_glue` from their one `unsafe` block each. `frust-shell-common` and `frust-shell-linux` hold no `unsafe` at
-all, hot-patch code included (the patch loader's `unsafe` lives in `frust-hotpatch`);
-`frust-shell-desktop` holds exactly one macOS-only block, `render.rs`'s `build_overlay_surface`;
-macOS has a second zone, `frust-shell-macos`'s `cfg(macos)` `title_buttons` AppKit section. The
-register of what each zone may do, and the `# Safety`/no-unwind rules, live in [CODE_STANDARDS.md](CODE_STANDARDS.md) § Language Idioms.
-Android's zone also holds the one `OverlaySurface::new` call in `prepare_overlays`, iOS's the one in
-`take_frame_overlays` plus the overlay exports. Android's other `unsafe` modules are
-`adpf::platform` (the `dlsym` binding and `gettid`) and debug-only `tls_keys` (below); render-thread scheduling goes through
-`frust-reactive::thread_policy` (`unsafe` in its `sys` module), with a bare `libc` call only for `FRUST_NO_THREAD_TUNING`.
-Debug Android builds log the pthread keys in use and free at library load and after the first presented frame
-(`tls_keys`): a slot scan relying on bionic's key numbering and a 130-slot table measured on Android 15.
+auditable as a single surface. The exceptions: on iOS `accessibility`'s `IosA11yAdapter::new` holds
+one block and each `ios_app!` wrapper forwards into `ffi_glue` from one `unsafe` block;
+`frust-shell-desktop` holds one macOS-only block (`render.rs`'s `build_overlay_surface`); macOS has
+a second zone, `title_buttons`' `cfg(macos)` AppKit section; Android's other `unsafe` modules are
+`adpf::platform` (`dlsym`, `gettid`) and debug-only `tls_keys`, a pthread-key scan logged at load and
+after the first presented frame. `frust-shell-common` and `frust-shell-linux` hold none, hot-patch
+code included (its loader's `unsafe` lives in `frust-hotpatch`); render-thread scheduling goes
+through `frust-reactive::thread_policy`, with a bare `libc` call only for `FRUST_NO_THREAD_TUNING`.
+Android's and iOS's zones also hold their one `OverlaySurface::new` call (and iOS the overlay
+exports). The register of what each zone may do, and the `# Safety`/no-unwind rules, live in
+[CODE_STANDARDS.md](CODE_STANDARDS.md) § Language Idioms.
 
 `surface_mode`'s writer set is pinned by a source-scan conformance test: exactly one call site per
 platform may publish a resolved surface mode, a single-writer contract that keeps the signal-poll
@@ -161,7 +156,7 @@ seam race-free without a lock.
 
 ## The Desktop Extension Seam
 
-`DesktopExtensions` is a nine-hook trait, every method defaulted to a no-op, invoked where a
+`DesktopExtensions` is an eleven-hook trait, every method defaulted to a no-op, invoked where a
 native integration has something to say. `NoExtensions` implements none and is what the zero-config
 preview installs, so that path pays nothing for the seam.
 
@@ -170,7 +165,9 @@ preview installs, so that path pays nothing for the seam.
 | `on_event_loop_builder` | before the loop is built | builder-only winit extensions — the Windows accelerator message hook |
 | `on_window_attributes` | before the window is created | attributes winit accepts only at creation: Linux's `with_name`, a window icon |
 | `on_window_created(&Arc<Window>)` | once, after creation, before the window is shown | attaching a native menu to the live handle; retaining the window |
+| `native_accelerator(&Chord) -> bool` | once per menu item chord, after `on_window_created`, as the core builds its menu table | saying the native menu consumes that chord, so the core leaves its key to the menu |
 | `pump` | once per frame, at the top of the redraw pass | draining the extension's own queue so what it delivers is visible to *this* frame's rebuild |
+| `take_menu_activation() -> Option<MenuActivation>` | once per frame, right after `pump` | handing the core one native activation (item id plus `MenuTrigger`) to route |
 | `on_theme_brightness_changed` | whenever the resolved brightness actually moves | Windows titlebar theming |
 | `on_platform_view_commands(&Arc<Window>, scale, &[ViewCommand])` | once per frame, right after the frame is submitted | placing plugin-provided native views — macOS's AppKit host |
 | `on_platform_views_suspended` | the window or its surface is going away | removing every hosted native view before it is orphaned |
@@ -182,7 +179,7 @@ Two contracts shape it. **Static dispatch, not `dyn`:** the builder hook hands o
 traits (object safety would bite); there is one extension per binary anyway. **Only three hooks
 receive the window:** `on_window_created` (an `&Arc` the extension retains if a later hook needs it),
 `on_platform_view_commands` (fires in the frame path and must parent into that exact window), and
-`window_maximized` (a borrowed `&Window`). The other six stay unit-testable with no live loop.
+`window_maximized` (a borrowed `&Window`). The other eight stay unit-testable with no live loop.
 
 `CloseAction::Exit` (the default) exits the loop, running the real shutdown path: `run_app`
 returns, the frame executor drops, the render thread joins after a final present and its
@@ -198,6 +195,14 @@ plain data defined in `frust-shell-desktop` — the lowest crate both the core a
 the shell crates and never the reverse; the facade **re-exports** them instead. `IconData` is re-exported *renamed* as `DesktopIconData`, because the facade
 already carries `frust-widgets`' `IconData` (an in-UI vector icon).
 
+An app item's shortcut is a `Chord` in the shortcut grammar (`MenuItemSpec::with_shortcut("Mod+O")`,
+which panics on a spec that does not parse, or `with_chord`); `MenuSpec::app_items` lists the app
+items depth-first and `accelerator_shorthand` spells a chord for muda. A per-OS shell installs
+natively only the chords its menu can take without stealing typed keys — macOS a Command or Control
+chord or a function key; Windows Ctrl plus a letter, digit, Space or named key (no Win key, Ctrl+Alt
+or symbol key), or a function key other than bare F10 and Alt+F4. Every other chord (all of them on
+Linux, the BSDs and the zero-config preview) stays on the core's key path, with no menu shortcut shown.
+
 The core consumes the title, geometry and `decorations` fields (`window_state` persists size,
 position and maximized state; precedence, file and clamp: [SHELLS_DEVELOPMENT.md](SHELLS_DEVELOPMENT.md)
 § Desktop window geometry; `decorations` is applied in `window_attributes` before the extension's
@@ -209,21 +214,27 @@ tooling tier's job, see [CLI_ARCHITECTURE.md](CLI_ARCHITECTURE.md)).
 ### Menu activations
 
 Menus are built with `muda` — an `NSMenu` tree on macOS, an `HMENU` on Windows — and activations
-travel a **push bridge**, not a poll. The shared core is dirty-driven (`ControlFlow::Wait`) and
-calls `pump` only from a redraw, so draining muda's process-global channel alone would leave an
-activation sitting until an unrelated event produced a frame (Windows accelerators are the sharp
-case: winit never sees an event to wake on). Each per-OS crate installs muda's handler, filters
-the activation against the ids its own spec declared, queues it in a bounded (oldest-dropped)
-queue, and requests a redraw through a `MenuWaker` over the retained window.
+travel a **push bridge**, not a poll: the dirty-driven core takes an activation only in a redraw,
+so draining muda's channel alone would leave one sitting until an unrelated event produced a frame
+(Windows accelerators are the sharp case: winit sees no event to wake on). Each per-OS crate
+installs muda's handler, filters the activation against its own spec's ids, tags its `MenuTrigger`
+(macOS: AppKit's current event is a key press; Windows: `TranslateAcceleratorW` is running), queues
+it (bounded, oldest dropped) and requests a redraw through a `MenuWaker`; `take_menu_activation`
+hands out one per frame and re-wakes while more remain. macOS and Windows keep separate copies of
+this strategy — each owns its platform's menu vocabulary — and must not diverge in behavior.
 
-`pump` hands **exactly one** activation per frame to `frust_reactive::push_menu_event` and re-wakes
-while more remain: the reactive menu source is a single-slot signal, so a batch would coalesce. The
-queue also keeps the push on the UI thread.
-App code reads the other end through the facade's `menu_events()`, whose `MenuEvent` carries the
-app's item id plus a monotonic sequence so choosing the same item twice reads as two activations;
-that read side compiles on **every** target. See [CORE_ARCHITECTURE.md](CORE_ARCHITECTURE.md) for
-the reactive source. macOS and Windows keep separate copies of this strategy — each owns its own
-platform's menu vocabulary — and must not diverge in behavior.
+**The desktop core is the single producer of `menu_events()`.** At window creation it installs
+every app item into the root (`RenderRoot::set_menu_commands`, `native` from `native_accelerator`),
+so with no native menu a chord still fires its item once the focus path and the app's shortcuts
+decline the key ([CORE_ARCHITECTURE.md](CORE_ARCHITECTURE.md)'s Keyboard Shortcuts and Traversal).
+It routes a native activation through `RenderRoot::activate_menu_item` (an accelerator is replayed
+down the focus path first, a click runs the item's handlers directly), queues the fired ids (64,
+oldest dropped) and pushes exactly one per frame to `frust_reactive::push_menu_event`: the menu
+source is a single-slot signal, so a batch would coalesce. App code reads the facade's
+`menu_events()` (compiled on **every** target): a `MenuEvent` is the item id plus a monotonic
+sequence, so the same item twice reads as two. The spec is read once, at window creation, so an
+item's label, chord and enabled state are fixed, and an item stays selectable while a modal pod is
+open (reported, with the main tree's handlers masked).
 
 ### Per-OS desktop integration
 
@@ -231,7 +242,7 @@ platform's menu vocabulary — and must not diverge in behavior.
 |---------|-------|---------|-------|
 | App identity | resolved app name titles the application menu (configured name → bundle display name → executable stem → default) | `app_id` becomes the process AppUserModelID, claimed before the first window exists so the taskbar honors it | `app_id` becomes the Wayland `app_id` and X11 `WM_CLASS`, via winit's `with_name` |
 | Icon | not attached (macOS wants an application icon, which the bundle carries) | both `ICON_SMALL` (titlebar/alt-tab) and `ICON_BIG` (taskbar) | X11 window icon; Wayland has no window-icon protocol and sources it from the `.desktop` entry instead |
-| Menu | always builds the standard application menu (About/Hide/Hide Others/Show All/Quit) and appends the app's spec after it, so even a menu-less app gets a conventional bar with a working ⌘Q | builds only the app's own spec, with `TranslateAcceleratorW` accelerators; a role this platform cannot perform is dropped rather than faked, and the quit role is realized by the shell itself (an owned item mapped to `WM_CLOSE` — muda's predefined quit is inert under winit) | none — the menu is widget-drawn |
+| Menu | always builds the standard application menu (About/Hide/Hide Others/Show All/Quit) and appends the app's spec after it, so even a menu-less app gets a conventional bar with a working ⌘Q; qualifying chords become key equivalents | builds only the app's own spec, qualifying chords becoming `TranslateAcceleratorW` accelerators; a role this platform cannot perform is dropped rather than faked, and the quit role is realized by the shell itself (an owned item mapped to `WM_CLOSE` — muda's predefined quit is inert under winit) | no native menu bar; every app item's chord fires through the core's key path |
 | Theme | winit handles it | titlebar brightness follows the app's resolved theme through winit's `Window::set_theme`, re-issued on every change the core signals; a resolution arriving before the window exists is held pending | winit handles it |
 | Close / quit | `quit_on_last_window_closed = false` hides the window and keeps the loop running; a Dock re-activation brings it back | default exit-on-close | default exit-on-close |
 | Activation policy | winit's, deliberately: it sets `NSApplicationActivationPolicy` while launching, so a competing call here could only disagree with it | n/a | n/a |
@@ -252,7 +263,7 @@ Every per-OS crate compiles **inert off its own target**: native bindings sit in
 `cfg(target_os)` dependency table and each native entry point pairs its real body with a
 do-nothing stand-in, so the workspace builds on any host while only the platform-free halves (menu planning, the
 titlebar latch, the lifecycle state machine) stay host-testable. Failure is always degradation: a
-refused menu install, unparseable accelerator or unattachable icon logs and the app runs without it.
+refused menu install or unattachable icon logs and the app runs without it; a chord the menu cannot take stays on the key path.
 
 ## Data Flow
 
@@ -263,11 +274,10 @@ render-split channel for the render thread to encode and present (or run the tai
 the `FRUST_NO_RENDER_THREAD` kill switch). The loop is dirty-driven, not continuous: a frame runs
 when something asks for one, and a paced request resolves its next wake from that paint's outcome.
 
-The desktop shell persists a pipeline cache through `frust-paths` right after each surface install,
-so later launches skip pipeline compilation on adapters that advertise `PIPELINE_CACHE` — in wgpu
-30.0.1 any Vulkan adapter, never Metal or DX12, so macOS never writes one. Loading is best-effort file
-I/O at startup on every desktop OS (startup never fails on it), reading through to a legacy macOS
-cache base when the current file is absent. See [CORE_ARCHITECTURE.md](CORE_ARCHITECTURE.md).
+The desktop shell persists a pipeline cache through `frust-paths` after each surface install, so
+later launches skip pipeline compilation on adapters that advertise `PIPELINE_CACHE` (in wgpu 30.0.1
+any Vulkan adapter, never Metal or DX12); loading is best-effort, reading through to a legacy macOS
+cache base. See [CORE_ARCHITECTURE.md](CORE_ARCHITECTURE.md).
 
 ### Mobile frame path
 
@@ -285,34 +295,28 @@ forces exactly one frame. `deferred_callbacks_pending` is the other run-forcing 
 CORE's pending-result-flush flag so a Housekeeping flush owed with nothing else dirty still runs.
 `repaint_owed` (from the required `AppTree::repaint_pending`, gathered before the gate decides) is a run-forcing input too, and a disqualifier for `is_paced_only_frame`, so a repaint request is never held to the paced interval; `take_repaint_owed` drains once the frame is committed to run. When it is the sole input (`is_repaint_only_frame`) and no layout is forced, both shells run a **paint-only frame**: no tracked rebuild, change-flag drain, layout or pre-paint semantics publish, while presented-frames, the retained ledger, paint, the `needs_frame` latches and platform-view ingest still run, and semantics publish after paint whenever paint moved the semantics generation. There is no wake hook on mobile: the Choreographer/CADisplayLink tick every active frame.
 
-**Per-request paced interval:** a paced request may name its own cadence, reaching the shell as
-`PaintOutcome::paced_interval` — core's MIN-fold across every paced request in the pass. Each
-mobile shell latches it for the *next* tick's pre-paint decision; desktop reads it straight into its
-next wake and needs no latch. Both resolve it through `max(cap, requested)`: the theme's
-`cosmetic_loop_rate` is a **ceiling, not a target**, so a tighter request clamps up to it and only
-a slower one widens the cadence. The mobile pacing anchor re-anchors to `now` when the interval
-changes, so a flip cannot double-fire, and a tick carrying the focus/IME edge tightens pacing back
-to the bare theme cap (see [LIMITATIONS.md](LIMITATIONS.md)).
+**Per-request paced interval:** a paced request may name its own cadence (`PaintOutcome::paced_interval`,
+core's MIN-fold over the pass). Each mobile shell latches it for the *next* tick's pre-paint decision;
+desktop reads it straight into its next wake. Both resolve it through `max(cap, requested)`: the
+theme's `cosmetic_loop_rate` is a **ceiling, not a target**. The mobile pacing anchor re-anchors to
+`now` when the interval changes, so a flip cannot double-fire, and a tick carrying the focus/IME edge
+tightens pacing back to the bare theme cap (see [LIMITATIONS.md](LIMITATIONS.md)).
 
 ### iOS render-thread split
 
 `frust-shell-ios`'s default (split) executor overlaps startup: the render thread is spawned and
 starts GPU bring-up (adapter/device/renderer-ready) *before* the UI thread joins the background
 font-preinit thread, so the two longest serial stretches of cold start run concurrently. Both share
-one startup-span recorder (`SharedStartupSpans`) behind a `StartupRecorder` that is `Owned` for the
-inline (`FRUST_NO_RENDER_THREAD`) executor and `Shared` for the split one; every `Shared` method
-locks only for its own record/take, never across the blocking GPU tail (drawable acquire plus
-submit), a UIKit watchdog hazard. Once the startup line is emitted on the first present, the render
-thread drops to a lock-free `Owned` handle. The threads race onto one line, so spans do not print
-in causal order — read each span's own delta, not its position.
+one startup-span recorder (`SharedStartupSpans`) that locks only for its own record/take, never
+across the blocking GPU tail (drawable acquire plus submit), a UIKit watchdog hazard; after the
+first present the render thread drops to a lock-free handle. The threads race onto one startup
+line, so read each span's own delta, not its position.
 
 Frame pacing is unchanged (two frames in flight, `crates/frust-gpu/src/surface.rs`); pre-acquiring
-a drawable was measured and rejected, as one parked across a `Pause` is a watchdog hazard. Instead a
-`perf-trace`-only `FRUST_PACE_TRACE` dial emits one `frust-perf ios-pace` line per rendered frame
-(wake/idle/acquire/submit/loop time plus `p2p_us`, the submit-to-submit cadence, `NA` for a frame
-that presented nothing; under armed present-sync the UI thread commits the drawable later than the
-submit, which the render thread never observes). `FramePasses::total` sums the UI and render threads'
-concurrent spans, so it is a cost, not an interval to read a dropped vsync out of.
+a drawable was rejected, as one parked across a `Pause` is a watchdog hazard. A `perf-trace`-only
+`FRUST_PACE_TRACE` dial emits one `frust-perf ios-pace` line per rendered frame (wake/idle/acquire/
+submit/loop time plus `p2p_us`, the submit-to-submit cadence). `FramePasses::total` sums the UI and
+render threads' concurrent spans, so it is a cost, not an interval to read a dropped vsync out of.
 
 ### Web frame path
 
@@ -517,27 +521,23 @@ hidden slot) are in [LIMITATIONS.md](LIMITATIONS.md) § `apple-overlay-limits`.
 - **Clipboard:** the framework side is two one-shot slots plus one inbound verb —
   `AppTree::take_clipboard_write`/`take_paste_request`, drained after a dispatch, and
   `InputEvent::EditCommand`, dispatched back. [CORE_ARCHITECTURE.md](CORE_ARCHITECTURE.md) owns
-  those slots and the rule an asynchronous read inherits: bind the answer to the session
-  (`focus_epoch`) recorded when the paste request is drained, and drop it once that session has gone.
-  Desktop and Android read asynchronously; iOS reads synchronously.
+  those slots and the rule an asynchronous read inherits (bind the answer to the session recorded
+  when the paste request is drained). Desktop and Android read asynchronously; iOS synchronously.
   **Desktop** serialises both operations on one lazily spawned worker thread owning the process's
   single `arboard::Clipboard`, because on X11/Wayland a read can block for as long as the selection's
-  owner process takes to answer. A finished read returns through the event-loop proxy as a fresh
-  top-level dispatch; an outstanding read absorbs a later request, re-pointed at the newest asker.
-  **Web** cannot go through winit, because a browser grants clipboard access only to the focused
-  editable: the hidden IME overlay (see Web IME bridge) carries the `copy`/`cut`/`paste`
-  listeners. An app- or toolbar-driven access uses `navigator.clipboard`, undefined outside a
-  secure context (warns once; the keyboard path is unaffected).
-  **Android** owns the clipboard on the JVM side, so the channel is a JNI trio: the Kotlin view
-  drains the write/paste slots on frames `nativeFrameSync` flags and pushes verbs back through two
-  host routes (the IME's context-menu action and hardware `Ctrl+C`/`X`/`V`/`A`), both gated on a
-  focused editable. See [LIMITATIONS.md](LIMITATIONS.md) for the focus and toast quirks this route
-  works around.
+  owner takes to answer; a finished read returns through the event-loop proxy as a fresh dispatch,
+  and an outstanding read absorbs a later request. **Web** cannot go through winit (a browser grants
+  clipboard access only to the focused editable), so the hidden IME overlay (see Web IME bridge)
+  carries the `copy`/`cut`/`paste` listeners; an app- or toolbar-driven access uses
+  `navigator.clipboard`, undefined outside a secure context (warns once). **Android** owns the
+  clipboard on the JVM side: the Kotlin view drains the slots on frames `nativeFrameSync` flags and
+  pushes verbs back through two host routes (the IME's context-menu action and hardware
+  `Ctrl+C`/`X`/`V`/`A`), both gated on a focused editable (quirks in [LIMITATIONS.md](LIMITATIONS.md)).
   **iOS** locks the `Native` toolbar policy at start-up (a later `set_selection_toolbar_policy` is
   refused) because `UIPasteboard.general.string`'s paste-notice exemption applies only to a
-  system-initiated read, which only UIKit's own edit menu provides; the framework's view is the
-  app's single responder for that menu and for hardware `Cmd+C`/`X`/`V`/`A`, and its read runs
-  synchronously inside `paste(_:)`. Both mobile clipboard paths are device-unverified.
+  system-initiated read from UIKit's own edit menu, for which the framework's view is the single
+  responder (hardware `Cmd+C`/`X`/`V`/`A` too); its read runs inside `paste(_:)`. Both mobile
+  clipboard paths are device-unverified.
 - **Web IME bridge:** winit's web backend never emits `WindowEvent::Ime` (upstream issue 4424 is open), so
   `frust-shell-web::ime` bypasses it with one hidden `<input id="frust-ime-overlay">` under `document.body`, opened
   when the focused widget publishes an active `ImeState` and removed when it stops. Its attributes come from the
@@ -572,8 +572,8 @@ hidden slot) are in [LIMITATIONS.md](LIMITATIONS.md) § `apple-overlay-limits`.
 | `PlatformViewState` / `ViewCommand` | Generation-stamped native-sibling create/update/dispose backlog — polled by a mobile shell's embedding module, pushed by the desktop shell to its per-OS host |
 | `SurfaceMode` / `ResolvedSurfaceMode` / `SurfaceModeWatcher` | Host translucency declaration latch plus per-frame resolved-mode publication |
 | `WindowMetricsPublisher` | Shared, change-guarded path every shell drives to provide window-shape context without per-frame re-provides (see [CORE_ARCHITECTURE.md](CORE_ARCHITECTURE.md)) |
-| `DesktopExtensions` / `NoExtensions` / `CloseAction` / `DesktopEventLoopBuilder` | The per-OS desktop seam: its nine hooks — including `on_platform_view_commands` (the per-frame native-view batch) and `on_platform_views_suspended` (remove every hosted view) — the whole-set no-op, the close verdict, and the builder type a platform crate extends |
-| `DesktopConfig` / `MenuSpec` / `MenuItemSpec` / `MenuRole` / `IconData` | Platform-independent desktop identity and native-menu vocabulary, re-exported by the facade (`IconData` as `DesktopIconData`) |
+| `DesktopExtensions` / `NoExtensions` / `CloseAction` / `DesktopEventLoopBuilder` / `MenuActivation` | The per-OS desktop seam: its eleven hooks — including `on_platform_view_commands` (the per-frame native-view batch), `on_platform_views_suspended` (remove every hosted view) and the `native_accelerator`/`take_menu_activation` menu hand-off — the whole-set no-op, the close verdict, the builder type a platform crate extends, and one native activation (item id plus `MenuTrigger`, re-exported from `frust-core`) |
+| `DesktopConfig` / `MenuSpec` / `MenuItemSpec` / `MenuRole` / `IconData` | Platform-independent desktop identity and native-menu vocabulary (an item's shortcut a `Chord`; `MenuSpec::app_items`, `accelerator_shorthand`), re-exported by the facade (`IconData` as `DesktopIconData`) |
 | `MacosExtensions` / `WindowsExtensions` / `LinuxExtensions` | The three per-OS implementations, each built from a borrowed `DesktopConfig` and installed by the facade under its own target `cfg` |
 | `android_app!` / `ios_app!` / `web_app!` / `app!` | Facade macros binding a generated app's state/logic to the fixed JNI / C-ABI export set, the wasm-bindgen start shim, and the desktop entry point |
 
@@ -583,9 +583,9 @@ The desktop tier is unevenly proven, and the gap is tracked rather than assumed 
 
 | OS | Proven |
 |---|---|
-| **macOS** | Runtime-verified on hardware: real windows, the app-named menu bar, ⌘Q by both menu and accelerator, Hide/Show All, and close-then-Dock-click reopen |
-| **Windows** | Runtime-verified on hardware: titlebar/taskbar icon, AppUserModelID identity, titlebar theming, menu-bar activation delivery, accelerators, and quit. An accelerator enters the `HACCEL` only if its submenu is attached before the item is appended (documented at its `menu.rs` site) |
-| **Linux** | Proven by cross-target compilation only, plus every native call site read against its vendored source. Owed: a non-headless `app_id`/icon pass. See [LIMITATIONS.md](LIMITATIONS.md) `desktop-shells-runtime-unverified` |
+| **macOS** | Runtime-verified on hardware: real windows, the app-named menu bar, ⌘Q by both menu and accelerator, Hide/Show All, and close-then-Dock-click reopen. Menu chords, with synthetic input (macOS 27.2.1, Apple M4): a key equivalent runs its handler once per press and repeats while held; ⌘C in a focused field with a selection copies and fires no item, while a click on the item runs it; an item chosen with the arrows and Return runs directly; a key-path `?` item loses to the app's own `?` binding and fires by click. Keyboard access to the menu bar (Ctrl+F2) is unverified |
+| **Windows** | Runtime-verified on hardware: titlebar/taskbar icon, AppUserModelID identity, titlebar theming, menu-bar activation delivery, accelerators, and quit. An accelerator enters the `HACCEL` only if its submenu is attached before the item is appended (documented at its `menu.rs` site). The chord-accelerator policy, trigger tagging and core routing are host-tested only: no Windows gate has run them |
+| **Linux** | Proven by cross-target compilation only, plus every native call site read against its vendored source. Menu chords on the key path are host-tested only. Owed: a non-headless `app_id`/icon pass. See [LIMITATIONS.md](LIMITATIONS.md) `desktop-shells-runtime-unverified` |
 | **Decorations / window commands** | Linux (X11, Wayland), Windows and macOS gates all passed (SHELLS_DEVELOPMENT.md § Decorations and window commands); open: `desktop-windows-menu-bar-undecorated-unverified` |
 
 Multi-window is out of scope: every desktop shell manages exactly one window (`desktop-single-window`).
