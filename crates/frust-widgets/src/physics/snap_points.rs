@@ -8,8 +8,9 @@
 //! offset ahead it is handed to the parent physics and rests where the parent
 //! would, within range. A release with no fling direction takes the nearest
 //! offset, except past the last offset (or before the first) and inside the
-//! range, where it stays put — so the tail of an item longer than the
-//! viewport can rest in view. The exact thresholds are on
+//! range, where it stays put — so the tail of a first or last item longer
+//! than the viewport can rest in view. A long item between other items still
+//! snaps to its neighbours' offsets. The exact thresholds are on
 //! [`SnapPoints::create_ballistic_simulation`].
 //!
 //! The offsets live in a cloneable [`SnapOffsets`] handle, so a widget or an
@@ -146,7 +147,9 @@ impl ScrollPhysics for SnapPoints {
     ///
     /// - **A slow release** (speed at most the velocity tolerance) springs to
     ///   the nearest offset — unless it lies more than `d` past the last
-    ///   offset or before the first, where it stays put (the parent's motion).
+    ///   offset or before the first, where it stays put (the parent's motion):
+    ///   the tail of a long first or last item rests in view, while a long
+    ///   item between others still snaps to its neighbours' offsets.
     /// - **A fling** springs to the offset nearest the parent's projected
     ///   rest when that offset lies more than `d` ahead of the release in the
     ///   fling direction, else to the first offset that does. When no offset
