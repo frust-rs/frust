@@ -713,3 +713,69 @@ fn a_policy_change_repaints_a_retained_tree() {
     h.frame();
     assert!(h.ringed().is_empty());
 }
+
+#[test]
+fn an_app_policy_set_before_the_first_frame_applies_at_rebuild() {
+    let log = Shared::default();
+    let mut root: RenderRoot<(), TreeView> = RenderRoot::new();
+    crate::set_app_focus_ring_policy(FocusRingPolicy::Always);
+    crate::set_app_tab_traversal(false);
+    assert_eq!(root.focus_ring_policy(), FocusRingPolicy::KeyboardOnly);
+    let make: fn(&Shared) -> Column = pair;
+    let mut logic = move |_: &mut ()| TreeView {
+        make,
+        log: Rc::clone(&log),
+    };
+    root.rebuild(&mut logic, &mut ());
+    assert_eq!(root.focus_ring_policy(), FocusRingPolicy::Always);
+    assert!(!root.tab_traversal());
+}
+
+#[test]
+fn an_app_policy_change_repaints_the_ring_once() {
+    let mut h = Harness::new(pair);
+    h.tab();
+    assert_eq!(h.ringed(), ["a"]);
+    let _ = h.root.take_change_flags();
+    crate::set_app_focus_ring_policy(FocusRingPolicy::Never);
+    assert!(h.root.repaint_pending());
+    h.frame();
+    assert!(h.ringed().is_empty());
+    // Applied once: the next frame neither re-applies nor owes another repaint.
+    let _ = h.root.take_change_flags();
+    h.frame();
+    assert!(!h.root.take_change_flags().contains(ChangeFlags::PAINT));
+}
+
+#[test]
+fn tab_traversal_off_leaves_tab_unhandled() {
+    let mut h = Harness::new(pair);
+    crate::set_app_tab_traversal(false);
+    h.frame();
+    assert!(!h.root.tab_traversal());
+    assert!(!h.tab().handled);
+    assert_eq!(h.focused(), None);
+}
+
+#[test]
+fn an_app_tab_traversal_change_applies_to_the_next_event_without_a_frame() {
+    let mut h = Harness::new(pair);
+    assert!(h.tab().handled);
+    assert_eq!(h.focused(), Some("a"));
+    crate::set_app_tab_traversal(false);
+    let outcome = h.root.event(&mut (), &tab_key(false));
+    assert!(!outcome.handled, "no rebuild or paint ran in between");
+    assert!(!h.root.tab_traversal());
+    h.frame();
+    assert_eq!(h.focused(), Some("a"), "focus did not move");
+}
+
+#[test]
+fn a_root_never_given_an_app_policy_keeps_its_own_setting() {
+    let mut h = Harness::new(pair);
+    h.root.set_focus_ring_policy(FocusRingPolicy::Never);
+    h.root.set_tab_traversal(false);
+    h.frame();
+    assert_eq!(h.root.focus_ring_policy(), FocusRingPolicy::Never);
+    assert!(!h.root.tab_traversal());
+}

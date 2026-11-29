@@ -47,6 +47,8 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// clips; their routing rects are kept for the next event pass to hit-test
     /// first, and their outcomes merge into this one.
     pub fn paint(&mut self, scene: &mut dyn PaintScene, frame_time: FrameTime) -> PaintOutcome {
+        // Before the epochs below: a moved ring re-records every retained page.
+        self.apply_app_focus_options();
         // Entering clears each channel, so the registries start every paint empty.
         let overlay_pass = OverlayPaintPass::enter();
         let toolbar_pass = SelectionToolbarPass::enter();
@@ -94,7 +96,12 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         drop(entries);
         // After the pods, so their (stamped) declarations are in the snapshot too.
         self.shortcuts = ShortcutTable::new(shortcut_pass.take());
-        self.last_hints = self.shortcuts.publish();
+        let hints = self.shortcuts.publish(&self.menu_commands);
+        // By value: notifying an unchanged set would rebuild, repaint and notify every frame.
+        if hints != self.last_hints {
+            crate::shortcuts::notify_hints_changed();
+        }
+        self.last_hints = hints;
         // Before the session settles below; a closed scope's return runs on the frame this wakes.
         if self.settle_focus_scopes(scope_pass.take()) {
             outcome.needs_frame = true;

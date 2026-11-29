@@ -255,9 +255,16 @@ Semantics.
   layout, hit testing, traversal and slivers. Bindings declare before the child paints, so a nested
   wrapper's binding for the same chord wins; ids are allocated at build and kept by position.
   `.on`/`.global` panic on a spec that does not parse — use `.bind` for a spec read at runtime. A
-  palette lists `BuildCtx::shortcut_hints()` (the previous frame's declarations) with
-  `Chord::display` labels. A press binding fires on the press and on every auto-repeat of it; a
+  palette lists `frust::shortcut_hints()` from `Component::build` (`BuildCtx::shortcut_hints()` in
+  a hand-written view): the previous frame's declarations, then the enabled menu chords, labelled
+  with `Chord::display`. A press binding fires on the press and on every auto-repeat of it; a
   repeat of a key the root no longer holds (a focus-loss cancel released it) reaches no binding.
+- **A menu item is answered with `.on_menu(item_id, handler)`, not a second chord binding.** The id
+  is the `MenuItemSpec` id; the handler runs once per activation, whether the item was clicked or
+  its chord pressed (natively or on the key path), and a nested wrapper binding the same id wins.
+  Binding the item's chord with `.on` as well answers the key at the shortcut tier, so the item
+  never fires and `menu_events()` never reports it. While a modal is open only a handler inside it
+  runs.
 - **A hold is a hold binding, not a press handler plus `KeyUp`.** `.on_hold(spec, label, |state,
   held|)` (`.global_hold`, `.bind_hold` likewise) reports `true` once when the chord goes down and
   `false` exactly once on the key's release (a modifier let go first does not matter) or a held-key

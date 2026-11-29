@@ -6,10 +6,10 @@
 //!
 //! - a **native menu bar** built from `DesktopConfig`: the standard,
 //!   app-named application menu (About/Hide/Hide Others/Show All/Quit) plus
-//!   the app's own `MenuSpec`, with an activation reaching app code through
-//!   `frust_reactive::push_menu_event` on the frame its own wake produces —
-//!   one activation per frame, each carried by a frame of its own (the `menu`
-//!   module);
+//!   the app's own `MenuSpec`, each eligible item chord installed as a key
+//!   equivalent, and an activation handed to the desktop core — tagged as a
+//!   click or a key equivalent — on the frame its own wake produces, one
+//!   activation per frame (the `menu` module);
 //! - **quit and reopen semantics**: `quit_on_last_window_closed = false` hides
 //!   the window on a close request instead of exiting, and a Dock-click
 //!   re-activation brings it back (the `lifecycle` module);
@@ -77,8 +77,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use frust_reactive::MemoryPressure;
 use frust_shell_common::platform_view::ViewCommand;
-use frust_shell_desktop::config::{DEFAULT_APP_NAME, DesktopConfig, MenuSpec};
-use frust_shell_desktop::extensions::{CloseAction, DesktopExtensions};
+use frust_shell_desktop::config::{Chord, DEFAULT_APP_NAME, DesktopConfig, MenuSpec};
+use frust_shell_desktop::extensions::{CloseAction, DesktopExtensions, MenuActivation};
 use frust_shell_desktop::{Decorations, TitleButtons};
 use winit::window::Window;
 
@@ -187,6 +187,9 @@ pub struct MacosExtensions {
     /// menu down.
     #[cfg(target_os = "macos")]
     menu: Option<muda::Menu>,
+    /// The item chords the installed menu holds as key equivalents; empty
+    /// until the menu is installed (see [`menu::native_chord`]).
+    installed_accelerators: Vec<Chord>,
     /// The live reopen registration; dropping it unregisters.
     #[cfg(target_os = "macos")]
     activation: Option<appkit_glue::AppActivationObserver>,
@@ -227,12 +230,25 @@ impl MacosExtensions {
             memory_pressure: None,
             #[cfg(target_os = "macos")]
             menu: None,
+            installed_accelerators: Vec::new(),
             #[cfg(target_os = "macos")]
             activation: None,
             #[cfg(target_os = "macos")]
             button_observer: None,
             #[cfg(target_os = "macos")]
             view_host: platform_view::AppKitViewHost::default(),
+        }
+    }
+
+    /// Whether the native menu bar is installed. Never off macOS.
+    fn menu_installed(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.menu.is_some()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
         }
     }
 }
@@ -252,7 +268,16 @@ impl DesktopExtensions for MacosExtensions {
             // Ordering matters: route activations into the queue before the
             // menu that produces them exists.
             menu::install_event_handler();
-            self.menu = menu::install_menu(&self.app_name, self.menu_spec.as_ref());
+            match menu::install_menu(&self.app_name, self.menu_spec.as_ref()) {
+                Some((menu, installed)) => {
+                    self.menu = Some(menu);
+                    self.installed_accelerators = installed;
+                }
+                None => {
+                    self.menu = None;
+                    self.installed_accelerators.clear();
+                }
+            }
             self.activation =
                 appkit_glue::AppActivationObserver::install(Arc::clone(&self.lifecycle));
             self.memory_pressure = Some(appkit_glue::MemoryPressureSource::install(
@@ -271,22 +296,27 @@ impl DesktopExtensions for MacosExtensions {
     }
 
     fn pump(&mut self) {
-        // The per-OS half of the signal-poll seam: the activation taken here is
-        // visible to *this* frame's rebuild, since the core calls `pump` at the
-        // top of the redraw pass. `push_menu_event` is UI-thread-only, which is
-        // why the queue exists rather than a push from the platform callback
-        // itself — and exactly one activation crosses per frame, because the
-        // signal behind `push_menu_event` holds one event and this frame reads
-        // it once. `take_next` asks for a further redraw while more remain (see
-        // the `menu` module docs).
-        if let Some(id) = menu::bridge().take_next() {
-            frust_reactive::push_menu_event(id);
-        }
+        // Menu activations do not pass through here: the core takes them
+        // through `take_menu_activation` and produces the menu signal itself.
         // Memory pressure was recorded on the source's queue; deliver it here,
         // on the UI thread `push_memory_pressure` requires.
         if let Some(level) = self.pending_pressure.take() {
             frust_reactive::push_memory_pressure(level);
         }
+    }
+
+    fn native_accelerator(&self, chord: &Chord) -> bool {
+        // Only what the installed menu actually holds: a chord the menu could
+        // not take must stay on the core's key path.
+        self.menu_installed() && self.installed_accelerators.contains(chord)
+    }
+
+    fn take_menu_activation(&mut self) -> Option<MenuActivation> {
+        // One per frame; the bridge asks for a further redraw while more
+        // remain queued (see the `menu` module docs).
+        menu::bridge()
+            .take_next()
+            .map(|(id, trigger)| MenuActivation { id, trigger })
     }
 
     fn on_platform_view_commands(
@@ -349,6 +379,7 @@ impl std::fmt::Debug for MacosExtensions {
             .field("menu_spec", &self.menu_spec)
             .field("decorations", &self.decorations)
             .field("title_buttons", &self.title_buttons)
+            .field("installed_accelerators", &self.installed_accelerators)
             .field("lifecycle", &self.lifecycle)
             .field("pending_pressure", &self.pending_pressure);
         #[cfg(target_os = "macos")]
@@ -540,12 +571,29 @@ mod tests {
 
     #[test]
     fn a_pump_with_nothing_queued_pushes_nothing() {
-        // `push_menu_event` panics off the UI thread and needs a live reactive
-        // runtime, so reaching it from a host test would be loud; the point
-        // here is that an idle frame never does.
+        // `push_memory_pressure` panics off the UI thread and needs a live
+        // reactive runtime, so reaching it from a host test would be loud; the
+        // point here is that an idle frame never does.
         let mut extensions = MacosExtensions::new(&DesktopConfig::new());
         extensions.pump();
         extensions.pump();
+    }
+
+    #[test]
+    fn native_accelerator_is_false_before_the_menu_is_installed() {
+        // No window has arrived, so no menu exists and nothing consumes the
+        // chord natively: the core's key path must still fire the item.
+        let config = DesktopConfig::new().with_menu_spec(
+            MenuSpec::new().with_item(MenuItemSpec::submenu(
+                "File",
+                MenuSpec::new()
+                    .with_item(MenuItemSpec::item("file.open", "Open…").with_shortcut("Mod+O")),
+            )),
+        );
+        let extensions = MacosExtensions::new(&config);
+        let chord = Chord::parse("Mod+O").expect("test chord");
+        assert!(menu::native_chord(&chord));
+        assert!(!extensions.native_accelerator(&chord));
     }
 
     #[test]

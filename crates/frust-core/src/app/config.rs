@@ -21,7 +21,58 @@ pub enum FocusRingPolicy {
     Always,
 }
 
+/// Choose when the focused widget draws a ring, for every root on this thread, from setup or any
+/// UI-thread handler (see [`RenderRoot::set_focus_ring_policy`]). Each root applies it at the top
+/// of its next event, menu activation, rebuild or paint, and a repaint is requested. UI-thread
+/// only: called from another thread it affects nothing.
+pub fn set_app_focus_ring_policy(policy: FocusRingPolicy) {
+    if bump_app_options(|o| o.1 = Some(policy)) {
+        crate::repaint::request_repaint();
+    }
+}
+
+/// Switch Tab traversal on or off for every root on this thread (see
+/// [`RenderRoot::set_tab_traversal`]); applied and repainted as
+/// [`set_app_focus_ring_policy`]. UI-thread only: called from another thread it affects nothing.
+pub fn set_app_tab_traversal(enabled: bool) {
+    if bump_app_options(|o| o.2 = Some(enabled)) {
+        crate::repaint::request_repaint();
+    }
+}
+
+/// Edit this thread's app focus options and advance their generation; `false` when the thread's
+/// state is gone.
+fn bump_app_options(edit: impl FnOnce(&mut (u64, Option<FocusRingPolicy>, Option<bool>))) -> bool {
+    crate::thread_state::try_with(|t| {
+        let mut options = t.app_focus_options.get();
+        edit(&mut options);
+        options.0 += 1;
+        t.app_focus_options.set(options);
+    })
+    .is_some()
+}
+
 impl<State: 'static, V: View<State>> RenderRoot<State, V> {
+    /// Apply any app focus option set since this root last looked; generation 0 (never set)
+    /// leaves the root's own settings alone.
+    pub(super) fn apply_app_focus_options(&mut self) {
+        let Some((generation, policy, traversal)) =
+            crate::thread_state::try_with(|t| t.app_focus_options.get())
+        else {
+            return;
+        };
+        if generation == self.applied_app_options {
+            return;
+        }
+        self.applied_app_options = generation;
+        if let Some(policy) = policy {
+            self.set_focus_ring_policy(policy);
+        }
+        if let Some(enabled) = traversal {
+            self.set_tab_traversal(enabled);
+        }
+    }
+
     /// Store the modifiers the shell sees held; returns whether they changed. Dirties nothing,
     /// requests no frame and dispatches no event.
     pub fn set_modifiers(&mut self, modifiers: Modifiers) -> bool {

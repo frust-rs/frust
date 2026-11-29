@@ -1,7 +1,7 @@
 //! The native menu bar: a `muda` `NSMenu` tree built from
 //! [`DesktopConfig`](frust_shell_desktop::DesktopConfig), and the queue that
-//! carries an activation from AppKit's menu dispatch into the shell's per-frame
-//! pump.
+//! carries an activation from AppKit's menu dispatch to the desktop core's
+//! per-frame take.
 //!
 //! # Shape of the menu
 //!
@@ -16,52 +16,70 @@
 //! map to the platform's own selector (`hide:`, `orderFrontStandardAboutPanel:`).
 //! Those are performed by AppKit itself and report no activation — which is
 //! exactly why they keep working while this shell's window is hidden and no
-//! frame is being produced (see the pump note below).
+//! frame is being produced (see the queue note below).
 //!
 //! **Quit is the exception.** It is a frust-owned item ([`QUIT_ID`]) so the app
 //! can cancel it (`frust_reactive::on_exit_requested`). `muda` runs its handler
 //! synchronously on the AppKit main thread — which is the UI thread here — so
-//! the activation is answered *right there*, never through the pump queue: ⌘Q
+//! the activation is answered *right there*, never through the queue: ⌘Q
 //! therefore still works while the window is hidden and no frame is produced.
 //! On `Exit` it performs `-[NSApplication terminate:]`, exactly what the
 //! predefined item did; on `Cancel` nothing happens. Only this menu Quit (and the
 //! window close button) is cancelable: Dock Quit, logout/shutdown and force quit
 //! arrive through the `NSApplicationDelegate` winit owns and are not asked.
 //!
+//! # Key equivalents
+//!
+//! An app item's chord becomes an `NSMenu` key equivalent only when
+//! [`native_chord`] accepts it: a Command or Control chord, or a bare function
+//! key, that the accelerator shorthand can spell. AppKit matches a key
+//! equivalent before the key reaches the window, so a chord with no command
+//! modifier installed that way would take typed characters away from a focused
+//! text field; those stay on the desktop core's key path instead. The chords
+//! actually installed are returned from `install_menu` and are what
+//! `MacosExtensions::native_accelerator` answers from, so the core never runs
+//! its own key path for a chord the menu already consumes — and always runs it
+//! for one the menu could not take.
+//!
+//! The item is built without `muda`'s `Code`-based accelerator and given a
+//! `KeyAccelerator` instead: that one carries a logical key, which is the only
+//! way to spell a chord such as `⌘?` or `⌘,` whose key is a produced character
+//! rather than a physical position.
+//!
 //! # Push, not poll: why activations do not go through `MenuEvent::receiver`
 //!
 //! `muda` publishes activations two ways: a process-global channel
 //! (`MenuEvent::receiver()`) and a handler callback
-//! (`MenuEvent::set_event_handler`). Draining the channel from
-//! [`DesktopExtensions::pump`](frust_shell_desktop::extensions::DesktopExtensions::pump)
-//! alone would lose the wake: the shared desktop core is dirty-driven
-//! (`ControlFlow::Wait`) and only calls `pump` from a redraw, so an activation
+//! (`MenuEvent::set_event_handler`). Draining the channel once per frame alone
+//! would lose the wake: the shared desktop core is dirty-driven
+//! (`ControlFlow::Wait`) and only asks for an activation from a redraw, so one
 //! arriving while the app is idle would sit in the channel until some unrelated
 //! event happened to produce a frame. So this module installs the handler
-//! instead, queues the activation, and *requests a redraw* — the loop wakes,
-//! `pump` takes an activation off the queue at the top of that frame, and the
-//! resulting `frust_reactive::push_menu_event` is visible to the very same
-//! frame's rebuild.
+//! instead, queues the activation, and *requests a redraw* — the loop wakes and
+//! the core takes the activation at the top of that frame
+//! (`DesktopExtensions::take_menu_activation`), so the item's handlers and the
+//! `menu_events()` signal the core produces are visible to that same frame's
+//! rebuild.
 //!
-//! The queue is also what keeps the reactive push on the UI thread: `muda`'s
-//! handler is `Send + Sync` and its threading is the platform's business, while
-//! `push_menu_event` documents a UI-thread-only contract.
+//! The handler is also the one place that can tell *how* the item was
+//! activated: it runs synchronously inside AppKit's dispatch of the event that
+//! chose the item, so `NSApp.currentEvent` is still that event — a key press
+//! for a key equivalent, a mouse event for a click. The answer is queued with
+//! the id as a [`MenuTrigger`].
 //!
 //! # One activation per frame, then another frame
 //!
-//! [`MenuBridge::take_next`] hands `pump` exactly *one* queued activation per
-//! call and requests a further redraw while the queue is still non-empty.
-//! `frust_reactive`'s menu source is a single-slot signal (`MenuEvents::latest`)
-//! that a frame reads once, so pushing a whole batch into it between two frames
-//! would leave only the last activation observable — a burst of two menu
-//! choices, or one held key equivalent, would silently collapse. Frame-per-
-//! activation keeps the queue's order *and* its count intact all the way to app
-//! code, at the cost of one frame per activation, which is what the seam's own
-//! docs (`frust-reactive`'s `menu` module) promise.
+//! [`MenuBridge::take_next`] hands the core exactly *one* queued activation per
+//! call and requests a further redraw while the queue is still non-empty. The
+//! core takes one activation per frame (the hook's contract), and the menu
+//! signal it feeds is a single slot a frame reads once, so a burst of two menu
+//! choices, or one held key equivalent, would otherwise wait for an unrelated
+//! frame. Frame-per-activation keeps the queue's order *and* its count intact
+//! all the way to app code, at the cost of one frame per activation.
 //!
 //! This is the same strategy `frust-shell-windows`' `menu` module implements
 //! against `muda`'s Win32 half — push bridge, known-ids filter, one activation
-//! per pump, rewake while more remain. The two crates keep separate copies
+//! per frame, rewake while more remain. The two crates keep separate copies
 //! (each owns its own platform's menu vocabulary) but must not diverge in
 //! behavior.
 //!
@@ -73,7 +91,8 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use frust_shell_desktop::config::{MenuItemSpec, MenuSpec};
+use frust_shell_desktop::config::{Chord, MenuItemSpec, MenuSpec, accelerator_shorthand};
+use frust_shell_desktop::extensions::MenuTrigger;
 use winit::window::Window;
 
 /// The most queued-but-undelivered activations kept before the oldest are
@@ -89,7 +108,7 @@ const MAX_PENDING: usize = 64;
 /// testable without a live event loop (a `winit::Window` cannot be constructed
 /// without one).
 pub(crate) trait MenuWaker: Send + Sync {
-    /// Ask the shell for a frame, so `pump` runs and drains the queue.
+    /// Ask the shell for a frame, so the core takes the next queued activation.
     fn wake(&self);
 }
 
@@ -99,8 +118,8 @@ impl MenuWaker for Window {
     }
 }
 
-/// The queue between `muda`'s menu-event handler and the shell's per-frame
-/// pump (see the module docs).
+/// The queue between `muda`'s menu-event handler and the desktop core's
+/// per-frame take (see the module docs).
 #[derive(Debug, Default)]
 pub(crate) struct MenuBridge {
     inner: Mutex<Inner>,
@@ -113,7 +132,8 @@ struct Inner {
     /// `muda` assigns its own ids to items this shell did not name, and app
     /// code should never see one.
     known_ids: BTreeSet<String>,
-    pending: VecDeque<String>,
+    /// Each activation with how it was triggered, oldest first.
+    pending: VecDeque<(String, MenuTrigger)>,
     waker: Option<Arc<dyn MenuWaker>>,
 }
 
@@ -144,12 +164,12 @@ impl MenuBridge {
         self.lock().waker = Some(waker);
     }
 
-    /// Queue an activation, returning whether it was accepted (i.e. whether
-    /// the id belongs to the installed menu).
+    /// Queue an activation with the way it was triggered, returning whether
+    /// it was accepted (i.e. whether the id belongs to the installed menu).
     ///
     /// Called from `muda`'s handler; the wake happens after the lock is
     /// released, so a waker that re-enters this bridge cannot deadlock.
-    pub(crate) fn submit(&self, id: &str) -> bool {
+    pub(crate) fn submit(&self, id: &str, trigger: MenuTrigger) -> bool {
         let waker = {
             let mut inner = self.lock();
             if !inner.known_ids.contains(id) {
@@ -163,7 +183,7 @@ impl MenuBridge {
                      — the window is likely hidden, so no frame is draining it"
                 );
             }
-            inner.pending.push_back(id.to_string());
+            inner.pending.push_back((id.to_string(), trigger));
             inner.waker.clone()
         };
         if let Some(waker) = waker {
@@ -172,31 +192,31 @@ impl MenuBridge {
         true
     }
 
-    /// Take the oldest queued activation, if any, asking for another frame
-    /// when the queue is not empty afterwards.
+    /// Take the oldest queued activation and its trigger, if any, asking for
+    /// another frame when the queue is not empty afterwards.
     ///
-    /// One per call on purpose — see the module docs' single-slot rationale.
-    /// The rewake is what keeps the remaining activations moving: `pump` runs
-    /// only from a redraw, so a queue left non-empty without one would stall
-    /// until the next unrelated frame.
+    /// One per call on purpose — see the module docs' one-per-frame rationale.
+    /// The rewake is what keeps the remaining activations moving: the core
+    /// takes one only from a redraw, so a queue left non-empty without one
+    /// would stall until the next unrelated frame.
     ///
     /// Like [`submit`](Self::submit), the wake happens after the lock is
     /// released.
-    pub(crate) fn take_next(&self) -> Option<String> {
-        let (id, waker) = {
+    pub(crate) fn take_next(&self) -> Option<(String, MenuTrigger)> {
+        let (entry, waker) = {
             let mut inner = self.lock();
-            let id = inner.pending.pop_front()?;
+            let entry = inner.pending.pop_front()?;
             let waker = if inner.pending.is_empty() {
                 None
             } else {
                 inner.waker.clone()
             };
-            (id, waker)
+            (entry, waker)
         };
         if let Some(waker) = waker {
             waker.wake();
         }
-        Some(id)
+        Some(entry)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -246,8 +266,39 @@ fn collect_into(spec: &MenuSpec, ids: &mut BTreeSet<String>) {
     }
 }
 
+/// Whether `chord` may be installed as a native menu key equivalent.
+///
+/// It must carry Command or Control, or be a bare function key (`F1`..`F24`,
+/// with or without other modifiers), and the accelerator shorthand must be able
+/// to spell it. AppKit matches a key equivalent before the key reaches the
+/// window, so a chord with no command modifier — a letter, `Shift+Tab`,
+/// `Alt+ArrowLeft` — stays on the core's key path, where a focused text field
+/// sees the key first.
+pub(crate) fn native_chord(chord: &Chord) -> bool {
+    let Some(shorthand) = accelerator_shorthand(chord) else {
+        return false;
+    };
+    chord.mods.meta || chord.mods.ctrl || is_function_key(shorthand_key(&shorthand))
+}
+
+/// The key token of an accelerator shorthand: what follows the last `+`. The
+/// plus key itself ends the shorthand with `+` and yields an empty token.
+fn shorthand_key(shorthand: &str) -> &str {
+    shorthand.rsplit('+').next().unwrap_or(shorthand)
+}
+
+/// Whether a shorthand key token names `F1`..`F24`. A character key is a single
+/// character in the shorthand, so the two-or-three character `F<n>` form can
+/// only be a function key.
+fn is_function_key(key: &str) -> bool {
+    key.strip_prefix('F')
+        .filter(|digits| !digits.starts_with('0'))
+        .and_then(|digits| digits.parse::<u8>().ok())
+        .is_some_and(|number| (1..=24).contains(&number))
+}
+
 /// The id of the frust-owned application-menu Quit item. Handled directly on the
-/// main thread (see the module docs); never queued for the pump and never reported
+/// main thread (see the module docs); never queued for the core and never reported
 /// to app code as a menu event.
 pub(crate) const QUIT_ID: &str = "frust.app.quit";
 
@@ -283,11 +334,16 @@ mod platform {
 
     use std::sync::Once;
 
-    use frust_shell_desktop::config::{MenuItemSpec, MenuRole, MenuSpec};
-    use muda::accelerator::Accelerator;
+    use frust_shell_desktop::config::{
+        Chord, MenuItemSpec, MenuRole, MenuSpec, accelerator_shorthand,
+    };
+    use frust_shell_desktop::extensions::MenuTrigger;
+    use muda::accelerator::{Accelerator, KeyAccelerator};
     use muda::{IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 
-    use super::{QUIT_ID, about_label, bridge, hide_label, quit_label, quit_proceeds};
+    use super::{
+        QUIT_ID, about_label, bridge, hide_label, native_chord, quit_label, quit_proceeds,
+    };
 
     /// Route `muda`'s activations into this crate's queue, exactly once per
     /// process.
@@ -302,10 +358,30 @@ mod platform {
                 if event.id.as_ref() == QUIT_ID {
                     on_quit_activated();
                 } else {
-                    bridge().submit(event.id.as_ref());
+                    on_app_item_activated(event.id.as_ref());
                 }
             }));
         });
+    }
+
+    /// Queue an app item's activation with how it was triggered.
+    ///
+    /// `muda` calls this synchronously from AppKit's dispatch of the event that
+    /// chose the item, so the current event still tells a key equivalent from a
+    /// click. A panic must not unwind into AppKit; it is swallowed and logged,
+    /// and the activation is dropped.
+    fn on_app_item_activated(id: &str) {
+        let outcome = std::panic::catch_unwind(|| {
+            let trigger = if crate::appkit_glue::current_event_is_key_down() {
+                MenuTrigger::Accelerator
+            } else {
+                MenuTrigger::Pointer
+            };
+            bridge().submit(id, trigger);
+        });
+        if outcome.is_err() {
+            log::error!("frust-shell-macos: panic while queueing a menu activation; dropped");
+        }
     }
 
     /// Answer a Quit activation on the spot (see the module docs): ask the app, and
@@ -335,7 +411,8 @@ mod platform {
     }
 
     /// Build the menu bar and make it `NSApp`'s main menu, returning the menu
-    /// to retain (dropping it would tear the native menu down).
+    /// to retain (dropping it would tear the native menu down) and the chords
+    /// installed as key equivalents (see the module docs).
     ///
     /// This *replaces* the placeholder menu bar `winit` installs while
     /// launching (`EventLoopBuilderExtMacOS::with_default_menu`, on by
@@ -343,8 +420,12 @@ mod platform {
     /// if the build below fails, winit's default — which carries a working ⌘Q
     /// of its own — is what the app is left with, rather than no menu bar at
     /// all.
-    pub(crate) fn install_menu(app_name: &str, spec: Option<&MenuSpec>) -> Option<Menu> {
-        let menu = match build_menu(app_name, spec) {
+    pub(crate) fn install_menu(
+        app_name: &str,
+        spec: Option<&MenuSpec>,
+    ) -> Option<(Menu, Vec<Chord>)> {
+        let mut installed = Vec::new();
+        let menu = match build_menu(app_name, spec, &mut installed) {
             Ok(menu) => menu,
             Err(err) => {
                 log::warn!("frust-shell-macos: failed to build the native menu bar: {err}");
@@ -352,11 +433,15 @@ mod platform {
             }
         };
         menu.init_for_nsapp();
-        Some(menu)
+        Some((menu, installed))
     }
 
     /// The application menu, then the app's own items (see the module docs).
-    fn build_menu(app_name: &str, spec: Option<&MenuSpec>) -> muda::Result<Menu> {
+    fn build_menu(
+        app_name: &str,
+        spec: Option<&MenuSpec>,
+        installed: &mut Vec<Chord>,
+    ) -> muda::Result<Menu> {
         let menu = Menu::new();
         menu.append(&app_submenu(app_name)?)?;
         if let Some(spec) = spec {
@@ -367,7 +452,7 @@ mod platform {
                          level; the declared item is installed but may not be reachable"
                     );
                 }
-                append(&menu, item)?;
+                append(&menu, item, installed)?;
             }
         }
         Ok(menu)
@@ -396,22 +481,30 @@ mod platform {
     }
 
     /// Translate one spec item and append it to `container` (a `Menu` or a
-    /// `Submenu` — both implement `append`).
-    fn append(container: &dyn Container, item: &MenuItemSpec) -> muda::Result<()> {
+    /// `Submenu` — both implement `append`), recording in `installed` each
+    /// chord that became a key equivalent.
+    fn append(
+        container: &dyn Container,
+        item: &MenuItemSpec,
+        installed: &mut Vec<Chord>,
+    ) -> muda::Result<()> {
         match item {
             MenuItemSpec::Item {
                 id,
                 label,
-                accelerator,
+                shortcut,
                 enabled,
             } => {
-                let accelerator = accelerator.as_deref().and_then(parse_accelerator);
-                container.append_item(&MenuItem::with_id(
-                    id.as_str(),
-                    label,
-                    *enabled,
-                    accelerator,
-                ))
+                let menu_item = MenuItem::with_id(id.as_str(), label, *enabled, None);
+                // Before the append: the native item is created there, from
+                // whatever key accelerator the item holds by then.
+                if let Some(chord) = shortcut.as_ref()
+                    && install_key_equivalent(&menu_item, chord)
+                    && !installed.contains(chord)
+                {
+                    installed.push(chord.clone());
+                }
+                container.append_item(&menu_item)
             }
             // An app-declared Quit role is cancelable too: same frust-owned item.
             MenuItemSpec::Role {
@@ -425,7 +518,7 @@ mod platform {
             MenuItemSpec::Submenu { label, menu } => {
                 let submenu = Submenu::new(label, true);
                 for child in &menu.items {
-                    append(&submenu, child)?;
+                    append(&submenu, child, installed)?;
                 }
                 container.append_item(&submenu)
             }
@@ -447,13 +540,49 @@ mod platform {
         }
     }
 
-    /// Parse the cross-platform accelerator shorthand, reporting an
-    /// unparseable one and installing the item without a shortcut rather than
-    /// failing the whole menu.
-    ///
-    /// This is the one place the shorthand is validated (see
-    /// `MenuItemSpec::Item::accelerator`'s docs — the vocabulary crate binds no
-    /// menu library and deliberately does not validate it twice).
+    /// Give `item` the key equivalent for `chord`, returning whether one was
+    /// installed. A chord [`native_chord`] refuses is left to the core's key
+    /// path without comment; one that `muda` cannot parse or AppKit cannot
+    /// spell is reported and the item is installed without a shortcut rather
+    /// than failing the whole menu.
+    fn install_key_equivalent(item: &MenuItem, chord: &Chord) -> bool {
+        let Some(accelerator) = key_accelerator(chord) else {
+            return false;
+        };
+        match item.set_key_accelerator(Some(accelerator)) {
+            Ok(()) => true,
+            Err(err) => {
+                log::warn!(
+                    "frust-shell-macos: menu shortcut {chord:?} has no native key equivalent \
+                     ({err}); it stays on the key path"
+                );
+                false
+            }
+        }
+    }
+
+    /// The `muda` key accelerator for an eligible chord: its shorthand parsed
+    /// as a logical-key accelerator. `None` for a chord [`native_chord`]
+    /// refuses, and (logged) for a shorthand `muda` does not parse.
+    pub(super) fn key_accelerator(chord: &Chord) -> Option<KeyAccelerator> {
+        if !native_chord(chord) {
+            return None;
+        }
+        let shorthand = accelerator_shorthand(chord)?;
+        match shorthand.parse::<KeyAccelerator>() {
+            Ok(parsed) => Some(parsed),
+            Err(err) => {
+                log::warn!(
+                    "frust-shell-macos: ignoring unparseable menu accelerator \
+                     {shorthand:?}: {err}"
+                );
+                None
+            }
+        }
+    }
+
+    /// Parse the fixed accelerator of a frust-owned item (Quit), reporting an
+    /// unparseable one and installing the item without a shortcut.
     fn parse_accelerator(accelerator: &str) -> Option<Accelerator> {
         match accelerator.parse::<Accelerator>() {
             Ok(parsed) => Some(parsed),
@@ -515,10 +644,21 @@ mod tests {
         items.iter().map(|id| (*id).to_string()).collect()
     }
 
-    /// Every queued activation, taken one per call the way successive frames
-    /// would take them.
+    /// Every queued activation's id, taken one per call the way successive
+    /// frames would take them.
     fn drained(bridge: &MenuBridge) -> Vec<String> {
-        std::iter::from_fn(|| bridge.take_next()).collect()
+        std::iter::from_fn(|| bridge.take_next())
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    fn chord(spec: &str) -> Chord {
+        Chord::parse(spec).expect("test chord")
+    }
+
+    /// The taken activation's id, for the tests that only follow the order.
+    fn next_id(bridge: &MenuBridge) -> Option<String> {
+        bridge.take_next().map(|(id, _)| id)
     }
 
     // --- spec → id set ---
@@ -526,7 +666,7 @@ mod tests {
     #[test]
     fn only_app_items_contribute_an_id_and_submenus_are_walked() {
         let file = MenuSpec::new()
-            .with_item(MenuItemSpec::item("file.open", "Open…").with_accelerator("CmdOrCtrl+O"))
+            .with_item(MenuItemSpec::item("file.open", "Open…").with_shortcut("Mod+O"))
             .with_item(MenuItemSpec::separator())
             .with_item(MenuItemSpec::role(MenuRole::CloseWindow))
             .with_item(MenuItemSpec::submenu(
@@ -551,7 +691,7 @@ mod tests {
         assert!(collect_app_item_ids(None).is_empty());
         assert!(collect_app_item_ids(Some(&MenuSpec::new())).is_empty());
         // A menu of nothing but platform-performed items reports nothing
-        // either — those never reach `push_menu_event`.
+        // either — those never reach the core.
         let roles = MenuSpec::new()
             .with_item(MenuItemSpec::role(MenuRole::Quit))
             .with_item(MenuItemSpec::separator());
@@ -564,6 +704,119 @@ mod tests {
             .with_item(MenuItemSpec::item("dup", "First"))
             .with_item(MenuItemSpec::item("dup", "Second"));
         assert_eq!(collect_app_item_ids(Some(&spec)), ids(&["dup"]));
+    }
+
+    // --- which chords become key equivalents ---
+
+    #[test]
+    fn native_chord_requires_command_or_control_or_a_function_key() {
+        for spec in [
+            "Meta+,",
+            "Meta+Shift+P",
+            "Meta+?",
+            "Ctrl+K",
+            "Ctrl+Alt+ArrowLeft",
+            "Meta+Enter",
+            "Meta++",
+            "F5",
+            "Shift+F5",
+            "Alt+F24",
+        ] {
+            assert!(native_chord(&chord(spec)), "{spec} should be native");
+        }
+        // No command modifier and not a function key: a key equivalent would
+        // take the key from a focused text field.
+        for spec in [
+            "K",
+            "F",
+            "5",
+            "+",
+            "Shift+Tab",
+            "Alt+ArrowLeft",
+            "Enter",
+            "Escape",
+            "Alt+Shift+P",
+        ] {
+            assert!(
+                !native_chord(&chord(spec)),
+                "{spec} should stay on the key path"
+            );
+        }
+    }
+
+    #[test]
+    fn native_chord_refuses_clipboard_named_keys() {
+        // The shorthand cannot spell these, with or without a command modifier.
+        for spec in ["Copy", "Meta+Cut", "Ctrl+Paste", "Meta+Shift+Copy"] {
+            assert!(
+                !native_chord(&chord(spec)),
+                "{spec} has no accelerator shorthand"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_function_key_tokens_read_as_function_keys() {
+        for key in ["F1", "F5", "F12", "F24"] {
+            assert!(is_function_key(key), "{key}");
+        }
+        for key in ["F", "F0", "F05", "F25", "F100", "f5", "5", "", "Enter"] {
+            assert!(!is_function_key(key), "{key}");
+        }
+        assert_eq!(shorthand_key("SHIFT+SUPER+p"), "p");
+        assert_eq!(shorthand_key("F5"), "F5");
+        assert_eq!(shorthand_key("CTRL++"), "");
+        assert_eq!(shorthand_key("+"), "");
+    }
+
+    /// The chords the native path must be able to spell; `Mod` is Command here.
+    #[cfg(target_os = "macos")]
+    const NATIVE_SAMPLE_CHORDS: &[&str] = &[
+        "Mod+,",
+        "Mod+Shift+P",
+        "Mod+?",
+        "F5",
+        "Mod+O",
+        "Mod+Alt+ArrowLeft",
+        "Ctrl+Tab",
+        "Mod+Enter",
+        "Mod++",
+        "Mod+Space",
+        "Mod+1",
+        "Shift+F12",
+    ];
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn every_native_sample_chord_parses_as_a_key_accelerator() {
+        use muda::accelerator::Modifiers;
+
+        for spec in NATIVE_SAMPLE_CHORDS {
+            let chord = chord(spec);
+            assert!(native_chord(&chord), "{spec} should be native");
+            let accelerator = platform::key_accelerator(&chord)
+                .unwrap_or_else(|| panic!("{spec} should parse as a key accelerator"));
+            // `muda`'s macOS half reads Command from `SUPER`, not `META`.
+            let mods = accelerator.modifiers();
+            assert_eq!(mods.contains(Modifiers::SUPER), chord.mods.meta, "{spec}");
+            assert!(!mods.contains(Modifiers::META), "{spec}");
+            assert_eq!(mods.contains(Modifiers::CONTROL), chord.mods.ctrl, "{spec}");
+            assert_eq!(mods.contains(Modifiers::ALT), chord.mods.alt, "{spec}");
+            assert_eq!(mods.contains(Modifiers::SHIFT), chord.mods.shift, "{spec}");
+            // And AppKit can spell the key: an item that is not in a menu yet
+            // only computes the key equivalent, which is what would fail.
+            let item = muda::MenuItem::with_id("sample", "Sample", true, None);
+            item.set_key_accelerator(Some(accelerator))
+                .unwrap_or_else(|err| panic!("{spec} has no key equivalent: {err}"));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_chord_the_policy_refuses_gets_no_key_accelerator() {
+        for spec in ["K", "Shift+Tab", "Alt+ArrowLeft"] {
+            assert!(platform::key_accelerator(&chord(spec)).is_none(), "{spec}");
+        }
     }
 
     // --- standard labels ---
@@ -584,12 +837,47 @@ mod tests {
         bridge.set_known_ids(ids(&["file.open"]));
         bridge.set_waker(waker.clone());
 
-        assert!(bridge.submit("file.open"));
+        assert!(bridge.submit("file.open", MenuTrigger::Pointer));
         assert_eq!(waker.wakes(), 1);
         assert_eq!(drained(&bridge), vec!["file.open".to_string()]);
         // Draining empties the queue: a frame must not re-report an
-        // activation it already pushed.
+        // activation it already took.
         assert!(drained(&bridge).is_empty());
+    }
+
+    #[test]
+    fn the_bridge_carries_each_activations_trigger_in_order() {
+        let bridge = MenuBridge::new();
+        bridge.set_known_ids(ids(&["file.open", "file.save"]));
+        bridge.submit("file.open", MenuTrigger::Accelerator);
+        bridge.submit("file.save", MenuTrigger::Pointer);
+        bridge.submit("file.open", MenuTrigger::Pointer);
+
+        assert_eq!(
+            bridge.take_next(),
+            Some(("file.open".to_string(), MenuTrigger::Accelerator))
+        );
+        assert_eq!(
+            bridge.take_next(),
+            Some(("file.save".to_string(), MenuTrigger::Pointer))
+        );
+        assert_eq!(
+            bridge.take_next(),
+            Some(("file.open".to_string(), MenuTrigger::Pointer))
+        );
+        assert_eq!(bridge.take_next(), None);
+    }
+
+    #[test]
+    fn an_unknown_id_is_still_dropped() {
+        // Whatever triggered it: an id outside the installed menu never
+        // reaches the core.
+        let bridge = MenuBridge::new();
+        bridge.set_known_ids(ids(&["file.open"]));
+        for trigger in [MenuTrigger::Pointer, MenuTrigger::Accelerator] {
+            assert!(!bridge.submit("file.nope", trigger));
+        }
+        assert_eq!(bridge.take_next(), None);
     }
 
     #[test]
@@ -601,7 +889,7 @@ mod tests {
         bridge.set_known_ids(ids(&["file.open"]));
         bridge.set_waker(waker.clone());
 
-        assert!(!bridge.submit("1"));
+        assert!(!bridge.submit("1", MenuTrigger::Pointer));
         assert_eq!(waker.wakes(), 0);
         assert!(drained(&bridge).is_empty());
     }
@@ -610,9 +898,9 @@ mod tests {
     fn activations_drain_in_order() {
         let bridge = MenuBridge::new();
         bridge.set_known_ids(ids(&["a", "b"]));
-        bridge.submit("a");
-        bridge.submit("b");
-        bridge.submit("a");
+        bridge.submit("a", MenuTrigger::Pointer);
+        bridge.submit("b", MenuTrigger::Pointer);
+        bridge.submit("a", MenuTrigger::Pointer);
         assert_eq!(
             drained(&bridge),
             vec!["a".to_string(), "b".to_string(), "a".to_string()]
@@ -621,38 +909,36 @@ mod tests {
 
     #[test]
     fn a_frame_takes_one_activation_and_asks_for_another_frame() {
-        // The single-slot push contract: each `pump` hands `push_menu_event`
-        // exactly one activation, and the queue's remainder is carried by a
-        // further redraw rather than by a batch the frame's one tracked read
-        // would coalesce.
+        // The one-per-frame contract: each frame takes exactly one activation,
+        // and the queue's remainder is carried by a further redraw.
         let bridge = MenuBridge::new();
         let waker = Arc::new(FakeWaker::default());
         bridge.set_known_ids(ids(&["a", "b", "c"]));
         bridge.set_waker(waker.clone());
 
-        bridge.submit("a");
-        bridge.submit("b");
-        bridge.submit("c");
+        bridge.submit("a", MenuTrigger::Pointer);
+        bridge.submit("b", MenuTrigger::Pointer);
+        bridge.submit("c", MenuTrigger::Pointer);
         let after_submits = waker.wakes();
 
-        assert_eq!(bridge.take_next().as_deref(), Some("a"));
+        assert_eq!(next_id(&bridge).as_deref(), Some("a"));
         assert_eq!(
             waker.wakes(),
             after_submits + 1,
             "two activations still queued must wake the shell again"
         );
-        assert_eq!(bridge.take_next().as_deref(), Some("b"));
+        assert_eq!(next_id(&bridge).as_deref(), Some("b"));
         assert_eq!(waker.wakes(), after_submits + 2);
 
         // The last one empties the queue: nothing left to carry, no frame to
         // ask for.
-        assert_eq!(bridge.take_next().as_deref(), Some("c"));
+        assert_eq!(next_id(&bridge).as_deref(), Some("c"));
         assert_eq!(waker.wakes(), after_submits + 2);
     }
 
     #[test]
     fn taking_from_an_empty_queue_neither_yields_nor_wakes() {
-        // Every idle frame calls `pump`; none of them may request another.
+        // Every idle frame asks for an activation; none may request another.
         let bridge = MenuBridge::new();
         let waker = Arc::new(FakeWaker::default());
         bridge.set_waker(waker.clone());
@@ -667,7 +953,7 @@ mod tests {
         // losing the activation would be worse than losing the wake.
         let bridge = MenuBridge::new();
         bridge.set_known_ids(ids(&["a"]));
-        assert!(bridge.submit("a"));
+        assert!(bridge.submit("a", MenuTrigger::Pointer));
         assert_eq!(drained(&bridge), vec!["a".to_string()]);
     }
 
@@ -676,9 +962,9 @@ mod tests {
         let bridge = MenuBridge::new();
         bridge.set_known_ids(ids(&["a", "newest"]));
         for _ in 0..MAX_PENDING {
-            bridge.submit("a");
+            bridge.submit("a", MenuTrigger::Pointer);
         }
-        bridge.submit("newest");
+        bridge.submit("newest", MenuTrigger::Pointer);
 
         let out = drained(&bridge);
         assert_eq!(out.len(), MAX_PENDING);

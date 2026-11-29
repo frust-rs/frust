@@ -174,7 +174,10 @@ pub use anim::{
     MIN_ANIMATION_TIME_SCALE, Spring, SpringDesc, Tween, animation_time_scale,
     set_animation_time_scale,
 };
-pub use app::{FocusInfo, FocusRingPolicy, Orientation, RenderRoot, WindowMetrics};
+pub use app::{
+    FocusInfo, FocusRingPolicy, Orientation, RenderRoot, WindowMetrics, set_app_focus_ring_policy,
+    set_app_tab_traversal,
+};
 pub use component::{Component, ComponentView, ComponentWidget, component};
 pub use event::{
     CursorIcon, EditCommand, EditingState, EventCtx, EventOutcome, EventResult, ImeContentType,
@@ -212,7 +215,8 @@ pub use selection_toolbar::{
 };
 pub use semantics::{SemanticsCtx, SemanticsUpdate};
 pub use shortcuts::{
-    Chord, ChordParseError, ShortcutDecl, ShortcutHint, ShortcutId, ShortcutScope,
+    Chord, ChordParseError, MenuCommand, MenuTrigger, ShortcutDecl, ShortcutHint, ShortcutId,
+    ShortcutScope, shortcut_hints,
 };
 pub use sliver::{
     GrowthDirection, ScrollAxis, ScrollDirection, SliverConstraints, SliverGeometry, SliverWidget,

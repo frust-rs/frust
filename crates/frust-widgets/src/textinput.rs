@@ -850,8 +850,9 @@ impl<State: 'static> TextInputView<State> {
     /// [`shortcuts`](crate::shortcuts) wrapper, a modal's Escape, Tab
     /// traversal) take it. In both of the last two the field does nothing
     /// with the key: the text, caret and selection stay as they are, and the
-    /// field keeps its focus. Inside a design-system modal the modal's
-    /// barrier answers every key except Escape and a bare Tab, so a
+    /// field keeps its focus. Inside a design-system modal the barrier takes
+    /// every key the content declines, Escape included, and lets through
+    /// only a bare Tab or Shift+Tab on a modal pushed as a page, so a
     /// `shortcuts(..)` wrapper must sit inside the panel, around the field,
     /// to see a skipped key.
     ///

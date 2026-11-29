@@ -2,8 +2,12 @@
 //! [`CoreLocals`] behind one `thread_local!` static: on Android each static takes one of 128
 //! process-wide pthread keys, and a field costs per access what its own static did.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
 
+use reactive_graph::signal::ArcTrigger;
+
+use crate::app::FocusRingPolicy;
 use crate::event::{
     ContactFrameState, ContactPassState, CursorIcon, EditCommand, Modifiers, SecondaryWalkFrame,
 };
@@ -11,7 +15,7 @@ use crate::focus_handle::{Binding, Press};
 use crate::focus_scope::FocusScopeKey;
 use crate::overlay::{OverlayEntry, OverlayKey};
 use crate::selection_toolbar::SelectionToolbarRequest;
-use crate::shortcuts::{ShortcutEntry, ShortcutId};
+use crate::shortcuts::{ShortcutEntry, ShortcutHint, ShortcutId};
 use crate::widget::ChildPod;
 
 /// One field per slot; the owning modules keep the accessors. No outer cell wraps it, so nested
@@ -135,6 +139,14 @@ pub(crate) struct CoreLocals {
 
     /// The open root→pod focus grant as `(carrier, target inspect id, landed)`; lands once.
     pub(crate) focus_grant: Cell<Option<(ShortcutId, u64, bool)>>,
+
+    /// The running root pass's hints and the trigger a changed set fires (`shortcut_hints`).
+    pub(crate) ambient_hints: RefCell<Option<Rc<[ShortcutHint]>>>,
+    pub(crate) hints_changed: OnceCell<ArcTrigger>,
+
+    /// The app's focus options as `(generation, ring policy, Tab traversal)`; generation 0 means
+    /// never set (`set_app_focus_ring_policy`, `set_app_tab_traversal`).
+    pub(crate) app_focus_options: Cell<(u64, Option<FocusRingPolicy>, Option<bool>)>,
 }
 
 impl CoreLocals {
@@ -180,6 +192,9 @@ impl CoreLocals {
             focus_req_from_live: Cell::new(None),
             live_focus_session: Cell::new((0, 0, 0)),
             focus_grant: Cell::new(None),
+            ambient_hints: RefCell::new(None),
+            hints_changed: OnceCell::new(),
+            app_focus_options: Cell::new((0, None, None)),
         }
     }
 }
@@ -211,7 +226,7 @@ mod tests {
     use crate::insets::WindowInsets;
     use crate::layout::BoxConstraints;
     use crate::overlay::{OutsideTap, OverlayBand, OverlayInput, OverlayKeys};
-    use crate::shortcuts::{Chord, ShortcutDecl, ShortcutScope};
+    use crate::shortcuts::{Chord, Declared, ShortcutDecl, ShortcutScope};
     use crate::widget::{LayoutCtx, PaintCtx, PaintScene, Widget};
 
     /// A leaf whose drop reaches back into the per-thread state, as a user callback may.
@@ -247,12 +262,12 @@ mod tests {
                 ))))),
                 insets: WindowInsets::default(),
             });
-            crate::shortcuts::register(ShortcutDecl {
+            crate::shortcuts::register(Declared::Shortcut(ShortcutDecl {
                 id: ShortcutId::next(),
                 chord: Chord::parse("Mod+K").expect("a valid chord"),
                 label: "Search".into(),
                 scope: ShortcutScope::Local,
-            });
+            }));
             crate::focus_scope::register(FocusScopeKey::new(), true);
             crate::focus_handle::bind(&handle);
             with(|t| {

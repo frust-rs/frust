@@ -5,7 +5,14 @@
 use super::*;
 use crate::event::OverlayEvent;
 use crate::overlay::{OverlayBand, OverlayPod};
-use crate::shortcuts::{Chord, ShortcutDecl, ShortcutId, ShortcutScope};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use reactive_graph::graph::{AnySource, AnySubscriber, ReactiveNode, Subscriber, WithObserver};
+
+use crate::shortcuts::{
+    Chord, MenuCommand, MenuTrigger, ShortcutDecl, ShortcutId, ShortcutScope, shortcut_hints,
+};
 
 /// One declarer's configuration; flipped between frames by a test.
 #[derive(Clone)]
@@ -20,6 +27,8 @@ struct Slot {
     eats_keys: bool,
     /// Whether answering its shortcut also claims focus.
     focuses: bool,
+    /// The menu item it declares a handler for.
+    menu: Option<&'static str>,
 }
 
 impl Slot {
@@ -33,6 +42,7 @@ impl Slot {
             answers: true,
             eats_keys: false,
             focuses: false,
+            menu: None,
         }
     }
 }
@@ -50,6 +60,8 @@ struct Fixture {
     built_hints: Vec<String>,
     /// Labels `PaintCtx::shortcut_hints` returned during the latest paint.
     painted_hints: Vec<String>,
+    /// Labels the ambient reader returned in the latest `Shortcut` delivery.
+    event_hints: Vec<String>,
 }
 
 type Shared = Rc<RefCell<Fixture>>;
@@ -94,12 +106,18 @@ impl crate::widget::Widget for Declarer {
                 scope: slot.scope,
             });
         }
+        if let Some(item) = slot.menu {
+            ctx.register_menu_handler(slot.id, item);
+        }
     }
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
         let slot = slot(&self.shared, self.name);
         match event {
             InputEvent::Shortcut(id) => {
-                self.shared.borrow_mut().seen.push((self.name, *id));
+                let mut fixture = self.shared.borrow_mut();
+                fixture.seen.push((self.name, *id));
+                fixture.event_hints = labels(&shortcut_hints());
+                drop(fixture);
                 if *id == slot.id && slot.answers {
                     if slot.focuses {
                         ctx.request_focus();
@@ -642,4 +660,197 @@ fn two_roots_on_one_thread_each_report_their_own_hints() {
 
 fn keys_painted(keys: &Keys) -> Vec<String> {
     keys.shared.borrow().painted_hints.clone()
+}
+
+fn labels(hints: &[crate::shortcuts::ShortcutHint]) -> Vec<String> {
+    hints.iter().map(|h| h.label.clone()).collect()
+}
+
+fn save_command() -> MenuCommand {
+    MenuCommand {
+        id: "save".into(),
+        label: "Save".into(),
+        chord: Some(Chord::parse("Ctrl+S").unwrap()),
+        enabled: true,
+        native: false,
+    }
+}
+
+/// Rebuild `keys` with `layout`, returning what the ambient reader saw inside the build closure.
+fn ambient_rebuild(keys: &mut Keys, layout: &[Child]) -> Vec<String> {
+    let shared = Rc::clone(&keys.shared);
+    let mut seen = Vec::new();
+    keys.root.rebuild(
+        &mut |_: &mut ()| {
+            seen = labels(&shortcut_hints());
+            KeysView {
+                layout: layout.to_vec(),
+                shared: Rc::clone(&shared),
+            }
+        },
+        &mut (),
+    );
+    seen
+}
+
+/// Counts the notifications it receives while subscribed.
+#[derive(Default)]
+struct CountingObserver(AtomicUsize);
+
+impl ReactiveNode for CountingObserver {
+    fn mark_dirty(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+    fn mark_check(&self) {
+        self.mark_dirty();
+    }
+    fn mark_subscribers_check(&self) {}
+    fn update_if_necessary(&self) -> bool {
+        false
+    }
+}
+
+impl Subscriber for CountingObserver {
+    fn add_source(&self, _source: AnySource) {}
+    fn clear_sources(&self, _subscriber: &AnySubscriber) {}
+}
+
+fn any_subscriber(observer: &Arc<CountingObserver>) -> AnySubscriber {
+    let weak: std::sync::Weak<dyn Subscriber + Send + Sync> = Arc::downgrade(observer) as _;
+    AnySubscriber(Arc::as_ptr(observer) as usize, weak)
+}
+
+#[test]
+fn the_ambient_reader_returns_the_roots_last_paint_inside_a_rebuild() {
+    let layout = [Child::Leaf("a", true), Child::Leaf("b", true)];
+    let mut keys = Keys::new(
+        vec![
+            Slot::new("a", "Ctrl+K", ShortcutScope::AppGlobal),
+            Slot::new("b", "Ctrl+J", ShortcutScope::Local),
+        ],
+        layout.to_vec(),
+    );
+    assert_eq!(ambient_rebuild(&mut keys, &layout), ["a", "b"]);
+    assert_eq!(keys.shared.borrow().built_hints, ["a", "b"], "as BuildCtx");
+
+    keys.root.set_menu_commands(vec![save_command()]);
+    assert_eq!(
+        ambient_rebuild(&mut keys, &layout),
+        ["a", "b"],
+        "lags a paint"
+    );
+    keys.frame();
+    assert_eq!(ambient_rebuild(&mut keys, &layout), ["a", "b", "Save"]);
+    let root = labels(&keys.root.shortcut_hints(|_| true));
+    assert_eq!(root, ["a", "b", "Save"], "the root's own list");
+}
+
+#[test]
+fn the_ambient_reader_is_empty_outside_a_root_pass() {
+    assert!(shortcut_hints().is_empty(), "no root yet");
+    let layout = [Child::Leaf("a", true)];
+    let mut keys = Keys::new(
+        vec![Slot::new("a", "Ctrl+K", ShortcutScope::AppGlobal)],
+        layout.to_vec(),
+    );
+    assert_eq!(ambient_rebuild(&mut keys, &layout), ["a"]);
+    assert!(shortcut_hints().is_empty(), "after a rebuild");
+    keys.press("Ctrl+K");
+    assert!(shortcut_hints().is_empty(), "after an event pass");
+    keys.frame();
+    assert!(shortcut_hints().is_empty(), "after a paint");
+}
+
+#[test]
+fn an_event_handler_reads_the_same_snapshot() {
+    let layout = [Child::Leaf("a", true)];
+    let mut slot = Slot::new("a", "Ctrl+K", ShortcutScope::AppGlobal);
+    slot.menu = Some("save");
+    let id = slot.id;
+    let mut keys = Keys::new(vec![slot], layout.to_vec());
+    keys.root.set_menu_commands(vec![save_command()]);
+    keys.frame();
+    let built = ambient_rebuild(&mut keys, &layout);
+    assert_eq!(built, ["a", "Save"]);
+
+    assert!(keys.press("Ctrl+K").handled);
+    assert_eq!(
+        keys.shared.borrow().event_hints,
+        built,
+        "a shortcut delivery"
+    );
+
+    for trigger in [MenuTrigger::Pointer, MenuTrigger::Accelerator] {
+        keys.clear();
+        keys.shared.borrow_mut().event_hints.clear();
+        let outcome = keys.root.activate_menu_item(&mut (), "save", trigger);
+        assert!(outcome.handled, "{trigger:?}");
+        assert_eq!(keys.shared.borrow().seen, [("a", id)], "{trigger:?}");
+        assert_eq!(keys.shared.borrow().event_hints, built, "{trigger:?}");
+    }
+    assert_eq!(keys.root.take_menu_activations().len(), 2);
+}
+
+#[test]
+fn a_changed_hint_set_notifies_a_tracking_scope_once_and_an_unchanged_one_does_not() {
+    let mut keys = Keys::new(
+        vec![Slot::new("a", "Ctrl+K", ShortcutScope::AppGlobal)],
+        vec![Child::Leaf("a", true)],
+    );
+    let observer = Arc::new(CountingObserver::default());
+    let track = || any_subscriber(&observer).with_observer(shortcut_hints);
+    let count = || observer.0.load(Ordering::SeqCst);
+
+    track();
+    keys.frame();
+    keys.frame();
+    assert_eq!(count(), 0, "an unchanged set");
+
+    edit(&keys.shared, "a", |s| s.declare = false);
+    keys.frame();
+    keys.frame();
+    assert_eq!(count(), 1, "one change, one notification");
+
+    track();
+    keys.frame();
+    assert_eq!(count(), 1, "re-tracked, still unchanged");
+
+    keys.root.set_menu_commands(vec![save_command()]);
+    keys.frame();
+    assert_eq!(count(), 2, "a menu chord changes the set");
+}
+
+#[test]
+fn nested_roots_restore_the_outer_snapshot() {
+    let layout = |name| vec![Child::Leaf(name, true)];
+    let mut one = Keys::new(
+        vec![Slot::new("one", "Ctrl+K", ShortcutScope::AppGlobal)],
+        layout("one"),
+    );
+    let mut two = Keys::new(
+        vec![Slot::new("two", "Ctrl+J", ShortcutScope::AppGlobal)],
+        layout("two"),
+    );
+    let shared = Rc::clone(&one.shared);
+    let (mut before, mut inner, mut after) = (Vec::new(), Vec::new(), Vec::new());
+    one.root.rebuild(
+        &mut |_: &mut ()| {
+            before = labels(&shortcut_hints());
+            inner = ambient_rebuild(&mut two, &layout("two"));
+            after = labels(&shortcut_hints());
+            KeysView {
+                layout: layout("one"),
+                shared: Rc::clone(&shared),
+            }
+        },
+        &mut (),
+    );
+    assert_eq!(before, ["one"]);
+    assert_eq!(inner, ["two"]);
+    assert_eq!(
+        after,
+        ["one"],
+        "the inner root's exit restores the outer snapshot"
+    );
+    assert!(shortcut_hints().is_empty());
 }

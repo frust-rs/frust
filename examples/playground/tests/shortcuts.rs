@@ -15,8 +15,8 @@ use std::any::Any;
 
 use frust::{AnyView, GetUntracked, Set};
 use frust_core::{
-    DiscardScene, FrameTime, InputEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton,
-    PointerEvent, PointerPhase, RenderRoot,
+    DiscardScene, FrameTime, InputEvent, Key, KeyEvent, MenuCommand, MenuTrigger, Modifiers,
+    NamedKey, PointerButton, PointerEvent, PointerPhase, RenderRoot,
 };
 use frust_reactive::ReactiveRuntime;
 use frust_text::TextContext;
@@ -614,4 +614,169 @@ fn a_focused_text_input_takes_the_key_before_the_hold() {
     assert!(!h.comparing());
     assert_eq!(h.state.shortcuts.field.get_untracked(), HOLD_KEY);
     assert_eq!(h.consumer(), "TextInput: typed text");
+}
+
+// ---- the Demo menu ----
+
+/// The ids in `MENU_IDS` order, as the tests index the handler counts.
+const PALETTE: usize = 0;
+const COUNT: usize = 1;
+const COPY: usize = 2;
+const HELP: usize = 3;
+const DISABLED: usize = 4;
+const NOCHORD: usize = 5;
+
+impl Harness {
+    /// A harness whose root carries the app's `Demo` menu table, as the desktop
+    /// shell installs it: chords with a `Mod` modifier are native (the host
+    /// menu takes the key), `?` is not.
+    fn with_menu() -> Self {
+        let mut h = Harness::new();
+        let commands = playground::demo_menu()
+            .app_items()
+            .into_iter()
+            .map(|item| MenuCommand {
+                id: item.id.into(),
+                label: item.label.to_string(),
+                chord: item.shortcut.cloned(),
+                enabled: item.enabled,
+                native: item.shortcut.is_some_and(|c| c.mods.ctrl || c.mods.meta),
+            })
+            .collect();
+        h.root.set_menu_commands(commands);
+        // Hints describe the previous paint: settle the new table.
+        h.frame();
+        h.frame();
+        h
+    }
+
+    fn activate(&mut self, id: &str, trigger: MenuTrigger) -> bool {
+        let outcome = self.root.activate_menu_item(&mut self.state, id, trigger);
+        self.frame();
+        self.frame();
+        outcome.handled
+    }
+
+    fn counts(&self) -> [usize; 6] {
+        self.state.shortcuts.menu_counts.get_untracked()
+    }
+}
+
+fn shift_mod() -> Modifiers {
+    Modifiers {
+        shift: true,
+        ..Harness::mod_keys()
+    }
+}
+
+/// Each enabled item fires its handler exactly once per activation; a native
+/// chord's raw key is the host's and reaches nothing, so only the accelerator
+/// activation fires it.
+#[test]
+fn menu_items_fire_once_through_the_key_path() {
+    let mut h = Harness::with_menu();
+
+    // A native chord's key is dropped; the host reports an accelerator instead.
+    assert!(!h.send(ch("j"), Harness::mod_keys()));
+    assert_eq!(h.counts(), [0; 6]);
+    assert!(h.activate("demo.count", MenuTrigger::Accelerator));
+    let mut want = [0; 6];
+    want[COUNT] = 1;
+    assert_eq!(h.counts(), want);
+
+    // The palette item's chord opens the palette.
+    assert!(!h.send(ch("p"), shift_mod()));
+    assert!(!h.state.shortcuts.palette_open.get_untracked());
+    assert!(h.activate("demo.palette", MenuTrigger::Accelerator));
+    want[PALETTE] = 1;
+    assert_eq!(h.counts(), want);
+    assert!(h.state.shortcuts.palette_open.get_untracked());
+
+    // The disabled item never fires, by either trigger.
+    let mut h = Harness::with_menu();
+    assert!(!h.activate("demo.disabled", MenuTrigger::Pointer));
+    assert!(!h.activate("demo.disabled", MenuTrigger::Accelerator));
+    assert_eq!(h.counts()[DISABLED], 0);
+
+    // The chord-less item is pointer only; the app-global `?` answers its own key
+    // first, so Help fires from the menu bar.
+    assert!(h.activate("demo.nochord", MenuTrigger::Pointer));
+    assert_eq!(h.counts()[NOCHORD], 1);
+    let e = h.press(ch("?"), Modifiers::default());
+    assert!(e.handled);
+    assert_eq!(e.consumer.as_deref(), Some("?: palette opened"));
+    assert_eq!(h.counts()[HELP], 0, "the page's own `?` binding answered");
+    // That `?` opened the modal palette, which masks the handlers: close it.
+    h.press(named(NamedKey::Escape), Modifiers::default());
+    assert!(h.activate("demo.help", MenuTrigger::Pointer));
+    assert_eq!(h.counts()[HELP], 1);
+}
+
+/// A focused text field keeps the chord on an accelerator activation (the key
+/// replays through the focus path first); a pointer activation skips the focus
+/// path and fires the handler.
+#[test]
+fn the_copy_probe_loses_to_a_focused_field_on_an_accelerator_and_wins_on_a_pointer_activation() {
+    let mut h = Harness::with_menu();
+    h.focus_page_input();
+    h.activate("demo.copy", MenuTrigger::Accelerator);
+    assert_eq!(h.counts()[COPY], 0, "the focused field kept Mod+C");
+    assert!(h.activate("demo.copy", MenuTrigger::Pointer));
+    assert_eq!(h.counts()[COPY], 1);
+
+    // With nothing focused the accelerator reaches the menu handler once.
+    let mut h = Harness::with_menu();
+    assert!(h.activate("demo.copy", MenuTrigger::Accelerator));
+    assert_eq!(h.counts()[COPY], 1);
+}
+
+/// The palette reads `frust::shortcut_hints()`, which carries the enabled menu
+/// chords; a disabled item's chord is absent.
+#[test]
+fn the_palette_lists_menu_chords() {
+    let mut h = Harness::with_menu();
+    h.press(ch("k"), Harness::mod_keys());
+    assert!(h.state.shortcuts.palette_open.get_untracked());
+    let hints = h.root.shortcut_hints(|_| true);
+    let chord_of = |label: &str| {
+        hints
+            .iter()
+            .find(|hint| hint.label == label)
+            .map(|hint| hint.chord.display())
+    };
+    for (label, spec) in [
+        ("Palette", "Mod+Shift+P"),
+        ("Count", "Mod+J"),
+        ("Copy probe", "Mod+C"),
+        ("Help", "?"),
+    ] {
+        let want = frust::Chord::parse(spec).unwrap().display();
+        assert_eq!(
+            chord_of(label),
+            Some(want),
+            "{label} missing from the hints"
+        );
+    }
+    assert_eq!(chord_of("Disabled"), None);
+    assert_eq!(chord_of("No chord"), None);
+    // The filter still narrows what the palette shows.
+    for c in ["c", "o", "u", "n", "t"] {
+        h.send(ch(c), Modifiers::default());
+    }
+    assert_eq!(h.state.shortcuts.query.get_untracked(), "count");
+}
+
+/// An open modal palette masks the page's menu handlers.
+#[test]
+fn the_modal_palette_masks_menu_handlers() {
+    let mut h = Harness::with_menu();
+    h.press(ch("k"), Harness::mod_keys());
+    assert!(h.state.shortcuts.palette_open.get_untracked());
+    h.activate("demo.count", MenuTrigger::Accelerator);
+    h.activate("demo.nochord", MenuTrigger::Pointer);
+    assert_eq!(h.counts(), [0; 6], "no handler ran under the modal");
+    let e = h.press(named(NamedKey::Escape), Modifiers::default());
+    assert!(!e.palette_open);
+    assert!(h.activate("demo.count", MenuTrigger::Accelerator));
+    assert_eq!(h.counts()[COUNT], 1, "the handlers are live again");
 }
