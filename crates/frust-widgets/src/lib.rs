@@ -164,6 +164,7 @@ pub use physics::parity::{
     AlwaysScrollable, Bouncing, Clamping, DecelerationRate, NeverScrollable,
 };
 pub use physics::rubber_band::RubberBand;
+pub use physics::snap_points::{SnapOffsets, SnapPoints};
 pub use physics::{
     MAX_FLING_VELOCITY, MIN_FLING_VELOCITY, ScrollMetrics, ScrollPhysics, Simulation,
     SpringDescription, Tolerance,

@@ -21,6 +21,9 @@
 //! * [`rubber_band`] — the pre-seam rubber-band feel, now an opt-in.
 //! * [`parity`] — the platform-parity physics (`Bouncing`/`Clamping`/
 //!   `AlwaysScrollable`/`NeverScrollable`) both scroll surfaces default to.
+//! * [`snap_points`] — [`snap_points::SnapPoints`], a release settling on one
+//!   of an uneven offset list fed through a [`snap_points::SnapOffsets`]
+//!   handle: the unequal-extent sibling of [`page_snap::PageSnap`].
 //! * This file also carries the platform-adaptive default selection itself —
 //!   [`default_physics`]/[`default_overscroll_effect`], what a `ScrollView`/
 //!   `ListView` installs when the app names no physics of its own.
@@ -44,6 +47,7 @@ pub mod page_snap;
 pub mod parity;
 pub mod rubber_band;
 pub mod simulation;
+pub mod snap_points;
 
 use std::rc::Rc;
 
