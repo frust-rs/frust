@@ -1226,6 +1226,32 @@ mod tests {
         assert_eq!(nav.state.received, None, "Escape carries no action index");
     }
 
+    /// The action rows are labels, not Tab stops, so a Tab finds no control
+    /// inside to land on: the session stays on the alert, and Escape still
+    /// dismisses it.
+    #[test]
+    fn escape_dismisses_alert_dialog_after_a_tab() {
+        let opener = frust::FocusHandle::new();
+        let mut nav = ModalHarness::new();
+        nav.opener = Some(opener.clone());
+        nav.frames();
+        nav.show();
+        nav.frames();
+        let tab = InputEvent::Key(KeyEvent {
+            key: Key::Named(NamedKey::Tab),
+            modifiers: Modifiers::default(),
+            repeat: false,
+        });
+        nav.root.event(&mut nav.state, &tab);
+        nav.frames();
+        assert!(nav.root.is_focus_active(), "the session stayed inside");
+        assert!(!opener.is_focused(), "and never reached the page behind");
+        nav.root.event(&mut nav.state, &escape_event());
+        nav.drain();
+        assert_eq!(nav.state.calls, 1, "one Escape after the Tab dismissed it");
+        assert_eq!(nav.state.received, None, "Escape carries no action index");
+    }
+
     #[test]
     fn focus_returns_to_the_opener_when_alert_dialog_closes() {
         let opener = frust::FocusHandle::new();

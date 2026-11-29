@@ -4017,6 +4017,38 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn escape_dismisses_modal_after_tab_focuses_a_control_inside() {
+        let mut nav = Nav::new();
+        show(&mut nav, || {
+            crate::components::dialog::dialog((frust_widgets::button("Close", |_: &mut App| {}),))
+                .label("Edit")
+        });
+        nav.send(&named_key(NamedKey::Tab));
+        drive(&mut nav, 1000);
+        let focused = nav.root.focus_info().and_then(|info| info.node);
+        let close = nav
+            .semantics()
+            .nodes
+            .into_iter()
+            .find(|(id, _)| Some(*id) == focused);
+        assert_eq!(
+            close
+                .and_then(|(_, node)| node.label().map(str::to_string))
+                .as_deref(),
+            Some("Close"),
+            "Tab moved the session inside the modal"
+        );
+        nav.send(&escape());
+        drive(&mut nav, 2000);
+        assert_eq!(
+            nav.controller.depth(),
+            1,
+            "the declined Escape is the modal's"
+        );
+        assert_eq!(nav.state.results, vec![None]);
+    }
+
+    #[test]
     fn an_autofocus_input_inside_the_modal_holds_focus_on_appear_and_one_escape_closes() {
         let mut nav = over_main(|| {
             crate::components::dialog::dialog((Padding(

@@ -1381,18 +1381,22 @@ impl Widget for GlyphSideSheetWidget {
         }
         // 4. Fresh events.
         let InputEvent::Pointer(p) = event else {
-            // Escape (when the sheet itself, not deeper content, holds the
-            // focus path) begins the exit — content gets first crack at it if
-            // it holds the deeper focus path.
-            if let InputEvent::Key(key_event) = event
-                && self.dismissable
-                && key_event.key == Key::Named(NamedKey::Escape)
-                && !self.content_is_focused()
-            {
+            // Escape begins the exit: at once when the sheet itself holds the
+            // focus path, else once the content holding it declines the key
+            // and still holds it — a control a Tab reached. An Escape that
+            // only took the content out of a field is that, and no more.
+            let escape = self.dismissable
+                && matches!(event, InputEvent::Key(k) if k.key == Key::Named(NamedKey::Escape));
+            if escape && !self.content_is_focused() {
                 self.begin_exit();
                 return EventResult::Handled;
             }
-            return self.route_to_content(ctx, event);
+            let routed = self.route_to_content(ctx, event);
+            if escape && routed == EventResult::Ignored && self.content_is_focused() {
+                self.begin_exit();
+                return EventResult::Handled;
+            }
+            return routed;
         };
         match p.phase {
             PointerPhase::Down => {
@@ -3051,10 +3055,73 @@ mod tests {
             self.settle();
         }
 
+        /// Show a side sheet over one Tab stop bound to `stop`: a Close
+        /// button's stand-in, declining every key as a button declines Escape.
+        fn show_over_a_stop(&mut self, stop: &frust::FocusHandle) {
+            let stop = stop.clone();
+            show_glyph_side_sheet(
+                &self.controller,
+                move || glyph_side_sheet("Filters", Stop(stop.clone())),
+                |state: &mut NavState, _result: PopResult| state.results += 1,
+            );
+            self.settle();
+        }
+
         fn escape(&mut self) {
             self.root.event(&mut self.state, &escape_event());
             self.settle();
         }
+
+        fn tab(&mut self) {
+            let tab = InputEvent::Key(KeyEvent {
+                key: Key::Named(NamedKey::Tab),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            });
+            self.root.event(&mut self.state, &tab);
+            self.settle();
+        }
+    }
+
+    /// A 120x40 Tab stop bound to its handle that declines every event.
+    struct Stop(frust::FocusHandle);
+    struct StopW(frust::FocusHandle);
+    impl View<NavState> for Stop {
+        type Element = StopW;
+        fn build(&self, _c: &mut BuildCtx<'_>) -> StopW {
+            StopW(self.0.clone())
+        }
+        fn rebuild(&self, _p: &Self, _e: &mut StopW, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+    impl Widget for StopW {
+        fn layout(&mut self, _c: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(Size::new(120.0, 40.0))
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+            ctx.bind_focus_handle(&self.0);
+        }
+        fn is_focusable(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn escape_dismisses_glyph_side_sheet_after_tab_focuses_a_control_inside() {
+        let mut f = FocusFixture::new();
+        let stop = frust::FocusHandle::new();
+        f.show_over_a_stop(&stop);
+        assert_eq!(f.controller.depth(), 2, "the side sheet is up");
+        f.tab();
+        assert!(stop.is_focused(), "Tab moved the session inside the sheet");
+        f.escape();
+        assert_eq!(
+            f.controller.depth(),
+            1,
+            "the declined Escape is the sheet's"
+        );
+        assert_eq!(f.state.results, 1);
     }
 
     #[test]
