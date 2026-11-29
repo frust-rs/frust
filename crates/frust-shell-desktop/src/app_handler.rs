@@ -2927,16 +2927,18 @@ where
                 adapter.update_if_active(|| build_tree_update(&update, scale));
             }
             AccessibilityWindowEvent::ActionRequested(request) => {
-                // Same reactive-owner wrap as `dispatch`: the action is routed
-                // through synthesized pointer events, so it lands in the very
-                // same `Widget::event` handlers a real click would and needs the
-                // ambient `Owner` just as much (see [`event_under_owner`]).
+                // Same reactive-owner wrap as `dispatch`: a click or focus lands
+                // as synthesized pointer events and any other action as a
+                // semantics event, always in the same `Widget::event` handlers
+                // real input reaches, which need the ambient `Owner` just as
+                // much (see [`event_under_owner`]).
                 let runtime = self.runtime;
                 let outcome = runtime.with_owner(|| {
-                    self.root.perform_accessibility_action(
+                    self.root.perform_accessibility_action_with_data(
                         &mut self.state,
                         request.target_node,
                         request.action,
+                        request.data,
                     )
                 });
                 if outcome.needs_redraw
