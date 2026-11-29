@@ -85,7 +85,8 @@ use winit::window::{
 };
 
 use crate::config::{Decorations, DesktopConfig};
-use crate::extensions::{CloseAction, DesktopExtensions, NoExtensions};
+use crate::extensions::{CloseAction, DesktopExtensions, MenuActivation, NoExtensions};
+use crate::menu_route::{MenuSignalQueue, menu_commands};
 use crate::paced_wake::{
     ControlFlowIntent, next_paced_wake, paced_wake_action, schedule_present_retry,
 };
@@ -1105,6 +1106,7 @@ where
         clipboard_unreachable_logged: false,
         // Nothing has asked for a paste yet — see the field's doc.
         paste_session: None,
+        menu_signals: MenuSignalQueue::default(),
     };
 
     // Construction-time font drain: apply any fonts registered via
@@ -2383,6 +2385,9 @@ struct ShellHandler<State: 'static, Build, V: View<State>, E> {
     ///
     /// [`RenderRoot::focus_epoch`]: frust_core::RenderRoot::focus_epoch
     paste_session: Option<u64>,
+    /// The menu items the root fired (`RenderRoot::take_menu_activations`, drained after every
+    /// dispatch and activation), owed to `frust_reactive::push_menu_event` one per frame.
+    menu_signals: MenuSignalQueue,
 }
 
 impl<State, Build, V, E> ShellHandler<State, Build, V, E>
@@ -2412,15 +2417,33 @@ where
     fn dispatch(&mut self, window: &Window, event: InputEvent) {
         self.other_frame_cause = true;
         let outcome = event_under_owner(self.runtime, &mut self.root, &mut self.state, &event);
+        if self.after_event_pass(window, &outcome) {
+            window.request_redraw();
+        }
+    }
+
+    /// Route one native menu activation through the root (see
+    /// [`activation_under_owner`]), then run the syncs [`dispatch`](Self::dispatch) runs. Called
+    /// at the top of a frame, which renders what it changed, so it requests no redraw itself.
+    fn activate_menu(&mut self, window: &Window, activation: &MenuActivation) {
+        self.other_frame_cause = true;
+        let outcome =
+            activation_under_owner(self.runtime, &mut self.root, &mut self.state, activation);
+        self.after_event_pass(window, &outcome);
+    }
+
+    /// The syncs after a root event pass, in order: platform IME, cursor shape, host clipboard,
+    /// window commands, then the menu items the pass fired into [`Self::menu_signals`]. Answers
+    /// whether a redraw is owed (the pass asked for one, or a menu signal is waiting).
+    fn after_event_pass(&mut self, window: &Window, outcome: &EventOutcome) -> bool {
         self.sync_ime(window);
         self.sync_cursor(window);
         self.sync_clipboard();
         // Inside the input dispatch, not only per frame: macOS starts a move drag from
         // the event being handled, and a drain outside one is ignored.
         self.close_pending |= self.drain_window_commands();
-        if outcome.needs_redraw {
-            window.request_redraw();
-        }
+        let queued = queue_menu_activations(&mut self.root, &mut self.menu_signals);
+        outcome.needs_redraw || queued
     }
 
     /// Release every held key and shortcut in the tree (window focus lost), then run the same
@@ -2972,6 +2995,32 @@ fn event_under_owner<State: 'static, V: View<State>>(
     runtime.with_owner(|| root.event(state, event))
 }
 
+/// Run one native menu activation through `root` under the reactive root [`Owner`], like
+/// [`event_under_owner`]: an accelerator replays its chord down the focus path first, so a
+/// focused field that answers the key keeps it and the item does not fire.
+///
+/// [`Owner`]: frust_reactive::Owner
+fn activation_under_owner<State: 'static, V: View<State>>(
+    runtime: &ReactiveRuntime,
+    root: &mut RenderRoot<State, V>,
+    state: &mut State,
+    activation: &MenuActivation,
+) -> EventOutcome {
+    runtime.with_owner(|| root.activate_menu_item(state, &activation.id, activation.trigger))
+}
+
+/// Move the ids of the menu items `root` fired since the last drain into `queue`, oldest first.
+/// Answers whether any arrived.
+fn queue_menu_activations<State: 'static, V: View<State>>(
+    root: &mut RenderRoot<State, V>,
+    queue: &mut MenuSignalQueue,
+) -> bool {
+    let fired = root.take_menu_activations();
+    let any = !fired.is_empty();
+    queue.push_all(fired);
+    any
+}
+
 /// Build an accesskit [`TreeUpdate`] from one [`RenderRoot::semantics`] pull
 /// through the shared [`frust_shell_common::build_tree_update`]: a full-tree
 /// push rooted with [`TreeUpdate::tree_id`] `ROOT` and the update's
@@ -3197,6 +3246,12 @@ where
                     // shown (`Adapter::with_event_loop_proxy`'s contract).
                     let window = Arc::new(window);
                     self.extensions.on_window_created(&window);
+                    // The menu table, once the extension has installed its native
+                    // accelerators and can say which chords the host menu consumes.
+                    let commands = menu_commands(self.config.menu_spec.as_ref(), |chord| {
+                        self.extensions.native_accelerator(chord)
+                    });
+                    self.root.set_menu_commands(commands);
                     window.set_visible(true);
                     self.window = Some(window);
                 }
@@ -3707,6 +3762,18 @@ where
                 // rather than the next one; a no-op for `NoExtensions`.
                 self.extensions.pump();
 
+                // The extension's native menu activation, at most one per frame, routed
+                // through the root; then one owed menu signal (the signal holds a single
+                // slot), so this frame's rebuild sees it. The rest wait for follow-up frames.
+                if let Some(activation) = self.extensions.take_menu_activation() {
+                    self.activate_menu(&window, &activation);
+                }
+                if let Some(id) = self.menu_signals.pop_one() {
+                    self.other_frame_cause = true;
+                    frust_reactive::push_menu_event(id);
+                }
+                let menu_signals_owed = !self.menu_signals.is_empty();
+
                 // Poll the app-facing theme override slot once
                 // per frame, before rebuild — mirrors the mobile shells'
                 // frame-callback poll. `Some(Some(theme))` is a new forced
@@ -3966,8 +4033,9 @@ where
                 // thread) already re-dirtied the scope after `track` cleared it.
                 // The waker's clean→dirty edge fired inside `track`, so no user
                 // event will arrive for it — request the follow-up frame here,
-                // mirroring the `needs_frame` animation path above.
-                if self.scope.is_dirty() {
+                // mirroring the `needs_frame` animation path above. A menu signal
+                // still queued owes one too.
+                if self.scope.is_dirty() || menu_signals_owed {
                     follow_up = true;
                     window.request_redraw();
                 }
@@ -7479,6 +7547,253 @@ mod tests {
             let run = frames.frame();
             assert!(run.built, "the rebuild drains the flush");
             assert!(!frust_core::has_pending_result_flush());
+        }
+    }
+
+    /// Menu routing through a real `RenderRoot` with no window: the table `menu_commands` builds,
+    /// the key path and a native activation through the production helpers, and the signal queue
+    /// they fill.
+    mod menu_dispatch {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use std::sync::Arc;
+
+        use frust_core::event::{
+            EventCtx, EventResult, InputEvent, KeyEvent, PointerButton, PointerEvent, PointerPhase,
+        };
+        use frust_core::layout::BoxConstraints;
+        use frust_core::view::BuildCtx;
+        use frust_core::widget::{LayoutCtx, PaintCtx, Widget};
+        use frust_core::{
+            ChangeFlags, ChildPod, Chord, DiscardScene, FrameTime, PaintScene, RenderRoot,
+            ShortcutId, View,
+        };
+        use frust_reactive::{FrameWaker, ReactiveRuntime};
+        use kurbo::{Point, Size};
+
+        use crate::config::{MenuItemSpec, MenuSpec};
+        use crate::extensions::{MenuActivation, MenuTrigger};
+        use crate::menu_route::{MenuSignalQueue, menu_commands};
+
+        use super::super::{activation_under_owner, event_under_owner, queue_menu_activations};
+
+        type Fired = Rc<RefCell<Vec<&'static str>>>;
+
+        /// Takes focus on a press and answers every key while it holds it: a text field.
+        struct Field;
+
+        impl Widget for Field {
+            fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+                bc.constrain(Size::new(100.0, 40.0))
+            }
+            fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+            fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+                match event {
+                    InputEvent::Pointer(p) if p.phase == PointerPhase::Down => {
+                        ctx.request_focus();
+                        EventResult::Handled
+                    }
+                    InputEvent::Key(_) => EventResult::Handled,
+                    _ => EventResult::Ignored,
+                }
+            }
+        }
+
+        /// Declares a menu handler for each item every paint and logs the item it answers.
+        struct Handler {
+            items: Vec<(ShortcutId, &'static str)>,
+            fired: Fired,
+        }
+
+        impl Widget for Handler {
+            fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+                bc.constrain(Size::new(100.0, 40.0))
+            }
+            fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+                for (id, item) in &self.items {
+                    ctx.register_menu_handler(*id, item);
+                }
+            }
+            fn event(&mut self, _ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+                let InputEvent::Shortcut(id) = event else {
+                    return EventResult::Ignored;
+                };
+                match self.items.iter().find(|(own, _)| own == id) {
+                    Some((_, item)) => {
+                        self.fired.borrow_mut().push(item);
+                        EventResult::Handled
+                    }
+                    None => EventResult::Ignored,
+                }
+            }
+        }
+
+        /// The field above the handler; keys go to the focused child only.
+        struct Column {
+            children: Vec<ChildPod>,
+        }
+
+        impl Widget for Column {
+            fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+                let mut y = 0.0;
+                for pod in &mut self.children {
+                    let size =
+                        pod.layout_child(ctx, &BoxConstraints::loose(Size::new(100.0, 40.0)));
+                    pod.set_origin(Point::new(0.0, y));
+                    y += size.height;
+                }
+                bc.constrain(Size::new(200.0, 200.0))
+            }
+            fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+                for pod in &mut self.children {
+                    pod.paint_child(ctx, scene);
+                }
+            }
+            fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+                if event.is_broadcast() {
+                    for pod in &mut self.children {
+                        pod.event_child(ctx, event);
+                    }
+                    return EventResult::Ignored;
+                }
+                if event.is_focus_routed() {
+                    let focused = self.children.iter_mut().find(|pod| pod.holds_live_focus());
+                    return focused.map_or(EventResult::Ignored, |pod| pod.event_child(ctx, event));
+                }
+                let hit = self
+                    .children
+                    .iter_mut()
+                    .find(|pod| pod.contains(event.position()));
+                hit.map_or(EventResult::Ignored, |pod| pod.event_child(ctx, event))
+            }
+        }
+
+        #[derive(Clone)]
+        struct ColumnView {
+            items: Vec<(ShortcutId, &'static str)>,
+            fired: Fired,
+        }
+
+        impl View<()> for ColumnView {
+            type Element = Column;
+            fn build(&self, _ctx: &mut BuildCtx<'_>) -> Column {
+                let handler = Handler {
+                    items: self.items.clone(),
+                    fired: Rc::clone(&self.fired),
+                };
+                Column {
+                    children: vec![
+                        ChildPod::new(Box::new(Field)),
+                        ChildPod::new(Box::new(handler)),
+                    ],
+                }
+            }
+            fn rebuild(&self, _: &Self, _: &mut Column, _: &mut BuildCtx<'_>) -> ChangeFlags {
+                ChangeFlags::NONE
+            }
+        }
+
+        struct Rig {
+            runtime: &'static ReactiveRuntime,
+            root: RenderRoot<(), ColumnView>,
+            fired: Fired,
+            signals: MenuSignalQueue,
+        }
+
+        impl Rig {
+            /// A laid-out, painted root over the File menu, its table seeded the way `resumed`
+            /// seeds it with no extension answering.
+            fn new() -> Self {
+                let waker: FrameWaker = Arc::new(|| {});
+                let runtime = ReactiveRuntime::init(waker);
+                let spec = MenuSpec::new().with_item(MenuItemSpec::submenu(
+                    "File",
+                    MenuSpec::new()
+                        .with_item(MenuItemSpec::item("open", "Open").with_shortcut("Ctrl+O"))
+                        .with_item(MenuItemSpec::item("copy", "Copy").with_shortcut("Ctrl+C")),
+                ));
+                let fired: Fired = Rc::default();
+                let view = ColumnView {
+                    items: vec![(ShortcutId::next(), "open"), (ShortcutId::next(), "copy")],
+                    fired: Rc::clone(&fired),
+                };
+                let mut root = RenderRoot::new();
+                root.set_menu_commands(menu_commands(Some(&spec), |_| false));
+                root.rebuild(&mut move |_: &mut ()| view.clone(), &mut ());
+                let mut rig = Self {
+                    runtime,
+                    root,
+                    fired,
+                    signals: MenuSignalQueue::default(),
+                };
+                rig.frame();
+                rig
+            }
+
+            fn frame(&mut self) {
+                self.root.layout(Size::new(200.0, 200.0));
+                self.root.paint(&mut DiscardScene, FrameTime::ZERO);
+            }
+
+            /// What `dispatch` runs: the event under the owner, then the menu drain.
+            fn dispatch(&mut self, event: &InputEvent) -> bool {
+                event_under_owner(self.runtime, &mut self.root, &mut (), event);
+                queue_menu_activations(&mut self.root, &mut self.signals)
+            }
+
+            /// What the frame top runs for an extension's activation.
+            fn activate(&mut self, id: &str, trigger: MenuTrigger) -> bool {
+                let activation = MenuActivation {
+                    id: id.to_string(),
+                    trigger,
+                };
+                activation_under_owner(self.runtime, &mut self.root, &mut (), &activation);
+                queue_menu_activations(&mut self.root, &mut self.signals)
+            }
+
+            /// Tap the field so it holds focus, then repaint.
+            fn focus_field(&mut self) {
+                for phase in [PointerPhase::Down, PointerPhase::Up] {
+                    self.dispatch(&InputEvent::Pointer(PointerEvent {
+                        phase,
+                        position: Point::new(10.0, 10.0),
+                        button: PointerButton::Primary,
+                    }));
+                }
+                self.frame();
+            }
+        }
+
+        fn key(spec: &str) -> InputEvent {
+            let chord = Chord::parse(spec).unwrap();
+            InputEvent::Key(KeyEvent {
+                key: chord.key,
+                modifiers: chord.mods,
+                repeat: false,
+            })
+        }
+
+        #[test]
+        fn a_key_path_menu_chord_reaches_the_handler_and_queues_one_signal() {
+            let mut rig = Rig::new();
+            assert!(rig.dispatch(&key("Ctrl+O")), "the fired item is queued");
+            assert_eq!(*rig.fired.borrow(), ["open"]);
+            assert_eq!(rig.signals.pop_one().as_deref(), Some("open"));
+            assert_eq!(rig.signals.pop_one(), None, "one press, one signal");
+        }
+
+        #[test]
+        fn an_accelerator_activation_handled_by_a_focused_field_queues_no_signal() {
+            let mut rig = Rig::new();
+            rig.focus_field();
+            assert!(!rig.activate("copy", MenuTrigger::Accelerator));
+            assert!(rig.fired.borrow().is_empty(), "the field kept the key");
+            assert!(rig.signals.is_empty());
+
+            // The control: a click on the same item bypasses the focus path.
+            assert!(rig.activate("copy", MenuTrigger::Pointer));
+            assert_eq!(*rig.fired.borrow(), ["copy"]);
+            assert_eq!(rig.signals.pop_one().as_deref(), Some("copy"));
         }
     }
 }
