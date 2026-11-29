@@ -16,10 +16,14 @@
 //! The per-thread slots behind it are single-threaded RAII brackets, each scoped to one root's pass
 //! at a time and safe to re-enter: `shortcut_table` collects a paint pass's declarations and
 //! `shortcut_pass_open` guards it; `current_overlay` stamps those made while a pod paints;
-//! `shortcut_handled` and `key_forward`/`key_forward_open` bracket one key dispatch.
+//! `shortcut_handled` and `key_forward`/`key_forward_open` bracket one key dispatch;
+//! `ambient_hints` holds the running root's hints for [`shortcut_hints`].
 
 use std::fmt;
 use std::rc::Rc;
+
+use reactive_graph::signal::ArcTrigger;
+use reactive_graph::traits::{Notify, Track};
 
 use crate::event::{Key, KeyEvent, Modifiers, NamedKey, PassBracket};
 use crate::overlay::OverlayKey;
@@ -460,6 +464,49 @@ impl KeyForwardPass {
 
     pub(crate) fn take(&self) -> Option<OverlayKey> {
         self.0.take()
+    }
+}
+
+/// The hints of the root whose rebuild, event pass or menu activation is running on this thread:
+/// its last paint's declarations, then its menu chords, lagging one paint like
+/// [`BuildCtx::shortcut_hints`](crate::view::BuildCtx::shortcut_hints). Empty outside any root
+/// pass. Reading it subscribes the ambient reactive observer, so a tracked build re-runs once
+/// a paint publishes a different set.
+pub fn shortcut_hints() -> Rc<[ShortcutHint]> {
+    let (hints, changed) = thread_state::with(|t| {
+        let hints = t.ambient_hints.borrow().clone();
+        (hints, hints_changed(t))
+    });
+    changed.track();
+    hints.unwrap_or_else(|| Rc::from(Vec::new()))
+}
+
+fn hints_changed(t: &thread_state::CoreLocals) -> ArcTrigger {
+    t.hints_changed.get_or_init(ArcTrigger::new).clone()
+}
+
+/// Tell every observer that read [`shortcut_hints`] that a root published a different set; a
+/// thread that never read it has no trigger yet, so nothing to tell.
+pub(crate) fn notify_hints_changed() {
+    if let Some(trigger) = thread_state::with(|t| t.hints_changed.get().cloned()) {
+        trigger.notify();
+    }
+}
+
+/// Holds a root's hints as the [`shortcut_hints`] snapshot; restores the enclosing one on drop.
+pub(crate) struct AmbientHints(Option<Rc<[ShortcutHint]>>);
+
+impl AmbientHints {
+    pub(crate) fn enter(hints: &Rc<[ShortcutHint]>) -> Self {
+        let held = Some(Rc::clone(hints));
+        AmbientHints(thread_state::with(|t| t.ambient_hints.replace(held)))
+    }
+}
+
+impl Drop for AmbientHints {
+    fn drop(&mut self) {
+        let outer = self.0.take();
+        drop(thread_state::try_with(|t| t.ambient_hints.replace(outer)));
     }
 }
 

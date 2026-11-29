@@ -284,11 +284,43 @@ pub use frust_core::event::{PointerId, PointerSource, ScaleEvent, ScalePhase};
 
 /// The keyboard vocabulary app code names: a [`Chord`] bound with [`shortcuts`]
 /// in a [`ShortcutScope`], the [`ShortcutHint`] a palette lists
-/// (`RenderRoot::shortcut_hints`, labels rendered with [`Chord::display`]), the
+/// ([`shortcut_hints`], labels rendered with [`Chord::display`]), the
 /// [`FocusRingPolicy`] deciding when a Tab-focused control shows its ring, and
 /// the [`OverlayKeys`] class that makes a floated surface modal for keys. Lifted
 /// flat for [`EditCommand`]'s reason.
 pub use frust_core::{Chord, FocusRingPolicy, OverlayKeys, ShortcutHint, ShortcutScope};
+
+/// The shortcut hints a command palette or help sheet lists: every shortcut the
+/// last paint declared, in paint order, then each enabled menu command's chord.
+///
+/// Call it from [`Component::build`] or an event handler; outside a frame's
+/// rebuild or event pass it returns an empty list. The set lags one paint (a
+/// shortcut declared this frame is listed from the next), and reading it
+/// subscribes the build, so the build re-runs whenever a paint publishes a
+/// different set and never when it publishes the same one.
+///
+/// ```
+/// use frust::{Component, View, column, shortcut_hints, text};
+///
+/// #[derive(Default)]
+/// struct HelpSheet;
+///
+/// impl Component for HelpSheet {
+///     type State = ();
+///
+///     fn init(&self) {}
+///
+///     fn build(&self, _state: &mut ()) -> impl View<()> {
+///         let rows = shortcut_hints()
+///             .iter()
+///             .map(|hint| text(format!("{}  {}", hint.chord.display(), hint.label)))
+///             .collect::<Vec<_>>();
+///         column().child(text("Shortcuts")).children(rows)
+///     }
+/// }
+/// # let _ = HelpSheet;
+/// ```
+pub use frust_core::shortcut_hints;
 
 /// The selection-toolbar seam: the request a text field publishes when it
 /// has a selection ([`SelectionToolbarRequest`]/[`SelectionToolbarActions`]),
