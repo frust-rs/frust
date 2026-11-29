@@ -1579,7 +1579,10 @@ class FrustSurfaceView(
     private fun hardwareTextFallback(keyCode: Int, event: KeyEvent): String? {
         val connection = activeConnection ?: return null
         if (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL) {
-            connection.deleteAtSelection(keyCode == KeyEvent.KEYCODE_FORWARD_DEL)
+            connection.deleteAtSelection(
+                keyCode == KeyEvent.KEYCODE_FORWARD_DEL,
+                endComposition = true,
+            )
             return "fallback-delete"
         }
         val unicodeChar = plainCodePoint(event.unicodeChar)
@@ -2689,8 +2692,15 @@ class FrustSurfaceView(
          * Delete the mirror's selection, or with none the character before the
          * caret ([forward]: after it), then [sync]. Shared by [sendKeyEvent]'s
          * delete keys and [onKeyDown]'s hardware fallback.
+         *
+         * [endComposition] is set by the hardware fallback: that key never went
+         * through the IME, so a composing span it holds does not describe this
+         * edit and is dropped first. The IME's own delete keeps its span.
          */
-        fun deleteAtSelection(forward: Boolean) {
+        fun deleteAtSelection(forward: Boolean, endComposition: Boolean = false) {
+            if (endComposition) {
+                removeComposingSpans(editable)
+            }
             val selStart = Selection.getSelectionStart(editable)
             val selEnd = Selection.getSelectionEnd(editable)
             val lo = minOf(selStart, selEnd)
@@ -2708,8 +2718,15 @@ class FrustSurfaceView(
         /**
          * Commit [text] a hardware key typed that the IME let through, at the
          * mirror's selection, then [sync] it to the focused field.
+         *
+         * The key never went through the IME, so any composing region the IME
+         * holds (LatinIME sets one around the word under the caret after a
+         * selection update) does not describe this edit, and `commitText`
+         * would replace it. End the composition on the mirror first; [sync]
+         * then reports no candidates range to the IME, which ends its own.
          */
         fun commitHardwareText(text: String) {
+            removeComposingSpans(editable)
             super.commitText(text, 1)
             sync()
         }
