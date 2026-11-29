@@ -2867,42 +2867,34 @@ the demo no longer aborted on text-field focus); the OnePlus 9 (Android 15) chro
 
 ---
 
-### `hover-window-leave-standing` — hover and press chrome and the cursor shape outlive the state that caused them, until the next in-window `Move`
+### `hover-window-leave-standing` — hover and press chrome and the cursor shape can outlive the state that caused them, until the next pointer `Move`
 
-**Observed**: four deliberate, test-pinned v1 gaps share one cause — nothing re-derives hover
-without a fresh uncaptured pointer `Move`, and the desktop shell delivers no window-leave event.
-A pointer leaving the window keeps the last-hovered widget's tint standing (the shell's
-`CursorLeft` arm only ends an OS file drag, so nothing clears it); a `Down` that ends a hover with the pointer then held still shows no
-tint for the press itself until the next `Move`; a click's `Up` likewise ends the link, so a mouse
-resting where it clicked shows no hover tint until it moves again; and a scroll or any other
-mutation happening under a stationary pointer leaves stale hover/pressed chrome in place rather
-than re-testing the pointer's position against whatever moved. All four resolve themselves on the
-next in-window pointer `Move`, which is what makes them a standing-until-next-move gap rather than
-a stuck one. The cursor shape has the same window: `RenderRoot::cursor()` re-resolves only on a
-pointer `Move` (captured included), so a widget torn down while its `EventCtx::set_cursor` request
-stands, or one the pointer scrolls or moves out from under while stationary, leaves the last shape in
-place rather than falling back to `CursorIcon::Default` until the next `Move`.
+**Observed**: nothing re-derives hover without a fresh uncaptured pointer `Move`. A `Down` that
+ends a hover with the pointer then held still shows no tint for the press itself until the next
+`Move`; a click's `Up` likewise ends the link, so a mouse resting where it clicked shows no hover
+tint until it moves again; and a scroll or any other mutation under a stationary pointer leaves
+stale hover/pressed chrome in place rather than re-testing the pointer against whatever moved. All
+three resolve on the next `Move`, which makes them standing-until-next-move rather than stuck. The
+cursor shape has the same window: `RenderRoot::cursor()` re-resolves only on a pointer `Move`
+(captured included), so a widget torn down while its `EventCtx::set_cursor` request stands, or one
+scrolled out from under a stationary pointer, leaves the last shape in place until the next `Move`.
+The pointer leaving the window is not part of this: `RenderRoot::pointer_left` ends the link and
+resets the cursor.
 
-**Applies to**: every desktop shell (`frust-shell-desktop`); any widget using
-`EventCtx::claim_hover`/`PaintCtx::is_hovered` or `EventCtx::set_cursor`. **Mobile is affected too, in one shape**: each
-contact carries its source (`PointerId`/`PointerSource`, read through `EventCtx::pointer_id`), but
-the hover pass does not consult it and both mobile shells map a touch drag to `PointerPhase::Move`,
-so the hover refusal is structural only for a **captured** pointer. A touch drag that captured nothing — a finger sliding
-over a non-capturing hover consumer — is an ordinary hover pass and does tint it. The tint is
-transient: the lift's `Up` ends the link, which is why `Up` is a hover-ending pass at all.
+**Applies to**: any widget using `EventCtx::claim_hover`/`PaintCtx::is_hovered` or
+`EventCtx::set_cursor`, on every shell. **Mobile adds one transient shape**: both mobile shells map a
+touch drag to `PointerPhase::Move` and the hover pass does not consult the contact's
+`PointerSource`, so a finger sliding over a non-capturing hover consumer tints it until the lift's
+`Up` ends the link (only a **captured** pointer is refused structurally).
 
-**Why accepted**: hover is deliberately derived only from a real pointer `Move`, with no
-synthetic re-derivation pass, because the alternative (a per-frame position re-test independent of
-input) would give hover its own polling loop the rest of the pipeline doesn't have. A window-leave
-event is a real, addressable gap (winit exposes `CursorLeft`) but is not wired to hover; the
-rest are accepted properties of the epoch model, not shell gaps. The touch residual is accepted
-because the tint is transient: the `Up` rule already bounds it to the length of the gesture. The
-cursor residual is cosmetic (a stale shape, never a stuck-captured pointer); re-resolving it without
-a `Move` would mean tracking every requester's liveness independently of input.
+**Why accepted**: hover is derived only from a real pointer `Move`, with no synthetic re-derivation
+pass, because a per-frame position re-test independent of input would give hover a polling loop
+the rest of the pipeline does not have. The touch tint is bounded by the gesture. The cursor
+residual is cosmetic (a stale shape, never a stuck-captured pointer); re-resolving it without a
+`Move` would mean tracking every requester's liveness independently of input.
 
-**Evidence**: `crates/frust-core/src/app/tests/hover.rs`'s hover pipeline tests (`a_captured_move_cannot_claim_hover`,
+**Evidence**: `crates/frust-core/src/app/tests/hover.rs` (`a_captured_move_cannot_claim_hover`,
 `a_down_up_or_cancel_ends_the_hover`, `a_non_pointer_pass_leaves_a_live_hover_standing`);
-the hover pipeline (2026-08-17, commit `68ac7e93`) listed this among its known v1 gaps;
 `crates/frust-core/src/event/pointer.rs` (`PointerSource`/`PointerId`);
 `crates/frust-core/src/app/session.rs`'s `RenderRoot::cursor()` doc comment ("Residual: a widget
 that is torn down … leaves the last shape in place until the next `Move`").
@@ -2918,7 +2910,7 @@ seam declines six things, each named in its own source:
 1. **No auto-focus on open.** A modal pod (`OverlayKeys::Modal`, or a consuming outside tap)
    masks main-tree shortcuts, confines Tab traversal to itself, and ends a main-tree focus session
    on the paint that registers it; focus returns to the opener on dismiss (`focus_scope`), but the
-   pod's first focusable is not auto-focused (`overlay-no-auto-focus-on-appear`). Traversal also
+   pod's first focusable is not auto-focused (apps use `autofocus`). Traversal also
    never stops in a Transparent pod, a non-Current navigator page or an unselected `IndexedStack`
    child.
 2. **Declined-key forwarding carries keys only, on request.** Key, IME and edit-command events
@@ -3343,8 +3335,9 @@ upstream-parity requirement forcing it into v1.
 **Observed**: with a text field focused inside a modal, the first Escape behaves by design system.
 `frust-beui`, `frust-shadcn` and `frust_material::dialog` close on the Escape that blurs the field
 (beUI and shadcn offer `escape_leaves_field_first(true)` and the `on_dismiss_request` veto to hold
-a draft; the Material dialog has neither). The Material sheet and the glyph sheet leave a focused
-field first (their Escape handler yields while the content holds the live focus link). The
+a draft; the Material dialog has neither). The Material sheet and the glyph sheets leave a focused
+field first (an Escape that ends the field's session keeps the sheet up; one a Tab-focused control
+declines while keeping the session dismisses it). The
 Cupertino `alert_dialog` pops on any Escape before its content sees it.
 
 **Applies to**: apps that mix design systems or switch between them and expect one Escape rule;
@@ -3356,8 +3349,8 @@ Cupertino `alert_dialog` pops on any Escape before its content sees it.
 
 **Trigger for removal**: one Escape rule across the design systems.
 
-**Evidence**: `plugins/material/src/sheet.rs:1317-1320` and `plugins/glyph/src/sheet.rs:1130-1134`
-(`!self.content.holds_live_focus()` guard); `plugins/cupertino/src/alert_dialog.rs:594-601`
+**Evidence**: the Escape arms in `plugins/material/src/sheet.rs` and `plugins/glyph/src/sheet.rs`
+(the `holds_live_focus()` guards); `plugins/cupertino/src/alert_dialog.rs:594-601`
 (unconditional pop); `plugins/beui/src/overlay/modal.rs` and `plugins/shadcn/src/overlay/modal.rs`
 module docs ("One Escape closes the modal", the veto and `escape_leaves_field_first`).
 
@@ -3399,29 +3392,6 @@ survives a blur; a state-bearing back callback; a scope that reads focus at the 
 `crates/frust-widgets/src/nav/router.rs` (`Router::go`); `plugins/{beui,shadcn}/src/overlay/modal.rs`
 module docs (dismissal, focus return) and `escape_leaves_field_first`; `crates/frust-core/src/focus_scope.rs`
 module doc and `PaintCtx::register_focus_scope` in `crates/frust-core/src/widget.rs`.
-
----
-
-### `overlay-no-auto-focus-on-appear` — modal and anchored hosts do not claim focus when they appear
-
-**Observed**: no overlay host claims focus on appear. Neither `frust-shadcn`'s or `frust-beui`'s `modal`/`anchored` hosts, nor
-`frust_material::dialog`, take focus when they open — each claims focus only in response to a `Down` inside itself, so Escape
-(wired to fire only once the host holds focus) does nothing until a caller completes one pointer interaction with the overlay
-first, and a modal pod's first focusable is not focused either. The framework now has the seam for a text field (`FocusHandle`,
-`autofocus`, which Material's full-screen `search` header field uses), so that half is fixed; a host has no focusable of its own to
-bind a handle to, and none of these hosts uses a handle.
-
-**Applies to**: `frust_shadcn::overlay::modal`/`anchored` and every component built on them (dialog, alert-dialog, sheet,
-drawer, command, popover, dropdown/context menu, select, combobox); `frust_beui::overlay::modal`/`anchored` and every beUI
-component built on them (same list shape, see PLUGINS_ARCHITECTURE.md's Design-System Plugins); `frust_material::dialog` (same
-gap). A text field inside one of them can autofocus; the host around it still does not hold focus.
-
-**Why accepted**: a host-level claim-on-mount needs a host that is a focus stop itself, which no overlay host is today, and every
-design-system caller works around it the same documented way rather than inventing a per-crate special case.
-
-**Evidence**: `plugins/shadcn/src/overlay/modal.rs` and `plugins/shadcn/src/overlay/anchored.rs` module docs;
-`plugins/beui/src/overlay/anchored.rs` module docs; `plugins/material/src/overlay/modal.rs` module docs; the
-programmatic-focus seam in `crates/frust-core/src/focus_handle.rs`.
 
 ---
 
@@ -3908,8 +3878,7 @@ section documenting `tooltip`'s move off this host onto the framework overlay po
 2. **A container cannot release a descendant's focus session.** `feedback_widget` does not blur its
    message field when the panel closes while the field holds focus — the framework gates the orphan
    mark on a live focus chain a rebuild cannot see (`docs/CODE_STANDARDS.md`), so the session stands
-   until the next press elsewhere blurs it, the same shape `overlay-no-auto-focus-on-appear`
-   documents from the opposite direction. The close is a paint-only morph (the widget stays mounted
+   until the next press elsewhere blurs it. The close is a paint-only morph (the widget stays mounted
    and keeps its focus), so keystrokes and IME composition keep routing into the now-invisible field
    for as long as the session stands. Clearing the field on close discards what it holds but does
    not end the capture; only unmounting the block, or an app-owned barrier that takes the next
@@ -3926,9 +3895,12 @@ section documenting `tooltip`'s move off this host onto the framework overlay po
    countdown expiring in `paint` has no route to `&mut State` and `frust::time::Timer`'s callback
    carries none either. The app owns the schedule (its own `Timer` or signal drops the entry, and
    the exit plays from there).
-5. **No Tab stops.** The framework's root Tab/Shift+Tab traversal exists, but no beUI control
-   answers `Widget::is_focusable` except a pressable `card`, `chip` or `grouped_list` row, so Tab
-   stops nowhere else in the catalog and no other control activates from the keyboard through it.
+5. **No Tab stops, so no focus return.** The framework's root Tab/Shift+Tab traversal exists, but
+   no beUI control answers `Widget::is_focusable` except a pressable `card`, `chip` or `grouped_list`
+   row, so Tab stops nowhere else in the catalog and no other control activates from the keyboard
+   through it. An overlay host returns focus on close only to an opener that is a Tab stop, so after
+   the centre modal, a dialog or a sheet opened from a beUI button closes, focus lands nowhere (seen
+   at a macOS gate with synthetic input).
 
 **Applies to**: `frust_beui::components::select`/`combobox`/`multi_select`,
 `frust_beui::blocks::feedback_widget`, `frust_beui::components::expanding_arrow_button` (both
@@ -3948,7 +3920,9 @@ field", "It reserves its open box and paints inside it" — the morph is pure pa
 `plugins/beui/src/components/expanding_arrow_button.rs` module docs ("fires on the next
 event pass", "Keyboard activation is not ported"); `plugins/beui/src/components/animated_toast_stack.rs`
 module docs ("No timer"); no `is_focusable` implementation under `plugins/beui/src` outside
-`components/card.rs`, `chip.rs` and `grouped_list.rs` (for item 5).
+`components/card.rs`, `chip.rs` and `grouped_list.rs` (for item 5), and a macOS 27.2.1 gate driven
+by synthetic CGEvent keys and mouse, where focus returned after shadcn and Glyph overlays closed but
+not after beUI's (Windows and Linux not checked).
 
 ---
 
@@ -4899,43 +4873,35 @@ not modelled at all").
 
 ---
 
-### `material-no-focus-traversal` — no material control is a Tab stop; overlays claim focus only on first interaction
+### `material-no-focus-traversal` — no material control is a Tab stop, so focus does not return to a material opener
 
 **Observed**: the catalog ports per-widget focus **visuals** throughout (state-layer focus rings
-and outlines, gated on `PaintCtx::has_focus`). The framework now has root Tab/Shift+Tab traversal
-over `Widget::is_focusable` stops ([CORE_ARCHITECTURE.md](CORE_ARCHITECTURE.md)'s Keyboard
-Shortcuts and Traversal), but no `frust_material` control opts in — none answers `is_focusable` —
-so Tab never stops on a material control and focus still arrives only through a widget's own
-claim from a `Down`; there is still no `autofocus` or claim-on-mount. `button/mod.rs` and
-`split_button.rs` record the gap as an "Honest limitation" ("frust has no keyboard focus traversal
-… no autofocus, no `FocusNode`, no Tab-ring" — wording that predates the root walk; the catalog's
-missing opt-ins are what keep it true here); `slider/mod.rs`'s thumb ring is ported and painted,
-but "[n]othing focuses a slider today" for the same reason.
-`dropdown/mod.rs`'s Up/Down/Enter/Escape panel handling is gated on the identical claim-based
-model — the panel only sees key events once it holds focus, which it claims on a press inside
-itself, so a caller must complete one pointer interaction with the panel before the arrows do
-anything; the module doc names this "no auto-focus-on-appear hook and no focus-traversal seam in
-the framework."
+and outlines, gated on `PaintCtx::has_focus`). The framework has root Tab/Shift+Tab traversal over
+`Widget::is_focusable` stops ([CORE_ARCHITECTURE.md](CORE_ARCHITECTURE.md)'s Keyboard Shortcuts and
+Traversal), but no `frust_material` control answers `is_focusable`, so Tab never stops on a
+material control and a control's focus arrives only through its own claim from a `Down`.
+`button/mod.rs` and `split_button.rs` record the gap as an "Honest limitation" (wording that
+predates the root walk; the catalog's missing opt-ins are what keep it true); `slider/mod.rs`'s
+thumb ring is ported and painted, but nothing focuses a slider for the same reason. The overlay
+hosts do take focus as they open, so Escape and the panel keys need no press first, but a host
+returns focus on close only to an opener that is a Tab stop: after a dialog, a sheet or the FAB
+menu opened from a material button closes, focus lands nowhere (seen at a macOS gate with
+synthetic input).
 
-**Applies to**: every interactive `frust_material` component — none of them is a Tab stop, so each
-rides the claim-on-press model alone. Module docs call the gap out explicitly for
-buttons, split button, sliders, and the dropdown panel; every other focus-visual seam in the
-catalog (menus, dialogs, text fields) rides the identical model without its own restatement. See
-`overlay-no-auto-focus-on-appear` for the sibling gap this entry does not re-cover: the overlay
-hosts (material's `dialog` included) claim no focus **on appear** either — that entry is the register's
-home for the on-appear half; this entry covers the between-controls traversal half.
+**Applies to**: every interactive `frust_material` component, and every material overlay opened
+from one. Module docs call the traversal gap out explicitly for buttons, split button and sliders.
 
-**Why accepted / fix direction**: the traversal half is now per-control catalog work — each
-control answers `is_focusable`, activates on a bare Space/Enter while focused, and reads its ring
-through `PaintCtx::is_focused_for_ring` for keyboard-only display — while the claim-on-mount hook
-is still framework work that does not exist. The ported focus **geometry** is what those opt-ins
-will light up.
+**Why accepted / fix direction**: per-control catalog work — each control answers `is_focusable`,
+activates on a bare Space/Enter while focused, and reads its ring through
+`PaintCtx::is_focused_for_ring` for keyboard-only display. The ported focus **geometry** is what
+those opt-ins will light up, and the focus return follows from them.
 
 **Evidence**: `plugins/material/src/button/mod.rs` module doc's "Focus ring" section ("Honest
 limitation"); `plugins/material/src/split_button.rs` module doc ("Honest limitation, the same one
-[`mod@crate::button`] records"); `plugins/material/src/slider/mod.rs` module doc's "Focus outline: geometry
-ported, reachability limited" section; `plugins/material/src/dropdown/mod.rs` module doc's
-"Keyboard, and the focus gap" section; `overlay-no-auto-focus-on-appear` (this register, above).
+[`mod@crate::button`] records"); `plugins/material/src/slider/mod.rs` module doc's "Focus outline:
+geometry ported, reachability limited" section; a macOS 27.2.1 gate driven by synthetic CGEvent keys
+and mouse, where focus returned after shadcn and Glyph overlays closed but not after the material
+dialog, sheet or FAB menu (Windows and Linux not checked).
 
 ---
 

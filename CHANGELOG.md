@@ -47,9 +47,32 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   or the window loses focus; auto-repeat does not call the handler again. A wrapper unmounted while
   a hold is down gets no `false`, so keep it mounted above whatever the hold toggles.
 - Cursors: `CursorIcon::Crosshair`, `Move`, `ZoomIn` and `ZoomOut`, shown on desktop and web.
+- Pointer leaving the window: `RenderRoot::pointer_left()` ends the standing hover link and resets
+  the cursor to the arrow (a captured drag keeps its shape). The desktop and web shells call it when
+  the pointer leaves the window or canvas, so hover tint and tooltips clear. When the hover link
+  moves from one widget to another, the root now also repaints the widget that lost it.
+- `mouse_region(child)` with `on_enter`, `on_exit`, `on_hover` and `cursor`: hover callbacks and a
+  cursor for any child. Enter and exit strictly alternate; the exit runs at the next housekeeping
+  pass, and unmounting a hovered region delivers none.
+- Focus on appear: `AppearFocus` and `PaintCtx::bind_focus_host` let a modal or popover host that
+  is no Tab stop take the focus session as it opens, so keys reach it with no press while Tab never
+  lands on it. A field inside that autofocuses keeps the session.
+- `text_input().on_key(|state, key| ..)` sees each key press before the field handles it and
+  answers a `KeyEventResult`: `Ignored`, `Handled`, or `SkipRemainingHandlers`, which hands the key
+  to the surrounding shortcuts, modal Escape and Tab. The shadcn, beUI and Material text fields
+  forward it.
 - `frust::testing::Tester` gains `set_modifiers`, `modifiers` and `with_modifiers` (a held chord),
   `hover` and `scroll_at`, `key_down`, `key_up`, `key_repeat` and `key` (chord specs such as
-  `"Mod+K"`), and `cancel_held_keys` (window focus loss).
+  `"Mod+K"`), `cancel_held_keys` (window focus loss), `pointer_leave` and `cursor`.
+
+### Changed
+
+- Overlay hosts take focus when they open, so Escape closes them and keys stop at a modal with no
+  click first. Every shadcn, beUI, Material, Glyph and Cupertino modal host does; an anchored host
+  does when its caller opts in with `focus_on_appear(true)`, which the menus, selects and popovers
+  do (tooltips never take focus). A bare Tab moves between a modal's controls when the modal is
+  pushed as a page. The Glyph bottom and side sheets and the Material bottom sheet also close on an
+  Escape that a Tab-focused control inside declines.
 
 ## 0.6.7 — 2026-11-28
 

@@ -62,6 +62,7 @@ the Tester's owner so signals and contexts it creates belong to that Tester.
 | `drag` / `timedDrag` | `drag` / `timed_drag` |
 | `startGesture` | `start_gesture` (mouse), `start_touch(slot, at)` (touch contact) |
 | `TestPointer.hover` / `PointerScrollEvent` | `hover(at)` / `scroll_at(at, delta)` |
+| `TestPointer.removePointer` (pointer leaves the window) | `pointer_leave()` (true when a hover ended; pump to see it); `cursor()` reads the shape |
 | a held modifier (`sendKeyDownEvent(shift)`) | `set_modifiers(m)` / `with_modifiers(m, f)` |
 | `sendKeyDownEvent` / `sendKeyUpEvent` / `sendKeyRepeatEvent` / `sendKeyEvent` | `key_down` / `key_up` / `key_repeat` / `key` (chord specs) |
 | window focus loss with keys held | `cancel_held_keys()` |
@@ -141,7 +142,7 @@ follows.
 | Run one frame at a clock value | `pump(dt)`; `pump_and_settle()` until idle; `pump_until(what, timeout, predicate)` for background work |
 | Change the window | `set_metrics(metrics)`, `resize(size)` |
 | Read or change app state | `state()`, `state_mut()` (shows from the next pump) |
-| Pointer events built by hand | `tap`, `press`, `long_press`, `drag`, `timed_drag`, `hover`, `scroll_at`; `start_gesture` then `move_by`, `move_to`, `up`, `cancel` |
+| Pointer events built by hand | `tap`, `press`, `long_press`, `drag`, `timed_drag`, `hover`, `scroll_at`, `pointer_leave`; `start_gesture` then `move_by`, `move_to`, `up`, `cancel`; `cursor()` reads the requested shape |
 | Key presses, releases and held modifiers | `key_down`, `key_up`, `key_repeat`, `key`, `cancel_held_keys`; `set_modifiers`, `with_modifiers` |
 | Any other `InputEvent`, such as typed text | `send(&event)` |
 | Accessibility action | `perform_action(target, action)` |
@@ -1008,6 +1009,17 @@ auto-repeat and across a window switch (released on focus loss); every
 `CursorIcon` shape shows; and wheel chords map as SHELLS_ARCHITECTURE.md's
 Desktop scale gestures and Modifiers bullets say. Synthetic input has passed it
 on macOS desktop, Chrome and Safari; Windows and Linux are not yet checked.
+
+Pointer leave and overlay focus have one too: hover tint clears, a tooltip
+closes and the cursor resets to the arrow when the pointer leaves the window
+(desktop and the web canvas); a slider drag survives leaving it and a release
+outside ends it; shadcn, Material, beUI and Glyph overlays close on Escape with
+no click, Tab stays inside a pushed modal, a shortcut behind a
+dialog does not fire, a tooltip never takes focus, and an idle open dialog
+costs no CPU. Synthetic CGEvent input has passed it on macOS 27.2.1 and Chrome
+158; focus returns to the opener only where the opener is a Tab stop (see
+LIMITATIONS.md), the file-drop hover highlight needs a hand drag and is
+unchecked, and Windows and Linux are not yet checked.
 
 ### iOS
 

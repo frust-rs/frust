@@ -353,15 +353,14 @@ is judged at the first rebuild. A request whose field the same rebuild unbinds s
 
 **Focus-change notice.** When a bound handle's state differs from the one the root last saw, the next rebuild's housekeeping
 broadcast delivers `EventCtx::focus_changed()` to that stop's widget, with `has_focus()` read from the live session and
-`&mut State` in scope; the notice is deferred, never raised from the grant itself. It reaches only widgets that bound a handle,
-needs every ancestor to forward the broadcast, and is forwarded into floated overlay surfaces by their owner while
-`EventCtx::focus_notice_open()`. A handle that stops being bound while its widget stays mounted gets no notice.
+`&mut State` in scope; the notice is deferred, never raised from the grant itself. It reaches only widgets that bound a handle
+(a handle unbound while its widget stays mounted gets none), needs every ancestor to forward the broadcast, and is forwarded
+into floated overlay surfaces by their owner while `EventCtx::focus_notice_open()`.
 
 **Focus-keeping presses.** `EventCtx::keep_focus()` on a pointer `Down` arms no blur and makes the root ignore any
 `request_focus` on that press path, so the holder, its caret and its IME state stay as they are; call it before forwarding the
-press, and `press_keeps_focus()` reads it. A field pressed inside the `keep_focus(child)` view while another field holds focus
-takes no focus, and the holder itself keeps handling its own presses. This is not `overlay_portal(..).preserve_focus(..)`,
-which withdraws a floated surface's own focus claim so its child keeps the session.
+press, and `press_keeps_focus()` reads it. A field pressed inside the `keep_focus(child)` view (WIDGETS_ARCHITECTURE.md)
+while another field holds focus takes no focus, and the holder itself keeps handling its own presses.
 
 ## Keyboard Shortcuts and Traversal
 
@@ -378,8 +377,8 @@ ignores it, so `"Shift+?"` is `"?"`; letters, digits, Space and named keys compa
 and unreachable ones included, for a palette or help surface. The snapshot is per root: `RenderRoot` owns it and seeds its build
 and paint contexts (a component's inner build included); a context no root seeded reads empty.
 
-**The declined-key chain.** A `Key` no widget on the focus path handled is offered on, each offer a full dispatch of its own,
-until one is answered:
+**The declined-key chain.** A `Key` no widget on the focus path handled (a `text_input` whose `on_key` answers
+`SkipRemainingHandlers` declines it too) is offered on, each offer a full dispatch of its own, until one is answered:
 
 1. to the focus session's forward target — an owner calls `EventCtx::forward_declined_keys_to` so keys its focused editable
    declines reach its floated pod as `OverlayEventKind::Key` (bound to the session live after that pass, Interactive pods only),
@@ -394,7 +393,7 @@ until one is answered:
    `RenderRoot::set_tab_traversal(false)` leaves it unhandled for the host.
 
 **Traversal.** The walk is pre-order over `Widget::visit_focus_children` (default: `visit_children`) and stops on pods whose
-widget answers `Widget::is_focusable` (default `false`), the root widget included; `Box<dyn Widget>`, `Either`/`EitherOfN` and the
+widget answers `Widget::is_focusable` (default `false`) or that bound a host stop (below), the root widget included; `Box<dyn Widget>`, `Either`/`EitherOfN` and the
 `shortcuts` wrapper forward both, and a container showing only some children narrows the visit (WIDGETS_CODE_STANDARDS.md's
 Keyboard Focus and Shortcuts). While a modal pod is open the walk runs inside it alone; a Transparent pod is never a stop, and a
 non-modal floated pod is reached through its owner — the portal calls `OverlaySlot::visit_focus_pod` after its child, so the pod's
@@ -412,11 +411,18 @@ the end of `RenderRoot::event` (after the event that beat the rebuild is routed)
 is still in the current walk. A session started elsewhere is never taken over; one still held inside the closing scope is ended
 and replaced, and so is the invoker's own (unchanged since the open) when it sits on no stop.
 
+**Host stops.** A modal or popover host that is no Tab stop binds a handle with `PaintCtx::bind_focus_host`: its pod is a stop
+a request can grant and the focus path runs through, so keys reach the host with no press, but Tab never lands on it (with only
+a host current, Tab starts afresh). `AppearFocus` packages it: called every paint before the content, inside the floated pod's
+content for a floated surface (a modal's walk starts at its pod), it requests once per closed-to-open edge and only when the
+host's path holds no session, so a field inside that autofocuses wins. It must keep running with `open: false` while closed or
+a reopen sees no edge, and a host closing in the frame another opens hands that host the session and drops the return owed to
+the first host's opener.
+
 **Focus ring.** `PaintCtx::is_focused_for_ring()` is `has_focus` gated by the root's `FocusRingPolicy` (`Never`, `KeyboardOnly` by
 default, `Always`; `RenderRoot::set_focus_ring_policy`). Under `KeyboardOnly` it holds while the live focus came from a landing
 traversal grant; a pointer `Down`, any claim honoured outside a grant and any session release clear that flag — the analog of CSS
-`:focus-visible`. A ring change bumps the paint epoch, so retained pages
-re-record. The facade re-exports this vocabulary flat and under `frust::authoring`.
+`:focus-visible`. A ring change bumps the paint epoch, so retained pages re-record. The facade re-exports this vocabulary flat and under `frust::authoring`.
 
 ## Held Modifiers and Key Release
 
@@ -439,35 +445,36 @@ A source with no release path sends the press and its release at once (SHELLS_AR
 
 ## Hover and Cursor
 
-Hover has no Enter/Leave phase; it is an opt-in claim a widget records from its own uncaptured
-`Move` handler (`EventCtx::claim_hover`), not a state the pipeline infers. `RenderRoot` caches two
-values for it — `hover_active` (root-level mirror, the hover analog of `focus_active`) and
-`hover_epoch` (the identity of the last completed hover pass) — and every `ChildPod` carries a
-stamp (`hover_epoch()`, no setter) rather than a flag: a claim stamps the live epoch up the pod
-chain, and a link counts as hovered only while its stamp still matches the live epoch, ANDed with
-the chain exactly like focus. `RenderRoot::event` advances the epoch once per hover pass — an
-uncaptured `Move` (which may record a claim) or the `Down`/`Up`/`Cancel` that ends a hover outright
-— which strands the previous claimant's stamp with no leave event or explicit clearing required. A
-structural rebuild that drops the pod holding the *live* claim has no hover pass to strand it with,
-so `RenderRoot::rebuild` releases it through the focus-orphan mark/drain shape
-(`mark_hover_orphaned`/`take_hover_orphaned`) and the mirror never outlives its claimant.
+Hover has no Enter/Leave phase in the core (app code wanting enter and exit callbacks wraps a child
+in `mouse_region`, WIDGETS_ARCHITECTURE.md); it is an opt-in claim a widget records from its own
+uncaptured `Move` handler (`EventCtx::claim_hover`). `RenderRoot` caches `hover_active` (the hover
+analog of `focus_active`) and `hover_epoch` (the identity of the last completed hover pass), and every
+`ChildPod` carries a stamp (`hover_epoch()`, no setter) rather than a flag: a claim stamps the live
+epoch up the pod chain, and a link counts as hovered only while its stamp matches the live epoch,
+ANDed with the chain exactly like focus. `RenderRoot::event` advances the epoch once per hover pass —
+an uncaptured `Move` (which may record a claim) or the `Down`/`Up`/`Cancel` that ends a hover outright
+— which strands the previous claimant's stamp with no leave event. Two endings have no hover pass: a
+structural rebuild dropping the live claimant releases it through the focus-orphan mark/drain shape
+(`mark_hover_orphaned`/`take_hover_orphaned`), and a pointer leaving the window reaches
+`RenderRoot::pointer_left`, which a shell calls on the platform's cursor-left signal: it runs no widget
+code and moves no focus, ends the link (returning `true` so the shell redraws) and resets the cursor.
 
 What is recorded is a **path**, so `EventCtx::is_hovered`/`PaintCtx::is_hovered` answer "this
 widget or a descendant of it holds the link" (CSS `:hover` semantics — an enclosing container reads
 hovered while the pointer is over a claiming child; siblings and off-path widgets read `false`).
 The paint-time read is authoritative, since a pointer that left a widget never delivers that widget
-another event. Repaints split between the two sides: a consumer's own latched hover flag, redraw-
-gated on its change, is what produces the frame for hover *gain* and for a claimant-to-claimant
-handoff (the root's mirror is identity-free and cannot see either), while the root manufactures the
-one frame nobody can ask for — a hover ending with no new claimant. See `docs/CODE_STANDARDS.md`'s
-Interaction Semantics for the consumer contract. For retained pages a hover repaint is not global: only a
+another event. A consumer's own latched hover flag, redraw-gated on its change, produces the frame
+for hover *gain*; the root asks for the frame whenever the previous claimant lost the link (a hover
+ending, or handed to another claimant), since the losing widget gets no event to ask with. See
+`docs/CODE_STANDARDS.md`'s Interaction Semantics for the consumer contract. For retained pages only a
 claimant change bumps the paint epoch (see Data Flow's paint-dirtiness bullet).
 
 The cursor is hover's sibling channel and deliberately not derived from it: `EventCtx::set_cursor`
 writes a per-pass, per-thread request that `RenderRoot::event` resolves into the cached `cursor`
 field on any pointer `Move` (captured included, so a drag keeps its own shape), last writer wins,
-and absence resolves to `CursorIcon::Default`. Every other pass leaves `cursor` standing. The request
-slot is bracketed per pass by the shared `RequestPass` guard, so a dispatch that re-enters
+and absence resolves to `CursorIcon::Default`. Every other pass leaves `cursor` standing;
+`pointer_left` resets it to `Default` unless a captured drag holds the pointer. The request slot is
+bracketed per pass by the shared `RequestPass` guard, so a dispatch that re-enters
 `RenderRoot::event` resolves its own nested pass and hands the slot back to the enclosing one intact.
 A shell reads the resolved cursor via `RenderRoot::cursor()` — see
 [SHELLS_ARCHITECTURE.md](SHELLS_ARCHITECTURE.md) for the desktop and web apply paths.
@@ -479,14 +486,12 @@ raises a data-free flag, since two widgets asking in one pass still owe exactly 
 resolve at the root and a shell drains them after every dispatch
 (`RenderRoot::take_clipboard_write`/`take_paste_request`) — **destructive**, where `cursor()` is a
 standing level, so a caller that drains and drops loses the edge. A paste is answered with a *new*
-focus-routed `EditCommand::Paste(text)` dispatch rather than a return value: the host read may be
-asynchronous, and the pass that asked is over by the time it lands. That dispatch carries no identity
-of its own — focus routing hands it to whatever field holds focus *at delivery*, which is the field
-that asked only if focus never moved in between. A synchronous read has no in-flight window and needs
-no guard; an asynchronous one binds its answer to the session that asked, snapshotting the session
-identity above (`RenderRoot::focus_epoch`, reached from a shell as `AppTree::focus_epoch`) at the
-request and dropping an answer whose epoch no longer matches — never `focus_ime_generation`, which an
-edit or a caret move inside one session also moves. See
+focus-routed `EditCommand::Paste(text)` dispatch rather than a return value, since the host read may
+be asynchronous. That dispatch carries no identity of its own: focus routing hands it to whatever
+field holds focus *at delivery*. An asynchronous read therefore binds its answer to the session
+that asked, snapshotting `RenderRoot::focus_epoch` (a shell's `AppTree::focus_epoch`) at the request
+and dropping an answer whose epoch no longer matches — never `focus_ime_generation`, which an edit
+or a caret move inside one session also moves; a synchronous read needs no guard. See
 [SHELLS_ARCHITECTURE.md](SHELLS_ARCHITECTURE.md) for which tier reads which way. A third channel is a
 FIFO rather than a slot — `EventCtx::dispatch_edit_command`/`take_edit_commands`, pass-scoped,
 order-preserving, and dropped rather than carried if nobody drains it (a stale `Cut` applied two
@@ -541,7 +546,7 @@ pod's lifetime stays exactly its owner's.
 
 An entry's `OverlayKeys` (default `Pass`) says whether it claims declined keys (see Keyboard Shortcuts and Traversal).
 v1 deliberately excludes three things: no auto-focus (a modal pod masks shortcuts, confines traversal and ends a
-main-tree session, but nothing focuses its first stop on open; focus returns to the opener on dismiss); no nesting (a
+main-tree session, but focuses nothing on open unless a host inside binds `AppearFocus`; focus returns on dismiss); no nesting (a
 surface that itself needs one registers both from the single owner); and no visibility to `RenderRoot::inspect()` or
 the semantics pass — a floated pod publishes no accessibility node and devtools sees the owner, not the surface, so an
 assistive-technology user reaches a floated surface through the owner's own node.
@@ -578,7 +583,7 @@ one binary cannot fight over it and an app's explicit choice survives a catalog 
 | `OverlayEvent` / `OverlayEventKind` | What a routed overlay broadcast carries, always in absolute window space: `Pointer`, `Scroll`, `Scale`, the positionless `OutsideDown` light-dismiss notification, and the key-side `Shortcut`/`ShortcutReleased`/`Key` deliveries (see Keyboard Shortcuts and Traversal) |
 | `Modifiers` / `Chord` / `ShortcutDecl` / `ShortcutId` / `ShortcutScope` / `ShortcutHint` / `FocusRingPolicy` | The held chord (flat in the facade too), the shortcut vocabulary (a key plus its exact modifiers, one declaration, its identity, its tier, and the read-only listing a palette shows) and when the focused widget draws a ring — see Keyboard Shortcuts and Traversal |
 | `SelectionToolbarRequest` / `SelectionToolbarActions` / `SelectionToolbarPolicy` | What a field with a selection publishes each paint (window-space anchor plus the enabled verb set) and who draws the bar for it — a `Framework` pod or the platform's `Native` menu |
-| `PaintCtx` / `PaintScene` / `PaintOutcome` | Paint-pass context and the renderer-agnostic paint target; `PaintCtx::is_hovered` is the authoritative hover read, `PaintCtx::origin` the absolute window-space origin (see Data Flow). `PaintScene` additionally carries `fill_rounded_rect_radii`/`push_clip_rounded_radii`/`stroke_path_dashed` — default, delegating methods, so no third-party sink is forced to implement per-corner rounding or dashing itself. `draw_scene_texture(id, dest)` composites an externally bound texture, `id` a `SceneTextureId::get()` from the `frust::gpu` `ExternalPass` seam (see RENDER_ARCHITECTURE.md); an unbound id draws nothing and is warned once by the engine, the paint is always blended, and the method is itself defaulted to a no-op. The retained and Phase 3 methods default too: `push_retained`/`pop_retained`/`draw_retained` (the default pair emulates a bracket as transform plus layer; `SceneBuilder` records `PushRetained`/`PopRetained`/`DrawRetained`), `current_transform()` (`None` unless the sink tracks one; `SceneBuilder` answers its own), `push_clip_path(origin, &BezPath)` (default: the path's bbox as a rect clip) and `backdrop_blur(origin, size, radius)` (default no-op). Contract: a renderer that does not retain and never publishes a ledger paints every `PushRetained` body inline and is never sent `DrawRetained`; a renderer that publishes a ledger must serve every key it lists or refuse the frame |
+| `PaintCtx` / `PaintScene` / `PaintOutcome` | Paint-pass context and the renderer-agnostic paint target; `PaintCtx::is_hovered` is the authoritative hover read, `PaintCtx::origin` the absolute window-space origin (see Data Flow). `PaintScene` additionally carries `fill_rounded_rect_radii`/`push_clip_rounded_radii`/`stroke_path_dashed` — default, delegating methods, so no third-party sink is forced to implement per-corner rounding or dashing itself. `draw_scene_texture(id, dest)` composites an externally bound texture, `id` a `SceneTextureId::get()` from the `frust::gpu` `ExternalPass` seam (see RENDER_ARCHITECTURE.md); an unbound id draws nothing and is warned once by the engine, the paint is always blended, and the method is itself defaulted to a no-op. The retained and clip/blur methods default too: `push_retained`/`pop_retained`/`draw_retained` (the default pair emulates a bracket as transform plus layer; `SceneBuilder` records `PushRetained`/`PopRetained`/`DrawRetained`), `current_transform()` (`None` unless the sink tracks one; `SceneBuilder` answers its own), `push_clip_path(origin, &BezPath)` (default: the path's bbox as a rect clip) and `backdrop_blur(origin, size, radius)` (default no-op). Contract: a renderer that does not retain and never publishes a ledger paints every `PushRetained` body inline and is never sent `DrawRetained`; a renderer that publishes a ledger must serve every key it lists or refuse the frame |
 | `DiscardScene` | frust-core's all-no-op `PaintScene` sink: runs a subtree's paint pass purely for its side effects (hero-rect capture through `PaintCtx::with_hero_registry`, paint-time widget state) with no scene command emitted — see WIDGETS_ARCHITECTURE.md's "Alpha-zero paint redirect" for the consumer-side detail |
 | `CornerRadii` / `DashPattern` / `TextAlign` / `TextOverflow` | Re-exported through `frust-core` and `frust::authoring`; the per-corner-rounding, dashed-stroke, and text-overflow vocabulary `PaintScene`/`frust-text` consume (see RENDER_ARCHITECTURE.md) |
 | `CursorIcon` | Non-exhaustive pointer-shape request vocabulary of twelve shapes (`Default`/`Pointer`/`Text`/`Grab`/`Grabbing`/`ColResize`/`RowResize`/`NotAllowed`/`Crosshair`/`Move`/`ZoomIn`/`ZoomOut`) a widget asks for via `EventCtx::set_cursor`, resolved into `RenderRoot::cursor()` |
