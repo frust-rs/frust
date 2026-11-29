@@ -2128,8 +2128,8 @@ fn ime_state_to_json(state: Option<ImeState>) -> String {
 
 /// `frust_pause`: the app resigned active (`willResignActive`: Control Center,
 /// app switcher, call banner, or the first half of going to the background) —
-/// push the Flutter-parity `Inactive` lifecycle state, then stop submitting
-/// frames (see [`IosAppHandle::pause`]). The render semantics are unchanged.
+/// release every held hardware key, push the Flutter-parity `Inactive`
+/// lifecycle state, then stop submitting frames (see [`IosAppHandle::pause`]). The render semantics are unchanged.
 /// An inactive-only transition flushes no font cache: that waits for the
 /// `Hidden` edge in [`did_enter_background`].
 ///
@@ -2151,6 +2151,7 @@ pub unsafe fn pause(handle: *mut c_void) {
     guard("frust_pause", (), || {
         // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
         if let Some(app) = unsafe { handle_mut(handle) } {
+            app.hardware_keys_cancel();
             push_app_lifecycle(AppLifecycleState::Inactive);
             app.pause();
         }
@@ -2186,7 +2187,9 @@ pub unsafe fn resume(handle: *mut c_void) {
     });
 }
 
-/// `frust_did_enter_background`: `didEnterBackground` — push `Paused`
+/// `frust_did_enter_background`: `didEnterBackground` — release every held
+/// hardware key (a repeat of the `frust_pause` release; a cancel is
+/// idempotent), push `Paused`
 /// (`Hidden` is synthesized on the way), flush the font cache at that `Hidden`
 /// edge, then pump so listener-queued work runs. Render pause already happened
 /// on `willResignActive` (`frust_pause` always precedes this), so no GPU work
@@ -2202,6 +2205,7 @@ pub unsafe fn did_enter_background(handle: *mut c_void) {
     guard("frust_did_enter_background", (), || {
         // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
         if let Some(app) = unsafe { handle_mut(handle) } {
+            app.hardware_keys_cancel();
             push_app_lifecycle(AppLifecycleState::Paused);
             app.flush_font_cache_on_background();
             pump_reactive();

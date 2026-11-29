@@ -387,6 +387,15 @@ open class FrustViewController: UIViewController {
             name: UIApplication.didBecomeActiveNotification,
             object: nil
         )
+        // Key-window loss (an iPad window can resign key while the app stays
+        // active): filtered to this view's window in the handler. Removed with
+        // the rest in deinit.
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(windowDidResignKey(_:)),
+            name: UIWindow.didResignKeyNotification,
+            object: nil
+        )
         // App-lifecycle states (Flutter iOS mapping): the two process-wide
         // transitions that bracket background. Removed with the rest in deinit.
         NotificationCenter.default.addObserver(
@@ -557,9 +566,30 @@ open class FrustViewController: UIViewController {
         if let handle {
             _ = frust_key(handle, 3, 0, 0, nil, nil)
         }
+        clearKeyBookkeeping()
+        super.pressesCancelled(presses, with: event)
+    }
+
+    /// Forget the controller's own key state: the swallowed presses and the
+    /// chord last sent. The tree side is released separately (a phase-3
+    /// `frust_key`, or `frust_pause`/`frust_did_enter_background`, which
+    /// cancel in Rust).
+    private func clearKeyBookkeeping() {
         swallowedUsages.removeAll()
         lastSentModifierFlags = 0
-        super.pressesCancelled(presses, with: event)
+    }
+
+    /// This controller's window stopped being the key window (an iPad scene
+    /// losing key status while the app stays active): release every held key.
+    /// Other windows' notifications are ignored.
+    @objc private func windowDidResignKey(_ notification: Notification) {
+        guard let window = viewIfLoaded?.window,
+            (notification.object as? UIWindow) === window
+        else { return }
+        if let handle {
+            _ = frust_key(handle, 3, 0, 0, nil, nil)
+        }
+        clearKeyBookkeeping()
     }
 
     /// SafeArea change (rotation, notch/Dynamic Island layout change, a
@@ -1503,6 +1533,8 @@ open class FrustViewController: UIViewController {
 
     @objc private func appWillResignActive() {
         displayLink?.isPaused = true
+        // `frust_pause` releases every held key on the tree side.
+        clearKeyBookkeeping()
         if let handle { frust_pause(handle) }
     }
 
