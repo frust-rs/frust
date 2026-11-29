@@ -277,6 +277,42 @@ fn text_fallback_commits_through_the_connection() {
 }
 
 #[test]
+fn hardware_commit_ends_the_composition_before_it_inserts() {
+    let kotlin = code(KOTLIN);
+    let body = squash(block(&kotlin, "fun commitHardwareText("));
+    let end = at(&body, "removeComposingSpans(editable)");
+    let insert = at(&body, "super.commitText(text, 1)");
+    let sync = at(&body, "sync()");
+    assert!(end < insert, "the composition ends before the insert");
+    assert!(insert < sync, "the IME is synced after the insert");
+}
+
+#[test]
+fn hardware_delete_ends_the_composition_and_the_ime_delete_keeps_it() {
+    let kotlin = code(KOTLIN);
+    let body = squash(block(&kotlin, "fun deleteAtSelection("));
+    let end = at(
+        &body,
+        "if (endComposition) { removeComposingSpans(editable) }",
+    );
+    assert!(
+        end < at(&body, "editable.delete("),
+        "ended before the delete"
+    );
+    let fallback = squash(block(&kotlin, "private fun hardwareTextFallback("));
+    assert_has(
+        &fallback,
+        "endComposition = true",
+        "hardware delete ends it",
+    );
+    let send = squash(block(&kotlin, "override fun sendKeyEvent("));
+    assert!(
+        !send.contains("endComposition"),
+        "the IME's own delete keeps its composing span"
+    );
+}
+
+#[test]
 fn lifecycle_bodies_cancel_held_keys() {
     let kotlin = code(KOTLIN);
     let cancel = block(&kotlin, "private fun cancelHeldKeys(");
