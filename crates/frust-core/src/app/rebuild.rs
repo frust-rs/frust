@@ -8,6 +8,7 @@ use kurbo::Rect;
 use super::{FocusRun, MAX_PENDING_RESULT_FLUSH_PASSES, RenderRoot};
 use crate::event::InputEvent;
 use crate::focus_handle::FocusNoticePass;
+use crate::shortcuts::AmbientHints;
 use crate::tree::{InspectNode, WidgetPod, WidgetTree};
 use crate::view::{BuildCtx, ChangeFlags, View, WidgetId};
 use crate::widget::PlatformViewFrame;
@@ -71,7 +72,8 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     }
 
     /// Run the build closure, then build (first call) or rebuild the root widget, returning what
-    /// changed. The closure re-runs in full every rebuild, so it must be cheap.
+    /// changed. The closure re-runs in full every rebuild, so it must be cheap. While it runs,
+    /// [`shortcut_hints`](crate::shortcuts::shortcut_hints) reads this root's last paint.
     ///
     /// # Deferred-callback flush
     ///
@@ -85,6 +87,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         build: &mut impl FnMut(&mut State) -> V,
         state: &mut State,
     ) -> ChangeFlags {
+        let _hints = AmbientHints::enter(&self.last_hints);
         // First: a pod the diff severs reads this root's session from its destructor.
         self.publish_focus_session();
         let view = build(state);

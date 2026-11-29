@@ -94,7 +94,12 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         drop(entries);
         // After the pods, so their (stamped) declarations are in the snapshot too.
         self.shortcuts = ShortcutTable::new(shortcut_pass.take());
-        self.last_hints = self.shortcuts.publish(&self.menu_commands);
+        let hints = self.shortcuts.publish(&self.menu_commands);
+        // By value: notifying an unchanged set would rebuild, repaint and notify every frame.
+        if hints != self.last_hints {
+            crate::shortcuts::notify_hints_changed();
+        }
+        self.last_hints = hints;
         // Before the session settles below; a closed scope's return runs on the frame this wakes.
         if self.settle_focus_scopes(scope_pass.take()) {
             outcome.needs_frame = true;

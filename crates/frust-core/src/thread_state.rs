@@ -2,7 +2,10 @@
 //! [`CoreLocals`] behind one `thread_local!` static: on Android each static takes one of 128
 //! process-wide pthread keys, and a field costs per access what its own static did.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
+
+use reactive_graph::signal::ArcTrigger;
 
 use crate::event::{
     ContactFrameState, ContactPassState, CursorIcon, EditCommand, Modifiers, SecondaryWalkFrame,
@@ -11,7 +14,7 @@ use crate::focus_handle::{Binding, Press};
 use crate::focus_scope::FocusScopeKey;
 use crate::overlay::{OverlayEntry, OverlayKey};
 use crate::selection_toolbar::SelectionToolbarRequest;
-use crate::shortcuts::{ShortcutEntry, ShortcutId};
+use crate::shortcuts::{ShortcutEntry, ShortcutHint, ShortcutId};
 use crate::widget::ChildPod;
 
 /// One field per slot; the owning modules keep the accessors. No outer cell wraps it, so nested
@@ -135,6 +138,10 @@ pub(crate) struct CoreLocals {
 
     /// The open root→pod focus grant as `(carrier, target inspect id, landed)`; lands once.
     pub(crate) focus_grant: Cell<Option<(ShortcutId, u64, bool)>>,
+
+    /// The running root pass's hints and the trigger a changed set fires (`shortcut_hints`).
+    pub(crate) ambient_hints: RefCell<Option<Rc<[ShortcutHint]>>>,
+    pub(crate) hints_changed: OnceCell<ArcTrigger>,
 }
 
 impl CoreLocals {
@@ -180,6 +187,8 @@ impl CoreLocals {
             focus_req_from_live: Cell::new(None),
             live_focus_session: Cell::new((0, 0, 0)),
             focus_grant: Cell::new(None),
+            ambient_hints: RefCell::new(None),
+            hints_changed: OnceCell::new(),
         }
     }
 }

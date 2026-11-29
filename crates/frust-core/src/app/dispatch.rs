@@ -18,7 +18,7 @@ use crate::focus_scope::FocusTarget;
 use crate::input::{MOUSE_SLOP, TOUCH_SLOP};
 use crate::overlay::{OutsideTap, OverlayHit, OverlayInput, OverlayKey, OverlayPod};
 use crate::shortcuts::{
-    Chord, DeliveryProbe, KeyForwardPass, MenuCommand, MenuTrigger, ShortcutId,
+    AmbientHints, Chord, DeliveryProbe, KeyForwardPass, MenuCommand, MenuTrigger, ShortcutId,
 };
 use crate::tree::WidgetPod;
 use crate::view::{ChangeFlags, View};
@@ -203,6 +203,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// `Key` is held (`held_keys`) until its `KeyUp`, delivered with the release of the shortcut
     /// that answered it; a `KeyUp` for a key not held, or a native menu chord's `Key`, is dropped.
     pub fn event(&mut self, state: &mut State, event: &InputEvent) -> EventOutcome {
+        let _hints = AmbientHints::enter(&self.last_hints);
         let _modifiers = ModifiersPass::enter(pass_modifiers(event, self.modifiers));
         let outcome = match event {
             InputEvent::Key(key) if self.menu_replay.is_none() && self.native_menu_key(key) => {
@@ -973,6 +974,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         id: &str,
         trigger: MenuTrigger,
     ) -> EventOutcome {
+        let _hints = AmbientHints::enter(&self.last_hints);
         let command = self
             .menu_commands
             .iter()

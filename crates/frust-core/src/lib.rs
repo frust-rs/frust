@@ -213,7 +213,7 @@ pub use selection_toolbar::{
 pub use semantics::{SemanticsCtx, SemanticsUpdate};
 pub use shortcuts::{
     Chord, ChordParseError, MenuCommand, MenuTrigger, ShortcutDecl, ShortcutHint, ShortcutId,
-    ShortcutScope,
+    ShortcutScope, shortcut_hints,
 };
 pub use sliver::{
     GrowthDirection, ScrollAxis, ScrollDirection, SliverConstraints, SliverGeometry, SliverWidget,
