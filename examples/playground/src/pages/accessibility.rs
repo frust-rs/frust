@@ -490,8 +490,8 @@ fn adjustable(state: &PlaygroundState) -> impl View<PlaygroundState> + use<> {
         .child(text("Adjustable controls").size(16.0).heading(2))
         .child(caption("\"Adjustable controls, heading level 2\""))
         .child(caption(
-            "on macOS, VoiceOver speaks the number or the percent of the range for a control \
-             with a value text, not the text",
+            "on macOS, VoiceOver speaks the percent of the range for a control with a value \
+             text, not the text",
         ))
         .child(sized(brightness_slider))
         .child(readout(format!(
@@ -512,7 +512,7 @@ fn adjustable(state: &PlaygroundState) -> impl View<PlaygroundState> + use<> {
         .child(readout(format!("Hue: {hue_value} degrees")))
         .child(caption(
             "\"Hue, 210 degrees, slider\"; one step is 5 degrees, and it stops at 0 and 360 \
-             (VoiceOver on macOS speaks the number 210)",
+             (VoiceOver on macOS speaks the percent of the range instead, 58.3%)",
         ))
         .child(tone_curve)
         .child(SizedBox(None, Some(4.0)))
@@ -522,7 +522,8 @@ fn adjustable(state: &PlaygroundState) -> impl View<PlaygroundState> + use<> {
         .child(caption(
             "three sliders in one drawing, \"Shadows, 25\", \"Midtones, 50\" and \
              \"Highlights, 75\", each reached at its handle; one step is 1 and moves only \
-             that point (VoiceOver on macOS speaks the number, not the value text)",
+             that point (VoiceOver on macOS speaks the percent of the range instead, 50% for \
+             Midtones)",
         ))
         .child(text("Material discrete").size(12.0))
         .child(sized(rating_slider))

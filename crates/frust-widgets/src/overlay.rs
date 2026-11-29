@@ -944,6 +944,11 @@ impl<PodState: 'static> OverlaySlot<PodState> {
                     OverlayEventKind::ShortcutReleased(id) => {
                         self.forward(ctx, &InputEvent::ShortcutReleased(*id), substitute);
                     }
+                    // An accessibility action aimed into the pod: delivered as the plain broadcast,
+                    // whose publishing pod records the answer (`SemanticsProbe`).
+                    OverlayEventKind::Semantics(action) => {
+                        self.forward(ctx, &InputEvent::Semantics(action.clone()), substitute);
+                    }
                     // A key the focus path declined: offered to the pod first; an
                     // unconsumed Escape is left for the owner to close on.
                     OverlayEventKind::Key(key) => {

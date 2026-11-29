@@ -412,13 +412,17 @@ pub struct SemanticsWidget {
 }
 
 /// `value` clamped into the published `min..=max`, either order; passed through with no
-/// range, or with a NaN bound that orders nothing.
+/// range, or with any NaN bound, which orders nothing.
 fn clamp_to_published(value: f64, numeric: Option<[f64; 3]>) -> f64 {
     let Some([_, min, max]) = numeric else {
         return value;
     };
-    let (lo, hi) = (min.min(max), min.max(max));
-    if lo <= hi { value.clamp(lo, hi) } else { value }
+    // Checked first: `f64::min`/`max` return the non-NaN operand, so one NaN bound would
+    // otherwise collapse every value onto the other bound.
+    if min.is_nan() || max.is_nan() {
+        return value;
+    }
+    value.clamp(min.min(max), min.max(max))
 }
 
 impl SemanticsWidget {
@@ -1290,6 +1294,20 @@ mod tests {
         let data = Some(ActionData::NumericValue(250.0));
         root.perform_accessibility_action_with_data(&mut state, id, Action::SetValue, data);
         assert_eq!(state.set, vec![250.0], "passed through, not clamped");
+    }
+
+    #[test]
+    fn a_single_nan_bound_passes_the_value_through() {
+        for (min, max) in [(f64::NAN, 100.0), (0.0, f64::NAN), (f64::NAN, f64::NAN)] {
+            for value in [-3.0, 42.5, 250.0] {
+                assert_eq!(
+                    clamp_to_published(value, Some([0.0, min, max])),
+                    value,
+                    "{min}..{max} orders nothing, so {value} passes"
+                );
+            }
+        }
+        assert_eq!(clamp_to_published(250.0, Some([0.0, 100.0, 0.0])), 100.0);
     }
 
     #[test]
