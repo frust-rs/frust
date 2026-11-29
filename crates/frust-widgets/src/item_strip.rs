@@ -1,9 +1,9 @@
 //! `item_strip`: a scroll surface over keyed items of unequal main-axis
 //! extent, horizontal by default — a carousel of chips, tabs or thumbnails.
 //!
-//! Every item is laid out at its own main-axis extent (tight to the cross
-//! extent) and placed back to back with [`ItemStrip::gap`] between neighbours
-//! and [`ItemStrip::insets`] at the ends. Each item carries a [`ChildKey`], so
+//! Every item is laid out at its own main-axis extent and placed back to
+//! back with [`ItemStrip::gap`] between neighbours and [`ItemStrip::insets`]
+//! at the ends. Each item carries a [`ChildKey`], so
 //! [`ScrollController::scroll_to_item`] brings it into view at any
 //! [`ItemAlignment`](crate::scroll_controller::ItemAlignment), and a keyed
 //! reorder or insert keeps every surviving item's widget.
@@ -22,9 +22,9 @@
 //! drag.
 //!
 //! v1 limits: eager children (no builder, no virtualisation), no settled-item
-//! callback, no right-to-left reading order. Give the strip a bounded cross
-//! extent: an unbounded one lays items out at zero cross extent, as the
-//! viewport does.
+//! callback, no right-to-left reading order. The strip fills a finite cross
+//! constraint and hugs its largest item under an unbounded one (a `Column`)
+//! or, with [`ItemStrip::hug_cross`], a loose one.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -37,13 +37,14 @@ use frust_core::{
 use kurbo::{Point, Size};
 
 use crate::ChildKey;
+use crate::flex::CrossAxisAlignment;
 use crate::physics::effect::OverscrollEffect;
 use crate::physics::snap_points::{SnapOffsets, SnapPoints};
 use crate::physics::{ScrollPhysics, default_overscroll_effect, default_physics};
 use crate::scroll::ScrollInfo;
 use crate::scroll_controller::{ItemAlignment, ScrollController};
 use crate::scroll_core::{ScrollSurface, aligned_item_offset};
-use crate::slivers::adapter::{axis_point, box_geometry, finite_extent};
+use crate::slivers::adapter::{axis_point, box_geometry, finite_extent, non_negative};
 use crate::viewport::{CustomScrollView, ViewportWidget, custom_scroll_view};
 
 /// Where [`ItemStrip::snap`] settles an item in the viewport.
@@ -77,6 +78,8 @@ struct StripConfig {
     trailing: f64,
     pad_ends: bool,
     snap: Option<ItemSnap>,
+    hug_cross: bool,
+    cross_alignment: CrossAxisAlignment,
 }
 
 /// Each item's key and content-space span from the last layout. The sliver is
@@ -88,6 +91,11 @@ struct StripGeometry {
     extents: Vec<f64>,
     /// Bumped whenever the keys, starts or extents change.
     generation: u64,
+    /// The strip's cross extent the last sliver layout settled on.
+    cross_extent: f64,
+    /// How many times the sliver laid its items out.
+    #[cfg(test)]
+    layouts: usize,
 }
 
 impl StripGeometry {
@@ -100,10 +108,15 @@ impl StripGeometry {
 
 /// The channel between an [`ItemStrip`] and the sliver view inside its
 /// viewport: the config flows down, the sliver widget's geometry handle up.
+/// Both widgets hold the link of the view they were last built or rebuilt
+/// from, so the wrapper's layout hands the sliver its cross bounds through it.
 #[derive(Debug)]
 struct StripLink {
     config: Cell<StripConfig>,
     geometry: RefCell<Option<Rc<RefCell<StripGeometry>>>>,
+    /// The `(lo, hi)` cross extent the strip may settle on, written by every
+    /// wrapper layout before the viewport lays the sliver out.
+    cross_bounds: Cell<(f64, f64)>,
 }
 
 /// One keyed item of a strip.
@@ -161,10 +174,13 @@ pub fn item_strip<State: 'static, K: Into<ChildKey>, V: View<State>>(
         trailing: 0.0,
         pad_ends: false,
         snap: None,
+        hug_cross: false,
+        cross_alignment: CrossAxisAlignment::Stretch,
     };
     let link = Rc::new(StripLink {
         config: Cell::new(config),
         geometry: RefCell::new(None),
+        cross_bounds: Cell::new((0.0, 0.0)),
     });
     let sliver = StripSliverView {
         children,
@@ -217,6 +233,25 @@ impl<State: 'static> ItemStrip<State> {
         self
     }
 
+    /// Size the cross axis to the largest item when the cross constraint is
+    /// loose. `false` by default: a finite cross constraint is filled. An
+    /// unbounded cross constraint always hugs, whatever this is set to. The
+    /// hugged extent is clamped into the constraint's minimum and maximum.
+    pub fn hug_cross(mut self, hug: bool) -> Self {
+        self.config.hug_cross = hug;
+        self
+    }
+
+    /// Where an item smaller than the strip's cross extent sits.
+    /// [`CrossAxisAlignment::Stretch`] by default: every item is laid out
+    /// tight at the strip's cross extent. Prefer `Start` or `Center` for a
+    /// hugging strip of mixed-size items — under `Stretch` it lays each
+    /// smaller item out twice per layout (measured, then stretched).
+    pub fn cross_alignment(mut self, alignment: CrossAxisAlignment) -> Self {
+        self.config.cross_alignment = alignment;
+        self
+    }
+
     /// The physics the strip scrolls with: the parent of the snap when
     /// [`ItemStrip::snap`] is set, the physics itself otherwise. The platform
     /// default unless set.
@@ -253,6 +288,9 @@ impl<State: 'static> ItemStrip<State> {
 /// the snap offsets and the item the strip last rested on.
 pub struct ItemStripWidget {
     viewport: ViewportWidget,
+    link: Rc<StripLink>,
+    /// The cross bounds the last layout wrote into the link.
+    cross_bounds: Option<(f64, f64)>,
     geometry: Rc<RefCell<StripGeometry>>,
     snap: Option<ItemSnap>,
     offsets: SnapOffsets,
@@ -351,6 +389,49 @@ impl ItemStripWidget {
             .map(|(index, _)| index);
         self.rest_key = nearest.and_then(|index| self.geometry.borrow().keys.get(index).copied());
     }
+
+    /// Lay the viewport out at the strip's cross extent. A finite cross
+    /// constraint is filled (unless [`ItemStrip::hug_cross`] and loose); an
+    /// unbounded or hugged one gives the sliver `(lo, hi)` bounds to settle in.
+    /// The viewport runs at the last settled extent and, only when the sliver
+    /// settles elsewhere, once more at the new one — the sliver ignores the
+    /// cross extent it is handed, so that second pass is a fixed point.
+    fn layout_viewport(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let axis = self.link.config.get().axis;
+        let c_min = finite_extent(axis.cross_extent(bc.min()));
+        let c_max = non_negative(axis.cross_extent(bc.max()));
+        let bounds = if c_max.is_finite() && (c_min == c_max || !self.link.config.get().hug_cross) {
+            (c_max, c_max)
+        } else {
+            (c_min.min(c_max), c_max)
+        };
+        self.link.cross_bounds.set(bounds);
+        if self.cross_bounds != Some(bounds) {
+            // The bounds are not part of the sliver constraints: without this a
+            // clean sliver pod skips its layout when only they changed.
+            self.cross_bounds = Some(bounds);
+            self.viewport.mark_slivers_layout_dirty();
+        }
+        let (lo, hi) = bounds;
+        let guess = if lo == hi {
+            hi
+        } else {
+            self.geometry.borrow().cross_extent.clamp(lo, hi)
+        };
+        let at = |cross: f64| {
+            let (min, max) = (bc.min(), bc.max());
+            BoxConstraints::new(
+                axis.size(axis.main_extent(min), cross),
+                axis.size(axis.main_extent(max), cross),
+            )
+        };
+        let size = self.viewport.layout(ctx, &at(guess));
+        let settled = self.geometry.borrow().cross_extent;
+        if settled != guess {
+            return self.viewport.layout(ctx, &at(settled));
+        }
+        size
+    }
 }
 
 impl<State: 'static> View<State> for ItemStrip<State> {
@@ -362,6 +443,8 @@ impl<State: 'static> View<State> for ItemStrip<State> {
         let geometry = self.link.geometry.borrow_mut().take().unwrap_or_default();
         let mut widget = ItemStripWidget {
             viewport,
+            link: Rc::clone(&self.link),
+            cross_bounds: None,
             geometry,
             snap: self.config.snap,
             offsets: SnapOffsets::new(),
@@ -380,6 +463,7 @@ impl<State: 'static> View<State> for ItemStrip<State> {
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
         self.link.config.set(self.config);
+        element.link = Rc::clone(&self.link);
         let mut flags = self.inner.rebuild(&prev.inner, &mut element.viewport, ctx);
         if let Some(geometry) = self.link.geometry.borrow_mut().take() {
             element.geometry = geometry;
@@ -412,7 +496,7 @@ impl Widget for ItemStripWidget {
     /// unless a queued controller command is about to decide the position.
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         let pending = self.viewport.core().has_pending_commands();
-        let mut size = self.viewport.layout(ctx, bc);
+        let mut size = self.layout_viewport(ctx, bc);
         self.refresh_offsets();
         let signature = (
             self.geometry.borrow().generation,
@@ -424,7 +508,7 @@ impl Widget for ItemStripWidget {
             && let Some(target) = self.re_anchor_target()
         {
             self.viewport.apply_jump(target);
-            size = self.viewport.layout(ctx, bc);
+            size = self.layout_viewport(ctx, bc);
         }
         self.signature = Some(signature);
         self.observe_rest();
@@ -473,6 +557,8 @@ struct StripSliverWidget {
     children: Vec<ChildPod>,
     keys: Vec<ChildKey>,
     config: StripConfig,
+    /// Where the cross bounds are read from at layout.
+    link: Rc<StripLink>,
     geometry: Rc<RefCell<StripGeometry>>,
     /// The paint extent from the last layout — where item culling stops.
     paint_extent: f64,
@@ -494,6 +580,7 @@ impl<State: 'static> View<State> for StripSliverView<State> {
                 .collect(),
             keys: self.children.iter().map(|child| child.key).collect(),
             config: self.link.config.get(),
+            link: Rc::clone(&self.link),
             geometry,
             paint_extent: 0.0,
             clip: false,
@@ -507,6 +594,7 @@ impl<State: 'static> View<State> for StripSliverView<State> {
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
         *self.link.geometry.borrow_mut() = Some(Rc::clone(&element.geometry));
+        element.link = Rc::clone(&self.link);
         let mut flags = crate::authoring::rebuild_children(
             &prev.children,
             &self.children,
@@ -551,32 +639,73 @@ impl StripSliverWidget {
         (lead.max(0.0), trail.max(0.0))
     }
 
-    /// Lay every item out at its own extent and `cross` across, place it along
-    /// `axis` scrolled back by `scroll_offset`, and publish the geometry.
-    /// Returns the run's total main-axis extent, pads included.
+    /// Lay every item out at its own main extent and settle the strip's cross
+    /// extent `e` inside the link's `(lo, hi)` bounds: `hi` when they meet,
+    /// else the largest item's cross extent clamped into them. Reads nothing
+    /// of the incoming constraints across the axis, so a viewport pass at any
+    /// cross extent settles the same.
+    fn lay_cross(&mut self, ctx: &mut LayoutCtx, axis: ScrollAxis) -> f64 {
+        let (lo, hi) = self.link.cross_bounds.get();
+        let stretch = self.config.cross_alignment == CrossAxisAlignment::Stretch;
+        let tight = |e: f64| BoxConstraints::new(axis.size(0.0, e), axis.size(f64::INFINITY, e));
+        let loose = |e: f64| BoxConstraints::new(Size::ZERO, axis.size(f64::INFINITY, e));
+        if lo == hi {
+            let bc = if stretch { tight(hi) } else { loose(hi) };
+            for pod in &mut self.children {
+                pod.layout_child(ctx, &bc);
+            }
+            return hi;
+        }
+        let bc = loose(hi);
+        let largest = self
+            .children
+            .iter_mut()
+            .map(|pod| finite_extent(axis.cross_extent(pod.layout_child(ctx, &bc))))
+            .fold(0.0, f64::max);
+        let e = largest.clamp(lo, hi);
+        if stretch {
+            let bc = tight(e);
+            for pod in &mut self.children {
+                if finite_extent(axis.cross_extent(pod.size())) != e {
+                    pod.layout_child(ctx, &bc);
+                }
+            }
+        }
+        e
+    }
+
+    /// Lay every item out (see [`StripSliverWidget::lay_cross`]), place it
+    /// along `axis` scrolled back by `scroll_offset` and across per the cross
+    /// alignment, and publish the geometry. Returns the run's total main-axis
+    /// extent, pads included, and the cross extent.
     fn lay_items(
         &mut self,
         ctx: &mut LayoutCtx,
         axis: ScrollAxis,
         viewport: f64,
-        cross: f64,
         scroll_offset: f64,
-    ) -> f64 {
-        let bc = BoxConstraints::new(axis.size(0.0, cross), axis.size(f64::INFINITY, cross));
+    ) -> (f64, f64) {
+        let cross = self.lay_cross(ctx, axis);
         let extents: Vec<f64> = self
             .children
-            .iter_mut()
-            .map(|pod| finite_extent(axis.main_extent(pod.layout_child(ctx, &bc))))
+            .iter()
+            .map(|pod| finite_extent(axis.main_extent(pod.size())))
             .collect();
         let first = extents.first().copied().unwrap_or(0.0);
         let last = extents.last().copied().unwrap_or(0.0);
         let (lead, trail) = self.pads(viewport, first, last);
         let gap = self.config.gap;
+        let centre = self.config.cross_alignment == CrossAxisAlignment::Center;
         let mut starts = Vec::with_capacity(extents.len());
         let mut cursor = lead;
         for (pod, &extent) in self.children.iter_mut().zip(&extents) {
             starts.push(cursor);
-            pod.set_origin(axis_point(axis, cursor - scroll_offset, 0.0));
+            let across = if centre {
+                (cross - finite_extent(axis.cross_extent(pod.size()))) / 2.0
+            } else {
+                0.0
+            };
+            pod.set_origin(axis_point(axis, cursor - scroll_offset, across));
             cursor += extent + gap;
         }
         let gaps = gap * extents.len().saturating_sub(1) as f64;
@@ -588,7 +717,12 @@ impl StripSliverWidget {
             geometry.extents = extents;
             geometry.generation += 1;
         }
-        total
+        geometry.cross_extent = cross;
+        #[cfg(test)]
+        {
+            geometry.layouts += 1;
+        }
+        (total, cross)
     }
 }
 
@@ -598,12 +732,11 @@ impl Widget for StripSliverWidget {
         self.clip.then_some(frust_core::InspectDetail::Clip)
     }
 
-    /// Outside a viewport the run is laid out unscrolled.
+    /// Outside a viewport the run is laid out unscrolled, across as the link's
+    /// cross bounds settle it.
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         let axis = self.config.axis;
-        let max = bc.max();
-        let cross = finite_extent(axis.cross_extent(max));
-        let total = self.lay_items(ctx, axis, axis.main_extent(max), cross, 0.0);
+        let (total, cross) = self.lay_items(ctx, axis, axis.main_extent(bc.max()), 0.0);
         let size = bc.constrain(axis.size(total, cross));
         self.paint_extent = axis.main_extent(size);
         self.clip = total > self.paint_extent;
@@ -649,16 +782,12 @@ impl Widget for StripSliverWidget {
 }
 
 impl SliverWidget for StripSliverWidget {
+    /// The cross extent comes from the link's bounds, never from
+    /// `sc.cross_axis_extent`: the wrapper's settle pass relies on it.
     fn layout_sliver(&mut self, ctx: &mut LayoutCtx, sc: &SliverConstraints) -> SliverGeometry {
-        let cross = finite_extent(sc.cross_axis_extent);
         self.config.axis = sc.axis;
-        let total = self.lay_items(
-            ctx,
-            sc.axis,
-            sc.viewport_main_axis_extent,
-            cross,
-            sc.scroll_offset,
-        );
+        let (total, _) =
+            self.lay_items(ctx, sc.axis, sc.viewport_main_axis_extent, sc.scroll_offset);
         let geometry = box_geometry(total, sc);
         self.paint_extent = geometry.paint_extent;
         self.clip = geometry.has_visual_overflow;
@@ -688,7 +817,7 @@ mod tests {
 
     use frust_core::{FrameTime, PointerButton, PointerEvent, PointerPhase, RenderRoot};
 
-    use crate::test_support::{RecordingScene, leaf};
+    use crate::test_support::{Leaf, RecordingScene, leaf};
 
     const WIDTHS: [f64; 6] = [60.0, 140.0, 90.0, 200.0, 50.0, 120.0];
     const VIEWPORT: f64 = 300.0;
@@ -758,6 +887,7 @@ mod tests {
         logic: Box<dyn FnMut(&mut ()) -> V>,
         axis: ScrollAxis,
         viewport: f64,
+        cross: f64,
         t: f64,
     }
 
@@ -790,23 +920,47 @@ mod tests {
 
         /// Each item's `(viewport-space start, size)`, in strip order.
         fn pods(&self) -> Vec<(f64, Size)> {
-            let w = self.widget();
-            let axis = w.viewport.axis();
-            let mut out = Vec::new();
-            w.viewport.visit_children(&mut |sliver| {
-                let boxed = (sliver.widget() as &dyn Any)
-                    .downcast_ref::<Box<dyn Widget>>()
-                    .expect("AnyView-erased sliver");
-                let strip = (boxed.as_ref() as &dyn Any)
-                    .downcast_ref::<StripSliverWidget>()
-                    .expect("the strip sliver");
-                for pod in &strip.children {
-                    let at = along(axis, sliver.origin()) + along(axis, pod.origin());
-                    out.push((at, pod.size()));
-                }
-            });
-            out
+            let axis = self.widget().viewport.axis();
+            let items = strip_items(self.widget());
+            items
+                .into_iter()
+                .map(|(at, size)| (along(axis, at), size))
+                .collect()
         }
+    }
+
+    /// Each item's `(viewport-space origin, size)` in `strip`, in strip order.
+    fn strip_items(strip: &ItemStripWidget) -> Vec<(Point, Size)> {
+        let mut out = Vec::new();
+        strip.viewport.visit_children(&mut |sliver| {
+            let boxed = (sliver.widget() as &dyn Any)
+                .downcast_ref::<Box<dyn Widget>>()
+                .expect("AnyView-erased sliver");
+            let run = (boxed.as_ref() as &dyn Any)
+                .downcast_ref::<StripSliverWidget>()
+                .expect("the strip sliver");
+            for pod in &run.children {
+                out.push((sliver.origin() + pod.origin().to_vec2(), pod.size()));
+            }
+        });
+        out
+    }
+
+    /// Call `f` on every [`ItemStripWidget`] in `widget`'s subtree.
+    fn visit_strips(widget: &dyn Widget, f: &mut dyn FnMut(&ItemStripWidget)) {
+        let any = widget as &dyn Any;
+        if let Some(strip) = any.downcast_ref::<ItemStripWidget>() {
+            f(strip);
+        } else if let Some(boxed) = any.downcast_ref::<Box<dyn Widget>>() {
+            visit_strips(boxed.as_ref(), f);
+        } else {
+            widget.visit_children(&mut |pod| visit_strips(pod.widget(), f));
+        }
+    }
+
+    /// Whether `FRUST_LAYOUT_AUDIT` asks every rig to run the layout audit.
+    fn audit_from_env() -> bool {
+        std::env::var_os("FRUST_LAYOUT_AUDIT").is_some_and(|value| value != "0")
     }
 
     impl<V: View<()>> Rig<V> {
@@ -815,15 +969,28 @@ mod tests {
             axis: ScrollAxis,
             theme: Option<frust_theme::Theme>,
         ) -> Self {
+            Self::sized(logic, axis, theme, Size::new(VIEWPORT, CROSS))
+        }
+
+        /// A rig whose window is `window.width` along `axis` and
+        /// `window.height` across it.
+        fn sized(
+            logic: Box<dyn FnMut(&mut ()) -> V>,
+            axis: ScrollAxis,
+            theme: Option<frust_theme::Theme>,
+            window: Size,
+        ) -> Self {
             let mut root = RenderRoot::new();
             if let Some(theme) = theme {
                 root.set_theme(Box::new(theme));
             }
+            root.set_layout_audit(audit_from_env());
             let mut rig = Self {
                 root,
                 logic,
                 axis,
-                viewport: VIEWPORT,
+                viewport: window.width,
+                cross: window.height,
                 t: 0.0,
             };
             rig.frame(0.0);
@@ -833,8 +1000,45 @@ mod tests {
         fn frame(&mut self, dt_ms: f64) {
             self.t += dt_ms;
             self.root.rebuild(&mut self.logic, &mut ());
-            self.root.layout(self.axis.size(self.viewport, CROSS));
+            self.root.layout(self.axis.size(self.viewport, self.cross));
+            assert_eq!(self.root.layout_audit_mismatches(), 0, "layout audit");
             self.root.paint(&mut RecordingScene::default(), ft(self.t));
+        }
+
+        /// `f` applied to the first strip in the tree.
+        fn with_strip<R>(&self, f: impl FnOnce(&ItemStripWidget) -> R) -> R {
+            let id = self.root.root_id().expect("root built");
+            let root = self.root.tree().pod(id).expect("root pod").widget();
+            let (mut f, mut out) = (Some(f), None);
+            visit_strips(root, &mut |strip| {
+                if let Some(f) = f.take() {
+                    out = Some(f(strip));
+                }
+            });
+            out.expect("a strip in the tree")
+        }
+
+        /// The first strip's items, as [`strip_items`] reports them.
+        fn items(&self) -> Vec<(Point, Size)> {
+            self.with_strip(strip_items)
+        }
+
+        /// The window-space bounds of every node whose type name contains
+        /// `needle`, in tree order.
+        fn bounds(&self, needle: &str) -> Vec<kurbo::Rect> {
+            let nodes = self.root.inspect();
+            let found = nodes.iter().filter(|n| n.type_name.contains(needle));
+            found.map(|n| n.bounds).collect()
+        }
+
+        /// The first strip's size.
+        fn strip_size(&self) -> Size {
+            self.bounds("ItemStripWidget")[0].size()
+        }
+
+        /// How many times the first strip's sliver laid its items out.
+        fn sliver_layouts(&self) -> usize {
+            self.with_strip(|strip| strip.geometry.borrow().layouts)
         }
 
         fn settle(&mut self) {
@@ -1226,5 +1430,432 @@ mod tests {
         assert_eq!(*builds.borrow(), [0, 1, 2, 9], "only the new item is built");
         assert_eq!(rig.widget().item_span(key(9)), Some((0.0, 50.0)));
         assert_eq!(rig.widget().item_span(key(2)), Some((150.0, 50.0)));
+    }
+
+    // --- Cross-axis sizing ----------------------------------------------------
+
+    /// Leaves 40 px along a horizontal strip at `heights`, keyed by index.
+    fn tall(heights: &[f64]) -> Vec<(usize, Leaf)> {
+        let leaves = heights.iter().enumerate();
+        leaves.map(|(i, &h)| (i, leaf(40.0, h))).collect()
+    }
+
+    /// A rig over a horizontal root in a `width` x `height` window.
+    fn window<V: View<()>>(
+        width: f64,
+        height: f64,
+        logic: impl FnMut(&mut ()) -> V + 'static,
+    ) -> Rig<V> {
+        let window = Size::new(width, height);
+        Rig::sized(Box::new(logic), ScrollAxis::Horizontal, None, window)
+    }
+
+    /// Each item's size, in strip order.
+    fn sizes<V: View<()>>(rig: &Rig<V>) -> Vec<Size> {
+        rig.items().into_iter().map(|(_, size)| size).collect()
+    }
+
+    /// Lays its child out under its own constraints, whatever it is given.
+    struct Bounded<V> {
+        min: Size,
+        max: Size,
+        child: V,
+    }
+
+    struct BoundedWidget {
+        bc: BoxConstraints,
+        child: ChildPod,
+    }
+
+    impl<V: View<()>> View<()> for Bounded<V> {
+        type Element = BoundedWidget;
+
+        fn build(&self, ctx: &mut BuildCtx<'_>) -> BoundedWidget {
+            BoundedWidget {
+                bc: BoxConstraints::new(self.min, self.max),
+                child: crate::authoring::build_child(&self.child, ctx),
+            }
+        }
+
+        fn rebuild(
+            &self,
+            prev: &Self,
+            el: &mut BoundedWidget,
+            ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            let mut flags =
+                crate::authoring::rebuild_child(&prev.child, &self.child, &mut el.child, ctx);
+            let bc = BoxConstraints::new(self.min, self.max);
+            if el.bc != bc {
+                el.bc = bc;
+                flags |= ChangeFlags::LAYOUT;
+            }
+            flags
+        }
+
+        fn teardown(&self, el: &mut BoundedWidget, ctx: &mut BuildCtx<'_>) {
+            crate::authoring::teardown_child(&self.child, &mut el.child, ctx);
+        }
+    }
+
+    impl Widget for BoundedWidget {
+        fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            self.child.set_origin(Point::ZERO);
+            bc.constrain(self.child.layout_child(ctx, &self.bc))
+        }
+
+        fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+            self.child.paint_child(ctx, scene);
+        }
+
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            crate::authoring::route_event_single(&mut self.child, ctx, event)
+        }
+
+        crate::authoring::visit_children!(child);
+    }
+
+    /// Text-like: as wide as allowed up to 400 px, as tall as `area` needs.
+    struct Wrapping {
+        area: f64,
+    }
+
+    struct WrappingWidget {
+        area: f64,
+    }
+
+    impl View<()> for Wrapping {
+        type Element = WrappingWidget;
+
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> WrappingWidget {
+            WrappingWidget { area: self.area }
+        }
+
+        fn rebuild(&self, _: &Self, _: &mut WrappingWidget, _: &mut BuildCtx<'_>) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+
+    impl Widget for WrappingWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            let width = bc.max().width.min(400.0);
+            bc.constrain(Size::new(width, self.area / width))
+        }
+
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    }
+
+    /// A fixed-size leaf counting the pointer downs it receives.
+    struct Tapper {
+        size: Size,
+        downs: Rc<Cell<u32>>,
+    }
+
+    struct TapperWidget {
+        size: Size,
+        downs: Rc<Cell<u32>>,
+    }
+
+    impl View<()> for Tapper {
+        type Element = TapperWidget;
+
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> TapperWidget {
+            let downs = Rc::clone(&self.downs);
+            TapperWidget {
+                size: self.size,
+                downs,
+            }
+        }
+
+        fn rebuild(&self, _: &Self, _: &mut TapperWidget, _: &mut BuildCtx<'_>) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+
+    impl Widget for TapperWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(self.size)
+        }
+
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+
+        fn event(&mut self, _ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            match event {
+                InputEvent::Pointer(p) if matches!(p.phase, PointerPhase::Down) => {
+                    self.downs.set(self.downs.get() + 1);
+                    EventResult::Handled
+                }
+                _ => EventResult::Ignored,
+            }
+        }
+    }
+
+    #[test]
+    fn loose_cross_fills_by_default() {
+        let rig = window(300.0, 200.0, |_: &mut ()| item_strip(tall(&[30.0, 50.0])));
+        assert_eq!(rig.strip_size(), Size::new(300.0, 200.0));
+        assert_eq!(sizes(&rig), [Size::new(40.0, 200.0); 2]);
+    }
+
+    #[test]
+    fn hug_cross_true_hugs_under_loose_cross() {
+        let rig = window(300.0, 200.0, |_: &mut ()| {
+            item_strip(tall(&[30.0, 50.0])).hug_cross(true)
+        });
+        assert_eq!(rig.strip_size(), Size::new(300.0, 50.0));
+        assert_eq!(rig.with_strip(|s| s.geometry.borrow().cross_extent), 50.0);
+    }
+
+    #[test]
+    fn hug_is_capped_at_loose_max() {
+        let rig = window(300.0, 200.0, |_: &mut ()| {
+            item_strip(tall(&[30.0, 250.0])).hug_cross(true)
+        });
+        assert_eq!(rig.strip_size(), Size::new(300.0, 200.0));
+        assert_eq!(sizes(&rig), [Size::new(40.0, 200.0); 2]);
+    }
+
+    #[test]
+    fn hug_respects_min_cross() {
+        let rig = window(300.0, 200.0, |_: &mut ()| Bounded {
+            min: Size::new(0.0, 80.0),
+            max: Size::new(300.0, 200.0),
+            child: item_strip(tall(&[30.0, 50.0])).hug_cross(true),
+        });
+        assert_eq!(rig.strip_size(), Size::new(300.0, 80.0));
+        assert_eq!(sizes(&rig), [Size::new(40.0, 80.0); 2]);
+    }
+
+    #[test]
+    fn empty_strip_hugs_to_zero() {
+        let rig = window(300.0, 600.0, |_: &mut ()| {
+            crate::Column((
+                item_strip(Vec::<(usize, Leaf)>::new()),
+                crate::SizedBox(Some(100.0), Some(20.0)),
+            ))
+        });
+        assert_eq!(rig.strip_size(), Size::new(300.0, 0.0));
+        assert_eq!(rig.with_strip(|s| s.max_offset()), 0.0);
+        assert_eq!(rig.bounds("SizedBoxWidget")[0].y0, 0.0);
+        let hugged = window(300.0, 200.0, |_: &mut ()| {
+            item_strip(Vec::<(usize, Leaf)>::new()).hug_cross(true)
+        });
+        assert_eq!(hugged.strip_size(), Size::new(300.0, 0.0));
+    }
+
+    #[test]
+    fn stretch_under_hug_tightens_shorter_children() {
+        let rig = window(300.0, 200.0, |_: &mut ()| {
+            item_strip(tall(&[30.0, 50.0, 20.0])).hug_cross(true)
+        });
+        assert_eq!(rig.strip_size().height, 50.0);
+        assert_eq!(sizes(&rig), [Size::new(40.0, 50.0); 3]);
+    }
+
+    #[test]
+    fn start_and_center_place_shorter_children() {
+        let placed = |hug: bool, alignment: CrossAxisAlignment| {
+            let rig = window(300.0, 200.0, move |_: &mut ()| {
+                item_strip(tall(&[30.0, 50.0]))
+                    .hug_cross(hug)
+                    .cross_alignment(alignment)
+            });
+            let items = rig.items();
+            let placed: Vec<(f64, f64)> = items.iter().map(|(at, s)| (at.y, s.height)).collect();
+            (rig.strip_size().height, placed)
+        };
+        use CrossAxisAlignment::{Center, Start};
+        assert_eq!(placed(true, Start), (50.0, vec![(0.0, 30.0), (0.0, 50.0)]));
+        assert_eq!(
+            placed(true, Center),
+            (50.0, vec![(10.0, 30.0), (0.0, 50.0)])
+        );
+        assert_eq!(
+            placed(false, Start),
+            (200.0, vec![(0.0, 30.0), (0.0, 50.0)])
+        );
+        assert_eq!(
+            placed(false, Center),
+            (200.0, vec![(85.0, 30.0), (75.0, 50.0)])
+        );
+    }
+
+    #[test]
+    fn a_cross_alignment_rebuild_relays_the_items() {
+        let alignment = Rc::new(Cell::new(CrossAxisAlignment::Start));
+        let a = Rc::clone(&alignment);
+        let mut rig = window(300.0, 200.0, move |_: &mut ()| {
+            item_strip(tall(&[30.0, 50.0]))
+                .hug_cross(true)
+                .cross_alignment(a.get())
+        });
+        assert_eq!(rig.items()[0].0.y, 0.0);
+        alignment.set(CrossAxisAlignment::Center);
+        rig.frame(16.0);
+        assert_eq!(rig.items()[0].0.y, 10.0);
+    }
+
+    /// A hugging strip over `heights` above a 20 px sibling, in a column.
+    fn strip_over_sibling(
+        heights: &Rc<RefCell<Vec<f64>>>,
+        controller: &ScrollController,
+    ) -> Rig<impl View<()>> {
+        let (heights, controller) = (Rc::clone(heights), controller.clone());
+        window(300.0, 600.0, move |_: &mut ()| {
+            let items: Vec<_> = heights
+                .borrow()
+                .iter()
+                .enumerate()
+                .map(|(i, &h)| (i, leaf(WIDTHS[i], h)))
+                .collect();
+            crate::Column((
+                item_strip(items).controller(controller.clone()),
+                crate::SizedBox(Some(100.0), Some(20.0)),
+            ))
+        })
+    }
+
+    #[test]
+    fn child_shrink_on_rebuild_shrinks_strip() {
+        let heights = Rc::new(RefCell::new(vec![30.0, 70.0]));
+        let mut rig = strip_over_sibling(&heights, &ScrollController::new());
+        assert_eq!(rig.strip_size(), Size::new(300.0, 70.0));
+        assert_eq!(rig.bounds("SizedBoxWidget")[0].y0, 70.0);
+        heights.borrow_mut()[1] = 40.0;
+        rig.frame(16.0);
+        assert_eq!(rig.strip_size(), Size::new(300.0, 40.0));
+        assert_eq!(rig.bounds("SizedBoxWidget")[0].y0, 40.0);
+        assert_eq!(sizes(&rig), [Size::new(60.0, 40.0), Size::new(140.0, 40.0)]);
+    }
+
+    #[test]
+    fn a_settle_pass_publishes_to_listeners_once() {
+        let heights = Rc::new(RefCell::new(WIDTHS.iter().map(|_| 30.0).collect()));
+        let controller = ScrollController::new();
+        let mut rig = strip_over_sibling(&heights, &controller);
+        let published = Rc::new(Cell::new(0u32));
+        let count = Rc::clone(&published);
+        let _subscription = controller.on_change(move |_| count.set(count.get() + 1));
+        let before = rig.sliver_layouts();
+        heights.borrow_mut()[2] = 60.0;
+        controller.jump_to(50.0);
+        rig.frame(16.0);
+        assert!(rig.sliver_layouts() - before >= 2, "a settle frame");
+        assert_eq!(rig.strip_size().height, 60.0);
+        assert_eq!(controller.offset(), 50.0);
+        assert_eq!(
+            published.get(),
+            1,
+            "the settle pass republishes nothing new"
+        );
+    }
+
+    #[test]
+    fn hug_change_keeps_scroll_offset() {
+        let hug = Rc::new(Cell::new(false));
+        let controller = ScrollController::new();
+        let (h, c) = (Rc::clone(&hug), controller.clone());
+        let mut rig = window(300.0, 200.0, move |_: &mut ()| {
+            let items = WIDTHS.iter().enumerate().map(|(i, &w)| (i, leaf(w, 30.0)));
+            item_strip(items.collect::<Vec<_>>())
+                .gap(10.0)
+                .hug_cross(h.get())
+                .controller(c.clone())
+        });
+        controller.jump_to(100.0);
+        rig.frame(16.0);
+        assert_eq!(rig.root_offset(), 100.0);
+        for (hugging, height) in [(true, 30.0), (false, 200.0)] {
+            hug.set(hugging);
+            rig.frame(16.0);
+            assert_eq!(rig.strip_size().height, height);
+            assert_eq!(rig.root_offset(), 100.0, "hug {hugging}");
+        }
+    }
+
+    #[test]
+    fn bounds_change_remeasures_with_same_guess() {
+        let max_width = Rc::new(Cell::new(200.0));
+        let m = Rc::clone(&max_width);
+        let mut rig = Rig::sized(
+            Box::new(move |_: &mut ()| Bounded {
+                min: Size::ZERO,
+                max: Size::new(m.get(), 600.0),
+                child: item_strip([
+                    (0usize, Wrapping { area: 6000.0 }),
+                    (1, Wrapping { area: 3000.0 }),
+                ])
+                .axis(ScrollAxis::Vertical)
+                .hug_cross(true),
+            }),
+            ScrollAxis::Vertical,
+            None,
+            Size::new(600.0, 400.0),
+        );
+        assert_eq!(rig.strip_size(), Size::new(200.0, 600.0));
+        let spans = |rig: &Rig<Bounded<ItemStrip<()>>>| {
+            rig.with_strip(|s| [s.item_span(key(0)), s.item_span(key(1))])
+        };
+        assert_eq!(spans(&rig), [Some((0.0, 30.0)), Some((30.0, 15.0))]);
+        // The last settled width, 200, is still inside the new bounds, so the
+        // first viewport pass runs at an unchanged cross extent.
+        max_width.set(300.0);
+        rig.frame(16.0);
+        assert_eq!(rig.strip_size(), Size::new(300.0, 600.0));
+        assert_eq!(spans(&rig), [Some((0.0, 20.0)), Some((20.0, 10.0))]);
+    }
+
+    #[test]
+    fn steady_state_lays_viewport_out_once() {
+        let heights = Rc::new(RefCell::new(vec![30.0, 50.0]));
+        let mut rig = strip_over_sibling(&heights, &ScrollController::new());
+        rig.frame(16.0);
+        let before = rig.sliver_layouts();
+        rig.frame(16.0);
+        assert!(
+            rig.sliver_layouts() - before <= 1,
+            "skipped (or audited once)"
+        );
+        rig.root.set_layout_skip(false);
+        let before = rig.sliver_layouts();
+        rig.frame(16.0);
+        assert_eq!(
+            rig.sliver_layouts() - before,
+            1,
+            "one viewport pass, forced"
+        );
+        assert_eq!(rig.strip_size(), Size::new(300.0, 50.0));
+    }
+
+    #[test]
+    fn hit_test_covers_hugged_extent() {
+        let downs = [Rc::new(Cell::new(0u32)), Rc::new(Cell::new(0u32))];
+        let d = downs.clone();
+        let mut rig = window(300.0, 600.0, move |_: &mut ()| {
+            let tapper = |i: usize| Tapper {
+                size: Size::new(40.0, 40.0),
+                downs: Rc::clone(&d[i]),
+            };
+            crate::Column((
+                item_strip([(0usize, tapper(0)), (1, tapper(1))]),
+                crate::SizedBox(Some(100.0), Some(20.0)),
+            ))
+        });
+        assert_eq!(rig.strip_size(), Size::new(300.0, 40.0));
+        let mut tap = |at: Point| {
+            for phase in [PointerPhase::Down, PointerPhase::Up] {
+                let event = PointerEvent {
+                    phase,
+                    position: at,
+                    button: PointerButton::Primary,
+                };
+                rig.root.event(&mut (), &InputEvent::Pointer(event));
+            }
+            rig.frame(16.0);
+        };
+        tap(Point::new(20.0, 35.0));
+        tap(Point::new(60.0, 5.0));
+        tap(Point::new(20.0, 45.0));
+        assert_eq!(downs.each_ref().map(|d| d.get()), [1, 1]);
     }
 }

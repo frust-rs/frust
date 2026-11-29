@@ -436,6 +436,15 @@ impl ViewportWidget {
         self.item_resolver = resolver;
     }
 
+    /// Mark every child's pod layout-dirty, so the next layout lays each out
+    /// again even under unchanged constraints — for a composing widget whose
+    /// children read layout inputs the [`SliverConstraints`] do not carry.
+    pub(crate) fn mark_slivers_layout_dirty(&mut self) {
+        for pod in &mut self.children {
+            pod.mark_layout_dirty();
+        }
+    }
+
     /// The position children are laid out at: the live position under
     /// [`OverscrollEffect::Translate`], the in-range one under the other two
     /// effects (which paint the pull differently or not at all). Never NaN.
