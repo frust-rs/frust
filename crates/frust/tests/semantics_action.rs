@@ -156,10 +156,13 @@ fn set_value_carries_its_number_through_perform_action_with() {
 /// floated pod's nodes itself, since the root walks no floated pod for semantics.
 struct ModalSurface<S: 'static> {
     content: AnyView<S>,
+    /// Whether the owner forwards its overlay events; `false` registers the surface but drops them.
+    delivers: bool,
 }
 
 struct ModalSurfaceWidget<S: 'static> {
     slot: OverlaySlot<S>,
+    delivers: bool,
 }
 
 impl<S: 'static> View<S> for ModalSurface<S> {
@@ -168,7 +171,10 @@ impl<S: 'static> View<S> for ModalSurface<S> {
         let mut slot = OverlaySlot::new();
         slot.set_keys(OverlayKeys::Modal);
         slot.rebuild(None, Some(&self.content), ctx);
-        ModalSurfaceWidget { slot }
+        ModalSurfaceWidget {
+            slot,
+            delivers: self.delivers,
+        }
     }
     fn rebuild(
         &self,
@@ -191,6 +197,9 @@ impl<S: 'static> Widget for ModalSurfaceWidget<S> {
         self.slot.paint(ctx, size);
     }
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if !self.delivers && matches!(event, InputEvent::Overlay(_)) {
+            return EventResult::Ignored;
+        }
         self.slot
             .event_ambient(ctx, event)
             .unwrap_or(EventResult::Ignored)
@@ -207,6 +216,7 @@ impl<S: 'static> Widget for ModalSurfaceWidget<S> {
 fn modal(label: &'static str, level: &Level) -> ModalSurface<Level> {
     ModalSurface {
         content: any(labelled_dial(label, level)),
+        delivers: true,
     }
 }
 
@@ -266,6 +276,33 @@ fn routed_action_is_refused_for_an_overlay_below_the_topmost_modal() {
     let outcome = tester.perform_action(&upper, Action::Increment);
     assert!(outcome.handled, "{outcome:?}");
     assert_eq!(tester.state().answered, vec!["Upper"]);
+}
+
+#[test]
+fn routed_action_is_refused_when_no_owner_delivers_it() {
+    let mut tester = Tester::new(
+        Level::default(),
+        |level: &mut Level| {
+            column()
+                .child(labelled_dial("Volume", level))
+                .child(ModalSurface {
+                    content: any(labelled_dial("Unreached", level)),
+                    delivers: false,
+                })
+        },
+        SIZE,
+    );
+    let inside = find::label(Role::Slider, "Unreached");
+    let outcome = tester.perform_action(&inside, Action::Increment);
+    assert!(
+        !outcome.handled,
+        "an action no owner forwards stays refused: {outcome:?}"
+    );
+    assert_eq!(tester.state().value, 0.0);
+    assert!(
+        tester.state().routed.is_empty(),
+        "no dial saw the action, inside the surface or under it"
+    );
 }
 
 /// Every Increment a page slider answered: the page value it wrote and the context it saw.
@@ -357,6 +394,7 @@ impl Component for Page {
     fn build(&self, state: &mut PageState) -> impl View<PageState> {
         ModalSurface {
             content: any(PageDial { value: state.value }),
+            delivers: true,
         }
     }
 }
