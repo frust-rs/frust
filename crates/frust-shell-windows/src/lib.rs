@@ -9,14 +9,14 @@
 //! |--------|---------------------|
 //! | `app_id` | The process AppUserModelID (taskbar grouping, notification attribution), set before the first window exists |
 //! | `window_icon` | Both `ICON_SMALL` (titlebar/alt-tab) and `ICON_BIG` (taskbar), attached at window-attribute time |
-//! | `menu_spec` | A native `HMENU` menu bar on the window's own handle, with `TranslateAcceleratorW` accelerators and activations queued by muda's event handler, each carrying its own redraw into `frust_reactive::push_menu_event` |
+//! | `menu_spec` | A native `HMENU` menu bar on the window's own handle, with `TranslateAcceleratorW` accelerators for the chords `ACCEL` expresses on every layout, and activations queued by muda's event handler — each tagged click or accelerator and carrying its own redraw — for the core to take one per frame |
 //! | (resolved theme) | The titlebar's light/dark appearance, via winit's native `Window::set_theme` |
 //!
 //! # Module shape
 //!
-//! - `menu` — the platform-free `MenuSpec` → menu plan mapping and the
-//!   activation queue behind it, plus the muda menu built from the plan and the
-//!   one-activation-per-frame pump that empties the queue.
+//! - `menu` — the platform-free `MenuSpec` → menu plan mapping, the
+//!   native-accelerator policy and the activation queue behind it, plus the
+//!   muda menu built from the plan.
 //! - `theme` — the titlebar's wanted-brightness latch (round 1: re-applies on
 //!   every core-signaled brightness change, not just the first — see that
 //!   module's docs for why, and for the residual gap it does not close).
@@ -41,8 +41,8 @@
 
 use std::sync::{Arc, Once};
 
-use frust_shell_desktop::config::{Decorations, DesktopConfig, IconData};
-use frust_shell_desktop::extensions::{DesktopEventLoopBuilder, DesktopExtensions};
+use frust_shell_desktop::config::{Chord, Decorations, DesktopConfig, IconData};
+use frust_shell_desktop::extensions::{DesktopEventLoopBuilder, DesktopExtensions, MenuActivation};
 use frust_theme::Brightness;
 use winit::window::{Window, WindowAttributes};
 
@@ -221,16 +221,24 @@ impl DesktopExtensions for WindowsExtensions {
         self.sync_titlebar_theme();
     }
 
-    /// Hands one queued menu activation to `frust_reactive::push_menu_event`,
-    /// so it is visible to *this* frame's rebuild (the signal-poll seam idiom —
-    /// see the hook's own docs).
+    /// Whether `chord` is a native accelerator of the installed menu — the
+    /// `TranslateAcceleratorW` hook then consumes its key before winit sees
+    /// it. False with no menu installed or no table published to the hook,
+    /// and for every chord the `menu` policy left on the core's key path.
+    fn native_accelerator(&self, chord: &Chord) -> bool {
+        self.accelerators.is_published()
+            && self.menu.as_ref().is_some_and(|menu| menu.installs(chord))
+    }
+
+    /// Hands the core the oldest queued menu activation, tagged click or
+    /// accelerator.
     ///
-    /// One per frame, not the whole queue: the reactive menu source is a
-    /// single-slot signal this frame reads once, so a batch would coalesce to
-    /// its last event. The queue's remainder rides further frames the bridge
-    /// requests for itself (see the `menu` module).
-    fn pump(&mut self) {
-        menu::pump_menu_events();
+    /// One per frame, not the whole queue: the core's menu signal is a single
+    /// slot this frame reads once, so a batch would coalesce to its last
+    /// event. The queue's remainder rides further frames the bridge requests
+    /// for itself (see the `menu` module).
+    fn take_menu_activation(&mut self) -> Option<MenuActivation> {
+        menu::bridge().take_next()
     }
 
     /// Themes the titlebar to match the app's resolved brightness.
@@ -348,11 +356,35 @@ mod tests {
     }
 
     #[test]
-    fn pumping_without_a_menu_is_harmless() {
-        // The frame loop calls `pump` unconditionally, including on the path
-        // where no menu was configured or installation was refused.
+    fn taking_without_a_menu_is_harmless() {
+        // The frame loop asks unconditionally, including on the path where no
+        // menu was configured or installation was refused.
         let mut extensions = WindowsExtensions::new(&DesktopConfig::new());
         extensions.pump();
-        extensions.pump();
+        assert_eq!(extensions.take_menu_activation(), None);
+        assert_eq!(extensions.take_menu_activation(), None);
+    }
+
+    #[test]
+    fn native_accelerator_is_false_with_no_installed_menu() {
+        // A configured menu with native-policy chords, but never installed
+        // (no window, or off Windows): nothing consumes the key, so the core
+        // must keep every chord on its own key path.
+        let config = DesktopConfig::new().with_menu_spec(
+            MenuSpec::new().with_item(MenuItemSpec::submenu(
+                "File",
+                MenuSpec::new()
+                    .with_item(MenuItemSpec::item("file.save", "Save").with_shortcut("Ctrl+S"))
+                    .with_item(MenuItemSpec::item("file.help", "Help").with_shortcut("F1")),
+            )),
+        );
+        let extensions = WindowsExtensions::new(&config);
+        for spec in ["Ctrl+S", "F1", "Ctrl+=", "Super+S"] {
+            let chord = Chord::parse(spec).unwrap();
+            assert!(!extensions.native_accelerator(&chord), "{spec}");
+        }
+        // Even with a table published, no installed menu means no chord.
+        extensions.accelerators.set(0x1234);
+        assert!(!extensions.native_accelerator(&Chord::parse("Ctrl+S").unwrap()));
     }
 }
