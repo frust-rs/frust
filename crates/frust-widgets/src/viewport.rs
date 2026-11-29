@@ -279,7 +279,8 @@ impl<State: 'static> CustomScrollView<State> {
 
     /// Attach a [`ScrollController`] — the same build/rebuild contract as
     /// [`ScrollView::controller`](crate::ScrollView::controller). Item commands
-    /// ([`ScrollController::scroll_to_item`]) are list-only and ignored here.
+    /// ([`ScrollController::scroll_to_item`]) are list-only: this surface
+    /// resolves no keys, so it ignores each with a debug-build log.
     pub fn controller(mut self, controller: ScrollController) -> Self {
         self.controller = Some(controller);
         self
