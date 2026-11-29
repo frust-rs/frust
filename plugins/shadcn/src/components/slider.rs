@@ -183,6 +183,7 @@ impl<State: 'static> View<State> for SliderView<State> {
     fn build(&self, _ctx: &mut BuildCtx<'_>) -> SliderWidget {
         SliderWidget {
             values: self.values.clone(),
+            reported: self.values.clone(),
             min: self.min,
             max: self.max,
             step: self.step,
@@ -204,6 +205,8 @@ impl<State: 'static> View<State> for SliderView<State> {
     ) -> ChangeFlags {
         element.on_value_change = erase_callback_arg(&self.on_value_change);
         let mut flags = ChangeFlags::NONE;
+        // Reset even when the app kept the old values, so a refused step never moves the baseline.
+        element.reported.clone_from(&self.values);
         if prev.values != self.values {
             // The app is the source of truth: adopt the confirmed values (this is
             // what actually moves a thumb during a drag).
@@ -240,6 +243,9 @@ pub struct SliderWidget {
     /// The app-confirmed values, one per thumb (source of truth; adopted on
     /// `rebuild`).
     values: Vec<f64>,
+    /// The last list this widget reported since the view last supplied `values`: the baseline an
+    /// accessibility step starts from, so steps a shell drains before a rebuild all count.
+    reported: Vec<f64>,
     min: f64,
     max: f64,
     step: f64,
@@ -335,7 +341,12 @@ impl SliderWidget {
     /// The value list with thumb `index` moved to `value`, clamped between its
     /// neighbours so thumbs cannot cross.
     fn with_thumb(&self, index: usize, value: f64) -> Vec<f64> {
-        let mut next = self.values.clone();
+        self.with_thumb_in(&self.values, index, value)
+    }
+
+    /// [`with_thumb`](Self::with_thumb) over `base` rather than the confirmed list.
+    fn with_thumb_in(&self, base: &[f64], index: usize, value: f64) -> Vec<f64> {
+        let mut next = base.to_vec();
         if index >= next.len() {
             return next;
         }
@@ -357,6 +368,17 @@ impl SliderWidget {
         if next == self.values {
             return false;
         }
+        self.reported.clone_from(&next);
+        (self.on_value_change)(ctx, next);
+        true
+    }
+
+    /// Report `next` for an accessibility action unless it equals the last reported list.
+    fn report_accessible(&mut self, ctx: &mut EventCtx, next: Vec<f64>) -> bool {
+        if next == self.reported {
+            return false;
+        }
+        self.reported.clone_from(&next);
         (self.on_value_change)(ctx, next);
         true
     }
@@ -378,6 +400,18 @@ impl SliderWidget {
         let value = self.quantize(current + increment * steps);
         let next = self.with_thumb(index, value);
         self.report(ctx, next)
+    }
+
+    /// Step thumb `index` by `steps` steps from the last reported list (an accessibility
+    /// Increment or Decrement) and report it.
+    fn nudge_reported(&mut self, ctx: &mut EventCtx, index: usize, steps: f64) -> bool {
+        let Some(current) = self.reported.get(index).copied() else {
+            return false;
+        };
+        let increment = if self.step > 0.0 { self.step } else { 1.0 };
+        let value = self.quantize(current + increment * steps);
+        let next = self.with_thumb_in(&self.reported, index, value);
+        self.report_accessible(ctx, next)
     }
 
     /// The thumb a semantics `slot` names, mirroring the push order in
@@ -544,15 +578,15 @@ impl Widget for SliderWidget {
                     } else {
                         -1.0
                     };
-                    self.nudge(ctx, steps);
+                    self.nudge_reported(ctx, index, steps);
                 }
                 Action::SetValue => {
                     let Some(number) = action.numeric_value() else {
                         return EventResult::Ignored;
                     };
                     let value = self.quantize(number);
-                    let next = self.with_thumb(index, value);
-                    self.report(ctx, next);
+                    let next = self.with_thumb_in(&self.reported, index, value);
+                    self.report_accessible(ctx, next);
                 }
                 _ => return EventResult::Ignored,
             }
@@ -1420,7 +1454,31 @@ mod tests {
         act(&mut h, nodes[1], Action::Decrement, None);
         assert_eq!(h.state.last, Some(vec![20.0, 70.0]));
         act(&mut h, nodes[0], Action::Increment, None);
-        assert_eq!(h.state.last, Some(vec![30.0, 80.0]));
+        assert_eq!(
+            h.state.last,
+            Some(vec![30.0, 70.0]),
+            "no rebuild ran, so the step builds on the list it last reported"
+        );
+    }
+
+    #[test]
+    fn two_steps_before_a_rebuild_both_count() {
+        let mut h = harness_with(|| view(vec![50.0]).step(5.0));
+        let node = slider_nodes(&h)[0];
+        act(&mut h, node, Action::Increment, None);
+        assert_eq!(h.state.last, Some(vec![55.0]));
+        act(&mut h, node, Action::Increment, None);
+        assert_eq!(h.state.last, Some(vec![60.0]), "the second step counts too");
+        assert_eq!(h.state.count, 2);
+
+        // The view kept 50 (this harness ignores reports): a rebuild resets the baseline.
+        h.root.rebuild(
+            &mut |_s: &mut Values| view(vec![50.0]).step(5.0),
+            &mut h.state,
+        );
+        h.root.layout(Size::new(WIDTH, 100.0));
+        act(&mut h, node, Action::Increment, None);
+        assert_eq!(h.state.last, Some(vec![55.0]));
     }
 
     #[test]

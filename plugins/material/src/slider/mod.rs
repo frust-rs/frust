@@ -841,6 +841,10 @@ pub struct SliderWidget {
     /// The last value reported this drag — what a change deduplicates against
     /// until `rebuild` confirms one (see the [module docs](self)).
     last_reported: Option<f64>,
+    /// The last value reported since the view last supplied `value`: what an accessibility
+    /// step starts from. Unlike [`Self::last_reported`], every rebuild clears it, so a step
+    /// never builds on a value the app refused.
+    step_baseline: Option<f64>,
     /// `0.0` resting → `1.0` pressed, over 100ms of ease-out: the handle's
     /// width compression (`m3e_slider_thumb.dart:76-85`).
     press_anim: AnimationController,
@@ -890,6 +894,7 @@ impl<State: 'static> View<State> for SliderView<State> {
             drag: Drag::default(),
             interaction: InteractionState::new(),
             last_reported: None,
+            step_baseline: None,
             press_anim: AnimationController::new(PRESS_MORPH_DURATION).with_curve(Curve::EaseOut),
             press_target: false,
             dock_anim: AnimationController::new(std::time::Duration::ZERO),
@@ -921,6 +926,9 @@ impl<State: 'static> View<State> for SliderView<State> {
         // value callbacks above. A wavy slider repaints every frame anyway, so
         // an adopted curve is on screen by the next one.
         element.amplitude_for_progress = self.amplitude_for_progress.clone();
+        // Cleared even when the app kept the old value, so a refused step never moves the
+        // accessibility baseline (the drag's own dedup baseline below is left as it was).
+        element.step_baseline = None;
         let mut flags = ChangeFlags::NONE;
 
         // The value indicator's label is shaped at layout time, so anything
@@ -1056,6 +1064,7 @@ impl SliderWidget {
                 self.haptics.queue(self.haptic, cadence);
             }
             self.last_reported = Some(value);
+            self.step_baseline = Some(value);
             (self.on_changed)(ctx, value);
         }
         if out.end {
@@ -1073,14 +1082,15 @@ impl SliderWidget {
     /// Answer an accessibility action on this slider's own node: step by
     /// [`ValueSpec::semantic_step`] or jump to `SetValue`'s number, both
     /// through the drag's admission test. The baseline is the last value
-    /// reported, so two actions before a rebuild both count. An action is a
+    /// reported since the last rebuild, so two actions before a rebuild both
+    /// count and a step after a rebuild starts from the app's value. An action is a
     /// whole gesture: `on_changed` then `on_change_end`, and no haptic, value
     /// indicator or capture (see the [module docs](self)).
     fn semantics_action(&mut self, ctx: &mut EventCtx, routed: &SemanticsAction) -> EventResult {
         if !self.enabled || ctx.semantics_slot() != Some(0) {
             return EventResult::Ignored;
         }
-        let current = self.last_reported.unwrap_or(self.value);
+        let current = self.step_baseline.unwrap_or(self.value);
         let raw = match routed.action {
             Action::Increment => self.spec.semantic_step().map(|step| current + step),
             Action::Decrement => self.spec.semantic_step().map(|step| current - step),
@@ -1096,6 +1106,7 @@ impl SliderWidget {
                 on_change_end(ctx, value);
             }
             self.last_reported = Some(value);
+            self.step_baseline = Some(value);
             ctx.request_redraw();
         }
         EventResult::Handled
@@ -2527,6 +2538,25 @@ mod tests {
         act(&mut w, &mut state, Action::Increment, None);
         assert_eq!(state.changes.len(), 2);
         assert!(close(state.changes[1], 0.1), "{:?}", state.changes);
+    }
+
+    #[test]
+    fn a_refused_step_does_not_move_the_baseline() {
+        let v = view(4.0).range(0.0, 10.0).divisions(10);
+        let mut w = build(&v);
+        let mut state = Val::default();
+        act(&mut w, &mut state, Action::Increment, None);
+        assert_eq!(state.changes, vec![5.0]);
+
+        // The app kept 4: a rebuild with the unchanged value resets the baseline to it.
+        let mut counter = 0u64;
+        View::<Val>::rebuild(&v, &v, &mut w, &mut BuildCtx::new(&mut counter));
+        act(&mut w, &mut state, Action::Increment, None);
+        assert_eq!(
+            state.changes,
+            vec![5.0, 5.0],
+            "the step starts from 4 again"
+        );
     }
 
     #[test]

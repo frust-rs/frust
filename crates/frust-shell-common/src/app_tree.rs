@@ -376,9 +376,10 @@ pub trait AppTree {
     ///
     /// `node_id` is the raw accesskit id the adapter reported; `action` is the
     /// requested [`accesskit::Action`]; `data` is the request's payload (for
-    /// example the number a `SetValue` carries), forwarded untouched. Returns the same [`EventOutcome`] as
-    /// [`AppTree::event`] — its `needs_redraw` tells the shell whether to schedule
-    /// a frame. An unknown node or unmodelled action is a benign no-op.
+    /// example the number a `SetValue` carries), forwarded untouched. Returns
+    /// the same [`EventOutcome`] as [`AppTree::event`] — its `needs_redraw`
+    /// tells the shell whether to schedule a frame. An unknown node or
+    /// unmodelled action is a benign no-op.
     fn perform_accessibility_action(
         &mut self,
         node_id: u64,

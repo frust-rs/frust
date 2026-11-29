@@ -531,6 +531,9 @@ impl<State: 'static> TimeDialView<State> {
 /// The retained widget for a [`TimeDialView`].
 pub struct TimeDialWidget {
     value: TimeOfDay,
+    /// The last time this widget reported since the view last supplied `value`: the baseline a
+    /// ring step starts from, so steps a shell drains before a rebuild all count.
+    reported: TimeOfDay,
     use_24_hour: bool,
     strings: Rc<TimePickerStrings>,
     /// Which unit the ring edits — widget-local, the reference's `_mode`.
@@ -658,27 +661,40 @@ impl TimeDialWidget {
 
     /// The ring's current number, within [`Self::ring_bounds`].
     fn ring_number(&self) -> u8 {
+        self.ring_number_of(self.value)
+    }
+
+    /// `time`'s number on the ring, within [`Self::ring_bounds`].
+    fn ring_number_of(&self, time: TimeOfDay) -> u8 {
         match (self.mode, self.use_24_hour) {
-            (TimePickerMode::Hour, true) => self.value.hour(),
-            (TimePickerMode::Hour, false) => self.value.hour_of_12(),
-            (TimePickerMode::Minute, _) => self.value.minute(),
+            (TimePickerMode::Hour, true) => time.hour(),
+            (TimePickerMode::Hour, false) => time.hour_of_12(),
+            (TimePickerMode::Minute, _) => time.minute(),
         }
     }
 
-    /// The time one ring step of `delta` away, wrapping within
+    /// The time one ring step of `delta` away from the last reported time, wrapping within
     /// [`Self::ring_bounds`]; a 12-hour step keeps the period.
     fn ring_stepped(&self, delta: i16) -> TimeOfDay {
+        let base = self.reported;
         let (lo, hi) = self.ring_bounds();
         let span = i16::from(hi) - i16::from(lo) + 1;
-        let offset = (i16::from(self.ring_number()) - i16::from(lo) + delta).rem_euclid(span);
+        let offset =
+            (i16::from(self.ring_number_of(base)) - i16::from(lo) + delta).rem_euclid(span);
         let next = (i16::from(lo) + offset) as u8;
         match (self.mode, self.use_24_hour) {
-            (TimePickerMode::Hour, true) => self.value.with_hour(next),
+            (TimePickerMode::Hour, true) => base.with_hour(next),
             (TimePickerMode::Hour, false) => {
-                TimeOfDay::from_hour_12(next, self.value.is_pm(), self.value.minute())
+                TimeOfDay::from_hour_12(next, base.is_pm(), base.minute())
             }
-            (TimePickerMode::Minute, _) => self.value.with_minute(next),
+            (TimePickerMode::Minute, _) => base.with_minute(next),
         }
+    }
+
+    /// Fire `on_change` with `requested` and remember it as the ring step baseline.
+    fn report(&mut self, ctx: &mut EventCtx, requested: TimeOfDay) {
+        self.reported = requested;
+        (self.on_change)(ctx, requested);
     }
 
     /// Answer `Increment`/`Decrement` on the ring's node by requesting the
@@ -693,7 +709,7 @@ impl TimeDialWidget {
             _ => return EventResult::Ignored,
         };
         let requested = self.ring_stepped(delta);
-        (self.on_change)(ctx, requested);
+        self.report(ctx, requested);
         ctx.request_redraw();
         EventResult::Handled
     }
@@ -765,6 +781,7 @@ impl<State: 'static> View<State> for TimeDialView<State> {
     fn build(&self, _ctx: &mut BuildCtx<'_>) -> TimeDialWidget {
         let mut widget = TimeDialWidget {
             value: self.value,
+            reported: self.value,
             use_24_hour: self.use_24_hour,
             strings: self.active_strings(),
             mode: TimePickerMode::Hour,
@@ -794,6 +811,8 @@ impl<State: 'static> View<State> for TimeDialView<State> {
         _ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
         element.on_change = erase_callback_arg(&self.on_change);
+        // Reset even when the app kept the old time, so a refused step never moves the baseline.
+        element.reported = self.value;
         let mut flags = ChangeFlags::NONE;
         if prev.value != self.value {
             element.value = self.value;
@@ -981,13 +1000,13 @@ impl Widget for TimeDialWidget {
                     DialRegion::MinuteField => self.mode = TimePickerMode::Minute,
                     DialRegion::Am | DialRegion::Pm => {
                         let requested = self.value.with_period(region == DialRegion::Pm);
-                        (self.on_change)(ctx, requested);
+                        self.report(ctx, requested);
                     }
                     DialRegion::Ring => {
                         // `onTapDown`: haptic first, then the tap's effect.
                         MaterialHaptics::fire(HapticSignal::SliderTick);
                         if let Some(requested) = self.ring_value(p.position) {
-                            (self.on_change)(ctx, requested);
+                            self.report(ctx, requested);
                         }
                     }
                 }
@@ -1005,7 +1024,7 @@ impl Widget for TimeDialWidget {
                     };
                 }
                 if let Some(requested) = self.ring_value(p.position) {
-                    (self.on_change)(ctx, requested);
+                    self.report(ctx, requested);
                 }
                 ctx.request_redraw();
                 EventResult::Handled
@@ -1735,6 +1754,30 @@ mod tests {
             EventResult::Ignored
         ));
         assert_eq!(state.changes, 0);
+    }
+
+    #[test]
+    fn two_steps_before_a_rebuild_both_count() {
+        let t = TimeOfDay::new;
+        let (mut widget, _tcx) = mount(t(9, 15), true);
+        let mut state = App::default();
+        let slot = widget.ring_slot();
+        act(&mut widget, &mut state, slot, Action::Increment);
+        assert_eq!(state.value, t(10, 15));
+        act(&mut widget, &mut state, slot, Action::Increment);
+        assert_eq!(state.value, t(11, 15), "the second step counts too");
+        assert_eq!(state.changes, 2);
+
+        // A rebuild that kept 9:15 (the app refused both) resets the baseline to it.
+        let view = time_dial::<App, _>(t(9, 15), |s: &mut App, v: TimeOfDay| {
+            s.value = v;
+            s.changes += 1;
+        })
+        .use_24_hour(true);
+        let mut counter = 0u64;
+        View::<App>::rebuild(&view, &view, &mut widget, &mut BuildCtx::new(&mut counter));
+        act(&mut widget, &mut state, slot, Action::Increment);
+        assert_eq!(state.value, t(10, 15));
     }
 
     #[test]
