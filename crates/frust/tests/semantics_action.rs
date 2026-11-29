@@ -7,14 +7,17 @@
 
 #![cfg(feature = "test-support")]
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use frust::authoring::{
     Action, ActionData, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx,
     EventResult, InputEvent, LayoutCtx, OverlayKeys, OverlaySlot, PaintCtx, PaintScene, Role,
     SemanticsAction, SemanticsCtx, Size, View, Widget, any,
 };
-use frust::column;
 use frust::testing::Tester;
 use frust::testing::find;
+use frust::{Component, column, component, provide_context, use_context};
 
 const SIZE: Size = Size::new(200.0, 200.0);
 
@@ -151,17 +154,17 @@ fn set_value_carries_its_number_through_perform_action_with() {
 
 /// A modal surface floating `content`. Like a design system's anchored host, it publishes the
 /// floated pod's nodes itself, since the root walks no floated pod for semantics.
-struct ModalSurface {
-    content: AnyView<Level>,
+struct ModalSurface<S: 'static> {
+    content: AnyView<S>,
 }
 
-struct ModalSurfaceWidget {
-    slot: OverlaySlot<Level>,
+struct ModalSurfaceWidget<S: 'static> {
+    slot: OverlaySlot<S>,
 }
 
-impl View<Level> for ModalSurface {
-    type Element = ModalSurfaceWidget;
-    fn build(&self, ctx: &mut BuildCtx<'_>) -> ModalSurfaceWidget {
+impl<S: 'static> View<S> for ModalSurface<S> {
+    type Element = ModalSurfaceWidget<S>;
+    fn build(&self, ctx: &mut BuildCtx<'_>) -> ModalSurfaceWidget<S> {
         let mut slot = OverlaySlot::new();
         slot.set_keys(OverlayKeys::Modal);
         slot.rebuild(None, Some(&self.content), ctx);
@@ -170,7 +173,7 @@ impl View<Level> for ModalSurface {
     fn rebuild(
         &self,
         prev: &Self,
-        el: &mut ModalSurfaceWidget,
+        el: &mut ModalSurfaceWidget<S>,
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
         el.slot
@@ -178,7 +181,7 @@ impl View<Level> for ModalSurface {
     }
 }
 
-impl Widget for ModalSurfaceWidget {
+impl<S: 'static> Widget for ModalSurfaceWidget<S> {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         self.slot.layout(ctx);
         bc.constrain(Size::new(10.0, 10.0))
@@ -201,7 +204,7 @@ impl Widget for ModalSurfaceWidget {
     }
 }
 
-fn modal(label: &'static str, level: &Level) -> ModalSurface {
+fn modal(label: &'static str, level: &Level) -> ModalSurface<Level> {
     ModalSurface {
         content: any(labelled_dial(label, level)),
     }
@@ -263,4 +266,131 @@ fn routed_action_is_refused_for_an_overlay_below_the_topmost_modal() {
     let outcome = tester.perform_action(&upper, Action::Increment);
     assert!(outcome.handled, "{outcome:?}");
     assert_eq!(tester.state().answered, vec!["Upper"]);
+}
+
+/// Every Increment a page slider answered: the page value it wrote and the context it saw.
+type PageProbe = Rc<RefCell<Vec<(f64, Option<&'static str>)>>>;
+
+/// A nested component's own state, a different type from the root's [`Level`].
+struct PageState {
+    value: f64,
+    probe: PageProbe,
+}
+
+/// What the page provides under its own owner; visible only inside that owner's scope.
+#[derive(Clone)]
+struct PageScope(&'static str);
+
+/// A slider-shaped leaf over [`PageState`], answering Increment like the dial does.
+struct PageDialWidget {
+    value: f64,
+}
+
+impl Widget for PageDialWidget {
+    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.constrain(Size::new(120.0, 24.0))
+    }
+    fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        let InputEvent::Semantics(routed) = event else {
+            return EventResult::Ignored;
+        };
+        if ctx.semantics_slot() != Some(0) || routed.action != Action::Increment {
+            return EventResult::Ignored;
+        }
+        let scope = use_context::<PageScope>().map(|scope| scope.0);
+        let page = ctx.state_mut::<PageState>();
+        page.value += 1.0;
+        page.probe.borrow_mut().push((page.value, scope));
+        ctx.request_redraw();
+        EventResult::Handled
+    }
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        let value = self.value;
+        ctx.push_node(Role::Slider, |node| {
+            node.set_label("Page volume");
+            node.set_numeric_value(value);
+            node.add_action(Action::Increment);
+        });
+    }
+}
+
+struct PageDial {
+    value: f64,
+}
+
+impl View<PageState> for PageDial {
+    type Element = PageDialWidget;
+    fn build(&self, _ctx: &mut BuildCtx<'_>) -> PageDialWidget {
+        PageDialWidget { value: self.value }
+    }
+    fn rebuild(
+        &self,
+        prev: &Self,
+        el: &mut PageDialWidget,
+        _ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        if self.value == prev.value {
+            return ChangeFlags::NONE;
+        }
+        el.value = self.value;
+        ChangeFlags::PAINT
+    }
+}
+
+/// A page component owning a modal whose content is a slider bound to the page's own state.
+struct Page {
+    probe: PageProbe,
+}
+
+impl Component for Page {
+    type State = PageState;
+
+    fn init(&self) -> PageState {
+        provide_context(PageScope("page"));
+        PageState {
+            value: 0.0,
+            probe: Rc::clone(&self.probe),
+        }
+    }
+
+    fn build(&self, state: &mut PageState) -> impl View<PageState> {
+        ModalSurface {
+            content: any(PageDial { value: state.value }),
+        }
+    }
+}
+
+#[test]
+fn routed_action_reaches_a_modal_owned_inside_a_nested_component() {
+    let probe = PageProbe::default();
+    let page_probe = Rc::clone(&probe);
+    let mut tester = Tester::new(
+        Level::default(),
+        move |level: &mut Level| {
+            column()
+                .child(labelled_dial("Volume", level))
+                .child(component(Page {
+                    probe: Rc::clone(&page_probe),
+                }))
+        },
+        SIZE,
+    );
+    let inside = find::label(Role::Slider, "Page volume");
+    let outcome = tester.perform_action(&inside, Action::Increment);
+    assert!(outcome.handled && outcome.needs_redraw, "{outcome:?}");
+    assert_eq!(
+        *probe.borrow(),
+        vec![(1.0, Some("page"))],
+        "the slider wrote the page's own state, under the page's owner"
+    );
+    assert_eq!(tester.state().value, 0.0, "the root state is untouched");
+
+    let below = find::label(Role::Slider, "Volume");
+    let outcome = tester.perform_action(&below, Action::Increment);
+    assert!(
+        !outcome.handled,
+        "the root page under the modal stays refused"
+    );
+    assert_eq!(probe.borrow().len(), 1);
 }
