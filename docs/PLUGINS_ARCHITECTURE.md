@@ -290,38 +290,33 @@ Design-System Contract for the toolkit they all build against). Their shared cha
   helper: a type-scale role for proportional text, and the `MonospaceFamily` theme extension
   (`Theme::monospace_family()`) for monospace. Shadcn, beUI and Glyph attach `MonospaceFamily`;
   Material and Cupertino use the generic monospace fallback. Catalog text fields follow the theme
-  too, through `TextInput`'s themed-family opt-in (mechanism in
-  [WIDGETS_CODE_STANDARDS.md](WIDGETS_CODE_STANDARDS.md)).
+  too, through `TextInput`'s themed-family opt-in ([WIDGETS_CODE_STANDARDS.md](WIDGETS_CODE_STANDARDS.md)).
 - **`frust_glyph::baseline()`, `frust_material::baseline()`, `frust_shadcn::theme()`, and
   `frust_beui::theme()` all attach the `NativeTypefaces` theme extension** — the bundled faces reach
   `frust-native-widgets`' native controls through this attach, not through any
   `DesignLanguage`-keyed special case (see [NATIVE_WIDGETS_ARCHITECTURE.md](NATIVE_WIDGETS_ARCHITECTURE.md)'s
   theme ladder). Cupertino's `baseline()` attaches no font extension.
 - **`frust-shadcn` and `frust-material` each carry a cross-component `overlay` seam** — the only
-  place either catalog reaches through a full-area top-layer widget pattern standing in for the
-  DOM portal shadcn/ui itself relies on. `frust-material`'s is a sibling port of `frust-shadcn`'s
-  (ported, never depended on — the charter above forbids one design-system plugin depending on
-  another), not a shared module. The one exception is the snap-point math, which both route through the framework
-  `frust::motion::Detents` while keeping their own hosts, ramps and dismiss staging. Both give an `anchored` host (trigger-relative placement in
-  window space, light-dismiss, no scrim — popover, the menu/dropdown/select/combobox family, and
-  material's tooltip/rich tooltip) and a `modal` host (scrim + centered/edge-pinned panel —
-  dialog, alert-dialog, sheet, side/drawer sheet, full-screen search, picker). Every other
-  component in either catalog paints inside its own box; only these reach through the seam —
-  except `frust-shadcn`'s `tooltip` and `hover_card`, which register their panel with the
-  **framework** overlay portal instead (`frust::authoring::OverlaySlot`, the seam
-  `frust::overlay_portal` is itself built from), so the render root paints it above the whole main
-  tree and hit-tests it ahead of that tree: a tooltip in the `Tooltip` band as
-  `OverlayInput::Transparent`, so every press falls through as though it were not there; a hover
-  card in `Floating` as `Interactive`, so its content is genuinely pressable. Both still latch
-  their open state in a widget and time their delays off the paint clock, a hover having no event
-  to open on, and the catalogs' own `anchored` hosts are candidates for becoming thin wrappers
-  over that same slot. The Material and shadcn modal hosts both sit on a
-`BackPolicy::DismissAnimated` + `PushOptions::dismiss_signal` tier, so an Android back press stages
-the *same* reverse-ramp exit every other dismiss gesture takes; on `frust-shadcn` that includes every `show_*` page (`show_dialog`,
-`show_sheet`, `show_drawer`, `show_alert_dialog`, `show_command_dialog`), and a non-dismissable
-host ignores the back press.
+  place either catalog reaches through a full-area top-layer widget, standing in for the DOM portal
+  shadcn/ui relies on. `frust-material`'s is a sibling port of `frust-shadcn`'s (never depended on:
+  the charter above forbids one design-system plugin depending on another); only the snap-point
+  math is shared, through the framework `frust::motion::Detents`, each keeping its own hosts, ramps
+  and dismiss staging. Both give an `anchored` host (trigger-relative placement in window space,
+  light-dismiss, no scrim — popover and the menu/dropdown/select/combobox family) and a `modal` host
+  (scrim + centered/edge-pinned panel — dialog, alert-dialog, sheet, side/drawer sheet, full-screen
+  search, picker). Every other component paints inside its own box, except `frust-shadcn`'s
+  `tooltip`/`hover_card` and `frust-material`'s `tooltip`/`rich_tooltip`, which register their
+  panel with the **framework** overlay portal (`frust::authoring::OverlaySlot`), painted above the
+  whole main tree and hit-tested ahead of it: a plain tooltip as `OverlayInput::Transparent`, so
+  every press falls through, a hover card or rich tooltip as `Interactive`, so its content is
+  pressable. The shadcn pair latch their open state in a widget and time their delays off the paint
+  clock, a hover having no event to open on. The Material and shadcn modal hosts both sit on a
+  `BackPolicy::DismissAnimated` + `PushOptions::dismiss_signal` tier, so an Android back press
+  stages the *same* reverse-ramp exit every other dismiss gesture takes; on `frust-shadcn` that
+  includes every `show_*` page (`show_dialog`, `show_sheet`, `show_drawer`, `show_alert_dialog`,
+  `show_command_dialog`), and a non-dismissable host ignores the back press.
 - **`frust-shadcn` and `frust-beui` modal hosts share one dismiss/focus state machine by design**
-  (the Material host has none of it). `ModalView::on_dismiss_request` is the veto (vocabulary in
+  (the Material host shares only the focus return). `ModalView::on_dismiss_request` is the veto (vocabulary in
   WIDGETS_ARCHITECTURE.md): asked for Escape, a backdrop press (shadcn: when `scrim_dismiss` is on)
   and Back, never for an explicit close (shadcn's close X, handle, drag; beUI's bottom-sheet drag).
   A back press arrives at paint, where no state exists, so with a veto it is recorded and decided on
@@ -331,41 +326,48 @@ host ignores the back press.
   default (command palette and command dialog included; `false` opts out): the host registers a
   focus-return scope each open paint through the closing one, and the invoker regains focus (and
   the soft keyboard on a phone).
-- **Both plugins' overlay hosts animate their exit, not just their entrance.** Each `modal` host
-  stages every dismiss (scrim tap, Escape, close button, drag, back) as a
-  reverse ramp and fires the app's dismissal only once it settles — material's staged pop is
-  identity-guarded against the navigator stack and refuses to fire (ramping the surface back open
-  instead) if the stack moved during the ramp; `frust-shadcn`'s drawer
-  additionally supports drag-to-close on all four pinned edges with a velocity-flick threshold and
-  Base UI-style snap points. Each `anchored` host takes the same shape through a builder-level
-  `.open(bool)`: an app that wants an exit ramp must keep the host mounted and toggle `open` rather
-  than unmount it, since the framework has no seam for keeping a conditionally-mounted view alive
-  past the rebuild that drops it (the *kept-mounted pattern*, documented in each plugin's own
-  `overlay/anchored.rs`; see `shadcn-anchored-exit-needs-kept-mounted` in
+- **Every catalog overlay host takes the focus session as it appears** (CORE's `AppearFocus`; host
+  rule in [WIDGETS_CODE_STANDARDS.md](WIDGETS_CODE_STANDARDS.md)), so Escape and the barrier work
+  with no press first, while a field inside that autofocuses keeps the session. Modal hosts always
+  do (the shadcn, beUI and Material `modal` hosts; Material sheet and FAB menu; Glyph dialog, sheets
+  and menu; Cupertino alert and action sheet; beUI bloom menu). An `anchored` host does per caller
+  (`focus_on_appear`, default off): menus, selects and popovers opt in, the Material dropdown and
+  beUI context menu take it in their panel, and a searchable dropdown, a combobox and every tooltip
+  never do (a combobox or command search field takes typing after one press). A sheet dismisses on
+  an Escape a Tab-focused control declines, not on one that only blurs a field. A bare Tab passes
+  the three modal hosts' barrier only on a modal pushed as a page. Focus returns on close only to
+  an opener that is a Tab stop (`material-no-focus-traversal`, `beui-focus-and-keys` in
   [LIMITATIONS.md](LIMITATIONS.md)).
+- **Both plugins' overlay hosts animate their exit, not just their entrance.** Each `modal` host
+  stages every dismiss (scrim tap, Escape, close button, drag, back) as a reverse ramp and fires the
+  app's dismissal only once it settles — material's staged pop is identity-guarded against the
+  navigator stack and ramps back open instead if the stack moved during the ramp; `frust-shadcn`'s
+  drawer adds drag-to-close on all four pinned edges with a velocity-flick threshold and Base
+  UI-style snap points. Each `anchored` host takes the same shape through a builder-level
+  `.open(bool)`: an app wanting an exit ramp keeps the host mounted and toggles `open` rather than
+  unmounting it, since the framework cannot keep a conditionally-mounted view alive past the
+  rebuild that drops it (the *kept-mounted pattern*, in each plugin's `overlay/anchored.rs`; see
+  `shadcn-anchored-exit-needs-kept-mounted` in [LIMITATIONS.md](LIMITATIONS.md)).
 - **`frust-beui` carries a third, independently-shaped `overlay` seam** — its own `anchored`/`modal`
-  hosts (not ported from `frust-shadcn`'s), staged by the catalog's own `motion::Presence` driver (the framework now ships `frust::motion::presence`; beUI keeps its own until it migrates),
-  with the same *which-component-mounts-through-which-host* table discipline (`overlay/mod.rs`'s own
-  doc table) and the same bounded-constraints/no-scroll-view mounting contract as shadcn/material's.
-  Its `anchored` host takes the identical kept-mounted `.open(bool)` shape — a third
-  `shadcn-anchored-exit-needs-kept-mounted` consumer — and its `modal` host's `StagedPop` is an
-  advisory one-frame depth guard: it snapshots the navigator's page-stack depth when an exit ramp is
-  staged and refuses to fire the pop if that depth moved before the ramp settles — the same
-  identity-guard shape `frust-material`'s staged pop already carries; the two hosts carry the
-  same guard under the same name, `StagedPop`. A `select`/`multi_select` built with
-  `.floating(true)` (default `false`, the inline host) floats its option panel into the root
-  overlay layer instead, so it works inside a modal or a clipping container at the costs listed in
-  `overlay/anchored.rs` (*What floating still costs*).
+  hosts (not ported from `frust-shadcn`'s), staged by the catalog's own `motion::Presence` driver
+  rather than `frust::motion::presence`, with the same *which-component-mounts-through-which-host*
+  table discipline (`overlay/mod.rs`) and bounded-constraints/no-scroll-view mounting contract as
+  shadcn/material's. Its `anchored` host takes the kept-mounted `.open(bool)` shape (a third
+  `shadcn-anchored-exit-needs-kept-mounted` consumer), and its `modal` host's `StagedPop` is the
+  same advisory one-frame depth guard `frust-material`'s staged pop carries under that name: it
+  refuses to fire the pop if the navigator's page-stack depth moved while the exit ramp ran. A
+  `select`/`multi_select` built with `.floating(true)` (default `false`, the inline host) floats its
+  option panel into the root overlay layer, so it works inside a modal or a clipping container at
+  the costs listed in `overlay/anchored.rs` (*What floating still costs*).
 - **`frust-beui`'s three catalogs (`components`/`agents`/`blocks`) mirror upstream beUI's own
   registry split** — 42 `components` (incl. `shader_background`'s five WGSL variants), 17 `agents`,
   22 `blocks`, 81 slugs total; `components` also holds the six parts authored here (48 modules in
-  all; `components/mod.rs` names them); public symbols stay module-prefixed rather than flat re-exported at
-  the crate root (`ButtonVariant`, not a bare `Variant`) since the three families cover overlapping
-  upstream ground. Motion is this catalog's distinguishing layer over the other four: `motion::chars`
-  (per-character shaped text cells), `motion::stagger`/`pointer`/`scroll_fx`, and `motion::presence`
-  (the kept-mounted exit staging above) back nearly every component, against Glyph/Material/
-  Cupertino's and shadcn's mostly-static layouts. `examples/beui-demo` (a standalone, phone-capable gallery app, 20 pages) is
-  the reference consumer — see [ARCHITECTURE.md](ARCHITECTURE.md)'s Examples table.
+  all; `components/mod.rs` names them); public symbols stay module-prefixed (`ButtonVariant`, not a
+  bare `Variant`) since the families cover overlapping upstream ground. Motion is the catalog's
+  distinguishing layer: `motion::chars` (per-character shaped text cells), `motion::stagger`/
+  `pointer`/`scroll_fx` and `motion::presence` (the exit staging above) back nearly every component.
+  `examples/beui-demo` (a standalone, phone-capable gallery app) is the reference consumer — see
+  [ARCHITECTURE.md](ARCHITECTURE.md)'s Examples table.
 - **`frust-beui`'s non-default `gpu-effects` feature (`= ["frust/gpu"]`) adds `gpu_fx`, a
   perspective-quad GPU substrate reaching `wgpu` only through `frust::gpu`'s re-export — the crate
   carries no `wgpu` edge of its own.** `GpuFx::try_acquire` acquires the shell's live device and

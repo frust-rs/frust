@@ -414,10 +414,10 @@ Conventions for `Widget::event` implementations in every interactive `frust-widg
     widget that stops claiming stops being hovered on the next pass, with no leave event to
     react to.
   - **Latch** the same hit test into an internal hover flag and gate `request_redraw` on its
-    *changed*-return. This is the only frame source for hover *gain* and for a link moving from
-    one claimant to another: `claim_hover` requests no redraw, and the root manufactures one
-    only when a hover ends with nothing taking it (its mirror is identity-free, so a claimant
-    handoff is invisible to it). A widget without the flag shows no hover chrome on entry.
+    *changed*-return. This is the only frame source for hover *gain*: `claim_hover` requests no
+    redraw, and the root asks for one only when a previous claimant loses the link (a hover
+    ending, or handed to another claimant), the frame the losing widget cannot request. A widget
+    without the flag shows no hover chrome on entry; app code wanting callbacks uses `mouse_region`.
   - **Self-correct** from `PaintCtx::is_hovered` in `paint` — it is authoritative, and fixes the
     flag whenever no event could (the pointer left, or a container cleared/lapsed the link).
     `frust_material::list_item` is the reference consumer for all three.

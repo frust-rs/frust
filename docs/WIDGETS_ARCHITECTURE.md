@@ -35,6 +35,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for how WIDGETS relates to the other unit
 | `frust-widgets::overlay` | The widget-author face of CORE's overlay portal: anchored placement geometry (`place`/`OverlayPlacement`), the `OverlaySlot` a widget hosting its own floated pod keeps, and the declarative `overlay_portal` wrapper |
 | `frust-widgets::drag` | Drag-and-drop session model: `DragCoordinator`, `draggable()` source, `drag_target()` target, `auto_scroll_zone()`, `reorderable_list()` — single public path `drag`, re-exported flat from the crate root and the `frust` facade |
 | `frust-widgets::platform_view` | Native-sibling compositing slot and input-shield wrapper for translucent surfaces |
+| `frust-widgets::mouse_region` | `mouse_region(child)` (`.on_enter`/`.on_exit`/`.on_hover`/`.cursor`) — the app-level face of CORE's hover claim: enter and exit strictly alternate (a re-entry before an owed exit fires neither), an exit runs at the next housekeeping pass once the link left (moved off, window left, a click), an unmount delivers none, a held press keeps it hovered and a captured pointer never enters; a cursor a control inside asks for wins |
 | `frust-widgets::window_drag_region` | `window_drag_region(child)` (`.resize(edge)`, `.double_click_toggles_maximize(bool)`) — offers a primary press to the child first and pushes `BeginMove`/`BeginResize` only for one the child ignores; never captures the pointer |
 | `frust-theme` | `Theme` aggregate and its token tables (color, type, shape, elevation, motion, glass); carries no design-language token module of its own — only the neutral/language-free floor (`Theme::neutral()` and friends) |
 
@@ -99,8 +100,7 @@ re-export: the seam any third-party design system builds against (see *External 
     pop queues it and raises CORE's pending-result-flush flag, drained by the rebuild's `Housekeeping` broadcast (see
     CORE_ARCHITECTURE.md): an eager pop delivers in that rebuild, an edge-swipe pop on its settle frame. `pop_with_result` is
     single-shot per page: an immediate repeat for the same top page before the first applies is dropped, its result discarded.
-  - **RouteNavigator:** A thread-safe (`Arc<Mutex<Vec<NavRequest>>>`) navigation handle with no closures or reactive types
-    (`Send + Sync`, usable via `provide_context` from any thread); off-thread requests wake the shell and apply in the next rebuild.
+  - **RouteNavigator:** an `Arc<Mutex<Vec<NavRequest>>>` handle with no closures or reactive types (`Send + Sync`, any thread); its requests wake the shell and apply in the next rebuild.
   - **Route params:** Query parameters merge **under** path captures (a capture wins); `path_for_name` round-trips unused params as query.
   - **Route-state observable (R-B1):** `NavigatorController::route_stack()`/`route_generation()` publish a `RouteStack` (route
     identities bottom→top, depth, generation) and a diffed `NavChange` (Initial/Push/Pop/Replace/Reset) from every committed
@@ -135,10 +135,9 @@ re-export: the seam any third-party design system builds against (see *External 
   - **Controller binding is structural:** a `NavigatorView`'s published cells (depth, back interest, transition, mount count) bind
     to the `NavigatorController` it was last built against; a swap is detected by identity and re-bound in the same rebuild pass, so
     ops and published state never target different controllers and the old one reports unmounted.
-  - **NavigatorWidget semantics (R23):** Now implements `Widget::semantics`, forwarding via `ChildPod::semantics_child` to
-    exactly the pages input routing can reach (covered pages and pages under modals omitted outright), honoring the input-parity
-    invariant documented in CODE_STANDARDS.md. Back arbitration's reach check (above) derives from this same
-    `input_routed_pages()` set, so it is the single reach definition shared by input, semantics, and back.
+  - **NavigatorWidget semantics (R23):** `Widget::semantics` forwards via `ChildPod::semantics_child` to exactly the pages
+    input routing can reach (covered pages and pages under modals omitted), CODE_STANDARDS.md's input-parity invariant; back
+    arbitration's reach check reads the same `input_routed_pages()` set, the one reach definition for input, semantics and back.
 - IndexedStack flow: `IndexedStack(index, children)` builds and rebuilds every child (each keeps its state, e.g. a tab's
   navigator stack) but paints, routes input to and exposes semantics for the selected one only; broadcasts reach all. Hidden tabs
   are skipped by the per-pod layout rule and reuse their cached layout when revealed unchanged. Deselecting cancels the child's
@@ -186,21 +185,19 @@ re-export: the seam any third-party design system builds against (see *External 
   (`AutoScroll::edge_px`/`max_px_per_s`). `reorderable_list()` composes both over keyed rows with `N + 1` gap targets, firing
   `on_reorder(state, from, to)` on an actual move. A desktop `InputEvent::FileDrop` opens an `ExternalFiles` session so a
   `drag_target::<Vec<PathBuf>>` accepts an OS file drop like a widget-originated one (see [SHELLS_ARCHITECTURE.md](SHELLS_ARCHITECTURE.md)).
-- Platform-view flow: `platform_view()`/`shield()` publish native-compositing slots and input-shield rects each frame
-  for the shell layer to reconcile against native views.
+- Platform-view flow: `platform_view()`/`shield()` publish native-compositing slots and input-shield rects each frame for the shell.
 - Canvas flow: `canvas(paint)` takes `Fn(&mut dyn PaintScene, Size, &PaintCtx)`; the widget translates to its own
   origin and clips to its bounds first, so painting happens entirely in local space. `.size(Size)`/`.expand()` (default)
   pick the sizing policy; `.on_hit(Fn(Point, Size) -> bool)` narrows hit-testing and gates `.on_tap`/`.on_pointer`;
   `.repaint_key(impl Hash)` requests a repaint when an external fingerprint changes, since the paint closure itself is
   not comparable across a rebuild.
 - Pinch flow: `PinchRecognizer::handle(PointerId, &PointerEvent, time_ms) -> Option<ScaleEvent>` reduces a gesture's first two
-  contacts (in `Down` order) to the same `ScaleEvent`/`ScalePhase` stream a desktop source produces. `pinch_detector(child)`
-  captures the pointer and calls `EventCtx::capture_contacts()` on the first primary `Down`, forwards the first contact to the child
-  unchanged, and steals an in-progress child gesture with one synthesized `Cancel` once a pinch begins (`on_scale` never fires from
-  a `Cancel`); a desktop `InputEvent::Scale` reaches `on_scale` only when the child ignores it first. Nesting two detectors is
-  unsupported. It captures the ambient multi-contact veto cell (`scroll.rs`'s `ambient_scroll_veto`) on its claiming `Down` and
-  holds it raised while it tracks a second contact, so a pinch over a single-finger press inside a `ScrollView`/`ListView`
-  survives the claimant's travel past slop; it never joins the Down-time nested-scroll claim, unlike `pan_zoom`.
+  contacts (in `Down` order) to the desktop `ScaleEvent`/`ScalePhase` stream. `pinch_detector(child)` captures the pointer and
+  calls `EventCtx::capture_contacts()` on the first primary `Down`, forwards the first contact to the child unchanged, and steals
+  an in-progress child gesture with one synthesized `Cancel` once a pinch begins (`on_scale` never fires from a `Cancel`); a
+  desktop `InputEvent::Scale` reaches `on_scale` only when the child ignores it. Nesting two detectors is unsupported. Its
+  claiming `Down` raises the ambient multi-contact veto (`ambient_scroll_veto`) while it tracks a second contact, so a pinch over
+  a single-finger press inside a `ScrollView`/`ListView` survives the claimant's slop; it never joins the nested-scroll claim.
 - Pan-zoom flow: `pan_zoom(child)` places its child in a `ChildPod` transformed by `Affine::translate(offset) *
   Affine::scale(scale)` (`PanZoomTransform`), so frust-core's transformed-pod seam (see CORE_ARCHITECTURE.md) inverse-maps the
   child's hit-testing and events. A primary `Down` is offered to the child first; an ignored press pans on the claimant's moves.
@@ -394,8 +391,11 @@ focus outright regardless of `read_only`.
 - **Single line.** Both modes clip selection, text, placeholder and caret to the inner box and report it through
   `InspectDetail::Clip`, so a single-line field always records a clip. A single-line field scrolls horizontally by a retained
   offset that keeps the caret in view, committed after each edit, event and layout; the placeholder is clipped, not ellipsized.
+- **Key hook.** `on_key(|state, key| -> KeyEventResult)` sees each press and auto-repeat before the field's own key handling,
+  never a release, IME event or edit command, and not during a live preedit; a redraw follows every call. `Ignored` leaves the
+  key to the field, `Handled` consumes it, `SkipRemainingHandlers` declines it to CORE's declined-key chain (both leave text, caret and focus).
 - **Focus setters.** `focus_handle(FocusHandle)`, `autofocus(bool)` (once, on first paint) and `on_focus_change` ride CORE's
-  programmatic-focus path; the beUI, shadcn and Material fields forward all four setters (with `on_composing_change`), and
+  programmatic-focus path; the beUI, shadcn and Material fields forward these setters, `on_composing_change` and `on_key`, and
   Material's `SearchView` has them too, its full-screen header field autofocusing unless `autofocus(false)`.
 
 ### Scroll Physics
