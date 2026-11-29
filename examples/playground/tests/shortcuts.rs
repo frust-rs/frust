@@ -13,7 +13,7 @@
 
 use std::any::Any;
 
-use frust::{AnyView, GetUntracked, Set};
+use frust::{AnyView, GetUntracked, Set, Update};
 use frust_core::{
     DiscardScene, FrameTime, InputEvent, Key, KeyEvent, MenuCommand, MenuTrigger, Modifiers,
     NamedKey, PointerButton, PointerEvent, PointerPhase, RenderRoot,
@@ -779,4 +779,138 @@ fn the_modal_palette_masks_menu_handlers() {
     assert!(!e.palette_open);
     assert!(h.activate("demo.count", MenuTrigger::Accelerator));
     assert_eq!(h.counts()[COUNT], 1, "the handlers are live again");
+}
+
+// ---- bare letters and the key probe ----
+
+/// How many Tab presses reach the key probe from a clean start: the header
+/// button, the control row's five stops and the three tab buttons come first.
+const TABS_TO_PROBE: usize = TABS_TO_INPUT + 4;
+
+impl Harness {
+    fn letters(&self) -> [usize; 2] {
+        self.state.shortcuts.letter_counts.get_untracked()
+    }
+
+    fn probe(&self) -> playground::pages::shortcuts::ProbeReadout {
+        self.state.shortcuts.probe.get_untracked()
+    }
+
+    fn focus_probe(&mut self) {
+        for _ in 0..TABS_TO_PROBE {
+            self.send(Key::Named(NamedKey::Tab), Modifiers::default());
+        }
+    }
+
+    /// Click down the left edge of the page until a tap lands on the probe.
+    fn tap_probe(&mut self) {
+        for y in (56..400).step_by(4) {
+            for x in [24.0, 100.0] {
+                self.click(x, y as f64);
+                if self.probe().pointer.is_some() {
+                    return;
+                }
+            }
+        }
+        panic!("no click reached the key probe");
+    }
+}
+
+#[test]
+fn bare_letters_fire_with_nothing_focused() {
+    let mut h = Harness::new();
+    assert_eq!(h.letters(), [0, 0]);
+    let e = h.press(ch("i"), Modifiers::default());
+    assert!(e.handled);
+    assert_eq!(e.consumer.as_deref(), Some("I: counted"));
+    assert_eq!(h.letters(), [1, 0]);
+    let e = h.press(ch("z"), Modifiers::default());
+    assert!(e.handled);
+    assert_eq!(e.consumer.as_deref(), Some("Z: counted"));
+    assert_eq!(h.letters(), [1, 1]);
+    h.press(ch("I"), Modifiers::default());
+    assert_eq!(h.letters(), [2, 1]);
+}
+
+#[test]
+fn bare_letters_are_typed_not_fired_with_the_field_focused() {
+    let mut h = Harness::new();
+    h.focus_page_input();
+    let e = h.press(ch("i"), Modifiers::default());
+    assert_eq!(e.field, "i");
+    assert_eq!(e.consumer.as_deref(), Some("TextInput: typed text"));
+    let e = h.press(ch("z"), Modifiers::default());
+    assert_eq!(e.field, "iz");
+    assert_eq!(h.letters(), [0, 0]);
+}
+
+#[test]
+fn probe_reports_press_then_release() {
+    let mut h = Harness::new();
+    h.focus_probe();
+    assert_eq!(h.probe().press, None);
+
+    let shifted = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    h.send(ch("q"), shifted);
+    let seen = h.probe().press.expect("the probe saw the press");
+    assert_eq!(seen.key, "q");
+    assert_eq!(seen.modifiers, shifted);
+    assert!(!seen.repeat);
+    assert_eq!(h.probe().held, 1);
+
+    // An auto-repeat updates the press line but holds no second key.
+    h.down(ch("q"), true);
+    assert!(h.probe().press.expect("press").repeat);
+    assert_eq!(h.probe().held, 1);
+
+    h.send(Key::Named(NamedKey::Enter), Modifiers::default());
+    assert_eq!(h.probe().held, 2);
+
+    h.up(ch("q"));
+    let released = h.probe().release.expect("the probe saw the release");
+    assert_eq!(released.key, "q");
+    assert_eq!(h.probe().held, 1);
+    h.up(Key::Named(NamedKey::Enter));
+    assert_eq!(h.probe().held, 0);
+
+    // The probe declines every key: a bare letter still counts.
+    h.press(ch("i"), Modifiers::default());
+    assert_eq!(h.letters(), [1, 0]);
+    assert!(
+        h.state.shortcuts.field.get_untracked().is_empty(),
+        "the probe is not editable"
+    );
+}
+
+#[test]
+fn probe_reports_pointer_modifiers() {
+    let mut h = Harness::new();
+    assert_eq!(h.probe().pointer, None);
+    let held = Modifiers {
+        shift: true,
+        alt: true,
+        ..Modifiers::default()
+    };
+    h.root.set_modifiers(held);
+    h.tap_probe();
+    assert_eq!(h.probe().pointer, Some(held));
+
+    // The tap focused the probe: keys now reach it.
+    h.send(ch("w"), Modifiers::default());
+    assert_eq!(h.probe().press.expect("press").key, "w");
+
+    h.root.set_modifiers(Modifiers::default());
+    h.tap_probe_again();
+    assert_eq!(h.probe().pointer, Some(Modifiers::default()));
+}
+
+impl Harness {
+    /// A second tap on the probe, found by the same scan with the readout reset.
+    fn tap_probe_again(&mut self) {
+        self.state.shortcuts.probe.update(|p| p.pointer = None);
+        self.tap_probe();
+    }
 }

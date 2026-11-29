@@ -11,6 +11,7 @@
 //! | `F2`        | [`ShortcutScope::Local`]     | toggles the `One*` rename of tab one   |
 //! | `1`/`2`/`3` | [`ShortcutScope::Local`]     | selects tab one, two or three          |
 //! | `\` (hold)  | [`ShortcutScope::Local`]     | shows "comparing" while held, "released" after |
+//! | `I` / `Z`   | [`ShortcutScope::Local`]     | bump a counter in the bare-letter readout |
 //! | `Mod+Shift+P` | menu `demo.palette`        | opens the palette (native chord)       |
 //! | `Mod+J`     | menu `demo.count`            | counts the activation (native chord)   |
 //! | `Mod+C`     | menu `demo.copy`             | copy probe: a focused field keeps the key |
@@ -51,7 +52,22 @@
 //! on a baseline control keeps keyboard focus on it, so Tab continues from
 //! there. The readout line names the last consumer; `tests/shortcuts.rs` pins
 //! the whole matrix.
+//!
+//! # The key probe
+//!
+//! A focusable, non-editable box (focus on tap, no IME state published) that
+//! observes the raw key stream while it holds focus: the last press (key,
+//! modifiers, repeat), the last release, how many keys it has seen go down and
+//! not yet up, and the `EventCtx::modifiers()` value at the last pointer
+//! down. It declines every key it sees, so the bare `I` / `Z` and the other
+//! chords still answer. Each change also logs one `playground-keys:` line
+//! (key name and modifiers only, never typed text) for a rig to read from
+//! logcat or the Xcode console.
 
+use frust::authoring::{
+    BoxConstraints, BuildCtx, ChangeFlags, EventCtx, EventResult, InputEvent, Key, LayoutCtx,
+    Modifiers, PaintCtx, PaintScene, Point, PointerPhase, Size, Widget,
+};
 use frust::{
     ButtonStyle, Chord, Color, EdgeInsets, Either, FocusRingPolicy, Get, OverlayKeys,
     OverlayPlacement, OverlaySide, Padding, RwSignal, Set, ShortcutHint, ShortcutScope, SizedBox,
@@ -114,6 +130,34 @@ pub struct ShortcutsState {
     pub ring_policy: RwSignal<FocusRingPolicy>,
     /// Whether the page's button left Tab traversal on.
     pub tab_traversal: RwSignal<bool>,
+    /// How many times the bare `I` and `Z` bindings fired, in that order.
+    pub letter_counts: RwSignal<[usize; 2]>,
+    /// What the key probe last observed.
+    pub probe: RwSignal<ProbeReadout>,
+}
+
+/// One observed key: its name, the modifiers it carried and whether it repeated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProbeKey {
+    /// The key's name (a character as is, a named key by its variant name).
+    pub key: String,
+    /// The modifiers the key event carried.
+    pub modifiers: Modifiers,
+    /// Whether it was an auto-repeat.
+    pub repeat: bool,
+}
+
+/// What the key probe shows, written by the probe widget on every observed event.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProbeReadout {
+    /// The last key press the probe saw.
+    pub press: Option<ProbeKey>,
+    /// The last key release the probe saw.
+    pub release: Option<ProbeKey>,
+    /// How many keys the probe has seen go down and not come up.
+    pub held: usize,
+    /// `EventCtx::modifiers()` at the last pointer down on the probe.
+    pub pointer: Option<Modifiers>,
 }
 
 impl ShortcutsState {
@@ -135,6 +179,8 @@ impl ShortcutsState {
             menu_counts: RwSignal::new([0; 6]),
             ring_policy: RwSignal::new(FocusRingPolicy::default()),
             tab_traversal: RwSignal::new(true),
+            letter_counts: RwSignal::new([0; 2]),
+            probe: RwSignal::new(ProbeReadout::default()),
         }
     }
 }
@@ -374,6 +420,228 @@ fn compare(sc: ShortcutsState) -> impl View<PlaygroundState> + use<> {
         .child(text(format!("Hold \\ to compare: {label}")).size(12.0))
 }
 
+/// A modifier set as `shift+ctrl+alt+meta` (only the held ones), or `none`.
+pub fn modifiers_name(modifiers: Modifiers) -> String {
+    let held: Vec<&str> = [
+        (modifiers.shift, "shift"),
+        (modifiers.ctrl, "ctrl"),
+        (modifiers.alt, "alt"),
+        (modifiers.meta, "meta"),
+    ]
+    .into_iter()
+    .filter_map(|(on, name)| on.then_some(name))
+    .collect();
+    if held.is_empty() {
+        String::from("none")
+    } else {
+        held.join("+")
+    }
+}
+
+/// A key's name for the readout and the log: never composed text, only the key.
+fn key_name(key: &Key) -> String {
+    match key {
+        Key::Character(text) => text.clone(),
+        Key::Named(named) => format!("{named:?}"),
+    }
+}
+
+/// One `playground-keys:` log line.
+fn emit(line: &str) {
+    log::info!("playground-keys: {line}");
+}
+
+/// The key probe's box size, in logical px.
+const PROBE_SIZE: (f64, f64) = (220.0, 28.0);
+
+/// The probe's box fill and its ring while focused / unfocused.
+const PROBE_FILL: Color = Color::from_rgb8(0x1C, 0x2A, 0x3A);
+const PROBE_RING_ON: Color = Color::from_rgb8(0x7F, 0xD1, 0xFF);
+const PROBE_RING_OFF: Color = Color::from_rgb8(0x44, 0x4A, 0x52);
+
+/// The view of the focusable, non-editable key probe.
+struct KeyProbe {
+    readout: RwSignal<ProbeReadout>,
+}
+
+/// The probe's retained widget: observes keys while focused and declines them all.
+struct KeyProbeWidget {
+    readout: RwSignal<ProbeReadout>,
+    /// The lowercase names of the keys seen down and not yet up.
+    held: Vec<String>,
+}
+
+impl<State: 'static> View<State> for KeyProbe {
+    type Element = KeyProbeWidget;
+
+    fn build(&self, _ctx: &mut BuildCtx<'_>) -> KeyProbeWidget {
+        KeyProbeWidget {
+            readout: self.readout,
+            held: Vec::new(),
+        }
+    }
+
+    fn rebuild(
+        &self,
+        _prev: &Self,
+        _element: &mut KeyProbeWidget,
+        _ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        ChangeFlags::NONE
+    }
+}
+
+impl KeyProbeWidget {
+    fn publish(&self, change: impl FnOnce(&mut ProbeReadout)) {
+        let held = self.held.len();
+        self.readout.update(|readout| {
+            change(readout);
+            readout.held = held;
+        });
+    }
+}
+
+impl Widget for KeyProbeWidget {
+    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.constrain(Size::new(PROBE_SIZE.0, PROBE_SIZE.1))
+    }
+
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        let origin = ctx.origin();
+        let size = ctx.size();
+        let ring = if ctx.has_focus() {
+            PROBE_RING_ON
+        } else {
+            PROBE_RING_OFF
+        };
+        scene.fill_rounded_rect(origin, size, 4.0, ring);
+        scene.fill_rounded_rect(
+            Point::new(origin.x + 2.0, origin.y + 2.0),
+            Size::new((size.width - 4.0).max(0.0), (size.height - 4.0).max(0.0)),
+            3.0,
+            PROBE_FILL,
+        );
+    }
+
+    fn is_focusable(&self) -> bool {
+        true
+    }
+
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        match event {
+            InputEvent::Pointer(p) if p.phase == PointerPhase::Down => {
+                let size = ctx.size();
+                let inside = p.position.x >= 0.0
+                    && p.position.y >= 0.0
+                    && p.position.x <= size.width
+                    && p.position.y <= size.height;
+                if !inside {
+                    return EventResult::Ignored;
+                }
+                // Focus on tap; no IME state is published, so no soft keyboard.
+                ctx.request_focus();
+                let modifiers = ctx.modifiers();
+                // A tap re-anchors the held count: a release that landed
+                // elsewhere while focus was away never reached the probe.
+                self.held.clear();
+                self.publish(|readout| readout.pointer = Some(modifiers));
+                emit(&format!(
+                    "pointer-down modifiers={}",
+                    modifiers_name(modifiers)
+                ));
+                ctx.request_redraw();
+                EventResult::Handled
+            }
+            InputEvent::Key(k) if ctx.has_focus() => {
+                let name = key_name(&k.key);
+                if !k.repeat && !self.held.contains(&name.to_lowercase()) {
+                    self.held.push(name.to_lowercase());
+                }
+                let seen = ProbeKey {
+                    key: name.clone(),
+                    modifiers: k.modifiers,
+                    repeat: k.repeat,
+                };
+                self.publish(|readout| readout.press = Some(seen));
+                emit(&format!(
+                    "press key={name} modifiers={} repeat={}",
+                    modifiers_name(k.modifiers),
+                    k.repeat
+                ));
+                // Declined: the chords and bare letters below still answer.
+                EventResult::Ignored
+            }
+            InputEvent::KeyUp(k) if ctx.has_focus() => {
+                let name = key_name(&k.key);
+                self.held.retain(|held| *held != name.to_lowercase());
+                let seen = ProbeKey {
+                    key: name.clone(),
+                    modifiers: k.modifiers,
+                    repeat: false,
+                };
+                self.publish(|readout| readout.release = Some(seen));
+                emit(&format!(
+                    "release key={name} modifiers={}",
+                    modifiers_name(k.modifiers)
+                ));
+                EventResult::Ignored
+            }
+            _ => EventResult::Ignored,
+        }
+    }
+}
+
+/// `last press` / `last release` as one readout phrase.
+fn describe_key(seen: &Option<ProbeKey>, with_repeat: bool) -> String {
+    match seen {
+        None => String::from("none"),
+        Some(seen) if with_repeat => format!(
+            "{} modifiers={} repeat={}",
+            seen.key,
+            modifiers_name(seen.modifiers),
+            seen.repeat
+        ),
+        Some(seen) => format!("{} modifiers={}", seen.key, modifiers_name(seen.modifiers)),
+    }
+}
+
+/// The bare-letter counters and the key probe with its readouts.
+fn probe_panel(sc: ShortcutsState) -> impl View<PlaygroundState> + use<> {
+    let [i, z] = sc.letter_counts.get();
+    let readout = sc.probe.get();
+    let pointer = match readout.pointer {
+        Some(modifiers) => modifiers_name(modifiers),
+        None => String::from("none yet"),
+    };
+    column()
+        .child(text(format!("Bare letters: I {i} | Z {z}")).size(12.0))
+        .child(SizedBox(None, Some(8.0)))
+        .child(
+            text("Key probe (tap to focus; it declines every key):")
+                .size(11.0)
+                .color(muted()),
+        )
+        .child(SizedBox(None, Some(4.0)))
+        .child(KeyProbe { readout: sc.probe })
+        .child(SizedBox(None, Some(4.0)))
+        .child(
+            text(format!(
+                "Last press: {}",
+                describe_key(&readout.press, true)
+            ))
+            .size(12.0),
+        )
+        .child(
+            text(format!(
+                "Last release: {}",
+                describe_key(&readout.release, false)
+            ))
+            .size(12.0),
+        )
+        .child(text(format!("Keys held: {}", readout.held)).size(12.0))
+        .child(text(format!("Pointer-down modifiers: {pointer}")).size(12.0))
+}
+
 /// The next focus-ring policy in the page's cycle.
 fn next_policy(policy: FocusRingPolicy) -> FocusRingPolicy {
     match policy {
@@ -456,6 +724,8 @@ fn body(sc: ShortcutsState) -> impl View<PlaygroundState> + use<> {
         .child(text(readout).size(12.0))
         .child(SizedBox(None, Some(12.0)))
         .child(compare(sc))
+        .child(SizedBox(None, Some(12.0)))
+        .child(probe_panel(sc))
         .child(SizedBox(None, Some(12.0)))
         .child(menu_panel(sc));
     row()
@@ -548,6 +818,16 @@ pub fn page(state: &PlaygroundState) -> impl View<PlaygroundState> {
                 );
             },
         )
+        .on("I", "Count bare I", move |state: &mut PlaygroundState| {
+            sc.letter_counts.update(|counts| counts[0] += 1);
+            emit("bare key=I");
+            consumed(state, "I: counted");
+        })
+        .on("Z", "Count bare Z", move |state: &mut PlaygroundState| {
+            sc.letter_counts.update(|counts| counts[1] += 1);
+            emit("bare key=Z");
+            consumed(state, "Z: counted");
+        })
         .on(
             "F2",
             "Toggle tab one rename",
