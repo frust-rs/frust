@@ -120,6 +120,35 @@ fn left_and_right_reach_a_shortcuts_wrapper_while_the_field_keeps_focus_and_care
 }
 
 #[test]
+fn a_hook_that_skips_still_asks_for_a_redraw() {
+    // No wrapper: the skipped key reaches nothing else, so only the hook can ask for the redraw.
+    let mut tester = Tester::new(
+        Palette::default(),
+        |p: &mut Palette| {
+            text_input(p.query.clone(), |p: &mut Palette, q: String| p.query = q).on_key(
+                |p: &mut Palette, _: &KeyEvent| {
+                    p.hooked += 1;
+                    KeyEventResult::SkipRemainingHandlers
+                },
+            )
+        },
+        Size::new(400.0, 300.0),
+    );
+    let at = field_center(&tester);
+    tester.tap(at);
+    settle(&mut tester);
+
+    let outcome = tester.send(&InputEvent::Key(KeyEvent {
+        key: Key::Named(NamedKey::ArrowLeft),
+        modifiers: Modifiers::default(),
+        repeat: false,
+    }));
+    assert_eq!(tester.state().hooked, 1, "the hook was consulted");
+    assert!(!outcome.handled, "nothing took the skipped key");
+    assert!(outcome.needs_redraw, "the hook's change is drawn");
+}
+
+#[test]
 fn typing_still_works_with_the_hook_installed() {
     let mut tester = focused_with("hello");
 
