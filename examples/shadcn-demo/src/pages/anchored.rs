@@ -236,6 +236,7 @@ pub fn page(state: &mut State) -> impl View<AppState> + use<> {
             &select_anchor,
             select_trigger(&select_anchor, fruit_options(), select_value)
                 .placeholder("Pick a fruit")
+                .open(select_open)
                 .on_open_change(move |s: &mut AppState, open: bool| {
                     s.anchored.select_open = open;
                 }),
@@ -246,6 +247,7 @@ pub fn page(state: &mut State) -> impl View<AppState> + use<> {
             &combobox_anchor,
             combobox_trigger::<AppState>(&combobox_anchor, combobox_value.clone())
                 .placeholder("Search fruit…")
+                .open(combobox_open)
                 .on_open_change(move |s: &mut AppState, open: bool| {
                     s.anchored.combobox_open = open;
                 }),
@@ -359,7 +361,10 @@ pub fn page(state: &mut State) -> impl View<AppState> + use<> {
                 },
             )
             .anchor(&select_anchor)
-            .open(select_open),
+            .open(select_open)
+            .on_open_change(|s: &mut AppState, open: bool| {
+                s.anchored.select_open = open;
+            }),
         )
         .child(
             combobox(
@@ -375,7 +380,10 @@ pub fn page(state: &mut State) -> impl View<AppState> + use<> {
                 },
             )
             .anchor(&combobox_anchor)
-            .open(combobox_open),
+            .open(combobox_open)
+            .on_open_change(|s: &mut AppState, open: bool| {
+                s.anchored.combobox_open = open;
+            }),
         )
 }
 

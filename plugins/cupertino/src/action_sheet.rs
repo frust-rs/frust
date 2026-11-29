@@ -1039,6 +1039,32 @@ mod tests {
         assert_eq!(h.state.received, None, "Escape carries no action index");
     }
 
+    /// The action rows are labels, not Tab stops, so a Tab finds no control
+    /// inside to land on: the session stays on the sheet, and Escape still
+    /// dismisses it.
+    #[test]
+    fn escape_dismisses_action_sheet_after_a_tab() {
+        let opener = frust::FocusHandle::new();
+        let mut h = Harness::new();
+        h.opener = Some(opener.clone());
+        h.frames();
+        h.show();
+        h.frames();
+        let tab = InputEvent::Key(KeyEvent {
+            key: Key::Named(NamedKey::Tab),
+            modifiers: Modifiers::default(),
+            repeat: false,
+        });
+        h.root.event(&mut h.state, &tab);
+        h.frames();
+        assert!(h.root.is_focus_active(), "the session stayed inside");
+        assert!(!opener.is_focused(), "and never reached the page behind");
+        h.root.event(&mut h.state, &escape_event());
+        h.drain();
+        assert_eq!(h.state.calls, 1, "one Escape after the Tab dismissed it");
+        assert_eq!(h.state.received, None, "Escape carries no action index");
+    }
+
     #[test]
     fn focus_returns_to_the_opener_when_action_sheet_closes() {
         let opener = frust::FocusHandle::new();

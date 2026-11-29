@@ -3540,6 +3540,37 @@ mod tests {
     }
 
     #[test]
+    fn escape_dismisses_modal_after_tab_focuses_a_control_inside() {
+        let mut h = NavHarness::new();
+        show_modal(
+            &h.controller,
+            || {
+                modal(
+                    frust_widgets::button("Close", |_: &mut NavState| {}),
+                    ModalConfig::centered(),
+                )
+            },
+            |state: &mut NavState, result: PopResult| state.results.push(result.take::<i32>()),
+        );
+        h.drive(0);
+        h.tab();
+        h.drive(500);
+        assert_eq!(
+            h.focused().as_deref(),
+            Some("Close"),
+            "Tab moved the session inside the modal"
+        );
+        h.escape();
+        h.drive(1_000);
+        assert_eq!(
+            h.controller.depth(),
+            1,
+            "the declined Escape is the modal's"
+        );
+        assert_eq!(h.state.results, vec![None]);
+    }
+
+    #[test]
     fn a_key_typed_on_appear_does_not_reach_the_page_behind() {
         let mut h = FieldStack::new(true);
         h.open_unpressed(10);

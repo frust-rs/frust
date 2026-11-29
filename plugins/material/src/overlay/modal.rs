@@ -5371,6 +5371,23 @@ mod tests {
     }
 
     #[test]
+    fn escape_dismisses_overlay_modal_after_tab_focuses_a_control_inside() {
+        let mut h = FocusHarness::new();
+        let (m1, m2) = (frust::FocusHandle::new(), frust::FocusHandle::new());
+        h.show_probes(&m1, &m2);
+        assert_eq!(h.controller.depth(), 2, "the modal is up");
+        assert!(h.key(Key::Named(NamedKey::Tab)));
+        assert!(m1.is_focused(), "Tab moved the session inside the modal");
+        h.escape();
+        assert_eq!(
+            h.controller.depth(),
+            1,
+            "the declined Escape is the modal's"
+        );
+        assert_eq!(h.state.popped, 1);
+    }
+
+    #[test]
     fn an_autofocus_input_inside_the_modal_holds_focus_on_appear_and_one_escape_closes() {
         let mut h = FocusHarness::new();
         let field = frust::FocusHandle::new();

@@ -1325,21 +1325,19 @@ impl Widget for BottomSheetWidget {
         // 3. Fresh events.
         else {
             let InputEvent::Pointer(p) = event else {
-                // Escape (when the sheet itself, not deeper content, holds the
-                // focus path) dismisses through the same path as a scrim/drag
-                // dismiss — content gets first crack at it if it holds the
-                // deeper focus path (mirrors an action's own routing
-                // precedence on `material::dialog`). The live link, never the
-                // raw flag: a press on the sheet's own chrome takes the
-                // session from a focused field without routing to it, so the
-                // field's flag stays set, stranded, and must not swallow the
-                // sheet's Escape.
-                if let InputEvent::Key(key_event) = event
-                    && self.dismissable
-                    && key_event.key == Key::Named(NamedKey::Escape)
-                    && !self.content.holds_live_focus()
+                // Escape dismisses through the same path as a scrim/drag
+                // dismiss: at once when the sheet itself holds the focus path,
+                // else once the content holding it declines the key and still
+                // holds it — a control a Tab reached. An Escape that only took
+                // the content out of a field is that, and no more. The live
+                // link, never the raw flag: a press on the sheet's own chrome
+                // takes the session from a focused field without routing to
+                // it, so the field's flag stays set, stranded, and must not
+                // swallow the sheet's Escape.
+                let escape = self.dismissable
                     && self.on_dismiss.is_some()
-                {
+                    && matches!(event, InputEvent::Key(k) if k.key == Key::Named(NamedKey::Escape));
+                if escape && !self.content.holds_live_focus() {
                     self.request_dismiss(ctx, -SPRING_KICK);
                     return EventResult::Handled;
                 }
@@ -1348,6 +1346,10 @@ impl Widget for BottomSheetWidget {
                 // The content may have just fired the app's own `ModalDismiss`
                 // handle (a keyboard-driven action) — stage it in this pass.
                 self.observe_dismiss_request(ctx);
+                if escape && result == EventResult::Ignored && self.content.holds_live_focus() {
+                    self.request_dismiss(ctx, -SPRING_KICK);
+                    return EventResult::Handled;
+                }
                 return result;
             };
             match p.phase {
@@ -2253,6 +2255,71 @@ mod tests {
             );
             self.settle();
         }
+
+        /// Show a sheet over one Tab stop bound to `stop`: a Close button's
+        /// stand-in, declining every key as a button declines Escape.
+        fn show_over_a_stop(&mut self, stop: &frust::FocusHandle) {
+            let stop = stop.clone();
+            show_bottom_sheet(
+                &self.controller,
+                move || bottom_sheet(Stop(stop.clone())),
+                |state: &mut NavState, result: PopResult| {
+                    state.results.push(result.take::<i32>());
+                },
+            );
+            self.settle();
+        }
+
+        fn key(&mut self, key: NamedKey) {
+            let event = InputEvent::Key(KeyEvent {
+                key: Key::Named(key),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            });
+            self.root.event(&mut self.state, &event);
+            self.settle();
+        }
+    }
+
+    /// A 120x40 Tab stop bound to its handle that declines every event.
+    struct Stop(frust::FocusHandle);
+    struct StopW(frust::FocusHandle);
+    impl<S: 'static> View<S> for Stop {
+        type Element = StopW;
+        fn build(&self, _c: &mut BuildCtx<'_>) -> StopW {
+            StopW(self.0.clone())
+        }
+        fn rebuild(&self, _p: &Self, _e: &mut StopW, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+    impl Widget for StopW {
+        fn layout(&mut self, _c: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(Size::new(120.0, 40.0))
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+            ctx.bind_focus_handle(&self.0);
+        }
+        fn is_focusable(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn escape_dismisses_bottom_sheet_after_tab_focuses_a_control_inside() {
+        let mut f = FocusFixture::new();
+        let stop = frust::FocusHandle::new();
+        f.show_over_a_stop(&stop);
+        assert_eq!(f.controller.depth(), 2, "the sheet is up");
+        f.key(NamedKey::Tab);
+        assert!(stop.is_focused(), "Tab moved the session inside the sheet");
+        f.key(NamedKey::Escape);
+        assert_eq!(
+            f.controller.depth(),
+            1,
+            "the declined Escape is the sheet's"
+        );
+        assert_eq!(f.state.results, vec![None]);
     }
 
     #[test]

@@ -1975,10 +1975,74 @@ mod tests {
             self.settle();
         }
 
+        /// Show a dialog whose one action is a Tab stop bound to `stop`: a
+        /// Close button's stand-in, declining every key as a button declines
+        /// Escape.
+        fn show_over_a_stop(&mut self, stop: &frust::FocusHandle) {
+            let stop = stop.clone();
+            show_glyph_dialog(
+                &self.controller,
+                move || glyph_dialog().title("Confirm").action(Stop(stop.clone())),
+                |state: &mut NavState, result: PopResult| state.results.push(result.take::<bool>()),
+            );
+            self.settle();
+        }
+
         fn escape(&mut self) {
             self.root.event(&mut self.state, &escape_event());
             self.settle();
         }
+
+        fn tab(&mut self) {
+            let tab = InputEvent::Key(KeyEvent {
+                key: Key::Named(NamedKey::Tab),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            });
+            self.root.event(&mut self.state, &tab);
+            self.settle();
+        }
+    }
+
+    /// A 120x40 Tab stop bound to its handle that declines every event.
+    struct Stop(frust::FocusHandle);
+    struct StopW(frust::FocusHandle);
+    impl View<NavState> for Stop {
+        type Element = StopW;
+        fn build(&self, _c: &mut BuildCtx<'_>) -> StopW {
+            StopW(self.0.clone())
+        }
+        fn rebuild(&self, _p: &Self, _e: &mut StopW, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+    impl Widget for StopW {
+        fn layout(&mut self, _c: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(Size::new(120.0, 40.0))
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+            ctx.bind_focus_handle(&self.0);
+        }
+        fn is_focusable(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn escape_dismisses_glyph_dialog_after_tab_focuses_a_control_inside() {
+        let mut f = FocusFixture::new();
+        let stop = frust::FocusHandle::new();
+        f.show_over_a_stop(&stop);
+        assert_eq!(f.controller.depth(), 2, "the dialog is up");
+        f.tab();
+        assert!(stop.is_focused(), "Tab moved the session inside the dialog");
+        f.escape();
+        assert_eq!(
+            f.controller.depth(),
+            1,
+            "the declined Escape is the dialog's"
+        );
+        assert_eq!(f.state.results, vec![None]);
     }
 
     #[test]
