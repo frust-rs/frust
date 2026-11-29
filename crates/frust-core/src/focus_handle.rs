@@ -225,7 +225,9 @@ pub(crate) fn resolve_binds(mark: usize, stop: impl FnOnce() -> u64) {
 ///
 /// Call [`AppearFocus::paint`] every paint, before painting the content, so a field inside that
 /// requests focus as it mounts (an `autofocus`) binds later and wins over the host's request.
-/// The host requests once per open, only when its path holds no session yet.
+/// The host requests once per open, only when its path holds no session yet. A host floated in an
+/// overlay pod calls it from that pod's content paint: while a modal is up the focus walk starts
+/// at the modal pod, so a bind made in the owner's main-tree paint is refused.
 #[derive(Debug, Default)]
 pub struct AppearFocus {
     handle: FocusHandle,
@@ -238,7 +240,10 @@ impl AppearFocus {
     }
 
     /// Bind the host's handle while `open`, requesting on the closed-to-open edge; a close drops
-    /// a request still pending.
+    /// a request still pending. Keep calling it with `open: false` while closed (or use a fresh
+    /// `AppearFocus` per open), or a reopen sees no edge and never requests. A host closing in the
+    /// frame another opens gives the session to the new host and drops the focus return owed to
+    /// the first host's opener.
     pub fn paint(&mut self, ctx: &mut crate::widget::PaintCtx, open: bool) {
         if open {
             ctx.bind_focus_host(&self.handle);

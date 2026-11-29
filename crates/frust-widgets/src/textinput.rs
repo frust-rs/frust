@@ -850,7 +850,10 @@ impl<State: 'static> TextInputView<State> {
     /// [`shortcuts`](crate::shortcuts) wrapper, a modal's Escape, Tab
     /// traversal) take it. In both of the last two the field does nothing
     /// with the key: the text, caret and selection stay as they are, and the
-    /// field keeps its focus.
+    /// field keeps its focus. Inside a design-system modal the modal's
+    /// barrier answers every key except Escape and a bare Tab, so a
+    /// `shortcuts(..)` wrapper must sit inside the panel, around the field,
+    /// to see a skipped key.
     ///
     /// Returning `Handled` for character keys stops typing. Enter reaches the
     /// handler before [`on_submit`](Self::on_submit), so a handler can take
@@ -3719,13 +3722,13 @@ impl TextInputWidget {
                 // The app's hook goes first, except while the input method
                 // owns the keys of a live preedit.
                 let preedit_live = self.editor.has_preedit() && !self.composing_stale;
+                // The hook had `&mut State`, so whatever it answered may need rendering.
                 if !preedit_live && let Some(on_key) = &mut self.on_key {
-                    match on_key(ctx, k) {
+                    let answer = on_key(ctx, k);
+                    ctx.request_redraw();
+                    match answer {
                         KeyEventResult::Ignored => {}
-                        KeyEventResult::Handled => {
-                            ctx.request_redraw();
-                            return EventResult::Handled;
-                        }
+                        KeyEventResult::Handled => return EventResult::Handled,
                         KeyEventResult::SkipRemainingHandlers => return EventResult::Ignored,
                     }
                 }

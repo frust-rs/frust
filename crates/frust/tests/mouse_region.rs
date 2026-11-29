@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use frust::authoring::Point;
 use frust::testing::{Tester, TesterOptions};
-use frust::{CursorIcon, View, button, colored_box, column, mouse_region};
+use frust::{CursorIcon, View, button, colored_box, column, mouse_region, request_repaint};
 use kurbo::Size;
 
 const SIZE: Size = Size::new(200.0, 200.0);
@@ -183,6 +183,30 @@ fn enter_and_exit_alternate_across_a_click() {
     tester.hover(OUTSIDE);
     pump(&mut tester);
     assert_eq!((tester.state().enters, tester.state().exits), (2, 2));
+}
+
+#[test]
+fn a_move_back_in_before_the_owed_exit_is_delivered_fires_neither_exit_nor_a_second_enter() {
+    let mut tester = Tester::new(Log::default(), two_regions, SIZE);
+    tester.hover(IN_A);
+    pump(&mut tester);
+    assert_eq!((tester.state().enters, tester.state().exits), (1, 0));
+
+    // A paint-only frame sees the lost link and owes the exit; no rebuild delivers it yet.
+    tester.hover(OUTSIDE);
+    request_repaint();
+    assert!(tester.repaint().is_some(), "the paint-only frame ran");
+    assert_eq!(tester.state().exits, 0, "the exit waits for housekeeping");
+
+    tester.hover(IN_A_2);
+    pump(&mut tester);
+    let log = tester.state();
+    assert_eq!((log.enters, log.exits), (1, 0), "the app saw no exit");
+    assert_eq!(log.hovers.last(), Some(&IN_A_2), "the move still hovers");
+
+    tester.hover(OUTSIDE);
+    pump(&mut tester);
+    assert_eq!((tester.state().enters, tester.state().exits), (1, 1));
 }
 
 #[test]
