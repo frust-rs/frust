@@ -715,6 +715,13 @@ class FrustSurfaceView(
      */
     private val consumedDownKeys = HashSet<Int>()
 
+    /**
+     * Key codes whose last down was offered to the framework (any verdict) and
+     * whose up has not been offered yet. A cancelled up of one of these is
+     * still offered ([offerable]), so the framework releases the key.
+     */
+    private val offeredDownKeys = HashSet<Int>()
+
     // The event [onKeyPreIme] last offered, so the post-IME stage
     // ([onKeyDown]/[onKeyUp]) never offers the same event a second time.
     private var preImeEventTime = -1L
@@ -1436,6 +1443,8 @@ class FrustSurfaceView(
                 traceKey("post-ime", "core", event, verdict)
                 return true
             }
+            // The platform sees this down, so it must see its up too.
+            consumedDownKeys.remove(keyCode)
             if (verdict == KEY_VERDICT_NOT_DELIVERED && imeActive) {
                 val route = hardwareTextFallback(keyCode, event)
                 if (route != null) {
@@ -1450,7 +1459,8 @@ class FrustSurfaceView(
 
     /**
      * The release half of [onKeyDown]: offered unless [onKeyPreIme] already
-     * did, and consumed exactly when its down was.
+     * did, and consumed exactly when its down was. A cancelled up is offered
+     * only when its down was ([offerable]), on the same terms.
      */
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
         if (handle != 0L && offerable(event) && !offeredPreIme(event)) {
@@ -1481,7 +1491,11 @@ class FrustSurfaceView(
         preImeRepeatCount = event.repeatCount
         val verdict = offerKey(event)
         val consumed = if (event.action == KeyEvent.ACTION_DOWN) {
-            if (verdict == KEY_VERDICT_HANDLED) consumedDownKeys.add(keyCode)
+            if (verdict == KEY_VERDICT_HANDLED) {
+                consumedDownKeys.add(keyCode)
+            } else {
+                consumedDownKeys.remove(keyCode)
+            }
             verdict == KEY_VERDICT_HANDLED
         } else {
             consumedDownKeys.remove(keyCode)
@@ -1505,13 +1519,19 @@ class FrustSurfaceView(
     /**
      * Whether [event] may be offered to the framework at all: a plain down or
      * up, not a system, gamepad or [neverIntercepted] key, and not cancelled.
+     * The one cancelled event offered is the up of a key whose down was
+     * ([offeredDownKeys]), so the framework still releases it.
      */
     private fun offerable(event: KeyEvent): Boolean =
         (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP) &&
             !event.isSystem &&
-            !event.isCanceled &&
+            (!event.isCanceled || cancelledReleaseOfOfferedDown(event)) &&
             !KeyEvent.isGamepadButton(event.keyCode) &&
             !neverIntercepted(event.keyCode)
+
+    /** Whether [event] is a cancelled up of a key whose down was offered. */
+    private fun cancelledReleaseOfOfferedDown(event: KeyEvent): Boolean =
+        event.action == KeyEvent.ACTION_UP && event.keyCode in offeredDownKeys
 
     /** Whether [event] is the one [onKeyPreIme] last offered. */
     private fun offeredPreIme(event: KeyEvent): Boolean =
@@ -1528,6 +1548,11 @@ class FrustSurfaceView(
      */
     private fun offerKey(event: KeyEvent): Int {
         val action = if (event.action == KeyEvent.ACTION_DOWN) KEY_ACTION_DOWN else KEY_ACTION_UP
+        if (action == KEY_ACTION_DOWN) {
+            offeredDownKeys.add(event.keyCode)
+        } else {
+            offeredDownKeys.remove(event.keyCode)
+        }
         val chordMask = KeyEvent.META_CTRL_MASK or KeyEvent.META_META_MASK or KeyEvent.META_ALT_MASK
         val unicodeChar = plainCodePoint(event.unicodeChar)
         val baseChar = plainCodePoint(event.getUnicodeChar(event.metaState and chordMask.inv()))
@@ -1581,13 +1606,14 @@ class FrustSurfaceView(
     }
 
     /**
-     * Forget this view's own key state: the consumed downs, the pre-IME
-     * marker and the meta state last sent. The framework side is released
+     * Forget this view's own key state: the consumed and offered downs, the
+     * pre-IME marker and the meta state last sent. The framework side is released
      * separately ([cancelHeldKeys], or `nativeOnPause`/`nativeOnStop`, which
      * cancel in Rust).
      */
     private fun clearKeyBookkeeping() {
         consumedDownKeys.clear()
+        offeredDownKeys.clear()
         preImeEventTime = -1L
         preImeKeyCode = -1
         preImeAction = -1

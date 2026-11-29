@@ -2129,8 +2129,9 @@ fn ime_state_to_json(state: Option<ImeState>) -> String {
 /// `frust_pause`: the app resigned active (`willResignActive`: Control Center,
 /// app switcher, call banner, or the first half of going to the background) —
 /// release every held hardware key, push the Flutter-parity `Inactive`
-/// lifecycle state, then stop submitting frames (see [`IosAppHandle::pause`]). The render semantics are unchanged.
-/// An inactive-only transition flushes no font cache: that waits for the
+/// lifecycle state, then stop submitting frames (see
+/// [`IosAppHandle::pause`]). The render semantics are unchanged. An
+/// inactive-only transition flushes no font cache: that waits for the
 /// `Hidden` edge in [`did_enter_background`].
 ///
 /// iOS lifecycle mapping (Flutter's): `willResignActive` → `Inactive` (this),
@@ -2189,11 +2190,11 @@ pub unsafe fn resume(handle: *mut c_void) {
 
 /// `frust_did_enter_background`: `didEnterBackground` — release every held
 /// hardware key (a repeat of the `frust_pause` release; a cancel is
-/// idempotent), push `Paused`
-/// (`Hidden` is synthesized on the way), flush the font cache at that `Hidden`
-/// edge, then pump so listener-queued work runs. Render pause already happened
-/// on `willResignActive` (`frust_pause` always precedes this), so no GPU work
-/// is in flight while the write runs. A missing handle is a no-op.
+/// idempotent), push `Paused` (`Hidden` is synthesized on the way), flush the
+/// font cache at that `Hidden` edge, then pump so listener-queued work runs.
+/// Render pause already happened on `willResignActive` (`frust_pause` always
+/// precedes this), so no GPU work is in flight while the write runs. A missing
+/// handle is a no-op.
 ///
 /// # Safety
 ///

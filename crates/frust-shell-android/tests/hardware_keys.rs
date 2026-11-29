@@ -300,3 +300,89 @@ fn lifecycle_bodies_cancel_held_keys() {
         assert_has(block(&glue, sig), "app.hardware_keys_cancel()", sig);
     }
 }
+
+#[test]
+fn a_cancelled_up_is_offered_only_for_an_offered_down() {
+    let kotlin = code(KOTLIN);
+    let guard = squash(span(
+        &kotlin,
+        "private fun offerable(",
+        "private fun offeredPreIme(",
+    ));
+    assert_has(
+        &guard,
+        "(!event.isCanceled || cancelledReleaseOfOfferedDown(event))",
+        "a cancelled event is offered only as the release of an offered down",
+    );
+    let release = squash(span(
+        &kotlin,
+        "private fun cancelledReleaseOfOfferedDown(",
+        "private fun offeredPreIme(",
+    ));
+    assert_has(
+        &release,
+        "event.action == KeyEvent.ACTION_UP && event.keyCode in offeredDownKeys",
+        "only the up of a key whose down was offered",
+    );
+    assert!(
+        !release.contains("ACTION_DOWN"),
+        "a cancelled down is never offered"
+    );
+}
+
+#[test]
+fn every_offer_tracks_the_offered_downs() {
+    let kotlin = code(KOTLIN);
+    let body = squash(block(&kotlin, "private fun offerKey("));
+    assert_has(
+        &body,
+        "if (action == KEY_ACTION_DOWN) { offeredDownKeys.add(event.keyCode) } else { offeredDownKeys.remove(event.keyCode) }",
+        "a down marks the key offered, an up (cancelled or not) clears it",
+    );
+    assert!(
+        at(&body, "offeredDownKeys.add(") < at(&body, "nativeOnKey("),
+        "the marker is kept before the key is handed over"
+    );
+    assert_has(
+        block(&kotlin, "private fun clearKeyBookkeeping("),
+        "offeredDownKeys.clear()",
+        "clearKeyBookkeeping",
+    );
+}
+
+#[test]
+fn an_offered_up_clears_its_consumed_marker() {
+    let kotlin = code(KOTLIN);
+    let up = squash(block(&kotlin, "override fun onKeyUp("));
+    assert_has(
+        &up,
+        "if (handle != 0L && offerable(event) && !offeredPreIme(event)) { val verdict = offerKey(event) if (consumedDownKeys.remove(keyCode)) {",
+        "onKeyUp: the up is offered and consumed only when its down was",
+    );
+    let pre = squash(block(&kotlin, "override fun onKeyPreIme("));
+    assert_has(
+        &pre,
+        "} else { consumedDownKeys.remove(keyCode) }",
+        "onKeyPreIme: an up is consumed only when its down was",
+    );
+}
+
+#[test]
+fn a_down_not_handled_clears_its_consumed_marker() {
+    let kotlin = code(KOTLIN);
+    let pre = squash(block(&kotlin, "override fun onKeyPreIme("));
+    assert_has(
+        &pre,
+        "if (verdict == KEY_VERDICT_HANDLED) { consumedDownKeys.add(keyCode) } else { consumedDownKeys.remove(keyCode) }",
+        "onKeyPreIme: a down not handled drops a stale marker",
+    );
+    let down = block(&kotlin, "override fun onKeyDown(");
+    let handled = at(down, "if (verdict == KEY_VERDICT_HANDLED) {");
+    let after = &down[handled..];
+    let returned = at(after, "return true");
+    let cleared = at(after, "consumedDownKeys.remove(keyCode)");
+    assert!(
+        returned < cleared && cleared < at(after, "hardwareTextFallback("),
+        "onKeyDown: a down not handled drops a stale marker before any fallback"
+    );
+}
