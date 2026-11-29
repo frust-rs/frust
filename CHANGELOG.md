@@ -143,6 +143,19 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   percent of its range, not its value text.
 - `frust::testing::Tester::perform_action` routes actions other than Click and Focus to the
   publishing widget, and `perform_action_with` carries action data.
+- `item_strip(items)`: an eager keyed strip of items of unequal main-axis extent, horizontal by
+  default. `ItemStrip` and `ItemStripWidget` lay each item out at its own extent with `.gap` between
+  neighbours and `.insets` at the ends, and take `.axis`, `.pad_ends`, `.snap`, `.physics`,
+  `.overscroll_effect`, `.controller` and `.on_scroll`. `ItemSnap::{Start, Center, End}` names where
+  `.snap` settles an item, so a release ends on an item. The strip answers
+  `ScrollController::scroll_to_item`. With snap on, a strip at rest on a snap offset, or on the
+  offset an item command placed, re-anchors to its item across a resize or a keyed reorder; a rest
+  past the first or last snap offset keeps its position across a geometry change. With an unbounded
+  cross axis it sizes to its tallest child. Re-exported from `frust`.
+- `SnapPoints` and `SnapOffsets` scroll physics: chained over a parent physics, a release ends on
+  one of a shared, rewritable list of offsets. A fling never settles behind its release, and a slow
+  release past the last offset stays put. Re-exported from `frust`. The drag, fling and snap feel
+  of the strip and the physics on a phone has not been checked on a device.
 
 ### Changed
 
@@ -155,6 +168,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - The Material range slider publishes a group holding one slider node per thumb (named by
   `RangeSliderView::semantic_labels`, "Start" and "End" by default), each stepping its own thumb,
   in place of one slider node announcing the pair as one string.
+- `ScrollController::scroll_to_item` reaches a keyed `ListView` or an `ItemStrip`. Any other
+  surface ignores the command, and a debug build logs it, naming no concrete surface.
 
 ## 0.6.7 — 2026-11-28
 
