@@ -20,6 +20,8 @@ pub enum NamedKey {
     ArrowDown,
     Home,
     End,
+    PageUp,
+    PageDown,
     Escape,
     Tab,
     Copy,

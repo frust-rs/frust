@@ -356,7 +356,7 @@ while another field holds focus takes no focus, and the holder itself keeps hand
 stops (or unmounts) stops matching after the next one, and a declaration counts as a paint publication so a retained page around
 it re-records. One made while the root paints a floated pod is stamped with that pod's `OverlayKey`. `Chord::parse` reads
 `"Mod+K"`-style specs with `Mod` fixed at compile time (Command on macOS/iOS, Ctrl elsewhere, `wasm32` included) and accepts
-`F1`–`F24` (`NamedKey::F1..F24`, delivered by the desktop and web shells; Android and iOS have no hardware-key path);
+`F1`–`F24` (`NamedKey::F1..F24`) and `PageUp`/`PageDown` (also `pgup`/`pgdn`; shown ⇞/⇟ on Apple, PgUp/PgDn elsewhere);
 `Chord::display` renders ⌘K or Ctrl+K by the same rule. A symbol key — a character neither alphanumeric nor whitespace, such as
 `?` or `+` — is Shift-insensitive, since shells report Shift for the keys that need it: `Chord::new` clears Shift and `matches`
 ignores it, so `"Shift+?"` is `"?"`; letters, digits, Space and named keys compare exactly. `RenderRoot::shortcut_hints(filter)`,

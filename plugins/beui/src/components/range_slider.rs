@@ -28,9 +28,8 @@
 //!
 //! `use-slider`'s map: `ArrowRight`/`ArrowUp` +1 step, `ArrowLeft`/`ArrowDown`
 //! −1 step, `Home`/`End` the ends. Its `PageUp`/`PageDown` (±10 steps) are
-//! **unreachable here** — `NamedKey` enumerates only the keys with editing
-//! semantics and carries no page keys, so there is nothing to match on. Every
-//! value those two would reach is reachable by the arrows.
+//! **not bound here**: every value those two would reach is reachable by the
+//! arrows.
 //!
 //! # Premise corrections
 //!
@@ -58,8 +57,8 @@
 //!   numbers), snaps that to a tick, and settles there on
 //!   [`SPRING_SNAP`]; the coast and the settle are one spring rather than a
 //!   decay handed to a second one.
-//! - **No `PageUp`/`PageDown`.** See the keyboard note above: the framework's
-//!   `NamedKey` has no page keys to match on.
+//! - **No `PageUp`/`PageDown`.** See the keyboard note above: the slider does
+//!   not bind the page keys.
 //! - **Velocity is sampled per painted frame**, since an `EventCtx` carries no
 //!   clock. That is what feeds the bubble's lean and the ruler's fling, and it
 //!   makes both frame-rate-quantised where upstream samples per pointer event.

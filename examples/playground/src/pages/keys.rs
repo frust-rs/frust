@@ -566,6 +566,8 @@ fn named_key_name(named: NamedKey) -> &'static str {
         NamedKey::ArrowDown => "arrowdown",
         NamedKey::Home => "home",
         NamedKey::End => "end",
+        NamedKey::PageUp => "pageup",
+        NamedKey::PageDown => "pagedown",
         NamedKey::Escape => "escape",
         NamedKey::Tab => "tab",
         NamedKey::Copy => "copy",

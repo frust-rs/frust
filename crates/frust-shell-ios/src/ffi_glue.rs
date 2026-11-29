@@ -79,6 +79,7 @@ use frust_reactive::{
 };
 use frust_render::{RenderContext, SurfaceAlphaRequest, SurfacePhase, SurfaceRenderer};
 use frust_scene::Scene;
+use frust_shell_common::hardware_key::{KeyAction, KeyVerdict};
 use frust_shell_common::perf::{self, FrameStats, StartupSpans};
 use frust_shell_common::{
     AppTree, RenderCommand, RenderPhase, RenderReceiver, SceneReturnSender, SurfaceMode,
@@ -1791,6 +1792,55 @@ pub unsafe fn edit_command(handle: *mut c_void, cmd: u8, text: *const c_char) {
     });
 }
 
+/// `frust_key`: one hardware-keyboard callback from the Swift
+/// `FrustViewController`'s `pressesBegan`/`pressesEnded`/`pressesCancelled`,
+/// fed to [`IosAppHandle::hardware_key`].
+///
+/// `phase` is the shared [`KeyAction`] numbering — `0`=began, `1`=ended,
+/// `2`=modifiers only, `3`=cancel every held key; an unknown code is dropped
+/// with a warning and reports `0`. `usage` is `UIKey.keyCode` (a USB HID
+/// usage), `modifier_flags` the raw `UIKeyModifierFlags`. The return is the
+/// [`KeyVerdict`] code: `0` not delivered, `1` delivered, `2` handled (the
+/// controller must not pass the press on to `super`). A null handle or a
+/// caught panic reports `0`, so the press stays with UIKit.
+///
+/// # Safety
+///
+/// `handle` must be null (treated as no live handle and ignored) or a pointer
+/// returned by [`init`] that has not been passed to [`destroy`]. The call must be
+/// made on the main thread, with no other export active for the same `handle`,
+/// on the stack or concurrently (it is reborrowed as a `&mut IosAppHandle`).
+/// `characters` and `characters_ignoring_modifiers` must each be null or a
+/// NUL-terminated C string valid for the duration of the call; invalid UTF-8 is
+/// replaced lossily.
+pub unsafe fn key(
+    handle: *mut c_void,
+    phase: u8,
+    usage: u32,
+    modifier_flags: u32,
+    characters: *const c_char,
+    characters_ignoring_modifiers: *const c_char,
+) -> u8 {
+    guard("frust_key", 0, || {
+        pump_reactive();
+        let Some(action) = KeyAction::from_code(u32::from(phase)) else {
+            log::warn!("frust-shell-ios: frust_key ignoring unrecognized phase {phase}");
+            return KeyVerdict::NotDelivered.code();
+        };
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        let Some(app) = (unsafe { handle_mut(handle) }) else {
+            return KeyVerdict::NotDelivered.code();
+        };
+        // SAFETY: both are the Swift side's UTF-8 C strings, valid and
+        // NUL-terminated for the duration of this call (or null → empty).
+        let typed = unsafe { cstr_to_string(characters) };
+        // SAFETY: as above.
+        let base = unsafe { cstr_to_string(characters_ignoring_modifiers) };
+        app.hardware_key(action, usage, modifier_flags, &typed, &base)
+            .code()
+    })
+}
+
 /// `frust_take_clipboard_write`: take (and clear) the text a widget asked to
 /// put on the host pasteboard — the answer to a `Copy`/`Cut` that
 /// [`edit_command`] just delivered.
@@ -2078,9 +2128,10 @@ fn ime_state_to_json(state: Option<ImeState>) -> String {
 
 /// `frust_pause`: the app resigned active (`willResignActive`: Control Center,
 /// app switcher, call banner, or the first half of going to the background) —
-/// push the Flutter-parity `Inactive` lifecycle state, then stop submitting
-/// frames (see [`IosAppHandle::pause`]). The render semantics are unchanged.
-/// An inactive-only transition flushes no font cache: that waits for the
+/// release every held hardware key, push the Flutter-parity `Inactive`
+/// lifecycle state, then stop submitting frames (see
+/// [`IosAppHandle::pause`]). The render semantics are unchanged. An
+/// inactive-only transition flushes no font cache: that waits for the
 /// `Hidden` edge in [`did_enter_background`].
 ///
 /// iOS lifecycle mapping (Flutter's): `willResignActive` → `Inactive` (this),
@@ -2101,6 +2152,7 @@ pub unsafe fn pause(handle: *mut c_void) {
     guard("frust_pause", (), || {
         // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
         if let Some(app) = unsafe { handle_mut(handle) } {
+            app.hardware_keys_cancel();
             push_app_lifecycle(AppLifecycleState::Inactive);
             app.pause();
         }
@@ -2136,11 +2188,13 @@ pub unsafe fn resume(handle: *mut c_void) {
     });
 }
 
-/// `frust_did_enter_background`: `didEnterBackground` — push `Paused`
-/// (`Hidden` is synthesized on the way), flush the font cache at that `Hidden`
-/// edge, then pump so listener-queued work runs. Render pause already happened
-/// on `willResignActive` (`frust_pause` always precedes this), so no GPU work
-/// is in flight while the write runs. A missing handle is a no-op.
+/// `frust_did_enter_background`: `didEnterBackground` — release every held
+/// hardware key (a repeat of the `frust_pause` release; a cancel is
+/// idempotent), push `Paused` (`Hidden` is synthesized on the way), flush the
+/// font cache at that `Hidden` edge, then pump so listener-queued work runs.
+/// Render pause already happened on `willResignActive` (`frust_pause` always
+/// precedes this), so no GPU work is in flight while the write runs. A missing
+/// handle is a no-op.
 ///
 /// # Safety
 ///
@@ -2152,6 +2206,7 @@ pub unsafe fn did_enter_background(handle: *mut c_void) {
     guard("frust_did_enter_background", (), || {
         // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
         if let Some(app) = unsafe { handle_mut(handle) } {
+            app.hardware_keys_cancel();
             push_app_lifecycle(AppLifecycleState::Paused);
             app.flush_font_cache_on_background();
             pump_reactive();

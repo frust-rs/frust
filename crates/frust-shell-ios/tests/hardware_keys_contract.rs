@@ -1,0 +1,277 @@
+//! Source-scan contract for the iOS hardware-key path, because no cargo gate
+//! compiles Swift or the C header. Pins the `frust_key` signature, that only
+//! the view controller handles presses, that every override still reaches
+//! `super`, and the places that release held keys.
+
+use std::fs;
+use std::path::Path;
+
+const SOURCES: &str = "platform/ios/FrustEmbedding/Sources";
+
+fn read(rel: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
+    fs::read_to_string(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()))
+}
+
+fn swift(file: &str) -> String {
+    code(&read(&format!("{SOURCES}/FrustEmbedding/{file}")))
+}
+
+/// `src` without its comment lines.
+fn code(src: &str) -> String {
+    src.lines()
+        .filter(|line| {
+            let line = line.trim_start();
+            !(line.starts_with("//") || line.starts_with("/*") || line.starts_with('*'))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn squash(src: &str) -> String {
+    src.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The brace-matched body following the first occurrence of `signature`.
+fn body<'a>(src: &'a str, signature: &str) -> &'a str {
+    let start = src
+        .find(signature)
+        .unwrap_or_else(|| panic!("`{signature}` not found"));
+    let open = start + src[start..].find('{').expect("opening brace");
+    let mut depth = 0usize;
+    for (i, c) in src[open..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &src[open..open + i + 1];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unbalanced braces after `{signature}`");
+}
+
+fn assert_has(haystack: &str, needle: &str, why: &str) {
+    assert!(haystack.contains(needle), "{why}: missing `{needle}`");
+}
+
+#[test]
+fn header_declares_frust_key_with_the_pinned_signature() {
+    let header = squash(&code(&read(&format!(
+        "{SOURCES}/CFrustFFI/include/frust_ffi.h"
+    ))));
+    assert_has(
+        &header,
+        "uint8_t frust_key(void *handle, uint8_t phase, uint32_t usage, uint32_t modifier_flags, \
+         const char *characters, const char *characters_ignoring_modifiers);",
+        "frust_ffi.h",
+    );
+}
+
+#[test]
+fn the_macro_exports_frust_key() {
+    let lib = code(&read("src/lib.rs"));
+    let export = squash(&lib);
+    assert_has(
+        &export,
+        "pub unsafe extern \"C\" fn frust_key( handle: *mut ::core::ffi::c_void, phase: u8, \
+         usage: u32, modifier_flags: u32, characters: *const ::core::ffi::c_char, \
+         characters_ignoring_modifiers: *const ::core::ffi::c_char, ) -> u8",
+        "lib.rs macro",
+    );
+    let at = lib.find("fn frust_key(").unwrap();
+    assert_has(
+        &lib[..at],
+        "#[unsafe(no_mangle)]",
+        "frust_key is exported unmangled",
+    );
+    assert_has(
+        &code(&read("src/ffi_glue.rs")),
+        "pub unsafe fn key(",
+        "glue body",
+    );
+}
+
+#[test]
+fn only_the_controller_overrides_presses() {
+    for file in ["FrustView.swift", "FrustTextInput.swift"] {
+        assert!(
+            !swift(file).contains("pressesBegan"),
+            "{file} must not handle presses: the controller owns them"
+        );
+    }
+    assert_has(
+        &swift("FrustViewController.swift"),
+        "override func pressesBegan(",
+        "controller",
+    );
+}
+
+#[test]
+fn each_presses_override_calls_super() {
+    let ctl = swift("FrustViewController.swift");
+    for (sig, call) in [
+        ("override func pressesBegan(", "super.pressesBegan("),
+        ("override func pressesEnded(", "super.pressesEnded("),
+        ("override func pressesCancelled(", "super.pressesCancelled("),
+    ] {
+        assert_has(body(&ctl, sig), call, sig);
+    }
+    let began = body(&ctl, "override func pressesBegan(");
+    assert_has(
+        &squash(began),
+        "if sendKey(handle, phase: 0, key: key) == 2 {",
+        "a handled verdict (2) keeps the press from super",
+    );
+    let ended = body(&ctl, "override func pressesEnded(");
+    assert_has(ended, "swallowedUsages.remove(", "pressesEnded");
+    assert_has(
+        &squash(ended),
+        "sendKey(handle, phase: 1, key: key)",
+        "pressesEnded sends the ended phase",
+    );
+    assert_has(
+        &squash(body(&ctl, "private func sendKey(")),
+        "frust_key(handle, phase, usage, flags, typed, base)",
+        "sendKey forwards to frust_key",
+    );
+}
+
+#[test]
+fn cancelled_sends_the_cancel_phase() {
+    let ctl = swift("FrustViewController.swift");
+    let cancelled = body(&ctl, "override func pressesCancelled(");
+    assert_has(
+        cancelled,
+        "frust_key(handle, 3, 0, 0, nil, nil)",
+        "phase 3 is cancel",
+    );
+    assert_has(cancelled, "clearKeyBookkeeping()", "pressesCancelled");
+}
+
+#[test]
+fn insert_text_drops_a_lone_tab_before_the_mirror_write() {
+    let input = swift("FrustTextInput.swift");
+    let insert = body(&input, "func insertText(");
+    let tab = insert
+        .find("text == \"\\t\", markedRange.location == NSNotFound")
+        .expect("the lone-Tab guard");
+    let write = insert
+        .find("mirror.replaceCharacters(")
+        .expect("mirror write");
+    assert!(tab < write, "the Tab guard must precede the mirror write");
+    assert_has(
+        &squash(&insert[tab..write]),
+        "{ return }",
+        "the Tab guard returns",
+    );
+}
+
+#[test]
+fn the_lone_return_branch_is_unchanged() {
+    let input = swift("FrustTextInput.swift");
+    let insert = squash(body(&input, "func insertText("));
+    assert_has(
+        &insert,
+        "if text == \"\\n\" || text == \"\\r\" || text == \"\\r\\n\", markedRange.location == NSNotFound {",
+        "Return guard",
+    );
+    assert_has(
+        &insert,
+        "if let state = imeAction?(0) ?? nil, (state[\"active\"] as? Bool) == true { reconcileMirror(to: state) } return }",
+        "Return branch reconciles from Rust and never writes the mirror",
+    );
+}
+
+#[test]
+fn pause_and_background_cancel_held_keys() {
+    let ctl = swift("FrustViewController.swift");
+    let resign = body(&ctl, "@objc private func appWillResignActive()");
+    assert_has(resign, "clearKeyBookkeeping()", "appWillResignActive");
+    assert_has(resign, "frust_pause(handle)", "appWillResignActive");
+    assert_has(
+        body(&ctl, "@objc private func appDidEnterBackground()"),
+        "frust_did_enter_background(handle)",
+        "appDidEnterBackground",
+    );
+    let glue = code(&read("src/ffi_glue.rs"));
+    for sig in [
+        "guard(\"frust_pause\"",
+        "guard(\"frust_did_enter_background\"",
+    ] {
+        let at = glue.find(sig).unwrap_or_else(|| panic!("{sig}"));
+        assert_has(body(&glue[at..], "{"), "app.hardware_keys_cancel()", sig);
+    }
+}
+
+#[test]
+fn the_key_window_observer_is_registered_and_removed() {
+    let ctl = swift("FrustViewController.swift");
+    let squashed = squash(&ctl);
+    assert_has(
+        &squashed,
+        "selector: #selector(windowDidResignKey(_:)), name: UIWindow.didResignKeyNotification,",
+        "observer registration",
+    );
+    let handler = body(&ctl, "@objc private func windowDidResignKey(");
+    assert_has(
+        handler,
+        "frust_key(handle, 3, 0, 0, nil, nil)",
+        "windowDidResignKey",
+    );
+    assert_has(handler, "clearKeyBookkeeping()", "windowDidResignKey");
+    assert_has(
+        body(&ctl, "deinit"),
+        "NotificationCenter.default.removeObserver(self)",
+        "deinit removes every observer",
+    );
+}
+
+#[test]
+fn a_touch_down_claims_the_key_responder() {
+    let view = swift("FrustView.swift");
+    let began = body(&view, "override func touchesBegan(");
+    let claim = began
+        .find("onTouchDown?()")
+        .expect("touchesBegan calls onTouchDown");
+    let forward = began.find("forward(touches, phase: 0)").expect("forward");
+    assert!(
+        claim < forward,
+        "the claim runs before the touch is forwarded"
+    );
+    for sig in [
+        "override func touchesMoved(",
+        "override func touchesEnded(",
+        "override func touchesCancelled(",
+    ] {
+        assert!(
+            !body(&view, sig).contains("onTouchDown"),
+            "{sig}: only a touch-down claims"
+        );
+    }
+    let ctl = swift("FrustViewController.swift");
+    assert_has(
+        &squash(&ctl),
+        "forgeView.onTouchDown = { [weak self] in self?.claimKeyResponderIfIdle() }",
+        "the controller wires the touch-down to the guarded claim",
+    );
+}
+
+#[test]
+fn the_claim_keeps_its_guards() {
+    let ctl = swift("FrustViewController.swift");
+    let claim = squash(body(&ctl, "private func claimKeyResponderIfIdle("));
+    assert_has(
+        &claim,
+        "guard viewIfLoaded?.window != nil, !isFirstResponder else { return }",
+        "window and self guard",
+    );
+    assert_has(
+        &claim,
+        "let idle = UIResponder.frustCurrentFirstResponder().map { $0 is UIWindow || $0 is UIScene || $0 is UIApplication || $0 is UIApplicationDelegate } ?? true if idle { becomeFirstResponder() }",
+        "the claim takes the responder only from a chain root or nobody",
+    );
+}

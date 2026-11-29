@@ -131,6 +131,7 @@ use frust_core::insets::WindowInsets;
 use frust_reactive::{ReactiveRuntime, TrackedScope, provide_context};
 use frust_scene::Scene;
 use frust_shell_common::font_registry::FontRegistryWatcher;
+use frust_shell_common::hardware_key::HardwareKeys;
 use frust_shell_common::platform_view::FramePairing;
 use frust_shell_common::resample::{PointerResampler, ResampledPointer};
 use frust_shell_common::{
@@ -379,6 +380,11 @@ pub struct AndroidAppHandle {
     /// `PointerId::touch` — see [`TouchSlotMap`]'s doc for the
     /// first-contact-is-0 / no-renumber-on-release contract.
     touch_slots: TouchSlotMap,
+    /// Hardware-keyboard state behind `nativeOnKey`: the presses delivered to
+    /// the tree, keyed by Android `keyCode` so each release names the key that
+    /// went down, and the modifier chord last pushed. All mapping and routing is
+    /// `frust_shell_common::hardware_key`'s; see [`Self::hardware_key`].
+    hardware_keys: HardwareKeys,
     /// The monotonic epoch every resampler timestamp is measured from — the raw
     /// samples ([`Self::dispatch_touch`]) and the per-frame sample query
     /// ([`Self::frame`]) are both stamped from this one `Instant`, so they share
@@ -754,6 +760,7 @@ impl AndroidAppHandle {
             first_layout_done: false,
             resampler: PointerResampler::new(),
             touch_slots: TouchSlotMap::new(),
+            hardware_keys: HardwareKeys::new(),
             resample_clock: Instant::now(),
             pointer_scratch: Vec::new(),
             last_frame_time_nanos: None,

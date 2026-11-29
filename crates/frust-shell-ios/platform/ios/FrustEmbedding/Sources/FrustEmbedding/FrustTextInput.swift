@@ -215,6 +215,11 @@ extension FrustView {
             }
             return
         }
+        // A lone Tab is a traversal key: the controller's `pressesBegan` delivers
+        // it through `frust_key`, so it never becomes a literal tab in the field.
+        if text == "\t", markedRange.location == NSNotFound {
+            return
+        }
         let target = markedRange.location != NSNotFound ? markedRange : selectedRange
         mirror.replaceCharacters(in: target, with: text)
         let caret = target.location + (text as NSString).length

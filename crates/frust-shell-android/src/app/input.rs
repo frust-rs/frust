@@ -7,6 +7,10 @@ use frust_core::event::{
     PointerEvent, PointerId, PointerPhase,
 };
 use frust_reactive::ReactiveRuntime;
+use frust_shell_common::hardware_key::{
+    KeyAction, KeyVerdict, MobilePlatform, modifiers_from_android_meta, named_from_android_keycode,
+    resolve_key,
+};
 use frust_shell_common::perf;
 use frust_shell_common::resample::RawPointerSample;
 use frust_shell_common::sanitize_scale;
@@ -254,6 +258,82 @@ impl AndroidAppHandle {
             app.event(&release)
         });
     }
+
+    /// Feed one hardware or injected key callback (`nativeOnKey`) to the tree
+    /// through the shared [`HardwareKeys`](frust_shell_common::hardware_key::HardwareKeys)
+    /// router, which owns every mapping table and the rule that a plain
+    /// character never reaches a focused editable as a key (typed text arrives
+    /// through IME state sync). `unicode_char`/`base_char` are code points, `0`
+    /// for none. The verdict tells the view whether the platform may still act
+    /// on the event.
+    pub(crate) fn hardware_key(
+        &mut self,
+        action: KeyAction,
+        key_code: i32,
+        unicode_char: i32,
+        base_char: i32,
+        meta_state: i32,
+        repeat_count: i32,
+    ) -> KeyVerdict {
+        let mods = modifiers_from_android_meta(meta_state);
+        let editable_focused = self.app.ime_state().is_some_and(|ime| ime.active);
+        let key = resolve_key(
+            named_from_android_keycode(key_code),
+            &code_point_text(unicode_char),
+            &code_point_text(base_char),
+            mods,
+            editable_focused,
+        );
+        // Frame-gate latch: a key between frames forces the next frame to run
+        // (see `dispatch_touch`).
+        self.events_since_last_frame = true;
+        let keys = &mut self.hardware_keys;
+        let app = &mut self.app;
+        under_root_owner(|| {
+            keys.dispatch(
+                &mut **app,
+                action,
+                key_code as u32,
+                key,
+                mods,
+                repeat_count > 0,
+                MobilePlatform::Android,
+            )
+        })
+    }
+
+    /// Release every held hardware key and reset the modifiers to none: a
+    /// [`KeyAction::Cancel`] through the same router and owner wrap as
+    /// [`Self::hardware_key`]. The lifecycle edges call it (`onPause`,
+    /// `onStop`) so a key held as the app leaves the foreground never stays
+    /// down in the tree. Idempotent: with nothing held a second call delivers
+    /// no event.
+    pub(crate) fn hardware_keys_cancel(&mut self) {
+        self.events_since_last_frame = true;
+        let keys = &mut self.hardware_keys;
+        let app = &mut self.app;
+        let _ = under_root_owner(|| {
+            keys.dispatch(
+                &mut **app,
+                KeyAction::Cancel,
+                0,
+                None,
+                Modifiers::NONE,
+                false,
+                MobilePlatform::Android,
+            )
+        });
+    }
+}
+
+/// The text of one `KeyEvent` code point: empty for `0` or an invalid value.
+fn code_point_text(code_point: i32) -> String {
+    u32::try_from(code_point)
+        .ok()
+        .filter(|&c| c != 0)
+        .and_then(char::from_u32)
+        .map(String::from)
+        .unwrap_or_default()
 }
 
 /// The devtools UI-thread view of this handle (see

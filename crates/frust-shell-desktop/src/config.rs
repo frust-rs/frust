@@ -455,6 +455,8 @@ pub fn accelerator_shorthand(chord: &Chord) -> Option<String> {
             NamedKey::ArrowDown => "ArrowDown".to_string(),
             NamedKey::Home => "Home".to_string(),
             NamedKey::End => "End".to_string(),
+            NamedKey::PageUp => "PageUp".to_string(),
+            NamedKey::PageDown => "PageDown".to_string(),
             NamedKey::Escape => "Escape".to_string(),
             NamedKey::Tab => "Tab".to_string(),
             NamedKey::Insert => "Insert".to_string(),
@@ -905,6 +907,8 @@ mod tests {
             "End",
             "Tab",
             "Insert",
+            "PageUp",
+            "PageDown",
         ] {
             assert!(shorthand(name).is_some(), "{name}");
         }

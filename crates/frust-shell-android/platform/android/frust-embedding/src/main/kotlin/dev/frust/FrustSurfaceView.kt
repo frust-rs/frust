@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.res.Configuration
 import android.database.ContentObserver
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -19,6 +20,7 @@ import android.text.SpannableStringBuilder
 import android.util.Log
 import android.util.TypedValue
 import android.view.Choreographer
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
@@ -207,6 +209,91 @@ class FrustSurfaceView(
         private const val EDIT_COMMAND_PASTE = 2
         private const val EDIT_COMMAND_SELECT_ALL = 3
 
+        /**
+         * `nativeOnKey`'s `action` ABI, decoded on the Rust side by
+         * `frust_shell_common::hardware_key::KeyAction::from_code` — DO NOT
+         * renumber without changing both sides. An unknown code is dropped
+         * there and answered [KEY_VERDICT_NOT_DELIVERED].
+         */
+        private const val KEY_ACTION_DOWN = 0
+        private const val KEY_ACTION_UP = 1
+        private const val KEY_ACTION_MODIFIERS = 2
+        private const val KEY_ACTION_CANCEL = 3
+
+        /**
+         * `nativeOnKey`'s answer (`frust_shell_common::hardware_key::KeyVerdict`):
+         * nothing reached the tree, so the platform handles the key as usual.
+         */
+        private const val KEY_VERDICT_NOT_DELIVERED = 0
+
+        /** The tree saw the key but no widget took it. */
+        private const val KEY_VERDICT_DELIVERED = 1
+
+        /** A widget took the key: the platform must not act on it again. */
+        private const val KEY_VERDICT_HANDLED = 2
+
+        /**
+         * logcat tag of the hardware-key trace, off unless
+         * `adb shell setprop log.tag.frust-keys DEBUG`. Names the stage and the
+         * route a key took, never the character it typed.
+         */
+        private const val KEY_TAG = "frust-keys"
+
+        /**
+         * Keys never offered to the framework: system, media, telephony and
+         * assistant keys always stay the platform's. [KeyEvent.isSystem]
+         * already covers most of them; this names every one explicitly.
+         */
+        private fun neverIntercepted(keyCode: Int): Boolean =
+            when (keyCode) {
+                KeyEvent.KEYCODE_BACK,
+                KeyEvent.KEYCODE_HOME,
+                KeyEvent.KEYCODE_APP_SWITCH,
+                KeyEvent.KEYCODE_MENU,
+                KeyEvent.KEYCODE_POWER,
+                KeyEvent.KEYCODE_SLEEP,
+                KeyEvent.KEYCODE_WAKEUP,
+                KeyEvent.KEYCODE_VOLUME_UP,
+                KeyEvent.KEYCODE_VOLUME_DOWN,
+                KeyEvent.KEYCODE_VOLUME_MUTE,
+                KeyEvent.KEYCODE_MUTE,
+                KeyEvent.KEYCODE_MEDIA_PLAY,
+                KeyEvent.KEYCODE_MEDIA_PAUSE,
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                KeyEvent.KEYCODE_MEDIA_STOP,
+                KeyEvent.KEYCODE_MEDIA_NEXT,
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+                KeyEvent.KEYCODE_MEDIA_REWIND,
+                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+                KeyEvent.KEYCODE_MEDIA_RECORD,
+                KeyEvent.KEYCODE_MEDIA_EJECT,
+                KeyEvent.KEYCODE_MEDIA_CLOSE,
+                KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK,
+                KeyEvent.KEYCODE_MEDIA_TOP_MENU,
+                KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD,
+                KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD,
+                KeyEvent.KEYCODE_MEDIA_STEP_FORWARD,
+                KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD,
+                KeyEvent.KEYCODE_HEADSETHOOK,
+                KeyEvent.KEYCODE_CAMERA,
+                KeyEvent.KEYCODE_FOCUS,
+                KeyEvent.KEYCODE_SEARCH,
+                KeyEvent.KEYCODE_ASSIST,
+                KeyEvent.KEYCODE_VOICE_ASSIST,
+                KeyEvent.KEYCODE_NOTIFICATION,
+                KeyEvent.KEYCODE_BRIGHTNESS_UP,
+                KeyEvent.KEYCODE_BRIGHTNESS_DOWN,
+                KeyEvent.KEYCODE_CALL,
+                KeyEvent.KEYCODE_ENDCALL,
+                KeyEvent.KEYCODE_ALL_APPS,
+                -> true
+                else -> false
+            }
+
+        /** A `getUnicodeChar` result with a dead key (combining accent) read as none. */
+        private fun plainCodePoint(codePoint: Int): Int =
+            if (codePoint and KeyCharacterMap.COMBINING_ACCENT != 0) 0 else codePoint
+
         /** logcat tag for this view's best-effort clipboard diagnostics. */
         private const val TAG = "frust"
 
@@ -375,6 +462,21 @@ class FrustSurfaceView(
     // unrecognised code is dropped on the Rust side, never defaulted to a verb.
     // See [EDIT_COMMAND_COPY] and friends for the constants to pass.
     private external fun nativeEditCommand(handle: Long, cmd: Int, text: String?)
+
+    // One hardware or injected key callback. `action` is the [KEY_ACTION_DOWN]
+    // family; `unicodeChar`/`baseChar` are the typed code point and the one
+    // without Ctrl/Meta/Alt (`0` for none or a dead key); `metaState` is
+    // `KeyEvent.getMetaState()`. Returns a [KEY_VERDICT_HANDLED]-family code.
+    // All mapping and routing lives in `frust_shell_common::hardware_key`.
+    private external fun nativeOnKey(
+        handle: Long,
+        action: Int,
+        keyCode: Int,
+        unicodeChar: Int,
+        baseChar: Int,
+        metaState: Int,
+        repeatCount: Int,
+    ): Int
 
     // Appearance: flip the app's theme brightness between
     // light and dark. `dark` mirrors Configuration.UI_MODE_NIGHT_YES — see
@@ -606,6 +708,29 @@ class FrustSurfaceView(
      * only reacting to IME-originated calls.
      */
     private var activeConnection: FrustInputConnection? = null
+
+    /**
+     * Key codes whose down the framework reported [KEY_VERDICT_HANDLED]: the
+     * matching up is consumed too, so the platform never sees half a press.
+     */
+    private val consumedDownKeys = HashSet<Int>()
+
+    /**
+     * Key codes whose last down was offered to the framework (any verdict) and
+     * whose up has not been offered yet. A cancelled up of one of these is
+     * still offered ([offerable]), so the framework releases the key.
+     */
+    private val offeredDownKeys = HashSet<Int>()
+
+    // The event [onKeyPreIme] last offered, so the post-IME stage
+    // ([onKeyDown]/[onKeyUp]) never offers the same event a second time.
+    private var preImeEventTime = -1L
+    private var preImeKeyCode = -1
+    private var preImeAction = -1
+    private var preImeRepeatCount = -1
+
+    /** The meta state last pushed through [nativeOnKey]. */
+    private var lastSentMetaState = 0
 
     /**
      * The last `WindowInsetsCompat` this view received. Re-applied to
@@ -1075,6 +1200,8 @@ class FrustSurfaceView(
                     pendingDeepLink = null
                     nativeOnDeepLink(handle, url)
                 }
+                // A hardware keyboard reaches only the focused view.
+                ensureViewFocus()
             }
         } else {
             nativeOnSurfaceChanged(handle, holder.surface, width, height, scaleFactor)
@@ -1210,6 +1337,15 @@ class FrustSurfaceView(
         // ends every pointer still down, forwarded the same way.
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    ensureViewFocus()
+                }
+                // A modifier held on an attached keyboard reaches the tree
+                // before the contact does, so a Shift- or Ctrl-click reads it.
+                if (event.metaState != lastSentMetaState) {
+                    lastSentMetaState = event.metaState
+                    nativeOnKey(handle, KEY_ACTION_MODIFIERS, 0, 0, 0, event.metaState, 0)
+                }
                 val index = event.actionIndex
                 nativeOnTouch(handle, 0, event.getPointerId(index), event.getX(index), event.getY(index))
             }
@@ -1265,13 +1401,19 @@ class FrustSurfaceView(
      * instead — so this path exists exclusively for a physical keyboard and for
      * injected `adb shell input keyevent` presses.
      *
-     * Only Enter and those four chords are intercepted while a field is
-     * focused; every other key falls through to the default handling
-     * (soft-keyboard input stays the IME's job). The `imeActive` gate is what
-     * keeps a chord from being swallowed when no editable is focused: the
-     * framework routes an edit command to the focus path, so with nothing
-     * focused there would be nobody to answer it, and consuming the press would
-     * take it away from the host activity for nothing.
+     * The `imeActive` gate is what keeps a chord from being swallowed when no
+     * editable is focused: the framework routes an edit command to the focus
+     * path, so with nothing focused there would be nobody to answer it, and
+     * consuming the press would take it away from the host activity for
+     * nothing.
+     *
+     * After those two branches every other offerable key is offered to the
+     * framework as a key event ([offerKey]) unless [onKeyPreIme] already did;
+     * a key a widget handled is consumed. A key that arrives here while a
+     * field is focused got past the IME, so when the framework declined it
+     * ([KEY_VERDICT_NOT_DELIVERED]: typed text is never a key event to a
+     * field) [hardwareTextFallback] types or deletes it, which cannot
+     * double-insert. Anything else falls through to the default handling.
      */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (handle != 0L && imeActive &&
@@ -1294,7 +1436,208 @@ class FrustSurfaceView(
                 return true
             }
         }
+        if (handle != 0L && offerable(event) && !offeredPreIme(event)) {
+            val verdict = offerKey(event)
+            if (verdict == KEY_VERDICT_HANDLED) {
+                consumedDownKeys.add(keyCode)
+                traceKey("post-ime", "core", event, verdict)
+                return true
+            }
+            // The platform sees this down, so it must see its up too.
+            consumedDownKeys.remove(keyCode)
+            if (verdict == KEY_VERDICT_NOT_DELIVERED && imeActive) {
+                val route = hardwareTextFallback(keyCode, event)
+                if (route != null) {
+                    traceKey("post-ime", route, event, verdict)
+                    return true
+                }
+            }
+            traceKey("post-ime", "super", event, verdict)
+        }
         return super.onKeyDown(keyCode, event)
+    }
+
+    /**
+     * The release half of [onKeyDown]: offered unless [onKeyPreIme] already
+     * did, and consumed exactly when its down was. A cancelled up is offered
+     * only when its down was ([offerable]), on the same terms.
+     */
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (handle != 0L && offerable(event) && !offeredPreIme(event)) {
+            val verdict = offerKey(event)
+            if (consumedDownKeys.remove(keyCode)) {
+                traceKey("post-ime", "core", event, verdict)
+                return true
+            }
+            traceKey("post-ime", "super", event, verdict)
+        }
+        return super.onKeyUp(keyCode, event)
+    }
+
+    /**
+     * Offer a key to the framework before the IME sees it, while no field is
+     * focused. Without this stage an IME that consumes hardware letters would
+     * eat a bare-letter shortcut before [onKeyDown] ran. With a field focused
+     * the IME goes first and [onKeyDown] offers the key instead. Exactly one
+     * stage offers each event: this one records it for [offeredPreIme].
+     */
+    override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
+        if (handle == 0L || imeActive || !offerable(event)) {
+            return super.onKeyPreIme(keyCode, event)
+        }
+        preImeEventTime = event.eventTime
+        preImeKeyCode = event.keyCode
+        preImeAction = event.action
+        preImeRepeatCount = event.repeatCount
+        val verdict = offerKey(event)
+        val consumed = if (event.action == KeyEvent.ACTION_DOWN) {
+            if (verdict == KEY_VERDICT_HANDLED) {
+                consumedDownKeys.add(keyCode)
+            } else {
+                consumedDownKeys.remove(keyCode)
+            }
+            verdict == KEY_VERDICT_HANDLED
+        } else {
+            consumedDownKeys.remove(keyCode)
+        }
+        if (consumed) {
+            traceKey("pre-ime", "core", event, verdict)
+            return true
+        }
+        traceKey("pre-ime", "super", event, verdict)
+        return super.onKeyPreIme(keyCode, event)
+    }
+
+    /** Key focus left this view or its window: release every held key. */
+    override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        if (!gainFocus) {
+            cancelHeldKeys()
+        }
+    }
+
+    /**
+     * Whether [event] may be offered to the framework at all: a plain down or
+     * up, not a system, gamepad or [neverIntercepted] key, and not cancelled.
+     * The one cancelled event offered is the up of a key whose down was
+     * ([offeredDownKeys]), so the framework still releases it.
+     */
+    private fun offerable(event: KeyEvent): Boolean =
+        (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP) &&
+            !event.isSystem &&
+            (!event.isCanceled || cancelledReleaseOfOfferedDown(event)) &&
+            !KeyEvent.isGamepadButton(event.keyCode) &&
+            !neverIntercepted(event.keyCode)
+
+    /** Whether [event] is a cancelled up of a key whose down was offered. */
+    private fun cancelledReleaseOfOfferedDown(event: KeyEvent): Boolean =
+        event.action == KeyEvent.ACTION_UP && event.keyCode in offeredDownKeys
+
+    /** Whether [event] is the one [onKeyPreIme] last offered. */
+    private fun offeredPreIme(event: KeyEvent): Boolean =
+        event.eventTime == preImeEventTime &&
+            event.keyCode == preImeKeyCode &&
+            event.action == preImeAction &&
+            event.repeatCount == preImeRepeatCount
+
+    /**
+     * Hand one key to [nativeOnKey] and reconcile the IME surface the key may
+     * have moved (a Tab into a field, a shortcut that focuses one). The base
+     * character is the key's with Ctrl, Meta and Alt lifted, so `Ctrl+C` reads
+     * as `c`; a dead key carries no character.
+     */
+    private fun offerKey(event: KeyEvent): Int {
+        val action = if (event.action == KeyEvent.ACTION_DOWN) KEY_ACTION_DOWN else KEY_ACTION_UP
+        if (action == KEY_ACTION_DOWN) {
+            offeredDownKeys.add(event.keyCode)
+        } else {
+            offeredDownKeys.remove(event.keyCode)
+        }
+        val chordMask = KeyEvent.META_CTRL_MASK or KeyEvent.META_META_MASK or KeyEvent.META_ALT_MASK
+        val unicodeChar = plainCodePoint(event.unicodeChar)
+        val baseChar = plainCodePoint(event.getUnicodeChar(event.metaState and chordMask.inv()))
+        lastSentMetaState = event.metaState
+        val verdict = nativeOnKey(
+            handle,
+            action,
+            event.keyCode,
+            unicodeChar,
+            baseChar,
+            event.metaState,
+            event.repeatCount,
+        )
+        pollImeAfterDispatch()
+        return verdict
+    }
+
+    /**
+     * Type or delete a post-IME key the framework declined while a field is
+     * focused, on the live connection's mirror: Backspace/Forward-delete edit
+     * at the selection, a printable character without Ctrl or Meta is
+     * committed. Returns the trace route when it acted, `null` when it did not.
+     */
+    private fun hardwareTextFallback(keyCode: Int, event: KeyEvent): String? {
+        val connection = activeConnection ?: return null
+        if (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL) {
+            connection.deleteAtSelection(
+                keyCode == KeyEvent.KEYCODE_FORWARD_DEL,
+                endComposition = true,
+            )
+            return "fallback-delete"
+        }
+        val unicodeChar = plainCodePoint(event.unicodeChar)
+        if (unicodeChar >= 0x20 && !event.isCtrlPressed && !event.isMetaPressed) {
+            connection.commitHardwareText(String(Character.toChars(unicodeChar)))
+            return "fallback-commit"
+        }
+        return null
+    }
+
+    /** Give this view key focus when nothing in its window holds it. */
+    private fun ensureViewFocus() {
+        if (rootView.findFocus() == null) {
+            requestFocus()
+        }
+    }
+
+    /** Release every held key and modifier on the framework side. */
+    private fun cancelHeldKeys() {
+        clearKeyBookkeeping()
+        if (handle != 0L) {
+            nativeOnKey(handle, KEY_ACTION_CANCEL, 0, 0, 0, 0, 0)
+        }
+    }
+
+    /**
+     * Forget this view's own key state: the consumed and offered downs, the
+     * pre-IME marker and the meta state last sent. The framework side is released
+     * separately ([cancelHeldKeys], or `nativeOnPause`/`nativeOnStop`, which
+     * cancel in Rust).
+     */
+    private fun clearKeyBookkeeping() {
+        consumedDownKeys.clear()
+        offeredDownKeys.clear()
+        preImeEventTime = -1L
+        preImeKeyCode = -1
+        preImeAction = -1
+        preImeRepeatCount = -1
+        lastSentMetaState = 0
+    }
+
+    /** One `frust-keys` trace line: stage, route and verdict, never the character. */
+    private fun traceKey(stage: String, route: String, event: KeyEvent, verdict: Int) {
+        if (!Log.isLoggable(KEY_TAG, Log.DEBUG)) return
+        val key = if (event.isPrintingKey) "printing" else KeyEvent.keyCodeToString(event.keyCode)
+        val action = if (event.action == KeyEvent.ACTION_DOWN) "down" else "up"
+        val answer = when (verdict) {
+            KEY_VERDICT_HANDLED -> "handled"
+            KEY_VERDICT_DELIVERED -> "delivered"
+            else -> "not-delivered"
+        }
+        Log.d(
+            KEY_TAG,
+            "stage=$stage route=$route action=$action key=$key repeat=${event.repeatCount} verdict=$answer",
+        )
     }
 
     /**
@@ -2129,6 +2472,8 @@ class FrustSurfaceView(
     /** Called by `FrustActivity.onStop` — feeds the lifecycle state machine. */
     fun onStop() {
         activityStarted = false
+        // `nativeOnStop` releases every held key on the framework side.
+        clearKeyBookkeeping()
         if (handle != 0L) {
             nativeOnStop(handle)
         }
@@ -2141,10 +2486,19 @@ class FrustSurfaceView(
         }
     }
 
-    /** Called by `FrustActivity.onWindowFocusChanged` — feeds the lifecycle state machine. */
+    /**
+     * Called by `FrustActivity.onWindowFocusChanged` — feeds the lifecycle
+     * state machine, takes key focus when the window gains it and nothing else
+     * holds it, and releases every held key when the window loses it.
+     */
     fun onActivityWindowFocusChanged(hasFocus: Boolean) {
         if (handle != 0L) {
             nativeOnWindowFocusChanged(handle, hasFocus)
+        }
+        if (hasFocus) {
+            ensureViewFocus()
+        } else {
+            cancelHeldKeys()
         }
     }
 
@@ -2178,6 +2532,8 @@ class FrustSurfaceView(
         // A fresh one is created lazily ([clipboardWorker]) the next time a
         // URI-backed paste is actually asked for after [onResume].
         shutdownClipboardExecutor()
+        // `nativeOnPause` releases every held key on the framework side.
+        clearKeyBookkeeping()
         if (handle != 0L) {
             nativeOnPause(handle)
         }
@@ -2321,18 +2677,7 @@ class FrustSurfaceView(
                 (event.keyCode == KeyEvent.KEYCODE_DEL ||
                     event.keyCode == KeyEvent.KEYCODE_FORWARD_DEL)
             ) {
-                val selStart = Selection.getSelectionStart(editable)
-                val selEnd = Selection.getSelectionEnd(editable)
-                val lo = minOf(selStart, selEnd)
-                val hi = maxOf(selStart, selEnd)
-                if (lo != hi) {
-                    editable.delete(lo, hi)
-                } else if (event.keyCode == KeyEvent.KEYCODE_DEL && lo > 0) {
-                    editable.delete(lo - 1, lo)
-                } else if (event.keyCode == KeyEvent.KEYCODE_FORWARD_DEL && lo < editable.length) {
-                    editable.delete(lo, lo + 1)
-                }
-                sync()
+                deleteAtSelection(event.keyCode == KeyEvent.KEYCODE_FORWARD_DEL)
                 return true
             }
             // Other keys (hardware ENTER/etc.): let `super` dispatch, then sync.
@@ -2341,6 +2686,49 @@ class FrustSurfaceView(
                 sync()
             }
             return handled
+        }
+
+        /**
+         * Delete the mirror's selection, or with none the character before the
+         * caret ([forward]: after it), then [sync]. Shared by [sendKeyEvent]'s
+         * delete keys and [onKeyDown]'s hardware fallback.
+         *
+         * [endComposition] is set by the hardware fallback: that key never went
+         * through the IME, so a composing span it holds does not describe this
+         * edit and is dropped first. The IME's own delete keeps its span.
+         */
+        fun deleteAtSelection(forward: Boolean, endComposition: Boolean = false) {
+            if (endComposition) {
+                removeComposingSpans(editable)
+            }
+            val selStart = Selection.getSelectionStart(editable)
+            val selEnd = Selection.getSelectionEnd(editable)
+            val lo = minOf(selStart, selEnd)
+            val hi = maxOf(selStart, selEnd)
+            if (lo != hi) {
+                editable.delete(lo, hi)
+            } else if (!forward && lo > 0) {
+                editable.delete(lo - 1, lo)
+            } else if (forward && lo < editable.length) {
+                editable.delete(lo, lo + 1)
+            }
+            sync()
+        }
+
+        /**
+         * Commit [text] a hardware key typed that the IME let through, at the
+         * mirror's selection, then [sync] it to the focused field.
+         *
+         * The key never went through the IME, so any composing region the IME
+         * holds (LatinIME sets one around the word under the caret after a
+         * selection update) does not describe this edit, and `commitText`
+         * would replace it. End the composition on the mirror first; [sync]
+         * then reports no candidates range to the IME, which ends its own.
+         */
+        fun commitHardwareText(text: String) {
+            removeComposingSpans(editable)
+            super.commitText(text, 1)
+            sync()
         }
 
         /**
