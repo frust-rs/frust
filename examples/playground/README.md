@@ -189,6 +189,13 @@ The sections, in order:
     included), the readouts show a per-item handler count and the last
     `menu_events()` id and sequence, and two buttons cycle
     `frust::set_focus_ring_policy` and toggle `frust::set_tab_traversal`.
+    The page also binds bare `I` and `Z` (local; each bumps a counter, and a
+    focused text field types them instead) and carries a focusable,
+    non-editable "Key probe" (focus on tap, no soft keyboard) whose readouts
+    show the last press (key, modifiers, repeat), the last release, the number
+    of keys held and the `EventCtx::modifiers()` value at the last pointer
+    down. Each change logs one `playground-keys:` line (key name and
+    modifiers only) for a rig to read from logcat or the Xcode console.
 19. **Network** — the lifecycle and connectivity gate harness. It shows the live
     `AppLifecycleState`, `Connectivity::current()` (refreshed on every event),
     and a newest-first log (50 rows, ms since the page mounted) of every
@@ -421,6 +428,9 @@ trackpad, or touchscreen. Rows marked OWED have not been run:
 | Shortcuts: the same chords with Ctrl, Tab ring, plus F2, `?`, single Escape with the filter focused, and press focus | Windows (e-g2) | PASSED 2026-10-18 (dell_mini_pc: Ctrl+K palette lists the Ctrl+K, ?, Ctrl+B, 1/2/3 and F2 hints and Escape closes it; F2 renames tab one; 2 selects tab two; Shift+/ opens the palette; a mouse click on Check then Tab and Enter selects Radio; with the text field focused Ctrl+K opens the palette and one Escape closes it) |
 | Shortcuts: hold `\` to compare (the swatch reads "comparing" while the key is down and "released" after; auto-repeat changes nothing; losing window focus while held releases it) | macOS 27.2.1, 2026-11-28 | PASSED (synthetic input posted at the HID event tap; no hardware key was pressed: "comparing" while `\` is down, unchanged through 18 auto-repeats, "released" on key up; held across Cmd-Tab it is released while away and reads released on return; Shift+`\` does not start the hold; it never stuck on comparing) |
 | Shortcuts: the Demo menu (menu-bar clicks and chords: Count and Palette fire once, Copy probe loses to a focused text field on its chord and fires from the menu bar, Help `?` is answered by the page's own `?` first, Disabled never fires, No chord is menu-bar only; the palette lists the menu chords; the readouts record the handler counts and the last menu id and sequence; the focus-ring and Tab-traversal buttons change Tab behaviour) | macOS, Windows, Linux | NOT RUN (fixture only) |
+| Shortcuts: bare `I` / `Z` counters, and the Key probe (tap it; press, release, keys held and pointer-down modifiers read back; `playground-keys:` lines in logcat) | Android device with a hardware keyboard | NOT RUN |
+| Shortcuts: bare `I` / `Z` counters, and the Key probe (press, release, keys held, pointer-down modifiers with a key held; `playground-keys:` lines in the Xcode console) | iPad with a hardware keyboard | NOT RUN |
+| Shortcuts: bare `I` / `Z` counters, and the Key probe (press, release, keys held, pointer-down modifiers; `playground-keys:` lines in the Xcode console) | iPhone with a Bluetooth keyboard | NOT RUN |
 | Drag: desktop pointer drag (kanban card between columns, edge auto-scroll, highlight) | Linux desktop (X11, NVIDIA T400), 2026-10-06 | PASS (card lands in Doing/Done incl. a drag with a vertical leg; ghost, source dim, column highlight; edge auto-scroll not exercisable — the demo columns never overflow) |
 | Drag: Escape cancels a live pointer drag | Linux desktop (X11, NVIDIA T400), 2026-10-06 | PASS (ghost + highlight clear with the button still held) |
 | Drag: keyboard reorder (lift/cycle/drop) on the reorderable list | Linux desktop (X11, NVIDIA T400), 2026-10-06 | PASS (Enter / ArrowDown ×4 / Enter → "Last move: 0 → 2") |
