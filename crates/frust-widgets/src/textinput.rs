@@ -4415,6 +4415,18 @@ mod tests {
     }
 
     #[test]
+    fn a_focused_text_input_ignores_the_page_keys() {
+        let mut state = AppState::default();
+        let mut root = harness(&mut state);
+        root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
+        for key in [NamedKey::PageUp, NamedKey::PageDown] {
+            let outcome = root.event(&mut state, &named(key, Modifiers::default()));
+            assert!(!outcome.handled, "{key:?}");
+        }
+        assert_eq!(widget(&root).editor.text(), "");
+    }
+
+    #[test]
     fn keys_ignored_while_unfocused() {
         let mut state = AppState::default();
         let mut root = harness(&mut state);

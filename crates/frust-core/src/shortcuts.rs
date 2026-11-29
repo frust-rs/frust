@@ -230,6 +230,10 @@ fn key_label(key: &Key, apple: bool) -> String {
             (NamedKey::ArrowDown, _) => "↓",
             (NamedKey::Home, _) => "Home",
             (NamedKey::End, _) => "End",
+            (NamedKey::PageUp, true) => "⇞",
+            (NamedKey::PageUp, false) => "PgUp",
+            (NamedKey::PageDown, true) => "⇟",
+            (NamedKey::PageDown, false) => "PgDn",
             (NamedKey::Insert, _) => "Insert",
             (NamedKey::Copy, _) => "Copy",
             (NamedKey::Cut, _) => "Cut",
@@ -296,6 +300,8 @@ fn parse_key(token: &str) -> Result<Key, ChordParseError> {
         "down" | "arrowdown" => NamedKey::ArrowDown,
         "home" => NamedKey::Home,
         "end" => NamedKey::End,
+        "pageup" | "pgup" => NamedKey::PageUp,
+        "pagedown" | "pgdn" => NamedKey::PageDown,
         "escape" | "esc" => NamedKey::Escape,
         "tab" => NamedKey::Tab,
         "insert" | "ins" => NamedKey::Insert,
@@ -744,6 +750,19 @@ mod tests {
         assert!(!chord.matches(&press(character("k"), mods(true, true, false, false))));
         assert!(!chord.matches(&press(character("j"), ctrl)));
         assert!(!chord.matches(&press(Key::Named(NamedKey::Tab), ctrl)));
+    }
+
+    #[test]
+    fn chord_parse_reads_page_keys() {
+        let page = |name: &str| Chord::parse(name).unwrap();
+        assert_eq!(page("PageDown").key, Key::Named(NamedKey::PageDown));
+        assert_eq!(page("pgup").key, Key::Named(NamedKey::PageUp));
+        let chord = page("Mod+PageUp");
+        assert_eq!(chord.key, Key::Named(NamedKey::PageUp));
+        assert_eq!(page("PageDown").display_for(false), "PgDn");
+        assert_eq!(page("Ctrl+PageUp").display_for(false), "Ctrl+PgUp");
+        assert_eq!(page("pgdn"), page("PageDown"));
+        assert_eq!(Chord::parse(&chord.display_for(false)), Ok(chord));
     }
 
     #[test]

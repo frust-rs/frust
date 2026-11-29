@@ -1634,6 +1634,8 @@ fn map_named_key(key: WinitNamedKey) -> Option<NamedKey> {
         WinitNamedKey::ArrowDown => NamedKey::ArrowDown,
         WinitNamedKey::Home => NamedKey::Home,
         WinitNamedKey::End => NamedKey::End,
+        WinitNamedKey::PageUp => NamedKey::PageUp,
+        WinitNamedKey::PageDown => NamedKey::PageDown,
         WinitNamedKey::Escape => NamedKey::Escape,
         WinitNamedKey::Tab => NamedKey::Tab,
         WinitNamedKey::Copy => NamedKey::Copy,
@@ -5318,6 +5320,15 @@ mod tests {
         assert_eq!(map_named_key(WinitNamedKey::F1), Some(NamedKey::F1));
         assert_eq!(map_named_key(WinitNamedKey::F24), Some(NamedKey::F24));
         assert_eq!(map_named_key(WinitNamedKey::F25), None);
+    }
+
+    #[test]
+    fn map_named_key_maps_page_keys() {
+        assert_eq!(map_named_key(WinitNamedKey::PageUp), Some(NamedKey::PageUp));
+        assert_eq!(
+            map_named_key(WinitNamedKey::PageDown),
+            Some(NamedKey::PageDown)
+        );
     }
 
     #[test]
