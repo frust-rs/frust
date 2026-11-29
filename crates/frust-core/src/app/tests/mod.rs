@@ -16,6 +16,7 @@ mod focus_traversal;
 mod hover;
 mod key_release;
 mod lifecycle;
+mod menu;
 mod modifiers;
 mod overlay;
 mod platform_views;

@@ -335,11 +335,45 @@ pub struct ShortcutHint {
     pub scope: ShortcutScope,
 }
 
+/// One item of the app menu table ([`RenderRoot::set_menu_commands`](crate::app::RenderRoot::set_menu_commands)).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuCommand {
+    pub id: Rc<str>,
+    pub label: String,
+    pub chord: Option<Chord>,
+    pub enabled: bool,
+    /// The host menu consumes this chord's key and reports an activation instead.
+    pub native: bool,
+}
+
+/// How a menu item was activated: clicked, or by its keyboard accelerator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MenuTrigger {
+    Pointer,
+    Accelerator,
+}
+
+/// What one paint-pass entry declares: a shortcut, or the handler of a menu item.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Declared {
+    Shortcut(ShortcutDecl),
+    MenuHandler { id: ShortcutId, item: Rc<str> },
+}
+
 /// A declaration as the root keeps it: stamped with the floated pod that declared it, if any.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ShortcutEntry {
-    pub(crate) decl: ShortcutDecl,
+    pub(crate) declared: Declared,
     pub(crate) overlay: Option<OverlayKey>,
+}
+
+impl ShortcutEntry {
+    fn decl(&self) -> Option<&ShortcutDecl> {
+        match &self.declared {
+            Declared::Shortcut(decl) => Some(decl),
+            Declared::MenuHandler { .. } => None,
+        }
+    }
 }
 
 /// The [`PassBracket`] around one declaration pass: enter clears, `take` drains.
@@ -358,12 +392,12 @@ impl ShortcutPaintPass {
     }
 }
 
-/// Record `decl` in this thread's open pass, stamped with the pod being painted.
-pub(crate) fn register(decl: ShortcutDecl) {
+/// Record `declared` in this thread's open pass, stamped with the pod being painted.
+pub(crate) fn register(declared: Declared) {
     thread_state::with(|t| {
         let overlay = t.current_overlay.get();
         let mut entries = t.shortcut_table.take();
-        entries.push(ShortcutEntry { decl, overlay });
+        entries.push(ShortcutEntry { declared, overlay });
         t.shortcut_table.set(entries);
     });
 }
@@ -445,19 +479,51 @@ impl ShortcutTable {
         &self.entries
     }
 
-    /// Every declaration `filter` keeps, reachable or not, as hints in paint order.
+    /// Every shortcut declaration `filter` keeps, reachable or not, as hints in paint order.
     pub(crate) fn hints(&self, mut filter: impl FnMut(&ShortcutHint) -> bool) -> Vec<ShortcutHint> {
-        let hints = self.entries.iter().map(|e| ShortcutHint {
-            chord: e.decl.chord.clone(),
-            label: e.decl.label.clone(),
-            scope: e.decl.scope,
+        let hints = self.entries.iter().filter_map(ShortcutEntry::decl);
+        let hints = hints.map(|decl| ShortcutHint {
+            chord: decl.chord.clone(),
+            label: decl.label.clone(),
+            scope: decl.scope,
         });
         hints.filter(|hint| filter(hint)).collect()
     }
 
-    /// Every declaration as a shared snapshot, which the owning root hands to its contexts.
-    pub(crate) fn publish(&self) -> Rc<[ShortcutHint]> {
-        self.hints(|_| true).into()
+    /// Every declaration, then each enabled `menu` command with a chord (as `AppGlobal`), as a
+    /// shared snapshot, which the owning root hands to its contexts.
+    pub(crate) fn publish(&self, menu: &[MenuCommand]) -> Rc<[ShortcutHint]> {
+        let mut hints = self.hints(|_| true);
+        let commands = menu.iter().filter(|command| command.enabled);
+        hints.extend(commands.filter_map(|command| {
+            Some(ShortcutHint {
+                chord: command.chord.clone()?,
+                label: command.label.clone(),
+                scope: ShortcutScope::AppGlobal,
+            })
+        }));
+        hints.into()
+    }
+
+    /// The handlers declared for menu `item`, as `(id, overlay stamp)` in delivery order: the
+    /// `top_overlay` pod's, then (unless `masked`) the main tree's, newest first in each.
+    pub(crate) fn menu_handlers(
+        &self,
+        item: &str,
+        top_overlay: Option<OverlayKey>,
+        masked: bool,
+    ) -> Vec<(ShortcutId, Option<OverlayKey>)> {
+        let handlers = self.entries.iter().rev().filter_map(|e| match &e.declared {
+            Declared::MenuHandler { id, item: own } if **own == *item => Some((*id, e.overlay)),
+            _ => None,
+        });
+        let reachable =
+            handlers.filter(|(_, overlay)| overlay.is_none() || *overlay == top_overlay);
+        let (mut out, main): (Vec<_>, Vec<_>) = reachable.partition(|(_, o)| o.is_some());
+        if !masked {
+            out.extend(main);
+        }
+        out
     }
 
     /// The declarations `event` presses, as `(id, overlay stamp)` in delivery order: the
@@ -471,8 +537,12 @@ impl ShortcutTable {
     ) -> Vec<(ShortcutId, Option<OverlayKey>)> {
         let tiers: [&dyn Fn(&ShortcutEntry) -> bool; 3] = [
             &|e| e.overlay.is_some() && e.overlay == top_overlay,
-            &|e| e.overlay.is_none() && e.decl.scope == ShortcutScope::Local,
-            &|e| e.overlay.is_none() && e.decl.scope == ShortcutScope::AppGlobal,
+            &|e| e.overlay.is_none() && e.decl().is_some_and(|d| d.scope == ShortcutScope::Local),
+            &|e| {
+                e.overlay.is_none()
+                    && e.decl()
+                        .is_some_and(|d| d.scope == ShortcutScope::AppGlobal)
+            },
         ];
         let mut out = Vec::new();
         for in_tier in &tiers[..if masked { 1 } else { 3 }] {
@@ -480,8 +550,10 @@ impl ShortcutTable {
                 .entries
                 .iter()
                 .rev()
-                .filter(|e| in_tier(e) && e.decl.chord.matches(event))
-                .map(|e| (e.decl.id, e.overlay))
+                .filter(|e| in_tier(e))
+                .filter_map(|e| Some((e.decl()?, e.overlay)))
+                .filter(|(decl, _)| decl.chord.matches(event))
+                .map(|(decl, overlay)| (decl.id, overlay))
                 .collect();
             #[cfg(debug_assertions)]
             if tier.len() > 1 {
@@ -650,18 +722,18 @@ mod tests {
     fn publish_snapshots_the_table_as_one_shared_rc() {
         let table = ShortcutTable::new(vec![
             ShortcutEntry {
-                decl: decl("Mod+K", ShortcutScope::AppGlobal),
+                declared: Declared::Shortcut(decl("Mod+K", ShortcutScope::AppGlobal)),
                 overlay: None,
             },
             ShortcutEntry {
-                decl: decl("Esc", ShortcutScope::Local),
+                declared: Declared::Shortcut(decl("Esc", ShortcutScope::Local)),
                 overlay: Some(OverlayKey::next()),
             },
         ]);
-        let first = table.publish();
+        let first = table.publish(&[]);
         let labels: Vec<_> = first.iter().map(|h| h.label.as_str()).collect();
         assert_eq!(labels, ["Mod+K", "Esc"]);
-        assert!(ShortcutTable::default().publish().is_empty());
+        assert!(ShortcutTable::default().publish(&[]).is_empty());
         assert_eq!(first.len(), 2, "a held snapshot is unaffected");
     }
 
@@ -703,15 +775,15 @@ mod tests {
         );
         let table = ShortcutTable::new(vec![
             ShortcutEntry {
-                decl: global.clone(),
+                declared: Declared::Shortcut(global.clone()),
                 overlay: None,
             },
             ShortcutEntry {
-                decl: local.clone(),
+                declared: Declared::Shortcut(local.clone()),
                 overlay: None,
             },
             ShortcutEntry {
-                decl: floated.clone(),
+                declared: Declared::Shortcut(floated.clone()),
                 overlay: Some(OverlayKey::next()),
             },
         ]);
@@ -741,7 +813,7 @@ mod tests {
         let in_other = decl("Ctrl+K", ShortcutScope::Local);
         let unrelated = decl("Ctrl+J", ShortcutScope::Local);
         let stamped = |d: &ShortcutDecl, overlay| ShortcutEntry {
-            decl: d.clone(),
+            declared: Declared::Shortcut(d.clone()),
             overlay,
         };
         let table = ShortcutTable::new(vec![
@@ -776,6 +848,62 @@ mod tests {
     }
 
     #[test]
+    fn menu_handlers_run_the_top_pod_then_the_main_tree_newest_first() {
+        let (top, other) = (OverlayKey::next(), OverlayKey::next());
+        let ids: Vec<ShortcutId> = (0..5).map(|_| ShortcutId::next()).collect();
+        let handler = |id: ShortcutId, item: &str, overlay| ShortcutEntry {
+            declared: Declared::MenuHandler {
+                id,
+                item: item.into(),
+            },
+            overlay,
+        };
+        let table = ShortcutTable::new(vec![
+            handler(ids[0], "save", None),
+            handler(ids[1], "save", Some(top)),
+            handler(ids[2], "save", None),
+            handler(ids[3], "save", Some(other)),
+            handler(ids[4], "open", None),
+            ShortcutEntry {
+                declared: Declared::Shortcut(decl("Ctrl+S", ShortcutScope::AppGlobal)),
+                overlay: None,
+            },
+        ]);
+        assert_eq!(
+            table.menu_handlers("save", Some(top), false),
+            vec![(ids[1], Some(top)), (ids[2], None), (ids[0], None)]
+        );
+        assert_eq!(
+            table.menu_handlers("save", Some(top), true),
+            vec![(ids[1], Some(top))]
+        );
+        assert_eq!(
+            table.menu_handlers("open", None, false),
+            vec![(ids[4], None)]
+        );
+        assert_eq!(table.hints(|_| true).len(), 1, "a handler is no hint");
+        let event = press(character("s"), mods(false, true, false, false));
+        assert_eq!(table.candidates(&event, None, false).len(), 1);
+
+        let menu = |id: &str, chord: Option<&str>, enabled| MenuCommand {
+            id: id.into(),
+            label: id.to_string(),
+            chord: chord.map(|spec| Chord::parse(spec).unwrap()),
+            enabled,
+            native: false,
+        };
+        let commands = [
+            menu("save", Some("Ctrl+S"), true),
+            menu("about", None, true),
+            menu("gone", Some("Ctrl+G"), false),
+        ];
+        let hints = table.publish(&commands);
+        let labels: Vec<_> = hints.iter().map(|h| h.label.as_str()).collect();
+        assert_eq!(labels, ["Ctrl+S", "save"]);
+        assert_eq!(hints[1].scope, ShortcutScope::AppGlobal);
+    }
+
+    #[test]
     fn the_table_is_pass_scoped_and_stamps_the_pod_being_painted() {
         let pass = ShortcutPaintPass::enter();
         let (plain, floated) = (
@@ -783,10 +911,10 @@ mod tests {
             decl("2", ShortcutScope::Local),
         );
         let key = OverlayKey::next();
-        register(plain.clone());
+        register(Declared::Shortcut(plain.clone()));
         {
             let _stamp = OverlayStamp::enter(key);
-            register(floated.clone());
+            register(Declared::Shortcut(floated.clone()));
         }
         let drained = pass.take();
         assert_eq!(
@@ -795,7 +923,7 @@ mod tests {
         );
         assert!(pass.take().is_empty(), "the drain empties the table");
         drop(pass);
-        register(plain);
+        register(Declared::Shortcut(plain));
         let next = ShortcutPaintPass::enter();
         assert!(next.take().is_empty(), "a stray declaration never leaks in");
     }
