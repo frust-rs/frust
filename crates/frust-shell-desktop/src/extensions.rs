@@ -5,7 +5,7 @@
 //! the frame pipeline, input/IME/theme translation, accessibility — and knows
 //! nothing about menu bars, Dock reopen semantics, taskbar identity, or
 //! `WM_CLASS`. [`DesktopExtensions`] is where that native half attaches: a
-//! trait of nine hooks, each with a no-op default, invoked at the points in the
+//! trait of eleven hooks, each with a no-op default, invoked at the points in the
 //! loop where a platform integration has something to say. [`NoExtensions`]
 //! is the whole-set no-op, and is what [`run_desktop`](crate::run_desktop) —
 //! the zero-config dev preview — installs, so the preview path pays nothing for
@@ -42,6 +42,7 @@
 
 use std::sync::Arc;
 
+use frust_core::Chord;
 use frust_theme::Brightness;
 use winit::event_loop::EventLoopBuilder;
 use winit::window::{Window, WindowAttributes};
@@ -56,6 +57,17 @@ use crate::app_handler::ShellUserEvent;
 /// `EventLoopBuilderExtWindows::with_msg_hook` is implemented on exactly this
 /// type, and must be installed before the loop is built.
 pub type DesktopEventLoopBuilder = EventLoopBuilder<ShellUserEvent>;
+
+pub use frust_core::MenuTrigger;
+
+/// One native menu activation an extension hands the core
+/// ([`DesktopExtensions::take_menu_activation`]): the activated item's
+/// [`MenuItemSpec`](crate::MenuItemSpec) id and how it was activated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuActivation {
+    pub id: String,
+    pub trigger: MenuTrigger,
+}
 
 /// What the shell should do about a window-close request (see
 /// [`DesktopExtensions::on_close_requested`]).
@@ -80,7 +92,7 @@ pub enum CloseAction {
 /// shared winit core.
 ///
 /// Every method has a no-op default, so an implementation writes only the hooks
-/// it uses; [`NoExtensions`] implements none at all. The nine hooks, in the
+/// it uses; [`NoExtensions`] implements none at all. The eleven hooks, in the
 /// order a running app meets them:
 ///
 /// 1. [`on_event_loop_builder`](Self::on_event_loop_builder) — before the loop
@@ -89,17 +101,21 @@ pub enum CloseAction {
 ///    is created.
 /// 3. [`on_window_created`](Self::on_window_created) — after it is created,
 ///    before it is shown.
-/// 4. [`pump`](Self::pump) — once per frame, at the top.
-/// 5. [`on_theme_brightness_changed`](Self::on_theme_brightness_changed) —
+/// 4. [`native_accelerator`](Self::native_accelerator) — once per menu item
+///    chord, right after `on_window_created`, as the core builds the menu table.
+/// 5. [`pump`](Self::pump) — once per frame, at the top.
+/// 6. [`take_menu_activation`](Self::take_menu_activation) — once per frame,
+///    right after `pump`.
+/// 7. [`on_theme_brightness_changed`](Self::on_theme_brightness_changed) —
 ///    whenever the resolved theme brightness changes.
-/// 6. [`on_platform_view_commands`](Self::on_platform_view_commands) — once per
+/// 8. [`on_platform_view_commands`](Self::on_platform_view_commands) — once per
 ///    frame, after the frame is submitted, when a hosted native view needs
 ///    creating, placing or tearing down.
-/// 7. [`on_platform_views_suspended`](Self::on_platform_views_suspended) — when
+/// 9. [`on_platform_views_suspended`](Self::on_platform_views_suspended) — when
 ///    the window or its surface goes away and every hosted view must go with it.
-/// 8. [`on_close_requested`](Self::on_close_requested) — on a close request.
-/// 9. [`window_maximized`](Self::window_maximized) — whenever the core reads the
-///    window's maximized flag outside a window command.
+/// 10. [`on_close_requested`](Self::on_close_requested) — on a close request.
+/// 11. [`window_maximized`](Self::window_maximized) — whenever the core reads the
+///     window's maximized flag outside a window command.
 pub trait DesktopExtensions {
     /// Called with the winit event-loop builder, before `build()`.
     ///
@@ -152,8 +168,30 @@ pub trait DesktopExtensions {
     /// batch pushed in one pass would coalesce to its last entry) and requests
     /// another frame while more remain queued. The position guarantees the
     /// activation delivered on this frame is visible to *this* frame's rebuild
-    /// rather than waiting for the next one.
+    /// rather than waiting for the next one. An extension that reports its
+    /// activations through [`take_menu_activation`](Self::take_menu_activation)
+    /// instead pushes nothing here: the core delivers the signal itself.
     fn pump(&mut self) {}
+
+    /// Whether this extension installed `chord` as a native menu accelerator:
+    /// the host menu then consumes the key and reports the item through
+    /// [`take_menu_activation`](Self::take_menu_activation) instead. Asked once
+    /// per menu item chord, after [`on_window_created`](Self::on_window_created).
+    /// `false` (the default) leaves the chord to the core's key path, which
+    /// fires the item when the focus path and the shortcuts decline the key.
+    fn native_accelerator(&self, chord: &Chord) -> bool {
+        let _ = chord;
+        false
+    }
+
+    /// Hand the core at most one native menu activation, once per frame right
+    /// after [`pump`](Self::pump). The core routes it through the root (an
+    /// accelerator replays its chord down the focus path first), runs the
+    /// item's menu handlers and is then the one producer of the
+    /// `menu_events()` signal for it. `None` (the default): nothing activated.
+    fn take_menu_activation(&mut self) -> Option<MenuActivation> {
+        None
+    }
 
     /// Called whenever the shell's resolved theme brightness actually changes —
     /// its first resolution in `resumed`, a platform appearance change
@@ -445,6 +483,15 @@ mod tests {
             ..SpyExtensions::default()
         };
         assert_eq!(spy.maximized, Some(true));
+    }
+
+    #[test]
+    fn no_extensions_reports_no_native_accelerator_and_no_activation() {
+        let mut ext = NoExtensions;
+        for spec in ["Ctrl+O", "Mod+Shift+P", "F5"] {
+            assert!(!ext.native_accelerator(&Chord::parse(spec).unwrap()));
+        }
+        assert_eq!(ext.take_menu_activation(), None);
     }
 
     #[test]

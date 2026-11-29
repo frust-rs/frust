@@ -15,6 +15,7 @@ mod cache;
 pub mod config;
 pub mod extensions;
 mod logger;
+mod menu_route;
 mod platform_view;
 mod render;
 mod window_control;
@@ -25,7 +26,10 @@ pub use config::{
     DEFAULT_APP_NAME, Decorations, DesktopConfig, IconData, MenuItemSpec, MenuRole, MenuSpec,
     TitleButtons,
 };
-pub use extensions::{CloseAction, DesktopEventLoopBuilder, DesktopExtensions, NoExtensions};
+pub use extensions::{
+    CloseAction, DesktopEventLoopBuilder, DesktopExtensions, MenuActivation, MenuTrigger,
+    NoExtensions,
+};
 
 /// The desktop event loop's user-event type, `pub` only so
 /// [`DesktopEventLoopBuilder`] (the builder-stage hook's parameter) can name

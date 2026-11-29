@@ -54,6 +54,13 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust::testing::Tester` gains `set_modifiers`, `modifiers` and `with_modifiers` (a held chord),
   `hover` and `scroll_at`, `key_down`, `key_up`, `key_repeat` and `key` (chord specs such as
   `"Mod+K"`), and `cancel_held_keys` (window focus loss).
+- Menu items carry shortcuts that work without a native menu: the desktop shell installs every
+  `MenuSpec` app item into the root, so on Linux, the BSDs and the zero-config preview an item's
+  chord fires it when the focused widget and the app's shortcuts decline the key, and
+  `menu_events()` reports it. `shortcuts(..).on_menu` answers a menu item from the widget tree.
+  `DesktopExtensions` gains `native_accelerator` and `take_menu_activation` (with
+  `MenuActivation` and `MenuTrigger`), so a per-OS shell hands its native activations to the
+  shared core, which routes them and delivers the menu event itself.
 
 ## 0.6.7 — 2026-11-28
 
