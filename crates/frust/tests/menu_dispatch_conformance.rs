@@ -153,6 +153,13 @@ mod through_the_facade {
         }
     }
 
+    fn native(command: MenuCommand) -> MenuCommand {
+        MenuCommand {
+            native: true,
+            ..command
+        }
+    }
+
     fn ctrl(c: &str) -> InputEvent {
         InputEvent::Key(KeyEvent {
             key: Key::Character(c.to_string()),
@@ -219,9 +226,10 @@ mod through_the_facade {
     #[test]
     fn a_focused_text_input_keeps_an_accelerator_activation() {
         let mut root = RenderRoot::new();
+        // Native: the host menu consumed both chords, so an accelerator replays the key.
         root.set_menu_commands(vec![
-            command("edit.select_all", "Ctrl+A"),
-            command("file.open", "Ctrl+O"),
+            native(command("edit.select_all", "Ctrl+A")),
+            native(command("file.open", "Ctrl+O")),
         ]);
         let mut logic = |app: &mut App| {
             let field = text_input(app.query.clone(), |a: &mut App, q: String| a.query = q);
@@ -247,6 +255,24 @@ mod through_the_facade {
             app.opened, 1,
             "a key the field declines still fires its item"
         );
+    }
+
+    #[test]
+    fn a_non_native_accelerator_activation_fires_past_a_focused_text_input() {
+        let mut root = RenderRoot::new();
+        root.set_menu_commands(vec![command("edit.select_all", "Ctrl+A")]);
+        let mut logic = |app: &mut App| {
+            let field = text_input(app.query.clone(), |a: &mut App, q: String| a.query = q);
+            shortcuts(field).on_menu("edit.select_all", |a: &mut App| a.dialog += 1)
+        };
+        let mut app = App::default();
+        frame(&mut root, &mut logic, &mut app);
+        focus_field(&mut root, &mut app);
+
+        let outcome =
+            root.activate_menu_item(&mut app, "edit.select_all", MenuTrigger::Accelerator);
+        assert!(outcome.handled);
+        assert_eq!(app.dialog, 1, "no key the host never took is replayed");
     }
 
     #[test]

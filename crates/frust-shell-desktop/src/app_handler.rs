@@ -7702,7 +7702,7 @@ mod tests {
 
         impl Rig {
             /// A laid-out, painted root over the File menu, its table seeded the way `resumed`
-            /// seeds it with no extension answering.
+            /// seeds it with an extension that installs only Copy's chord natively.
             fn new() -> Self {
                 let waker: FrameWaker = Arc::new(|| {});
                 let runtime = ReactiveRuntime::init(waker);
@@ -7718,7 +7718,8 @@ mod tests {
                     fired: Rc::clone(&fired),
                 };
                 let mut root = RenderRoot::new();
-                root.set_menu_commands(menu_commands(Some(&spec), |_| false));
+                let copy = Chord::parse("Ctrl+C").unwrap();
+                root.set_menu_commands(menu_commands(Some(&spec), |chord| *chord == copy));
                 root.rebuild(&mut move |_: &mut ()| view.clone(), &mut ());
                 let mut rig = Self {
                     runtime,
