@@ -138,12 +138,16 @@ use frust_core::{
 use frust_theme::Theme;
 use kurbo::{Affine, Point, Rect, Size};
 
+use crate::ChildKey;
 use crate::authoring::presses;
 use crate::physics::effect::OverscrollEffect;
 use crate::physics::{ScrollPhysics, default_overscroll_effect};
 use crate::scroll::{InnerScrollState, ScrollInfo, ambient_scroll_claim};
-use crate::scroll_controller::ScrollController;
-use crate::scroll_core::{BallisticState, ScrollSurface, ScrollSurfaceCore};
+use crate::scroll_controller::{ItemAlignment, ScrollController, ScrollToItem};
+use crate::scroll_core::{
+    BallisticState, ControllerMotion, ScrollSurface, ScrollSurfaceCore, aligned_item_offset,
+    nearest_item_alignment,
+};
 use crate::slivers::adapter::{
     axis_point, box_child_origin, box_geometry, finite_extent, non_negative,
 };
@@ -165,6 +169,12 @@ type OnScroll<State> = Rc<dyn Fn(&mut State, ScrollInfo)>;
 
 /// A view-held pull-to-refresh release callback (erased on build).
 type OnRefresh<State> = Rc<dyn Fn(&mut State)>;
+
+/// How a widget composing a [`ViewportWidget`] maps a [`ChildKey`] to the
+/// item's content-space `(start, extent)` along the scroll axis, so
+/// [`ScrollController::scroll_to_item`] can resolve against it; `None` for a
+/// key no item carries. See [`ViewportWidget::set_item_resolver`].
+pub(crate) type ItemResolver = Rc<dyn Fn(ChildKey) -> Option<(f64, f64)>>;
 
 /// A declarative scroll surface over a sequence of slivers. See the
 /// [module docs](self).
@@ -345,6 +355,12 @@ pub struct ViewportWidget {
     /// viewport's claim cell on the last `Down` — `None` when nothing did, or
     /// when the registrant was a (vertical) `ScrollView`/`ListView`.
     down_inner_axis: Option<ScrollAxis>,
+    /// The composing widget's key-to-span map; `None` (a plain
+    /// [`CustomScrollView`]) drops item commands at drain time.
+    item_resolver: Option<ItemResolver>,
+    /// The theme's controller motion tokens, resolved at every layout and
+    /// paint (see [`ControllerMotion`]).
+    motion: ControllerMotion,
     core: ScrollSurfaceCore,
 }
 
@@ -366,6 +382,8 @@ impl ViewportWidget {
             direction: ScrollDirection::Idle,
             arming_down: false,
             down_inner_axis: None,
+            item_resolver: None,
+            motion: ControllerMotion::default(),
             core: ScrollSurfaceCore::with_axis(axis),
         }
     }
@@ -406,6 +424,18 @@ impl ViewportWidget {
 
     fn set_offset(&mut self, value: f64) {
         self.offset = value.clamp(0.0, self.max_extent);
+    }
+
+    /// Install (or clear) the resolver [`ScrollController::scroll_to_item`]
+    /// resolves a key through. A widget composing this viewport sets it, so
+    /// item commands work on either axis; with none they are dropped with a
+    /// debug-build log, as a plain [`CustomScrollView`] drops them.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "the seam a composing widget wires up")
+    )]
+    pub(crate) fn set_item_resolver(&mut self, resolver: Option<ItemResolver>) {
+        self.item_resolver = resolver;
     }
 
     /// The position children are laid out at: the live position under
@@ -901,6 +931,58 @@ impl ScrollSurface for ViewportWidget {
         result
     }
 
+    fn handles_item_commands(&self) -> bool {
+        self.item_resolver.is_some()
+    }
+
+    /// Resolve the key through the composing widget's resolver, decide
+    /// `Nearest`, and jump or tween to the aligned offset; the layout's
+    /// post-drain pass shows the move in the same frame. An unknown key, or
+    /// `Nearest` on a fully visible item, moves nothing but still stops a
+    /// controller tween in flight, as a list's item request does.
+    fn apply_item_command(&mut self, request: ScrollToItem) {
+        let span = self
+            .item_resolver
+            .as_ref()
+            .and_then(|resolve| resolve(request.key))
+            .filter(|(start, extent)| start.is_finite() && extent.is_finite());
+        let Some((start, extent)) = span else {
+            #[cfg(debug_assertions)]
+            eprintln!(
+                "frust-widgets: ScrollController::scroll_to_item({:?}) ignored: no item of the \
+                 attached surface carries that key",
+                request.key
+            );
+            self.supersede_controller_tween();
+            return;
+        };
+        let alignment = match request.alignment {
+            ItemAlignment::Nearest => {
+                match nearest_item_alignment(start, extent, self.offset, self.viewport_main, 0.5) {
+                    Some(alignment) => alignment,
+                    None => {
+                        self.supersede_controller_tween();
+                        return;
+                    }
+                }
+            }
+            alignment => alignment,
+        };
+        let target = aligned_item_offset(
+            start,
+            extent,
+            self.viewport_main,
+            self.max_extent,
+            alignment,
+        );
+        if request.animated {
+            let motion = self.motion;
+            self.apply_animate_to(target, motion.item_animation, motion.reduce_motion);
+        } else {
+            self.apply_jump(target);
+        }
+    }
+
     /// The sliver under the pointer, hit-tested against each child's hit
     /// region like any other content event.
     fn forward_wheel(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
@@ -1027,10 +1109,8 @@ impl Widget for ViewportWidget {
         }
         // A controller command clamps against the extent just measured.
         self.core.laid_out = true;
-        let reduce_motion = Theme::from_layout_ctx(ctx)
-            .map(|t| t.motion.reduce_motion)
-            .unwrap_or(false);
-        self.drain_controller(reduce_motion);
+        self.motion = ControllerMotion::from_theme(Theme::from_layout_ctx(ctx));
+        self.drain_controller(self.motion.reduce_motion);
         if self.layout_pixels() != self.laid_out_pixels {
             self.layout_slivers(ctx);
         }
@@ -1042,10 +1122,8 @@ impl Widget for ViewportWidget {
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         // Record the frame clock, apply a command recorded since layout, pump
         // post-release motion and publish — see `ScrollSurface::paint_motion`.
-        let reduce_motion = Theme::from_paint_ctx(ctx)
-            .map(|t| t.motion.reduce_motion)
-            .unwrap_or(false);
-        self.paint_motion(ctx, reduce_motion);
+        self.motion = ControllerMotion::from_theme(Theme::from_paint_ctx(ctx));
+        self.paint_motion(ctx, self.motion.reduce_motion);
         // Whatever moved the position here is shown by the next layout.
         if self.layout_pixels() != self.laid_out_pixels {
             ctx.request_layout();
@@ -1252,5 +1330,257 @@ mod tests {
         assert!(!g(2).visible);
         assert_eq!(w.slots[1].paint_offset, 300.0);
         assert!(w.slots.iter().all(|slot| slot.is_box));
+    }
+
+    /// A test-only composing view: a [`CustomScrollView`] whose widget carries
+    /// a resolver over `count` items of `extent` px each, keyed by index.
+    struct Resolved {
+        inner: CustomScrollView<()>,
+        count: usize,
+        extent: f64,
+    }
+
+    impl View<()> for Resolved {
+        type Element = ViewportWidget;
+
+        fn build(&self, ctx: &mut BuildCtx<'_>) -> ViewportWidget {
+            let mut widget = self.inner.build(ctx);
+            let (count, extent) = (self.count, self.extent);
+            widget.set_item_resolver(Some(Rc::new(move |key| {
+                (0..count)
+                    .find(|&i| ChildKey::new(i) == key)
+                    .map(|i| (i as f64 * extent, extent))
+            })));
+            widget
+        }
+
+        fn rebuild(
+            &self,
+            prev: &Self,
+            element: &mut ViewportWidget,
+            ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            self.inner.rebuild(&prev.inner, element, ctx)
+        }
+
+        fn teardown(&self, element: &mut ViewportWidget, ctx: &mut BuildCtx<'_>) {
+            self.inner.teardown(element, ctx);
+        }
+    }
+
+    /// Twenty 100 px items along `axis` under `controller`; with `resolver`
+    /// the widget resolves their keys (`ChildKey::new(index)`).
+    struct ItemRig<V: View<()>> {
+        root: RenderRoot<(), V>,
+        logic: Box<dyn FnMut(&mut ()) -> V>,
+        t_ms: u64,
+    }
+
+    fn items(axis: ScrollAxis) -> CustomScrollView<()> {
+        let leaves: Vec<_> = (0..20)
+            .map(|_| match axis {
+                ScrollAxis::Horizontal => crate::test_support::leaf_any(100.0, 500.0),
+                ScrollAxis::Vertical => crate::test_support::leaf_any(400.0, 100.0),
+            })
+            .collect();
+        custom_scroll_view(leaves).axis(axis)
+    }
+
+    fn resolved_rig(
+        axis: ScrollAxis,
+        controller: &ScrollController,
+        theme: Option<Theme>,
+    ) -> ItemRig<Resolved> {
+        let controller = controller.clone();
+        ItemRig::new(
+            Box::new(move |_: &mut ()| Resolved {
+                inner: items(axis).controller(controller.clone()),
+                count: 20,
+                extent: 100.0,
+            }),
+            theme,
+        )
+    }
+
+    impl<V: View<()>> ItemRig<V> {
+        fn new(logic: Box<dyn FnMut(&mut ()) -> V>, theme: Option<Theme>) -> Self {
+            let mut root = RenderRoot::new();
+            if let Some(theme) = theme {
+                root.set_theme(Box::new(theme));
+            }
+            let mut rig = Self {
+                root,
+                logic,
+                t_ms: 0,
+            };
+            rig.frame(0);
+            rig
+        }
+
+        /// One shell frame `dt_ms` after the last: rebuild, layout, paint.
+        fn frame(&mut self, dt_ms: u64) {
+            self.t_ms += dt_ms;
+            self.root.rebuild(&mut self.logic, &mut ());
+            self.root.layout(WINDOW);
+            self.root.paint(
+                &mut RecordingScene::default(),
+                FrameTime::from_nanos(self.t_ms * 1_000_000),
+            );
+        }
+
+        fn viewport(&self) -> &ViewportWidget {
+            let id = self.root.root_id().expect("root built");
+            (self.root.tree().pod(id).expect("root pod").widget() as &dyn Any)
+                .downcast_ref::<ViewportWidget>()
+                .expect("root is a ViewportWidget")
+        }
+
+        fn offset(&self) -> f64 {
+            self.viewport().offset()
+        }
+    }
+
+    #[test]
+    fn an_item_command_with_a_resolver_centres_the_span() {
+        let controller = ScrollController::new();
+        let mut rig = resolved_rig(ScrollAxis::Horizontal, &controller, None);
+        assert_eq!(rig.viewport().max_offset(), 1600.0);
+        controller.scroll_to_item(ChildKey::new(10usize), ItemAlignment::Center, false);
+        rig.frame(16);
+        // Item 10 spans [1000, 1100) in a 400 px window: 1050 - 200.
+        assert_eq!(rig.offset(), 850.0);
+        assert_eq!(controller.offset(), 850.0);
+        controller.scroll_to_item(ChildKey::new(10usize), ItemAlignment::End, false);
+        rig.frame(16);
+        assert_eq!(rig.offset(), 700.0);
+        controller.scroll_to_item(ChildKey::new(10usize), ItemAlignment::Start, false);
+        rig.frame(16);
+        assert_eq!(rig.offset(), 1000.0);
+        // The move shows in the same frame: item 10 starts at the leading edge.
+        let first = rig.viewport().sliver_geometry(10).expect("item 10");
+        assert!(first.visible);
+        assert_eq!(rig.viewport().slots[10].paint_offset, 0.0);
+    }
+
+    #[test]
+    fn an_item_command_clamps_to_the_range() {
+        let controller = ScrollController::new();
+        let mut rig = resolved_rig(ScrollAxis::Horizontal, &controller, None);
+        controller.scroll_to_item(ChildKey::new(19usize), ItemAlignment::Start, false);
+        rig.frame(16);
+        assert_eq!(rig.offset(), 1600.0, "the last item cannot reach the start");
+        controller.scroll_to_item(ChildKey::new(0usize), ItemAlignment::Center, false);
+        rig.frame(16);
+        assert_eq!(rig.offset(), 0.0, "the first item cannot be centred");
+    }
+
+    #[test]
+    fn nearest_moves_nothing_for_a_fully_visible_span() {
+        let controller = ScrollController::new();
+        let mut rig = resolved_rig(ScrollAxis::Horizontal, &controller, None);
+        controller.jump_to(500.0);
+        rig.frame(16);
+        // Window [500, 900): item 6 [600, 700) is fully visible.
+        controller.scroll_to_item(ChildKey::new(6usize), ItemAlignment::Nearest, false);
+        rig.frame(16);
+        assert_eq!(rig.offset(), 500.0);
+        // Item 12 [1200, 1300) sits after: brought in at the trailing edge.
+        controller.scroll_to_item(ChildKey::new(12usize), ItemAlignment::Nearest, false);
+        rig.frame(16);
+        assert_eq!(rig.offset(), 900.0);
+        // Item 2 [200, 300) sits before: brought in at the leading edge.
+        controller.scroll_to_item(ChildKey::new(2usize), ItemAlignment::Nearest, false);
+        rig.frame(16);
+        assert_eq!(rig.offset(), 200.0);
+    }
+
+    #[test]
+    fn an_unknown_key_moves_nothing_and_stops_a_controller_tween() {
+        let controller = ScrollController::new();
+        let mut rig = resolved_rig(ScrollAxis::Horizontal, &controller, None);
+        controller.animate_to(
+            1000.0,
+            crate::AnimateTo {
+                duration_ms: 1000.0,
+                curve: frust_core::Curve::Linear,
+            },
+        );
+        rig.frame(16);
+        rig.frame(100);
+        rig.frame(100);
+        assert!(controller.is_animating());
+        let mid = rig.offset();
+        assert!(mid > 0.0 && mid < 1000.0, "mid-tween at {mid}");
+        controller.scroll_to_item(ChildKey::new("absent"), ItemAlignment::Start, true);
+        rig.frame(16);
+        assert!(!controller.is_animating(), "the tween was superseded");
+        assert!(!rig.viewport().is_flinging());
+        assert_eq!(rig.offset(), mid, "nothing moved");
+        rig.frame(100);
+        assert_eq!(rig.offset(), mid, "and nothing moves after");
+    }
+
+    #[test]
+    fn an_animated_item_command_tweens_and_reduce_motion_jumps() {
+        let controller = ScrollController::new();
+        let mut rig = resolved_rig(ScrollAxis::Horizontal, &controller, None);
+        controller.scroll_to_item(ChildKey::new(10usize), ItemAlignment::Start, true);
+        rig.frame(16);
+        assert!(controller.is_animating(), "an animated request tweens");
+        assert!(rig.offset() < 1000.0);
+        for _ in 0..200 {
+            rig.frame(16);
+        }
+        assert!(!controller.is_animating());
+        assert_eq!(rig.offset(), 1000.0, "the tween lands on the item");
+
+        let controller = ScrollController::new();
+        let mut theme = Theme::neutral();
+        theme.motion.reduce_motion = true;
+        let mut rig = resolved_rig(ScrollAxis::Horizontal, &controller, Some(theme));
+        controller.scroll_to_item(ChildKey::new(10usize), ItemAlignment::Start, true);
+        rig.frame(16);
+        assert!(
+            !controller.is_animating(),
+            "reduce motion collapses the tween"
+        );
+        assert_eq!(rig.offset(), 1000.0);
+    }
+
+    #[test]
+    fn without_a_resolver_item_commands_are_still_dropped_and_offsets_apply() {
+        let controller = ScrollController::new();
+        let mut rig = {
+            let controller = controller.clone();
+            ItemRig::new(
+                Box::new(move |_: &mut ()| {
+                    items(ScrollAxis::Horizontal).controller(controller.clone())
+                }),
+                None,
+            )
+        };
+        assert!(!rig.viewport().handles_item_commands());
+        controller.scroll_to_item(ChildKey::new(10usize), ItemAlignment::Start, false);
+        rig.frame(16);
+        assert_eq!(rig.offset(), 0.0, "the item command was dropped");
+        controller.scroll_to_item(ChildKey::new(10usize), ItemAlignment::Start, false);
+        controller.jump_to(300.0);
+        rig.frame(16);
+        assert_eq!(rig.offset(), 300.0, "the offset command still applies");
+    }
+
+    #[test]
+    fn a_vertical_viewport_resolves_along_its_own_axis() {
+        let controller = ScrollController::new();
+        let mut rig = resolved_rig(ScrollAxis::Vertical, &controller, None);
+        // Twenty 100 px rows in a 500 px tall window.
+        assert_eq!(rig.viewport().max_offset(), 1500.0);
+        controller.scroll_to_item(ChildKey::new(10usize), ItemAlignment::Center, false);
+        rig.frame(16);
+        // Item 10 spans [1000, 1100): 1050 - 250.
+        assert_eq!(rig.offset(), 800.0);
+        controller.scroll_to_item(ChildKey::new(10usize), ItemAlignment::End, false);
+        rig.frame(16);
+        assert_eq!(rig.offset(), 600.0);
     }
 }
