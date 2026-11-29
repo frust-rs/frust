@@ -7249,7 +7249,8 @@ controls paint their own (`frust_shadcn::button` reads `PaintCtx::is_focused_for
 
 **Evidence**: `crates/frust-widgets/src/{button,checkbox,radio,slider}.rs` (no `is_focused_for_ring`
 read in `paint`); the Shortcuts gate row in `examples/playground/README.md` ("the baseline controls
-paint no keyboard-focus ring").
+paint no keyboard-focus ring"); a macOS gate with synthetic input (macOS 27.2.1): on the playground
+Shortcuts page `frust::set_focus_ring_policy` cycles every policy and no control draws a ring in any.
 
 ---
 
