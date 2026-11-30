@@ -776,6 +776,25 @@ fn numeric_value_is_only_a_finite_number() {
 }
 
 #[test]
+fn custom_action_id_is_only_a_custom_action_payload() {
+    let with = |data| crate::semantics::SemanticsAction {
+        target: accesskit::NodeId(7 << 16),
+        action: accesskit::Action::CustomAction,
+        data,
+    };
+    use accesskit::ActionData;
+    assert_eq!(
+        with(Some(ActionData::CustomAction(-3))).custom_action_id(),
+        Some(-3)
+    );
+    assert_eq!(
+        with(Some(ActionData::NumericValue(1.0))).custom_action_id(),
+        None
+    );
+    assert_eq!(with(None).custom_action_id(), None);
+}
+
+#[test]
 fn the_semantics_slot_is_seeded_only_by_its_seam_and_never_inherited() {
     let mut state = ();
     let ctx = EventCtx::new(&mut state, Point::ZERO, Size::ZERO);

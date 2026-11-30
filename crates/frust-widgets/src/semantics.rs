@@ -64,7 +64,7 @@ use frust_core::{
 };
 use kurbo::{Point, Size};
 
-use frust_core::accesskit::{Action, Node, Role};
+use frust_core::accesskit::{Action, CustomAction, Node, Role};
 
 use crate::authoring::{
     ErasedArgCallback, ErasedCallback, TypedArgCallback, erase_callback, erase_callback_arg,
@@ -101,6 +101,8 @@ struct Published {
     /// Only a positive, finite step is kept.
     step: Option<f64>,
     disabled: bool,
+    /// `(id, label)` in call order, ids unique.
+    custom_actions: Vec<(i32, String)>,
 }
 
 impl Published {
@@ -133,7 +135,11 @@ impl Published {
             Some(role) => role,
             None if self.adjustable() => Role::Slider,
             None if self.click => Role::Button,
-            None if self.label.is_some() || self.value.is_some() || self.hint.is_some() => {
+            None if self.label.is_some()
+                || self.value.is_some()
+                || self.hint.is_some()
+                || !self.custom_actions.is_empty() =>
+            {
                 Role::Group
             }
             None => Role::GenericContainer,
@@ -179,6 +185,18 @@ impl Published {
                 node.add_action(action);
             }
         }
+        if !self.custom_actions.is_empty() {
+            node.add_action(Action::CustomAction);
+            node.set_custom_actions(
+                self.custom_actions
+                    .iter()
+                    .map(|(id, label)| CustomAction {
+                        id: *id,
+                        description: label.as_str().into(),
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
     }
 }
 
@@ -190,6 +208,7 @@ pub struct SemanticsView<State: 'static> {
     on_increment: Option<StepCallback<State>>,
     on_decrement: Option<StepCallback<State>>,
     on_set_value: Option<TypedArgCallback<State, f64>>,
+    custom: Vec<(i32, StepCallback<State>)>,
 }
 
 /// Wrap `child` so its accessibility subtree sits under one container node
@@ -215,11 +234,13 @@ pub fn semantics<State: 'static, V: View<State>>(child: V) -> SemanticsView<Stat
             numeric: None,
             step: None,
             disabled: false,
+            custom_actions: Vec::new(),
         },
         on_click: None,
         on_increment: None,
         on_decrement: None,
         on_set_value: None,
+        custom: Vec::new(),
     }
 }
 
@@ -360,6 +381,31 @@ impl<State: 'static> SemanticsView<State> {
         self
     }
 
+    /// Publish a named custom accessibility action and run `handler` when a
+    /// screen reader invokes it (TalkBack's actions menu, VoiceOver's actions
+    /// rotor). Repeatable; actions are offered in call order. Ids are scoped
+    /// to this node, so there are no reserved ids, but they must be stable
+    /// across rebuilds. A repeated `id` replaces the earlier action (last
+    /// wins). A [`disabled`](Self::disabled) wrapper offers none. An unroled
+    /// wrapper with an action is a [`Role::Group`].
+    ///
+    /// In a [`Tester`](crate::testing) invoke one with
+    /// `tester.perform_action_with(target, Action::CustomAction,
+    /// ActionData::CustomAction(id))`, and assert the offer with
+    /// `custom_actions()` on the node in `tester.semantics()`.
+    pub fn custom_action<F: Fn(&mut State) + 'static>(
+        mut self,
+        id: i32,
+        label: impl Into<String>,
+        handler: F,
+    ) -> Self {
+        self.props.custom_actions.retain(|(i, _)| *i != id);
+        self.custom.retain(|(i, _)| *i != id);
+        self.props.custom_actions.push((id, label.into()));
+        self.custom.push((id, Rc::new(handler)));
+        self
+    }
+
     /// Omit the whole subtree, container included, from the accessibility
     /// tree. The subtree is omitted, not marked hidden: no node of it is
     /// published. The child still lays out, paints and handles events.
@@ -437,6 +483,11 @@ impl<State: 'static> SemanticsView<State> {
             increment: self.on_increment.as_ref().map(erase_callback),
             decrement: self.on_decrement.as_ref().map(erase_callback),
             set_value: self.on_set_value.as_ref().map(erase_callback_arg),
+            custom: self
+                .custom
+                .iter()
+                .map(|(id, f)| (*id, erase_callback(f)))
+                .collect(),
         }
     }
 }
@@ -447,6 +498,7 @@ struct Handlers {
     increment: Option<ErasedCallback>,
     decrement: Option<ErasedCallback>,
     set_value: Option<ErasedArgCallback<f64>>,
+    custom: Vec<(i32, ErasedCallback)>,
 }
 
 /// The retained widget for a [`SemanticsView`].
@@ -487,6 +539,15 @@ impl SemanticsWidget {
                     true
                 }
                 _ => false,
+            },
+            Action::CustomAction => match routed.custom_action_id() {
+                Some(id) => handlers
+                    .custom
+                    .iter_mut()
+                    .find(|(i, _)| *i == id)
+                    .map(|(_, f)| f(ctx))
+                    .is_some(),
+                None => false,
             },
             _ => false,
         };
@@ -1468,6 +1529,85 @@ mod tests {
         let update = gated_update(clicky, &base(), &second).expect("click change is published");
         assert!(find_role(&update, Role::Button)[0].supports_action(Action::Click));
         assert!(gated_update(clicky, &second, &second).is_none());
+    }
+
+    fn customs(k: &Knobs) -> SemanticsView<Knobs> {
+        semantics(leaf_knobs())
+            .label("Key")
+            .custom_action(1, if k.tappable { "Renamed" } else { "Archive" }, |_| {})
+            .custom_action(2, "Delete", |_| {})
+    }
+
+    fn custom_of(update: &frust_core::SemanticsUpdate) -> Vec<(i32, String)> {
+        let node = &find_role(update, Role::Group)[0];
+        node.custom_actions()
+            .iter()
+            .map(|a| (a.id, a.description.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn custom_actions_publish_in_call_order_with_labels() {
+        let update = semantics_of(|_| {
+            semantics(leaf(10.0, 10.0))
+                .label("Key")
+                .custom_action(7, "Archive", |_: &mut ()| {})
+                .custom_action(3, "Delete", |_: &mut ()| {})
+        });
+        let node = &find_role(&update, Role::Group)[0];
+        assert!(node.supports_action(Action::CustomAction));
+        assert_eq!(
+            custom_of(&update),
+            vec![(7, "Archive".to_string()), (3, "Delete".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_duplicate_custom_action_id_keeps_the_last() {
+        let update = semantics_of(|_| {
+            semantics(leaf(10.0, 10.0))
+                .label("Key")
+                .custom_action(1, "First", |_: &mut ()| {})
+                .custom_action(2, "Other", |_: &mut ()| {})
+                .custom_action(1, "Second", |_: &mut ()| {})
+        });
+        assert_eq!(
+            custom_of(&update),
+            vec![(2, "Other".to_string()), (1, "Second".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_custom_action_label_change_republishes() {
+        let second = Knobs {
+            tappable: true,
+            ..base()
+        };
+        let update = gated_update(customs, &base(), &second).expect("label change is published");
+        assert_eq!(custom_of(&update)[0], (1, "Renamed".to_string()));
+        assert!(gated_update(customs, &second, &second).is_none());
+    }
+
+    #[test]
+    fn a_disabled_wrapper_publishes_no_custom_actions() {
+        let update = semantics_of(|_| {
+            semantics(leaf(10.0, 10.0))
+                .label("Key")
+                .custom_action(1, "Archive", |_: &mut ()| {})
+                .disabled(true)
+        });
+        let node = &find_role(&update, Role::Group)[0];
+        assert!(!node.supports_action(Action::CustomAction));
+        assert!(node.custom_actions().is_empty());
+    }
+
+    #[test]
+    fn an_unroled_unlabelled_wrapper_with_a_custom_action_is_a_group() {
+        let update = semantics_of(|_| {
+            semantics(leaf(10.0, 10.0)).custom_action(1, "Archive", |_: &mut ()| {})
+        });
+        assert_eq!(find_role(&update, Role::Group).len(), 1);
+        assert_eq!(count(&update, Role::GenericContainer), 0);
     }
 
     fn numeric(k: &Knobs) -> SemanticsView<Knobs> {
