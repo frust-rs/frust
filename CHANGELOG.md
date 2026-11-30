@@ -59,9 +59,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 - `semantics(..).custom_action(id, label, handler)` publishes a named custom accessibility action
   on the wrapper's node, with `SemanticsAction::custom_action_id` to read the invoked id and
-  `CustomAction` in `frust::authoring`. TalkBack lists and invokes them from the node's Actions
-  menu; the pinned iOS, macOS, Windows and Linux adapters do not surface custom actions.
-- `semantics(..).on_click(..) answers an accessibility Click on the wrapper itself, advertising
+  `CustomAction` in `frust::authoring`. Android exposes them to TalkBack as actions of the node;
+  the pinned iOS, macOS, Windows and Linux adapters do not surface custom actions.
+- `semantics(..).on_click(..)` answers an accessibility Click on the wrapper itself, advertising
   the action, so screen reader activation no longer depends on a tap at the node's centre.
 - Held modifiers: `EventCtx::modifiers()` reads the chord held for the event being handled — a key
   event's own chord, otherwise the chord the shell last saw (`Modifiers::NONE` outside an event
