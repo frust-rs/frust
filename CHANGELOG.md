@@ -57,6 +57,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Added
 
+- `semantics(..).on_click(..)` answers an accessibility Click on the wrapper itself, advertising
+  the action, so screen reader activation no longer depends on a tap at the node's centre.
 - Held modifiers: `EventCtx::modifiers()` reads the chord held for the event being handled — a key
   event's own chord, otherwise the chord the shell last saw (`Modifiers::NONE` outside an event
   pass). Every gesture details struct gains `modifiers`,
@@ -159,6 +161,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Changed
 
+- An accessibility Click is offered to the publishing widget before a tap is synthesized; the tap
+  at the node's centre remains the fallback when nothing answers. A canvas `on_semantics_action`
+  that returns true for every action now swallows Click.
 - Overlay hosts take focus when they open, so Escape closes them and keys stop at a modal with no
   click first. Every shadcn, beUI, Material, Glyph and Cupertino modal host does; an anchored host
   does when its caller opts in with `focus_on_appear(true)`, which the menus, selects and popovers
@@ -170,6 +175,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   in place of one slider node announcing the pair as one string.
 - `ScrollController::scroll_to_item` reaches a keyed `ListView` or an `ItemStrip`. Any other
   surface ignores the command, and a debug build logs it, naming no concrete surface.
+
+### Fixed
+
+- The beUI adaptive stepper's buttons activate under a screen reader.
 
 ## 0.6.7 — 2026-11-28
 

@@ -154,18 +154,45 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         self.perform_accessibility_action_with_data(state, node_id, action, None)
     }
 
-    /// Perform a platform accessibility action through [`RenderRoot::event`]. `Click` and
-    /// `Focus` synthesize pointer input at the node's bounds center, ignoring `data`: `Click`
-    /// is `Down` then `Up`, a real tap; `Focus` is `Down` (claiming focus for a widget that opts
-    /// in on `Down`) then `Cancel` (releasing capture, firing no on-press).
+    /// Route `routed` to the widget whose pod published its target: [`InputEvent::Semantics`]
+    /// through the main tree, or [`OverlayEventKind::Semantics`] through the topmost modal
+    /// surface's owner for a node inside it. `None` when the target sits under the topmost modal.
+    fn route_semantics_action(
+        &mut self,
+        state: &mut State,
+        routed: SemanticsAction,
+    ) -> Option<EventOutcome> {
+        // Parity with touch, which the topmost modal surface consumes before what is under it.
+        // A floated pod is reached only through its owner's slot, never by a bare broadcast.
+        let event = match self.modal_reach(routed.target) {
+            ModalReach::Outside => return None,
+            ModalReach::NoModal => InputEvent::Semantics(routed),
+            ModalReach::Inside(key) => InputEvent::Overlay(OverlayEvent {
+                key,
+                kind: OverlayEventKind::Semantics(routed),
+            }),
+        };
+        let probe = SemanticsProbe::enter();
+        let outcome = self.event(state, &event);
+        let handled = probe.handled();
+        Some(EventOutcome {
+            handled,
+            needs_redraw: outcome.needs_redraw || handled,
+        })
+    }
+
+    /// Perform a platform accessibility action through [`RenderRoot::event`]. `Click` is offered
+    /// first, as a routed action, to the widget that published the node; unanswered, it is a tap
+    /// (`Down` then `Up`) at the bounds center. `Focus` is `Down` (claiming focus for a widget
+    /// that opts in on `Down`) then `Cancel` (releasing capture, firing no on-press) there.
     ///
-    /// Any other action is routed as [`InputEvent::Semantics`] to the widget whose pod published
-    /// `node_id` ([`EventCtx::semantics_slot`](crate::event::EventCtx::semantics_slot)): through
-    /// the main tree, or as [`OverlayEventKind::Semantics`] through the topmost modal surface's
-    /// owner for a node inside it. It is refused when the node is not in the tree, does not
-    /// advertise the action or is disabled, and, while a modal is open, when it is not inside the
-    /// topmost modal surface (as touch is) or no owner delivers it. `handled` means the owner
-    /// answered, not that a value changed. Requires a prior [`RenderRoot::layout`].
+    /// A routed action is [`InputEvent::Semantics`] to the widget that published `node_id`
+    /// ([`EventCtx::semantics_slot`](crate::event::EventCtx::semantics_slot)), or
+    /// [`OverlayEventKind::Semantics`] through the topmost modal surface's owner for a node inside
+    /// it. It is refused when the node is absent, does not advertise the action or is disabled,
+    /// and, under a modal, when it is outside the topmost modal surface (as touch is) or no owner
+    /// delivers it; `Click` then still falls back to the tap. `handled` means the owner answered.
+    /// Requires a prior [`RenderRoot::layout`].
     pub fn perform_accessibility_action_with_data(
         &mut self,
         state: &mut State,
@@ -178,37 +205,33 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         let Some((_, node)) = update.nodes.iter().find(|(id, _)| *id == node_id) else {
             return EventOutcome::default();
         };
+        let routable = node.supports_action(action) && !node.is_disabled();
+        let routed = SemanticsAction {
+            target: node_id,
+            action,
+            data,
+        };
         if !matches!(action, accesskit::Action::Click | accesskit::Action::Focus) {
-            if !node.supports_action(action) || node.is_disabled() {
+            if !routable {
                 return EventOutcome::default();
             }
-            let routed = SemanticsAction {
-                target: node_id,
-                action,
-                data,
-            };
-            // Parity with touch, which the topmost modal surface consumes before what is under it.
-            // A floated pod is reached only through its owner's slot, never by a bare broadcast:
-            // with no owner holding the key, nothing answers and the action stays refused.
-            let routed = match self.modal_reach(node_id) {
-                ModalReach::Outside => return EventOutcome::default(),
-                ModalReach::NoModal => InputEvent::Semantics(routed),
-                ModalReach::Inside(key) => InputEvent::Overlay(OverlayEvent {
-                    key,
-                    kind: OverlayEventKind::Semantics(routed),
-                }),
-            };
-            let probe = SemanticsProbe::enter();
-            let outcome = self.event(state, &routed);
-            let handled = probe.handled();
-            return EventOutcome {
-                handled,
-                needs_redraw: outcome.needs_redraw || handled,
-            };
+            return self
+                .route_semantics_action(state, routed)
+                .unwrap_or_default();
         }
         let Some(bounds) = node.bounds() else {
             return EventOutcome::default();
         };
+        let mut carried_redraw = false;
+        if action == accesskit::Action::Click
+            && routable
+            && let Some(answer) = self.route_semantics_action(state, routed)
+        {
+            if answer.handled {
+                return answer;
+            }
+            carried_redraw = answer.needs_redraw;
+        }
         let center = Point::new((bounds.x0 + bounds.x1) / 2.0, (bounds.y0 + bounds.y1) / 2.0);
         let synth = |phase| {
             InputEvent::Pointer(PointerEvent {
@@ -222,7 +245,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             let up = self.event(state, &synth(PointerPhase::Up));
             return EventOutcome {
                 handled: down.handled || up.handled,
-                needs_redraw: down.needs_redraw || up.needs_redraw,
+                needs_redraw: carried_redraw || down.needs_redraw || up.needs_redraw,
             };
         }
         // `Cancel` clears `active` and `capture_claimant` but never

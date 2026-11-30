@@ -494,12 +494,12 @@ impl<S: 'static, V: View<S>> Tester<S, V> {
     /// platform screen reader would.
     ///
     /// `target` is a [`NodeId`] or a [`Finder`](super::Finder) (by value or by reference), which
-    /// resolves to the first node it matches. [`Action::Click`] (a `Down` then an `Up`, a real
-    /// tap) and [`Action::Focus`] (a `Down` then a `Cancel`, which claims focus without
-    /// pressing) are synthesised as pointer input at the centre of the node's bounds. Any other
-    /// action reaches the widget that published the node as `InputEvent::Semantics`, unless the
-    /// node does not advertise it, is disabled, or sits outside the topmost modal surface while
-    /// one is open; a node not in the tree is a no-op.
+    /// resolves to the first node it matches. [`Action::Focus`] (a `Down` then a `Cancel`, which
+    /// claims focus without pressing) is synthesised as pointer input at the centre of the node's
+    /// bounds. Any other action, and [`Action::Click`] first, reaches the widget that published
+    /// the node as `InputEvent::Semantics`, unless the node does not advertise it, is disabled,
+    /// or sits outside the topmost modal surface while one is open; an unanswered `Click` is a
+    /// tap (`Down` then `Up`) at the centre. A node not in the tree is a no-op.
     /// [`perform_action_with`](Self::perform_action_with) adds action data.
     ///
     /// # Panics
@@ -519,7 +519,7 @@ impl<S: 'static, V: View<S>> Tester<S, V> {
     }
 
     /// [`perform_action`](Self::perform_action) carrying `data`, such as
-    /// `ActionData::NumericValue` for [`Action::SetValue`]; `Click` and `Focus` ignore it.
+    /// `ActionData::NumericValue` for [`Action::SetValue`]; `Focus` ignores it.
     ///
     /// # Panics
     ///

@@ -1091,3 +1091,328 @@ fn routed_action_crosses_a_component_boundary() {
         "the inner context carries the owner's slot and the handled answer back out"
     );
 }
+
+// Routed Click: offered to the publishing widget first, a tap only when nothing answers.
+
+type ClickLog = Rc<RefCell<Vec<String>>>;
+
+/// A one-node button that records what reached it. `answers` makes it return Handled for a
+/// routed Click it owns; `greedy` makes it return Handled for any routed Click, owner or not.
+struct Clicker {
+    name: &'static str,
+    advertises: bool,
+    disabled: bool,
+    answers: bool,
+    greedy: bool,
+    pressed: bool,
+    log: ClickLog,
+}
+
+impl Clicker {
+    fn new(name: &'static str, log: &ClickLog) -> Self {
+        Self {
+            name,
+            advertises: true,
+            disabled: false,
+            answers: false,
+            greedy: false,
+            pressed: false,
+            log: Rc::clone(log),
+        }
+    }
+}
+
+impl crate::widget::Widget for Clicker {
+    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.constrain(Size::new(40.0, 20.0))
+    }
+    fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        match event {
+            InputEvent::Semantics(routed) if routed.action == Action::Click => {
+                let slot = ctx.semantics_slot();
+                self.log
+                    .borrow_mut()
+                    .push(format!("{} semantics {slot:?}", self.name));
+                if self.greedy || (self.answers && slot == Some(0)) {
+                    return EventResult::Handled;
+                }
+            }
+            InputEvent::Pointer(p) if p.phase == PointerPhase::Down => {
+                self.pressed = true;
+                self.log
+                    .borrow_mut()
+                    .push(format!("{} {:?}", self.name, p.phase));
+                return EventResult::Handled;
+            }
+            InputEvent::Pointer(p) if p.phase == PointerPhase::Up && self.pressed => {
+                self.pressed = false;
+                self.log
+                    .borrow_mut()
+                    .push(format!("{} {:?}", self.name, p.phase));
+                return EventResult::Handled;
+            }
+            _ => {}
+        }
+        EventResult::Ignored
+    }
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        let (name, advertises, disabled) = (self.name, self.advertises, self.disabled);
+        ctx.push_node(Role::Button, |n| {
+            n.set_label(name);
+            if advertises {
+                n.add_action(Action::Click);
+            }
+            if disabled {
+                n.set_disabled();
+            }
+        });
+    }
+}
+
+/// Stacks its children and forwards broadcasts and hit-tested pointers to them.
+struct ClickColumn(Vec<crate::widget::ChildPod>);
+
+impl crate::widget::Widget for ClickColumn {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let mut y = 0.0;
+        for pod in &mut self.0 {
+            let size = pod.layout_child(ctx, &BoxConstraints::loose(Size::new(200.0, 200.0)));
+            pod.set_origin(Point::new(0.0, y));
+            y += size.height;
+        }
+        bc.constrain(Size::new(200.0, y))
+    }
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        for pod in &mut self.0 {
+            pod.paint_child(ctx, scene);
+        }
+    }
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if event.is_broadcast() {
+            for pod in &mut self.0 {
+                pod.event_child(ctx, event);
+            }
+            return EventResult::Ignored;
+        }
+        for pod in &mut self.0 {
+            if pod.contains(event.position()) {
+                return pod.event_child(ctx, event);
+            }
+        }
+        EventResult::Ignored
+    }
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        for pod in &self.0 {
+            pod.semantics_child(ctx);
+        }
+    }
+}
+
+fn click_pod(clicker: Clicker) -> crate::widget::ChildPod {
+    crate::widget::ChildPod::new(Box::new(clicker))
+}
+
+fn click_root(make: impl Fn() -> Vec<Clicker> + 'static) -> RenderRoot<(), RoutedView> {
+    routed_root(RoutedView(Rc::new(move |_ctx| {
+        Box::new(ClickColumn(make().into_iter().map(click_pod).collect()))
+    })))
+}
+
+fn log_of(log: &ClickLog) -> Vec<String> {
+    log.borrow().clone()
+}
+
+#[test]
+fn click_is_answered_by_the_publishing_widget_without_a_tap() {
+    let log = ClickLog::default();
+    let mut root = click_root({
+        let log = Rc::clone(&log);
+        move || {
+            let mut a = Clicker::new("a", &log);
+            a.answers = true;
+            vec![a]
+        }
+    });
+    let target = node_labelled(&root.semantics(), "a");
+    let outcome = root.perform_accessibility_action(&mut (), target, Action::Click);
+    assert!(outcome.handled && outcome.needs_redraw, "{outcome:?}");
+    assert_eq!(log_of(&log), vec!["a semantics Some(0)"]);
+}
+
+#[test]
+fn an_unanswered_click_falls_back_to_the_synthesized_tap() {
+    let log = ClickLog::default();
+    let mut root = click_root({
+        let log = Rc::clone(&log);
+        move || vec![Clicker::new("a", &log)]
+    });
+    let target = node_labelled(&root.semantics(), "a");
+    let outcome = root.perform_accessibility_action(&mut (), target, Action::Click);
+    assert!(outcome.handled);
+    assert_eq!(
+        log_of(&log),
+        vec!["a semantics Some(0)", "a Down", "a Up"],
+        "offered first, then tapped"
+    );
+}
+
+#[test]
+fn a_node_that_does_not_advertise_click_gets_only_the_tap() {
+    let log = ClickLog::default();
+    let mut root = click_root({
+        let log = Rc::clone(&log);
+        move || {
+            let mut a = Clicker::new("a", &log);
+            a.advertises = false;
+            a.answers = true;
+            vec![a]
+        }
+    });
+    let target = node_labelled(&root.semantics(), "a");
+    root.perform_accessibility_action(&mut (), target, Action::Click);
+    assert_eq!(log_of(&log), vec!["a Down", "a Up"]);
+}
+
+#[test]
+fn a_disabled_node_is_not_offered_the_routed_click() {
+    let log = ClickLog::default();
+    let mut root = click_root({
+        let log = Rc::clone(&log);
+        move || {
+            let mut a = Clicker::new("a", &log);
+            a.disabled = true;
+            a.answers = true;
+            vec![a]
+        }
+    });
+    let target = node_labelled(&root.semantics(), "a");
+    root.perform_accessibility_action(&mut (), target, Action::Click);
+    assert_eq!(log_of(&log), vec!["a Down", "a Up"]);
+}
+
+#[test]
+fn a_non_owner_returning_handled_does_not_answer_a_click() {
+    let log = ClickLog::default();
+    let mut root = click_root({
+        let log = Rc::clone(&log);
+        move || {
+            let mut greedy = Clicker::new("greedy", &log);
+            greedy.greedy = true;
+            vec![greedy, Clicker::new("owner", &log)]
+        }
+    });
+    let target = node_labelled(&root.semantics(), "owner");
+    root.perform_accessibility_action(&mut (), target, Action::Click);
+    assert_eq!(
+        log_of(&log),
+        vec![
+            "greedy semantics None",
+            "owner semantics Some(0)",
+            "owner Down",
+            "owner Up"
+        ],
+        "the owner stayed unanswered, so the tap followed"
+    );
+}
+
+/// A clicker beside a widget floating a modal surface whose pod holds a clicker named `inner`.
+fn clicker_beside_a_modal(log: &ClickLog, inner_answers: bool) -> RoutedView {
+    use crate::overlay::{OverlayBand, OverlayKeys};
+
+    struct ModalOwner {
+        key: OverlayKey,
+        pod: crate::overlay::OverlayPod,
+    }
+    impl crate::widget::Widget for ModalOwner {
+        fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            let window = BoxConstraints::loose(ctx.window_size());
+            let mut pod = self.pod.borrow_mut();
+            pod.layout_child(ctx, &window);
+            pod.set_origin(Point::new(120.0, 120.0));
+            bc.constrain(Size::new(10.0, 10.0))
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+            ctx.register_overlay(OverlayEntry {
+                key: self.key,
+                band: OverlayBand::Floating,
+                input: OverlayInput::Interactive,
+                outside_tap: OutsideTap::Notify { consume: true },
+                keys: OverlayKeys::Modal,
+                window_rect: Rect::new(120.0, 120.0, 170.0, 170.0),
+                pod: Rc::clone(&self.pod),
+                insets: ctx.window_insets(),
+            });
+        }
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            if let InputEvent::Overlay(overlay) = event
+                && overlay.key == self.key
+            {
+                let mut pod = self.pod.borrow_mut();
+                match &overlay.kind {
+                    OverlayEventKind::Semantics(routed) => {
+                        pod.event_child(ctx, &InputEvent::Semantics(routed.clone()));
+                    }
+                    OverlayEventKind::Pointer(p) => {
+                        let position = p.position - kurbo::Vec2::new(120.0, 120.0);
+                        pod.event_child(ctx, &InputEvent::Pointer(PointerEvent { position, ..*p }));
+                    }
+                    _ => {}
+                }
+            }
+            EventResult::Ignored
+        }
+        fn semantics(&self, ctx: &mut SemanticsCtx) {
+            self.pod.borrow().semantics_child(ctx);
+        }
+    }
+    let log = Rc::clone(log);
+    RoutedView(Rc::new(move |_ctx| {
+        let mut inner = Clicker::new("inner", &log);
+        inner.answers = inner_answers;
+        let owner = ModalOwner {
+            key: OverlayKey::next(),
+            pod: Rc::new(RefCell::new(click_pod(inner))),
+        };
+        let outer = Clicker::new("outer", &log);
+        Box::new(ClickColumn(vec![
+            click_pod(outer),
+            crate::widget::ChildPod::new(Box::new(owner)),
+        ]))
+    }))
+}
+
+#[test]
+fn a_click_under_the_topmost_modal_is_not_routed() {
+    let log = ClickLog::default();
+    let mut root = routed_root(clicker_beside_a_modal(&log, false));
+    let target = node_labelled(&root.semantics(), "outer");
+    root.perform_accessibility_action(&mut (), target, Action::Click);
+    assert!(
+        log_of(&log).iter().all(|entry| !entry.starts_with("outer")),
+        "the widget under the modal saw neither the action nor the tap: {:?}",
+        log_of(&log)
+    );
+}
+
+#[test]
+fn a_click_inside_the_topmost_modal_rides_its_owner() {
+    let log = ClickLog::default();
+    let mut root = routed_root(clicker_beside_a_modal(&log, true));
+    let target = node_labelled(&root.semantics(), "inner");
+    let outcome = root.perform_accessibility_action(&mut (), target, Action::Click);
+    assert!(outcome.handled && outcome.needs_redraw, "{outcome:?}");
+    assert_eq!(log_of(&log), vec!["inner semantics Some(0)"]);
+}
+
+#[test]
+fn a_click_inside_the_topmost_modal_falls_back_to_a_tap_when_unanswered() {
+    let log = ClickLog::default();
+    let mut root = routed_root(clicker_beside_a_modal(&log, false));
+    let target = node_labelled(&root.semantics(), "inner");
+    root.perform_accessibility_action(&mut (), target, Action::Click);
+    assert_eq!(
+        log_of(&log),
+        vec!["inner semantics Some(0)", "inner Down", "inner Up"]
+    );
+}

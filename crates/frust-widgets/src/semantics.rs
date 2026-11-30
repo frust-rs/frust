@@ -47,6 +47,14 @@
 //! reader steps. The action reaches the wrapper itself, not as a tap at the centre as
 //! [`tappable`](SemanticsView::tappable) does. Unroled it is a [`Role::Slider`], the one role
 //! both iOS and Android make adjustable.
+//!
+//! # Activation
+//!
+//! [`on_click`](SemanticsView::on_click) advertises [`Action::Click`] and runs a callback on the
+//! wrapper itself when a screen reader, Switch Access or Voice Control activates the node. The
+//! answered activation never reaches the child as a tap, while a real finger tap still does.
+//! Without `on_click`, an activation of a [`tappable`](SemanticsView::tappable) wrapper falls back
+//! to a tap at the centre of the node.
 
 use std::rc::Rc;
 
@@ -81,6 +89,8 @@ struct Published {
     /// (heading, image, button); cleared by `role`.
     merge_implied: bool,
     tappable: bool,
+    /// Whether an `on_click` callback is installed.
+    click: bool,
     /// Whether a step or set-value callback is installed (closures are not
     /// comparable, so the diff sees these instead).
     increment: bool,
@@ -99,24 +109,30 @@ impl Published {
         self.increment || self.decrement || self.set_value
     }
 
+    /// Whether the unroled wrapper is implied to be a merged control.
+    fn implies_control(&self) -> bool {
+        self.adjustable() || self.click
+    }
+
     /// Whether the wrapper is published as one leaf. An explicit request
     /// decides alone; an implied one also needs a label or value, so the
     /// child's text is not lost behind a nameless leaf.
     fn is_merged(&self) -> bool {
-        let implied = self.merge_implied || (self.role.is_none() && self.adjustable());
+        let implied = self.merge_implied || (self.role.is_none() && self.implies_control());
         match self.merged {
             Some(explicit) => explicit,
             None => implied && (self.label.is_some() || self.value.is_some()),
         }
     }
 
-    /// The explicit role, else [`Role::Slider`] for an adjustable wrapper,
-    /// else [`Role::Group`] when any descriptive text is set, else
+    /// The explicit role, else [`Role::Slider`] for an adjustable wrapper, else [`Role::Button`]
+    /// for one with `on_click`, else [`Role::Group`] when any descriptive text is set, else
     /// [`Role::GenericContainer`] (a pure pass-through).
     fn resolved_role(&self) -> Role {
         match self.role {
             Some(role) => role,
             None if self.adjustable() => Role::Slider,
+            None if self.click => Role::Button,
             None if self.label.is_some() || self.value.is_some() || self.hint.is_some() => {
                 Role::Group
             }
@@ -154,7 +170,7 @@ impl Published {
 
     fn add_actions(&self, node: &mut Node) {
         for (on, action) in [
-            (self.tappable, Action::Click),
+            (self.tappable || self.click, Action::Click),
             (self.increment, Action::Increment),
             (self.decrement, Action::Decrement),
             (self.set_value, Action::SetValue),
@@ -170,6 +186,7 @@ impl Published {
 pub struct SemanticsView<State: 'static> {
     child: frust_core::AnyView<State>,
     props: Published,
+    on_click: Option<StepCallback<State>>,
     on_increment: Option<StepCallback<State>>,
     on_decrement: Option<StepCallback<State>>,
     on_set_value: Option<TypedArgCallback<State, f64>>,
@@ -191,6 +208,7 @@ pub fn semantics<State: 'static, V: View<State>>(child: V) -> SemanticsView<Stat
             merged: None,
             merge_implied: false,
             tappable: false,
+            click: false,
             increment: false,
             decrement: false,
             set_value: false,
@@ -198,6 +216,7 @@ pub fn semantics<State: 'static, V: View<State>>(child: V) -> SemanticsView<Stat
             step: None,
             disabled: false,
         },
+        on_click: None,
         on_increment: None,
         on_decrement: None,
         on_set_value: None,
@@ -225,7 +244,8 @@ impl<State: 'static> SemanticsView<State> {
     }
 
     /// Set the role of the node. Unset, the role is [`Role::Slider`] when a
-    /// step or set-value callback is installed, [`Role::Group`] when a label,
+    /// step or set-value callback is installed, [`Role::Button`] with
+    /// [`on_click`](Self::on_click), [`Role::Group`] when a label,
     /// value or hint is set and [`Role::GenericContainer`] otherwise.
     /// A role other than [`Role::Heading`] drops any level set earlier by
     /// [`heading`](Self::heading), so the last call wins. Setting a role also
@@ -281,10 +301,10 @@ impl<State: 'static> SemanticsView<State> {
         self
     }
 
-    /// Add [`Action::Click`] to the node. Accessibility actions are
-    /// positional: the framework delivers a click as a tap at the centre of
-    /// the node's bounds, so the tappable child (a gesture detector or a
-    /// button) must cover the wrapper's centre.
+    /// Add [`Action::Click`] to the node. Unless [`on_click`](Self::on_click)
+    /// is set, the framework delivers a click as a tap at the centre of the
+    /// node's bounds, so the tappable child (a gesture detector or a button)
+    /// must cover the wrapper's centre.
     pub fn tappable(mut self, tappable: bool) -> Self {
         self.props.tappable = tappable;
         self
@@ -314,6 +334,29 @@ impl<State: 'static> SemanticsView<State> {
         self.props.level = None;
         self.props.merge_implied = true;
         self.props.tappable = true;
+        self
+    }
+
+    /// Advertise [`Action::Click`] and run `f` when a screen reader, Switch
+    /// Access or Voice Control activates the node. The activation reaches this
+    /// wrapper directly and never taps the child; a real finger tap still
+    /// goes to the child. Use it when a plain tap and an accessibility
+    /// activation must differ, and prefer `button().on_click(..)` for a
+    /// labelled key.
+    ///
+    /// With `on_click` set the callback always answers the activation,
+    /// whatever [`tappable`](Self::tappable) or [`button`](Self::button) say;
+    /// `tappable(false)` does not remove the advertisement. With no explicit
+    /// [`role`](Self::role) the node is a [`Role::Button`], merged into one
+    /// leaf when it has a [`label`](Self::label) or [`value`](Self::value).
+    /// [`disabled(true)`](Self::disabled) advertises nothing and the callback
+    /// is not run. With `merged(false)`, or no label or value, the wrapper is
+    /// a container that still answers Click while the child's nodes stay
+    /// separately reachable; on iOS a container over an exposed child may be
+    /// dropped, so give the wrapper a `.label(..)` to get one leaf.
+    pub fn on_click<F: Fn(&mut State) + 'static>(mut self, f: F) -> Self {
+        self.on_click = Some(Rc::new(f));
+        self.props.click = true;
         self
     }
 
@@ -381,8 +424,9 @@ impl<State: 'static> SemanticsView<State> {
         self
     }
 
-    /// Mark the node disabled. A disabled wrapper advertises no action, so a
-    /// screen reader can neither tap nor step it.
+    /// Mark the node disabled. A disabled wrapper advertises no action, so a screen reader offers
+    /// neither activation nor stepping, and `on_click` is not called. A Click sent to the node
+    /// anyway falls back to a tap at its centre, so disable the child as well.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.props.disabled = disabled;
         self
@@ -390,6 +434,7 @@ impl<State: 'static> SemanticsView<State> {
 
     fn erase_handlers(&self) -> Handlers {
         Handlers {
+            click: self.on_click.as_ref().map(erase_callback),
             increment: self.on_increment.as_ref().map(erase_callback),
             decrement: self.on_decrement.as_ref().map(erase_callback),
             set_value: self.on_set_value.as_ref().map(erase_callback_arg),
@@ -399,6 +444,7 @@ impl<State: 'static> SemanticsView<State> {
 
 /// The erased adjustable-control callbacks a [`SemanticsWidget`] runs.
 struct Handlers {
+    click: Option<ErasedCallback>,
     increment: Option<ErasedCallback>,
     decrement: Option<ErasedCallback>,
     set_value: Option<ErasedArgCallback<f64>>,
@@ -433,6 +479,7 @@ impl SemanticsWidget {
         }
         let handlers = &mut self.handlers;
         let ran = match routed.action {
+            Action::Click => handlers.click.as_mut().map(|f| f(ctx)).is_some(),
             Action::Increment => handlers.increment.as_mut().map(|f| f(ctx)).is_some(),
             Action::Decrement => handlers.decrement.as_mut().map(|f| f(ctx)).is_some(),
             Action::SetValue => match (handlers.set_value.as_mut(), routed.numeric_value()) {
@@ -1359,6 +1406,69 @@ mod tests {
         let outcome = root.perform_accessibility_action(&mut state, id, Action::Increment);
         assert!(!outcome.handled);
         assert_eq!(state.steps, 0);
+    }
+
+    #[test]
+    fn on_click_advertises_click() {
+        let update = semantics_of(|_| semantics(leaf(10.0, 10.0)).on_click(|_: &mut ()| {}));
+        let buttons = find_role(&update, Role::Button);
+        assert_eq!(buttons.len(), 1);
+        assert!(buttons[0].supports_action(Action::Click));
+        // `tappable(false)` does not remove it.
+        let update = semantics_of(|_| {
+            semantics(leaf(10.0, 10.0))
+                .on_click(|_: &mut ()| {})
+                .tappable(false)
+        });
+        assert!(find_role(&update, Role::Button)[0].supports_action(Action::Click));
+    }
+
+    #[test]
+    fn an_unroled_labelled_on_click_wrapper_is_one_button_leaf() {
+        let update = semantics_of(|_| {
+            semantics(child_text())
+                .label("Key")
+                .on_click(|_: &mut ()| {})
+        });
+        let buttons = find_role(&update, Role::Button);
+        assert_eq!(buttons.len(), 1);
+        assert!(buttons[0].children().is_empty());
+        assert_eq!(count(&update, Role::Label), 0);
+        assert_eq!(update.nodes.len(), 2);
+    }
+
+    #[test]
+    fn a_disabled_wrapper_advertises_nothing() {
+        let update = semantics_of(|_| {
+            semantics(leaf(10.0, 10.0))
+                .label("Key")
+                .on_click(|_: &mut ()| {})
+                .disabled(true)
+        });
+        let buttons = find_role(&update, Role::Button);
+        assert_eq!(buttons.len(), 1);
+        assert!(buttons[0].is_disabled());
+        assert!(!buttons[0].supports_action(Action::Click));
+    }
+
+    fn clicky(k: &Knobs) -> SemanticsView<Knobs> {
+        let view = semantics(leaf_knobs()).label("Key");
+        if k.tappable {
+            view.on_click(|_: &mut Knobs| {})
+        } else {
+            view
+        }
+    }
+
+    #[test]
+    fn a_change_in_click_republishes() {
+        let second = Knobs {
+            tappable: true,
+            ..base()
+        };
+        let update = gated_update(clicky, &base(), &second).expect("click change is published");
+        assert!(find_role(&update, Role::Button)[0].supports_action(Action::Click));
+        assert!(gated_update(clicky, &second, &second).is_none());
     }
 
     fn numeric(k: &Knobs) -> SemanticsView<Knobs> {

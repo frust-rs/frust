@@ -33,6 +33,14 @@
 //! 13. Material sliders: a discrete one (`divisions(10)`), a range slider (two thumb
 //!     nodes in a group) and a disabled one (no step actions);
 //! 14. a status line, "Last adjust: <control> <value>", naming the last control that moved.
+//!
+//! Last, an "Activation" section for the activation gates:
+//!
+//! 15. an "Arrow up" key, `semantics(GestureDetector(..).on_tap(..)).button().label(..)
+//!     .on_click(..)`: a finger tap only shows a hint, while accessibility activation sends the
+//!     key; a readout counts both and names the last one;
+//! 16. a "Plain tile" that advertises no Click: activating it is whatever the platform falls
+//!     back to, and a readout counts the taps it received.
 
 use frust::authoring::{Action, PaintCtx, PaintScene, Point, Rect, Role, SemanticsAction, Size};
 use frust::{
@@ -92,6 +100,14 @@ pub struct A11yState {
     span: RwSignal<SliderRange>,
     /// The status line: the last control that moved and its new value.
     last_adjust: RwSignal<String>,
+    /// How many times the "Arrow up" key was sent by accessibility activation.
+    key_sends: RwSignal<u32>,
+    /// How many times a finger tap on the "Arrow up" key only showed its hint.
+    hints_shown: RwSignal<u32>,
+    /// What reached the key last: `none`, `activation` or `tap`.
+    last_key: RwSignal<&'static str>,
+    /// How many taps the "Plain tile" received.
+    plain_taps: RwSignal<u32>,
 }
 
 impl A11yState {
@@ -114,6 +130,10 @@ impl A11yState {
             rating: RwSignal::new(0.3),
             span: RwSignal::new(SliderRange::new(0.2, 0.8)),
             last_adjust: RwSignal::new("none".to_string()),
+            key_sends: RwSignal::new(0),
+            hints_shown: RwSignal::new(0),
+            last_key: RwSignal::new("none"),
+            plain_taps: RwSignal::new(0),
         }
     }
 }
@@ -249,7 +269,9 @@ pub fn page(state: &PlaygroundState) -> impl View<PlaygroundState> {
             .child(caption("the label \"Volume\" and the value \"40 percent\""))
             .child(text(format!("Taps: {count}")).size(14.0))
             .child(SizedBox(None, Some(24.0)))
-            .child(adjustable(state)),
+            .child(adjustable(state))
+            .child(SizedBox(None, Some(24.0)))
+            .child(activation(state)),
     )
 }
 
@@ -354,6 +376,70 @@ fn paint_tone_curve(
             );
         }
     }
+}
+
+/// The "Activation" section: see items 15 and 16 of the [module docs](self).
+fn activation(state: &PlaygroundState) -> impl View<PlaygroundState> + use<> {
+    let theme = use_context::<Theme>().unwrap_or_else(frust_material::baseline);
+    let scheme = theme.scheme();
+    let a11y = &state.a11y;
+    let (sends, hints, last_key, plain) = (
+        a11y.key_sends,
+        a11y.hints_shown,
+        a11y.last_key,
+        a11y.plain_taps,
+    );
+
+    let key_tile = container(text("Arrow up").size(13.0))
+        .fill(scheme.primary_container)
+        .radius(8.0)
+        .size_centered(160.0, 48.0);
+    let key = semantics(
+        GestureDetector(key_tile).on_tap(move |_state: &mut PlaygroundState| {
+            hints.update(|n| *n += 1);
+            last_key.set("tap");
+        }),
+    )
+    .button()
+    .label("Arrow up")
+    .hint("Hold or drag to repeat")
+    .on_click(move |_state: &mut PlaygroundState| {
+        sends.update(|n| *n += 1);
+        last_key.set("activation");
+    });
+
+    let plain_tile = container(text("Plain tile").size(13.0))
+        .fill(scheme.secondary_container)
+        .radius(8.0)
+        .size_centered(160.0, 48.0);
+    let plain_node = semantics(GestureDetector(plain_tile).on_tap(
+        move |_state: &mut PlaygroundState| {
+            plain.update(|n| *n += 1);
+        },
+    ))
+    .label("Plain tile");
+
+    column()
+        .child(text("Activation").size(16.0).heading(2))
+        .child(caption("\"Activation, heading level 2\""))
+        .child(key)
+        .child(SizedBox(None, Some(4.0)))
+        .child(readout(format!(
+            "Key sends: {} \u{b7} Hints shown: {} \u{b7} Last: {}",
+            sends.get(),
+            hints.get(),
+            last_key.get()
+        )))
+        .child(caption(
+            "\"Arrow up, button\"; double-tap sends the key; a finger tap only shows the hint",
+        ))
+        .child(plain_node)
+        .child(SizedBox(None, Some(4.0)))
+        .child(readout(format!("Plain tile taps: {}", plain.get())))
+        .child(caption(
+            "\"Plain tile\" with no Click advertised; activation is whatever the platform \
+             falls back to",
+        ))
 }
 
 /// The "Adjustable controls" section: see items 9 to 14 of the [module docs](self).
@@ -550,4 +636,138 @@ fn adjustable(state: &PlaygroundState) -> impl View<PlaygroundState> + use<> {
             "a slider at 50 percent that is dimmed (unavailable); stepping it does nothing",
         ))
         .child(text(format!("Last adjust: {}", last.get())).size(14.0))
+}
+
+/// Headless drive of the Activation section through the real rebuild, layout, paint and event
+/// pipeline, with no window and no GPU.
+#[cfg(test)]
+mod tests {
+    use std::any::Any;
+
+    use frust::AnyView;
+    use frust::authoring::{NodeId, PaintScene, Size};
+    use frust_core::{
+        FrameTime, InputEvent, PointerButton, PointerEvent, PointerPhase, RenderRoot,
+    };
+    use frust_reactive::ReactiveRuntime;
+    use frust_text::TextContext;
+    use kurbo::Point;
+    use peniko::Color;
+    use reactive_graph::owner::Owner;
+
+    use super::*;
+    use crate::pages;
+
+    /// A paint target that records nothing: the tests read state and layout, not pixels.
+    struct Blank;
+
+    impl PaintScene for Blank {
+        fn fill_rect(&mut self, _: Point, _: Size, _: Color) {}
+        fn draw_text(&mut self, _: Point, _: &str) {}
+    }
+
+    /// The page mounted alone in a window tall enough to show all of it.
+    struct Harness {
+        root: RenderRoot<PlaygroundState, AnyView<PlaygroundState>>,
+        state: PlaygroundState,
+        tcx: TextContext,
+        t_ms: u64,
+        _owner: Owner,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let _ = ReactiveRuntime::init(std::sync::Arc::new(|| {}));
+            let owner = Owner::new();
+            owner.set();
+            let mut harness = Harness {
+                root: RenderRoot::new(),
+                state: PlaygroundState::new(),
+                tcx: TextContext::new(),
+                t_ms: 0,
+                _owner: owner,
+            };
+            harness.frames(3);
+            harness
+        }
+
+        /// `count` frames of 16 ms each: rebuild, layout, paint.
+        fn frames(&mut self, count: usize) {
+            let index = pages::section_index_for("a11y").expect("a11y is a known section");
+            let mut logic = |s: &mut PlaygroundState| pages::current(index, s);
+            for _ in 0..count {
+                self.t_ms += 16;
+                self.root.rebuild(&mut logic, &mut self.state);
+                let tcx_any: &mut dyn Any = &mut self.tcx;
+                self.root
+                    .layout_with_text(Size::new(390.0, 4000.0), tcx_any);
+                self.root
+                    .paint(&mut Blank, FrameTime::from_nanos(self.t_ms * 1_000_000));
+            }
+        }
+
+        fn pointer(&mut self, phase: PointerPhase, at: Point) {
+            self.root.event(
+                &mut self.state,
+                &InputEvent::Pointer(PointerEvent {
+                    phase,
+                    position: at,
+                    button: PointerButton::Primary,
+                }),
+            );
+        }
+
+        /// The node with `role` and `label`: its id, whether it advertises Click, and the
+        /// centre of its bounds.
+        fn node(&self, role: Role, label: &str) -> (NodeId, bool, Point) {
+            let update = self.root.semantics();
+            let (id, node) = update
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == role && n.label() == Some(label))
+                .unwrap_or_else(|| panic!("no {role:?} node labelled {label}"));
+            let b = node.bounds().expect("the node has bounds");
+            (
+                *id,
+                node.supports_action(Action::Click),
+                Point::new((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0),
+            )
+        }
+    }
+
+    #[test]
+    fn activation_sends_the_key_and_a_finger_tap_only_shows_the_hint() {
+        let mut h = Harness::new();
+        let a11y = h.state.a11y.clone();
+        let (id, clickable, centre) = h.node(Role::Button, "Arrow up");
+        assert!(clickable, "the key advertises Click");
+
+        let outcome = h
+            .root
+            .perform_accessibility_action(&mut h.state, id, Action::Click);
+        assert!(outcome.handled, "{outcome:?}");
+        h.frames(3);
+        assert_eq!(a11y.key_sends.get_untracked(), 1);
+        assert_eq!(a11y.hints_shown.get_untracked(), 0);
+        assert_eq!(a11y.last_key.get_untracked(), "activation");
+
+        h.pointer(PointerPhase::Down, centre);
+        h.pointer(PointerPhase::Up, centre);
+        h.frames(3);
+        assert_eq!(a11y.key_sends.get_untracked(), 1);
+        assert_eq!(a11y.hints_shown.get_untracked(), 1);
+        assert_eq!(a11y.last_key.get_untracked(), "tap");
+    }
+
+    #[test]
+    fn the_plain_tile_advertises_no_click() {
+        let h = Harness::new();
+        let update = h.root.semantics();
+        let plain = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Plain tile"))
+            .expect("the plain tile is published");
+        assert!(!plain.1.supports_action(Action::Click));
+    }
 }
