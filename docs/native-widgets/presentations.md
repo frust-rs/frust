@@ -1,0 +1,82 @@
+# Native Presentations: Alerts, Sheets and Toasts
+
+Host-owned UI requested imperatively: the substrate, the per-platform arms, slots and outcomes.
+
+Owning crates: `plugins/native-widgets` (`present/`)
+
+Read when: changing `show_native_alert`, `show_native_sheet`, `show_native_toast`, a presentation
+slot or an outcome.
+
+## Module Structure
+
+| Module | Responsibility |
+|--------|-----------------|
+| `present/mod.rs` | The presentation substrate, platform-independent: `AlertSpec`/`SheetSpec` and their outcome types, `PresentError`, the `Presentation<T>` future and its generation-guarded one-shot channel (`oneshot.rs`), the two process-wide slots (one sheet, one alert above it), `SheetSender` (a sheet's resolver, which cancels the alert over it first), and the `AlertHost`/`SheetHost` seams selected per OS by `cfg` — including `UnsupportedSheet`, the sheet arm of every target other than iOS and Android |
+| `present/toast.rs` | The toast kind, outside both slots: `ToastSpec`/`ToastDuration`/`ToastOutcome`, the `ToastHost` seam, the single `CURRENT` record a newer toast replaces, and the outcome mapping |
+| `present/apple_host.rs` | Shared by every Apple arm: `on_main` (the main-queue hop), `presenting_anchor` (host discovery — the topmost view controller on iOS, the key/main/first-visible non-sheet window on macOS), the `LIVE` generation-tagged guard, and the `LivePresentation::dismiss(then)` seam that takes down a presentation displaced by a newer request before the newer one presents (`displaced_action` is its pure decision) |
+| `present/apple_alert.rs` / `present/apple_sheet.rs` / `present/apple_toast.rs` | The iOS/iPadOS arms: a `UIAlertController` (an iPad action sheet anchored as a popover), a plugin-owned controller presented as a page sheet under `UISheetPresentationController`, and a plugin-owned capsule view in the key window above the root view controller's view |
+| `present/appkit_alert.rs` | The macOS alert arm: an `NSAlert` presented as a window sheet |
+| `present/android_host.rs` + `present/android_alert.rs` | The Android alert arm: the Kotlin `FrustNativePresenter` object (tracking the resumed `Activity` via the manifest-declared `FrustNativePresenterInitProvider`) building a framework `android.app.AlertDialog`, answered through its one `nativeOnOutcome` export; at most one live entry per `LiveKind` (alert, sheet, toast) |
+| `present/android_sheet.rs` | The Android sheet arm: a Material `BottomSheetDialog` built by the same `FrustNativePresenter` (`showSheet`/`dismissSheet`/`selectSheetDetent`), resolved through `nativeOnOutcome`; a detent change (`OUTCOME_DETENT`) and an event row's tap (`OUTCOME_ROW`) are non-terminal |
+| `present/android_toast.rs` | The Android toast arm: a Material `Snackbar` the presenter shows (`showToast`/`dismissToast`, plain statics, so the export set is unchanged) in its own `ToastLayer` above the chrome, anchored above `FrustNativeChrome.toastAnchor` while a bar shows |
+| `present/unsupported.rs` | The alert arm off Android/iOS/macOS (desktop Linux, Windows, web) and the toast arm off Android/iOS (macOS included) |
+
+## Data Flow
+
+- **Native presentations** (`present/`): submit → validate the spec → claim a process-wide slot and
+  stamp a fresh, never-zero generation → on its main thread (the Apple arms hop there, the Android
+  runtime is already confined to it), the platform host discovers its presenting host and parks the
+  live presentation under that generation → exactly one terminal outcome returns through the
+  generation-guarded one-shot, and any callback for another generation is dropped → the slot is
+  released before the caller is woken, so its continuation may present again. There are two slots,
+  one sheet and one alert above it: an alert requested while a sheet is live presents over that
+  sheet (the confirmation a sheet row opens), and everything else — a second alert, a second sheet,
+  a sheet while an alert is live — answers `Busy` at once, with no queueing. When a sheet ends with
+  its alert still up, the sheet's resolver (`SheetSender`) has the alert arm cancel it first
+  (`AlertHost::cancel`), so the alert resolves `Cancelled` before the sheet's own outcome. Dropping
+  the `Presentation` future frees the slot but not the platform UI; a later request takes that
+  displaced presentation down first, its outcome discarded, so two of a kind never show stacked (on
+  iOS the newer one presents from the displaced one's dismissal completion). A sheet's detent
+  changes stream to `SheetSpec::on_detent`, and taps on the rows `SheetSpec::on_row_tap` names
+  stream to their listeners (Android `OUTCOME_ROW`, row key `action<i>Event`) while the sheet stays
+  up; neither is an outcome.
+
+  | Platform | Alert dismissal | Alert action mapping | Alert `style`/`anchor` |
+  |----------|-----------------|----------------------|------------------------|
+  | macOS | Return → the first action; Escape → the Cancel-role action; no click-away, so a bare `Cancelled` never happens | one `NSAlert` button per action, in spec order | ignored — no action-sheet idiom |
+  | iOS/iPadOS | `Cancelled` only on an iPad popover's outside tap | UIKit places the Cancel-role action itself | `ActionSheet` on iPad requires `anchor` (`InvalidSpec` without one) |
+  | Android | back key / outside tap → `Cancelled`, only when `cancelable` | Cancel → negative, then neutral, then positive; Default/Destructive → positive, then neutral, then negative | ignored — `android.app.AlertDialog` has no action-sheet idiom |
+
+  The Android sheet (`BottomSheetDialog`, one half-expanded ratio at a time; `largest_undimmed` and
+  `scrolling_expands` ignored) resolves the same outcomes through `nativeOnOutcome`. Material-backed
+  views (sheet, segmented) are built under the Kotlin-internal `FrustMaterialContext.wrap` (not on
+  the JNI-facing factory): a `ContextThemeWrapper` of the Activity's manifest theme with the
+  night-qualified configuration that `create_control` hands Kotlin (which has no Material theme of
+  its own). The iOS sheet resolves `Action(id)` after it has finished dismissing itself,
+  `Dismissed(User)` on a swipe-down (only when `dismissible`), `Dismissed(Programmatic)` through its
+  `SheetHandle`, and `HostLost` when its scene disconnects or its presenter is torn down. Custom
+  detents need iOS 16 (older systems substitute the nearest medium/large detent). A page sheet in a
+  regular-width iPad window is a centered form sheet that ignores detents
+  ([LIMITATIONS.md](../LIMITATIONS.md)'s `native-sheet-ipad-regular-width-detents`).
+
+  A toast (`show_native_toast`) is the third kind and takes neither slot: it is never `Busy` and
+  never waits for or takes down an alert or a sheet. At most one is current; a newer toast replaces
+  it, the replaced one resolving `Dismissed` once the platform accepted the new one. It resolves
+  `TimedOut` when its duration runs out (`OUTCOME_TIMED_OUT` on Android), `Action` on its one
+  action, and `Dismissed` on a swipe, `dismiss` or host loss; durations cross the FFI as
+  milliseconds, a custom one clamped to `ToastDuration::MIN`..`MAX`. Both phone arms draw above the
+  plugin's chrome and the keyboard and below a presented dialog or sheet: Android's `Snackbar` in
+  its own `ToastLayer`, iOS's capsule in the key window above the root view controller's view.
+
+## Key Types
+
+| Type | Purpose |
+|------|---------|
+| `show_native_alert` / `show_native_alert_into` | App-facing alert entry points: the awaitable form, and the events-as-signals form writing the outcome into an app `RwSignal` once |
+| `show_native_sheet` / `show_native_sheet_into` / `show_native_toast` / `show_native_toast_into` | The same two forms for a sheet and a toast |
+| `AlertSpec` (+ `AlertAction` / `ActionRole` / `AlertStyle` / `AnchorRect`) | A native alert's request: title, message, up to three actions, cancelable, centered-alert-vs-action-sheet style, and the popover anchor an iPad action sheet points from |
+| `SheetSpec` (+ `SheetContent` / `SheetAction` / `Detent`) | A native sheet's request: constrained native content (title, message, image, up to three action rows), its detents (`Medium`/`Large`/`Custom(fraction)`), selected detent, grabber, dismissibility, detent listener and `on_row_tap` event rows |
+| `ToastSpec` (+ `ToastDuration`) / `ToastOutcome` | A toast's request (message, at most one action, `Short`/`Long`/`Custom` duration, the iOS glass flag) and its outcome: `TimedOut`/`Action`/`Dismissed` |
+| `AlertOutcome` / `SheetOutcome` / `DismissReason` | The one terminal outcome: an alert's `Action`/`Cancelled`/`Dismissed`/`HostLost`; a sheet's `Action`/`Dismissed(DismissReason)`/`HostLost`, where `DismissReason` is `User` or `Programmatic` |
+| `PresentError` | Why a presentation could not be shown or complete: `Busy`/`NoHost`/`Unsupported`/`InvalidSpec`/`Platform` |
+| `Presentation<T>` / `PresentationHandle` / `SheetHandle` | The awaitable future every request answers with, the handle naming it for `dismiss`, and a sheet's handle adding `select_detent` |
