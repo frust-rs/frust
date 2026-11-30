@@ -58,7 +58,7 @@ target outside the box needs a floated handle surface.
 ### `rich-text-selection-not-published-to-at` — a `rich_text` block's selected range is not exposed to assistive technology
 
 **Observed**: the block publishes its text on one label node, and Copy and Select all as custom actions
-(`selection-verbs-advertised-not-invocable`). The selected range itself is not published: an accesskit text selection names
+(answered in-tree; see `a11y-custom-actions-not-exposed-ios-desktop`). The selected range itself is not published: an accesskit text selection names
 positions in `Role::TextRun` nodes, which the paragraph does not have, so a screen reader neither announces the selection
 nor can follow its handles.
 

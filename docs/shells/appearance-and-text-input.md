@@ -25,7 +25,11 @@ sensor, the OS text-scale push, `ImeContentType` mapping, the clipboard worker o
   drains the queue into `AppTree::perform_accessibility_action(target, action, data)` with no
   rebuild between requests. On macOS only, the desktop shell clears the string value of a node with
   Increment or Decrement and a numeric value: published as `AXValue`, that string leaves VoiceOver
-  sending no decrement, so VoiceOver speaks such a control as a percent of its range.
+  sending no decrement, so VoiceOver speaks such a control as a percent of its range. On Android the
+  vendored accesskit delegate (three frust patches) bridges custom actions, which accesskit_android
+  lists none of: the host view arms it, a Focus probe on the node records which node it names, and
+  the host returns the actions TalkBack lists; picking one reaches
+  `AppTree::perform_accessibility_action` with `ActionData::CustomAction`.
 - **Reduced motion** has its own sensor: Android watches the animator duration scale
   (`ContentObserver` plus an `onResume` re-read), iOS the UIKit notification plus an activation
   re-read, desktop nothing. Delivery bypasses the theme-override path (which would latch an override
