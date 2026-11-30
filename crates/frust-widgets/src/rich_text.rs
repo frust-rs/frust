@@ -79,6 +79,10 @@
 //! accesskit custom actions, under `TextInput`'s ids and only while enabled:
 //! Copy while a selection exists, Select all while the block is not wholly
 //! selected; the node is the focused one while the block holds focus. The
+//! Invoking one is answered: a routed custom action on the paragraph node
+//! (slot 0) is mapped back with `verb_for_a11y_id` and applied through the
+//! same path as the toolbar, only while the block still offers that verb;
+//! Cut and Paste are never answered, and link nodes keep their tap path. The
 //! selected range itself is not published: an accesskit text selection names
 //! positions in `Role::TextRun` nodes, which this paragraph does not have.
 //!
@@ -115,7 +119,7 @@ use crate::text::{
 };
 use crate::text_selection::{
     A11Y_COPY_ID, A11Y_SELECT_ALL_ID, ClipboardVerb, HoldTimer, clipboard_verb, handle_color,
-    handle_hit, new_toolbar_slot, paint_handle, selection_color,
+    handle_hit, new_toolbar_slot, paint_handle, selection_color, verb_for_a11y_id,
 };
 
 /// How far a span background reaches past its glyphs on each side, in
@@ -1476,6 +1480,24 @@ impl RichTextWidget {
                 self.apply_command(select, ctx, cmd);
                 EventResult::Handled
             }
+            // A clipboard verb invoked through assistive technology on the
+            // paragraph node (slot 0); link nodes stay on the tap path.
+            InputEvent::Semantics(routed)
+                if ctx.semantics_slot() == Some(0) && routed.action == Action::CustomAction =>
+            {
+                let offered = self.toolbar_actions_of(select);
+                match routed.custom_action_id().and_then(verb_for_a11y_id) {
+                    Some(verb @ ClipboardVerb::Copy) if offered.copy => {
+                        self.apply_verb(select, ctx, verb);
+                    }
+                    Some(verb @ ClipboardVerb::SelectAll) if offered.select_all => {
+                        self.apply_verb(select, ctx, verb);
+                    }
+                    _ => return EventResult::Ignored,
+                }
+                ctx.request_redraw();
+                EventResult::Handled
+            }
             // The anchor moved out from under the bar; the selection stays.
             InputEvent::Scroll { .. } => {
                 select.hide_toolbar(ctx);
@@ -2694,5 +2716,126 @@ mod tests {
         assert_eq!(select.press, SelectPress::None);
         assert!(select.range.is_empty());
         assert!(!select.focused, "focus nothing needs is given back");
+    }
+
+    /// A one-block selectable root over `spans`, laid out, with a link
+    /// callback pushing ids into the state.
+    fn a11y_root(spans: Vec<SpanView>) -> frust_core::RenderRoot<Vec<String>, RichTextView> {
+        let mut root: frust_core::RenderRoot<Vec<String>, RichTextView> =
+            frust_core::RenderRoot::new();
+        let mut state = Vec::new();
+        root.rebuild(
+            &mut |_: &mut Vec<String>| {
+                rich_text(spans.clone())
+                    .selectable(true)
+                    .on_link(|s: &mut Vec<String>, id: &str| s.push(id.to_owned()))
+            },
+            &mut state,
+        );
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(300.0, 200.0), &mut tcx as &mut dyn std::any::Any);
+        root
+    }
+
+    fn block_range(root: &frust_core::RenderRoot<Vec<String>, RichTextView>) -> Range<usize> {
+        let id = root.root_id().expect("root built");
+        let w = root.tree().pod(id).expect("root pod").widget();
+        (w as &dyn Any)
+            .downcast_ref::<RichTextWidget>()
+            .expect("rich text widget")
+            .select
+            .as_ref()
+            .expect("selectable")
+            .range
+            .clone()
+    }
+
+    fn invoke(
+        root: &mut frust_core::RenderRoot<Vec<String>, RichTextView>,
+        state: &mut Vec<String>,
+        role: Role,
+        action: Action,
+        id: Option<i32>,
+    ) -> frust_core::EventOutcome {
+        use frust_core::accesskit::ActionData;
+        let node = root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == role)
+            .map(|(id, _)| *id)
+            .expect("node of that role");
+        root.perform_accessibility_action_with_data(
+            state,
+            node,
+            action,
+            id.map(ActionData::CustomAction),
+        )
+    }
+
+    #[test]
+    fn select_all_as_a_custom_action_selects_the_block() {
+        let _slot = crate::test_support::LocaleSlotGuard::hold();
+        let mut root = a11y_root(vec![span("alpha beta")]);
+        let mut state = Vec::new();
+        let outcome = invoke(
+            &mut root,
+            &mut state,
+            Role::Label,
+            Action::CustomAction,
+            Some(A11Y_SELECT_ALL_ID),
+        );
+        assert!(outcome.handled);
+        assert_eq!(block_range(&root), 0..10);
+    }
+
+    #[test]
+    fn copy_as_a_custom_action_writes_the_selection() {
+        let _slot = crate::test_support::LocaleSlotGuard::hold();
+        let mut root = a11y_root(vec![span("alpha beta")]);
+        let mut state = Vec::new();
+        invoke(
+            &mut root,
+            &mut state,
+            Role::Label,
+            Action::CustomAction,
+            Some(A11Y_SELECT_ALL_ID),
+        );
+        let outcome = invoke(
+            &mut root,
+            &mut state,
+            Role::Label,
+            Action::CustomAction,
+            Some(A11Y_COPY_ID),
+        );
+        assert!(outcome.handled);
+        assert_eq!(root.take_clipboard_write().as_deref(), Some("alpha beta"));
+    }
+
+    #[test]
+    fn copy_with_no_selection_is_refused() {
+        let _slot = crate::test_support::LocaleSlotGuard::hold();
+        let mut root = a11y_root(vec![span("alpha beta")]);
+        let mut state = Vec::new();
+        let outcome = invoke(
+            &mut root,
+            &mut state,
+            Role::Label,
+            Action::CustomAction,
+            Some(A11Y_COPY_ID),
+        );
+        assert!(!outcome.handled);
+        assert_eq!(root.take_clipboard_write(), None);
+        assert!(block_range(&root).is_empty());
+    }
+
+    #[test]
+    fn a_click_on_a_link_node_still_taps_the_link() {
+        let _slot = crate::test_support::LocaleSlotGuard::hold();
+        let mut root = a11y_root(vec![span("see "), span("docs").link("docs-id")]);
+        let mut state = Vec::new();
+        let outcome = invoke(&mut root, &mut state, Role::Link, Action::Click, None);
+        assert!(outcome.handled);
+        assert_eq!(state, vec!["docs-id".to_string()]);
     }
 }
