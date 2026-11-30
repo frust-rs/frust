@@ -129,7 +129,7 @@ pub mod __jni {
     // read/return a `java.lang.String` — see [`crate::jni_glue`].
     pub use jni::EnvUnowned;
     pub use jni::objects::{JClass, JObject, JString};
-    pub use jni::sys::{jboolean, jfloat, jint, jlong, jstring};
+    pub use jni::sys::{jboolean, jfloat, jint, jlong, jobjectArray, jstring};
 }
 
 /// Bind a generated app's `State`/`build` to the fixed Android JNI exports
@@ -174,7 +174,10 @@ pub mod __jni {
 /// timeline's `expectedPresentationTimeNanos − frameTimeNanos` (API 33+, the
 /// one signal only the JVM side can read) into the scroll-sync tail — additive
 /// and optional, `0`/never-called leaves the platform-view release path
-/// gate-only. `nativeInit` also
+/// gate-only. Three more carry accessibility custom actions, which the
+/// pinned accesskit_android does not list: `nativeA11yArmCustomActions`,
+/// `nativeA11yTakeCustomActions` and `nativeA11yPerformCustomAction`, called by
+/// the vendored `Delegate.java` through `FrustSurfaceView`. `nativeInit` also
 /// initializes the process-wide [`frust_reactive::ReactiveRuntime`] (see
 /// [`jni_glue::native_init`]) before the state factory runs, so a `State`'s own
 /// construction may already create signals/controllers.
@@ -531,6 +534,41 @@ macro_rules! android_app {
             view: $crate::__jni::JObject<'local>,
         ) {
             $crate::jni_glue::native_init_accessibility(env, handle, view)
+        }
+
+        /// JNI `nativeA11yArmCustomActions`: arm the custom-action probe the
+        /// vendored accessibility delegate runs per node. `false` when no node
+        /// offers a custom action, so the delegate skips the probe.
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeA11yArmCustomActions<'local>(
+            _env: $crate::__jni::EnvUnowned<'local>,
+            _class: $crate::__jni::JClass<'local>,
+            handle: $crate::__jni::jlong,
+        ) -> $crate::__jni::jboolean {
+            $crate::jni_glue::native_a11y_arm_custom_actions(handle)
+        }
+
+        /// JNI `nativeA11yTakeCustomActions`: the probed node's custom actions
+        /// as `[androidId, label, ..]`, or `null`.
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeA11yTakeCustomActions<'local>(
+            env: $crate::__jni::EnvUnowned<'local>,
+            _class: $crate::__jni::JClass<'local>,
+            handle: $crate::__jni::jlong,
+        ) -> $crate::__jni::jobjectArray {
+            $crate::jni_glue::native_a11y_take_custom_actions(env, handle)
+        }
+
+        /// JNI `nativeA11yPerformCustomAction`: queue the custom action an
+        /// Android action id names; `false` when it is unknown or stale.
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeA11yPerformCustomAction<'local>(
+            _env: $crate::__jni::EnvUnowned<'local>,
+            _class: $crate::__jni::JClass<'local>,
+            handle: $crate::__jni::jlong,
+            android_action_id: $crate::__jni::jint,
+        ) -> $crate::__jni::jboolean {
+            $crate::jni_glue::native_a11y_perform_custom_action(handle, android_action_id)
         }
 
         /// JNI `nativeOnInsetsChanged`: deliver the platform window insets
