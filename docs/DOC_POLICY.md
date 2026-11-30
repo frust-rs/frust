@@ -49,11 +49,16 @@ spokes are index docs and follow the same rules. Units are re-derived when a uni
 - An index never loses a level-2 heading without a repo-wide search for citations of it
   (source comments cite `docs/<NAME>.md § Heading`).
 - Dated gate results live in `gate-records.md` files, not in architecture text.
+- A section that cuts across subjects (`Module Structure`, `Data Flow`, `Key Types`) is split by
+  subject: each topic file repeats the heading and holds its own rows, and the index says so.
+- Text is moved, not rewritten: a split keeps every sentence, and only re-wraps, regroups and
+  fixes relative link paths.
 
 ## Enforcement
 
 `scripts/ci/doc-budget.sh` checks the byte budgets above. Files over budget are listed in its
 LEGACY allowlist, which shrinks as each unit is split and is empty when the restructure ends.
+It reads tracked files only, so stage new files before running it.
 
 ## Doc Units
 
