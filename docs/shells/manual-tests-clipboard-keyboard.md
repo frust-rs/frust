@@ -1,0 +1,85 @@
+# Clipboard and Hardware Keyboard Manual Tests
+
+The per-platform legs for the two mobile clipboard routes and the Android and iOS hardware-keyboard
+path.
+
+Owning crates: `frust-shell-android`, `frust-shell-ios`, `frust-shell-common`
+
+Read when: changing a clipboard route, the selection-toolbar policy, `hardware_key` routing or an
+offer stage.
+
+## Clipboard manual test (Android + iOS)
+
+A device gate for the two mobile clipboard routes, against an installed app (`frust run -d
+<device>`) with a `TextInput` on screen. **Not run yet on either platform** — no clipboard behaviour
+has been observed on a physical Android device or on an iPhone, so nothing below is known to pass;
+record the outcome here once a run happens.
+
+The two platforms are gated separately because they take opposite selection-toolbar policies: the
+Android shell leaves the framework's own toolbar in place and drains the tree's clipboard slots
+itself, while the iOS shell declares the native policy and presents UIKit's own edit menu at the
+anchor the focused field publishes (a paste is exempt from the iOS 14+ banner and the iOS 16+
+permission alert only while it is system-initiated).
+
+- **Android — one toolbar, not two:** long-press a word; the framework's toolbar appears over the
+  selection and no second, native `ActionMode` bar competes with it or steals the gesture.
+- **Android — round trip:** Copy from that bar, paste into another app, then copy in that app and
+  Paste back into the field. One insertion each way, content identical.
+- **Android — the IME's own verbs:** drive Copy/Paste from Gboard's clipboard chip / its own paste
+  action rather than the framework bar; both must reach the focused field.
+- **Android — hardware chords:** with a physical keyboard attached, `Ctrl`+`C`/`X`/`V`/`A` act on
+  the focused field; with no field focused they reach the app as key events and, unhandled, fall
+  through to the platform (they become edit commands only while an editable holds focus).
+- **Android — empty clipboard:** with nothing on the clipboard, Paste inserts nothing and clears no
+  selection.
+- **Android — a URI-backed clip:** copy a *photo or file* in another app (not text), focus a field
+  and paste. It resolves off the UI thread, so watch for two things: the app must not freeze while
+  the source app answers, and the text must land in the field you asked from. Then repeat and switch
+  to a different field while it is still resolving — the paste must be discarded, not delivered to
+  the field you moved to.
+- **iOS — the system menu:** long-press or double-tap a word; UIKit's own edit menu appears at the
+  selection and the framework floats no toolbar of its own. The menu offers Copy/Cut/Paste/Select
+  All and nothing else, and offers only the verbs the field allows.
+- **iOS — the exemption, which is the whole point of this route:** paste from that menu and from a
+  hardware `Cmd`+`V`. Expect **no** "pasted from" banner and **no** per-app paste-permission alert;
+  either one appearing means the pasteboard was read outside the system-initiated path.
+- **iOS — Paste is offered only when there is something to paste:** with no string on the
+  pasteboard, the item is absent from the menu.
+- **iOS — hardware chords, with NO menu on screen:** tap a field to focus it, do not long-press, and
+  press `Cmd`+`V` on a hardware keyboard. It must paste. Then `Cmd`+`A`, `Cmd`+`C`, `Cmd`+`X`. Run
+  this leg *before* any leg that opens the menu: the verbs are published as a level by a focused
+  field, and a bug that gated them on a menu being open passes every menu-first test and fails only
+  this one. `Cmd`+`V` is also one of just two paste routes iOS exempts from its per-app permission
+  alert, so this leg doubles as the check that no alert appears.
+- **iOS — hardware chords with the menu up:** the same four chords match the menu's own verbs.
+- **iOS — the menu goes away:** collapsing the selection, blurring the field, or any gesture that
+  withdraws the field's request (a scroll, a text change) puts it away; it never stands over a field
+  that no longer has a selection.
+- **iOS 15 (separate device):** the menu comes up through the older `UIMenuController` route rather
+  than `UIEditMenuInteraction` — run the legs above again on a 15 device if one is available.
+- **Both — obscured fields:** a field built `obscured(true)` offers no Copy/Cut anywhere (bar, menu,
+  or assistive-technology action) and puts nothing on the host clipboard.
+
+## Hardware keyboard manual test (Android and iOS)
+
+A device gate for the mobile key path ([SHELLS_ARCHITECTURE.md](../SHELLS_ARCHITECTURE.md) §
+Cross-cutting host signals, Hardware keyboard) on `examples/playground`'s Shortcuts page: bare
+`I`/`Z` counters, `Mod+K`/`Mod+B`/`F2`, and the Key probe, whose readouts and `playground-keys:` log
+lines (logcat, the Xcode console) show the last press and release, the keys held and the modifiers
+at the last pointer down. Rows live in its README. On Android, `adb shell setprop log.tag.frust-keys
+DEBUG` turns on one `frust-keys` logcat line per key (stage, route, verdict; never the character),
+and `adb shell input keyevent` presses stand in for a keyboard for the routing legs. Legs, per
+device:
+
+- **No field focused:** `I` and `Z` bump their counters; `Mod+K` opens the palette and Escape closes
+  it; Tab/Shift+Tab move focus; on the probe, arrows, PageUp/PageDown and F-keys each read back with
+  their release. A held key repeats on Android only.
+- **Field focused:** typing, Backspace, Enter (submit) and the clipboard chords act as the
+  platform's own text input, with no double insert and no counter moving on `I`; Tab leaves the
+  field; Escape blurs it and never navigates back; `Mod+K` still opens the palette. Android: arrows
+  and Shift+arrows move and extend the caret; `adb shell input text` lands in the field once.
+- **Modifiers and release edges:** hold Shift or Ctrl/Command and tap the probe, which reads the
+  chord; hold a key and leave the app (home, notification shade, an iPad window losing key status),
+  then return: nothing reads held.
+- **Platform keys:** volume, media and back (Android) keep their system behaviour; a hosted native
+  text field (iOS) keeps its keys; with the keyboard detached, on-screen typing is unchanged.

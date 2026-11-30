@@ -1,0 +1,59 @@
+# Mobile UI Manual Tests: Safe Area, Keyboard, Back, Pinch
+
+The person-driven checks for insets, the on-screen keyboard, back handling, density refresh and
+multi-contact pinch and pan-zoom.
+
+Owning crates: `frust-shell-android`, `frust-shell-ios`, `frust-shell-desktop`
+
+Read when: changing insets, keyboard avoidance, back routing, touch contact routing or the desktop
+scale-gesture mapping.
+
+## Safe-area / keyboard / back manual test (Android + iOS)
+
+A device/emulator gate for the inset and back contracts (see
+[SHELLS_ARCHITECTURE.md](../SHELLS_ARCHITECTURE.md)'s cross-cutting host-signal flow), against an
+installed app (`frust run -d <device>`) — no CLI trigger like the deep-link gate above, so each is a
+person-driven check:
+
+- **Safe-area:** rotate the device; confirm top/bottom-anchored content reflows around the status
+  bar/notch/gesture-nav insets in both orientations.
+- **Keyboard:** focus a bottom text field; confirm content shifts clear of the on-screen keyboard,
+  then dismiss it and confirm the layout returns.
+- **Back:** press hardware/gesture back on a pushed route; confirm it pops one level, and falls
+  through to the platform's own default at the root.
+- **Density refresh:** move a running app between displays of different density; confirm layout
+  rescales rather than sticking to launch-time density.
+- **Bar region (Android):** confirm no black band shows behind the status bar or gesture/nav bar in
+  either orientation — `scripts/testing/android-smoke.sh` is the automated equivalent of this leg
+  (see [TESTING.md](../TESTING.md) § Android Emulator GPU Lab).
+- **iPad (iPadOS 26+):** run the playground on the iOS 27.0 iPad Simulator with a local, uncommitted
+  opaque-surface flip (translucent Mode B rendered black on earlier Simulator runs and no longer
+  reproduces; the opaque flip stays the deterministic recipe): set `translucentSurface` to `false`
+  in `examples/playground/ios/Runner/SceneDelegate.swift`. Open Responsive: in a windowed scene the
+  corner-insets line shows a non-zero TL (TR under RTL) and the home bar's brand slot sits clear of
+  the window control; full screen reads zeros.
+
+## Pinch / pan-zoom manual test (Android + iOS + desktop)
+
+A device/emulator and desktop gate for the multi-contact pointer routing, touch ABI change, and
+desktop scale-gesture mapping (see [SHELLS_ARCHITECTURE.md](../SHELLS_ARCHITECTURE.md)'s Touch
+contacts and resampling / Desktop scale gestures), using `examples/playground`'s Graph page (the
+"Graph" section — a `pan_zoom`-wrapped `canvas`) as the vehicle.
+
+- **Android (Pixel 5, Xiaomi 12):** two-finger pinch zooms the graph about the gesture's midpoint
+  and drag-pans it with one finger; after lifting to one finger mid-gesture, panning continues with
+  no jump.
+- **Android — single-finger regression:** on an unrelated screen with an ordinary tap target and a
+  `ScrollView`, confirm tap and single-finger scroll are unaffected by the touch-ABI change
+  (`nativeOnTouch`'s added `pointerId` argument) — both devices.
+- **iOS (device or Simulator):** a two-finger pinch zooms the graph about the gesture's midpoint; a
+  single-finger drag pans it; a plain tap elsewhere is unaffected. Xcode 27 ships no Simulator app,
+  so Option-drag is unavailable; `idb` drives single contacts only, and on Xcode 27 it needs
+  `DEVELOPER_DIR` pointed at a copy whose `Library/PrivateFrameworks` links
+  `SharedFrameworks/SimulatorKit.framework`. Pinch therefore needs a physical device.
+- **Desktop (Linux, macOS, Windows):** ctrl+wheel (Linux/Windows) or ⌘+wheel (macOS) zooms the graph
+  about the cursor; a plain unmodified wheel still scrolls where applicable; drag-pans with the
+  primary button. macOS additionally: a two-finger trackpad pinch zooms the graph (winit's
+  `PinchGesture`); Linux/Windows have no trackpad-pinch source yet
+  (`desktop-pinch-linux-windows-unavailable` in [LIMITATIONS.md](../LIMITATIONS.md)) — ctrl/⌘+wheel
+  is the only route there.
