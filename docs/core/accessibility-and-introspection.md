@@ -1,0 +1,37 @@
+# Accessibility Actions and Tree Introspection
+
+How a platform accessibility action reaches a widget and how the read-only tree snapshot is
+produced.
+
+Owning crates: `frust-core`
+
+Read when: changing `perform_accessibility_action`, `SemanticsAction`, `WidgetTree::inspect` or
+`InspectNode`.
+
+## Data Flow
+
+- **Accessibility actions.** `RenderRoot::perform_accessibility_action_with_data`
+  (`perform_accessibility_action` without data) synthesizes `Click` and `Focus` as pointer input at
+  the node's centre; any other action is an `InputEvent::Semantics` broadcast of a `SemanticsAction
+  { target, action, data }` that only the pod which published `target` answers, reading the node's
+  push order in it from `EventCtx::semantics_slot()`. It is refused when the node is absent, does
+  not advertise it, is disabled, or sits outside the topmost open modal surface; one inside rides
+  `OverlayEventKind::Semantics` through the main tree to the owner's slot (component state and
+  reactive owners apply), refused if no owner delivers it. `handled` means the owner answered.
+
+- **Introspection is read-only and zero cost when unused.** `WidgetTree::roots()`/`children()`
+  return the arena's own insertion order (the arena stays authoritative); `WidgetTree::inspect()`
+  (and `RenderRoot::inspect()`, the same walk over the live tree) produce a plain, owned
+  `InspectNode` snapshot per node — id, type name, debug label, absolute bounds, children —
+  descending through both the arena's own children and each widget's `Widget::visit_children`
+  (default-empty, so a container that hasn't opted in reads as a leaf), naming each node via
+  `Widget::type_name` (vtable dispatch) and `ChildPod::inspect_id`. A `WidgetPod`'s type name is
+  instead captured once at `WidgetPod::new_typed` construction, since a root pod's element type
+  cannot swap. Core carries no serde or devtools-specific knowledge; the DEVTOOLS unit owns turning
+  the snapshot into wire types (see DEVTOOLS_ARCHITECTURE.md).
+
+## Key Types
+
+| Type | Purpose |
+|------|---------|
+| `WidgetTree` / `InspectNode` | Read-only tree accessors (`roots`/`children`/`inspect`/`inspect_layout_dirty`) and the plain owned snapshot node (id, type name, debug label, absolute bounds, children) they produce |
