@@ -309,7 +309,10 @@ The sections, in order:
     only shows a hint while accessibility activation sends the key, with a
     `Key sends: N · Hints shown: M · Last: activation|tap` readout; and a
     "Plain tile" that advertises no Click, with a `Plain tile taps: N` readout,
-    to record what each platform falls back to. Each item has a caption naming
+    to record what each platform falls back to; a "Letter E" key whose Click sends
+    E and which offers two custom actions, "Send É" and "Send È", with a
+    `Last key: E|É|È` readout; and a selectable text sentence (Copy and Select all
+    offered as actions). Each item has a caption naming
     what assistive technology should announce. Deep link:
     `frustplay://section/a11y`.
 25. **Forms** — fixtures for the safe-area / keyboard / back gate: a status line (the
@@ -548,6 +551,11 @@ trackpad, or touchscreen. Rows marked OWED have not been run:
 | A11y activation: accessibility activation of "Arrow up" sends the key (Key sends rises, Hints shown does not); a finger tap only shows the hint; "Plain tile" records the platform fallback | TalkBack (Android device) | OWED |
 | A11y activation: accessibility activation of "Arrow up" sends the key (Key sends rises, Hints shown does not); a finger tap only shows the hint; "Plain tile" records the platform fallback | VoiceOver (iPhone) | OWED |
 | A11y activation: accessibility activation of "Arrow up" sends the key (Key sends rises, Hints shown does not); a finger tap only shows the hint; "Plain tile" records the platform fallback | VoiceOver (macOS) | OWED |
+| A11y custom actions: "Letter E" lists "Send É" and "Send È"; invoking each sets `Last key` to that letter; the plain activation sets `E` | TalkBack (Android device) | OWED |
+| A11y custom actions: "Letter E" lists "Send É" and "Send È"; invoking each sets `Last key` to that letter; the plain activation sets `E` | VoiceOver (iPhone) | OWED |
+| A11y custom actions: "Letter E" lists "Send É" and "Send È"; invoking each sets `Last key` to that letter; the plain activation sets `E` | VoiceOver (macOS) | OWED |
+| A11y selectable text: Copy and Select all are offered as actions and work | TalkBack (Android device) | OWED |
+| A11y selectable text: Copy and Select all are offered as actions and work | VoiceOver (iPhone) | OWED |
 | Forms: field D at the bottom of the page; content shifts clear of the open keyboard | Android device | PASS (Pixel 4a, Android 16, `ae10e573`, 2026-11-12): scrolled to the end and tapped, D and its caption sit above the keyboard with the caret showing, the content moves up, a drag with the keyboard up scrolls the page and keeps the keyboard, and dismissing returns the layout. Before the keyboard edge and the caret reveal this row failed (`bc46fc9b`) |
 | Forms: field D at the bottom of the page; content shifts clear of the open keyboard | iPhone | PASS (iPhone 13 mini, iOS 27.2, `26a3dfb7`, 2026-11-12, XCUITest): scrolled to the end and tapped, D ends 89 pt above the keyboard with the tab bar directly above the keyboard; the content moves up; text typed in D appears. On that build keys typed after a scroll drag did not reach the field; on the re-run at `1799e148` an upward drag keeps the keyboard and the next character appends, and a downward drag dismisses the keyboard. Before the keyboard edge and the caret reveal this row failed (`f36a8cbd`) |
 | Forms: password field C (obscured, password-classified; keyboard type and autofill behaviour) | Android device | PASS for accessibility (Pixel 4a, Android 16, `ae10e573`, 2026-11-12): with three characters typed on the on-screen keyboard the node reports three bullets, `password="true"` and the name "Field C"; the typed text is nowhere in the dump. Keyboard type and autofill not inspected |
