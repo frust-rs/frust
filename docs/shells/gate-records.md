@@ -106,3 +106,14 @@ steps went through the accessibility API directly.
 | macOS speech | VoiceOver speaks the percent of the range, never the value text: "58.7%" for an exposure of +0.35 EV, "58.3%" for a hue of 210 of 0..360, "30%" for "3 of 10", "90.9%" for the hours dial at 11 of 1..12. The disabled slider is spoken "no action available" and the section heading as a heading with no level. The non-adjustable groups "Battery" / "80 percent" and "Volume" / "40 percent" keep their text in the tree, but VoiceOver speaks only "Battery, group"; not known to be new |
 | Android (TalkBack) | NOT RUN: needs a person to hear the speech |
 | iPhone and iPad (VoiceOver) | NOT RUN: needs a person to hear the speech; no iPad attached |
+
+### Activation gate (A11y page, "Arrow up" and "Plain tile")
+
+Rows in the playground README's gate table. A routed Click reaches `on_click` (Key sends rises,
+  Hints shown does not); a finger tap or mouse click only shows the hint. Android: PASS for the
+  action path (OnePlus 9, Android 15, TalkBack 17.1, 2026-11-30), Clicks sent from a shell-side
+  `UiAutomation` driver; "Plain tile", which advertises none, still records a tap. OWED: TalkBack
+  gestures by hand. iPhone VoiceOver (iPhone 13 mini, iOS 27.2): PASS for activation, scripted,
+  nobody listening. macOS VoiceOver (27.2.1): PASS, scripted; "Plain tile" has an empty action list
+  and VO-Space still taps it. OWED on both Apple legs: speech (iPhone also Voice Control, Switch
+  Control).

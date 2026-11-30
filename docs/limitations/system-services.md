@@ -301,16 +301,16 @@ shows the guard works, not that it was needed. Notification display was not obse
 
 **Evidence**: (2026-11-12) `uiautomator` dumps on a Pixel 4a (Android 16) and a OnePlus 9 (Android 15) and an XCUITest snapshot on an iPhone 13 mini (iOS 27.2), recorded in `examples/playground/README.md`; the headless tests of `crates/frust-widgets/src/semantics.rs`.
 
-### `a11y-click-is-positional` — an accessibility tap action lands at the centre of the node
+### `a11y-click-is-positional` — an accessibility tap action lands at the centre of the node for widgets that do not answer it
 
-**Observed**: a click action from a screen reader (an activate on TalkBack or VoiceOver) is delivered as a pointer tap at the centre of the node's bounds, not as a call on the widget that owns the action. A tappable child that does not cover the node's centre, or a node whose centre is covered by another view, receives no tap. Focus is synthesized the same way. Every other action (Increment, Decrement, SetValue, custom actions) is not positional: it is routed to the widget that published the node.
+**Observed**: a click action from a screen reader (an activate on TalkBack or VoiceOver) is offered to the publishing widget first as a routed `Semantics(Click)`; it is positional, a pointer tap at the centre of the node's bounds, only when no widget answers it (or the node does not advertise it, is disabled, or sits outside the open modal). A tappable child that does not cover the node's centre, or a node whose centre is covered by another view, then receives no tap. Focus is synthesized the same way.
 
-**Applies to**: nodes made `tappable(true)` or `button()` on the `semantics(child)` wrapper, and any node with a click action.
+**Applies to**: `tappable`/`button` wrappers on `semantics(child)` without `on_click`; catalog widgets that push several Click nodes sharing the widget's bounds (a design-pass script flagged about 60 such sites, mostly in beUI, as leads, not verified bugs); nodes inside a non-modal floated pod.
 
-**Workaround**: make the tappable child cover the wrapper's centre, and keep the centre of a tappable node unobstructed.
+**Workaround**: `semantics(child).on_click(..)`, or answer `Click` in the widget at its slot; otherwise make the tappable child cover the node's centre.
 
-**Why accepted**: a click goes through the same hit-testing path as a finger, so every tappable widget answers it with no action handling of its own; routing it like the other actions would need each tappable widget to answer it directly.
+**Why accepted**: a click that nothing answers still goes through the same hit-testing path as a finger, so a tappable widget works with no action handling of its own; each remaining widget is moved to the routed path as it is found.
 
-**Trigger for removal**: Click routed to the publishing widget, as the other actions are.
+**Trigger for removal**: every in-tree Click node answers the routed Click or has bounds of its own.
 
-**Evidence**: `crates/frust-core/src/app/semantics.rs` (click delivery) and `crates/frust-widgets/src/semantics.rs` (`tappable`). Code and headless tests; not run on a device.
+**Evidence**: `crates/frust-core/src/app/semantics.rs` (click delivery) and `crates/frust-widgets/src/semantics.rs` (`on_click`, `tappable`); the "A11y activation" rows of the gate table in `examples/playground/README.md` (TalkBack on an Android device, VoiceOver on an iPhone and on macOS: "Arrow up" answers the activation, "Plain tile" falls back to a tap).

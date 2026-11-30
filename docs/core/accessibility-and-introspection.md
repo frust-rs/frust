@@ -11,13 +11,16 @@ Read when: changing `perform_accessibility_action`, `SemanticsAction`, `WidgetTr
 ## Data Flow
 
 - **Accessibility actions.** `RenderRoot::perform_accessibility_action_with_data`
-  (`perform_accessibility_action` without data) synthesizes `Click` and `Focus` as pointer input at
-  the node's centre; any other action is an `InputEvent::Semantics` broadcast of a `SemanticsAction
-  { target, action, data }` that only the pod which published `target` answers, reading the node's
-  push order in it from `EventCtx::semantics_slot()`. It is refused when the node is absent, does
-  not advertise it, is disabled, or sits outside the topmost open modal surface; one inside rides
-  `OverlayEventKind::Semantics` through the main tree to the owner's slot (component state and
-  reactive owners apply), refused if no owner delivers it. `handled` means the owner answered.
+  (`perform_accessibility_action` without data) offers `Click` first as a routed `SemanticsAction`
+  under the same modal rule; the pointer tap at the node's centre is the fallback when no widget
+  answers it, the node does not advertise it, is disabled, or sits outside the modal. `Focus` stays
+  synthesized as pointer input at the centre. Any other action is an `InputEvent::Semantics`
+  broadcast of a `SemanticsAction { target, action, data }` that only the pod which published
+  `target` answers, reading the node's push order in it from `EventCtx::semantics_slot()`. It is
+  refused when the node is absent, does not advertise it, is disabled, or sits outside the topmost
+  open modal surface; one inside rides `OverlayEventKind::Semantics` through the main tree to the
+  owner's slot (component state and reactive owners apply), refused if no owner delivers it.
+  `handled` means the owner answered.
 
 - **Introspection is read-only and zero cost when unused.** `WidgetTree::roots()`/`children()`
   return the arena's own insertion order (the arena stays authoritative); `WidgetTree::inspect()`

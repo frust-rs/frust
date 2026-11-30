@@ -26,9 +26,13 @@ Conventions for `Widget::semantics` (see `docs/CORE_ARCHITECTURE.md`'s `semantic
   screen reader a control the user cannot activate is worse than omitting it. A container that
   does *not* gate input has no such exception — forward every child.
 - **Keep it minimal: role, label, value, state and bounds, plus only the actions the widget
-  answers.** Click and Focus arrive as pointer input; any other advertised action arrives in
-  `Widget::event` as `InputEvent::Semantics` and must be answered there, since an action offered and
-  then ignored is worse than none. A multi-node widget maps `semantics_slot()` to its parts by push
-  order and binds the two with a test. Live-region announcements and adapter wiring live in a shell.
+  answers.** Focus arrives as pointer input; `Click` is offered as `Semantics(Click)` first and
+  falls back to a tap at the node's centre when unanswered. A widget MAY answer it at its slot; it
+  MUST when a node's bounds centre does not hit its own press target (sub-nodes sharing the widget
+  rect). Any other advertised action arrives in `Widget::event` as `InputEvent::Semantics` and must
+  be answered there, since an action offered and then ignored is worse than none. A handler MUST
+  return Ignored for actions it does not recognise. A multi-node widget maps `semantics_slot()` to
+  its parts by push order and binds the two with a test. Live-region announcements and adapter
+  wiring live in a shell.
 - **A platform adapter gates its pushes on `semantics_generation`**, comparing the last-seen
   generation before rebuilding a `TreeUpdate`, never pushing every frame unconditionally.
