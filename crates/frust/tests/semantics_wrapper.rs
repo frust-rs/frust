@@ -14,7 +14,7 @@ use std::time::Duration;
 use frust::accesskit::{Action, Role};
 use frust::authoring::{PaintCtx, PaintScene};
 use frust::testing::{Tester, find};
-use frust::{GestureDetector, SizedBox, canvas, semantics};
+use frust::{GestureDetector, SizedBox, button, canvas, semantics};
 use kurbo::Size;
 
 #[derive(Default)]
@@ -46,6 +46,66 @@ fn clicking_a_button_wrapper_runs_the_childs_tap_handler_once() {
 
     tester.perform_action(find::label(Role::Button, "Open"), Action::Click);
     assert_eq!(seen.get(), 1, "the tap handler runs exactly once");
+}
+
+#[derive(Default)]
+struct Counts {
+    taps: u32,
+    clicks: u32,
+}
+
+fn key(_: &mut Counts) -> frust::SemanticsView<Counts> {
+    semantics(
+        GestureDetector::<Counts, _>(SizedBox(Some(120.0), Some(48.0)))
+            .on_tap(|s: &mut Counts| s.taps += 1),
+    )
+    .label("Key")
+}
+
+#[test]
+fn an_accessibility_click_runs_on_click_and_never_taps_the_child() {
+    let mut tester = Tester::new(
+        Counts::default(),
+        |c: &mut Counts| key(c).on_click(|s: &mut Counts| s.clicks += 1),
+        Size::new(400.0, 300.0),
+    );
+    let node = find::label(Role::Button, "Key");
+    tester.perform_action(&node, Action::Click);
+    assert_eq!(tester.state().taps, 0, "the child never sees a tap");
+    assert_eq!(tester.state().clicks, 1);
+
+    tester.tap(&node);
+    assert_eq!(tester.state().taps, 1, "a real tap still reaches the child");
+    assert_eq!(tester.state().clicks, 1);
+}
+
+#[test]
+fn button_with_on_click_answers_directly() {
+    let mut tester = Tester::new(
+        Counts::default(),
+        |c: &mut Counts| key(c).button().on_click(|s: &mut Counts| s.clicks += 1),
+        Size::new(400.0, 300.0),
+    );
+    tester.perform_action(find::label(Role::Button, "Key"), Action::Click);
+    assert_eq!(tester.state().taps, 0);
+    assert_eq!(tester.state().clicks, 1);
+}
+
+#[test]
+fn on_click_in_container_form_leaves_child_nodes_tappable() {
+    let mut tester = Tester::new(
+        Counts::default(),
+        |_: &mut Counts| {
+            semantics(button("go", |s: &mut Counts| s.taps += 1))
+                .role(Role::Group)
+                .on_click(|s: &mut Counts| s.clicks += 1)
+        },
+        Size::new(400.0, 300.0),
+    );
+    tester.perform_action(find::role(Role::Group), Action::Click);
+    assert_eq!((tester.state().taps, tester.state().clicks), (0, 1));
+    tester.perform_action(find::label(Role::Button, "go"), Action::Click);
+    assert_eq!((tester.state().taps, tester.state().clicks), (1, 1));
 }
 
 struct Hue {
