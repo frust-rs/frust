@@ -276,6 +276,16 @@ self_test() {
   fixture idxwrap; { printf 'x%.0s' $(seq 1 150); echo; } >> "$fx/docs/A.md"
                                                                   expect "wrap is not checked on indexes" 0
 
+  # per-file cap overrides (CAP_OVERRIDES)
+  fixture archmid; words 10000 > "$fx/docs/ARCHITECTURE.md"
+                                                                  expect "ARCHITECTURE.md between 8192 and 12288 B passes" 0
+  fixture plainmid; words 10000 > "$fx/docs/A.md"; printf '[t](core/t.md)\n' >> "$fx/docs/A.md"
+                                                                  expect "ordinary index of that size fails" 1 "docs/A.md: is"
+  fixture archbig; words 12289 > "$fx/docs/ARCHITECTURE.md"
+                                                                  expect "ARCHITECTURE.md over 12288 B fails" 1 "docs/ARCHITECTURE.md: is 12289 B, over its 12288"
+  fixture revok; words 35457 > "$fx/docs/REVIEW_FOCUS.md";        expect "REVIEW_FOCUS.md at 35457 B passes" 0
+  fixture revbig; words 35458 > "$fx/docs/REVIEW_FOCUS.md";       expect "REVIEW_FOCUS.md at 35458 B fails" 1 "docs/REVIEW_FOCUS.md: is 35458 B, over its 35457"
+
   # limitations register
   limfx() {
     fixture "$1"; mkdir -p "$fx/docs/limitations"
