@@ -1,0 +1,40 @@
+# File Dialogs and Share
+
+Native open, save, export and folder dialogs with persistable grants, the platform share sheet and
+the photo picker overview.
+
+Owning crates: `frust-file-dialogs`, `frust-share`, `frust-photo-library`
+
+Read when: changing a dialog or folder grant, the share sheet, or their desktop fallbacks.
+
+## Overview
+
+`share` opens the platform share sheet for text, a URL or files (Android chooser, iOS activity
+sheet, a clipboard copy of text and URLs on desktop, a macOS sharing picker for files).
+
+`photo-library` picks photos and videos through the system picker.
+
+`file-dialogs` shows native open, export and folder-choosing dialogs on desktop, Android and iOS,
+blocking its caller until the user dismisses them.
+
+## Module Structure
+
+| Module | Responsibility |
+|--------|-----------------|
+| `plugins/share` | Share sheet for text, a URL or files (`Share::text` / `text_anchored` / `url` / `files` / `files_anchored`, `ShareOutcome`) over Android `ACTION_SEND` chooser (plain JNI for text; files through a Kotlin `FrustShareHost` in the plugin's own Gradle module that stages snapshots on a background thread and serves them through a `FileProvider` subclass with its own authority), iOS `UIActivityViewController` (main queue, iPad popover anchored to an optional `ShareAnchor` rect or centred), macOS `NSSharingServicePicker` for files, or a desktop clipboard copy of text and URLs |
+| `plugins/file-dialogs` | Native file dialogs, persistable folder access and file export: a `FileDialog` builder (title, start directory, `FileFilter`s, `cancel`, `on_progress`) with blocking terminal calls — `open_file`, `open_files`, `save_file`, `export_file` (a save dialog or the platform's export UI, then a copy), `pick_folder`. Desktop goes through `rfd`'s synchronous API and returns the user's own paths; Android (Storage Access Framework, a Kotlin host in the plugin's own Gradle module) and iOS (`UIDocumentPickerViewController`, `UniformTypeIdentifiers` looked up at run time) return app-private copies, and `save_file` answers `Unsupported` there (`file-dialogs-mobile-save-file-unsupported`, `file-dialogs-mobile-open-returns-copies`); web answers `Unsupported` (`file-dialogs-web-unsupported`). `pick_folder` returns a `FolderGrant` (`token`, `restore`, `local_path`, `list`, `entry` (a single file by stored relative path, `None` when absent), `release`) whose `FolderEntry`s copy or read bytes (`read_to_vec` refuses an over-limit file with `TooLarge`; `read_prefix(max_bytes)` reads only the head, for sniffing): an iOS security-scoped bookmark, an Android persisted tree URI (`file-dialogs-android-persisted-grant-cap`). A `CancelToken` (the plugin's own type, apart from `photo-library`'s) yields `FileDialogError::Cancelled`, distinct from a dismissed dialog (`Ok(None)`); a dialog already showing is not closed (`file-dialogs-dialog-not-closable-by-token`). Errors are payload-free and never carry paths. Blocking contract: an app calls it inside `frust::spawn_blocking` and delivers the result through `use_task`, never from a paint or event handler (Android and iOS refuse the UI thread with `UiThread`); returned paths are untrusted input |
+
+## Layer Dependencies
+
+`share` adds a second such edge, `frust-clipboard`, desktop-gated (`macos`/`linux`/`windows`) for
+its copy fallback;
+
+`file-dialogs` depends on `frust-plugin` for the JNI environment on Android only (`jni` there; the
+`objc2` family on iOS; `rfd` only under the desktop `target_os` cfg, since it needs no platform
+handle) and on no other `frust-*` crate;
+
+## Key Types
+
+| Type | Purpose |
+|------|---------|
+| `FileDialog` / `FileFilter` / `FileDialogError` | Native file-dialog builder and its blocking terminal calls; a named extension filter (a display hint, not validation; extensions normalised); the error enum (`Unsupported`, never carrying a path) |

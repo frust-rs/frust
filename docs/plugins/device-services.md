@@ -1,0 +1,51 @@
+# Device Services: Clipboard, Haptics, Connectivity, Device Info, Permissions, Background Task
+
+The small OS-capability plugins and the background-task backend seam.
+
+Owning crates: `frust-clipboard`, `frust-haptics`, `frust-connectivity`, `frust-device-info`,
+`frust-permissions`, `frust-background-task`
+
+Read when: touching one of these plugins, the permission model, the connectivity monitor or the
+background-task guard.
+
+## Overview
+
+`background-task` implements a backend seam rather than a new API: the `BackgroundTaskBackend` trait
+and the no-op `frust::BackgroundTask` guard live in `frust-reactive`, and the plugin, which depends
+on `frust-reactive` directly, installs the platform backend once at setup. Nothing in a shell
+installs one.
+
+## Module Structure
+
+| Module | Responsibility |
+|--------|-----------------|
+| `plugins/clipboard` | Synchronous plain-text clipboard over Android `ClipboardManager` (10+ returns nothing to an unfocused reader), iOS `UIPasteboard` (14+ shows a one-time paste banner), or desktop `arboard` (X11 clipboard content dies with the owning process unless a clipboard manager adopts it) |
+| `plugins/haptics` | Fire-and-forget haptic effects over Android `Vibrator`/`VibrationEffect` or iOS `UI*FeedbackGenerator`; desktop is unavailable by design (no first-class API to route to) |
+| `plugins/connectivity` | Network reachability events (`Available`/`Lost`, a current-path query) over a process-wide monitor: Android `ConnectivityManager.registerDefaultNetworkCallback` (a network counts only with `INTERNET`+`VALIDATED`; Kotlin `FrustConnectivityHost` plus JNI) or Network.framework `nw_path_monitor` called from Rust (`src/apple.rs`); Linux, Windows and web are no-ops |
+| `plugins/device-info` | Device-memory query (`DeviceMemory::query()`: total RAM, Android low-RAM flag, system-available memory on Android/Linux/Windows, iOS per-process headroom) over `ActivityManager.getMemoryInfo`/`isLowRamDevice` (plain JNI, no Gradle module), `sysctl hw.memsize` + `os_proc_available_memory` (Apple), `/proc/meminfo`, `GlobalMemoryStatusEx`; web reports nothing |
+| `plugins/permissions` | Runtime-permission API (`status` / `request` / `open_settings` over `Permission::{Photos(ReadWrite\|AddOnly), Camera, Microphone, MediaLocation}` and `PermissionStatus::{NotDetermined, Granted, Limited, Denied, Blocked, Restricted}`; each permission an opt-in cargo feature, `FeatureDisabled` when off). Android: a Kotlin `FrustPermissionsHost` in the plugin's own Gradle module (no `uses-permission` in the module manifest) launches the prompt through the resumed `ComponentActivity`'s `activityResultRegistry` and answers a request-id keyed relay (one request at a time, 120 s timeout, then re-reads status); Apple: `AVCaptureDevice` for camera/microphone and `PHPhotoLibrary` through `msg_send!` for Photos (no extra crate). On Android 13+ Photos read-write checks and requests the subset of `READ_MEDIA_IMAGES` and `READ_MEDIA_VIDEO` the app manifest declares (`NotDeclared` only when neither is), which the `photos-images` / `photos-videos` registry options write. `MediaLocation` is the location already stored in photos, never device position: Android grants it only alongside full photo access (else `Denied`); iOS mirrors Photos read access. `frust-camera`'s own permission flow and `frust-permissions` are independent today; convergence is a later step |
+| `plugins/background-task` | Backend for `frust::BackgroundTask` (`install()` -> bool; opt-in via the TUI's Add Plugin dialog): a UIKit background-task assertion per guard on iOS (`end` marshalled to the main queue), one Android `shortService` foreground service through a Kotlin `FrustBackgroundTaskService` in the plugin's own Gradle module (low-priority notification, 150 s watchdog, refused start degrades to the no-op guard), and `false` with no backend on desktop and web |
+
+## Layer Dependencies
+
+`connectivity` has the narrowest edges: Android needs `jni` + `frust-plugin`, Apple needs `block2` +
+`dispatch2` (the monitor itself is hand-declared C), and there is no `frust` facade edge. One
+process-wide monitor starts once via `OnceLock`. A dedup state machine (`src/state.rs`) folds each
+`RawReport` into `Available`/`Lost`; an initial unusable report emits nothing. Delivery runs on a
+single plugin-owned `frust-connectivity-events` thread behind a `sync_channel(64)` that drops the
+newest event when a listener falls behind.
+
+`permissions` takes `frust-plugin` plus FFI crates only (`jni` on Android, `objc2` on Apple;
+`PHPhotoLibrary` is reached by `msg_send!`, so no new crate). The Android relay is keyed by request
+id: `request` registers a waiter and the Kotlin host answers through one JNI export, so a late
+answer after the timeout is dropped. The privacy-sensitive framework references compile only behind
+the per-permission cargo features, which the registry features enable together with the app-side
+manifest permissions, Info.plist usage strings and framework links.
+
+## Key Types
+
+| Type | Purpose |
+|------|---------|
+| `Clipboard` / `ClipboardError` | Synchronous plain-text clipboard entry point and its error enum |
+| `Haptics` / `HapticEffect` / `HapticsError` | Haptic-feedback entry point, its closed effect vocabulary, and its error enum |
+| `DeviceMemory` | The device-memory snapshot (`total_bytes`, `low_ram_device`, `system_available_bytes`, `process_headroom_bytes`, `system_low`, `#[non_exhaustive]`) returned by `DeviceMemory::query()`; None where the platform cannot report |

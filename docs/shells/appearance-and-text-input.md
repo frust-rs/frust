@@ -1,0 +1,73 @@
+# Appearance, Accessibility and Text Input Delivery
+
+How theme and brightness, the accessibility tree and its actions, reduced motion, the OS text scale,
+the IME content type and the clipboard slots reach the framework from each shell.
+
+Owning crates: `frust-shell-common`, `frust-shell-desktop`, `frust-shell-android`,
+`frust-shell-ios`, `frust-shell-web`
+
+Read when: changing theme or brightness delivery, accessibility tree assembly, the reduce-motion
+sensor, the OS text-scale push, `ImeContentType` mapping, the clipboard worker or a paste route.
+
+## Data Flow
+
+### Cross-cutting host signals
+
+- **Theme and brightness** reach widgets through `RenderRoot::set_theme` and app code through a
+  re-provide under the root owner; on desktop a third path fires the per-OS brightness hook only
+  when the resolved brightness moves (one dark theme swapped for another fires nothing). Android
+  also reads the resolved brightness back over JNI after every appearance change and on any frame
+  whose `nativeFrameSync` word reports a flip, so a Rust-forced theme reaches the status bar.
+- **Accessibility:** semantics `bounds` are logical, accesskit wants physical: all three shells push
+  one assembly (`build_tree_update` / `tree_update_from_parts`) whose root carries
+  `Affine::scale(sanitize_scale(scale))` (none at 1.0) — window scale factor on desktop, display
+  scale on iOS, the frame's density on Android. Each queues a platform `ActionRequest` whole and
+  drains the queue into `AppTree::perform_accessibility_action(target, action, data)` with no
+  rebuild between requests. On macOS only, the desktop shell clears the string value of a node with
+  Increment or Decrement and a numeric value: published as `AXValue`, that string leaves VoiceOver
+  sending no decrement, so VoiceOver speaks such a control as a percent of its range.
+- **Reduced motion** has its own sensor: Android watches the animator duration scale
+  (`ContentObserver` plus an `onResume` re-read), iOS the UIKit notification plus an activation
+  re-read, desktop nothing. Delivery bypasses the theme-override path (which would latch an override
+  and pin brightness): each shell edits the motion field directly and marks appearance dirty so the
+  gate cannot skip the tick.
+- **OS text scale** follows that shape. Android pushes the effective scale at body size (16sp
+  through `displayMetrics` / 16dp, so Android 14+ nonlinear curves count) after `nativeInit`, in
+  `onResume` and `onConfigurationChanged` (`fontScale` in `android:configChanges` keeps the
+  activity). iOS pushes the `UIFontMetrics` body ratio (`scaledValue(for: 17)/17`) at the surface
+  seed, on `appDidBecomeActive` and `UIContentSizeCategory.didChangeNotification`. Desktop and web
+  report none (1.0). Both mobile shells compose `Theme::with_text_scale` over
+  `Theme::authored_type_scale`, dedupe on their stored, clamped `os_text_scale`, and re-apply it on
+  every whole-theme install beside the reduce-motion floor.
+- **IME content type:** each focused widget publishes a content type (Normal/Password/
+  NoSuggestions/Terminal) and each shell destructures the editing state into its platform's payload
+  — Android into `EditorInfo` input-type and IME flags (restarting the connection when the type
+  changes on a steady-focused field), iOS into the `UITextInputTraits` matrix over its shared
+  responder (every managed trait assigned in every arm), desktop into winit's `ImePurpose`, a
+  cosmetic hint on Wayland only and never a secure-text-entry boundary. Both mobile shells reconcile
+  the platform's IME mirror on a per-frame poll behind a divergence guard. The iOS text-input view
+  reports no text to accessibility (the field's node, masked for a password, is the source). The
+  Swift half is device-checked for password-field traits and a programmatic focus move; a Return-key
+  focus move is not — [LIMITATIONS.md](../LIMITATIONS.md) `ime-ios-content-type-unverified`.
+
+- **Clipboard:** the framework side is two one-shot slots plus one inbound verb —
+  `AppTree::take_clipboard_write`/`take_paste_request`, drained after a dispatch, and
+  `InputEvent::EditCommand`, dispatched back. [CORE_ARCHITECTURE.md](../CORE_ARCHITECTURE.md) owns
+  those slots and the rule an asynchronous read inherits (bind the answer to the session recorded
+  when the paste request is drained). Desktop and Android read asynchronously; iOS
+  synchronously. **Desktop** serialises both operations on one lazily spawned worker thread owning
+  the process's single `arboard::Clipboard`, because on X11/Wayland a read can block for as long as
+  the selection's owner takes to answer; a finished read returns through the event-loop proxy as a
+  fresh dispatch, and an outstanding read absorbs a later request. **Web** cannot go through winit
+  (a browser grants clipboard access only to the focused editable), so the hidden IME overlay (see
+  Web IME bridge) carries the `copy`/`cut`/`paste` listeners; an app- or toolbar-driven access uses
+  `navigator.clipboard`, undefined outside a secure context (warns once). **Android** owns the
+  clipboard on the JVM side: the Kotlin view drains the slots on frames `nativeFrameSync` flags and
+  pushes verbs back through two host routes gated on a focused editable, the IME's context-menu
+  action and hardware `Ctrl+C`/`X`/`V`/`A` (the one key route that becomes an edit command; see
+  Hardware keyboard; quirks in [LIMITATIONS.md](../LIMITATIONS.md)). **iOS** locks the `Native`
+  toolbar policy at start-up (a later `set_selection_toolbar_policy` is refused) because
+  `UIPasteboard.general.string`'s paste-notice exemption applies only to a system-initiated read
+  from UIKit's own edit menu, for which the framework's view is the single responder (hardware bare
+  `Cmd+C`/`X`/`V`/`A` too, which the key router leaves on that route); its read runs inside
+  `paste(_:)`. Both mobile clipboard paths are device-unverified.

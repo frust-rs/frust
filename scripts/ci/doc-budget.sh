@@ -37,27 +37,12 @@ CAP_OVERRIDES=(
 # Indexes not yet split: exempt from the size check only. May only shrink; remove a
 # name when its split lands (the guard fails on a listed file that is under its cap).
 LEGACY=(
-  docs/AI_ARCHITECTURE.md
   docs/ARCHITECTURE.md
-  docs/CLI_ARCHITECTURE.md
-  docs/CLI_DEVELOPMENT.md
   docs/CODE_STANDARDS.md
-  docs/CORE_ARCHITECTURE.md
-  docs/CORE_DEVELOPMENT.md
   docs/DEVELOPMENT.md
-  docs/DEVTOOLS_ARCHITECTURE.md
-  docs/NATIVE_WIDGETS_ARCHITECTURE.md
   docs/PERFORMANCE_BASELINES.md
-  docs/PLUGINS_ARCHITECTURE.md
-  docs/PLUGINS_CODE_STANDARDS.md
-  docs/PLUGINS_DEVELOPMENT.md
   docs/RELEASING.md
-  docs/RENDER_ARCHITECTURE.md
-  docs/RENDER_DEVELOPMENT.md
-  docs/SHELLS_ARCHITECTURE.md
-  docs/SHELLS_DEVELOPMENT.md
   docs/TESTING.md
-  docs/TUI_ARCHITECTURE.md
 )
 # Test hook: a set DOC_BUDGET_LEGACY (even empty) replaces the list above.
 if [ -n "${DOC_BUDGET_LEGACY+x}" ]; then
