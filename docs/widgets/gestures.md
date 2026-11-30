@@ -1,0 +1,69 @@
+# Gestures: Drag and Drop, Pinch and Pan-Zoom
+
+The drag-and-drop session model, the pinch recognizer and the pan-zoom view.
+
+Owning crates: `frust-widgets`
+
+Read when: changing `draggable`, `drag_target`, `reorderable_list`, `pinch_detector`, or `pan_zoom`.
+
+## Module Structure
+
+| Module | Responsibility |
+|--------|-----------------|
+| `frust-widgets::pinch` | `PinchRecognizer` (a pure two-contact state machine) and `pinch_detector`, the wrapper feeding it from a gesture's contacts |
+| `frust-widgets::pan_zoom` | `PanZoomView`/`PanZoomWidget` — one child under a pan/pinch-or-wheel-zoom transform, with inertia and a `PanZoomController` handle |
+| `frust-widgets::drag` | Drag-and-drop session model: `DragCoordinator`, `draggable()` source, `drag_target()` target, `auto_scroll_zone()`, `reorderable_list()` — single public path `drag`, re-exported flat from the crate root and the `frust` facade |
+
+## Data Flow
+
+- Drag-and-drop flow: an ambient, Rc-shared `DragCoordinator` (one per scope, cloneable like
+  `ScrollController`) is the single source of truth for a session
+  (idle/armed/dragging/dropping/cancelled) and its typed `Box<dyn Any>` payload, so several targets
+  type-gate against one handle. `draggable()` arms on a primary press and begins once a `DragPolicy`
+  is crossed (a mouse travels a distance threshold, a touch press holds through a long-press; `Auto`
+  picks per press from the pointer source), floating a ghost through the overlay portal at
+  `OverlayAnchor::Window` (CORE_ARCHITECTURE.md's Overlay Portal) and cancelling on Escape or a
+  release with nothing hovered. A begun drag vetoes the takeover of every enclosing scroll surface
+  for the session. `drag_target()` resolves against bounds the coordinator's registry collects at
+  paint, never a hit test, so later registration wins an overlap and a drop can land across
+  containers. Keyboard lift/cycle/drop (`move_to_next_target`/`move_to_previous_target`,
+  Enter/Space/arrows, Escape) is the assistive-technology path, driving the same coordinator from
+  the source's focus; semantics advertise a `Role::Button` source and a `Role::Group` target, each
+  supporting `Action::Click`: the target's drops a live, accepting KEYBOARD session onto it (a
+  pointer session's `Up` belongs to its source), the source's drops (or cancels) its own live
+  keyboard session and is a plain tap otherwise (see `drag-ghost-pod-no-semantics` in
+  [LIMITATIONS.md](../LIMITATIONS.md)). `auto_scroll_zone()` drives an attached `ScrollController`
+  toward whichever edge the dragged pointer sits inside (`AutoScroll::edge_px`/`max_px_per_s`).
+  `reorderable_list()` composes both over keyed rows with `N + 1` gap targets, firing
+  `on_reorder(state, from, to)` on an actual move. A desktop `InputEvent::FileDrop` opens an
+  `ExternalFiles` session so a `drag_target::<Vec<PathBuf>>` accepts an OS file drop like a
+  widget-originated one (see [SHELLS_ARCHITECTURE.md](../SHELLS_ARCHITECTURE.md)).
+
+- Pinch flow: `PinchRecognizer::handle(PointerId, &PointerEvent, time_ms) -> Option<ScaleEvent>`
+  reduces a gesture's first two contacts (in `Down` order) to the desktop `ScaleEvent`/`ScalePhase`
+  stream. `pinch_detector(child)` captures the pointer and calls `EventCtx::capture_contacts()` on
+  the first primary `Down`, forwards the first contact to the child unchanged, and steals an
+  in-progress child gesture with one synthesized `Cancel` once a pinch begins (`on_scale` never
+  fires from a `Cancel`); a desktop `InputEvent::Scale` reaches `on_scale` only when the child
+  ignores it. Nesting two detectors is unsupported. Its claiming `Down` raises the ambient
+  multi-contact veto (`ambient_scroll_veto`) while it tracks a second contact, so a pinch over a
+  single-finger press inside a `ScrollView`/`ListView` survives the claimant's slop; it never joins
+  the nested-scroll claim.
+
+- Pan-zoom flow: `pan_zoom(child)` places its child in a `ChildPod` transformed by
+  `Affine::translate(offset) * Affine::scale(scale)` (`PanZoomTransform`), so frust-core's
+  transformed-pod seam (see CORE_ARCHITECTURE.md) inverse-maps the child's hit-testing and events. A
+  primary `Down` is offered to the child first; an ignored press pans on the claimant's moves. An
+  `InputEvent::Scale` (desktop ctrl/⌘+wheel, trackpad pinch) is likewise offered to the child first;
+  a touch pinch is recognised in-widget by a `PinchRecognizer` fed from every primary `Down`'s
+  contacts, so a second finger routes here even when the child owns the first. On a `Down` the child
+  ignores, the view publishes the nested-scroll claim (both drag directions, unconditionally) so an
+  enclosing scrollable defers to it; when the child owns the press, it captures the multi-contact
+  veto as `pinch_detector` does, cleared back down to one contact. A `Scroll` between `Scale` events
+  clears the stale `last_focal` an open bracket left (a macOS pinch whose modifier released
+  mid-gesture finishes as wheel events). `.min_scale`/`.max_scale` (`0.25`/`8.0`) clamp zoom;
+  `.inertia(bool)` (off by default) glides a released pan on a per-axis `FrictionSimulation`;
+  `.on_transform(Fn(&mut State, PanZoomTransform))` notifies after every change;
+  `.controller(PanZoomController)` attaches a cloneable handle
+  (`jump_to`/`fit_to_bounds`/`fit_rect`/`transform`/`viewport_size`/`content_size`) whose commands
+  apply at the next layout or paint. Panning is unbounded; only panning glides.

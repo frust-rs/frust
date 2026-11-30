@@ -59,8 +59,6 @@ LEGACY=(
   docs/SHELLS_DEVELOPMENT.md
   docs/TESTING.md
   docs/TUI_ARCHITECTURE.md
-  docs/WIDGETS_ARCHITECTURE.md
-  docs/WIDGETS_CODE_STANDARDS.md
 )
 # Test hook: a set DOC_BUDGET_LEGACY (even empty) replaces the list above.
 if [ -n "${DOC_BUDGET_LEGACY+x}" ]; then

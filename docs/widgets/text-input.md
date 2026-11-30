@@ -1,0 +1,93 @@
+# Text Input: Selection, Clipboard and the Field Contract
+
+The `TextInput` selection gestures, clipboard verbs, selection toolbar, read-only mode and callback
+contract.
+
+Owning crates: `frust-widgets`
+
+Read when: changing `TextInput`, the selection toolbar, edit-command handling, composition or
+Enter/submit behaviour.
+
+## Text Selection and the Clipboard
+
+Four gestures reach a `TextInput`'s selection and only two raise the toolbar: a **stationary
+long-press** selects the word under the press and opens the bar (the only one a touch-only device
+has); a **double-tap** selects the word and deliberately opens nothing, since a bar over a word the
+user is about to type over is in the way; a **tap inside an existing selection** keeps it and
+toggles the bar on the release, so a drag starting inside a selection is still an ordinary caret
+drag; a **secondary press** claims focus, moves no caret and toggles the bar (desktop only — no
+mobile shell delivers `Secondary`). Everything else puts the bar away: any text change, a blur or
+focus release, a scroll, Escape, any primary `Down`, and any applied verb. `Cancel` is the one
+exception, touching neither selection nor bar, per the never-mutate-on-cancel convention.
+
+The verbs arrive two ways and converge on one handler. A shell dispatches an
+`InputEvent::EditCommand` (a platform edit menu, a hardware clipboard key, a chord it decoded
+itself); or the widget decodes a chord from a plain `Key` — `ctrl` **or** `meta` plus
+`c`/`x`/`v`/`a`, case-insensitively, uniform across desktop platforms, plus the legacy spellings
+(`Copy`/`Cut`/`Paste` named keys, `Ctrl+Insert`, `Shift+Insert`, `Shift+Delete`). `alt` is never a
+chord modifier, and any other chorded character is consumed rather than typed. Refusals are the
+field's own call and still count as *handled*: an obscured field copies and cuts nothing (neither
+the buffer nor its bullet mirror), a collapsed selection makes copy and cut no-ops, a paste
+sanitised down to nothing inserts nothing, and a disabled field never holds focus, so never sees a
+verb (a read-only one does, see *Read-only Text Fields*). Nothing here touches a host clipboard —
+see CORE_ARCHITECTURE.md for the write/request slots the shell drains.
+
+The bar itself is somebody else's widget: the field hosts an `OverlaySlot` and fills it from the
+process-wide selection-toolbar builder, so `frust-widgets` never names the view that floats and no
+builder installed means no bar at all. The pod is mounted and dropped in `rebuild` (the only pass
+carrying a `BuildCtx`) and only when the enabled verb set changes, then placed in `paint` against
+the selection's bounding box, or the caret rect when collapsed. Under the `Native` policy the field
+floats nothing and only publishes its request. `selection_toolbar()` is the baseline view that
+builder yields by default: a pill of text buttons for the enabled verbs (fire-on-up-inside),
+cut/copy/select-all riding `EventCtx::dispatch_edit_command` and paste `EventCtx::request_paste`,
+since only a shell may read the host clipboard. Its labels are English-only on purpose: an app or
+design system replaces the whole view through `set_selection_toolbar_builder` (or the cooperative
+set-if-unset install), where localisation belongs.
+
+The same verbs are published on the field's **own** semantics node as accesskit custom actions,
+under the predicates the bar is built from rather than on whether the bar is up, since the floated
+pod contributes no semantics. **They are advertised but not invocable:** the root routes a custom
+action and its id to the field as `InputEvent::Semantics`, which the field does not answer, though
+every verb lands once it arrives as an `EditCommand`. The selection range is not published either —
+accesskit models one as positions into `Role::TextRun` nodes, and this field contributes a single
+leaf carrying its text as a plain value.
+
+## Read-only Text Fields
+
+`TextInput::read_only(true)` makes a field uneditable without dimming it (`content_type` is the
+separate IME hint, [CORE_ARCHITECTURE.md](../CORE_ARCHITECTURE.md) `ImeContentType`): dimming stays
+keyed to `enabled` alone, so a live-styled static mock does not pop to full alpha when it goes live.
+Focus and mutation answer separate questions: a read-only field is still **focusable and copyable**
+(visible text is text a user can select). It takes focus on a press, drag-selects, long-presses to a
+toolbar offering copy and select-all, and answers those verbs in full, while it refuses typed
+characters, IME composition and commits, and the editing/caret-motion keys; cut and paste are
+answered with no effect and no `on_change`, and a paste chord never asks the shell to read the host
+clipboard (nor raises iOS's system paste prompt). Escape still ends the session, and its caret is
+drawn but does not blink, since a blink advertises an insertion point it does not have. A focused
+read-only field publishes `ImeState { active: true, suppress_soft_keyboard: true, .. }` (see
+CORE_ARCHITECTURE.md's Key Types). `enabled(false)` remains the stronger claim: it refuses focus
+outright regardless of `read_only`.
+
+## Text Field Contract
+
+- **Composition and submit.** While an editor-owned preedit is live, Enter confirms the IME
+  candidate: no `on_submit`, no newline. A composing range the platform keyboard owns (Android, iOS)
+  does not hold Enter: Enter ends the range, keeping its text, and then submits or inserts a
+  newline. `on_composing_change(state, bool)` reports each transition once: `true` before the
+  `on_change` of the first preedit update, `false` after the `on_change` of the text that ended it
+  (a desktop empty preedit followed by the commit counts as one ending). A cancelled composition
+  reports `false` with the next event the field handles; teardown and a callback replaced
+  mid-composition report nothing. `TextEditor::is_composing` is the underlying read.
+- **Single line.** Both modes clip selection, text, placeholder and caret to the inner box and
+  report it through `InspectDetail::Clip`, so a single-line field always records a clip. A
+  single-line field scrolls horizontally by a retained offset that keeps the caret in view,
+  committed after each edit, event and layout; the placeholder is clipped, not ellipsized.
+- **Key hook.** `on_key(|state, key| -> KeyEventResult)` sees each press and auto-repeat before the
+  field's own key handling, never a release, IME event or edit command, and not during a live
+  preedit; a redraw follows every call. `Ignored` leaves the key to the field, `Handled` consumes
+  it, `SkipRemainingHandlers` declines it to CORE's declined-key chain (both leave text, caret and
+  focus).
+- **Focus setters.** `focus_handle(FocusHandle)`, `autofocus(bool)` (once, on first paint) and
+  `on_focus_change` ride CORE's programmatic-focus path; the beUI, shadcn and Material fields
+  forward these setters, `on_composing_change` and `on_key`, and Material's `SearchView` has them
+  too, its full-screen header field autofocusing unless `autofocus(false)`.

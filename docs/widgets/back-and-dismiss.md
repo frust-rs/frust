@@ -1,0 +1,56 @@
+# Back Handling, Edge Swipe and Dismiss Vocabulary
+
+Back-press arbitration, the interactive edge swipe, `IndexedStack` reach and the shared dismiss
+vocabulary.
+
+Owning crates: `frust-widgets`
+
+Read when: changing back arbitration, `BackPolicy`, `overlay_host()`, edge-swipe arming,
+`IndexedStack`, or a modal dismiss veto.
+
+## Data Flow
+
+  - **Gesture policy (interactive edge-swipe):** `NavigatorWidget::swipe_armable` gates arming on
+    `BackPolicy`: a `DismissAnimated` or `Veto` top page refuses to arm outright, and the
+    navigator-wide default resolves by rank: page override (`PushOptions::pop_swipe`) > navigator
+    explicit (`NavigatorView::pop_swipe`) > platform slot (`platform_pop_swipe`, set by the facade
+    from `cfg!(target_os = "ios")`) > preset default (on for `PageTransition::IosPush`). Under
+    `reduce_motion` an armed swipe collapses to `ReducedCrossfade` on its first
+    paint. **R-B3-inner:** a left-edge `Down` does not capture, so a nested navigator underneath can
+    arm too; the outer only defers at the `Move` steal, after reading back the inner's claim.
+  - **overlay_host() constructor:** a `NavigatorView` with pop_swipe disabled and a no-op
+    transition. Back interest is ranked by **the wiring entry point**, never by when or how often a
+    controller wires: an overlay host outranks a plain navigator, and navigator peers
+    go **innermost-first** (most-recently-wired wins), like Android's `OnBackPressedDispatcher`. A
+    host with no overlays reports no interest; registrants are released by mount liveness
+    (`NavigatorController::is_mounted()`).
+  - **Fallback rank:** a `BackFallback` (an app rule, e.g. back at a tab root returns home) ranks
+    after every navigator and claims only when none does; it is live while a
+    `frust::back_fallback(&handle, child)` wrapper is mounted (plus a first-wire grace), even in a
+    hidden branch, so gate its interest.
+  - **Back reach follows input routing (R23):** ranking decides who wins *among* claimants; a reach
+    check decides who may claim. A navigator whose hosting page is not in its host's
+    `input_routed_pages()` reports `back_interest() == false`, so a press never pops an off-screen
+    nested stack; a page under a *transparent* overlay is `PageVisibility::Visible` yet claims no
+    back. `IndexedStack` is the second reach installer; a top-level navigator is always reachable.
+  - **Controller binding is structural:** a `NavigatorView`'s published cells (depth, back interest,
+    transition, mount count) bind to the `NavigatorController` it was last built against; a swap is
+    detected by identity and re-bound in the same rebuild pass, so ops and published state never
+    target different controllers and the old one reports unmounted.
+  - **NavigatorWidget semantics (R23):** `Widget::semantics` forwards via
+    `ChildPod::semantics_child` to exactly the pages input routing can reach (covered pages and
+    pages under modals omitted), CODE_STANDARDS.md's input-parity invariant; back arbitration's
+    reach check reads the same `input_routed_pages()` set, the one reach definition for input,
+    semantics and back.
+
+- IndexedStack flow: `IndexedStack(index, children)` builds every child (each keeps its state, e.g.
+  a tab's navigator stack) but paints, routes input to and exposes semantics for the selected one
+  only; broadcasts reach all. Hidden tabs keep their cached layout through the per-pod skip rule;
+  deselecting cancels the child's capture and focus and hides its IME.
+
+## Key Types
+
+| Type | Purpose |
+|------|---------|
+| `BackPolicy` | Per-page back-press disposition (`Pop`/`DismissAnimated`/`Veto`) gating both a back press and edge-swipe arming |
+| `DismissCause` (`Escape`/`Backdrop`/`Back`) / `DismissDecision` (`Dismiss`/`Keep`) | Shared dismiss vocabulary (`dismiss.rs`, re-exported in `frust::authoring`) for a modal host's optional veto `on_dismiss_request(\|state, cause\| -> decision)`: it runs with `&mut State` before `on_dismiss`; `Keep` fires no `on_dismiss`, stages no exit and still consumes the input; no veto means unchanged behaviour. `frust-beui` and `frust-shadcn` implement it, plus the `escape_leaves_field_first` opt-in and default-on `return_focus` (PLUGINS_ARCHITECTURE.md); a veto does not hold a dialog across `Router::go` |
