@@ -54,9 +54,13 @@
 //! tone curve, several wheels in one canvas) is reachable by a screen reader.
 //! A node advertises its actions in its build closure (`add_action`), and
 //! [`CanvasView::on_semantics_action`] receives a routed action with the
-//! node's index, its position in declaration order. `Click` and `Focus` are
-//! not routed: the root synthesizes a pointer press at the node's center,
-//! which reaches [`CanvasView::on_tap`]/[`CanvasView::on_pointer`] as usual.
+//! node's index, its position in declaration order. A node that advertises
+//! `Click` is offered the `Click` through that callback first: returning
+//! `true` answers it, and returning `false` falls back to a tap synthesized at
+//! the node's center, which reaches [`CanvasView::on_tap`]/
+//! [`CanvasView::on_pointer`] as usual. `Focus` is still pointer-synthesized.
+//! A callback must return `true` only for actions it handled: one that returns
+//! `true` for everything swallows `Click` and no tap is synthesized.
 //!
 //! The builder is no more comparable than the paint closure, so the tree
 //! republishes on the same signal as paint: a changed `repaint_key` (or a
@@ -301,6 +305,12 @@ impl<State: 'static> CanvasView<State> {
     /// gets the node's declaration index and returns `true` when it handled
     /// the action, which also requests a redraw. An action naming an index
     /// the last published tree did not declare is ignored.
+    ///
+    /// A `Click` on a node that advertises it is offered here first: `true`
+    /// answers it, `false` falls back to a tap at the node's center reaching
+    /// [`CanvasView::on_tap`]/[`CanvasView::on_pointer`]. `Focus` is still
+    /// pointer-synthesized. Return `true` only for actions you handled: a
+    /// callback that returns `true` for everything swallows `Click`.
     pub fn on_semantics_action<F>(mut self, f: F) -> Self
     where
         F: Fn(&mut State, usize, &SemanticsAction) -> bool + 'static,
@@ -1007,6 +1017,75 @@ mod tests {
                 "no semantics pass has published a node yet"
             );
             assert!(other.seen.is_empty());
+        }
+
+        #[derive(Default)]
+        struct Buttons {
+            clicks: Vec<usize>,
+            taps: usize,
+            answer: bool,
+        }
+
+        fn buttons(state: &mut Buttons) -> CanvasView<Buttons> {
+            let _ = state;
+            canvas(|_scene, _size, _ctx| {})
+                .size(Size::new(100.0, 80.0))
+                .semantics(|nodes, _size| {
+                    for i in 0..2 {
+                        let x = 30.0 * i as f64;
+                        nodes.node(Role::Button, Rect::new(x, 0.0, x + 20.0, 20.0), |n| {
+                            n.set_label(format!("button {i}"));
+                            n.add_action(Action::Click);
+                        });
+                    }
+                })
+                .on_semantics_action(|s: &mut Buttons, index, action| {
+                    if action.action == Action::Click {
+                        s.clicks.push(index);
+                        s.answer
+                    } else {
+                        false
+                    }
+                })
+                .on_tap(|s: &mut Buttons| s.taps += 1)
+        }
+
+        fn click_second_button(state: &mut Buttons) {
+            let mut root: RenderRoot<Buttons, CanvasView<Buttons>> = RenderRoot::new();
+            root.rebuild(&mut buttons, state);
+            root.layout(Size::new(200.0, 200.0));
+            let update = root.semantics();
+            let found: Vec<NodeId> = update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == Role::Button)
+                .map(|(id, _)| *id)
+                .collect();
+            assert_eq!(found.len(), 2);
+            root.perform_accessibility_action_with_data(state, found[1], Action::Click, None);
+        }
+
+        #[test]
+        fn a_click_on_a_canvas_node_reaches_the_action_callback_with_its_index() {
+            let mut state = Buttons {
+                answer: true,
+                ..Buttons::default()
+            };
+            click_second_button(&mut state);
+            assert_eq!(state.clicks, vec![1]);
+            assert_eq!(state.taps, 0, "an answered Click synthesizes no tap");
+        }
+
+        #[test]
+        fn a_declined_click_falls_back_to_the_tap() {
+            let mut state = Buttons::default();
+            click_second_button(&mut state);
+            assert_eq!(
+                state.clicks,
+                vec![1],
+                "the callback is offered the Click first"
+            );
+            assert_eq!(state.taps, 1, "a declined Click taps once");
         }
 
         #[test]
