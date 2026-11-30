@@ -9,7 +9,7 @@
 #                 already under its cap (or gone) fails, so the list can only shrink
 #   3. links      every relative Markdown link resolves to an existing file
 #   4. reachable  every topic file is linked from exactly one docs/*.md index
-#   5. wrap       topic prose lines stay within 100 columns (tables, fences, link-only
+#   5. wrap       topic prose lines stay within 100 columns (docs/limitations, tables, fences, link-only
 #                 lines and lines with a URL are skipped)
 #   6. register   once docs/limitations/ exists: "### `id`" ids are unique and the
 #                 "Entries:" count on docs/LIMITATIONS.md equals the number of headings
@@ -170,14 +170,18 @@ run_checks() {
   done
 
   # 5: wrap, topic files only (stdin is /dev/null: with no topic files awk would read it)
-  local out
+  # Limitations entries are moved byte for byte, so the register is not re-wrapped.
+  local out wrapped=()
+  for f in "${topics[@]+"${topics[@]}"}"; do
+    case "$f" in docs/limitations/*) ;; *) wrapped+=("$f") ;; esac
+  done
   out=$(awk -v max="$WRAP_COLS" '
     FNR == 1 { fence = 0 }
     /^[ \t]*(```|~~~)/ { fence = !fence; next }
     fence || /^[ \t]*\|/ || /https?:\/\// { next }
     /^[ \t]*([-*+][ \t]+)?\[[^]]*\]\([^)]*\)[ \t]*$/ { next }
     length($0) > max { printf "%s:%d: line is %d columns (max %d)\n", FILENAME, FNR, length($0), max }
-  ' "${topics[@]+"${topics[@]}"}" < /dev/null)
+  ' "${wrapped[@]+"${wrapped[@]}"}" < /dev/null)
   if [ -n "$out" ]; then
     while IFS= read -r line; do fail "${line%%:*}" "${line#*:}"; done <<< "$out"
   fi
@@ -301,6 +305,8 @@ self_test() {
                                                                   expect "limitations file over 32 KB fails" 1 "limitations/c.md: is 33000"
   limfx limmid 3; words 20000 > "$fx/docs/limitations/c.md"; printf '[c](limitations/c.md)\n' >> "$fx/docs/LIMITATIONS.md"
                                                                   expect "limitations file under 32 KB passes (topic cap lifted)" 0
+  limfx limwrap 3; { printf 'x%.0s' $(seq 1 150); echo; } >> "$fx/docs/limitations/a.md"
+                                                                  expect "wrap is not checked on the limitations register" 0
 
   # out of schema
   fixture outside; mkdir -p "$fx/docs/learning" "$fx/docs/assets"
