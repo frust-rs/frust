@@ -83,7 +83,7 @@
 //! a marker phrase interrupted by markup (`app **crate cannot**`) is not
 //! seen, and a surface that keeps its marker while rewording the claim
 //! around it still passes. [`normalized`] is what lets a marker span a
-//! hard-wrapped line — `docs/DEVELOPMENT.md` genuinely wraps "an app / crate
+//! hard-wrapped line — `docs/development/test-gates.md` genuinely wraps "an app / crate
 //! cannot implement that trait" mid-phrase — and its own behaviour is pinned
 //! by [`the_scan_sees_through_comment_prefixes_and_line_wrapping`].
 
@@ -137,12 +137,12 @@ struct Limitation {
 /// An app crate cannot implement `NativeComponent` — the FFI wall.
 const FFI_WALL_MARKERS: &[&str] = &["app crate cannot", "cannot implement `nativecomponent`"];
 
-/// Nine surfaces state the FFI wall. `docs/DEVELOPMENT.md` is one of them
+/// Nine surfaces state the FFI wall. `docs/development/test-gates.md` is one of them
 /// because the `demo-components` feature only exists for this reason (the demo
 /// composite ships inside the plugin rather than in an example app).
 const FFI_WALL_SITES: &[&str] = &[
     "docs/native-widgets/layering-and-ffi.md",
-    "docs/DEVELOPMENT.md",
+    "docs/development/test-gates.md",
     "plugins/native-widgets/README.md",
     "plugins/native-widgets/src/api/mod.rs",
     "plugins/native-widgets/src/api/mount.rs",
@@ -397,7 +397,7 @@ fn no_unlisted_surface_states_a_limitation() {
 /// non-lowercase marker could never match its output at all.
 #[test]
 fn the_scan_sees_through_comment_prefixes_and_line_wrapping() {
-    // The real shape in `docs/DEVELOPMENT.md`: the canonical phrase is split
+    // The real shape in `docs/development/test-gates.md`: the canonical phrase is split
     // across a hard wrap, which a naive per-line `contains` would never see.
     let wrapped_markdown = "shipped inside the plugin rather than in an example because an app\n\
                             crate cannot implement that trait without raw deps.\n";
