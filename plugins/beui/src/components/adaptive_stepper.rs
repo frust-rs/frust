@@ -82,8 +82,8 @@ use frust::authoring::text::{FontWeight, TextStyle};
 use frust::authoring::{
     Action, Affine, BezPath, BoxConstraints, Brush, BuildCtx, ChangeFlags, Color, CursorIcon,
     ErasedArgCallback, EventCtx, EventResult, InputEvent, Key, KeyEvent, LayoutCtx, NamedKey,
-    PaintCtx, PaintScene, Point, PointerPhase, Rect, Role, SemanticsCtx, Size, View, Widget,
-    erase_callback_arg,
+    PaintCtx, PaintScene, Point, PointerPhase, Rect, Role, SemanticsAction, SemanticsCtx, Size,
+    View, Widget, erase_callback_arg,
 };
 use frust::{Curve, FrameTime, Theme};
 
@@ -514,6 +514,26 @@ impl AdaptiveStepperWidget {
         (next != self.value).then_some(next)
     }
 
+    /// Answer an accessibility Click on a button node: step that node's own
+    /// direction. No press animation or capture; an inactive end is published
+    /// disabled, so a Click never reaches it, but it is refused here as well.
+    fn semantics_action(&mut self, ctx: &mut EventCtx, routed: &SemanticsAction) -> EventResult {
+        let slot = ctx.semantics_slot();
+        let Some(&(_, side, _)) = BUTTON_SLOTS.iter().find(|(s, _, _)| Some(*s) == slot) else {
+            return EventResult::Ignored;
+        };
+        if routed.action != Action::Click || !self.active(side) {
+            return EventResult::Ignored;
+        }
+        let direction = if side == Side::Increment { 1 } else { -1 };
+        if self.request(ctx, direction) {
+            ctx.request_redraw();
+            EventResult::Handled
+        } else {
+            EventResult::Ignored
+        }
+    }
+
     /// Ask for a step in `direction`, reporting the requested value.
     fn request(&mut self, ctx: &mut EventCtx, direction: i32) -> bool {
         let Some(next) = self.stepped(direction) else {
@@ -894,6 +914,7 @@ impl Widget for AdaptiveStepperWidget {
                     }
                 }
             }
+            InputEvent::Semantics(routed) => self.semantics_action(ctx, routed),
             _ => EventResult::Ignored,
         }
     }
@@ -912,10 +933,7 @@ impl Widget for AdaptiveStepperWidget {
                 }
             },
             |ctx| {
-                for (side, label) in [
-                    (Side::Decrement, "Decrease value"),
-                    (Side::Increment, "Increase value"),
-                ] {
+                for (_, side, label) in BUTTON_SLOTS {
                     ctx.push_node(Role::Button, |node| {
                         node.set_label(label);
                         if self.active(side) {
@@ -931,6 +949,12 @@ impl Widget for AdaptiveStepperWidget {
         );
     }
 }
+
+/// Semantics slot of each button node, in push order: the container is slot 0.
+const BUTTON_SLOTS: [(u16, Side, &str); 2] = [
+    (1, Side::Decrement, "Decrease value"),
+    (2, Side::Increment, "Increase value"),
+];
 
 /// The step a key asks for, if it asks for one — the port's own keyboard arm
 /// (see the [module docs](self)' addition note).
@@ -963,8 +987,10 @@ fn draw_sign(scene: &mut dyn PaintScene, centre: Point, cross: bool, color: Colo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use frust::authoring::NodeId;
     use frust::authoring::text::TextContext;
     use frust::authoring::{Modifiers, PointerButton, PointerEvent};
+    use frust_core::RenderRoot;
     use std::any::Any;
 
     #[derive(Default)]
@@ -1440,6 +1466,71 @@ mod tests {
         assert!(w.roll.is_none(), "no roll to play");
         assert_eq!(w.value_rect().width(), VALUE_WIDTH_WIDE);
         assert_eq!(w.button_rect(Side::Decrement).x0, DECREMENT_X_HIDDEN);
+    }
+
+    // ---- Accessibility Click ------------------------------------------------
+
+    type Root = RenderRoot<App, AdaptiveStepperView<App>>;
+
+    fn mount(value: f64) -> (Root, App) {
+        let mut root: Root = RenderRoot::new();
+        let mut state = App::default();
+        root.rebuild(&mut |_: &mut App| view(value), &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(400.0, 400.0), &mut tcx as &mut dyn Any);
+        (root, state)
+    }
+
+    /// The Decrement and Increment button nodes, in push order.
+    fn buttons(root: &mut Root) -> Vec<(NodeId, frust::authoring::Node)> {
+        root.semantics()
+            .nodes
+            .into_iter()
+            .filter(|(_, n)| n.role() == Role::Button)
+            .collect()
+    }
+
+    #[test]
+    fn an_accessibility_click_on_increase_steps_up_once() {
+        let (mut root, mut state) = mount(3.0);
+        let nodes = buttons(&mut root);
+        root.perform_accessibility_action(&mut state, nodes[1].0, Action::Click);
+        assert_eq!(state.requested, vec![4.0]);
+    }
+
+    #[test]
+    fn an_accessibility_click_on_decrease_steps_down_once() {
+        let (mut root, mut state) = mount(3.0);
+        let nodes = buttons(&mut root);
+        root.perform_accessibility_action(&mut state, nodes[0].0, Action::Click);
+        assert_eq!(state.requested, vec![2.0]);
+    }
+
+    #[test]
+    fn a_click_on_an_inactive_end_is_refused() {
+        let (mut root, mut state) = mount(0.0);
+        let nodes = buttons(&mut root);
+        assert!(nodes[0].1.is_disabled());
+        root.perform_accessibility_action(&mut state, nodes[0].0, Action::Click);
+        assert!(state.requested.is_empty());
+
+        let (mut root, mut state) = mount(10.0);
+        let nodes = buttons(&mut root);
+        assert!(nodes[1].1.is_disabled());
+        root.perform_accessibility_action(&mut state, nodes[1].0, Action::Click);
+        assert!(state.requested.is_empty());
+    }
+
+    #[test]
+    fn the_button_slots_follow_the_push_order() {
+        let (mut root, _) = mount(3.0);
+        let nodes = buttons(&mut root);
+        assert_eq!(nodes.len(), BUTTON_SLOTS.len());
+        for ((_, side, label), (_, node)) in BUTTON_SLOTS.iter().zip(&nodes) {
+            assert_eq!(node.label(), Some(*label));
+            assert!(node.supports_action(Action::Click), "{side:?}");
+        }
+        assert_eq!(BUTTON_SLOTS.map(|(slot, _, _)| slot), [1, 2]);
     }
 
     // ---- Typeface: the value's family follows the live theme ---------------
