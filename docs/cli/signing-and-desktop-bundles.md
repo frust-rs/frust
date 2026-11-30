@@ -1,0 +1,77 @@
+# Release Signing, Desktop Bundles and Installers
+
+Android release-signing resolution and its backstop, plus desktop bundle assembly, plugin
+contributions and installers.
+
+Owning crates: `frust-drive`, `frust-cli`
+
+Read when: changing `frust build --release` signing, `build macos|windows|linux`, `--installer`, or
+a desktop-lane plugin contribution.
+
+## Module Structure
+
+| Module | Responsibility |
+|--------|-----------------|
+| `frust-drive::desktop_build` | macOS/Windows/Linux bundle assembly (`DesktopBundleTarget`, host-locked) via `cargo build` + `ProcessRunner`, and its `installer` submodule (`cargo-packager` shell-out for `.dmg`/NSIS/WiX/`.deb`/`.AppImage`; `.rpm` is a typed refusal, not a supported format) |
+| `frust-drive::desktop_build::contributions` | Merges installed plugins' desktop-lane `Contribution`s into the just-assembled bundle (`Info.plist`, `<identifier>.desktop`, a generated entitlements file), between assembly and codesign — see Data Flow below |
+
+## Data Flow
+
+- `build macos|windows|linux`: `BuildTarget::{Macos, Windows, Linux}` each carry a shared
+  `BuildArgs` plus an `--installer` flag (release-default; no `--no-codesign` — signing is `[macos]
+  signing-identity`-driven). The handler calls `frust_drive::desktop_build::build` directly; the
+  host-lock refusal (`DesktopBuildError::HostMismatch`) happens inside that call, before
+  `frust.toml` is even read, so no separate CLI-side gate exists. Between assembly and codesign,
+  `desktop_build::contributions` merges every installed plugin's desktop-lane `Contribution`
+  (`MacosPlistEntry`/`MacosEntitlement` on macOS, `LinuxDesktopEntry` on Linux; no Windows variant
+  exists in v1) into the bundle's `Info.plist`/`<identifier>.desktop`, and a generated
+  `build/desktop/macos/<binary>.entitlements` file when an entitlement is contributed on
+  a **signed** build — an unsigned build skips entitlements entirely with a
+  `BundleNote::EntitlementsSkippedUnsigned`, since an entitlement without a signature does nothing.
+  A key already present in the target file always wins (`BundleNote::PluginEntryPresent`); a
+  contribution that cannot be inserted is a hard `DesktopBuildError::ContributionUnappliable` rather
+  than a silent skip, since the failure mode otherwise is the OS killing the app at runtime in front
+  of a user instead of the developer at build time. Detection
+  (`frust_drive::plugin::desktop_contributions`) scans only a plugin's **base** contributions — one
+  behind an opt-in `FeatureSpec` is invisible to it in v1, since `add_plugin`'s feature selection is
+  never persisted (see [LIMITATIONS.md](../LIMITATIONS.md)). `--installer` then calls
+  `build_installer` once per `InstallerFormat::for_target` — which scrubs the packaging child's
+  Apple credential env vars by default and passes them through only for `[macos] notarize = true`
+  (see [LIMITATIONS.md](../LIMITATIONS.md)) — rendering each `BundleNote`/`InstallerReport` line the
+  same way `build_android`/`build_ios` render their own artifacts.
+
+- `build --release` (Android): `android_build::signing` resolves the four release-signing values
+  (`storeFile`/`storePassword`/`keyAlias`/`keyPassword`) **once**, from the properties file named by
+  `frust.toml`'s `[signing]` section (default `android/key.properties`, optionally key-prefixed)
+  with `[signing.env]`-named env-var fallbacks (blank counts as absent; the four `ANDROID_*` names
+  apply when `[signing.env]` is absent), confirming the resolved `storeFile` lands on a real file.
+  It does not parse `build.gradle.kts` — instead the pipeline hands Gradle exactly what it resolved:
+  `write_resolved` serialises the same material to `android/.frust-signing.properties` (unprefixed
+  keys, absolute `storeFile`, owner-only), and the generated Gradle template reads that
+  file *first*. Gate and artifact see the identical values by construction, not by a predicate that
+  can drift. The file exists only for the Gradle invocation — a `Drop` guard removes it on return,
+  and `frust-drive::interrupt` (the process's single SIGINT/SIGTERM/SIGHUP + panic-hook owner)
+  scrubs it on a signal or an abort-panic release build too, so the plaintext passwords never
+  outlive the build that needed them. **Backstop:** the by-construction guarantee has one
+  precondition nothing can check up front — that the project's `build.gradle.kts` actually contains
+  the generated-file read. A project whose template predates it (there is no `frust upgrade`) falls
+  through to Gradle's debug signing config and exits 0. Both release pipelines
+  (`android_build::build_with_env` and `android_run::prepare_session`, so `frust run --release`
+  refuses before install) grep the captured Gradle output of a *successful* build for the template's
+  fallback marker (`FRUST-SIGNING-FALLBACK`, or the legacy prose `release build is debug-signed`
+  that every template Frust has shipped carries, so the installed base is covered too) and hard-fail
+  — no `build.gradle.kts` parsing, keyed only on what Gradle actually reported it did. Renaming the
+  template's warning without moving the matcher breaks this contract. `[signing] external = true`
+  waives both the gate and the backstop for signing Frust cannot inspect (CI, a Gradle signing
+  plugin) and warns on every release build instead of promising a signature it can't verify.
+  `key.properties` + the four `ANDROID_*` variables remain as a fallback for a hand-run `./gradlew`
+  (e.g. from Android Studio) — that path carries no Frust promise.
+
+## Key Types
+
+| Type | Purpose |
+|------|---------|
+| `DesktopContribution` / `desktop_contributions` | `frust-drive::plugin`'s desktop-lane detection seam: the installed-plugin, base-contributions-only row list `desktop_build::contributions` merges at build time |
+| `DesktopBundleTarget` / `BundleReport` / `BundleNote` / `DesktopBuildError` | The desktop bundle-assembly contract: host-locked target enum, the report of what was written plus non-fatal typed notes (icon/signing/generated-file/plugin-contribution observations), and the typed failure enum (host mismatch, manifest, compile, codesign, plugin-contribution collection/application). `BundleReport::entitlements: Option<PathBuf>` is the exact file this build's `codesign` step signed with (`None` on an unsigned or entitlement-free build); `build_installer` threads it into the `.dmg` packager's own signing config verbatim, falling back to a filesystem probe only when `None` |
+| `InstallerFormat` / `InstallerReport` / `InstallerError` / `InstallerNote` | `desktop_build::installer`'s format enum (`Dmg`/`NsisExe`/`WixMsi`/`Deb`/`AppImage`), its per-run artifact report (carrying `InstallerNote`s — e.g. non-Apple `[macos] signing-identity` suppressed for the packager's own `.dmg` signing pass), and its typed failures (tool missing/version mismatch, format-target mismatch, `.rpm` refusal, packager failure) |
+| `ResolvedSigning` / `GeneratedProperties` | The signing gate's one resolved-material value, and the owner-only generated-properties guard that writes/deletes it around a Gradle invocation |

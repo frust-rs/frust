@@ -1,0 +1,349 @@
+# Limitations: Text input and keyboard
+
+IME, keyboard avoidance, text fields, selection toolbar, shortcuts and text scale.
+
+### `ime-ios-content-type-unverified` — on iOS, a Return-key focus move and the Mode B sibling case of the IME path are not device-verified
+
+**Observed**: `FrustViewController.swift`'s IME reconcile path is Swift-only,
+so no workspace gate compiles or runs it: the content-type traits for a
+`"password"` field, the mirror re-seed across a focus move, the per-frame
+`syncImeFocus()` call from `renderFrame`, and the bounded
+`becomeFirstResponder()` retry (`imeFocusSatisfied`). A device run covers
+most of it (2026-11-28, iPhone 13 mini, iOS 27.2, the playground Forms page
+built from `7b299d189`, XCUITest-driven, a third-party keyboard active):
+
+- Moving focus from a normal field to the password field with the keyboard up
+  swaps in the system keyboard. Its prediction bar holds only the Passwords
+  key, Dictate is disabled, the field holds exactly the three characters
+  typed (as bullets), and they appear nowhere else in the accessibility
+  snapshot.
+- Text typed in one normal field does not carry into the next: one character
+  typed in the second field leaves it holding only that character.
+- A focus request made from a button handler (`FocusHandle::request`) raises
+  the keyboard, scrolls the field into view, and typing reaches it.
+- A keyboard dismissed by a downward drag stays down. A tap on the field
+  brings it back, also after a tap on plain text in between.
+- A tap inside the focused field followed by a drag dismissal leaves the
+  keyboard down.
+
+Not run: a focus move made by the keyboard's Return or Next key with no touch
+on the surface (the page's fields have no focus wiring; Return on a
+single-line field submits and focus stays), and a Mode B sibling native
+control holding first responder. The per-frame reconcile costs one
+`frust_ime_state_json` FFI call and one JSON parse per display-link tick; that
+cost is not measured.
+
+**Residual limitation, accepted**: nothing on the Swift side can observe why
+first responder was resigned, so the retry is bounded and a touch on the frust
+surface re-arms it while the surface is not first responder. When a Mode B
+sibling control holds first responder, a touch elsewhere on the frust surface
+therefore re-arms the retry and the reconciler tries to take focus back: Rust
+cannot learn that the sibling took it and still reports its own field as
+active. A touch inside the hosted slot never reaches `onTouch`
+(`FrustView.hitTest` returns `nil` there).
+
+**Applies to**: iOS only: the `FrustEmbedding` IME surface
+(`FrustViewController.swift`, `FrustView.swift`, `FrustTextInput.swift`).
+
+**Why accepted**: the verified runs cover the path apps use. The two open
+cases need a fixture with Return-to-next wiring and a hosted native control
+beside a field.
+
+**Trigger for removal**: both open cases run on a device.
+
+**Evidence**: the run above, recorded in `examples/playground/README.md`
+(*Forms* rows); two partial runs on the same phone, 2026-11-12, recorded in
+[SHELLS_DEVELOPMENT.md](../SHELLS_DEVELOPMENT.md) under the safe-area / keyboard / back gate.
+
+### `keyboard-avoidance-opt-in-vertical-scrollview-only` — keeping a focused field above the soft keyboard is opt-in and covers a vertical `ScrollView` only
+
+**Observed**: a text field at the bottom of a scrolling page can stay under
+the soft keyboard. The mechanism is in: a `safe_area(..).keyboard(true)`
+holds the subtree's bottom edge at the top of the keyboard, and a vertical
+`ScrollView` containing the focused field scrolls its caret into view
+(`reveal_focused_caret`, on by default). On Android it is verified on a
+device (2026-11-12, Android 16 on a Pixel 4a: the bottom field of a
+scrolling page stays above the keyboard) and on iOS (2026-11-12, iOS 27.2
+on an iPhone 13 mini: the bottom field ends 89 pt above the keyboard).
+
+**Applies to**: Android and iOS. Not covered: a `ListView`, a
+`CustomScrollView`, horizontal scrolling, and an app that does not opt in
+with `keyboard(true)` (without it the keyboard overlaps the page and the
+reveal has no shrunken viewport to react to).
+
+**Why not closed**: it is opt-in and covers one container. A field in an uncovered container needs the app to scroll it
+explicitly (a `ScrollController`).
+
+Drag-to-dismiss of the keyboard (`dismiss_keyboard_on_drag`) is likewise
+opt-in on a vertical `ScrollView` and not offered by `ListView` /
+`CustomScrollView`.
+
+**Evidence**: the 2026-11-12 device runs above, recorded in
+`docs/SHELLS_DEVELOPMENT.md`; the `Caret reveal` module
+docs in `scroll.rs` and the `Keyboard edge` docs in `safe_area.rs`.
+
+### `focus-ime-edge-paced-deferral` — a focus/IME edge on a paced-only tick waits for the loop's next frame
+
+**Observed**: `FrameInputs::focus_or_ime_changed` is deliberately **not** an
+`is_paced_only_frame` disqualifier (every other wake input is). So when a
+focus/IME edge — focus gained or lost, an IME surface published or released —
+lands on a tick whose *only* other dirtiness is a paced
+`TickClass::CosmeticLoop` frame request, the edge is absorbed into the pacing
+decision instead of forcing the frame immediately: the repaint it would have
+caused rides along with the loop's next paced frame. The deferral is bounded by
+one `MotionScheme::cosmetic_loop_rate` interval — 33 ms at the 30 Hz framework
+default, and at most **100 ms** at `CosmeticLoopRate::FLOOR_HZ` (10 Hz), the
+lowest rate a theme can express (the constructor clamps up to the floor, so no
+slower value is representable). Per-request paced intervals — slower cadences
+named by `PaintCtx::request_frame_paced_at(Duration)` (e.g. a 500 ms caret
+blink) — never widen this bound: `FrameGate::decide_paced` deliberately tightens
+any tick carrying `focus_or_ime_changed` back to the theme's own cap, ignoring
+longer per-request intervals, so a focus/IME transition never waits for a slow
+loop's cadence.
+
+**Applies to**: Android and iOS — the two shells that feed `FrameInputs` into
+`FrameGate::decide_paced`. Desktop is unaffected: it runs no skip gate and its
+own paced wake (`app_handler`'s `next_paced_wake`) never consults a focus/IME
+input. Within those two shells it needs a paced decorative loop to be running
+with nothing else dirty at the instant of the edge; any concurrent
+input/signal/change-flag/transition dirtiness disqualifies pacing and the frame
+runs immediately.
+
+**Why accepted**: the alternative is what this replaced. `focus_or_ime_changed`
+was a *level* input (`is_focus_active || ime_state().is_some()`) and a pacing
+disqualifier, which meant any screen merely *holding* focus rendered every
+vsync for the whole session — measured at 62-120 fps on a static screen whose
+only live input was focus (Xiaomi 12) — and made caret pacing structurally
+unreachable, since a blinking caret in a focused field is precisely the
+cosmetic loop the gate exists to throttle. What is deferred is only a
+*cosmetic* repaint: the platform's own IME reconcile polls the published Rust
+state on its own cadence (Kotlin `doFrame` / Swift `renderFrame`), independent
+of whether Rust produced a frame, and every IME event the platform delivers
+also trips `events_since_last_frame`, which **is** a disqualifier — so the
+keyboard's view of the session is never the thing being delayed.
+
+**Evidence**: the contracts and device measurement recorded on
+`FrameInputs::focus_or_ime_changed` / `FrameInputs::is_paced_only_frame`
+(`crates/frust-shell-common/src/frame_gate.rs`, Xiaomi 12); the 100 ms bound
+from `CosmeticLoopRate::FLOOR_HZ` (`crates/frust-theme/src/motion.rs`).
+
+### `selection-toolbar-no-handles-magnifier-v1` — the framework selection route has no magnifier, and a text field has no drag handles
+
+**Observed**: under `SelectionToolbarPolicy::Framework` a `TextInput`'s selection affordance is the
+floated toolbar and nothing else. There are no draggable handles at the selection's ends, so the
+only pointer route that adjusts a selection is a drag still belonging to the press that made it
+(by word after a long-press, by cluster otherwise) — once the finger is up, a selection can be
+re-made but not adjusted, since the next primary `Down` puts the bar away and starts over. A
+hardware keyboard's Shift+arrows still extend one (on Android they reach the field as key events; no device has run that). A selectable `rich_text` block does draw a
+handle at each end of its selection on touch (an Android-shaped stem and knob, dragged by grapheme),
+so a block's selection can be adjusted after the finger lifts. Neither widget has a magnifier loupe
+over the caret or the grab point, so on a touch device the finger covers exactly what it is
+positioning. The loupe exists nowhere in the widget tier: this is absence, not degradation.
+
+**Applies to**: every platform on the framework route — Android, desktop and web. iOS is
+unaffected for `TextInput`: it selects `SelectionToolbarPolicy::Native` and gets UIKit's own handles
+and loupe. A selectable `rich_text` block draws its own handles under either policy and has no
+native counterpart, so it has no loupe on iOS either.
+
+**Why accepted**: a loupe is a rendered, hit-tested, platform-flavoured surface in its own right,
+and the bar is what makes the clipboard verbs reachable at all — the distance between "no way to
+copy" and "copy works, adjusting a selection does not" is the one worth closing first. A design
+system that wants handles for a field or a loupe is not blocked: the builder seam replaces the
+whole floated view.
+
+**Evidence**: `crates/frust-widgets/src/selection_toolbar.rs` (the entire baseline view — a pill of
+verb buttons and nothing else); `crates/frust-widgets/src/textinput.rs`'s "Selection gestures and
+the toolbar" section, which enumerates the four gestures that reach a selection, none of them a
+handle drag; `crates/frust-widgets/src/text_selection.rs` ("Handles") and the "Selection" section
+of `crates/frust-widgets/src/rich_text.rs` for the block's handles.
+
+**Trigger for removal**: a loupe in the widget tier, which needs a magnifier able to sample the
+painted scene, and handles on `TextInput`, which need a second floated-surface owner per field.
+
+### `selection-toolbar-labels-english-v1` — the baseline toolbar's four labels are English, always
+
+**Observed**: the framework-drawn toolbar reads its labels from one fixed table — "Cut", "Copy",
+"Paste", "Select all" — and never localises them. A Japanese or Arabic app on the framework route
+gets English verbs, in English order: the pill lays its items out left to right with no RTL
+mirroring. The same four strings are what the field publishes as the labels of its accesskit
+custom actions, so a screen reader reads them out in English too.
+
+**Applies to**: every platform on the framework route (Android, desktop, web) whose app or design
+system has not installed a toolbar builder of its own. iOS is unaffected — UIKit localises its own
+edit menu.
+
+**Why accepted**: localisation is deferred to the builder seam by design rather than missing — a
+design system or an app installs a translated view through
+`frust_core::set_selection_toolbar_builder`, and replacing this baseline that way is the documented
+path. Baking a string table into `frust-widgets` would put a translation surface in the one crate
+with no locale to resolve it against: `frust-i18n` is a plugin, and the widget tier does not depend
+on it.
+
+**Evidence**: `crates/frust-widgets/src/selection_toolbar.rs`'s "Labels" section and its `LABELS`
+table ("This baseline never localises its own four labels");
+`crates/frust-widgets/src/textinput.rs`'s custom-action labels beside `A11Y_CUT_ID`.
+
+**Trigger for removal**: a locale seam the widget tier can read, or a localised builder shipped by
+each design system — which closes it for that catalog's apps only, not for the baseline.
+
+### `text-input-read-only-not-copyable` — a read-only field cannot be selected from or copied
+
+**Observed**: `TextInputView::read_only(true)` makes a field non-interactive through the same focus
+gate `enabled(false)` uses — it never takes focus — and a field that never holds focus never
+receives a selection gesture, an `EditCommand` or a toolbar. So a read-only field's text cannot be
+selected, copied, or read out verb-by-verb by an assistive client, even though it is live,
+undimmed and visually ordinary. Material 3 and Apple's HIG both keep a read-only field focusable
+and copyable; this widget deliberately does not, and says so in place.
+
+**Applies to**: every `frust::TextInputView` with `read_only(true)` on every platform, and every
+design-system field wrapping one (`frust_material::text_field` and the shadcn/beUI equivalents
+inherit it). A `enabled(false)` field is not covered: it is meant to be inert.
+
+**Why accepted**: read-only reuses the focus gate rather than growing a parallel one, which is what
+keeps "interactive?" and "dimmed?" independent and makes a field turned read-only while focused
+release exactly like one turned disabled. A copyable read-only field needs a third state —
+focusable and selectable, but refusing every mutation — threaded through that same gate and through
+every handler that reads it, which is a design rather than a flag.
+
+**Evidence**: `crates/frust-widgets/src/textinput.rs`'s "Read-only mode" section and
+`TextInputWidget::interactive` (`enabled && !read_only`), plus that module's clipboard-verb section
+("a read-only field cannot be copied from — Material 3 and the HIG would keep it focusable, and
+this widget deliberately does not").
+
+**Trigger for removal**: a focusable-but-immutable mode on the field, gating mutation instead of
+focus.
+
+### `textinput-no-text-decoration` — a text field draws no underline or line-through
+
+**Observed**: `TextStyle.decoration` (underline, line-through) is painted only by `TextView`. A
+`TextInputView` accepts a decorated style for its content and its placeholder, but its paint path
+never asks the layout for decoration rectangles, so no line is drawn under or through the text.
+
+**Applies to**: every `frust::TextInputView` and every design-system field wrapping one, on every
+platform.
+
+**Workaround**: draw the line with a separate `TextView` over a read-only presentation, or leave the
+field undecorated.
+
+**Why accepted**: a decoration line crosses the caret, the selection highlight and the composing
+underline, and which layer wins at each crossing is an open design question rather than a missing
+call.
+
+**Evidence**: `crates/frust-widgets/src/text.rs` (`TextWidget` paints `TextLayout::decoration_rects`)
+against `crates/frust-widgets/src/textinput.rs`, which has no decoration paint.
+
+**Trigger for removal**: the field paints `TextLayout::decoration_rects` for its content and
+placeholder, with the caret and selection interplay settled.
+
+### `selection-verbs-advertised-not-invocable` — the field publishes Copy/Cut/Paste/Select all to a screen reader, and none of them can be invoked
+
+**Observed**: the floated toolbar is a pointer affordance and the portal publishes no semantics for
+the pod it floats, so the baseline `TextInput` publishes the four clipboard verbs on its **own**
+accessibility node instead, as accesskit custom actions — accesskit models none of the four
+natively, so each is a stable id plus a label the client reads out. Only enabled verbs are offered
+and the offer never depends on the bar being up, so the advertisement itself is correct. **It
+cannot be acted on.** A platform adapter reports an invoked custom action as an
+`accesskit::ActionRequest` carrying `Action::CustomAction` plus the id in its `data`; the shells
+forward that data and `RenderRoot::perform_accessibility_action_with_data` routes the action to the
+field as an `InputEvent::Semantics`, but the field does not handle that event, so nothing answers
+it. A screen-reader user therefore sees four verbs on the field and gets silence from all four — by
+the field's own rule, an action offered and then refused is worse than one never offered.
+
+A selectable `rich_text` block has the same gap: it publishes Copy (while a selection exists) and
+Select all (while it is not wholly selected) on its paragraph node under the same ids, and does not
+handle the routed event either.
+
+**Applies to**: every platform with an accessibility adapter, for `TextInput` and
+`RichTextView::selectable`. Each widget already has a route from every verb into its command
+handler once it arrives as an `InputEvent::EditCommand`, which is what a shell dispatches for a
+platform edit menu.
+
+**Why accepted**: the framework half is in place; what remains is each widget answering the routed
+custom action by mapping its id onto that command route, Paste through the host clipboard read a
+shell performs (`EventCtx::request_paste`) since a widget cannot read the clipboard itself. That
+widget change has not been made.
+
+**Evidence**: `crates/frust-widgets/src/textinput.rs`'s "The clipboard verbs and assistive
+technology" section ("What is still missing is the field's answer") and its `A11Y_CUT_ID`
+neighbours' `set_custom_actions` publication; `crates/frust-core/src/app/semantics.rs`'s
+`RenderRoot::perform_accessibility_action_with_data` (the routed arm);
+`crates/frust-widgets/src/rich_text.rs`'s "Selection" section (the block's custom actions) and
+`crates/frust-widgets/src/text_selection.rs`'s shared id space.
+
+**Trigger for removal**: both widgets answer the routed custom action, proven by one invoked from a
+real screen reader landing as an `EditCommand` in the focused field or selectable block.
+
+### `shortcuts-v1-scope` — `Mod` is fixed at compile time
+
+**Observed**: `Mod` resolves at compile time — Command on macOS/iOS, Ctrl everywhere else, `wasm32`
+included — so a web build running in a browser on a Mac binds and labels Ctrl (`Ctrl+K`, not `⌘K`).
+
+**Applies to**: web builds running on macOS that bind chords through `shortcuts(..)` or
+`PaintCtx::register_shortcut`.
+
+**Why accepted**: a runtime platform probe on web is a separate seam no caller has needed yet.
+
+**Trigger for removal**: a runtime `Mod` resolution on web.
+
+**Evidence**: `crates/frust-core/src/shortcuts.rs` (`Chord::parse`, `Chord::display`).
+
+### `baseline-controls-no-focus-visual` — baseline controls paint no keyboard-focus cue
+
+**Observed**: the baseline `Button`, `Checkbox`, `Radio` and `Slider` are Tab stops and answer the
+keyboard while focused, but none paints a ring or any other keyboard-focus cue, so tabbing across a
+row of them shows nothing moving (a focused `TextInput`'s own border is the only visible stop); each does publish its focused semantics node to assistive technology, so only the visual cue is missing).
+
+**Applies to**: `frust_widgets`' baseline `Button`, `Checkbox`, `Radio` and `Slider`; design-system
+controls paint their own (`frust_shadcn::button` reads `PaintCtx::is_focused_for_ring`).
+
+**Why accepted**: the baseline set carries no design language to draw a ring in;
+`PaintCtx::is_focused_for_ring` is the hook a catalog reads today.
+
+**Trigger for removal**: a baseline keyboard-focus visual read through `is_focused_for_ring`.
+
+**Evidence**: `crates/frust-widgets/src/{button,checkbox,radio,slider}.rs` (no `is_focused_for_ring`
+read in `paint`); the Shortcuts gate row in `examples/playground/README.md` ("the baseline controls
+paint no keyboard-focus ring"); a macOS gate with synthetic input (macOS 27.2.1): on the playground
+Shortcuts page `frust::set_focus_ring_policy` cycles every policy and no control draws a ring in any.
+
+### `text-scale-partial-coverage` — the OS text scale reaches only theme-driven, default-sized text
+
+**Observed**: explicit pixel sizes and catalog constants outside `TypeScale` do not scale: the shadcn label and most shadcn text, Material `list_item` overline and supporting lines, and app bar titles. Material time-picker input labels overlap their digits at 2.0. Desktop and web have no OS source (the scale stays 1.0). iOS native-widgets controls keep Dynamic Type off. Editing one role on a theme read from context makes that whole scaled scale the new authored scale. The 1.5x display-role cap is unit-tested only. A theme push alone does not rebuild the component that calls `provide_localized_strings`; build-time readers below it update on the next rebuild (shells rebuild from the root on Run frames).
+
+**Applies to**: apps on Android and iOS that set a large system font size; apps that edit a theme read from context.
+
+**Workaround**: size text from the theme's `TypeScale` roles instead of pixel constants; edit the type scale on the app's own authored theme (`Theme::authored_type_scale`), not on one read from context.
+
+**Why accepted**: scaling explicit sizes would break layouts that chose them on purpose, and each catalog's constants are its own design decision; the roles that matter most (body, label, title, display, headline) scale and clamp.
+
+**Trigger for removal**: a catalog moving its remaining constants onto `TypeScale` roles, or a desktop OS text-scale source.
+
+**Evidence**: (2026-11-07) `frust-theme` text-scale tests (`crates/frust-theme/src/typography.rs`); device checks on a Xiaomi 12 and an iPhone 13 mini.
+
+### `text-input-placeholder-clipped-not-ellipsized` — a single-line placeholder wider than the field is cut, not ellipsized
+
+**Observed**: a single-line `text_input` clips its placeholder to the inner box; a placeholder longer than the box is cut at the edge with no ellipsis, and is never scrolled.
+
+**Applies to**: single-line fields with a long placeholder in a narrow box.
+
+**Workaround**: shorten the placeholder or widen the field.
+
+**Why accepted**: the placeholder is clipped to the inner box and never scrolled; no overflow policy is applied to it.
+
+**Trigger for removal**: the placeholder gains an ellipsis or scroll policy.
+
+**Evidence**: `crates/frust-widgets/src/textinput.rs` (module docs, Clipping and scrolling).
+
+### `focus-handle-request-pending-after-unbind` — a focus request whose field the same rebuild unbinds stays pending
+
+**Observed**: a `FocusHandle` request whose field is unbound by the rebuild that follows (the field left the tree or stopped binding the handle) is not dropped: it stays pending until a field binds the handle again, then focuses it. A handle that stops being bound while its widget stays mounted gets no `on_focus_change` notice either.
+
+**Applies to**: apps that keep a `FocusHandle` across fields that come and go, or hand one handle to a field conditionally.
+
+**Workaround**: call `release()` on a handle that is no longer wanted, and bind a handle on every paint of the field it addresses.
+
+**Why accepted**: a request made before the field mounts is a supported use, so a request with no bound field is kept rather than dropped.
+
+**Trigger for removal**: a request carries a lifetime, or a handle is tied to its root.
+
+**Evidence**: `crates/frust-core/src/focus_handle.rs` (module and type docs).

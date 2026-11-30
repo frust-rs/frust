@@ -1,0 +1,41 @@
+# Reactive Runtime, Tasks and Per-Thread State
+
+The process-wide reactive substrate, tracked scopes, host-signal sources and the per-thread state
+rule.
+
+Owning crates: `frust-reactive`, `frust-core`
+
+Read when: changing `ReactiveRuntime`, `TrackedScope`, `FrameWaker`, `use_task`, or adding
+per-thread state.
+
+## Module Structure
+
+| Module | Responsibility |
+|--------|-----------------|
+| `frust-reactive::runtime` | Process-wide `ReactiveRuntime`: background executor, root `Owner`, and the `FrameWaker` rebuild-wake bridge |
+| `frust-reactive::tracked` | `TrackedScope` — dependency tracking that wakes the shell when a tracked signal it read later changes |
+| `frust-reactive::repaint_scope` | `RepaintScope` — `TrackedScope`'s sibling subscriber whose change only runs a callback: it never marks signals dirty and never fires the `FrameWaker`, so it forces no rebuild |
+| `frust-reactive::task` / `time` / `deep_link` / `back` / `app_lifecycle` | `AsyncValue`/`use_task` heavy-work idiom, `time`: main-thread sleep / Timer; callbacks under the arming owner, plus process-wide deep-link, back-press and app-lifecycle sources (`app_lifecycle` is a Flutter-parity state machine, see App Lifecycle) — each delivered `DeepLink` carries a monotonic per-process `sequence`; consumers dedupe a delivery by comparing `sequence`, not the URL text |
+
+## Data Flow
+
+- Every per-thread mark, registry and id counter in this crate is a field of one private
+  `CoreLocals` struct behind a single `thread_local!` static (`thread_state.rs`; the reactive,
+  widgets, facade, shell-common and native-widgets crates each keep one such struct): on Android
+  each static takes one of the process's 128 pthread keys. Once a thread's teardown starts
+  destroying the struct no field is reachable (`with` panics, `try_with` returns `None`), so a
+  `Drop` path uses `try_with`. App and plugin code that needs per-thread state without a key
+  declares `frust::thread_slot!` statics of `frust::ThreadSlot<T>`.
+- A tracked signal write wakes the shell via the process-wide `FrameWaker`, triggering the next
+  rebuild.
+
+- `Component::init`/`teardown` creates/disposes a per-instance reactive `Owner` nested under its
+  parent's.
+
+## Key Types
+
+| Type | Purpose |
+|------|---------|
+| `ReactiveRuntime` / `TrackedScope` / `FrameWaker` | Process-wide reactive substrate and its rebuild-wake bridge |
+| `AsyncValue<T>` / `use_task` / `spawn_blocking` | Blessed heavy-work idiom over the reactive substrate |
+| `RwSignal` / `Memo` (re-exported) | Facade-flat reactive primitives app state is typed with |

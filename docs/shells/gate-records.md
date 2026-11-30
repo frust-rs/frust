@@ -1,0 +1,108 @@
+# Gate Records: Safe Area, Back, Hardware Keyboard, Pinch, Adjustable Controls
+
+Dated device-gate results for the mobile safe-area, keyboard and back checks, the hardware-keyboard
+and pinch runs, and the adjustable-controls screen-reader gate.
+
+Owning crates: `frust-shell-common`, `frust-shell-desktop`, `frust-shell-macos`,
+`frust-shell-windows`, `frust-shell-linux`, `frust-shell-android`, `frust-shell-ios`
+
+Read when: judging what a mobile device gate has already shown, or recording a new run of one of
+these gates.
+
+## Safe-area / keyboard / back manual test (Android + iOS)
+
+**Android: run 2026-11-12** on a Pixel 4a (Android 16), `adb`-driven with screenshots read by eye,
+against `examples/playground` built from `0f55c1af`, then its Forms page from `bc46fc9b` (keyboard
+state read from `dumpsys input_method`'s `mInputShown`). Pass: safe-area (portrait and both
+landscape rotations clear the status bar and cutout; the tab bar sits above the gesture bar), back
+(depth 3: the back key pops 3 → 2, the left-edge gesture 2 → 1, back at the root leaves to the
+launcher), density refresh (`wm density 330` rescales in the same process), bar region, and keyboard
+reopen (tap, back, tap again shows it; a caption tap does not raise it; also on a OnePlus 9,
+Android 15). Open defects: `adb shell input text` inserted nothing into a focused field (the
+hardware-key text fallback is built to commit it; not re-run), and the density change put the
+playground back on its first page. Not run: moving focus with Return or Next (the page cannot move
+focus from app code).
+
+**Android: re-run 2026-11-12 after the keyboard edge and the caret reveal** on the same Pixel 4a
+(Android 16), against `examples/playground` built from `ae10e573`, Forms page; all checks pass:
+field D sits above the keyboard with its caption and caret, the content moving up, typed text
+appears and dismissing keeps the scroll; with D focused a drag scrolls and keeps the keyboard (on
+that build later keys did not reach the field; on `82c88a60` they do, and a downward drag from a
+caption dismisses, an upward one does not); keyboard reopen and back (key 3 → 2, gesture 2 → 1)
+pass; field C with three characters typed reports three bullets, `password="true"` and the name
+"Field C", without the typed text.
+
+**iOS: run 2026-11-12, does not pass** on an iPhone 13 mini (iOS 27.2), XCUITest-driven with the
+hand-run legs noted, against `examples/playground` built from `355d6f1a` with Xcode 27.0 and a
+third-party keyboard. Safe-area passes (portrait and landscape-left clear the notch and home
+indicator, the layout switches to the side rail; landscape-right not tried). Keyboard is partial
+(focus raises it, dismissing restores the layout; **not checked:** content clearing the keyboard, no
+field near the bottom of a page). **Back fails:** Tabs page at depth 3, four synthetic edge drags
+and a hand-run edge swipe left the depth at 3; the root leg was not reached. Density refresh not run
+(no external display). Text input is partial: the Swift half builds, links and runs; typing reaches
+the field; autocorrect and dictation work (hand-run); a re-tap brings back a dismissed
+keyboard; **not run:** IME composition, a password-classified field, a direct field-to-field focus
+move. The back failure is not yet attributed: the Tabs navigators sit 16 pt in from the screen edge
+and the edge swipe arms only near the navigator's own left edge, so the fixture's geometry and a
+real defect are not told apart.
+
+**iOS: re-run 2026-11-12 on the Forms page, does not pass** on the same iPhone 13 mini (iOS 27.2),
+against `examples/playground` built from `f36a8cbd`, with the Apple keyboard; every leg
+XCUITest-driven, none by hand. **Fail:** keyboard over the bottom field: field D scrolled to the end
+and tapped, the keyboard shows and D ends 171 pt below the keyboard's top edge; the content moves 34
+pt down on focus, not up (seen twice from a clean launch). Keyboard reopen passes (a drag dismisses,
+a tap brings it back). Back passes: full-width navigator at depth 3, edge drags from x = 3 and x = 1
+pop to depth 1; on the Tabs page (navigators inset 16 pt) drags starting at x = 18 and x = 24 pop
+one level when they start within the navigator's height, starts at x = 14, 40 or 3 do not. Text
+input is partial: typed in A, tapped B, typed one character, B holds only that and A keeps its text;
+field C draws dots, Dictate is disabled, the keyboard is left out of screenshots; the suggestion bar
+was not seen; **not run:** IME composition, Return or Next between fields. The earlier back failure
+is explained for the synthetic drags: they started below the Tabs navigator, whose hit area ends at
+the bottom of its short content. The hand-run failure of that pass has not been repeated or
+explained; a hand swipe low on that page would fail the same way.
+
+**iOS: re-run 2026-11-12 after the keyboard edge, the caret reveal and the accessibility fix** on
+the same iPhone 13 mini (iOS 27.2), against `examples/playground` built from `26a3dfb7`, Forms page,
+XCUITest-driven; nothing by hand. Pass: field D ends 89 pt above the keyboard (tab bar directly
+above it, content up 245 pt) and typed text appears; field C with `pw1` typed exposes no value
+anywhere, shows three bullets, disables Dictate and is left out of screenshots; a caption tap
+dismisses; back pops 3 → 2 → 1 by edge drags; two-field input lands in B only (**not verified:**
+autocorrect, composition). **Scroll while typing failed on this build, passes on `1799e148`:** keys
+typed after a drag did not reach the field and it drew the unfocused border; on `1799e148` an upward
+drag from a filler row keeps the keyboard and the next character appends (`abcx`), and a downward
+drag from a filler row or the focused field dismisses. Outside the checks: a scroll drag that begins
+on an unfocused text field focuses it, the keyboard opens, and the field can end below the shrunken
+page body until a key is typed.
+
+## Hardware keyboard manual test (Android and iOS)
+
+**Run state:** Android RUN 2026-11-30 with a physical Bluetooth keyboard (Xiaomi 12, Android 17,
+Gboard; result and what was not covered in the playground README's row). **NOT RUN** on an iPad with
+a hardware keyboard and an iPhone with a Bluetooth keyboard: host-side evidence only there, the
+shell's source-scan contract tests, the iOS device and simulator checks, and an Xcode 27.2 (iOS
+SDK 27) build of the playground for a device and a simulator with no Swift or header warnings
+(nothing installed or run).
+
+## Pinch / pan-zoom manual test (Android + iOS + desktop)
+
+**iOS: passed 2026-10-02** on an iPhone SE (iOS 26.7, human-run, all legs) and the iOS Simulator
+(iOS 26.2, single-contact legs only; pinch not run), against `8a263d79` built with Xcode 27.0 —
+per-leg results in `examples/playground/README.md`'s gate checklist. The iPhone SE re-ran the pinch
+legs at `f47a9828` (after the multi-contact scroll veto) and passed: a pinch that starts on a node
+keeps the gesture through vertical travel, and a one-finger drag still scrolls the page. **Android:
+passed 2026-10-02** on a Pixel 5 (Android 14; human-run pinch legs, `adb`-driven single-contact
+legs; Xiaomi 12 not run) — same checklist. **Desktop: not run yet.**
+
+## Adjustable controls screen-reader gate (macOS + Android + iOS)
+
+On `examples/playground`'s A11y page, *Adjustable controls* section (fixtures, captions and gate
+rows in its README). macOS ran on macOS 27.2.1 (Apple M4) with VoiceOver driven by synthetic
+Control+Option keys and speech read from its caption panel (nobody listened to the audio); some
+steps went through the accessibility API directly.
+
+| Platform | Result |
+|---|---|
+| macOS stepping | PASS after a fix: each number-valued slider steps one unit per VoiceOver command both ways, quick and held repeats all counting, and the Material time-picker hours dial steps while its dialog is open. The first walk failed: the macOS adapter published a value text as `AXValue` in place of the number, and VoiceOver sent no decrement (over 0..1, a stray set-value of 0.05). With the desktop shell's fix ([SHELLS_ARCHITECTURE.md](../SHELLS_ARCHITECTURE.md) Accessibility) every text-valued fixture steps one unit per command both ways with no set-value; the Accessibility Inspector check passes |
+| macOS speech | VoiceOver speaks the percent of the range, never the value text: "58.7%" for an exposure of +0.35 EV, "58.3%" for a hue of 210 of 0..360, "30%" for "3 of 10", "90.9%" for the hours dial at 11 of 1..12. The disabled slider is spoken "no action available" and the section heading as a heading with no level. The non-adjustable groups "Battery" / "80 percent" and "Volume" / "40 percent" keep their text in the tree, but VoiceOver speaks only "Battery, group"; not known to be new |
+| Android (TalkBack) | NOT RUN: needs a person to hear the speech |
+| iPhone and iPad (VoiceOver) | NOT RUN: needs a person to hear the speech; no iPad attached |

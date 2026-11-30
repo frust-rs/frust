@@ -43,7 +43,8 @@ spokes are index docs and follow the same rules. Units are re-derived when a uni
 
 ## Rules
 
-- Prose wraps at 100 columns.
+- Prose wraps at 100 columns (the limitations register is exempt: its entries are kept byte for
+  byte).
 - A topic file opens with its purpose, owning crates and a "Read when" line; one subject per file.
 - A topic file is linked from exactly one index.
 - An index never loses a level-2 heading without a repo-wide search for citations of it

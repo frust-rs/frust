@@ -211,7 +211,8 @@
 //! fail for a ledger number elsewhere on it (a whole-line exemption used to
 //! let exactly that through). The sanctioned spans:
 //!
-//! - A backticked `docs/LIMITATIONS.md` stable id (read at test time via
+//! - A backticked limitation stable id (`docs/LIMITATIONS.md` and
+//!   `docs/limitations/*.md`, read at test time via
 //!   [`limitations_ids`]) — the register's documented purpose.
 //! - A named semantic rule (`R23`, `R44-back`, `R47`, ...) — the rule token
 //!   itself.
@@ -1067,26 +1068,46 @@ fn banned_reason(comment: &str) -> Option<&'static str> {
     banned_hits(comment).first().map(|hit| hit.reason)
 }
 
-/// Every `docs/LIMITATIONS.md` stable id (the text inside a `` ### `id` ``
-/// heading's first backtick-delimited span), read at test time so a comment
+/// The id of a `` ### `id` `` heading line: the first backtick-delimited
+/// span after the `### ` marker.
+fn heading_id(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("### ")?.trim_start();
+    let rest = rest.strip_prefix('`')?;
+    let end = rest.find('`')?;
+    Some(rest[..end].to_string())
+}
+
+/// Every limitation stable id (see [`heading_id`]) from `docs/LIMITATIONS.md`
+/// and each `docs/limitations/*.md` (sorted), read at test time so a comment
 /// citing one is recognized without hand-syncing a list here.
 fn limitations_ids() -> Vec<String> {
-    let path = workspace_root().join("docs/LIMITATIONS.md");
-    let contents =
-        fs::read_to_string(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
-    contents
-        .lines()
-        .filter_map(|line| {
-            let rest = line.strip_prefix("### ")?.trim_start();
-            let rest = rest.strip_prefix('`')?;
-            let end = rest.find('`')?;
-            Some(rest[..end].to_string())
-        })
-        .collect()
+    let docs = workspace_root().join("docs");
+    let mut paths = vec![docs.join("LIMITATIONS.md")];
+    let dir = docs.join("limitations");
+    if dir.is_dir() {
+        let mut found: Vec<_> = fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("reading {}: {e}", dir.display()))
+            .map(|entry| {
+                entry
+                    .unwrap_or_else(|e| panic!("reading {}: {e}", dir.display()))
+                    .path()
+            })
+            .filter(|p| p.extension().is_some_and(|ext| ext == "md"))
+            .collect();
+        found.sort();
+        paths.extend(found);
+    }
+    let mut ids = Vec::new();
+    for path in paths {
+        let contents =
+            fs::read_to_string(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
+        ids.extend(contents.lines().filter_map(heading_id));
+    }
+    ids
 }
 
 /// The span of every backticked citation of one of `ids`
-/// (`docs/LIMITATIONS.md`'s stable ids — the register's documented purpose),
+/// (the limitation register's stable ids — the register's documented purpose),
 /// backticks included.
 fn limitations_id_spans(comment: &str, ids: &[String]) -> Vec<Range<usize>> {
     let mut spans = Vec::new();
@@ -1227,6 +1248,15 @@ fn sources_and_manifests_are_comment_residue_free() {
         failures.len(),
         failures.join("\n"),
     );
+}
+
+/// [`heading_id`] takes only `###` headings whose first span is backticked.
+#[test]
+fn heading_id_parses_entry_headings_only() {
+    assert_eq!(heading_id("### `some-id`").as_deref(), Some("some-id"));
+    assert_eq!(heading_id("###   `a` extra `b`").as_deref(), Some("a"));
+    assert_eq!(heading_id("## `some-id`"), None);
+    assert_eq!(heading_id("### plain"), None);
 }
 
 /// Guards [`limitations_ids`] against a silently-empty parse (the
