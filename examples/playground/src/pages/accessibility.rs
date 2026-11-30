@@ -40,13 +40,19 @@
 //!     .on_click(..)`: a finger tap only shows a hint, while accessibility activation sends the
 //!     key; a readout counts both and names the last one;
 //! 16. a "Plain tile" that advertises no Click: activating it is whatever the platform falls
-//!     back to, and a readout counts the taps it received.
+//!     back to, and a readout counts the taps it received;
+//! 17. a "Letter E" key with two named custom actions, "Send É" and "Send È", next to
+//!     its ordinary Click (which sends "E"): a screen reader lists the two actions (TalkBack's
+//!     actions menu, VoiceOver's actions rotor), and a `Last key: E|É|È` readout names
+//!     the one that ran;
+//! 18. a selectable `rich_text(..)` sentence, for which the platform offers Copy and Select
+//!     all as actions.
 
 use frust::authoring::{Action, PaintCtx, PaintScene, Point, Rect, Role, SemanticsAction, Size};
 use frust::{
     ButtonStyle, Color, EdgeInsets, GestureDetector, Get, GetUntracked, Image, ImageFit,
     ImageSource, Padding, RwSignal, Set, SizedBox, Theme, Update, View, button, canvas,
-    colored_box, column, container, row, semantics, slider, text, use_context,
+    colored_box, column, container, rich_text, row, semantics, slider, span, text, use_context,
 };
 use frust_material::SliderRange;
 
@@ -108,6 +114,8 @@ pub struct A11yState {
     last_key: RwSignal<&'static str>,
     /// How many taps the "Plain tile" received.
     plain_taps: RwSignal<u32>,
+    /// What the "Letter E" key sent last: `none`, `E`, `É` or `È`.
+    letter: RwSignal<&'static str>,
 }
 
 impl A11yState {
@@ -134,6 +142,7 @@ impl A11yState {
             hints_shown: RwSignal::new(0),
             last_key: RwSignal::new("none"),
             plain_taps: RwSignal::new(0),
+            letter: RwSignal::new("none"),
         }
     }
 }
@@ -419,6 +428,25 @@ fn activation(state: &PlaygroundState) -> impl View<PlaygroundState> + use<> {
     ))
     .label("Plain tile");
 
+    let letter = a11y.letter;
+    let letter_tile = container(text("Letter E").size(13.0))
+        .fill(scheme.primary_container)
+        .radius(8.0)
+        .size_centered(160.0, 48.0);
+    let letter_key = semantics(letter_tile)
+        .button()
+        .label("Letter E")
+        .on_click(move |_state: &mut PlaygroundState| letter.set("E"))
+        .custom_action(1, "Send É", move |_state: &mut PlaygroundState| {
+            letter.set("É")
+        })
+        .custom_action(2, "Send È", move |_state: &mut PlaygroundState| {
+            letter.set("È")
+        });
+
+    let selectable =
+        rich_text([span("Frust selectable text: the quick brown fox.")]).selectable(true);
+
     column()
         .child(text("Activation").size(16.0).heading(2))
         .child(caption("\"Activation, heading level 2\""))
@@ -439,6 +467,17 @@ fn activation(state: &PlaygroundState) -> impl View<PlaygroundState> + use<> {
         .child(caption(
             "\"Plain tile\" with no Click advertised; activation is whatever the platform \
              falls back to",
+        ))
+        .child(letter_key)
+        .child(SizedBox(None, Some(4.0)))
+        .child(readout(format!("Last key: {}", letter.get())))
+        .child(caption(
+            "\"Letter E, button, actions available: Send É, Send È\"",
+        ))
+        .child(selectable)
+        .child(SizedBox(None, Some(4.0)))
+        .child(caption(
+            "\"Selectable text: Copy and Select all are offered as actions\"",
         ))
 }
 
@@ -645,7 +684,7 @@ mod tests {
     use std::any::Any;
 
     use frust::AnyView;
-    use frust::authoring::{NodeId, PaintScene, Size};
+    use frust::authoring::{ActionData, NodeId, PaintScene, Size};
     use frust_core::{
         FrameTime, InputEvent, PointerButton, PointerEvent, PointerPhase, RenderRoot,
     };
@@ -757,6 +796,40 @@ mod tests {
         assert_eq!(a11y.key_sends.get_untracked(), 1);
         assert_eq!(a11y.hints_shown.get_untracked(), 1);
         assert_eq!(a11y.last_key.get_untracked(), "tap");
+    }
+
+    #[test]
+    fn the_letter_key_offers_two_custom_actions_and_each_sets_the_readout() {
+        let mut h = Harness::new();
+        let a11y = h.state.a11y.clone();
+        let (id, clickable, _) = h.node(Role::Button, "Letter E");
+        assert!(clickable, "the key still advertises Click");
+        let offered: Vec<(i32, String)> = h
+            .root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(n, _)| *n == id)
+            .expect("the key is published")
+            .1
+            .custom_actions()
+            .iter()
+            .map(|a| (a.id, a.description.to_string()))
+            .collect();
+        assert_eq!(
+            offered,
+            vec![(1, "Send É".to_string()), (2, "Send È".to_string())]
+        );
+
+        let outcome = h.root.perform_accessibility_action_with_data(
+            &mut h.state,
+            id,
+            Action::CustomAction,
+            Some(ActionData::CustomAction(2)),
+        );
+        assert!(outcome.handled, "{outcome:?}");
+        h.frames(3);
+        assert_eq!(a11y.letter.get_untracked(), "È");
     }
 
     #[test]
