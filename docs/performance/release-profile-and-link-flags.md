@@ -14,8 +14,8 @@ or running the size report.
 **Release-profile hardening.** `[profile.release]` (`lto = "fat"`, `codegen-units = 1`, `strip =
 "symbols"`, `panic = "abort"`, the global `opt-level` left at its default 3) is hand-synced
 across **eleven** manifests: root, `crates/frust-drive/templates/app/Cargo.toml.tmpl`,
-`examples/{huddle,glyph-catalog,material3-demo,beui-demo,
-playground,shadertoy,native-widgets-demo,web-gallery}` and `benchmarks/frust_bench`. The **ten**
+`examples/{huddle,glyph-catalog,material3-demo,beui-demo,playground,shadertoy,native-widgets-demo,web-gallery}`
+and `benchmarks/frust_bench`. The **ten**
 that build an Android artifact (the eleven minus the wasm-only `web-gallery`) additionally carry an
 identical `[profile.release.package.<crate>] opt-level = "z"` **cold set**: `naga`,
 `codespan-reporting`, `ash`, `gpu-allocator`, `serde_json`, `fontique`, `mio`, `image`, `png`.

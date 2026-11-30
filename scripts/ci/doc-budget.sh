@@ -6,11 +6,11 @@
 # the schema):
 #   1. size       an index (docs/*.md) and a topic file (docs/<dir>/*.md) stay under their cap
 #   2. legacy     LEGACY files are exempt from the size check only; a listed file that is
-#                 already under its cap (or gone) fails, so the list can only shrink
+#                 already under its cap (or gone) fails, so the list can only shrink (it is empty)
 #   3. links      every relative Markdown link resolves to an existing file
 #   4. reachable  every topic file is linked from exactly one docs/*.md index
 #   5. wrap       topic prose lines stay within 100 columns (docs/limitations, tables, fences, link-only
-#                 lines and lines with a URL are skipped)
+#                 lines, lines with a URL and lines that are one unbreakable token are skipped)
 #   6. register   once docs/limitations/ exists: "### `id`" ids are unique and the
 #                 "Entries:" count on docs/LIMITATIONS.md equals the number of headings
 #
@@ -34,16 +34,10 @@ CAP_OVERRIDES=(
 )
 
 # ---------------------------------------------------------------- LEGACY allowlist
-# Indexes not yet split: exempt from the size check only. May only shrink; remove a
-# name when its split lands (the guard fails on a listed file that is under its cap).
-LEGACY=(
-  docs/ARCHITECTURE.md
-  docs/CODE_STANDARDS.md
-  docs/DEVELOPMENT.md
-  docs/PERFORMANCE_BASELINES.md
-  docs/RELEASING.md
-  docs/TESTING.md
-)
+# Files exempt from the size check only. Empty: every doc is inside its budget, and a new
+# name here needs a matching change to docs/DOC_POLICY.md. The guard fails on a listed file
+# that is under its cap, so a name cannot outlive its split.
+LEGACY=()
 # Test hook: a set DOC_BUDGET_LEGACY (even empty) replaces the list above.
 if [ -n "${DOC_BUDGET_LEGACY+x}" ]; then
   # shellcheck disable=SC2206
@@ -164,6 +158,7 @@ run_checks() {
     /^[ \t]*(```|~~~)/ { fence = !fence; next }
     fence || /^[ \t]*\|/ || /https?:\/\// { next }
     /^[ \t]*([-*+][ \t]+)?\[[^]]*\]\([^)]*\)[ \t]*$/ { next }
+    /^[ \t]*[^ \t]+[ \t]*$/ { next }
     length($0) > max { printf "%s:%d: line is %d columns (max %d)\n", FILENAME, FNR, length($0), max }
   ' "${wrapped[@]+"${wrapped[@]}"}" < /dev/null)
   if [ -n "$out" ]; then
@@ -251,8 +246,10 @@ self_test() {
                                                                   expect "topic linked from two indexes fails" 1 "core/t.md: linked from 2"
   fixture twicelinks; printf '[t](core/t.md) [t](core/t.md#x)\n' >> "$fx/docs/A.md"
                                                                   expect "two links from one index pass" 0
-  fixture wrap; { printf 'x%.0s' $(seq 1 101); echo; } >> "$fx/docs/core/t.md"
-                                                                  expect "long topic line fails" 1 "core/t.md.*101 columns"
+  fixture wrap; { printf 'word %.0s' $(seq 1 21); echo; } >> "$fx/docs/core/t.md"
+                                                                  expect "long topic line fails" 1 "core/t.md.*105 columns"
+  fixture wraptoken; { printf 'x%.0s' $(seq 1 150); echo; } >> "$fx/docs/core/t.md"
+                                                                  expect "a line that is one unbreakable token skips wrap" 0
   fixture wrapok
   { printf '| %s |\n' "$(printf 'x%.0s' $(seq 1 120))"
     printf 'see https://example.com/%s\n' "$(printf 'x%.0s' $(seq 1 120))"
