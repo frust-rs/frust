@@ -1975,8 +1975,6 @@ impl TextInputWidget {
         }
     }
 
-    /// Publish the current editing state + caret during the event pass so the
-    /// shell can drive the platform IME.
     /// Claim the focus session for this field: ask the root for focus, mark the
     /// field focused and publish now, because a focus-claiming event that
     /// publishes nothing drops the standing IME surface (see the root's
@@ -2019,6 +2017,8 @@ impl TextInputWidget {
         Some(result)
     }
 
+    /// Publish the current editing state + caret during the event pass so the
+    /// shell can drive the platform IME.
     fn publish(&self, ctx: &mut EventCtx) {
         ctx.publish_ime_state(self.current_ime_state(ctx.origin(), ctx.size()));
     }

@@ -135,9 +135,14 @@ public final class Delegate extends View.AccessibilityDelegate implements View.O
         if (!actions.armCustomActions()) {
             return info;
         }
-        Delegate.performAction(
-                adapterHandle, host, virtualViewId, AccessibilityNodeInfo.ACTION_FOCUS, null);
-        String[] pairs = actions.takeCustomActions();
+        String[] pairs;
+        try {
+            Delegate.performAction(
+                    adapterHandle, host, virtualViewId, AccessibilityNodeInfo.ACTION_FOCUS, null);
+        } finally {
+            // Taking is what disarms the host, so it must run even if the probe throws.
+            pairs = actions.takeCustomActions();
+        }
         if (pairs == null) {
             return info;
         }

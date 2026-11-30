@@ -78,7 +78,7 @@
 //! Assistive technology sees the clipboard verbs on the paragraph node as
 //! accesskit custom actions, under `TextInput`'s ids and only while enabled:
 //! Copy while a selection exists, Select all while the block is not wholly
-//! selected; the node is the focused one while the block holds focus. The
+//! selected; the node is the focused one while the block holds focus.
 //! Invoking one is answered: a routed custom action on the paragraph node
 //! (slot 0) is mapped back with `verb_for_a11y_id` and applied through the
 //! same path as the toolbar, only while the block still offers that verb;
