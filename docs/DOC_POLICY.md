@@ -3,7 +3,7 @@
 **Set by:** agent
 **Scale:** large (225,723 source LOC → 10 doc units, 3 stacks: Rust + Kotlin/Android + Swift/iOS)
 **Structure:** three levels. `CLAUDE.md` → `docs/ARCHITECTURE.md` → index docs (every
-`docs/<NAME>.md` that exists today keeps its name and its level-2 headings) → topic files, one
+`docs/<NAME>.md` that exists keeps its name and its level-2 headings) → topic files, one
 directory per unit (map below). Per-unit `<UNIT>_DEVELOPMENT.md` / `<UNIT>_CODE_STANDARDS.md`
 spokes are index docs and follow the same rules. Units are re-derived when a unit is added;
 `GPU`/`ENGINE` document inside RENDER.
@@ -27,6 +27,8 @@ spokes are index docs and follow the same rules. Units are re-derived when a uni
 | `TESTING.md` | `docs/testing/` |
 | `PERFORMANCE_BASELINES.md` | `docs/performance/` |
 | `LIMITATIONS.md` | `docs/limitations/` |
+| `ARCHITECTURE.md` | `docs/architecture/` |
+| `RELEASING.md` | `docs/releasing/` |
 
 `docs/learning/` and `docs/assets/` are unchanged and outside this schema.
 
@@ -57,9 +59,25 @@ spokes are index docs and follow the same rules. Units are re-derived when a uni
 
 ## Enforcement
 
-`scripts/ci/doc-budget.sh` checks the byte budgets above. Files over budget are listed in its
-LEGACY allowlist, which shrinks as each unit is split and is empty when the restructure ends.
-It reads tracked files only, so stage new files before running it.
+`scripts/ci/doc-budget.sh` checks the byte budgets above. Its allowlist is empty; adding a name
+needs a change to this policy. The wrap check skips a line that is a single unbreakable token (for
+example a long code span). It reads tracked files only, so stage new files before running it.
+
+## Topic File Counts
+
+Files per topic directory (`ls docs/<dir> | wc -l`):
+
+| Directory | Files | Directory | Files |
+|-----------|------:|-----------|------:|
+| `ai` | 5 | `plugins` | 40 |
+| `architecture` | 2 | `releasing` | 1 |
+| `cli` | 16 | `render` | 19 |
+| `core` | 18 | `shells` | 24 |
+| `development` | 10 | `standards` | 13 |
+| `devtools` | 4 | `testing` | 11 |
+| `limitations` | 30 | `tui` | 7 |
+| `native-widgets` | 6 | `widgets` | 20 |
+| `performance` | 6 | | |
 
 ## Doc Units
 
@@ -88,4 +106,4 @@ GPU/ENGINE get no spoke of their own — they document inside RENDER's (`RENDER_
 Conventions binding more than one unit (sanctioned-unsafe register, interaction/semantics
 conventions, platform-view contract) stay in the shared indexes, not a spoke. `docs/TESTING.md`, `docs/LIMITATIONS.md`,
 `docs/RELEASING.md` and `docs/PERFORMANCE_BASELINES.md` are auxiliary curated docs outside the
-unit schema; the first, second and fourth follow the directory map and budgets above.
+unit schema; they follow the directory map and budgets above.

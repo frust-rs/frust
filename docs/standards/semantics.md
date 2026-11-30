@@ -1,0 +1,34 @@
+# Semantics Conventions
+
+What `Widget::semantics` reports, how containers forward it, and how adapters gate their pushes.
+
+Owning crates: `frust-widgets`, `frust-core`
+
+Read when: writing `Widget::semantics`, a container that gates input, or a platform accessibility
+adapter.
+
+## Semantics Conventions
+
+Conventions for `Widget::semantics` (see `docs/CORE_ARCHITECTURE.md`'s `semantics` module):
+
+- **The method defaults to a no-op.** Only override it if the widget has a role/label/state worth
+  reporting; a widget with nothing to say about itself needs no impl at all.
+- **A container MUST forward to every child via `ChildPod::semantics_child`**, never by calling a
+  child's `semantics` directly. Skipping a child here silently drops its whole subtree from the
+  accessibility tree with no compile-time or test signal, so every new container widget needs a
+  `semantics` impl even a transparent one that just forwards (`self.child.semantics_child(ctx)`).
+- **The one carve-out: a container that gates input may forward only the children input can reach.**
+  The navigator (rule R23) contributes no node of its own and forwards *exactly* the pages
+  `NavigatorWidget::event` would route to — one shared `input_routed_pages()`, so the two reaches
+  cannot drift — omitting covered pages and the page under a modal entirely rather than flagging
+  them `hidden` (which needs a synthetic wrapper node and publishes the stale bounds of a page
+  `layout` skipped). The justification is **input parity**, not "it isn't painted": offering a
+  screen reader a control the user cannot activate is worse than omitting it. A container that
+  does *not* gate input has no such exception — forward every child.
+- **Keep it minimal: role, label, value, state and bounds, plus only the actions the widget
+  answers.** Click and Focus arrive as pointer input; any other advertised action arrives in
+  `Widget::event` as `InputEvent::Semantics` and must be answered there, since an action offered and
+  then ignored is worse than none. A multi-node widget maps `semantics_slot()` to its parts by push
+  order and binds the two with a test. Live-region announcements and adapter wiring live in a shell.
+- **A platform adapter gates its pushes on `semantics_generation`**, comparing the last-seen
+  generation before rebuilding a `TreeUpdate`, never pushing every frame unconditionally.
