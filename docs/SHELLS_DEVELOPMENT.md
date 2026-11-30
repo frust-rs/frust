@@ -244,10 +244,10 @@ for a keyboard for the routing legs. Legs, per device:
 - **Platform keys:** volume, media and back (Android) keep their system behaviour; a hosted native text field (iOS) keeps its keys;
   with the keyboard detached, on-screen typing is unchanged.
 
-**Run state: NOT RUN** on an Android phone or tablet with a hardware keyboard, an iPad with a hardware keyboard, and an iPhone
-with a Bluetooth keyboard; no key has been pressed on any device. Host-side evidence only: both shells' source-scan contract
-tests, the Android `cargo ndk` check and Kotlin compile, the iOS device and simulator checks, and an Xcode 27.2 (iOS SDK 27) build
-of the playground for a device and a simulator with no Swift or header warnings (compiled and linked, nothing installed or run).
+**Run state:** Android RUN 2026-11-30 with a physical Bluetooth keyboard (Xiaomi 12, Android 17, Gboard; result and what was
+not covered in the playground README's row). **NOT RUN** on an iPad with a hardware keyboard and an iPhone with a Bluetooth
+keyboard: host-side evidence only there, the shell's source-scan contract tests, the iOS device and simulator checks, and an Xcode
+27.2 (iOS SDK 27) build of the playground for a device and a simulator with no Swift or header warnings (nothing installed or run).
 
 ## Pinch / pan-zoom manual test (Android + iOS + desktop)
 
