@@ -1,0 +1,60 @@
+# Safe Area, Scaffold and Overlay Placement
+
+Window-inset consumption, the four-slot scaffold and framework-owned anchored overlay placement.
+
+Owning crates: `frust-widgets`, `frust-core` (overlay portal)
+
+Read when: changing `safe_area`, `scaffold`, the corner-inset bar contract, `place`/`OverlaySlot`,
+or `overlay_portal`.
+
+## Module Structure
+
+| Module | Responsibility |
+|--------|-----------------|
+| `frust-widgets::overlay` | The widget-author face of CORE's overlay portal: anchored placement geometry (`place`/`OverlayPlacement`), the `OverlaySlot` a widget hosting its own floated pod keeps, and the declarative `overlay_portal` wrapper |
+
+## Data Flow
+
+- Safe-area flow: `safe_area(child)` pads by the resolved `WindowInsets` on its enabled edges,
+  then **removes** what it consumed from its subtree via `WindowInsets::consuming` (installed
+  through `LayoutCtx`/`PaintCtx::with_window_insets`), so a self-insetting descendant or nested
+  `safe_area` does not inset the same edge twice. `.minimum` is extra padding, never consumed;
+  `view_insets` (the IME) flows through unchanged unless `.keyboard(true)` (default off) lifts the
+  bottom edge to `max(view_padding.bottom, view_insets.bottom)` and consumes both. A pod floated
+  through the overlay portal carries its owner's consumed insets in its `OverlayEntry`, so
+  paint-time reads agree with layout-time ones; `corner_insets` (each window control's protrusion
+  beyond the safe area, logical px) are ignored by `safe_area` and `padding()`.
+
+- Scaffold flow: `scaffold(body)` assembles the four fixed chrome slots
+  (`app_bar`/`body`/`bottom_bar`/`fab`), theme-agnostic (a design system's bars plug into the slots
+  from app code). **R-B4-inset:** the Scaffold itself consumes no window inset; `app_bar` and
+  `bottom_bar` self-size for the top/bottom inset by reading `ctx.window_insets()` in their own
+  `layout` (Material's `app_bar`/`search_app_bar` self-inset the top and the left/right edges by
+  default and `navigation_bar` the bottom only, see
+  [PLUGINS_ARCHITECTURE.md](../PLUGINS_ARCHITECTURE.md); the sliver and bottom app bars do not, wrap
+  them in `safe_area`), and `body` is never pre-inset; `fab` is the one slot the Scaffold insets
+  itself, floating above `bottom_bar` when present and off the raw window edge otherwise. **Bar
+  contract:** the Glyph app bar and the Material top and sliver app bars shift their leading slot
+  right by `top_left.width` and their trailing edge left by `top_right.width` whenever that corner's
+  height > 0. The shift assumes the bar spans the window's top edge (layout cannot see a bar's
+  window-space position), so a bar hosted in a pane, sheet or dialog opts out with
+  `corner_shift(false)`. Other catalogs' top bars do not yet apply the rule; see
+  `corner-insets-ios-26-only` in [LIMITATIONS.md](../LIMITATIONS.md).
+
+- Overlay flow: anchored placement is framework-owned — `place(anchor, content, area, placement)`
+  and `OverlaySlot` resolve a side, a cross-axis alignment, an offset, a collision flip and a
+  clamp-back-inside, pure and total — so a widget, a catalog and an app place a floated surface the
+  same way. A widget hosting its own pod keeps an `OverlaySlot` (whose substituted-state route
+  forwards layout requests to the owner) and forwards four calls to it (rebuild; layout, loosely
+  against the window; paint-time placement and registration; event, before its own children);
+  `overlay_portal(child)` is the declarative case, anchoring a surface to that child's bounds.
+  Window, owner-local and pod space meet in a slot, which owns both the translation and the pod's
+  capture lifetime. `frust-shadcn`'s tooltip and hover card ride the slot directly; the catalogs'
+  own `overlay::anchored` hosts still carry plugin-local copies. See CORE_ARCHITECTURE.md's Overlay
+  Portal for the mechanism.
+
+## Key Types
+
+| Type | Purpose |
+|------|---------|
+| `scaffold()` / `ScaffoldView` | Four-slot screen layout (`app_bar`/`body`/`bottom_bar`/`fab`), self-sizing inset consumption (R-B4-inset) |

@@ -5,7 +5,7 @@
 # check that .github/rulesets/main.json requires. A pull request that mixes
 # documentation and code runs both workflows; both must pass.
 #
-# Only the commit-hygiene guard runs here. Tests that read a Markdown file
+# Only the commit-hygiene and documentation-budget guards run here. Tests that read a Markdown file
 # (template packaging, plugin package conformance, the doc-heading checks) run
 # on the next change that reaches ci.yml; run `cargo test --workspace` locally
 # before changing a file one of them reads (docs/TESTING.md § Gaps).
@@ -40,6 +40,10 @@ jobs:
           fetch-depth: 0
       - name: Commit-hygiene guard self-test
         run: scripts/ci/commit-hygiene.sh --self-test
+      - name: Documentation budget guard self-test
+        run: scripts/ci/doc-budget.sh --self-test
+      - name: Documentation budgets and links
+        run: scripts/ci/doc-budget.sh
       - name: Check this pull request's commits
         if: ${{ github.event_name == 'pull_request' }}
         run: scripts/ci/commit-hygiene.sh origin/${{ github.base_ref }}..HEAD

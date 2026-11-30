@@ -1,0 +1,109 @@
+# Scroll Surfaces, Physics and ScrollController
+
+The shared scroll core, pluggable physics, nested-scroll arbitration and programmatic scrolling.
+
+Owning crates: `frust-widgets`
+
+Read when: changing `ScrollView`, scroll physics, overscroll, nested scrolling, long-press vetoes,
+or `ScrollController`.
+
+## Module Structure
+
+| Module | Responsibility |
+|--------|-----------------|
+| `frust-widgets::physics` | Pluggable scroll-motion strategy (`ScrollPhysics`, `OverscrollEffect`, `Simulation` ports, platform-adaptive defaults) the scroll surfaces consult — see *Scroll Physics* |
+| `frust-widgets::scroll_controller` | `ScrollController` — a cloneable, reactive-free handle onto a scroll surface's offset and a keyed `ListView` or `ItemStrip`'s item position — see *Scroll Physics* and *Virtualized ListView* below |
+| `frust-widgets::scrollbar` | The opt-in overlay scrollbar for the vertical `ScrollView`/`ListView` (`.scrollbar(ScrollbarStyle)`; no horizontal or `CustomScrollView` bar): thumb geometry, hover widening, a paint-clock fade (`reduce_motion` snaps it), thumb drag and track paging written through the bound `ScrollController`'s `jump_to`; its state lives on `ScrollSurfaceCore`, and without the call nothing paints, hit-tests or binds |
+
+## Key Types
+
+| Type | Purpose |
+|------|---------|
+| `ScrollController` / `ScrollSubscription` / `AnimateTo` / `ItemAlignment` | Programmatic-scroll handle for every scroll surface, its `on_change` guard, the animate-to duration/curve, and the keyed-item landing alignment (keyed `ListView`, `ItemStrip`) — see *Scroll Physics* and *Virtualized ListView* |
+
+## Scroll Physics
+
+`ScrollView`, `ListView` and the sliver viewport (`scroll.rs`/`list_view.rs`/`viewport.rs`) are thin
+owners (viewport geometry, child origins, list windowing) around one `ScrollSurfaceCore` plus the
+`ScrollSurface` trait in `scroll_core.rs` (crate-internal, not facade API). The core is the single
+copy of the drag accumulator and edge pull, the takeover with claim and veto,
+fling/settle/ballistic, controller attach/drain/jump/animate/publish, and the `on_scroll`
+owed-notification rule. Each owner supplies only its position arithmetic: `ScrollWidget` keeps an
+out-of-range offset, `ListViewWidget` a clamped offset plus `overscroll`. A new surface implements
+`ScrollSurface` and copies none of the machinery.
+
+The feel is a pluggable strategy (`crate::physics`, mirroring Flutter): a `ScrollPhysics` trait
+(drag mapping, boundary rejection, ballistic simulation, fling thresholds, spring; composed with
+`.chain(parent)`, never inheritance) is orthogonal to `OverscrollEffect` (how a rejected
+displacement paints: `Translate`/`Stretch`/`None`) and to `Simulation`
+(Friction/Spring/Clamping/Bouncing ports). `default_physics()`/`default_overscroll_effect()` pick
+the pair per platform (Android `Clamping` + `Stretch`; elsewhere `Bouncing` + `Translate`) unless
+the app names its own. `RubberBand` is an explicit opt-in only, and the only physics still on the
+legacy fling/settle path (`create_ballistic_simulation` returns `None` by design). `PageSnap`
+(`fraction(f)` or `extent(px)`) and `SnapPoints` (over a shared `SnapOffsets` list) chain over
+`default_physics()` or a named parent, overriding only `create_ballistic_simulation` so an in-range
+release ends on a page boundary or a listed offset: the nearest at rest; on a fling the one nearest
+the parent's projected rest, never behind the travel (none ahead: the parent's own rest); a slow
+release past the last offset or before the first stays put. Wheel input is a physics-independent
+hard clamp offered to the content under the pointer first — the innermost surface that can move
+takes the notch, one at its pushed edge passes it outward (`ScrollSurface::route_wheel`). A release
+carries interrupted momentum forward only when it plainly continues it (Flutter's
+`ScrollDragController.end`).
+
+Each drag `Move` hands the physics that move's raw delta against the live position (a path-dependent
+mapping). The core accumulates the boundary-rejected excess as its own edge-pull state, so
+pull-to-refresh and `Stretch` fire under a clamping physics too. Stretch is a paint-only affine
+scale about the held edge (`stretch_transform`); no layout pass reads the pull. A ballistic
+simulation that ends fully pinned outward stops early, handing the residual pull to the settle path.
+
+**Nested-scroll arbitration** runs the ambient-claim shape of the navigator's edge-swipe arming
+(`nav::ambient`'s `with_swipe_claim`/`ambient_swipe_claim`, see *Data Flow*): a surface pushes a
+fresh claim cell around the `Down` it forwards, the nearest scrollable underneath reports what it
+could do with the drag (`InnerScrollState`), and the outer reads that at the touch-slop takeover,
+deferring when the inner can consume the direction. A claim registers only with real scroll capacity
+(a deliberate deviation from Flutter's `BouncingScrollPhysics`); the report is a `Down`-time
+snapshot and the defer decision is sticky for the gesture. All surfaces also run a
+live **multi-contact veto**, a per-gesture cell replaced on every primary `Down` and consulted on
+every `Move` takeover check, so a nested `pinch_detector`/`pan_zoom` reporting a second contact
+still suppresses the takeover. Claims are axis-aware: a viewport registers only into a same-axis
+host.
+
+**Long-press follow-ups.** With any of `on_long_press_move_update`, `on_long_press_end` or
+`on_long_press_cancel` set, a fired long press reports its later moves (`LongPressMoveDetails`, any
+distance, no slop), its release (`LongPressEndDetails`) or its cancel, and no longer falls back to
+`on_tap`. Until its `Up` or `Cancel` it vetoes every enclosing scroll surface on both axes (the
+controller can still scroll); before it fires, a drag past the slop still scrolls and cancels the
+press. The veto is one flag per scroll surface, shared with a nested multi-contact recognizer: the
+detector re-asserts it on every move and lowers it when the press ends; teardown lowers it without a
+callback. `global_position` is the detector's last painted origin plus the local position, so it can
+lag when an ancestor moves without repainting and is inexact under a scaled ancestor.
+`on_long_press_cancel` runs on the next state-bearing pass after a system cancel;
+`Tester::long_press_then_drag` drives the sequence.
+
+**Programmatic scroll (`scroll_controller.rs`).** `ScrollController` is a cloneable, reactive-free
+handle that every scroll surface's `.controller` attaches; one surface holds a handle at a time (the
+latest attach wins) and dropping the widget detaches it. With `.scrollbar(..)` and no app handle, a
+surface binds an internal controller only while the bar is enabled; bar writes are user-move
+`jump_to`s, so `on_scroll` hears them. Writes (`jump_to`/`animate_to`, plus `scroll_to_item` on a
+keyed surface) are recorded, not applied: the surface drains them at its next layout or paint (a
+`ListView` also at rebuild), so the clamp lands against fresh extents, and recording raises CORE's
+pending-result-flush flag so a frame-gated mobile shell runs the applying frame. The queue is
+bounded by superseding within a segment (the offset commands since the last item command): a jump
+supersedes every earlier offset command, an animate an earlier animate but not a preceding jump, and
+nothing crosses a queued `scroll_to_item`; item commands keep an ordered channel capped at 8 (the
+oldest drops, with a debug log). `jump_to` clamps to `[0, max_offset]`, stops any fling or settle,
+and (like `animate_to` and `scroll_to_item`) ends an established live drag, whose remaining `Move`s
+and `Up` fall through to the child. `animate_to` runs a `TweenSimulation` on the release fling's
+ballistic pump; a user `Down` or wheel interrupts it, a later command replaces it, `reduce_motion`
+collapses it to a jump, and a fling, a settle and a tween are never live together. A moving tween
+owes each frame's Housekeeping flush, so `on_scroll` arrives with no input event (flings and settles
+stay one event late). Only a keyed `ListView` or an `ItemStrip` resolves `scroll_to_item`; a surface
+that resolves no keys ignores it with a debug-build log. A write into an empty queue requests a
+repaint, waking an idle desktop loop (`PanZoomController` waits for the next frame); more in the
+rustdoc.
+
+**End commands.** `jump_to_end`/`animate_to_end` resolve the end against the maximum when applied,
+not when recorded, and supersede as a jump and an animate; a keyed variable-extent list follows the
+measured end (stuck under `stick_to_end`, else re-pinned for a bounded settle). A scrollbar's writes
+are a user jump: applied like `jump_to`, but the user's move. Two `ScrollSurface` hooks carry both:
+`after_end_command` and `after_user_jump`.

@@ -10,7 +10,9 @@ a plugin tier bridges OS capabilities and native controls; standalone CLI/TUI to
 builds, and drives real devices.
 
 This is the root index. It holds only the shared, cross-unit shape; each unit's internals live in
-its own spoke — read this to orient, then follow one link.
+its own spoke — read this to orient, then follow one link. Spokes are index docs that link to
+topic files in one directory per unit; the directory map and byte budgets are in
+[DOC_POLICY.md](DOC_POLICY.md).
 
 ## Doc Map
 
