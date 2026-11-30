@@ -68,9 +68,10 @@
 //! # Scan scope
 //!
 //! `plugins/native-widgets/src/**/*.rs`, this plugin's `README.md`, and the
-//! charter docs `docs/*.md` (top level only). Deliberately excluded:
+//! charter docs: `docs/*.md` and the topic files one directory below them
+//! (`docs/<unit>/*.md`). Deliberately excluded:
 //! `tests/**` (this very file quotes every marker, and would match itself),
-//! `docs/learning/**` (lab curriculum, not a contract surface) and
+//! `docs/learning/**` (lab curriculum, not a contract surface), `docs/assets/**` and
 //! `examples/**` (the boundary above). `src/demo.rs` is scanned even
 //! though it only compiles under the non-default `demo-components` feature —
 //! a doc claim does not stop being wrong when its file is feature-gated out.
@@ -140,7 +141,7 @@ const FFI_WALL_MARKERS: &[&str] = &["app crate cannot", "cannot implement `nativ
 /// because the `demo-components` feature only exists for this reason (the demo
 /// composite ships inside the plugin rather than in an example app).
 const FFI_WALL_SITES: &[&str] = &[
-    "docs/NATIVE_WIDGETS_ARCHITECTURE.md",
+    "docs/native-widgets/layering-and-ffi.md",
     "docs/DEVELOPMENT.md",
     "plugins/native-widgets/README.md",
     "plugins/native-widgets/src/api/mod.rs",
@@ -180,6 +181,19 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The `.md` files directly inside `dir` (no recursion). Panics on an unreadable
+/// directory for the same reason [`rust_files`] does.
+fn markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap_or_else(|e| panic!("reading {}: {e}", dir.display())) {
+        let path = entry
+            .unwrap_or_else(|e| panic!("dir entry under {}: {e}", dir.display()))
+            .path();
+        if path.is_file() && path.extension().is_some_and(|ext| ext == "md") {
+            out.push(path);
+        }
+    }
+}
+
 /// Every file this scan judges — see the module doc's *Scan scope* for what is
 /// in, what is out, and why.
 fn scanned_files() -> Vec<PathBuf> {
@@ -189,15 +203,19 @@ fn scanned_files() -> Vec<PathBuf> {
     rust_files(&root.join("plugins/native-widgets/src"), &mut out);
     out.push(root.join("plugins/native-widgets/README.md"));
 
-    // `docs/*.md` only, not `docs/**`: the charter docs are contract surfaces,
-    // `docs/learning/**` is curriculum.
+    // `docs/*.md` and `docs/<unit>/*.md`: the charter docs and their topic files are
+    // contract surfaces, `docs/learning/**` is curriculum and `docs/assets/**` is not prose.
     let docs = root.join("docs");
+    markdown_files(&docs, &mut out);
     for entry in fs::read_dir(&docs).unwrap_or_else(|e| panic!("reading {}: {e}", docs.display())) {
         let path = entry
             .unwrap_or_else(|e| panic!("dir entry under {}: {e}", docs.display()))
             .path();
-        if path.is_file() && path.extension().is_some_and(|ext| ext == "md") {
-            out.push(path);
+        let skipped = path
+            .file_name()
+            .is_some_and(|name| name == "learning" || name == "assets");
+        if path.is_dir() && !skipped {
+            markdown_files(&path, &mut out);
         }
     }
 
