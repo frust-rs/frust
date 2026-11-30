@@ -56,9 +56,9 @@ use accesskit_android::jni as ak_jni;
 use anyhow::{Context, Result};
 use jni::EnvUnowned;
 use jni::errors::LogErrorAndDefault;
-use jni::objects::{JClass, JObject, JString};
+use jni::objects::{JClass, JObject, JObjectArray, JString};
 use jni::refs::Global;
-use jni::sys::{JNI_VERSION_1_6, jboolean, jfloat, jint, jlong, jstring};
+use jni::sys::{JNI_VERSION_1_6, jboolean, jfloat, jint, jlong, jobjectArray, jstring};
 use jni::{Env, jni_sig, jni_str};
 use ndk::native_window::NativeWindow;
 
@@ -3506,7 +3506,77 @@ pub fn native_init_accessibility(env: EnvUnowned, handle: jlong, view: JObject) 
         // borrowed local ref (its `Drop` is a no-op), so no double-free.
         let ak_view = unsafe { ak_jni::objects::JObject::from_raw(view.as_raw().cast()) };
         app.attach_accessibility(&mut ak_env, &ak_view);
+        // Keyed by the handle value so the custom-action natives below can
+        // reach the bridge without dereferencing the handle.
+        app.register_accessibility_bridge(handle);
     });
+}
+
+// ---------------------------------------------------------------------
+// The custom-action seam. accesskit_android 0.9.1 lists no custom actions, so
+// the vendored `Delegate.java` adds them through the host view's
+// `Delegate.CustomActionHost`, which `FrustSurfaceView` implements with these
+// three natives. All three run on the UI thread from inside the delegate's
+// `AccessibilityNodeProvider`, look the handle value up in the bridge
+// registry and never dereference it (see `AndroidAppHandle::
+// a11y_arm_custom_actions`).
+// ---------------------------------------------------------------------
+
+/// `nativeA11yArmCustomActions`: arm the custom-action probe before the
+/// delegate sends the adapter its `ACTION_FOCUS` probe. `false` (the fast path,
+/// and the answer for a dead handle) means no node offers a custom action and
+/// the delegate skips the probe.
+pub fn native_a11y_arm_custom_actions(handle: jlong) -> jboolean {
+    guard("nativeA11yArmCustomActions", false, || {
+        crate::ffi_support::handle_is_live(handle)
+            && AndroidAppHandle::a11y_arm_custom_actions(handle)
+    })
+}
+
+/// `nativeA11yTakeCustomActions`: take the probe's result as a `String[]`
+/// alternating the Android action id (decimal) and its label, or `null` when
+/// the probed node offers no custom action or the probe captured nothing. The
+/// probe is always reset.
+pub fn native_a11y_take_custom_actions(mut env: EnvUnowned, handle: jlong) -> jobjectArray {
+    guard("nativeA11yTakeCustomActions", std::ptr::null_mut(), || {
+        if !crate::ffi_support::handle_is_live(handle) {
+            return std::ptr::null_mut();
+        }
+        let Some(actions) = AndroidAppHandle::a11y_take_custom_actions(handle) else {
+            return std::ptr::null_mut();
+        };
+        if actions.is_empty() {
+            return std::ptr::null_mut();
+        }
+        env.with_env(|env| -> jni::errors::Result<JObject> {
+            let first = JString::new(env, actions[0].0.to_string())?;
+            let array = JObjectArray::<JString>::new(env, actions.len() * 2, &first)?;
+            env.delete_local_ref(first);
+            // Each element's local ref is released once stored, so a node
+            // with many actions cannot exhaust the native frame's table.
+            for (slot, (id, label)) in actions.iter().enumerate() {
+                let id = JString::new(env, id.to_string())?;
+                array.set_element(env, slot * 2, &id)?;
+                env.delete_local_ref(id);
+                let label = JString::new(env, label)?;
+                array.set_element(env, slot * 2 + 1, &label)?;
+                env.delete_local_ref(label);
+            }
+            Ok(array.into())
+        })
+        .resolve::<LogErrorAndDefault>()
+        .into_raw()
+    })
+}
+
+/// `nativeA11yPerformCustomAction`: queue the custom action an Android action
+/// id names for the next frame. `false` when the id is unknown, stale, or its
+/// node no longer offers it.
+pub fn native_a11y_perform_custom_action(handle: jlong, android_action_id: jint) -> jboolean {
+    guard("nativeA11yPerformCustomAction", false, || {
+        crate::ffi_support::handle_is_live(handle)
+            && AndroidAppHandle::a11y_perform_custom_action(handle, android_action_id)
+    })
 }
 
 /// Map [`ImeContentType`] onto the stable wire string [`ImeJsonState::content_type`]
