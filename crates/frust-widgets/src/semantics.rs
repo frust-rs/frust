@@ -52,9 +52,9 @@
 //!
 //! [`on_click`](SemanticsView::on_click) advertises [`Action::Click`] and runs a callback on the
 //! wrapper itself when a screen reader, Switch Access or Voice Control activates the node. The
-//! activation never reaches the child as a tap, while a real finger tap still does. Without
-//! `on_click`, an activation of a [`tappable`](SemanticsView::tappable) wrapper falls back to a
-//! tap at the centre of the node.
+//! answered activation never reaches the child as a tap, while a real finger tap still does.
+//! Without `on_click`, an activation of a [`tappable`](SemanticsView::tappable) wrapper falls back
+//! to a tap at the centre of the node.
 
 use std::rc::Rc;
 
@@ -125,8 +125,8 @@ impl Published {
         }
     }
 
-    /// The explicit role, else [`Role::Slider`] for an adjustable wrapper,
-    /// else [`Role::Button`] for one with `on_click`, else [`Role::Group`] when any descriptive text is set, else
+    /// The explicit role, else [`Role::Slider`] for an adjustable wrapper, else [`Role::Button`]
+    /// for one with `on_click`, else [`Role::Group`] when any descriptive text is set, else
     /// [`Role::GenericContainer`] (a pure pass-through).
     fn resolved_role(&self) -> Role {
         match self.role {
@@ -424,8 +424,9 @@ impl<State: 'static> SemanticsView<State> {
         self
     }
 
-    /// Mark the node disabled. A disabled wrapper advertises no action, so a
-    /// screen reader can neither tap nor step it.
+    /// Mark the node disabled. A disabled wrapper advertises no action, so a screen reader offers
+    /// neither activation nor stepping, and `on_click` is not called. A Click sent to the node
+    /// anyway falls back to a tap at its centre, so disable the child as well.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.props.disabled = disabled;
         self
