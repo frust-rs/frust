@@ -235,43 +235,28 @@ against `crates/frust-widgets/src/textinput.rs`, which has no decoration paint.
 **Trigger for removal**: the field paints `TextLayout::decoration_rects` for its content and
 placeholder, with the caret and selection interplay settled.
 
-### `selection-verbs-advertised-not-invocable` — the field publishes Copy/Cut/Paste/Select all to a screen reader, and none of them can be invoked
+### `a11y-custom-actions-not-exposed-ios-desktop` — custom actions are published and answered in-tree, but only Android surfaces them
 
-**Observed**: the floated toolbar is a pointer affordance and the portal publishes no semantics for
-the pod it floats, so the baseline `TextInput` publishes the four clipboard verbs on its **own**
-accessibility node instead, as accesskit custom actions — accesskit models none of the four
-natively, so each is a stable id plus a label the client reads out. Only enabled verbs are offered
-and the offer never depends on the bar being up, so the advertisement itself is correct. **It
-cannot be acted on.** A platform adapter reports an invoked custom action as an
-`accesskit::ActionRequest` carrying `Action::CustomAction` plus the id in its `data`; the shells
-forward that data and `RenderRoot::perform_accessibility_action_with_data` routes the action to the
-field as an `InputEvent::Semantics`, but the field does not handle that event, so nothing answers
-it. A screen-reader user therefore sees four verbs on the field and gets silence from all four — by
-the field's own rule, an action offered and then refused is worse than one never offered.
+**Observed**: a node's custom actions (`semantics(..).custom_action`, and the clipboard verbs on
+`TextInput` and a selectable `rich_text` block) are published on the accessibility node and answered
+at the widget when a routed `Action::CustomAction` arrives. Only Android surfaces them, through the
+vendored delegate's host bridge. The pinned iOS, macOS, Windows and Linux adapters expose none: on
+macOS the "Letter E" node's action list is Press alone, and on iOS the actions are not offered to
+VoiceOver, so a user there reaches the plain activation only.
 
-A selectable `rich_text` block has the same gap: it publishes Copy (while a selection exists) and
-Select all (while it is not wholly selected) on its paragraph node under the same ids, and does not
-handle the routed event either.
+**Applies to**: the wrapper's `custom_action`, `TextInput` and `RichTextView::selectable`, on iOS,
+macOS, Windows and Linux.
 
-**Applies to**: every platform with an accessibility adapter, for `TextInput` and
-`RichTextView::selectable`. Each widget already has a route from every verb into its command
-handler once it arrives as an `InputEvent::EditCommand`, which is what a shell dispatches for a
-platform edit menu.
+**Why accepted**: the pinned adapters are the latest releases and expose no custom actions, so there
+is no seam to publish through short of forking one.
 
-**Why accepted**: the framework half is in place; what remains is each widget answering the routed
-custom action by mapping its id onto that command route, Paste through the host clipboard read a
-shell performs (`EventCtx::request_paste`) since a widget cannot read the clipboard itself. That
-widget change has not been made.
+**Evidence**: the playground README's gate rows "A11y custom actions" (VoiceOver on iPhone and on
+macOS: not exposed, plain activation works) and "A11y selectable text"; the Android rows record the
+same actions listed and invoked. No Windows or Linux gate observed the list; those two rest on the
+pinned adapters' public surface.
 
-**Evidence**: `crates/frust-widgets/src/textinput.rs`'s "The clipboard verbs and assistive
-technology" section ("What is still missing is the field's answer") and its `A11Y_CUT_ID`
-neighbours' `set_custom_actions` publication; `crates/frust-core/src/app/semantics.rs`'s
-`RenderRoot::perform_accessibility_action_with_data` (the routed arm);
-`crates/frust-widgets/src/rich_text.rs`'s "Selection" section (the block's custom actions) and
-`crates/frust-widgets/src/text_selection.rs`'s shared id space.
-
-**Trigger for removal**: both widgets answer the routed custom action, proven by one invoked from a
-real screen reader landing as an `EditCommand` in the focused field or selectable block.
+**Trigger for removal**: an upstream adapter release exposing custom actions, adopted through a pin
+bump.
 
 ### `shortcuts-v1-scope` — `Mod` is fixed at compile time
 

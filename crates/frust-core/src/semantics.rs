@@ -62,6 +62,14 @@ impl SemanticsAction {
             _ => None,
         }
     }
+
+    /// `Some(id)` for `ActionData::CustomAction(id)`, else `None`.
+    pub fn custom_action_id(&self) -> Option<i32> {
+        match self.data {
+            Some(accesskit::ActionData::CustomAction(id)) => Some(id),
+            _ => None,
+        }
+    }
 }
 
 /// Brackets one routed action's handled flag: enter lowers it, drop restores the enclosing

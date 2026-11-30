@@ -77,8 +77,7 @@ seam declines six things, each named in its own source:
    devtools widget tree — sees the owner and not the floated surface; and the portal publishes no
    semantics for it, because a pod's nodes would attach under the owner's node at the owner's
    position rather than at the floated rect. An assistive-technology user reaches a floated surface
-   through the owner's own node (see `selection-verbs-advertised-not-invocable` for the state of
-   the text field's half of that). **For `frust_material::tooltip`/`rich_tooltip` this is a
+   through the owner's own node (the text field's half is its own custom actions, answered in-tree). **For `frust_material::tooltip`/`rich_tooltip` this is a
    regression, not only a scope note.** Before either panel rode the portal, both mounted through
    the in-tree `crate::overlay::anchored` host and were reached by the ordinary widget-tree
    semantics walk, so a screen reader learned the plain panel's label and the rich panel's action

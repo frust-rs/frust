@@ -11,7 +11,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use frust::accesskit::{Action, Role};
+use frust::accesskit::{Action, ActionData, Role};
 use frust::authoring::{PaintCtx, PaintScene};
 use frust::testing::{Tester, find};
 use frust::{GestureDetector, SizedBox, button, canvas, semantics};
@@ -149,4 +149,43 @@ fn a_canvas_wrapped_as_a_slider_steps_and_speaks_its_value() {
     tester.pump(Duration::from_millis(16));
     assert_eq!(tester.state().degrees, 30);
     assert_eq!(tester.find(&find::value("30 degrees")).len(), 1);
+}
+
+fn two_actions(_: &mut Counts) -> frust::SemanticsView<Counts> {
+    semantics(SizedBox::<Counts>(Some(120.0), Some(48.0)))
+        .label("Row")
+        .custom_action(1, "Archive", |s: &mut Counts| s.taps += 1)
+        .custom_action(2, "Delete", |s: &mut Counts| s.clicks += 1)
+}
+
+#[test]
+fn a_custom_action_runs_its_own_handler() {
+    let mut tester = Tester::new(Counts::default(), two_actions, Size::new(400.0, 300.0));
+    let node = find::label(Role::Group, "Row");
+    let outcome =
+        tester.perform_action_with(&node, Action::CustomAction, ActionData::CustomAction(2));
+    assert!(outcome.handled);
+    assert_eq!((tester.state().taps, tester.state().clicks), (0, 1));
+    tester.perform_action_with(&node, Action::CustomAction, ActionData::CustomAction(1));
+    assert_eq!((tester.state().taps, tester.state().clicks), (1, 1));
+}
+
+#[test]
+fn an_unknown_custom_action_id_is_not_handled() {
+    let mut tester = Tester::new(Counts::default(), two_actions, Size::new(400.0, 300.0));
+    let outcome = tester.perform_action_with(
+        find::label(Role::Group, "Row"),
+        Action::CustomAction,
+        ActionData::CustomAction(99),
+    );
+    assert!(!outcome.handled);
+    assert_eq!((tester.state().taps, tester.state().clicks), (0, 0));
+}
+
+#[test]
+fn custom_action_without_data_is_ignored() {
+    let mut tester = Tester::new(Counts::default(), two_actions, Size::new(400.0, 300.0));
+    let outcome = tester.perform_action(find::label(Role::Group, "Row"), Action::CustomAction);
+    assert!(!outcome.handled);
+    assert_eq!((tester.state().taps, tester.state().clicks), (0, 0));
 }

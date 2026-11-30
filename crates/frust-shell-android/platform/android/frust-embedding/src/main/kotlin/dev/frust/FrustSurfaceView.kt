@@ -36,6 +36,7 @@ import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import dev.accesskit.android.Delegate
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -118,7 +119,8 @@ class FrustSurfaceView(
     val translucentSurface: Boolean = false,
 ) : SurfaceView(context),
     SurfaceHolder.Callback,
-    Choreographer.FrameCallback {
+    Choreographer.FrameCallback,
+    Delegate.CustomActionHost {
 
     companion object {
         /**
@@ -529,6 +531,23 @@ class FrustSurfaceView(
     // Best-effort: the Rust side isolates any init failure so a11y never blocks
     // startup. Called once, right after `nativeInit` returns a live handle.
     private external fun nativeInitAccessibility(handle: Long, view: View)
+
+    // Accessibility custom actions, which the pinned accesskit adapter does not
+    // list. The vendored `Delegate` calls them through [Delegate.CustomActionHost]
+    // (implemented below) on the UI thread: arm a probe, read back the probed
+    // node's actions as `[androidId, label, ..]`, and invoke one by its id.
+    private external fun nativeA11yArmCustomActions(handle: Long): Boolean
+    private external fun nativeA11yTakeCustomActions(handle: Long): Array<String>?
+    private external fun nativeA11yPerformCustomAction(handle: Long, androidActionId: Int): Boolean
+
+    override fun armCustomActions(): Boolean =
+        handle != 0L && nativeA11yArmCustomActions(handle)
+
+    override fun takeCustomActions(): Array<String>? =
+        if (handle != 0L) nativeA11yTakeCustomActions(handle) else null
+
+    override fun performCustomAction(actionId: Int): Boolean =
+        handle != 0L && nativeA11yPerformCustomAction(handle, actionId)
 
     // Insets. The eight floats are physical px: `viewPadding` (system-bar/cutout
     // occlusion, vp*) then `viewInsets` (the IME area, vi*), each l/t/r/b —

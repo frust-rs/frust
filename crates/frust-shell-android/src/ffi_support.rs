@@ -13,7 +13,9 @@
 //! - pipeline-cache IO: the on-disk path, the diff check and atomic
 //!   read/write;
 //! - pre-init helpers: the GPU pre-init join, the resolved-translucency
-//!   handoff and the base clear colour.
+//!   handoff and the base clear colour;
+//! - accessibility custom actions: the Android action-id scheme and the
+//!   `(node, id)` interner behind it.
 //!
 //! The overlay switch, table and ledger live in [`crate::overlay_state`].
 //!
@@ -1093,6 +1095,104 @@ impl FrameSyncLatch {
     }
 }
 
+/// The top byte every custom-action id this shell hands Android carries.
+///
+/// An `AccessibilityAction` id at or below `LAST_LEGACY_STANDARD_ACTION`
+/// (`0x0020_0000`) is read as a legacy bit flag, the framework's own
+/// `android.R.id.accessibilityAction*` ids sit at `0x0102_xxxx`, and app
+/// resources at `0x7fxx_xxxx`; `0x46` in the top byte collides with none of
+/// them, so the delegate can tell a custom action from every other action by
+/// this byte alone.
+pub(crate) const CUSTOM_ACTION_ID_TAG: i32 = 0x4600_0000;
+
+/// The bits of an Android action id that hold [`CUSTOM_ACTION_ID_TAG`].
+pub(crate) const CUSTOM_ACTION_ID_TAG_MASK: i32 = 0xFF00_0000_u32 as i32;
+
+/// How many `(node, id)` pairs the interner numbers before it starts over:
+/// the 24 bits below [`CUSTOM_ACTION_ID_TAG`].
+pub(crate) const CUSTOM_ACTION_INDEX_LIMIT: u32 = 1 << 24;
+
+/// Whether `action` is a custom-action id this shell issued, by its tag byte.
+pub(crate) fn is_custom_action_id(action: i32) -> bool {
+    action & CUSTOM_ACTION_ID_TAG_MASK == CUSTOM_ACTION_ID_TAG
+}
+
+/// The Android action id for interner slot `index` (below
+/// [`CUSTOM_ACTION_INDEX_LIMIT`]).
+pub(crate) fn custom_action_android_id(index: u32) -> i32 {
+    debug_assert!(index < CUSTOM_ACTION_INDEX_LIMIT);
+    CUSTOM_ACTION_ID_TAG | (index & (CUSTOM_ACTION_INDEX_LIMIT - 1)) as i32
+}
+
+/// Numbers each `(node, custom action id)` pair TalkBack is offered with one
+/// Android action id, so an invoked id resolves back to the pair.
+///
+/// Android passes only the action id to `performAction`, and two nodes may
+/// offer the same accesskit custom-action id, so the pair needs one number of
+/// its own. Append-only with dedup: the same pair always gets the same id.
+/// Once [`CUSTOM_ACTION_INDEX_LIMIT`] pairs are numbered it clears and bumps
+/// [`Self::generation`], so an id from before the wrap resolves to nothing
+/// until its slot is reused; the caller still checks the node offers the
+/// resolved id before acting on it.
+#[derive(Debug)]
+pub(crate) struct CustomActionInterner {
+    by_pair: std::collections::HashMap<(u64, i32), u32>,
+    pairs: Vec<(u64, i32)>,
+    limit: u32,
+    generation: u64,
+}
+
+impl Default for CustomActionInterner {
+    fn default() -> Self {
+        Self::with_limit(CUSTOM_ACTION_INDEX_LIMIT)
+    }
+}
+
+impl CustomActionInterner {
+    /// An interner that starts over after `limit` pairs (clamped to
+    /// `1..=CUSTOM_ACTION_INDEX_LIMIT`); tests use a small one.
+    pub(crate) fn with_limit(limit: u32) -> Self {
+        Self {
+            by_pair: std::collections::HashMap::new(),
+            pairs: Vec::new(),
+            limit: limit.clamp(1, CUSTOM_ACTION_INDEX_LIMIT),
+            generation: 0,
+        }
+    }
+
+    /// The Android action id for `node`'s custom action `id`, numbering the
+    /// pair on first sight.
+    pub(crate) fn intern(&mut self, node: u64, id: i32) -> i32 {
+        if let Some(&index) = self.by_pair.get(&(node, id)) {
+            return custom_action_android_id(index);
+        }
+        if self.pairs.len() as u32 >= self.limit {
+            self.by_pair.clear();
+            self.pairs.clear();
+            self.generation += 1;
+        }
+        let index = self.pairs.len() as u32;
+        self.pairs.push((node, id));
+        self.by_pair.insert((node, id), index);
+        custom_action_android_id(index)
+    }
+
+    /// The `(node, id)` pair an Android action id names, or `None` for an id
+    /// without the tag or one this generation never issued.
+    pub(crate) fn resolve(&self, android_id: i32) -> Option<(u64, i32)> {
+        if !is_custom_action_id(android_id) {
+            return None;
+        }
+        let index = (android_id & !CUSTOM_ACTION_ID_TAG_MASK) as usize;
+        self.pairs.get(index).copied()
+    }
+
+    /// How many times the interner has started over.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2122,5 +2222,68 @@ mod tests {
         assert_eq!(trim_level_to_pressure(0), None);
         assert_eq!(trim_level_to_pressure(7), None);
         assert_eq!(trim_level_to_pressure(-1), None);
+    }
+
+    #[test]
+    fn the_interner_gives_the_same_pair_the_same_id() {
+        let mut interner = CustomActionInterner::default();
+        let first = interner.intern(7, 2);
+        assert_eq!(interner.intern(7, 2), first);
+        assert_eq!(interner.resolve(first), Some((7, 2)));
+    }
+
+    #[test]
+    fn the_interner_gives_distinct_pairs_distinct_ids() {
+        let mut interner = CustomActionInterner::default();
+        let ids = [
+            interner.intern(7, 2),
+            interner.intern(7, 3),
+            interner.intern(8, 2),
+        ];
+        assert_ne!(ids[0], ids[1]);
+        assert_ne!(ids[0], ids[2]);
+        assert_ne!(ids[1], ids[2]);
+        assert_eq!(interner.resolve(ids[1]), Some((7, 3)));
+        assert_eq!(interner.resolve(ids[2]), Some((8, 2)));
+    }
+
+    #[test]
+    fn the_interner_starts_over_on_overflow_and_old_ids_resolve_to_nothing() {
+        let mut interner = CustomActionInterner::with_limit(2);
+        let _first = interner.intern(1, 1);
+        let second = interner.intern(2, 1);
+        assert_eq!(interner.generation(), 0);
+        // The third pair overflows a two-slot interner: it clears and takes
+        // slot 0 again, so the old slot-1 id names nothing now.
+        let third = interner.intern(3, 1);
+        assert_eq!(interner.generation(), 1);
+        assert_eq!(third, custom_action_android_id(0));
+        assert_eq!(interner.resolve(second), None);
+        assert_eq!(interner.resolve(third), Some((3, 1)));
+        // A pair numbered before the wrap is numbered afresh.
+        assert_eq!(interner.intern(2, 1), custom_action_android_id(1));
+    }
+
+    #[test]
+    fn custom_action_ids_carry_the_tag_and_clear_every_framework_range() {
+        assert_eq!(custom_action_android_id(0), 0x4600_0000);
+        assert_eq!(
+            custom_action_android_id(CUSTOM_ACTION_INDEX_LIMIT - 1),
+            0x46FF_FFFF
+        );
+        for index in [0, 1, 0x1234, CUSTOM_ACTION_INDEX_LIMIT - 1] {
+            let id = custom_action_android_id(index);
+            assert!(is_custom_action_id(id));
+            // Above every legacy bit-flag action, positive, and outside the
+            // framework (0x0102_xxxx) and app-resource (0x7fxx_xxxx) ranges.
+            assert!(id > 0x0020_0000);
+            assert_ne!(id & CUSTOM_ACTION_ID_TAG_MASK, 0x0100_0000);
+            assert_ne!(id & CUSTOM_ACTION_ID_TAG_MASK, 0x7F00_0000);
+        }
+        // Standard actions and framework ids are not custom actions.
+        for action in [1, 0x10, 0x0020_0000, 0x0102_003c, 0x7F0A_0001, -1] {
+            assert!(!is_custom_action_id(action), "{action:#x}");
+            assert_eq!(CustomActionInterner::default().resolve(action), None);
+        }
     }
 }

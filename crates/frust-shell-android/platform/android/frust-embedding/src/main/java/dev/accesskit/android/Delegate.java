@@ -3,9 +3,9 @@
 // the LICENSE-APACHE file) or the MIT license (found in
 // the LICENSE-MIT file), at your option.
 //
-// Vendored from accesskit_android 0.9.1's `java/` directory with two frust
-// patches, `labelAsText` and `valueAsState` below (marked "frust patch"); the
-// rest is verbatim. The
+// Vendored from accesskit_android 0.9.1's `java/` directory with three frust
+// patches, `labelAsText`, `valueAsState` and `CustomActionHost` below (marked
+// "frust patch"); the rest is verbatim. The
 // `frust-shell-android` crate's `InjectingAdapter` locates this
 // class at runtime via `env.find_class("dev/accesskit/android/Delegate")` and
 // registers its native methods dynamically, so the package and class name
@@ -104,13 +104,70 @@ public final class Delegate extends View.AccessibilityDelegate implements View.O
         return valueAsState(labelAsText(info));
     }
 
+    // frust patch (not upstream). The adapter lists no custom actions, so the
+    // host view (`dev.frust.FrustSurfaceView`) supplies them. Java sees only a
+    // virtual view id, so `addCustomActions` arms the host, sends the adapter
+    // ACTION_FOCUS for that id as a probe (the host records the node it names
+    // instead of focusing it), and adds the actions the host returns as
+    // `[id, label, ..]`. Their ids carry 0x46 in the top byte, and
+    // `performAction` hands any such id to the host instead of the adapter.
+    // `findFocus` gets none: it returns a focused node for navigation, and the
+    // list TalkBack shows comes from `createAccessibilityNodeInfo`.
+    public interface CustomActionHost {
+        boolean armCustomActions();
+
+        String[] takeCustomActions();
+
+        boolean performCustomAction(int actionId);
+    }
+
+    private static final int CUSTOM_ACTION_TAG_MASK = 0xFF000000;
+    private static final int CUSTOM_ACTION_TAG = 0x46000000;
+
+    private AccessibilityNodeInfo addCustomActions(
+            View host, int virtualViewId, AccessibilityNodeInfo info) {
+        if (info == null
+                || virtualViewId == AccessibilityNodeProvider.HOST_VIEW_ID
+                || !(host instanceof CustomActionHost)) {
+            return info;
+        }
+        CustomActionHost actions = (CustomActionHost) host;
+        if (!actions.armCustomActions()) {
+            return info;
+        }
+        String[] pairs;
+        try {
+            Delegate.performAction(
+                    adapterHandle, host, virtualViewId, AccessibilityNodeInfo.ACTION_FOCUS, null);
+        } finally {
+            // Taking is what disarms the host, so it must run even if the probe throws.
+            pairs = actions.takeCustomActions();
+        }
+        if (pairs == null) {
+            return info;
+        }
+        for (int i = 0; i + 1 < pairs.length; i += 2) {
+            try {
+                int id = Integer.parseInt(pairs[i]);
+                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(id, pairs[i + 1]));
+            } catch (NumberFormatException e) {
+                // Not an id the host issued: skip it.
+            }
+        }
+        return info;
+    }
+
     @Override
     public AccessibilityNodeProvider getAccessibilityNodeProvider(final View host) {
         return new AccessibilityNodeProvider() {
             @Override
             public AccessibilityNodeInfo createAccessibilityNodeInfo(int virtualViewId) {
                 return patch(
-                        Delegate.createAccessibilityNodeInfo(adapterHandle, host, virtualViewId));
+                        addCustomActions(
+                                host,
+                                virtualViewId,
+                                Delegate.createAccessibilityNodeInfo(
+                                        adapterHandle, host, virtualViewId)));
             }
 
             @Override
@@ -120,6 +177,10 @@ public final class Delegate extends View.AccessibilityDelegate implements View.O
 
             @Override
             public boolean performAction(int virtualViewId, int action, Bundle arguments) {
+                if ((action & CUSTOM_ACTION_TAG_MASK) == CUSTOM_ACTION_TAG
+                        && host instanceof CustomActionHost) {
+                    return ((CustomActionHost) host).performCustomAction(action);
+                }
                 return Delegate.performAction(
                         adapterHandle, host, virtualViewId, action, arguments);
             }

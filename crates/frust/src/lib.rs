@@ -1091,7 +1091,9 @@ pub mod authoring {
     ///
     /// For the rest of the crate, use the whole-crate
     /// [`frust::accesskit`](crate::accesskit) valve.
-    pub use frust_core::accesskit::{Action, ActionData, Live, Node, NodeId, Role, Toggled};
+    pub use frust_core::accesskit::{
+        Action, ActionData, CustomAction, Live, Node, NodeId, Role, Toggled,
+    };
 
     // tier 2 — child/event/callback plumbing, verbatim
     pub use frust_widgets::authoring::*;

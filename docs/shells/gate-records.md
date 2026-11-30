@@ -117,3 +117,16 @@ Rows in the playground README's gate table. A routed Click reaches `on_click` (K
   nobody listening. macOS VoiceOver (27.2.1): PASS, scripted; "Plain tile" has an empty action list
   and VO-Space still taps it. OWED on both Apple legs: speech (iPhone also Voice Control, Switch
   Control).
+
+### Custom-action gate (A11y page "Letter E"; "A11y selectable text")
+
+Rows in the playground README's gate table. Android: PASS for the action path (OnePlus 9, Android
+  15, TalkBack 17.1, 2026-11-30), invoked from a shell-side `UiAutomation` driver with TalkBack
+  running. "Letter E" lists "Send É" and "Send È" beside Click, each sets `Last key` to its letter,
+  and an unpublished id is refused. Selectable text offers "Select all", then "Copy" once all is
+  selected (TalkBack says "Text copied"); on the Forms fields Paste, Select all, Copy and Cut each
+  work. OWED: picking an action from TalkBack's Actions menu by hand (injected touches do not reach
+  TalkBack on Android 15). iPhone VoiceOver (iOS 27.2) and macOS VoiceOver (27.2.1): custom actions
+  not exposed, plain activation works, scripted. OWED: the iPhone Actions rotor, macOS VO-Space on
+  the key, and the iPhone selectable-text leg.
+
