@@ -265,17 +265,20 @@
 //! this one and is not attempted here; the gap is stated rather than papered
 //! over with an invented range.
 //!
-//! **What is still missing is the field's answer.** A platform adapter reports
-//! an invoked custom action as an `accesskit::ActionRequest` carrying
-//! `Action::CustomAction` plus the id in its `data`. The shell-to-core seam
-//! (`AppTree::perform_accessibility_action`) forwards that data, and
-//! `RenderRoot::perform_accessibility_action_with_data` routes every advertised
-//! action other than `Click` and `Focus` to the publishing widget as an
-//! [`InputEvent::Semantics`]. This field does not handle that event, so its
-//! custom actions are advertised but still do not reach it. Every verb already
-//! has a route into [`handle_command`](TextInputWidget::handle_command) the
-//! moment one arrives as an [`InputEvent::EditCommand`], which is exactly what a
-//! shell dispatches for a platform edit menu.
+//! **The field answers the invoked action.** A platform adapter reports an
+//! invoked custom action as an `accesskit::ActionRequest` carrying
+//! `Action::CustomAction` plus the id in its `data`.
+//! `RenderRoot::perform_accessibility_action_with_data` routes it to this
+//! field as an [`InputEvent::Semantics`] on its own node (slot 0), and
+//! `dispatch_event` maps the id back to its verb with `verb_for_a11y_id` and
+//! runs it down the path the keyboard chord takes: cut, copy and select-all
+//! through [`handle_command`](TextInputWidget::handle_command), paste through
+//! `request_paste_if_editable` (the text arrives later as an
+//! [`EditCommand::Paste`], as it does for Ctrl+V). The verb is re-checked
+//! against [`toolbar_actions`](TextInputWidget::toolbar_actions) first, so an
+//! id the field no longer offers is refused. A field that does not hold focus
+//! claims it first, because verbs route along focus and the paste answer is
+//! delivered to the focused widget.
 //!
 //! # Clipping and scrolling
 //!
@@ -475,7 +478,7 @@ use crate::text::{FamilySource, ThemeTextType};
 use crate::text_selection::TOOLBAR_GAP;
 use crate::text_selection::{
     A11Y_COPY_ID, A11Y_CUT_ID, A11Y_PASTE_ID, A11Y_SELECT_ALL_ID, ClipboardVerb, SELECTION,
-    SELECTION_ALPHA, chord_verb, new_toolbar_slot,
+    SELECTION_ALPHA, chord_verb, new_toolbar_slot, verb_for_a11y_id,
 };
 
 /// Default corner radius of the field chrome, in logical px. Overridable
@@ -1974,6 +1977,48 @@ impl TextInputWidget {
 
     /// Publish the current editing state + caret during the event pass so the
     /// shell can drive the platform IME.
+    /// Claim the focus session for this field: ask the root for focus, mark the
+    /// field focused and publish now, because a focus-claiming event that
+    /// publishes nothing drops the standing IME surface (see the root's
+    /// `commit_pointer`).
+    fn adopt_focus(&mut self, ctx: &mut EventCtx) {
+        ctx.request_focus();
+        self.focused = true;
+        self.publish(ctx);
+    }
+
+    /// Answer a custom action invoked through assistive technology: the id is
+    /// one this field published, and it is acted on only while the field still
+    /// offers that verb. `None` leaves the event to the ordinary path.
+    fn answer_custom_action(&mut self, ctx: &mut EventCtx, id: i32) -> Option<EventResult> {
+        let verb = verb_for_a11y_id(id)?;
+        let offered = self.toolbar_actions();
+        let enabled = match verb {
+            ClipboardVerb::Cut => offered.cut,
+            ClipboardVerb::Copy => offered.copy,
+            ClipboardVerb::Paste => offered.paste,
+            ClipboardVerb::SelectAll => offered.select_all,
+        };
+        if !enabled {
+            return Some(EventResult::Ignored);
+        }
+        if !(self.focused && ctx.has_focus()) {
+            self.adopt_focus(ctx);
+        }
+        self.last_tap = None;
+        let result = match verb {
+            ClipboardVerb::Cut => self.handle_command(ctx, &EditCommand::Cut),
+            ClipboardVerb::Copy => self.handle_command(ctx, &EditCommand::Copy),
+            ClipboardVerb::SelectAll => self.handle_command(ctx, &EditCommand::SelectAll),
+            ClipboardVerb::Paste => {
+                self.request_paste_if_editable(ctx);
+                ctx.request_redraw();
+                EventResult::Handled
+            }
+        };
+        Some(result)
+    }
+
     fn publish(&self, ctx: &mut EventCtx) {
         ctx.publish_ime_state(self.current_ime_state(ctx.origin(), ctx.size()));
     }
@@ -3468,6 +3513,14 @@ impl TextInputWidget {
             }
             return EventResult::Ignored;
         }
+        if let InputEvent::Semantics(routed) = event
+            && ctx.semantics_slot() == Some(0)
+            && routed.action == Action::CustomAction
+            && let Some(id) = routed.custom_action_id()
+            && let Some(result) = self.answer_custom_action(ctx, id)
+        {
+            return result;
+        }
         // The floated toolbar gets first refusal: its own input arrives as an
         // `InputEvent::Overlay` broadcast addressed to this slot's key, and the
         // slot answers `Some` for exactly what belongs to the surface.
@@ -3544,13 +3597,9 @@ impl TextInputWidget {
                             ctx.request_redraw();
                             return EventResult::Handled;
                         }
-                        ctx.request_focus();
                         ctx.capture_pointer();
-                        self.focused = true;
                         self.captured = true;
-                        // Publish now: a focus-claiming press that publishes nothing drops the
-                        // standing IME surface (see the root's `commit_pointer`).
-                        self.publish(ctx);
+                        self.adopt_focus(ctx);
                         // Hide rule: every primary press puts the bar away
                         // first. What the press turns out to be (a toggle, a
                         // double-tap, a hold) decides on its own whether to put
@@ -8114,11 +8163,11 @@ mod tests {
             .find(|(_, label)| label == "Copy")
             .expect("copy was offered")
             .0;
-        let cmd = match copy_id {
-            A11Y_CUT_ID => EditCommand::Cut,
-            A11Y_COPY_ID => EditCommand::Copy,
-            A11Y_SELECT_ALL_ID => EditCommand::SelectAll,
-            other => panic!("the published id {other} resolves to no verb"),
+        let cmd = match verb_for_a11y_id(copy_id) {
+            Some(ClipboardVerb::Cut) => EditCommand::Cut,
+            Some(ClipboardVerb::Copy) => EditCommand::Copy,
+            Some(ClipboardVerb::SelectAll) => EditCommand::SelectAll,
+            other => panic!("the published id {copy_id} resolves to {other:?}"),
         };
         root.event(&mut state, &edit(cmd));
         assert_eq!(
@@ -8126,6 +8175,127 @@ mod tests {
             Some("abc"),
             "the advertised id resolves to a verb that reaches handle_command"
         );
+    }
+
+    /// Invoke custom action `id` on the field's node the way a platform
+    /// adapter reports it.
+    fn invoke_verb(
+        state: &mut AppState,
+        root: &mut RenderRoot<AppState, TextInputView<AppState>>,
+        id: i32,
+    ) -> frust_core::EventOutcome {
+        use frust_core::accesskit::ActionData;
+        let node = root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, n)| matches!(n.role(), Role::TextInput | Role::PasswordInput))
+            .map(|(id, _)| *id)
+            .expect("a text field node");
+        root.perform_accessibility_action_with_data(
+            state,
+            node,
+            Action::CustomAction,
+            Some(ActionData::CustomAction(id)),
+        )
+    }
+
+    #[test]
+    fn copy_invoked_as_a_custom_action_writes_the_selection() {
+        let mut state = AppState::default();
+        let mut root = harness(&mut state);
+        focused_with_selection(&mut state, &mut root, "abc");
+        let outcome = invoke_verb(&mut state, &mut root, A11Y_COPY_ID);
+        assert!(outcome.handled);
+        assert_eq!(root.take_clipboard_write().as_deref(), Some("abc"));
+        assert_eq!(widget(&root).editor.text(), "abc", "copy edits nothing");
+    }
+
+    #[test]
+    fn cut_invoked_as_a_custom_action_removes_the_selection_and_writes_it() {
+        let mut state = AppState::default();
+        let mut root = harness(&mut state);
+        focused_with_selection(&mut state, &mut root, "abc");
+        let outcome = invoke_verb(&mut state, &mut root, A11Y_CUT_ID);
+        assert!(outcome.handled);
+        assert_eq!(root.take_clipboard_write().as_deref(), Some("abc"));
+        assert_eq!(widget(&root).editor.text(), "");
+    }
+
+    #[test]
+    fn select_all_invoked_as_a_custom_action_selects_everything() {
+        let mut state = AppState::default();
+        let mut root = harness(&mut state);
+        root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
+        for c in "abc".chars() {
+            root.event(&mut state, &ch(&c.to_string()));
+        }
+        assert_eq!(selection(&root), None, "sanity: nothing selected yet");
+        let outcome = invoke_verb(&mut state, &mut root, A11Y_SELECT_ALL_ID);
+        assert!(outcome.handled);
+        assert_eq!(selection(&root).as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn paste_invoked_as_a_custom_action_raises_a_paste_request_and_the_answer_lands() {
+        let mut state = AppState::default();
+        let mut root = harness(&mut state);
+        root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
+        assert!(!root.take_paste_request());
+        let outcome = invoke_verb(&mut state, &mut root, A11Y_PASTE_ID);
+        assert!(outcome.handled);
+        assert!(root.take_paste_request(), "the shell is asked to read");
+        assert_eq!(widget(&root).editor.text(), "", "nothing typed yet");
+        root.event(&mut state, &edit(EditCommand::Paste("xyz".to_string())));
+        assert_eq!(widget(&root).editor.text(), "xyz");
+    }
+
+    #[test]
+    fn a_verb_on_an_unfocused_field_claims_focus_first() {
+        let mut state = AppState {
+            value: "abc".to_string(),
+            ..Default::default()
+        };
+        let mut root = harness(&mut state);
+        assert!(!root.is_focus_active(), "sanity: nothing holds focus");
+        let outcome = invoke_verb(&mut state, &mut root, A11Y_SELECT_ALL_ID);
+        assert!(outcome.handled);
+        assert!(root.is_focus_active(), "the verb claimed focus");
+        assert_eq!(selection(&root).as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn a_verb_that_is_not_currently_offered_is_refused() {
+        let mut state = AppState::default();
+        let mut root = harness(&mut state);
+        root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
+        // Empty field: no selection to copy or cut, nothing to select.
+        for id in [A11Y_COPY_ID, A11Y_CUT_ID, A11Y_SELECT_ALL_ID] {
+            let outcome = invoke_verb(&mut state, &mut root, id);
+            assert!(!outcome.handled, "id {id} is not offered");
+        }
+        assert_eq!(root.take_clipboard_write(), None);
+        // An id the field never published reaches no verb.
+        assert!(!invoke_verb(&mut state, &mut root, 99).handled);
+    }
+
+    #[test]
+    fn a_read_only_field_refuses_cut_and_paste_ids() {
+        let mut state = AppState {
+            value: "abc".to_string(),
+            ..Default::default()
+        };
+        let mut logic = options_logic(true, false, true);
+        let mut root = options_root(&mut logic, &mut state);
+        drag_select_all(&mut state, &mut root);
+        for id in [A11Y_CUT_ID, A11Y_PASTE_ID] {
+            assert!(!invoke_verb(&mut state, &mut root, id).handled, "id {id}");
+        }
+        assert_eq!(root.take_clipboard_write(), None);
+        assert!(!root.take_paste_request());
+        assert_eq!(widget(&root).editor.text(), "abc");
+        assert!(invoke_verb(&mut state, &mut root, A11Y_COPY_ID).handled);
+        assert_eq!(root.take_clipboard_write().as_deref(), Some("abc"));
     }
 
     #[test]

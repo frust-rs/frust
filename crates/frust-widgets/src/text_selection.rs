@@ -105,6 +105,21 @@ pub(crate) enum ClipboardVerb {
     SelectAll,
 }
 
+/// The verb a published custom-action id names, or `None` for an id this
+/// module never offered.
+///
+/// The one place the `A11Y_*_ID` numbers are read back into verbs, so every
+/// widget that publishes them answers the same ids the same way.
+pub(crate) fn verb_for_a11y_id(id: i32) -> Option<ClipboardVerb> {
+    match id {
+        A11Y_CUT_ID => Some(ClipboardVerb::Cut),
+        A11Y_COPY_ID => Some(ClipboardVerb::Copy),
+        A11Y_PASTE_ID => Some(ClipboardVerb::Paste),
+        A11Y_SELECT_ALL_ID => Some(ClipboardVerb::SelectAll),
+        _ => None,
+    }
+}
+
 /// The verb a chorded character names — `c`/`x`/`v`/`a`, ASCII
 /// case-insensitive — for a key already held with `ctrl` **or** `meta`.
 ///
