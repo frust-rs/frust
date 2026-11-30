@@ -171,7 +171,7 @@ run_checks() {
     [ "$n" -eq 1 ] || fail "$f" "linked from $n indexes (want exactly 1)"
   done
 
-  # 5: wrap, topic files only
+  # 5: wrap, topic files only (stdin is /dev/null: with no topic files awk would read it)
   local out
   out=$(awk -v max="$WRAP_COLS" '
     FNR == 1 { fence = 0 }
@@ -179,7 +179,7 @@ run_checks() {
     fence || /^[ \t]*\|/ || /https?:\/\// { next }
     /^[ \t]*([-*+][ \t]+)?\[[^]]*\]\([^)]*\)[ \t]*$/ { next }
     length($0) > max { printf "%s:%d: line is %d columns (max %d)\n", FILENAME, FNR, length($0), max }
-  ' "${topics[@]+"${topics[@]}"}")
+  ' "${topics[@]+"${topics[@]}"}" < /dev/null)
   if [ -n "$out" ]; then
     while IFS= read -r line; do fail "${line%%:*}" "${line#*:}"; done <<< "$out"
   fi
