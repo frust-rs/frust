@@ -65,8 +65,8 @@ keeps another widget's focus session (`EventCtx::keep_focus`), so a tap or scrol
 field's keyboard up; only a gesture that selects takes focus (through a bound `FocusHandle`), and
 focus loss clears the selection. The selection survives scroll and relayout; a disposed block (a
 virtualized row leaving the window) drops it and its overlay. Assistive technology gets Copy and
-Select all as custom actions on the paragraph node under `TextInput`'s ids (advertised, not
-invocable, like the field's); the selected range is not published, as the paragraph has no
+Select all as custom actions on the paragraph node under `TextInput`'s ids (answered, like the
+field's); the selected range is not published, as the paragraph has no
 `Role::TextRun` nodes. `selectable(false)`, the default, builds no gesture state, focus stop,
 overlay slot or extra semantics.
 

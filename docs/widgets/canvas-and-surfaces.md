@@ -33,6 +33,10 @@ adjustable control.
   node (calling `f`, no pointer tap); without it a `tappable`/`button` wrapper gets the positional
   tap.
 
+- Custom-action flow: `semantics(child).custom_action(id, label, handler)` publishes a custom action
+  on the wrapper's node and runs `handler` when a routed `CustomAction` carries that id; an unknown
+  id is not handled. `CustomAction` is re-exported in `frust::authoring`.
+
 - Adjustable flow: an unroled `semantics(child)` with a step or set-value callback is a
   `Role::Slider` whose actions reach the wrapper itself, not as a tap; `on_set_value` gets a finite
   number clamped into a published `numeric_value` range (passed through with none or a NaN bound),
