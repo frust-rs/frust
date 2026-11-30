@@ -1,0 +1,237 @@
+# Limitations: Scroll physics
+
+Scroll views, physics, overscroll, paging and nested scroll arbitration.
+
+### `scroll-view-no-external-offset-seam` — the programmatic-scroll seam exists; only the `message_scroller` ports and beUI's `scroll_to` remain to migrate onto `ScrollController`
+
+**Observed**: the baseline programmatic-scroll seam now exists (`ScrollController`: an
+offset-write path usable outside event dispatch, applied at the attached surface's next layout or
+paint, plus a published-snapshot read) and `frust-shadcn`'s `scroll_area` is already migrated onto
+it — its thumb drags through `jump_to` once a controller is attached. `frust-shadcn`'s
+`message_scroller` and `frust-beui`'s `message_scroller` (same registry slug, ported
+independently, same seam rationale recorded in both module docs) have not migrated: each still
+owns its own offset field, wheel/drag consumption, and fling/glide physics in parallel with
+`ScrollView`'s — two independent scroll-gesture implementations whose feel (slop thresholds, wheel
+line height, decay curves) must be kept consistent with the baseline by hand. `frust-beui`'s
+`scroll_to` is the same gap from the write side: it still ports only upstream's *animation* (an
+eased offset ramp), publishing each frame's value into a caller-owned signal rather than driving a
+`ScrollController`.
+
+**Applies to**: `frust-shadcn`'s and `frust-beui`'s `message_scroller`; `frust-beui`'s `scroll_to`.
+A baseline `ScrollView` feel/physics tuning has no mechanism to propagate into either
+`message_scroller` copy and will silently drift. Neither port gets overscroll rubber-band or
+pull-to-refresh either. A keyed variable-extent `ListView` now has a live-edge mode
+(`.stick_to_end(true)`, with `on_stick_change`, `ListViewWidget::is_stuck_to_end` and
+`ScrollController::jump_to_end`/`animate_to_end`) on the baseline surface, which is what migrating a
+port would bring along with the baseline's overscroll and refresh.
+
+**Why accepted**: migrating each is per-catalog follow-up work now that the seam exists and is
+proven (`scroll_area`'s thumb drag), not a missing framework capability; each parallel
+implementation was the honest v1 route and is tested on its own terms.
+
+**Evidence**: `crates/frust-widgets/src/scroll_controller.rs` (`ScrollController`'s record/drain/
+publish contract); `plugins/shadcn/src/components/scroll_area.rs` (migrated: `.controller()` plus
+the thumb's `jump_to`-driven drag); `plugins/shadcn/src/components/message_scroller.rs` and
+`plugins/beui/src/agents/message_scroller.rs` (still their own offset/fling/glide state machines);
+`plugins/beui/src/components/scroll_animation.rs` (`scroll_to` still animates a signal it does not
+apply to a surface).
+
+**Note**: unrelated to this gap, a `ScrollController::scroll_to_item` animated onto a keyed row
+whose rows ahead were never measured can end with a small correction snap once the real extents are
+known — the settle-and-correct pass nudges to the re-resolved position rather than retargeting the
+animation mid-flight (see WIDGETS_ARCHITECTURE.md's *Virtualized ListView*).
+
+### `scrollbar-vertical-pointer-only` — the baseline scrollbar is vertical, pointer-driven and invisible to semantics
+
+**Observed**: `.scrollbar(ScrollbarStyle)` exists only on the vertical `ScrollView` and `ListView`; horizontal surfaces and `CustomScrollView` take no bar. The bar is reached by pointer alone — no keyboard focus or keys — and contributes no semantics node of its own. A `ListView` can show one blank frame after a large thumb jump, as after any controller jump applied at paint, before the next rebuild re-windows its rows.
+
+**Applies to**: apps opting into the baseline scrollbar on any platform.
+
+**Why accepted**: the bar is an opt-in visual indicator and pointer affordance over surfaces that already scroll by touch, wheel and `ScrollController`; a horizontal or sliver bar and keyboard/semantics exposure are separate work.
+
+**Trigger for removal**: a horizontal or `CustomScrollView` bar, a keyboard or semantics surface for the bar, or a `ListView` that re-windows within the jump's frame.
+
+**Evidence**: `crates/frust-widgets/src/scrollbar.rs` (module doc); `crates/frust-widgets/src/scroll_core.rs` (`route_pointer`); `examples/playground/README.md` (scrollbar gate row).
+
+### `scroll-physics-stretch-affine-approx` — `OverscrollEffect::Stretch` is an affine approximation, not Android's shader
+
+**Observed**: `OverscrollEffect::Stretch` paints a whole-viewport, scroll-axis-only affine scale
+about the held edge (`stretch_about_edge`/`stretch_intensity`, `scroll.rs`) — the same approximation
+Flutter's own non-Impeller `StretchingOverscrollIndicator` makes of Android 12's overscroll shader,
+not the shader itself. A single affine scale cannot reproduce the shader's per-pixel falloff, and
+release motion rides the widgets' existing settle decay (`SETTLE_DECAY`) rather than Android's own
+release spring (ω = 24.657, ζ = 0.98), which is not ported. Roughly 60-70% visual fidelity to the
+real effect.
+
+**Applies to**: any surface painting under `OverscrollEffect::Stretch` — Android's platform-adaptive
+default today; reachable on any platform as an explicit `.overscroll_effect(Stretch)`.
+
+**Why accepted**: the same approximation Flutter itself ships (non-Impeller); a per-pixel shader
+port is a materially larger render-path change than the physics seam this stretch effect rides on.
+
+**Evidence**: `crates/frust-widgets/src/scroll.rs` module docs' *Overscroll visuals*
+(`stretch_about_edge`/`stretch_intensity`, the accepted-fidelity note and the ω/ζ citation).
+
+### `scroll-physics-shadcn-carousel-unmigrated` — two catalog carousels still hand-roll their own scroll engines, neither on `crate::physics`
+
+**Observed**: `plugins/shadcn/src/components/carousel.rs` (the shadcn/ui Carousel port) implements
+its own drag capture, snap-to-nearest-item settle, and flick detection directly — it does not sit on
+`crate::physics::ScrollPhysics`/`Simulation`, `ScrollView`, or `ListView`. It predates and is
+untouched by the scroll-physics seam. `plugins/material/src/carousel/` (the M3E hero/contained/
+uncontained carousel, BSD-3-Clause-derived from Flutter's `CarouselView`) is a second, independent
+occurrence of the same pattern: its own weighted-slot layout (`layout.rs`) plus its own release/snap
+math (`physics.rs`'s `snap_offset`/`SETTLE_DURATION` ramp, advanced by hand from the shell frame
+clock) drive drag capture and settle directly, with no dependency on `crate::physics`, `ScrollView`,
+or `ListView` either — it was ported after shadcn's carousel and made the identical v1 choice
+independently rather than adopting shadcn's engine or waiting on a shared one.
+
+**Applies to**: `frust-shadcn`'s `carousel()` and `frust_material`'s `carousel`/`extended_carousel`;
+each one's feel (snap timing, flick threshold, settle curve) is tuned and tested independently of
+every other scroll surface in the framework — including each other — and neither can pick up a
+`ScrollPhysics` change, including `PageSnap` or `SnapPoints` (the snap physics they could now compose over),
+automatically.
+
+**Why accepted**: `PageSnap` (`crates/frust-widgets/src/physics/page_snap.rs`) now ships the page/
+fixed-extent snap on the `ScrollPhysics` chaining seam, but neither carousel has been moved onto it, and
+neither upstream's scroll engine (embla for shadcn, M3E's
+own weighted-carousel math for material) has a frust-side package to wrap — both ports' own module
+docs record the re-implementation as a deliberate v1 choice. Migrating either onto the physics seam
+is future work on top of `PageSnap`/`SnapPoints`; the two hand-rolled engines are not required to converge
+with each other first.
+
+**Evidence**: `plugins/shadcn/src/components/carousel.rs` module docs (*Drag, and what ends it*,
+*Motion*); `plugins/material/src/carousel/mod.rs` module docs ("Snapping, and the velocity that
+picks the target") and `plugins/material/src/carousel/physics.rs` module docs ("Ramp shape: a
+duration, not a spring") — no `crate::physics`/`ScrollView`/`ListView` dependency in either carousel.
+
+### `page-view-eager-children` — `page_view` builds and keeps every page alive; no builder, no `keepPage`
+
+**Observed**: `page_view` takes its pages up front: every page is built, laid out and kept alive
+(paint and semantics skip pages outside the viewport). There is no `PageView.builder`-style lazy
+constructor, no `keepPage`, no `PageView.custom`/`reverse`/`allowImplicitScrolling`, and an unbounded
+main axis lays pages out at zero extent. `on_page_changed` fires once the page has settled, not
+mid-drag as Flutter's does.
+
+**Applies to**: any app using `page_view` for many or heavy pages (a long feed, full-screen live
+screens that each keep their own state — those are a navigator or `IndexedStack` job).
+
+**Why accepted**: v1 targets small swipeable sets (onboarding, carousels); a lazy page sliver is
+additive follow-up work on the same crate-private page sliver.
+
+**Evidence**: `crates/frust-widgets/src/page_view.rs` module docs (*v1 limits*).
+
+### `glyph-fab-no-keyboard-activation` — the Glyph `fab` takes no keyboard focus and cannot be activated by key
+
+**Observed**: `frust_glyph::fab` is pointer- and semantics-activatable (`Role::Button`) but is not a Tab
+stop and does not answer Enter/Space; press feedback is an instant fill tint.
+
+**Applies to**: keyboard-only desktop users of `fab`.
+
+**Why accepted**: the fab shipped for the touch switcher flow; focus and key activation are
+follow-up work.
+
+**Evidence**: `plugins/glyph/src/fab.rs` (no focus or key handling in `FabWidget`).
+
+### `scroll-physics-claim-down-snapshot` — nested-scroll arbitration is a `Down`-time snapshot with no mid-gesture handback
+
+**Observed**: the ambient inner-scroll claim (`InnerScrollState`, `scroll.rs`) is written once, as a
+nested scrollable reports itself while its host forwards the gesture's `Down`, and the outer's own
+defer decision (`deferring`) is sticky for the rest of that gesture. Content that becomes scrollable
+mid-drag (e.g. new rows load in) or an inner surface reaching an edge it wasn't at on `Down` never
+changes the arbitration outcome; a gesture the outer already took over can never hand it back to a
+newly-eligible inner, and vice versa.
+
+**Applies to**: any nested-scrollable layout using the baseline `ScrollView`/`ListView`'s built-in
+arbitration; a single stationary `Down`-time state decides the whole gesture.
+
+**Why accepted**: the same Down-time-snapshot tradeoff the navigator's own edge-swipe arming already
+lives with (the `swipe_claim` stack of `WidgetLocals`) — arbitrating once at `Down` is what
+keeps the takeover decision a single read rather than a per-`Move` re-evaluation; the fix is a
+strictly larger seam (a live-updating claim), not a bug in the one shipped.
+
+**Evidence**: `crates/frust-widgets/src/thread_state.rs`'s `scroll_claim` field of `WidgetLocals` and `scroll.rs`'s `InnerScrollState` module docs
+(*Nested scrolling: innermost wins*); the `deferring`/`inner_at_down` fields of `ScrollSurfaceCore`
+in `scroll_core.rs`.
+
+### `scroll-physics-rubber-band-legacy-path-and-easeback` — `RubberBand` keeps the pre-seam fling/settle path, and its ease-back is now path-dependent
+
+**Observed**: `RubberBand::create_ballistic_simulation` always returns `None` by design, so a
+`RubberBand`-installed surface still runs both widgets' pre-seam hand-rolled fling/settle code
+rather than the generic `Simulation`-driven ballistic path every other physics uses — unifying the
+two is recorded, unstarted follow-up work, not a behavior-preserving detail of the extraction.
+Separately, under the surfaces' per-move drag convention (every `Move` mapped against the *live*
+position), a pull-and-return within one gesture no longer lands exactly at rest: `RubberBand` has no
+easing/tensioning split of its own, so it resists the past-edge part of a *returning* delta too,
+leaving the surface slightly scrolled after the finger comes all the way back.
+
+**Applies to**: any app opting into `.physics(RubberBand::new())`; every shipped one-shot pull
+number (refresh trigger, stretch intensity) is unchanged — only a pull-and-return within a single
+gesture lands off-rest.
+
+**Why accepted**: `RubberBand` exists to preserve the exact pre-seam feel where the mapping is
+linear, not to gain the generic ballistic driver — unifying it is future work. The ease-back delta
+is the one place the new per-move convention and the old whole-excursion one genuinely part ways,
+pinned rather than papered over.
+
+**Evidence**: `crates/frust-widgets/src/physics/rubber_band.rs` module docs (*What lives here, and
+what deliberately does not*, *Under the surfaces' per-move drag convention*) and its
+`per_move_deltas_telescope_to_the_pre_seam_pull` test.
+
+### `scroll-physics-min-fling-ladder-disagreement` — a release below a physics' fling minimum still glides, on the legacy fallback's own threshold
+
+**Observed**: a release velocity below the installed physics' `min_fling_velocity()` (e.g. below
+`Bouncing`'s 100 px/s) makes `create_ballistic_simulation` decline, but the release does not simply
+stop — it falls through to the widgets' legacy fling path, which is gated on its own, lower, pinned
+`FLING_STOP` threshold (30 px/s) instead. A release between the two (e.g. 60 px/s under `Bouncing`)
+therefore still glides, just on the legacy curve rather than the physics' own.
+
+**Applies to**: any physics whose `min_fling_velocity()` sits above `FLING_STOP`, on a release that
+lands strictly between the two thresholds — today `Bouncing` (100 px/s minimum) is the shipped case.
+
+**Why accepted**: the two ladders serve different purposes — the physics' minimum gates its own
+ballistic simulation, `FLING_STOP` gates the separate legacy fallback that every non-simulation-
+returning physics (and any in-range release) still runs — and the disagreement is pinned by a test
+rather than silently drifting; closing the gap is a product-feel call (should a sub-minimum release
+glide at all), not a bug fix.
+
+**Evidence**: `crates/frust-widgets/src/scroll.rs`'s `default_min_fling_gate_is_one_hundred` test.
+
+### `scroll-physics-stationary-hold-momentum-not-ported` — a finger that pauses before releasing still carries momentum
+
+**Observed**: Flutter's `ScrollDragController.end` drops carried momentum a third way beyond the
+sign/magnitude gate — `_maybeLoseMomentum` — when the finger held still before letting go. Both
+widgets' `fling_start_velocity` port only the sign and magnitude guards; a press that stalls live
+motion, pauses, then releases slowly in the same direction still adds the interrupted motion's
+momentum here.
+
+**Applies to**: any release that interrupts an in-flight fling/ballistic, pauses, and then lets go
+in the same direction the interrupted motion was travelling.
+
+**Why accepted**: a smaller, explicitly recorded gap rather than an unnoticed one — the sign and
+magnitude guards are the load-bearing pair (they prevent a flick back the other way from inheriting
+momentum it should cancel); the stall guard is a refinement on top, not ported.
+
+**Evidence**: `crates/frust-widgets/src/scroll_core.rs`'s `fling_start_velocity` doc comment
+(*Accepted gap*).
+
+### `scroll-physics-ballistic-early-stop-conservatism` — a partial boundary rejection or inward velocity still pumps to `is_done`
+
+**Observed**: `ballistic_is_pinned_outward` (both widgets) only ends a simulation early when the
+physics rejects the *whole* excess and the curve's velocity still points further out of range; a
+*partial* rejection or an inward velocity each keep the simulation running the rest of its frames,
+even though most such cases can never bring the offset back on screen either. Separately in
+`ListView`, `max_offset` is a converging estimate in variable-extent mode, so a fling stopped
+against an under-estimated end stays stopped rather than resuming once later row measurements push
+the real end further out.
+
+**Applies to**: any ballistic release ending near a boundary under a non-fully-rejecting physics
+(the `Bouncing` family); the `max_offset` caveat applies only to a keyed `ListView` with
+`.estimated_item_extent(px)` set.
+
+**Why accepted**: deliberately conservative rather than guessed at — a physics whose rejection
+merely rounds to the excess, or an edge spring released outward that crosses back within a few
+frames, both need the simulation still running; only the fully-rejected-and-still-outward case is
+one-way for every curve in `crate::physics::simulation`. The `ListView` estimate case is a strictly
+smaller version of the same tradeoff windowed virtualization already accepts elsewhere.
+
+**Evidence**: `crates/frust-widgets/src/scroll_core.rs`'s `ballistic_is_pinned_outward` doc comment.
