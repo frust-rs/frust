@@ -62,7 +62,7 @@ use jni::sys::{JNI_VERSION_1_6, jboolean, jfloat, jint, jlong, jobjectArray, jst
 use jni::{Env, jni_sig, jni_str};
 use ndk::native_window::NativeWindow;
 
-use frust_core::event::{EditCommand, EditingState, ImeContentType, ImeState};
+use frust_core::event::{EditCommand, EditingState, ImeContentType, ImeState, KeyboardType};
 use frust_reactive::thread_policy::{
     self, ThreadClass, ThreadClassOutcome, set_current_thread_class,
 };
@@ -3612,6 +3612,27 @@ fn content_type_wire(content_type: ImeContentType) -> &'static str {
     }
 }
 
+/// Map [`KeyboardType`] onto the stable wire string [`ImeJsonState::keyboard_type`]
+/// carries into `build_ime_state_json`'s `"keyboardType"` field.
+///
+/// `KeyboardType` is `#[non_exhaustive]`, so a wildcard arm is mandatory. It
+/// maps to `"text"`: the keyboard type is a layout hint, not a security
+/// classification, so an unknown variant safely falls back to the plain
+/// keyboard (secrecy rides on the content type alone).
+fn keyboard_type_wire(keyboard_type: KeyboardType) -> &'static str {
+    match keyboard_type {
+        KeyboardType::Text => "text",
+        KeyboardType::Number => "number",
+        KeyboardType::SignedNumber => "signedNumber",
+        KeyboardType::Decimal => "decimal",
+        KeyboardType::SignedDecimal => "signedDecimal",
+        KeyboardType::Phone => "phone",
+        KeyboardType::Email => "email",
+        KeyboardType::Url => "url",
+        _ => "text",
+    }
+}
+
 /// Map the focused widget's published [`ImeState`] (or its absence) onto the
 /// plain, host-testable [`ImeJsonState`] the JSON builder consumes.
 ///
@@ -3647,6 +3668,7 @@ fn ime_state_to_json(state: Option<ImeState>) -> ImeJsonState {
         caret,
         content_type: content_type_wire(state.content_type),
         suppress_soft_keyboard: state.suppress_soft_keyboard,
+        keyboard_type: keyboard_type_wire(state.keyboard_type),
     }
 }
 
@@ -3729,9 +3751,9 @@ mod macro_expansion_pre_init {
 /// module.
 #[cfg(test)]
 mod ime_content_type_wire {
-    use frust_core::event::{EditingState, ImeContentType, ImeState};
+    use frust_core::event::{EditingState, ImeContentType, ImeState, KeyboardType};
 
-    use super::{content_type_wire, ime_state_to_json};
+    use super::{content_type_wire, ime_state_to_json, keyboard_type_wire};
     use crate::ffi_support::build_ime_state_json;
 
     #[test]
@@ -3839,5 +3861,61 @@ mod ime_content_type_wire {
         };
         let json = build_ime_state_json(&ime_state_to_json(Some(state)));
         assert!(json.contains(r#""contentType":"terminal""#));
+    }
+
+    #[test]
+    fn every_keyboard_type_has_a_stable_wire_string() {
+        assert_eq!(keyboard_type_wire(KeyboardType::Text), "text");
+        assert_eq!(keyboard_type_wire(KeyboardType::Number), "number");
+        assert_eq!(
+            keyboard_type_wire(KeyboardType::SignedNumber),
+            "signedNumber"
+        );
+        assert_eq!(keyboard_type_wire(KeyboardType::Decimal), "decimal");
+        assert_eq!(
+            keyboard_type_wire(KeyboardType::SignedDecimal),
+            "signedDecimal"
+        );
+        assert_eq!(keyboard_type_wire(KeyboardType::Phone), "phone");
+        assert_eq!(keyboard_type_wire(KeyboardType::Email), "email");
+        assert_eq!(keyboard_type_wire(KeyboardType::Url), "url");
+    }
+
+    fn state_with(content_type: ImeContentType, keyboard_type: KeyboardType) -> ImeState {
+        ImeState {
+            active: true,
+            editing: EditingState {
+                text: "42".to_string(),
+                selection_base: 2,
+                selection_extent: 2,
+                composing_base: -1,
+                composing_extent: -1,
+            },
+            caret: None,
+            content_type,
+            suppress_soft_keyboard: false,
+            keyboard_type,
+        }
+    }
+
+    #[test]
+    fn published_keyboard_type_carries_through_to_json() {
+        let state = state_with(ImeContentType::Normal, KeyboardType::SignedDecimal);
+        let json = build_ime_state_json(&ime_state_to_json(Some(state)));
+        assert!(json.contains(r#""keyboardType":"signedDecimal""#), "{json}");
+    }
+
+    #[test]
+    fn absent_state_reports_the_text_keyboard() {
+        let json = build_ime_state_json(&ime_state_to_json(None));
+        assert!(json.contains(r#""keyboardType":"text""#), "{json}");
+    }
+
+    #[test]
+    fn a_numeric_password_keeps_both_hints() {
+        let state = state_with(ImeContentType::Password, KeyboardType::Number);
+        let json = build_ime_state_json(&ime_state_to_json(Some(state)));
+        assert!(json.contains(r#""contentType":"password""#), "{json}");
+        assert!(json.contains(r#""keyboardType":"number""#), "{json}");
     }
 }

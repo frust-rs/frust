@@ -361,6 +361,10 @@ pub(crate) struct ImeJsonState {
     pub caret: Option<(f32, f32, f32, f32)>,
     pub content_type: &'static str,
     pub suppress_soft_keyboard: bool,
+    /// Wire string for the published keyboard-type layout hint (`"text"`,
+    /// `"number"`, `"signedNumber"`, `"decimal"`, `"signedDecimal"`,
+    /// `"phone"`, `"email"`, `"url"`), emitted under `"keyboardType"`.
+    pub keyboard_type: &'static str,
 }
 
 impl Default for ImeJsonState {
@@ -378,6 +382,7 @@ impl Default for ImeJsonState {
             caret: None,
             content_type: "normal",
             suppress_soft_keyboard: false,
+            keyboard_type: "text",
         }
     }
 }
@@ -425,7 +430,7 @@ fn json_number(v: f32) -> String {
 /// `suppressSoftKeyboard` a real JSON boolean, not a string):
 /// `{"active":bool,"text":"...","selBase":n,"selExt":n,"compBase":n,`
 /// `"compExt":n,"caretX":f,"caretY":f,"caretW":f,"caretH":f,"contentType":"...",`
-/// `"suppressSoftKeyboard":bool}`.
+/// `"suppressSoftKeyboard":bool,"keyboardType":"..."}`.
 pub(crate) fn build_ime_state_json(state: &ImeJsonState) -> String {
     let (caret_x, caret_y, caret_w, caret_h) = match state.caret {
         Some((x, y, w, h)) => (
@@ -442,7 +447,7 @@ pub(crate) fn build_ime_state_json(state: &ImeJsonState) -> String {
         ),
     };
     format!(
-        "{{\"active\":{},\"text\":\"{}\",\"selBase\":{},\"selExt\":{},\"compBase\":{},\"compExt\":{},\"caretX\":{},\"caretY\":{},\"caretW\":{},\"caretH\":{},\"contentType\":\"{}\",\"suppressSoftKeyboard\":{}}}",
+        "{{\"active\":{},\"text\":\"{}\",\"selBase\":{},\"selExt\":{},\"compBase\":{},\"compExt\":{},\"caretX\":{},\"caretY\":{},\"caretW\":{},\"caretH\":{},\"contentType\":\"{}\",\"suppressSoftKeyboard\":{},\"keyboardType\":\"{}\"}}",
         state.active,
         json_escape(&state.text),
         state.sel_base,
@@ -455,6 +460,7 @@ pub(crate) fn build_ime_state_json(state: &ImeJsonState) -> String {
         caret_h,
         json_escape(state.content_type),
         state.suppress_soft_keyboard,
+        json_escape(state.keyboard_type),
     )
 }
 
@@ -1531,10 +1537,11 @@ mod tests {
             caret: Some((1.5, 2.0, 0.0, 10.0)),
             content_type: "normal",
             suppress_soft_keyboard: false,
+            keyboard_type: "text",
         };
         assert_eq!(
             build_ime_state_json(&state),
-            "{\"active\":true,\"text\":\"hi\",\"selBase\":2,\"selExt\":2,\"compBase\":-1,\"compExt\":-1,\"caretX\":1.5,\"caretY\":2,\"caretW\":0,\"caretH\":10,\"contentType\":\"normal\",\"suppressSoftKeyboard\":false}"
+            "{\"active\":true,\"text\":\"hi\",\"selBase\":2,\"selExt\":2,\"compBase\":-1,\"compExt\":-1,\"caretX\":1.5,\"caretY\":2,\"caretW\":0,\"caretH\":10,\"contentType\":\"normal\",\"suppressSoftKeyboard\":false,\"keyboardType\":\"text\"}"
         );
     }
 
@@ -1550,10 +1557,11 @@ mod tests {
             caret: None,
             content_type: "normal",
             suppress_soft_keyboard: false,
+            keyboard_type: "text",
         };
         assert_eq!(
             build_ime_state_json(&state),
-            "{\"active\":false,\"text\":\"a\\\"b\",\"selBase\":-1,\"selExt\":-1,\"compBase\":-1,\"compExt\":-1,\"caretX\":null,\"caretY\":null,\"caretW\":null,\"caretH\":null,\"contentType\":\"normal\",\"suppressSoftKeyboard\":false}"
+            "{\"active\":false,\"text\":\"a\\\"b\",\"selBase\":-1,\"selExt\":-1,\"compBase\":-1,\"compExt\":-1,\"caretX\":null,\"caretY\":null,\"caretW\":null,\"caretH\":null,\"contentType\":\"normal\",\"suppressSoftKeyboard\":false,\"keyboardType\":\"text\"}"
         );
     }
 
@@ -1561,7 +1569,7 @@ mod tests {
     fn build_ime_state_json_default_is_inactive_empty() {
         assert_eq!(
             build_ime_state_json(&ImeJsonState::default()),
-            "{\"active\":false,\"text\":\"\",\"selBase\":-1,\"selExt\":-1,\"compBase\":-1,\"compExt\":-1,\"caretX\":null,\"caretY\":null,\"caretW\":null,\"caretH\":null,\"contentType\":\"normal\",\"suppressSoftKeyboard\":false}"
+            "{\"active\":false,\"text\":\"\",\"selBase\":-1,\"selExt\":-1,\"compBase\":-1,\"compExt\":-1,\"caretX\":null,\"caretY\":null,\"caretW\":null,\"caretH\":null,\"contentType\":\"normal\",\"suppressSoftKeyboard\":false,\"keyboardType\":\"text\"}"
         );
     }
 
@@ -1571,6 +1579,7 @@ mod tests {
         // `JSONObject.optBoolean` on the Kotlin side parses it directly.
         let state = ImeJsonState {
             suppress_soft_keyboard: true,
+            keyboard_type: "text",
             ..ImeJsonState::default()
         };
         assert!(build_ime_state_json(&state).contains("\"suppressSoftKeyboard\":true"));
@@ -1628,6 +1637,39 @@ mod tests {
             ..ImeJsonState::default()
         };
         assert!(build_ime_state_json(&state).contains("\"contentType\":\"normal\""));
+    }
+
+    #[test]
+    fn build_ime_state_json_appends_keyboard_type_last() {
+        let json = build_ime_state_json(&ImeJsonState::default());
+        assert!(
+            json.ends_with("\"suppressSoftKeyboard\":false,\"keyboardType\":\"text\"}"),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn build_ime_state_json_encodes_every_keyboard_type() {
+        for wire in [
+            "text",
+            "number",
+            "signedNumber",
+            "decimal",
+            "signedDecimal",
+            "phone",
+            "email",
+            "url",
+        ] {
+            let state = ImeJsonState {
+                keyboard_type: wire,
+                ..ImeJsonState::default()
+            };
+            let json = build_ime_state_json(&state);
+            assert!(
+                json.ends_with(&format!("\"keyboardType\":\"{wire}\"}}")),
+                "{json}"
+            );
+        }
     }
 
     // -----------------------------------------------------------------
