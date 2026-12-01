@@ -57,6 +57,15 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Added
 
+- `ConstrainedBox` and `BoxConstraints::enforce`: a min/max size box whose bounds are enforced
+  inside the incoming constraints (an inverted pair resolves to the minimum, non-finite bounds are
+  sanitised, one child layout).
+- `frust::input` publishes `LONG_PRESS_MS`, `DOUBLE_TAP_MS`, `DOUBLE_TAP_SLOP` and `PAN_SLOP`, and
+  `TapCounter`, a clock-free multi-tap counter for custom raw-pointer widgets.
+- `EventCtx::input_time()` gives the event pass the raw input clock, with
+  `RenderRoot::advance_input_time` and `AppTree::advance_input_time` for shells to report event
+  receipt time. Mobile direct deliveries (touch with the resampler off, hardware keys, IME, edit
+  commands) read the last paint's clock.
 - `semantics(..).custom_action(id, label, handler)` publishes a named custom accessibility action
   on the wrapper's node, with `SemanticsAction::custom_action_id` to read the invoked id and
   `CustomAction` in `frust::authoring`. Android exposes them to TalkBack as actions of the node;

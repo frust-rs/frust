@@ -16,7 +16,10 @@ Read when: changing `ChildPod::layout_child`, layout dirtiness, `layout_epoch`, 
 ## Data Flow
 
 - `RenderRoot::layout` threads box constraints down and sizes up through the widget tree, kept
-  renderer- and text-crate-agnostic via a type-erased text context. Layout is skipped per pod:
+  renderer- and text-crate-agnostic via a type-erased text context. `BoxConstraints::enforce`
+  clamps another pair of bounds inside the incoming ones (a tighter incoming bound wins; an
+  inverted result resolves to the minimum; non-finite bounds are sanitised).
+  Layout is skipped per pod:
   `ChildPod::layout_child` returns the recorded size without calling `Widget::layout` unless the pod
   is dirty, its constraints differ from last time's, the root's `layout_epoch` moved, or the window
   insets it sees changed. A pod (and every pod above it) turns dirty on a rebuild returning `LAYOUT`
