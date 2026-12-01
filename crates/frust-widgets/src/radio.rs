@@ -195,7 +195,12 @@ impl<State: 'static> View<State> for RadioView<State> {
 
 impl Widget for RadioWidget {
     fn baseline(&self) -> Option<f64> {
-        self.label.baseline_in_parent()
+        // An empty label shows no text, so it must not give the radio a baseline in a row.
+        if self.label_text.is_empty() {
+            None
+        } else {
+            self.label.baseline_in_parent()
+        }
     }
 
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
@@ -321,6 +326,7 @@ impl Widget for RadioWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use frust_core::RenderRoot;
     use std::any::Any;
 
     #[derive(Default)]
@@ -648,5 +654,42 @@ mod tests {
         let own = w.label.baseline().expect("the label reports a baseline");
         let reported = w.baseline().expect("the radio forwards it");
         assert_eq!(reported, own + w.label.origin().y);
+    }
+
+    #[test]
+    fn baseline_is_none_for_an_empty_label() {
+        let view = radio::<SelectState>(false, "");
+        let mut counter = 0u64;
+        let mut w = View::<SelectState>::build(&view, &mut BuildCtx::new(&mut counter));
+        let mut text_ctx = frust_text::TextContext::new();
+        let mut lctx = LayoutCtx::with_text_context(&mut text_ctx);
+        w.layout(&mut lctx, &BoxConstraints::loose(Size::new(200.0, 200.0)));
+        assert!(
+            w.label.baseline().is_some(),
+            "the empty label still lays out"
+        );
+        assert_eq!(w.baseline(), None);
+    }
+
+    #[test]
+    fn an_empty_label_radio_does_not_shift_a_baseline_row() {
+        let mut logic = |_: &mut SelectState| {
+            crate::row()
+                .cross_axis(crate::CrossAxisAlignment::Baseline)
+                .child(radio::<SelectState>(false, ""))
+                .child(crate::text("Name"))
+        };
+        let mut root: RenderRoot<SelectState, crate::FlexView<SelectState>> = RenderRoot::new();
+        let mut state = SelectState::default();
+        let mut tcx = frust_text::TextContext::new();
+        root.rebuild(&mut logic, &mut state);
+        root.layout_with_text(Size::new(200.0, 200.0), &mut tcx as &mut dyn Any);
+        let nodes = root.inspect();
+        let name = nodes
+            .iter()
+            .rev()
+            .find(|n| n.type_name.contains("TextWidget"))
+            .expect("the sibling text is in the tree");
+        assert_eq!(name.bounds.y0, 0.0, "the text sits at the row top");
     }
 }
