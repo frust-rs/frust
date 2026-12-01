@@ -235,3 +235,52 @@ one-way for every curve in `crate::physics::simulation`. The `ListView` estimate
 smaller version of the same tradeoff windowed virtualization already accepts elsewhere.
 
 **Evidence**: `crates/frust-widgets/src/scroll_core.rs`'s `ballistic_is_pinned_outward` doc comment.
+
+### `detent-sheet-handle-only` — a resting sheet moves only by its handle and must sit outside a same-axis scroll view
+
+**Observed**: `DetentController` is a headless driver with no nested-scroll handoff. An authoring
+widget cannot veto an enclosing scroll surface's drag: the page `scroll_view` takes a vertical drag
+at touch slop before a child keeps it, so a sheet inside one never receives its drag. The playground
+sheet therefore lives on a full-screen pushed route and moves only by its grab handle, not by
+dragging its content.
+
+**Applies to**: any draggable sheet built on `DetentController` inside a same-axis `ScrollView` or
+`ListView`; content drags that should hand off to the sheet at its top edge.
+
+**Why accepted**: the arbitration is the `Down`-time snapshot recorded in
+`scroll-physics-claim-down-snapshot`; a sheet that scrolls its content and drags by it needs the
+larger live-claim seam, not a change to the controller.
+
+**Evidence**: `examples/playground/src/pages/sheet.rs` module docs; `examples/playground/tests/resting_sheet.rs`.
+
+### `detent-feel-constants-untuned` — the detent resistance and projection constants are community-approximate and not tuned on a device
+
+**Observed**: a rubber-banded drag resists at the scroll code's `OVERSCROLL_RESISTANCE` (0.5, flat,
+not depth-aware) and a projected release extrapolates over `DEFAULT_FLING_PROJECTION` (about
+0.499 s, the scroll friction asymptote). Both are community approximations of the platform feel. The
+resting sheet is headless-tested, but the by-hand judgement of how a drag and a fling feel on an
+iPhone and an Android phone has not been done.
+
+**Applies to**: authors using `Overdrag::RubberBand` or `ReleaseTargeting::projected()`; a sheet may
+resist or land differently from the platform's own.
+
+**Why accepted**: the constants are shared with the scroll code so the two agree; tuning them
+needs a device judgement that is owed, and `ReleaseTargeting::Projected { seconds }` already lets an
+app choose its own projection time.
+
+**Evidence**: `crates/frust-widgets/src/motion/detent.rs` (`DEFAULT_FLING_PROJECTION` docs,
+`Overdrag::RubberBand`); `examples/playground/README.md` (Sheet section manual checks).
+
+### `detent-no-baseline-resting-sheet` — the baseline widget set has no resting sheet
+
+**Observed**: the baseline set has no resting-sheet widget: `DetentController` is the headless
+driver and the only consumer is the playground's `pages/sheet.rs`, a custom `Widget`. The shadcn and
+Material modal hosts use `Detents` alone and dismiss on close.
+
+**Applies to**: apps wanting a never-dismissed bottom sheet; they write the widget and its
+accessibility handle themselves.
+
+**Why accepted**: the controller shipped first so the widget's drag, release and settle conventions
+could be checked on a phone before a widget fixes them.
+
+**Evidence**: `examples/playground/src/pages/sheet.rs`; `crates/frust-widgets/src/motion/detent.rs`.
