@@ -325,3 +325,17 @@ apps rely on to leave nothing below a finished flow.
 **Trigger for removal**: the detector learns its window origin at event time.
 
 **Evidence**: `crates/frust-widgets/src/gesture.rs` (`LongPressMoveDetails`, `on_long_press_move_update` docs).
+
+### `flex-baseline-v1-scope` — first-line baseline alignment covers plain text only
+
+**Observed**: `CrossAxisAlignment::Baseline` on a `row` aligns only the first-line alphabetic baseline reported through `Widget::baseline`. There is no ideographic, hanging or last-line baseline, and no per-run baseline inside a rich-text line (one `rich_text` shares a single line baseline). Design-system labels and fields (Material, shadcn, beUI, Glyph, Cupertino) shape private text runs and report no baseline, so they top-align in a baseline row. A wrapper that does not forward the baseline (the pan-zoom view, item strip, strip sliver, switchers, presence, overlay portal, platform view, semantics label) hides its child's baseline and the child top-aligns. A multi-line `TextInput` reports its first line's baseline without its vertical scroll. `column` and `item_strip` treat `Baseline` as `Start`.
+
+**Applies to**: rows that mix design-system labels or fields, or the non-forwarding containers, with baseline alignment.
+
+**Workaround**: wrap the child in `with_baseline(offset, child)` with the known text offset, or use the baseline widget set's `Text` and `TextInput`.
+
+**Why accepted**: the design-system catalogs own their text shaping and expose no baseline seam yet; one first-line alphabetic baseline covers the common label, number and unit row.
+
+**Trigger for removal**: the design-system labels and fields report their text baseline, or more baseline kinds are added.
+
+**Evidence**: `crates/frust/tests/baseline_row.rs` (`child_without_baseline_is_top_aligned`), `crates/frust-widgets/tests/baseline_forwarding.rs` (`NON_FORWARDERS`).

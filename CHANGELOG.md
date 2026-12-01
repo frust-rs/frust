@@ -15,6 +15,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Breaking
 
+- `CrossAxisAlignment` gains a `Baseline` variant on an exhaustive public enum. Migration: add an
+  arm to any exhaustive `match`; `column` and `item_strip` treat it as `Start`.
 - `MenuItemSpec::with_accelerator(&str)` is replaced by `with_shortcut(&str)` and
   `with_chord(Chord)`, and `MenuItemSpec::Item::accelerator: Option<String>` becomes
   `shortcut: Option<Chord>`. The shortcut uses the shortcut chord grammar. Migration: write
@@ -57,6 +59,12 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Added
 
+- First-line text baselines: `Widget::baseline` (default `None`), `ChildPod::baseline` and
+  `baseline_in_parent`, `TextLayout::first_baseline` and `TextEditor::first_baseline`. `Text`,
+  `rich_text` and `TextInput` report theirs, transparent wrappers forward it, and
+  `row(..).cross_axis(CrossAxisAlignment::Baseline)` aligns its children on it.
+  `with_baseline(offset, child)` reports a baseline for a widget that draws its own text.
+  Design-system labels and fields report none yet.
 - `ConstrainedBox` and `BoxConstraints::enforce`: a min/max size box whose bounds are enforced
   inside the incoming constraints (an inverted pair resolves to the minimum, non-finite bounds are
   sanitised, one child layout).

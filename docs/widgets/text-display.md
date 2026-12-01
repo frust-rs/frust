@@ -37,6 +37,18 @@ switch re-faces untagged text; plugin caches exempt a style with an explicit loc
 `TextInput` defers editor rebuilds (locale, font, theme) while a preedit is live, firing them on the
 first layout after it ends.
 
+## First-Line Text Baseline
+
+`Text`, `rich_text` and `TextInput` report the distance from their top edge to the first line's
+alphabetic baseline (`Widget::baseline`, see CORE's layout notes); a `TextInput` excludes its
+vertical scroll, so a scrolled multi-line field still reports the first line's unscrolled offset.
+One `rich_text` with several spans is one paragraph, so its spans already share one line baseline.
+`row(..).cross_axis(CrossAxisAlignment::Baseline)` places each reporting child at the tallest ascent
+minus its own baseline and children without a baseline at the top; the cross size is the larger of
+the tallest child and the largest ascent plus the largest descent. Only first-line alphabetic
+baselines exist: no ideographic, hanging or last-line baseline. Design-system labels and fields
+report none (see the `flex-baseline-v1-scope` limitation).
+
 ## Rich Text: Spans, Links and Selection
 
 `SpanView::background`/`themed_background` fill a padded rounded rect per line fragment (paint-only,
