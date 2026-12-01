@@ -609,4 +609,31 @@ mod tests {
             |_: &mut ()| crate::column().child(checkbox(false, "agree", |_: &mut (), _| {})),
         );
     }
+
+    fn laid_out(label: &str) -> CheckboxWidget {
+        let view = checkbox::<ToggleState, _>(false, label.to_string(), |_, _| {});
+        let mut counter = 0u64;
+        let mut w = View::<ToggleState>::build(&view, &mut BuildCtx::new(&mut counter));
+        let mut text_ctx = frust_text::TextContext::new();
+        let mut lctx = LayoutCtx::with_text_context(&mut text_ctx);
+        w.layout(&mut lctx, &BoxConstraints::loose(Size::new(200.0, 200.0)));
+        w
+    }
+
+    #[test]
+    fn baseline_is_the_label_baseline_when_the_label_is_non_empty() {
+        let w = laid_out("Agree");
+        let own = w.label.baseline().expect("the label reports a baseline");
+        assert_eq!(w.baseline(), Some(own + w.label.origin().y));
+    }
+
+    #[test]
+    fn baseline_is_none_for_an_empty_label() {
+        let w = laid_out("");
+        assert!(
+            w.label.baseline().is_some(),
+            "the empty label still lays out"
+        );
+        assert_eq!(w.baseline(), None);
+    }
 }

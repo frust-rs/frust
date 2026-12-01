@@ -12,8 +12,8 @@ use frust_widgets::motion::{animated_opacity, animated_scale};
 use frust_widgets::{
     Align, Alignment, ConstrainedBox, DragCoordinator, EdgeInsets, Either, EitherOf3,
     GestureDetector, Padding, ScrollController, SizedBox, auto_scroll_zone, clip, container,
-    drag_target, glass_surface, hero, keep_focus, mouse_region, pinch_detector, repaint_boundary,
-    safe_area, semantics, shield, shortcuts, window_drag_region,
+    drag_target, glass_surface, hero, keep_focus, mouse_region, pan_zoom, pinch_detector,
+    repaint_boundary, safe_area, semantics, shield, shortcuts, window_drag_region,
 };
 use kurbo::Size;
 
@@ -246,4 +246,57 @@ fn wrappers_report_none_for_a_plain_leaf() {
         baseline_of(Align::<(), _>(Alignment::CENTER, plain())),
         None
     );
+}
+
+/// Widgets that host a child (or children) yet deliberately report no
+/// baseline, each with the reason forwarding would be wrong or impossible.
+const NON_FORWARDERS: &[(&str, &str)] = &[
+    (
+        "PanZoomWidget",
+        "transforms its child, and baseline_in_parent ignores transforms",
+    ),
+    (
+        "ItemStripWidget",
+        "hosts many children; no single child owns the baseline",
+    ),
+    (
+        "StripSliverWidget",
+        "hosts many children; no single child owns the baseline",
+    ),
+    (
+        "PatternSwitcherWidget",
+        "switches between pages; the active page is not a text line",
+    ),
+    (
+        "CardSwitcherWidget",
+        "switches between pages; the active page is not a text line",
+    ),
+    (
+        "PresenceWidget",
+        "keeps a child through an exit animation, so it may be gone or stale",
+    ),
+    (
+        "OverlayPortalWidget",
+        "its content is shown in an overlay, not in its own box",
+    ),
+    ("PlatformViewWidget", "has no child pod to forward from"),
+    (
+        "SemanticsLabelWidget",
+        "annotates accessibility only and does not take part in layout",
+    ),
+];
+
+#[test]
+fn non_forwarders_are_named_with_a_reason() {
+    assert_eq!(NON_FORWARDERS.len(), 9);
+    for (name, reason) in NON_FORWARDERS {
+        assert!(name.ends_with("Widget"), "{name} must name a widget type");
+        assert!(!reason.is_empty(), "{name} needs a reason");
+    }
+}
+
+#[test]
+fn pan_zoom_reports_none_for_a_baseline_child() {
+    assert_eq!(baseline_of(pan_zoom::<(), _>(plain())), None);
+    assert_eq!(baseline_of(pan_zoom::<(), _>(probe())), None);
 }

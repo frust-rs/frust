@@ -1758,4 +1758,18 @@ mod tests {
             |_: &mut ()| crate::column().child(button("go", |_: &mut ()| {})),
         );
     }
+
+    #[test]
+    fn baseline_is_the_label_baseline_in_button_coordinates() {
+        let mut w = widget();
+        assert_eq!(w.baseline(), None, "no baseline before layout");
+        let mut text_ctx = frust_text::TextContext::new();
+        let mut lctx = LayoutCtx::with_text_context(&mut text_ctx);
+        w.layout(&mut lctx, &BoxConstraints::loose(Size::new(200.0, 200.0)));
+        let own = w.label.baseline().expect("the label reports a baseline");
+        let reported = w.baseline().expect("the button forwards it");
+        assert_eq!(reported, own + w.label.origin().y);
+        assert!(w.label.origin().y > 0.0);
+        assert!(reported > own);
+    }
 }
