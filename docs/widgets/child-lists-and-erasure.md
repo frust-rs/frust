@@ -34,7 +34,7 @@ keep` marker.
   ConstrainedBox, Container, Semantics, GestureDetector, KeepFocus, Clip, RepaintBoundary, SafeArea,
   the animated opacity and scale wrappers, GlassSurface, WindowDragRegion, Hero, DragTarget, the
   platform-view shield, MouseRegion, AutoScrollZone, PinchDetector, Shortcuts and Either/EitherOfN;
-  Button, Radio and Checkbox forward their label's (an empty-label Checkbox reports none).
+  Button, Radio and Checkbox forward their label's (an empty-label Checkbox or Radio reports none).
   Deliberately not forwarding: the pan-zoom view (it transforms its child), the item strip and strip
   sliver (several children), the switchers, presence, the overlay portal, the platform view and the
   semantics label. `crates/frust-widgets/tests/baseline_forwarding.rs` pins both lists
