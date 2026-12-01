@@ -734,6 +734,10 @@ impl<State: 'static> View<State> for ButtonView<State> {
 }
 
 impl Widget for ButtonWidget {
+    fn baseline(&self) -> Option<f64> {
+        self.label.baseline_in_parent()
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         let (pad_x, pad_y) = if self.small {
             (SMALL_PAD_X, SMALL_PAD_Y)

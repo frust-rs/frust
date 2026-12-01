@@ -157,6 +157,14 @@ impl<State: 'static> View<State> for CheckboxView<State> {
 }
 
 impl Widget for CheckboxWidget {
+    fn baseline(&self) -> Option<f64> {
+        if self.label_text.is_empty() {
+            None
+        } else {
+            self.label.baseline_in_parent()
+        }
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         let label_max = Size::new((bc.max().width - BOX - GAP).max(0.0), bc.max().height);
         let label_size = self

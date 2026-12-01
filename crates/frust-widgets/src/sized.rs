@@ -100,6 +100,10 @@ impl<State: 'static> View<State> for SizedBoxView<State> {
 }
 
 impl Widget for SizedBoxWidget {
+    fn baseline(&self) -> Option<f64> {
+        self.child.as_ref().and_then(ChildPod::baseline_in_parent)
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         // Resolve each requested axis, clamped into the incoming constraints.
         let target_w = self.width.map(|w| w.clamp(bc.min().width, bc.max().width));
@@ -294,6 +298,10 @@ impl<State: 'static> View<State> for ConstrainedBoxView<State> {
 }
 
 impl Widget for ConstrainedBoxWidget {
+    fn baseline(&self) -> Option<f64> {
+        self.child.as_ref().and_then(ChildPod::baseline_in_parent)
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         // A maximum below its minimum yields to the minimum.
         let max = Size::new(

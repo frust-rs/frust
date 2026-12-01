@@ -119,6 +119,10 @@ impl<State: 'static> View<State> for AlignView<State> {
 }
 
 impl Widget for AlignWidget {
+    fn baseline(&self) -> Option<f64> {
+        self.child.baseline_in_parent()
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         // The child takes its natural size under loosened constraints.
         let child_size = self.child.layout_child(ctx, &bc.loosen());

@@ -118,6 +118,10 @@ impl<State: 'static, V: View<State>> View<State> for ClipView<State, V> {
 }
 
 impl Widget for ClipWidget {
+    fn baseline(&self) -> Option<f64> {
+        self.child.baseline_in_parent()
+    }
+
     /// [`InspectDetail::Clip`]: the view clips its content to its box.
     fn inspect_detail(&self) -> Option<InspectDetail> {
         Some(InspectDetail::Clip)
