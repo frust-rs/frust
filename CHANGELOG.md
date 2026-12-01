@@ -60,9 +60,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 ### Added
 
 - First-line text baselines: `Widget::baseline` (default `None`), `ChildPod::baseline` and
-  `baseline_in_parent`, `TextLayout::first_baseline` and `TextEditor::first_baseline`.
-  `Text`, `rich_text` and `TextInput` report theirs, transparent wrappers forward it, and
-  `row(..).cross_axis_alignment(CrossAxisAlignment::Baseline)` aligns its children on it.
+  `baseline_in_parent`, `TextLayout::first_baseline` and `TextEditor::first_baseline`. `Text`,
+  `rich_text` and `TextInput` report theirs, transparent wrappers forward it, and
+  `row(..).cross_axis(CrossAxisAlignment::Baseline)` aligns its children on it.
   `with_baseline(offset, child)` reports a baseline for a widget that draws its own text.
   Design-system labels and fields report none yet.
 - `ConstrainedBox` and `BoxConstraints::enforce`: a min/max size box whose bounds are enforced

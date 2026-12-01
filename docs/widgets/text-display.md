@@ -43,11 +43,11 @@ first layout after it ends.
 alphabetic baseline (`Widget::baseline`, see CORE's layout notes); a `TextInput` excludes its
 vertical scroll, so a scrolled multi-line field still reports the first line's unscrolled offset.
 One `rich_text` with several spans is one paragraph, so its spans already share one line baseline.
-`row(..).cross_axis_alignment(CrossAxisAlignment::Baseline)` places each reporting child at the
-tallest ascent minus its own baseline and children without a baseline at the top; the cross size is
-the larger of the tallest child and the largest ascent plus the largest descent. Only first-line
-alphabetic baselines exist: no ideographic, hanging or last-line baseline. Design-system labels and
-fields report none (see the `flex-baseline-v1-scope` limitation).
+`row(..).cross_axis(CrossAxisAlignment::Baseline)` places each reporting child at the tallest ascent
+minus its own baseline and children without a baseline at the top; the cross size is the larger of
+the tallest child and the largest ascent plus the largest descent. Only first-line alphabetic
+baselines exist: no ideographic, hanging or last-line baseline. Design-system labels and fields
+report none (see the `flex-baseline-v1-scope` limitation).
 
 ## Rich Text: Spans, Links and Selection
 
