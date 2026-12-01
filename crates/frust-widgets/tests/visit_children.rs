@@ -30,7 +30,8 @@ use frust_text::TextContext;
 use frust_widgets::motion::patterns::FadeThrough;
 use frust_widgets::motion::switcher::{PatternSwitcherView, pattern_switcher};
 use frust_widgets::{
-    EdgeInsets, NavigatorController, NavigatorView, Padding, SizedBox, column, navigator, text,
+    ConstrainedBox, EdgeInsets, NavigatorController, NavigatorView, Padding, SizedBox, column,
+    navigator, text,
 };
 use kurbo::Size;
 
@@ -117,6 +118,20 @@ fn an_optional_slot_publishes_only_when_present() {
 
     let empty = inspect(&mut |_: &mut ()| SizedBox::<()>(Some(20.0), Some(20.0)));
     assert_eq!(short_names(&empty), vec!["SizedBoxWidget"]);
+    assert!(empty[0].children.is_empty());
+}
+
+#[test]
+fn constrained_box_surfaces_its_optional_child() {
+    let with_child =
+        inspect(&mut |_: &mut ()| ConstrainedBox::<()>().min_width(72.0).child(text("x")));
+    assert_eq!(
+        short_names(&with_child),
+        vec!["ConstrainedBoxWidget", "TextWidget"]
+    );
+
+    let empty = inspect(&mut |_: &mut ()| ConstrainedBox::<()>().min_width(72.0));
+    assert_eq!(short_names(&empty), vec!["ConstrainedBoxWidget"]);
     assert!(empty[0].children.is_empty());
 }
 

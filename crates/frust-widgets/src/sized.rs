@@ -1,9 +1,11 @@
-//! SizedBox layout container: forces a specific size on the given
-//! axes, passing the others through.
+//! Sized layout containers: [`SizedBox`] forces a specific size on the given
+//! axes, and [`ConstrainedBox`] imposes extra min/max bounds on its child.
 //!
 //! [`SizedBoxView`]/[`SizedBoxWidget`] tighten each axis for which a `width`/
 //! `height` is set (clamped into the incoming constraints) and leave the other
 //! axis untouched. A `SizedBox` may be childless — a fixed-size spacer.
+//! [`ConstrainedBoxView`]/[`ConstrainedBoxWidget`] enforce their bounds inside
+//! the incoming constraints, which always win.
 
 use frust_core::{
     AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent,
@@ -164,6 +166,182 @@ impl Widget for SizedBoxWidget {
     crate::authoring::visit_children!(child);
 }
 
+/// A declarative min/max box, optionally wrapping a child. See the
+/// [module docs](self).
+pub struct ConstrainedBoxView<State: 'static> {
+    min: Size,
+    max: Size,
+    child: Option<AnyView<State>>,
+}
+
+/// A box that imposes extra min/max bounds on its child. Unbounded and
+/// childless by default; set bounds with the `min_*`/`max_*` builders.
+#[allow(non_snake_case)]
+pub fn ConstrainedBox<State: 'static>() -> ConstrainedBoxView<State> {
+    ConstrainedBoxView {
+        min: Size::ZERO,
+        max: Size::new(f64::INFINITY, f64::INFINITY),
+        child: None,
+    }
+}
+
+/// A non-finite or negative minimum becomes zero.
+fn sanitise_min(value: f64) -> f64 {
+    if value.is_finite() && value > 0.0 {
+        value
+    } else {
+        0.0
+    }
+}
+
+/// A NaN maximum means unbounded; a negative one becomes zero.
+fn sanitise_max(value: f64) -> f64 {
+    if value.is_nan() {
+        f64::INFINITY
+    } else {
+        value.max(0.0)
+    }
+}
+
+impl<State: 'static> ConstrainedBoxView<State> {
+    /// Attach a child constrained by this box.
+    pub fn child<V: View<State>>(mut self, child: V) -> Self {
+        self.child = Some(any(child));
+        self
+    }
+
+    /// Set the minimum width; a non-finite or negative value is zero.
+    pub fn min_width(mut self, width: f64) -> Self {
+        self.min.width = sanitise_min(width);
+        self
+    }
+
+    /// Set the maximum width; NaN is unbounded, +infinity stays unbounded.
+    pub fn max_width(mut self, width: f64) -> Self {
+        self.max.width = sanitise_max(width);
+        self
+    }
+
+    /// Set the minimum height; a non-finite or negative value is zero.
+    pub fn min_height(mut self, height: f64) -> Self {
+        self.min.height = sanitise_min(height);
+        self
+    }
+
+    /// Set the maximum height; NaN is unbounded, +infinity stays unbounded.
+    pub fn max_height(mut self, height: f64) -> Self {
+        self.max.height = sanitise_max(height);
+        self
+    }
+}
+
+/// The retained widget for a [`ConstrainedBoxView`].
+pub struct ConstrainedBoxWidget {
+    min: Size,
+    max: Size,
+    child: Option<ChildPod>,
+}
+
+impl<State: 'static> View<State> for ConstrainedBoxView<State> {
+    type Element = ConstrainedBoxWidget;
+
+    fn build(&self, ctx: &mut BuildCtx<'_>) -> ConstrainedBoxWidget {
+        ConstrainedBoxWidget {
+            min: self.min,
+            max: self.max,
+            child: self
+                .child
+                .as_ref()
+                .map(|view| crate::authoring::build_child(view, ctx)),
+        }
+    }
+
+    fn rebuild(
+        &self,
+        prev: &Self,
+        element: &mut ConstrainedBoxWidget,
+        ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        let mut flags = ChangeFlags::NONE;
+        if prev.min != self.min || prev.max != self.max {
+            element.min = self.min;
+            element.max = self.max;
+            flags |= ChangeFlags::LAYOUT;
+        }
+        match (&prev.child, &self.child, &mut element.child) {
+            (Some(prev_view), Some(next_view), Some(pod)) => {
+                flags |= crate::authoring::rebuild_child(prev_view, next_view, pod, ctx);
+            }
+            (None, Some(next_view), _) => {
+                element.child = Some(crate::authoring::build_child(next_view, ctx));
+                flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+            }
+            (Some(prev_view), None, Some(pod)) => {
+                crate::authoring::teardown_child(prev_view, pod, ctx);
+                element.child = None;
+                flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+            }
+            _ => {}
+        }
+        flags
+    }
+
+    fn teardown(&self, element: &mut ConstrainedBoxWidget, ctx: &mut BuildCtx<'_>) {
+        if let (Some(view), Some(pod)) = (&self.child, &mut element.child) {
+            crate::authoring::teardown_child(view, pod, ctx);
+        }
+    }
+}
+
+impl Widget for ConstrainedBoxWidget {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        // A maximum below its minimum yields to the minimum.
+        let max = Size::new(
+            self.max.width.max(self.min.width),
+            self.max.height.max(self.min.height),
+        );
+        // The extra bounds are enforced inside the incoming constraints.
+        let child_bc = BoxConstraints::new(self.min, max).enforce(bc);
+
+        let size = match &mut self.child {
+            Some(pod) => {
+                let child_size = pod.layout_child(ctx, &child_bc);
+                pod.set_origin(Point::ZERO);
+                child_size
+            }
+            // Childless: collapse to the enforced minimum.
+            None => Size::ZERO,
+        };
+        child_bc.constrain(size)
+    }
+
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        if let Some(pod) = &mut self.child {
+            pod.paint_child(ctx, scene);
+        }
+    }
+
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        match &mut self.child {
+            Some(pod) => crate::authoring::route_event_single(pod, ctx, event),
+            None => EventResult::Ignored,
+        }
+    }
+
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        if let Some(pod) = &self.child {
+            pod.semantics_child(ctx);
+        }
+    }
+
+    // Sizes its child and paints nothing of its own.
+    fn hit_test_self(&self) -> bool {
+        false
+    }
+
+    crate::authoring::visit_children!(child);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,8 +416,8 @@ mod tests {
         w
     }
 
-    fn dispatch<S: 'static>(
-        w: &mut SizedBoxWidget,
+    fn dispatch<S: 'static, W: Widget>(
+        w: &mut W,
         state: &mut S,
         event: &InputEvent,
     ) -> EventResult {
@@ -374,6 +552,155 @@ mod tests {
                 &mut w,
                 &mut state,
                 &pointer_ev(PointerPhase::Move, 5.0, 5.0)
+            ),
+            EventResult::Ignored
+        );
+        assert_eq!(
+            dispatch(&mut w, &mut state, &pointer_ev(PointerPhase::Up, 5.0, 5.0)),
+            EventResult::Ignored
+        );
+    }
+
+    // -- ConstrainedBox --
+
+    fn constrained_widget(view: &ConstrainedBoxView<()>) -> ConstrainedBoxWidget {
+        let mut counter = 0u64;
+        view.build(&mut BuildCtx::new(&mut counter))
+    }
+
+    #[test]
+    fn min_width_floors_a_narrow_child() {
+        let view: ConstrainedBoxView<()> = ConstrainedBox().min_width(72.0).child(leaf(40.0, 20.0));
+        let mut w = constrained_widget(&view);
+        let mut lctx = LayoutCtx::new();
+        let size = w.layout(&mut lctx, &BoxConstraints::loose(Size::new(500.0, 500.0)));
+        assert_eq!(size, Size::new(72.0, 20.0));
+        assert_eq!(w.child.as_ref().unwrap().size(), Size::new(72.0, 20.0));
+    }
+
+    #[test]
+    fn content_wider_than_the_minimum_keeps_its_width() {
+        let view: ConstrainedBoxView<()> =
+            ConstrainedBox().min_width(72.0).child(leaf(100.0, 20.0));
+        let mut w = constrained_widget(&view);
+        let mut lctx = LayoutCtx::new();
+        let size = w.layout(&mut lctx, &BoxConstraints::loose(Size::new(500.0, 500.0)));
+        assert_eq!(size, Size::new(100.0, 20.0));
+    }
+
+    #[test]
+    fn max_width_caps_a_wide_child() {
+        let view: ConstrainedBoxView<()> =
+            ConstrainedBox().max_width(60.0).child(leaf(200.0, 20.0));
+        let mut w = constrained_widget(&view);
+        let mut lctx = LayoutCtx::new();
+        let size = w.layout(&mut lctx, &BoxConstraints::loose(Size::new(500.0, 500.0)));
+        assert_eq!(size, Size::new(60.0, 20.0));
+        assert_eq!(w.child.as_ref().unwrap().size(), Size::new(60.0, 20.0));
+    }
+
+    #[test]
+    fn min_and_max_height_bound_the_child() {
+        let low: ConstrainedBoxView<()> = ConstrainedBox()
+            .min_height(30.0)
+            .max_height(40.0)
+            .child(leaf(10.0, 10.0));
+        let mut w = constrained_widget(&low);
+        let mut lctx = LayoutCtx::new();
+        let size = w.layout(&mut lctx, &BoxConstraints::loose(Size::new(500.0, 500.0)));
+        assert_eq!(size, Size::new(10.0, 30.0));
+
+        let high: ConstrainedBoxView<()> = ConstrainedBox()
+            .min_height(30.0)
+            .max_height(40.0)
+            .child(leaf(10.0, 100.0));
+        let mut w = constrained_widget(&high);
+        let size = w.layout(&mut lctx, &BoxConstraints::loose(Size::new(500.0, 500.0)));
+        assert_eq!(size, Size::new(10.0, 40.0));
+    }
+
+    #[test]
+    fn incoming_constraints_win_over_the_additional_ones() {
+        // Min 72 under an incoming max of 50: the incoming max wins.
+        let view: ConstrainedBoxView<()> = ConstrainedBox().min_width(72.0).child(leaf(10.0, 10.0));
+        let mut w = constrained_widget(&view);
+        let mut lctx = LayoutCtx::new();
+        let size = w.layout(&mut lctx, &BoxConstraints::loose(Size::new(50.0, 500.0)));
+        assert_eq!(size.width, 50.0);
+
+        // Max 10 under an incoming tight 100: the incoming tight size wins.
+        let view: ConstrainedBoxView<()> = ConstrainedBox().max_width(10.0).child(leaf(40.0, 10.0));
+        let mut w = constrained_widget(&view);
+        let size = w.layout(&mut lctx, &BoxConstraints::tight(Size::new(100.0, 100.0)));
+        assert_eq!(size.width, 100.0);
+    }
+
+    #[test]
+    fn an_unbounded_incoming_axis_keeps_the_additional_maximum() {
+        let view: ConstrainedBoxView<()> =
+            ConstrainedBox().max_width(60.0).child(leaf(200.0, 20.0));
+        let mut w = constrained_widget(&view);
+        let mut lctx = LayoutCtx::new();
+        let unbounded = BoxConstraints::loose(Size::new(f64::INFINITY, f64::INFINITY));
+        let size = w.layout(&mut lctx, &unbounded);
+        assert_eq!(size.width, 60.0);
+    }
+
+    #[test]
+    fn childless_box_takes_the_enforced_minimum() {
+        let view: ConstrainedBoxView<()> = ConstrainedBox().min_width(72.0).min_height(10.0);
+        let mut w = constrained_widget(&view);
+        let mut lctx = LayoutCtx::new();
+        let size = w.layout(&mut lctx, &BoxConstraints::loose(Size::new(500.0, 500.0)));
+        assert_eq!(size, Size::new(72.0, 10.0));
+    }
+
+    #[test]
+    fn inverted_and_non_finite_bounds_are_sanitised() {
+        // NaN and negative values, and a min of infinity, all sanitise without
+        // panicking: min 0, max NaN -> unbounded, max negative -> 0.
+        let view: ConstrainedBoxView<()> = ConstrainedBox()
+            .min_width(f64::NAN)
+            .max_width(-5.0)
+            .min_height(f64::INFINITY)
+            .max_height(f64::NAN)
+            .child(leaf(40.0, 20.0));
+        let mut w = constrained_widget(&view);
+        let mut lctx = LayoutCtx::new();
+        let size = w.layout(&mut lctx, &BoxConstraints::loose(Size::new(500.0, 500.0)));
+        assert_eq!(size, Size::new(0.0, 20.0));
+
+        // An inverted pair resolves in favour of the minimum.
+        let view: ConstrainedBoxView<()> = ConstrainedBox()
+            .min_width(80.0)
+            .max_width(50.0)
+            .child(leaf(40.0, 20.0));
+        let mut w = constrained_widget(&view);
+        let size = w.layout(&mut lctx, &BoxConstraints::loose(Size::new(500.0, 500.0)));
+        assert_eq!(size, Size::new(80.0, 20.0));
+    }
+
+    #[test]
+    fn rebuild_with_changed_bounds_requests_layout() {
+        let mut counter = 0u64;
+        let prev: ConstrainedBoxView<()> = ConstrainedBox().min_width(72.0);
+        let mut w = prev.build(&mut BuildCtx::new(&mut counter));
+        let next: ConstrainedBoxView<()> = ConstrainedBox().min_width(90.0);
+        let flags = next.rebuild(&prev, &mut w, &mut BuildCtx::new(&mut counter));
+        assert!(flags.contains(ChangeFlags::LAYOUT));
+        assert_eq!(w.min, Size::new(90.0, 0.0));
+    }
+
+    #[test]
+    fn constrained_childless_box_ignores_events_without_panicking() {
+        let view: ConstrainedBoxView<()> = ConstrainedBox().min_width(16.0);
+        let mut w = constrained_widget(&view);
+        let mut state = ();
+        assert_eq!(
+            dispatch(
+                &mut w,
+                &mut state,
+                &pointer_ev(PointerPhase::Down, 5.0, 5.0)
             ),
             EventResult::Ignored
         );
