@@ -177,6 +177,12 @@
 //!         self.child.semantics_child(ctx);
 //!     }
 //!
+//!     fn baseline(&self) -> Option<f64> {
+//!         // Report the child's baseline in this widget's coordinates, so a
+//!         // baseline-aligned row can line this wrapper up by its text.
+//!         self.child.baseline_in_parent()
+//!     }
+//!
 //!     // The read-only tooling seam: publish every pod this widget owns.
 //!     frust_widgets::authoring::visit_children!(child);
 //! }
