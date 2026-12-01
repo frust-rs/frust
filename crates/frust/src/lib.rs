@@ -2098,8 +2098,9 @@ pub mod paths;
 /// fling-decay math) re-exported for app authors and advanced widgets.
 pub mod input {
     pub use frust_core::input::{
-        FLING_DECAY, FLING_STOP, MOUSE_SLOP, TOUCH_SLOP, VELOCITY_WINDOW_MS, VelocityTracker,
-        WHEEL_LINE_PX, fling_decay, fling_displacement,
+        DOUBLE_TAP_MS, DOUBLE_TAP_SLOP, FLING_DECAY, FLING_STOP, LONG_PRESS_MS, MOUSE_SLOP,
+        PAN_SLOP, TOUCH_SLOP, VELOCITY_WINDOW_MS, VelocityTracker, WHEEL_LINE_PX, fling_decay,
+        fling_displacement,
     };
 }
 

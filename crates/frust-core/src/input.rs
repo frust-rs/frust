@@ -1,11 +1,23 @@
-//! Pure, deterministic gesture helpers: slop/wheel constants, a trailing-window
-//! [`VelocityTracker`] and fling-decay math (cross-checked against masonry's).
+//! Pure, deterministic gesture helpers: slop, timing and wheel constants, a
+//! trailing-window [`VelocityTracker`] and fling-decay math.
 //! Times are logical ms; positions and velocities are logical px and px/s.
 
 use std::collections::VecDeque;
 
 /// Press-to-drag threshold for touch (Flutter's tap-vs-drag slop, 18 px).
 pub const TOUCH_SLOP: f64 = 18.0;
+
+/// Stationary hold, in ms, that makes a long press; community-approximate.
+pub const LONG_PRESS_MS: f64 = 500.0;
+
+/// Window, in ms, for a second press to count as a double tap (Android `DOUBLE_TAP_TIMEOUT`).
+pub const DOUBLE_TAP_MS: f64 = 300.0;
+
+/// Distance, in px, for a double tap's second press (Android `DOUBLE_TAP_SLOP`, 100 dp).
+pub const DOUBLE_TAP_SLOP: f64 = 100.0;
+
+/// Straight-line travel, in px, before a pan starts: twice [`TOUCH_SLOP`].
+pub const PAN_SLOP: f64 = 2.0 * TOUCH_SLOP;
 
 /// Mouse drag threshold; unused until events carry an input kind, so widgets
 /// use [`TOUCH_SLOP`] for every pointer.
@@ -92,6 +104,14 @@ impl VelocityTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gesture_thresholds_keep_their_published_values() {
+        assert_eq!(LONG_PRESS_MS, 500.0);
+        assert_eq!(DOUBLE_TAP_MS, 300.0);
+        assert_eq!(DOUBLE_TAP_SLOP, 100.0);
+        assert_eq!(PAN_SLOP, 2.0 * TOUCH_SLOP);
+    }
 
     #[test]
     fn fling_decay_halves_in_about_347ms() {

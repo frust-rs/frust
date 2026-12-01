@@ -10,7 +10,7 @@
 //! * [`feedback`] — the haptic-feedback vocabulary and its process-wide sink.
 //! * [`focus_scope`], [`focus_handle`] — focus-return [`FocusScopeKey`]s; the app-driven [`FocusHandle`].
 //! * [`hit`] — hit tests for content drawn under an arbitrary [`kurbo::Affine`].
-//! * [`input`] — slop/wheel constants, [`VelocityTracker`] and fling-decay math.
+//! * [`input`] — slop, timing and wheel constants, [`VelocityTracker`] and fling-decay math.
 //! * [`insets`] — the [`WindowInsets`] safe-area and keyboard inset model.
 //! * [`layout`] — the [`BoxConstraints`] box model.
 //! * [`overlay`] — the portal a widget floats a pod above the whole app through.
@@ -194,8 +194,9 @@ pub use focus_scope::FocusScopeKey;
 #[cfg(feature = "hotpatch")]
 pub use hotpatch::{LayoutMismatch, SeamWitness, build_erased, set_patch_listener};
 pub use input::{
-    FLING_DECAY, FLING_STOP, MOUSE_SLOP, TOUCH_SLOP, VELOCITY_WINDOW_MS, VelocityTracker,
-    WHEEL_LINE_PX, fling_decay, fling_displacement,
+    DOUBLE_TAP_MS, DOUBLE_TAP_SLOP, FLING_DECAY, FLING_STOP, LONG_PRESS_MS, MOUSE_SLOP, PAN_SLOP,
+    TOUCH_SLOP, VELOCITY_WINDOW_MS, VelocityTracker, WHEEL_LINE_PX, fling_decay,
+    fling_displacement,
 };
 pub use insets::{CornerInset, CornerInsets, EdgeInsets as WindowEdgeInsets, WindowInsets};
 pub use layout::BoxConstraints;
