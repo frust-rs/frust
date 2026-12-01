@@ -8,6 +8,7 @@ use std::cell::Cell;
 
 use super::key::{EditCommand, Modifiers};
 use super::pointer::CursorIcon;
+use crate::anim::FrameTime;
 use crate::thread_state::{self, CoreLocals};
 
 /// Selects one per-thread slot (or open flag) from this thread's [`CoreLocals`].
@@ -174,6 +175,32 @@ impl Drop for ModifiersPass {
 /// The modifiers the running pass reads; [`Modifiers::NONE`] outside any pass.
 pub(crate) fn current_modifiers() -> Modifiers {
     thread_state::with(|t| t.modifiers_pass.get()).unwrap_or(Modifiers::NONE)
+}
+
+/// The bracket around one root dispatch's input clock. Unlike [`ModifiersPass`] it always replaces
+/// the slot and hands the outer value back on drop, so a nested root dispatch reads its own clock.
+pub(crate) struct InputClockPass {
+    saved: FrameTime,
+}
+
+impl InputClockPass {
+    /// Publish `now` as the running dispatch's input clock.
+    pub(crate) fn enter(now: FrameTime) -> Self {
+        Self {
+            saved: thread_state::with(|t| t.event_input_time.replace(now)),
+        }
+    }
+}
+
+impl Drop for InputClockPass {
+    fn drop(&mut self) {
+        thread_state::with(|t| t.event_input_time.set(self.saved));
+    }
+}
+
+/// The input clock the running dispatch reads; [`FrameTime::ZERO`] outside any root dispatch.
+pub(crate) fn current_input_time() -> FrameTime {
+    thread_state::with(|t| t.event_input_time.get())
 }
 
 /// Run `f` with `modifiers` as the running pass's held modifiers, restoring the previous value on

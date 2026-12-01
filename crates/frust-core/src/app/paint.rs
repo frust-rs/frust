@@ -73,6 +73,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             self.semantics_gen = self.semantics_gen.wrapping_add(1);
         }
 
+        self.input_clock = frame_time;
         let clocks = Clocks {
             animation: self
                 .animation_clock

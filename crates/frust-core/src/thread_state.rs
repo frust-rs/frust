@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use reactive_graph::signal::ArcTrigger;
 
+use crate::anim::FrameTime;
 use crate::app::FocusRingPolicy;
 use crate::event::{
     ContactFrameState, ContactPassState, CursorIcon, EditCommand, Modifiers, SecondaryWalkFrame,
@@ -111,6 +112,9 @@ pub(crate) struct CoreLocals {
     /// The innermost widget dispatch's opt-in bookkeeping, bracketed by `ContactFrame`.
     pub(crate) contact_frame: Cell<ContactFrameState>,
 
+    /// The raw input clock of the root dispatch in flight; `ZERO` outside one.
+    pub(crate) event_input_time: Cell<FrameTime>,
+
     /// The secondary walk carrier's key, minted from [`OverlayKey::next`] on first use, so no
     /// overlay owner holds it.
     pub(crate) secondary_walk_key: Cell<Option<OverlayKey>>,
@@ -186,6 +190,7 @@ impl CoreLocals {
             contact_pass: Cell::new(ContactPassState::IDLE),
             modifiers_pass: Cell::new(None),
             contact_frame: Cell::new(ContactFrameState::IDLE),
+            event_input_time: Cell::new(FrameTime::ZERO),
             secondary_walk_key: Cell::new(None),
             pending_result_flush: Cell::new(false),
             focus_orphaned: Cell::new(false),

@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use kurbo::{Rect, Size};
 
-use crate::anim::AnimationClock;
+use crate::anim::{AnimationClock, FrameTime};
 use crate::event::{CursorIcon, EventOutcome, ImeState, Modifiers, PointerId};
 use crate::focus_scope::FocusReturns;
 use crate::insets::WindowInsets;
@@ -185,6 +185,8 @@ pub struct RenderRoot<State: 'static, V: View<State>> {
     /// Serial of the most recent paint (`0` before the first).
     paint_serial: u64,
     animation_clock: AnimationClock,
+    /// The raw input clock an event dispatch reads (`EventCtx::input_time`).
+    input_clock: FrameTime,
     /// The hover claimant's `inspect_id` (`0` for the root widget); `None` while nothing hovers.
     hover_link: Option<u64>,
     /// `(hover_link, focus_epoch)` as the last paint saw them; a change bumps `paint_epoch`.
@@ -263,6 +265,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             paint_epoch: 1,
             paint_serial: 0,
             animation_clock: AnimationClock::default(),
+            input_clock: FrameTime::ZERO,
             hover_link: None,
             painted_links: (None, 1),
             painted_repaint: crate::repaint::repaint_generation(),
