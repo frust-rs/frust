@@ -200,6 +200,23 @@ class FrustSurfaceView(
         private const val CONTENT_TYPE_TERMINAL = "terminal"
 
         /**
+         * Wire values `nativeImeState`'s `"keyboardType"` field carries
+         * (encoded on the Rust side by
+         * `frust_shell_android::jni_glue::keyboard_type_wire` from
+         * `frust_core::event::KeyboardType`). Any other value is treated as
+         * [KEYBOARD_TYPE_TEXT] by [applyImeKeyboardType]: the type is a
+         * layout hint, never a security classification.
+         */
+        private const val KEYBOARD_TYPE_TEXT = "text"
+        private const val KEYBOARD_TYPE_NUMBER = "number"
+        private const val KEYBOARD_TYPE_SIGNED_NUMBER = "signedNumber"
+        private const val KEYBOARD_TYPE_DECIMAL = "decimal"
+        private const val KEYBOARD_TYPE_SIGNED_DECIMAL = "signedDecimal"
+        private const val KEYBOARD_TYPE_PHONE = "phone"
+        private const val KEYBOARD_TYPE_EMAIL = "email"
+        private const val KEYBOARD_TYPE_URL = "url"
+
+        /**
          * `nativeEditCommand`'s fixed command ABI, decoded on the Rust side by
          * `frust_shell_android::ffi_support::edit_command_from_code` — DO NOT
          * renumber without changing both sides. An unrecognised code is
@@ -1700,6 +1717,11 @@ class FrustSurfaceView(
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
         val state = lastKnownState
         applyImeContentType(outAttrs, state?.contentType ?: CONTENT_TYPE_NORMAL)
+        applyImeKeyboardType(
+            outAttrs,
+            state?.contentType ?: CONTENT_TYPE_NORMAL,
+            state?.keyboardType ?: KEYBOARD_TYPE_TEXT,
+        )
         outAttrs.initialSelStart = state?.selBase ?: -1
         outAttrs.initialSelEnd = state?.selExt ?: -1
         return FrustInputConnection().also {
@@ -1780,6 +1802,65 @@ class FrustSurfaceView(
     }
 
     /**
+     * Map the wire `"keyboardType"` string onto `EditorInfo.inputType`, after
+     * [applyImeContentType] has set the content-type baseline. Only
+     * `inputType` is rewritten; `imeOptions` stay as the content type set them.
+     *
+     * "Secret" is any content type other than normal / noSuggestions /
+     * terminal (the same fail-closed reading as [applyImeContentType]'s `else`
+     * arm). A secret numeric field gets `TYPE_NUMBER_VARIATION_PASSWORD`, and a
+     * secret phone field falls back to the numeric password class, so the
+     * keypad never offers suggestions. A secret email/url field keeps the
+     * password text input type unchanged. Text-class flags are never OR-ed
+     * into number or phone classes.
+     */
+    private fun applyImeKeyboardType(
+        outAttrs: EditorInfo,
+        contentType: String,
+        keyboardType: String,
+    ) {
+        val secret =
+            contentType != CONTENT_TYPE_NORMAL &&
+                contentType != CONTENT_TYPE_NO_SUGGESTIONS &&
+                contentType != CONTENT_TYPE_TERMINAL
+        val numberClass = InputType.TYPE_CLASS_NUMBER
+        val numberBase =
+            if (secret) numberClass or InputType.TYPE_NUMBER_VARIATION_PASSWORD else numberClass
+        val noSuggestions =
+            if (contentType == CONTENT_TYPE_NO_SUGGESTIONS || contentType == CONTENT_TYPE_TERMINAL) {
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            } else {
+                0
+            }
+        when (keyboardType) {
+            KEYBOARD_TYPE_NUMBER -> outAttrs.inputType = numberBase
+            KEYBOARD_TYPE_SIGNED_NUMBER ->
+                outAttrs.inputType = numberBase or InputType.TYPE_NUMBER_FLAG_SIGNED
+            KEYBOARD_TYPE_DECIMAL ->
+                outAttrs.inputType = numberBase or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            KEYBOARD_TYPE_SIGNED_DECIMAL ->
+                outAttrs.inputType =
+                    numberBase or InputType.TYPE_NUMBER_FLAG_SIGNED or
+                        InputType.TYPE_NUMBER_FLAG_DECIMAL
+            KEYBOARD_TYPE_PHONE ->
+                outAttrs.inputType = if (secret) numberBase else InputType.TYPE_CLASS_PHONE
+            KEYBOARD_TYPE_EMAIL ->
+                if (!secret) {
+                    outAttrs.inputType =
+                        InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS or
+                            noSuggestions
+                }
+            KEYBOARD_TYPE_URL ->
+                if (!secret) {
+                    outAttrs.inputType =
+                        InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or
+                            noSuggestions
+                }
+            else -> Unit // "text" or unknown: the content-type baseline stands.
+        }
+    }
+
+    /**
      * After every native dispatch, reconcile the soft keyboard with the focused
      * widget's IME surface: newly-active ⇒ take focus + restart input (and
      * show the keyboard, unless [ImeWireState.suppressSoftKeyboard] says the
@@ -1821,6 +1902,7 @@ class FrustSurfaceView(
         val previous = lastKnownState
         lastKnownState = state
         val contentTypeChanged = previous != null && previous.contentType != state.contentType
+        val keyboardTypeChanged = previous != null && previous.keyboardType != state.keyboardType
         val suppressSoftKeyboardChanged =
             previous != null && previous.suppressSoftKeyboard != state.suppressSoftKeyboard
         if (state.active && !imeActive) {
@@ -1840,9 +1922,9 @@ class FrustSurfaceView(
         } else if (!state.active && imeActive) {
             imeActive = false
             imm.hideSoftInputFromWindow(windowToken, 0)
-        } else if (state.active && contentTypeChanged) {
+        } else if (state.active && (contentTypeChanged || keyboardTypeChanged)) {
             // Same field, no show/hide edge, but the content-type hint
-            // changed under it — force a fresh EditorInfo/InputType (see this
+            // (or the keyboard-type hint) changed under it — force a fresh EditorInfo/InputType (see this
             // function's doc). `restartInput` re-invokes
             // `onCreateInputConnection`, which reseeds the mirror from the
             // already-updated `lastKnownState`, so no separate `reconcileTo`
@@ -2285,6 +2367,7 @@ class FrustSurfaceView(
                 compExt = obj.optInt("compExt", -1),
                 contentType = obj.optString("contentType", CONTENT_TYPE_NORMAL),
                 suppressSoftKeyboard = obj.optBoolean("suppressSoftKeyboard", false),
+                keyboardType = obj.optString("keyboardType", KEYBOARD_TYPE_TEXT),
             )
         } catch (e: JSONException) {
             null
@@ -2316,6 +2399,13 @@ class FrustSurfaceView(
          * user to type into such a field.
          */
         val suppressSoftKeyboard: Boolean,
+        /**
+         * The wire `"keyboardType"` string `nativeImeState` encodes from
+         * `frust_core::event::KeyboardType`. Drives [applyImeKeyboardType]'s
+         * `inputType` mapping and [pollImeAfterDispatch]'s restart when it
+         * changes under a focused field.
+         */
+        val keyboardType: String,
     )
 
     /** Armed on the first native frame from [nativePerfTrace]; gates the poll timers. */
@@ -2867,7 +2957,7 @@ class FrustSurfaceView(
             val selEnd = Selection.getSelectionEnd(editable)
             val compStart = getComposingSpanStart(editable)
             val compEnd = getComposingSpanEnd(editable)
-            // `contentType`/`suppressSoftKeyboard` are irrelevant to this dedup
+            // `contentType`/`suppressSoftKeyboard`/`keyboardType` are irrelevant to this dedup
             // snapshot — it never compares against `lastKnownState`, only
             // against a prior call's own `snapshot` — so fixed placeholders
             // are correct here.
@@ -2881,6 +2971,7 @@ class FrustSurfaceView(
                     compEnd,
                     CONTENT_TYPE_NORMAL,
                     false,
+                    KEYBOARD_TYPE_TEXT,
                 )
             if (snapshot == lastPushed) return
             lastPushed = snapshot
