@@ -1883,6 +1883,8 @@ mod browser_loop {
         /// is queued by a DOM listener, so draining it here is what keeps a
         /// commit ahead of the next keystroke instead of behind it.
         fn dispatch(&mut self, window: &Arc<Window>, event: InputEvent) {
+            self.root
+                .advance_input_time(FrameTime::from_nanos(self.epoch.elapsed().as_nanos() as u64));
             let mut needs_redraw = self.drain_ime();
             let outcome =
                 super::event_under_owner(self.runtime, &mut self.root, &mut self.state, &event);
@@ -1920,6 +1922,8 @@ mod browser_loop {
         /// Deliver one mapped event under the root `Owner`, reporting whether
         /// the tree wants a repaint for it.
         fn deliver(&mut self, event: &InputEvent) -> bool {
+            self.root
+                .advance_input_time(FrameTime::from_nanos(self.epoch.elapsed().as_nanos() as u64));
             super::event_under_owner(self.runtime, &mut self.root, &mut self.state, event)
                 .needs_redraw
         }

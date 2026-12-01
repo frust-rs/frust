@@ -175,6 +175,13 @@ pub trait AppTree {
     /// event pass itself never rebuilds or repaints (see [`RenderRoot::event`]).
     fn event(&mut self, event: &InputEvent) -> EventOutcome;
 
+    /// Report the shell's clock reading at input receipt, on the same clock
+    /// the shell passes to [`AppTree::paint`], so the event pass's
+    /// `EventCtx::input_time` is current even when no paint has run since the
+    /// previous event. Call it immediately before dispatching input. The
+    /// default is a no-op so implementors without an input clock keep compiling.
+    fn advance_input_time(&mut self, _now: FrameTime) {}
+
     /// Apply a whole editing state pushed by the platform IME (the mobile
     /// state-sync path), routed to the focused widget as an
     /// [`InputEvent::Ime`]`(`[`ImeEvent::ApplyEditingState`]`)`.
@@ -511,6 +518,10 @@ where
 
     fn event(&mut self, event: &InputEvent) -> EventOutcome {
         self.root.event(&mut self.state, event)
+    }
+
+    fn advance_input_time(&mut self, now: FrameTime) {
+        self.root.advance_input_time(now);
     }
 
     fn ime_apply(&mut self, state: EditingState) -> EventOutcome {
@@ -869,6 +880,75 @@ mod tests {
         ) -> ChangeFlags {
             ChangeFlags::NONE
         }
+    }
+
+    /// Records the input clock the event pass handed it on a pointer press.
+    struct ClockProbe {
+        seen: Rc<std::cell::Cell<Option<FrameTime>>>,
+    }
+    impl Widget for ClockProbe {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(Size::new(10.0, 10.0))
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+        fn event(
+            &mut self,
+            ctx: &mut frust_core::EventCtx,
+            event: &InputEvent,
+        ) -> frust_core::EventResult {
+            if matches!(event, InputEvent::Pointer(_)) {
+                self.seen.set(Some(ctx.input_time()));
+                return frust_core::EventResult::Handled;
+            }
+            frust_core::EventResult::Ignored
+        }
+    }
+
+    struct ClockProbeView {
+        seen: Rc<std::cell::Cell<Option<FrameTime>>>,
+    }
+    impl View<()> for ClockProbeView {
+        type Element = ClockProbe;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> ClockProbe {
+            ClockProbe {
+                seen: self.seen.clone(),
+            }
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _element: &mut ClockProbe,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+
+    #[test]
+    fn advance_input_time_reaches_the_roots_event_clock() {
+        let seen = Rc::new(std::cell::Cell::new(None));
+        let probe_seen = seen.clone();
+        let mut app: Box<dyn AppTree> = new_boxed_app_with(
+            || (),
+            move |_s: &mut ()| ClockProbeView {
+                seen: probe_seen.clone(),
+            },
+        );
+        app.rebuild();
+        app.layout(Size::new(100.0, 100.0), &mut () as &mut dyn Any);
+        let mut scene = frust_scene::Scene::new();
+        let mut builder = frust_scene::SceneBuilder::new(&mut scene);
+        app.paint(&mut builder, FrameTime::ZERO);
+
+        // No paint since: the shell reports the receipt time, then dispatches.
+        let five_seconds = FrameTime::from_nanos(5_000_000_000);
+        app.advance_input_time(five_seconds);
+        app.event(&InputEvent::Pointer(frust_core::event::PointerEvent {
+            phase: frust_core::event::PointerPhase::Down,
+            position: kurbo::Point::new(5.0, 5.0),
+            button: frust_core::event::PointerButton::Primary,
+        }));
+        assert_eq!(seen.get(), Some(five_seconds));
     }
 
     #[test]

@@ -423,6 +423,14 @@ impl AndroidAppHandle {
         // delivered directly in `dispatch_touch`). The scratch buffer and the
         // tree are borrowed as disjoint fields so the batch can be iterated
         // in place while dispatching.
+        // Report this frame's time as the input clock before any input is
+        // dispatched: resampled samples are delivered at this frame's boundary,
+        // so it is their event time. Direct deliveries (touch with the
+        // resampler off, hardware keys, IME, edit commands) have no frame-clock
+        // reading at receipt and read the last paint's clock.
+        self.app
+            .advance_input_time(FrameTime::from_nanos(frame_time_nanos));
+
         if self.resampler.is_enabled() {
             let now_nanos = self.resample_clock.elapsed().as_nanos() as u64;
             self.pointer_scratch.clear();
