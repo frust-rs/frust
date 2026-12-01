@@ -49,8 +49,7 @@ pub enum ImeContentType {
 }
 
 impl ImeContentType {
-    /// Whether the platform must treat the field as secret (secure entry). Both predicates match
-    /// exhaustively, so a new variant fails to compile until it is classified.
+    /// Whether the platform must treat the field as secret (secure entry); matches exhaustively.
     pub fn is_secret(self) -> bool {
         match self {
             Self::Password => true,
@@ -115,6 +114,7 @@ pub struct ImeState {
     pub content_type: ImeContentType,
     /// Keep the input surface wired (copy still needs it) without raising an on-screen keyboard.
     pub suppress_soft_keyboard: bool,
+    /// The soft-keyboard layout the field asks for.
     pub keyboard_type: KeyboardType,
 }
 

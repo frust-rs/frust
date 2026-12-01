@@ -284,13 +284,15 @@ pub use frust_core::event::{FileDropEvent, FileDropPhase};
 /// widget author.
 pub use frust_core::event::{PointerId, PointerSource, ScaleEvent, ScalePhase};
 
+/// The soft-keyboard layout a text field asks for.
+pub use frust_core::KeyboardType;
+
 /// The keyboard vocabulary app code names: a [`Chord`] bound with [`shortcuts`]
 /// in a [`ShortcutScope`], the [`ShortcutHint`] a palette lists
 /// ([`shortcut_hints`], labels rendered with [`Chord::display`]), the
 /// [`FocusRingPolicy`] deciding when a Tab-focused control shows its ring, and
 /// the [`OverlayKeys`] class that makes a floated surface modal for keys. Lifted
 /// flat for [`EditCommand`]'s reason.
-pub use frust_core::KeyboardType;
 pub use frust_core::{Chord, FocusRingPolicy, OverlayKeys, ShortcutHint, ShortcutScope};
 
 /// Set when the focused control draws its ring ([`FocusRingPolicy`]) for the app's windows, from
