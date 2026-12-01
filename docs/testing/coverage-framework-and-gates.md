@@ -27,6 +27,12 @@ The repository already contains substantial non-pixel coverage:
   chip centres, a fling settles with a chip centred, only `pad_ends` lets the first chip centre, and
   a vertical drag over the strip scrolls the page. Run `cargo test -p frust-ui --features
   test-support --test item_strip`.
+- `crates/frust/tests/baseline_row.rs` (`test-support`): five headless `Tester` tests of a row
+  aligned on its first-line text baselines: label, number and unit share one baseline, a custom
+  widget joins the line, a child without a baseline top-aligns, a padded text stays aligned, and a
+  rebuild that changes the number's size re-aligns.
+  `crates/frust-widgets/tests/baseline_forwarding.rs` pins which wrappers
+  forward. Run `cargo test -p frust-ui --features test-support --test baseline_row`.
 - `crates/frust/tests/comment_density_budget.rs`: source-scan gate over `crates/frust-core`;
   comments stay at most 25 % of any region of 80+ lines, `///`/`//` runs at most 12 lines, `//!`
   runs at most 24, and per-file caps only tighten. Run `cargo test -p frust-ui --test
