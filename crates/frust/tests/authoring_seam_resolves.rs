@@ -162,3 +162,32 @@ fn repaint_request_and_bridge_resolve_through_the_facade() {
         frust::authoring::repaint_on::<u32>;
     let _flat: fn() = frust::request_repaint;
 }
+
+/// The min/max box resolves through the facade, both as a builder and as its view type.
+#[test]
+fn constrained_box_resolves_through_the_facade() {
+    let _view: frust::ConstrainedBoxView<()> = frust::ConstrainedBox::<()>().min_width(72.0);
+    let _child = frust::ConstrainedBox::<()>()
+        .max_width(120.0)
+        .child(frust::text("hi"));
+}
+
+/// The gesture timing and pan constants resolve through the facade's `input` module.
+#[test]
+fn gesture_timing_constants_resolve_through_the_facade() {
+    let _long_press: f64 = frust::input::LONG_PRESS_MS;
+    let _double_tap: f64 = frust::input::DOUBLE_TAP_MS;
+    let _double_slop: f64 = frust::input::DOUBLE_TAP_SLOP;
+    let _pan: f64 = frust::input::PAN_SLOP;
+}
+
+/// `TapCounter` resolves through the facade's `input` module and counts a double tap.
+#[test]
+fn tap_counter_resolves_through_the_facade() {
+    use frust::input::TapCounter;
+    let mut taps: TapCounter = TapCounter::new();
+    let at = frust::kurbo::Point::new(1.0, 1.0);
+    taps.press(at, frust::FrameTime::from_nanos(0));
+    taps.release(at, frust::FrameTime::from_nanos(0));
+    assert_eq!(taps.press(at, frust::FrameTime::from_nanos(50_000_000)), 2);
+}

@@ -16,17 +16,18 @@ Read when: changing `ChildPod::layout_child`, layout dirtiness, `layout_epoch`, 
 ## Data Flow
 
 - `RenderRoot::layout` threads box constraints down and sizes up through the widget tree, kept
-  renderer- and text-crate-agnostic via a type-erased text context. Layout is skipped per pod:
-  `ChildPod::layout_child` returns the recorded size without calling `Widget::layout` unless the pod
-  is dirty, its constraints differ from last time's, the root's `layout_epoch` moved, or the window
-  insets it sees changed. A pod (and every pod above it) turns dirty on a rebuild returning `LAYOUT`
-  or a widget swap, `ChildPod::widget_mut` access (`widget_mut_for_rebuild` does not), a paint
-  `request_layout`/`request_frame` (plus one trailing paint, so the landing frame is laid out), a
-  consumed event or redraw request, and `EventCtx::request_layout`. Each of those channels also
-  folds `LAYOUT` into the root's pending change flags (`RenderRoot::event` for the event-side marks,
-  `RenderRoot::paint` for the paint-side ones), so a shell that runs layout only when
-  `take_change_flags().needs_layout()` is true runs the pass that reaches the dirtied pods; the one
-  exception is a paced-only (`TickClass::CosmeticLoop`) frame request, which marks its pods but
+  renderer- and text-crate-agnostic via a type-erased text context. `BoxConstraints::enforce` clamps
+  both of its bounds into the outer range, so the incoming constraints always win. Layout is skipped
+  per pod: `ChildPod::layout_child` returns the recorded size without calling `Widget::layout`
+  unless the pod is dirty, its constraints differ from last time's, the root's `layout_epoch` moved,
+  or the window insets it sees changed. A pod (and every pod above it) turns dirty on a rebuild
+  returning `LAYOUT` or a widget swap, `ChildPod::widget_mut` access (`widget_mut_for_rebuild` does
+  not), a paint `request_layout`/`request_frame` (plus one trailing paint, so the landing frame is
+  laid out), a consumed event or redraw request, and `EventCtx::request_layout`. Each of those
+  channels also folds `LAYOUT` into the root's pending change flags (`RenderRoot::event` for the
+  event-side marks, `RenderRoot::paint` for the paint-side ones), so a shell that runs layout only
+  when `take_change_flags().needs_layout()` is true runs the pass that reaches the dirtied pods; the
+  one exception is a paced-only (`TickClass::CosmeticLoop`) frame request, which marks its pods but
   folds nothing so frame-gate pacing keeps working (the next pass that runs lays those pods out),
   and the trailing landing paint folds once. The root bumps the epoch, forcing a full pass, on a
   theme swap, insets change, window-size change and a dirty floated overlay pod.

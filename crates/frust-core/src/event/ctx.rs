@@ -10,8 +10,9 @@ use super::contact::{
 };
 use super::ime::ImeState;
 use super::key::{EditCommand, Modifiers};
-use super::pass::current_modifiers;
+use super::pass::{current_input_time, current_modifiers};
 use super::pointer::{CursorIcon, PointerId};
+use crate::anim::FrameTime;
 use crate::overlay::OverlayKey;
 use crate::thread_state;
 
@@ -206,6 +207,12 @@ impl<'a> EventCtx<'a> {
     /// shell pushed ([`RenderRoot::set_modifiers`](crate::RenderRoot::set_modifiers)). `NONE` outside a pass.
     pub fn modifiers(&self) -> Modifiers {
         current_modifiers()
+    }
+
+    /// The raw, never-scaled input clock of the dispatching root. Difference it only against
+    /// another `input_time` (event or paint); [`FrameTime::ZERO`] outside a root dispatch.
+    pub fn input_time(&self) -> FrameTime {
+        current_input_time()
     }
 
     /// Opt into the gesture's other contacts: call on the `Down` that calls

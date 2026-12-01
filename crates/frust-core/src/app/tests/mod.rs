@@ -14,6 +14,7 @@ mod focus_ime;
 mod focus_return;
 mod focus_traversal;
 mod hover;
+mod input_clock;
 mod key_release;
 mod lifecycle;
 mod menu;

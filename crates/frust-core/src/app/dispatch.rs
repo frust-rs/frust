@@ -9,10 +9,12 @@ use std::rc::{Rc, Weak};
 use kurbo::Point;
 
 use super::{FocusRun, OverlayRoute, RenderRoot, advance_focus_epoch_past};
+use crate::anim::FrameTime;
 use crate::event::{
     ContactFrame, ContactPass, EventCtx, EventOutcome, EventResult, FileDropEvent, FileDropPhase,
-    ImeState, InputEvent, Key, KeyEvent, Modifiers, ModifiersPass, NamedKey, OverlayEvent,
-    OverlayEventKind, PointerButton, PointerId, PointerPhase, PointerSource, RequestPass,
+    ImeState, InputClockPass, InputEvent, Key, KeyEvent, Modifiers, ModifiersPass, NamedKey,
+    OverlayEvent, OverlayEventKind, PointerButton, PointerId, PointerPhase, PointerSource,
+    RequestPass,
 };
 use crate::focus_handle::{Deferral, Intent, PressPass};
 use crate::focus_scope::FocusTarget;
@@ -229,6 +231,18 @@ fn unwrap_contact(event: &InputEvent) -> (Option<InputEvent>, PointerId) {
 }
 
 impl<State: 'static, V: View<State>> RenderRoot<State, V> {
+    /// Move the input clock forward to `now`, never back. A shell calls it before
+    /// [`event`](Self::event) with a time on the same clock it passes to `paint`.
+    pub fn advance_input_time(&mut self, now: FrameTime) {
+        self.input_clock = self.input_clock.max(now);
+    }
+
+    /// The raw input clock an event dispatch reads: the last paint's, moved forward by
+    /// [`advance_input_time`](Self::advance_input_time).
+    pub fn input_time(&self) -> FrameTime {
+        self.input_clock
+    }
+
     /// Deliver an input event to the widget tree. The outcome's `handled` is the dispatch's
     /// result; `needs_redraw` is set when a widget consumed the event or asked for a redraw, and
     /// for a hover that ended with nothing taking it (the one repaint no widget can request). The
@@ -310,6 +324,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         // Published for the whole dispatch, file-drop follow-up included (`EventCtx::pointer_id`,
         // the contact opt-in, `ChildPod::set_active`); restored on drop at the end of this call.
         let contact_pass = ContactPass::enter(pointer_id, secondary);
+        let _clock = InputClockPass::enter(self.input_clock);
 
         // A pointer over a floated surface reaches nothing below, not even the blur rule.
         let carried = match self.route_overlay(state, event) {

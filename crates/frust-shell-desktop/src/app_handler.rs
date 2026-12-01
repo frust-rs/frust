@@ -2418,6 +2418,7 @@ where
     /// [`Owner`]: frust_reactive::Owner
     fn dispatch(&mut self, window: &Window, event: InputEvent) {
         self.other_frame_cause = true;
+        stamp_input_time(&mut self.root, self.epoch);
         let outcome = event_under_owner(self.runtime, &mut self.root, &mut self.state, &event);
         if self.after_event_pass(window, &outcome) {
             window.request_redraw();
@@ -2952,6 +2953,16 @@ where
             AccessibilityWindowEvent::AccessibilityDeactivated => {}
         }
     }
+}
+
+/// Report the current reading of the shell epoch to the root's input clock, on
+/// the same clock paint uses, so an event is stamped at receipt even when no
+/// paint has run since the previous one.
+fn stamp_input_time<State: 'static, V: View<State>>(
+    root: &mut RenderRoot<State, V>,
+    epoch: Instant,
+) {
+    root.advance_input_time(FrameTime::from_nanos(epoch.elapsed().as_nanos() as u64));
 }
 
 /// Deliver one input event to the widget tree **under the reactive runtime's
@@ -4459,6 +4470,7 @@ mod tests {
     use super::PhysicalKey;
     use super::PressedKeys;
     use super::WindowState;
+    use super::stamp_input_time;
     use super::{
         ClipboardAccess, ClipboardError, ClipboardFailure, ClipboardRequest, ClipboardWarnings,
         ComposeLatch, DesktopConfig, DesktopExtensions, ElementState, FileDropAccumulator,
@@ -4474,6 +4486,7 @@ mod tests {
         theme_after_override_poll, wheel_zoom_chord_held, window_attributes, winit_cursor_for,
     };
     use crate::config::Decorations;
+    use frust_core::FrameTime;
     use frust_core::SemanticsUpdate;
     use frust_core::accesskit::{
         Action, Affine as AccessKitAffine, Node, NodeId, Rect as AccessKitRect, Role, TreeId,
@@ -4481,7 +4494,7 @@ mod tests {
     };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use winit::keyboard::KeyCode;
     // `InputEvent` is deliberately absent: the event-dispatch section further
     // down already imports it from `super`, and this module is one scope.
@@ -4937,6 +4950,23 @@ mod tests {
         fn pasted(&self) -> (Vec<String>, Vec<String>) {
             (self.first.borrow().clone(), self.second.borrow().clone())
         }
+    }
+
+    #[test]
+    fn dispatch_stamps_the_event_clock_without_a_paint() {
+        // No paint runs between the two stamps: the clock must still advance
+        // (never regress) from the shell epoch alone.
+        let mut harness = PasteHarness::new();
+        let epoch = Instant::now();
+        assert_eq!(harness.root.input_time(), FrameTime::ZERO);
+        std::thread::sleep(Duration::from_millis(2));
+        stamp_input_time(&mut harness.root, epoch);
+        let first = harness.root.input_time();
+        std::thread::sleep(Duration::from_millis(2));
+        stamp_input_time(&mut harness.root, epoch);
+        let second = harness.root.input_time();
+        assert!(first > FrameTime::ZERO, "the first stamp reads the epoch");
+        assert!(second >= first, "two stamps never read a decreasing time");
     }
 
     #[test]

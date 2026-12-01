@@ -52,7 +52,7 @@ pub use key::{EditCommand, EditingState, Key, KeyEvent, Modifiers, NamedKey};
 pub(crate) use pass::current_modifiers;
 #[cfg(any(test, feature = "test-support"))]
 pub use pass::with_modifiers_for_test;
-pub(crate) use pass::{ModifiersPass, PassBracket, RequestPass};
+pub(crate) use pass::{InputClockPass, ModifiersPass, PassBracket, RequestPass};
 #[cfg(test)]
 pub(crate) use pass::{clear_cursor_request, take_cursor_request};
 pub use pointer::{

@@ -90,6 +90,14 @@ impl BoxConstraints {
     pub fn is_tight(&self) -> bool {
         self.min == self.max
     }
+
+    /// These bounds clamped into `outer`, so the outer range always wins.
+    pub fn enforce(&self, outer: &BoxConstraints) -> Self {
+        Self {
+            min: outer.constrain(self.min),
+            max: outer.constrain(self.max),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -160,6 +168,15 @@ mod tests {
         // Does not panic and returns a sane, in-range value.
         let constrained = bc.constrain(Size::new(0.0, 0.0));
         assert_eq!(constrained, Size::new(100.0, 10.0));
+    }
+
+    #[test]
+    fn enforce_clamps_both_bounds_into_the_outer_range() {
+        let outer = BoxConstraints::new(Size::new(20.0, 20.0), Size::new(100.0, 100.0));
+        let inner = BoxConstraints::new(Size::new(5.0, 50.0), Size::new(300.0, 300.0));
+        let enforced = inner.enforce(&outer);
+        assert_eq!(enforced.min(), Size::new(20.0, 50.0));
+        assert_eq!(enforced.max(), Size::new(100.0, 100.0));
     }
 
     #[test]

@@ -154,13 +154,13 @@ pub use frust_widgets::{
     AUTO_SCROLL_EDGE_PX, AUTO_SCROLL_MAX_PX_PER_S, Align, AlignView, Alignment, AlwaysScrollable,
     AnimateTo, AutoScroll, AutoScrollZone, AutoScrollZoneWidget, Axis, BackPolicy, BorderStyle,
     Bouncing, Button, ButtonStyle, ButtonView, CaretInfo, Checkbox, CheckboxView, ChildKey,
-    Clamping, ClipView, ClipWidget, Column, ContainerView, ContainerWidget, CrossAxisAlignment,
-    CustomScrollView, DRAG_THRESHOLD, DecelerationRate, DividerView, DividerWidget,
-    DoubleTapDetails, DragCoordinator, DragEndDetails, DragHighlight, DragKind, DragPhase,
-    DragPolicy, DragSession, DragSourceId, DragStartBehavior, DragStartDetails, DragState,
-    DragStateChange, DragSubscription, DragTargetId, DragTargetView, DragTargetWidget,
-    DragUpdateDetails, DraggableView, DraggableWidget, EdgeInsets, FlexChild, FlexView,
-    FocusHandle, GHOST_OPACITY, GestureDetector, GestureDetectorView, GlassSurfaceView,
+    Clamping, ClipView, ClipWidget, Column, ConstrainedBox, ConstrainedBoxView, ContainerView,
+    ContainerWidget, CrossAxisAlignment, CustomScrollView, DRAG_THRESHOLD, DecelerationRate,
+    DividerView, DividerWidget, DoubleTapDetails, DragCoordinator, DragEndDetails, DragHighlight,
+    DragKind, DragPhase, DragPolicy, DragSession, DragSourceId, DragStartBehavior,
+    DragStartDetails, DragState, DragStateChange, DragSubscription, DragTargetId, DragTargetView,
+    DragTargetWidget, DragUpdateDetails, DraggableView, DraggableWidget, EdgeInsets, FlexChild,
+    FlexView, FocusHandle, GHOST_OPACITY, GestureDetector, GestureDetectorView, GlassSurfaceView,
     GlassSurfaceWidget, HIGHLIGHT_FALLBACK, HeroView, Icon, IconButton, IconButtonView, IconData,
     IconElement, IconElementStyle, IconPaint, IconShape, IconSource, IconView, IconWidget, Image,
     ImageError, ImageFit, ImageSource, ImageView, IndexedStack, IndexedStackView, ItemSnap,
@@ -2098,8 +2098,9 @@ pub mod paths;
 /// fling-decay math) re-exported for app authors and advanced widgets.
 pub mod input {
     pub use frust_core::input::{
-        FLING_DECAY, FLING_STOP, MOUSE_SLOP, TOUCH_SLOP, VELOCITY_WINDOW_MS, VelocityTracker,
-        WHEEL_LINE_PX, fling_decay, fling_displacement,
+        DOUBLE_TAP_MS, DOUBLE_TAP_SLOP, FLING_DECAY, FLING_STOP, LONG_PRESS_MS, MOUSE_SLOP,
+        PAN_SLOP, TOUCH_SLOP, TapCounter, VELOCITY_WINDOW_MS, VelocityTracker, WHEEL_LINE_PX,
+        fling_decay, fling_displacement,
     };
 }
 

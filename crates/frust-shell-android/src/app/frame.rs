@@ -415,6 +415,14 @@ impl AndroidAppHandle {
         // timed as before.
         // ---------------------------------------------------------------
 
+        // Report this frame's time as the input clock before any input is
+        // dispatched: resampled samples are delivered at this frame's boundary,
+        // so it is their event time. Direct deliveries (touch with the
+        // resampler off, hardware keys, IME, edit commands) have no frame-clock
+        // reading at receipt and read the last paint's clock.
+        self.app
+            .advance_input_time(FrameTime::from_nanos(frame_time_nanos));
+
         // Pointer resampling: drain buffered samples up to
         // this frame's sample instant and feed the interpolated events into the
         // tree BEFORE the rebuild, so the rebuild reflects this frame's
