@@ -108,13 +108,15 @@ const HEADER: &str = "platform/ios/FrustEmbedding/Sources/CFrustFFI/include/frus
 fn insert_text_routes_a_lone_return_before_touching_the_mirror() {
     let input = code(&read(INPUT));
     let b = body(&input, "func insertText(_ text: String)");
-    let action = b.find("imeAction").expect("insertText calls imeAction");
+    let action = b
+        .find("performReturnAction()")
+        .expect("insertText routes the Return through the shared helper");
     let write = b
         .find("mirror.replaceCharacters")
         .expect("insertText writes the mirror");
     assert!(
         action < write,
-        "imeAction must come before the mirror write"
+        "the Return action must come before the mirror write"
     );
     assert!(
         b[action..write].contains("return"),
@@ -124,6 +126,66 @@ fn insert_text_routes_a_lone_return_before_touching_the_mirror() {
         b[..action].contains("markedRange.location == NSNotFound"),
         "the lone-Return branch must be guarded by the no-marked-text check"
     );
+    let helper = body(&input, "func performReturnAction()");
+    assert!(helper.contains("imeAction?(0)"));
+}
+
+#[test]
+fn controller_reads_the_keyboard_type_key() {
+    let controller = code(&read(CONTROLLER));
+    assert!(controller.contains(r#"state["keyboardType"] as? String"#));
+    assert!(controller.contains("lastAppliedKeyboardType"));
+    let b = body(&controller, "func applyImeKeyboardType(");
+    for mapping in [
+        ".numberPad",
+        ".decimalPad",
+        ".numbersAndPunctuation",
+        ".phonePad",
+        ".emailAddress",
+        ".URL",
+        ".default",
+    ] {
+        assert!(b.contains(mapping), "missing mapping {mapping}");
+    }
+    let sync = body(&controller, "func syncImeFocus(userInitiated: Bool)");
+    assert_eq!(
+        sync.matches("applyImeKeyboardType(").count(),
+        2,
+        "every applyImeContentType call is followed by the keyboard type"
+    );
+    assert_eq!(sync.matches("applyImeContentType(").count(), 2);
+}
+
+#[test]
+fn a_keyboard_type_change_takes_the_responder_cycle() {
+    let controller = code(&read(CONTROLLER));
+    let sync = body(&controller, "func syncImeFocus(userInitiated: Bool)");
+    assert!(
+        sync.contains("keyboardType != lastAppliedKeyboardType"),
+        "a changed keyboard type must be detected"
+    );
+    let change = sync
+        .find("|| keyboardType != lastAppliedKeyboardType")
+        .expect("mid-session change test includes the keyboard type");
+    let cycle = sync[change..]
+        .find("resignFirstResponder()")
+        .expect("the change branch resigns");
+    assert!(sync[change + cycle..].contains("becomeFirstResponder()"));
+    assert!(!sync.contains("reloadInputViews()"));
+    assert!(sync.contains("lastAppliedKeyboardType = nil"));
+}
+
+#[test]
+fn the_done_accessory_routes_through_ime_action() {
+    let view = code(&read(VIEW));
+    assert!(view.contains("var showsDoneAccessory = false"));
+    let accessory = body(&view, "override var inputAccessoryView: UIView?");
+    assert!(accessory.contains("showsDoneAccessory"));
+    assert!(accessory.contains("suppressSoftKeyboard"));
+    let done = body(&view, "func doneAccessoryTapped()");
+    assert!(done.contains("performReturnAction()"));
+    let input = code(&read(INPUT));
+    assert!(body(&input, "func performReturnAction()").contains("imeAction?(0)"));
 }
 
 #[test]

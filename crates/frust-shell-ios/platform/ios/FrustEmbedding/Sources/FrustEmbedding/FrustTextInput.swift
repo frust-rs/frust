@@ -198,6 +198,18 @@ extension FrustView {
 extension FrustView {
     var hasText: Bool { mirror.length > 0 }
 
+    /// Send the Return key to Rust and reconcile the mirror with what it
+    /// publishes. Shared by a lone Return from the keyboard and the Done bar
+    /// above the return-key-less pads, so both submit identically.
+    func performReturnAction() {
+        // No state, or an inactive one, means the Return's handler (a submit)
+        // took focus away: nothing to reconcile, and the per-frame focus
+        // sync resigns the responder.
+        if let state = imeAction?(0) ?? nil, (state["active"] as? Bool) == true {
+            reconcileMirror(to: state)
+        }
+    }
+
     func insertText(_ text: String) {
         // A lone Return is a keyboard action: Rust turns it into Enter on the
         // focused widget (submit on a single-line field, a new line on a
@@ -207,12 +219,7 @@ extension FrustView {
         if text == "\n" || text == "\r" || text == "\r\n",
             markedRange.location == NSNotFound
         {
-            // No state, or an inactive one, means the Return's handler (a submit)
-            // took focus away: nothing to reconcile, and the per-frame focus
-            // sync resigns the responder.
-            if let state = imeAction?(0) ?? nil, (state["active"] as? Bool) == true {
-                reconcileMirror(to: state)
-            }
+            performReturnAction()
             return
         }
         // A lone Tab is a traversal key: the controller's `pressesBegan` delivers

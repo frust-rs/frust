@@ -181,8 +181,14 @@ fn the_lone_return_branch_is_unchanged() {
     );
     assert_has(
         &insert,
-        "if let state = imeAction?(0) ?? nil, (state[\"active\"] as? Bool) == true { reconcileMirror(to: state) } return }",
-        "Return branch reconciles from Rust and never writes the mirror",
+        "{ performReturnAction() return }",
+        "Return branch defers to the shared helper and never writes the mirror",
+    );
+    let helper = squash(body(&input, "func performReturnAction("));
+    assert_has(
+        &helper,
+        "if let state = imeAction?(0) ?? nil, (state[\"active\"] as? Bool) == true { reconcileMirror(to: state) }",
+        "the shared helper reconciles from Rust",
     );
 }
 
