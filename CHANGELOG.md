@@ -58,9 +58,23 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   a test double answers `false` and `EventOutcome::default()`.
 - `ImeState` gains a public `keyboard_type: KeyboardType` field. Migration: an exhaustive
   `ImeState { .. }` literal outside the tree adds `keyboard_type: KeyboardType::Text`.
+- `DetentController`: `drag_by` with no open drag now begins one (it was a no-op), `jump_to` during
+  a drag continues the drag from the new position, and `set_extent` during a drag keeps the panel's
+  pixel position. Migration: call `begin_drag` before `drag_by` as before; drop a workaround that
+  re-seeded a drag after `jump_to` or `set_extent`.
 
 ### Added
 
+- `DetentRules` (`Floor`, `Overdrag`, `ReleaseTargeting`, `DEFAULT_FLING_PROJECTION`) and the
+  `Detents` methods `lowest`, `bounds`, `resting_targets`, `drag_to_with`, `release_target_with` and
+  `settle_with`: an opt-in floor above closed, a rubber-band drag past the bounds and a projected
+  release. The plain methods keep their results.
+- `DetentController::{with_rules, set_rules, rules, is_dragging, animate_to, release_to,
+  set_reduce_motion, reduce_motion, set_detents}` and `DetentTarget` (Index, Progress, Nearest):
+  move to a chosen detent, keep a mid-drag panel's height across a new detent set, and land moves at
+  once under reduce motion. Under rubber band `progress()` can exceed `1.0`.
+- `AnimationController::set_value`: place the value at once, unclamped, and stop any motion; a
+  non-finite value is ignored.
 - `KeyboardType` (non-exhaustive: Text, Number, SignedNumber, Decimal, SignedDecimal, Phone, Email,
   Url; `KeyboardType::number_with_options(signed, decimal)`) and `text_input().keyboard_type(..)`,
   published as `ImeState::keyboard_type`: a soft-keyboard layout hint, never a filter, independent
@@ -196,6 +210,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Changed
 
+- `DetentController` is no longer marked provisional: the playground's Sheet section is its first
+  in-tree consumer. The resting sheet's feel on a phone is not yet judged by hand.
 - A single-line text field given a centred or end-aligned text style now aligns its text, caret
   and placeholder; the style was inert before.
 - Android: a printable key an IME sends as a key event (the AOSP number pad sends digits so) is

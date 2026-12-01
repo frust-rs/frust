@@ -824,6 +824,20 @@ impl AnimationController {
         self.last_time = None;
     }
 
+    /// Place the value at `value` at once and halt any motion, leaving the
+    /// status [`AnimationStatus::Idle`]. Unclamped, like a
+    /// [`spring_to`](Self::spring_to) target; a non-finite `value` leaves the
+    /// controller unchanged.
+    pub fn set_value(&mut self, value: f64) {
+        if !value.is_finite() {
+            return;
+        }
+        self.value = value;
+        self.drive = Drive::Idle;
+        self.status = AnimationStatus::Idle;
+        self.last_time = None;
+    }
+
     /// Advance to frame time `now`, returning whether it is still animating (the
     /// caller must then request another frame).
     ///
@@ -1434,6 +1448,50 @@ mod tests {
         c.spring_to_with_velocity(1.0, f64::NEG_INFINITY, test_spring());
         assert_eq!((c.value(), c.status(), c.velocity()), (value, status, vel));
         assert!(c.is_animating());
+    }
+
+    #[test]
+    fn set_value_places_an_unclamped_value_and_stops() {
+        let mut c = AnimationController::new(Duration::from_millis(100));
+        c.forward();
+        c.advance(ft_secs(0.0));
+        c.advance(ft_secs(0.02));
+        for value in [1.3, -0.2] {
+            c.set_value(value);
+            assert_eq!(c.value(), value);
+            assert!(!c.is_animating());
+            assert_eq!(c.status(), AnimationStatus::Idle);
+            assert_eq!(c.velocity(), 0.0);
+            assert!(!c.advance(ft_secs(0.04)));
+            assert_eq!(c.value(), value);
+        }
+        c.spring_to_with_velocity(1.0, 0.0, test_spring());
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            c.set_value(value);
+            assert_eq!(c.value(), -0.2);
+            assert!(c.is_animating());
+        }
+    }
+
+    #[test]
+    fn a_spring_started_after_set_value_starts_from_it() {
+        let mut c = AnimationController::new(Duration::from_millis(100));
+        c.set_value(1.3);
+        c.spring_to_with_velocity(1.0, 0.0, test_spring());
+        assert_eq!(c.status(), AnimationStatus::Reverse);
+        c.advance(ft_secs(0.0));
+        assert_eq!(c.value(), 1.3);
+        c.advance(ft_secs(1.0 / 120.0));
+        let first = c.value();
+        assert!(first < 1.3 && first > 1.0, "{first}");
+        let (mut t, mut running) = (1.0 / 120.0, true);
+        while running && t < 10.0 {
+            t += 1.0 / 120.0;
+            running = c.advance(ft_secs(t));
+        }
+        assert!(!running);
+        assert_eq!(c.value(), 1.0);
+        assert_eq!(c.status(), AnimationStatus::Dismissed);
     }
 
     #[test]

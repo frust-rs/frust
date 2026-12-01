@@ -367,6 +367,46 @@ The sections, in order:
     with the run number and elapsed milliseconds; with the toggle on, the default error view
     (message and **Retry**), where Retry shows the splash and runs the task again. Deep link:
     `frustplay://section/gate`.
+27. **Sheet** — a resting bottom sheet driven by `frust::motion::DetentController`: a custom
+    widget (`pages/sheet.rs`) on three detents (Low a quarter, Mid 60 %, Full all of its
+    extent) that never dismisses, has no scrim and moves only by its grab handle (a 48 px
+    full-width strip; one adjustable accessibility node, "Sheet handle", whose Increment and
+    Decrement animate to the next or previous detent). **Open resting sheet** pushes it on a
+    full-screen route, because the section body's vertical scroll view would take the drag.
+    The route has background content, marks on the right edge at each detent's height, and a
+    control strip: **Back**, **Rubber band** (a pull past Full or under Low shows at half the
+    finger's travel), **Floor at Low** (off: a drag follows down to closed and the release
+    springs back to Low), **Projected release** (off: a fling takes the adjacent detent),
+    **Swap detent set while dragging** (every two seconds of an open drag the set alternates
+    with one that has no Full; the full set comes back on release) and **Low** / **Mid** /
+    **Full**. Rubber band, floor and projected release start on, the swap off. The release
+    velocity reads the raw input clock; the settle spring is
+    critically damped and only runs while a settle is in flight. `tests/resting_sheet.rs`
+    covers it headless; it has not been run on a device. Deep link:
+    `frustplay://section/sheet` (at phone width it is under **More**). Manual checks, on one
+    iPhone and one Android phone:
+    1. Baseline (rubber band, floor and projected release off): drag the handle up past Full —
+       it stops dead; drag down — it follows to closed and springs back to Low.
+    2. Rubber band on: from Full drag up 100 pt — the sheet follows at about half the finger
+       with no gap under it; release — it returns to Full without overshoot or stutter.
+    3. Floor and rubber band on: from Low drag down 100 pt — the sheet yields about half and
+       never disappears; release — it returns to Low.
+    4. Floor fling: from Mid fling down as hard as possible, five times — it lands on Low and
+       never dips below it or flashes shorter.
+    5. Projected release on: from Low a slow flick lands on Mid, a fast flick on Full, and a
+       fast downward flick from Full on Low. Record whether "fast" feels right (too eager means
+       the projection is too long; needing a violent flick means it is too short).
+    6. Projected release off: the same fast flick from Low lands on Mid only.
+    7. Fling Low to Full and catch the handle mid-flight — no snap, the sheet is under the
+       finger. Repeat while it springs back from a pull past Full.
+    8. **Low** / **Mid** / **Full** animate smoothly from rest and when pressed mid-animation.
+    9. Reduce motion (the OS setting or the app-bar toggle): releases and buttons land at once,
+       with no one-frame flash of the old height; a drag still tracks the finger.
+    10. Leave the app untouched for 30 s, then drag slowly and release — the first frame after
+        the release shows no jump.
+    11. Swap on: hold the sheet above Mid for 5 s, moving slightly — it never jumps when the set
+        changes, and the release lands on a detent of the set live at that moment.
+    12. Rotate mid-drag (where the device rotates) — the sheet stays under the finger.
 
 The Terminal fixtures live in [`fixtures/terminal/`](fixtures/terminal/README.md)
 (bytes + the deterministic generator that produced them, embedded with
@@ -413,7 +453,10 @@ its root `Component`. It proves structural soundness and theme-resolution
 liveness — it cannot prove any of the on-device behaviour these pages exist
 for (a real native view compositing, a real camera session delivering frames,
 real platform controls responding to touch). That remains a human-run device
-gate.
+gate. `tests/resting_sheet.rs` mounts the Sheet section's pushed route and drives
+its handle with pointer events: resistance at both ends, projected and adjacent
+flings, the settle clock, reduced motion, the detent buttons and the mid-drag
+detent swap. The feel of those motions is still a device check.
 
 ## Gate checklist (human-run, hardware-owed)
 
@@ -580,6 +623,8 @@ trackpad, or touchscreen. Rows marked OWED have not been run:
 | Forms: programmatic focus (the Focus field button), and keyboard dismissal by a downward drag | iPhone | PASS (iPhone 13 mini, iOS 27.2, `7b299d189`, 2026-11-28, XCUITest): the button raises the keyboard on the search field, scrolls it into view and a typed character reaches it; after a drag dismissal the keyboard is still down 4 s later, a tap on A brings it back, also after a tap on plain text first; a tap inside the focused A and then a drag dismissal leaves it down 5 s later. NOT RUN: a focus move by the Return key with no touch, and a hosted native control beside the field |
 | Forms: Numeric entry fields N1 to N8 raise their keyboard layouts; N1 is end-aligned and N2 centred; N8 switches layout while focused | Android device | PASS (Pixel 4a, Android 16, AOSP LatinIME, debug builds of `9d10a9a4b` and `5587960d4`, 2026-12-01, scripted over adb). Input types: A `0x1`, C `0x80081`, N1 `0x2002`, N2 `0x3002`, N3 `0x2`, N4 `0x3`, N5 `0x21`, N6 `0x11`, N7 `0x12`. Typing, the action key, swapping keypads between fields, the N8 toggle (focus and text kept), secure entry (bullets, no plaintext in the tree), Back, and end and centre alignment with overflow scrolling all behave. The first walk lost 3 to 7 of 30 number-pad digits (this keyboard sends them as key events); after the fix four runs of 30 kept 30, and 30 injected key events were not doubled. LatinIME shows one number pad for N1 to N3. NOT RUN: Gboard, a composing-script keyboard, the web leg. Seen and filed: no underline under a composing word. |
 | Forms: Numeric entry fields N1 to N8 raise their keyboard layouts; N1 is end-aligned and N2 centred; N8 switches layout while focused | iPhone | OWED |
+| Sheet: the resting sheet resists at both ends, never closes under the floor, flings by projection, animates to a detent, lands at once under Reduce Motion, and keeps its height when the detent set changes mid-drag | Android device | PASS for the scripted behaviours (Pixel 4a, Android 16, debug build of `155d73261`, 2026-12-01, injected pointers, screen recordings at about 16 ms per frame). Resistance at the top and at the floor measured 0.50 of the finger's travel; five hard downward flings never went below Low; a grab mid-settle held with no snap and then tracked 1:1; Reduce Motion landed in one frame; a detent swap during a held drag never moved the sheet; Low / Mid / Full buttons, the idle-clock check, rotation during a drag, and the handle's value with Increment and Decrement behaved. Projected release: fast flicks reach Full and Low, but a short flick reaches Mid only between roughly 430 and 600 dp/s, and 300 dp at 500 dp/s lands on Full, so the projection default is for the owner to judge. The drag starts with a one-frame jump of the touch slop. Feel NOT JUDGED. The phone rebooted once mid-run for an unknown reason; steps 2 to 5 were repeated afterwards with the same results. |
+| Sheet: resistance, fling distance and settle judged by hand (manual checks 2 and 5 decide the tuning) | iPhone and Android device | OWED |
 | Android panic hook: a Rust panic reaches logcat before the abort | Android device | PASS (Pixel 5, Android 14, 2026-11-28, a release build of `7b299d189` with a scratch `panic!` in the A11y tile's tap handler, not committed): one line at error priority under the `frust` tag, `frust: panic at src/pages/accessibility.rs:113:13 on thread '<unnamed>':` followed by the message, then `Fatal signal 6 (SIGABRT)` |
 | Video: an https `.webm` and an https `.mkv` source | iPhone and macOS | Both fail to open (iPhone 13 mini, iOS 27.2, and a Mac, macOS 27.2.1; `7b299d189`, 2026-11-28, a scratch build with the two URL sources pointed at the files): `State: Error`, `unsupported video source: apple video backend: Cannot Open, domain AVFoundationErrorDomain, code -11828` (`video-mkv-webm-apple-unsupported`) |
 | Photos: Changes panel Check fetches inserted and updated ids by id (file name, MIME type or `not visible`, milliseconds, count) | Android device | PASS (Pixel 4a, Android 16, `7dc3a780`, 2026-11-12): two pushed PNGs give `Delta: +2 ~0 -0`, 2 ids fetched in 9 ms, each row with its file name and `image/png` |
