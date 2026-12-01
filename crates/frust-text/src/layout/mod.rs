@@ -552,6 +552,15 @@ impl TextLayout {
         self.lines.lines.len()
     }
 
+    /// The first line's baseline `y`, from the top of the layout (`0.0` if the
+    /// line table were ever empty).
+    pub fn first_baseline(&self) -> f64 {
+        self.lines
+            .lines
+            .first()
+            .map_or(0.0, |l| f64::from(l.metrics.baseline))
+    }
+
     /// The width this layout was broken at, or `None` when it was laid out
     /// unbounded.
     pub fn max_width(&self) -> Option<f32> {
@@ -656,6 +665,38 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn first_baseline_matches_first_line_glyph_y() {
+        let layout = laid_out("Hello", &style(16.0), None);
+        let runs = layout.to_scene_runs(Point::ZERO);
+        let min_y = runs
+            .iter()
+            .flat_map(|r| r.glyphs.iter().map(|g| g.y))
+            .fold(f32::INFINITY, f32::min);
+        assert!(min_y.is_finite());
+        assert!((layout.first_baseline() - f64::from(min_y)).abs() < 0.01);
+    }
+
+    #[test]
+    fn first_baseline_grows_with_absolute_line_height() {
+        let tight = laid_out("Hello", &style(16.0), None);
+        let mut tall = style(16.0);
+        tall.line_height = LineHeight::Absolute(48.0);
+        let tall = laid_out("Hello", &tall, None);
+        assert!(tall.first_baseline() > tight.first_baseline());
+    }
+
+    #[test]
+    fn multi_line_layout_reports_line_one() {
+        let layout = laid_out("one\ntwo\nthree", &style(16.0), None);
+        assert!(layout.line_count() >= 3);
+        assert_eq!(
+            layout.first_baseline(),
+            f64::from(layout.lines.lines[0].metrics.baseline)
+        );
+        assert!(layout.first_baseline() < f64::from(layout.lines.lines[1].metrics.baseline));
     }
 
     #[test]
