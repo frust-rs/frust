@@ -340,9 +340,7 @@ use crate::authoring::{
     presses,
 };
 
-/// The straight-line travel a pan must exceed before it starts: twice
-/// [`TOUCH_SLOP`], so an axis drag wired beside it wins a near-straight move.
-const PAN_SLOP: f64 = 2.0 * TOUCH_SLOP;
+pub(crate) use frust_core::input::{DOUBLE_TAP_MS, DOUBLE_TAP_SLOP, LONG_PRESS_MS, PAN_SLOP};
 
 /// Whether `pos` lies outside a detector of `size` (its local bounds, origin
 /// at zero). Leaving the bounds cancels a press, even within the slop.
@@ -579,46 +577,6 @@ impl ErasedDragCallbacks {
         self.start.is_some() || self.update.is_some() || self.end.is_some() || self.cancel.is_some()
     }
 }
-
-/// The press duration after which a held press becomes a long-press.
-///
-/// **Community-approximate**: neither platform publishes this as a stable
-/// numeric constant, but the community-converged values agree closely —
-/// Android's `ViewConfiguration` long-press timeout defaults to ~400–500ms and
-/// iOS's `UILongPressGestureRecognizer.minimumPressDuration` defaults to 0.5s.
-/// 500ms sits at that shared upper bound.
-///
-/// `pub(crate)` because [`crate::textinput`] recognises its own stationary
-/// long-press — a text field cannot delegate the gesture to a wrapper, since
-/// the recogniser has to reach the editor's own hit test — and a field that
-/// held for a different duration than every `GestureDetector` around it would
-/// read as an inconsistency rather than a tuning choice. The matching slop is
-/// [`frust_core::TOUCH_SLOP`], which both already share.
-pub(crate) const LONG_PRESS_MS: f64 = 500.0;
-
-/// The window within which a second press near the first is a double-tap.
-///
-/// Android publishes this one as a real constant:
-/// `ViewConfiguration.getDoubleTapTimeout()` is `DOUBLE_TAP_TIMEOUT = 300`ms
-/// (`android.view.ViewConfiguration`). Apple exposes no equivalent number —
-/// `UITapGestureRecognizer` recognises a multi-tap internally and publishes no
-/// timeout — so the one published value stands for both platforms, paired with
-/// the same [`frust_core::TOUCH_SLOP`] the long-press uses.
-///
-/// Consumed by this module's [`GestureDetectorView::on_double_tap`] (see the
-/// [module docs](self#double-tap)), [`crate::textinput`]'s
-/// select-the-word-on-double-tap and [`crate::window_drag_region`]'s
-/// title-bar double-click, so every double-tap in the framework shares one window.
-pub(crate) const DOUBLE_TAP_MS: f64 = 300.0;
-
-/// How far, in logical px, the second press of a double tap may land from
-/// where the first tap was released.
-///
-/// Android's `ViewConfiguration` publishes `DOUBLE_TAP_SLOP = 100` dp, and
-/// Flutter's `kDoubleTapSlop` is the same 100 logical pixels; within each
-/// press the ordinary [`frust_core::TOUCH_SLOP`] still applies (Flutter's
-/// `kDoubleTapTouchSlop` equals its `kTouchSlop`).
-pub(crate) const DOUBLE_TAP_SLOP: f64 = 100.0;
 
 /// The paint-clock hold timer behind a stationary long-press: the press epoch,
 /// the threshold it is measured against, and the two reads every hold consumer

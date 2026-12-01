@@ -20,6 +20,7 @@
 use std::time::Duration;
 
 use frust_core::event::PointerId;
+use frust_core::input::PAN_SLOP;
 use frust_core::{
     EventOutcome, InputEvent, PointerButton, PointerEvent, PointerPhase, ScrollDelta, TOUCH_SLOP,
     View,
@@ -30,13 +31,13 @@ use super::Tester;
 use super::find::Finder;
 use super::tester::FRAME;
 
-/// The gesture detector's default long-press threshold (`frust_widgets::gesture`'s
-/// `LONG_PRESS_MS`, which is crate-private there).
-const LONG_PRESS_MS: u64 = 500;
+/// The gesture detector's default long-press threshold, from
+/// [`frust_core::input::LONG_PRESS_MS`], in whole milliseconds.
+const LONG_PRESS_MS: u64 = frust_core::input::LONG_PRESS_MS as u64;
 
-/// How far [`Tester::drag`] moves before its stepped delta: just past a pan's slop (twice
-/// [`TOUCH_SLOP`]), which also crosses an axis drag's slop in any direction.
-const DRAG_LEAD_IN: f64 = 2.0 * TOUCH_SLOP + 1.0;
+/// How far [`Tester::drag`] moves before its stepped delta: just past a pan's slop
+/// ([`frust_core::input::PAN_SLOP`]), which also crosses an axis drag's slop in any direction.
+const DRAG_LEAD_IN: f64 = PAN_SLOP + 1.0;
 
 /// One pointer held down by [`Tester::start_gesture`], [`Tester::start_touch`] or
 /// [`Tester::press`]: its contact identity and where it is now.

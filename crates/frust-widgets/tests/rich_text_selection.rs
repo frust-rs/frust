@@ -13,11 +13,11 @@ use std::sync::{Arc, Mutex};
 use frust_core::accesskit::Role;
 use frust_core::event::PointerId;
 use frust_core::{
-    BoxConstraints, BuildCtx, ChangeFlags, EditCommand, EventCtx, EventResult, FrameTime,
-    InputEvent, Key, KeyEvent, LayoutCtx, Modifiers, NamedKey, PaintCtx, PaintScene, PointerButton,
-    PointerEvent, PointerPhase, RenderRoot, SelectionToolbarActions, SelectionToolbarBuilder,
-    SelectionToolbarPolicy, SelectionToolbarRequest, View, Widget, set_selection_toolbar_builder,
-    set_selection_toolbar_policy,
+    BoxConstraints, BuildCtx, ChangeFlags, DOUBLE_TAP_MS, EditCommand, EventCtx, EventResult,
+    FrameTime, InputEvent, Key, KeyEvent, LONG_PRESS_MS, LayoutCtx, Modifiers, NamedKey, PaintCtx,
+    PaintScene, PointerButton, PointerEvent, PointerPhase, RenderRoot, SelectionToolbarActions,
+    SelectionToolbarBuilder, SelectionToolbarPolicy, SelectionToolbarRequest, View, Widget,
+    set_selection_toolbar_builder, set_selection_toolbar_policy,
 };
 use frust_scene::GlyphRun;
 use frust_text::{TextAffinity, TextContext, TextLayout, TextPosition, TextStyle};
@@ -33,7 +33,6 @@ static POLICY: Mutex<()> = Mutex::new(());
 const SELECTION: Color = Color::from_rgb8(0xBF, 0xDB, 0xFE);
 /// The handle knob's radius.
 const KNOB: f64 = 6.0;
-const LONG_PRESS_MS: f64 = 500.0;
 const WIDTH: f64 = 300.0;
 
 #[derive(Default)]
@@ -705,8 +704,6 @@ fn settle(h: &mut Harness, from: f64, to: f64) {
         h.frame(ms);
     }
 }
-
-const DOUBLE_TAP_MS: f64 = 300.0;
 
 #[test]
 fn a_second_click_after_the_window_is_a_single_click_with_or_without_paints() {

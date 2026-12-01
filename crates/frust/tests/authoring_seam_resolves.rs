@@ -171,3 +171,12 @@ fn constrained_box_resolves_through_the_facade() {
         .max_width(120.0)
         .child(frust::text("hi"));
 }
+
+/// The gesture timing and pan constants resolve through the facade's `input` module.
+#[test]
+fn gesture_timing_constants_resolve_through_the_facade() {
+    let _long_press: f64 = frust::input::LONG_PRESS_MS;
+    let _double_tap: f64 = frust::input::DOUBLE_TAP_MS;
+    let _double_slop: f64 = frust::input::DOUBLE_TAP_SLOP;
+    let _pan: f64 = frust::input::PAN_SLOP;
+}
