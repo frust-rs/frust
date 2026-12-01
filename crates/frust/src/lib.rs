@@ -287,6 +287,10 @@ pub use frust_core::event::{PointerId, PointerSource, ScaleEvent, ScalePhase};
 /// The soft-keyboard layout a text field asks for.
 pub use frust_core::KeyboardType;
 
+/// How a text field aligns its text inside the field, for
+/// `text_input(..).text_align(..)`.
+pub use frust_text::TextAlign;
+
 /// The keyboard vocabulary app code names: a [`Chord`] bound with [`shortcuts`]
 /// in a [`ShortcutScope`], the [`ShortcutHint`] a palette lists
 /// ([`shortcut_hints`], labels rendered with [`Chord::display`]), the
