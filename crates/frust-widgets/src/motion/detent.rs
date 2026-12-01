@@ -320,17 +320,7 @@ impl Detents {
         }
         let (lo, hi) = self.bounds(extent, rules.floor);
         let raw = from - close_sign * delta_px / extent;
-        let clamped = raw.max(lo).min(hi);
-        if rules.overdrag == Overdrag::Clamp || !raw.is_finite() {
-            return Some(clamped);
-        }
-        if raw > hi {
-            return Some(hi + (raw - hi) * OVERSCROLL_RESISTANCE);
-        }
-        if raw < lo && rules.floor == Floor::LowestDetent {
-            return Some((lo - (lo - raw) * OVERSCROLL_RESISTANCE).max(0.0));
-        }
-        Some(clamped)
+        Some(resist(raw, lo, hi, rules))
     }
 
     /// The unresisted drag origin that [`drag_to_with`](Self::drag_to_with)
@@ -436,6 +426,22 @@ impl Detents {
     }
 }
 
+/// The progress a drag shows for the unresisted `raw`, bounded by `lo..=hi`
+/// under `rules`: held at the bound, or resisted past it when rubber-banding.
+fn resist(raw: f64, lo: f64, hi: f64, rules: DetentRules) -> f64 {
+    let clamped = raw.max(lo).min(hi);
+    if rules.overdrag == Overdrag::Clamp || !raw.is_finite() {
+        return clamped;
+    }
+    if raw > hi {
+        return hi + (raw - hi) * OVERSCROLL_RESISTANCE;
+    }
+    if raw < lo && rules.floor == Floor::LowestDetent {
+        return (lo - (lo - raw) * OVERSCROLL_RESISTANCE).max(0.0);
+    }
+    clamped
+}
+
 /// Where [`DetentController::animate_to`] and
 /// [`DetentController::release_to`] send the panel.
 #[non_exhaustive]
@@ -501,11 +507,14 @@ pub struct DetentController {
 
 /// An open drag: travel is measured from `base_px` into the gesture, where
 /// the unresisted progress was `origin`; `last_px` is the latest finite travel.
+/// `lo..=hi` are the bounds this gesture clamps or resists against.
 #[derive(Clone, Copy, Debug)]
 struct Drag {
     origin: f64,
     base_px: f64,
     last_px: f64,
+    lo: f64,
+    hi: f64,
 }
 
 /// A running release spring toward `target`: progress reads no lower than
@@ -562,7 +571,7 @@ impl DetentController {
     pub fn set_rules(&mut self, rules: DetentRules) {
         self.rules = rules;
         if self.drag.is_some() {
-            self.reanchor(self.progress());
+            self.reanchor(self.progress(), false);
         } else if !self.is_settling()
             && let Some(lo) = self.floor()
             && self.anim.value() < lo
@@ -587,8 +596,73 @@ impl DetentController {
     }
 
     /// Update the extent after a relayout.
+    ///
+    /// Mid-drag, with the old and new extents both positive, the panel keeps
+    /// its pixel height (so its progress scales by the extent ratio) and the
+    /// drag continues from there. At rest and while settling it only stores.
     pub fn set_extent(&mut self, extent: f64) {
+        let old = self.extent;
         self.extent = extent;
+        if self.drag.is_none() {
+            return;
+        }
+        if old.is_finite() && old > 0.0 && extent.is_finite() && extent > 0.0 {
+            let shown = self.progress() * old / extent;
+            self.reanchor(shown, true);
+        } else {
+            let (lo, hi) = self.detents.bounds(extent, self.drag_rules().floor);
+            if let Some(drag) = &mut self.drag {
+                drag.lo = lo;
+                drag.hi = hi;
+            }
+        }
+    }
+
+    /// Replace the detents without moving the panel. Mid-drag the shown height
+    /// stays and the drag continues from it; mid-settle the spring retargets
+    /// the new resting target nearest the old one, keeping its velocity; at
+    /// rest a panel off every new target settles onto the nearest (at once
+    /// under reduced motion). An equal set is a no-op.
+    pub fn set_detents(&mut self, detents: Detents, spring: SpringDesc) {
+        if detents == self.detents {
+            return;
+        }
+        self.detents = detents;
+        if self.drag.is_some() {
+            self.reanchor(self.progress(), true);
+        } else if let Some(settle) = self.settle {
+            let targets = self
+                .detents
+                .resting_targets(self.extent, self.drag_rules().floor);
+            let nearest = targets.into_iter().min_by(|a, b| {
+                (a - settle.target)
+                    .abs()
+                    .partial_cmp(&(b - settle.target).abs())
+                    .unwrap_or(Ordering::Equal)
+            });
+            let Some(new_target) = nearest else {
+                return;
+            };
+            if new_target == settle.target {
+                let floor = self.floor().unwrap_or(f64::NEG_INFINITY);
+                self.settle = Some(Settle { floor, ..settle });
+            } else {
+                let velocity = self.velocity();
+                let shown = self.progress();
+                self.anim.set_value(shown);
+                self.start_settle(shown, new_target, velocity, spring);
+            }
+        } else if self.extent > 0.0 {
+            let shown = self.progress();
+            let on_target = self
+                .detents
+                .resting_targets(self.extent, self.drag_rules().floor)
+                .iter()
+                .any(|t| (t - shown).abs() <= PROGRESS_EPSILON);
+            if !on_target {
+                self.animate_to(DetentTarget::Nearest, spring);
+            }
+        }
     }
 
     /// The current progress.
@@ -637,15 +711,30 @@ impl DetentController {
         }
     }
 
-    /// Continue the open drag from `shown` at the latest travel.
-    fn reanchor(&mut self, shown: f64) {
-        let origin = self
-            .detents
-            .drag_origin_for(shown, self.extent, self.drag_rules());
+    /// Continue the open drag from `shown` at the latest travel, against the
+    /// bounds of the current detents. With `hold`, a [`Overdrag::Clamp`] drag
+    /// widens its bounds to include `shown`, so a height the new detents no
+    /// longer reach is held for the rest of the gesture instead of snapping.
+    fn reanchor(&mut self, shown: f64, hold: bool) {
+        let rules = self.drag_rules();
+        let (lo, hi) = self.detents.bounds(self.extent, rules.floor);
+        let held = hold && rules.overdrag == Overdrag::Clamp && shown.is_finite();
+        let (origin, lo, hi) = if held {
+            (shown, lo.min(shown), hi.max(shown))
+        } else {
+            (
+                self.detents.drag_origin_for(shown, self.extent, rules),
+                lo,
+                hi,
+            )
+        };
         if let Some(drag) = &mut self.drag {
             drag.origin = origin;
             drag.base_px = drag.last_px;
+            drag.lo = lo;
+            drag.hi = hi;
         }
+        self.anim.set_value(shown);
     }
 
     /// Rest at `progress` at once, clamped to `0.0..=1.0` (from the lowest
@@ -662,7 +751,7 @@ impl DetentController {
         self.settle = None;
         self.anim.set_value(placed);
         if self.drag.is_some() {
-            self.reanchor(placed);
+            self.reanchor(placed, false);
         }
     }
 
@@ -693,6 +782,8 @@ impl DetentController {
             origin,
             base_px: 0.0,
             last_px: 0.0,
+            lo,
+            hi,
         });
     }
 
@@ -709,14 +800,9 @@ impl DetentController {
         let Some(drag) = self.drag else {
             return;
         };
-        let shown = self.detents.drag_to_with(
-            drag.origin,
-            delta_px - drag.base_px,
-            close_sign,
-            self.extent,
-            self.drag_rules(),
-        );
-        if let Some(shown) = shown {
+        if !self.extent.is_nan() && self.extent > 0.0 {
+            let raw = drag.origin - close_sign * (delta_px - drag.base_px) / self.extent;
+            let shown = resist(raw, drag.lo, drag.hi, self.drag_rules());
             self.anim.set_value(shown);
         }
         if delta_px.is_finite()
@@ -2089,6 +2175,146 @@ mod tests {
         c.release(0.0, 1.0, DismissPolicy::Dismissable, SPRING);
         let shown = c.progress();
         assert!(c.advance(at(60_000)));
+        assert_eq!(c.progress(), shown);
+    }
+
+    fn band() -> DetentRules {
+        DetentRules::new().with_overdrag(Overdrag::RubberBand)
+    }
+
+    fn dragged_to_nine_tenths(rules: DetentRules) -> DetentController {
+        let mut c =
+            DetentController::new(Detents::new(&[0.25, 0.75, 1.0]), 400.0).with_rules(rules);
+        c.jump_to(1.0);
+        c.begin_drag();
+        c.drag_by(40.0, 1.0);
+        assert!((c.progress() - 0.9).abs() < 1e-12);
+        c
+    }
+
+    #[test]
+    fn changing_detents_mid_drag_keeps_the_height() {
+        for rules in [DetentRules::new(), band()] {
+            let mut c = dragged_to_nine_tenths(rules);
+            c.set_detents(Detents::new(&[0.25, 0.6]), SPRING);
+            assert!(c.is_dragging());
+            assert!((c.progress() - 0.9).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn a_drag_continues_from_the_re_anchored_height() {
+        let mut c = dragged_to_nine_tenths(DetentRules::new());
+        c.set_detents(Detents::new(&[0.25, 0.6]), SPRING);
+        c.drag_by(80.0, 1.0);
+        assert!((c.progress() - 0.8).abs() < 1e-12, "{}", c.progress());
+        c.drag_by(-40.0, 1.0);
+        assert!(c.progress() <= 0.9 + 1e-12);
+
+        let mut c = dragged_to_nine_tenths(band());
+        c.set_detents(Detents::new(&[0.25, 0.6]), SPRING);
+        c.drag_by(40.0, 1.0);
+        assert!((c.progress() - 0.9).abs() < 1e-12);
+        c.drag_by(0.0, 1.0);
+        assert!((c.progress() - 0.95).abs() < 1e-12, "{}", c.progress());
+        let mut last = c.progress();
+        for px in [20.0, 40.0, 60.0, 80.0, 120.0, 160.0] {
+            c.drag_by(px, 1.0);
+            assert!(c.progress() <= last);
+            assert!(last - c.progress() < 0.06);
+            last = c.progress();
+        }
+    }
+
+    #[test]
+    fn a_release_after_re_anchoring_lands_on_the_new_set() {
+        for rules in [DetentRules::new(), band()] {
+            let mut c = dragged_to_nine_tenths(rules);
+            c.set_detents(Detents::new(&[0.25, 0.6]), SPRING);
+            let release = c.release(0.0, 1.0, DismissPolicy::Dismissable, SPRING);
+            assert_eq!(release, DetentRelease::SnapTo(0.6));
+            settle_from(&mut c, 0);
+            assert_eq!(c.progress(), 0.6);
+        }
+    }
+
+    #[test]
+    fn changing_detents_mid_settle_retargets_without_a_velocity_jump() {
+        let mut c = sheet();
+        c.jump_to(0.25);
+        c.animate_to(DetentTarget::Index(2), SPRING);
+        c.advance(at(0));
+        c.advance(at(64));
+        let v = c.velocity();
+        assert!(v > 0.0);
+        c.set_detents(Detents::new(&[0.25, 0.5]), SPRING);
+        assert!(c.is_settling());
+        assert!((c.velocity() - v).abs() < 1e-9);
+        settle_from(&mut c, 80);
+        assert_eq!(c.progress(), 0.5);
+    }
+
+    #[test]
+    fn changing_detents_at_rest_settles_onto_the_new_set() {
+        let mut c = sheet();
+        c.jump_to(0.75);
+        c.set_detents(Detents::new(&[0.25, 0.5]), SPRING);
+        assert!(c.is_settling());
+        settle_from(&mut c, 0);
+        assert_eq!(c.progress(), 0.5);
+
+        let mut c = sheet();
+        c.set_reduce_motion(true);
+        c.jump_to(0.75);
+        c.set_detents(Detents::new(&[0.25, 0.5]), SPRING);
+        assert!(!c.is_settling());
+        assert_eq!(c.progress(), 0.5);
+
+        let mut c = sheet();
+        c.jump_to(0.75);
+        c.set_detents(Detents::new(&[0.25, 0.75, 1.0]), SPRING);
+        assert!(!c.is_settling());
+        assert_eq!(c.progress(), 0.75);
+        c.jump_to(0.0);
+        c.set_detents(Detents::new(&[0.5]), SPRING);
+        assert!(!c.is_settling());
+        assert_eq!(c.progress(), 0.0);
+    }
+
+    #[test]
+    fn raising_the_floor_at_rest_lifts_the_sheet() {
+        let mut c = sheet().with_rules(DetentRules::new().with_floor(Floor::LowestDetent));
+        c.jump_to(0.25);
+        c.set_detents(Detents::new(&[0.5, 1.0]), SPRING);
+        assert!(c.is_settling());
+        settle_from(&mut c, 0);
+        assert_eq!(c.progress(), 0.5);
+    }
+
+    #[test]
+    fn changing_the_extent_mid_drag_keeps_the_pixel_height() {
+        let mut c = sheet();
+        c.jump_to(0.5);
+        c.begin_drag();
+        c.drag_by(0.0, 1.0);
+        c.set_extent(800.0);
+        assert!((c.progress() - 0.25).abs() < 1e-12);
+        c.drag_by(-80.0, 1.0);
+        assert!((c.progress() - 0.35).abs() < 1e-12, "{}", c.progress());
+    }
+
+    #[test]
+    fn set_extent_at_rest_is_unchanged() {
+        let mut c = sheet();
+        c.jump_to(0.5);
+        c.set_extent(800.0);
+        assert_eq!(c.progress(), 0.5);
+        assert_eq!(c.extent(), 800.0);
+        c.animate_to(DetentTarget::Index(2), SPRING);
+        c.advance(at(0));
+        c.advance(at(32));
+        let shown = c.progress();
+        c.set_extent(400.0);
         assert_eq!(c.progress(), shown);
     }
 }
