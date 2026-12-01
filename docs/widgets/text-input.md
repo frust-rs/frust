@@ -70,6 +70,21 @@ read-only field publishes `ImeState { active: true, suppress_soft_keyboard: true
 CORE_ARCHITECTURE.md's Key Types). `enabled(false)` remains the stronger claim: it refuses focus
 outright regardless of `read_only`.
 
+## Keyboard Type and Alignment
+
+`keyboard_type(KeyboardType)` publishes a soft-keyboard layout hint on the field's `ImeState`
+(default `Text`; [CORE_ARCHITECTURE.md](../CORE_ARCHITECTURE.md) Key Types). It is a hint only:
+nothing typed or pasted is filtered, so validate in `on_change`. It is independent of `obscured`,
+which alone sets the password content type, and Android and iOS keep a numeric secret on a secure
+numeric entry. `text_align(TextAlign)` wins over an alignment given in `.text_style(..)`. A
+multi-line field aligns each line through the layout. A single-line field offsets its content
+origin by the free space in the content box (Center half, End and Right all; Start, Left and
+Justify none), and the offset is zero whenever the text is wider than the box, so alignment and
+caret scrolling never both apply; the placeholder follows it. Single-line Start and End do not
+follow the paragraph direction (`textinput-single-line-align-direction-blind`). A single-line field
+given a centred text style, inert before, now centres. The shadcn, Material and beUI fields forward
+both builders, and the shadcn textarea forwards `text_align`.
+
 ## Text Field Contract
 
 - **Composition and submit.** While an editor-owned preedit is live, Enter confirms the IME

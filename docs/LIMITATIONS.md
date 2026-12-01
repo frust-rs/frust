@@ -14,7 +14,7 @@ code comments can cite. When a limitation is fixed, delete its entry rather
 than marking it resolved-in-place — this file describes current-state gaps
 only.
 
-Entries: 387
+Entries: 389
 
 Entries live in one file per area under `docs/limitations/`, in their original order.
 
@@ -45,7 +45,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/scrolling-views-layers.md](limitations/scrolling-views-layers.md) | 14 | Keyed lists, slivers, card switcher, retained pages and backdrop blur. |
 | [limitations/shadcn-material.md](limitations/shadcn-material.md) | 17 | Limits of the shadcn and Material plugin crates. |
 | [limitations/system-services.md](limitations/system-services.md) | 21 | Connectivity, device info, app lifecycle, permissions, background tasks, timers and accessibility wrappers. |
-| [limitations/text-input.md](limitations/text-input.md) | 13 | IME, keyboard avoidance, text fields, selection toolbar, shortcuts and text scale. |
+| [limitations/text-input.md](limitations/text-input.md) | 15 | IME, keyboard avoidance, text fields, selection toolbar, shortcuts and text scale. |
 | [limitations/tui-mcp.md](limitations/tui-mcp.md) | 11 | The terminal workbench and the MCP server. |
 | [limitations/url-launcher-share.md](limitations/url-launcher-share.md) | 13 | The url-launcher, share, secure-storage and IAP plugins and deep-link hand-off. |
 | [limitations/view-reconcile-navigation.md](limitations/view-reconcile-navigation.md) | 18 | Child sequences, focus wrappers, gesture arbitration, navigator back routing and test drivers. |

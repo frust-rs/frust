@@ -1116,7 +1116,9 @@ impl<State: 'static> TextInputView<State> {
     /// arithmetic is unchanged, including across multi-byte graphemes. The
     /// field reports itself to accessibility as
     /// [`Role::PasswordInput`]. See the [module docs](self) for what obscuring
-    /// deliberately does *not* do (no platform password keyboard, no autofill).
+    /// deliberately does *not* do (no autofill, no redaction of the published
+    /// text). The field publishes a password content type, which Android maps
+    /// onto a password input type and iOS onto secure text entry.
     pub fn obscured(mut self, obscured: bool) -> Self {
         self.obscured = obscured;
         self

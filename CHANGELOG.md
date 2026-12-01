@@ -56,8 +56,22 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `cancel_held_keys() -> EventOutcome`, which the mobile shells call for hardware keys. Migration: a
   custom `AppTree` delegates them to `RenderRoot::set_modifiers` and `RenderRoot::cancel_held_keys`;
   a test double answers `false` and `EventOutcome::default()`.
+- `ImeState` gains a public `keyboard_type: KeyboardType` field. Migration: an exhaustive
+  `ImeState { .. }` literal outside the tree adds `keyboard_type: KeyboardType::Text`.
 
 ### Added
+
+- `KeyboardType` (non-exhaustive: Text, Number, SignedNumber, Decimal, SignedDecimal, Phone, Email,
+  Url; `KeyboardType::number_with_options(signed, decimal)`) and `text_input().keyboard_type(..)`,
+  published as `ImeState::keyboard_type`: a soft-keyboard layout hint, never a filter, independent
+  of `ImeContentType`. Android sets `EditorInfo.inputType`, iOS the `UIKeyboardType` (with a system
+  Done bar on the pads without a Return key), and the web the overlay `inputmode`; desktop ignores
+  it. The shadcn, Material and beUI fields forward it. Exported from `frust-core`,
+  `frust::authoring` and the facade root.
+- `text_input().text_align(..)` (wins over the alignment in `.text_style(..)`), forwarded by the
+  shadcn, Material and beUI fields and the shadcn textarea, and `TextAlign` exported flat from the
+  facade root. A single-line field aligns by the free space in its box; Start and End do not follow
+  the paragraph direction yet.
 
 - First-line text baselines: `Widget::baseline` (default `None`), `ChildPod::baseline` and
   `baseline_in_parent`, `TextLayout::first_baseline` and `TextEditor::first_baseline`. `Text`,
@@ -182,6 +196,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Changed
 
+- A single-line text field given a centred or end-aligned text style now aligns its text, caret
+  and placeholder; the style was inert before.
+- Android: a printable key an IME sends as a key event (the AOSP number pad sends digits so) is
+  typed once on the input connection and no longer reaches the key hook or shortcuts.
 - An accessibility Click is offered to the publishing widget before a tap is synthesized; the tap
   at the node's centre remains the fallback when nothing answers. A canvas `on_semantics_action`
   that returns true for every action now swallows Click.
