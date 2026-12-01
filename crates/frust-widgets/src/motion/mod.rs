@@ -52,7 +52,10 @@ pub use animated::{
 pub use card_switcher::{
     CardSwitcher, CardSwitcherView, CardSwitcherWidget, PeerCard, card_switcher, peer_card,
 };
-pub use detent::{DetentController, DetentRelease, Detents, DismissPolicy};
+pub use detent::{
+    DetentController, DetentRelease, DetentRules, Detents, DismissPolicy, Floor, Overdrag,
+    ReleaseTargeting,
+};
 pub use presence::{
     Presence, PresencePhase, PresenceSample, PresenceView, PresenceWidget, presence,
 };

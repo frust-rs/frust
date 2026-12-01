@@ -13,6 +13,8 @@ use std::time::Duration;
 
 use frust_core::{AnimationController, FrameTime, SpringDesc};
 
+use crate::scroll::OVERSCROLL_RESISTANCE;
+
 /// Progress at or below which a panel counts as closed.
 pub const PROGRESS_EPSILON: f64 = 1e-4;
 
@@ -22,6 +24,99 @@ pub const PROGRESS_EPSILON: f64 = 1e-4;
 /// **Community-approximate**: no design system publishes one; 400 px/s is a
 /// deliberate flick, both catalog overlay modals' value.
 pub const DEFAULT_FLING_VELOCITY: f64 = 400.0;
+
+/// Seconds a projected release extrapolates the fling velocity over:
+/// `-1 / ln(0.135)`, the distance a scroll fling travels per unit of initial
+/// velocity under the scroll friction curve.
+///
+/// **Community-approximate**: the scroll friction curve is itself a community
+/// approximation of the platform fling, so a release lands where a scroll
+/// view released at the same speed would have coasted to.
+pub const DEFAULT_FLING_PROJECTION: f64 = 0.499_38;
+
+/// Where the lowest bound of a drag and the lowest resting target sit.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Floor {
+    /// Closed (`0.0`) is a bound and a resting target.
+    #[default]
+    Closed,
+    /// The lowest authored detent is the bound; closed is not a target.
+    LowestDetent,
+}
+
+/// What a drag past the bounding detents does.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Overdrag {
+    /// Hold at the bound.
+    #[default]
+    Clamp,
+    /// Show the pull past the bound at half its raw travel.
+    RubberBand,
+}
+
+/// How a release picks its target.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum ReleaseTargeting {
+    /// A fling takes the next detent in its direction of travel.
+    #[default]
+    Adjacent,
+    /// A fling takes the detent nearest where its velocity carries the panel
+    /// over `seconds`, never one behind its direction of travel.
+    Projected {
+        /// How long the release velocity is extrapolated.
+        seconds: f64,
+    },
+}
+
+impl ReleaseTargeting {
+    /// [`Projected`](Self::Projected) over [`DEFAULT_FLING_PROJECTION`].
+    pub fn projected() -> Self {
+        ReleaseTargeting::Projected {
+            seconds: DEFAULT_FLING_PROJECTION,
+        }
+    }
+}
+
+/// Opt-in drag and release policies for the `_with` methods of [`Detents`].
+/// The default reproduces the plain methods exactly.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DetentRules {
+    /// The lowest bound and resting target.
+    pub floor: Floor,
+    /// What a drag past the bounds does.
+    pub overdrag: Overdrag,
+    /// How a release picks its target.
+    pub targeting: ReleaseTargeting,
+}
+
+impl DetentRules {
+    /// The default rules: closed floor, clamped drag, adjacent targeting.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// These rules with `floor`.
+    pub fn with_floor(mut self, floor: Floor) -> Self {
+        self.floor = floor;
+        self
+    }
+
+    /// These rules with `overdrag`.
+    pub fn with_overdrag(mut self, overdrag: Overdrag) -> Self {
+        self.overdrag = overdrag;
+        self
+    }
+
+    /// These rules with `targeting`.
+    pub fn with_targeting(mut self, targeting: ReleaseTargeting) -> Self {
+        self.targeting = targeting;
+        self
+    }
+}
 
 /// What a resolved release does.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -171,6 +266,173 @@ impl Detents {
         match policy {
             DismissPolicy::Dismissable => DetentRelease::Dismiss,
             DismissPolicy::SpringBack => DetentRelease::SnapTo(self.open_progress(extent)),
+        }
+    }
+
+    /// The lowest resting point above [`PROGRESS_EPSILON`]: the smallest
+    /// normalized point, or `1.0` when there is none.
+    pub fn lowest(&self, extent: f64) -> f64 {
+        self.points
+            .iter()
+            .map(|p| Self::normalize(*p, extent))
+            .filter(|p| *p > PROGRESS_EPSILON)
+            .fold(1.0, f64::min)
+    }
+
+    /// The drag bounds `(lo, hi)` under `floor`; always finite, `lo <= hi`.
+    pub fn bounds(&self, extent: f64, floor: Floor) -> (f64, f64) {
+        let lo = match floor {
+            Floor::Closed => 0.0,
+            Floor::LowestDetent => self.lowest(extent),
+        };
+        (lo, self.furthest(extent).max(lo))
+    }
+
+    /// The resting points under `floor`: [`targets`](Self::targets) for
+    /// [`Floor::Closed`], else those at or above the lowest detent.
+    pub fn resting_targets(&self, extent: f64, floor: Floor) -> Vec<f64> {
+        let targets = self.targets(extent);
+        match floor {
+            Floor::Closed => targets,
+            Floor::LowestDetent => {
+                let lo = self.lowest(extent);
+                let kept: Vec<f64> = targets.into_iter().filter(|t| *t >= lo).collect();
+                if kept.is_empty() { vec![lo] } else { kept }
+            }
+        }
+    }
+
+    /// [`drag_to`](Self::drag_to) under `rules`: bounded by
+    /// [`bounds`](Self::bounds), with [`Overdrag::RubberBand`] showing a pull
+    /// past a bound at [`OVERSCROLL_RESISTANCE`]. `from` is the unresisted
+    /// drag origin; `None` while `extent` is not positive. A NaN lands on the
+    /// lower bound.
+    pub fn drag_to_with(
+        &self,
+        from: f64,
+        delta_px: f64,
+        close_sign: f64,
+        extent: f64,
+        rules: DetentRules,
+    ) -> Option<f64> {
+        if extent.is_nan() || extent <= 0.0 {
+            return None;
+        }
+        let (lo, hi) = self.bounds(extent, rules.floor);
+        let raw = from - close_sign * delta_px / extent;
+        let clamped = raw.max(lo).min(hi);
+        if rules.overdrag == Overdrag::Clamp || !raw.is_finite() {
+            return Some(clamped);
+        }
+        if raw > hi {
+            return Some(hi + (raw - hi) * OVERSCROLL_RESISTANCE);
+        }
+        if raw < lo && rules.floor == Floor::LowestDetent {
+            return Some((lo - (lo - raw) * OVERSCROLL_RESISTANCE).max(0.0));
+        }
+        Some(clamped)
+    }
+
+    /// The unresisted drag origin that [`drag_to_with`](Self::drag_to_with)
+    /// shows as `shown` after no travel: the inverse of its resistance.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn drag_origin_for(&self, shown: f64, extent: f64, rules: DetentRules) -> f64 {
+        let (lo, hi) = self.bounds(extent, rules.floor);
+        if rules.overdrag == Overdrag::RubberBand {
+            if shown > hi {
+                return hi + (shown - hi) / OVERSCROLL_RESISTANCE;
+            }
+            if shown < lo && rules.floor == Floor::LowestDetent {
+                return lo - (lo - shown) / OVERSCROLL_RESISTANCE;
+            }
+        }
+        shown.max(lo).min(hi)
+    }
+
+    /// [`release_target`](Self::release_target) under `rules`, always one of
+    /// [`resting_targets`](Self::resting_targets). A fling never lands behind
+    /// its direction of travel and advances at least one detent when one
+    /// exists; [`ReleaseTargeting::Projected`] picks among those ahead the one
+    /// nearest where the velocity carries the panel.
+    pub fn release_target_with(
+        &self,
+        progress: f64,
+        velocity: f64,
+        close_sign: f64,
+        extent: f64,
+        fling_velocity: f64,
+        rules: DetentRules,
+    ) -> f64 {
+        let targets = self.resting_targets(extent, rules.floor);
+        if velocity != 0.0 && velocity.abs() >= fling_velocity {
+            let opening = velocity * close_sign < 0.0;
+            let ahead: Vec<f64> = targets
+                .iter()
+                .copied()
+                .filter(|t| {
+                    if opening {
+                        *t > progress
+                    } else {
+                        *t < progress
+                    }
+                })
+                .collect();
+            let projected = match rules.targeting {
+                ReleaseTargeting::Projected { seconds }
+                    if extent > 0.0 && seconds.is_finite() && seconds > 0.0 =>
+                {
+                    Some(progress + (-close_sign * velocity / extent) * seconds)
+                }
+                _ => None,
+            }
+            .filter(|p| p.is_finite());
+            let pick = match projected {
+                Some(projected) => ahead.iter().copied().min_by(|a, b| {
+                    let key = |t: &f64| ((t - projected).abs(), (t - progress).abs());
+                    let (ka, kb) = (key(a), key(b));
+                    ka.0.partial_cmp(&kb.0)
+                        .unwrap_or(Ordering::Equal)
+                        .then(ka.1.partial_cmp(&kb.1).unwrap_or(Ordering::Equal))
+                }),
+                None if opening => ahead.first().copied(),
+                None => ahead.last().copied(),
+            };
+            if let Some(next) = pick {
+                return next;
+            }
+        }
+        targets
+            .iter()
+            .copied()
+            .min_by(|a, b| {
+                (a - progress)
+                    .abs()
+                    .partial_cmp(&(b - progress).abs())
+                    .unwrap_or(Ordering::Equal)
+            })
+            .unwrap_or(0.0)
+    }
+
+    /// [`settle`](Self::settle) under `floor`: with [`Floor::LowestDetent`]
+    /// closed is not a landing, so nothing dismisses and a target below the
+    /// lowest detent snaps up to it.
+    pub fn settle_with(
+        &self,
+        target: f64,
+        policy: DismissPolicy,
+        extent: f64,
+        floor: Floor,
+    ) -> DetentRelease {
+        match floor {
+            Floor::Closed => self.settle(target, policy, extent),
+            Floor::LowestDetent => {
+                let lo = self.lowest(extent);
+                if target.is_finite() {
+                    DetentRelease::SnapTo(target.max(lo))
+                } else {
+                    DetentRelease::SnapTo(lo)
+                }
+            }
         }
     }
 }
@@ -859,5 +1121,221 @@ mod tests {
             let last = d.targets(row.extent).last().copied();
             assert_eq!(Some(d.furthest(row.extent)), last, "{:?}", row.points);
         }
+    }
+
+    fn rules_all() -> [DetentRules; 4] {
+        let base = DetentRules::new();
+        [
+            base,
+            base.with_overdrag(Overdrag::RubberBand),
+            base.with_targeting(ReleaseTargeting::projected()),
+            base.with_floor(Floor::Closed)
+                .with_overdrag(Overdrag::Clamp),
+        ]
+    }
+
+    #[test]
+    fn default_rules_match_the_existing_math() {
+        let rules = DetentRules::default();
+        for row in ROWS {
+            let d = Detents::new(row.points);
+            assert_eq!(d.resting_targets(row.extent, Floor::Closed), row.targets);
+            for &(progress, velocity, sign, _) in row.releases {
+                assert_eq!(
+                    d.release_target_with(
+                        progress,
+                        velocity,
+                        sign,
+                        row.extent,
+                        DEFAULT_FLING_VELOCITY,
+                        rules
+                    ),
+                    d.release_target(progress, velocity, sign, row.extent, DEFAULT_FLING_VELOCITY),
+                    "{:?} ({progress}, {velocity}, {sign})",
+                    row.points
+                );
+            }
+        }
+        for &(points, extent, from, delta, sign, want) in DRAGS {
+            let d = Detents::new(points);
+            assert_eq!(d.drag_to_with(from, delta, sign, extent, rules), want);
+            // Rubber band over a closed floor only resists past the top.
+            let band = rules.with_overdrag(Overdrag::RubberBand);
+            let got = d.drag_to_with(from, delta, sign, extent, band);
+            let raw = from - sign * delta / extent;
+            if raw <= d.furthest(extent) {
+                assert_eq!(got, want);
+            }
+        }
+        for &(points, extent, target, policy, want) in SETTLES {
+            let d = Detents::new(points);
+            assert_eq!(d.settle_with(target, policy, extent, Floor::Closed), want);
+        }
+        assert_eq!(rules_all()[0], DetentRules::new());
+    }
+
+    #[test]
+    fn a_drag_beyond_the_highest_is_resisted() {
+        let d = Detents::new(&[0.25, 0.75, 1.0]);
+        let band = DetentRules::new().with_overdrag(Overdrag::RubberBand);
+        assert_eq!(d.drag_to_with(1.0, -100.0, 1.0, 400.0, band), Some(1.125));
+        let clamp = DetentRules::new();
+        assert_eq!(d.drag_to_with(1.0, -100.0, 1.0, 400.0, clamp), Some(1.0));
+        let d = Detents::new(&[0.25, 0.75]);
+        assert_eq!(d.drag_to_with(0.75, -100.0, 1.0, 400.0, band), Some(0.875));
+    }
+
+    #[test]
+    fn a_drag_below_the_lowest_is_resisted() {
+        let d = Detents::new(&[0.25, 0.75, 1.0]);
+        let floor = DetentRules::new().with_floor(Floor::LowestDetent);
+        let band = floor.with_overdrag(Overdrag::RubberBand);
+        let got = d.drag_to_with(0.25, 40.0, 1.0, 400.0, band).unwrap();
+        assert!((got - 0.20).abs() < 1e-12, "{got}");
+        assert_eq!(d.drag_to_with(0.25, 40.0, 1.0, 400.0, floor), Some(0.25));
+        let closed = DetentRules::new().with_overdrag(Overdrag::RubberBand);
+        assert_eq!(d.drag_to_with(0.05, 100.0, 1.0, 400.0, closed), Some(0.0));
+        assert_eq!(d.drag_to_with(0.25, 1e12, 1.0, 400.0, band), Some(0.0));
+    }
+
+    #[test]
+    fn resisted_drag_round_trips_through_its_origin() {
+        let d = Detents::new(&[0.25, 0.75, 1.0]);
+        let band = DetentRules::new()
+            .with_floor(Floor::LowestDetent)
+            .with_overdrag(Overdrag::RubberBand);
+        for shown in [1.3, 1.0, 0.6, 0.25, 0.2, 0.1] {
+            let origin = d.drag_origin_for(shown, 400.0, band);
+            let back = d.drag_to_with(origin, 0.0, 1.0, 400.0, band).unwrap();
+            assert!((back - shown).abs() < 1e-12, "{shown} -> {back}");
+        }
+    }
+
+    #[test]
+    fn the_floor_removes_closed_from_the_targets() {
+        let d = Detents::new(&[0.25, 0.75, 1.0]);
+        let f = Floor::LowestDetent;
+        assert_eq!(d.resting_targets(400.0, f), [0.25, 0.75, 1.0]);
+        assert_eq!(Detents::new(&[]).resting_targets(400.0, f), [1.0]);
+        assert_eq!(Detents::new(&[0.0]).resting_targets(400.0, f), [1.0]);
+        for points in [&[][..], &[0.0], &[0.5], &[0.75, 0.25], &[NAN], &[900.0]] {
+            for floor in [Floor::Closed, f] {
+                for extent in [400.0, 0.0, -1.0, NAN] {
+                    let (lo, hi) = Detents::new(points).bounds(extent, floor);
+                    assert!(lo.is_finite() && hi.is_finite() && lo <= hi);
+                }
+            }
+        }
+    }
+
+    fn floored(targeting: ReleaseTargeting) -> DetentRules {
+        DetentRules::new()
+            .with_floor(Floor::LowestDetent)
+            .with_targeting(targeting)
+    }
+
+    #[test]
+    fn a_fast_upward_fling_from_the_lowest_goes_to_the_highest() {
+        let d = Detents::new(&[0.25, 0.75, 1.0]);
+        let rules = floored(ReleaseTargeting::projected());
+        let got = d.release_target_with(0.25, -600.0, 1.0, 400.0, 400.0, rules);
+        assert_eq!(got, 1.0);
+    }
+
+    #[test]
+    fn a_gentle_fling_goes_to_the_adjacent_detent() {
+        let d = Detents::new(&[0.25, 0.75, 1.0]);
+        let rules = floored(ReleaseTargeting::projected());
+        assert_eq!(
+            d.release_target_with(0.25, -420.0, 1.0, 400.0, 400.0, rules),
+            0.75
+        );
+        assert_eq!(
+            d.release_target_with(0.25, -399.0, 1.0, 400.0, 400.0, rules),
+            0.25
+        );
+    }
+
+    #[test]
+    fn a_projected_fling_never_lands_behind_its_direction() {
+        let d = Detents::new(&[0.25, 0.75, 1.0]);
+        let rules = floored(ReleaseTargeting::projected());
+        for progress in [0.25, 0.4, 0.6, 0.75, 0.9, 1.0] {
+            for velocity in [-5000.0, -400.0, 400.0, 5000.0] {
+                let got = d.release_target_with(progress, velocity, 1.0, 400.0, 400.0, rules);
+                if velocity < 0.0 && progress < 1.0 {
+                    assert!(got > progress, "{progress} {velocity} -> {got}");
+                }
+                if velocity > 0.0 && progress > 0.25 {
+                    assert!(got < progress, "{progress} {velocity} -> {got}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_fling_projection_matches_the_scroll_friction_asymptote() {
+        use crate::physics::Tolerance;
+        use crate::physics::simulation::{BouncingScrollSimulation, FrictionSimulation};
+        let sim = FrictionSimulation::new(
+            BouncingScrollSimulation::FRICTION_DRAG,
+            0.0,
+            1.0,
+            Tolerance::for_device_pixel_ratio(1.0),
+            0.0,
+        );
+        assert!((sim.final_x() - DEFAULT_FLING_PROJECTION).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_floored_settle_never_dismisses() {
+        let d = Detents::new(&[0.25, 0.75]);
+        for policy in [DismissPolicy::Dismissable, DismissPolicy::SpringBack] {
+            let f = Floor::LowestDetent;
+            assert_eq!(
+                d.settle_with(0.0, policy, 400.0, f),
+                DetentRelease::SnapTo(0.25)
+            );
+            assert_eq!(
+                d.settle_with(NAN, policy, 400.0, f),
+                DetentRelease::SnapTo(0.25)
+            );
+            assert_eq!(
+                d.settle_with(0.5, policy, 400.0, f),
+                DetentRelease::SnapTo(0.5)
+            );
+        }
+    }
+
+    #[test]
+    fn rules_math_is_nan_safe() {
+        let d = Detents::new(&[0.25, 0.75]);
+        for rules in rules_all()
+            .into_iter()
+            .chain([floored(ReleaseTargeting::projected())])
+        {
+            let rules = rules.with_overdrag(Overdrag::RubberBand);
+            for v in [NAN, INF, -INF, 0.0, 600.0] {
+                for e in [400.0, NAN, 0.0, INF] {
+                    if let Some(p) = d.drag_to_with(v, v, v, e, rules) {
+                        assert!(!p.is_nan());
+                    }
+                    let t = d.release_target_with(v, v, v, e, v, rules);
+                    assert!(!t.is_nan());
+                    let t = d.release_target_with(0.5, v, 1.0, e, 400.0, rules);
+                    assert!(!t.is_nan());
+                    assert!(!d.drag_origin_for(v, e, rules).is_nan() || !v.is_finite());
+                }
+            }
+        }
+        let rules = floored(ReleaseTargeting::Projected { seconds: NAN });
+        assert_eq!(
+            d.release_target_with(0.25, -600.0, 1.0, 400.0, 400.0, rules),
+            0.75
+        );
+        assert_eq!(
+            d.release_target_with(NAN, 0.0, 1.0, 400.0, 400.0, rules),
+            0.25
+        );
     }
 }
