@@ -165,6 +165,10 @@ impl<State: 'static, V: View<State>> View<State> for MouseRegionView<State, V> {
 }
 
 impl Widget for MouseRegionWidget {
+    fn baseline(&self) -> Option<f64> {
+        self.child.baseline_in_parent()
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         let size = self.child.layout_child(ctx, bc);
         self.child.set_origin(Point::ZERO);

@@ -466,6 +466,10 @@ impl<State: 'static> View<State> for ShieldView<State> {
 }
 
 impl Widget for ShieldWidget {
+    fn baseline(&self) -> Option<f64> {
+        self.child.baseline_in_parent()
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         // Fully transparent: the child sees the incoming constraints unchanged
         // and the wrapper takes exactly the child's size.

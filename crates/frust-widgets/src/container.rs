@@ -459,6 +459,10 @@ fn collapse_or_fill(max: f64, min: f64) -> f64 {
 }
 
 impl Widget for ContainerWidget {
+    fn baseline(&self) -> Option<f64> {
+        self.child.as_ref().and_then(ChildPod::baseline_in_parent)
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         match &mut self.child {
             Some(pod) => {

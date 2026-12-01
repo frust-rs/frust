@@ -194,6 +194,10 @@ impl<State: 'static> View<State> for RadioView<State> {
 }
 
 impl Widget for RadioWidget {
+    fn baseline(&self) -> Option<f64> {
+        self.label.baseline_in_parent()
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         let label_max = Size::new((bc.max().width - DIAMETER - GAP).max(0.0), bc.max().height);
         let label_size = self
@@ -631,5 +635,18 @@ mod tests {
             Role::RadioButton,
             |_: &mut ()| crate::column().child(radio::<()>(false, "daily")),
         );
+    }
+
+    #[test]
+    fn baseline_is_the_label_baseline_in_radio_coordinates() {
+        let view = radio::<SelectState>(false, "Option");
+        let mut counter = 0u64;
+        let mut w = View::<SelectState>::build(&view, &mut BuildCtx::new(&mut counter));
+        let mut text_ctx = frust_text::TextContext::new();
+        let mut lctx = LayoutCtx::with_text_context(&mut text_ctx);
+        w.layout(&mut lctx, &BoxConstraints::loose(Size::new(200.0, 200.0)));
+        let own = w.label.baseline().expect("the label reports a baseline");
+        let reported = w.baseline().expect("the radio forwards it");
+        assert_eq!(reported, own + w.label.origin().y);
     }
 }

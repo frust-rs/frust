@@ -196,6 +196,10 @@ impl SafeAreaWidget {
 }
 
 impl Widget for SafeAreaWidget {
+    fn baseline(&self) -> Option<f64> {
+        self.child.baseline_in_parent()
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         // Resolve per-edge padding dynamically: the window insets arrive via
         // ctx every pass (unlike Padding's view-declared constant), so this is

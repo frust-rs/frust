@@ -323,6 +323,10 @@ impl<State: 'static, V: View<State>> View<State> for ShortcutsView<State, V> {
 }
 
 impl<W: Widget> Widget for ShortcutsWidget<W> {
+    fn baseline(&self) -> Option<f64> {
+        self.child.baseline()
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         self.child.layout(ctx, bc)
     }
