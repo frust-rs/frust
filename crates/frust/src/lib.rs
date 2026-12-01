@@ -152,32 +152,32 @@ pub use frust_widgets::{
 // modal staging its own exit on Android back instead of vanishing.
 pub use frust_widgets::{
     AUTO_SCROLL_EDGE_PX, AUTO_SCROLL_MAX_PX_PER_S, Align, AlignView, Alignment, AlwaysScrollable,
-    AnimateTo, AutoScroll, AutoScrollZone, AutoScrollZoneWidget, Axis, BackPolicy, BorderStyle,
-    Bouncing, Button, ButtonStyle, ButtonView, CaretInfo, Checkbox, CheckboxView, ChildKey,
-    Clamping, ClipView, ClipWidget, Column, ConstrainedBox, ConstrainedBoxView, ContainerView,
-    ContainerWidget, CrossAxisAlignment, CustomScrollView, DRAG_THRESHOLD, DecelerationRate,
-    DividerView, DividerWidget, DoubleTapDetails, DragCoordinator, DragEndDetails, DragHighlight,
-    DragKind, DragPhase, DragPolicy, DragSession, DragSourceId, DragStartBehavior,
-    DragStartDetails, DragState, DragStateChange, DragSubscription, DragTargetId, DragTargetView,
-    DragTargetWidget, DragUpdateDetails, DraggableView, DraggableWidget, EdgeInsets, FlexChild,
-    FlexView, FocusHandle, GHOST_OPACITY, GestureDetector, GestureDetectorView, GlassSurfaceView,
-    GlassSurfaceWidget, HIGHLIGHT_FALLBACK, HeroView, Icon, IconButton, IconButtonView, IconData,
-    IconElement, IconElementStyle, IconPaint, IconShape, IconSource, IconView, IconWidget, Image,
-    ImageError, ImageFit, ImageSource, ImageView, IndexedStack, IndexedStackView, ItemSnap,
-    ItemStrip, ItemStripWidget, KeepAliveHandle, KeepAliveView, KeepFocusView, KeyEventResult,
-    ListView, ListViewWidget, LongPressEndDetails, LongPressMoveDetails, MAX_FLING_VELOCITY,
-    MIN_FLING_VELOCITY, MainAxisAlignment, MouseRegionView, NavigatorController, NavigatorId,
-    NavigatorView, NeverScrollable, OverlayAlign, OverlayPlacement, OverlayPortalView, OverlaySide,
-    OverscrollEffect, Padding, PaddingView, PageBuilder, PageController, PageSnap, PageTransition,
-    PageView, PageVisibility, PopResult, PushOptions, Radio, RadioView, RadioWidget,
-    ReorderableListView, RepaintBoundaryView, ResultCallback, RichTextView, Row, RubberBand,
-    SafeAreaView, ScaffoldView, ScrollAxis, ScrollController, ScrollInfo, ScrollMetrics,
-    ScrollPhysics, ScrollSubscription, ScrollView, ScrollbarShow, ScrollbarStyle,
-    SemanticsLabelView, SemanticsView, ShortcutsView, Simulation, SizedBox, SizedBoxView, Slider,
-    SliderView, SliverBoxView, SliverFillRemainingView, SliverFixedExtentListView,
-    SliverGridDelegate, SliverGridView, SliverListView, SliverPaddingView,
-    SliverPersistentHeaderDelegate, SliverPersistentHeaderView, SnapOffsets, SnapPoints,
-    SourceFeedback, SpanView, SpringDescription, Stack, StackView, StrokedIconSource,
+    AnimateTo, AutoScroll, AutoScrollZone, AutoScrollZoneWidget, Axis, BackPolicy, BaselineView,
+    BorderStyle, Bouncing, Button, ButtonStyle, ButtonView, CaretInfo, Checkbox, CheckboxView,
+    ChildKey, Clamping, ClipView, ClipWidget, Column, ConstrainedBox, ConstrainedBoxView,
+    ContainerView, ContainerWidget, CrossAxisAlignment, CustomScrollView, DRAG_THRESHOLD,
+    DecelerationRate, DividerView, DividerWidget, DoubleTapDetails, DragCoordinator,
+    DragEndDetails, DragHighlight, DragKind, DragPhase, DragPolicy, DragSession, DragSourceId,
+    DragStartBehavior, DragStartDetails, DragState, DragStateChange, DragSubscription,
+    DragTargetId, DragTargetView, DragTargetWidget, DragUpdateDetails, DraggableView,
+    DraggableWidget, EdgeInsets, FlexChild, FlexView, FocusHandle, GHOST_OPACITY, GestureDetector,
+    GestureDetectorView, GlassSurfaceView, GlassSurfaceWidget, HIGHLIGHT_FALLBACK, HeroView, Icon,
+    IconButton, IconButtonView, IconData, IconElement, IconElementStyle, IconPaint, IconShape,
+    IconSource, IconView, IconWidget, Image, ImageError, ImageFit, ImageSource, ImageView,
+    IndexedStack, IndexedStackView, ItemSnap, ItemStrip, ItemStripWidget, KeepAliveHandle,
+    KeepAliveView, KeepFocusView, KeyEventResult, ListView, ListViewWidget, LongPressEndDetails,
+    LongPressMoveDetails, MAX_FLING_VELOCITY, MIN_FLING_VELOCITY, MainAxisAlignment,
+    MouseRegionView, NavigatorController, NavigatorId, NavigatorView, NeverScrollable,
+    OverlayAlign, OverlayPlacement, OverlayPortalView, OverlaySide, OverscrollEffect, Padding,
+    PaddingView, PageBuilder, PageController, PageSnap, PageTransition, PageView, PageVisibility,
+    PopResult, PushOptions, Radio, RadioView, RadioWidget, ReorderableListView,
+    RepaintBoundaryView, ResultCallback, RichTextView, Row, RubberBand, SafeAreaView, ScaffoldView,
+    ScrollAxis, ScrollController, ScrollInfo, ScrollMetrics, ScrollPhysics, ScrollSubscription,
+    ScrollView, ScrollbarShow, ScrollbarStyle, SemanticsLabelView, SemanticsView, ShortcutsView,
+    Simulation, SizedBox, SizedBoxView, Slider, SliderView, SliverBoxView, SliverFillRemainingView,
+    SliverFixedExtentListView, SliverGridDelegate, SliverGridView, SliverListView,
+    SliverPaddingView, SliverPersistentHeaderDelegate, SliverPersistentHeaderView, SnapOffsets,
+    SnapPoints, SourceFeedback, SpanView, SpringDescription, Stack, StackView, StrokedIconSource,
     TapDownDetails, TapUpDetails, TextInput, TextInputView, TextView, Timing, Tolerance,
     TransitionSpec, TransitionState, VisibilityCallback, WindowDragRegionView, WrapAlignment,
     WrapCrossAlignment, WrapView, WrapWidget, auto_scroll_zone, button, checkbox, clip,
@@ -187,7 +187,8 @@ pub use frust_widgets::{
     repaint_boundary, rich_text, row, safe_area, scaffold, scroll_view, semantics, semantics_label,
     shortcuts, slider, sliver_box, sliver_fill_remaining, sliver_fixed_extent_list,
     sliver_fixed_extent_list_keyed, sliver_grid, sliver_grid_keyed, sliver_list, sliver_padding,
-    sliver_persistent_header, span, stack, text, text_input, window_drag_region, wrap,
+    sliver_persistent_header, span, stack, text, text_input, window_drag_region, with_baseline,
+    wrap,
 };
 // [`ItemAlignment`] (the alignment `ScrollController::scroll_to_item` lands a
 // row at) is not in `frust_widgets`'s own flat re-export list, so the block
@@ -927,6 +928,12 @@ pub use frust_widgets::motion;
 ///         // A transparent wrapper still MUST forward, or the child's whole
 ///         // subtree drops out of the accessibility tree.
 ///         self.child.semantics_child(ctx);
+///     }
+///
+///     fn baseline(&self) -> Option<f64> {
+///         // Report the child's baseline in this widget's coordinates, so a
+///         // baseline-aligned row can line this wrapper up by its text.
+///         self.child.baseline_in_parent()
 ///     }
 /// }
 /// # fn main() {}

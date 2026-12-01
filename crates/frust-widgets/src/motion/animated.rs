@@ -394,6 +394,10 @@ impl<State: 'static> View<State> for AnimatedOpacityView<State> {
 }
 
 impl Widget for AnimatedOpacityWidget {
+    fn baseline(&self) -> Option<f64> {
+        self.child.baseline_in_parent()
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         // Transparent wrapper: exactly the child's size (module docs).
         let size = self.child.layout_child(ctx, bc);
@@ -570,6 +574,10 @@ impl<State: 'static> View<State> for AnimatedScaleView<State> {
 }
 
 impl Widget for AnimatedScaleWidget {
+    fn baseline(&self) -> Option<f64> {
+        self.child.baseline_in_parent()
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         // Transparent wrapper: exactly the child's size, unaffected by the
         // (paint-only) scale — see the module docs' hit-testing section.

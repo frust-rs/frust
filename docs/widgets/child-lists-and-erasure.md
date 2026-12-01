@@ -28,6 +28,18 @@ keep` marker.
   `any()` at the call site. A list that must stay erased (a `Vec<AnyView>` field) is marked `//
   erasure: keep <why>` for the tripwire.
 
+- **A transparent single-child wrapper forwards the first-line baseline.** Implement
+  `Widget::baseline` as `self.child.baseline_in_parent()` so an aligning row sees the text through
+  the wrapper; without it the child top-aligns. Forwarders include Padding, Align, SizedBox,
+  ConstrainedBox, Container, Semantics, GestureDetector, KeepFocus, Clip, RepaintBoundary, SafeArea,
+  the animated opacity and scale wrappers, GlassSurface, WindowDragRegion, Hero, DragTarget, the
+  platform-view shield, MouseRegion, AutoScrollZone, PinchDetector, Shortcuts and Either/EitherOfN;
+  Button, Radio and Checkbox forward their label's (an empty-label Checkbox or Radio reports none).
+  Deliberately not forwarding: the pan-zoom view (it transforms its child), the item strip and strip
+  sliver (several children), the switchers, presence, the overlay portal, the platform view and the
+  semantics label. `crates/frust-widgets/tests/baseline_forwarding.rs` pins both lists
+  (`NON_FORWARDERS` names each reason).
+
 ## Erase at the API Boundary
 
 Extends the shared rule in [CODE_STANDARDS.md](../CODE_STANDARDS.md): erasure happens once, inside

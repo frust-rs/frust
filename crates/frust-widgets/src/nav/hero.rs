@@ -91,6 +91,10 @@ impl<State: 'static> View<State> for HeroView<State> {
 }
 
 impl Widget for HeroWidget {
+    fn baseline(&self) -> Option<f64> {
+        self.child.baseline_in_parent()
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         // Transparent wrapper: the hero is exactly its child, placed at the
         // origin — so the bounds it reports on paint are the child's own.

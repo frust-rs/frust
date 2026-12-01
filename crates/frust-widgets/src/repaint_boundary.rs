@@ -428,6 +428,10 @@ impl<State: 'static, V: View<State>> View<State> for RepaintBoundaryView<V> {
 }
 
 impl Widget for RepaintBoundaryWidget {
+    fn baseline(&self) -> Option<f64> {
+        self.child.baseline_in_parent()
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         // Transparent wrapper: exactly the child's size.
         let size = self.child.layout_child(ctx, bc);

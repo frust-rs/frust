@@ -113,6 +113,10 @@ impl<State: 'static> View<State> for PaddingView<State> {
 }
 
 impl Widget for PaddingWidget {
+    fn baseline(&self) -> Option<f64> {
+        self.child.baseline_in_parent()
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         // Clamp insets to zero to prevent negative values from expanding child
         // constraints or placing the child at negative coordinates.

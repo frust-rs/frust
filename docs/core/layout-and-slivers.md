@@ -31,6 +31,10 @@ Read when: changing `ChildPod::layout_child`, layout dirtiness, `layout_epoch`, 
   folds nothing so frame-gate pacing keeps working (the next pass that runs lays those pods out),
   and the trailing landing paint folds once. The root bumps the epoch, forcing a full pass, on a
   theme swap, insets change, window-size change and a dirty floated overlay pod.
+  `Widget::baseline` (default `None`) answers the distance from the widget's top edge to its
+  first-line alphabetic baseline; it is read after layout, so it survives a skipped layout, and
+  `Box<dyn Widget>` and the component boundary forward it. `ChildPod::baseline` reads it (a
+  non-finite value reads as `None`) and `ChildPod::baseline_in_parent` adds the pod's origin y.
   `RenderRoot::set_layout_skip(false)` disables skipping; `set_layout_audit(true)` runs a debug
   two-pass comparison (skipped vs forced geometry), logging `layout-audit:` warnings and counting
   `layout_audit_mismatches()`. The widget-side contract is the `Widget::layout` rustdoc.

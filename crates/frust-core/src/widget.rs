@@ -1477,6 +1477,16 @@ pub trait Widget: Any {
     fn as_sliver(&mut self) -> Option<&mut dyn SliverWidget> {
         None
     }
+
+    /// Distance from this widget's top edge to the alphabetic baseline of its
+    /// first line of text, as of the last layout; `None` when it has none.
+    /// It may depend only on state settled by `layout`, and what it reads
+    /// changes only through a pod-dirtying channel (the rule for `layout`),
+    /// because a parent reads it after a possibly skipped `layout_child`.
+    /// A single-child wrapper forwards [`ChildPod::baseline_in_parent`].
+    fn baseline(&self) -> Option<f64> {
+        None
+    }
 }
 
 impl dyn Widget {
@@ -1525,6 +1535,10 @@ impl Widget for Box<dyn Widget> {
     /// Forward the boxed widget's sliver face, so erasure never hides a sliver.
     fn as_sliver(&mut self) -> Option<&mut dyn SliverWidget> {
         (**self).as_sliver()
+    }
+
+    fn baseline(&self) -> Option<f64> {
+        (**self).baseline()
     }
 
     /// Report the boxed widget's name, through any number of box layers.
@@ -1801,6 +1815,16 @@ impl ChildPod {
     /// The child's resolved size (valid after [`ChildPod::layout_child`]).
     pub fn size(&self) -> Size {
         self.size
+    }
+
+    /// The child's own baseline in its coordinates; non-finite answers read as `None`.
+    pub fn baseline(&self) -> Option<f64> {
+        self.widget.baseline().filter(|b| b.is_finite())
+    }
+
+    /// The child's baseline in the container's coordinates (origin y added).
+    pub fn baseline_in_parent(&self) -> Option<f64> {
+        self.baseline().map(|b| b + self.origin.y)
     }
 
     /// Place the child at `origin` within the container's coordinate space.

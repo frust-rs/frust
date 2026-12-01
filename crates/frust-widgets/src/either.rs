@@ -94,6 +94,13 @@ pub enum EitherWidget<L, R> {
 }
 
 impl<L: Widget, R: Widget> Widget for EitherWidget<L, R> {
+    fn baseline(&self) -> Option<f64> {
+        match self {
+            Self::Left(w) => w.baseline(),
+            Self::Right(w) => w.baseline(),
+        }
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         match self {
             Self::Left(w) => w.layout(ctx, bc),
@@ -260,6 +267,10 @@ macro_rules! either_of {
         }
 
         impl<$($V: Widget),+> Widget for $W<$($V),+> {
+            fn baseline(&self) -> Option<f64> {
+                match self { $(Self::$V(w) => w.baseline(),)+ }
+            }
+
             fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
                 match self { $(Self::$V(w) => w.layout(ctx, bc),)+ }
             }
