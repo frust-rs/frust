@@ -705,6 +705,10 @@ pub(crate) fn text_inspect(
 }
 
 impl Widget for TextWidget {
+    fn baseline(&self) -> Option<f64> {
+        self.layout.as_ref().map(TextLayout::first_baseline)
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         // Wrap to the available width when it is bounded (it is, under the
         // root's window-sized loose constraints); an unbounded max width means
@@ -1057,6 +1061,44 @@ mod tests {
         let theme = Theme::neutral();
         let custom = Color::from_rgb8(1, 2, 3);
         assert_eq!(painted_color(text("x").color(custom), Some(&theme)), custom);
+    }
+
+    // --- First baseline ---
+
+    fn built(view: &TextView) -> TextWidget {
+        View::<()>::build(view, &mut frust_core::BuildCtx::new(&mut 0u64))
+    }
+
+    #[test]
+    fn baseline_is_none_before_layout() {
+        let widget = built(&text("Hello"));
+        assert_eq!(widget.baseline(), None);
+    }
+
+    #[test]
+    fn baseline_equals_layout_first_baseline() {
+        let _slot = crate::test_support::LocaleSlotGuard::hold();
+        let mut widget = built(&text("Hello").line_height(LineHeight::Absolute(40.0)));
+        let mut tcx = TextContext::new();
+        let mut lctx = LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), None);
+        widget.layout(&mut lctx, &BoxConstraints::loose(Size::new(200.0, 100.0)));
+        let expected = widget.layout.as_ref().unwrap().first_baseline();
+        assert_eq!(widget.baseline(), Some(expected));
+        assert!(expected > 0.0);
+    }
+
+    #[test]
+    fn baseline_unchanged_on_cached_relayout() {
+        let _slot = crate::test_support::LocaleSlotGuard::hold();
+        let mut widget = built(&text("Hello"));
+        let mut tcx = TextContext::new();
+        let mut lctx = LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), None);
+        let bc = BoxConstraints::loose(Size::new(200.0, 100.0));
+        widget.layout(&mut lctx, &bc);
+        let first = widget.baseline();
+        widget.layout(&mut lctx, &bc);
+        assert!(first.is_some());
+        assert_eq!(widget.baseline(), first);
     }
 
     // --- Cached-shape reuse (the verified defect) ---

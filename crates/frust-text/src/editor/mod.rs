@@ -304,6 +304,15 @@ impl TextEditor {
         self.view.as_ref().map_or(0, |v| v.lines.lines.len())
     }
 
+    /// The first visual line's baseline `y` from the top of the layout, or
+    /// `None` before the first layout refresh.
+    pub fn first_baseline(&self) -> Option<f64> {
+        self.view
+            .as_ref()
+            .and_then(|v| v.lines.lines.first())
+            .map(|l| f64::from(l.metrics.baseline))
+    }
+
     /// The current buffer text, including any composing preedit.
     pub fn text(&self) -> &str {
         &self.text
@@ -1264,6 +1273,15 @@ mod tests {
         assert_eq!(ed.caret_line(), 2);
         ed.apply(EditOp::MoveLeft { select: false }, &mut cx);
         assert_eq!(ed.caret_line(), 1);
+    }
+
+    #[test]
+    fn editor_first_baseline_none_before_layout_then_some() {
+        let (mut ed, mut cx) = editor();
+        assert_eq!(ed.first_baseline(), None);
+        ed.apply(EditOp::Insert("Ag".into()), &mut cx);
+        let b = ed.first_baseline().expect("laid out");
+        assert!(b > 0.0);
     }
 
     #[test]

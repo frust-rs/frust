@@ -70,6 +70,12 @@ pub enum CrossAxisAlignment {
     Center,
     /// Stretch each child to fill the cross axis (tight cross constraint).
     Stretch,
+    /// Align the alphabetic baselines of the children that report one.
+    ///
+    /// Only [`row`] aligns baselines: children without a baseline are placed at the top, and
+    /// extra cross space goes below. [`column`] and `item_strip` treat this as
+    /// [`CrossAxisAlignment::Start`].
+    Baseline,
 }
 
 /// How children are distributed along the main axis.
@@ -536,8 +542,20 @@ impl Widget for FlexWidget {
             0.0
         };
         // Cross extent fills under stretch, else shrink-wraps to the widest child.
+        let (mut max_ascent, mut max_descent) = (0.0f64, 0.0f64);
+        let baseline_row = axis == Axis::Horizontal && self.cross == CrossAxisAlignment::Baseline;
+        if baseline_row {
+            for pod in &self.children {
+                if let Some(b) = pod.baseline() {
+                    max_ascent = max_ascent.max(b);
+                    max_descent = max_descent.max(axis.cross_of(pod.size()) - b);
+                }
+            }
+        }
         let cross_size = if stretch && max_cross.is_finite() {
             max_cross
+        } else if baseline_row {
+            max_child_cross.max(max_ascent + max_descent)
         } else {
             max_child_cross
         };
@@ -562,6 +580,10 @@ impl Widget for FlexWidget {
             let cross_pos = match self.cross {
                 CrossAxisAlignment::Start | CrossAxisAlignment::Stretch => 0.0,
                 CrossAxisAlignment::Center => (cross_size - child_cross) / 2.0,
+                CrossAxisAlignment::Baseline => match (axis, pod.baseline()) {
+                    (Axis::Horizontal, Some(b)) => max_ascent - b,
+                    _ => 0.0,
+                },
             };
             pod.set_origin(axis.point(main_pos, cross_pos));
             main_pos += axis.main_of(pod.size()) + step;
@@ -643,6 +665,17 @@ impl Widget for FlexWidget {
         // forward each child so their nodes attach to the enclosing node.
         for pod in &self.children {
             pod.semantics_child(ctx);
+        }
+    }
+
+    fn baseline(&self) -> Option<f64> {
+        match self.direction {
+            Axis::Horizontal => self
+                .children
+                .iter()
+                .filter_map(ChildPod::baseline_in_parent)
+                .reduce(f64::min),
+            Axis::Vertical => self.children.iter().find_map(ChildPod::baseline_in_parent),
         }
     }
 
@@ -2198,5 +2231,171 @@ mod tests {
             modifiers: Modifiers::default(),
             repeat: false,
         })
+    }
+
+    fn baseline_view(
+        alignment: CrossAxisAlignment,
+        direction: Axis,
+        kids: Vec<FlexChild<()>>,
+    ) -> FlexView<()> {
+        FlexView::new(direction, kids).cross_axis(alignment)
+    }
+
+    fn lay(view: &FlexView<()>, bound: Size) -> (FlexWidget, Size) {
+        let mut w = build(view);
+        let size = w.layout(&mut LayoutCtx::new(), &BoxConstraints::loose(bound));
+        (w, size)
+    }
+
+    fn based(b: f64, w: f64, h: f64) -> FlexChild<()> {
+        inflexible(crate::with_baseline(b, leaf(w, h)))
+    }
+
+    const B: CrossAxisAlignment = CrossAxisAlignment::Baseline;
+    const BOUND: Size = Size::new(300.0, 200.0);
+
+    #[test]
+    fn baseline_row_aligns_reporting_children() {
+        let view = baseline_view(
+            B,
+            Axis::Horizontal,
+            vec![
+                based(11.0, 10.0, 14.0),
+                based(28.0, 10.0, 36.0),
+                based(11.0, 10.0, 14.0),
+            ],
+        );
+        let (w, size) = lay(&view, BOUND);
+        let ys: Vec<f64> = w.children.iter().map(|c| c.origin().y).collect();
+        assert_eq!(ys, vec![17.0, 0.0, 17.0]);
+        assert_eq!(size.height, 36.0);
+    }
+
+    #[test]
+    fn baseline_row_cross_size_is_ascent_plus_descent() {
+        let view = baseline_view(
+            B,
+            Axis::Horizontal,
+            vec![based(18.0, 10.0, 20.0), based(5.0, 10.0, 30.0)],
+        );
+        let (_, size) = lay(&view, BOUND);
+        assert_eq!(size.height, 43.0);
+    }
+
+    #[test]
+    fn baseline_row_top_aligns_children_without_baseline() {
+        let view = baseline_view(
+            B,
+            Axis::Horizontal,
+            vec![inflexible(leaf(10.0, 8.0)), based(20.0, 10.0, 24.0)],
+        );
+        let (w, _) = lay(&view, BOUND);
+        assert_eq!(w.children[0].origin().y, 0.0);
+        assert_eq!(w.children[1].origin().y, 0.0);
+    }
+
+    #[test]
+    fn baseline_row_without_any_baseline_matches_start() {
+        let kids = || vec![inflexible(leaf(10.0, 40.0)), inflexible(leaf(10.0, 20.0))];
+        let (a, asize) = lay(&baseline_view(B, Axis::Horizontal, kids()), BOUND);
+        let (s, ssize) = lay(
+            &baseline_view(CrossAxisAlignment::Start, Axis::Horizontal, kids()),
+            BOUND,
+        );
+        assert_eq!(asize, ssize);
+        for (x, y) in a.children.iter().zip(&s.children) {
+            assert_eq!(x.origin(), y.origin());
+        }
+    }
+
+    #[test]
+    fn baseline_column_behaves_as_start() {
+        let kids = || vec![based(5.0, 10.0, 20.0), based(15.0, 30.0, 20.0)];
+        let (a, asize) = lay(&baseline_view(B, Axis::Vertical, kids()), BOUND);
+        let (s, ssize) = lay(
+            &baseline_view(CrossAxisAlignment::Start, Axis::Vertical, kids()),
+            BOUND,
+        );
+        assert_eq!(asize, ssize);
+        for (x, y) in a.children.iter().zip(&s.children) {
+            assert_eq!(x.origin(), y.origin());
+        }
+    }
+
+    #[test]
+    fn baseline_row_extra_min_height_goes_below() {
+        let view = baseline_view(
+            B,
+            Axis::Horizontal,
+            vec![based(11.0, 10.0, 14.0), based(28.0, 10.0, 36.0)],
+        );
+        let mut w = build(&view);
+        let bc = BoxConstraints::new(Size::new(0.0, 60.0), BOUND);
+        let size = w.layout(&mut LayoutCtx::new(), &bc);
+        assert_eq!(size.height, 60.0);
+        assert_eq!(w.children[0].origin().y, 17.0);
+        assert_eq!(w.children[1].origin().y, 0.0);
+    }
+
+    #[test]
+    fn baseline_applies_to_flexible_children() {
+        let view = baseline_view(
+            B,
+            Axis::Horizontal,
+            vec![
+                flexible(1, crate::with_baseline(11.0, leaf(10.0, 14.0))),
+                flexible(1, crate::with_baseline(28.0, leaf(10.0, 36.0))),
+            ],
+        );
+        let (w, size) = lay(&view, BOUND);
+        assert_eq!(w.children[0].origin().y, 17.0);
+        assert_eq!(w.children[1].origin().y, 0.0);
+        assert_eq!(size.height, 36.0);
+    }
+
+    #[test]
+    fn row_reports_highest_child_baseline() {
+        let view = baseline_view(
+            CrossAxisAlignment::Start,
+            Axis::Horizontal,
+            vec![based(11.0, 10.0, 14.0), based(5.0, 10.0, 36.0)],
+        );
+        let (w, _) = lay(&view, BOUND);
+        assert_eq!(w.baseline(), Some(5.0));
+    }
+
+    #[test]
+    fn column_reports_first_child_baseline() {
+        let view = baseline_view(
+            CrossAxisAlignment::Start,
+            Axis::Vertical,
+            vec![
+                inflexible(leaf(10.0, 20.0)),
+                based(7.0, 10.0, 14.0),
+                based(3.0, 10.0, 14.0),
+            ],
+        );
+        let (w, _) = lay(&view, BOUND);
+        assert_eq!(w.baseline(), Some(27.0));
+    }
+
+    #[test]
+    fn nested_baseline_rows_align() {
+        let inner = baseline_view(
+            B,
+            Axis::Horizontal,
+            vec![based(11.0, 10.0, 14.0), based(28.0, 10.0, 36.0)],
+        );
+        let outer = baseline_view(
+            B,
+            Axis::Horizontal,
+            vec![inflexible(inner), based(9.0, 10.0, 12.0)],
+        );
+        let (w, size) = lay(&outer, BOUND);
+        // The inner row's baseline is its highest child baseline: 28.
+        assert_eq!(w.children[0].baseline(), Some(28.0));
+        assert_eq!(w.children[0].origin().y, 0.0);
+        assert_eq!(w.children[1].origin().y, 19.0);
+        assert_eq!(size.height, 36.0);
     }
 }

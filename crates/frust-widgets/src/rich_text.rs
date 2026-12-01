@@ -703,6 +703,10 @@ fn group_spans<'a, K: PartialEq>(
 }
 
 impl Widget for RichTextWidget {
+    fn baseline(&self) -> Option<f64> {
+        self.layout.as_ref().map(TextLayout::first_baseline)
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         if let Some(select) = self.select.as_mut() {
             // The floated toolbar lays out against the window, every pass,
@@ -1944,6 +1948,25 @@ mod tests {
         .iter()
         .map(|g| styles[g.style].clone())
         .collect()
+    }
+
+    #[test]
+    fn mixed_size_first_line_reports_line_baseline() {
+        let _slot = crate::test_support::LocaleSlotGuard::hold();
+        let mut tcx = TextContext::new();
+        let (small, _) = lay_out(&rich_text([span("ab").size(12.0)]), None, 300.0, &mut tcx);
+        let (mixed, _) = lay_out(
+            &rich_text([span("ab").size(12.0), span("CD").size(30.0)]),
+            None,
+            300.0,
+            &mut tcx,
+        );
+        let expected = mixed.layout.as_ref().unwrap().first_baseline();
+        assert_eq!(mixed.baseline(), Some(expected));
+        assert!(
+            mixed.baseline().unwrap() > small.baseline().unwrap(),
+            "the larger run on the line pushes the shared baseline down"
+        );
     }
 
     fn glyph_colors(ops: &[Op]) -> Vec<Color> {
