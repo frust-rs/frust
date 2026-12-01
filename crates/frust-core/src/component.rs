@@ -315,6 +315,11 @@ impl<C: Component> Widget for ComponentWidget<C> {
         visitor(&self.child);
     }
 
+    /// The built child's baseline.
+    fn baseline(&self) -> Option<f64> {
+        self.child.baseline_in_parent()
+    }
+
     /// A component paints nothing of its own; its built child hit-tests for it.
     fn hit_test_self(&self) -> bool {
         false
