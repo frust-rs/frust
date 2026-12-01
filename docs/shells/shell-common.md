@@ -31,7 +31,7 @@ resolves those crates. `frust-drive`'s `packages::locate` finds the directory an
 
 | Type | Purpose |
 |------|---------|
-| `AppTree` / `new_boxed_app` / `new_boxed_app_with` | Type-erased app driver each shell's FFI/event-loop layer owns and calls into for every lifecycle callback. Beside the lifecycle passes it carries the host-signal drains a shell polls: `take_clipboard_write()`/`take_paste_request()` (destructive, one-shot) and `selection_toolbar()`/`selection_toolbar_generation()` (a level plus a counter to diff), and the key-state pushes `set_modifiers`/`cancel_held_keys`, each delegating to the matching `RenderRoot` method |
+| `AppTree` / `new_boxed_app` / `new_boxed_app_with` | Type-erased app driver each shell's FFI/event-loop layer owns and calls into for every lifecycle callback. Beside the lifecycle passes it carries the host-signal drains a shell polls: `take_clipboard_write()`/`take_paste_request()` (destructive, one-shot) and `selection_toolbar()`/`selection_toolbar_generation()` (a level plus a counter to diff), and the key-state pushes `set_modifiers`/`cancel_held_keys`, each delegating to the matching `RenderRoot` method; `advance_input_time(now)` reports the shell's clock at input receipt (the clock it passes to `paint`) to `RenderRoot::advance_input_time`, defaulting to a no-op |
 | `FrameGate` / `FrameInputs` / `FrameDecision` | Shared run/skip decision the continuous-loop mobile shells consult every tick |
 | `RenderCommand` / `Ack` / `AckWaiter` / `SceneFrame` | UI-thread↔render-thread lifecycle and scene-handoff vocabulary underlying each shell's default split frame path |
 | `SurfaceMode` / `ResolvedSurfaceMode` / `SurfaceModeWatcher` | Host translucency declaration latch plus per-frame resolved-mode publication |

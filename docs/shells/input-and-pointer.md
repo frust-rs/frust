@@ -22,6 +22,11 @@ Read when: changing the reactive-owner event wrap, touch slot numbering, wheel-t
   the frame loop from pending wakes. Desktop forwards the secondary mouse button as
   `PointerButton::Secondary` through a delivery-latched gate — an Up dispatches iff its Down did —
   guaranteeing every Down/Up pair reaches `AppTree` paired even under pointer capture.
+- **Event time:** each shell reports its clock to the root with `AppTree::advance_input_time`, so
+  `EventCtx::input_time` is current even when no paint ran since the last event. Desktop and web
+  stamp at the top of dispatch (web also in deliver) from the shell epoch; Android and iOS advance
+  in `frame()` before the resampler drain. A mobile direct delivery (touch with the resampler off,
+  hardware keys, IME, edit commands) reads the last paint's clock.
 - **Touch contacts and resampling:** each mobile shell maps its platform's per-finger id onto a
   gesture-local `PointerId` slot (a gesture's first contact is always slot `0`) and delivers every
   contact as `InputEvent::PointerContact`, direct or `PointerResampler`-buffered (a

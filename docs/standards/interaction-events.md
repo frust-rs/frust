@@ -66,9 +66,13 @@ Conventions for `Widget::event` implementations in every interactive `frust-widg
   Space/Enter while focused;** its keyboard-focus look reads `PaintCtx::is_focused_for_ring`, while
   a text field keeps `has_focus` (WIDGETS_CODE_STANDARDS.md's Keyboard Focus and Shortcuts).
 
-- **Input constants have one source.** Gesture thresholds (`TOUCH_SLOP`, `MOUSE_SLOP`), scroll/fling
-  tuning (`WHEEL_LINE_PX`, `FLING_DECAY`, `FLING_STOP`, `VELOCITY_WINDOW_MS`) and `VelocityTracker`
-  live in `frust-core::input`; widgets import them rather than hardcoding a local threshold.
+- **Input constants have one source.** Gesture thresholds (`TOUCH_SLOP`, `MOUSE_SLOP`,
+  `LONG_PRESS_MS`, `DOUBLE_TAP_MS`, `DOUBLE_TAP_SLOP`, `PAN_SLOP`), scroll/fling tuning
+  (`WHEEL_LINE_PX`, `FLING_DECAY`, `FLING_STOP`, `VELOCITY_WINDOW_MS`), `VelocityTracker` and
+  `TapCounter` live in `frust-core::input` (re-exported as `frust::input`). Import them, never copy
+  them. A custom raw-pointer recogniser counts multi-taps with `TapCounter` rather than its own
+  window arithmetic. Time reaches the event pass through `EventCtx::input_time`; two `FrameTime`s
+  are only ever differenced, and `input_time` is differenced against another `input_time`.
 
 - **Events are logical-coordinate by the time they cross `AppTree`.** Every platform boundary
   (winit, JNI `nativeOnTouch`, the C `frust_dispatch_touch`) converts to logical pixels before

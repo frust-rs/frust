@@ -14,7 +14,8 @@ Read when: adding an animation, reading a frame time, requesting frames, or hono
   only *differences* two `FrameTime`s, never reads a wall clock directly. Two clocks: `frame_time()`
   is the scaled animation clock (`animation_time_scale`) and drives animation controllers;
   `input_time()` is the raw shell clock for gesture timers (long-press, double-tap windows, caret
-  blink), velocity timestamps and auto-scroll, so a time scale never stretches input timing;
+  blink), velocity timestamps and auto-scroll, so a time scale never stretches input timing; the
+  event pass reads the same raw clock through `EventCtx::input_time()`;
   `DragCoordinator::report_target_bounds` is stamped with `input_time()`, one clock for every
   reporter on a coordinator.
 

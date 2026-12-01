@@ -6,6 +6,9 @@ Owning crates: `frust-widgets`
 
 Read when: changing `draggable`, `drag_target`, `reorderable_list`, `pinch_detector`, or `pan_zoom`.
 
+Custom raw-pointer widgets take their thresholds from `frust::input` and count multi-taps with
+`TapCounter`; `GestureDetector` keeps its own recogniser.
+
 ## Module Structure
 
 | Module | Responsibility |

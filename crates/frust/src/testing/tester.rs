@@ -436,8 +436,8 @@ impl<S: 'static, V: View<S>> Tester<S, V> {
 
     /// Deliver `event` to the tree under the Tester's owner.
     ///
-    /// Events carry no clock: pump between events whose meaning depends on elapsed time (a long
-    /// press, a fling). The change an event makes shows from the next pump.
+    /// Events read the last pumped clock: pump between events whose meaning depends on elapsed
+    /// time (a long press, a fling). The change an event makes shows from the next pump.
     #[track_caller]
     pub fn send(&mut self, event: &InputEvent) -> EventOutcome {
         let Self {

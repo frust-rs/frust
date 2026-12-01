@@ -42,6 +42,10 @@ pacing.
 
 - `RenderRoot` keeps a **scaled animation clock**: `PaintCtx::frame_time()` is that clock and
   `PaintCtx::input_time()` the raw shell clock (gesture timers, velocity stamps, caret blink). The
+  event pass reads the same raw clock through `EventCtx::input_time()`: paint assigns the root's
+  input clock, shells move it forward at event receipt with `RenderRoot::advance_input_time`
+  (forward only, so an event never reads a time before the last paint), and it is
+  `FrameTime::ZERO` outside a root dispatch. The
   scale is one process-wide value, `set_animation_time_scale(f64) -> bool` /
   `animation_time_scale()`, accepting `MIN_ANIMATION_TIME_SCALE` (0.01) ..=
   `MAX_ANIMATION_TIME_SCALE` (100.0) and refusing anything else (tests override it per thread behind

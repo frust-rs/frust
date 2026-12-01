@@ -51,6 +51,8 @@ Tester.
   background work; its real sleeps never move the virtual clock.
 - Any future polled off the Tester's thread stays on wall time, explicitly including `frust::spawn`
   and `use_task` fetch futures.
+- Events read the last pumped clock: `EventCtx::input_time` is the time of the last `pump`, so
+  pump between events whose meaning depends on elapsed time.
 - `tap` does not pump. Callbacks that fire on a frame (a long press, the callback owed by a
   `Cancel`, any other Housekeeping-delivered fire) need a pump; such a fire costs two pumps to
   settle.
