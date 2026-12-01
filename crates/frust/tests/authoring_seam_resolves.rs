@@ -162,3 +162,12 @@ fn repaint_request_and_bridge_resolve_through_the_facade() {
         frust::authoring::repaint_on::<u32>;
     let _flat: fn() = frust::request_repaint;
 }
+
+/// The min/max box resolves through the facade, both as a builder and as its view type.
+#[test]
+fn constrained_box_resolves_through_the_facade() {
+    let _view: frust::ConstrainedBoxView<()> = frust::ConstrainedBox::<()>().min_width(72.0);
+    let _child = frust::ConstrainedBox::<()>()
+        .max_width(120.0)
+        .child(frust::text("hi"));
+}

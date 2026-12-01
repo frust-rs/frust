@@ -191,7 +191,10 @@ pub use semantics::{
     semantics_label,
 };
 pub use shortcuts::{ShortcutsView, ShortcutsWidget, shortcuts};
-pub use sized::{SizedBox, SizedBoxView, SizedBoxWidget};
+pub use sized::{
+    ConstrainedBox, ConstrainedBoxView, ConstrainedBoxWidget, SizedBox, SizedBoxView,
+    SizedBoxWidget,
+};
 pub use slider::{Slider, SliderView, SliderWidget, slider};
 pub use slivers::{
     KeepAliveHandle, KeepAliveView, KeepAliveWidget, SliverBoxView, SliverBoxWidget,
