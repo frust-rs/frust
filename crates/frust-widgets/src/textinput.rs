@@ -1376,6 +1376,8 @@ pub struct TextInputWidget {
     /// The field's width as the last `layout` sized it — what the horizontal
     /// scroll rule measures the inner box against.
     field_width: f64,
+    /// The height the last layout settled at, for placing the single-line text.
+    field_height: f64,
     /// Resolved caret width — see [`TextInputView::caret_width`] and
     /// [`CARET_W`].
     caret_width: f32,
@@ -2726,6 +2728,7 @@ impl<State: 'static> View<State> for TextInputView<State> {
             corner_radius: self.corner_radius,
             scroll_x: 0.0,
             field_width: 0.0,
+            field_height: 0.0,
             caret_width: self.caret_width,
             focus_ring_width: self.focus_ring_width,
             toolbar: new_toolbar_slot(),
@@ -2938,6 +2941,18 @@ impl<State: 'static> View<State> for TextInputView<State> {
 }
 
 impl Widget for TextInputWidget {
+    /// The first line's baseline in the field's own coordinates. Reads only
+    /// layout-settled state: the vertical scroll offset is left out because
+    /// it moves with the caret without a layout.
+    fn baseline(&self) -> Option<f64> {
+        let top = if self.max_visible_lines.is_some() {
+            self.pad_y
+        } else {
+            self.text_top(self.field_height)
+        };
+        Some(top + self.display().first_baseline()?)
+    }
+
     /// [`frust_core::InspectDetail::Clip`]: the field clips its text to its box.
     fn inspect_detail(&self) -> Option<frust_core::InspectDetail> {
         Some(frust_core::InspectDetail::Clip)
@@ -3030,6 +3045,7 @@ impl Widget for TextInputWidget {
         self.toolbar.layout(ctx);
         let size = bc.constrain(Size::new(width, height));
         self.field_width = size.width;
+        self.field_height = size.height;
         // A width change moves the inner box the offset is measured against.
         self.commit_scroll_x();
         size
@@ -7119,6 +7135,80 @@ mod tests {
             w.text_top(single_height),
             "single-line mode must use the centered single-line placement"
         );
+    }
+
+    fn baseline_root(
+        multiline: Option<usize>,
+        pad_y: Option<f64>,
+    ) -> RenderRoot<AppState, TextInputView<AppState>> {
+        let mut state = AppState {
+            value: "one\ntwo\nthree\nfour\nfive".into(),
+            ..AppState::default()
+        };
+        let mut logic = move |s: &mut AppState| {
+            let mut v = text_input(s.value.clone(), |s: &mut AppState, v: String| s.value = v);
+            if let Some(n) = multiline {
+                v = v.multiline(n);
+            }
+            if let Some(y) = pad_y {
+                v = v.padding(12.0, y);
+            }
+            v
+        };
+        let mut root = RenderRoot::new();
+        root.rebuild(&mut logic, &mut state);
+        root.layout(Size::new(300.0, 400.0));
+        root
+    }
+
+    #[test]
+    fn single_line_baseline_is_text_top_plus_first_line() {
+        let _slot = crate::test_support::LocaleSlotGuard::hold();
+        let mut state = AppState::default();
+        let root = harness(&mut state);
+        let w = widget(&root);
+        let first = w
+            .display()
+            .first_baseline()
+            .expect("empty field has a line");
+        let top = w.text_top(w.field_height);
+        assert!(w.field_height > 0.0);
+        assert_eq!(w.baseline(), Some(top + first));
+    }
+
+    #[test]
+    fn custom_padding_shifts_baseline() {
+        let _slot = crate::test_support::LocaleSlotGuard::hold();
+        let small = baseline_root(Some(3), Some(2.0));
+        let large = baseline_root(Some(3), Some(20.0));
+        let (a, b) = (
+            widget(&small).baseline().unwrap(),
+            widget(&large).baseline().unwrap(),
+        );
+        assert_eq!(b - a, 18.0);
+    }
+
+    #[test]
+    fn multiline_baseline_ignores_caret_scroll() {
+        let _slot = crate::test_support::LocaleSlotGuard::hold();
+        let mut root = baseline_root(Some(2), None);
+        let before = widget(&root).baseline().unwrap();
+        let mut state = AppState::default();
+        root.event(
+            &mut state,
+            &named(NamedKey::ArrowDown, Modifiers::default()),
+        );
+        root.event(
+            &mut state,
+            &named(NamedKey::ArrowDown, Modifiers::default()),
+        );
+        root.event(
+            &mut state,
+            &named(NamedKey::ArrowDown, Modifiers::default()),
+        );
+        let w = widget(&root);
+        assert_eq!(w.baseline().unwrap(), before);
+        assert_eq!(before, w.pad_y + w.display().first_baseline().unwrap());
     }
 
     #[test]
