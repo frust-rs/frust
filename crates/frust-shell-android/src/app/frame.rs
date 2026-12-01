@@ -415,14 +415,6 @@ impl AndroidAppHandle {
         // timed as before.
         // ---------------------------------------------------------------
 
-        // Pointer resampling: drain buffered samples up to
-        // this frame's sample instant and feed the interpolated events into the
-        // tree BEFORE the rebuild, so the rebuild reflects this frame's
-        // resampled input. Uses the same `resample_clock` domain the raw samples
-        // were stamped in. A no-op when the resampler is disabled (touches were
-        // delivered directly in `dispatch_touch`). The scratch buffer and the
-        // tree are borrowed as disjoint fields so the batch can be iterated
-        // in place while dispatching.
         // Report this frame's time as the input clock before any input is
         // dispatched: resampled samples are delivered at this frame's boundary,
         // so it is their event time. Direct deliveries (touch with the
@@ -431,6 +423,14 @@ impl AndroidAppHandle {
         self.app
             .advance_input_time(FrameTime::from_nanos(frame_time_nanos));
 
+        // Pointer resampling: drain buffered samples up to
+        // this frame's sample instant and feed the interpolated events into the
+        // tree BEFORE the rebuild, so the rebuild reflects this frame's
+        // resampled input. Uses the same `resample_clock` domain the raw samples
+        // were stamped in. A no-op when the resampler is disabled (touches were
+        // delivered directly in `dispatch_touch`). The scratch buffer and the
+        // tree are borrowed as disjoint fields so the batch can be iterated
+        // in place while dispatching.
         if self.resampler.is_enabled() {
             let now_nanos = self.resample_clock.elapsed().as_nanos() as u64;
             self.pointer_scratch.clear();

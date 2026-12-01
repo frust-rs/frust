@@ -2955,6 +2955,16 @@ where
     }
 }
 
+/// Report the current reading of the shell epoch to the root's input clock, on
+/// the same clock paint uses, so an event is stamped at receipt even when no
+/// paint has run since the previous one.
+fn stamp_input_time<State: 'static, V: View<State>>(
+    root: &mut RenderRoot<State, V>,
+    epoch: Instant,
+) {
+    root.advance_input_time(FrameTime::from_nanos(epoch.elapsed().as_nanos() as u64));
+}
+
 /// Deliver one input event to the widget tree **under the reactive runtime's
 /// root [`Owner`]**, so context lookups work from inside an event handler.
 ///
@@ -2991,16 +3001,6 @@ where
 /// own `track` pass.
 ///
 /// [`Owner`]: frust_reactive::Owner
-/// Report the current reading of the shell epoch to the root's input clock, on
-/// the same clock paint uses, so an event is stamped at receipt even when no
-/// paint has run since the previous one.
-fn stamp_input_time<State: 'static, V: View<State>>(
-    root: &mut RenderRoot<State, V>,
-    epoch: Instant,
-) {
-    root.advance_input_time(FrameTime::from_nanos(epoch.elapsed().as_nanos() as u64));
-}
-
 fn event_under_owner<State: 'static, V: View<State>>(
     runtime: &ReactiveRuntime,
     root: &mut RenderRoot<State, V>,
