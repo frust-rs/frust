@@ -2536,6 +2536,7 @@ mod focus_tests {
                             caret: Some(Rect::new(0.0, 0.0, 1.0, 10.0)),
                             content_type: Default::default(),
                             suppress_soft_keyboard: false,
+                            keyboard_type: frust_core::KeyboardType::Text,
                         });
                     }
                     EventResult::Handled

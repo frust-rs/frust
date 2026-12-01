@@ -141,8 +141,9 @@ use std::rc::Rc;
 
 use frust_core::{
     AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, DiscardScene, EditingState, EventCtx,
-    EventResult, FrameTime, HeroDirective, HeroFrames, ImeState, InputEvent, LayoutCtx, PaintCtx,
-    PaintScene, PointerPhase, SemanticsCtx, Spring, SpringDesc, TOUCH_SLOP, View, Widget,
+    EventResult, FrameTime, HeroDirective, HeroFrames, ImeState, InputEvent, KeyboardType,
+    LayoutCtx, PaintCtx, PaintScene, PointerPhase, SemanticsCtx, Spring, SpringDesc, TOUCH_SLOP,
+    View, Widget,
 };
 use frust_theme::{MotionExtras, Theme};
 use kurbo::{Affine, Point, Rect, Size, Vec2};
@@ -2780,6 +2781,7 @@ fn cleared_ime_state() -> ImeState {
         caret: None,
         content_type: Default::default(),
         suppress_soft_keyboard: false,
+        keyboard_type: KeyboardType::Text,
     }
 }
 

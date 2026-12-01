@@ -16,8 +16,8 @@ use std::rc::Rc;
 
 use frust_core::{
     AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EditingState, EventCtx, EventResult,
-    ImeState, InputEvent, LayoutCtx, PaintCtx, PaintScene, SemanticsCtx, View, ViewSeq, Widget,
-    any,
+    ImeState, InputEvent, KeyboardType, LayoutCtx, PaintCtx, PaintScene, SemanticsCtx, View,
+    ViewSeq, Widget, any,
 };
 use kurbo::{Point, Size};
 
@@ -403,6 +403,7 @@ fn cleared_ime_state() -> ImeState {
         caret: None,
         content_type: Default::default(),
         suppress_soft_keyboard: false,
+        keyboard_type: KeyboardType::Text,
     }
 }
 

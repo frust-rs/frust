@@ -30,6 +30,7 @@ impl crate::widget::Widget for ImeWidget {
                     caret: Some(kurbo::Rect::new(0.0, 0.0, 1.0, 12.0)),
                     content_type: Default::default(),
                     suppress_soft_keyboard: false,
+                    keyboard_type: crate::event::KeyboardType::Text,
                 });
                 return EventResult::Handled;
             }
@@ -118,6 +119,7 @@ fn cleared_surface() -> ImeState {
         caret: None,
         content_type: Default::default(),
         suppress_soft_keyboard: false,
+        keyboard_type: crate::event::KeyboardType::Text,
     }
 }
 
@@ -332,6 +334,7 @@ impl PaintImeWidget {
             caret: Some(kurbo::Rect::new(0.0, 0.0, 1.0, 12.0)),
             content_type: Default::default(),
             suppress_soft_keyboard: false,
+            keyboard_type: crate::event::KeyboardType::Text,
         }
     }
 }
@@ -570,6 +573,7 @@ impl SessionField {
             caret: Some(kurbo::Rect::new(0.0, 0.0, 1.0, 12.0)),
             content_type: Default::default(),
             suppress_soft_keyboard: false,
+            keyboard_type: crate::event::KeyboardType::Text,
         }
     }
 }

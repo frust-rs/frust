@@ -67,6 +67,41 @@ impl ImeContentType {
     }
 }
 
+/// Soft-keyboard layout hint; never filters input and is independent of [`ImeContentType`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum KeyboardType {
+    /// Ordinary text.
+    #[default]
+    Text,
+    /// Digits only.
+    Number,
+    /// Digits with a minus sign.
+    SignedNumber,
+    /// Digits with a decimal separator.
+    Decimal,
+    /// Digits with a minus sign and a decimal separator.
+    SignedDecimal,
+    /// Telephone pad.
+    Phone,
+    /// Email address entry.
+    Email,
+    /// Web address entry.
+    Url,
+}
+
+impl KeyboardType {
+    /// The numeric layout with the given sign and decimal-separator support.
+    pub const fn number_with_options(signed: bool, decimal: bool) -> Self {
+        match (signed, decimal) {
+            (false, false) => Self::Number,
+            (true, false) => Self::SignedNumber,
+            (false, true) => Self::Decimal,
+            (true, true) => Self::SignedDecimal,
+        }
+    }
+}
+
 /// The IME surface a focused editable publishes through `EventCtx::publish_ime_state`; the shell
 /// reads it from [`crate::app::RenderRoot::ime_state`]. `editing` is plaintext even for a secret
 /// field (the platform mirror needs it); [`fmt::Debug`] redacts it then.
@@ -80,6 +115,7 @@ pub struct ImeState {
     pub content_type: ImeContentType,
     /// Keep the input surface wired (copy still needs it) without raising an on-screen keyboard.
     pub suppress_soft_keyboard: bool,
+    pub keyboard_type: KeyboardType,
 }
 
 impl Default for ImeState {
@@ -90,6 +126,7 @@ impl Default for ImeState {
             caret: None,
             content_type: ImeContentType::Normal,
             suppress_soft_keyboard: false,
+            keyboard_type: KeyboardType::Text,
         }
     }
 }
@@ -119,6 +156,7 @@ impl fmt::Debug for ImeState {
         s.field("caret", &self.caret)
             .field("content_type", &self.content_type)
             .field("suppress_soft_keyboard", &self.suppress_soft_keyboard)
+            .field("keyboard_type", &self.keyboard_type)
             .finish()
     }
 }

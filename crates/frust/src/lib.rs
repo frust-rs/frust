@@ -290,6 +290,7 @@ pub use frust_core::event::{PointerId, PointerSource, ScaleEvent, ScalePhase};
 /// [`FocusRingPolicy`] deciding when a Tab-focused control shows its ring, and
 /// the [`OverlayKeys`] class that makes a floated surface modal for keys. Lifted
 /// flat for [`EditCommand`]'s reason.
+pub use frust_core::KeyboardType;
 pub use frust_core::{Chord, FocusRingPolicy, OverlayKeys, ShortcutHint, ShortcutScope};
 
 /// Set when the focused control draws its ring ([`FocusRingPolicy`]) for the app's windows, from
@@ -1062,7 +1063,7 @@ pub mod authoring {
     /// `frust_text::editor`'s distinct, byte-indexed type. `ImeContentType` is
     /// the input-purpose hint an editable widget publishes on its `ImeState` so
     /// a shell can lock a secret field's keyboard down.
-    pub use frust_core::{EditingState, ImeContentType, ImeEvent, ImeState};
+    pub use frust_core::{EditingState, ImeContentType, ImeEvent, ImeState, KeyboardType};
 
     /// The inset vocabulary [`LayoutCtx::window_insets`]/[`PaintCtx::window_insets`]
     /// return — lifted because a widget that lays itself out around the status

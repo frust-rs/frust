@@ -458,7 +458,7 @@ use frust_core::event::PointerSource;
 use frust_core::{
     AnyView, BoxConstraints, BuildCtx, ChangeFlags, CornerRadii, EditCommand, EditingState,
     EventCtx, EventResult, FocusHandle, FrameTime, ImeContentType, ImeEvent, ImeState, InputEvent,
-    Key, KeyEvent, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerPhase,
+    Key, KeyEvent, KeyboardType, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerPhase,
     SelectionToolbarActions, SelectionToolbarPolicy, SelectionToolbarRequest, SemanticsCtx,
     TOUCH_SLOP, View, Widget, selection_toolbar_builder, selection_toolbar_policy,
 };
@@ -1974,6 +1974,7 @@ impl TextInputWidget {
             // hang off it — and asks only that the on-screen keyboard stay down,
             // having nothing to type into.
             suppress_soft_keyboard: !self.editable(),
+            keyboard_type: KeyboardType::Text,
         }
     }
 
