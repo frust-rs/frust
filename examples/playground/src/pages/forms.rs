@@ -7,17 +7,22 @@
 //! 2. two normal fields, A and B, stacked at the top (focus moves between them by tap, or by the
 //!    keyboard's Return or Next key if the platform delivers one);
 //! 3. an obscured field, C, classified as a password input;
-//! 4. a "Push full-width route" button and a navigator that spans the page edge to edge, with no
+//! 4. a "Numeric entry" section after C: eight fields, N1 to N8, each asking for a soft-keyboard
+//!    layout (decimal end-aligned, signed decimal centred, number, phone, email, URL, a PIN that is
+//!    obscured with a number layout, and a field whose layout a `keep_focus` button toggles
+//!    between text and decimal while it stays focused), and a status line reading
+//!    `Last value: <field>=<text>`;
+//! 5. a "Push full-width route" button and a navigator that spans the page edge to edge, with no
 //!    horizontal padding of its own (the pushed pages show their depth and their own Push);
-//! 5. a "Search bar" section (an icon that expands into a narrow autofocused field, a clear
+//! 6. a "Search bar" section (an icon that expands into a narrow autofocused field, a clear
 //!    button inside `keep_focus`, collapse on blur, and a status block of the field's live
 //!    focus, composition, change and submit reports) and a "Long-press drag" section (a
 //!    scrolling grid of 60 cells whose long press selects a cell and whose drag after the press
 //!    extends the selection). A "Focus field" button under the page status line requests focus
 //!    on the search field through a `FocusHandle`;
-//! 6. numbered filler rows, so the last field sits near the bottom of the page, where the
+//! 7. numbered filler rows, so the last field sits near the bottom of the page, where the
 //!    on-screen keyboard opens;
-//! 7. field D at the very end of the page, just above the shell's bottom navigation bar once
+//! 8. field D at the very end of the page, just above the shell's bottom navigation bar once
 //!    the page is scrolled to its end. At phone width the shell holds the page and that bar above
 //!    the keyboard (a keyboard-aware safe area), so with the keyboard open the page body ends at
 //!    the keyboard's top edge and the focused field scrolls into view above it.
@@ -42,10 +47,10 @@
 //! the display cutout.
 
 use frust::{
-    ButtonStyle, Color, EdgeInsets, FocusHandle, GestureDetector, Get, NavigatorController,
-    NavigatorView, Padding, RouteObserver, RwSignal, Set, SizedBox, Theme, Update, View, button,
-    column, container, either, icon_button, icons, keep_focus, navigator, row, scroll_view,
-    semantics, text, text_input, use_context, views,
+    ButtonStyle, Color, EdgeInsets, FocusHandle, GestureDetector, Get, KeyboardType,
+    NavigatorController, NavigatorView, Padding, RouteObserver, RwSignal, Set, SizedBox, TextAlign,
+    Theme, Update, View, button, column, container, either, icon_button, icons, keep_focus,
+    navigator, row, scroll_view, semantics, text, text_input, use_context, views,
 };
 
 use crate::PlaygroundState;
@@ -92,6 +97,12 @@ pub struct FormsState {
     pub c: RwSignal<String>,
     /// Field D's contents (the bottom field).
     pub d: RwSignal<String>,
+    /// The numeric-entry fields N1 to N8's contents.
+    pub n: [RwSignal<String>; 8],
+    /// Whether N8 asks for the decimal layout (otherwise the text layout).
+    pub n8_decimal: RwSignal<bool>,
+    /// The last numeric-entry change, as `<field>=<text>`.
+    pub last_value: RwSignal<String>,
     /// The label of the field whose caret reported last.
     pub focus: RwSignal<&'static str>,
     /// How many times Return fired a field's `on_submit`.
@@ -136,6 +147,9 @@ impl FormsState {
             b: RwSignal::new(String::new()),
             c: RwSignal::new(String::new()),
             d: RwSignal::new(String::new()),
+            n: std::array::from_fn(|_| RwSignal::new(String::new())),
+            n8_decimal: RwSignal::new(false),
+            last_value: RwSignal::new(String::new()),
             focus: RwSignal::new("none"),
             submits: RwSignal::new(0),
             nav: NavigatorController::new(),
@@ -203,6 +217,31 @@ fn field(
         move |_state: &mut PlaygroundState, next: String| value.set(next),
     )
     .placeholder(format!("Field {name}"))
+    .on_caret_change(move |_state: &mut PlaygroundState, _info| focus.set(name))
+    .on_submit(move |_state: &mut PlaygroundState, _text: String| {
+        submits.update(|count| *count += 1);
+    })
+}
+
+/// A numeric-entry field: `value` mirrored into `signal` and into the status line's last value,
+/// asking for `keyboard`, reporting its label on every caret report and counting Return presses.
+fn numeric_field(
+    name: &'static str,
+    keyboard: KeyboardType,
+    value: RwSignal<String>,
+    last_value: RwSignal<String>,
+    focus: RwSignal<&'static str>,
+    submits: RwSignal<u32>,
+) -> frust::TextInputView<PlaygroundState> {
+    text_input(
+        value.get(),
+        move |_state: &mut PlaygroundState, next: String| {
+            last_value.set(format!("{name}={next}"));
+            value.set(next);
+        },
+    )
+    .placeholder(format!("Field {name}"))
+    .keyboard_type(keyboard)
     .on_caret_change(move |_state: &mut PlaygroundState, _info| focus.set(name))
     .on_submit(move |_state: &mut PlaygroundState, _text: String| {
         submits.update(|count| *count += 1);
@@ -294,11 +333,19 @@ fn cells_crossed(from: GridPoint, to: GridPoint) -> Vec<usize> {
 pub fn page(state: &PlaygroundState) -> impl View<PlaygroundState> {
     let forms = &state.forms;
     let status = format!(
-        "focus (last caret report): {}   route depth: {}   Return presses: {}",
+        "focus (last caret report): {}   route depth: {}   Return presses: {}   Last value: {}",
         forms.focus.get(),
         forms.route.depth(),
         forms.submits.get(),
+        forms.last_value.get(),
     );
+    let (n, last_value, n8_decimal) = (forms.n, forms.last_value, forms.n8_decimal);
+    let n8_keyboard = if n8_decimal.get() {
+        KeyboardType::Decimal
+    } else {
+        KeyboardType::Text
+    };
+    let n8_state = if n8_decimal.get() { "Decimal" } else { "Text" };
     let (focus, submits) = (forms.focus, forms.submits);
     let push_nav = forms.nav.clone();
 
@@ -473,6 +520,92 @@ pub fn page(state: &PlaygroundState) -> impl View<PlaygroundState> {
         .child(caption(
             "C is obscured and reports itself as a password input to accessibility.",
         ))
+        .child(SizedBox(None, Some(8.0)))
+        .child(label("Numeric entry: keyboard types and alignment"))
+        .child(caption("N1: Decimal, end-aligned"))
+        .child(inset(
+            numeric_field(
+                "N1",
+                KeyboardType::Decimal,
+                n[0],
+                last_value,
+                focus,
+                submits,
+            )
+            .text_align(TextAlign::End),
+        ))
+        .child(caption("N2: Signed decimal, centred"))
+        .child(inset(
+            numeric_field(
+                "N2",
+                KeyboardType::SignedDecimal,
+                n[1],
+                last_value,
+                focus,
+                submits,
+            )
+            .text_align(TextAlign::Center),
+        ))
+        .child(caption("N3: Number"))
+        .child(inset(numeric_field(
+            "N3",
+            KeyboardType::Number,
+            n[2],
+            last_value,
+            focus,
+            submits,
+        )))
+        .child(caption("N4: Phone"))
+        .child(inset(numeric_field(
+            "N4",
+            KeyboardType::Phone,
+            n[3],
+            last_value,
+            focus,
+            submits,
+        )))
+        .child(caption("N5: Email"))
+        .child(inset(numeric_field(
+            "N5",
+            KeyboardType::Email,
+            n[4],
+            last_value,
+            focus,
+            submits,
+        )))
+        .child(caption("N6: URL"))
+        .child(inset(numeric_field(
+            "N6",
+            KeyboardType::Url,
+            n[5],
+            last_value,
+            focus,
+            submits,
+        )))
+        .child(caption("N7: PIN (obscured, Number)"))
+        .child(inset(
+            numeric_field("N7", KeyboardType::Number, n[6], last_value, focus, submits)
+                .obscured(true),
+        ))
+        .child(caption(&format!(
+            "N8: Switching (now {n8_state}); the button keeps focus, so the keyboard changes \
+             without closing"
+        )))
+        .child(inset(numeric_field(
+            "N8",
+            n8_keyboard,
+            n[7],
+            last_value,
+            focus,
+            submits,
+        )))
+        .child(inset(keep_focus(
+            button("Toggle N8 keyboard", move |_state: &mut PlaygroundState| {
+                n8_decimal.update(|decimal| *decimal = !*decimal);
+            })
+            .style(ButtonStyle::Secondary)
+            .small(),
+        )))
         .child(SizedBox(None, Some(8.0)))
         .child(inset(
             button(
@@ -803,6 +936,119 @@ mod tests {
         assert!(
             h.bounds("GestureDetectorWidget", 0).y0 < top_before,
             "the grid scrolled"
+        );
+    }
+
+    /// Records the window x of every glyph, with the window y of its run.
+    #[derive(Default)]
+    struct GlyphXs {
+        glyphs: Vec<(f64, f64)>,
+    }
+
+    impl PaintScene for GlyphXs {
+        fn fill_rect(&mut self, _: Point, _: Size, _: Color) {}
+        fn draw_text(&mut self, _: Point, _: &str) {}
+        fn draw_glyph_run(&mut self, run: frust_scene::GlyphRun) {
+            let shift = run.transform.translation();
+            for glyph in &run.glyphs {
+                self.glyphs
+                    .push((shift.x + f64::from(glyph.x), shift.y + f64::from(glyph.y)));
+            }
+        }
+    }
+
+    impl Harness {
+        /// The window x of every glyph painted inside `area`'s rows and columns.
+        fn glyph_xs_in(&mut self, area: Rect) -> Vec<f64> {
+            let mut rec = GlyphXs::default();
+            self.t_ms += 16;
+            self.root
+                .paint(&mut rec, FrameTime::from_nanos(self.t_ms * 1_000_000));
+            rec.glyphs
+                .into_iter()
+                .filter(|(x, y)| *x >= area.x0 && *x <= area.x1 && *y >= area.y0 && *y <= area.y1)
+                .map(|(x, _)| x)
+                .collect()
+        }
+
+        /// The keyboard type and content type the focused field publishes.
+        fn published(&self) -> (frust::KeyboardType, frust::authoring::ImeContentType) {
+            let ime = self.root.ime_state().expect("a focused field publishes");
+            (ime.keyboard_type, ime.content_type)
+        }
+    }
+
+    /// The window bounds of numeric field `N<n + 1>`: the three fields A to C come first.
+    fn numeric_bounds(h: &Harness, n: usize) -> Rect {
+        h.bounds("TextInputWidget", 3 + n)
+    }
+
+    #[test]
+    fn numeric_fields_publish_their_keyboard_types() {
+        let mut h = Harness::new();
+        let expected = [
+            frust::KeyboardType::Decimal,
+            frust::KeyboardType::SignedDecimal,
+            frust::KeyboardType::Number,
+            frust::KeyboardType::Phone,
+            frust::KeyboardType::Email,
+            frust::KeyboardType::Url,
+            frust::KeyboardType::Number,
+        ];
+        for (n, keyboard) in expected.into_iter().enumerate() {
+            h.tap(numeric_bounds(&h, n).center());
+            let (published, content) = h.published();
+            assert_eq!(published, keyboard, "N{} keyboard type", n + 1);
+            let want = if n == 6 {
+                frust::authoring::ImeContentType::Password
+            } else {
+                frust::authoring::ImeContentType::Normal
+            };
+            assert_eq!(content, want, "N{} content type", n + 1);
+        }
+    }
+
+    #[test]
+    fn the_switching_field_republishes_without_losing_focus() {
+        let mut h = Harness::new();
+        h.tap(numeric_bounds(&h, 7).center());
+        assert_eq!(h.published().0, frust::KeyboardType::Text);
+
+        let toggle = h.bounds("ButtonWidget", 1).center();
+        h.tap(toggle);
+        assert!(h.root.is_focus_active(), "the toggle keeps focus");
+        assert_eq!(h.published().0, frust::KeyboardType::Decimal);
+
+        h.tap(toggle);
+        assert!(h.root.is_focus_active());
+        assert_eq!(h.published().0, frust::KeyboardType::Text);
+    }
+
+    #[test]
+    fn the_end_aligned_field_paints_its_text_at_the_trailing_edge() {
+        let mut h = Harness::new();
+        let forms = h.state.forms.clone();
+        forms.n[0].set("12345".to_string());
+        forms.n[2].set("12345".to_string());
+        h.frames(3);
+
+        let end_field = numeric_bounds(&h, 0);
+        let start_field = numeric_bounds(&h, 2);
+        let end_xs = h.glyph_xs_in(end_field);
+        let start_xs = h.glyph_xs_in(start_field);
+        assert!(
+            !end_xs.is_empty() && !start_xs.is_empty(),
+            "both fields paint text"
+        );
+        let first_end = end_xs.iter().copied().fold(f64::MAX, f64::min);
+        let first_start = start_xs.iter().copied().fold(f64::MAX, f64::min);
+        assert!(
+            first_end > end_field.x0 + end_field.width() / 2.0,
+            "end-aligned text starts past the middle: {first_end} in {end_field:?}"
+        );
+        assert!(
+            first_start < start_field.x0 + 40.0,
+            "start-aligned text hugs the leading edge: {first_start} in {start_field:?}"
         );
     }
 }
