@@ -251,6 +251,9 @@ class FrustSurfaceView(
         /** A widget took the key: the platform must not act on it again. */
         private const val KEY_VERDICT_HANDLED = 2
 
+        /** Trace-only verdict: the key was typed without being offered to the framework. */
+        private const val KEY_VERDICT_NOT_OFFERED = -1
+
         /**
          * logcat tag of the hardware-key trace, off unless
          * `adb shell setprop log.tag.frust-keys DEBUG`. Names the stage and the
@@ -1668,6 +1671,7 @@ class FrustSurfaceView(
         val answer = when (verdict) {
             KEY_VERDICT_HANDLED -> "handled"
             KEY_VERDICT_DELIVERED -> "delivered"
+            KEY_VERDICT_NOT_OFFERED -> "not-offered"
             else -> "not-delivered"
         }
         Log.d(
@@ -2688,6 +2692,9 @@ class FrustSurfaceView(
          */
         private var lastPushed: ImeWireState? = null
 
+        /** Key codes whose IME down [commitImeKey] typed; their release is consumed. */
+        private val imeKeyDowns = HashSet<Int>()
+
         override fun getEditable(): Editable = editable
 
         /** Initialise the mirror from a Rust-published state (fresh connection). */
@@ -2789,12 +2796,62 @@ class FrustSurfaceView(
                 deleteAtSelection(event.keyCode == KeyEvent.KEYCODE_FORWARD_DEL)
                 return true
             }
+            if (commitImeKey(event)) {
+                return true
+            }
             // Other keys (hardware ENTER/etc.): let `super` dispatch, then sync.
             val handled = super.sendKeyEvent(event)
             if (event.action == KeyEvent.ACTION_DOWN) {
                 sync()
             }
             return handled
+        }
+
+        /**
+         * Type a printable key the IME sent as a key event (LatinIME's number
+         * pad sends digits this way) straight into this connection's mirror,
+         * and consume its release. Returns whether the event was taken.
+         *
+         * `super.sendKeyEvent` only posts the key to the view, so it would
+         * reach [onKeyDown] later, often while the IME's batch edit is still
+         * open: the text fallback's commit then waits in the mirror for the
+         * IME's `endBatchEdit`, and a poll in between sees the mirror ahead of
+         * the field, reseeds it (dropping the character) and restarts input.
+         * Committing here keeps the edit inside the IME's batch, synced at its
+         * end. The key never reaches the view, so it is inserted exactly once.
+         * Keys that do not come through the IME (a hardware keyboard, an
+         * injected key) still take [onKeyDown] and its text fallback.
+         *
+         * Taken: a down with no Ctrl, Alt or Meta whose character is printable
+         * and not a dead key, other than Enter (the editor action path), while
+         * this is the live connection. Like [commitHardwareText], it ends a
+         * composition the IME holds first.
+         */
+        private fun commitImeKey(event: KeyEvent): Boolean {
+            if (event.action == KeyEvent.ACTION_UP) {
+                return imeKeyDowns.remove(event.keyCode)
+            }
+            if (event.action != KeyEvent.ACTION_DOWN ||
+                handle == 0L ||
+                activeConnection !== this ||
+                event.keyCode == KeyEvent.KEYCODE_ENTER ||
+                event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER ||
+                event.isCtrlPressed ||
+                event.isAltPressed ||
+                event.isMetaPressed
+            ) {
+                return false
+            }
+            val unicodeChar = plainCodePoint(event.unicodeChar)
+            if (unicodeChar < 0x20 || unicodeChar == 0x7f) {
+                return false
+            }
+            imeKeyDowns.add(event.keyCode)
+            removeComposingSpans(editable)
+            super.commitText(String(Character.toChars(unicodeChar)), 1)
+            sync()
+            traceKey("ime", "ime-key-commit", event, KEY_VERDICT_NOT_OFFERED)
+            return true
         }
 
         /**

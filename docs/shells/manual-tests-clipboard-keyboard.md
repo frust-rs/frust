@@ -83,3 +83,24 @@ device:
   then return: nothing reads held.
 - **Platform keys:** volume, media and back (Android) keep their system behaviour; a hosted native
   text field (iOS) keeps its keys; with the keyboard detached, on-screen typing is unchanged.
+
+## Keyboard type and field alignment manual test (Android and iOS)
+
+A device gate for `text_input().keyboard_type(..)` and `.text_align(..)` on `examples/playground`'s
+Forms page, Numeric entry fields N1 to N8 (steps in its README; the status line reads "Return
+presses"). Dated results: [gate-records-text-and-modal.md](gate-records-text-and-modal.md). Legs,
+per device:
+
+- **Layouts:** each field raises its layout (decimal, signed decimal, number, phone, email, URL);
+  the obscured number field N7 types bullets and leaves no plaintext in the accessibility tree.
+  Stock Android keyboards show one number pad for several numeric types, and iOS has no signed pad,
+  so the two signed kinds show numbers and punctuation. Android: `adb shell dumpsys input_method`
+  or a UI dump names the `inputType` per field.
+- **Typing and the action key:** digits land once each (type 30 and count them; an injected
+  `adb shell input keyevent` digit lands once); the action key counts one Return press. iOS: the
+  pads without a Return key (number, decimal, phone) show a Done bar whose button runs the same
+  path and counts a press.
+- **Switching:** moving between fields swaps the layout; the N8 toggle changes the layout with
+  focus, caret and text kept.
+- **Alignment:** N1 hugs the trailing edge and N2 centres, the caret following; text longer than
+  the field scrolls to the caret as in a start-aligned field. Back dismisses the keyboard.
