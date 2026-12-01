@@ -1029,6 +1029,58 @@ fn single_line_text_input_typing_stays_in_sync() {
     });
 }
 
+#[test]
+fn single_line_end_aligned_text_input_typing_stays_in_sync() {
+    #[derive(Default)]
+    struct App {
+        value: String,
+    }
+    let make = |mode| {
+        Harness::new(mode, App::default(), |state: &mut App| {
+            any(Column((
+                SizedBox::<App>(Some(160.0), None).child(
+                    text_input(state.value.clone(), |state: &mut App, value| {
+                        state.value = value
+                    })
+                    .text_align(frust_text::TextAlign::End),
+                ),
+                checkbox(
+                    state.value.len().is_multiple_of(2),
+                    "even",
+                    |_: &mut App, _| {},
+                ),
+            )))
+        })
+    };
+    let key = |key: Key| {
+        InputEvent::Key(KeyEvent {
+            key,
+            modifiers: Modifiers::default(),
+            repeat: false,
+        })
+    };
+    check("single-line end-aligned text_input", make, |h| {
+        h.step("focus");
+        let at = h.center_of("TextInputWidget");
+        h.tap(at);
+        h.step("type from empty through the overflow point");
+        for c in "the quick brown fox jumps over the lazy dog".chars() {
+            h.event(key(Key::Character(c.to_string())));
+            h.frame();
+        }
+        h.step("caret home + backspace");
+        h.event(key(Key::Named(NamedKey::Home)));
+        h.frames(3);
+        for _ in 0..5 {
+            h.event(key(Key::Named(NamedKey::ArrowRight)));
+            h.frame();
+        }
+        h.event(key(Key::Named(NamedKey::Backspace)));
+        h.frames(10);
+        assert_eq!(h.state.value, "the uick brown fox jumps over the lazy dog");
+    });
+}
+
 // ---------------------------------------------------------------------------
 // The skip actually skips: a hidden IndexedStack tab is not laid out while
 // another tab changes. The stack still lays out every child every pass (one

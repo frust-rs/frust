@@ -73,3 +73,21 @@ phones.
   so focus returns to the last stop that held it, the Composer: after Discard, and after Escape
   following a click inside the panel, a typed letter lands in the Composer, reached by pointer or by
   Tab; with step 6's toggle off nothing holds focus. Windows was not re-walked.
+
+## Keyboard type and field alignment manual test (Android + iOS)
+
+Run 2026-12-01 on `examples/playground`'s Forms page, Numeric entry fields N1 to N8 (README steps;
+procedure: [manual-tests-clipboard-keyboard.md](manual-tests-clipboard-keyboard.md)).
+
+- **Android: PASS.** Pixel 4a, Android 16, AOSP LatinIME (the test phones have no Gboard), debug
+  builds of `9d10a9a4b` and `5587960d4`, scripted over `adb`. Input types: A `0x1`, C `0x80081`,
+  N1 `0x2002`, N2 `0x3002`, N3 `0x2`, N4 `0x3`, N5 `0x21`, N6 `0x11`, N7 `0x12`. Typing, the action
+  key, swapping keypads between fields, the type-switching N8 (focus and text kept), secure entry
+  (bullets, no plaintext in the tree), Back, and end and centre alignment with overflow scrolling
+  all behave. The first walk lost 3 to 7 of 30 number-pad digits: this keyboard sends them as key
+  events and the commit raced a reseed of the connection's mirror. After the fix four runs of 30
+  kept 30, and 30 injected key events were not doubled. LatinIME shows one number pad for N1 to N3.
+  NOT RUN: Gboard, a composing-script keyboard, the web leg. Seen and filed: no underline is drawn
+  under a composing word.
+- **iPhone: OWED.** Only the Xcode device-target build ran (2026-12-01); the UIKeyboardType
+  mapping, the responder cycle and the Done bar have not been walked on a phone.

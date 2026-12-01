@@ -284,6 +284,13 @@ pub use frust_core::event::{FileDropEvent, FileDropPhase};
 /// widget author.
 pub use frust_core::event::{PointerId, PointerSource, ScaleEvent, ScalePhase};
 
+/// The soft-keyboard layout a text field asks for.
+pub use frust_core::KeyboardType;
+
+/// How a text field aligns its text inside the field, for
+/// `text_input(..).text_align(..)`.
+pub use frust_text::TextAlign;
+
 /// The keyboard vocabulary app code names: a [`Chord`] bound with [`shortcuts`]
 /// in a [`ShortcutScope`], the [`ShortcutHint`] a palette lists
 /// ([`shortcut_hints`], labels rendered with [`Chord::display`]), the
@@ -1062,7 +1069,7 @@ pub mod authoring {
     /// `frust_text::editor`'s distinct, byte-indexed type. `ImeContentType` is
     /// the input-purpose hint an editable widget publishes on its `ImeState` so
     /// a shell can lock a secret field's keyboard down.
-    pub use frust_core::{EditingState, ImeContentType, ImeEvent, ImeState};
+    pub use frust_core::{EditingState, ImeContentType, ImeEvent, ImeState, KeyboardType};
 
     /// The inset vocabulary [`LayoutCtx::window_insets`]/[`PaintCtx::window_insets`]
     /// return — lifted because a widget that lays itself out around the status

@@ -153,8 +153,8 @@ use frust::authoring::Role;
 use frust::authoring::text::{FontWeight, LineHeight};
 use frust::authoring::{
     AnyView, AppearFocus, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EditingState, EventCtx,
-    EventResult, FocusScopeKey, ImeState, InputEvent, Key, LayoutCtx, NamedKey, PaintCtx,
-    PaintScene, PointerPhase, SemanticsCtx, View, ViewSeq, Widget, any,
+    EventResult, FocusScopeKey, ImeState, InputEvent, Key, KeyboardType, LayoutCtx, NamedKey,
+    PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View, ViewSeq, Widget, any,
 };
 use frust::{Curve, FrameTime};
 use kurbo::{Affine, Point, Rect, RoundedRect, Shape, Size};
@@ -262,6 +262,7 @@ fn cleared_ime_state() -> ImeState {
         caret: None,
         content_type: Default::default(),
         suppress_soft_keyboard: false,
+        keyboard_type: KeyboardType::Text,
     }
 }
 
@@ -3020,6 +3021,7 @@ mod tests {
                     caret: Some(Rect::new(0.0, 0.0, 1.0, 12.0)),
                     content_type: Default::default(),
                     suppress_soft_keyboard: false,
+                    keyboard_type: KeyboardType::Text,
                 });
             }
             EventResult::Handled

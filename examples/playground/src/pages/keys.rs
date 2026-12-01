@@ -146,8 +146,8 @@ use frust::authoring::text::{
 };
 use frust::authoring::{
     BoxConstraints, BuildCtx, ChangeFlags, EditCommand, EditingState, EventCtx, EventResult,
-    ImeContentType, ImeEvent, ImeState, InputEvent, Key, LayoutCtx, Modifiers, NamedKey, PaintCtx,
-    PaintScene, Point, PointerPhase, Rect, Size, View, Widget,
+    ImeContentType, ImeEvent, ImeState, InputEvent, Key, KeyboardType, LayoutCtx, Modifiers,
+    NamedKey, PaintCtx, PaintScene, Point, PointerPhase, Rect, Size, View, Widget,
 };
 use frust::{
     Axis, Color, Component, EdgeInsets, FlexChild, FlexView, Get, Padding, RwSignal, Set, SizedBox,
@@ -645,6 +645,7 @@ pub fn sentinel_ime_state(active: bool, caret: Option<Rect>) -> ImeState {
         caret,
         content_type: ImeContentType::NoSuggestions,
         suppress_soft_keyboard: false,
+        keyboard_type: KeyboardType::Text,
     }
 }
 

@@ -70,7 +70,7 @@ use std::sync::{Arc, Mutex, Once};
 
 use anyhow::{Context, Result, bail};
 
-use frust_core::event::{EditCommand, EditingState, ImeContentType, ImeState};
+use frust_core::event::{EditCommand, EditingState, ImeContentType, ImeState, KeyboardType};
 use frust_core::selection_toolbar::{SelectionToolbarPolicy, lock_selection_toolbar_policy};
 use frust_reactive::thread_policy::{ThreadClass, ThreadClassOutcome, set_current_thread_class};
 use frust_reactive::{
@@ -2082,6 +2082,24 @@ fn content_type_wire(content_type: ImeContentType) -> &'static str {
     }
 }
 
+/// Map [`KeyboardType`] onto the stable wire string
+/// [`crate::ffi_support::ime_state_json`] embeds as `"keyboardType"`. The eight
+/// strings are the ones the Android bridge emits; an unrecognized future
+/// variant reads as `"text"`.
+fn keyboard_type_wire(keyboard_type: KeyboardType) -> &'static str {
+    match keyboard_type {
+        KeyboardType::Text => "text",
+        KeyboardType::Number => "number",
+        KeyboardType::SignedNumber => "signedNumber",
+        KeyboardType::Decimal => "decimal",
+        KeyboardType::SignedDecimal => "signedDecimal",
+        KeyboardType::Phone => "phone",
+        KeyboardType::Email => "email",
+        KeyboardType::Url => "url",
+        _ => "text",
+    }
+}
+
 /// Convert the focused widget's published [`ImeState`] (or its absence) into the
 /// bridge JSON, mapping the logical-pixel caret rect into the flat
 /// caretX/Y/W/H the Swift side expects and [`ImeContentType`] into the
@@ -2109,6 +2127,7 @@ fn ime_state_to_json(state: Option<ImeState>) -> String {
                 caret,
                 content_type_wire(s.content_type),
                 s.suppress_soft_keyboard,
+                keyboard_type_wire(s.keyboard_type),
             )
         }
         // No focused field / no published surface: the inactive sentinel.
@@ -2122,6 +2141,7 @@ fn ime_state_to_json(state: Option<ImeState>) -> String {
             None,
             content_type_wire(ImeContentType::Normal),
             false,
+            keyboard_type_wire(KeyboardType::Text),
         ),
     }
 }
@@ -3366,6 +3386,7 @@ mod ime_content_type_wire {
             caret: None,
             content_type: ImeContentType::Password,
             suppress_soft_keyboard: false,
+            keyboard_type: frust_core::event::KeyboardType::Text,
         };
         let json = ime_state_to_json(Some(state));
         assert!(json.contains(r#""contentType":"password""#));
@@ -3390,6 +3411,7 @@ mod ime_content_type_wire {
             caret: None,
             content_type: ImeContentType::NoSuggestions,
             suppress_soft_keyboard: false,
+            keyboard_type: frust_core::event::KeyboardType::Text,
         };
         let json = ime_state_to_json(Some(state));
         assert!(json.contains(r#""contentType":"noSuggestions""#));
@@ -3412,12 +3434,73 @@ mod ime_content_type_wire {
             caret: None,
             content_type: ImeContentType::Normal,
             suppress_soft_keyboard: true,
+            keyboard_type: frust_core::event::KeyboardType::Text,
         };
         let json = ime_state_to_json(Some(state));
         assert!(json.contains(r#""suppressSoftKeyboard":true"#));
         // The hint is orthogonal to the classification: a suppressed field is
         // still whatever content type it published.
         assert!(json.contains(r#""contentType":"normal""#));
+    }
+
+    fn state_with(
+        content_type: ImeContentType,
+        keyboard_type: frust_core::event::KeyboardType,
+    ) -> ImeState {
+        ImeState {
+            active: true,
+            editing: EditingState {
+                text: String::new(),
+                selection_base: 0,
+                selection_extent: 0,
+                composing_base: -1,
+                composing_extent: -1,
+            },
+            caret: None,
+            content_type,
+            suppress_soft_keyboard: false,
+            keyboard_type,
+        }
+    }
+
+    #[test]
+    fn every_keyboard_type_has_a_stable_wire_string() {
+        let all = [
+            (frust_core::event::KeyboardType::Text, "text"),
+            (frust_core::event::KeyboardType::Number, "number"),
+            (
+                frust_core::event::KeyboardType::SignedNumber,
+                "signedNumber",
+            ),
+            (frust_core::event::KeyboardType::Decimal, "decimal"),
+            (
+                frust_core::event::KeyboardType::SignedDecimal,
+                "signedDecimal",
+            ),
+            (frust_core::event::KeyboardType::Phone, "phone"),
+            (frust_core::event::KeyboardType::Email, "email"),
+            (frust_core::event::KeyboardType::Url, "url"),
+        ];
+        for (kind, wire) in all {
+            assert_eq!(super::keyboard_type_wire(kind), wire);
+            let json = ime_state_to_json(Some(state_with(ImeContentType::Normal, kind)));
+            assert!(json.contains(&format!(r#""keyboardType":"{wire}""#)));
+        }
+    }
+
+    #[test]
+    fn absent_state_reports_the_text_keyboard() {
+        assert!(ime_state_to_json(None).contains(r#""keyboardType":"text""#));
+    }
+
+    #[test]
+    fn a_numeric_password_keeps_both_hints() {
+        let json = ime_state_to_json(Some(state_with(
+            ImeContentType::Password,
+            frust_core::event::KeyboardType::Number,
+        )));
+        assert!(json.contains(r#""contentType":"password""#));
+        assert!(json.contains(r#""keyboardType":"number""#));
     }
 
     #[test]
@@ -3441,6 +3524,7 @@ mod ime_content_type_wire {
             caret: None,
             content_type: ImeContentType::Terminal,
             suppress_soft_keyboard: false,
+            keyboard_type: frust_core::event::KeyboardType::Text,
         };
         let json = ime_state_to_json(Some(state));
         assert!(json.contains(r#""contentType":"terminal""#));

@@ -263,7 +263,7 @@
 //! * **Multiple simultaneous editable fields.** One session at a time, matching
 //!   what [`ImeState`] itself publishes.
 
-use frust_core::event::{EditCommand, ImeContentType, ImeState};
+use frust_core::event::{EditCommand, ImeContentType, ImeState, KeyboardType};
 use frust_text::utf16_to_byte;
 use kurbo::Rect;
 
@@ -736,10 +736,10 @@ pub fn displaced_composition_signal(
 /// field's published surface rather than the whole [`ImeState`] — its editing
 /// text, selection and caret have nothing to say about the element's
 /// attributes. [`ImeState::suppress_soft_keyboard`] is the same shape of fact
-/// as `content_type`, so it joins it as a second plain parameter instead of
-/// widening the signature to the struct; the one call site
-/// (`ImeOverlay::build`) already destructures both off the same `Option<&
-/// ImeState>` before calling in.
+/// as `content_type`, so it joins it as a plain parameter, and the keyboard
+/// layout joins them, instead of widening the signature to the struct; the one
+/// call site (`ImeOverlay::build`) already destructures all three off the same
+/// `Option<&ImeState>` before calling in.
 ///
 /// # What each attribute is for
 ///
@@ -757,17 +757,30 @@ pub fn displaced_composition_signal(
 /// `tabindex="-1"` keeps the overlay out of the page's own tab order; it is
 /// focused programmatically or not at all.
 ///
-/// `inputmode="none"` is applied last, and instead of any other `inputmode`,
-/// when `suppress_soft_keyboard` is set: it is the platform contract for "this
-/// element is focusable and receives events but must not summon the virtual
-/// keyboard", which is exactly what a focused read-only field needs — the
-/// element still carries every listener below, so the DOM `copy`/`cut` route
-/// still serves it, but a mobile browser raises no keyboard for it. It must
-/// win over `content_type`'s own `inputmode="text"` rather than merge with it,
-/// since an element may carry only one `inputmode` value.
+/// The `inputmode` is decided in this order, and exactly one value is ever
+/// emitted:
+///
+/// 1. `suppress_soft_keyboard` gives `inputmode="none"`. It is the platform
+///    contract for "this element is focusable and receives events but must not
+///    summon the virtual keyboard", which is exactly what a focused read-only
+///    field needs — the element still carries every listener below, so the DOM
+///    `copy`/`cut` route still serves it, but a mobile browser raises no
+///    keyboard for it. It wins over every keyboard type and over
+///    `content_type`'s own `inputmode="text"`, since an element may carry only
+///    one `inputmode` value.
+/// 2. Otherwise a non-text `keyboard_type` names its layout — see
+///    [`keyboard_inputmode`]. A signed numeric layout is `inputmode="text"`
+///    because iOS Safari's numeric and decimal pads have no minus key.
+/// 3. Otherwise (plain text, or a variant this crate does not yet know) the
+///    content type decides: `inputmode="text"` when it suppresses suggestions,
+///    no attribute when it does not.
+///
+/// A numeric secret is still `type="password"`: the element type carries the
+/// secure-entry classification, and `inputmode` only chooses the layout.
 pub fn overlay_attributes(
     content_type: ImeContentType,
     suppress_soft_keyboard: bool,
+    keyboard_type: KeyboardType,
 ) -> Vec<(&'static str, &'static str)> {
     let secret = content_type.is_secret();
     let mut attributes = vec![
@@ -781,10 +794,33 @@ pub fn overlay_attributes(
     ];
     if suppress_soft_keyboard {
         attributes.push(("inputmode", "none"));
+    } else if let Some(mode) = keyboard_inputmode(keyboard_type) {
+        attributes.push(("inputmode", mode));
     } else if content_type.suppresses_suggestions() {
         attributes.push(("inputmode", "text"));
     }
     attributes
+}
+
+/// The `inputmode` value for a keyboard layout, or `None` when the layout is
+/// plain text and the content type decides.
+///
+/// Only `inputmode` is used, never `type`: `type="number"`, `"email"`, `"tel"`
+/// and `"url"` reject `setSelectionRange`, which the text mirror depends on.
+/// The `_` arm covers variants added to the non-exhaustive [`KeyboardType`]
+/// later; it falls back to the content type's rule rather than guessing a
+/// layout.
+fn keyboard_inputmode(keyboard_type: KeyboardType) -> Option<&'static str> {
+    match keyboard_type {
+        KeyboardType::Number => Some("numeric"),
+        KeyboardType::Decimal => Some("decimal"),
+        KeyboardType::Phone => Some("tel"),
+        KeyboardType::Email => Some("email"),
+        KeyboardType::Url => Some("url"),
+        KeyboardType::SignedNumber | KeyboardType::SignedDecimal => Some("text"),
+        KeyboardType::Text => None,
+        _ => None,
+    }
 }
 
 /// The two published hints that together decide whether a live overlay
@@ -804,17 +840,20 @@ pub struct OverlayHint {
     /// Whether the field wants the platform input surface without an
     /// on-screen keyboard — see [`ImeState::suppress_soft_keyboard`].
     pub suppress_soft_keyboard: bool,
+    /// The soft-keyboard layout the field asks for — see [`KeyboardType`].
+    pub keyboard_type: KeyboardType,
 }
 
-/// The hint pair a published surface asks for, defaulting to
-/// [`ImeContentType::Normal`] with no suppression when there is no surface to
-/// read one from — the paired form of [`published_content_type`], for the
-/// call sites that need both dimensions of the same hint rather than the
-/// content type alone.
+/// The hint triple a published surface asks for, defaulting to
+/// [`ImeContentType::Normal`], no suppression and [`KeyboardType::Text`] when
+/// there is no surface to read them from — the grouped form of
+/// [`published_content_type`], for the call sites that need every dimension of
+/// the same hint rather than the content type alone.
 pub fn published_overlay_hint(ime: Option<&ImeState>) -> OverlayHint {
     OverlayHint {
         content_type: published_content_type(ime),
         suppress_soft_keyboard: ime.is_some_and(|state| state.suppress_soft_keyboard),
+        keyboard_type: ime.map(|state| state.keyboard_type).unwrap_or_default(),
     }
 }
 
@@ -1547,8 +1586,11 @@ mod browser {
             };
 
             let hint = published_overlay_hint(ime);
-            for (name, value) in overlay_attributes(hint.content_type, hint.suppress_soft_keyboard)
-            {
+            for (name, value) in overlay_attributes(
+                hint.content_type,
+                hint.suppress_soft_keyboard,
+                hint.keyboard_type,
+            ) {
                 let _ = element.set_attribute(name, value);
             }
             let style = element.style();
@@ -2091,7 +2133,7 @@ mod tests {
         overlay_box_moved, overlay_needs_rebuild, published_content_type, published_overlay_hint,
         session_is_active, stale_overlay_action, teardown_signal, withheld_from_key_path,
     };
-    use frust_core::event::{EditCommand, EditingState, ImeContentType, ImeState};
+    use frust_core::event::{EditCommand, EditingState, ImeContentType, ImeState, KeyboardType};
     use kurbo::Rect;
 
     fn active_surface(caret: Option<Rect>) -> ImeState {
@@ -2130,16 +2172,39 @@ mod tests {
         suppress_soft_keyboard: bool,
         name: &str,
     ) -> Option<&'static str> {
-        overlay_attributes(content_type, suppress_soft_keyboard)
+        attribute_for(
+            content_type,
+            suppress_soft_keyboard,
+            KeyboardType::Text,
+            name,
+        )
+    }
+
+    fn attribute_for(
+        content_type: ImeContentType,
+        suppress_soft_keyboard: bool,
+        keyboard_type: KeyboardType,
+        name: &str,
+    ) -> Option<&'static str> {
+        overlay_attributes(content_type, suppress_soft_keyboard, keyboard_type)
             .into_iter()
             .find(|(key, _)| *key == name)
             .map(|(_, value)| value)
     }
 
     fn hint(content_type: ImeContentType, suppress_soft_keyboard: bool) -> OverlayHint {
+        typed_hint(content_type, suppress_soft_keyboard, KeyboardType::Text)
+    }
+
+    fn typed_hint(
+        content_type: ImeContentType,
+        suppress_soft_keyboard: bool,
+        keyboard_type: KeyboardType,
+    ) -> OverlayHint {
         OverlayHint {
             content_type,
             suppress_soft_keyboard,
+            keyboard_type,
         }
     }
 
@@ -2400,7 +2465,7 @@ mod tests {
             ImeContentType::NoSuggestions,
             ImeContentType::Terminal,
         ] {
-            let attributes = overlay_attributes(hint, true);
+            let attributes = overlay_attributes(hint, true, KeyboardType::Text);
             let inputmodes: Vec<_> = attributes
                 .iter()
                 .filter(|(key, _)| *key == "inputmode")
@@ -2412,6 +2477,142 @@ mod tests {
                  must be `none`, for {hint:?}"
             );
         }
+    }
+
+    #[test]
+    fn each_keyboard_type_maps_to_its_inputmode() {
+        let mapped = [
+            (KeyboardType::Text, None),
+            (KeyboardType::Number, Some("numeric")),
+            (KeyboardType::SignedNumber, Some("text")),
+            (KeyboardType::Decimal, Some("decimal")),
+            (KeyboardType::SignedDecimal, Some("text")),
+            (KeyboardType::Phone, Some("tel")),
+            (KeyboardType::Email, Some("email")),
+            (KeyboardType::Url, Some("url")),
+        ];
+        for (keyboard, expected) in mapped {
+            assert_eq!(
+                attribute_for(ImeContentType::Normal, false, keyboard, "inputmode"),
+                expected,
+                "{keyboard:?} on an ordinary field"
+            );
+        }
+        // The content type's own `inputmode="text"` still applies to the plain
+        // text layout, and a typed layout is never downgraded to it.
+        assert_eq!(
+            attribute_for(
+                ImeContentType::Password,
+                false,
+                KeyboardType::Text,
+                "inputmode"
+            ),
+            Some("text")
+        );
+        assert_eq!(
+            attribute_for(
+                ImeContentType::Password,
+                false,
+                KeyboardType::Number,
+                "inputmode"
+            ),
+            Some("numeric")
+        );
+    }
+
+    #[test]
+    fn a_numeric_secret_field_is_a_password_element_with_a_numeric_inputmode() {
+        assert_eq!(
+            attribute_for(
+                ImeContentType::Password,
+                false,
+                KeyboardType::Number,
+                "type"
+            ),
+            Some("password"),
+            "a numeric secret keeps the secure-entry element type"
+        );
+        assert_eq!(
+            attribute_for(
+                ImeContentType::Password,
+                false,
+                KeyboardType::Number,
+                "autocomplete"
+            ),
+            Some("new-password")
+        );
+        assert_eq!(
+            attribute_for(
+                ImeContentType::Password,
+                false,
+                KeyboardType::Number,
+                "inputmode"
+            ),
+            Some("numeric")
+        );
+    }
+
+    #[test]
+    fn a_suppressed_keyboard_wins_inputmode_over_every_keyboard_type() {
+        for keyboard in [
+            KeyboardType::Text,
+            KeyboardType::Number,
+            KeyboardType::SignedNumber,
+            KeyboardType::Decimal,
+            KeyboardType::SignedDecimal,
+            KeyboardType::Phone,
+            KeyboardType::Email,
+            KeyboardType::Url,
+        ] {
+            for content in [ImeContentType::Normal, ImeContentType::Password] {
+                let inputmodes: Vec<_> = overlay_attributes(content, true, keyboard)
+                    .into_iter()
+                    .filter(|(key, _)| *key == "inputmode")
+                    .collect();
+                assert_eq!(
+                    inputmodes,
+                    vec![("inputmode", "none")],
+                    "a suppressed field carries exactly one `inputmode`, `none`, \
+                     for {content:?} with {keyboard:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_keyboard_type_change_rebuilds_the_overlay() {
+        let text = typed_hint(ImeContentType::Normal, false, KeyboardType::Text);
+        let number = typed_hint(ImeContentType::Normal, false, KeyboardType::Number);
+        assert!(
+            overlay_needs_rebuild(Some(text), number),
+            "the browser picks the layout from the element it has, so a new \
+             keyboard type needs a fresh element"
+        );
+        assert!(!overlay_needs_rebuild(Some(number), number));
+    }
+
+    #[test]
+    fn signed_numeric_fields_keep_the_full_keyboard() {
+        // iOS Safari's numeric and decimal pads have no minus key, so a signed
+        // field must get the plain text keyboard, which does.
+        assert_eq!(
+            attribute_for(
+                ImeContentType::Normal,
+                false,
+                KeyboardType::SignedNumber,
+                "inputmode"
+            ),
+            Some("text")
+        );
+        assert_eq!(
+            attribute_for(
+                ImeContentType::Normal,
+                false,
+                KeyboardType::SignedDecimal,
+                "inputmode"
+            ),
+            Some("text")
+        );
     }
 
     #[test]
@@ -2559,6 +2760,18 @@ mod tests {
         assert_eq!(
             published_overlay_hint(Some(&read_only_secret)),
             hint(ImeContentType::Password, true)
+        );
+        let numeric = ImeState {
+            keyboard_type: KeyboardType::Number,
+            ..active_surface(None)
+        };
+        assert_eq!(
+            published_overlay_hint(Some(&numeric)),
+            typed_hint(ImeContentType::Normal, false, KeyboardType::Number)
+        );
+        assert_eq!(
+            published_overlay_hint(None).keyboard_type,
+            KeyboardType::Text
         );
     }
 

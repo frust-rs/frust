@@ -19,17 +19,17 @@ scale.
 ## Text Widget Alignment
 
 `TextInput` honours `TextStyle::align` within the wrap width on a multi-line field; a single-line
-field has no wrap width and draws as Start. `TextView` honors `align`, `.max_lines` and
-`.overflow(TextOverflow)`, `.overflow_wrap(OverflowWrap)`, `.locale(..)` (tags the paragraph without
-marking color/family explicit), `.font_feature(s)`/`.tabular_figures()` and
-`.underline()`/`.line_through()`/`.decoration(..)` (painted as rectangle fills). `rich_text(spans)`
-(`RichTextView`; `align`, `.overflow_wrap`, `.max_lines`, `.overflow`) lays out `span(text)` pieces
-(`SpanView`: size, color, weight, family, italic, letter_spacing, locale, font features,
-decorations, `themed_family`/`themed_mono_family`/`themed_role`) as one paragraph (empty spans
-dropped, equal-style neighbours merged, spans past 65,535 folded into the last group); each span
-resolves like `TextView` (themed colour unless explicit, themed family roles, the OS text scale only
-without `.size()`), paints underline rects, glyph runs, then line-through rects, and the whole thing
-is one `Role::Label` node (plus a `Role::Link` child per link, see *Rich Text*). Any cached
+field aligns by the free-space offset described in [text-input.md](text-input.md). `TextView` honors
+`align`, `.max_lines` and `.overflow(TextOverflow)`, `.overflow_wrap(OverflowWrap)`, `.locale(..)`
+(tags the paragraph without marking color/family explicit), `.font_feature(s)`/`.tabular_figures()`
+and `.underline()`/`.line_through()`/`.decoration(..)` (painted as rectangle fills).
+`rich_text(spans)` (`RichTextView`; `align`, `.overflow_wrap`, `.max_lines`, `.overflow`) lays out
+`span(text)` pieces (`SpanView`: size, color, weight, family, italic, letter_spacing, locale, font
+features, decorations, `themed_family`/`themed_mono_family`/`themed_role`) as one paragraph (empty
+spans dropped, equal-style neighbours merged, spans past 65,535 folded into the last group); each
+span resolves like `TextView` (themed colour unless explicit, themed family roles, the OS text scale
+only without `.size()`), paints underline rects, glyph runs, then line-through rects, and the whole
+thing is one `Role::Label` node (plus a `Role::Link` child per link, see *Rich Text*). Any cached
 `TextLayout` (`Text`, `TextInput`, and the plugin widgets' private ones) stores a `LocaleStamp`
 (`frust::authoring::text`) read before shaping and is reused only while `is_current`, so a locale
 switch re-faces untagged text; plugin caches exempt a style with an explicit locale, but `Text` and

@@ -253,6 +253,37 @@ final class FrustView: UIView {
         return suppressSoftKeyboard ? suppressedInputView : nil
     }
 
+    /// Whether the keyboard in use has no return key (the number, decimal and
+    /// phone pads), so a bar with a Done button must stand in for it. Assigned
+    /// by `FrustViewController.applyImeKeyboardType` before the responder
+    /// transition, because UIKit reads `inputAccessoryView` when the keyboard
+    /// is stood up.
+    var showsDoneAccessory = false
+
+    /// The Done bar, built once and reused: flexible space then a system Done
+    /// item, which runs the same path as a lone Return.
+    private lazy var doneAccessory: UIToolbar = {
+        let bar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
+        bar.items = [
+            UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
+            UIBarButtonItem(
+                barButtonSystemItem: .done, target: self,
+                action: #selector(doneAccessoryTapped)),
+        ]
+        bar.sizeToFit()
+        return bar
+    }()
+
+    /// The Done bar while `showsDoneAccessory` holds and the keyboard is not
+    /// suppressed, else `nil` (no bar).
+    override var inputAccessoryView: UIView? {
+        return (showsDoneAccessory && !suppressSoftKeyboard) ? doneAccessory : nil
+    }
+
+    @objc private func doneAccessoryTapped() {
+        performReturnAction()
+    }
+
     /// A custom editor view must opt in to becoming first responder for the
     /// keyboard to appear.
     override var canBecomeFirstResponder: Bool { true }
