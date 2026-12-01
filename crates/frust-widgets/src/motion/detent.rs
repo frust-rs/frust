@@ -335,7 +335,6 @@ impl Detents {
 
     /// The unresisted drag origin that [`drag_to_with`](Self::drag_to_with)
     /// shows as `shown` after no travel: the inverse of its resistance.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn drag_origin_for(&self, shown: f64, extent: f64, rules: DetentRules) -> f64 {
         let (lo, hi) = self.bounds(extent, rules.floor);
         if rules.overdrag == Overdrag::RubberBand {
@@ -438,14 +437,24 @@ impl Detents {
 }
 
 /// A headless detent driver: a drag scrubs progress; a release resolves
-/// through [`Detents`] and springs to the target from the release velocity
-/// (unclamped, so an under-damped [`SpringDesc`] overshoots before landing).
+/// through [`Detents`] under the controller's [`DetentRules`] and springs to
+/// the target from the release velocity (unclamped, so an under-damped
+/// [`SpringDesc`] overshoots before landing).
+///
+/// The default rules reproduce the plain [`Detents`] math. Under
+/// [`Overdrag::RubberBand`] a drag past a bound is resisted, so progress may
+/// read above `1.0`, and a release from there springs back with its outward
+/// velocity resisted too. Under [`Floor::LowestDetent`], once the extent is
+/// positive, the controller never dismisses and never rests below the lowest
+/// detent: a settle that would swing under it is held there, since any spring
+/// released away from its target overshoots, even a critically damped one.
 ///
 /// A grab mid-settle leaves no dead zone for any spring:
-/// [`begin_drag`](Self::begin_drag) clamps an overshoot into `0.0..=` the
-/// furthest target and places the controller there in the same step, so a grab
-/// during an overshoot snaps by the overshoot at grab time and the drag that
-/// follows moves from there.
+/// [`begin_drag`](Self::begin_drag) places the controller at what
+/// [`progress`](Self::progress) shows, clamped into the drag bounds under
+/// [`Overdrag::Clamp`], so a grab during an overshoot snaps by the overshoot at
+/// grab time and the drag that follows moves from there. Under
+/// [`Overdrag::RubberBand`] the grab keeps the overshoot and resists from it.
 ///
 /// [`release`](Self::release) takes px/s along the axis (positive toward
 /// growing coordinates) on the raw input clock (`PaintCtx::input_time`) and
@@ -461,19 +470,41 @@ pub struct DetentController {
     detents: Detents,
     extent: f64,
     anim: AnimationController,
-    drag_from: f64,
+    drag: Option<Drag>,
+    settle: Option<Settle>,
+    rules: DetentRules,
     fling_velocity: f64,
 }
 
+/// An open drag: travel is measured from `base_px` into the gesture, where
+/// the unresisted progress was `origin`; `last_px` is the latest finite travel.
+#[derive(Clone, Copy, Debug)]
+struct Drag {
+    origin: f64,
+    base_px: f64,
+    last_px: f64,
+}
+
+/// A running release spring toward `target`: progress reads no lower than
+/// `min`, which rises to `floor` once the spring reaches it.
+#[derive(Clone, Copy, Debug)]
+struct Settle {
+    target: f64,
+    floor: f64,
+    min: f64,
+}
+
 impl DetentController {
-    /// A controller resting closed, at `0.0`, over a panel `extent` px thick.
+    /// A controller resting closed, at `0.0`, over a panel `extent` px thick,
+    /// under the default [`DetentRules`].
     pub fn new(detents: Detents, extent: f64) -> Self {
         DetentController {
             detents,
             extent,
-            // Zero duration: `animate_to` is then an instant placement.
             anim: AnimationController::new(Duration::ZERO),
-            drag_from: 0.0,
+            drag: None,
+            settle: None,
+            rules: DetentRules::default(),
             fling_velocity: DEFAULT_FLING_VELOCITY,
         }
     }
@@ -493,6 +524,34 @@ impl DetentController {
         self.fling_velocity
     }
 
+    /// Use `rules` for drag, release and settle ([`set_rules`](Self::set_rules)).
+    pub fn with_rules(mut self, rules: DetentRules) -> Self {
+        self.set_rules(rules);
+        self
+    }
+
+    /// Use `rules` from now on. Mid-drag the drag continues from the shown
+    /// progress, so nothing moves until the next [`drag_by`](Self::drag_by).
+    /// At rest with a positive extent, [`Floor::LowestDetent`] raises a
+    /// progress below the lowest detent to it. A running settle keeps the
+    /// floor it was released under.
+    pub fn set_rules(&mut self, rules: DetentRules) {
+        self.rules = rules;
+        if self.drag.is_some() {
+            self.reanchor(self.progress());
+        } else if !self.is_settling()
+            && let Some(lo) = self.floor()
+            && self.anim.value() < lo
+        {
+            self.anim.set_value(lo);
+        }
+    }
+
+    /// The rules drag, release and settle run under.
+    pub fn rules(&self) -> DetentRules {
+        self.rules
+    }
+
     /// The detents this controller resolves against.
     pub fn detents(&self) -> &Detents {
         &self.detents
@@ -510,11 +569,19 @@ impl DetentController {
 
     /// The current progress.
     pub fn progress(&self) -> f64 {
-        self.anim.value()
+        let value = self.anim.value();
+        self.settle.map_or(value, |settle| value.max(settle.min))
     }
 
-    /// The rate of change of progress, in progress units per second.
+    /// The rate of change of progress, in progress units per second: `0.0`
+    /// while a settle is held at the floor.
     pub fn velocity(&self) -> f64 {
+        if self
+            .settle
+            .is_some_and(|settle| self.anim.value() < settle.min)
+        {
+            return 0.0;
+        }
         self.anim.velocity()
     }
 
@@ -523,51 +590,123 @@ impl DetentController {
         self.anim.is_animating()
     }
 
-    /// Rest at `progress` (clamped to `0.0..=1.0`, non-finite ignored) at once.
+    /// Whether a drag is open: from [`begin_drag`](Self::begin_drag) or the
+    /// first [`drag_by`](Self::drag_by) until [`release`](Self::release).
+    pub fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// The lowest detent while [`Floor::LowestDetent`] binds (a positive
+    /// extent), else `None`.
+    fn floor(&self) -> Option<f64> {
+        (self.rules.floor == Floor::LowestDetent && self.extent > 0.0)
+            .then(|| self.detents.lowest(self.extent))
+    }
+
+    /// The rules the drag math runs under: the floor binds only once the
+    /// extent is measured.
+    fn drag_rules(&self) -> DetentRules {
+        if self.extent > 0.0 {
+            self.rules
+        } else {
+            self.rules.with_floor(Floor::Closed)
+        }
+    }
+
+    /// Continue the open drag from `shown` at the latest travel.
+    fn reanchor(&mut self, shown: f64) {
+        let origin = self
+            .detents
+            .drag_origin_for(shown, self.extent, self.drag_rules());
+        if let Some(drag) = &mut self.drag {
+            drag.origin = origin;
+            drag.base_px = drag.last_px;
+        }
+    }
+
+    /// Rest at `progress` at once, clamped to `0.0..=1.0` (from the lowest
+    /// detent under a binding [`Floor::LowestDetent`]); non-finite is ignored.
+    /// Ends any settle; an open drag continues from the new progress.
     ///
     /// [`progress`](Self::progress) reflects the call immediately; no
     /// [`advance`](Self::advance) is needed for it to change.
     pub fn jump_to(&mut self, progress: f64) {
-        if progress.is_finite() {
-            self.anim.stop();
-            self.anim.animate_to(progress);
+        if !progress.is_finite() {
+            return;
+        }
+        let placed = progress.max(self.floor().unwrap_or(0.0)).min(1.0);
+        self.settle = None;
+        self.anim.set_value(placed);
+        if self.drag.is_some() {
+            self.reanchor(placed);
         }
     }
 
-    /// Start a drag: halt any settle where it is and record the start progress.
+    /// Start a drag: halt any settle where it shows and anchor the drag there.
     ///
-    /// A progress outside `0.0..=` the furthest target (an under-damped
-    /// spring's overshoot) is clamped into it, and the controller is placed
-    /// there in the same step: the drag then starts from what
-    /// [`progress`](Self::progress) shows, so its first move is not swallowed
-    /// by the gap [`Detents::drag_to`]'s bound would otherwise open up.
+    /// Under [`Overdrag::Clamp`] a progress outside the drag bounds (an
+    /// under-damped spring's overshoot) is clamped into them, and the
+    /// controller is placed there in the same step: the drag then starts from
+    /// what [`progress`](Self::progress) shows, so its first move is not
+    /// swallowed by the gap the bound would otherwise open up. Under
+    /// [`Overdrag::RubberBand`] the shown progress is kept (below `0.0` it is
+    /// raised to the lower bound) and the drag resists from it.
     pub fn begin_drag(&mut self) {
-        self.anim.stop();
-        let progress = self.progress();
-        let from = progress.max(0.0).min(self.detents.furthest(self.extent));
-        if from != progress {
-            self.jump_to(from);
-        }
-        self.drag_from = self.progress();
+        let shown = self.progress();
+        self.settle = None;
+        let rules = self.drag_rules();
+        let (lo, hi) = self.detents.bounds(self.extent, rules.floor);
+        let shown = if rules.overdrag != Overdrag::RubberBand {
+            shown.max(lo).min(hi)
+        } else if shown >= 0.0 {
+            shown
+        } else {
+            lo
+        };
+        self.anim.set_value(shown);
+        let origin = self.detents.drag_origin_for(shown, self.extent, rules);
+        self.drag = Some(Drag {
+            origin,
+            base_px: 0.0,
+            last_px: 0.0,
+        });
     }
 
     /// Scrub by `delta_px` of total travel since [`begin_drag`](Self::begin_drag)
-    /// ([`Detents::drag_to`]).
+    /// ([`Detents::drag_to_with`] under the rules). With no open drag this
+    /// begins one first, from the shown progress.
     ///
     /// Like [`jump_to`](Self::jump_to), the new [`progress`](Self::progress) is
     /// visible at once: the drag does not wait for [`advance`](Self::advance).
     pub fn drag_by(&mut self, delta_px: f64, close_sign: f64) {
-        let next = self
-            .detents
-            .drag_to(self.drag_from, delta_px, close_sign, self.extent);
-        if let Some(progress) = next {
-            self.jump_to(progress);
+        if self.drag.is_none() {
+            self.begin_drag();
+        }
+        let Some(drag) = self.drag else {
+            return;
+        };
+        let shown = self.detents.drag_to_with(
+            drag.origin,
+            delta_px - drag.base_px,
+            close_sign,
+            self.extent,
+            self.drag_rules(),
+        );
+        if let Some(shown) = shown {
+            self.anim.set_value(shown);
+        }
+        if delta_px.is_finite()
+            && let Some(drag) = &mut self.drag
+        {
+            drag.last_px = delta_px;
         }
     }
 
     /// Release at `velocity_px_s`, flinging from
-    /// [`fling_velocity`](Self::fling_velocity). `SnapTo` starts `spring` at
-    /// the converted velocity.
+    /// [`fling_velocity`](Self::fling_velocity), and end any drag. `SnapTo`
+    /// starts `spring` at the converted velocity: resisted when it carries a
+    /// rubber-banded panel further out, and zero when it carries a panel at or
+    /// below a binding floor further down.
     ///
     /// `Dismiss` stops the controller and holds progress where the release
     /// left it: the caller owns the dismiss exit animation, and should stop
@@ -579,21 +718,40 @@ impl DetentController {
         policy: DismissPolicy,
         spring: SpringDesc,
     ) -> DetentRelease {
-        let target = self.detents.release_target(
-            self.progress(),
+        let shown = self.progress();
+        let target = self.detents.release_target_with(
+            shown,
             velocity_px_s,
             close_sign,
             self.extent,
             self.fling_velocity,
+            self.rules,
         );
-        let release = self.detents.settle(target, policy, self.extent);
-        match release {
-            DetentRelease::SnapTo(target) => {
-                let velocity = -close_sign * velocity_px_s / self.extent;
-                let velocity = if velocity.is_finite() { velocity } else { 0.0 };
-                self.anim.spring_to_with_velocity(target, velocity, spring);
+        let release = self
+            .detents
+            .settle_with(target, policy, self.extent, self.rules.floor);
+        self.drag = None;
+        self.settle = None;
+        self.anim.set_value(shown);
+        if let DetentRelease::SnapTo(target) = release {
+            let (lo, hi) = self.detents.bounds(self.extent, self.drag_rules().floor);
+            let velocity = -close_sign * velocity_px_s / self.extent;
+            let mut velocity = if velocity.is_finite() { velocity } else { 0.0 };
+            let outward = (shown > hi && velocity > 0.0) || (shown < lo && velocity < 0.0);
+            if self.rules.overdrag == Overdrag::RubberBand && outward {
+                velocity *= OVERSCROLL_RESISTANCE;
             }
-            DetentRelease::Dismiss => self.anim.stop(),
+            let floor = self.floor();
+            if floor.is_some_and(|lo| shown <= lo) && velocity < 0.0 {
+                velocity = 0.0;
+            }
+            self.anim.spring_to_with_velocity(target, velocity, spring);
+            let floor = floor.unwrap_or(f64::NEG_INFINITY);
+            self.settle = Some(Settle {
+                target,
+                floor,
+                min: floor.min(shown),
+            });
         }
         release
     }
@@ -604,8 +762,24 @@ impl DetentController {
     /// [`DetentRelease::SnapTo`]) is driven here. [`jump_to`](Self::jump_to)
     /// and [`drag_by`](Self::drag_by) already update
     /// [`progress`](Self::progress), so a drag never needs `advance` to show.
+    /// A settle that would swing below a binding floor on its way to the
+    /// floor ends there instead.
     pub fn advance(&mut self, now: FrameTime) -> bool {
-        self.anim.advance(now)
+        let moving = self.anim.advance(now);
+        let Some(mut settle) = self.settle else {
+            return moving;
+        };
+        let value = self.anim.value();
+        if value >= settle.floor {
+            settle.min = settle.floor;
+        }
+        if value < settle.min && settle.target <= settle.min + PROGRESS_EPSILON {
+            self.anim.set_value(settle.target);
+            self.settle = None;
+            return false;
+        }
+        self.settle = moving.then_some(settle);
+        moving
     }
 }
 
@@ -1183,6 +1357,15 @@ mod tests {
         assert_eq!(d.drag_to_with(1.0, -100.0, 1.0, 400.0, clamp), Some(1.0));
         let d = Detents::new(&[0.25, 0.75]);
         assert_eq!(d.drag_to_with(0.75, -100.0, 1.0, 400.0, band), Some(0.875));
+
+        for (rules, want) in [(band, 1.125), (clamp, 1.0)] {
+            let mut c = sheet().with_rules(rules);
+            c.jump_to(1.0);
+            c.begin_drag();
+            c.drag_by(-100.0, 1.0);
+            assert_eq!(c.progress(), want);
+            assert!(c.is_dragging());
+        }
     }
 
     #[test]
@@ -1196,6 +1379,16 @@ mod tests {
         let closed = DetentRules::new().with_overdrag(Overdrag::RubberBand);
         assert_eq!(d.drag_to_with(0.05, 100.0, 1.0, 400.0, closed), Some(0.0));
         assert_eq!(d.drag_to_with(0.25, 1e12, 1.0, 400.0, band), Some(0.0));
+
+        let mut c = sheet().with_rules(band);
+        c.jump_to(0.25);
+        c.begin_drag();
+        c.drag_by(40.0, 1.0);
+        assert!((c.progress() - 0.20).abs() < 1e-12, "{}", c.progress());
+        c.drag_by(1e6, 1.0);
+        assert!(c.progress() >= 0.0, "{}", c.progress());
+        c.drag_by(0.0, 1.0);
+        assert!((c.progress() - 0.25).abs() < 1e-12, "{}", c.progress());
     }
 
     #[test]
@@ -1337,5 +1530,259 @@ mod tests {
             d.release_target_with(NAN, 0.0, 1.0, 400.0, 400.0, rules),
             0.25
         );
+    }
+
+    const BOUNCY: SpringDesc = SpringDesc {
+        mass: 1.0,
+        stiffness: 400.0,
+        damping_ratio: 0.3,
+    };
+
+    fn band_floor() -> DetentRules {
+        DetentRules::new()
+            .with_floor(Floor::LowestDetent)
+            .with_overdrag(Overdrag::RubberBand)
+    }
+
+    /// Progress after each 16 ms frame from `start_ms` until settled.
+    fn settle_frames(c: &mut DetentController, start_ms: u64) -> Vec<f64> {
+        let mut frames = Vec::new();
+        for i in 0..400 {
+            let moving = c.advance(at(start_ms + i * 16));
+            frames.push(c.progress());
+            if !moving {
+                return frames;
+            }
+        }
+        panic!("the spring never settled");
+    }
+
+    #[test]
+    fn a_release_from_above_the_highest_springs_back_to_it() {
+        let band = DetentRules::new().with_overdrag(Overdrag::RubberBand);
+        // An outward (opening) release velocity is resisted; an inward one is not.
+        for (px_s, want) in [(0.0, 0.0), (-800.0, 1.0), (800.0, -2.0)] {
+            let mut c = sheet().with_rules(band);
+            c.jump_to(1.0);
+            c.begin_drag();
+            c.drag_by(-100.0, 1.0);
+            assert_eq!(c.progress(), 1.125);
+            let release = c.release(px_s, 1.0, DismissPolicy::Dismissable, SPRING);
+            assert_eq!(release, DetentRelease::SnapTo(1.0));
+            assert!(!c.is_dragging());
+            assert!(
+                (c.velocity() - want).abs() < 1e-9,
+                "{px_s}: {}",
+                c.velocity()
+            );
+            settle_from(&mut c, 0);
+            assert_eq!(c.progress(), 1.0);
+        }
+    }
+
+    #[test]
+    fn a_release_from_below_the_floor_springs_back_without_dipping() {
+        let mut c = sheet().with_rules(band_floor());
+        c.jump_to(0.25);
+        c.begin_drag();
+        c.drag_by(40.0, 1.0);
+        let shown = c.progress();
+        assert!((shown - 0.20).abs() < 1e-12, "{shown}");
+        let release = c.release(3000.0, 1.0, DismissPolicy::Dismissable, SPRING);
+        assert_eq!(release, DetentRelease::SnapTo(0.25));
+        assert_eq!(c.velocity(), 0.0);
+        let mut last = shown;
+        for p in settle_frames(&mut c, 0) {
+            assert!(p >= last && p >= shown, "{p} after {last}");
+            last = p;
+        }
+        assert_eq!(c.progress(), 0.25);
+    }
+
+    #[test]
+    fn a_hard_downward_fling_stops_at_the_floor() {
+        // Without a floor the same release swings below the lowest detent.
+        let mut free = sheet();
+        free.jump_to(0.30);
+        let release = free.release(3000.0, 1.0, DismissPolicy::Dismissable, SPRING);
+        assert_eq!(release, DetentRelease::SnapTo(0.25));
+        assert!(settle_frames(&mut free, 0).iter().any(|p| *p < 0.25));
+
+        let mut c = sheet().with_rules(DetentRules::new().with_floor(Floor::LowestDetent));
+        c.jump_to(0.30);
+        let release = c.release(3000.0, 1.0, DismissPolicy::Dismissable, SPRING);
+        assert_eq!(release, DetentRelease::SnapTo(0.25));
+        for p in settle_frames(&mut c, 0) {
+            assert!(p >= 0.25, "{p}");
+        }
+        assert!(!c.is_settling());
+        assert_eq!(c.progress(), 0.25);
+        assert_eq!(c.velocity(), 0.0);
+    }
+
+    #[test]
+    fn an_underdamped_settle_never_crosses_the_floor() {
+        // (start, release px/s): a hard closing fling, and a still release
+        // that lands on the lowest detent.
+        for (start, px_s) in [(0.30, 3000.0), (0.40, 0.0), (0.60, 3000.0)] {
+            let mut free = sheet();
+            free.jump_to(start);
+            free.release(px_s, 1.0, DismissPolicy::Dismissable, BOUNCY);
+            let dipped = settle_frames(&mut free, 0).iter().any(|p| *p < 0.25);
+            assert!(dipped, "{start}: the control never dips");
+
+            for rules in [
+                DetentRules::new().with_floor(Floor::LowestDetent),
+                band_floor(),
+            ] {
+                let mut c = sheet().with_rules(rules);
+                c.jump_to(start);
+                let release = c.release(px_s, 1.0, DismissPolicy::Dismissable, BOUNCY);
+                assert_eq!(release, DetentRelease::SnapTo(0.25));
+                for p in settle_frames(&mut c, 0) {
+                    assert!(p >= 0.25, "{start}: {p}");
+                }
+                assert_eq!(c.progress(), 0.25);
+                assert_eq!(c.velocity(), 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_floored_controller_never_dismisses_or_rests_below_the_lowest() {
+        let floor = DetentRules::new().with_floor(Floor::LowestDetent);
+        let mut c = sheet();
+        assert_eq!(c.progress(), 0.0);
+        c.set_rules(floor);
+        assert_eq!(c.rules(), floor);
+        assert_eq!(c.progress(), 0.25);
+        for p in [0.0, -3.0, 0.1] {
+            c.jump_to(p);
+            assert_eq!(c.progress(), 0.25);
+        }
+        for rules in [floor, band_floor()] {
+            c.set_rules(rules);
+            for policy in [DismissPolicy::Dismissable, DismissPolicy::SpringBack] {
+                for px_s in [0.0, 400.0, 5000.0] {
+                    c.begin_drag();
+                    c.drag_by(1000.0, 1.0);
+                    let mut last = c.progress();
+                    assert!(last >= 0.0);
+                    let release = c.release(px_s, 1.0, policy, SPRING);
+                    assert_eq!(release, DetentRelease::SnapTo(0.25));
+                    for p in settle_frames(&mut c, 0) {
+                        assert!(p >= last, "{p} after {last}");
+                        last = p;
+                    }
+                    assert_eq!(c.progress(), 0.25);
+                }
+            }
+        }
+
+        // A panel left low by a dismiss is raised once the floor is set.
+        let mut c = sheet();
+        c.jump_to(0.25);
+        c.begin_drag();
+        c.drag_by(25.0, 1.0);
+        let release = c.release(400.0, 1.0, DismissPolicy::Dismissable, SPRING);
+        assert_eq!(release, DetentRelease::Dismiss);
+        assert_eq!(c.progress(), 0.1875);
+        c.set_rules(floor);
+        assert_eq!(c.progress(), 0.25);
+    }
+
+    #[test]
+    fn a_grab_during_overdrag_spring_back_does_not_snap() {
+        let band = DetentRules::new().with_overdrag(Overdrag::RubberBand);
+        let mut c = sheet().with_rules(band);
+        c.jump_to(1.0);
+        c.begin_drag();
+        c.drag_by(-100.0, 1.0);
+        let release = c.release(0.0, 1.0, DismissPolicy::Dismissable, SPRING);
+        assert_eq!(release, DetentRelease::SnapTo(1.0));
+        for ms in [0, 16, 32] {
+            assert!(c.advance(at(ms)));
+        }
+        let mid = c.progress();
+        assert!(mid > 1.0 && mid < 1.125, "{mid}");
+
+        c.begin_drag();
+        assert_eq!(c.progress(), mid);
+        assert!(!c.is_settling());
+        c.drag_by(0.0, 1.0);
+        assert!((c.progress() - mid).abs() < 1e-12);
+        // Past the bound each pixel moves progress at half rate.
+        c.drag_by(-8.0, 1.0);
+        assert!((c.progress() - (mid + 0.01)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn drag_by_without_begin_drag_starts_from_the_shown_progress() {
+        let mut c = sheet();
+        c.jump_to(0.5);
+        assert!(!c.is_dragging());
+        c.drag_by(-40.0, 1.0);
+        assert!(c.is_dragging());
+        assert!((c.progress() - 0.6).abs() < 1e-12);
+        c.drag_by(-80.0, 1.0);
+        assert!((c.progress() - 0.7).abs() < 1e-12);
+
+        let release = c.release(0.0, 1.0, DismissPolicy::Dismissable, SPRING);
+        assert_eq!(release, DetentRelease::SnapTo(0.75));
+        assert!(!c.is_dragging());
+        for ms in [0, 16, 32] {
+            assert!(c.advance(at(ms)));
+        }
+        let mid = c.progress();
+        c.drag_by(-40.0, 1.0);
+        assert!(!c.is_settling());
+        assert!((c.progress() - (mid + 0.1)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn jump_to_and_set_rules_mid_drag_continue_from_the_shown_progress() {
+        let mut c = sheet();
+        c.begin_drag();
+        c.drag_by(-40.0, 1.0);
+        c.jump_to(0.25);
+        assert!(c.is_dragging());
+        assert_eq!(c.progress(), 0.25);
+        c.drag_by(-80.0, 1.0);
+        assert!((c.progress() - 0.35).abs() < 1e-12);
+
+        let mut c = sheet().with_rules(DetentRules::new().with_overdrag(Overdrag::RubberBand));
+        c.jump_to(1.0);
+        c.begin_drag();
+        c.drag_by(-100.0, 1.0);
+        c.set_rules(DetentRules::new());
+        assert_eq!(c.progress(), 1.125);
+        c.drag_by(-100.0, 1.0);
+        assert_eq!(c.progress(), 1.0);
+        c.drag_by(-60.0, 1.0);
+        assert!((c.progress() - 0.9).abs() < 1e-12);
+    }
+
+    #[test]
+    fn an_unmeasured_extent_does_not_enforce_the_floor() {
+        for extent in [0.0, -1.0, NAN] {
+            let detents = Detents::new(&[0.25, 0.75, 1.0]);
+            let mut c = DetentController::new(detents, extent).with_rules(band_floor());
+            assert_eq!(c.progress(), 0.0);
+            c.jump_to(0.1);
+            assert_eq!(c.progress(), 0.1);
+            c.begin_drag();
+            assert_eq!(c.progress(), 0.1);
+            c.drag_by(40.0, 1.0);
+            assert_eq!(c.progress(), 0.1);
+            c.release(3000.0, 1.0, DismissPolicy::Dismissable, SPRING);
+            assert!(c.velocity().is_finite());
+            assert_eq!(c.progress(), 0.1);
+        }
+        let detents = Detents::new(&[0.25, 0.75, 1.0]);
+        let mut c = DetentController::new(detents, 0.0).with_rules(band_floor());
+        c.jump_to(0.1);
+        c.set_extent(400.0);
+        c.set_rules(band_floor());
+        assert_eq!(c.progress(), 0.25);
     }
 }
