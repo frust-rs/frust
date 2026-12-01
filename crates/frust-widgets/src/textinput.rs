@@ -463,7 +463,8 @@ use frust_core::{
     TOUCH_SLOP, View, Widget, selection_toolbar_builder, selection_toolbar_policy,
 };
 use frust_text::{
-    EditOp, EditingStateBytes, TextContext, TextEditor, TextStyle, sanitize_paste, utf16_to_byte,
+    EditOp, EditingStateBytes, TextAlign, TextContext, TextEditor, TextStyle, sanitize_paste,
+    utf16_to_byte,
 };
 use frust_theme::Theme;
 use kurbo::{Point, Rect, Size, Vec2};
@@ -732,6 +733,8 @@ pub struct TextInputView<State: 'static> {
     obscured: bool,
     /// Soft-keyboard layout hint — see [`TextInputView::keyboard_type`].
     keyboard_type: KeyboardType,
+    /// Text alignment override — see [`TextInputView::text_align`].
+    text_align: Option<TextAlign>,
     /// Horizontal inner padding — see [`TextInputView::padding`]. Defaults to
     /// [`PAD_X`].
     pad_x: f64,
@@ -790,6 +793,7 @@ pub fn text_input<State: 'static, F: Fn(&mut State, String) + 'static>(
         read_only: false,
         obscured: false,
         keyboard_type: KeyboardType::Text,
+        text_align: None,
         pad_x: PAD_X,
         pad_y: PAD_Y,
         border_width: BORDER_W,
@@ -1131,6 +1135,25 @@ impl<State: 'static> TextInputView<State> {
         self
     }
 
+    /// Align the field's text, caret and placeholder inside the field
+    /// (default: the text style's own alignment, `Start`).
+    ///
+    /// A multi-line field aligns each line inside its wrap width. A
+    /// single-line field offsets its text by the free space in the content
+    /// box (`End` and `Right` put the text and caret at the trailing inner
+    /// edge, `Center` centres them); text wider than the box gets no offset
+    /// and scrolls exactly as a start-aligned field does. `Start`, `Left`
+    /// and `Justify` leave a single-line field at the leading edge;
+    /// single-line `Start` and `End` do not follow the paragraph direction.
+    ///
+    /// The value wins over the alignment of [`text_style`](Self::text_style).
+    /// A single-line field given a centred style through `text_style` was
+    /// unaffected before and now centres.
+    pub fn text_align(mut self, align: TextAlign) -> Self {
+        self.text_align = Some(align);
+        self
+    }
+
     /// Override the chrome's inner padding (chrome edge to text), in logical
     /// px. Defaults to [`PAD_X`]/[`PAD_Y`] (8×6) — a field that never calls
     /// this renders identically to before this setter existed. Independent of
@@ -1347,6 +1370,9 @@ pub struct TextInputWidget {
     /// The soft-keyboard layout hint published on the IME surface — see
     /// [`TextInputView::keyboard_type`].
     keyboard_type: KeyboardType,
+    /// Alignment override resolved into `effective_style` — see
+    /// [`TextInputView::text_align`].
+    text_align: Option<TextAlign>,
     /// Set by a `rebuild` that disabled a field holding focus: the focus path
     /// lives on the widget's *pod*, which `rebuild` cannot reach (`BuildCtx`
     /// carries no focus seam), so the release is deferred to the first `event()`
@@ -1642,6 +1668,9 @@ impl TextInputWidget {
         if !self.enabled {
             style.color = style.color.multiply_alpha(DISABLED_CONTENT_ALPHA);
         }
+        if let Some(align) = self.text_align {
+            style.align = align;
+        }
         style
     }
 
@@ -1874,7 +1903,26 @@ impl TextInputWidget {
     /// horizontal origin is computed, beside
     /// [`content_origin_y`](Self::content_origin_y).
     fn content_origin_x(&self) -> f64 {
-        self.pad_x - self.scroll_x()
+        self.pad_x - self.scroll_x() + self.align_dx(self.display().layout_size().width)
+    }
+
+    /// The offset alignment adds to a single-line field's content of width
+    /// `content_w`: the free space in the content box (minus the caret's
+    /// width) times 0 for `Start`/`Left`/`Justify`, one half for `Center` and 1
+    /// for `End`/`Right`. Always 0 in multi-line mode, where the editor
+    /// aligns inside the wrap width. It is positive only when the scroll
+    /// maximum is 0, so the offset and the scroll are never both nonzero and
+    /// they meet continuously at the overflow point.
+    fn align_dx(&self, content_w: f64) -> f64 {
+        if self.max_visible_lines.is_some() {
+            return 0.0;
+        }
+        let factor = match self.applied_style.align {
+            TextAlign::Start | TextAlign::Left | TextAlign::Justify => return 0.0,
+            TextAlign::Center => 0.5,
+            TextAlign::End | TextAlign::Right => 1.0,
+        };
+        (self.inner_width() - content_w - self.caret_width as f64).max(0.0) * factor
     }
 
     /// Reset the blink so the caret is visible from the next painted frame
@@ -2738,6 +2786,7 @@ impl<State: 'static> View<State> for TextInputView<State> {
             read_only: self.read_only,
             obscured: self.obscured,
             keyboard_type: self.keyboard_type,
+            text_align: self.text_align,
             release_focus_pending: false,
             focused: false,
             captured: false,
@@ -2896,6 +2945,10 @@ impl<State: 'static> View<State> for TextInputView<State> {
         if prev.keyboard_type != self.keyboard_type {
             element.keyboard_type = self.keyboard_type;
             flags |= ChangeFlags::PAINT;
+        }
+        if prev.text_align != self.text_align {
+            element.text_align = self.text_align;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
         // Text style reconcile: a changed declared style or explicit-
         // flag invalidates the style actually installed on the editor. The
@@ -3242,9 +3295,10 @@ impl Widget for TextInputWidget {
                 ph_style.line_height = self.applied_style.line_height;
                 ph_style.letter_spacing = self.applied_style.letter_spacing;
                 let layout = self.text_ctx.layout(&self.placeholder, &ph_style, None);
-                // Never scrolled: it sits at the content box's left edge.
+                // Never scrolled: it sits at the content box's leading edge,
+                // offset by the alignment when it fits.
                 let placeholder_origin = Point::new(
-                    origin.x + self.pad_x,
+                    origin.x + self.pad_x + self.align_dx(layout.size().width),
                     origin.y + self.content_origin_y(size.height),
                 );
                 for run in layout.to_scene_runs(placeholder_origin) {
@@ -11064,6 +11118,347 @@ mod tests {
             widget(&root).inspect_detail(),
             Some(frust_core::InspectDetail::Clip)
         );
+    }
+
+    // --- text_align ---
+
+    const ALIGN_W: f64 = 300.0;
+
+    fn aligned_view(
+        s: &mut AppState,
+        align: TextAlign,
+        shape: fn(TextInputView<AppState>) -> TextInputView<AppState>,
+    ) -> TextInputView<AppState> {
+        shape(build(s).text_align(align))
+    }
+
+    fn aligned_root(
+        state: &mut AppState,
+        align: TextAlign,
+        shape: fn(TextInputView<AppState>) -> TextInputView<AppState>,
+    ) -> RenderRoot<AppState, TextInputView<AppState>> {
+        let mut root = RenderRoot::new();
+        root.rebuild(&mut |s: &mut AppState| aligned_view(s, align, shape), state);
+        root.layout(Size::new(ALIGN_W, 200.0));
+        root
+    }
+
+    /// Focus the field with a press at its far-left edge, then move the caret to the end.
+    fn focus_at_end(
+        root: &mut RenderRoot<AppState, TextInputView<AppState>>,
+        state: &mut AppState,
+    ) {
+        root.event(state, &pointer(PointerPhase::Down, 1.0, 10.0));
+        root.event(state, &pointer(PointerPhase::Up, 1.0, 10.0));
+        root.event(state, &named(NamedKey::End, Modifiers::default()));
+        root.layout(Size::new(ALIGN_W, 200.0));
+    }
+
+    fn plain(v: TextInputView<AppState>) -> TextInputView<AppState> {
+        v
+    }
+
+    fn drawn_caret(root: &RenderRoot<AppState, TextInputView<AppState>>) -> Rect {
+        let w = widget(root);
+        let c = w.display().cursor_rect(w.caret_width).expect("caret");
+        let dx = w.content_origin_x();
+        Rect::new(c.x0 + dx, c.y0, c.x1 + dx, c.y1)
+    }
+
+    #[test]
+    fn single_line_end_alignment_puts_the_caret_at_the_trailing_inner_edge() {
+        let mut state = AppState {
+            value: "hello".into(),
+            ..AppState::default()
+        };
+        let mut root = aligned_root(&mut state, TextAlign::End, plain);
+        focus_at_end(&mut root, &mut state);
+        let w = widget(&root);
+        let edge = w.pad_x + w.inner_width();
+        assert!(w.align_dx(w.display().layout_size().width) > 0.0);
+        assert!(
+            (drawn_caret(&root).x1 - edge).abs() < 1e-6,
+            "caret {:?} vs trailing edge {edge}",
+            drawn_caret(&root)
+        );
+        let mut empty = AppState::default();
+        let mut root = aligned_root(&mut empty, TextAlign::End, plain);
+        focus_at_end(&mut root, &mut empty);
+        let w = widget(&root);
+        assert!((drawn_caret(&root).x1 - (w.pad_x + w.inner_width())).abs() < 1e-6);
+    }
+
+    #[test]
+    fn single_line_center_alignment_centers_text_plus_caret() {
+        let mut state = AppState {
+            value: "hello".into(),
+            ..AppState::default()
+        };
+        let root = aligned_root(&mut state, TextAlign::Center, plain);
+        let w = widget(&root);
+        let content = w.display().layout_size().width + w.caret_width as f64;
+        let left = w.content_origin_x();
+        let right = w.pad_x + w.inner_width() - (left + content);
+        assert!(((left - w.pad_x) - right).abs() < 1e-6, "{left} {right}");
+        assert!(left > w.pad_x);
+    }
+
+    #[test]
+    fn an_overflowing_aligned_field_scrolls_exactly_like_a_start_aligned_one() {
+        let mut scrolls = Vec::new();
+        for align in [TextAlign::Start, TextAlign::End, TextAlign::Center] {
+            let mut state = AppState::default();
+            let mut root = aligned_root(&mut state, align, plain);
+            root.layout(Size::new(NARROW, 200.0));
+            root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
+            commit_narrow(&mut root, &mut state, &"m".repeat(40));
+            let w = widget(&root);
+            assert_eq!(w.align_dx(w.display().layout_size().width), 0.0);
+            scrolls.push((w.scroll_x(), w.content_origin_x()));
+        }
+        assert!(scrolls[0].0 > 0.0);
+        assert!(scrolls.iter().all(|s| *s == scrolls[0]), "{scrolls:?}");
+    }
+
+    #[test]
+    fn alignment_offset_and_scroll_are_never_both_nonzero() {
+        let mut state = AppState::default();
+        let mut root = aligned_root(&mut state, TextAlign::End, plain);
+        root.layout(Size::new(NARROW, 200.0));
+        root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
+        let mut saw_offset = false;
+        let mut saw_scroll = false;
+        for _ in 0..40 {
+            commit_narrow(&mut root, &mut state, "m");
+            let w = widget(&root);
+            let dx = w.align_dx(w.display().layout_size().width);
+            let scroll = w.scroll_x();
+            assert!(dx == 0.0 || scroll == 0.0, "dx {dx} scroll {scroll}");
+            saw_offset |= dx > 0.0;
+            saw_scroll |= scroll > 0.0;
+        }
+        assert!(saw_offset && saw_scroll, "both regimes were walked");
+    }
+
+    #[test]
+    fn a_tap_on_end_aligned_text_places_the_caret_under_the_pointer() {
+        let mut state = AppState {
+            value: "mmmmmmmmmm".into(),
+            ..AppState::default()
+        };
+        let mut root = aligned_root(&mut state, TextAlign::End, plain);
+        let w = widget(&root);
+        let origin = w.content_origin_x();
+        let text_w = w.display().layout_size().width;
+        // Press in the middle of the 5th glyph.
+        let x = origin + text_w * 0.45;
+        root.event(&mut state, &pointer(PointerPhase::Down, x, 10.0));
+        let w = widget(&root);
+        let es = w.editor.editing_state_bytes();
+        assert!((4..=5).contains(&es.extent), "caret at {}", es.extent);
+        assert!((drawn_caret(&root).x0 - x).abs() <= text_w / 10.0);
+    }
+
+    #[test]
+    fn a_tap_in_the_free_space_before_end_aligned_text_lands_at_the_start() {
+        let mut state = AppState {
+            value: "hello".into(),
+            ..AppState::default()
+        };
+        let mut root = aligned_root(&mut state, TextAlign::End, plain);
+        assert!(widget(&root).content_origin_x() > 40.0);
+        root.event(&mut state, &pointer(PointerPhase::Down, 12.0, 10.0));
+        assert_eq!(widget(&root).editor.editing_state_bytes().extent, 0);
+    }
+
+    #[test]
+    fn the_ime_caret_rect_and_caret_info_include_the_alignment_offset() {
+        let mut state = AppState {
+            value: "hello".into(),
+            ..AppState::default()
+        };
+        let mut root = aligned_root(&mut state, TextAlign::End, plain);
+        focus_at_end(&mut root, &mut state);
+        let w = widget(&root);
+        let size = Size::new(ALIGN_W, w.content_height() + 2.0 * w.pad_y);
+        let ime = w
+            .current_ime_state(Point::ZERO, size)
+            .caret
+            .expect("ime caret");
+        let info = w.caret_info(size).rect;
+        let edge = w.pad_x + w.inner_width();
+        assert!((ime.x1 - edge).abs() < 1e-6, "{ime:?}");
+        assert!((info.x1 - edge).abs() < 1e-6, "{info:?}");
+    }
+
+    #[test]
+    fn selection_rects_and_toolbar_anchor_follow_the_alignment() {
+        let mut state = AppState {
+            value: "hello".into(),
+            ..AppState::default()
+        };
+        let mut root = aligned_root(&mut state, TextAlign::End, plain);
+        focus_at_end(&mut root, &mut state);
+        root.event(
+            &mut state,
+            &named(
+                NamedKey::ArrowLeft,
+                Modifiers {
+                    shift: true,
+                    ..Modifiers::default()
+                },
+            ),
+        );
+        let w = widget(&root);
+        let h = w.content_height() + 2.0 * w.pad_y;
+        let off = w.content_offset(h);
+        assert!(off.x > w.pad_x);
+        let rect = w.display().selection_rects()[0];
+        let anchor = w.selection_anchor(h);
+        assert!((anchor.x0 - (rect.x0 + off.x)).abs() < 1e-6);
+        assert!(w.point_in_selection(Point::new(rect.center().x + off.x, h / 2.0), h));
+        assert!(!w.point_in_selection(Point::new(rect.center().x + w.pad_x, h / 2.0), h));
+    }
+
+    #[test]
+    fn an_obscured_end_aligned_field_aligns_its_bullets() {
+        let mut state = AppState {
+            value: "secret".into(),
+            ..AppState::default()
+        };
+        let mut root = aligned_root(&mut state, TextAlign::End, |v| v.obscured(true));
+        focus_at_end(&mut root, &mut state);
+        let w = widget(&root);
+        assert!(w.mask_editor.is_some());
+        let edge = w.pad_x + w.inner_width();
+        assert!((drawn_caret(&root).x1 - edge).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_placeholder_follows_the_alignment_and_an_overflowing_one_stays_leading() {
+        let glyph_x = |root: &mut RenderRoot<AppState, TextInputView<AppState>>| {
+            let mut rec = OrderRecorder::default();
+            root.paint(&mut rec, FrameTime::ZERO);
+            rec.ops
+                .iter()
+                .find_map(|o| match o {
+                    Op::Glyphs(x) => Some(*x),
+                    _ => None,
+                })
+                .expect("placeholder glyphs")
+        };
+        let mut state = AppState::default();
+        let mut start = aligned_root(&mut state, TextAlign::Start, plain);
+        let mut end = aligned_root(&mut state, TextAlign::End, plain);
+        let (xs, xe) = (glyph_x(&mut start), glyph_x(&mut end));
+        let w = widget(&end);
+        assert!(xe > xs + 50.0, "end {xe} start {xs}");
+        let ph = xe - xs;
+        let free = w.inner_width() - ph - 0.0;
+        assert!(free > 0.0);
+
+        let mut long = RenderRoot::new();
+        long.rebuild(
+            &mut |s: &mut AppState| {
+                build(s)
+                    .placeholder("p".repeat(80))
+                    .text_align(TextAlign::End)
+            },
+            &mut state,
+        );
+        long.layout(Size::new(NARROW, 200.0));
+        let mut long_start = RenderRoot::new();
+        long_start.rebuild(
+            &mut |s: &mut AppState| build(s).placeholder("p".repeat(80)),
+            &mut state,
+        );
+        long_start.layout(Size::new(NARROW, 200.0));
+        assert_eq!(glyph_x(&mut long), glyph_x(&mut long_start));
+    }
+
+    #[test]
+    fn multiline_center_alignment_centers_each_line_and_the_empty_caret() {
+        let mut state = AppState {
+            value: "ab\nabcdefgh".into(),
+            ..AppState::default()
+        };
+        let mut root = aligned_root(&mut state, TextAlign::Center, |v| v.multiline(4));
+        let w = widget(&root);
+        assert_eq!(
+            w.align_dx(10.0),
+            0.0,
+            "multi-line alignment is the editor's"
+        );
+        let rects: Vec<Rect> = {
+            root.event(&mut state, &pointer(PointerPhase::Down, 1.0, 5.0));
+            root.event(&mut state, &edit(EditCommand::SelectAll));
+            widget(&root).display().selection_rects()
+        };
+        assert!(rects.len() >= 2, "{rects:?}");
+        assert!(
+            rects[0].x0 > rects[1].x0 + 20.0,
+            "the short line starts right of the long one: {rects:?}"
+        );
+
+        let mut empty = AppState::default();
+        let mut root = aligned_root(&mut empty, TextAlign::Center, |v| v.multiline(4));
+        root.event(&mut empty, &pointer(PointerPhase::Down, 1.0, 5.0));
+        let w = widget(&root);
+        let c = w.display().cursor_rect(w.caret_width).expect("caret");
+        assert!(c.x0 > w.pad_x + 20.0, "empty caret {c:?} is centred");
+    }
+
+    #[test]
+    fn text_align_overrides_the_text_style_alignment() {
+        let mut state = AppState {
+            value: "hi".into(),
+            ..AppState::default()
+        };
+        let styled = TextStyle::new(16.0, Color::BLACK).with_align(TextAlign::Center);
+        let mut centred = RenderRoot::new();
+        centred.rebuild(
+            &mut |s: &mut AppState| build(s).text_style(styled.clone()),
+            &mut state,
+        );
+        centred.layout(Size::new(ALIGN_W, 200.0));
+        assert!(widget(&centred).content_origin_x() > widget(&centred).pad_x);
+        let mut overridden = RenderRoot::new();
+        overridden.rebuild(
+            &mut |s: &mut AppState| {
+                build(s)
+                    .text_style(styled.clone())
+                    .text_align(TextAlign::Start)
+            },
+            &mut state,
+        );
+        overridden.layout(Size::new(ALIGN_W, 200.0));
+        let w = widget(&overridden);
+        assert_eq!(w.applied_style.align, TextAlign::Start);
+        assert_eq!(w.content_origin_x(), w.pad_x);
+    }
+
+    #[test]
+    fn a_rebuilt_text_align_relayouts() {
+        let mut state = AppState {
+            value: "hi".into(),
+            ..AppState::default()
+        };
+        let mut root = RenderRoot::new();
+        root.rebuild(&mut |s: &mut AppState| build(s), &mut state);
+        root.layout(Size::new(ALIGN_W, 200.0));
+        assert_eq!(widget(&root).content_origin_x(), widget(&root).pad_x);
+        let flags = root.rebuild(
+            &mut |s: &mut AppState| build(s).text_align(TextAlign::End),
+            &mut state,
+        );
+        assert!(flags.contains(ChangeFlags::LAYOUT));
+        root.layout(Size::new(ALIGN_W, 200.0));
+        assert!(widget(&root).content_origin_x() > widget(&root).pad_x);
+        let flags = root.rebuild(
+            &mut |s: &mut AppState| build(s).text_align(TextAlign::End),
+            &mut state,
+        );
+        assert!(!flags.contains(ChangeFlags::LAYOUT));
     }
 
     #[test]
