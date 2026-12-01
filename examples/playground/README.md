@@ -367,6 +367,46 @@ The sections, in order:
     with the run number and elapsed milliseconds; with the toggle on, the default error view
     (message and **Retry**), where Retry shows the splash and runs the task again. Deep link:
     `frustplay://section/gate`.
+27. **Sheet** — a resting bottom sheet driven by `frust::motion::DetentController`: a custom
+    widget (`pages/sheet.rs`) on three detents (Low a quarter, Mid 60 %, Full all of its
+    extent) that never dismisses, has no scrim and moves only by its grab handle (a 48 px
+    full-width strip; one adjustable accessibility node, "Sheet handle", whose Increment and
+    Decrement animate to the next or previous detent). **Open resting sheet** pushes it on a
+    full-screen route, because the section body's vertical scroll view would take the drag.
+    The route has background content, marks on the right edge at each detent's height, and a
+    control strip: **Back**, **Rubber band** (a pull past Full or under Low shows at half the
+    finger's travel), **Floor at Low** (off: a drag follows down to closed and the release
+    springs back to Low), **Projected release** (off: a fling takes the adjacent detent),
+    **Swap detent set while dragging** (every two seconds of an open drag the set alternates
+    with one that has no Full; the full set comes back on release) and **Low** / **Mid** /
+    **Full**. Rubber band, floor and projected release start on, the swap off. The release
+    velocity reads the raw input clock; the settle spring is
+    critically damped and only runs while a settle is in flight. `tests/resting_sheet.rs`
+    covers it headless; it has not been run on a device. Deep link:
+    `frustplay://section/sheet` (at phone width it is under **More**). Manual checks, on one
+    iPhone and one Android phone:
+    1. Baseline (rubber band, floor and projected release off): drag the handle up past Full —
+       it stops dead; drag down — it follows to closed and springs back to Low.
+    2. Rubber band on: from Full drag up 100 pt — the sheet follows at about half the finger
+       with no gap under it; release — it returns to Full without overshoot or stutter.
+    3. Floor and rubber band on: from Low drag down 100 pt — the sheet yields about half and
+       never disappears; release — it returns to Low.
+    4. Floor fling: from Mid fling down as hard as possible, five times — it lands on Low and
+       never dips below it or flashes shorter.
+    5. Projected release on: from Low a slow flick lands on Mid, a fast flick on Full, and a
+       fast downward flick from Full on Low. Record whether "fast" feels right (too eager means
+       the projection is too long; needing a violent flick means it is too short).
+    6. Projected release off: the same fast flick from Low lands on Mid only.
+    7. Fling Low to Full and catch the handle mid-flight — no snap, the sheet is under the
+       finger. Repeat while it springs back from a pull past Full.
+    8. **Low** / **Mid** / **Full** animate smoothly from rest and when pressed mid-animation.
+    9. Reduce motion (the OS setting or the app-bar toggle): releases and buttons land at once,
+       with no one-frame flash of the old height; a drag still tracks the finger.
+    10. Leave the app untouched for 30 s, then drag slowly and release — the first frame after
+        the release shows no jump.
+    11. Swap on: hold the sheet above Mid for 5 s, moving slightly — it never jumps when the set
+        changes, and the release lands on a detent of the set live at that moment.
+    12. Rotate mid-drag (where the device rotates) — the sheet stays under the finger.
 
 The Terminal fixtures live in [`fixtures/terminal/`](fixtures/terminal/README.md)
 (bytes + the deterministic generator that produced them, embedded with
@@ -413,7 +453,10 @@ its root `Component`. It proves structural soundness and theme-resolution
 liveness — it cannot prove any of the on-device behaviour these pages exist
 for (a real native view compositing, a real camera session delivering frames,
 real platform controls responding to touch). That remains a human-run device
-gate.
+gate. `tests/resting_sheet.rs` mounts the Sheet section's pushed route and drives
+its handle with pointer events: resistance at both ends, projected and adjacent
+flings, the settle clock, reduced motion, the detent buttons and the mid-drag
+detent swap. The feel of those motions is still a device check.
 
 ## Gate checklist (human-run, hardware-owed)
 
