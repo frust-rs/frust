@@ -25,8 +25,8 @@ use std::time::Duration;
 use frust_core::event::{FileDropEvent, FileDropPhase};
 use frust_core::{
     AnimationController, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, Curve,
-    EditingState, EventCtx, EventResult, FrameTime, ImeState, InputEvent, LayoutCtx, PaintCtx,
-    PaintScene, SemanticsCtx, SpringDesc, View, Widget, any,
+    EditingState, EventCtx, EventResult, FrameTime, ImeState, InputEvent, KeyboardType, LayoutCtx,
+    PaintCtx, PaintScene, SemanticsCtx, SpringDesc, View, Widget, any,
 };
 use frust_theme::{MotionExtras, MotionScheme, Theme};
 use kurbo::{Point, Size};
@@ -382,6 +382,7 @@ fn cleared_ime_state() -> ImeState {
         caret: None,
         content_type: Default::default(),
         suppress_soft_keyboard: false,
+        keyboard_type: KeyboardType::Text,
     }
 }
 

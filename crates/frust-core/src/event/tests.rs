@@ -243,6 +243,7 @@ fn absorb_child_folds_focus_and_ime_upward() {
         caret: Some(Rect::new(0.0, 0.0, 1.0, 10.0)),
         content_type: ImeContentType::Normal,
         suppress_soft_keyboard: false,
+        keyboard_type: KeyboardType::Text,
     };
     {
         let mut child = ctx.child_ctx(Point::ZERO, Size::ZERO, false, false, false);
@@ -369,6 +370,7 @@ fn publish_ime_state_round_trips_the_content_type() {
         caret: Some(Rect::new(0.0, 0.0, 1.0, 10.0)),
         content_type: ImeContentType::Password,
         suppress_soft_keyboard: false,
+        keyboard_type: KeyboardType::Text,
     };
     ctx.publish_ime_state(published.clone());
     let taken = ctx.take_ime_state().expect("published state");
@@ -433,6 +435,7 @@ fn debug_redacts_a_secret_field_but_not_a_normal_one() {
         caret: None,
         content_type: ImeContentType::Password,
         suppress_soft_keyboard: false,
+        keyboard_type: KeyboardType::Text,
     };
     let rendered = format!("{secret:?}");
     assert!(
@@ -1173,4 +1176,61 @@ fn with_modifiers_for_test_scopes_and_restores() {
     });
     assert!(unwound.is_err());
     assert_eq!(current_modifiers(), Modifiers::NONE);
+}
+
+#[test]
+fn keyboard_type_defaults_to_text() {
+    assert_eq!(KeyboardType::default(), KeyboardType::Text);
+    assert_eq!(ImeState::default().keyboard_type, KeyboardType::Text);
+}
+
+#[test]
+fn number_with_options_covers_the_four_numeric_layouts() {
+    assert_eq!(
+        KeyboardType::number_with_options(false, false),
+        KeyboardType::Number
+    );
+    assert_eq!(
+        KeyboardType::number_with_options(true, false),
+        KeyboardType::SignedNumber
+    );
+    assert_eq!(
+        KeyboardType::number_with_options(false, true),
+        KeyboardType::Decimal
+    );
+    assert_eq!(
+        KeyboardType::number_with_options(true, true),
+        KeyboardType::SignedDecimal
+    );
+}
+
+#[test]
+fn publish_ime_state_round_trips_the_keyboard_type() {
+    let mut count = 0u32;
+    let mut ctx = EventCtx::new(&mut count, Point::ZERO, Size::ZERO);
+    let published = ImeState {
+        active: true,
+        keyboard_type: KeyboardType::Email,
+        ..ImeState::default()
+    };
+    ctx.publish_ime_state(published.clone());
+    let taken = ctx.take_ime_state().expect("published state");
+    assert_eq!(taken, published);
+    assert_eq!(taken.keyboard_type, KeyboardType::Email);
+}
+
+#[test]
+fn keyboard_type_is_independent_of_the_secret_classification() {
+    let s = ImeState {
+        content_type: ImeContentType::Password,
+        keyboard_type: KeyboardType::Number,
+        editing: EditingState {
+            text: "1234".to_string(),
+            ..EditingState::default()
+        },
+        ..ImeState::default()
+    };
+    let dbg = format!("{s:?}");
+    assert!(!dbg.contains("1234"));
+    assert!(dbg.contains("keyboard_type: Number"));
 }

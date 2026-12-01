@@ -3366,6 +3366,7 @@ mod ime_content_type_wire {
             caret: None,
             content_type: ImeContentType::Password,
             suppress_soft_keyboard: false,
+            keyboard_type: frust_core::event::KeyboardType::Text,
         };
         let json = ime_state_to_json(Some(state));
         assert!(json.contains(r#""contentType":"password""#));
@@ -3390,6 +3391,7 @@ mod ime_content_type_wire {
             caret: None,
             content_type: ImeContentType::NoSuggestions,
             suppress_soft_keyboard: false,
+            keyboard_type: frust_core::event::KeyboardType::Text,
         };
         let json = ime_state_to_json(Some(state));
         assert!(json.contains(r#""contentType":"noSuggestions""#));
@@ -3412,6 +3414,7 @@ mod ime_content_type_wire {
             caret: None,
             content_type: ImeContentType::Normal,
             suppress_soft_keyboard: true,
+            keyboard_type: frust_core::event::KeyboardType::Text,
         };
         let json = ime_state_to_json(Some(state));
         assert!(json.contains(r#""suppressSoftKeyboard":true"#));
@@ -3441,6 +3444,7 @@ mod ime_content_type_wire {
             caret: None,
             content_type: ImeContentType::Terminal,
             suppress_soft_keyboard: false,
+            keyboard_type: frust_core::event::KeyboardType::Text,
         };
         let json = ime_state_to_json(Some(state));
         assert!(json.contains(r#""contentType":"terminal""#));

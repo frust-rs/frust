@@ -45,7 +45,7 @@ pub use flags::{
 pub(crate) use flags::{
     live_hover_link_is, mark_hover_orphaned, set_live_hover_link, take_hover_orphaned,
 };
-pub use ime::{ImeContentType, ImeEvent, ImeState};
+pub use ime::{ImeContentType, ImeEvent, ImeState, KeyboardType};
 pub use input::{FileDropEvent, FileDropPhase, InputEvent, OverlayEvent, OverlayEventKind};
 pub use key::{EditCommand, EditingState, Key, KeyEvent, Modifiers, NamedKey};
 #[cfg(test)]

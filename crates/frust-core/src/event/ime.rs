@@ -49,8 +49,7 @@ pub enum ImeContentType {
 }
 
 impl ImeContentType {
-    /// Whether the platform must treat the field as secret (secure entry). Both predicates match
-    /// exhaustively, so a new variant fails to compile until it is classified.
+    /// Whether the platform must treat the field as secret (secure entry); matches exhaustively.
     pub fn is_secret(self) -> bool {
         match self {
             Self::Password => true,
@@ -63,6 +62,41 @@ impl ImeContentType {
         match self {
             Self::Password | Self::NoSuggestions | Self::Terminal => true,
             Self::Normal => false,
+        }
+    }
+}
+
+/// Soft-keyboard layout hint; never filters input and is independent of [`ImeContentType`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum KeyboardType {
+    /// Ordinary text.
+    #[default]
+    Text,
+    /// Digits only.
+    Number,
+    /// Digits with a minus sign.
+    SignedNumber,
+    /// Digits with a decimal separator.
+    Decimal,
+    /// Digits with a minus sign and a decimal separator.
+    SignedDecimal,
+    /// Telephone pad.
+    Phone,
+    /// Email address entry.
+    Email,
+    /// Web address entry.
+    Url,
+}
+
+impl KeyboardType {
+    /// The numeric layout with the given sign and decimal-separator support.
+    pub const fn number_with_options(signed: bool, decimal: bool) -> Self {
+        match (signed, decimal) {
+            (false, false) => Self::Number,
+            (true, false) => Self::SignedNumber,
+            (false, true) => Self::Decimal,
+            (true, true) => Self::SignedDecimal,
         }
     }
 }
@@ -80,6 +114,8 @@ pub struct ImeState {
     pub content_type: ImeContentType,
     /// Keep the input surface wired (copy still needs it) without raising an on-screen keyboard.
     pub suppress_soft_keyboard: bool,
+    /// The soft-keyboard layout the field asks for.
+    pub keyboard_type: KeyboardType,
 }
 
 impl Default for ImeState {
@@ -90,6 +126,7 @@ impl Default for ImeState {
             caret: None,
             content_type: ImeContentType::Normal,
             suppress_soft_keyboard: false,
+            keyboard_type: KeyboardType::Text,
         }
     }
 }
@@ -119,6 +156,7 @@ impl fmt::Debug for ImeState {
         s.field("caret", &self.caret)
             .field("content_type", &self.content_type)
             .field("suppress_soft_keyboard", &self.suppress_soft_keyboard)
+            .field("keyboard_type", &self.keyboard_type)
             .finish()
     }
 }

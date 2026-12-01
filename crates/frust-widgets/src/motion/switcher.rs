@@ -90,8 +90,8 @@ use std::time::Duration;
 
 use frust_core::{
     AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, Curve, DiscardScene, EditingState,
-    EventCtx, EventResult, ImeState, InputEvent, LayoutCtx, PaintCtx, PaintScene, RetainedKey,
-    SemanticsCtx, View, Widget, any,
+    EventCtx, EventResult, ImeState, InputEvent, KeyboardType, LayoutCtx, PaintCtx, PaintScene,
+    RetainedKey, SemanticsCtx, View, Widget, any,
 };
 use frust_theme::{MotionExtras, Theme};
 use kurbo::{Affine, Point, Size, Vec2};
@@ -201,6 +201,7 @@ fn cleared_ime_state() -> ImeState {
         caret: None,
         content_type: Default::default(),
         suppress_soft_keyboard: false,
+        keyboard_type: KeyboardType::Text,
     }
 }
 
@@ -877,6 +878,7 @@ mod tests {
             caret: Some(Rect::new(0.0, 0.0, 1.0, 12.0)),
             content_type: Default::default(),
             suppress_soft_keyboard: false,
+            keyboard_type: KeyboardType::Text,
         }
     }
 
