@@ -67,7 +67,7 @@ use frust::authoring::{
     RoundedRect, SemanticsCtx, Shape, Size, ThemeTextType, View, Widget, build_child,
     rebuild_child, route_event_single, teardown_child, visit_children,
 };
-use frust::{FocusHandle, Theme, text_input};
+use frust::{FocusHandle, KeyboardType, TextAlign, Theme, text_input};
 
 use crate::hit::inside;
 use crate::style::{self, PATH_TOLERANCE};
@@ -256,6 +256,8 @@ pub struct InputView<State: 'static> {
     on_change: OnText<State>,
     on_submit: Option<OnText<State>>,
     on_key: Option<OnKey<State>>,
+    text_align: Option<TextAlign>,
+    keyboard_type: KeyboardType,
     focus_handle: Option<FocusHandle>,
     autofocus: bool,
     on_focus_change: Option<OnFlag<State>>,
@@ -282,6 +284,8 @@ pub fn input<State: 'static, F: Fn(&mut State, String) + 'static>(
         on_change: Rc::new(on_change),
         on_submit: None,
         on_key: None,
+        text_align: None,
+        keyboard_type: KeyboardType::Text,
         focus_handle: None,
         autofocus: false,
         on_focus_change: None,
@@ -312,6 +316,21 @@ impl<State: 'static> InputView<State> {
         on_key: F,
     ) -> Self {
         self.on_key = Some(Rc::new(on_key));
+        self
+    }
+
+    /// Align the entered text, caret and placeholder inside the field
+    /// (default: start); forwarded to the baseline field's `text_align`.
+    pub fn text_align(mut self, align: TextAlign) -> Self {
+        self.text_align = Some(align);
+        self
+    }
+
+    /// Ask the platform soft keyboard for a layout suited to the content
+    /// (default [`KeyboardType::Text`]); forwarded to the baseline field's
+    /// `keyboard_type`. A hint only, so validate the value in `on_change`.
+    pub fn keyboard_type(mut self, keyboard_type: KeyboardType) -> Self {
+        self.keyboard_type = keyboard_type;
         self
     }
 
@@ -393,6 +412,10 @@ impl<State: 'static> InputView<State> {
         if let Some(on_key) = self.on_key.clone() {
             field = field.on_key(move |state: &mut State, key| on_key(state, key));
         }
+        if let Some(align) = self.text_align {
+            field = field.text_align(align);
+        }
+        field = field.keyboard_type(self.keyboard_type);
         if let Some(handle) = self.focus_handle.clone() {
             field = field.focus_handle(handle);
         }
@@ -974,6 +997,53 @@ mod tests {
             "the input's text",
             themed_field,
         );
+    }
+
+    /// Focus a field built by `shape` over `value` and return its published IME surface.
+    fn focused_ime(
+        value: &str,
+        shape: fn(InputView<String>) -> InputView<String>,
+    ) -> frust::authoring::ImeState {
+        let mut root: RenderRoot<String, InputView<String>> = RenderRoot::new();
+        let mut state = value.to_string();
+        let mut tcx = TextContext::new();
+        let mut logic = move |state: &mut String| {
+            shape(input::<String, _>(state.clone(), |s: &mut String, t| {
+                *s = t
+            }))
+        };
+        root.rebuild(&mut logic, &mut state);
+        root.layout_with_text(WINDOW, &mut tcx as &mut dyn Any);
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            root.event(
+                &mut state,
+                &InputEvent::Pointer(PointerEvent {
+                    phase,
+                    position: Point::new(4.0, 18.0),
+                    button: PointerButton::Primary,
+                }),
+            );
+        }
+        root.ime_state().expect("focus publishes an IME surface")
+    }
+
+    #[test]
+    fn keyboard_type_reaches_the_published_ime_surface() {
+        assert_eq!(
+            focused_ime("", |v| v).keyboard_type,
+            frust::KeyboardType::Text
+        );
+        let ime = focused_ime("", |v| v.keyboard_type(frust::KeyboardType::Number));
+        assert_eq!(ime.keyboard_type, frust::KeyboardType::Number);
+    }
+
+    #[test]
+    fn text_align_end_moves_the_painted_text_to_the_trailing_edge() {
+        let start = focused_ime("hi", |v| v).caret.expect("caret");
+        let end = focused_ime("hi", |v| v.text_align(frust::TextAlign::End))
+            .caret
+            .expect("caret");
+        assert!(end.x0 > start.x0 + 50.0, "{end:?} vs {start:?}");
     }
 
     #[test]
