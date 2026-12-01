@@ -179,7 +179,7 @@ pub trait AppTree {
     /// the shell passes to [`AppTree::paint`], so the event pass's
     /// `EventCtx::input_time` is current even when no paint has run since the
     /// previous event. Call it immediately before dispatching input. The
-    /// default is a no-op so implementors without an input clock keep compiling.
+    /// default is a no-op, so a tree without an input clock keeps compiling.
     fn advance_input_time(&mut self, _now: FrameTime) {}
 
     /// Apply a whole editing state pushed by the platform IME (the mobile
