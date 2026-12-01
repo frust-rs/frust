@@ -324,8 +324,19 @@ The sections, in order:
     carry no focus handle, so Return on A does not move focus to B (it counts a press) and the
     top status line shows the last caret report. The shell adds no inset around the page; the
     navigator is at the left edge in portrait at phone width (with the wide-width side rail it
-    starts at the rail's right edge). Two more sections sit between the navigator and the
-    filler rows, and a **Focus field** button sits under the page status line:
+    starts at the rail's right edge). Three more sections sit between field C and the
+    filler rows (Numeric entry above the navigator, Search bar and Long-press drag below it), and a
+    **Focus field** button sits under the page status line:
+    - **Numeric entry.** Eight fields after C, each captioned with its hint: N1 Decimal,
+      end-aligned; N2 Signed decimal, centred; N3 Number; N4 Phone; N5 Email; N6 URL; N7 PIN
+      (obscured, Number); N8 Switching, whose keyboard toggles between Text and Decimal from a
+      **Toggle N8 keyboard** button inside `keep_focus`, so the field stays focused. The page
+      status line gains `Last value: <field>=<text>` beside the Return presses count. Steps: tap
+      each field and read the keyboard layout it raises (digits and a decimal point for N1, a
+      minus key as well for N2, digits for N3 and N7, a dial pad for N4, an `@` key for N5, a
+      `/` and `.com` key for N6); type in N1 and N2 (the text hugs the right edge in N1 and sits
+      centred in N2, the caret following); tap N8, type, tap the toggle (the layout changes, the
+      keyboard stays up, the caret stays).
     - **Search bar.** A search icon button ("Open search") expands into a 150 px single-line
       field with a long placeholder, so the placeholder overflows. The field autofocuses; an X
       button ("Clear search") inside `keep_focus` empties it; losing focus collapses the bar
@@ -567,6 +578,8 @@ trackpad, or touchscreen. Rows marked OWED have not been run:
 | Forms: soft-keyboard typing with the per-frame sync gate on (the default) | Android device | PASS (Pixel 5, Android 14, `7b299d189`, profile build, 2026-11-28, on-screen keyboard keys tapped one by one): `hello world teh ` typed in A, four backspaces, a move to B and `second`, back to A and one key, then a tap inside `hello` and one key; every key landed where the caret was and the status line followed each focus move |
 | Forms: paste from a URI-backed clip (no direct text) through the selection toolbar | Android device | PASS (Pixel 5, Android 14, `7b299d189`, profile build, 2026-11-28; the clip came from a helper app's content provider serving a text payload): the paste landed when the provider answered at once and after 1.5 s, and was dropped after 3 s with the logcat warning `clipboard read answered too late; dropping the paste` and nothing shown in the app. NOT RUN: a photo, a file and a contact copied from other apps |
 | Forms: programmatic focus (the Focus field button), and keyboard dismissal by a downward drag | iPhone | PASS (iPhone 13 mini, iOS 27.2, `7b299d189`, 2026-11-28, XCUITest): the button raises the keyboard on the search field, scrolls it into view and a typed character reaches it; after a drag dismissal the keyboard is still down 4 s later, a tap on A brings it back, also after a tap on plain text first; a tap inside the focused A and then a drag dismissal leaves it down 5 s later. NOT RUN: a focus move by the Return key with no touch, and a hosted native control beside the field |
+| Forms: Numeric entry fields N1 to N8 raise their keyboard layouts; N1 is end-aligned and N2 centred; N8 switches layout while focused | Android device | OWED |
+| Forms: Numeric entry fields N1 to N8 raise their keyboard layouts; N1 is end-aligned and N2 centred; N8 switches layout while focused | iPhone | OWED |
 | Android panic hook: a Rust panic reaches logcat before the abort | Android device | PASS (Pixel 5, Android 14, 2026-11-28, a release build of `7b299d189` with a scratch `panic!` in the A11y tile's tap handler, not committed): one line at error priority under the `frust` tag, `frust: panic at src/pages/accessibility.rs:113:13 on thread '<unnamed>':` followed by the message, then `Fatal signal 6 (SIGABRT)` |
 | Video: an https `.webm` and an https `.mkv` source | iPhone and macOS | Both fail to open (iPhone 13 mini, iOS 27.2, and a Mac, macOS 27.2.1; `7b299d189`, 2026-11-28, a scratch build with the two URL sources pointed at the files): `State: Error`, `unsupported video source: apple video backend: Cannot Open, domain AVFoundationErrorDomain, code -11828` (`video-mkv-webm-apple-unsupported`) |
 | Photos: Changes panel Check fetches inserted and updated ids by id (file name, MIME type or `not visible`, milliseconds, count) | Android device | PASS (Pixel 4a, Android 16, `7dc3a780`, 2026-11-12): two pushed PNGs give `Delta: +2 ~0 -0`, 2 ids fetched in 9 ms, each row with its file name and `image/png` |
