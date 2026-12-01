@@ -436,6 +436,19 @@ impl Detents {
     }
 }
 
+/// Where [`DetentController::animate_to`] and
+/// [`DetentController::release_to`] send the panel.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DetentTarget {
+    /// `Detents::points()[i]`, authored order.
+    Index(usize),
+    /// A progress (clamped into the floor..=1.0).
+    Progress(f64),
+    /// The resting target nearest the current progress (a tie takes the lower).
+    Nearest,
+}
+
 /// A headless detent driver: a drag scrubs progress; a release resolves
 /// through [`Detents`] under the controller's [`DetentRules`] and springs to
 /// the target from the release velocity (unclamped, so an under-damped
@@ -459,9 +472,18 @@ impl Detents {
 /// [`release`](Self::release) takes px/s along the axis (positive toward
 /// growing coordinates) on the raw input clock (`PaintCtx::input_time`) and
 /// converts it to progress/s as `-close_sign * velocity_px_s / extent`: a flick
-/// toward the closing edge lowers progress. [`advance`](Self::advance) takes
-/// the animation clock (`PaintCtx::frame_time`); the two agree at time scale
-/// `1.0` (see [`AnimationController::spring_to_with_velocity`]).
+/// toward the closing edge lowers progress. [`animate_to`](Self::animate_to)
+/// and [`release_to`](Self::release_to) move to a chosen [`DetentTarget`].
+///
+/// [`advance`](Self::advance) is needed only while
+/// [`is_settling`](Self::is_settling); call it with the paint context's frame
+/// time (`PaintCtx::frame_time`, the animation clock; it agrees with the input
+/// clock at time scale `1.0`, see
+/// [`AnimationController::spring_to_with_velocity`]). Every release or animate
+/// re-seeds the spring's clock, so the first `advance` after one paints the
+/// start value and motion begins with the next; idle frames never age it.
+/// Under [`set_reduce_motion`](Self::set_reduce_motion) every settle is
+/// instant.
 ///
 /// **Provisional**: these clock and sign conventions stand until the first
 /// in-tree consumer drives this controller, and may change with it.
@@ -474,6 +496,7 @@ pub struct DetentController {
     settle: Option<Settle>,
     rules: DetentRules,
     fling_velocity: f64,
+    reduce_motion: bool,
 }
 
 /// An open drag: travel is measured from `base_px` into the gesture, where
@@ -506,6 +529,7 @@ impl DetentController {
             settle: None,
             rules: DetentRules::default(),
             fling_velocity: DEFAULT_FLING_VELOCITY,
+            reduce_motion: false,
         }
     }
 
@@ -734,26 +758,139 @@ impl DetentController {
         self.settle = None;
         self.anim.set_value(shown);
         if let DetentRelease::SnapTo(target) = release {
-            let (lo, hi) = self.detents.bounds(self.extent, self.drag_rules().floor);
-            let velocity = -close_sign * velocity_px_s / self.extent;
-            let mut velocity = if velocity.is_finite() { velocity } else { 0.0 };
-            let outward = (shown > hi && velocity > 0.0) || (shown < lo && velocity < 0.0);
-            if self.rules.overdrag == Overdrag::RubberBand && outward {
-                velocity *= OVERSCROLL_RESISTANCE;
-            }
-            let floor = self.floor();
-            if floor.is_some_and(|lo| shown <= lo) && velocity < 0.0 {
-                velocity = 0.0;
-            }
-            self.anim.spring_to_with_velocity(target, velocity, spring);
-            let floor = floor.unwrap_or(f64::NEG_INFINITY);
-            self.settle = Some(Settle {
-                target,
-                floor,
-                min: floor.min(shown),
-            });
+            self.release_snap(shown, target, velocity_px_s, close_sign, spring);
         }
         release
+    }
+
+    /// Resolve the spring-or-place half of a release from `shown` to `target`.
+    fn release_snap(
+        &mut self,
+        shown: f64,
+        target: f64,
+        velocity_px_s: f64,
+        close_sign: f64,
+        spring: SpringDesc,
+    ) {
+        if self.reduce_motion {
+            self.place(target);
+            return;
+        }
+        let (lo, hi) = self.detents.bounds(self.extent, self.drag_rules().floor);
+        let velocity = -close_sign * velocity_px_s / self.extent;
+        let mut velocity = if velocity.is_finite() { velocity } else { 0.0 };
+        let outward = (shown > hi && velocity > 0.0) || (shown < lo && velocity < 0.0);
+        if self.rules.overdrag == Overdrag::RubberBand && outward {
+            velocity *= OVERSCROLL_RESISTANCE;
+        }
+        self.start_settle(shown, target, velocity, spring);
+    }
+
+    /// Spring from `shown` to `target` at `velocity`, held above a binding
+    /// floor.
+    fn start_settle(&mut self, shown: f64, target: f64, velocity: f64, spring: SpringDesc) {
+        let floor = self.floor();
+        let velocity = if floor.is_some_and(|lo| shown <= lo) && velocity < 0.0 {
+            0.0
+        } else {
+            velocity
+        };
+        self.anim.spring_to_with_velocity(target, velocity, spring);
+        let floor = floor.unwrap_or(f64::NEG_INFINITY);
+        self.settle = Some(Settle {
+            target,
+            floor,
+            min: floor.min(shown),
+        });
+    }
+
+    /// Rest at `target` at once, ending any settle.
+    fn place(&mut self, target: f64) {
+        self.settle = None;
+        self.anim.set_value(target);
+    }
+
+    /// The progress `target` names, or `None` when it names nothing.
+    fn resolve(&self, target: DetentTarget) -> Option<f64> {
+        let lo = self.floor().unwrap_or(0.0);
+        match target {
+            DetentTarget::Index(i) => self
+                .detents
+                .points()
+                .get(i)
+                .map(|p| Detents::normalize(*p, self.extent).max(lo)),
+            DetentTarget::Progress(p) => p.is_finite().then(|| p.clamp(lo, 1.0)),
+            DetentTarget::Nearest => {
+                let shown = self.progress();
+                self.detents
+                    .resting_targets(self.extent, self.drag_rules().floor)
+                    .into_iter()
+                    .min_by(|a, b| {
+                        (a - shown)
+                            .abs()
+                            .partial_cmp(&(b - shown).abs())
+                            .unwrap_or(Ordering::Equal)
+                    })
+            }
+        }
+    }
+
+    /// Move to `target` and end any drag. Reduced motion places it at once;
+    /// otherwise a spring carries the running settle's velocity there.
+    /// Returns the progress `target` resolved to, or `None` (nothing changes)
+    /// when it names nothing.
+    pub fn animate_to(&mut self, target: DetentTarget, spring: SpringDesc) -> Option<f64> {
+        let resolved = self.resolve(target)?;
+        let velocity = self.velocity();
+        let shown = self.progress();
+        self.drag = None;
+        if self.reduce_motion {
+            self.place(resolved);
+        } else {
+            self.anim.set_value(shown);
+            self.start_settle(shown, resolved, velocity, spring);
+        }
+        Some(resolved)
+    }
+
+    /// Release at `velocity_px_s` toward the caller's `target` rather than
+    /// the one [`release`](Self::release) would pick; velocity conversion,
+    /// overdrag resistance, the floor and reduced motion are those of
+    /// `release`'s `SnapTo`. Returns the resolved progress, or `None` when
+    /// `target` names nothing, leaving any open drag and the controller as
+    /// they were.
+    pub fn release_to(
+        &mut self,
+        target: DetentTarget,
+        velocity_px_s: f64,
+        close_sign: f64,
+        spring: SpringDesc,
+    ) -> Option<f64> {
+        let resolved = self.resolve(target)?;
+        let shown = self.progress();
+        self.drag = None;
+        self.settle = None;
+        self.anim.set_value(shown);
+        self.release_snap(shown, resolved, velocity_px_s, close_sign, spring);
+        Some(resolved)
+    }
+
+    /// Make every settle instant (`true`) or spring again (`false`). While set,
+    /// `release`, `release_to` and `animate_to` place the target at once, so
+    /// nothing settles and [`advance`](Self::advance) has nothing to do.
+    /// Setting it during a settle lands on that settle's target now. The
+    /// controller takes a flag, not a theme: a release happens in the event
+    /// pass, which carries none.
+    pub fn set_reduce_motion(&mut self, reduced: bool) {
+        self.reduce_motion = reduced;
+        if reduced && let Some(settle) = self.settle {
+            self.place(settle.target);
+        }
+    }
+
+    /// Whether settles are instant ([`set_reduce_motion`](Self::set_reduce_motion)).
+    pub fn reduce_motion(&self) -> bool {
+        self.reduce_motion
     }
 
     /// Advance a settle to `now`; `true` while it still owes a frame.
@@ -1784,5 +1921,174 @@ mod tests {
         c.set_extent(400.0);
         c.set_rules(band_floor());
         assert_eq!(c.progress(), 0.25);
+    }
+
+    #[test]
+    fn animate_to_a_detent_index_springs_there() {
+        let mut c = sheet();
+        c.jump_to(0.25);
+        assert_eq!(c.animate_to(DetentTarget::Index(2), SPRING), Some(1.0));
+        assert!(c.is_settling());
+        settle_from(&mut c, 0);
+        assert_eq!(c.progress(), 1.0);
+    }
+
+    #[test]
+    fn animate_to_resolves_progress_nearest_and_bad_indexes() {
+        let mut c = sheet();
+        c.jump_to(0.25);
+        assert_eq!(c.animate_to(DetentTarget::Progress(0.6), SPRING), Some(0.6));
+        let mut c = sheet();
+        c.jump_to(0.25);
+        for bad in [DetentTarget::Progress(NAN), DetentTarget::Index(9)] {
+            assert_eq!(c.animate_to(bad, SPRING), None);
+            assert!(!c.is_settling());
+            assert_eq!(c.progress(), 0.25);
+        }
+        c.jump_to(0.6);
+        assert_eq!(c.animate_to(DetentTarget::Nearest, SPRING), Some(0.75));
+        let mut c = sheet().with_rules(DetentRules::new().with_floor(Floor::LowestDetent));
+        c.jump_to(0.25);
+        assert_eq!(
+            c.animate_to(DetentTarget::Progress(0.0), SPRING),
+            Some(0.25)
+        );
+    }
+
+    #[test]
+    fn animate_to_mid_settle_carries_velocity() {
+        let mut c = sheet();
+        c.jump_to(0.25);
+        c.animate_to(DetentTarget::Index(2), SPRING);
+        c.advance(at(0));
+        c.advance(at(64));
+        let v = c.velocity();
+        assert!(v > 0.0);
+        c.animate_to(DetentTarget::Index(1), SPRING);
+        assert!((c.velocity() - v).abs() < 1e-9, "{} vs {v}", c.velocity());
+    }
+
+    #[test]
+    fn animate_to_ends_a_drag() {
+        let mut c = sheet();
+        c.begin_drag();
+        c.drag_by(-100.0, 1.0);
+        assert!(c.is_dragging());
+        c.animate_to(DetentTarget::Index(0), SPRING);
+        assert!(!c.is_dragging());
+        settle_from(&mut c, 0);
+        assert_eq!(c.progress(), 0.25);
+    }
+
+    #[test]
+    fn release_to_springs_to_the_callers_target_with_the_release_velocity() {
+        let mut c = sheet();
+        c.jump_to(1.0);
+        c.begin_drag();
+        c.drag_by(150.0, 1.0);
+        assert_eq!(
+            c.release_to(DetentTarget::Index(0), 800.0, 1.0, SPRING),
+            Some(0.25)
+        );
+        assert!(!c.is_dragging());
+        assert!((c.velocity() + 2.0).abs() < 1e-9, "{}", c.velocity());
+        settle_from(&mut c, 0);
+        assert_eq!(c.progress(), 0.25);
+        let mut c = sheet();
+        c.begin_drag();
+        c.drag_by(-100.0, 1.0);
+        let before = c.progress();
+        assert_eq!(c.release_to(DetentTarget::Index(9), 0.0, 1.0, SPRING), None);
+        assert!(c.is_dragging());
+        assert_eq!(c.progress(), before);
+    }
+
+    #[test]
+    fn a_reduced_release_lands_at_once() {
+        let mut c = sheet();
+        c.set_reduce_motion(true);
+        assert!(c.reduce_motion());
+        c.jump_to(1.0);
+        c.begin_drag();
+        c.drag_by(150.0, 1.0);
+        let release = c.release(800.0, 1.0, DismissPolicy::Dismissable, SPRING);
+        assert_eq!(release, DetentRelease::SnapTo(0.25));
+        assert_eq!(c.progress(), 0.25);
+        assert!(!c.is_settling());
+        assert!(!c.advance(at(0)));
+        c.jump_to(0.5);
+        c.begin_drag();
+        assert_eq!(
+            c.release_to(DetentTarget::Index(1), 0.0, 1.0, SPRING),
+            Some(0.75)
+        );
+        assert_eq!(c.progress(), 0.75);
+        assert!(!c.is_settling());
+    }
+
+    #[test]
+    fn a_reduced_animate_to_lands_at_once() {
+        let mut c = sheet();
+        c.set_reduce_motion(true);
+        assert_eq!(c.animate_to(DetentTarget::Index(1), SPRING), Some(0.75));
+        assert_eq!(c.progress(), 0.75);
+        assert!(!c.is_settling());
+        assert!(!c.advance(at(0)));
+    }
+
+    #[test]
+    fn reducing_mid_settle_lands_on_the_target() {
+        let mut c = sheet();
+        c.jump_to(0.25);
+        c.animate_to(DetentTarget::Index(2), SPRING);
+        c.advance(at(0));
+        c.advance(at(32));
+        c.set_reduce_motion(true);
+        assert_eq!(c.progress(), 1.0);
+        assert!(!c.is_settling());
+    }
+
+    #[test]
+    fn a_reduced_dismiss_still_reports_dismiss() {
+        let mut c = sheet();
+        c.set_reduce_motion(true);
+        c.jump_to(0.05);
+        let release = c.release(0.0, 1.0, DismissPolicy::Dismissable, SPRING);
+        assert_eq!(release, DetentRelease::Dismiss);
+        assert!(!c.is_settling());
+    }
+
+    #[test]
+    fn advance_is_not_needed_at_rest() {
+        let run = |idle: bool| {
+            let mut c = sheet();
+            c.jump_to(0.25);
+            c.begin_drag();
+            c.drag_by(-150.0, 1.0);
+            let release = c.release(0.0, 1.0, DismissPolicy::Dismissable, SPRING);
+            assert!(matches!(release, DetentRelease::SnapTo(_)));
+            let shown = c.progress();
+            let (t0, t1) = if idle { (10_000, 10_016) } else { (0, 16) };
+            assert!(c.advance(at(t0)));
+            assert_eq!(c.progress(), shown);
+            c.advance(at(t1));
+            c.progress()
+        };
+        assert_eq!(run(true), run(false));
+    }
+
+    #[test]
+    fn idle_advances_do_not_age_the_release_clock() {
+        let mut c = sheet();
+        c.jump_to(0.25);
+        for i in 0..50 {
+            assert!(!c.advance(at(i * 1000)));
+        }
+        c.begin_drag();
+        c.drag_by(-150.0, 1.0);
+        c.release(0.0, 1.0, DismissPolicy::Dismissable, SPRING);
+        let shown = c.progress();
+        assert!(c.advance(at(60_000)));
+        assert_eq!(c.progress(), shown);
     }
 }
