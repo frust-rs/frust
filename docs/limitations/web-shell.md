@@ -67,7 +67,8 @@ bridge turns real browser composition (CJK marked text, dead keys, mobile autoco
    `navigator.clipboard` (a page that is not a secure context) leaves no route after the widget has
    already deleted.
 
-**Accepted because**: real CJK/IME composition has not been driven through a live browser, so the
+**Accepted because**: the `inputmode` chosen per keyboard type (2026-12-01) was not run in a live
+browser either. Real CJK/IME composition has not been driven through a live browser, so the
 composition, commit and cancel contract rests on the bridge's own tests rather than a live run;
 none of these gaps blocks ordinary text entry. (1) blocks only deletion from a soft keyboard. (4) needs three
 conditions at once, and a page served over plain `http` has already lost the async clipboard for

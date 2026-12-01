@@ -47,9 +47,14 @@ active. A touch inside the hosted slot never reaches `onTouch`
 
 **Why accepted**: the verified runs cover the path apps use. The two open
 cases need a fixture with Return-to-next wiring and a hosted native control
-beside a field.
+beside a field. The keyboard-type mapping and the Done bar for the
+Return-less pads (`FrustView.swift`) built with Xcode on 2026-12-01 but have
+not been walked on an iPhone either: the playground Forms page's Numeric
+entry fields (N1 to N8) are owed an iPhone run
+([gate records](../shells/gate-records-text-and-modal.md)).
 
-**Trigger for removal**: both open cases run on a device.
+**Trigger for removal**: both open cases run on a device, and the Numeric
+entry fields run on an iPhone.
 
 **Evidence**: the run above, recorded in `examples/playground/README.md`
 (*Forms* rows); two partial runs on the same phone, 2026-11-12, recorded in
@@ -332,3 +337,45 @@ Shortcuts page `frust::set_focus_ring_policy` cycles every policy and no control
 **Trigger for removal**: a request carries a lifetime, or a handle is tied to its root.
 
 **Evidence**: `crates/frust-core/src/focus_handle.rs` (module and type docs).
+
+### `textinput-single-line-align-direction-blind` — a single-line field's Start and End alignment ignore the paragraph direction
+
+**Observed**: `text_input().text_align(..)` (or an alignment in `.text_style(..)`) on a single-line
+field offsets the content origin by the free space: Center takes half, End and Right take all,
+Start, Left and Justify none. Start and End do not follow the paragraph direction, so in a
+right-to-left field `Start` still sits at the left edge and `End` at the right. A multi-line field
+aligns through the layout and does follow it.
+
+**Applies to**: every `frust::TextInputView` in single-line mode and every design-system field
+wrapping one, on every platform.
+
+**Why accepted**: the offset is computed from the box and the text width alone. Reading the
+direction needs the field to resolve it before layout, which the single-line path does not do.
+
+**Trigger for removal**: the single-line path resolves the paragraph direction and mirrors Start and
+End.
+
+**Evidence**: `TextInputView::text_align` documentation in `crates/frust-widgets/src/textinput.rs`.
+
+### `textinput-keyboard-type-platform-gaps` — a keyboard type is a hint, and the platforms do not all honour every kind
+
+**Observed**: `text_input().keyboard_type(..)` never filters what is typed or pasted. Desktop
+ignores it. Signed numeric has no dedicated pad on iOS (numbers and punctuation) or the web
+(`inputmode="text"`, since the numeric and decimal pads have no minus key), so those two kinds show
+a fuller keyboard. A stock Android keyboard may show one number pad for several numeric types: on
+2026-12-01 a Pixel 4a (Android 16) with AOSP LatinIME showed the same pad for Number, Decimal and
+Signed decimal. The decimal separator on a pad follows the device locale. Gboard, a
+composing-script keyboard and the web leg were not run.
+
+**Applies to**: `ImeState::keyboard_type` on every platform; the signed kinds on iOS and web; the
+shared numeric pad on Android keyboards that do so.
+
+**Why accepted**: the platforms expose no wider control over the pad, and the hint is documented as
+advisory, so apps validate in `on_change`.
+
+**Trigger for removal**: a platform adds a signed numeric pad, or a keyboard-specific mapping is
+added for the stock keyboards that merge pads.
+
+**Evidence**: the Android run recorded in
+[gate records](../shells/gate-records-text-and-modal.md); `crates/frust-shell-web/src/ime.rs`
+(`keyboard_inputmode`).

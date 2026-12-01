@@ -53,6 +53,29 @@ sensor, the OS text-scale push, `ImeContentType` mapping, the clipboard worker o
   reports no text to accessibility (the field's node, masked for a password, is the source). The
   Swift half is device-checked for password-field traits and a programmatic focus move; a Return-key
   focus move is not — [LIMITATIONS.md](../LIMITATIONS.md) `ime-ios-content-type-unverified`.
+- **IME keyboard type:** the `KeyboardType` layout hint crosses beside the content type (a
+  `keyboardType` JSON key on both mobile shells, appended last) and never filters input.
+
+  | Kind | Android `inputType` | iOS `UIKeyboardType` | Web `inputmode` |
+  |------|---------------------|----------------------|-----------------|
+  | Number | `0x2` | number pad | `numeric` |
+  | Decimal | `0x2002` | decimal pad | `decimal` |
+  | SignedNumber | `0x1002` | numbers and punctuation | `text` |
+  | SignedDecimal | `0x3002` | numbers and punctuation | `text` |
+  | Phone | `0x3` | phone pad | `tel` |
+  | Email, Url | `0x21`, `0x11` | email, URL | `email`, `url` |
+
+  Android applies it in `FrustSurfaceView.kt` after the content type: an obscured numeric field is
+  a number password (`0x12`), while password and terminal content types keep their own rules; a
+  change under a focused field restarts input. iOS applies it after both content-type applications,
+  cycles the responder on a change, and shows a system Done bar (an input accessory toolbar) on the
+  pads with no Return key (number, decimal, phone) that runs the same path as Return. Desktop
+  ignores the hint. Android: a printable key an IME sends as a key event (the AOSP number pad sends
+  digits so) is committed in `FrustInputConnection.sendKeyEvent` on the connection's mirror
+  (`commitImeKey`), its release consumed, and is not offered to the key hook or shortcuts (the
+  `frust-keys` line `stage=ime route=ime-key-commit verdict=not-offered`); keys that bypass the IME
+  still take `onKeyDown` and the text fallback. Gate:
+  [gate records](gate-records-text-and-modal.md).
 
 - **Clipboard:** the framework side is two one-shot slots plus one inbound verb —
   `AppTree::take_clipboard_write`/`take_paste_request`, drained after a dispatch, and
