@@ -730,6 +730,8 @@ pub struct TextInputView<State: 'static> {
     /// Whether the rendered glyphs are masked (password mode) — see
     /// [`TextInputView::obscured`].
     obscured: bool,
+    /// Soft-keyboard layout hint — see [`TextInputView::keyboard_type`].
+    keyboard_type: KeyboardType,
     /// Horizontal inner padding — see [`TextInputView::padding`]. Defaults to
     /// [`PAD_X`].
     pad_x: f64,
@@ -787,6 +789,7 @@ pub fn text_input<State: 'static, F: Fn(&mut State, String) + 'static>(
         enabled: true,
         read_only: false,
         obscured: false,
+        keyboard_type: KeyboardType::Text,
         pad_x: PAD_X,
         pad_y: PAD_Y,
         border_width: BORDER_W,
@@ -1115,6 +1118,19 @@ impl<State: 'static> TextInputView<State> {
         self
     }
 
+    /// Ask the platform soft keyboard for a layout suited to the field's
+    /// content (default [`KeyboardType::Text`]).
+    ///
+    /// A hint only: the field publishes it on its IME surface, which Android,
+    /// iOS and web shells honour; desktop ignores it. It does not restrict what
+    /// can be typed or pasted, so validate the value in `on_change`. It combines
+    /// with [`obscured(true)`](Self::obscured) for a numeric secret, and the
+    /// two hints are independent of each other.
+    pub fn keyboard_type(mut self, keyboard_type: KeyboardType) -> Self {
+        self.keyboard_type = keyboard_type;
+        self
+    }
+
     /// Override the chrome's inner padding (chrome edge to text), in logical
     /// px. Defaults to [`PAD_X`]/[`PAD_Y`] (8×6) — a field that never calls
     /// this renders identically to before this setter existed. Independent of
@@ -1328,6 +1344,9 @@ pub struct TextInputWidget {
     /// Kept alongside `mask_editor` (which it decides) so `rebuild` can compare
     /// it and `semantics` can pick its role without inspecting the mirror.
     obscured: bool,
+    /// The soft-keyboard layout hint published on the IME surface — see
+    /// [`TextInputView::keyboard_type`].
+    keyboard_type: KeyboardType,
     /// Set by a `rebuild` that disabled a field holding focus: the focus path
     /// lives on the widget's *pod*, which `rebuild` cannot reach (`BuildCtx`
     /// carries no focus seam), so the release is deferred to the first `event()`
@@ -1974,7 +1993,7 @@ impl TextInputWidget {
             // hang off it — and asks only that the on-screen keyboard stay down,
             // having nothing to type into.
             suppress_soft_keyboard: !self.editable(),
-            keyboard_type: KeyboardType::Text,
+            keyboard_type: self.keyboard_type,
         }
     }
 
@@ -2718,6 +2737,7 @@ impl<State: 'static> View<State> for TextInputView<State> {
             enabled: self.enabled,
             read_only: self.read_only,
             obscured: self.obscured,
+            keyboard_type: self.keyboard_type,
             release_focus_pending: false,
             focused: false,
             captured: false,
@@ -2870,6 +2890,12 @@ impl<State: 'static> View<State> for TextInputView<State> {
             element.obscured = self.obscured;
             element.rebuild_mask_editor();
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        // Keyboard-layout hint reconcile: it is carried on the IME surface that
+        // paint republishes, so a repaint reaches the shell; no size depends on it.
+        if prev.keyboard_type != self.keyboard_type {
+            element.keyboard_type = self.keyboard_type;
+            flags |= ChangeFlags::PAINT;
         }
         // Text style reconcile: a changed declared style or explicit-
         // flag invalidates the style actually installed on the editor. The
@@ -8999,6 +9025,117 @@ mod tests {
         root.layout(Size::new(300.0, 200.0));
         assert_eq!(widget(&root).display().layout_size().width, clear_width);
         assert!(widget(&root).mask_editor.is_none());
+    }
+
+    // --- keyboard_type (published IME hint) ---
+
+    /// The standard fixture field with `keyboard_type`, `obscured` and
+    /// `read_only` dialled in. The layout is read from `kb` on every build, so
+    /// a test can change it between rebuilds.
+    fn keyboard_logic<'a>(
+        kb: &'a std::cell::Cell<KeyboardType>,
+        obscured: bool,
+        read_only: bool,
+    ) -> impl FnMut(&mut AppState) -> TextInputView<AppState> + 'a {
+        move |state: &mut AppState| {
+            text_input(state.value.clone(), |s: &mut AppState, v: String| {
+                s.changes += 1;
+                s.value = v;
+            })
+            .placeholder("type here")
+            .obscured(obscured)
+            .read_only(read_only)
+            .keyboard_type(kb.get())
+        }
+    }
+
+    #[test]
+    fn keyboard_type_defaults_to_text_on_the_published_surface() {
+        let mut state = AppState::default();
+        let mut logic = options_logic(true, false, false);
+        let mut root = options_root(&mut logic, &mut state);
+
+        root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
+
+        assert_eq!(
+            root.ime_state().expect("focused").keyboard_type,
+            KeyboardType::Text,
+            "an unset keyboard type publishes the Text layout"
+        );
+    }
+
+    #[test]
+    fn keyboard_type_is_published_from_the_first_focused_surface() {
+        let kb = std::cell::Cell::new(KeyboardType::Decimal);
+        let mut state = AppState::default();
+        let mut logic = keyboard_logic(&kb, false, false);
+        let mut root = options_root(&mut logic, &mut state);
+
+        root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
+
+        assert_eq!(
+            root.ime_state().expect("focused").keyboard_type,
+            KeyboardType::Decimal,
+            "the very first focused IME surface already carries the hint"
+        );
+    }
+
+    #[test]
+    fn a_rebuilt_keyboard_type_reaches_the_next_published_surface() {
+        let kb = std::cell::Cell::new(KeyboardType::Text);
+        let mut state = AppState::default();
+        let mut logic = keyboard_logic(&kb, false, false);
+        let mut root = options_root(&mut logic, &mut state);
+        root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
+        assert_eq!(
+            root.ime_state().expect("focused").keyboard_type,
+            KeyboardType::Text
+        );
+
+        kb.set(KeyboardType::SignedDecimal);
+        root.rebuild(&mut logic, &mut state);
+        root.paint(&mut NullScene, FrameTime::ZERO);
+
+        assert_eq!(
+            root.ime_state().expect("still focused").keyboard_type,
+            KeyboardType::SignedDecimal,
+            "a rebuild repaints, and the next paint republishes the new hint"
+        );
+    }
+
+    #[test]
+    fn an_obscured_numeric_field_publishes_password_and_number_together() {
+        let kb = std::cell::Cell::new(KeyboardType::Number);
+        let mut state = AppState {
+            value: "1234".to_string(),
+            ..AppState::default()
+        };
+        let mut logic = keyboard_logic(&kb, true, false);
+        let mut root = options_root(&mut logic, &mut state);
+
+        root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
+
+        let ime = root.ime_state().expect("focused");
+        assert_eq!(ime.content_type, ImeContentType::Password);
+        assert_eq!(ime.keyboard_type, KeyboardType::Number);
+    }
+
+    #[test]
+    fn a_read_only_field_keeps_its_keyboard_type_and_suppression() {
+        let kb = std::cell::Cell::new(KeyboardType::Decimal);
+        let mut state = AppState::default();
+        let mut logic = keyboard_logic(&kb, false, true);
+        let mut root = options_root(&mut logic, &mut state);
+
+        root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
+
+        let ime = root.ime_state().expect("a read-only field still focuses");
+        assert!(ime.active);
+        assert!(
+            ime.suppress_soft_keyboard,
+            "read-only keeps the keyboard down"
+        );
+        assert_eq!(ime.keyboard_type, KeyboardType::Decimal);
     }
 
     // --- content_type (widget half) ---
