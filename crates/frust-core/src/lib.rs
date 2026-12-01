@@ -195,7 +195,7 @@ pub use focus_scope::FocusScopeKey;
 pub use hotpatch::{LayoutMismatch, SeamWitness, build_erased, set_patch_listener};
 pub use input::{
     DOUBLE_TAP_MS, DOUBLE_TAP_SLOP, FLING_DECAY, FLING_STOP, LONG_PRESS_MS, MOUSE_SLOP, PAN_SLOP,
-    TOUCH_SLOP, VELOCITY_WINDOW_MS, VelocityTracker, WHEEL_LINE_PX, fling_decay,
+    TOUCH_SLOP, TapCounter, VELOCITY_WINDOW_MS, VelocityTracker, WHEEL_LINE_PX, fling_decay,
     fling_displacement,
 };
 pub use insets::{CornerInset, CornerInsets, EdgeInsets as WindowEdgeInsets, WindowInsets};

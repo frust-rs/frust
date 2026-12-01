@@ -2099,8 +2099,8 @@ pub mod paths;
 pub mod input {
     pub use frust_core::input::{
         DOUBLE_TAP_MS, DOUBLE_TAP_SLOP, FLING_DECAY, FLING_STOP, LONG_PRESS_MS, MOUSE_SLOP,
-        PAN_SLOP, TOUCH_SLOP, VELOCITY_WINDOW_MS, VelocityTracker, WHEEL_LINE_PX, fling_decay,
-        fling_displacement,
+        PAN_SLOP, TOUCH_SLOP, TapCounter, VELOCITY_WINDOW_MS, VelocityTracker, WHEEL_LINE_PX,
+        fling_decay, fling_displacement,
     };
 }
 

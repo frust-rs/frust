@@ -4,6 +4,10 @@
 
 use std::collections::VecDeque;
 
+use kurbo::Point;
+
+use crate::anim::FrameTime;
+
 /// Press-to-drag threshold for touch (Flutter's tap-vs-drag slop, 18 px).
 pub const TOUCH_SLOP: f64 = 18.0;
 
@@ -101,6 +105,68 @@ impl VelocityTracker {
     }
 }
 
+/// Counts consecutive taps with the [`DOUBLE_TAP_MS`]/[`DOUBLE_TAP_SLOP`] rule,
+/// on caller-supplied time; no clock is read.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TapCounter {
+    last: Option<(Point, FrameTime)>,
+    count: u32,
+    pending: u32,
+}
+
+impl TapCounter {
+    /// An empty counter with no sequence in progress.
+    pub const fn new() -> Self {
+        Self {
+            last: None,
+            count: 0,
+            pending: 0,
+        }
+    }
+
+    /// The ordinal this press would complete, stored until [`Self::release`].
+    pub fn press(&mut self, at: Point, time: FrameTime) -> u32 {
+        let continues = match self.last {
+            Some((prev, released)) => {
+                within_window(time, released) && at.distance(prev) <= DOUBLE_TAP_SLOP
+            }
+            None => false,
+        };
+        self.pending = if continues { self.count + 1 } else { 1 };
+        self.pending
+    }
+
+    /// Record a tap ending at `at`; returns its ordinal (1 if never pressed).
+    pub fn release(&mut self, at: Point, time: FrameTime) -> u32 {
+        let ordinal = self.pending.max(1);
+        self.last = Some((at, time));
+        self.count = ordinal;
+        self.pending = 0;
+        ordinal
+    }
+
+    /// Forget the sequence; the press did not end as a tap.
+    pub fn cancel(&mut self) {
+        *self = Self::new();
+    }
+
+    /// Whether `now` is still within the window after the last release.
+    /// A non-monotonic `now` saturates to zero elapsed, so it counts as inside.
+    pub fn window_open(&self, now: FrameTime) -> bool {
+        self.last
+            .is_some_and(|(_, released)| within_window(now, released))
+    }
+
+    /// The taps in the current sequence.
+    pub fn count(&self) -> u32 {
+        self.count
+    }
+}
+
+fn within_window(time: FrameTime, released: FrameTime) -> bool {
+    time.saturating_sub(released).as_secs_f64() * 1000.0 <= DOUBLE_TAP_MS
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,5 +250,103 @@ mod tests {
         vt.clear();
         assert!(vt.is_empty());
         assert_eq!(vt.velocity(), 0.0);
+    }
+
+    fn at_ms(ms: u64) -> FrameTime {
+        FrameTime::from_nanos(ms * 1_000_000)
+    }
+
+    fn tap(taps: &mut TapCounter, p: Point, t: u64) -> u32 {
+        let ordinal = taps.press(p, at_ms(t));
+        taps.release(p, at_ms(t + 10));
+        ordinal
+    }
+
+    #[test]
+    fn a_second_press_inside_the_window_and_slop_counts_two() {
+        let mut taps = TapCounter::new();
+        let p = Point::new(10.0, 10.0);
+        assert_eq!(tap(&mut taps, p, 0), 1);
+        assert_eq!(taps.press(p, at_ms(100)), 2);
+        assert_eq!(taps.release(p, at_ms(110)), 2);
+        assert_eq!(taps.count(), 2);
+    }
+
+    #[test]
+    fn the_window_is_inclusive_at_exactly_double_tap_ms() {
+        let mut taps = TapCounter::new();
+        let p = Point::ORIGIN;
+        taps.press(p, at_ms(0));
+        taps.release(p, at_ms(0));
+        let edge = FrameTime::from_nanos((DOUBLE_TAP_MS as u64) * 1_000_000);
+        assert_eq!(taps.press(p, edge), 2);
+    }
+
+    #[test]
+    fn a_press_one_nanosecond_past_the_window_restarts_at_one() {
+        let mut taps = TapCounter::new();
+        let p = Point::ORIGIN;
+        taps.press(p, at_ms(0));
+        taps.release(p, at_ms(0));
+        let past = FrameTime::from_nanos((DOUBLE_TAP_MS as u64) * 1_000_000 + 1);
+        assert_eq!(taps.press(p, past), 1);
+    }
+
+    #[test]
+    fn a_press_outside_the_slop_restarts_at_one() {
+        let mut taps = TapCounter::new();
+        taps.press(Point::ORIGIN, at_ms(0));
+        taps.release(Point::ORIGIN, at_ms(0));
+        let far = Point::new(DOUBLE_TAP_SLOP + 1.0, 0.0);
+        assert_eq!(taps.press(far, at_ms(50)), 1);
+    }
+
+    #[test]
+    fn the_slop_is_measured_from_the_previous_release_point() {
+        let mut taps = TapCounter::new();
+        taps.press(Point::ORIGIN, at_ms(0));
+        taps.release(Point::new(90.0, 0.0), at_ms(10));
+        // 150 px from the press start but 60 px from the release point.
+        assert_eq!(taps.press(Point::new(150.0, 0.0), at_ms(50)), 2);
+    }
+
+    #[test]
+    fn a_third_tap_counts_three() {
+        let mut taps = TapCounter::new();
+        let p = Point::new(4.0, 4.0);
+        assert_eq!(tap(&mut taps, p, 0), 1);
+        assert_eq!(tap(&mut taps, p, 100), 2);
+        assert_eq!(tap(&mut taps, p, 200), 3);
+    }
+
+    #[test]
+    fn cancel_forgets_the_sequence() {
+        let mut taps = TapCounter::new();
+        let p = Point::ORIGIN;
+        tap(&mut taps, p, 0);
+        taps.cancel();
+        assert_eq!(taps, TapCounter::new());
+        assert_eq!(taps.count(), 0);
+        assert_eq!(taps.press(p, at_ms(50)), 1);
+    }
+
+    #[test]
+    fn window_open_tracks_the_last_release() {
+        let mut taps = TapCounter::new();
+        assert!(!taps.window_open(at_ms(0)));
+        taps.press(Point::ORIGIN, at_ms(0));
+        taps.release(Point::ORIGIN, at_ms(100));
+        assert!(taps.window_open(at_ms(100)));
+        assert!(taps.window_open(at_ms(400)));
+        assert!(!taps.window_open(at_ms(401)));
+    }
+
+    #[test]
+    fn a_backwards_clock_counts_as_inside_the_window() {
+        let mut taps = TapCounter::new();
+        let p = Point::ORIGIN;
+        taps.press(p, at_ms(500));
+        taps.release(p, at_ms(500));
+        assert_eq!(taps.press(p, at_ms(100)), 2);
     }
 }

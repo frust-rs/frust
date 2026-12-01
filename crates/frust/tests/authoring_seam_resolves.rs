@@ -180,3 +180,14 @@ fn gesture_timing_constants_resolve_through_the_facade() {
     let _double_slop: f64 = frust::input::DOUBLE_TAP_SLOP;
     let _pan: f64 = frust::input::PAN_SLOP;
 }
+
+/// `TapCounter` resolves through the facade's `input` module and counts a double tap.
+#[test]
+fn tap_counter_resolves_through_the_facade() {
+    use frust::input::TapCounter;
+    let mut taps: TapCounter = TapCounter::new();
+    let at = frust::kurbo::Point::new(1.0, 1.0);
+    taps.press(at, frust::FrameTime::from_nanos(0));
+    taps.release(at, frust::FrameTime::from_nanos(0));
+    assert_eq!(taps.press(at, frust::FrameTime::from_nanos(50_000_000)), 2);
+}
