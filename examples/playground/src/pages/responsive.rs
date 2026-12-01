@@ -156,6 +156,23 @@ fn orientation_label(orientation: Orientation) -> &'static str {
     }
 }
 
+/// A live "Width / number / px" readout whose three runs share one text
+/// baseline: the small labels sit on the same line as the large mono number
+/// instead of being centred against it, so the row demonstrates
+/// `CrossAxisAlignment::Baseline` on real text.
+fn baseline_readout(width: f64, muted: Color) -> impl View<PlaygroundState> {
+    row()
+        .gap(4.0)
+        .cross_axis(CrossAxisAlignment::Baseline)
+        .child(text("Width").size(12.0).color(muted))
+        .child(
+            text(format!("{:.0}", width))
+                .size(30.0)
+                .themed_mono_family(),
+        )
+        .child(text("px").size(12.0).color(muted))
+}
+
 /// One article's title + body, stacked — the unit both layouts below are
 /// built from (the narrow column repeats it top-to-bottom; the wide detail
 /// pane repeats it the same way in its own pane).
@@ -261,6 +278,11 @@ pub fn page(_state: &PlaygroundState) -> impl View<PlaygroundState> {
                 .child(SizedBox(None, Some(6.0)))
                 .child(text(status_line(metrics)).size(10.5).color(muted))
                 .child(text(corner_line(metrics)).size(10.5).color(muted))
+                .child(frust::either(
+                    metrics.is_some(),
+                    || baseline_readout(metrics.map_or(0.0, |m| m.size.width), muted),
+                    || SizedBox(None, Some(0.0)),
+                ))
                 .child(
                     text(
                         "Orientation is derived from size (portrait when height >= width), \
