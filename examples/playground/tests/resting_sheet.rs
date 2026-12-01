@@ -6,7 +6,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use frust::{AnyView, Brightness, MotionScheme, Theme, any, provide_context};
+use frust::{Brightness, MotionScheme, Theme, View, provide_context};
 use frust_core::accesskit::{Action, NodeId, Role};
 use frust_core::{
     DiscardScene, FrameTime, InputEvent, PaintOutcome, PointerButton, PointerEvent, PointerPhase,
@@ -29,49 +29,59 @@ const HANDLE_LABEL: &str = "Sheet handle";
 
 /// The demo route mounted alone, with its own clock in milliseconds: input
 /// and frame time both read it, as on a shell.
-struct Harness {
+struct Harness<V: View<PlaygroundState>> {
     _owner: Owner,
-    root: RenderRoot<PlaygroundState, AnyView<PlaygroundState>>,
+    build: fn(&mut PlaygroundState) -> V,
+    root: RenderRoot<PlaygroundState, V>,
     state: PlaygroundState,
     tcx: TextContext,
     now_ms: u64,
 }
 
-fn logic(state: &mut PlaygroundState) -> AnyView<PlaygroundState> {
-    any(sheet::demo(state.nav.clone()))
+fn logic(state: &mut PlaygroundState) -> impl View<PlaygroundState> + use<> {
+    sheet::demo(state.nav.clone())
 }
 
 fn at(ms: u64) -> FrameTime {
     FrameTime::from_nanos(ms * 1_000_000)
 }
 
-impl Harness {
-    /// Mount the route under a theme with `reduce_motion`, and paint once at 0 ms.
-    fn mount(reduce_motion: bool) -> Self {
-        let _ = ReactiveRuntime::init(Arc::new(|| {}));
-        let owner = Owner::new();
-        owner.set();
-        let theme = Theme::builder(frust_material::baseline())
-            .brightness(Brightness::Light)
-            .map_motion(move |m: MotionScheme| MotionScheme { reduce_motion, ..m })
-            .build();
-        provide_context(theme.clone());
-        let mut root = RenderRoot::new();
-        root.set_theme(Box::new(theme));
-        let mut harness = Harness {
+/// Mount the route under a theme with `reduce_motion`, and paint once at 0 ms.
+fn mount(reduce_motion: bool) -> Harness<impl View<PlaygroundState>> {
+    let _ = ReactiveRuntime::init(Arc::new(|| {}));
+    let owner = Owner::new();
+    owner.set();
+    let theme = Theme::builder(frust_material::baseline())
+        .brightness(Brightness::Light)
+        .map_motion(move |m: MotionScheme| MotionScheme { reduce_motion, ..m })
+        .build();
+    provide_context(theme.clone());
+    let mut root = RenderRoot::new();
+    root.set_theme(Box::new(theme));
+    let mut harness = Harness::new(logic, owner, root);
+    harness.paint();
+    harness
+}
+
+impl<V: View<PlaygroundState>> Harness<V> {
+    fn new(
+        build: fn(&mut PlaygroundState) -> V,
+        owner: Owner,
+        root: RenderRoot<PlaygroundState, V>,
+    ) -> Self {
+        Self {
             _owner: owner,
+            build,
             root,
             state: PlaygroundState::new(),
             tcx: TextContext::new(),
             now_ms: 0,
-        };
-        harness.paint();
-        harness
+        }
     }
 
     /// Rebuild, lay out and paint at the current clock.
     fn paint(&mut self) -> PaintOutcome {
-        let mut build = logic;
+        let mut build = self.build;
         self.root.rebuild(&mut build, &mut self.state);
         let tcx: &mut dyn Any = &mut self.tcx;
         self.root.layout_with_text(PHONE, tcx);
@@ -214,7 +224,7 @@ fn assert_near(actual: f64, expected: f64, tolerance: f64, what: &str) {
 
 #[test]
 fn the_sheet_rests_at_its_lowest_detent_on_first_paint() {
-    let mut sheet = Harness::mount(false);
+    let mut sheet = mount(false);
     assert!(sheet.extent() > 300.0, "the sheet fills the route");
     assert_near(sheet.progress(), LOW, 1e-9, "first paint");
     assert_eq!(sheet.handle_value().as_deref(), Some("Low"));
@@ -228,7 +238,7 @@ fn the_sheet_rests_at_its_lowest_detent_on_first_paint() {
 
 #[test]
 fn dragging_the_handle_up_past_full_is_resisted() {
-    let mut sheet = Harness::mount(false);
+    let mut sheet = mount(false);
     let extent = sheet.extent();
     // 0.75 of the extent reaches Full; 80 px more is the pull past it.
     let travel = (FULL - LOW) * extent + 80.0;
@@ -248,7 +258,7 @@ fn dragging_the_handle_up_past_full_is_resisted() {
 
 #[test]
 fn dragging_the_handle_down_at_the_lowest_is_resisted_and_never_closes() {
-    let mut sheet = Harness::mount(false);
+    let mut sheet = mount(false);
     let low_height = sheet.height();
     let grab = sheet.press();
     let last = sheet.drag(grab, 30.0, 5);
@@ -272,7 +282,7 @@ fn dragging_the_handle_down_at_the_lowest_is_resisted_and_never_closes() {
 
 #[test]
 fn with_the_floor_off_a_drag_to_closed_springs_back_to_the_lowest() {
-    let mut sheet = Harness::mount(false);
+    let mut sheet = mount(false);
     sheet.toggle("Floor at Low");
     let low_height = sheet.height();
     let grab = sheet.press();
@@ -285,7 +295,7 @@ fn with_the_floor_off_a_drag_to_closed_springs_back_to_the_lowest() {
 }
 
 /// Three 30 px moves a frame apart, released on the last: about 1875 px/s up.
-fn fast_upward_fling(sheet: &mut Harness) {
+fn fast_upward_fling(sheet: &mut Harness<impl View<PlaygroundState>>) {
     let grab = sheet.press();
     let last = sheet.drag(grab, -30.0, 3);
     sheet.lift(last);
@@ -293,7 +303,7 @@ fn fast_upward_fling(sheet: &mut Harness) {
 
 #[test]
 fn a_fast_upward_fling_from_the_lowest_goes_to_the_highest() {
-    let mut sheet = Harness::mount(false);
+    let mut sheet = mount(false);
     fast_upward_fling(&mut sheet);
     let (rest, _) = sheet.settle();
     assert_near(rest, FULL, 1e-3, "a projected fling passes Mid");
@@ -301,7 +311,7 @@ fn a_fast_upward_fling_from_the_lowest_goes_to_the_highest() {
 
 #[test]
 fn an_adjacent_fling_from_the_lowest_stops_at_mid() {
-    let mut sheet = Harness::mount(false);
+    let mut sheet = mount(false);
     sheet.toggle("Projected release");
     fast_upward_fling(&mut sheet);
     let (rest, _) = sheet.settle();
@@ -310,7 +320,7 @@ fn an_adjacent_fling_from_the_lowest_stops_at_mid() {
 
 #[test]
 fn a_release_settles_without_advancing_at_rest() {
-    let mut sheet = Harness::mount(false);
+    let mut sheet = mount(false);
     // No paint for a minute: an at-rest sheet's spring clock must not age.
     sheet.wait(60_000);
     let grab = sheet.press();
@@ -333,7 +343,7 @@ fn a_release_settles_without_advancing_at_rest() {
 
 #[test]
 fn reduce_motion_lands_the_release_in_one_paint() {
-    let mut sheet = Harness::mount(true);
+    let mut sheet = mount(true);
     let grab = sheet.press();
     let last = sheet.drag(grab, -30.0, 5);
     assert!(sheet.progress() < MID - 0.05, "released short of Mid");
@@ -347,7 +357,7 @@ fn reduce_motion_lands_the_release_in_one_paint() {
 
 #[test]
 fn a_detent_button_animates_the_sheet() {
-    let mut sheet = Harness::mount(false);
+    let mut sheet = mount(false);
     sheet.act(Role::Button, "Mid", Action::Click);
     sheet.frame();
     assert_near(
@@ -366,7 +376,7 @@ fn a_detent_button_animates_the_sheet() {
 
 #[test]
 fn the_handle_steps_between_detents_by_accessibility_action() {
-    let mut sheet = Harness::mount(false);
+    let mut sheet = mount(false);
     sheet.act(Role::Slider, HANDLE_LABEL, Action::Increment);
     let (rest, _) = sheet.settle();
     assert_near(rest, MID, 1e-3, "Increment goes up one detent");
@@ -380,7 +390,7 @@ fn the_handle_steps_between_detents_by_accessibility_action() {
 
 #[test]
 fn swapping_detents_mid_drag_keeps_the_sheet_under_the_finger() {
-    let mut sheet = Harness::mount(false);
+    let mut sheet = mount(false);
     sheet.toggle("Swap detent set while dragging");
     let extent = sheet.extent();
     let grab = sheet.press();
