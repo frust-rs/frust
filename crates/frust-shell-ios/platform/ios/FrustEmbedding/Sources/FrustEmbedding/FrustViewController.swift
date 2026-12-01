@@ -130,6 +130,13 @@ open class FrustViewController: UIViewController {
     /// and re-become the responder on every single frame.
     private var lastAppliedSuppressSoftKeyboard: Bool?
 
+    /// The wire `"keyboardType"` last applied to `forgeView`, or `nil` when
+    /// none has been since the field last went inactive. Reset wherever
+    /// `lastAppliedContentType` is, and compared in `syncImeFocus` so a change
+    /// of keyboard under a focused field takes the resign/become cycle UIKit
+    /// needs to stand up the new keyboard.
+    private var lastAppliedKeyboardType: String?
+
     /// Whether `syncImeFocus`'s `becomeFirstResponder()` retry has already
     /// been satisfied for the CURRENT Rust-reported activation — either it
     /// landed once (`forgeView.isFirstResponder` went true), or it exhausted
@@ -958,6 +965,9 @@ open class FrustViewController: UIViewController {
         // while asking for no keyboard. Absent or malformed reads as `false`,
         // exactly the behaviour that predates the hint.
         let suppressSoftKeyboard = (state["suppressSoftKeyboard"] as? Bool) ?? false
+        // Which keyboard layout the field asks for. Absent or malformed reads as
+        // "text", the behaviour that predates the hint.
+        let keyboardType = (state["keyboardType"] as? String) ?? "text"
 
         if userInitiated && !forgeView.isFirstResponder {
             // An explicit user touch on the Frust surface is a legitimate
@@ -998,6 +1008,7 @@ open class FrustViewController: UIViewController {
                 forgeView.resignFirstResponder()
                 lastAppliedContentType = nil
                 lastAppliedSuppressSoftKeyboard = nil
+                lastAppliedKeyboardType = nil
                 claimKeyResponderIfIdle()
             }
             return
@@ -1012,7 +1023,10 @@ open class FrustViewController: UIViewController {
                 // published `contentType` changed, the only proxy available
                 // for "Rust's focus target changed under us" (no dedicated
                 // focus-identity field on the wire).
-                guard contentType != lastAppliedContentType else { return }
+                guard
+                    contentType != lastAppliedContentType
+                        || keyboardType != lastAppliedKeyboardType
+                else { return }
                 imeFocusSatisfied = false
                 imeFocusRetryCount = 0
             }
@@ -1029,7 +1043,9 @@ open class FrustViewController: UIViewController {
             // after would leave the wrong keyboard configuration live for
             // this focus session.
             applyImeContentType(contentType)
+            applyImeKeyboardType(keyboardType, contentType: contentType)
             lastAppliedContentType = contentType
+            lastAppliedKeyboardType = keyboardType
             // Same ordering rule, same reason: UIKit reads the responder's
             // `inputView` when it stands the keyboard up, not afterward. A
             // focused read-only field must still BE first responder — that is
@@ -1053,6 +1069,7 @@ open class FrustViewController: UIViewController {
             }
         } else if contentType != lastAppliedContentType
             || suppressSoftKeyboard != lastAppliedSuppressSoftKeyboard
+            || keyboardType != lastAppliedKeyboardType
         {
             // Same responder, no focus edge, but the classification
             // changed underneath it (obscure-toggle on one field, or
@@ -1077,7 +1094,9 @@ open class FrustViewController: UIViewController {
             // warns about, for a field whose state never moved.
             forgeView.seedMirror(from: state)
             applyImeContentType(contentType)
+            applyImeKeyboardType(keyboardType, contentType: contentType)
             lastAppliedContentType = contentType
+            lastAppliedKeyboardType = keyboardType
             forgeView.suppressSoftKeyboard = suppressSoftKeyboard
             lastAppliedSuppressSoftKeyboard = suppressSoftKeyboard
             forgeView.resignFirstResponder()
@@ -1243,6 +1262,52 @@ open class FrustViewController: UIViewController {
         default:  // "password", nil, or any unrecognized future value.
             forgeView.isSecureTextEntry = true
             forgeView.textContentType = .password
+            forgeView.autocorrectionType = .no
+            forgeView.spellCheckingType = .no
+            forgeView.smartQuotesType = .no
+            forgeView.smartDashesType = .no
+            forgeView.smartInsertDeleteType = .no
+            forgeView.autocapitalizationType = .none
+        }
+    }
+
+    /// Map the wire `"keyboardType"` string onto `UITextInputTraits.keyboardType`
+    /// and decide whether the Done bar stands in for the missing return key.
+    ///
+    /// Called immediately after every `applyImeContentType`, because that
+    /// function's `"normal"` arm resets autocorrection and smart punctuation.
+    /// The same ordering rule applies: the result must land before the
+    /// responder transition, since UIKit reads the keyboard type when it
+    /// stands the keyboard up. The signed pads map to
+    /// `.numbersAndPunctuation`, since the system pads have no minus key.
+    /// An unrecognized value reads as the default keyboard.
+    ///
+    /// For a `"normal"` field with a non-text keyboard the suggestion-free
+    /// traits are applied too, so an address or number is never autocorrected,
+    /// capitalized or given smart dashes. Every other content type keeps the
+    /// traits its own arm assigned, and secure entry combines with any
+    /// keyboard type.
+    private func applyImeKeyboardType(_ wire: String, contentType: String?) {
+        switch wire {
+        case "number":
+            forgeView.keyboardType = .numberPad
+        case "decimal":
+            forgeView.keyboardType = .decimalPad
+        case "signedNumber", "signedDecimal":
+            forgeView.keyboardType = .numbersAndPunctuation
+        case "phone":
+            forgeView.keyboardType = .phonePad
+        case "email":
+            forgeView.keyboardType = .emailAddress
+        case "url":
+            forgeView.keyboardType = .URL
+        default:  // "text" or any unrecognized value.
+            forgeView.keyboardType = .default
+        }
+        forgeView.showsDoneAccessory =
+            wire == "number" || wire == "decimal" || wire == "phone"
+        if contentType == "normal" && forgeView.keyboardType != .default {
+            forgeView.isSecureTextEntry = false
             forgeView.autocorrectionType = .no
             forgeView.spellCheckingType = .no
             forgeView.smartQuotesType = .no
