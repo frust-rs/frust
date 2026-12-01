@@ -490,9 +490,6 @@ pub enum DetentTarget {
 /// start value and motion begins with the next; idle frames never age it.
 /// Under [`set_reduce_motion`](Self::set_reduce_motion) every settle is
 /// instant.
-///
-/// **Provisional**: these clock and sign conventions stand until the first
-/// in-tree consumer drives this controller, and may change with it.
 #[derive(Clone, Debug)]
 pub struct DetentController {
     detents: Detents,

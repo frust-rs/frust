@@ -1,7 +1,7 @@
 //! The playground sections listed in [`SECTION_LABELS`], one module per section: `platform_views`,
 //! `camera`, `responsive`, `terminal`, `keys`, `i18n`, `video_player`,
 //! `url_launcher`, `auth_session`, `database`, `graph_canvas`,
-//! `scroll_control`, `drag_drop`, `tabs`, `images`, `slivers`, `desktop_services`, `shortcuts`, `network`, `glass`, `gpu_pass`, `device_memory`, `photos`, `accessibility` (the assistive-technology fixture page), and `forms` (the keyboard / back-swipe fixture page), `start_gate` (the `StartGate` splash / error / ready page), and `charts` (live charts fed from a background thread) — each one an
+//! `scroll_control`, `drag_drop`, `tabs`, `images`, `slivers`, `desktop_services`, `shortcuts`, `network`, `glass`, `gpu_pass`, `device_memory`, `photos`, `accessibility` (the assistive-technology fixture page), and `forms` (the keyboard / back-swipe fixture page), `start_gate` (the `StartGate` splash / error / ready page), `charts` (live charts fed from a background thread), and `sheet` (a resting bottom sheet on `DetentController`, opened on a pushed route) — each one an
 //! OS-facing capability (or, for `graph_canvas`/`scroll_control`/`drag_drop`/
 //! `slivers`, a widget demo: `CanvasView`/`PanZoomView` for the first, a keyed
 //! `ListView` bound to a `ScrollController` for the second,
@@ -60,6 +60,7 @@ pub mod photos;
 pub mod platform_views;
 pub mod responsive;
 pub mod scroll_control;
+pub mod sheet;
 pub mod shortcuts;
 pub mod slivers;
 pub mod start_gate;
@@ -86,7 +87,7 @@ use crate::PlaygroundState;
 /// single line at that width. A page wanting a longer heading for itself
 /// (e.g. `platform_views`'s own on-page title) uses its own string literal
 /// rather than this array — see `pages/platform_views.rs`.
-pub const SECTION_LABELS: [&str; 27] = [
+pub const SECTION_LABELS: [&str; 28] = [
     "Platform",
     "Camera",
     "Layout",
@@ -114,6 +115,7 @@ pub const SECTION_LABELS: [&str; 27] = [
     "Forms",
     "Gate",
     "Charts",
+    "Sheet",
 ];
 
 /// How many of [`SECTION_LABELS`], in order, count as "primary" — shown
@@ -161,6 +163,7 @@ pub fn current(section: usize, state: &PlaygroundState) -> AnyView<PlaygroundSta
         26 => any(frust::component(charts::ChartsPage {
             nav: state.nav.clone(),
         })),
+        27 => any(sheet::page(state)),
         _ => any(platform_views::page(state)),
     }
 }
@@ -209,7 +212,8 @@ mod tests {
         );
         assert_eq!(section_index_for("camera"), Some(1), "lowercase 'camera'");
         assert_eq!(section_index_for("charts"), Some(26), "lowercase 'charts'");
-        assert_eq!(section_index_for("Charts"), Some(26), "appended last");
+        assert_eq!(section_index_for("Charts"), Some(26), "exact case 'Charts'");
+        assert_eq!(section_index_for("sheet"), Some(27), "appended last");
 
         // Test unknown label
         assert_eq!(section_index_for("unknown"), None, "unknown label");
