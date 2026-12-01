@@ -33,7 +33,7 @@ use frust::authoring::{
     LayoutCtx, PaintCtx, PaintScene, Point, PointerPhase, SemanticsCtx, Size, ThemeTextType, View,
     Widget, build_child, rebuild_child, route_event_single, teardown_child, visit_children,
 };
-use frust::{FocusHandle, Theme, text_input};
+use frust::{FocusHandle, TextAlign, Theme, text_input};
 
 use crate::components::input::{FieldChrome, paint_field_border, resolve_field_border};
 use crate::hit::inside;
@@ -67,6 +67,7 @@ pub struct TextareaView<State: 'static> {
     flush: bool,
     max_visible_lines: usize,
     on_change: OnText<State>,
+    text_align: Option<TextAlign>,
     focus_handle: Option<FocusHandle>,
     autofocus: bool,
     on_focus_change: Option<OnFlag<State>>,
@@ -90,6 +91,7 @@ pub fn textarea<State: 'static, F: Fn(&mut State, String) + 'static>(
         flush: false,
         max_visible_lines: DEFAULT_MAX_VISIBLE_LINES,
         on_change: Rc::new(on_change),
+        text_align: None,
         focus_handle: None,
         autofocus: false,
         on_focus_change: None,
@@ -101,6 +103,13 @@ impl<State: 'static> TextareaView<State> {
     /// Set the placeholder shown while the field is empty and unfocused.
     pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = placeholder.into();
+        self
+    }
+
+    /// Align each wrapped line inside the field's wrap width (default: start);
+    /// forwarded to the baseline field's `text_align`.
+    pub fn text_align(mut self, align: TextAlign) -> Self {
+        self.text_align = Some(align);
         self
     }
 
@@ -174,6 +183,9 @@ impl<State: 'static> TextareaView<State> {
         .padding(style::spacing(3.0), style::spacing(2.0))
         .border_width(0.0)
         .corner_radius(ShadcnRadius::shadcn().md);
+        if let Some(align) = self.text_align {
+            field = field.text_align(align);
+        }
         if let Some(handle) = self.focus_handle.clone() {
             field = field.focus_handle(handle);
         }
@@ -398,6 +410,42 @@ mod tests {
     }
 
     const WINDOW: Size = Size::new(240.0, 400.0);
+
+    /// The caret rect a focused textarea over `value` publishes.
+    fn focused_caret(value: &str, align: Option<TextAlign>) -> Rect {
+        let mut root: RenderRoot<String, TextareaView<String>> = RenderRoot::new();
+        let mut state = value.to_string();
+        let mut tcx = TextContext::new();
+        let mut logic = move |state: &mut String| {
+            let view = textarea::<String, _>(state.clone(), |s: &mut String, t| *s = t);
+            match align {
+                Some(a) => view.text_align(a),
+                None => view,
+            }
+        };
+        root.rebuild(&mut logic, &mut state);
+        root.layout_with_text(WINDOW, &mut tcx as &mut dyn Any);
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            root.event(
+                &mut state,
+                &InputEvent::Pointer(PointerEvent {
+                    phase,
+                    position: Point::new(2.0, 14.0),
+                    button: PointerButton::Primary,
+                }),
+            );
+        }
+        root.ime_state()
+            .and_then(|ime| ime.caret)
+            .expect("focus publishes a caret")
+    }
+
+    #[test]
+    fn text_align_center_centers_a_wrapped_line() {
+        let start = focused_caret("hi", None);
+        let centered = focused_caret("hi", Some(TextAlign::Center));
+        assert!(centered.x0 > start.x0 + 30.0, "{centered:?} vs {start:?}");
+    }
 
     struct Harness {
         root: RenderRoot<String, TextareaView<String>>,

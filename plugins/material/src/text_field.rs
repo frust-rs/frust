@@ -140,7 +140,7 @@ use frust::authoring::{
     InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerPhase, SemanticsCtx, ThemeTextType, View,
     Widget,
 };
-use frust::{AnimationController, FocusHandle, Theme, text_input};
+use frust::{AnimationController, FocusHandle, KeyboardType, TextAlign, Theme, text_input};
 use kurbo::{Point, Rect, RoundedRect, Shape, Size};
 use peniko::{Brush, Color};
 
@@ -250,6 +250,8 @@ pub struct TextFieldView<State: 'static> {
     on_change: OnText<State>,
     on_submit: Option<OnText<State>>,
     on_key: Option<OnKey<State>>,
+    text_align: Option<TextAlign>,
+    keyboard_type: KeyboardType,
     focus_handle: Option<FocusHandle>,
     autofocus: bool,
     on_focus_change: Option<OnFlag<State>>,
@@ -279,6 +281,8 @@ pub fn text_field<State: 'static, F: Fn(&mut State, String) + 'static>(
         on_change: Rc::new(on_change),
         on_submit: None,
         on_key: None,
+        text_align: None,
+        keyboard_type: KeyboardType::Text,
         focus_handle: None,
         autofocus: false,
         on_focus_change: None,
@@ -371,6 +375,22 @@ impl<State: 'static> TextFieldView<State> {
         self
     }
 
+    /// Align the entered text and caret inside the field (default: start);
+    /// forwarded to the baseline field's `text_align`. The floating label
+    /// and the supporting text stay start-aligned.
+    pub fn text_align(mut self, align: TextAlign) -> Self {
+        self.text_align = Some(align);
+        self
+    }
+
+    /// Ask the platform soft keyboard for a layout suited to the content
+    /// (default [`KeyboardType::Text`]); forwarded to the baseline field's
+    /// `keyboard_type`. A hint only, so validate the value in `on_change`.
+    pub fn keyboard_type(mut self, keyboard_type: KeyboardType) -> Self {
+        self.keyboard_type = keyboard_type;
+        self
+    }
+
     /// Take, release and observe the field's focus from app code; forwarded to
     /// the baseline field's `focus_handle`.
     pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
@@ -455,6 +475,10 @@ impl<State: 'static> TextFieldView<State> {
         if let Some(on_key) = self.on_key.clone() {
             field = field.on_key(move |state: &mut State, key| on_key(state, key));
         }
+        if let Some(align) = self.text_align {
+            field = field.text_align(align);
+        }
+        field = field.keyboard_type(self.keyboard_type);
         if let Some(handle) = self.focus_handle.clone() {
             field = field.focus_handle(handle);
         }
@@ -2130,5 +2154,50 @@ mod tests {
             "the hook declined ArrowLeft before the field saw it"
         );
         assert_eq!(text, "abX", "the caret stayed where the click left it");
+    }
+
+    /// Focus a field built by `shape` over `value` and return its published IME surface.
+    fn focused_ime(
+        value: &str,
+        shape: fn(TextFieldView<String>) -> TextFieldView<String>,
+    ) -> frust::authoring::ImeState {
+        let mut root: RenderRoot<String, TextFieldView<String>> = RenderRoot::new();
+        let mut state = value.to_string();
+        let mut tcx = TextContext::new();
+        let mut logic = move |state: &mut String| {
+            shape(text_field::<String, _>(
+                state.clone(),
+                |s: &mut String, t| *s = t,
+            ))
+        };
+        root.rebuild(&mut logic, &mut state);
+        root.layout_with_text(WINDOW, &mut tcx as &mut dyn Any);
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            root.event(
+                &mut state,
+                &InputEvent::Pointer(PointerEvent {
+                    phase,
+                    position: IN_FIELD,
+                    button: PointerButton::Primary,
+                }),
+            );
+        }
+        root.ime_state().expect("focus publishes an IME surface")
+    }
+
+    #[test]
+    fn keyboard_type_reaches_the_published_ime_surface() {
+        assert_eq!(focused_ime("", |v| v).keyboard_type, KeyboardType::Text);
+        let ime = focused_ime("", |v| v.keyboard_type(KeyboardType::Number));
+        assert_eq!(ime.keyboard_type, KeyboardType::Number);
+    }
+
+    #[test]
+    fn text_align_end_moves_the_painted_text_to_the_trailing_edge() {
+        let start = focused_ime("hi", |v| v).caret.expect("caret");
+        let end = focused_ime("hi", |v| v.text_align(TextAlign::End))
+            .caret
+            .expect("caret");
+        assert!(end.x0 > start.x0 + 50.0, "{end:?} vs {start:?}");
     }
 }

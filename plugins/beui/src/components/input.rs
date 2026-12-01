@@ -96,7 +96,7 @@ use frust::authoring::{
     RoundedRect, SemanticsCtx, Shape, Size, View, Widget, build_child, rebuild_child,
     route_event_single, teardown_child, visit_children,
 };
-use frust::{Curve, FocusHandle, FrameTime, Theme, text_input};
+use frust::{Curve, FocusHandle, FrameTime, KeyboardType, TextAlign, Theme, text_input};
 
 use super::checkbox::{ICON_VIEWBOX, mark_path};
 use super::switch;
@@ -306,6 +306,8 @@ pub struct InputView<State: 'static> {
     on_change: OnText<State>,
     on_submit: Option<OnText<State>>,
     on_key: Option<OnKey<State>>,
+    text_align: Option<TextAlign>,
+    keyboard_type: KeyboardType,
     focus_handle: Option<FocusHandle>,
     autofocus: bool,
     on_focus_change: Option<OnFlag<State>>,
@@ -335,6 +337,8 @@ pub fn input<State: 'static, F: Fn(&mut State, String) + 'static>(
         on_change: Rc::new(on_change),
         on_submit: None,
         on_key: None,
+        text_align: None,
+        keyboard_type: KeyboardType::Text,
         focus_handle: None,
         autofocus: false,
         on_focus_change: None,
@@ -372,6 +376,22 @@ impl<State: 'static> InputView<State> {
         on_key: F,
     ) -> Self {
         self.on_key = Some(Rc::new(on_key));
+        self
+    }
+
+    /// Align the entered text, caret and placeholder inside the field
+    /// (default: start); forwarded to the baseline field's `text_align`. The
+    /// label and the message row stay start-aligned.
+    pub fn text_align(mut self, align: TextAlign) -> Self {
+        self.text_align = Some(align);
+        self
+    }
+
+    /// Ask the platform soft keyboard for a layout suited to the content
+    /// (default [`KeyboardType::Text`]); forwarded to the baseline field's
+    /// `keyboard_type`. A hint only, so validate the value in `on_change`.
+    pub fn keyboard_type(mut self, keyboard_type: KeyboardType) -> Self {
+        self.keyboard_type = keyboard_type;
         self
     }
 
@@ -459,6 +479,8 @@ impl<State: 'static> InputView<State> {
             on_change: self.on_change.clone(),
             on_submit: self.on_submit.clone(),
             on_key: self.on_key.clone(),
+            text_align: self.text_align,
+            keyboard_type: self.keyboard_type,
             focus_handle: self.focus_handle.clone(),
             autofocus: self.autofocus,
             on_focus_change: self.on_focus_change.clone(),
@@ -480,6 +502,8 @@ struct FieldSpec<State: 'static> {
     on_change: OnText<State>,
     on_submit: Option<OnText<State>>,
     on_key: Option<OnKey<State>>,
+    text_align: Option<TextAlign>,
+    keyboard_type: KeyboardType,
     focus_handle: Option<FocusHandle>,
     autofocus: bool,
     on_focus_change: Option<OnFlag<State>>,
@@ -516,6 +540,10 @@ impl<State: 'static> FieldSpec<State> {
         if let Some(on_key) = self.on_key.clone() {
             field = field.on_key(move |state: &mut State, key| on_key(state, key));
         }
+        if let Some(align) = self.text_align {
+            field = field.text_align(align);
+        }
+        field = field.keyboard_type(self.keyboard_type);
         if let Some(handle) = self.focus_handle.clone() {
             field = field.focus_handle(handle);
         }
@@ -2099,5 +2127,76 @@ mod tests {
             "the hook declined ArrowLeft before the field saw it"
         );
         assert_eq!(text, "abX", "the caret stayed where the click left it");
+    }
+
+    /// Mount a field built by `shape` under the comfortable theme, optionally
+    /// switch to touch (which restyles the wrapped field from its spec), focus
+    /// it, and return the published IME surface.
+    fn focused_ime(
+        value: &str,
+        shape: fn(InputView<String>) -> InputView<String>,
+        restyle: bool,
+    ) -> frust::authoring::ImeState {
+        use crate::tokens::{Density, theme_with_density};
+        let mut root: RenderRoot<String, InputView<String>> = RenderRoot::new();
+        let mut state = value.to_string();
+        let mut tcx = TextContext::new();
+        root.set_theme(Box::new(theme_with_density(Density::Comfortable)));
+        let mut logic = move |state: &mut String| {
+            shape(input::<String, _>(state.clone(), |s: &mut String, t| {
+                *s = t
+            }))
+        };
+        root.rebuild(&mut logic, &mut state);
+        root.layout_with_text(WINDOW, &mut tcx as &mut dyn Any);
+        if restyle {
+            root.set_theme(Box::new(theme_with_density(Density::Touch)));
+            root.layout_with_text(WINDOW, &mut tcx as &mut dyn Any);
+        }
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            root.event(
+                &mut state,
+                &InputEvent::Pointer(PointerEvent {
+                    phase,
+                    position: Point::new(30.0, 20.0),
+                    button: PointerButton::Primary,
+                }),
+            );
+        }
+        root.ime_state().expect("focus publishes an IME surface")
+    }
+
+    #[test]
+    fn keyboard_type_reaches_the_published_ime_surface() {
+        assert_eq!(
+            focused_ime("", |v| v, false).keyboard_type,
+            KeyboardType::Text
+        );
+        let ime = focused_ime("", |v| v.keyboard_type(KeyboardType::Number), false);
+        assert_eq!(ime.keyboard_type, KeyboardType::Number);
+    }
+
+    #[test]
+    fn text_align_end_moves_the_painted_text_to_the_trailing_edge() {
+        let start = focused_ime("hi", |v| v, false).caret.expect("caret");
+        let end = focused_ime("hi", |v| v.text_align(TextAlign::End), false)
+            .caret
+            .expect("caret");
+        assert!(end.x0 > start.x0 + 50.0, "{end:?} vs {start:?}");
+    }
+
+    #[test]
+    fn a_restyle_keeps_the_keyboard_type_and_alignment() {
+        fn shaped(v: InputView<String>) -> InputView<String> {
+            v.keyboard_type(KeyboardType::Decimal)
+                .text_align(TextAlign::End)
+        }
+        let plain = focused_ime("hi", |v| v, true);
+        let ime = focused_ime("hi", shaped, true);
+        assert_eq!(ime.keyboard_type, KeyboardType::Decimal);
+        assert!(
+            ime.caret.expect("caret").x0 > plain.caret.expect("caret").x0 + 50.0,
+            "the restyled field is still end-aligned"
+        );
     }
 }
