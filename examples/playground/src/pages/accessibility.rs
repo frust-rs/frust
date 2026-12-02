@@ -405,9 +405,10 @@ impl Component for FloatedSurfaces {
                 .size(14.0),
             )
             .child(caption(
-                "\"Float one, button\" and \"Float two, button\", each reached at its drawn \
-                 place 120 pt below \"Float anchor\"; \"Under the float\" is covered and not \
-                 reported while the float is shown",
+                "\"Float one, button\" and \"Float two, button\" are published at their drawn \
+                 place 120 pt below \"Float anchor\"; \"Under the float\" is still in the \
+                 tree while the float covers it, and activating it through accessibility raises \
+                 its own counter",
             ))
             .child(
                 text_input(
@@ -1059,6 +1060,34 @@ mod tests {
         assert_eq!(
             line,
             "Float one: 1 \u{b7} Float two: 0 \u{b7} Under the float: 0"
+        );
+    }
+
+    #[test]
+    fn an_accessibility_click_on_the_covered_button_counts_it_and_neither_float_button() {
+        let mut h = Harness::new();
+        h.frames(2);
+        let (under, advertises, _) = h.node(Role::Button, "Under the float");
+        assert!(
+            advertises,
+            "the covered button is in the tree and clickable"
+        );
+        let outcome = h
+            .root
+            .perform_accessibility_action(&mut h.state, under, Action::Click);
+        assert!(outcome.handled, "{outcome:?}");
+        h.frames(3);
+        let line = h
+            .root
+            .semantics()
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| n.value().map(str::to_string))
+            .find(|v| v.starts_with("Float one:"))
+            .expect("the status line is published");
+        assert_eq!(
+            line,
+            "Float one: 0 \u{b7} Float two: 0 \u{b7} Under the float: 1"
         );
     }
 }

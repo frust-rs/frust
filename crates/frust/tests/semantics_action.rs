@@ -19,7 +19,10 @@ use frust::authoring::{
 };
 use frust::testing::Tester;
 use frust::testing::find;
-use frust::{Component, button, column, component, overlay_portal, provide_context, use_context};
+use frust::{
+    Component, OverlayPlacement, OverlaySide, button, column, component, overlay_portal,
+    provide_context, use_context,
+};
 
 const SIZE: Size = Size::new(200.0, 200.0);
 
@@ -31,6 +34,10 @@ struct Level {
     answered: Vec<&'static str>,
     /// The label of every clicker a routed action reached, answered or not.
     clicks_seen: Vec<&'static str>,
+    /// Activations of the in-tree button drawn under a float.
+    under: u32,
+    /// Activations of the button inside that float.
+    over: u32,
 }
 
 /// A slider-shaped leaf publishing one node that advertises Increment and SetValue.
@@ -537,4 +544,34 @@ fn a_routed_click_reaches_the_modal_float_and_is_refused_below_it() {
         vec!["Inside"],
         "the refused action reached no clicker at all"
     );
+}
+
+#[test]
+fn a_routed_click_on_a_button_under_a_non_modal_float_activates_that_button() {
+    let mut tester = Tester::new(
+        Level::default(),
+        |_: &mut Level| {
+            overlay_portal(button("Under", |level: &mut Level| level.under += 1))
+                .overlay(Some(button("Over", |level: &mut Level| level.over += 1)))
+                // A negative gap draws the float over the anchor, covering its centre.
+                .placement(
+                    OverlayPlacement::on(OverlaySide::Bottom)
+                        .offset(-20.0)
+                        .flip(false),
+                )
+        },
+        SIZE,
+    );
+    let under = find::label(Role::Button, "Under");
+    let over = find::label(Role::Button, "Over");
+
+    let outcome = tester.perform_action(&under, Action::Click);
+    assert!(outcome.handled, "{outcome:?}");
+    assert_eq!(tester.state().under, 1, "the covered button fired");
+    assert_eq!(tester.state().over, 0, "the float's button did not");
+
+    let outcome = tester.perform_action(&over, Action::Click);
+    assert!(outcome.handled, "{outcome:?}");
+    assert_eq!(tester.state().over, 1, "the float's own button still fires");
+    assert_eq!(tester.state().under, 1);
 }
