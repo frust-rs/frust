@@ -33,6 +33,14 @@ Read when: changing back arbitration, `BackPolicy`, `overlay_host()`, edge-swipe
     `input_routed_pages()` reports `back_interest() == false`, so a press never pops an off-screen
     nested stack; a page under a *transparent* overlay is `PageVisibility::Visible` yet claims no
     back. `IndexedStack` is the second reach installer; a top-level navigator is always reachable.
+  - **`PageReach`:** the same reach, exposed to widget code (`frust::PageReach`).
+    `PageReach::capture()` during `build`/`rebuild` returns the reach of the page being built, or
+    `None` at the top level (always reachable); a signal-driven rebuild inside a page captures
+    `Some` too. `is_reachable()` can be read at any time, paint and event included, and is live
+    through nesting: it reads the page's own cell and every hosting page above it, so an outer
+    navigator covering a host page is seen at once. It tracks input routing, so a page under a
+    transparent route reads unreachable although still painted. With `cull_covered_builds` on, a
+    covered page that was reconciled once is skipped, so nothing on it rebuilds while covered.
   - **Controller binding is structural:** a `NavigatorView`'s published cells (depth, back interest,
     transition, mount count) bind to the `NavigatorController` it was last built against; a swap is
     detected by identity and re-bound in the same rebuild pass, so ops and published state never
