@@ -9,18 +9,24 @@
 //! its gestures there: the release of a press it took reaches it, exactly
 //! once, and nothing on the covered page's main tree or the pushed page sees
 //! the gesture.
+//!
+//! A gated float returns only once the covering route's exit transition has
+//! finished: on every frame of an animated pop it neither paints nor takes a
+//! press, and on the first frame after the transition ends it does both.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use frust_core::{
-    BoxConstraints, BuildCtx, ChangeFlags, DiscardScene, EventCtx, EventResult, FrameTime,
+    BoxConstraints, BuildCtx, ChangeFlags, Curve, DiscardScene, EventCtx, EventResult, FrameTime,
     InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerButton, PointerEvent, PointerPhase,
     RenderRoot, View, Widget,
 };
 use frust_widgets::{
-    NavigatorController, NavigatorView, OverlayAlign, OverlayPlacement, OverlaySide, indexed_stack,
-    navigator, overlay_host, overlay_portal, row,
+    NavigatorController, NavigatorView, OverlayAlign, OverlayPlacement, OverlaySide,
+    PageTransition, PushOptions, Timing, TransitionSpec, indexed_stack, navigator, overlay_host,
+    overlay_portal, row,
 };
 use kurbo::{Point, Size};
 
@@ -777,4 +783,145 @@ fn a_float_beside_the_navigator_that_pushed_stays_known_limit() {
     frame(&mut root, &mut app);
     assert!(pod_paints(&mut root, &pod), "the float stays registered");
     assert_eq!(tap_float(&mut root, &pod, &page), (1, 0));
+}
+
+// --- A gated float waits for the pop transition to end -----------------------
+
+/// A 100 ms linear slide: long enough to span several 16 ms frames.
+fn sliding() -> TransitionSpec {
+    TransitionSpec::new(
+        PageTransition::IosPush,
+        Timing::Duration(Duration::from_millis(100), Curve::Linear),
+    )
+}
+
+fn ms(at: u64) -> FrameTime {
+    FrameTime::from_nanos(at * 1_000_000)
+}
+
+impl Rig {
+    /// One frame at `at` ms: rebuild, lay out, paint. Reports whether the
+    /// float painted in this frame.
+    fn frame_at(&mut self, at: u64) -> bool {
+        self.root.rebuild(&mut self.app, &mut ());
+        self.root.layout(WINDOW);
+        self.pod.paints.set(0);
+        self.root.paint(&mut DiscardScene, ms(at));
+        self.pod.paints.get() > 0
+    }
+
+    /// Whether the navigator's transition is live.
+    fn in_transition(&self) -> bool {
+        self.controller.transition().active
+    }
+
+    /// Run frames from `at` until no transition is live, returning the time
+    /// of the next frame.
+    fn settle(&mut self, mut at: u64) -> u64 {
+        for _ in 0..200 {
+            self.frame_at(at);
+            at += 16;
+            if !self.in_transition() {
+                return at;
+            }
+        }
+        panic!("the transition never settled");
+    }
+
+    /// Pop at `at` and drive frames to the end of the transition, asserting
+    /// on every frame while it is live that the float neither paints nor
+    /// takes a press, and on the first frame after it that it does both.
+    /// Returns how many frames the transition was live for.
+    fn pop_and_watch_the_float(&mut self, mut at: u64) -> u32 {
+        self.controller.pop();
+        let mut live = 0;
+        for _ in 0..200 {
+            let painted = self.frame_at(at);
+            at += 16;
+            if !self.in_transition() {
+                assert!(painted, "the float paints on the first frame after the pop");
+                assert_eq!(self.tap(), (1, 0), "and a press at its rect reaches it");
+                return live;
+            }
+            live += 1;
+            assert!(
+                !painted,
+                "frame {live} of the pop: the float stays unpainted"
+            );
+            assert_eq!(
+                self.tap(),
+                (0, 0),
+                "frame {live} of the pop: a press at the float's rect does not reach it"
+            );
+        }
+        panic!("the pop never settled");
+    }
+}
+
+#[test]
+fn a_gated_float_stays_hidden_until_the_pop_transition_ends() {
+    let mut rig = rig(false);
+    assert_float_shows(&mut rig);
+
+    let top = Rc::clone(&rig.top);
+    rig.controller.push_with_options(
+        move || fill(&top),
+        PushOptions::transparent().transition(sliding()),
+    );
+    let at = rig.settle(0);
+    assert_float_hidden(&mut rig);
+
+    let live = rig.pop_and_watch_the_float(at);
+    assert!(live >= 3, "the pop ran over several frames ({live})");
+}
+
+#[test]
+fn a_gated_float_stays_hidden_until_the_pop_of_an_opaque_route_ends() {
+    let mut rig = rig(false);
+    assert_float_shows(&mut rig);
+
+    let top = Rc::clone(&rig.top);
+    rig.controller.push_with(move || fill(&top), sliding());
+    let at = rig.settle(0);
+    assert_float_hidden(&mut rig);
+
+    let live = rig.pop_and_watch_the_float(at);
+    assert!(live >= 3, "the pop ran over several frames ({live})");
+}
+
+#[test]
+fn a_kept_float_paints_on_every_frame_of_an_animated_push_and_pop() {
+    let mut rig = rig(true);
+    assert_float_shows(&mut rig);
+
+    let top = Rc::clone(&rig.top);
+    rig.controller.push_with_options(
+        move || fill(&top),
+        PushOptions::transparent().transition(sliding()),
+    );
+    let mut at = 0;
+    let mut frames = 0;
+    loop {
+        assert!(rig.frame_at(at), "the kept float paints through the push");
+        frames += 1;
+        at += 16;
+        if !rig.in_transition() {
+            break;
+        }
+        assert!(frames < 200, "the push never settled");
+    }
+
+    rig.controller.pop();
+    frames = 0;
+    loop {
+        assert!(rig.frame_at(at), "the kept float paints through the pop");
+        frames += 1;
+        at += 16;
+        if !rig.in_transition() {
+            break;
+        }
+        assert!(frames < 200, "the pop never settled");
+    }
+    assert!(frames > 3, "the pop ran over several frames ({frames})");
+    assert_eq!(rig.tap(), (1, 0), "and takes a press at rest");
 }

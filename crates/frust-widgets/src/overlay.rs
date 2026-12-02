@@ -110,11 +110,13 @@
 //!   on the next paint exactly as it was.
 //! * [`OverlaySlot::set_page_reach`] gates the float on a
 //!   [`PageReach`](crate::PageReach) the owner captured while building: while
-//!   that page is covered the slot withholds itself the same way. The default
-//!   (no reach) never gates.
+//!   that page is covered the slot withholds itself the same way. When the
+//!   covering route is popped, the float returns once the route's exit
+//!   transition has finished, not when the pop starts. The default (no reach)
+//!   never gates.
 //! * [`OverlaySlot::is_shown`] reports whether the last paint registered the
-//!   float (open **and** visible **and** reachable); it is `false` before the
-//!   first paint.
+//!   float (open **and** visible **and** reachable, with no transition still
+//!   revealing its page); it is `false` before the first paint.
 //!
 //! [`overlay_portal`] drives these for its owner: it gates on the page it was
 //! built on by default (hiding while that page is covered, see
@@ -591,7 +593,8 @@ impl<PodState: 'static> OverlaySlot<PodState> {
     }
 
     /// Whether the last paint registered the surface: open, visible and (when a
-    /// reach is set) on a reachable page.
+    /// reach is set) on a reachable page that no unfinished transition is
+    /// still revealing.
     ///
     /// `false` before the first paint, because nothing has been registered yet.
     pub fn is_shown(&self) -> bool {
@@ -613,7 +616,10 @@ impl<PodState: 'static> OverlaySlot<PodState> {
 
     /// Gate the float on a page's reach (`None`, the default, never gates):
     /// while the page is covered the slot is withheld exactly as if it were not
-    /// visible. Capture the reach with [`PageReach::capture`] during build.
+    /// visible. When the covering route is popped, the slot stays withheld
+    /// until the route's exit transition has finished, so the surface never
+    /// shows over a route still animating away. Capture the reach with
+    /// [`PageReach::capture`] during build.
     pub fn set_page_reach(&mut self, reach: Option<PageReach>) {
         self.reach = reach;
     }
@@ -869,7 +875,13 @@ impl<PodState: 'static> OverlaySlot<PodState> {
             return;
         };
         self.owner_origin = ctx.origin();
-        let reachable = self.reach.as_ref().is_none_or(PageReach::is_reachable);
+        // A gated surface waits for its page to be reachable AND for any
+        // transition revealing the page to finish, so it never shows over a
+        // route still animating away.
+        let reachable = self
+            .reach
+            .as_ref()
+            .is_none_or(|reach| reach.is_reachable() && reach.is_settled());
         if !self.visible || !reachable {
             // Withheld: nothing registered, so the root neither paints nor
             // hit-tests the surface. Focus must not stay routed into it.
@@ -1174,8 +1186,8 @@ impl<PodState: 'static> OverlaySlot<PodState> {
 /// # Visibility
 ///
 /// A portal built on a page hides while that page is covered by another route
-/// and returns when it is reachable again; a portal built outside any page is
-/// never gated. [`keep_when_covered`](OverlayPortalView::keep_when_covered)
+/// and returns when the covering route's exit transition has finished, not
+/// when the pop starts; a portal built outside any page is never gated. [`keep_when_covered`](OverlayPortalView::keep_when_covered)
 /// opts out: the surface then stays drawn and interactive above a transparent
 /// route, but not above an opaque one, under which its page is not painted at
 /// rest. [`visible_when`](OverlayPortalView::visible_when) hides the surface
@@ -1362,10 +1374,11 @@ impl<State: 'static> OverlayPortalView<State> {
     ///
     /// By default a portal built on a page hides its surface while that page
     /// is covered, i.e. unreachable by input (a route above it, even a
-    /// transparent one, covers it), and shows it again when the page is
-    /// reachable. A portal built at the top level, outside any page, is never
-    /// gated. Pass `true` to opt out: the surface stays registered while its
-    /// page is covered, so above a **transparent** route it stays drawn and
+    /// transparent one, covers it), and shows it again once the covering
+    /// route's exit transition has finished. A portal built at the top level,
+    /// outside any page, is never gated. Pass `true` to opt out: the surface
+    /// stays registered while its page is covered, so above a **transparent**
+    /// route it stays drawn and
     /// interactive, and a gesture that begins on it is delivered to it to its
     /// end. A page fully covered by an **opaque** route is not painted at
     /// rest, so nothing on it, this surface included, is drawn until the page

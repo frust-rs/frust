@@ -157,6 +157,10 @@ impl<State: 'static> NavigatorWidget<State> {
             // first paint, where the preset collapses to a crossfade.
             pending_interactive_reduce: true,
         });
+        // The page under the swiped one is being revealed for the whole drag
+        // and its settle. Finalize clears the flag whichever way the swipe
+        // resolves; on a cancel the restored page covers it again anyway.
+        self.reveal_top();
         // Publication point: an interactive pop starts at whatever progress the
         // drag has already reached, and is flagged `interactive` until release.
         // Unlike `start_transition` this runs in the EVENT pass, so a build-time
