@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use crate::nav::PageReach;
 use crate::scroll::InnerScrollState;
 use crate::slivers::keep_alive::Requests;
 use crate::viewport::AxisFrame;
@@ -22,11 +23,14 @@ pub(crate) struct WidgetLocals {
     /// A navigator pushes the reach cell of the page whose builder / reconcile it
     /// is about to run (`with_page_reach`) and pops it again afterwards, so any
     /// navigator built anywhere inside that page's subtree — at any depth, through
-    /// any container — reads it with `ambient_page_reach`. A stack rather than a
+    /// any container — reads it with `PageReach::capture`. A stack rather than a
     /// single slot because navigators nest: each level restores its parent's cell.
     ///
+    /// Each entry is a `PageReach`: the page's cell paired with the reach of the
+    /// page hosting its installer, so a captured handle can walk the chain live.
+    ///
     /// Reactive-free by construction (`frust-widgets` carries no `reactive_graph`
-    /// dependency): a plain `Rc<Cell<bool>>`, the same idiom as `depth`/
+    /// dependency): plain `Rc<Cell<bool>>` cells, the same idiom as `depth`/
     /// `back_interest`/`transition`, never a signal. UI-thread-affine for the same
     /// reason those are — the cells are `Rc`-backed and only ever touched from a
     /// build pass.
@@ -41,7 +45,7 @@ pub(crate) struct WidgetLocals {
     /// installers stay inside this crate: a public reach scope could declare
     /// "no reach" while its children still received input, which would break
     /// the input/back parity R23 requires.
-    pub(crate) page_reach: RefCell<Vec<Rc<Cell<bool>>>>,
+    pub(crate) page_reach: RefCell<Vec<PageReach>>,
 
     /// The stack of per-navigator **swipe-claim** cells for the navigators
     /// currently routing a left-edge `Down` (`R-B3-inner`, mirrors
@@ -159,6 +163,7 @@ mod tests {
     use frust_core::ScrollAxis;
 
     use super::with;
+    use crate::nav::PageReach;
     use crate::scroll::InnerScrollState;
     use crate::viewport::AxisFrame;
 
@@ -166,7 +171,9 @@ mod tests {
     fn every_stack_survives_thread_exit_holding_values() {
         thread::spawn(|| {
             with(|l| {
-                l.page_reach.borrow_mut().push(Rc::new(Cell::new(true)));
+                l.page_reach
+                    .borrow_mut()
+                    .push(PageReach::new(Rc::new(Cell::new(true)), None));
                 l.swipe_claim.borrow_mut().push(Rc::new(Cell::new(true)));
                 l.row_scopes.borrow_mut().push(Rc::new(Cell::new(1)));
                 let claim = Rc::new(Cell::new(InnerScrollState::default()));
