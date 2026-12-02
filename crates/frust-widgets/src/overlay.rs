@@ -1176,8 +1176,10 @@ impl<PodState: 'static> OverlaySlot<PodState> {
 /// A portal built on a page hides while that page is covered by another route
 /// and returns when it is reachable again; a portal built outside any page is
 /// never gated. [`keep_when_covered`](OverlayPortalView::keep_when_covered)
-/// opts out, and [`visible_when`](OverlayPortalView::visible_when) hides the
-/// surface from paint with no rebuild.
+/// opts out: the surface then stays drawn and interactive above a transparent
+/// route, but not above an opaque one, under which its page is not painted at
+/// rest. [`visible_when`](OverlayPortalView::visible_when) hides the surface
+/// from paint with no rebuild.
 ///
 /// ```
 /// use frust_widgets::{OverlayPlacement, OverlaySide, overlay_portal, text};
@@ -1362,8 +1364,12 @@ impl<State: 'static> OverlayPortalView<State> {
     /// is covered, i.e. unreachable by input (a route above it, even a
     /// transparent one, covers it), and shows it again when the page is
     /// reachable. A portal built at the top level, outside any page, is never
-    /// gated. Pass `true` to opt out: the surface then floats above covering
-    /// routes as well.
+    /// gated. Pass `true` to opt out: the surface stays registered while its
+    /// page is covered, so above a **transparent** route it stays drawn and
+    /// interactive, and a gesture that begins on it is delivered to it to its
+    /// end. A page fully covered by an **opaque** route is not painted at
+    /// rest, so nothing on it, this surface included, is drawn until the page
+    /// is revealed again; it can show during the push and pop transitions.
     pub fn keep_when_covered(mut self, keep: bool) -> Self {
         self.keep_when_covered = keep;
         self

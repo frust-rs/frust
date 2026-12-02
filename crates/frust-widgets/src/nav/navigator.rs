@@ -860,7 +860,17 @@ impl<State: 'static> NavigatorWidget<State> {
     /// widget's state machine must not fire on a later `Up`); focus is a reflected
     /// pod flag, so clearing it is enough (no widget-internal blur to drive) — the
     /// same asymmetry the container reconcilers document.
+    ///
+    /// A covered page holding a floated surface's gesture
+    /// ([`covered_captor`](Self::covered_captor)) is unwound the same way: the
+    /// mutation would otherwise strand that press, since its follow-ups can be
+    /// swallowed by the transition it starts.
     pub(super) fn cancel_top(&mut self) {
+        if let Some(covered) = self.covered_captor() {
+            let pod = &mut self.pages[covered].pod;
+            crate::authoring::cancel_pod(pod);
+            pod.set_active(false);
+        }
         if let Some(top) = self.pages.last_mut() {
             if top.pod.is_active() {
                 crate::authoring::cancel_pod(&mut top.pod);
@@ -870,6 +880,19 @@ impl<State: 'static> NavigatorWidget<State> {
                 top.pod.set_focused(false);
             }
         }
+    }
+
+    /// The covered page whose pod holds the live pointer capture, if any.
+    ///
+    /// Rule R23 routes no pointer input to a covered page, so the only gesture
+    /// that can capture through one is a floated surface's: its owner sits on
+    /// that page, the root routes the press to it as a window-space
+    /// [`InputEvent::Overlay`] broadcast, and the broadcast reaches every page
+    /// (see [`Widget::event`]). The capture records the page pod's `active`
+    /// link like any other; this reads it back.
+    fn covered_captor(&self) -> Option<usize> {
+        let covered = 0..self.input_routed_pages().start;
+        covered.rev().find(|&i| self.pages[i].pod.is_active())
     }
 
     /// Whether the page currently on top holds the recorded focus path
@@ -1138,9 +1161,12 @@ impl<State: 'static> NavigatorWidget<State> {
     /// in tests ([`Widget::event`] supplies the real paint-derived clock).
     ///
     /// Ordering: an active interactive swipe is driven first (it bypasses the
-    /// mid-transition input block); otherwise a running transition suppresses all
-    /// page routing; otherwise pointer events run the edge-swipe arm/steal
-    /// machinery before falling through to normal top-page routing.
+    /// mid-transition input block); then a pointer gesture a floated surface
+    /// took on a covered page goes to that page alone
+    /// ([`covered_captor`](Self::covered_captor)); otherwise a running
+    /// transition suppresses all page routing; otherwise pointer events run
+    /// the edge-swipe arm/steal machinery before falling through to normal
+    /// top-page routing.
     ///
     /// # Barrier taps
     ///
@@ -1160,6 +1186,17 @@ impl<State: 'static> NavigatorWidget<State> {
         // An in-progress interactive swipe owns the pointer stream.
         if self.edge.active {
             return self.drive_edge_swipe(ctx, event, t_ms);
+        }
+        // A gesture a floated surface took on a covered page: the press reached
+        // its owner by broadcast, so its follow-ups go down the capture path to
+        // that page alone, and the release clears the page's link. Nothing else
+        // on the page sees them (its main tree holds no capture), and neither
+        // does the top page. Ahead of the transition block, which a press that
+        // never reached a page as hit-tested input does not answer to.
+        if matches!(event, InputEvent::Pointer(_))
+            && let Some(covered) = self.covered_captor()
+        {
+            return crate::authoring::route_event_single(&mut self.pages[covered].pod, ctx, event);
         }
         // Input-blocking contract: while a non-interactive transition is
         // in flight, suppress ALL routing to pages.
