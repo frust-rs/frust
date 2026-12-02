@@ -1,7 +1,7 @@
 //! `RenderRoot`'s paint pass: the main tree, then the floated overlay pods
 //! above it, then the IME-surface and selection-toolbar resolution.
 
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use super::RenderRoot;
 use super::session::traps_focus;
@@ -10,7 +10,7 @@ use crate::event::ImeState;
 use crate::focus_handle::{BoundHandle, FocusBindPass};
 use crate::focus_scope::{FocusScopeKey, FocusScopePass, LiveSession, ScopeId};
 use crate::overlay::{
-    OverlayEntry, OverlayHit, OverlayKey, OverlayPaintPass, sort_into_paint_order,
+    OverlayEntry, OverlayHit, OverlayKey, OverlayPaintPass, mark_floated, sort_into_paint_order,
 };
 use crate::selection_toolbar::{
     SelectionToolbarActions, SelectionToolbarPass, SelectionToolbarRequest,
@@ -42,10 +42,10 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     ///
     /// # The overlay post-pass
     ///
-    /// Surfaces registered during the main walk ([`PaintCtx::register_overlay`])
-    /// are painted after it in band order, escaping their owner's paint order and
-    /// clips; their routing rects are kept for the next event pass to hit-test
-    /// first, and their outcomes merge into this one.
+    /// Surfaces registered in the main walk ([`PaintCtx::register_overlay`]) paint after it in
+    /// band order, escaping their owner's paint order and clips; their rects route the next event
+    /// pass and their outcomes merge into this one. One the last paint registered and this one did
+    /// not loses its `is_floated` mark and bumps [`RenderRoot::semantics_generation`] this frame.
     pub fn paint(&mut self, scene: &mut dyn PaintScene, frame_time: FrameTime) -> PaintOutcome {
         // Before the epochs below: a moved ring re-records every retained page.
         self.apply_app_focus_options();
@@ -86,6 +86,10 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         // Stable sort: the band decides, registration order breaks ties.
         let mut entries = overlay_pass.take();
         sort_into_paint_order(&mut entries);
+        // A surface the last paint registered and this one did not: its published nodes are stale.
+        if self.settle_floated(&entries) {
+            self.semantics_gen = self.semantics_gen.wrapping_add(1);
+        }
         // Routing rects for the next event pass; weak pods for the next layout (`overlay_pods`).
         self.overlay_hits = entries.iter().map(OverlayHit::of).collect();
         self.overlay_pods = entries
@@ -93,6 +97,15 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             .map(|entry| Rc::downgrade(&entry.pod))
             .collect();
         let (holder, holder_ime) = self.paint_overlays(&entries, scene, clocks, &mut outcome);
+        // A registration from inside a floated pod is dropped (no nesting), so never floated.
+        for nested in overlay_pass.take() {
+            if !entries
+                .iter()
+                .any(|entry| Rc::ptr_eq(&entry.pod, &nested.pod))
+            {
+                mark_floated(&nested.pod, false);
+            }
+        }
         // The root holds no overlay pod at rest.
         drop(entries);
         // After the pods, so their (stamped) declarations are in the snapshot too.
@@ -128,6 +141,24 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         self.resolve_selection_toolbar(toolbar_pass.take());
 
         outcome
+    }
+
+    /// Mark this paint's pods floated and clear the mark on the last paint's pods it left out.
+    /// Returns whether a key the last paint registered is missing from `entries`.
+    fn settle_floated(&self, entries: &[OverlayEntry]) -> bool {
+        let registered = |pod: &crate::overlay::OverlayPod| {
+            entries.iter().any(|entry| Rc::ptr_eq(&entry.pod, pod))
+        };
+        for pod in self.overlay_pods.iter().filter_map(Weak::upgrade) {
+            if !registered(&pod) {
+                mark_floated(&pod, false);
+            }
+        }
+        for entry in entries {
+            mark_floated(&entry.pod, true);
+        }
+        let kept = |key| entries.iter().any(|entry: &OverlayEntry| entry.key == key);
+        self.overlay_hits.iter().any(|hit| !kept(hit.key))
     }
 
     /// Replace the bound handles with this paint's. A handle no longer bound reads unfocused.

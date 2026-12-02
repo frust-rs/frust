@@ -1227,3 +1227,138 @@ fn a_modal_pod_ends_a_main_tree_session_and_keeps_its_own() {
     );
     assert_eq!(h.log.borrow().keys, vec![("pod", char_key("b"))]);
 }
+
+// The floated mark: set by a registration, cleared by a paint that leaves the pod out.
+
+/// A pod's content; with `nested` set it registers that pod from inside a floated pod's paint.
+struct MarkLeaf {
+    nested: Option<crate::overlay::OverlayPod>,
+}
+
+impl crate::widget::Widget for MarkLeaf {
+    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.constrain(Size::new(80.0, 30.0))
+    }
+    fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+        if let Some(nested) = &self.nested {
+            ctx.register_overlay(mark_entry(nested));
+        }
+    }
+}
+
+fn mark_pod(nested: Option<crate::overlay::OverlayPod>) -> crate::overlay::OverlayPod {
+    let leaf = MarkLeaf { nested };
+    Rc::new(RefCell::new(crate::widget::ChildPod::new(Box::new(leaf))))
+}
+
+fn mark_entry(pod: &crate::overlay::OverlayPod) -> OverlayEntry {
+    OverlayEntry {
+        key: OverlayKey::next(),
+        band: crate::overlay::OverlayBand::Floating,
+        input: OverlayInput::Interactive,
+        outside_tap: OutsideTap::Ignore,
+        keys: crate::overlay::OverlayKeys::Pass,
+        window_rect: floating_rect(),
+        pod: Rc::clone(pod),
+        insets: crate::insets::WindowInsets::default(),
+    }
+}
+
+/// Registers `pod` under one key on every paint while `register` is set; built once.
+#[derive(Clone)]
+struct MarkOwner {
+    register: Rc<Cell<bool>>,
+    pod: crate::overlay::OverlayPod,
+    key: OverlayKey,
+}
+
+impl View<()> for MarkOwner {
+    type Element = MarkOwner;
+    fn build(&self, _ctx: &mut BuildCtx<'_>) -> MarkOwner {
+        self.clone()
+    }
+    fn rebuild(&self, _prev: &Self, _el: &mut MarkOwner, _ctx: &mut BuildCtx<'_>) -> ChangeFlags {
+        ChangeFlags::NONE
+    }
+}
+
+impl crate::widget::Widget for MarkOwner {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let loose = BoxConstraints::loose(Size::new(200.0, 200.0));
+        self.pod.borrow_mut().layout_child(ctx, &loose);
+        bc.max()
+    }
+    fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+        if self.register.get() {
+            let entry = OverlayEntry {
+                key: self.key,
+                ..mark_entry(&self.pod)
+            };
+            ctx.register_overlay(entry);
+        }
+    }
+}
+
+fn mark_frame(root: &mut RenderRoot<(), MarkOwner>) {
+    root.layout(Size::new(200.0, 200.0));
+    root.paint(&mut RecordingScene::default(), FrameTime::ZERO);
+}
+
+/// A paint-only frame and whether it bumped the semantics generation, or `None` when a
+/// process-wide repaint request (another test's) could have bumped it too.
+fn mark_bump(root: &mut RenderRoot<(), MarkOwner>) -> Option<bool> {
+    let quiet = !root.repaint_pending();
+    let (generation, repaint) = (
+        root.semantics_generation(),
+        crate::repaint::repaint_generation(),
+    );
+    mark_frame(root);
+    let quiet = quiet && crate::repaint::repaint_generation() == repaint;
+    quiet.then(|| root.semantics_generation() != generation)
+}
+
+#[test]
+fn a_paint_that_leaves_a_floated_pod_out_unfloats_it_and_bumps_semantics_once() {
+    let nested = mark_pod(None);
+    let owner = MarkOwner {
+        register: Rc::new(Cell::new(true)),
+        pod: mark_pod(Some(Rc::clone(&nested))),
+        key: OverlayKey::next(),
+    };
+    let mut root: RenderRoot<(), MarkOwner> = RenderRoot::new();
+    assert!(!owner.pod.borrow().is_floated(), "never registered");
+    root.rebuild(&mut |_: &mut ()| owner.clone(), &mut ());
+    mark_frame(&mut root);
+    assert!(owner.pod.borrow().is_floated());
+    assert!(
+        !nested.borrow().is_floated(),
+        "a registration from inside a floated pod is dropped, so never floated"
+    );
+
+    let mut checked = (false, false);
+    for _ in 0..20 {
+        owner.register.set(true);
+        mark_frame(&mut root);
+        if let Some(bumped) = mark_bump(&mut root) {
+            assert!(!bumped, "a surface registered again bumps nothing");
+            checked.0 = true;
+        }
+        owner.register.set(false);
+        let dropped = mark_bump(&mut root);
+        assert!(
+            !owner.pod.borrow().is_floated(),
+            "left out: no longer floated"
+        );
+        if let Some(bumped) = dropped {
+            assert!(bumped, "a dropped surface bumps the generation");
+            checked.1 = true;
+        }
+        if let Some(bumped) = mark_bump(&mut root) {
+            assert!(!bumped, "and only on the paint that dropped it");
+        }
+        if checked == (true, true) {
+            return;
+        }
+    }
+    panic!("no frame ran clear of other tests' repaint requests");
+}
