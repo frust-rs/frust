@@ -10,12 +10,6 @@
 //! A leaf calls [`SemanticsCtx::push_node`]; a container with semantic children
 //! calls [`SemanticsCtx::push_container`] and recurses in `visit`; a transparent
 //! container (Flex, Stack, Padding) only calls `semantics_child` on each child.
-//!
-//! Content drawn above the whole tree (a float) is published with
-//! [`ChildPod::semantics_child_floated`](crate::widget::ChildPod::semantics_child_floated):
-//! its nodes are set aside during the walk and placed after every main-tree
-//! node, as the last children of the window root, so a platform that resolves
-//! a point to the last node containing it finds the float, not what it covers.
 
 use std::num::NonZeroU64;
 
@@ -117,10 +111,7 @@ pub(crate) fn owned_slot(base: Option<NonZeroU64>, action: &SemanticsAction) -> 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SemanticsUpdate {
     /// The flat node map in collection order: each container follows its
-    /// children (post-order), so the root window node comes last. Floated
-    /// subtrees come after every main-tree node and before the root, in the
-    /// order they were published, their top-level nodes being the root's
-    /// last children.
+    /// children (post-order), so the root window node comes last.
     pub nodes: Vec<(NodeId, Node)>,
     /// The window node, present even for an empty tree.
     pub root: NodeId,
@@ -134,15 +125,6 @@ impl SemanticsUpdate {
     pub fn focus_id(&self) -> NodeId {
         self.focus.unwrap_or(self.root)
     }
-}
-
-/// One floated subtree, set aside until [`SemanticsCtx::finish`].
-#[derive(Default)]
-struct FloatedSubtree {
-    /// The subtree's top-level node ids, in push order: the root's children-to-be.
-    tops: Vec<NodeId>,
-    /// The subtree's nodes, post-order.
-    nodes: Vec<(NodeId, Node)>,
 }
 
 /// Collects nodes during a semantics pass, threading the absolute origin/size
@@ -169,10 +151,6 @@ pub struct SemanticsCtx {
     focus: Option<NodeId>,
     /// Whether the pod being visited holds live focus (see [`SemanticsCtx::has_focus`]).
     has_focus: bool,
-    /// The floated subtrees, in publication order (a slot is reserved when a
-    /// publication starts, so a float opened from inside a float follows its
-    /// parent); [`finish`](Self::finish) places them after the main tree.
-    floated: Vec<FloatedSubtree>,
 }
 
 impl SemanticsCtx {
@@ -190,7 +168,6 @@ impl SemanticsCtx {
             frames: vec![Vec::new()],
             focus: None,
             has_focus: false,
-            floated: Vec::new(),
         }
     }
 
@@ -381,54 +358,7 @@ impl SemanticsCtx {
         self.current_slot = saved_slot;
     }
 
-    /// [`descend_into_pod_at`](Self::descend_into_pod_at), but the nodes are set
-    /// aside rather than attached where the walk is; [`finish`](Self::finish)
-    /// places them after the main tree as the root's last children. A float
-    /// opened inside a floated subtree becomes its own subtree, after that one.
-    pub(crate) fn descend_into_pod_floated(
-        &mut self,
-        base: NonZeroU64,
-        origin: Point,
-        child_size: Size,
-        holds_focus: bool,
-        f: impl FnOnce(&mut Self),
-    ) {
-        let index = self.floated.len();
-        self.floated.push(FloatedSubtree::default());
-        let saved_nodes = std::mem::take(&mut self.nodes);
-        let saved_frames = std::mem::replace(&mut self.frames, vec![Vec::new()]);
-        self.descend_into_pod_at(base, origin, child_size, holds_focus, f);
-        let nodes = std::mem::replace(&mut self.nodes, saved_nodes);
-        let mut frames = std::mem::replace(&mut self.frames, saved_frames);
-        let tops = frames
-            .pop()
-            .expect("the floated subtree's frame is still open");
-        debug_assert!(frames.is_empty(), "every container frame was closed");
-        self.floated[index] = FloatedSubtree { tops, nodes };
-    }
-
-    /// Close the pass rooted at `root`. Floated subtrees are placed after the
-    /// main tree's nodes, their top-level nodes appended to `root`'s children
-    /// in publication order, and `root` moved after them so it still follows
-    /// all its children. When `root` was never pushed (a walk of one pod), the
-    /// floated nodes are appended unattached.
-    pub(crate) fn finish(mut self, root: NodeId) -> SemanticsUpdate {
-        if !self.floated.is_empty() {
-            let mut root_entry = self
-                .nodes
-                .iter()
-                .rposition(|(id, _)| *id == root)
-                .map(|at| self.nodes.remove(at));
-            for subtree in std::mem::take(&mut self.floated) {
-                if let Some((_, root_node)) = &mut root_entry {
-                    for top in subtree.tops {
-                        root_node.push_child(top);
-                    }
-                }
-                self.nodes.extend(subtree.nodes);
-            }
-            self.nodes.extend(root_entry);
-        }
+    pub(crate) fn finish(self, root: NodeId) -> SemanticsUpdate {
         SemanticsUpdate {
             nodes: self.nodes,
             root,
@@ -597,45 +527,5 @@ mod tests {
         // restored rather than leaking out.
         let outside = ctx.push_node(Role::Label, |_| {});
         assert_eq!(outside, NodeId(0));
-    }
-
-    #[test]
-    fn floated_nodes_follow_the_main_tree_under_the_root_and_survive_a_rootless_finish() {
-        let walk = |push_root: bool| {
-            let mut ctx = SemanticsCtx::new(Size::new(100.0, 100.0), BASE_SEED);
-            let base = ctx.alloc_base();
-            let mut float = NodeId(0);
-            let mut visit = |ctx: &mut SemanticsCtx| {
-                ctx.descend_into_pod_floated(
-                    base,
-                    Point::new(40.0, 50.0),
-                    Size::new(10.0, 10.0),
-                    false,
-                    |ctx| float = ctx.push_node(Role::Button, |_| {}),
-                );
-                ctx.push_node(Role::Label, |_| {});
-            };
-            if push_root {
-                ctx.push_container_with_id(ROOT_NODE_ID, Role::Window, |_| {}, visit);
-            } else {
-                visit(&mut ctx);
-            }
-            (ctx.finish(ROOT_NODE_ID), float)
-        };
-
-        let (update, float) = walk(true);
-        let ids: Vec<_> = update.nodes.iter().map(|(id, _)| *id).collect();
-        let later = ids[0];
-        assert_eq!(ids, vec![later, float, ROOT_NODE_ID]);
-        assert_eq!(update.nodes[2].1.children(), &[later, float]);
-        assert_eq!(
-            update.nodes[1].1.bounds().map(|b| (b.x0, b.y0)),
-            Some((40.0, 50.0))
-        );
-
-        // A walk of one pod pushes no root: the floated node is still collected.
-        let (update, float) = walk(false);
-        assert_eq!(update.nodes.len(), 2);
-        assert_eq!(update.nodes[1].0, float);
     }
 }

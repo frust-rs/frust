@@ -43,9 +43,6 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// frame) and valid only after [`RenderRoot::layout`], since bounds come from
     /// post-layout geometry. Always rooted at a synthetic window-sized
     /// [`accesskit::Role::Window`] node; an unbuilt tree yields that node alone.
-    /// The root walks no floated pod itself; the nodes an owner publishes with
-    /// [`ChildPod::semantics_child_floated`](crate::widget::ChildPod::semantics_child_floated)
-    /// come after the whole main tree, as the window node's last children.
     pub fn semantics(&self) -> SemanticsUpdate {
         let mut ctx = SemanticsCtx::new(self.window_size, self.semantics_alloc.get());
         let window = self.window_size;
@@ -134,9 +131,6 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
                 return ModalReach::Outside;
             };
             let mut ctx = SemanticsCtx::new(self.window_size, self.semantics_alloc.get());
-            // Where the owner attached these nodes does not matter: only ids are compared.
-            // With no root node pushed, `finish` keeps the nodes of a float opened from
-            // inside this pod too, unattached, so they still count as inside.
             floated.semantics_child(&mut ctx);
             // A pod its owner never published takes fresh bases here; never reuse them.
             self.semantics_alloc.set(ctx.next_base());

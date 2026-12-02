@@ -2127,33 +2127,12 @@ impl ChildPod {
     /// may lie outside that parent's. Ids are allocated and cached exactly as in
     /// [`ChildPod::semantics_child`], so the same pod yields the same ids through
     /// either method. A transformed pod reports its bounding box size, placed at
-    /// `window_origin`. To publish content drawn above the whole tree, use
-    /// [`ChildPod::semantics_child_floated`].
+    /// `window_origin`.
     pub fn semantics_child_at(&self, ctx: &mut SemanticsCtx, window_origin: Point) {
         let (_, size) = self.semantics_frame();
         let base = self.semantics_base(ctx);
         let holds_focus = self.holds_live_focus();
         ctx.descend_into_pod_at(base, window_origin, size, holds_focus, |ctx| {
-            self.widget.semantics(ctx);
-        });
-    }
-
-    /// Collect the child's semantics as content drawn above the whole tree, with
-    /// its origin at `window_origin` (window space).
-    ///
-    /// The nodes are built as in [`ChildPod::semantics_child_at`] (same bounds,
-    /// ids and focus), but they are not attached under the node the walk is
-    /// currently inside: the pass places them after every main-tree node, their
-    /// top-level nodes being the last children of the window root, in the order
-    /// the floats were published. A platform that resolves a point to the last
-    /// node containing it then finds the float rather than the in-tree content
-    /// it covers. A float published from inside a floated subtree is likewise
-    /// not attached inside it; it follows that subtree under the root.
-    pub fn semantics_child_floated(&self, ctx: &mut SemanticsCtx, window_origin: Point) {
-        let (_, size) = self.semantics_frame();
-        let base = self.semantics_base(ctx);
-        let holds_focus = self.holds_live_focus();
-        ctx.descend_into_pod_floated(base, window_origin, size, holds_focus, |ctx| {
             self.widget.semantics(ctx);
         });
     }

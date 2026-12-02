@@ -406,9 +406,8 @@ impl Component for FloatedSurfaces {
             )
             .child(caption(
                 "\"Float one, button\" and \"Float two, button\", each reached at its drawn \
-                 place 120 pt below \"Float anchor\": the float's buttons come last in the \
-                 tree, so they are what a screen reader finds there; \"Under the float\" is \
-                 still in the tree",
+                 place 120 pt below \"Float anchor\"; \"Under the float\" is covered and not \
+                 reported while the float is shown",
             ))
             .child(
                 text_input(
@@ -999,15 +998,6 @@ mod tests {
             })
     }
 
-    /// Where the node with `role` and `label` sits in the published node list, if it is there.
-    fn position_of(h: &Harness, role: Role, label: &str) -> Option<usize> {
-        h.root
-            .semantics()
-            .nodes
-            .iter()
-            .position(|(_, n)| n.role() == role && n.label() == Some(label))
-    }
-
     #[test]
     fn the_float_buttons_are_published_where_they_are_drawn_and_only_while_shown() {
         let mut h = Harness::new();
@@ -1029,17 +1019,6 @@ mod tests {
             assert!(
                 b.y0 >= anchor.y1 + FLOAT_OFFSET,
                 "{name} is drawn away from its anchor: {b:?} vs {anchor:?}"
-            );
-        }
-        // The float's buttons come after the button they cover, so a screen reader exploring
-        // that place finds the float.
-        let under = position_of(&h, Role::Button, "Under the float")
-            .expect("the covered button stays in the tree");
-        for name in ["Float one", "Float two"] {
-            let at = position_of(&h, Role::Button, name).expect("published");
-            assert!(
-                at > under,
-                "{name} comes after \"Under the float\" in the tree"
             );
         }
 
