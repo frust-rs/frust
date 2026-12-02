@@ -44,13 +44,14 @@ since only a shell may read the host clipboard. Its labels are English-only on p
 design system replaces the whole view through `set_selection_toolbar_builder` (or the cooperative
 set-if-unset install), where localisation belongs.
 
-The same verbs are published on the field's **own** semantics node as accesskit custom actions,
-under the predicates the bar is built from rather than on whether the bar is up, since the floated
-pod contributes no semantics. The field answers them: the root routes a custom action and its id
-to the field as `InputEvent::Semantics` (`SemanticsAction::custom_action_id`), which lands as the
-same `EditCommand` (Paste through `request_paste`), re-checking that the verb is still enabled. Only
-Android surfaces them to a screen reader (`a11y-custom-actions-not-exposed-ios-desktop`). The
-selection range is not published either —
+While the bar is shown its buttons (one per enabled verb) are published as siblings right after the
+field's node, at the bar's painted rect. The same verbs are also published on the field's **own**
+node as accesskit custom actions, which work while the bar is closed and from a rotor; both lists
+come from the same predicates. The field answers the custom actions: the root routes a custom action
+and its id to the field as `InputEvent::Semantics` (`SemanticsAction::custom_action_id`), which
+lands as the same `EditCommand` (Paste through `request_paste`), re-checking that the verb is still
+enabled. Only Android surfaces them to a screen reader
+(`a11y-custom-actions-not-exposed-ios-desktop`). The selection range is not published either —
 accesskit models one as positions into `Role::TextRun` nodes, and this field contributes a single
 leaf carrying its text as a plain value.
 
