@@ -47,6 +47,7 @@ pub mod database;
 pub mod desktop_services;
 pub mod device_memory;
 pub mod drag_drop;
+pub mod floats;
 pub mod forms;
 pub mod glass;
 pub mod gpu_pass;
@@ -87,7 +88,7 @@ use crate::PlaygroundState;
 /// single line at that width. A page wanting a longer heading for itself
 /// (e.g. `platform_views`'s own on-page title) uses its own string literal
 /// rather than this array — see `pages/platform_views.rs`.
-pub const SECTION_LABELS: [&str; 28] = [
+pub const SECTION_LABELS: [&str; 29] = [
     "Platform",
     "Camera",
     "Layout",
@@ -116,6 +117,7 @@ pub const SECTION_LABELS: [&str; 28] = [
     "Gate",
     "Charts",
     "Sheet",
+    "Floats",
 ];
 
 /// How many of [`SECTION_LABELS`], in order, count as "primary" — shown
@@ -164,6 +166,7 @@ pub fn current(section: usize, state: &PlaygroundState) -> AnyView<PlaygroundSta
             nav: state.nav.clone(),
         })),
         27 => any(sheet::page(state)),
+        28 => any(floats::page(state)),
         _ => any(platform_views::page(state)),
     }
 }
@@ -213,7 +216,8 @@ mod tests {
         assert_eq!(section_index_for("camera"), Some(1), "lowercase 'camera'");
         assert_eq!(section_index_for("charts"), Some(26), "lowercase 'charts'");
         assert_eq!(section_index_for("Charts"), Some(26), "exact case 'Charts'");
-        assert_eq!(section_index_for("sheet"), Some(27), "appended last");
+        assert_eq!(section_index_for("sheet"), Some(27), "sheet stays at 27");
+        assert_eq!(section_index_for("floats"), Some(28), "appended last");
 
         // Test unknown label
         assert_eq!(section_index_for("unknown"), None, "unknown label");
