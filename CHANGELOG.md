@@ -242,6 +242,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - The beUI adaptive stepper's buttons activate under a screen reader.
 - A text field and selectable text answer their Copy, Cut, Paste and Select all accessibility
   actions; they were offered and then ignored.
+- A text field inside a dialog, sheet or menu that is pressed in the frame the host appears keeps
+  the keyboard; before, the host's focus-on-appear request took the session and keys did not reach
+  the field until a second press. `request()` on a handle bound with `bind_focus_host` now does
+  nothing while a field inside that host holds focus.
 
 ## 0.6.7 — 2026-11-28
 

@@ -1176,3 +1176,66 @@ fn an_autofocus_stop_bound_after_the_host_takes_the_session_and_the_host_stays_o
     h.send(&key(NamedKey::Enter));
     assert!(h.log.borrow().keys.is_empty(), "keys reach the field");
 }
+
+#[test]
+fn a_field_pressed_inside_a_host_before_its_appear_grant_keeps_the_session() {
+    let log = log_with_handles(&["m1"]);
+    log.borrow_mut().appears.insert("dlg");
+    let mut h = Harness::with_log(log, fields_and_host);
+    // The host paints its request in this one frame; no pump judges it before the press.
+    h.log.borrow_mut().open.insert("dlg");
+    h.frame();
+    assert!(!h.root.is_focus_active());
+
+    h.tap(5.0, row(2));
+    assert!(h.root.is_focus_active());
+    assert_eq!(h.focused(), Some("m1"));
+    assert!(h.root.ime_state().is_some(), "the field keeps its session");
+    h.send(&key(NamedKey::Enter));
+    assert!(
+        h.log.borrow().keys.is_empty(),
+        "keys reach the field, not the host"
+    );
+}
+
+#[test]
+fn a_host_appearing_over_a_focused_field_outside_it_still_takes_the_session() {
+    let log = log_with_handles(&[]);
+    log.borrow_mut().appears.insert("dlg");
+    let mut h = Harness::with_log(log, fields_and_host);
+    h.tap(5.0, row(0));
+    assert_eq!(h.focused(), Some("a"));
+
+    h.open("dlg");
+    assert_eq!(h.focused(), Some("dlg"));
+    h.send(&key(NamedKey::Enter));
+    assert_eq!(h.log.borrow().keys, ["dlg"], "keys route to the host");
+}
+
+#[test]
+fn a_release_on_a_host_handle_leaves_an_inner_fields_session() {
+    let log = log_with_handles(&["dlg"]);
+    let mut h = Harness::with_log(log, fields_and_host);
+    h.open("dlg");
+    h.tap(5.0, row(2));
+    assert_eq!(h.focused(), Some("m1"));
+
+    h.handle("dlg").release();
+    h.pump();
+    assert!(h.root.is_focus_active());
+    assert_eq!(h.focused(), Some("m1"));
+}
+
+#[test]
+fn a_request_on_a_host_handle_while_an_inner_field_holds_is_a_no_op() {
+    let log = log_with_handles(&["dlg"]);
+    let mut h = Harness::with_log(log, fields_and_host);
+    h.open("dlg");
+    h.tap(5.0, row(2));
+    assert_eq!(h.focused(), Some("m1"));
+
+    h.handle("dlg").request();
+    h.pump();
+    assert_eq!(h.focused(), Some("m1"));
+    assert!(!h.handle("dlg").is_focused());
+}

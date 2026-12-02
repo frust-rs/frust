@@ -1106,7 +1106,8 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
 
     /// Honour the intents the bound focus handles recorded (`crate::focus_handle`): a request
     /// grants its stop focus through one grant pass, replacing a live session held elsewhere; a
-    /// release ends the session only if its stop holds it. A grant clears the keyboard flag and
+    /// release ends the session only if its stop holds it. A request on a host stop is a no-op
+    /// while a live session already runs through that host. A grant clears the keyboard flag and
     /// discards a focus return owed in the same pass. A stop the walk does not reach keeps its
     /// intent at an event pass end and when it was deferred there, until a paint has followed;
     /// otherwise the intent is dropped. Returns whether focus moved or ended.
@@ -1137,8 +1138,9 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             };
             let intent = handle.take_intent();
             let holds = self.focus_active && stop.holder;
+            let within = self.focus_active && self.focus_handles[index].host && stop.current;
             match intent {
-                Intent::Request if !holds && self.grant_focus(state, stop) => {
+                Intent::Request if !holds && !within && self.grant_focus(state, stop) => {
                     self.set_keyboard_focus(false);
                     self.focus_returns.set_keyboard(false);
                     moved = true;

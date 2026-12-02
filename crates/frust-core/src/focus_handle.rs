@@ -11,7 +11,8 @@
 //! is out of reach, and it is dropped if still out of reach at the first rebuild after a paint.
 //! Any other request is dropped at once. A grant clears the keyboard flag, replaces another
 //! stop's live session as a structural release, and beats an owed focus return. `release` ends
-//! the session only if its stop holds it. [`FocusHandle::is_focused`] follows the session.
+//! the session only if its stop holds it. A request on a host stop is a no-op while a live
+//! session already runs through that host. [`FocusHandle::is_focused`] follows the session.
 //! Focus-keeping: [`EventCtx::keep_focus`](crate::event::EventCtx::keep_focus) on a pointer
 //! `Down` arms no blur and makes the root ignore any `request_focus` on that press path; call it
 //! before forwarding the press. Notification: when a bound handle's state differs from the
@@ -225,7 +226,9 @@ pub(crate) fn resolve_binds(mark: usize, stop: impl FnOnce() -> u64) {
 ///
 /// Call [`AppearFocus::paint`] every paint, before painting the content, so a field inside that
 /// requests focus as it mounts (an `autofocus`) binds later and wins over the host's request.
-/// The host requests once per open, only when its path holds no session yet. A host floated in an
+/// The host requests once per open, only when its path holds no session yet, both when the
+/// request is recorded and when the root judges it, so a field inside that is pressed or
+/// autofocuses before the grant keeps the session. A host floated in an
 /// overlay pod calls it from that pod's content paint: while a modal is up the focus walk starts
 /// at the modal pod, so a bind made in the owner's main-tree paint is refused.
 #[derive(Debug, Default)]
