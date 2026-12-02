@@ -15,6 +15,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Breaking
 
+- `overlay_portal` floats now hide while their page is covered by another route, and return when
+  it is reachable again; they used to stay painted and tappable above the covering route.
+  Migration: call `.keep_when_covered(true)` on a portal to restore the old behaviour.
 - `text_input` keeps its placeholder visible while the field is focused and empty; it used to hide
   it on focus. The beUI input's placeholder now paints the theme's muted role at 60% alpha, as its
   docs said; it painted at full alpha before. Migration: call `placeholder_while_focused(false)` to
@@ -69,6 +72,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Added
 
+- `PageReach` (`frust::PageReach`): `capture()` in build returns the reach of the page being built
+  (`None` at the top level) and `is_reachable()` reads it live at any time. `overlay_portal` gains
+  `visible_when(predicate)`, evaluated every paint (call `frust::request_repaint()` when the value
+  changes), and `OverlaySlot` gains `set_visible` and `set_page_reach`.
 - `TextInputView::placeholder_color(Color)` overrides the placeholder colour; a disabled field dims
   it like the themed colour.
 - `DetentRules` (`Floor`, `Overdrag`, `ReleaseTargeting`, `DEFAULT_FLING_PROJECTION`) and the

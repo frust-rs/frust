@@ -53,6 +53,20 @@ or `overlay_portal`.
   own `overlay::anchored` hosts still carry plugin-local copies. See CORE_ARCHITECTURE.md's Overlay
   Portal for the mechanism.
 
+- Overlay visibility: a float hides while its page is covered, so it neither paints over nor taps
+  through the covering route. `overlay_portal` gates on the page it was built on by default
+  (`.keep_when_covered(true)` opts out; a portal built outside any page is never gated);
+  `OverlaySlot` opts in with `set_page_reach(PageReach::capture())` from build. A withheld slot
+  registers nothing (not painted, not hit-tested), drops the pod's focus link at that paint and
+  contributes no Tab stops; the pod stays mounted. `OverlaySlot::set_visible` is the owner's own
+  switch; `is_visible` reads it and `is_shown` reports whether the last paint registered the
+  surface. `.visible_when(predicate)` is evaluated every paint (no predicate means visible) and
+  nothing schedules a repaint: the handler that flips the value calls `frust::request_repaint()`,
+  or the owner rebuilds. See [back-and-dismiss.md](back-and-dismiss.md) for `PageReach`.
+- Input class: the default `OverlayInput::Interactive` surface takes every tap that lands on its
+  rect, handled or not, so an inert corner still blocks what is underneath; to let taps through use
+  `OverlayInput::Transparent`, `visible_when`, or a smaller surface.
+
 ## Key Types
 
 | Type | Purpose |
