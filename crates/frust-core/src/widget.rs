@@ -2110,8 +2110,37 @@ impl ChildPod {
     /// Collect the child's semantics at its absolute origin (a transformed pod
     /// reports its bounding box).
     pub fn semantics_child(&self, ctx: &mut SemanticsCtx) {
+        let (offset, size) = self.semantics_frame();
         let base = self.semantics_base(ctx);
-        let (offset, size) = match self.transform {
+        let holds_focus = self.holds_live_focus();
+        ctx.descend_into_pod(base, offset, size, holds_focus, |ctx| {
+            self.widget.semantics(ctx);
+        });
+    }
+
+    /// Collect the child's semantics with its origin at `window_origin` (window
+    /// space) instead of the walk's current origin plus the pod's own origin.
+    ///
+    /// Use this for content painted somewhere other than under its owner, such as
+    /// a float: the pod is not moved, only its published bounds are. The nodes
+    /// still attach under the node the walk is currently inside, and their bounds
+    /// may lie outside that parent's. Ids are allocated and cached exactly as in
+    /// [`ChildPod::semantics_child`], so the same pod yields the same ids through
+    /// either method. A transformed pod reports its bounding box size, placed at
+    /// `window_origin`.
+    pub fn semantics_child_at(&self, ctx: &mut SemanticsCtx, window_origin: Point) {
+        let (_, size) = self.semantics_frame();
+        let base = self.semantics_base(ctx);
+        let holds_focus = self.holds_live_focus();
+        ctx.descend_into_pod_at(base, window_origin, size, holds_focus, |ctx| {
+            self.widget.semantics(ctx);
+        });
+    }
+
+    /// The offset from the walk's origin and the size this pod publishes (a
+    /// transformed pod reports its bounding box).
+    fn semantics_frame(&self) -> (kurbo::Vec2, Size) {
+        match self.transform {
             None => (self.origin.to_vec2(), self.size),
             Some(transform) => {
                 let bounds = self
@@ -2124,11 +2153,7 @@ impl ChildPod {
                     (self.origin.to_vec2(), Size::ZERO)
                 }
             }
-        };
-        let holds_focus = self.holds_live_focus();
-        ctx.descend_into_pod(base, offset, size, holds_focus, |ctx| {
-            self.widget.semantics(ctx);
-        });
+        }
     }
 
     /// This pod's stable semantics base id, assigned on first visit.
