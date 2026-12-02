@@ -325,12 +325,27 @@ impl SemanticsCtx {
         holds_focus: bool,
         f: impl FnOnce(&mut Self),
     ) {
+        let origin = self.origin + child_offset;
+        self.descend_into_pod_at(base, origin, child_size, holds_focus, f);
+    }
+
+    /// Like `descend_into_pod`, but the pod's origin is the absolute window-space
+    /// `origin` rather than the current origin plus an offset. Base, slot, focus
+    /// and geometry are all restored after.
+    pub(crate) fn descend_into_pod_at(
+        &mut self,
+        base: NonZeroU64,
+        origin: Point,
+        child_size: Size,
+        holds_focus: bool,
+        f: impl FnOnce(&mut Self),
+    ) {
         let saved_origin = self.origin;
         let saved_size = self.size;
         let saved_has_focus = self.has_focus;
         let saved_base = self.current_base;
         let saved_slot = self.current_slot;
-        self.origin = saved_origin + child_offset;
+        self.origin = origin;
         self.size = child_size;
         self.current_base = Some(base);
         self.current_slot = 0;
