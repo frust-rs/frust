@@ -1001,6 +1001,8 @@ mod tests {
         rects: Vec<(Point, Size, Color)>,
         panels: Vec<(Point, Size, CornerRadii, Color)>,
         clips: Vec<(Point, Size)>,
+        /// How many glyph runs the pass drew.
+        glyph_runs: usize,
     }
 
     impl PaintScene for Recorder {
@@ -1032,6 +1034,9 @@ mod tests {
             self.clips.push((origin, size));
         }
         fn pop_clip(&mut self) {}
+        fn draw_glyph_run(&mut self, _run: frust::authoring::scene::GlyphRun) {
+            self.glyph_runs += 1;
+        }
     }
 
     fn ev(phase: PointerPhase, x: f64, y: f64) -> InputEvent {
@@ -1697,6 +1702,35 @@ mod tests {
         };
         assert_eq!(run(None), (true, vec![true]));
         assert_eq!(run(Some(false)), (false, vec![]));
+    }
+
+    #[test]
+    fn a_focused_empty_field_keeps_painting_the_hint() {
+        let handle = FocusHandle::new();
+        let mut logic = {
+            let handle = handle.clone();
+            move |_s: &mut ()| {
+                search_view(String::new(), |_: &mut (), _| {})
+                    .hint("Search")
+                    .focus_handle(handle.clone())
+                    .into_content(SearchViewMode::FullScreen, None)
+            }
+        };
+        let mut root: RenderRoot<(), SearchViewContentView<()>> = RenderRoot::new();
+        let mut state = ();
+        let mut tcx = TextContext::new();
+        let mut last = Recorder::default();
+        for frame in 0..6u64 {
+            root.rebuild(&mut logic, &mut state);
+            root.layout_with_text(COMPACT, &mut tcx as &mut dyn Any);
+            last = Recorder::default();
+            root.paint(&mut last, ft(frame * 16));
+        }
+        assert!(handle.is_focused(), "the full-screen field autofocuses");
+        assert!(
+            last.glyph_runs >= 1,
+            "the hint is still painted beside the caret while focused"
+        );
     }
 
     // ---- Semantics ----
