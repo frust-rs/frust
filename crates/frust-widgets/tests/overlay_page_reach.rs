@@ -4,8 +4,13 @@
 //! case asserts both halves: the surface's paint registration (a paint counter
 //! in the floated pod, which only runs while the root holds an entry for it)
 //! and input (which probe a tap at the float's rect reaches).
+//!
+//! A float kept above a covering route (`keep_when_covered`) also completes
+//! its gestures there: the release of a press it took reaches it, exactly
+//! once, and nothing on the covered page's main tree or the pushed page sees
+//! the gesture.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use frust_core::{
@@ -28,6 +33,37 @@ const TAP: Point = Point::new(40.0, 20.0);
 struct Counts {
     downs: Cell<u32>,
     paints: Cell<u32>,
+    /// Every pointer event that reached the probe, in its own local space.
+    pointer: RefCell<Vec<(PointerPhase, Point)>>,
+    /// Completed taps: a `Down` the probe captured, then an `Up`.
+    taps: Cell<u32>,
+}
+
+impl Counts {
+    /// The phases of every pointer event the probe saw, in order.
+    fn phases(&self) -> Vec<PointerPhase> {
+        self.pointer
+            .borrow()
+            .iter()
+            .map(|(phase, _)| *phase)
+            .collect()
+    }
+
+    /// The local position of each event the probe saw in `phase`.
+    fn positions(&self, phase: PointerPhase) -> Vec<Point> {
+        let log = self.pointer.borrow();
+        log.iter()
+            .filter(|(seen, _)| *seen == phase)
+            .map(|(_, at)| *at)
+            .collect()
+    }
+
+    /// Forget every pointer event, press and tap seen so far.
+    fn clear_pointer(&self) {
+        self.pointer.borrow_mut().clear();
+        self.taps.set(0);
+        self.downs.set(0);
+    }
 }
 
 type Shared = Rc<Counts>;
@@ -37,15 +73,20 @@ fn counts() -> Shared {
 }
 
 /// A widget that swallows a press and counts it. `fixed` is its size, or it
-/// fills what it is offered.
+/// fills what it is offered. A `tap` probe is a press-and-release target: it
+/// captures the pointer on `Down` and counts a tap at the `Up` that follows.
 struct Probe {
     counts: Shared,
     fixed: Option<Size>,
+    tap: bool,
 }
 
 struct ProbeWidget {
     counts: Shared,
     fixed: Option<Size>,
+    tap: bool,
+    /// A `tap` probe between its captured `Down` and the `Up`/`Cancel`.
+    armed: bool,
 }
 
 impl View<()> for Probe {
@@ -54,6 +95,8 @@ impl View<()> for Probe {
         ProbeWidget {
             counts: Rc::clone(&self.counts),
             fixed: self.fixed,
+            tap: self.tap,
+            armed: false,
         }
     }
     fn rebuild(
@@ -64,6 +107,7 @@ impl View<()> for Probe {
     ) -> ChangeFlags {
         element.counts = Rc::clone(&self.counts);
         element.fixed = self.fixed;
+        element.tap = self.tap;
         ChangeFlags::NONE
     }
 }
@@ -79,14 +123,32 @@ impl Widget for ProbeWidget {
         self.counts.paints.set(self.counts.paints.get() + 1);
         scene.fill_rect(ctx.origin(), ctx.size(), peniko::Color::BLACK);
     }
-    fn event(&mut self, _ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-        if let InputEvent::Pointer(p) = event
-            && p.phase == PointerPhase::Down
-        {
-            self.counts.downs.set(self.counts.downs.get() + 1);
-            return EventResult::Handled;
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        let InputEvent::Pointer(p) = event else {
+            return EventResult::Ignored;
+        };
+        self.counts.pointer.borrow_mut().push((p.phase, p.position));
+        match p.phase {
+            PointerPhase::Down => {
+                self.counts.downs.set(self.counts.downs.get() + 1);
+                if self.tap {
+                    ctx.capture_pointer();
+                    self.armed = true;
+                }
+                EventResult::Handled
+            }
+            PointerPhase::Move if self.armed => EventResult::Handled,
+            PointerPhase::Up if self.armed => {
+                self.armed = false;
+                self.counts.taps.set(self.counts.taps.get() + 1);
+                EventResult::Handled
+            }
+            PointerPhase::Cancel => {
+                self.armed = false;
+                EventResult::Ignored
+            }
+            _ => EventResult::Ignored,
         }
-        EventResult::Ignored
     }
 }
 
@@ -94,16 +156,28 @@ fn fill(counts: &Shared) -> Probe {
     Probe {
         counts: Rc::clone(counts),
         fixed: None,
+        tap: false,
     }
 }
 
 /// A page whose content is a window-filling probe with a float anchored to it.
 /// The float is a small probe of its own.
 fn floated_page(page: &Shared, pod: &Shared, keep: bool) -> frust_widgets::OverlayPortalView<()> {
-    overlay_portal(fill(page))
+    floated_page_with(page, pod, keep, false)
+}
+
+/// [`floated_page`], with both probes press-and-release targets when `tap`.
+fn floated_page_with(
+    page: &Shared,
+    pod: &Shared,
+    keep: bool,
+    tap: bool,
+) -> frust_widgets::OverlayPortalView<()> {
+    overlay_portal(Probe { tap, ..fill(page) })
         .overlay(Some(Probe {
             counts: Rc::clone(pod),
             fixed: Some(Size::new(80.0, 30.0)),
+            tap,
         }))
         .placement(
             OverlayPlacement::on(OverlaySide::Top)
@@ -114,10 +188,15 @@ fn floated_page(page: &Shared, pod: &Shared, keep: bool) -> frust_widgets::Overl
 }
 
 fn press<V: View<()>>(root: &mut RenderRoot<(), V>, at: Point) {
+    pointer(root, PointerPhase::Down, at);
+}
+
+/// One primary pointer event of `phase` at `at`, in window space.
+fn pointer<V: View<()>>(root: &mut RenderRoot<(), V>, phase: PointerPhase, at: Point) {
     root.event(
         &mut (),
         &InputEvent::Pointer(PointerEvent {
-            phase: PointerPhase::Down,
+            phase,
             position: at,
             button: PointerButton::Primary,
         }),
@@ -160,6 +239,11 @@ struct Rig {
 }
 
 fn rig(keep: bool) -> Rig {
+    rig_with(keep, false)
+}
+
+/// [`rig`], with the floated page's probes press-and-release targets when `tap`.
+fn rig_with(keep: bool, tap: bool) -> Rig {
     let controller: NavigatorController<()> = NavigatorController::new();
     let pod = counts();
     let root_page = counts();
@@ -171,7 +255,9 @@ fn rig(keep: bool) -> Rig {
         move |_: &mut ()| {
             let pod = Rc::clone(&pod);
             let root_page = Rc::clone(&root_page);
-            overlay_host(&controller, move || floated_page(&root_page, &pod, keep))
+            overlay_host(&controller, move || {
+                floated_page_with(&root_page, &pod, keep, tap)
+            })
         }
     };
     let mut rig = Rig {
@@ -195,6 +281,21 @@ impl Rig {
     }
     fn tap(&mut self) -> (u32, u32) {
         tap_float(&mut self.root, &self.pod, &self.root_page)
+    }
+    fn pointer(&mut self, phase: PointerPhase, at: Point) {
+        pointer(&mut self.root, phase, at);
+    }
+    /// Push a transparent window-filling route that counts what reaches it.
+    fn push_transparent_probe(&mut self) {
+        let top = Rc::clone(&self.top);
+        self.controller.push_transparent(move || fill(&top));
+        self.frame();
+    }
+    /// Forget what every probe saw so far.
+    fn clear(&self) {
+        self.pod.clear_pointer();
+        self.root_page.clear_pointer();
+        self.top.clear_pointer();
     }
 }
 
@@ -353,6 +454,289 @@ fn keep_when_covered_keeps_the_float_above_a_transparent_push() {
     assert!(rig.float_painted(), "the float stays registered");
     assert_eq!(rig.tap(), (1, 0), "a tap at its rect still reaches it");
     assert_eq!(rig.top.downs.get(), 0, "the pushed page is under the float");
+    assert!(
+        rig.top.phases().is_empty(),
+        "no pointer event reaches the pushed page"
+    );
+}
+
+/// A point on the pushed page, away from the float.
+const BESIDE: Point = Point::new(300.0, 300.0);
+
+#[test]
+fn a_kept_float_under_a_transparent_push_completes_a_tap() {
+    let mut rig = rig_with(true, true);
+    rig.push_transparent_probe();
+    rig.clear();
+
+    rig.pointer(PointerPhase::Down, TAP);
+    rig.pointer(PointerPhase::Up, TAP);
+
+    assert_eq!(rig.pod.taps.get(), 1, "the tap completes exactly once");
+    assert_eq!(
+        rig.pod.phases(),
+        [PointerPhase::Down, PointerPhase::Up],
+        "the float sees the press and its release, once each"
+    );
+    assert_eq!(
+        rig.pod.positions(PointerPhase::Up),
+        rig.pod.positions(PointerPhase::Down),
+        "the release arrives in the float's own coordinates"
+    );
+    assert!(rig.top.phases().is_empty(), "the pushed page sees nothing");
+    assert!(
+        rig.root_page.phases().is_empty(),
+        "the covered page's main tree sees nothing"
+    );
+    assert!(
+        !rig.root.is_pointer_captured(),
+        "the release ends the capture"
+    );
+
+    // A second tap completes the same way: nothing stayed captured or armed.
+    rig.clear();
+    rig.pointer(PointerPhase::Down, TAP);
+    rig.pointer(PointerPhase::Up, TAP);
+    assert_eq!(rig.pod.taps.get(), 1, "the next tap completes too");
+    assert!(rig.top.phases().is_empty(), "the pushed page sees nothing");
+}
+
+#[test]
+fn a_kept_float_under_a_transparent_push_completes_a_tap_with_a_move() {
+    let mut rig = rig_with(true, true);
+    rig.push_transparent_probe();
+    rig.clear();
+
+    let moved = TAP + kurbo::Vec2::new(3.0, 2.0);
+    rig.pointer(PointerPhase::Down, TAP);
+    rig.pointer(PointerPhase::Move, moved);
+    rig.pointer(PointerPhase::Up, moved);
+
+    assert_eq!(rig.pod.taps.get(), 1, "still one tap");
+    assert_eq!(
+        rig.pod.phases(),
+        [PointerPhase::Down, PointerPhase::Move, PointerPhase::Up],
+        "each event reaches the float once"
+    );
+    let down = rig.pod.positions(PointerPhase::Down)[0];
+    assert_eq!(
+        rig.pod.positions(PointerPhase::Move),
+        [down + kurbo::Vec2::new(3.0, 2.0)],
+        "the move arrives in the float's own coordinates"
+    );
+    assert!(rig.top.phases().is_empty(), "the pushed page sees nothing");
+    assert!(rig.root_page.phases().is_empty());
+    assert!(!rig.root.is_pointer_captured());
+}
+
+#[test]
+fn a_kept_float_tap_does_not_reach_the_covered_pages_main_tree() {
+    // The covered page's own content is a press-and-release target under the
+    // float's rect and beside it.
+    let mut rig = rig_with(true, true);
+    rig.push_transparent_probe();
+    rig.clear();
+
+    rig.pointer(PointerPhase::Down, TAP);
+    rig.pointer(PointerPhase::Move, TAP + kurbo::Vec2::new(1.0, 0.0));
+    rig.pointer(PointerPhase::Up, TAP);
+    assert_eq!(rig.pod.taps.get(), 1);
+
+    rig.pointer(PointerPhase::Down, BESIDE);
+    rig.pointer(PointerPhase::Move, BESIDE + kurbo::Vec2::new(1.0, 0.0));
+    rig.pointer(PointerPhase::Up, BESIDE);
+    assert_eq!(
+        rig.top.phases(),
+        [PointerPhase::Down, PointerPhase::Move, PointerPhase::Up],
+        "a tap beside the float lands on the pushed page"
+    );
+
+    assert!(
+        rig.root_page.phases().is_empty(),
+        "the covered page's main tree sees neither tap"
+    );
+    assert_eq!(rig.root_page.taps.get(), 0);
+    assert_eq!(rig.pod.taps.get(), 1, "the float saw only its own tap");
+    assert!(!rig.root.is_pointer_captured());
+}
+
+#[test]
+fn a_float_on_the_top_page_sees_each_event_of_a_tap_once() {
+    let mut rig = rig_with(true, true);
+    rig.clear();
+
+    let moved = TAP + kurbo::Vec2::new(2.0, 1.0);
+    rig.pointer(PointerPhase::Down, TAP);
+    rig.pointer(PointerPhase::Move, moved);
+    rig.pointer(PointerPhase::Up, moved);
+
+    assert_eq!(
+        rig.pod.phases(),
+        [PointerPhase::Down, PointerPhase::Move, PointerPhase::Up],
+        "Down, Move and Up each reach the float exactly once"
+    );
+    let down = rig.pod.positions(PointerPhase::Down)[0];
+    assert_eq!(
+        rig.pod.positions(PointerPhase::Up),
+        [down + kurbo::Vec2::new(2.0, 1.0)]
+    );
+    assert_eq!(rig.pod.taps.get(), 1);
+    assert!(
+        rig.root_page.phases().is_empty(),
+        "the page under it sees nothing"
+    );
+    assert!(!rig.root.is_pointer_captured());
+}
+
+#[test]
+fn a_cancel_ends_a_kept_floats_gesture_under_a_transparent_push() {
+    let mut rig = rig_with(true, true);
+    rig.push_transparent_probe();
+    rig.clear();
+
+    rig.pointer(PointerPhase::Down, TAP);
+    rig.pointer(PointerPhase::Cancel, TAP);
+    assert_eq!(rig.pod.phases(), [PointerPhase::Down, PointerPhase::Cancel]);
+    assert_eq!(rig.pod.taps.get(), 0, "a cancelled press is no tap");
+    assert!(
+        !rig.root.is_pointer_captured(),
+        "the cancel ends the capture"
+    );
+    assert!(rig.top.phases().is_empty());
+    assert!(rig.root_page.phases().is_empty());
+
+    // Nothing stayed armed: an `Up` with no press before it is no tap, and a
+    // fresh press completes.
+    rig.pointer(PointerPhase::Up, TAP);
+    assert_eq!(rig.pod.taps.get(), 0);
+    rig.clear();
+    rig.pointer(PointerPhase::Down, TAP);
+    rig.pointer(PointerPhase::Up, TAP);
+    assert_eq!(rig.pod.taps.get(), 1);
+}
+
+#[test]
+fn a_route_pushed_mid_gesture_cancels_a_kept_floats_press() {
+    let mut rig = rig_with(true, true);
+    rig.push_transparent_probe();
+    rig.clear();
+
+    rig.pointer(PointerPhase::Down, TAP);
+    // A second route covers both pages while the float's press is held.
+    rig.push_transparent_probe();
+    assert_eq!(
+        rig.pod.phases(),
+        [PointerPhase::Down, PointerPhase::Cancel],
+        "the stack mutation unwinds the float's press"
+    );
+    rig.pointer(PointerPhase::Up, TAP);
+    assert_eq!(rig.pod.taps.get(), 0, "the unwound press does not fire");
+    assert!(
+        !rig.root.is_pointer_captured(),
+        "the release ends the capture"
+    );
+    assert!(rig.root_page.phases().is_empty());
+
+    rig.clear();
+    rig.pointer(PointerPhase::Down, TAP);
+    rig.pointer(PointerPhase::Up, TAP);
+    assert_eq!(rig.pod.taps.get(), 1, "the float still takes taps");
+}
+
+#[test]
+fn a_route_popped_mid_gesture_cancels_a_kept_floats_press() {
+    let mut rig = rig_with(true, true);
+    rig.push_transparent_probe();
+    rig.clear();
+
+    rig.pointer(PointerPhase::Down, TAP);
+    rig.controller.pop();
+    rig.frame();
+    assert_eq!(
+        rig.pod.phases(),
+        [PointerPhase::Down, PointerPhase::Cancel],
+        "the stack mutation unwinds the float's press"
+    );
+    rig.pointer(PointerPhase::Up, TAP);
+    assert_eq!(rig.pod.taps.get(), 0, "the unwound press does not fire");
+    assert!(
+        !rig.root.is_pointer_captured(),
+        "the release ends the capture"
+    );
+
+    // The owner's page is the top again: the float takes taps there.
+    rig.clear();
+    rig.pointer(PointerPhase::Down, TAP);
+    rig.pointer(PointerPhase::Up, TAP);
+    assert_eq!(rig.pod.taps.get(), 1);
+    assert!(rig.root_page.phases().is_empty());
+}
+
+#[test]
+fn a_kept_float_torn_down_mid_gesture_leaves_nothing_captured() {
+    let controller: NavigatorController<()> = NavigatorController::new();
+    let open = Rc::new(Cell::new(true));
+    let pod = counts();
+    let page = counts();
+    let top = counts();
+    let mut app = {
+        let controller = controller.clone();
+        let open = Rc::clone(&open);
+        let pod = Rc::clone(&pod);
+        let page = Rc::clone(&page);
+        move |_: &mut ()| {
+            let open = Rc::clone(&open);
+            let pod = Rc::clone(&pod);
+            let page = Rc::clone(&page);
+            overlay_host(&controller, move || {
+                overlay_portal(Probe {
+                    tap: true,
+                    ..fill(&page)
+                })
+                .overlay(open.get().then(|| Probe {
+                    counts: Rc::clone(&pod),
+                    fixed: Some(Size::new(80.0, 30.0)),
+                    tap: true,
+                }))
+                .placement(
+                    OverlayPlacement::on(OverlaySide::Top)
+                        .offset(0.0)
+                        .align(OverlayAlign::Start),
+                )
+                .keep_when_covered(true)
+            })
+        }
+    };
+    let mut root: RenderRoot<(), NavigatorView<()>> = RenderRoot::new();
+    frame(&mut root, &mut app);
+    let pushed = Rc::clone(&top);
+    controller.push_transparent(move || fill(&pushed));
+    frame(&mut root, &mut app);
+
+    pointer(&mut root, PointerPhase::Down, TAP);
+    assert_eq!(pod.phases(), [PointerPhase::Down]);
+    // The owner drops its surface while the press is held.
+    open.set(false);
+    frame(&mut root, &mut app);
+    pointer(&mut root, PointerPhase::Up, TAP);
+    assert!(!root.is_pointer_captured(), "the release ends the capture");
+    assert_eq!(pod.taps.get(), 0, "the torn-down surface fires nothing");
+    // With the surface gone, the release ends the capture path at the owner,
+    // which hands it to its child as it would on the top page; the child never
+    // saw the press, so nothing there fires.
+    assert_eq!(page.taps.get(), 0, "the covered page fires nothing");
+    assert!(top.phases().is_empty(), "the pushed page sees nothing");
+
+    // The next gesture lands where it would with no float.
+    pointer(&mut root, PointerPhase::Down, TAP);
+    pointer(&mut root, PointerPhase::Up, TAP);
+    assert_eq!(
+        top.downs.get(),
+        1,
+        "a press at the old rect reaches the pushed page"
+    );
+    assert_eq!(page.taps.get(), 0);
+    assert!(!root.is_pointer_captured());
 }
 
 /// The known limit: reach follows the page chain, so a float whose owner is not

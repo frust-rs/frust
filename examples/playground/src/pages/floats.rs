@@ -6,8 +6,10 @@
 //! * **F1**: a row of three chips floated with the default behaviour. While
 //!   the page is covered (by a sheet route or an opaque page) the float is
 //!   neither painted nor hit-tested; it returns when the route pops.
-//! * **F2**: the same row with `keep_when_covered(true)`: it stays above a
-//!   covering route and keeps taking taps.
+//! * **F2**: the same row with `keep_when_covered(true)`: it stays drawn above
+//!   a transparent route (the sheet) and its chips take taps there. Under an
+//!   opaque page this page is not painted at rest, so F2 is not drawn there
+//!   either; it can show during the push and pop transitions.
 //! * **F3**: a float gated by `visible_when`, driven by the "Show F3" check
 //!   box. The handler flips a shared cell and requests a repaint; nothing is
 //!   rebuilt, so the float's content is built once and its build count, shown
@@ -158,7 +160,8 @@ impl Component for FloatsPage {
             .child(
                 text(
                     "Each band has a float above it. A covering route hides F1 and its taps; \
-                     F2 stays; F3 follows its switch without a rebuild.",
+                     F2 stays above the sheet and takes taps there, but an opaque page hides \
+                     it; F3 follows its switch without a rebuild.",
                 )
                 .size(12.0)
                 .color(muted),
@@ -469,6 +472,25 @@ mod tests {
             taps(&root),
             "Taps: F1 row 2, F2 row 1",
             "popped: F1 takes taps"
+        );
+
+        // A full tap on an F2 chip under the transparent route completes: the
+        // release reaches the chip on the covered page. The covered page
+        // publishes no semantics, so the count is read once the route pops.
+        nav.push_transparent(|| frust::text("covering route"));
+        frame(&mut root, &mut state);
+        let covered = frame(&mut root, &mut state);
+        assert!(painted_between(&covered, 161.0, 213.0), "F2 is painted");
+        tap(&mut root, F2_SPOT);
+        frame(&mut root, &mut state);
+        assert!(!root.is_pointer_captured(), "the tap's release ends it");
+        nav.pop();
+        frame(&mut root, &mut state);
+        frame(&mut root, &mut state);
+        assert_eq!(
+            taps(&root),
+            "Taps: F1 row 2, F2 row 2",
+            "the F2 chip tapped under the transparent route counted"
         );
     }
 }
