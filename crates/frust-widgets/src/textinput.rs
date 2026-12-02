@@ -234,11 +234,12 @@
 //! # The clipboard verbs and assistive technology
 //!
 //! The floated toolbar is a **pointer affordance**. It appears only after a
-//! long-press or a tap inside a selection, and the portal deliberately
-//! contributes no semantics for the pod it floats, so nothing about it is
-//! reachable by a screen reader. The verbs are therefore published on the
-//! field's **own** [`Widget::semantics`] node instead, as accesskit *custom*
-//! actions (`accesskit::Action` has no Copy/Cut/Paste/SelectAll of its own —
+//! long-press or a tap inside a selection; while it is shown the field
+//! publishes its buttons right after its own node, at the place the bar is
+//! drawn. A screen-reader user must not need that gesture to reach the verbs,
+//! so they are also published on the field's **own** [`Widget::semantics`]
+//! node, as accesskit *custom* actions
+//! (`accesskit::Action` has no Copy/Cut/Paste/SelectAll of its own —
 //! each verb is a stable id plus a label the client reads out, see
 //! [`A11Y_CUT_ID`]).
 //!

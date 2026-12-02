@@ -80,10 +80,10 @@ seam declines six things, each named in its own source:
    shown, and a hand-written owner that does not call it publishes nothing for its pod. A show,
    hide or move reaches the tree one frame later. **`frust_material::tooltip`/`rich_tooltip` publish
    nothing:** their panel owners (`TooltipWidget`, `RichTooltipWidget`) do not call the slot's
-   `semantics`, so a screen reader reaches neither panel's label nor the rich panel's action buttons,
-   whatever the input class (the plain panel is `Transparent`, the rich one `Interactive`); the
-   panels' own `semantics` methods still push those nodes and take effect once an owner calls
-   the slot.
+   `semantics`, so a screen reader reaches neither panel's label nor the rich panel's action
+   buttons, whatever the input class (the plain panel is `Transparent`, the rich one
+   `Interactive`); the panels' own `semantics` methods still push those nodes and take effect once
+   an owner calls the slot.
 5. **Every overlay pointer event walks the whole tree.** A hit on a registered rect dispatches
    `InputEvent::Overlay` as a broadcast, and a broadcast is forwarded to every child
    unconditionally — no hit test, no capture fast path, no focus gate — so one press inside a
@@ -144,7 +144,8 @@ that reaches an owner without a full walk.
 
 **Observed**: `frust_widgets::drag::draggable()` floats its ghost through the overlay portal
 (`OverlayAnchor::Window`, band `Tooltip`, input `Transparent`), which is v1's floated-pod scope
-exactly: no semantics are published for its pod (its owner does not call `OverlaySlot::semantics`) and it is not reached by
+exactly: no semantics are published for its pod (its owner does not call
+`OverlaySlot::semantics`) and it is not reached by
 `RenderRoot::inspect()`/`WidgetTree::inspect()` unless its owner visits it (see
 `overlay-portal-v1-scope`'s item 4 above). The drag's actual semantics live on the in-tree
 `Draggable`/`DragTarget` nodes instead — a `Role::Button` source labelled `"Draggable"` idle,
