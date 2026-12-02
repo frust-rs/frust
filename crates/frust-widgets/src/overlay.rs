@@ -14,7 +14,7 @@
 //!   it out against the window, computes its window rect and registers it every
 //!   paint, and routes the broadcast the root sends back into it. A widget that
 //!   floats a surface of its own (a field hosting a selection toolbar, a menu
-//!   button) holds one of these and forwards four calls to it.
+//!   button) holds one of these and forwards five calls to it.
 //! * [`overlay_portal`] — the declarative wrapper for the common case: a child,
 //!   an optional overlay view anchored to that child's bounds, and the portal
 //!   does the rest.
@@ -128,13 +128,27 @@
 //! an unpainted pod. A slot that is not shown also contributes no Tab stops
 //! ([`OverlaySlot::visit_focus_pod`]).
 //!
+//! # Semantics
+//!
+//! The root walks no floated pod for semantics, so the owner publishes it:
+//! [`OverlaySlot::semantics`] adds the pod's nodes to the owner's walk, at the
+//! window rect the last paint placed the surface at rather than at the owner's
+//! own position. [`overlay_portal`] does this after its child. A hand-written
+//! owner with its own `Widget::semantics` must call `slot.semantics(ctx)` from
+//! it, or the surface stays invisible to assistive technology.
+//!
+//! Only a shown slot publishes (open, visible, reachable and registered by the
+//! last paint), so a hidden or covered float is not read. A
+//! [`Transparent`](OverlayInput::Transparent) surface still publishes: a
+//! tooltip is read, not touched. When a paint shows, hides or moves the float,
+//! the slot requests a repaint (see [`OverlaySlot::paint`]), so the published
+//! nodes follow it one frame later with no rebuild. A float kept above a
+//! transparent route (`keep_when_covered`) is drawn and takes input there, but
+//! the navigator walks only its top page for semantics, so the nodes of a float
+//! owned by a covered page are not published until that page is on top again.
+//!
 //! # Not in v1
 //!
-//! * **The pod contributes no semantics.** A pod's nodes would attach under the
-//!   owner's own accessibility node, at the owner's position rather than the
-//!   floated rect's, so nothing is published rather than something wrong. An
-//!   assistive-technology user reaches a floated surface through the owner
-//!   (a field's own actions, a trigger's own node), not through the surface.
 //! * **No hover inside a pod.** The root marks a hover pass on a hit-tested
 //!   pointer event only, and an overlay event is a broadcast, so
 //!   [`EventCtx::claim_hover`](frust_core::EventCtx::claim_hover) inside a
@@ -146,7 +160,7 @@
 //! * **No focus trap and no nesting**, per [`frust_core::overlay`]'s own list.
 
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
 use std::rc::Rc;
 
@@ -454,9 +468,9 @@ pub enum OverlayAnchor {
 /// One floated surface an owner hosts: the pod, where it goes, and the routing
 /// of the input the root sends back to it.
 ///
-/// # The four calls
+/// # The five calls
 ///
-/// An owner widget forwards four of its own lifecycle calls here, and the slot
+/// An owner widget forwards five of its own lifecycle calls here, and the slot
 /// does nothing on its own:
 ///
 /// 1. [`rebuild`](Self::rebuild) from the owner's `View::rebuild`, with the
@@ -471,6 +485,10 @@ pub enum OverlayAnchor {
 /// 4. [`event`](Self::event) (or [`event_ambient`](Self::event_ambient)) from
 ///    the owner's `Widget::event`, **before** the owner routes to its own
 ///    children. `None` means "not mine" and the owner carries on.
+/// 5. [`semantics`](Self::semantics) from the owner's `Widget::semantics`,
+///    after its own children, which publishes the pod's accessibility nodes at
+///    the floated rect. An owner that skips it publishes nothing of the
+///    surface.
 ///
 /// # `PodState`
 ///
@@ -542,6 +560,12 @@ pub struct OverlaySlot<PodState: 'static> {
     /// Whether the last paint withheld an open surface (hidden or covered), so
     /// the focus walk skips its pod until a paint registers it again.
     withheld: bool,
+    /// Whether the owner has published the pod through
+    /// [`semantics`](Self::semantics) at least once. Only such a slot asks for
+    /// a repaint when its float appears, hides or moves (see
+    /// [`paint`](Self::paint)): nothing reads the nodes of a slot nobody
+    /// publishes.
+    published: Cell<bool>,
     _state: PhantomData<fn(&mut PodState)>,
 }
 
@@ -578,6 +602,7 @@ impl<PodState: 'static> OverlaySlot<PodState> {
             reach: None,
             registered: false,
             withheld: false,
+            published: Cell::new(false),
             _state: PhantomData,
         }
     }
@@ -658,6 +683,33 @@ impl<PodState: 'static> OverlaySlot<PodState> {
             && let Ok(pod) = pod.try_borrow()
         {
             visitor(&pod);
+        }
+    }
+
+    /// Publish the floated pod's accessibility nodes at the rect the last
+    /// paint placed it at — the owner's `Widget::semantics` half.
+    ///
+    /// The root walks no floated pod for semantics, so an owner with its own
+    /// `Widget::semantics` calls this from it (after its own children, so the
+    /// surface's nodes follow the owner's). The nodes are published only
+    /// while the slot [is shown](Self::is_shown): a closed, hidden or covered
+    /// slot, or one that has not painted yet, publishes nothing. A pod that is
+    /// mutably borrowed at the time of the walk publishes nothing for that
+    /// walk. A [`Transparent`](OverlayInput::Transparent) surface publishes
+    /// like any other: a tooltip is read, not touched.
+    ///
+    /// The node ids are the ones the root's own collection of a modal pod
+    /// produces, so an accessibility action aimed at a node inside a modal
+    /// surface is routed back here (see [`frust_core::overlay`]).
+    pub fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.published.set(true);
+        if !self.is_shown() {
+            return;
+        }
+        if let Some(pod) = &self.pod
+            && let Ok(pod) = pod.try_borrow()
+        {
+            pod.semantics_child_at(ctx, self.window_rect.origin());
         }
     }
 
@@ -872,7 +924,26 @@ impl<PodState: 'static> OverlaySlot<PodState> {
     /// An open slot counts a paint-time publication on every paint, including
     /// one that withholds the surface ([`PaintCtx::note_live_paint`]), so an
     /// enclosing retained boundary never replays past its show/hide decision.
+    ///
+    /// A paint that changes whether the surface [is shown](Self::is_shown), or
+    /// where it is placed, calls [`frust_core::request_repaint`] when the
+    /// owner publishes the pod ([`semantics`](Self::semantics)): neither a
+    /// layout nor a plain paint moves the root's semantics generation, and the
+    /// next paint, which honours the request, does. The published nodes
+    /// therefore follow the float one frame later. A paint that changes
+    /// neither requests nothing, so a float at rest never keeps the root
+    /// repainting.
     pub fn paint(&mut self, ctx: &mut PaintCtx, owner_size: Size) {
+        let before = (self.is_shown(), self.window_rect);
+        self.place_and_register(ctx, owner_size);
+        if self.published.get() && before != (self.is_shown(), self.window_rect) {
+            frust_core::request_repaint();
+        }
+    }
+
+    /// The body of [`paint`](Self::paint): withhold the surface, or place it
+    /// and register it with the root.
+    fn place_and_register(&mut self, ctx: &mut PaintCtx, owner_size: Size) {
         let Some(pod) = &self.pod else {
             self.registered = false;
             self.withheld = false;
@@ -1567,9 +1638,10 @@ impl<State: 'static> Widget for OverlayPortalWidget<State> {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
-        // The child only: a floated pod's nodes would attach at this widget's
-        // position rather than the surface's (see the module docs).
+        // The child first, then the floated pod at the rect it is painted at:
+        // the root walks no floated pod, so its owner publishes it.
         self.child.semantics_child(ctx);
+        self.slot.semantics(ctx);
     }
 
     crate::authoring::visit_children!(child);
@@ -1589,6 +1661,7 @@ mod tests {
     use super::*;
     use crate::test_support::RecordingScene;
     use crate::{SizedBox, StackView, column, scroll_view, stack};
+    use frust_core::accesskit::{Rect as AccessRect, Role};
     use frust_core::{
         EditCommand, FrameTime, Key, KeyEvent, Modifiers, NamedKey, PointerButton, PointerPhase,
         RenderRoot, ScrollDelta,
@@ -3469,6 +3542,291 @@ mod tests {
         portal_frame(&mut root, &ctl, false);
         press_on_pod(&mut root);
         assert_eq!(ctl.take_log(), child_press());
+    }
+
+    // -----------------------------------------------------------------------
+    // Semantics: the slot publishes its pod at the floated rect
+    // -----------------------------------------------------------------------
+
+    /// The portal's anchor: a fixed box below a spacer `anchor_y` tall.
+    const ANCHOR: Size = Size::new(120.0, 40.0);
+
+    /// The shape of [`labelled_float`]'s tree; the rest comes from its
+    /// [`PortalCtl`] (`use_predicate`/`visible`, `in_page`/`page`, `keep`).
+    #[derive(Clone, Copy)]
+    struct FloatAt {
+        /// Whether the portal mounts its float.
+        open: bool,
+        anchor_y: f64,
+        input: OverlayInput,
+    }
+
+    impl Default for FloatAt {
+        fn default() -> Self {
+            FloatAt {
+                open: true,
+                anchor_y: 100.0,
+                input: OverlayInput::Interactive,
+            }
+        }
+    }
+
+    /// A portal whose float is a button labelled "Save", anchored to a box
+    /// `at.anchor_y` down a column.
+    fn labelled_float(ctl: &Rc<PortalCtl>, at: FloatAt) -> AtPage<crate::FlexView<()>> {
+        let mut portal = overlay_portal(SizedBox(Some(ANCHOR.width), Some(ANCHOR.height)))
+            .overlay(at.open.then(|| crate::button("Save", |_: &mut ()| {})))
+            .input(at.input)
+            .keep_when_covered(ctl.keep.get());
+        if ctl.use_predicate.get() {
+            let cell = Rc::clone(&ctl.visible);
+            portal = portal.visible_when(move || cell.get());
+        }
+        AtPage {
+            cell: ctl.in_page.get().then(|| Rc::clone(&ctl.page)),
+            inner: column()
+                .child(SizedBox(Some(ANCHOR.width), Some(at.anchor_y)))
+                .child(portal),
+        }
+    }
+
+    /// Records each rounded fill, which is how a button paints its body.
+    #[derive(Default)]
+    struct BodyScene {
+        bodies: Vec<Rect>,
+    }
+
+    impl PaintScene for BodyScene {
+        fn fill_rect(&mut self, _origin: Point, _size: Size, _color: Color) {}
+        fn draw_text(&mut self, _origin: Point, _text: &str) {}
+        fn fill_rounded_rect(&mut self, origin: Point, size: Size, _radius: f64, _color: Color) {
+            self.bodies.push(Rect::from_origin_size(origin, size));
+        }
+    }
+
+    fn access(rect: Rect) -> AccessRect {
+        AccessRect {
+            x0: rect.x0,
+            y0: rect.y0,
+            x1: rect.x1,
+            y1: rect.y1,
+        }
+    }
+
+    /// The bounds of the "Save" button node in `update`, if it was published.
+    fn save_node(update: &frust_core::SemanticsUpdate) -> Option<AccessRect> {
+        let mut saves = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::Button && node.label() == Some("Save"));
+        let found = saves
+            .next()
+            .map(|(_, node)| node.bounds().expect("a node has bounds"));
+        assert!(saves.next().is_none(), "the float is published once");
+        found
+    }
+
+    /// A [`labelled_float`] root driven the way a shell drives one: publish
+    /// after layout when the semantics generation moved, paint, and publish
+    /// again when the paint moved it.
+    struct FloatRig {
+        root: RenderRoot<(), AtPage<crate::FlexView<()>>>,
+        ctl: Rc<PortalCtl>,
+        at: FloatAt,
+        /// The generation the last publication was taken at.
+        seen: u64,
+        /// The float's node in the last publication (`None`: not in it).
+        published: Option<AccessRect>,
+        /// Whether any publication happened yet.
+        any_published: bool,
+        text: frust_text::TextContext,
+    }
+
+    impl FloatRig {
+        fn new(ctl: &Rc<PortalCtl>, at: FloatAt) -> Self {
+            FloatRig {
+                root: RenderRoot::new(),
+                ctl: Rc::clone(ctl),
+                at,
+                seen: 0,
+                published: None,
+                any_published: false,
+                text: frust_text::TextContext::new(),
+            }
+        }
+
+        fn publish(&mut self) {
+            if let Some(update) = self.root.semantics_if_changed(self.seen) {
+                self.seen = self.root.semantics_generation();
+                self.published = save_node(&update);
+                self.any_published = true;
+            }
+        }
+
+        /// One frame; `rebuild` false is a paint-only frame. Returns the
+        /// button bodies it painted.
+        fn frame(&mut self, rebuild: bool) -> Vec<Rect> {
+            if rebuild {
+                let (ctl, at) = (Rc::clone(&self.ctl), self.at);
+                let mut build = move |_: &mut ()| labelled_float(&ctl, at);
+                self.root.rebuild(&mut build, &mut ());
+            }
+            self.root
+                .layout_with_text(WINDOW, &mut self.text as &mut dyn Any);
+            self.publish();
+            let before = self.root.semantics_generation();
+            let mut scene = BodyScene::default();
+            self.root.paint(&mut scene, FrameTime::from_nanos(0));
+            if self.root.semantics_generation() != before {
+                self.publish();
+            }
+            scene.bodies
+        }
+
+        /// A fresh walk of the whole tree, as an action's routing takes.
+        fn walk(&self) -> Option<AccessRect> {
+            save_node(&self.root.semantics())
+        }
+    }
+
+    #[test]
+    fn a_portal_float_publishes_its_button_at_the_painted_rect() {
+        let ctl = PortalCtl::new();
+        let mut rig = FloatRig::new(&ctl, FloatAt::default());
+        let bodies = rig.frame(true);
+        assert_eq!(bodies.len(), 1, "the float's button painted its body");
+        let painted = bodies[0];
+        assert_eq!(rig.walk(), Some(access(painted)));
+        // The floated rect, not the anchor's: placed below the anchor box.
+        let anchor_bottom = FloatAt::default().anchor_y + ANCHOR.height;
+        assert!(
+            painted.y0 >= anchor_bottom,
+            "the button sits below its anchor, not on it: {painted:?}"
+        );
+    }
+
+    #[test]
+    fn a_slot_that_has_not_painted_publishes_nothing() {
+        let ctl = PortalCtl::new();
+        let mut root: RenderRoot<(), AtPage<crate::FlexView<()>>> = RenderRoot::new();
+        let mut build = move |_: &mut ()| labelled_float(&ctl, FloatAt::default());
+        root.rebuild(&mut build, &mut ());
+        let mut text = frust_text::TextContext::new();
+        root.layout_with_text(WINDOW, &mut text as &mut dyn Any);
+        assert_eq!(save_node(&root.semantics()), None);
+    }
+
+    #[test]
+    fn a_closed_hidden_or_covered_float_publishes_nothing() {
+        let closed = PortalCtl::new();
+        let mut rig = FloatRig::new(
+            &closed,
+            FloatAt {
+                open: false,
+                ..FloatAt::default()
+            },
+        );
+        assert!(rig.frame(true).is_empty());
+        assert_eq!(rig.walk(), None, "a closed slot publishes nothing");
+
+        let hidden = PortalCtl::new();
+        hidden.use_predicate.set(true);
+        hidden.visible.set(false);
+        let mut rig = FloatRig::new(&hidden, FloatAt::default());
+        assert!(rig.frame(true).is_empty());
+        assert_eq!(rig.walk(), None, "a slot set not visible publishes nothing");
+
+        let covered = PortalCtl::new();
+        covered.in_page.set(true);
+        covered.page.set(false);
+        let mut rig = FloatRig::new(&covered, FloatAt::default());
+        assert!(rig.frame(true).is_empty());
+        assert_eq!(rig.walk(), None, "an unreachable slot publishes nothing");
+        covered.page.set(true);
+        assert_eq!(rig.frame(false).len(), 1);
+        assert!(rig.walk().is_some(), "reachable again, it publishes");
+    }
+
+    #[test]
+    fn a_transparent_float_is_still_published() {
+        let ctl = PortalCtl::new();
+        let mut rig = FloatRig::new(
+            &ctl,
+            FloatAt {
+                input: OverlayInput::Transparent,
+                ..FloatAt::default()
+            },
+        );
+        let bodies = rig.frame(true);
+        assert_eq!(rig.walk(), Some(access(bodies[0])));
+    }
+
+    #[test]
+    fn moving_the_anchor_moves_the_node_on_the_next_walk() {
+        let ctl = PortalCtl::new();
+        let mut rig = FloatRig::new(&ctl, FloatAt::default());
+        let before = rig.frame(true)[0];
+        assert_eq!(rig.walk(), Some(access(before)));
+
+        rig.at.anchor_y += 50.0;
+        let after = rig.frame(true)[0];
+        assert_eq!(after, before + Vec2::new(0.0, 50.0), "the float moved");
+        assert_eq!(rig.walk(), Some(access(after)), "and so did its node");
+        rig.frame(false);
+        assert_eq!(
+            rig.published,
+            Some(access(after)),
+            "the published tree follows on the next frame"
+        );
+    }
+
+    /// The float appears, then hides, from paint alone (a `visible_when` flip
+    /// with no rebuild): nothing but the slot's own repaint request moves the
+    /// semantics generation, so without it neither change is ever published.
+    #[test]
+    fn a_float_shown_or_hidden_by_paint_alone_is_republished_one_frame_later() {
+        let ctl = PortalCtl::new();
+        ctl.use_predicate.set(true);
+        ctl.visible.set(false);
+        let mut rig = FloatRig::new(&ctl, FloatAt::default());
+        assert!(rig.frame(true).is_empty());
+        assert!(rig.any_published, "the first frame publishes");
+        assert_eq!(rig.published, None);
+
+        ctl.visible.set(true);
+        let shown = rig.frame(false);
+        assert_eq!(shown.len(), 1, "the float paints with no rebuild");
+        rig.frame(false);
+        assert_eq!(
+            rig.published,
+            Some(access(shown[0])),
+            "the next frame publishes the float's node"
+        );
+
+        ctl.visible.set(false);
+        assert!(rig.frame(false).is_empty());
+        rig.frame(false);
+        assert_eq!(rig.published, None, "and withdraws it once hidden");
+    }
+
+    /// The repaint request is an edge: a float that neither appears, hides nor
+    /// moves asks for none. Other tests on other threads may request repaints
+    /// at any time, so the check passes when any one of a few frames leaves
+    /// the process-wide generation alone; a slot requesting on every paint
+    /// moves it on every frame.
+    #[test]
+    fn a_float_at_rest_requests_no_repaint() {
+        let ctl = PortalCtl::new();
+        let mut rig = FloatRig::new(&ctl, FloatAt::default());
+        rig.frame(true);
+        rig.frame(false);
+        assert!(rig.walk().is_some(), "the float is shown and published");
+        let quiet = (0..20).any(|_| {
+            let before = frust_core::repaint_generation();
+            rig.frame(false);
+            frust_core::repaint_generation() == before
+        });
+        assert!(quiet, "a float at rest requests a repaint on every frame");
     }
 
     // -----------------------------------------------------------------------

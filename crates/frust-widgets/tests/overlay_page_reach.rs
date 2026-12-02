@@ -12,16 +12,18 @@
 //!
 //! A gated float returns only once the covering route's exit transition has
 //! finished: on every frame of an animated pop it neither paints nor takes a
-//! press, and on the first frame after the transition ends it does both.
+//! press, and on the first frame after the transition ends it does both. Its
+//! accessibility node is republished within one frame of that paint.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+use frust_core::accesskit::Role;
 use frust_core::{
     BoxConstraints, BuildCtx, ChangeFlags, Curve, DiscardScene, EventCtx, EventResult, FrameTime,
     InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerButton, PointerEvent, PointerPhase,
-    RenderRoot, RetainedLedger, View, Widget,
+    RenderRoot, RetainedLedger, SemanticsCtx, SemanticsUpdate, View, Widget,
 };
 use frust_widgets::{
     NavigatorController, NavigatorView, OverlayAlign, OverlayPlacement, OverlaySide,
@@ -80,17 +82,20 @@ fn counts() -> Shared {
 
 /// A widget that swallows a press and counts it. `fixed` is its size, or it
 /// fills what it is offered. A `tap` probe is a press-and-release target: it
-/// captures the pointer on `Down` and counts a tap at the `Up` that follows.
+/// captures the pointer on `Down` and counts a tap at the `Up` that follows. A
+/// `label`led probe publishes one button node with that label.
 struct Probe {
     counts: Shared,
     fixed: Option<Size>,
     tap: bool,
+    label: Option<&'static str>,
 }
 
 struct ProbeWidget {
     counts: Shared,
     fixed: Option<Size>,
     tap: bool,
+    label: Option<&'static str>,
     /// A `tap` probe between its captured `Down` and the `Up`/`Cancel`.
     armed: bool,
 }
@@ -102,6 +107,7 @@ impl View<()> for Probe {
             counts: Rc::clone(&self.counts),
             fixed: self.fixed,
             tap: self.tap,
+            label: self.label,
             armed: false,
         }
     }
@@ -114,6 +120,7 @@ impl View<()> for Probe {
         element.counts = Rc::clone(&self.counts);
         element.fixed = self.fixed;
         element.tap = self.tap;
+        element.label = self.label;
         ChangeFlags::NONE
     }
 }
@@ -156,6 +163,11 @@ impl Widget for ProbeWidget {
             _ => EventResult::Ignored,
         }
     }
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        if let Some(label) = self.label {
+            ctx.push_node(Role::Button, |node| node.set_label(label));
+        }
+    }
 }
 
 fn fill(counts: &Shared) -> Probe {
@@ -163,11 +175,28 @@ fn fill(counts: &Shared) -> Probe {
         counts: Rc::clone(counts),
         fixed: None,
         tap: false,
+        label: None,
     }
 }
 
+/// The label of the floated probe of [`floated_page`].
+const FLOAT: &str = "float";
+
+/// Whether `update` carries the floated probe's node.
+fn float_node(update: &SemanticsUpdate) -> bool {
+    update
+        .nodes
+        .iter()
+        .any(|(_, node)| node.role() == Role::Button && node.label() == Some(FLOAT))
+}
+
+/// Whether a fresh walk of `root` publishes the floated probe's node.
+fn float_published<V: View<()>>(root: &RenderRoot<(), V>) -> bool {
+    float_node(&root.semantics())
+}
+
 /// A page whose content is a window-filling probe with a float anchored to it.
-/// The float is a small probe of its own.
+/// The float is a small probe of its own, labelled [`FLOAT`].
 fn floated_page(page: &Shared, pod: &Shared, keep: bool) -> frust_widgets::OverlayPortalView<()> {
     floated_page_with(page, pod, keep, false)
 }
@@ -184,6 +213,7 @@ fn floated_page_with(
             counts: Rc::clone(pod),
             fixed: Some(Size::new(80.0, 30.0)),
             tap,
+            label: Some(FLOAT),
         }))
         .placement(
             OverlayPlacement::on(OverlaySide::Top)
@@ -466,6 +496,32 @@ fn keep_when_covered_keeps_the_float_above_a_transparent_push() {
     );
 }
 
+/// The known limit: the navigator walks only its input-routed (top) page for
+/// semantics (rule R23). A float kept above a transparent route is drawn and
+/// takes a press there, but its owner sits on the covered page, whose
+/// semantics are not walked, so the float's node is not published until that
+/// page is on top again.
+#[test]
+fn a_kept_float_under_a_transparent_push_publishes_no_node_known_limit() {
+    let mut rig = rig(true);
+    assert!(
+        float_published(&rig.root),
+        "on the top page the float is read"
+    );
+
+    rig.push_transparent_probe();
+    assert!(rig.float_painted(), "the kept float is still drawn");
+    assert_eq!(rig.tap(), (1, 0), "and still takes a press");
+    assert!(
+        !float_published(&rig.root),
+        "its owner's page is covered, so its node is not published"
+    );
+
+    rig.controller.pop();
+    rig.frame();
+    assert!(float_published(&rig.root), "on top again, it is read again");
+}
+
 /// A point on the pushed page, away from the float.
 const BESIDE: Point = Point::new(300.0, 300.0);
 
@@ -703,6 +759,7 @@ fn a_kept_float_torn_down_mid_gesture_leaves_nothing_captured() {
                     counts: Rc::clone(&pod),
                     fixed: Some(Size::new(80.0, 30.0)),
                     tap: true,
+                    label: None,
                 }))
                 .placement(
                     OverlayPlacement::on(OverlaySide::Top)
@@ -887,6 +944,100 @@ fn a_gated_float_stays_hidden_until_the_pop_of_an_opaque_route_ends() {
 
     let live = rig.pop_and_watch_the_float(at);
     assert!(live >= 3, "the pop ran over several frames ({live})");
+}
+
+/// The accessibility tree a shell last published, as far as the float goes.
+#[derive(Default)]
+struct Published {
+    /// The semantics generation of the last publication.
+    seen: u64,
+    /// Whether the last publication carried the float's node.
+    float: bool,
+}
+
+impl Published {
+    /// Publish if the generation moved since the last publication.
+    fn publish<V: View<()>>(&mut self, root: &RenderRoot<(), V>) {
+        if let Some(update) = root.semantics_if_changed(self.seen) {
+            self.seen = root.semantics_generation();
+            self.float = float_node(&update);
+        }
+    }
+}
+
+impl Rig {
+    /// [`frame_at`](Self::frame_at), publishing the way a shell does: after
+    /// layout when the semantics generation moved, and again after the paint
+    /// when the paint moved it.
+    fn published_frame_at(&mut self, at: u64, published: &mut Published) -> bool {
+        self.root.rebuild(&mut self.app, &mut ());
+        self.root.layout(WINDOW);
+        published.publish(&self.root);
+        let before = self.root.semantics_generation();
+        self.pod.paints.set(0);
+        self.root.paint(&mut DiscardScene, ms(at));
+        if self.root.semantics_generation() != before {
+            published.publish(&self.root);
+        }
+        self.pod.paints.get() > 0
+    }
+}
+
+/// The float returns on the first paint after the pop transition ends, with no
+/// rebuild of its portal. That paint flips the slot to shown and requests a
+/// repaint, and the frame after it publishes the float's node: the paint
+/// honouring the request is what moves the semantics generation.
+#[test]
+fn a_gated_float_is_published_again_within_a_frame_of_returning() {
+    let mut rig = rig(false);
+    let mut published = Published::default();
+    let mut at = 0;
+    for _ in 0..2 {
+        rig.published_frame_at(at, &mut published);
+        at += 16;
+    }
+    assert!(published.float, "the float is published at rest");
+
+    let top = Rc::clone(&rig.top);
+    rig.controller.push_with_options(
+        move || fill(&top),
+        PushOptions::transparent().transition(sliding()),
+    );
+    for _ in 0..200 {
+        rig.published_frame_at(at, &mut published);
+        at += 16;
+        if !rig.in_transition() {
+            break;
+        }
+    }
+    for _ in 0..2 {
+        rig.published_frame_at(at, &mut published);
+        at += 16;
+    }
+    assert!(!published.float, "covered, the float's node is withdrawn");
+
+    rig.controller.pop();
+    let mut live = 0;
+    for _ in 0..200 {
+        let painted = rig.published_frame_at(at, &mut published);
+        at += 16;
+        if painted {
+            assert!(!rig.in_transition(), "the float waits for the pop to end");
+            rig.published_frame_at(at, &mut published);
+            assert!(
+                published.float,
+                "the frame after the float paints again publishes its node"
+            );
+            assert!(live >= 3, "the pop ran over several frames ({live})");
+            return;
+        }
+        live += 1;
+        assert!(
+            !published.float,
+            "frame {live} of the pop: the unpainted float is not published"
+        );
+    }
+    panic!("the float never painted again");
 }
 
 #[test]
@@ -1121,11 +1272,22 @@ fn retained_nav(open: bool) -> (NavigatorController<()>, Retained<NavigatorView<
 fn a_retained_boundary_around_a_closed_portal_replays_its_page() {
     let (_controller, mut rig) = retained_nav(false);
     let key = rig.boundary_key();
-    let seen = rig.frame();
-    assert!(
-        seen.replayed(key) && !seen.body,
-        "a clean, non-publishing body is replayed"
-    );
+    // A repaint request re-records every retained page, and it is
+    // process-wide: a float another test shows on another thread asks for one.
+    // So only a frame no request reached is judged.
+    for _ in 0..50 {
+        let generation = frust_core::repaint_generation();
+        let quiet = !rig.root.repaint_pending();
+        let seen = rig.frame();
+        if quiet && frust_core::repaint_generation() == generation {
+            assert!(
+                seen.replayed(key) && !seen.body,
+                "a clean, non-publishing body is replayed"
+            );
+            return;
+        }
+    }
+    panic!("no frame ran without a repaint request");
 }
 
 /// Push `push` over the root page of a [`retained_nav`] whose float shows, sit
