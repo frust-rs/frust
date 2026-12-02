@@ -4015,14 +4015,16 @@ impl TextInputWidget {
         // disabled field says `set_disabled()`, a read-only *enabled* field
         // says `set_read_only()`. `!enabled` wins if somehow both flags are
         // set — a disabled field is the stronger claim.
-        // The clipboard verbs, published on the field's OWN node.
+        // The clipboard verbs, published on the field's OWN node as custom
+        // actions, and ALSO as the floated toolbar's own Button nodes (see the
+        // end of this method). Both exist on purpose: the custom actions work
+        // while the toolbar is closed and from a rotor; the buttons are what a
+        // screen reader finds at the place the bar is drawn once it is up.
         //
-        // They are deliberately NOT keyed to `toolbar_open`: the floating
+        // The custom actions are deliberately NOT keyed to `toolbar_open`: the floating
         // toolbar is a *pointer* affordance, and gating the accessible route on
         // it would mean the verbs existed only for a user who had already
-        // performed the long-press that raises it. The floated pod contributes
-        // no semantics of its own (the overlay portal's deliberate choice), so
-        // this node is the only place the verbs can live.
+        // performed the long-press that raises it.
         //
         // The enabled set is `toolbar_actions()` — the same predicates the bar
         // itself is built from, read once here so the two routes cannot offer
@@ -4086,6 +4088,11 @@ impl TextInputWidget {
         if self.focused {
             ctx.set_focused(id);
         }
+        // The floated toolbar's buttons, as siblings right after the field's
+        // node (the field node is a leaf, not a container). Published only
+        // while the bar is shown; a disabled verb is absent, as it is from the
+        // custom actions above.
+        self.toolbar.semantics(ctx);
     }
 }
 
@@ -10383,6 +10390,117 @@ mod tests {
                 .is_none(),
             "and the pod is gone from the very next paint"
         );
+    }
+
+    #[test]
+    fn the_shown_toolbar_publishes_one_button_per_enabled_verb_after_the_field_node() {
+        use frust_core::accesskit::Node as AccessNode;
+        let _guard = TOOLBAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let builder: SelectionToolbarBuilder =
+            Arc::new(|request: &SelectionToolbarRequest, _window: Size| {
+                crate::selection_toolbar::selection_toolbar(request)
+            });
+        set_selection_toolbar_builder(builder);
+        set_selection_toolbar_policy(SelectionToolbarPolicy::Framework);
+        // The real bar shapes text, so the layout pass needs a text context.
+        fn real_frame(
+            root: &mut RenderRoot<AppState, TextInputView<AppState>>,
+            logic: &mut impl FnMut(&mut AppState) -> TextInputView<AppState>,
+            state: &mut AppState,
+            ms: f64,
+        ) {
+            root.rebuild(logic, state);
+            let mut tcx = frust_text::TextContext::new();
+            root.layout_with_text(TOOLBAR_WINDOW, &mut tcx as &mut dyn Any);
+            root.paint(&mut SceneLog::default(), ft_ms(ms));
+        }
+        let mut state = AppState {
+            value: "hello world".to_string(),
+            ..Default::default()
+        };
+        let mut logic = options_logic(true, false, false);
+        let mut root = options_root(&mut logic, &mut state);
+        real_frame(&mut root, &mut logic, &mut state, 0.0);
+        tap(&mut root, &mut state, 20.0, 10.0);
+        real_frame(&mut root, &mut logic, &mut state, 100.0);
+        tap(&mut root, &mut state, 21.0, 10.0);
+        assert_eq!(selection(&root).as_deref(), Some("hello"));
+
+        let buttons = |root: &RenderRoot<AppState, TextInputView<AppState>>| {
+            root.semantics()
+                .nodes
+                .into_iter()
+                .filter(|(_, n)| n.role() == Role::Button)
+                .collect::<Vec<(_, AccessNode)>>()
+        };
+        // Hidden: no buttons, though the custom actions are already there.
+        assert!(buttons(&root).is_empty(), "a closed bar publishes nothing");
+        let closed_verbs = a11y_verbs(&root);
+
+        root.event(
+            &mut state,
+            &secondary_pointer(PointerPhase::Down, 20.0, 10.0),
+        );
+        real_frame(&mut root, &mut logic, &mut state, 200.0);
+        let window = widget(&root).toolbar.window_rect();
+        let nodes = root.semantics().nodes;
+        let field_at = nodes
+            .iter()
+            .position(|(_, n)| n.role() == Role::TextInput)
+            .expect("the field's node");
+        let labels: Vec<_> = buttons(&root)
+            .iter()
+            .filter_map(|(_, n)| n.label().map(str::to_owned))
+            .collect();
+        assert_eq!(
+            labels,
+            vec!["Cut", "Copy", "Paste", "Select all"],
+            "one Button per enabled verb"
+        );
+        assert_eq!(
+            labels,
+            a11y_verbs(&root)
+                .1
+                .into_iter()
+                .map(|(_, label)| label)
+                .collect::<Vec<_>>(),
+            "the buttons offer exactly what the custom actions list offers"
+        );
+        assert!(
+            nodes[field_at + 1..]
+                .iter()
+                .take(4)
+                .all(|(_, n)| n.role() == Role::Button),
+            "the buttons are siblings right after the field's node"
+        );
+        for (_, node) in buttons(&root) {
+            let b = node.bounds().expect("a button has bounds");
+            assert!(
+                b.x0 >= window.x0 - 0.5
+                    && b.y0 >= window.y0 - 0.5
+                    && b.x1 <= window.x1 + 0.5
+                    && b.y1 <= window.y1 + 0.5,
+                "{b:?} lies inside the painted bar {window:?}"
+            );
+        }
+        assert_eq!(
+            a11y_verbs(&root),
+            closed_verbs,
+            "the field's custom actions are unchanged by the bar"
+        );
+
+        // A routed Click on Copy performs the copy, like the pointer tap.
+        let copy = buttons(&root)
+            .into_iter()
+            .find(|(_, n)| n.label() == Some("Copy"))
+            .map(|(id, _)| id)
+            .expect("a Copy button");
+        let outcome =
+            root.perform_accessibility_action_with_data(&mut state, copy, Action::Click, None);
+        assert!(outcome.handled, "{outcome:?}");
+        assert_eq!(root.take_clipboard_write().as_deref(), Some("hello"));
+        real_frame(&mut root, &mut logic, &mut state, 300.0);
+        assert!(buttons(&root).is_empty(), "a verb taken closes the bar");
     }
 
     #[test]
