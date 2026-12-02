@@ -35,13 +35,14 @@ ring, or a router.
 
 - **An overlay host takes focus as it appears through `AppearFocus`, never a hand-rolled request.**
   Hold one per host and call `AppearFocus::paint(ctx, open)` every paint before painting the content
-  (so an `autofocus` field inside binds later and wins), from the floated pod's own content paint
-  when the surface floats, and with `open: false` while closed, or a reopen never requests (a host
-  that replaces its panel per open may use a fresh one instead). A modal host always takes focus; an
-  anchored host takes it only when its caller opts in with `focus_on_appear(true)` (default
-  `false`): a menu, select or popover opts in, a panel whose trigger is a text field the user keeps
-  typing into does not, and a tooltip never takes focus. A modal barrier lets a bare Tab through
-  only when the modal is pushed as a page, where traversal is confined to it.
+  (so an `autofocus` field inside binds later and wins, as does one the user presses first), from
+  the floated pod's own content paint when the surface floats, and with `open: false` while closed,
+  or a reopen never requests (a host that replaces its panel per open may use a fresh one instead).
+  A modal host always takes focus; an anchored host takes it only when its caller opts in with
+  `focus_on_appear(true)` (default `false`): a menu, select or popover opts in, a panel whose
+  trigger is a text field the user keeps typing into does not, and a tooltip never takes focus. A
+  modal barrier lets a bare Tab through only when the modal is pushed as a page, where traversal is
+  confined to it.
 
 - **A design system's focus visual is the consumer's call.** `frust_shadcn::button` is the reference
   keyboard-only consumer: its ring and ring-coloured border read `PaintCtx::is_focused_for_ring`,
