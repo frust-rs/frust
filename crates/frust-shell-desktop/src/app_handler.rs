@@ -2911,8 +2911,10 @@ where
     /// * `ActionRequested` — forward straight to
     ///   [`RenderRoot::perform_accessibility_action`] (the same synthesized
     ///   pointer-event path a real tap/click would take — see
-    ///   `docs/ARCHITECTURE.md`'s Semantics pass); request a redraw if it
-    ///   mutated state.
+    ///   `docs/ARCHITECTURE.md`'s Semantics pass), then run the same
+    ///   after-event syncs as [`dispatch`](Self::dispatch)
+    ///   ([`after_event_pass`](Self::after_event_pass)) and request a redraw
+    ///   when they answer one is owed.
     /// * `AccessibilityDeactivated` — the AT client detached; nothing to clean
     ///   up (`Adapter::update_if_active` already becomes a no-op on its own).
     fn handle_accessibility_event(&mut self, event: AccessibilityEvent) {
@@ -2930,22 +2932,22 @@ where
                 adapter.update_if_active(|| build_tree_update(&update, scale));
             }
             AccessibilityWindowEvent::ActionRequested(request) => {
-                // Same reactive-owner wrap as `dispatch`: a click or focus lands
-                // as synthesized pointer events and any other action as a
-                // semantics event, always in the same `Widget::event` handlers
-                // real input reaches, which need the ambient `Owner` just as
-                // much (see [`event_under_owner`]).
-                let runtime = self.runtime;
-                let outcome = runtime.with_owner(|| {
-                    self.root.perform_accessibility_action_with_data(
-                        &mut self.state,
-                        request.target_node,
-                        request.action,
-                        request.data,
-                    )
-                });
-                if outcome.needs_redraw
-                    && let Some(window) = self.window.as_ref()
+                // Same shape as `dispatch`: the action runs under the reactive
+                // owner (see [`accessibility_action_under_owner`]), then the
+                // after-event syncs run, because a click or custom action can
+                // write the clipboard, ask for a paste, move the IME or queue a
+                // window command exactly as a real input event can. With no
+                // window there is nothing to sync, so only the action runs.
+                self.other_frame_cause = true;
+                let outcome = accessibility_action_under_owner(
+                    self.runtime,
+                    &mut self.root,
+                    &mut self.state,
+                    self.epoch,
+                    request,
+                );
+                if let Some(window) = self.window.clone()
+                    && self.after_event_pass(&window, &outcome)
                 {
                     window.request_redraw();
                 }
@@ -2963,6 +2965,30 @@ fn stamp_input_time<State: 'static, V: View<State>>(
     epoch: Instant,
 ) {
     root.advance_input_time(FrameTime::from_nanos(epoch.elapsed().as_nanos() as u64));
+}
+
+/// Perform one accessibility action request on `root` under the reactive root [`Owner`], like
+/// [`event_under_owner`]. The input clock is stamped first, as `dispatch` does: a click or
+/// focus lands as synthesized pointer events, which read that clock, and no paint need have run
+/// since the previous event.
+///
+/// [`Owner`]: frust_reactive::Owner
+fn accessibility_action_under_owner<State: 'static, V: View<State>>(
+    runtime: &ReactiveRuntime,
+    root: &mut RenderRoot<State, V>,
+    state: &mut State,
+    epoch: Instant,
+    request: frust_core::accesskit::ActionRequest,
+) -> EventOutcome {
+    stamp_input_time(root, epoch);
+    runtime.with_owner(|| {
+        root.perform_accessibility_action_with_data(
+            state,
+            request.target_node,
+            request.action,
+            request.data,
+        )
+    })
 }
 
 /// Deliver one input event to the widget tree **under the reactive runtime's
@@ -6470,7 +6496,7 @@ mod tests {
     use reactive_graph::owner::expect_context;
     use reactive_graph::traits::{Get, Set};
 
-    use super::{InputEvent, event_under_owner, provide_context};
+    use super::{InputEvent, accessibility_action_under_owner, event_under_owner, provide_context};
 
     /// The context value the shell provides under the root owner (a stand-in
     /// for the real `Theme`/`WindowMetrics` deliveries) and a handler reads back.
@@ -6657,6 +6683,87 @@ mod tests {
         assert_eq!(
             seen.expect_panic, None,
             "the panicking form must no longer panic from an event handler"
+        );
+    }
+
+    /// A button that advertises `Click` and writes the host clipboard when released, standing in
+    /// for the text field's floating Copy button.
+    struct CopyButton;
+
+    impl Widget for CopyButton {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(Size::new(40.0, 20.0))
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            match event {
+                InputEvent::Pointer(p) if p.phase == PointerPhase::Down => EventResult::Handled,
+                InputEvent::Pointer(p) if p.phase == PointerPhase::Up => {
+                    ctx.write_clipboard("copied".to_owned());
+                    EventResult::Handled
+                }
+                _ => EventResult::Ignored,
+            }
+        }
+        fn semantics(&self, ctx: &mut frust_core::SemanticsCtx) {
+            ctx.push_node(frust_core::accesskit::Role::Button, |n| {
+                n.set_label("Copy");
+                n.add_action(Action::Click);
+            });
+        }
+    }
+
+    #[derive(Clone)]
+    struct CopyButtonView;
+
+    impl View<()> for CopyButtonView {
+        type Element = CopyButton;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> CopyButton {
+            CopyButton
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _element: &mut CopyButton,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+
+    /// The bug's input half: an accessibility Click on a button whose handler writes the
+    /// clipboard leaves the text in the root's pending slot, which `after_event_pass`
+    /// (`sync_clipboard`) hands to the system. The handler's own half (that the arm calls
+    /// `after_event_pass`) needs a winit `Window` and is not covered here.
+    #[test]
+    fn an_accessibility_click_leaves_a_clipboard_write_for_the_sync() {
+        let waker: FrameWaker = Arc::new(|| {});
+        let runtime = ReactiveRuntime::init(waker);
+        let mut root: RenderRoot<(), CopyButtonView> = RenderRoot::new();
+        root.rebuild(&mut |_: &mut ()| CopyButtonView, &mut ());
+        root.layout(Size::new(100.0, 100.0));
+        let target_node = root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == frust_core::accesskit::Role::Button)
+            .map(|(id, _)| *id)
+            .expect("the button is in the semantics tree");
+        let request = frust_core::accesskit::ActionRequest {
+            action: Action::Click,
+            target_tree: frust_core::accesskit::TreeId::ROOT,
+            target_node,
+            data: None,
+        };
+
+        let outcome =
+            accessibility_action_under_owner(runtime, &mut root, &mut (), Instant::now(), request);
+
+        assert!(outcome.handled, "the click reached the button");
+        assert_eq!(
+            root.take_clipboard_write().as_deref(),
+            Some("copied"),
+            "the write is pending for the shell to hand to the system"
         );
     }
 
