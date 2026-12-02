@@ -91,8 +91,11 @@ still held inside the closing scope is replaced.
 `PaintCtx::bind_focus_host`: a request can grant its pod and the focus path runs through it, so keys
 reach the host with no press, but Tab never lands on it. `AppearFocus` packages it: called every
 paint before the content (inside the pod's content for a floated surface), it requests once per
-closed-to-open edge and only while the host's path holds no session, so a field inside that
-autofocuses wins; it must keep running with `open: false` while closed, or a reopen sees no edge.
+closed-to-open edge and only while the host's path holds no session. The root applies the same
+condition when it judges the request, so a field inside that is pressed or autofocuses before the
+grant keeps the session, and an explicit `request()` on a host-bound handle is likewise a no-op
+while a field inside holds. It must keep running with `open: false` while closed, or a reopen sees
+no edge.
 
 **Focus ring.** `PaintCtx::is_focused_for_ring()` is `has_focus` gated by the root's
 `FocusRingPolicy` (`Never`, `KeyboardOnly` by default, `Always`;
