@@ -706,7 +706,8 @@ pub fn page(state: &PlaygroundState) -> impl View<PlaygroundState> {
         .child(caption(
             "Edit value reveals a centred field with a signed decimal keyboard. It takes \
              focus at once and is empty, and the stored value is its placeholder, still \
-             shown beside the caret. Return stores a number and hides the field.",
+             shown with the caret drawn through its middle. Return stores a number and \
+             hides the field.",
         ))
         .child(caption(
             "Opt-out: this field's placeholder is orange and hides as soon as it is focused.",
