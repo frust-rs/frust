@@ -15,9 +15,11 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Breaking
 
-- `overlay_portal` floats now hide while their page is covered by another route, and return when
-  it is reachable again; they used to stay painted and tappable above the covering route.
-  Migration: call `.keep_when_covered(true)` on a portal to restore the old behaviour.
+- `overlay_portal` floats now hide on the first frame another route covers their page, and return
+  when the covering route's exit transition has finished; they used to stay painted and tappable
+  above the covering route. Migration: call `.keep_when_covered(true)` on a portal to keep it
+  drawn and interactive above a transparent route (the old behaviour there). A page under an
+  opaque route is not painted at rest, so its floats are not drawn there.
 - `text_input` keeps its placeholder visible while the field is focused and empty; it used to hide
   it on focus. The beUI input's placeholder now paints the theme's muted role at 60% alpha, as its
   docs said; it painted at full alpha before. Migration: call `placeholder_while_focused(false)` to

@@ -53,9 +53,12 @@ or `overlay_portal`.
   own `overlay::anchored` hosts still carry plugin-local copies. See CORE_ARCHITECTURE.md's Overlay
   Portal for the mechanism.
 
-- Overlay visibility: a float hides while its page is covered, so it neither paints over nor taps
-  through the covering route. `overlay_portal` gates on the page it was built on by default
-  (`.keep_when_covered(true)` opts out; a portal built outside any page is never gated);
+- Overlay visibility: a float hides on the first frame a route covers its page, so it neither
+  paints over nor taps through the covering route, and returns when the transition revealing the
+  page has finished, not when the pop starts. `overlay_portal` gates on the page it was built on
+  by default (`.keep_when_covered(true)` opts out; a portal built outside any page is never
+  gated). Opted out, the float stays drawn and interactive above a transparent route; a page
+  under an opaque route is not painted at rest, so the float is not drawn there;
   `OverlaySlot` opts in with `set_page_reach(PageReach::capture())` from build. A withheld slot
   registers nothing (not painted, not hit-tested), drops the pod's focus link at that paint and
   contributes no Tab stops; the pod stays mounted. `OverlaySlot::set_visible` is the owner's own

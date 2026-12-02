@@ -41,6 +41,9 @@ Read when: changing back arbitration, `BackPolicy`, `overlay_host()`, edge-swipe
     navigator covering a host page is seen at once. It tracks input routing, so a page under a
     transparent route reads unreachable although still painted. With `cull_covered_builds` on, a
     covered page that was reconciled once is skipped, so nothing on it rebuilds while covered.
+    Reach flips the moment a pop starts, while a float gated on it waits for the transition to
+    finish. The one exception to "a covered page receives no pointer input" is a gesture that began
+    on a floated surface owned by that page: its follow-ups go to that surface alone.
   - **Controller binding is structural:** a `NavigatorView`'s published cells (depth, back interest,
     transition, mount count) bind to the `NavigatorController` it was last built against; a swap is
     detected by identity and re-bound in the same rebuild pass, so ops and published state never
