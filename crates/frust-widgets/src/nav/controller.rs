@@ -174,8 +174,9 @@ impl<State: 'static> NavigatorController<State> {
 
     /// Bind (or re-bind) the hosting page's reach cell — called by the attached
     /// [`NavigatorWidget`] from `build` and every `rebuild` with whatever
-    /// [`ambient_page_reach`] says at that point, so the binding follows the
-    /// navigator if its subtree ever moves between pages.
+    /// [`PageReach::capture`](super::ambient::PageReach::capture) says at that
+    /// point (its own cell), so the binding follows the navigator if its
+    /// subtree ever moves between pages.
     ///
     /// Deliberately not public: reach is derived by the navigator hosting this
     /// one, never declared by an app.

@@ -1053,3 +1053,288 @@ fn a_cancel_after_a_barrier_press_releases_the_capture_without_dismissing() {
     root.rebuild(&mut app, &mut ());
     assert_eq!(controller.depth(), 2, "a cancelled press never dismisses");
 }
+
+// ---------------------------------------------------------------------
+// `PageReach`: the public, live, read-anywhere handle onto a page's reach.
+// ---------------------------------------------------------------------
+
+/// Every `PageReach::capture()` a [`ReachProbe`] made, tagged with the pass
+/// (`"build"` / `"rebuild"`) that made it.
+type CaptureLog = Rc<RefCell<Vec<(&'static str, Option<PageReach>)>>>;
+
+/// A leaf that captures the ambient page reach in both `build` and `rebuild`,
+/// as a widget wanting a reach handle would.
+struct ReachProbe {
+    log: CaptureLog,
+}
+
+impl<S: 'static> View<S> for ReachProbe {
+    type Element = SizedLeafWidget;
+    fn build(&self, ctx: &mut BuildCtx<'_>) -> SizedLeafWidget {
+        self.log.borrow_mut().push(("build", PageReach::capture()));
+        View::<S>::build(
+            &SizedLeaf {
+                size: Size::new(10.0, 10.0),
+            },
+            ctx,
+        )
+    }
+    fn rebuild(
+        &self,
+        _prev: &Self,
+        _element: &mut SizedLeafWidget,
+        _ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        self.log
+            .borrow_mut()
+            .push(("rebuild", PageReach::capture()));
+        ChangeFlags::NONE
+    }
+}
+
+fn probe(log: &CaptureLog) -> ReachProbe {
+    ReachProbe {
+        log: Rc::clone(log),
+    }
+}
+
+/// The handle the probe captured at its first `build`.
+fn built_handle(log: &CaptureLog) -> PageReach {
+    let log = log.borrow();
+    let (pass, handle) = log.first().expect("the probe was built");
+    assert_eq!(*pass, "build");
+    handle.clone().expect("built inside a page scope")
+}
+
+#[test]
+fn a_page_reach_handle_follows_its_page_through_pushes_and_pops() {
+    let log: CaptureLog = Rc::default();
+    let controller: NavigatorController<()> = NavigatorController::new();
+    let mut root: RenderRoot<(), NavigatorView<()>> = RenderRoot::new();
+    let mut app = {
+        let (ctrl, log) = (controller.clone(), Rc::clone(&log));
+        move |_: &mut ()| {
+            let log = Rc::clone(&log);
+            navigator(&ctrl, move || probe(&log))
+        }
+    };
+    root.rebuild(&mut app, &mut ());
+    let handle = built_handle(&log);
+    assert!(handle.is_reachable(), "the top page is reachable");
+
+    controller.push(|| sized_page(20.0, 20.0));
+    root.rebuild(&mut app, &mut ());
+    assert!(!handle.is_reachable(), "an opaque push covers it");
+    controller.pop();
+    root.rebuild(&mut app, &mut ());
+    assert!(handle.is_reachable(), "popped back to it");
+
+    controller.push_transparent(|| sized_page(20.0, 20.0));
+    root.rebuild(&mut app, &mut ());
+    assert!(
+        !handle.is_reachable(),
+        "a transparent push leaves it visible but routes it no input"
+    );
+    controller.pop();
+    root.rebuild(&mut app, &mut ());
+    assert!(handle.is_reachable(), "popped back to it again");
+}
+
+/// Every rebuild is one top-down pass from the root, so a rebuild of a view on
+/// a page — whatever asked for it (a signal write requests exactly this pass)
+/// — runs inside that page's reach scope, and `PageReach::capture()` in
+/// `rebuild` returns `Some`, naming the same page.
+#[test]
+fn page_reach_capture_in_a_rebuild_inside_a_page_returns_some() {
+    let log: CaptureLog = Rc::default();
+    let controller: NavigatorController<()> = NavigatorController::new();
+    let mut root: RenderRoot<(), NavigatorView<()>> = RenderRoot::new();
+    let mut app = {
+        let (ctrl, log) = (controller.clone(), Rc::clone(&log));
+        move |_: &mut ()| {
+            let log = Rc::clone(&log);
+            navigator(&ctrl, move || probe(&log))
+        }
+    };
+    root.rebuild(&mut app, &mut ());
+    let built = built_handle(&log);
+
+    // No stack change: a plain state-driven pass.
+    root.rebuild(&mut app, &mut ());
+    let log = log.borrow();
+    let (pass, rebuilt) = log.last().expect("the probe rebuilt");
+    assert_eq!(*pass, "rebuild");
+    let rebuilt = rebuilt.as_ref().expect("a rebuild on a page captures Some");
+    assert!(
+        Rc::ptr_eq(rebuilt.page_cell(), built.page_cell()),
+        "the rebuild-time capture names the same page"
+    );
+}
+
+#[test]
+fn a_nested_page_reach_reads_the_outer_cover_live_before_the_nested_navigator_rebuilds() {
+    let log: CaptureLog = Rc::default();
+    // What a handle on the nested page reads while the OUTER navigator's page
+    // builder runs — after the outer has republished its own page cells but
+    // before the nested navigator (built by that builder) rebuilds and
+    // republishes its own: `(chain, nested page's own cell)`.
+    let mid_pass: Rc<RefCell<Vec<(bool, bool)>>> = Rc::default();
+    let outer: NavigatorController<()> = NavigatorController::new();
+    let nested: NavigatorController<()> = NavigatorController::new();
+    let mut root: RenderRoot<(), NavigatorView<()>> = RenderRoot::new();
+    let mut app = {
+        let (outer, nested) = (outer.clone(), nested.clone());
+        let (log, mid_pass) = (Rc::clone(&log), Rc::clone(&mid_pass));
+        move |_: &mut ()| {
+            let (nested, log, mid_pass) = (nested.clone(), Rc::clone(&log), Rc::clone(&mid_pass));
+            navigator(&outer, move || {
+                if let Some((_, Some(handle))) = log.borrow().first() {
+                    mid_pass
+                        .borrow_mut()
+                        .push((handle.is_reachable(), handle.page_cell().get()));
+                }
+                let log = Rc::clone(&log);
+                navigator(&nested, move || probe(&log))
+            })
+        }
+    };
+    root.rebuild(&mut app, &mut ());
+    let handle = built_handle(&log);
+    assert!(handle.is_reachable());
+
+    mid_pass.borrow_mut().clear();
+    outer.push(|| sized_page(30.0, 30.0));
+    root.rebuild(&mut app, &mut ());
+    assert_eq!(
+        mid_pass.borrow().first(),
+        Some(&(false, true)),
+        "the nested page's own cell is still stale-true, yet the handle \
+         already reads the outer cover through its host chain"
+    );
+    assert!(!handle.is_reachable(), "covered once the pass completes");
+
+    outer.pop();
+    root.rebuild(&mut app, &mut ());
+    assert!(handle.is_reachable(), "revealed again");
+}
+
+#[test]
+fn a_page_reach_handle_composes_through_three_nesting_levels() {
+    let log: CaptureLog = Rc::default();
+    let mid_pass: Rc<RefCell<Vec<bool>>> = Rc::default();
+    let outer: NavigatorController<()> = NavigatorController::new();
+    let middle: NavigatorController<()> = NavigatorController::new();
+    let inner: NavigatorController<()> = NavigatorController::new();
+    let mut root: RenderRoot<(), NavigatorView<()>> = RenderRoot::new();
+    let mut app = {
+        let (outer, middle, inner) = (outer.clone(), middle.clone(), inner.clone());
+        let (log, mid_pass) = (Rc::clone(&log), Rc::clone(&mid_pass));
+        move |_: &mut ()| {
+            let (middle, inner) = (middle.clone(), inner.clone());
+            let (log, mid_pass) = (Rc::clone(&log), Rc::clone(&mid_pass));
+            navigator(&outer, move || {
+                if let Some((_, Some(handle))) = log.borrow().first() {
+                    mid_pass.borrow_mut().push(handle.is_reachable());
+                }
+                let (inner, log) = (inner.clone(), Rc::clone(&log));
+                any(navigator(&middle, move || {
+                    let log = Rc::clone(&log);
+                    navigator(&inner, move || probe(&log))
+                }))
+            })
+        }
+    };
+    root.rebuild(&mut app, &mut ());
+    let handle = built_handle(&log);
+    assert!(handle.is_reachable(), "every level routes to it");
+
+    mid_pass.borrow_mut().clear();
+    outer.push(|| sized_page(30.0, 30.0));
+    root.rebuild(&mut app, &mut ());
+    assert_eq!(
+        mid_pass.borrow().first(),
+        Some(&false),
+        "two levels down, the outermost cover is read live"
+    );
+    assert!(!handle.is_reachable(), "the outermost covers its host");
+    outer.pop();
+    root.rebuild(&mut app, &mut ());
+    assert!(handle.is_reachable());
+
+    middle.push(|| sized_page(30.0, 30.0));
+    root.rebuild(&mut app, &mut ());
+    assert!(!handle.is_reachable(), "the middle level covers its host");
+    middle.pop();
+    root.rebuild(&mut app, &mut ());
+    assert!(handle.is_reachable());
+}
+
+#[test]
+fn an_unselected_indexed_stack_child_reads_unreachable() {
+    let (first, second): (CaptureLog, CaptureLog) = Default::default();
+    let selected = Rc::new(Cell::new(0_usize));
+    let mut root: RenderRoot<(), crate::IndexedStackView<()>> = RenderRoot::new();
+    let mut app = {
+        let (first, second, selected) =
+            (Rc::clone(&first), Rc::clone(&second), Rc::clone(&selected));
+        move |_: &mut ()| crate::IndexedStack(Some(selected.get()), (probe(&first), probe(&second)))
+    };
+    root.rebuild(&mut app, &mut ());
+    let (first, second) = (built_handle(&first), built_handle(&second));
+    assert!(first.is_reachable(), "the selected child");
+    assert!(!second.is_reachable(), "the unselected child");
+
+    selected.set(1);
+    root.rebuild(&mut app, &mut ());
+    assert!(!first.is_reachable());
+    assert!(second.is_reachable());
+}
+
+#[test]
+fn an_indexed_stack_child_handle_follows_the_page_hosting_the_stack() {
+    let log: CaptureLog = Rc::default();
+    let controller: NavigatorController<()> = NavigatorController::new();
+    let mut root: RenderRoot<(), NavigatorView<()>> = RenderRoot::new();
+    let mut app = {
+        let (ctrl, log) = (controller.clone(), Rc::clone(&log));
+        move |_: &mut ()| {
+            let log = Rc::clone(&log);
+            navigator(&ctrl, move || {
+                crate::IndexedStack(Some(0), (probe(&log), sized_page(10.0, 10.0)))
+            })
+        }
+    };
+    root.rebuild(&mut app, &mut ());
+    let handle = built_handle(&log);
+    assert!(handle.is_reachable());
+
+    controller.push(|| sized_page(30.0, 30.0));
+    root.rebuild(&mut app, &mut ());
+    assert!(
+        !handle.is_reachable(),
+        "the page hosting the stack is covered"
+    );
+    controller.pop();
+    root.rebuild(&mut app, &mut ());
+    assert!(handle.is_reachable());
+}
+
+#[test]
+fn a_top_level_page_reach_capture_is_none() {
+    assert!(PageReach::capture().is_none(), "outside any build pass");
+
+    let log: CaptureLog = Rc::default();
+    let mut root: RenderRoot<(), ReachProbe> = RenderRoot::new();
+    let mut app = {
+        let log = Rc::clone(&log);
+        move |_: &mut ()| probe(&log)
+    };
+    root.rebuild(&mut app, &mut ());
+    root.rebuild(&mut app, &mut ());
+    let log = log.borrow();
+    assert_eq!(log.len(), 2, "built, then rebuilt");
+    assert!(
+        log.iter().all(|(_, handle)| handle.is_none()),
+        "no page above the root view"
+    );
+}

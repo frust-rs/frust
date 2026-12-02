@@ -21,7 +21,8 @@
 //!   - `view` — `NavigatorView` and its `navigator`/`overlay_host` constructors
 //!     (the `View` impl itself lives with the widget core).
 //!   - `ambient` — the two thread-local ambient scopes (page back-reach **R23**,
-//!     swipe claim **R-B3-inner**).
+//!     swipe claim **R-B3-inner**) and `PageReach`, the public read-only handle
+//!     onto a page's reach.
 //!   - `edge_swipe` — the interactive edge-swipe back gesture: tuning constants,
 //!     gesture state, and the arm/begin/drive/settle driver methods.
 //! * [`transition`] — page-transition animations.
@@ -54,4 +55,4 @@ mod view;
 // The page-reach seam (R23) is shared with `IndexedStack`, the second installer
 // of reach cells. Crate-visible only: nothing outside this crate may install a
 // reach scope (see `WidgetLocals::page_reach` docs).
-pub(crate) use ambient::{ambient_page_reach, with_page_reach};
+pub(crate) use ambient::{PageReach, with_page_reach};

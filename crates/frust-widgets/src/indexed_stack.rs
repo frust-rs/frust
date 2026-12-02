@@ -21,7 +21,7 @@ use frust_core::{
 };
 use kurbo::{Point, Size};
 
-use crate::nav::{ambient_page_reach, with_page_reach};
+use crate::nav::{PageReach, with_page_reach};
 
 /// A declarative indexed stack. See [`IndexedStack`] and the
 /// [module docs](self).
@@ -150,10 +150,16 @@ pub struct IndexedStackWidget {
     needs_ime_clear: bool,
 }
 
-/// Whether the ambient page this stack lives on is reachable: `true` at the
-/// top level (no hosting page).
-fn parent_reachable() -> bool {
-    ambient_page_reach().is_none_or(|cell| cell.get())
+/// Whether the page this stack lives on (`host`, captured from the ambient
+/// scope) is reachable by its own cell: `true` at the top level.
+fn parent_reachable(host: Option<&PageReach>) -> bool {
+    host.is_none_or(|reach| reach.page_cell().get())
+}
+
+/// The scope installed around one child: its cell linked to the stack's host
+/// reach, so a [`PageReach`] captured in the child walks the chain live.
+fn child_scope(cell: &Rc<Cell<bool>>, host: Option<&PageReach>) -> PageReach {
+    PageReach::new(Rc::clone(cell), host.cloned())
 }
 
 impl IndexedStackWidget {
@@ -201,7 +207,8 @@ impl<State: 'static> View<State> for IndexedStackView<State> {
     type Element = IndexedStackWidget;
 
     fn build(&self, ctx: &mut BuildCtx<'_>) -> IndexedStackWidget {
-        let parent = parent_reachable();
+        let host = PageReach::capture();
+        let parent = parent_reachable(host.as_ref());
         let reach: Vec<Rc<Cell<bool>>> = (0..self.children.len())
             .map(|i| Rc::new(Cell::new(parent && Some(i) == self.index)))
             .collect();
@@ -209,7 +216,11 @@ impl<State: 'static> View<State> for IndexedStackView<State> {
             .children
             .iter()
             .zip(&reach)
-            .map(|(view, cell)| with_page_reach(cell, || crate::authoring::build_child(view, ctx)))
+            .map(|(view, cell)| {
+                with_page_reach(child_scope(cell, host.as_ref()), || {
+                    crate::authoring::build_child(view, ctx)
+                })
+            })
             .collect();
         IndexedStackWidget {
             children,
@@ -228,7 +239,8 @@ impl<State: 'static> View<State> for IndexedStackView<State> {
         let mut flags = ChangeFlags::NONE;
         // Re-read the ambient parent: this subtree may have moved, or its
         // hosting page may have been covered, since the last pass.
-        let parent = parent_reachable();
+        let host = PageReach::capture();
+        let parent = parent_reachable(host.as_ref());
 
         // The outgoing child is handled first, against the pods as they were.
         if element.index != self.index {
@@ -271,13 +283,13 @@ impl<State: 'static> View<State> for IndexedStackView<State> {
         let common = prev.children.len().min(next_len);
         for i in 0..common {
             let (prev_view, next_view, pod) = (&prev.children[i], &self.children[i], &mut pods[i]);
-            flags |= with_page_reach(&reach[i], || {
+            flags |= with_page_reach(child_scope(&reach[i], host.as_ref()), || {
                 crate::authoring::rebuild_child(prev_view, next_view, pod, ctx)
             });
         }
         if next_len > common {
             for (view, cell) in self.children[common..].iter().zip(&reach[common..]) {
-                pods.push(with_page_reach(cell, || {
+                pods.push(with_page_reach(child_scope(cell, host.as_ref()), || {
                     crate::authoring::build_child(view, ctx)
                 }));
             }
@@ -288,7 +300,9 @@ impl<State: 'static> View<State> for IndexedStackView<State> {
                 .zip(pods[next_len..].iter_mut())
                 .zip(&removed_reach)
             {
-                with_page_reach(cell, || crate::authoring::teardown_child(view, pod, ctx));
+                with_page_reach(child_scope(cell, host.as_ref()), || {
+                    crate::authoring::teardown_child(view, pod, ctx)
+                });
             }
             pods.truncate(next_len);
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
@@ -298,6 +312,7 @@ impl<State: 'static> View<State> for IndexedStackView<State> {
 
     fn teardown(&self, element: &mut IndexedStackWidget, ctx: &mut BuildCtx<'_>) {
         // The whole stack is leaving: nothing in it is reachable any more.
+        let host = PageReach::capture();
         for cell in &element.reach {
             cell.set(false);
         }
@@ -307,7 +322,9 @@ impl<State: 'static> View<State> for IndexedStackView<State> {
             .zip(element.children.iter_mut())
             .zip(&element.reach)
         {
-            with_page_reach(cell, || crate::authoring::teardown_child(view, pod, ctx));
+            with_page_reach(child_scope(cell, host.as_ref()), || {
+                crate::authoring::teardown_child(view, pod, ctx)
+            });
         }
     }
 }
