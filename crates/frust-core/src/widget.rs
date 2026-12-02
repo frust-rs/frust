@@ -1283,6 +1283,13 @@ impl<'a> PaintCtx<'a> {
         self.paint_publications
     }
 
+    /// Count a paint-time publication without registering anything, for a widget
+    /// whose paint reads live state a retained replay would freeze (a withheld
+    /// overlay that may show again). A body that calls it is never replayed.
+    pub fn note_live_paint(&mut self) {
+        self.note_publication();
+    }
+
     /// Count one paint-time side-channel publication.
     fn note_publication(&mut self) {
         self.paint_publications = self.paint_publications.saturating_add(1);

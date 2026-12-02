@@ -868,6 +868,10 @@ impl<PodState: 'static> OverlaySlot<PodState> {
     /// its owner keeps painting — an owner that is culled, unmounted or simply
     /// stops registering disappears from the routing table after the next paint
     /// with nothing to unregister.
+    ///
+    /// An open slot counts a paint-time publication on every paint, including
+    /// one that withholds the surface ([`PaintCtx::note_live_paint`]), so an
+    /// enclosing retained boundary never replays past its show/hide decision.
     pub fn paint(&mut self, ctx: &mut PaintCtx, owner_size: Size) {
         let Some(pod) = &self.pod else {
             self.registered = false;
@@ -889,6 +893,11 @@ impl<PodState: 'static> OverlaySlot<PodState> {
             self.withheld = true;
             self.window_rect = Rect::ZERO;
             pod.borrow_mut().set_focused(false);
+            // The decision above reads live state no pod dirtying tracks (the
+            // visible flag, the page's reach and reveal), so an open slot
+            // publishes on every paint, shown or not: an enclosing retained
+            // boundary must keep running this paint, never replay past it.
+            ctx.note_live_paint();
             return;
         }
         self.withheld = false;
@@ -3090,6 +3099,33 @@ mod tests {
             Some(EventResult::Ignored)
         );
         assert_eq!(log, vec![7], "the pod heard it");
+    }
+
+    #[test]
+    fn a_withheld_open_slot_publishes_and_a_closed_slot_does_not() {
+        let mut slot: OverlaySlot<Vec<u32>> = OverlaySlot::new();
+        let size = Size::new(100.0, 100.0);
+
+        let mut ctx = PaintCtx::new(Point::ZERO, size);
+        slot.paint(&mut ctx, size);
+        assert_eq!(
+            ctx.paint_publications(),
+            0,
+            "a closed slot publishes nothing"
+        );
+
+        let mut counter = 0u64;
+        let view = any(crate::test_support::probe(7));
+        slot.rebuild(None, Some(&view), &mut BuildCtx::new(&mut counter));
+        slot.set_visible(false);
+        let mut ctx = PaintCtx::new(Point::ZERO, size);
+        slot.paint(&mut ctx, size);
+        assert!(!slot.is_shown(), "the surface is withheld");
+        assert_eq!(
+            ctx.paint_publications(),
+            1,
+            "a withheld open slot still publishes, so its owner is never replayed"
+        );
     }
 
     // -----------------------------------------------------------------------
