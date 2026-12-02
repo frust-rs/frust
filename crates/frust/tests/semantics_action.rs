@@ -1,6 +1,8 @@
 //! A widget written only against `frust::authoring` answers routed accessibility actions:
 //! `Increment` through `Tester::perform_action`, `SetValue` through `perform_action_with`,
 //! and a control inside the topmost modal surface answers them while the page below it does not.
+//! A floated surface's nodes are published by its owner, so a `Click` reaches a floated button
+//! and, under a modal, a floated control outside the modal is refused.
 //!
 //! Needs the facade's `test-support` feature (`cargo test -p frust-ui --features test-support`);
 //! without it the file compiles to nothing.
@@ -17,7 +19,7 @@ use frust::authoring::{
 };
 use frust::testing::Tester;
 use frust::testing::find;
-use frust::{Component, column, component, provide_context, use_context};
+use frust::{Component, button, column, component, overlay_portal, provide_context, use_context};
 
 const SIZE: Size = Size::new(200.0, 200.0);
 
@@ -27,6 +29,8 @@ struct Level {
     routed: Vec<Option<u16>>,
     /// The label of every dial that answered an action, in order.
     answered: Vec<&'static str>,
+    /// The label of every clicker a routed action reached, answered or not.
+    clicks_seen: Vec<&'static str>,
 }
 
 /// A slider-shaped leaf publishing one node that advertises Increment and SetValue.
@@ -153,7 +157,7 @@ fn set_value_carries_its_number_through_perform_action_with() {
 }
 
 /// A modal surface floating `content`. Like a design system's anchored host, it publishes the
-/// floated pod's nodes itself, since the root walks no floated pod for semantics.
+/// floated pod's nodes itself through its slot, since the root walks no floated pod for semantics.
 struct ModalSurface<S: 'static> {
     content: AnyView<S>,
     /// Whether the owner forwards its overlay events; `false` registers the surface but drops them.
@@ -205,8 +209,7 @@ impl<S: 'static> Widget for ModalSurfaceWidget<S> {
             .unwrap_or(EventResult::Ignored)
     }
     fn semantics(&self, ctx: &mut SemanticsCtx) {
-        self.slot
-            .visit_focus_pod(&mut |pod| pod.semantics_child(ctx));
+        self.slot.semantics(ctx);
     }
     fn visit_focus_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
         self.slot.visit_focus_pod(visitor);
@@ -431,4 +434,107 @@ fn routed_action_reaches_a_modal_owned_inside_a_nested_component() {
         "the root page under the modal stays refused"
     );
     assert_eq!(probe.borrow().len(), 1);
+}
+
+#[test]
+fn a_routed_click_activates_a_floated_button() {
+    let mut tester = Tester::new(
+        Level::default(),
+        |level: &mut Level| {
+            overlay_portal(labelled_dial("Volume", level))
+                .overlay(Some(button("Save", |level: &mut Level| level.value += 1.0)))
+        },
+        SIZE,
+    );
+    let save = find::label(Role::Button, "Save");
+    let outcome = tester.perform_action(&save, Action::Click);
+    assert!(outcome.handled, "{outcome:?}");
+    assert_eq!(tester.state().value, 1.0, "the floated button fired");
+}
+
+/// A button-shaped leaf that answers a routed `Click` and ignores the pointer, so a `Click` it
+/// answers came through action routing and never through the tap fallback.
+struct ClickerWidget {
+    label: &'static str,
+}
+
+impl Widget for ClickerWidget {
+    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.constrain(Size::new(80.0, 24.0))
+    }
+    fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        let InputEvent::Semantics(routed) = event else {
+            return EventResult::Ignored;
+        };
+        if ctx.semantics_slot() != Some(0) {
+            return EventResult::Ignored;
+        }
+        let level = ctx.state_mut::<Level>();
+        level.clicks_seen.push(self.label);
+        if routed.action != Action::Click {
+            return EventResult::Ignored;
+        }
+        level.answered.push(self.label);
+        EventResult::Handled
+    }
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        let label = self.label;
+        ctx.push_node(Role::Button, |node| {
+            node.set_label(label);
+            node.add_action(Action::Click);
+        });
+    }
+}
+
+struct Clicker(&'static str);
+
+impl View<Level> for Clicker {
+    type Element = ClickerWidget;
+    fn build(&self, _ctx: &mut BuildCtx<'_>) -> ClickerWidget {
+        ClickerWidget { label: self.0 }
+    }
+    fn rebuild(&self, _: &Self, _: &mut ClickerWidget, _ctx: &mut BuildCtx<'_>) -> ChangeFlags {
+        ChangeFlags::NONE
+    }
+}
+
+#[test]
+fn a_routed_click_reaches_the_modal_float_and_is_refused_below_it() {
+    let mut tester = Tester::new(
+        Level::default(),
+        |level: &mut Level| {
+            column()
+                .child(
+                    overlay_portal(labelled_dial("Volume", level)).overlay(Some(Clicker("Below"))),
+                )
+                .child(ModalSurface {
+                    content: any(Clicker("Inside")),
+                    delivers: true,
+                })
+        },
+        SIZE,
+    );
+    let inside = find::label(Role::Button, "Inside");
+    let below = find::label(Role::Button, "Below");
+
+    let outcome = tester.perform_action(&inside, Action::Click);
+    assert!(outcome.handled, "{outcome:?}");
+    assert_eq!(
+        tester.state().answered,
+        vec!["Inside"],
+        "the modal float's own node is accepted"
+    );
+
+    tester.perform_action(&below, Action::Click);
+    assert_eq!(
+        tester.state().answered,
+        vec!["Inside"],
+        "a non-modal float under the modal is refused"
+    );
+    assert_eq!(
+        tester.state().clicks_seen,
+        vec!["Inside"],
+        "the refused action reached no clicker at all"
+    );
 }
