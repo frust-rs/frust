@@ -1537,3 +1537,336 @@ fn semantics_child_at_allocates_the_same_ids_as_semantics_child() {
     assert_eq!(node_labelled(&second, "float"), float_id);
     assert_eq!(node_labelled(&third, "float"), float_id);
 }
+
+// Floated publication: a pod published with `semantics_child_floated` comes after the whole
+// main tree, as a last child of the window root.
+
+/// How a [`FloatOwner`] publishes its pods.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Publish {
+    Floated,
+    At,
+    InTree,
+}
+
+/// Publish `pod` the way `publish` says, at `at` for the two window-origin paths.
+fn publish_pod(pod: &crate::widget::ChildPod, ctx: &mut SemanticsCtx, publish: Publish, at: Point) {
+    match publish {
+        Publish::Floated => pod.semantics_child_floated(ctx, at),
+        Publish::At => pod.semantics_child_at(ctx, at),
+        Publish::InTree => pod.semantics_child(ctx),
+    }
+}
+
+/// Lays its floats out against the window and publishes an "owner" node, then each float at
+/// (100, 100 + 40 per index), as an overlay slot's owner does.
+struct FloatOwner {
+    floats: Vec<crate::widget::ChildPod>,
+    publish: Publish,
+}
+
+impl crate::widget::Widget for FloatOwner {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let window = BoxConstraints::loose(ctx.window_size());
+        for pod in &mut self.floats {
+            pod.layout_child(ctx, &window);
+        }
+        bc.constrain(Size::new(40.0, 20.0))
+    }
+    fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        ctx.push_node(Role::Group, |n| n.set_label("owner"));
+        for (index, pod) in self.floats.iter().enumerate() {
+            let at = Point::new(100.0, 100.0 + 40.0 * index as f64);
+            publish_pod(pod, ctx, self.publish, at);
+        }
+    }
+}
+
+/// A float that opens a float of its own: a "popover" container holding a "popover item",
+/// which publishes `menu` at (150, 150) from inside the container.
+struct Popover {
+    menu: crate::widget::ChildPod,
+    publish: Publish,
+}
+
+impl crate::widget::Widget for Popover {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let window = BoxConstraints::loose(ctx.window_size());
+        self.menu.layout_child(ctx, &window);
+        bc.constrain(Size::new(60.0, 30.0))
+    }
+    fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        ctx.push_container(
+            Role::Group,
+            |n| n.set_label("popover"),
+            |ctx| {
+                ctx.push_node(Role::Button, |n| n.set_label("popover item"));
+                publish_pod(&self.menu, ctx, self.publish, Point::new(150.0, 150.0));
+            },
+        );
+    }
+}
+
+/// A "section" container stacking its children, so the floats' owner is not a direct child
+/// of the root.
+struct Section(Vec<crate::widget::ChildPod>);
+
+impl crate::widget::Widget for Section {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let mut y = 0.0;
+        for pod in &mut self.0 {
+            let size = pod.layout_child(ctx, &BoxConstraints::loose(Size::new(200.0, 200.0)));
+            pod.set_origin(Point::new(0.0, y));
+            y += size.height;
+        }
+        bc.constrain(Size::new(200.0, y))
+    }
+    fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        ctx.push_container(
+            Role::Group,
+            |n| n.set_label("section"),
+            |ctx| {
+                for pod in &self.0 {
+                    pod.semantics_child(ctx);
+                }
+            },
+        );
+    }
+}
+
+/// A root whose "section" holds a [`FloatOwner`] floating `floats()`, then a later "sibling".
+fn floating_root(
+    publish: Publish,
+    floats: impl Fn(Publish) -> Vec<crate::widget::ChildPod> + 'static,
+) -> RenderRoot<(), RoutedView> {
+    routed_root(RoutedView(Rc::new(move |_ctx| {
+        let owner = FloatOwner {
+            floats: floats(publish),
+            publish,
+        };
+        let owner = crate::widget::ChildPod::new(Box::new(owner));
+        let sibling = labelled_pod("sibling", Point::ZERO);
+        Box::new(Section(vec![owner, sibling]))
+    })))
+}
+
+/// Floats labelled `labels`, in order.
+fn labelled_floats(
+    labels: &'static [&'static str],
+) -> impl Fn(Publish) -> Vec<crate::widget::ChildPod> {
+    move |_| {
+        labels
+            .iter()
+            .map(|label| labelled_pod(label, Point::ZERO))
+            .collect()
+    }
+}
+
+fn node_of(update: &SemanticsUpdate, id: NodeId) -> &accesskit::Node {
+    update
+        .nodes
+        .iter()
+        .find(|(n, _)| *n == id)
+        .map(|(_, node)| node)
+        .expect("the node is in the tree")
+}
+
+fn position_of(update: &SemanticsUpdate, id: NodeId) -> usize {
+    update
+        .nodes
+        .iter()
+        .position(|(n, _)| *n == id)
+        .expect("the node is in the tree")
+}
+
+/// Every node listing `id` among its children.
+fn parents_of(update: &SemanticsUpdate, id: NodeId) -> Vec<NodeId> {
+    update
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.children().contains(&id))
+        .map(|(parent, _)| *parent)
+        .collect()
+}
+
+/// Every node follows its own children, and the root is the last node.
+fn assert_post_order(update: &SemanticsUpdate) {
+    for (at, (_, node)) in update.nodes.iter().enumerate() {
+        for child in node.children() {
+            assert!(
+                position_of(update, *child) < at,
+                "{child:?} must come before its parent"
+            );
+        }
+    }
+    assert_eq!(update.nodes.last().map(|(id, _)| *id), Some(update.root));
+}
+
+#[test]
+fn a_floated_pod_comes_after_a_later_sibling_as_the_roots_last_child() {
+    let root = floating_root(Publish::Floated, labelled_floats(&["float"]));
+    let update = root.semantics();
+    let float = node_labelled(&update, "float");
+    let sibling = node_labelled(&update, "sibling");
+    let section = node_labelled(&update, "section");
+    assert!(
+        position_of(&update, float) > position_of(&update, sibling),
+        "the float comes after the later in-tree sibling"
+    );
+    assert!(
+        position_of(&update, float) > position_of(&update, section),
+        "and after every main-tree node"
+    );
+    assert_eq!(parents_of(&update, float), vec![ROOT_NODE_ID]);
+    assert_eq!(
+        node_of(&update, ROOT_NODE_ID).children(),
+        &[section, float],
+        "the float is the root's last child"
+    );
+    assert_eq!(
+        node_of(&update, section).children(),
+        &[node_labelled(&update, "owner"), sibling],
+        "the owner's container no longer holds the float"
+    );
+    let b = bounds_of(&update, float);
+    assert_eq!((b.x0, b.y0, b.x1, b.y1), (100.0, 100.0, 130.0, 130.0));
+    assert_post_order(&update);
+}
+
+#[test]
+fn a_floated_pod_keeps_the_ids_semantics_child_gives_it_and_keeps_them_across_walks() {
+    let float = labelled_pod("float", Point::new(1.0, 2.0));
+    let walk = |publish: Publish, seed: u64| {
+        let mut ctx = SemanticsCtx::new(Size::new(500.0, 500.0), seed);
+        publish_pod(&float, &mut ctx, publish, Point::new(300.0, 400.0));
+        node_labelled(&ctx.finish(ROOT_NODE_ID), "float")
+    };
+    let in_tree = walk(Publish::InTree, 2);
+    assert_eq!(walk(Publish::Floated, 50), in_tree);
+    assert_eq!(walk(Publish::At, 90), in_tree);
+    assert_eq!(walk(Publish::Floated, 120), in_tree);
+
+    let root = floating_root(Publish::Floated, labelled_floats(&["float"]));
+    let first = node_labelled(&root.semantics(), "float");
+    assert_eq!(node_labelled(&root.semantics(), "float"), first);
+}
+
+#[test]
+fn two_floated_pods_keep_their_publication_order() {
+    let root = floating_root(Publish::Floated, labelled_floats(&["float a", "float b"]));
+    let update = root.semantics();
+    let (a, b) = (
+        node_labelled(&update, "float a"),
+        node_labelled(&update, "float b"),
+    );
+    let section = node_labelled(&update, "section");
+    assert_eq!(node_of(&update, ROOT_NODE_ID).children(), &[section, a, b]);
+    assert!(position_of(&update, a) < position_of(&update, b));
+    assert!(position_of(&update, section) < position_of(&update, a));
+    assert_post_order(&update);
+}
+
+#[test]
+fn a_float_opened_from_inside_a_float_follows_its_parent_float_under_the_root() {
+    let root = floating_root(Publish::Floated, |publish| {
+        let menu = labelled_pod("menu", Point::ZERO);
+        vec![crate::widget::ChildPod::new(Box::new(Popover {
+            menu,
+            publish,
+        }))]
+    });
+    let update = root.semantics();
+    let popover = node_labelled(&update, "popover");
+    let item = node_labelled(&update, "popover item");
+    let menu = node_labelled(&update, "menu");
+    let section = node_labelled(&update, "section");
+    assert_eq!(
+        node_of(&update, popover).children(),
+        &[item],
+        "the inner float is not attached inside its parent float"
+    );
+    assert_eq!(
+        node_of(&update, ROOT_NODE_ID).children(),
+        &[section, popover, menu],
+        "it follows its parent float under the root"
+    );
+    assert_eq!(parents_of(&update, menu), vec![ROOT_NODE_ID]);
+    assert!(position_of(&update, popover) < position_of(&update, menu));
+    let b = bounds_of(&update, menu);
+    assert_eq!(
+        (b.x0, b.y0),
+        (150.0, 150.0),
+        "at the origin it was published at"
+    );
+    let b = bounds_of(&update, popover);
+    assert_eq!((b.x0, b.y0), (100.0, 100.0));
+    assert_post_order(&update);
+}
+
+/// A leaf that marks its node focused while its pod holds live focus.
+struct FocusedFloat;
+
+impl crate::widget::Widget for FocusedFloat {
+    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.constrain(Size::new(30.0, 30.0))
+    }
+    fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        let id = ctx.push_node(Role::Button, |n| n.set_label("focused float"));
+        if ctx.has_focus() {
+            ctx.set_focused(id);
+        }
+    }
+}
+
+#[test]
+fn a_focused_node_inside_a_floated_pod_is_the_trees_focus() {
+    let mut pod = crate::widget::ChildPod::new(Box::new(FocusedFloat));
+    pod.layout_child(
+        &mut LayoutCtx::new(),
+        &BoxConstraints::loose(Size::new(100.0, 100.0)),
+    );
+    pod.set_focused(true);
+    assert!(pod.holds_live_focus(), "no session open: the link is live");
+    let mut ctx = SemanticsCtx::new(Size::new(500.0, 500.0), 2);
+    let root = ctx.push_container_with_id(
+        ROOT_NODE_ID,
+        Role::Window,
+        |_| {},
+        |ctx| {
+            ctx.push_node(Role::Group, |n| n.set_label("owner"));
+            publish_pod(&pod, ctx, Publish::Floated, Point::new(10.0, 10.0));
+            assert!(!ctx.has_focus(), "the walk's own focus flag is restored");
+            ctx.push_node(Role::Group, |n| n.set_label("sibling"));
+        },
+    );
+    let update = ctx.finish(root);
+    let focused = node_labelled(&update, "focused float");
+    assert_eq!(update.focus, Some(focused));
+    assert_eq!(parents_of(&update, focused), vec![ROOT_NODE_ID]);
+    assert!(
+        position_of(&update, focused) > position_of(&update, node_labelled(&update, "sibling"))
+    );
+    assert_post_order(&update);
+}
+
+#[test]
+fn semantics_child_at_still_attaches_the_pod_in_place() {
+    let root = floating_root(Publish::At, labelled_floats(&["float"]));
+    let update = root.semantics();
+    let float = node_labelled(&update, "float");
+    let section = node_labelled(&update, "section");
+    assert_eq!(
+        node_of(&update, section).children(),
+        &[
+            node_labelled(&update, "owner"),
+            float,
+            node_labelled(&update, "sibling")
+        ]
+    );
+    assert_eq!(node_of(&update, ROOT_NODE_ID).children(), &[section]);
+    assert_post_order(&update);
+}

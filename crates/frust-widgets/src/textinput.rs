@@ -235,8 +235,9 @@
 //!
 //! The floated toolbar is a **pointer affordance**. It appears only after a
 //! long-press or a tap inside a selection; while it is shown the field
-//! publishes its buttons right after its own node, at the place the bar is
-//! drawn. A screen-reader user must not need that gesture to reach the verbs,
+//! publishes its buttons at the place the bar is drawn, after every node of
+//! the main tree and under the window root, like any floated surface. A
+//! screen-reader user must not need that gesture to reach the verbs,
 //! so they are also published on the field's **own** [`Widget::semantics`]
 //! node, as accesskit *custom* actions
 //! (`accesskit::Action` has no Copy/Cut/Paste/SelectAll of its own —
@@ -4089,10 +4090,10 @@ impl TextInputWidget {
         if self.focused {
             ctx.set_focused(id);
         }
-        // The floated toolbar's buttons, as siblings right after the field's
-        // node (the field node is a leaf, not a container). Published only
-        // while the bar is shown; a disabled verb is absent, as it is from the
-        // custom actions above.
+        // The floated toolbar's buttons, published floated: after every
+        // main-tree node, as the window root's last children, not beside the
+        // field's node. Published only while the bar is shown; a disabled verb
+        // is absent, as it is from the custom actions above.
         self.toolbar.semantics(ctx);
     }
 }
@@ -10467,12 +10468,22 @@ mod tests {
                 .collect::<Vec<_>>(),
             "the buttons offer exactly what the custom actions list offers"
         );
+        let (_, window_node) = nodes.last().expect("the window root comes last");
+        let button_at: Vec<_> = nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, n))| n.role() == Role::Button)
+            .map(|(at, _)| at)
+            .collect();
         assert!(
-            nodes[field_at + 1..]
-                .iter()
-                .take(4)
-                .all(|(_, n)| n.role() == Role::Button),
-            "the buttons are siblings right after the field's node"
+            button_at.iter().all(|&at| at > field_at),
+            "the buttons come after the main tree's nodes: {nodes:?}"
+        );
+        let button_ids: Vec<_> = button_at.iter().map(|&at| nodes[at].0).collect();
+        assert!(
+            window_node.children().ends_with(&button_ids),
+            "the buttons are the window root's last children: {:?}",
+            window_node.children()
         );
         for (_, node) in buttons(&root) {
             let b = node.bounds().expect("a button has bounds");

@@ -131,11 +131,22 @@
 //! # Semantics
 //!
 //! The root walks no floated pod for semantics, so the owner publishes it:
-//! [`OverlaySlot::semantics`] adds the pod's nodes to the owner's walk, at the
-//! window rect the last paint placed the surface at rather than at the owner's
-//! own position. [`overlay_portal`] does this after its child. A hand-written
-//! owner with its own `Widget::semantics` must call `slot.semantics(ctx)` from
-//! it, or the surface stays invisible to assistive technology.
+//! [`OverlaySlot::semantics`] adds the pod's nodes during the owner's walk, at
+//! the window rect the last paint placed the surface at rather than at the
+//! owner's own position. [`overlay_portal`] does this after its child. A
+//! hand-written owner with its own `Widget::semantics` must call
+//! `slot.semantics(ctx)` from it, or the surface stays invisible to assistive
+//! technology.
+//!
+//! The nodes are published floated
+//! ([`ChildPod::semantics_child_floated`](frust_core::ChildPod::semantics_child_floated)):
+//! not beside the owner's own nodes but after every node of the main tree, as
+//! the last children of the window root, in the order the slots published.
+//! The surface is drawn above the whole tree, and a platform resolving a point
+//! reports the last node containing it, so the float is what a screen reader
+//! finds where it covers in-tree content (the covered nodes stay in the tree).
+//! A surface opened from inside another surface follows that surface's nodes,
+//! also under the root.
 //!
 //! Only a shown slot publishes (open, visible, reachable and registered by the
 //! last paint), so a hidden or covered float is not read. A
@@ -690,8 +701,11 @@ impl<PodState: 'static> OverlaySlot<PodState> {
     /// paint placed it at — the owner's `Widget::semantics` half.
     ///
     /// The root walks no floated pod for semantics, so an owner with its own
-    /// `Widget::semantics` calls this from it (after its own children, so the
-    /// surface's nodes follow the owner's). The nodes are published only
+    /// `Widget::semantics` calls this from it, usually after its own children.
+    /// The nodes are floated: they come after every main-tree node, as the
+    /// last children of the window root, not beside the owner's nodes (see
+    /// [`ChildPod::semantics_child_floated`](frust_core::ChildPod::semantics_child_floated)),
+    /// so the surface wins over the in-tree content it covers. They are published only
     /// while the slot [is shown](Self::is_shown): a closed, hidden or covered
     /// slot, or one that has not painted yet, publishes nothing. A pod that is
     /// mutably borrowed at the time of the walk publishes nothing for that
@@ -709,7 +723,7 @@ impl<PodState: 'static> OverlaySlot<PodState> {
         if let Some(pod) = &self.pod
             && let Ok(pod) = pod.try_borrow()
         {
-            pod.semantics_child_at(ctx, self.window_rect.origin());
+            pod.semantics_child_floated(ctx, self.window_rect.origin());
         }
     }
 
@@ -1639,7 +1653,8 @@ impl<State: 'static> Widget for OverlayPortalWidget<State> {
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
         // The child first, then the floated pod at the rect it is painted at:
-        // the root walks no floated pod, so its owner publishes it.
+        // the root walks no floated pod, so its owner publishes it. Its nodes
+        // land after the main tree, under the root, not beside the child's.
         self.child.semantics_child(ctx);
         self.slot.semantics(ctx);
     }
@@ -3559,6 +3574,9 @@ mod tests {
         open: bool,
         anchor_y: f64,
         input: OverlayInput,
+        /// Whether a button labelled "Under" follows the portal in the column,
+        /// in the place the float is drawn.
+        under: bool,
     }
 
     impl Default for FloatAt {
@@ -3567,12 +3585,14 @@ mod tests {
                 open: true,
                 anchor_y: 100.0,
                 input: OverlayInput::Interactive,
+                under: false,
             }
         }
     }
 
     /// A portal whose float is a button labelled "Save", anchored to a box
-    /// `at.anchor_y` down a column.
+    /// `at.anchor_y` down a column (followed by an "Under" button when
+    /// `at.under` is set).
     fn labelled_float(ctl: &Rc<PortalCtl>, at: FloatAt) -> AtPage<crate::FlexView<()>> {
         let mut portal = overlay_portal(SizedBox(Some(ANCHOR.width), Some(ANCHOR.height)))
             .overlay(at.open.then(|| crate::button("Save", |_: &mut ()| {})))
@@ -3582,11 +3602,15 @@ mod tests {
             let cell = Rc::clone(&ctl.visible);
             portal = portal.visible_when(move || cell.get());
         }
+        let mut inner = column()
+            .child(SizedBox(Some(ANCHOR.width), Some(at.anchor_y)))
+            .child(portal);
+        if at.under {
+            inner = inner.child(crate::button("Under", |_: &mut ()| {}));
+        }
         AtPage {
             cell: ctl.in_page.get().then(|| Rc::clone(&ctl.page)),
-            inner: column()
-                .child(SizedBox(Some(ANCHOR.width), Some(at.anchor_y)))
-                .child(portal),
+            inner,
         }
     }
 
@@ -3703,6 +3727,56 @@ mod tests {
             painted.y0 >= anchor_bottom,
             "the button sits below its anchor, not on it: {painted:?}"
         );
+    }
+
+    /// The float is drawn over a later in-tree button: its node comes after
+    /// that button's, as a last child of the window root, so it is the node a
+    /// screen reader finds where the two overlap.
+    #[test]
+    fn a_float_over_a_later_button_comes_after_it_as_the_roots_last_child() {
+        let ctl = PortalCtl::new();
+        let mut rig = FloatRig::new(
+            &ctl,
+            FloatAt {
+                under: true,
+                ..FloatAt::default()
+            },
+        );
+        let bodies = rig.frame(true);
+        assert_eq!(bodies.len(), 2, "the in-tree button, then the float's");
+        let (under_body, save_body) = (bodies[0], bodies[1]);
+        assert!(
+            save_body.intersect(under_body).area() > 0.0,
+            "the float covers the later button: {save_body:?} over {under_body:?}"
+        );
+        assert_eq!(rig.walk(), Some(access(save_body)), "at the painted rect");
+        rig.frame(false);
+        assert_eq!(rig.published, Some(access(save_body)));
+
+        let update = rig.root.semantics();
+        let button = |label: &str| {
+            update
+                .nodes
+                .iter()
+                .position(|(_, n)| n.role() == Role::Button && n.label() == Some(label))
+                .unwrap_or_else(|| panic!("a {label:?} button is published"))
+        };
+        let (save_at, under_at) = (button("Save"), button("Under"));
+        assert!(
+            save_at > under_at,
+            "the float's node comes after the button it covers"
+        );
+        let save = update.nodes[save_at].0;
+        let parents: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.children().contains(&save))
+            .map(|(id, _)| *id)
+            .collect();
+        assert_eq!(parents, vec![update.root], "a child of the window root");
+        let (root_id, root) = update.nodes.last().expect("the root comes last");
+        assert_eq!(*root_id, update.root);
+        assert_eq!(root.children().last(), Some(&save), "its last child");
     }
 
     #[test]
