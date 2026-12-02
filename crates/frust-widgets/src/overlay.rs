@@ -98,6 +98,30 @@
 //! non-modal pod's focusable content is reached right after its owner's stops.
 //! A modal pod is the exception: the root walks it alone.
 //!
+//! # What a slot owner controls
+//!
+//! Besides the pod's content and placement, the owner decides whether the
+//! float is *shown*, without tearing the pod down:
+//!
+//! * [`OverlaySlot::set_visible`] withdraws the float for as long as it is
+//!   `false`. Nothing is registered, so the surface is neither painted nor
+//!   hit-tested and a press at its rect reaches the main tree underneath. The
+//!   pod stays mounted, so its widget state survives and the surface reappears
+//!   on the next paint exactly as it was.
+//! * [`OverlaySlot::set_page_reach`] gates the float on a
+//!   [`PageReach`](crate::PageReach) the owner captured while building: while
+//!   that page is covered the slot withholds itself the same way. The default
+//!   (no reach) never gates.
+//! * [`OverlaySlot::is_shown`] reports whether the last paint registered the
+//!   float (open **and** visible **and** reachable); it is `false` before the
+//!   first paint.
+//!
+//! A slot that stops being shown while its pod holds focus withdraws the pod's
+//! focus link at that paint, by the operation behind
+//! [`OverlaySlot::withdraw_pod_focus`], so the keyboard is not left routed into
+//! an unpainted pod. A slot that is not shown also contributes no Tab stops
+//! ([`OverlaySlot::visit_focus_pod`]).
+//!
 //! # Not in v1
 //!
 //! * **The pod contributes no semantics.** A pod's nodes would attach under the
@@ -128,6 +152,7 @@ use frust_core::{
 };
 use kurbo::{Point, Rect, Size, Vec2};
 
+use crate::PageReach;
 use crate::authoring::{ErasedCallback, erase_callback, releases_capture, route_event_single};
 
 // ---------------------------------------------------------------------------
@@ -500,6 +525,17 @@ pub struct OverlaySlot<PodState: 'static> {
     /// A declined Escape reached the surface and the pod did not consume it; drained by
     /// [`take_escape`](Self::take_escape).
     escape_pending: bool,
+    /// Whether the owner wants the float shown at all. See
+    /// [`set_visible`](Self::set_visible).
+    visible: bool,
+    /// The page the float is gated on, if any. See
+    /// [`set_page_reach`](Self::set_page_reach).
+    reach: Option<PageReach>,
+    /// Whether the last paint registered the surface with the root.
+    registered: bool,
+    /// Whether the last paint withheld an open surface (hidden or covered), so
+    /// the focus walk skips its pod until a paint registers it again.
+    withheld: bool,
     _state: PhantomData<fn(&mut PodState)>,
 }
 
@@ -532,6 +568,10 @@ impl<PodState: 'static> OverlaySlot<PodState> {
             captured: false,
             outside_down_pending: false,
             escape_pending: false,
+            visible: true,
+            reach: None,
+            registered: false,
+            withheld: false,
             _state: PhantomData,
         }
     }
@@ -544,6 +584,34 @@ impl<PodState: 'static> OverlaySlot<PodState> {
     /// Whether a pod is currently mounted.
     pub fn is_open(&self) -> bool {
         self.pod.is_some()
+    }
+
+    /// Whether the last paint registered the surface: open, visible and (when a
+    /// reach is set) on a reachable page.
+    ///
+    /// `false` before the first paint, because nothing has been registered yet.
+    pub fn is_shown(&self) -> bool {
+        self.pod.is_some() && self.registered
+    }
+
+    /// Whether the owner wants the surface shown (default `true`). Not the same
+    /// as [`is_shown`](Self::is_shown): a visible slot on a covered page, or
+    /// one that has not painted yet, is not shown.
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    /// Show or withdraw the float without dropping the pod. Takes effect at the
+    /// next paint; see the module docs' *What a slot owner controls*.
+    pub fn set_visible(&mut self, visible: bool) {
+        self.visible = visible;
+    }
+
+    /// Gate the float on a page's reach (`None`, the default, never gates):
+    /// while the page is covered the slot is withheld exactly as if it were not
+    /// visible. Capture the reach with [`PageReach::capture`] during build.
+    pub fn set_page_reach(&mut self, reach: Option<PageReach>) {
+        self.reach = reach;
     }
 
     /// Where the last paint placed the surface, in window space.
@@ -575,7 +643,8 @@ impl<PodState: 'static> OverlaySlot<PodState> {
     /// pod's stops follow its owner's. The root's walk decides what the pod
     /// contributes; a closed slot visits nothing.
     pub fn visit_focus_pod(&self, visitor: &mut dyn FnMut(&ChildPod)) {
-        if let Some(pod) = &self.pod
+        if !self.withheld
+            && let Some(pod) = &self.pod
             && let Ok(pod) = pod.try_borrow()
         {
             visitor(&pod);
@@ -791,9 +860,23 @@ impl<PodState: 'static> OverlaySlot<PodState> {
     /// with nothing to unregister.
     pub fn paint(&mut self, ctx: &mut PaintCtx, owner_size: Size) {
         let Some(pod) = &self.pod else {
+            self.registered = false;
+            self.withheld = false;
             return;
         };
         self.owner_origin = ctx.origin();
+        let reachable = self.reach.as_ref().is_none_or(PageReach::is_reachable);
+        if !self.visible || !reachable {
+            // Withheld: nothing registered, so the root neither paints nor
+            // hit-tests the surface. Focus must not stay routed into it.
+            self.registered = false;
+            self.withheld = true;
+            self.window_rect = Rect::ZERO;
+            pod.borrow_mut().set_focused(false);
+            return;
+        }
+        self.withheld = false;
+        self.registered = true;
         let area = Rect::from_origin_size(Point::ZERO, self.window);
         let content = pod.borrow().size();
         self.window_rect = match self.anchor {
@@ -2625,6 +2708,247 @@ mod tests {
         // Two slots never share an identity, which is the whole addressing rule.
         let other: OverlaySlot<()> = OverlaySlot::default();
         assert_ne!(slot.key(), other.key());
+    }
+
+    // -----------------------------------------------------------------------
+    // Visibility and the page-reach gate
+    // -----------------------------------------------------------------------
+
+    /// What a test flips between frames, and what the owner reports back.
+    #[derive(Default)]
+    struct GateCtl {
+        visible: std::cell::Cell<bool>,
+        reach: RefCell<Option<Rc<std::cell::Cell<bool>>>>,
+        builds: std::cell::Cell<u32>,
+        shown: std::cell::Cell<bool>,
+        pod_focus: std::cell::Cell<bool>,
+        log: Log,
+    }
+
+    struct GateHost(Rc<GateCtl>);
+
+    struct GateHostWidget {
+        slot: OverlaySlot<()>,
+        view: Option<AnyView<()>>,
+        ctl: Rc<GateCtl>,
+    }
+
+    struct GatePod(Rc<GateCtl>);
+
+    struct GatePodWidget {
+        presses: u32,
+        log: Log,
+    }
+
+    impl View<()> for GatePod {
+        type Element = GatePodWidget;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> GatePodWidget {
+            self.0.builds.set(self.0.builds.get() + 1);
+            GatePodWidget {
+                presses: 0,
+                log: Rc::clone(&self.0.log),
+            }
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _element: &mut GatePodWidget,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+
+    impl Widget for GatePodWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(Size::new(80.0, 30.0))
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            if let InputEvent::Pointer(p) = event
+                && p.phase == PointerPhase::Down
+            {
+                self.presses += 1;
+                self.log
+                    .borrow_mut()
+                    .push(format!("pod:press#{}", self.presses));
+                ctx.request_focus();
+            }
+            EventResult::Handled
+        }
+    }
+
+    impl View<()> for GateHost {
+        type Element = GateHostWidget;
+        fn build(&self, ctx: &mut BuildCtx<'_>) -> GateHostWidget {
+            let mut slot = OverlaySlot::new();
+            slot.set_placement(corner());
+            let view = any(GatePod(Rc::clone(&self.0)));
+            slot.rebuild(None, Some(&view), ctx);
+            GateHostWidget {
+                slot,
+                view: Some(view),
+                ctl: Rc::clone(&self.0),
+            }
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            element: &mut GateHostWidget,
+            ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            let view = any(GatePod(Rc::clone(&self.0)));
+            let flags = element
+                .slot
+                .rebuild(element.view.as_ref(), Some(&view), ctx);
+            element.view = Some(view);
+            flags
+        }
+    }
+
+    impl Widget for GateHostWidget {
+        fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            self.slot.layout(ctx);
+            bc.constrain(Size::new(100.0, 40.0))
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+            self.slot.set_visible(self.ctl.visible.get());
+            let reach = self
+                .ctl
+                .reach
+                .borrow()
+                .as_ref()
+                .map(|cell| PageReach::new(Rc::clone(cell), None));
+            self.slot.set_page_reach(reach);
+            let size = ctx.size();
+            self.slot.paint(ctx, size);
+            self.ctl.shown.set(self.slot.is_shown());
+            self.ctl.pod_focus.set(self.slot.pod_has_focus());
+        }
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            let mut pod_state = ();
+            if let Some(result) = self.slot.event(ctx, event, &mut pod_state) {
+                return result;
+            }
+            if let InputEvent::Pointer(p) = event
+                && p.phase == PointerPhase::Down
+            {
+                self.ctl.log.borrow_mut().push("host:Down".to_string());
+            }
+            EventResult::Handled
+        }
+    }
+
+    fn gate_harness() -> (RenderRoot<(), GateHost>, Rc<GateCtl>) {
+        let ctl = Rc::new(GateCtl::default());
+        ctl.visible.set(true);
+        let root: RenderRoot<(), GateHost> = RenderRoot::new();
+        (root, ctl)
+    }
+
+    fn gate_frame(root: &mut RenderRoot<(), GateHost>, ctl: &Rc<GateCtl>) {
+        let ctl = Rc::clone(ctl);
+        let mut build = move |_: &mut ()| GateHost(Rc::clone(&ctl));
+        let mut state = ();
+        root.rebuild(&mut build, &mut state);
+        root.layout(WINDOW);
+        root.paint(&mut RecordingScene::default(), FrameTime::from_nanos(0));
+    }
+
+    fn gate_down(root: &mut RenderRoot<(), GateHost>) {
+        let mut state = ();
+        root.event(
+            &mut state,
+            &InputEvent::Pointer(PointerEvent {
+                phase: PointerPhase::Down,
+                position: Point::new(40.0, 50.0),
+                button: PointerButton::Primary,
+            }),
+        );
+    }
+
+    fn take_log(ctl: &GateCtl) -> Vec<String> {
+        std::mem::take(&mut *ctl.log.borrow_mut())
+    }
+
+    #[test]
+    fn a_slot_never_given_the_new_setters_is_visible_and_ungated() {
+        let slot: OverlaySlot<()> = OverlaySlot::new();
+        assert!(slot.is_visible());
+        assert!(!slot.is_shown(), "nothing has painted yet");
+        let (mut root, ctl) = gate_harness();
+        gate_frame(&mut root, &ctl);
+        assert!(ctl.shown.get());
+    }
+
+    #[test]
+    fn a_hidden_slot_registers_nothing_and_the_main_tree_gets_the_tap() {
+        let (mut root, ctl) = gate_harness();
+        ctl.visible.set(false);
+        gate_frame(&mut root, &ctl);
+        assert!(!ctl.shown.get());
+        gate_down(&mut root);
+        assert_eq!(take_log(&ctl), vec!["host:Down".to_string()]);
+    }
+
+    #[test]
+    fn a_hidden_slot_reappears_with_the_same_pod_state() {
+        let (mut root, ctl) = gate_harness();
+        gate_frame(&mut root, &ctl);
+        gate_down(&mut root);
+        assert_eq!(take_log(&ctl), vec!["pod:press#1".to_string()]);
+
+        ctl.visible.set(false);
+        gate_frame(&mut root, &ctl);
+        assert!(!ctl.shown.get());
+        gate_down(&mut root);
+        assert_eq!(take_log(&ctl), vec!["host:Down".to_string()]);
+
+        ctl.visible.set(true);
+        gate_frame(&mut root, &ctl);
+        assert!(ctl.shown.get());
+        gate_down(&mut root);
+        assert_eq!(
+            take_log(&ctl),
+            vec!["pod:press#2".to_string()],
+            "the pod kept its own counter, so it was never rebuilt"
+        );
+        assert_eq!(ctl.builds.get(), 1);
+    }
+
+    #[test]
+    fn a_slot_under_a_covered_page_is_withheld_until_the_page_is_reachable() {
+        let (mut root, ctl) = gate_harness();
+        let page = Rc::new(std::cell::Cell::new(true));
+        *ctl.reach.borrow_mut() = Some(Rc::clone(&page));
+        gate_frame(&mut root, &ctl);
+        assert!(ctl.shown.get());
+
+        page.set(false);
+        gate_frame(&mut root, &ctl);
+        assert!(!ctl.shown.get());
+        gate_down(&mut root);
+        assert_eq!(take_log(&ctl), vec!["host:Down".to_string()]);
+
+        page.set(true);
+        gate_frame(&mut root, &ctl);
+        assert!(ctl.shown.get());
+        gate_down(&mut root);
+        assert_eq!(take_log(&ctl), vec!["pod:press#1".to_string()]);
+        assert_eq!(ctl.builds.get(), 1);
+    }
+
+    #[test]
+    fn focus_inside_the_pod_is_released_when_the_slot_hides() {
+        let (mut root, ctl) = gate_harness();
+        gate_frame(&mut root, &ctl);
+        gate_down(&mut root);
+        gate_frame(&mut root, &ctl);
+        assert!(ctl.pod_focus.get(), "the pod took focus");
+
+        ctl.visible.set(false);
+        gate_frame(&mut root, &ctl);
+        assert!(!ctl.pod_focus.get(), "hiding releases the pod's focus link");
     }
 
     #[test]
