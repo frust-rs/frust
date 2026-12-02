@@ -170,8 +170,21 @@ const DISABLED_OPACITY: f32 = 0.6;
 const FALLBACK_BORDER: Color = crate::BEUI_LIGHT.border;
 /// Unthemed fallback ink — the light table's `--foreground`.
 const FALLBACK_FOREGROUND: Color = crate::BEUI_LIGHT.foreground;
+/// Unthemed fallback muted ink — the light table's `--muted-foreground`.
+const FALLBACK_MUTED_FOREGROUND: Color = crate::BEUI_LIGHT.muted_foreground;
 /// Unthemed fallback error hue — the light table's `--destructive`.
 const FALLBACK_DESTRUCTIVE: Color = crate::BEUI_LIGHT.destructive;
+
+/// The colour the placeholder paints in:
+/// `placeholder:text-muted-foreground/60`, the theme's muted role (the one the
+/// baseline field's own placeholder uses) at [`style::PLACEHOLDER_ALPHA`].
+fn placeholder_ink(theme: Option<&Theme>) -> Color {
+    let muted = match theme {
+        Some(theme) => theme.scheme().on_surface_variant,
+        None => FALLBACK_MUTED_FOREGROUND,
+    };
+    style::with_alpha(muted, style::PLACEHOLDER_ALPHA)
+}
 
 /// The interaction state a beUI field's chrome is painted from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -354,8 +367,8 @@ impl<State: 'static> InputView<State> {
         self
     }
 
-    /// Set the placeholder shown while the field is empty
-    /// (`placeholder:text-muted-foreground/60`).
+    /// Set the placeholder shown while the field is empty, kept painted
+    /// while it is focused (`placeholder:text-muted-foreground/60`).
     pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = placeholder.into();
         self
@@ -517,7 +530,12 @@ struct FieldSpec<State: 'static> {
 impl<State: 'static> FieldSpec<State> {
     /// The wrapped baseline field showing `value`, configured with its own
     /// chrome suppressed and its padding and corner radius taken from `m`.
-    fn control(&self, value: String, m: &BeuiMetrics) -> impl View<State> + use<State> {
+    fn control(
+        &self,
+        value: String,
+        m: &BeuiMetrics,
+        placeholder: Color,
+    ) -> impl View<State> + use<State> {
         let on_change = self.on_change.clone();
         let seen = self.seen.clone();
         let mut field = text_input(value, move |state: &mut State, text: String| {
@@ -525,6 +543,7 @@ impl<State: 'static> FieldSpec<State> {
             on_change(state, text)
         })
         .placeholder(self.placeholder.clone())
+        .placeholder_color(placeholder)
         .themed_family(FIELD_ROLE)
         .enabled(!self.disabled)
         .obscured(self.password)
@@ -565,8 +584,8 @@ trait Restyle {
     fn restyle(
         &self,
         child: &mut ChildPod,
-        built: &BeuiMetrics,
-        next: &BeuiMetrics,
+        built: (&BeuiMetrics, Color),
+        next: (&BeuiMetrics, Color),
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags;
 }
@@ -575,8 +594,8 @@ impl<State: 'static> Restyle for FieldSpec<State> {
     fn restyle(
         &self,
         child: &mut ChildPod,
-        built: &BeuiMetrics,
-        next: &BeuiMetrics,
+        built: (&BeuiMetrics, Color),
+        next: (&BeuiMetrics, Color),
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
         // The editor's own text on both sides: the controlled reconcile
@@ -585,8 +604,8 @@ impl<State: 'static> Restyle for FieldSpec<State> {
         // move the caret).
         let value = self.seen.borrow().clone();
         rebuild_child(
-            &self.control(value.clone(), built),
-            &self.control(value, next),
+            &self.control(value.clone(), built.0, built.1),
+            &self.control(value, next.0, next.1),
             child,
             ctx,
         )
@@ -664,6 +683,9 @@ pub struct InputWidget {
     /// The metrics the wrapped field's baked chrome was last built from. Only
     /// `layout` moves it, by re-styling the field onto [`Self::metrics`].
     built_metrics: BeuiMetrics,
+    /// The placeholder colour the wrapped field was last built with; moved
+    /// with [`Self::built_metrics`] when the live theme resolves another.
+    built_placeholder: Color,
     /// The latest view's field configuration, for that re-style.
     spec: Box<dyn Restyle>,
     /// The text the wrapped editor holds — see [`FieldSpec::seen`].
@@ -686,7 +708,11 @@ impl<State: 'static> View<State> for InputView<State> {
         // No theme here: the comfortable chrome, which `layout` re-styles if
         // the live theme resolves another set.
         let child = build_child(
-            &spec.control(self.value.clone(), &BeuiMetrics::comfortable()),
+            &spec.control(
+                self.value.clone(),
+                &BeuiMetrics::comfortable(),
+                placeholder_ink(None),
+            ),
             ctx,
         );
         InputWidget {
@@ -715,6 +741,7 @@ impl<State: 'static> View<State> for InputView<State> {
             laid_message_height: 0.0,
             metrics: BeuiMetrics::comfortable(),
             built_metrics: BeuiMetrics::comfortable(),
+            built_placeholder: placeholder_ink(None),
             spec: Box::new(spec),
             seen,
             restyle_ids: 0,
@@ -731,10 +758,13 @@ impl<State: 'static> View<State> for InputView<State> {
     ) -> ChangeFlags {
         // The chrome stays on the set it was built from; `layout` owns moving it.
         let built = element.built_metrics;
+        let placeholder = element.built_placeholder;
         let spec = self.spec(&element.seen);
         let mut flags = rebuild_child(
-            &prev.spec(&element.seen).control(prev.value.clone(), &built),
-            &spec.control(self.value.clone(), &built),
+            &prev
+                .spec(&element.seen)
+                .control(prev.value.clone(), &built, placeholder),
+            &spec.control(self.value.clone(), &built, placeholder),
             &mut element.child,
             ctx,
         );
@@ -806,9 +836,11 @@ impl<State: 'static> View<State> for InputView<State> {
 
     fn teardown(&self, element: &mut InputWidget, ctx: &mut BuildCtx<'_>) {
         teardown_child(
-            &self
-                .spec(&element.seen)
-                .control(self.value.clone(), &element.built_metrics),
+            &self.spec(&element.seen).control(
+                self.value.clone(),
+                &element.built_metrics,
+                element.built_placeholder,
+            ),
             &mut element.child,
             ctx,
         );
@@ -820,8 +852,8 @@ impl InputWidget {
     /// a chrome-only rebuild of the field, run only when `m` differs from the
     /// set the chrome was built from, so it converges after one run and costs
     /// nothing while the theme agrees with the build.
-    fn follow_metrics(&mut self, m: BeuiMetrics) {
-        if m == self.built_metrics {
+    fn follow_metrics(&mut self, m: BeuiMetrics, placeholder: Color) {
+        if m == self.built_metrics && placeholder == self.built_placeholder {
             return;
         }
         let mut ctx = BuildCtx::new(&mut self.restyle_ids);
@@ -830,9 +862,14 @@ impl InputWidget {
         ctx.set_has_focus(self.child.holds_live_focus());
         // The returned flags are already marked on the pod (a padding change
         // dirties its layout), and the pod is laid out right after this.
-        self.spec
-            .restyle(&mut self.child, &self.built_metrics, &m, &mut ctx);
+        self.spec.restyle(
+            &mut self.child,
+            (&self.built_metrics, self.built_placeholder),
+            (&m, placeholder),
+            &mut ctx,
+        );
         self.built_metrics = m;
+        self.built_placeholder = placeholder;
         #[cfg(test)]
         {
             self.restyles += 1;
@@ -891,7 +928,7 @@ impl Widget for InputWidget {
         let theme = Theme::from_layout_ctx(ctx);
         let m = BeuiMetrics::resolve(theme);
         self.metrics = m;
-        self.follow_metrics(m);
+        self.follow_metrics(m, placeholder_ink(theme));
         let (ink, destructive) = match theme {
             Some(theme) => (theme.scheme().on_surface, theme.scheme().error),
             None => (FALLBACK_FOREGROUND, FALLBACK_DESTRUCTIVE),
@@ -1104,6 +1141,8 @@ mod tests {
         rrects: Vec<(Point, Size, f64, Color)>,
         strokes: Vec<(Rect, f64, Color)>,
         glyphs: Vec<Point>,
+        /// The solid brush of each glyph run, in paint order.
+        glyph_colors: Vec<Color>,
         layers: Vec<f32>,
         /// `(origin, size)` of each pushed layer, in paint order — matches
         /// `layers` index-for-index.
@@ -1128,6 +1167,9 @@ mod tests {
         fn draw_glyph_run(&mut self, run: GlyphRun) {
             let t = run.transform.translation();
             self.glyphs.push(Point::new(t.x, t.y));
+            if let Brush::Solid(c) = &run.brush {
+                self.glyph_colors.push(*c);
+            }
         }
         fn push_layer(&mut self, o: Point, s: Size, alpha: f32) {
             self.layers.push(alpha);
@@ -1272,6 +1314,25 @@ mod tests {
         let mut tcx = TextContext::new();
         let mut lctx = LayoutCtx::with_text_context(&mut tcx as &mut dyn Any);
         w.layout(&mut lctx, &BoxConstraints::loose(Size::new(width, 400.0)))
+    }
+
+    // ---- Placeholder: colour and focus ------------------------------------
+
+    #[test]
+    fn the_placeholder_paints_as_muted_foreground_at_sixty_percent() {
+        let mut h = Harness::new(Props::default());
+        let expected = style::with_alpha(
+            crate::theme().scheme().on_surface_variant,
+            style::PLACEHOLDER_ALPHA,
+        );
+        assert_eq!(h.paint().glyph_colors, vec![expected], "idle");
+
+        h.focus_the_field();
+        assert_eq!(
+            h.paint().glyph_colors,
+            vec![expected],
+            "a focused empty field keeps the placeholder"
+        );
     }
 
     // ---- Focus control: the baseline field's setters, forwarded -----------

@@ -1415,6 +1415,8 @@ mod tests {
         rects: Vec<(Point, Size, Color)>,
         rrects: Vec<(Point, Size, f64, Color)>,
         strokes: Vec<Color>,
+        /// The solid brush of each glyph run, in paint order.
+        glyph_colors: Vec<Color>,
         transforms: usize,
         transform_pops: u32,
     }
@@ -1432,7 +1434,11 @@ mod tests {
                 self.strokes.push(*c);
             }
         }
-        fn draw_glyph_run(&mut self, _run: frust::authoring::scene::GlyphRun) {}
+        fn draw_glyph_run(&mut self, run: frust::authoring::scene::GlyphRun) {
+            if let Brush::Solid(c) = &run.brush {
+                self.glyph_colors.push(*c);
+            }
+        }
         fn push_transform(&mut self, _t: Affine) {
             self.transforms += 1;
         }
@@ -1702,6 +1708,46 @@ mod tests {
             .expect("a Role::Dialog node is contributed");
         assert!(node.is_modal());
         assert_eq!(node.label(), Some("Command palette"));
+    }
+
+    #[test]
+    fn the_query_placeholder_stays_painted_once_the_palette_has_focus() {
+        fn logic(_s: &mut AppState) -> CommandPaletteView<AppState> {
+            command_palette(
+                items(1),
+                |s: &mut AppState, q| s.queries.push(q),
+                |s: &mut AppState, i: usize| s.selected.push(i),
+            )
+            .placeholder("Search")
+        }
+        let theme = crate::baseline();
+        let placeholder_ink = theme.scheme().on_surface_variant;
+        let mut root: RenderRoot<AppState, CommandPaletteView<AppState>> = RenderRoot::new();
+        root.set_theme(Box::new(theme));
+        let mut state = AppState::default();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(800.0, 600.0), &mut tcx as &mut dyn Any);
+        let painted = |root: &mut RenderRoot<AppState, CommandPaletteView<AppState>>, ms| {
+            let mut rec = Recorder::default();
+            root.paint(&mut rec, ft_ms(ms));
+            rec.glyph_colors
+                .iter()
+                .filter(|c| **c == placeholder_ink)
+                .count()
+        };
+        let before = painted(&mut root, 600.0);
+        assert!(before >= 1, "the empty query paints its placeholder");
+
+        // A tap on the input row is the first event: it claims focus.
+        root.event(&mut state, &ev(PointerPhase::Down, 300.0, 90.0));
+        root.event(&mut state, &ev(PointerPhase::Up, 300.0, 90.0));
+        assert!(root.is_focus_active(), "the input holds focus");
+        assert_eq!(
+            painted(&mut root, 1200.0),
+            before,
+            "the focused, empty query still paints its placeholder"
+        );
     }
 
     // -- Typeface: the palette's own runs follow their type-scale roles ---
