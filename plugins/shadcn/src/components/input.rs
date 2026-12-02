@@ -294,7 +294,7 @@ pub fn input<State: 'static, F: Fn(&mut State, String) + 'static>(
 }
 
 impl<State: 'static> InputView<State> {
-    /// Set the placeholder shown while the field is empty and unfocused
+    /// Set the placeholder shown while the field is empty
     /// (`placeholder:text-muted-foreground`).
     pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = placeholder.into();
@@ -563,6 +563,8 @@ mod tests {
         pub rrects: Vec<(Point, Size, f64, Color)>,
         pub strokes: Vec<(Rect, f64, Color)>,
         pub shadows: Vec<(Point, Size, f64, f64, Color)>,
+        /// The solid brush of each glyph run, in paint order.
+        pub glyph_colors: Vec<Color>,
     }
 
     impl PaintScene for Recorder {
@@ -594,6 +596,11 @@ mod tests {
             color: Color,
         ) {
             self.shadows.push((origin, size, radius, std_dev, color));
+        }
+        fn draw_glyph_run(&mut self, run: frust::authoring::scene::GlyphRun) {
+            if let Brush::Solid(c) = &run.brush {
+                self.glyph_colors.push(*c);
+            }
         }
     }
 
@@ -811,6 +818,19 @@ mod tests {
         );
         // Painted outside the border box, per Tailwind's non-inset ring.
         assert!(bbox.x0 < 0.0 && bbox.y0 < 0.0);
+    }
+
+    #[test]
+    fn a_focused_empty_field_keeps_painting_its_placeholder() {
+        let mut h = Harness::new();
+        h.theme(Brightness::Light);
+        let idle = h.paint().glyph_colors;
+        assert_eq!(idle.len(), 1, "the placeholder run is painted when idle");
+        h.pointer(PointerPhase::Down, 40.0, 18.0);
+        h.pointer(PointerPhase::Up, 40.0, 18.0);
+        let rec = h.paint();
+        assert!(rec.ring().is_some(), "the field took focus");
+        assert_eq!(rec.glyph_colors, idle, "same placeholder run while focused");
     }
 
     #[test]

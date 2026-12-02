@@ -20,9 +20,13 @@
 //!    scrolling grid of 60 cells whose long press selects a cell and whose drag after the press
 //!    extends the selection). A "Focus field" button under the page status line requests focus
 //!    on the search field through a `FocusHandle`;
-//! 7. numbered filler rows, so the last field sits near the bottom of the page, where the
+//! 7. a "Value entry" section after the grid: an "Edit value" button that reveals a centred,
+//!    signed-decimal, autofocused field which opens empty with the stored value as its
+//!    placeholder (submitting a number stores it and hides the field), a readout of the stored
+//!    value, and a second field whose placeholder is tinted and hides on focus;
+//! 8. numbered filler rows, so the last field sits near the bottom of the page, where the
 //!    on-screen keyboard opens;
-//! 8. field D at the very end of the page, just above the shell's bottom navigation bar once
+//! 9. field D at the very end of the page, just above the shell's bottom navigation bar once
 //!    the page is scrolled to its end. At phone width the shell holds the page and that bar above
 //!    the keyboard (a keyboard-aware safe area), so with the keyboard open the page body ends at
 //!    the keyboard's top edge and the focused field scrolls into view above it.
@@ -127,6 +131,14 @@ pub struct FormsState {
     pub search_last_submit: RwSignal<String>,
     /// The handle the "Focus field" button requests focus through.
     pub search_handle: FocusHandle,
+    /// Whether the value-entry field is revealed.
+    pub value_open: RwSignal<bool>,
+    /// The value-entry field's contents.
+    pub value_text: RwSignal<String>,
+    /// The stored value, shown as the field's placeholder and in the readout.
+    pub value_stored: RwSignal<String>,
+    /// The contents of the field that hides its placeholder on focus.
+    pub value_optout: RwSignal<String>,
     /// Which grid cells are selected.
     pub grid_selected: RwSignal<Vec<bool>>,
     /// Whether a long-press selection is in progress.
@@ -162,6 +174,10 @@ impl FormsState {
             search_submits: RwSignal::new(0),
             search_last_submit: RwSignal::new(String::new()),
             search_handle: FocusHandle::new(),
+            value_open: RwSignal::new(false),
+            value_text: RwSignal::new(String::new()),
+            value_stored: RwSignal::new("+0.50".to_string()),
+            value_optout: RwSignal::new(String::new()),
             grid_selected: RwSignal::new(vec![false; GRID_CELLS]),
             grid_active: RwSignal::new(false),
             grid_last: RwSignal::new(None),
@@ -425,6 +441,33 @@ pub fn page(state: &PlaygroundState) -> impl View<PlaygroundState> {
          window: ({global_x:.0}, {global_y:.0})",
         yes_no(grid_active.get()),
     );
+    let (value_open, value_text) = (forms.value_open, forms.value_text);
+    let (value_stored, value_optout) = (forms.value_stored, forms.value_optout);
+    let value_entry = either(
+        value_open.get(),
+        move || {
+            inset(
+                text_input(
+                    value_text.get(),
+                    move |_state: &mut PlaygroundState, next: String| value_text.set(next),
+                )
+                .placeholder(value_stored.get())
+                .keyboard_type(KeyboardType::SignedDecimal)
+                .text_align(TextAlign::Center)
+                .autofocus(true)
+                .on_submit(
+                    move |_state: &mut PlaygroundState, submitted: String| {
+                        if let Ok(number) = submitted.trim().parse::<f64>() {
+                            value_stored.set(format!("{number:+.2}"));
+                        }
+                        value_text.set(String::new());
+                        value_open.set(false);
+                    },
+                ),
+            )
+        },
+        || inset(text("")),
+    );
     let scheme = *theme().scheme();
     let grid = column().children(views((0..GRID_CELLS / GRID_COLS).map(|grid_row| {
         row().children(views((0..GRID_COLS).map(|grid_col| {
@@ -646,6 +689,39 @@ pub fn page(state: &PlaygroundState) -> impl View<PlaygroundState> {
              dragging to select every cell the pointer crosses; the grid does not scroll \
              while the selection is in progress, so a drag past its edge also selects \
              rows that are scrolled out of view. Release ends the selection.",
+        ))
+        .child(SizedBox(None, Some(8.0)))
+        .child(label("Value entry"))
+        .child(inset(
+            button("Edit value", move |_state: &mut PlaygroundState| {
+                value_open.set(true);
+            })
+            .style(ButtonStyle::Secondary)
+            .small(),
+        ))
+        .child(inset(
+            text(format!("Stored value: {}", value_stored.get())).size(12.0),
+        ))
+        .child(value_entry)
+        .child(caption(
+            "Edit value reveals a centred field with a signed decimal keyboard. It takes \
+             focus at once and is empty, and the stored value is its placeholder, still \
+             shown with the caret drawn through its middle. Return stores a number and \
+             hides the field.",
+        ))
+        .child(caption(
+            "Opt-out: this field's placeholder is orange and hides as soon as it is focused.",
+        ))
+        .child(inset(
+            text_input(
+                value_optout.get(),
+                move |_state: &mut PlaygroundState, next: String| value_optout.set(next),
+            )
+            .placeholder(value_stored.get())
+            .keyboard_type(KeyboardType::SignedDecimal)
+            .text_align(TextAlign::Center)
+            .placeholder_color(Color::from_rgb8(0xE0, 0x70, 0x10))
+            .placeholder_while_focused(false),
         ))
         .child(SizedBox(None, Some(8.0)))
         .child(caption(
@@ -981,6 +1057,38 @@ mod tests {
     /// The window bounds of numeric field `N<n + 1>`: the three fields A to C come first.
     fn numeric_bounds(h: &Harness, n: usize) -> Rect {
         h.bounds("TextInputWidget", 3 + n)
+    }
+
+    #[test]
+    fn edit_value_opens_a_focused_empty_field_whose_placeholder_paints() {
+        let mut h = Harness::new();
+        let forms = h.state.forms.clone();
+        let before = h.count("TextInputWidget");
+        assert!(!forms.value_open.get_untracked());
+
+        let edit = h
+            .bounds("ButtonWidget", h.count("ButtonWidget") - 1)
+            .center();
+        h.tap(edit);
+        h.frames(3);
+        assert!(
+            forms.value_open.get_untracked(),
+            "the button reveals the field"
+        );
+        assert_eq!(h.count("TextInputWidget"), before + 1);
+        assert!(h.root.is_focus_active(), "the revealed field holds focus");
+        assert!(
+            forms.value_text.get_untracked().is_empty(),
+            "it opens empty"
+        );
+        assert_eq!(h.published().0, frust::KeyboardType::SignedDecimal);
+
+        let field = h.bounds("TextInputWidget", before - 2);
+        let xs = h.glyph_xs_in(field);
+        assert!(
+            !xs.is_empty(),
+            "the placeholder's glyph run is painted while the field is focused and empty"
+        );
     }
 
     #[test]

@@ -100,7 +100,7 @@ pub fn textarea<State: 'static, F: Fn(&mut State, String) + 'static>(
 }
 
 impl<State: 'static> TextareaView<State> {
-    /// Set the placeholder shown while the field is empty and unfocused.
+    /// Set the placeholder shown while the field is empty.
     pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = placeholder.into();
         self
