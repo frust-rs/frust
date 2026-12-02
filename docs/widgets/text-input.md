@@ -99,6 +99,9 @@ both builders, and the shadcn textarea forwards `text_align`.
   report it through `InspectDetail::Clip`, so a single-line field always records a clip. A
   single-line field scrolls horizontally by a retained offset that keeps the caret in view,
   committed after each edit, event and layout; the placeholder is clipped, not ellipsized.
+- **Placeholder.** Painted whenever the field is empty, focused or not; the first preedit character
+  removes it. `placeholder_while_focused(false)` hides it while focused, and
+  `placeholder_color(Color)` overrides the themed colour (dimmed when disabled).
 - **Key hook.** `on_key(|state, key| -> KeyEventResult)` sees each press and auto-repeat before the
   field's own key handling, never a release, IME event or edit command, and not during a live
   preedit; a redraw follows every call. `Ignored` leaves the key to the field, `Handled` consumes

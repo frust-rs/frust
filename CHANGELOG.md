@@ -15,6 +15,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Breaking
 
+- `text_input` keeps its placeholder visible while the field is focused and empty; it used to hide
+  it on focus. The beUI input's placeholder now paints the theme's muted role at 60% alpha, as its
+  docs said; it painted at full alpha before. Migration: call `placeholder_while_focused(false)` to
+  restore the old behaviour on a field; the design-system fields do not expose the opt-out.
 - `CrossAxisAlignment` gains a `Baseline` variant on an exhaustive public enum. Migration: add an
   arm to any exhaustive `match`; `column` and `item_strip` treat it as `Start`.
 - `MenuItemSpec::with_accelerator(&str)` is replaced by `with_shortcut(&str)` and
@@ -65,6 +69,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Added
 
+- `TextInputView::placeholder_color(Color)` overrides the placeholder colour; a disabled field dims
+  it like the themed colour.
 - `DetentRules` (`Floor`, `Overdrag`, `ReleaseTargeting`, `DEFAULT_FLING_PROJECTION`) and the
   `Detents` methods `lowest`, `bounds`, `resting_targets`, `drag_to_with`, `release_target_with` and
   `settle_with`: an opt-in floor above closed, a rubber-band drag past the bounds and a projected
