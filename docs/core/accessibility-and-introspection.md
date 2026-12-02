@@ -20,7 +20,9 @@ Read when: changing `perform_accessibility_action`, `SemanticsAction`, `WidgetTr
   refused when the node is absent, does not advertise it, is disabled, or sits outside the topmost
   open modal surface; one inside rides `OverlayEventKind::Semantics` through the main tree to the
   owner's slot (component state and reactive owners apply), refused if no owner delivers it.
-  `handled` means the owner answered.
+  `handled` means the owner answered. A widget that answers the routed `Click` (the baseline
+  `Button` does) is activated without a synthesized tap. The desktop shell runs its after-event
+  syncs after an action, so a clipboard verb reaches the system clipboard in the same turn.
 
 - **Introspection is read-only and zero cost when unused.** `WidgetTree::roots()`/`children()`
   return the arena's own insertion order (the arena stays authoritative); `WidgetTree::inspect()`
