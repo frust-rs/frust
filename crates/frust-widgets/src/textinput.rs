@@ -562,7 +562,10 @@ struct Chrome {
 }
 
 impl Chrome {
-    fn resolve(theme: Option<&Theme>, enabled: bool) -> Self {
+    /// A per-field `placeholder_override` replaces the resolved placeholder
+    /// colour *before* the disabled dimming, so an overridden colour dims by
+    /// the same rule as the themed one.
+    fn resolve(theme: Option<&Theme>, enabled: bool, placeholder_override: Option<Color>) -> Self {
         let mut chrome = match theme {
             Some(theme) => {
                 let s = theme.scheme();
@@ -584,6 +587,9 @@ impl Chrome {
                 caret: CARET,
             },
         };
+        if let Some(color) = placeholder_override {
+            chrome.placeholder = color;
+        }
         if !enabled {
             // `bg` is deliberately left opaque: it is this field's own
             // background painted over an arbitrary parent, so thinning it to
@@ -699,6 +705,10 @@ fn erase_on_key<State: 'static>(callback: &OnKey<State>) -> ErasedOnKey {
 pub struct TextInputView<State: 'static> {
     value: String,
     placeholder: String,
+    /// Keep the placeholder painted while the empty field is focused.
+    placeholder_while_focused: bool,
+    /// Per-field placeholder colour overriding the resolved one.
+    placeholder_color: Option<Color>,
     /// The accessible name, published on the field's semantics node and never
     /// drawn — see [`TextInputView::label`]. Empty = unset.
     label: String,
@@ -783,6 +793,8 @@ pub fn text_input<State: 'static, F: Fn(&mut State, String) + 'static>(
     TextInputView {
         value: value.into(),
         placeholder: String::new(),
+        placeholder_while_focused: true,
+        placeholder_color: None,
         label: String::new(),
         text_style: TextStyle::default(),
         text_style_explicit: false,
@@ -821,9 +833,31 @@ pub fn TextInput<State: 'static, F: Fn(&mut State, String) + 'static>(
 }
 
 impl<State: 'static> TextInputView<State> {
-    /// Set the placeholder shown when the field is empty and unfocused.
+    /// Set the placeholder shown while the field is empty.
+    ///
+    /// It stays painted when the empty field takes focus (beside the caret)
+    /// and disappears with the first character, including preedit text. Use
+    /// [`placeholder_while_focused`](Self::placeholder_while_focused) to hide
+    /// it on focus instead, and [`placeholder_color`](Self::placeholder_color)
+    /// to override its colour.
     pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = placeholder.into();
+        self
+    }
+
+    /// Whether the placeholder stays visible while the empty field is
+    /// focused. Default `true`; `false` hides it as soon as the field takes
+    /// focus (it returns on blur while still empty).
+    pub fn placeholder_while_focused(mut self, show: bool) -> Self {
+        self.placeholder_while_focused = show;
+        self
+    }
+
+    /// Override the placeholder colour for this field. A disabled field dims
+    /// the override like the themed colour. Unset by default (the theme, or
+    /// the unthemed constant, supplies it).
+    pub fn placeholder_color(mut self, color: Color) -> Self {
+        self.placeholder_color = Some(color);
         self
     }
 
@@ -1335,6 +1369,8 @@ pub struct TextInputWidget {
     #[cfg(test)]
     editor_rebuilds: u32,
     placeholder: String,
+    placeholder_while_focused: bool,
+    placeholder_color: Option<Color>,
     /// The accessible name published on the semantics node (empty = unset).
     /// Feeds only the semantics pass; see [`TextInputView::label`].
     label: String,
@@ -2780,6 +2816,8 @@ impl<State: 'static> View<State> for TextInputView<State> {
             #[cfg(test)]
             editor_rebuilds: 0,
             placeholder: self.placeholder.clone(),
+            placeholder_while_focused: self.placeholder_while_focused,
+            placeholder_color: self.placeholder_color,
             label: self.label.clone(),
             max_visible_lines: self.max_visible_lines,
             applied_wrap_width: None,
@@ -2877,6 +2915,14 @@ impl<State: 'static> View<State> for TextInputView<State> {
         let mut flags = ChangeFlags::NONE;
         if prev.placeholder != self.placeholder {
             element.placeholder = self.placeholder.clone();
+            flags |= ChangeFlags::PAINT;
+        }
+        if prev.placeholder_while_focused != self.placeholder_while_focused {
+            element.placeholder_while_focused = self.placeholder_while_focused;
+            flags |= ChangeFlags::PAINT;
+        }
+        if prev.placeholder_color != self.placeholder_color {
+            element.placeholder_color = self.placeholder_color;
             flags |= ChangeFlags::PAINT;
         }
         // The label feeds only the semantics pass, so a change repaints (the
@@ -3138,7 +3184,7 @@ impl Widget for TextInputWidget {
         let size = ctx.size();
         let theme = Theme::from_paint_ctx(ctx);
         let reduce_motion = theme.map(|t| t.motion.reduce_motion).unwrap_or(false);
-        let chrome = Chrome::resolve(theme, self.enabled);
+        let chrome = Chrome::resolve(theme, self.enabled, self.placeholder_color);
 
         // Record the blink epoch from the raw input clock once per pending
         // reset (a focus/edit flagged it during the clockless event pass).
@@ -3285,8 +3331,11 @@ impl Widget for TextInputWidget {
         let (clip_origin, clip_size) = self.content_clip_rect(origin, size);
         scene.push_clip(clip_origin, clip_size);
 
-        if self.editor.text().is_empty() && !focused {
+        let show_placeholder = self.editor.text().is_empty();
+        if show_placeholder && (!focused || self.placeholder_while_focused) {
             // Placeholder: shaped on demand through the widget-owned context.
+            // A focused empty field paints it too; the caret below is
+            // unaffected and stays at the insertion point.
             if !self.placeholder.is_empty() {
                 let mut ph_style = self.style.clone();
                 ph_style.color = chrome.placeholder;
@@ -7337,7 +7386,7 @@ mod tests {
             "widget style should have the custom letter-spacing"
         );
 
-        // Paint the widget (the placeholder will be rendered since the field is empty and unfocused).
+        // Paint the widget (the placeholder will be rendered since the field is empty).
         let mut sink = NullScene;
         root.paint(&mut sink, FrameTime::ZERO);
 
@@ -7800,8 +7849,8 @@ mod tests {
             ("translucent-role", Some(translucent)),
         ];
         for (name, theme) in languages {
-            let enabled = Chrome::resolve(theme.as_ref(), true);
-            let disabled = Chrome::resolve(theme.as_ref(), false);
+            let enabled = Chrome::resolve(theme.as_ref(), true, None);
+            let disabled = Chrome::resolve(theme.as_ref(), false, None);
             assert_eq!(
                 disabled.placeholder,
                 enabled.placeholder.multiply_alpha(DISABLED_CONTENT_ALPHA),
@@ -8199,7 +8248,7 @@ mod tests {
             if let Some(theme) = theme.clone() {
                 root.set_theme(Box::new(theme));
             }
-            let live_border = Chrome::resolve(theme.as_ref(), true).border;
+            let live_border = Chrome::resolve(theme.as_ref(), true, None).border;
             let rec = paint_chrome(&mut root);
             assert_eq!(
                 rec.rrects[0], live_border,
@@ -11662,6 +11711,165 @@ mod tests {
             .collect();
         assert!(radii.len() >= 2 && radii.iter().all(|r| r.is_finite()));
         assert_eq!(radii[0], size.width.min(size.height) / 2.0);
+    }
+
+    // --- Placeholder while focused ---
+
+    /// Records glyph-run brush colours (placeholder or content) and filled
+    /// rects (the caret is the last one) in paint order.
+    #[derive(Default)]
+    struct PlaceholderPaint {
+        glyph_colors: Vec<Color>,
+        rects: Vec<(Point, Size, Color)>,
+    }
+
+    impl PaintScene for PlaceholderPaint {
+        fn fill_rect(&mut self, o: Point, s: Size, c: Color) {
+            self.rects.push((o, s, c));
+        }
+        fn fill_rounded_rect(&mut self, _o: Point, _s: Size, _r: f64, _c: Color) {}
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+        fn draw_glyph_run(&mut self, run: frust_scene::GlyphRun) {
+            if let peniko::Brush::Solid(color) = run.brush {
+                self.glyph_colors.push(color);
+            }
+        }
+    }
+
+    fn paint_placeholder(
+        root: &mut RenderRoot<AppState, TextInputView<AppState>>,
+    ) -> PlaceholderPaint {
+        let mut rec = PlaceholderPaint::default();
+        root.paint(&mut rec, FrameTime::ZERO);
+        rec
+    }
+
+    fn focus_field(root: &mut RenderRoot<AppState, TextInputView<AppState>>, s: &mut AppState) {
+        root.event(s, &pointer(PointerPhase::Down, 10.0, 10.0));
+        root.event(s, &pointer(PointerPhase::Up, 10.0, 10.0));
+    }
+
+    #[test]
+    fn a_focused_empty_field_paints_its_placeholder_and_its_caret() {
+        let mut state = AppState::default();
+        let mut root = harness(&mut state);
+        let idle = paint_placeholder(&mut root);
+        assert_eq!(idle.glyph_colors, vec![PLACEHOLDER]);
+        assert!(idle.rects.is_empty(), "no caret while unfocused");
+
+        focus_field(&mut root, &mut state);
+        let rec = paint_placeholder(&mut root);
+        assert_eq!(rec.glyph_colors, vec![PLACEHOLDER], "placeholder painted");
+        let caret = rec.rects.last().expect("caret painted");
+        assert_eq!(caret.2, CARET);
+    }
+
+    #[test]
+    fn typing_the_first_character_removes_the_placeholder() {
+        let mut state = AppState::default();
+        let mut root = harness(&mut state);
+        focus_field(&mut root, &mut state);
+        root.event(&mut state, &ch("a"));
+        root.rebuild(&mut build, &mut state);
+        root.layout(Size::new(300.0, 200.0));
+        let rec = paint_placeholder(&mut root);
+        assert_eq!(rec.glyph_colors.len(), 1);
+        assert_ne!(rec.glyph_colors[0], PLACEHOLDER, "content, not placeholder");
+    }
+
+    #[test]
+    fn clearing_the_field_while_focused_brings_the_placeholder_back() {
+        let mut state = AppState {
+            value: "a".into(),
+            ..AppState::default()
+        };
+        let mut root = harness(&mut state);
+        focus_field(&mut root, &mut state);
+        assert_ne!(paint_placeholder(&mut root).glyph_colors, vec![PLACEHOLDER]);
+        state.value.clear();
+        root.rebuild(&mut build, &mut state);
+        root.layout(Size::new(300.0, 200.0));
+        assert_eq!(paint_placeholder(&mut root).glyph_colors, vec![PLACEHOLDER]);
+    }
+
+    #[test]
+    fn placeholder_while_focused_false_hides_it_on_focus() {
+        let mut state = AppState::default();
+        let mut logic = |s: &mut AppState| build(s).placeholder_while_focused(false);
+        let mut root = RenderRoot::new();
+        root.rebuild(&mut logic, &mut state);
+        root.layout(Size::new(300.0, 200.0));
+        assert_eq!(paint_placeholder(&mut root).glyph_colors, vec![PLACEHOLDER]);
+        focus_field(&mut root, &mut state);
+        let rec = paint_placeholder(&mut root);
+        assert!(rec.glyph_colors.is_empty(), "hidden while focused");
+        assert!(!rec.rects.is_empty(), "caret still painted");
+    }
+
+    #[test]
+    fn a_composing_range_hides_the_placeholder() {
+        let mut state = AppState::default();
+        let mut root = harness(&mut state);
+        focus_field(&mut root, &mut state);
+        compose(&mut root, &mut state, "ni");
+        assert!(widget(&root).editor.is_composing());
+        let rec = paint_placeholder(&mut root);
+        assert_eq!(rec.glyph_colors.len(), 1, "only the preedit glyphs");
+        assert_ne!(rec.glyph_colors[0], PLACEHOLDER);
+    }
+
+    #[test]
+    fn placeholder_color_overrides_the_themed_colour() {
+        let custom = Color::from_rgb8(200, 30, 40);
+        let mut state = AppState::default();
+        let mut logic = |s: &mut AppState| build(s).placeholder_color(custom);
+        let mut root = RenderRoot::new();
+        root.rebuild(&mut logic, &mut state);
+        root.layout(Size::new(300.0, 200.0));
+        assert_eq!(paint_placeholder(&mut root).glyph_colors, vec![custom]);
+        root.set_theme(Box::new(Theme::neutral()));
+        root.layout(Size::new(300.0, 200.0));
+        assert_eq!(
+            paint_placeholder(&mut root).glyph_colors,
+            vec![custom],
+            "wins over the theme"
+        );
+        // A rebuild that drops the override restores the resolved colour.
+        root.rebuild(&mut build, &mut state);
+        root.layout(Size::new(300.0, 200.0));
+        assert_ne!(paint_placeholder(&mut root).glyph_colors, vec![custom]);
+    }
+
+    #[test]
+    fn a_disabled_field_dims_an_overridden_placeholder_colour() {
+        let custom = Color::from_rgb8(200, 30, 40);
+        let mut state = AppState::default();
+        let mut logic = |s: &mut AppState| build(s).placeholder_color(custom).enabled(false);
+        let mut root = RenderRoot::new();
+        root.rebuild(&mut logic, &mut state);
+        root.layout(Size::new(300.0, 200.0));
+        assert_eq!(
+            paint_placeholder(&mut root).glyph_colors,
+            vec![custom.multiply_alpha(DISABLED_CONTENT_ALPHA)]
+        );
+    }
+
+    #[test]
+    fn a_centred_focused_empty_field_keeps_its_caret_at_the_insertion_point() {
+        let mut state = AppState::default();
+        let mut root = aligned_root(&mut state, TextAlign::Center, plain);
+        focus_field(&mut root, &mut state);
+        let expected = drawn_caret(&root);
+        let rec = paint_placeholder(&mut root);
+        assert_eq!(rec.glyph_colors, vec![PLACEHOLDER]);
+        let (origin, _, _) = *rec.rects.last().expect("caret painted");
+        assert!(
+            (origin.x - expected.x0).abs() < 1e-6,
+            "caret at {} vs insertion point {}",
+            origin.x,
+            expected.x0
+        );
+        assert!(expected.x0 > widget(&root).pad_x, "centred, not leading");
     }
 }
 
