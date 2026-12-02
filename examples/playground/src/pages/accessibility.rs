@@ -47,12 +47,30 @@
 //!     the one that ran;
 //! 18. a selectable `rich_text(..)` sentence, for which the platform offers Copy and Select
 //!     all as actions.
+//!
+//! After them, a "Floated surfaces" section for the floated-node gates:
+//!
+//! 19. "Float anchor", a labelled box, with an `overlay_portal` float placed 120 pt below it,
+//!     away from the anchor and over other page content. The float holds two buttons, "Float
+//!     one" and "Float two", and a status line counts the activations of each;
+//! 20. "Under the float", a plain in-tree button the float covers, with its own counter: a
+//!     finger on "Float one" must not report it;
+//! 21. a check box "Show float" driving the float through `visible_when`;
+//! 22. a `text_input` prefilled with "select me" under the caption "Select text to raise the
+//!     toolbar".
+//!
+//! The Material `switch` carries no accessibility label, so "Show float" is a labelled check
+//! box. Deep link: `frustplay://section/a11y`.
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use frust::authoring::{Action, PaintCtx, PaintScene, Point, Rect, Role, SemanticsAction, Size};
 use frust::{
-    ButtonStyle, Color, EdgeInsets, GestureDetector, Get, GetUntracked, Image, ImageFit,
-    ImageSource, Padding, RwSignal, Set, SizedBox, Theme, Update, View, button, canvas,
-    colored_box, column, container, rich_text, row, semantics, slider, span, text, use_context,
+    ButtonStyle, Color, Component, EdgeInsets, GestureDetector, Get, GetUntracked, Image, ImageFit,
+    ImageSource, OverlayPlacement, OverlaySide, Padding, RwSignal, Set, SizedBox, Theme, Update,
+    View, button, canvas, checkbox, colored_box, column, container, overlay_portal,
+    request_repaint, rich_text, row, semantics, slider, span, text, text_input, use_context,
 };
 use frust_material::SliderRange;
 
@@ -154,7 +172,7 @@ impl Default for A11yState {
 }
 
 /// The caption line under an item: what assistive technology should announce.
-fn caption(content: &str) -> impl View<PlaygroundState> + use<> {
+fn caption<State: 'static>(content: &str) -> impl View<State> + use<State> {
     let muted = use_context::<Theme>()
         .unwrap_or_else(frust_material::baseline)
         .scheme()
@@ -280,8 +298,131 @@ pub fn page(state: &PlaygroundState) -> impl View<PlaygroundState> {
             .child(SizedBox(None, Some(24.0)))
             .child(adjustable(state))
             .child(SizedBox(None, Some(24.0)))
-            .child(activation(state)),
+            .child(activation(state))
+            .child(SizedBox(None, Some(24.0)))
+            .child(frust::component(FloatedSurfaces)),
     )
+}
+
+/// How far below the anchor the float is drawn, in logical px.
+const FLOAT_OFFSET: f64 = 120.0;
+
+/// The page room between the anchor and "Under the float": inside the float's drawn place.
+const UNDER_GAP: f64 = 128.0;
+
+/// The "Floated surfaces" section: see items 19 to 22 of the [module docs](self).
+struct FloatedSurfaces;
+
+/// What the section keeps between builds.
+struct FloatedState {
+    /// Activations of "Float one", "Float two" and "Under the float".
+    counts: [u32; 3],
+    /// The "Show float" check box.
+    show: bool,
+    /// What the float's `visible_when` predicate reads; set by the check box handler.
+    visible: Rc<Cell<bool>>,
+    /// The text field's content.
+    field: String,
+}
+
+impl Component for FloatedSurfaces {
+    type State = FloatedState;
+
+    fn init(&self) -> FloatedState {
+        FloatedState {
+            counts: [0; 3],
+            show: true,
+            visible: Rc::new(Cell::new(true)),
+            field: "select me".to_string(),
+        }
+    }
+
+    fn build(&self, state: &mut FloatedState) -> impl View<FloatedState> {
+        let theme = use_context::<Theme>().unwrap_or_else(frust_material::baseline);
+        let scheme = theme.scheme();
+        let muted = scheme.on_surface_variant;
+
+        let anchor = semantics(
+            container(text("Float anchor").size(13.0))
+                .fill(scheme.tertiary_container)
+                .radius(8.0)
+                .size_centered(160.0, 48.0),
+        )
+        .label("Float anchor");
+
+        let surface = container(Padding(
+            EdgeInsets::all(6.0),
+            row::<FloatedState>()
+                .gap(8.0)
+                .child(
+                    button("Float one", |state: &mut FloatedState| state.counts[0] += 1)
+                        .style(ButtonStyle::Primary)
+                        .small(),
+                )
+                .child(
+                    button("Float two", |state: &mut FloatedState| state.counts[1] += 1)
+                        .style(ButtonStyle::Primary)
+                        .small(),
+                ),
+        ))
+        .fill(scheme.surface_container_high)
+        .border(scheme.outline, 1.0)
+        .radius(8.0);
+        let flag = Rc::clone(&state.visible);
+        let floated = overlay_portal(anchor)
+            .overlay(Some(surface))
+            .placement(OverlayPlacement::on(OverlaySide::Bottom).offset(FLOAT_OFFSET))
+            .visible_when(move || flag.get());
+
+        let toggle = Rc::clone(&state.visible);
+        let [one, two, under] = state.counts;
+        column::<FloatedState>()
+            .child(text("Floated surfaces").size(16.0).heading(2))
+            .child(caption("\"Floated surfaces, heading level 2\""))
+            .child(floated)
+            .child(SizedBox(None, Some(UNDER_GAP)))
+            .child(
+                button("Under the float", |state: &mut FloatedState| {
+                    state.counts[2] += 1
+                })
+                .style(ButtonStyle::Secondary)
+                .small(),
+            )
+            .child(SizedBox(None, Some(8.0)))
+            .child(checkbox(
+                state.show,
+                "Show float",
+                move |state: &mut FloatedState, on| {
+                    state.show = on;
+                    toggle.set(on);
+                    request_repaint();
+                },
+            ))
+            .child(
+                text(format!(
+                    "Float one: {one} \u{b7} Float two: {two} \u{b7} Under the float: {under}"
+                ))
+                .size(14.0),
+            )
+            .child(caption(
+                "\"Float one, button\" and \"Float two, button\", each reached at its drawn \
+                 place 120 pt below \"Float anchor\"; \"Under the float\" is covered and not \
+                 reported while the float is shown",
+            ))
+            .child(
+                text_input(
+                    state.field.clone(),
+                    |state: &mut FloatedState, next: String| state.field = next,
+                )
+                .placeholder("Selectable text"),
+            )
+            .child(SizedBox(None, Some(4.0)))
+            .child(
+                text("Select text to raise the toolbar")
+                    .size(11.0)
+                    .color(muted),
+            )
+    }
 }
 
 /// A visible value line: what the gate runner compares the spoken value against.
@@ -842,5 +983,82 @@ mod tests {
             .find(|(_, n)| n.label() == Some("Plain tile"))
             .expect("the plain tile is published");
         assert!(!plain.1.supports_action(Action::Click));
+    }
+
+    /// The bounds of the node with `role` and `label`, if it is published.
+    fn bounds_of(h: &Harness, role: Role, label: &str) -> Option<kurbo::Rect> {
+        h.root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == role && n.label() == Some(label))
+            .map(|(_, n)| {
+                let b = n.bounds().expect("the node has bounds");
+                kurbo::Rect::new(b.x0, b.y0, b.x1, b.y1)
+            })
+    }
+
+    #[test]
+    fn the_float_buttons_are_published_where_they_are_drawn_and_only_while_shown() {
+        let mut h = Harness::new();
+        // A show, hide or move is republished one frame after the paint that changed it.
+        h.frames(2);
+        let anchor = {
+            let update = h.root.semantics();
+            let (_, node) = update
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some("Float anchor"))
+                .expect("the anchor is published");
+            let b = node.bounds().expect("the anchor has bounds");
+            kurbo::Rect::new(b.x0, b.y0, b.x1, b.y1)
+        };
+        for name in ["Float one", "Float two"] {
+            let b = bounds_of(&h, Role::Button, name)
+                .unwrap_or_else(|| panic!("{name} is published while the float is shown"));
+            assert!(
+                b.y0 >= anchor.y1 + FLOAT_OFFSET,
+                "{name} is drawn away from its anchor: {b:?} vs {anchor:?}"
+            );
+        }
+
+        let (check, _, _) = h.node(Role::CheckBox, "Show float");
+        let outcome = h
+            .root
+            .perform_accessibility_action(&mut h.state, check, Action::Click);
+        assert!(outcome.handled, "{outcome:?}");
+        h.frames(4);
+        for name in ["Float one", "Float two"] {
+            assert!(
+                bounds_of(&h, Role::Button, name).is_none(),
+                "{name} is gone once the float is hidden"
+            );
+        }
+        assert!(
+            bounds_of(&h, Role::Button, "Under the float").is_some(),
+            "the covered button is reachable again"
+        );
+    }
+
+    #[test]
+    fn a_tap_on_a_float_button_counts_it_and_not_the_button_under_it() {
+        let mut h = Harness::new();
+        h.frames(2);
+        let (_, _, one) = h.node(Role::Button, "Float one");
+        h.pointer(PointerPhase::Down, one);
+        h.pointer(PointerPhase::Up, one);
+        h.frames(3);
+        let line = h
+            .root
+            .semantics()
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| n.value().map(str::to_string))
+            .find(|v| v.starts_with("Float one:"))
+            .expect("the status line is published");
+        assert_eq!(
+            line,
+            "Float one: 1 \u{b7} Float two: 0 \u{b7} Under the float: 0"
+        );
     }
 }
