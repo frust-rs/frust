@@ -74,6 +74,12 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Added
 
+- Floated surfaces are in the accessibility tree at the place they are drawn:
+  `OverlaySlot::semantics` publishes the floated pod at its painted rect while it is shown
+  (`overlay_portal` does it for its users; a hand-written slot owner calls `slot.semantics(ctx)`
+  from its own `Widget::semantics`), through the new `ChildPod::semantics_child_at`. The selection
+  toolbar's buttons are published after the text field's and the selectable text block's node, so a
+  screen reader reaches them.
 - `PageReach` (`frust::PageReach`): `capture()` in build returns the reach of the page being built
   (`None` at the top level) and `is_reachable()` reads it live at any time. `overlay_portal` gains
   `visible_when(predicate)`, evaluated every paint (call `frust::request_repaint()` when the value

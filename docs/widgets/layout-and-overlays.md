@@ -45,8 +45,9 @@ or `overlay_portal`.
   and `OverlaySlot` resolve a side, a cross-axis alignment, an offset, a collision flip and a
   clamp-back-inside, pure and total — so a widget, a catalog and an app place a floated surface the
   same way. A widget hosting its own pod keeps an `OverlaySlot` (whose substituted-state route
-  forwards layout requests to the owner) and forwards four calls to it (rebuild; layout, loosely
-  against the window; paint-time placement and registration; event, before its own children);
+  forwards layout requests to the owner) and forwards five calls to it (rebuild; layout, loosely
+  against the window; paint-time placement and registration; event, before its own children;
+  semantics, after its own children);
   `overlay_portal(child)` is the declarative case, anchoring a surface to that child's bounds.
   Window, owner-local and pod space meet in a slot, which owns both the translation and the pod's
   capture lifetime. `frust-shadcn`'s tooltip and hover card ride the slot directly; the catalogs'
@@ -69,6 +70,13 @@ or `overlay_portal`.
 - Input class: the default `OverlayInput::Interactive` surface takes every tap that lands on its
   rect, handled or not, so an inert corner still blocks what is underneath; to let taps through use
   `OverlayInput::Transparent`, `visible_when`, or a smaller surface.
+- Overlay semantics: the slot owner publishes the pod with `OverlaySlot::semantics(ctx)` from its
+  own `Widget::semantics` (`overlay_portal` does it for its users), at the rect the float is
+  painted at, and only while `is_shown()`; a `Transparent` surface still publishes. A show, hide
+  or move reaches the accessibility tree one frame later (the slot requests a repaint). A float
+  kept with `keep_when_covered(true)` on a covered page has no node, as the navigator walks only
+  its input-routed page. A non-modal float's node is sent only Click; the topmost modal pod gets
+  every routed action.
 
 ## Key Types
 
