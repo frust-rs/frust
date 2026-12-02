@@ -931,7 +931,8 @@ impl Widget for RichTextWidget {
             if focused {
                 ctx.set_focused(id);
             }
-            // The floated toolbar's buttons follow the block's node as siblings.
+            // The floated toolbar's buttons, published floated: after every
+            // main-tree node, as the window root's last children.
             if let Some(select) = self.select.as_deref() {
                 select.toolbar.semantics(ctx);
             }
@@ -2864,7 +2865,24 @@ mod tests {
         // Nothing selected: select-all only, as the custom action beside it.
         assert_eq!(labels, vec!["Select all"], "{nodes:?}");
         assert_eq!(nodes[0].1.role(), Role::Label);
-        assert_eq!(nodes[1].1.role(), Role::Button, "sibling right after");
+        let (window_id, window_node) = nodes.last().expect("the window root comes last");
+        assert_eq!(window_node.role(), Role::Window);
+        let block_at = 0;
+        let button_at: Vec<_> = nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, n))| n.role() == Role::Button)
+            .map(|(at, _)| at)
+            .collect();
+        assert!(
+            button_at.iter().all(|&at| at > block_at),
+            "the buttons come after the main tree's nodes: {nodes:?}"
+        );
+        let button_ids: Vec<_> = button_at.iter().map(|&at| nodes[at].0).collect();
+        assert!(
+            window_node.children().ends_with(&button_ids),
+            "the buttons are the window root's ({window_id:?}) last children"
+        );
         assert_eq!(nodes[0].1.custom_actions(), &before[..]);
         let copy = buttons(&root)[0].0;
         let outcome =
