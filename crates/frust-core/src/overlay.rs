@@ -9,6 +9,8 @@
 //! first; a hit is an [`InputEvent::Overlay`](crate::event::InputEvent::Overlay)
 //! broadcast that only the owner holding the key acts on.
 //!
+//! A registration marks its pod [floated](ChildPod::is_floated) until its root's paint omits it.
+//!
 //! A key the focus path declines goes to the focus session's forward pod, then (an Escape) to
 //! the topmost [`OverlayKeys::Modal`] pod, both as `OverlayEventKind::Key`, then to the shortcut
 //! table, masked to that modal pod's own declarations while one is registered.
@@ -187,6 +189,13 @@ pub(crate) fn register(entry: OverlayEntry) {
         entries.push(entry);
         t.overlay_registry.set(entries);
     });
+}
+
+/// Set `pod`'s [`ChildPod::is_floated`] mark; a pod mutably borrowed right now keeps its mark.
+pub(crate) fn mark_floated(pod: &OverlayPod, floated: bool) {
+    if let Ok(pod) = pod.try_borrow() {
+        pod.set_floated(floated);
+    }
 }
 
 /// Stable sort by band: later registrations paint above earlier; reverse to hit-test.

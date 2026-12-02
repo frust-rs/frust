@@ -1023,8 +1023,10 @@ impl<'a> PaintCtx<'a> {
     /// Float `entry`'s pod above the app this frame and register it for input
     /// routing. The root paints it after the main tree, so the owner must not;
     /// the registry clears each pass, so the owner re-registers every paint.
+    /// Marks the pod [floated](ChildPod::is_floated).
     pub fn register_overlay(&mut self, entry: crate::overlay::OverlayEntry) {
         self.note_publication();
+        crate::overlay::mark_floated(&entry.pod, true);
         crate::overlay::register(entry);
     }
 
@@ -1610,6 +1612,8 @@ pub struct ChildPod {
     last_sliver_constraints: Option<SliverConstraints>,
     /// The geometry the last sliver layout reported.
     sliver_geometry: Option<SliverGeometry>,
+    /// Whether the root's latest paint floated this pod ([`ChildPod::is_floated`]).
+    floated: Cell<bool>,
 }
 
 /// A root→pod focus grant ([`RenderRoot`](crate::app::RenderRoot)'s Tab traversal), open for one
@@ -1724,7 +1728,22 @@ impl ChildPod {
             painted_animating: false,
             last_sliver_constraints: None,
             sliver_geometry: None,
+            floated: Cell::new(false),
         }
+    }
+
+    /// Whether this pod is a floated overlay surface its root's most recent paint
+    /// registered ([`PaintCtx::register_overlay`]). A registration sets it at once,
+    /// so the paint in progress reads it from there on; the end of the root's main
+    /// walk clears it for a pod that paint did not register (its owner was not
+    /// painted). `false` for a pod never registered.
+    pub fn is_floated(&self) -> bool {
+        self.floated.get()
+    }
+
+    /// Set the [`ChildPod::is_floated`] mark.
+    pub(crate) fn set_floated(&self, floated: bool) {
+        self.floated.set(floated);
     }
 
     /// The wrapped widget's concrete type name, asked of the live widget

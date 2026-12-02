@@ -114,9 +114,11 @@
 //!   covering route is popped, the float returns once the route's exit
 //!   transition has finished, not when the pop starts. The default (no reach)
 //!   never gates.
-//! * [`OverlaySlot::is_shown`] reports whether the last paint registered the
-//!   float (open **and** visible **and** reachable, with no transition still
-//!   revealing its page); it is `false` before the first paint.
+//! * [`OverlaySlot::is_shown`] reports whether the root's most recent paint
+//!   registered the float (open **and** visible **and** reachable, with no
+//!   transition still revealing its page); it is `false` before the first
+//!   paint. An owner that paint did not paint (culled, scrolled away) has no
+//!   float, so its slot is not shown.
 //!
 //! [`overlay_portal`] drives these for its owner: it gates on the page it was
 //! built on by default (hiding while that page is covered, see
@@ -138,7 +140,10 @@
 //! it, or the surface stays invisible to assistive technology.
 //!
 //! Only a shown slot publishes (open, visible, reachable and registered by the
-//! last paint), so a hidden or covered float is not read. A
+//! root's most recent paint), so a hidden or covered float is not read, nor
+//! one whose owner that paint did not paint (culled, scrolled away): the root
+//! bumps its semantics generation in that paint, so the stale nodes leave the
+//! published tree the same frame. A
 //! [`Transparent`](OverlayInput::Transparent) surface still publishes: a
 //! tooltip is read, not touched. When a paint shows, hides or moves the float,
 //! the slot requests a repaint (see [`OverlaySlot::paint`]), so the published
@@ -555,7 +560,8 @@ pub struct OverlaySlot<PodState: 'static> {
     /// The page the float is gated on, if any. See
     /// [`set_page_reach`](Self::set_page_reach).
     reach: Option<PageReach>,
-    /// Whether the last paint registered the surface with the root.
+    /// Whether the slot's own last paint registered the surface; the root's
+    /// later paints may still drop it ([`ChildPod::is_floated`]).
     registered: bool,
     /// Whether the last paint withheld an open surface (hidden or covered), so
     /// the focus walk skips its pod until a paint registers it again.
@@ -617,13 +623,21 @@ impl<PodState: 'static> OverlaySlot<PodState> {
         self.pod.is_some()
     }
 
-    /// Whether the last paint registered the surface: open, visible and (when a
-    /// reach is set) on a reachable page that no unfinished transition is
-    /// still revealing.
+    /// Whether the root's most recent paint registered the surface: open,
+    /// visible and (when a reach is set) on a reachable page that no
+    /// unfinished transition is still revealing, with an owner that paint
+    /// painted. An owner that was not painted (culled, scrolled away) has no
+    /// float: `false` after that paint, with no call of the slot's own.
     ///
-    /// `false` before the first paint, because nothing has been registered yet.
+    /// `false` before the first paint. During a paint, before this slot's own
+    /// [`paint`](Self::paint) it answers for the previous paint, and after it
+    /// for this one ([`ChildPod::is_floated`]).
     pub fn is_shown(&self) -> bool {
-        self.pod.is_some() && self.registered
+        self.registered
+            && self
+                .pod
+                .as_ref()
+                .is_some_and(|pod| pod.try_borrow().map_or(true, |pod| pod.is_floated()))
     }
 
     /// Whether the owner wants the surface shown (default `true`). Not the same
@@ -692,8 +706,10 @@ impl<PodState: 'static> OverlaySlot<PodState> {
     /// The root walks no floated pod for semantics, so an owner with its own
     /// `Widget::semantics` calls this from it (after its own children, so the
     /// surface's nodes follow the owner's). The nodes are published only
-    /// while the slot [is shown](Self::is_shown): a closed, hidden or covered
-    /// slot, or one that has not painted yet, publishes nothing. A pod that is
+    /// while the slot [is shown](Self::is_shown), registered by the root's
+    /// most recent paint: a closed, hidden or covered slot, one that has not
+    /// painted yet, or one whose owner that paint did not paint (culled,
+    /// scrolled away) publishes nothing. A pod that is
     /// mutably borrowed at the time of the walk publishes nothing for that
     /// walk. A [`Transparent`](OverlayInput::Transparent) surface publishes
     /// like any other: a tooltip is read, not touched.
@@ -3827,6 +3843,266 @@ mod tests {
             frust_core::repaint_generation() == before
         });
         assert!(quiet, "a float at rest requests a repaint on every frame");
+    }
+
+    // -----------------------------------------------------------------------
+    // An owner that is not painted: its float is not shown and not published
+    // -----------------------------------------------------------------------
+
+    /// A scroll offset that leaves the anchor above the window but inside the
+    /// column's warm band, so the portal paints and its float is clamped in.
+    const CLAMPED: f64 = 400.0;
+    /// A scroll offset that puts the anchor past the warm band: culled.
+    const CULLED: f64 = 2000.0;
+
+    /// A [`labelled_float`] portal 100px down a long scrolled column, its
+    /// button counting presses, driven like [`FloatRig`] with paint-only
+    /// frames after the first.
+    struct ScrollRig {
+        root: RenderRoot<(), crate::ScrollView<()>>,
+        controller: crate::ScrollController,
+        presses: Rc<std::cell::Cell<u32>>,
+        seen: u64,
+        published: Option<AccessRect>,
+        text: frust_text::TextContext,
+    }
+
+    impl ScrollRig {
+        fn new() -> Self {
+            let mut rig = ScrollRig {
+                root: RenderRoot::new(),
+                controller: crate::ScrollController::new(),
+                presses: Rc::new(std::cell::Cell::new(0)),
+                seen: 0,
+                published: None,
+                text: frust_text::TextContext::new(),
+            };
+            let (controller, presses) = (rig.controller.clone(), Rc::clone(&rig.presses));
+            let mut build = move |_: &mut ()| {
+                let presses = Rc::clone(&presses);
+                let save = crate::button("Save", move |_: &mut ()| presses.set(presses.get() + 1));
+                let portal = overlay_portal(SizedBox(Some(ANCHOR.width), Some(ANCHOR.height)))
+                    .overlay(Some(save));
+                scroll_view(
+                    column()
+                        .child(SizedBox(Some(ANCHOR.width), Some(100.0)))
+                        .child(portal)
+                        .child(SizedBox(Some(ANCHOR.width), Some(5000.0))),
+                )
+                .controller(controller.clone())
+            };
+            rig.root.rebuild(&mut build, &mut ());
+            rig.frame();
+            rig
+        }
+
+        fn publish(&mut self) {
+            if let Some(update) = self.root.semantics_if_changed(self.seen) {
+                self.seen = self.root.semantics_generation();
+                self.published = save_node(&update);
+            }
+        }
+
+        /// A paint-only frame; returns the button bodies it painted.
+        fn frame(&mut self) -> Vec<Rect> {
+            self.root
+                .layout_with_text(WINDOW, &mut self.text as &mut dyn Any);
+            self.publish();
+            let mut scene = BodyScene::default();
+            self.root.paint(&mut scene, FrameTime::from_nanos(0));
+            self.publish();
+            scene.bodies
+        }
+
+        fn scroll_to(&mut self, offset: f64) -> Vec<Rect> {
+            self.controller.jump_to(offset);
+            self.frame()
+        }
+
+        fn tap(&mut self, at: Point) {
+            for phase in [PointerPhase::Down, PointerPhase::Up] {
+                self.root.event(
+                    &mut (),
+                    &InputEvent::Pointer(PointerEvent {
+                        phase,
+                        position: at,
+                        button: PointerButton::Primary,
+                    }),
+                );
+            }
+        }
+
+        fn walk(&self) -> Option<AccessRect> {
+            save_node(&self.root.semantics())
+        }
+    }
+
+    #[test]
+    fn a_float_whose_owner_is_culled_is_neither_drawn_hit_nor_published() {
+        let mut rig = ScrollRig::new();
+        let clamped = rig.scroll_to(CLAMPED);
+        assert_eq!(clamped.len(), 1, "an off-screen, painted anchor: drawn");
+        let at = clamped[0];
+        rig.frame();
+        assert_eq!(rig.walk(), Some(access(at)));
+
+        assert!(
+            rig.scroll_to(CULLED).is_empty(),
+            "the column culls the portal"
+        );
+        assert_eq!(rig.walk(), None, "so a fresh walk publishes no float");
+        rig.tap(at.center());
+        assert_eq!(
+            rig.presses.get(),
+            0,
+            "and a tap where it was drawn misses it"
+        );
+
+        assert_eq!(rig.scroll_to(CLAMPED), vec![at], "back: drawn again");
+        rig.frame();
+        assert_eq!(rig.walk(), Some(access(at)), "published again");
+        rig.tap(at.center());
+        assert_eq!(rig.presses.get(), 1, "and hit-tested again");
+    }
+
+    /// No input and no rebuild: a controller jump culls the owner, and the
+    /// root's own bump republishes the tree in that same frame.
+    #[test]
+    fn culling_a_published_floats_owner_republishes_the_tree_that_frame() {
+        let mut rig = ScrollRig::new();
+        let at = rig.scroll_to(CLAMPED)[0];
+        rig.frame();
+        assert_eq!(rig.published, Some(access(at)));
+
+        let before = rig.root.semantics_generation();
+        rig.scroll_to(CULLED);
+        assert_ne!(rig.root.semantics_generation(), before);
+        assert_eq!(rig.published, None, "the culling frame republished");
+        // Other tests may request repaints at any time (see `a_float_at_rest_…`).
+        let quiet = (0..20).any(|_| {
+            let (generation, repaint) = (
+                rig.root.semantics_generation(),
+                frust_core::repaint_generation(),
+            );
+            rig.frame();
+            frust_core::repaint_generation() == repaint
+                && rig.root.semantics_generation() == generation
+        });
+        assert!(
+            quiet,
+            "an unchanged set bumps the generation on every frame"
+        );
+    }
+
+    /// An owner that runs its slot's `paint` only while `paints` is set but
+    /// always forwards `semantics`: a culled owner with no scroll view. The
+    /// slot is shared, so a test reads it between frames.
+    struct SkipHost {
+        slot: Rc<RefCell<OverlaySlot<()>>>,
+        paints: Rc<std::cell::Cell<bool>>,
+        /// What `is_shown` answered in the last paint, before the slot's own.
+        before: Rc<std::cell::Cell<Option<bool>>>,
+    }
+
+    impl SkipHost {
+        fn new() -> Self {
+            SkipHost {
+                slot: Rc::new(RefCell::new(OverlaySlot::new())),
+                paints: Rc::new(std::cell::Cell::new(true)),
+                before: Rc::new(std::cell::Cell::new(None)),
+            }
+        }
+
+        fn view(&self) -> SkipHost {
+            SkipHost {
+                slot: Rc::clone(&self.slot),
+                paints: Rc::clone(&self.paints),
+                before: Rc::clone(&self.before),
+            }
+        }
+
+        fn frame(&self, root: &mut RenderRoot<(), SkipHost>) {
+            let mut build = |_: &mut ()| self.view();
+            root.rebuild(&mut build, &mut ());
+            root.layout(WINDOW);
+            root.paint(&mut RecordingScene::default(), FrameTime::from_nanos(0));
+        }
+
+        fn shown(&self) -> bool {
+            self.slot.borrow().is_shown()
+        }
+    }
+
+    impl View<()> for SkipHost {
+        type Element = SkipHost;
+        fn build(&self, ctx: &mut BuildCtx<'_>) -> SkipHost {
+            let pod = any(GatePod(Rc::new(GateCtl::default())));
+            self.slot.borrow_mut().rebuild(None, Some(&pod), ctx);
+            self.view()
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _el: &mut SkipHost,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+
+    impl Widget for SkipHost {
+        fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            self.slot.borrow_mut().layout(ctx);
+            bc.constrain(Size::new(100.0, 40.0))
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+            if self.paints.get() {
+                let mut slot = self.slot.borrow_mut();
+                self.before.set(Some(slot.is_shown()));
+                let size = ctx.size();
+                slot.paint(ctx, size);
+            }
+        }
+        fn semantics(&self, ctx: &mut SemanticsCtx) {
+            self.slot.borrow().semantics(ctx);
+        }
+    }
+
+    #[test]
+    fn a_slot_whose_owner_stops_painting_is_not_shown_after_the_next_paint() {
+        let host = SkipHost::new();
+        let mut root = RenderRoot::new();
+        host.frame(&mut root);
+        assert_eq!(host.before.get(), Some(false), "nothing registered it yet");
+        assert!(host.shown());
+
+        host.paints.set(false);
+        host.frame(&mut root);
+        assert!(!host.shown(), "the root's last paint did not register it");
+
+        host.paints.set(true);
+        host.frame(&mut root);
+        assert_eq!(
+            host.before.get(),
+            Some(false),
+            "mid-paint, before its own paint, the slot answers the last paint"
+        );
+        assert!(host.shown());
+    }
+
+    #[test]
+    fn another_roots_paint_never_shows_a_slot_its_own_root_left_out() {
+        let (a, b) = (SkipHost::new(), SkipHost::new());
+        let (mut root_a, mut root_b) = (RenderRoot::new(), RenderRoot::new());
+        a.frame(&mut root_a);
+        b.frame(&mut root_b);
+        assert!(a.shown() && b.shown(), "B's paint leaves A's float alone");
+
+        a.paints.set(false);
+        a.frame(&mut root_a);
+        b.frame(&mut root_b);
+        assert!(!a.shown(), "B painting does not make A's slot shown");
+        assert!(b.shown());
     }
 
     // -----------------------------------------------------------------------
