@@ -128,10 +128,10 @@
 //! *downward*: each [`PageEntry::reach`] is an `Rc<Cell<bool>>` its navigator
 //! sets to `own_reachability && page is input-routed`, installed as an ambient
 //! scope ([`with_page_reach`]) around that page's builder and subtree reconcile.
-//! A navigator built anywhere under it captures the cell
-//! ([`ambient_page_reach`]) as its own [`NavigatorWidget::host_reach`] and ANDs
-//! it into what it publishes — so the invariant composes to any depth with no
-//! tree walk, and holds even for a page frozen by
+//! A navigator built anywhere under it captures the scope
+//! ([`PageReach::capture`]) as its own [`NavigatorWidget::host_reach`] and ANDs
+//! the host cell into what it publishes — so the invariant composes to any
+//! depth with no tree walk, and holds even for a page frozen by
 //! [`cull_covered_builds`](NavigatorView::cull_covered_builds) (the cell is shared
 //! and live, not a per-wire snapshot).
 
@@ -151,9 +151,7 @@ use peniko::Color;
 
 use crate::repaint_boundary::{RetainedBoundary, within};
 
-use super::ambient::{
-    ambient_page_reach, ambient_swipe_claim, host_reachable, with_page_reach, with_swipe_claim,
-};
+use super::ambient::{ambient_swipe_claim, host_reachable, with_page_reach, with_swipe_claim};
 use super::edge_swipe::{EDGE_SWIPE_ZONE_DP, EdgeSwipe};
 use super::options::{NavOp, PageKey, PageSpec};
 use super::path::Location;
@@ -163,6 +161,7 @@ use super::transition::{
     make_driver, resolve_layers, resolve_spec_with, settle_driver,
 };
 
+pub use super::ambient::PageReach;
 pub use super::controller::NavigatorController;
 pub use super::options::{
     BackPolicy, NavigatorId, PageBuilder, PageVisibility, PopResult, PushOptions, ReplaceOptions,
@@ -236,6 +235,24 @@ pub(super) struct PageEntry<State: 'static> {
     /// [`cull_covered_builds`](NavigatorView::cull_covered_builds) still reports
     /// truthfully.
     pub(super) reach: Rc<Cell<bool>>,
+    /// Whether a transition that has not finished is revealing this page: set
+    /// on the page a pop leaves on top (a programmatic pop, a
+    /// [`NavOp::SetPages`] pop flight, or an interactive edge-swipe for its
+    /// whole drag and settle), and cleared by
+    /// [`finalize_transition`](NavigatorWidget::finalize_transition).
+    ///
+    /// Invariant: outside a live transition every page's flag is `false`.
+    /// Only a pop that starts a transition sets one, and every way a
+    /// transition ends goes through `finalize_transition`, which clears every
+    /// stacked page's, including when a newer op supersedes the transition
+    /// mid-flight (the superseding op's own leaving page is cleared as it is
+    /// stashed).
+    ///
+    /// Carried in the page's [`PageReach`] link beside
+    /// [`reach`](Self::reach), so a float gated on the page, or on a page of a
+    /// navigator nested in it, waits for the reveal to finish. Reach itself
+    /// does not wait: back arbitration and input routing follow the stack.
+    pub(super) revealing: Rc<Cell<bool>>,
     /// This page's retained-page boundary: every paint of [`pod`](Self::pod)
     /// goes through it. Its key is minted once when the page is constructed and
     /// is stable for the page's whole lifetime — including a pop/replace stash,
@@ -506,7 +523,7 @@ pub struct NavigatorWidget<State: 'static> {
     /// reconcile. Refreshed from the view each rebuild (live-configurable, like
     /// `pop_swipe_enabled`); default `false`.
     cull_covered_builds: bool,
-    /// The [`PageEntry::reach`] cell of the page **hosting this navigator**, or
+    /// The [`PageReach`] of the page **hosting this navigator**, or
     /// `None` for a navigator at the top level (a root navigator / a root
     /// [`overlay_host`], whose reach is unconditional).
     ///
@@ -515,7 +532,7 @@ pub struct NavigatorWidget<State: 'static> {
     /// currently reconciled under. Read through
     /// [`reachable`](Self::reachable) — the one input this navigator has into
     /// "can a back press legitimately reach me?".
-    host_reach: Option<Rc<Cell<bool>>>,
+    host_reach: Option<PageReach>,
     /// The shared route-state slot published to the [`NavigatorController`] —
     /// a clone of the controller's `Rc<RefCell<RouteStack>>`, refreshed
     /// by [`publish_route_stack`](Self::publish_route_stack) — called from
@@ -702,7 +719,26 @@ impl<State: 'static> NavigatorWidget<State> {
     /// Always `true` for a top-level navigator, which is why every
     /// single-navigator app is unaffected by the R23 back gate.
     fn reachable(&self) -> bool {
-        host_reachable(self.host_reach.as_ref())
+        host_reachable(self.host_reach.as_ref().map(PageReach::page_cell))
+    }
+
+    /// The ambient scope for one of this navigator's pages: the page's reach
+    /// cell and revealing flag linked to [`host_reach`](Self::host_reach), so
+    /// a [`PageReach`] captured on the page walks the whole host chain live.
+    fn page_scope(&self, cell: &Rc<Cell<bool>>, revealing: &Rc<Cell<bool>>) -> PageReach {
+        PageReach::revealed_by(
+            Rc::clone(cell),
+            Rc::clone(revealing),
+            self.host_reach.clone(),
+        )
+    }
+
+    /// Mark the page a pop leaves on top as being revealed until the
+    /// transition finalizes (see [`PageEntry::revealing`]).
+    pub(super) fn reveal_top(&self) {
+        if let Some(top) = self.pages.last() {
+            top.revealing.set(true);
+        }
     }
 
     /// Republish every page's [`PageEntry::reach`] cell: a page is reachable iff
@@ -854,7 +890,17 @@ impl<State: 'static> NavigatorWidget<State> {
     /// widget's state machine must not fire on a later `Up`); focus is a reflected
     /// pod flag, so clearing it is enough (no widget-internal blur to drive) — the
     /// same asymmetry the container reconcilers document.
+    ///
+    /// A covered page holding a floated surface's gesture
+    /// ([`covered_captor`](Self::covered_captor)) is unwound the same way: the
+    /// mutation would otherwise strand that press, since its follow-ups can be
+    /// swallowed by the transition it starts.
     pub(super) fn cancel_top(&mut self) {
+        if let Some(covered) = self.covered_captor() {
+            let pod = &mut self.pages[covered].pod;
+            crate::authoring::cancel_pod(pod);
+            pod.set_active(false);
+        }
         if let Some(top) = self.pages.last_mut() {
             if top.pod.is_active() {
                 crate::authoring::cancel_pod(&mut top.pod);
@@ -864,6 +910,19 @@ impl<State: 'static> NavigatorWidget<State> {
                 top.pod.set_focused(false);
             }
         }
+    }
+
+    /// The covered page whose pod holds the live pointer capture, if any.
+    ///
+    /// Rule R23 routes no pointer input to a covered page, so the only gesture
+    /// that can capture through one is a floated surface's: its owner sits on
+    /// that page, the root routes the press to it as a window-space
+    /// [`InputEvent::Overlay`] broadcast, and the broadcast reaches every page
+    /// (see [`Widget::event`]). The capture records the page pod's `active`
+    /// link like any other; this reads it back.
+    fn covered_captor(&self) -> Option<usize> {
+        let covered = 0..self.input_routed_pages().start;
+        covered.rev().find(|&i| self.pages[i].pod.is_active())
     }
 
     /// Whether the page currently on top holds the recorded focus path
@@ -935,8 +994,13 @@ impl<State: 'static> NavigatorWidget<State> {
         // interactive pop pushes the page back onto the stack, and the finalize
         // that does so is followed by an explicit `publish_state` that restores
         // this.
+        //
+        // A leaving page is not being revealed either, whatever an earlier pop
+        // said: `finalize_transition` above only cleared the pages still
+        // stacked.
         if let Some(leaving) = stashed.as_ref() {
             leaving.reach.set(false);
+            leaving.revealing.set(false);
         }
         // The stack is already at its destination here (the op mutated it before
         // staging the animation), so the *pre-op* depth is derived from the op
@@ -983,6 +1047,12 @@ impl<State: 'static> NavigatorWidget<State> {
             pending_spec: Some(spec),
             pending_interactive_reduce: false,
         });
+        // A pop reveals the page it leaves on top, which was covered until this
+        // op. A push or replace reveals nothing: its new top animates in, and
+        // its leaving page is being covered or removed.
+        if is_pop {
+            self.reveal_top();
+        }
         // Publication point: a programmatic transition starts at progress 0, not
         // interactive, with a fresh generation. This runs in a `BuildCtx` pass,
         // so a build-time observer sees `active` flip on this very frame.
@@ -1037,6 +1107,15 @@ impl<State: 'static> NavigatorWidget<State> {
                     held.reach.set(false);
                     crate::authoring::teardown_child(&held.view, &mut held.pod, ctx);
                 }
+            }
+            // The reveal is over, completed or cancelled. Every page, the
+            // restored one included, so none is left flagged outside a live
+            // transition (see `PageEntry::revealing`). A float gated on the
+            // revealed page shows at the paint of this same frame: the settle
+            // finalize in `rebuild` flags `PAINT`, as does every op that
+            // supersedes a transition.
+            for page in &self.pages {
+                page.revealing.set(false);
             }
             // Publication point: the transition is over. Publish an at-rest
             // snapshot for the (possibly just-restored) stack, keeping the
@@ -1132,9 +1211,12 @@ impl<State: 'static> NavigatorWidget<State> {
     /// in tests ([`Widget::event`] supplies the real paint-derived clock).
     ///
     /// Ordering: an active interactive swipe is driven first (it bypasses the
-    /// mid-transition input block); otherwise a running transition suppresses all
-    /// page routing; otherwise pointer events run the edge-swipe arm/steal
-    /// machinery before falling through to normal top-page routing.
+    /// mid-transition input block); then a pointer gesture a floated surface
+    /// took on a covered page goes to that page alone
+    /// ([`covered_captor`](Self::covered_captor)); otherwise a running
+    /// transition suppresses all page routing; otherwise pointer events run
+    /// the edge-swipe arm/steal machinery before falling through to normal
+    /// top-page routing.
     ///
     /// # Barrier taps
     ///
@@ -1154,6 +1236,17 @@ impl<State: 'static> NavigatorWidget<State> {
         // An in-progress interactive swipe owns the pointer stream.
         if self.edge.active {
             return self.drive_edge_swipe(ctx, event, t_ms);
+        }
+        // A gesture a floated surface took on a covered page: the press reached
+        // its owner by broadcast, so its follow-ups go down the capture path to
+        // that page alone, and the release clears the page's link. Nothing else
+        // on the page sees them (its main tree holds no capture), and neither
+        // does the top page. Ahead of the transition block, which a press that
+        // never reached a page as hit-tested input does not answer to.
+        if matches!(event, InputEvent::Pointer(_))
+            && let Some(covered) = self.covered_captor()
+        {
+            return crate::authoring::route_event_single(&mut self.pages[covered].pod, ctx, event);
         }
         // Input-blocking contract: while a non-interactive transition is
         // in flight, suppress ALL routing to pages.
@@ -1495,7 +1588,8 @@ impl<State: 'static> NavigatorWidget<State> {
                     // Live from before the builder runs, so a nested navigator
                     // built in there reads a correct value on its first `build`.
                     let reach = Rc::new(Cell::new(index == new_top && own_reach));
-                    let (view, pod) = with_page_reach(&reach, || {
+                    let revealing = Rc::new(Cell::new(false));
+                    let (view, pod) = with_page_reach(self.page_scope(&reach, &revealing), || {
                         let view = (spec.builder)();
                         let pod = crate::authoring::build_child(&view, ctx);
                         (view, pod)
@@ -1515,6 +1609,7 @@ impl<State: 'static> NavigatorWidget<State> {
                         route: spec.route,
                         pop_swipe: None,
                         reach,
+                        revealing,
                         boundary: RetainedBoundary::new(),
                         barrier: None,
                         barrier_dismissible: false,
@@ -1639,7 +1734,8 @@ impl<State: 'static> NavigatorWidget<State> {
                     // builder runs, so a nested navigator built in there reads a
                     // correct value on its very first `build`.
                     let reach = Rc::new(Cell::new(self.reachable()));
-                    let (view, pod) = with_page_reach(&reach, || {
+                    let revealing = Rc::new(Cell::new(false));
+                    let (view, pod) = with_page_reach(self.page_scope(&reach, &revealing), || {
                         let view = builder();
                         let pod = crate::authoring::build_child(&view, ctx);
                         (view, pod)
@@ -1662,6 +1758,7 @@ impl<State: 'static> NavigatorWidget<State> {
                         route,
                         pop_swipe,
                         reach,
+                        revealing,
                         boundary: RetainedBoundary::new(),
                         barrier,
                         barrier_dismissible,
@@ -1706,7 +1803,8 @@ impl<State: 'static> NavigatorWidget<State> {
                     self.edge.inner_claimed = false;
                     // As the push arm: the replacement page is the new top.
                     let reach = Rc::new(Cell::new(self.reachable()));
-                    let (view, pod) = with_page_reach(&reach, || {
+                    let revealing = Rc::new(Cell::new(false));
+                    let (view, pod) = with_page_reach(self.page_scope(&reach, &revealing), || {
                         let view = builder();
                         let pod = crate::authoring::build_child(&view, ctx);
                         (view, pod)
@@ -1736,6 +1834,7 @@ impl<State: 'static> NavigatorWidget<State> {
                             // page pushed with no override.
                             pop_swipe: None,
                             reach: Rc::clone(&reach),
+                            revealing: Rc::clone(&revealing),
                             boundary: RetainedBoundary::new(),
                             // A replace carries no barrier either: a barrier is
                             // a pushed modal's, and replace has no options for it.
@@ -1770,6 +1869,7 @@ impl<State: 'static> NavigatorWidget<State> {
                             route,
                             pop_swipe: None,
                             reach,
+                            revealing,
                             boundary: RetainedBoundary::new(),
                             barrier: None,
                             barrier_dismissible: false,
@@ -2317,18 +2417,25 @@ impl<State: 'static> View<State> for NavigatorView<State> {
         // navigator as mounted when that happens — the widget itself does not
         // exist until the end of this function.
         self.controller.mount();
-        // Capture the hosting page's reach cell BEFORE installing our own root
-        // page's — `ambient_page_reach` here names the page *this navigator*
+        // Capture the hosting page's reach BEFORE installing our own root
+        // page's — `PageReach::capture` here names the page *this navigator*
         // lives on (`None` at the top level), which is what gates whether this
         // navigator may claim a back press at all (R23).
-        let host_reach = ambient_page_reach();
+        let host_reach = PageReach::capture();
+        let host_cell = host_reach.as_ref().map(|r| Rc::clone(r.page_cell()));
         // Bind it on the controller too: that is where the R23 gate is applied,
         // live, by `NavigatorController::back_interest`.
-        self.controller.bind_host_reach(host_reach.clone());
+        self.controller.bind_host_reach(host_cell.clone());
         // The root page is the only page, hence the routed one: its reach is
         // this navigator's own.
-        let root_reach = Rc::new(Cell::new(host_reachable(host_reach.as_ref())));
-        let (view, pod) = with_page_reach(&root_reach, || {
+        let root_reach = Rc::new(Cell::new(host_reachable(host_cell.as_ref())));
+        let root_revealing = Rc::new(Cell::new(false));
+        let root_scope = PageReach::revealed_by(
+            Rc::clone(&root_reach),
+            Rc::clone(&root_revealing),
+            host_reach.clone(),
+        );
+        let (view, pod) = with_page_reach(root_scope, || {
             let view = (self.initial)();
             let pod = crate::authoring::build_child(&view, ctx);
             (view, pod)
@@ -2353,6 +2460,7 @@ impl<State: 'static> View<State> for NavigatorView<State> {
                 // navigator's own resolved default.
                 pop_swipe: None,
                 reach: root_reach,
+                revealing: root_revealing,
                 boundary: RetainedBoundary::new(),
                 // The root page is never a modal: no barrier.
                 barrier: None,
@@ -2461,17 +2569,22 @@ impl<State: 'static> View<State> for NavigatorView<State> {
         element.route_change = self.route_change.clone();
         // Same for the covered-build cull switch (default `false`).
         element.cull_covered_builds = self.cull_covered_builds;
-        // Re-capture the hosting page's reach cell: this rebuild runs inside
+        // Re-capture the hosting page's reach: this rebuild runs inside
         // whichever page's `with_page_reach` scope currently owns this
         // navigator, which is authoritative even if the subtree moved between
         // pages (or between a page and the top level) since `build`. Before the
         // ops drain, because `apply_ops` stamps `self.reachable()` onto any page
         // it builds.
-        element.host_reach = ambient_page_reach();
+        element.host_reach = PageReach::capture();
         // Re-bind on the controller as well (`self.controller` is the CURRENT
         // one, so this is correct across a controller swap too) — the live R23
         // gate reads it there.
-        self.controller.bind_host_reach(element.host_reach.clone());
+        self.controller.bind_host_reach(
+            element
+                .host_reach
+                .as_ref()
+                .map(|r| Rc::clone(r.page_cell())),
+        );
         // Republish page reach IMMEDIATELY, not just from the end-of-rebuild
         // `publish_state`: this navigator's own reachability may have changed
         // this frame (an ancestor covered the page hosting it), and the pages'
@@ -2530,8 +2643,9 @@ impl<State: 'static> View<State> for NavigatorView<State> {
             // builder is where `frust::navigator` auto-wires, and the nested
             // `NavigatorView::rebuild` runs inside `rebuild_child`) reads it and
             // gates its own back interest on it — R23, structurally.
-            let reach = Rc::clone(&element.pages[index].reach);
-            flags |= with_page_reach(&reach, || {
+            let page = &element.pages[index];
+            let scope = element.page_scope(&page.reach, &page.revealing);
+            flags |= with_page_reach(scope, || {
                 let entry = &mut element.pages[index];
                 let next_view = (entry.builder)();
                 let child_flags =

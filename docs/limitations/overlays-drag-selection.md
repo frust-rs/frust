@@ -105,10 +105,13 @@ seam declines six things, each named in its own source:
    the portal-side statement of the same framework gap
    `shadcn-anchored-exit-needs-kept-mounted` records from the catalog side.
 
-Two smaller consequences of the same per-pass registry: **no nesting** (a registration made from
-inside a floated pod's own paint is dropped, so a menu opening a submenu registers both surfaces
-from the one owner) and **no hover inside a pod** (the root marks a hover pass on a hit-tested
-event only, and an overlay event is a broadcast).
+Three smaller consequences of the same per-pass registry and the page-reach gate: **no nesting**
+(a registration made from inside a floated pod's own paint is dropped, so a menu opening a submenu
+registers both surfaces from the one owner); **no hover inside a pod** (the root marks a hover
+pass on a hit-tested event only, and an overlay event is a broadcast); and **a float is hidden
+only by a route pushed above its own page chain** — a float whose owner is not under the navigator
+that pushed the modal (a sibling navigator) is not hidden, and stays painted and tappable
+(`a_float_beside_the_navigator_that_pushed_stays_known_limit`).
 
 **Applies to**: every caller of `frust::overlay_portal` or `frust::authoring::OverlaySlot` — today
 the baseline `TextInput`'s selection toolbar, the `frust_widgets::drag::draggable()` ghost,

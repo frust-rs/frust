@@ -1073,7 +1073,9 @@ impl<'a> PaintCtx<'a> {
 
     /// [`PaintCtx::bind_focus_handle`] for a widget that is no traversal stop, such as a modal or
     /// popover host: its pod becomes a stop a request can grant and Tab never lands on, so keys
-    /// route to it with no press. Prefer [`AppearFocus`](crate::focus_handle::AppearFocus).
+    /// route to it with no press. A request on a host-bound handle yields to a field inside the
+    /// host: it does nothing while a live session already runs through this stop. Prefer
+    /// [`AppearFocus`](crate::focus_handle::AppearFocus).
     pub fn bind_focus_host(&mut self, handle: &crate::focus_handle::FocusHandle) {
         self.note_publication();
         crate::focus_handle::bind_as(handle, true);
@@ -1279,6 +1281,13 @@ impl<'a> PaintCtx<'a> {
     /// hero) this (sub)paint made; a body that published must not be replayed.
     pub fn paint_publications(&self) -> u32 {
         self.paint_publications
+    }
+
+    /// Count a paint-time publication without registering anything, for a widget
+    /// whose paint reads live state a retained replay would freeze (a withheld
+    /// overlay that may show again). A body that calls it is never replayed.
+    pub fn note_live_paint(&mut self) {
+        self.note_publication();
     }
 
     /// Count one paint-time side-channel publication.

@@ -98,6 +98,36 @@
 //! non-modal pod's focusable content is reached right after its owner's stops.
 //! A modal pod is the exception: the root walks it alone.
 //!
+//! # What a slot owner controls
+//!
+//! Besides the pod's content and placement, the owner decides whether the
+//! float is *shown*, without tearing the pod down:
+//!
+//! * [`OverlaySlot::set_visible`] withdraws the float for as long as it is
+//!   `false`. Nothing is registered, so the surface is neither painted nor
+//!   hit-tested and a press at its rect reaches the main tree underneath. The
+//!   pod stays mounted, so its widget state survives and the surface reappears
+//!   on the next paint exactly as it was.
+//! * [`OverlaySlot::set_page_reach`] gates the float on a
+//!   [`PageReach`](crate::PageReach) the owner captured while building: while
+//!   that page is covered the slot withholds itself the same way. When the
+//!   covering route is popped, the float returns once the route's exit
+//!   transition has finished, not when the pop starts. The default (no reach)
+//!   never gates.
+//! * [`OverlaySlot::is_shown`] reports whether the last paint registered the
+//!   float (open **and** visible **and** reachable, with no transition still
+//!   revealing its page); it is `false` before the first paint.
+//!
+//! [`overlay_portal`] drives these for its owner: it gates on the page it was
+//! built on by default (hiding while that page is covered, see
+//! `keep_when_covered`) and takes a paint-time `visible_when` predicate.
+//!
+//! A slot that stops being shown while its pod holds focus withdraws the pod's
+//! focus link at that paint, by the operation behind
+//! [`OverlaySlot::withdraw_pod_focus`], so the keyboard is not left routed into
+//! an unpainted pod. A slot that is not shown also contributes no Tab stops
+//! ([`OverlaySlot::visit_focus_pod`]).
+//!
 //! # Not in v1
 //!
 //! * **The pod contributes no semantics.** A pod's nodes would attach under the
@@ -128,6 +158,7 @@ use frust_core::{
 };
 use kurbo::{Point, Rect, Size, Vec2};
 
+use crate::PageReach;
 use crate::authoring::{ErasedCallback, erase_callback, releases_capture, route_event_single};
 
 // ---------------------------------------------------------------------------
@@ -500,6 +531,17 @@ pub struct OverlaySlot<PodState: 'static> {
     /// A declined Escape reached the surface and the pod did not consume it; drained by
     /// [`take_escape`](Self::take_escape).
     escape_pending: bool,
+    /// Whether the owner wants the float shown at all. See
+    /// [`set_visible`](Self::set_visible).
+    visible: bool,
+    /// The page the float is gated on, if any. See
+    /// [`set_page_reach`](Self::set_page_reach).
+    reach: Option<PageReach>,
+    /// Whether the last paint registered the surface with the root.
+    registered: bool,
+    /// Whether the last paint withheld an open surface (hidden or covered), so
+    /// the focus walk skips its pod until a paint registers it again.
+    withheld: bool,
     _state: PhantomData<fn(&mut PodState)>,
 }
 
@@ -532,6 +574,10 @@ impl<PodState: 'static> OverlaySlot<PodState> {
             captured: false,
             outside_down_pending: false,
             escape_pending: false,
+            visible: true,
+            reach: None,
+            registered: false,
+            withheld: false,
             _state: PhantomData,
         }
     }
@@ -544,6 +590,38 @@ impl<PodState: 'static> OverlaySlot<PodState> {
     /// Whether a pod is currently mounted.
     pub fn is_open(&self) -> bool {
         self.pod.is_some()
+    }
+
+    /// Whether the last paint registered the surface: open, visible and (when a
+    /// reach is set) on a reachable page that no unfinished transition is
+    /// still revealing.
+    ///
+    /// `false` before the first paint, because nothing has been registered yet.
+    pub fn is_shown(&self) -> bool {
+        self.pod.is_some() && self.registered
+    }
+
+    /// Whether the owner wants the surface shown (default `true`). Not the same
+    /// as [`is_shown`](Self::is_shown): a visible slot on a covered page, or
+    /// one that has not painted yet, is not shown.
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    /// Show or withdraw the float without dropping the pod. Takes effect at the
+    /// next paint; see the module docs' *What a slot owner controls*.
+    pub fn set_visible(&mut self, visible: bool) {
+        self.visible = visible;
+    }
+
+    /// Gate the float on a page's reach (`None`, the default, never gates):
+    /// while the page is covered the slot is withheld exactly as if it were not
+    /// visible. When the covering route is popped, the slot stays withheld
+    /// until the route's exit transition has finished, so the surface never
+    /// shows over a route still animating away. Capture the reach with
+    /// [`PageReach::capture`] during build.
+    pub fn set_page_reach(&mut self, reach: Option<PageReach>) {
+        self.reach = reach;
     }
 
     /// Where the last paint placed the surface, in window space.
@@ -575,7 +653,8 @@ impl<PodState: 'static> OverlaySlot<PodState> {
     /// pod's stops follow its owner's. The root's walk decides what the pod
     /// contributes; a closed slot visits nothing.
     pub fn visit_focus_pod(&self, visitor: &mut dyn FnMut(&ChildPod)) {
-        if let Some(pod) = &self.pod
+        if !self.withheld
+            && let Some(pod) = &self.pod
             && let Ok(pod) = pod.try_borrow()
         {
             visitor(&pod);
@@ -789,11 +868,40 @@ impl<PodState: 'static> OverlaySlot<PodState> {
     /// its owner keeps painting — an owner that is culled, unmounted or simply
     /// stops registering disappears from the routing table after the next paint
     /// with nothing to unregister.
+    ///
+    /// An open slot counts a paint-time publication on every paint, including
+    /// one that withholds the surface ([`PaintCtx::note_live_paint`]), so an
+    /// enclosing retained boundary never replays past its show/hide decision.
     pub fn paint(&mut self, ctx: &mut PaintCtx, owner_size: Size) {
         let Some(pod) = &self.pod else {
+            self.registered = false;
+            self.withheld = false;
             return;
         };
         self.owner_origin = ctx.origin();
+        // A gated surface waits for its page to be reachable AND for any
+        // transition revealing the page to finish, so it never shows over a
+        // route still animating away.
+        let reachable = self
+            .reach
+            .as_ref()
+            .is_none_or(|reach| reach.is_reachable() && reach.is_settled());
+        if !self.visible || !reachable {
+            // Withheld: nothing registered, so the root neither paints nor
+            // hit-tests the surface. Focus must not stay routed into it.
+            self.registered = false;
+            self.withheld = true;
+            self.window_rect = Rect::ZERO;
+            pod.borrow_mut().set_focused(false);
+            // The decision above reads live state no pod dirtying tracks (the
+            // visible flag, the page's reach and reveal), so an open slot
+            // publishes on every paint, shown or not: an enclosing retained
+            // boundary must keep running this paint, never replay past it.
+            ctx.note_live_paint();
+            return;
+        }
+        self.withheld = false;
+        self.registered = true;
         let area = Rect::from_origin_size(Point::ZERO, self.window);
         let content = pod.borrow().size();
         self.window_rect = match self.anchor {
@@ -1075,6 +1183,25 @@ impl<PodState: 'static> OverlaySlot<PodState> {
 /// `Some`, which is also how an exit animation is expressed — keep handing the
 /// same view in while the surface ramps out, and hand `None` once it has.
 ///
+/// # Taps and the Interactive rect
+///
+/// With the default [`OverlayInput::Interactive`], the surface's rect takes
+/// **every** tap that lands on it, whether or not the content handles it: a
+/// press on an inert corner of the surface is still consumed and never reaches
+/// the widget underneath. To let taps through, use
+/// [`visible_when`](OverlayPortalView::visible_when) to withhold the surface,
+/// [`OverlayInput::Transparent`], or a smaller surface.
+///
+/// # Visibility
+///
+/// A portal built on a page hides while that page is covered by another route
+/// and returns when the covering route's exit transition has finished, not
+/// when the pop starts; a portal built outside any page is never gated. [`keep_when_covered`](OverlayPortalView::keep_when_covered)
+/// opts out: the surface then stays drawn and interactive above a transparent
+/// route, but not above an opaque one, under which its page is not painted at
+/// rest. [`visible_when`](OverlayPortalView::visible_when) hides the surface
+/// from paint with no rebuild.
+///
 /// ```
 /// use frust_widgets::{OverlayPlacement, OverlaySide, overlay_portal, text};
 ///
@@ -1101,11 +1228,16 @@ pub fn overlay_portal<State: 'static, V: View<State>>(child: V) -> OverlayPortal
         on_outside_tap: None,
         on_escape: None,
         preserve_focus: false,
+        visible_when: None,
+        keep_when_covered: false,
     }
 }
 
 /// The light-dismiss callback a portal holds before it is erased.
 type OnOutsideTap<State> = Rc<dyn Fn(&mut State)>;
+
+/// The paint-time visibility predicate of a portal.
+type VisiblePredicate = Rc<dyn Fn() -> bool>;
 
 /// A declarative overlay portal. See [`overlay_portal`].
 pub struct OverlayPortalView<State: 'static> {
@@ -1119,6 +1251,8 @@ pub struct OverlayPortalView<State: 'static> {
     on_outside_tap: Option<OnOutsideTap<State>>,
     on_escape: Option<OnOutsideTap<State>>,
     preserve_focus: bool,
+    visible_when: Option<VisiblePredicate>,
+    keep_when_covered: bool,
 }
 
 impl<State: 'static> OverlayPortalView<State> {
@@ -1155,6 +1289,11 @@ impl<State: 'static> OverlayPortalView<State> {
     /// Whether the surface takes pointer input (default
     /// [`OverlayInput::Interactive`]; explanatory chrome the pointer passes
     /// through is [`OverlayInput::Transparent`]).
+    ///
+    /// An `Interactive` rect takes every tap that lands on it, whether or not
+    /// the content handles it, so an inert corner of the surface still blocks
+    /// what is underneath. Use [`visible_when`](Self::visible_when),
+    /// [`OverlayInput::Transparent`], or a smaller surface to let taps through.
     pub fn input(mut self, input: OverlayInput) -> Self {
         self.input = input;
         self
@@ -1213,6 +1352,50 @@ impl<State: 'static> OverlayPortalView<State> {
         self.preserve_focus = preserve;
         self
     }
+
+    /// Show the floated surface only while `predicate` returns `true`,
+    /// without rebuilding anything.
+    ///
+    /// The widget evaluates the predicate at the start of every paint. While it
+    /// is `false` the surface is withheld: not painted, not hit-tested (a press
+    /// at its rect reaches whatever is underneath), and it contributes no Tab
+    /// stops. The pod stays mounted, so its state survives and the surface
+    /// reappears on the next paint exactly as it was.
+    ///
+    /// Paint has no access to application state, so the predicate reads
+    /// something the caller captured: a shared `Rc<Cell<bool>>`, a controller,
+    /// a signal handle. **Nothing here schedules a repaint.** Whoever flips the
+    /// value must cause one: call [`frust_core::request_repaint`] (the `frust`
+    /// facade re-exports it as `frust::request_repaint`) from the event
+    /// handler that changes it, or change it in build, where the rebuild itself
+    /// repaints.
+    ///
+    /// Composes with the default page gate: the surface is shown only while
+    /// the predicate holds **and** the owning page is reachable (see
+    /// [`keep_when_covered`](Self::keep_when_covered)).
+    pub fn visible_when(mut self, predicate: impl Fn() -> bool + 'static) -> Self {
+        self.visible_when = Some(Rc::new(predicate));
+        self
+    }
+
+    /// Whether the surface stays shown while the page that owns the portal is
+    /// covered by another route (default `false`).
+    ///
+    /// By default a portal built on a page hides its surface while that page
+    /// is covered, i.e. unreachable by input (a route above it, even a
+    /// transparent one, covers it), and shows it again once the covering
+    /// route's exit transition has finished. A portal built at the top level,
+    /// outside any page, is never gated. Pass `true` to opt out: the surface
+    /// stays registered while its page is covered, so above a **transparent**
+    /// route it stays drawn and
+    /// interactive, and a gesture that begins on it is delivered to it to its
+    /// end. A page fully covered by an **opaque** route is not painted at
+    /// rest, so nothing on it, this surface included, is drawn until the page
+    /// is revealed again; it can show during the push and pop transitions.
+    pub fn keep_when_covered(mut self, keep: bool) -> Self {
+        self.keep_when_covered = keep;
+        self
+    }
 }
 
 /// The retained widget for an [`OverlayPortalView`].
@@ -1222,6 +1405,10 @@ pub struct OverlayPortalWidget<State: 'static> {
     on_outside_tap: Option<ErasedCallback>,
     on_escape: Option<ErasedCallback>,
     preserve_focus: bool,
+    visible_when: Option<VisiblePredicate>,
+    /// The page reach last captured during build, kept across a rebuild that
+    /// captures nothing.
+    reach: Option<PageReach>,
 }
 
 impl<State: 'static> OverlayPortalView<State> {
@@ -1242,6 +1429,12 @@ impl<State: 'static> View<State> for OverlayPortalView<State> {
     fn build(&self, ctx: &mut BuildCtx<'_>) -> OverlayPortalWidget<State> {
         let mut slot = OverlaySlot::new();
         self.configure(&mut slot);
+        let reach = if self.keep_when_covered {
+            None
+        } else {
+            PageReach::capture()
+        };
+        slot.set_page_reach(reach.clone());
         slot.rebuild(None, self.overlay.as_ref(), ctx);
         OverlayPortalWidget {
             child: crate::authoring::build_child(&self.child, ctx),
@@ -1249,6 +1442,8 @@ impl<State: 'static> View<State> for OverlayPortalView<State> {
             on_outside_tap: self.on_outside_tap.as_ref().map(erase_callback),
             on_escape: self.on_escape.as_ref().map(erase_callback),
             preserve_focus: self.preserve_focus,
+            visible_when: self.visible_when.clone(),
+            reach,
         }
     }
 
@@ -1271,6 +1466,14 @@ impl<State: 'static> View<State> for OverlayPortalView<State> {
         }
         self.configure(&mut element.slot);
         element.preserve_focus = self.preserve_focus;
+        element.visible_when = self.visible_when.clone();
+        if self.keep_when_covered {
+            element.reach = None;
+        } else if let Some(reach) = PageReach::capture() {
+            element.reach = Some(reach);
+        }
+        // A rebuild that captures nothing keeps the handle stored at build.
+        element.slot.set_page_reach(element.reach.clone());
         // Closures are not comparable, so the adapter is reinstalled
         // unconditionally — it is cheap.
         element.on_outside_tap = self.on_outside_tap.as_ref().map(erase_callback);
@@ -1300,6 +1503,10 @@ impl<State: 'static> Widget for OverlayPortalWidget<State> {
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         self.child.paint_child(ctx, scene);
+        // No predicate means visible, so a portal that drops its predicate in
+        // a rebuild does not stay hidden on the predicate's last answer.
+        let visible = self.visible_when.as_ref().is_none_or(|visible| visible());
+        self.slot.set_visible(visible);
         // Registered, never painted here: the root paints it after the whole
         // main tree, which is what puts it above a later sibling.
         let size = ctx.size();
@@ -2627,6 +2834,247 @@ mod tests {
         assert_ne!(slot.key(), other.key());
     }
 
+    // -----------------------------------------------------------------------
+    // Visibility and the page-reach gate
+    // -----------------------------------------------------------------------
+
+    /// What a test flips between frames, and what the owner reports back.
+    #[derive(Default)]
+    struct GateCtl {
+        visible: std::cell::Cell<bool>,
+        reach: RefCell<Option<Rc<std::cell::Cell<bool>>>>,
+        builds: std::cell::Cell<u32>,
+        shown: std::cell::Cell<bool>,
+        pod_focus: std::cell::Cell<bool>,
+        log: Log,
+    }
+
+    struct GateHost(Rc<GateCtl>);
+
+    struct GateHostWidget {
+        slot: OverlaySlot<()>,
+        view: Option<AnyView<()>>,
+        ctl: Rc<GateCtl>,
+    }
+
+    struct GatePod(Rc<GateCtl>);
+
+    struct GatePodWidget {
+        presses: u32,
+        log: Log,
+    }
+
+    impl View<()> for GatePod {
+        type Element = GatePodWidget;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> GatePodWidget {
+            self.0.builds.set(self.0.builds.get() + 1);
+            GatePodWidget {
+                presses: 0,
+                log: Rc::clone(&self.0.log),
+            }
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _element: &mut GatePodWidget,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+
+    impl Widget for GatePodWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(Size::new(80.0, 30.0))
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            if let InputEvent::Pointer(p) = event
+                && p.phase == PointerPhase::Down
+            {
+                self.presses += 1;
+                self.log
+                    .borrow_mut()
+                    .push(format!("pod:press#{}", self.presses));
+                ctx.request_focus();
+            }
+            EventResult::Handled
+        }
+    }
+
+    impl View<()> for GateHost {
+        type Element = GateHostWidget;
+        fn build(&self, ctx: &mut BuildCtx<'_>) -> GateHostWidget {
+            let mut slot = OverlaySlot::new();
+            slot.set_placement(corner());
+            let view = any(GatePod(Rc::clone(&self.0)));
+            slot.rebuild(None, Some(&view), ctx);
+            GateHostWidget {
+                slot,
+                view: Some(view),
+                ctl: Rc::clone(&self.0),
+            }
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            element: &mut GateHostWidget,
+            ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            let view = any(GatePod(Rc::clone(&self.0)));
+            let flags = element
+                .slot
+                .rebuild(element.view.as_ref(), Some(&view), ctx);
+            element.view = Some(view);
+            flags
+        }
+    }
+
+    impl Widget for GateHostWidget {
+        fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            self.slot.layout(ctx);
+            bc.constrain(Size::new(100.0, 40.0))
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+            self.slot.set_visible(self.ctl.visible.get());
+            let reach = self
+                .ctl
+                .reach
+                .borrow()
+                .as_ref()
+                .map(|cell| PageReach::new(Rc::clone(cell), None));
+            self.slot.set_page_reach(reach);
+            let size = ctx.size();
+            self.slot.paint(ctx, size);
+            self.ctl.shown.set(self.slot.is_shown());
+            self.ctl.pod_focus.set(self.slot.pod_has_focus());
+        }
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            let mut pod_state = ();
+            if let Some(result) = self.slot.event(ctx, event, &mut pod_state) {
+                return result;
+            }
+            if let InputEvent::Pointer(p) = event
+                && p.phase == PointerPhase::Down
+            {
+                self.ctl.log.borrow_mut().push("host:Down".to_string());
+            }
+            EventResult::Handled
+        }
+    }
+
+    fn gate_harness() -> (RenderRoot<(), GateHost>, Rc<GateCtl>) {
+        let ctl = Rc::new(GateCtl::default());
+        ctl.visible.set(true);
+        let root: RenderRoot<(), GateHost> = RenderRoot::new();
+        (root, ctl)
+    }
+
+    fn gate_frame(root: &mut RenderRoot<(), GateHost>, ctl: &Rc<GateCtl>) {
+        let ctl = Rc::clone(ctl);
+        let mut build = move |_: &mut ()| GateHost(Rc::clone(&ctl));
+        let mut state = ();
+        root.rebuild(&mut build, &mut state);
+        root.layout(WINDOW);
+        root.paint(&mut RecordingScene::default(), FrameTime::from_nanos(0));
+    }
+
+    fn gate_down(root: &mut RenderRoot<(), GateHost>) {
+        let mut state = ();
+        root.event(
+            &mut state,
+            &InputEvent::Pointer(PointerEvent {
+                phase: PointerPhase::Down,
+                position: Point::new(40.0, 50.0),
+                button: PointerButton::Primary,
+            }),
+        );
+    }
+
+    fn take_log(ctl: &GateCtl) -> Vec<String> {
+        std::mem::take(&mut *ctl.log.borrow_mut())
+    }
+
+    #[test]
+    fn a_slot_never_given_the_new_setters_is_visible_and_ungated() {
+        let slot: OverlaySlot<()> = OverlaySlot::new();
+        assert!(slot.is_visible());
+        assert!(!slot.is_shown(), "nothing has painted yet");
+        let (mut root, ctl) = gate_harness();
+        gate_frame(&mut root, &ctl);
+        assert!(ctl.shown.get());
+    }
+
+    #[test]
+    fn a_hidden_slot_registers_nothing_and_the_main_tree_gets_the_tap() {
+        let (mut root, ctl) = gate_harness();
+        ctl.visible.set(false);
+        gate_frame(&mut root, &ctl);
+        assert!(!ctl.shown.get());
+        gate_down(&mut root);
+        assert_eq!(take_log(&ctl), vec!["host:Down".to_string()]);
+    }
+
+    #[test]
+    fn a_hidden_slot_reappears_with_the_same_pod_state() {
+        let (mut root, ctl) = gate_harness();
+        gate_frame(&mut root, &ctl);
+        gate_down(&mut root);
+        assert_eq!(take_log(&ctl), vec!["pod:press#1".to_string()]);
+
+        ctl.visible.set(false);
+        gate_frame(&mut root, &ctl);
+        assert!(!ctl.shown.get());
+        gate_down(&mut root);
+        assert_eq!(take_log(&ctl), vec!["host:Down".to_string()]);
+
+        ctl.visible.set(true);
+        gate_frame(&mut root, &ctl);
+        assert!(ctl.shown.get());
+        gate_down(&mut root);
+        assert_eq!(
+            take_log(&ctl),
+            vec!["pod:press#2".to_string()],
+            "the pod kept its own counter, so it was never rebuilt"
+        );
+        assert_eq!(ctl.builds.get(), 1);
+    }
+
+    #[test]
+    fn a_slot_under_a_covered_page_is_withheld_until_the_page_is_reachable() {
+        let (mut root, ctl) = gate_harness();
+        let page = Rc::new(std::cell::Cell::new(true));
+        *ctl.reach.borrow_mut() = Some(Rc::clone(&page));
+        gate_frame(&mut root, &ctl);
+        assert!(ctl.shown.get());
+
+        page.set(false);
+        gate_frame(&mut root, &ctl);
+        assert!(!ctl.shown.get());
+        gate_down(&mut root);
+        assert_eq!(take_log(&ctl), vec!["host:Down".to_string()]);
+
+        page.set(true);
+        gate_frame(&mut root, &ctl);
+        assert!(ctl.shown.get());
+        gate_down(&mut root);
+        assert_eq!(take_log(&ctl), vec!["pod:press#1".to_string()]);
+        assert_eq!(ctl.builds.get(), 1);
+    }
+
+    #[test]
+    fn focus_inside_the_pod_is_released_when_the_slot_hides() {
+        let (mut root, ctl) = gate_harness();
+        gate_frame(&mut root, &ctl);
+        gate_down(&mut root);
+        gate_frame(&mut root, &ctl);
+        assert!(ctl.pod_focus.get(), "the pod took focus");
+
+        ctl.visible.set(false);
+        gate_frame(&mut root, &ctl);
+        assert!(!ctl.pod_focus.get(), "hiding releases the pod's focus link");
+    }
+
     #[test]
     fn a_shortcut_quoting_the_slots_key_reaches_the_pod_as_a_plain_shortcut() {
         let mut slot: OverlaySlot<Vec<u32>> = OverlaySlot::new();
@@ -2651,6 +3099,376 @@ mod tests {
             Some(EventResult::Ignored)
         );
         assert_eq!(log, vec![7], "the pod heard it");
+    }
+
+    #[test]
+    fn a_withheld_open_slot_publishes_and_a_closed_slot_does_not() {
+        let mut slot: OverlaySlot<Vec<u32>> = OverlaySlot::new();
+        let size = Size::new(100.0, 100.0);
+
+        let mut ctx = PaintCtx::new(Point::ZERO, size);
+        slot.paint(&mut ctx, size);
+        assert_eq!(
+            ctx.paint_publications(),
+            0,
+            "a closed slot publishes nothing"
+        );
+
+        let mut counter = 0u64;
+        let view = any(crate::test_support::probe(7));
+        slot.rebuild(None, Some(&view), &mut BuildCtx::new(&mut counter));
+        slot.set_visible(false);
+        let mut ctx = PaintCtx::new(Point::ZERO, size);
+        slot.paint(&mut ctx, size);
+        assert!(!slot.is_shown(), "the surface is withheld");
+        assert_eq!(
+            ctx.paint_publications(),
+            1,
+            "a withheld open slot still publishes, so its owner is never replayed"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // `overlay_portal`: `visible_when`, the page gate and `keep_when_covered`
+    // -----------------------------------------------------------------------
+
+    struct PortalCtl {
+        /// What the `visible_when` predicate reads.
+        visible: Rc<std::cell::Cell<bool>>,
+        /// Whether the portal installs a predicate at all.
+        use_predicate: std::cell::Cell<bool>,
+        /// The page's reach cell.
+        page: Rc<std::cell::Cell<bool>>,
+        /// Whether the next build/rebuild runs inside the page scope.
+        in_page: std::cell::Cell<bool>,
+        keep: std::cell::Cell<bool>,
+        pod_builds: std::cell::Cell<u32>,
+        pod_rebuilds: std::cell::Cell<u32>,
+        log: Log,
+    }
+
+    impl PortalCtl {
+        fn new() -> Rc<Self> {
+            Rc::new(PortalCtl {
+                visible: Rc::new(std::cell::Cell::new(true)),
+                use_predicate: std::cell::Cell::new(false),
+                page: Rc::new(std::cell::Cell::new(true)),
+                in_page: std::cell::Cell::new(false),
+                keep: std::cell::Cell::new(false),
+                pod_builds: std::cell::Cell::new(0),
+                pod_rebuilds: std::cell::Cell::new(0),
+                log: Rc::new(RefCell::new(Vec::new())),
+            })
+        }
+
+        fn take_log(&self) -> Vec<String> {
+            std::mem::take(&mut *self.log.borrow_mut())
+        }
+    }
+
+    /// Runs the wrapped view's build and rebuild inside the page scope of
+    /// `cell`, as a navigator does for a page's content.
+    struct AtPage<V> {
+        cell: Option<Rc<std::cell::Cell<bool>>>,
+        inner: V,
+    }
+
+    impl<V: View<()>> View<()> for AtPage<V> {
+        type Element = V::Element;
+        fn build(&self, ctx: &mut BuildCtx<'_>) -> V::Element {
+            match &self.cell {
+                Some(cell) => {
+                    crate::nav::with_page_reach(PageReach::new(Rc::clone(cell), None), || {
+                        self.inner.build(ctx)
+                    })
+                }
+                None => self.inner.build(ctx),
+            }
+        }
+        fn rebuild(
+            &self,
+            prev: &Self,
+            element: &mut V::Element,
+            ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            match &self.cell {
+                Some(cell) => {
+                    crate::nav::with_page_reach(PageReach::new(Rc::clone(cell), None), || {
+                        self.inner.rebuild(&prev.inner, element, ctx)
+                    })
+                }
+                None => self.inner.rebuild(&prev.inner, element, ctx),
+            }
+        }
+        fn teardown(&self, element: &mut V::Element, ctx: &mut BuildCtx<'_>) {
+            self.inner.teardown(element, ctx);
+        }
+    }
+
+    struct PortalPod(Rc<PortalCtl>);
+    struct PortalPodWidget(Log);
+
+    impl View<()> for PortalPod {
+        type Element = PortalPodWidget;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> PortalPodWidget {
+            self.0.pod_builds.set(self.0.pod_builds.get() + 1);
+            PortalPodWidget(Rc::clone(&self.0.log))
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _element: &mut PortalPodWidget,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            self.0.pod_rebuilds.set(self.0.pod_rebuilds.get() + 1);
+            ChangeFlags::NONE
+        }
+    }
+
+    impl Widget for PortalPodWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(Size::new(80.0, 30.0))
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+        fn event(&mut self, _ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            if let InputEvent::Pointer(p) = event
+                && p.phase == PointerPhase::Down
+            {
+                self.0.borrow_mut().push("pod:Down".to_string());
+            }
+            EventResult::Handled
+        }
+    }
+
+    /// The portal's child: fills the window and swallows a press.
+    struct PortalChild(Log);
+    struct PortalChildWidget(Log);
+
+    impl View<()> for PortalChild {
+        type Element = PortalChildWidget;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> PortalChildWidget {
+            PortalChildWidget(Rc::clone(&self.0))
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _element: &mut PortalChildWidget,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+
+    impl Widget for PortalChildWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(WINDOW)
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+        fn event(&mut self, _ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            if let InputEvent::Pointer(p) = event
+                && p.phase == PointerPhase::Down
+            {
+                self.0.borrow_mut().push("child:Down".to_string());
+            }
+            EventResult::Handled
+        }
+    }
+
+    type PortalRoot = RenderRoot<(), AtPage<OverlayPortalView<()>>>;
+
+    fn portal_view(ctl: &Rc<PortalCtl>) -> AtPage<OverlayPortalView<()>> {
+        let mut portal = overlay_portal(PortalChild(Rc::clone(&ctl.log)))
+            .overlay(Some(PortalPod(Rc::clone(ctl))))
+            .placement(corner())
+            .keep_when_covered(ctl.keep.get());
+        if ctl.use_predicate.get() {
+            let cell = Rc::clone(&ctl.visible);
+            portal = portal.visible_when(move || cell.get());
+        }
+        AtPage {
+            cell: ctl.in_page.get().then(|| Rc::clone(&ctl.page)),
+            inner: portal,
+        }
+    }
+
+    /// A frame: with `rebuild` the whole view is rebuilt first, without it only
+    /// layout and paint run (what a bare repaint does).
+    fn portal_frame(root: &mut PortalRoot, ctl: &Rc<PortalCtl>, rebuild: bool) {
+        if rebuild {
+            let ctl = Rc::clone(ctl);
+            let mut build = move |_: &mut ()| portal_view(&ctl);
+            root.rebuild(&mut build, &mut ());
+        }
+        root.layout(WINDOW);
+        root.paint(&mut RecordingScene::default(), FrameTime::from_nanos(0));
+    }
+
+    /// A press inside the pod's rect, which lands at the padded top-left.
+    fn press_on_pod(root: &mut PortalRoot) {
+        portal_down(root, 40.0, 20.0);
+    }
+
+    fn portal_down(root: &mut PortalRoot, x: f64, y: f64) {
+        root.event(
+            &mut (),
+            &InputEvent::Pointer(PointerEvent {
+                phase: PointerPhase::Down,
+                position: Point::new(x, y),
+                button: PointerButton::Primary,
+            }),
+        );
+    }
+
+    fn pod_press() -> Vec<String> {
+        vec!["pod:Down".to_string()]
+    }
+
+    fn child_press() -> Vec<String> {
+        vec!["child:Down".to_string()]
+    }
+
+    #[test]
+    fn visible_when_hides_and_shows_the_float_with_no_rebuild() {
+        let ctl = PortalCtl::new();
+        ctl.use_predicate.set(true);
+        let mut root: PortalRoot = RenderRoot::new();
+        portal_frame(&mut root, &ctl, true);
+        press_on_pod(&mut root);
+        assert_eq!(ctl.take_log(), pod_press());
+
+        ctl.visible.set(false);
+        portal_frame(&mut root, &ctl, false);
+        press_on_pod(&mut root);
+        assert_eq!(
+            ctl.take_log(),
+            child_press(),
+            "no tap is consumed while hidden"
+        );
+
+        ctl.visible.set(true);
+        portal_frame(&mut root, &ctl, false);
+        press_on_pod(&mut root);
+        assert_eq!(ctl.take_log(), pod_press());
+        assert_eq!(ctl.pod_builds.get(), 1, "the pod was never rebuilt");
+        assert_eq!(ctl.pod_rebuilds.get(), 0, "no rebuild ran between paints");
+    }
+
+    #[test]
+    fn a_portal_without_a_predicate_is_always_visible() {
+        let ctl = PortalCtl::new();
+        ctl.visible.set(false);
+        let mut root: PortalRoot = RenderRoot::new();
+        portal_frame(&mut root, &ctl, true);
+        press_on_pod(&mut root);
+        assert_eq!(ctl.take_log(), pod_press());
+    }
+
+    #[test]
+    fn a_portal_that_drops_its_predicate_while_hidden_shows_again() {
+        let ctl = PortalCtl::new();
+        ctl.use_predicate.set(true);
+        ctl.visible.set(false);
+        let mut root: PortalRoot = RenderRoot::new();
+        portal_frame(&mut root, &ctl, true);
+        press_on_pod(&mut root);
+        assert_eq!(ctl.take_log(), child_press(), "hidden by the predicate");
+
+        ctl.use_predicate.set(false);
+        portal_frame(&mut root, &ctl, true);
+        press_on_pod(&mut root);
+        assert_eq!(ctl.take_log(), pod_press(), "no predicate: visible");
+    }
+
+    #[test]
+    fn a_portal_on_a_covered_page_hides_and_returns_on_pop() {
+        let ctl = PortalCtl::new();
+        ctl.in_page.set(true);
+        let mut root: PortalRoot = RenderRoot::new();
+        portal_frame(&mut root, &ctl, true);
+        press_on_pod(&mut root);
+        assert_eq!(ctl.take_log(), pod_press());
+
+        ctl.page.set(false);
+        portal_frame(&mut root, &ctl, false);
+        press_on_pod(&mut root);
+        assert_eq!(ctl.take_log(), child_press(), "covered: the float is gone");
+
+        ctl.page.set(true);
+        portal_frame(&mut root, &ctl, false);
+        press_on_pod(&mut root);
+        assert_eq!(ctl.take_log(), pod_press(), "popped: it returns");
+        assert_eq!(ctl.pod_builds.get(), 1);
+    }
+
+    #[test]
+    fn keep_when_covered_keeps_the_float_above_a_covering_route() {
+        let ctl = PortalCtl::new();
+        ctl.in_page.set(true);
+        ctl.keep.set(true);
+        let mut root: PortalRoot = RenderRoot::new();
+        portal_frame(&mut root, &ctl, true);
+        ctl.page.set(false);
+        portal_frame(&mut root, &ctl, false);
+        press_on_pod(&mut root);
+        assert_eq!(ctl.take_log(), pod_press());
+    }
+
+    #[test]
+    fn a_portal_at_the_top_level_is_never_gated() {
+        let ctl = PortalCtl::new();
+        // Not in a page: the page cell is irrelevant even when false.
+        ctl.page.set(false);
+        let mut root: PortalRoot = RenderRoot::new();
+        portal_frame(&mut root, &ctl, true);
+        press_on_pod(&mut root);
+        assert_eq!(ctl.take_log(), pod_press());
+    }
+
+    #[test]
+    fn a_rebuild_of_the_owner_keeps_the_reach_handle() {
+        let ctl = PortalCtl::new();
+        ctl.in_page.set(true);
+        let mut root: PortalRoot = RenderRoot::new();
+        portal_frame(&mut root, &ctl, true);
+
+        // A rebuild inside the page re-captures the same page.
+        portal_frame(&mut root, &ctl, true);
+        ctl.page.set(false);
+        portal_frame(&mut root, &ctl, false);
+        press_on_pod(&mut root);
+        assert_eq!(ctl.take_log(), child_press());
+
+        // A rebuild that captures nothing keeps the handle stored at build.
+        ctl.in_page.set(false);
+        portal_frame(&mut root, &ctl, true);
+        press_on_pod(&mut root);
+        assert_eq!(
+            ctl.take_log(),
+            child_press(),
+            "the page is still covered, so the float stays withheld"
+        );
+        ctl.page.set(true);
+        portal_frame(&mut root, &ctl, false);
+        press_on_pod(&mut root);
+        assert_eq!(ctl.take_log(), pod_press());
+    }
+
+    #[test]
+    fn the_predicate_and_the_page_gate_both_have_to_allow_the_float() {
+        let ctl = PortalCtl::new();
+        ctl.in_page.set(true);
+        ctl.use_predicate.set(true);
+        let mut root: PortalRoot = RenderRoot::new();
+        portal_frame(&mut root, &ctl, true);
+        ctl.visible.set(false);
+        portal_frame(&mut root, &ctl, false);
+        press_on_pod(&mut root);
+        assert_eq!(ctl.take_log(), child_press());
+        ctl.visible.set(true);
+        ctl.page.set(false);
+        portal_frame(&mut root, &ctl, false);
+        press_on_pod(&mut root);
+        assert_eq!(ctl.take_log(), child_press());
     }
 
     // -----------------------------------------------------------------------

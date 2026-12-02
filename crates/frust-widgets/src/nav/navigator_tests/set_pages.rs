@@ -421,8 +421,8 @@ fn only_the_new_top_is_built_reachable() {
     let builder = |name: &'static str| -> PageBuilder<()> {
         let seen = Rc::clone(&reach_at_build);
         Rc::new(move || {
-            let reach = ambient_page_reach().expect("a page installs its reach");
-            seen.borrow_mut().push((name, reach.get()));
+            let reach = PageReach::capture().expect("a page installs its reach");
+            seen.borrow_mut().push((name, reach.page_cell().get()));
             any(sized_page::<()>(100.0, 100.0))
         })
     };
