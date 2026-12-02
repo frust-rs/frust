@@ -931,6 +931,10 @@ impl Widget for RichTextWidget {
             if focused {
                 ctx.set_focused(id);
             }
+            // The floated toolbar's buttons follow the block's node as siblings.
+            if let Some(select) = self.select.as_deref() {
+                select.toolbar.semantics(ctx);
+            }
             return;
         }
         let origin = ctx.origin();
@@ -963,6 +967,9 @@ impl Widget for RichTextWidget {
         });
         if focused {
             ctx.set_focused(id);
+        }
+        if let Some(select) = self.select.as_deref() {
+            select.toolbar.semantics(ctx);
         }
     }
 
@@ -2794,6 +2801,76 @@ mod tests {
             action,
             id.map(ActionData::CustomAction),
         )
+    }
+
+    #[test]
+    fn the_shown_toolbar_publishes_its_buttons_after_the_block_node() {
+        use frust_core::{
+            FrameTime, PointerButton, PointerEvent, PointerPhase, SelectionToolbarBuilder,
+            set_selection_toolbar_builder, set_selection_toolbar_policy,
+        };
+        let _slot = crate::test_support::LocaleSlotGuard::hold();
+        let builder: SelectionToolbarBuilder =
+            std::sync::Arc::new(|request: &SelectionToolbarRequest, _window: Size| {
+                crate::selection_toolbar::selection_toolbar(request)
+            });
+        set_selection_toolbar_builder(builder);
+        set_selection_toolbar_policy(SelectionToolbarPolicy::Framework);
+        let mut root = a11y_root(vec![span("alpha beta")]);
+        let mut state = Vec::new();
+        let frame = |root: &mut frust_core::RenderRoot<Vec<String>, RichTextView>,
+                     state: &mut Vec<String>,
+                     ms: u64| {
+            root.rebuild(
+                &mut |_: &mut Vec<String>| {
+                    rich_text(vec![span("alpha beta")])
+                        .selectable(true)
+                        .on_link(|s: &mut Vec<String>, id: &str| s.push(id.to_owned()))
+                },
+                state,
+            );
+            let mut tcx = TextContext::new();
+            root.layout_with_text(Size::new(300.0, 200.0), &mut tcx as &mut dyn Any);
+            root.paint(
+                &mut Recorder::default(),
+                FrameTime::from_nanos(ms * 1_000_000),
+            );
+        };
+        let buttons = |root: &frust_core::RenderRoot<Vec<String>, RichTextView>| {
+            root.semantics()
+                .nodes
+                .into_iter()
+                .filter(|(_, n)| n.role() == Role::Button)
+                .collect::<Vec<_>>()
+        };
+        frame(&mut root, &mut state, 0);
+        assert!(buttons(&root).is_empty(), "a closed bar publishes nothing");
+        let before = root.semantics().nodes[0].1.custom_actions().to_vec();
+
+        root.event(
+            &mut state,
+            &InputEvent::Pointer(PointerEvent {
+                phase: PointerPhase::Down,
+                position: Point::new(5.0, 5.0),
+                button: PointerButton::Secondary,
+            }),
+        );
+        frame(&mut root, &mut state, 100);
+        let nodes = root.semantics().nodes;
+        let labels: Vec<_> = buttons(&root)
+            .iter()
+            .filter_map(|(_, n)| n.label().map(str::to_owned))
+            .collect();
+        // Nothing selected: select-all only, as the custom action beside it.
+        assert_eq!(labels, vec!["Select all"], "{nodes:?}");
+        assert_eq!(nodes[0].1.role(), Role::Label);
+        assert_eq!(nodes[1].1.role(), Role::Button, "sibling right after");
+        assert_eq!(nodes[0].1.custom_actions(), &before[..]);
+        let copy = buttons(&root)[0].0;
+        let outcome =
+            root.perform_accessibility_action_with_data(&mut state, copy, Action::Click, None);
+        assert!(outcome.handled, "{outcome:?}");
+        assert_eq!(block_range(&root), 0..10, "the routed click selected all");
     }
 
     #[test]
