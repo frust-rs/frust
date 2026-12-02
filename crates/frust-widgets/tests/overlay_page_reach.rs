@@ -21,12 +21,12 @@ use std::time::Duration;
 use frust_core::{
     BoxConstraints, BuildCtx, ChangeFlags, Curve, DiscardScene, EventCtx, EventResult, FrameTime,
     InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerButton, PointerEvent, PointerPhase,
-    RenderRoot, View, Widget,
+    RenderRoot, RetainedLedger, View, Widget,
 };
 use frust_widgets::{
     NavigatorController, NavigatorView, OverlayAlign, OverlayPlacement, OverlaySide,
     PageTransition, PushOptions, Timing, TransitionSpec, indexed_stack, navigator, overlay_host,
-    overlay_portal, row,
+    overlay_portal, repaint_boundary, row,
 };
 use kurbo::{Point, Size};
 
@@ -924,4 +924,309 @@ fn a_kept_float_paints_on_every_frame_of_an_animated_push_and_pop() {
     }
     assert!(frames > 3, "the pop ran over several frames ({frames})");
     assert_eq!(rig.tap(), (1, 0), "and takes a press at rest");
+}
+
+// --- A gated float inside a retained boundary --------------------------------
+//
+// The rigs above paint with no resident pages, so a boundary records its body
+// on every paint and never composites a page. These rigs stand in for the
+// renderer: after every paint they report each page the scene recorded as
+// resident, so a boundary whose body is clean and published nothing on its
+// last paint composites the page on the next one instead of painting it.
+
+/// What one paint put in the scene: the retained pages it bracketed (recorded)
+/// and the ones it composited (replayed), by key.
+#[derive(Default)]
+struct Pages {
+    recorded: Vec<(u64, Size)>,
+    replayed: Vec<u64>,
+}
+
+impl PaintScene for Pages {
+    fn fill_rect(&mut self, _origin: Point, _size: Size, _color: peniko::Color) {}
+    fn draw_text(&mut self, _origin: Point, _text: &str) {}
+    fn push_retained(&mut self, key: u64, _origin: Point, size: Size, _alpha: f32, _scale: f64) {
+        self.recorded.push((key, size));
+    }
+    fn pop_retained(&mut self) {}
+    fn draw_retained(&mut self, key: u64, _origin: Point, _size: Size, _alpha: f32, _scale: f64) {
+        self.replayed.push(key);
+    }
+}
+
+/// The renderer's half: every page a scene recorded is resident from then on,
+/// at its size and scale 1, and the ledger it publishes says the scene of the
+/// last paint was committed.
+#[derive(Default)]
+struct Renderer {
+    resident: Vec<(u64, (u32, u32))>,
+    committed: u64,
+}
+
+impl Renderer {
+    fn ledger(&self) -> RetainedLedger {
+        RetainedLedger::from_entries(
+            self.committed,
+            self.resident
+                .iter()
+                .map(|&(key, extent)| (key, extent, 1.0)),
+        )
+    }
+
+    /// Whether `key` is resident at `size`.
+    fn holds(&self, key: u64, size: Size) -> bool {
+        self.ledger().is_resident(
+            frust_core::RetainedKey(key),
+            (size.width as u32, size.height as u32),
+            1.0,
+        )
+    }
+
+    /// Paint one frame of `root` at `at` with the current ledger, then commit
+    /// the scene.
+    fn paint<V: View<()>>(&mut self, root: &mut RenderRoot<(), V>, at: FrameTime) -> Pages {
+        root.set_retained_ledger(&self.ledger());
+        let mut pages = Pages::default();
+        self.committed = root.paint(&mut pages, at).paint_serial;
+        for &(key, size) in &pages.recorded {
+            let extent = (size.width.round() as u32, size.height.round() as u32);
+            self.resident.retain(|&(held, _)| held != key);
+            self.resident.push((key, extent));
+        }
+        pages
+    }
+}
+
+/// One paint's observations.
+struct Seen {
+    pages: Pages,
+    /// Whether the floated pod painted (the root holds an entry for it).
+    float: bool,
+    /// Whether the boundary's body painted (it was not replayed).
+    body: bool,
+}
+
+impl Seen {
+    fn recorded(&self, key: u64) -> bool {
+        self.pages.recorded.iter().any(|&(k, _)| k == key)
+    }
+    fn replayed(&self, key: u64) -> bool {
+        self.pages.replayed.contains(&key)
+    }
+}
+
+/// A root whose painting goes through a [`Renderer`], with the probes of the
+/// boundary's body and of its float.
+struct Retained<V: View<()>> {
+    root: RenderRoot<(), V>,
+    app: Box<dyn FnMut(&mut ()) -> V>,
+    renderer: Renderer,
+    pod: Shared,
+    page: Shared,
+    top: Shared,
+    at: u64,
+}
+
+impl<V: View<()>> Retained<V> {
+    fn new(app: impl FnMut(&mut ()) -> V + 'static, pod: Shared, page: Shared) -> Self {
+        Self {
+            root: RenderRoot::new(),
+            app: Box::new(app),
+            renderer: Renderer::default(),
+            pod,
+            page,
+            top: counts(),
+            at: 0,
+        }
+    }
+
+    /// One frame, 16 ms after the last: rebuild, lay out, paint.
+    fn frame(&mut self) -> Seen {
+        self.root.rebuild(&mut self.app, &mut ());
+        self.root.layout(WINDOW);
+        self.pod.paints.set(0);
+        self.page.paints.set(0);
+        let pages = self.renderer.paint(&mut self.root, ms(self.at));
+        self.at += 16;
+        Seen {
+            pages,
+            float: self.pod.paints.get() > 0,
+            body: self.page.paints.get() > 0,
+        }
+    }
+
+    /// The first frame: the boundary records its body, the one page it does.
+    fn boundary_key(&mut self) -> u64 {
+        let seen = self.frame();
+        assert_eq!(
+            seen.pages.recorded.len(),
+            1,
+            "the first frame records the boundary's page and nothing else"
+        );
+        let (key, size) = seen.pages.recorded[0];
+        assert_eq!(size, WINDOW, "the boundary fills the window");
+        key
+    }
+
+    fn tap(&mut self) -> (u32, u32) {
+        tap_float(&mut self.root, &self.pod, &self.page)
+    }
+}
+
+impl Retained<NavigatorView<()>> {
+    /// Run frames until `controller` has no live transition.
+    fn settle(&mut self, controller: &NavigatorController<()>) {
+        for _ in 0..200 {
+            self.frame();
+            if !controller.transition().active {
+                return;
+            }
+        }
+        panic!("the transition never settled");
+    }
+}
+
+/// A root navigator whose root page is `repaint_boundary(floated page)`, with
+/// the float gated on the page (`keep_when_covered(false)`). `open` decides
+/// whether the portal mounts its float at all.
+fn retained_nav(open: bool) -> (NavigatorController<()>, Retained<NavigatorView<()>>) {
+    let controller: NavigatorController<()> = NavigatorController::new();
+    let pod = counts();
+    let page = counts();
+    let app = {
+        let controller = controller.clone();
+        let pod = Rc::clone(&pod);
+        let page = Rc::clone(&page);
+        move |_: &mut ()| {
+            let pod = Rc::clone(&pod);
+            let page = Rc::clone(&page);
+            overlay_host(&controller, move || {
+                let portal = floated_page(&page, &pod, false);
+                repaint_boundary(if open {
+                    portal
+                } else {
+                    portal.overlay(None::<Probe>)
+                })
+            })
+        }
+    };
+    (controller, Retained::new(app, pod, page))
+}
+
+/// The rig itself replays: around a portal with no float mounted (a closed
+/// slot publishes nothing), a clean boundary composites its resident page and
+/// its body stops painting. This is what the gated-float tests below rely on
+/// to know the boundary is on the retained path.
+#[test]
+fn a_retained_boundary_around_a_closed_portal_replays_its_page() {
+    let (_controller, mut rig) = retained_nav(false);
+    let key = rig.boundary_key();
+    let seen = rig.frame();
+    assert!(
+        seen.replayed(key) && !seen.body,
+        "a clean, non-publishing body is replayed"
+    );
+}
+
+/// Push `push` over the root page of a [`retained_nav`] whose float shows, sit
+/// covered at rest for a few frames, pop, settle: the float shows again.
+fn a_gated_float_returns_after_the_pop(push: impl FnOnce(&NavigatorController<()>, Shared)) {
+    let (controller, mut rig) = retained_nav(true);
+    let key = rig.boundary_key();
+    for _ in 0..3 {
+        let seen = rig.frame();
+        assert!(seen.float, "the float shows at rest");
+        assert!(
+            seen.recorded(key) && seen.body,
+            "a body registering a float is recorded, never replayed"
+        );
+    }
+    assert_eq!(rig.tap(), (1, 0), "a tap at its rect reaches the float");
+
+    push(&controller, Rc::clone(&rig.top));
+    rig.settle(&controller);
+    // Covered: the boundary's page is resident and its body clean, so only
+    // the body's own paint-time publication keeps it from being replayed.
+    let covered: Vec<Seen> = (0..4).map(|_| rig.frame()).collect();
+    assert!(
+        rig.renderer.holds(key, WINDOW),
+        "the boundary's page is resident"
+    );
+
+    controller.pop();
+    rig.settle(&controller);
+    let mut shown = 0;
+    for _ in 0..3 {
+        shown += u32::from(rig.frame().float);
+    }
+    assert_eq!(shown, 3, "the float paints on every frame after the pop");
+    assert_eq!(
+        rig.tap(),
+        (1, 0),
+        "a tap at its rect reaches the float, with no other input first"
+    );
+
+    for (n, seen) in covered.iter().enumerate() {
+        assert!(!seen.float, "covered frame {n}: the float is withheld");
+        assert!(
+            !seen.replayed(key),
+            "covered frame {n}: a body whose open slot is withheld is never replayed"
+        );
+    }
+}
+
+#[test]
+fn a_gated_float_inside_a_retained_boundary_returns_after_the_pop() {
+    a_gated_float_returns_after_the_pop(|controller, top| {
+        controller.push_transparent(move || fill(&top));
+    });
+}
+
+#[test]
+fn a_gated_float_inside_a_retained_boundary_returns_after_an_opaque_pop() {
+    // Animated, so the covered page is painted (withheld) while the route
+    // slides in, before the cull at rest takes it out of the paint.
+    a_gated_float_returns_after_the_pop(|controller, top| {
+        controller.push_with(move || fill(&top), sliding());
+    });
+}
+
+#[test]
+fn a_portal_hidden_by_visible_when_inside_a_retained_boundary_shows_after_a_rebuild() {
+    let shown = Rc::new(Cell::new(false));
+    let pod = counts();
+    let page = counts();
+    let app = {
+        let shown = Rc::clone(&shown);
+        let pod = Rc::clone(&pod);
+        let page = Rc::clone(&page);
+        move |_: &mut ()| {
+            let shown = Rc::clone(&shown);
+            repaint_boundary(floated_page(&page, &pod, false).visible_when(move || shown.get()))
+        }
+    };
+    let mut rig = Retained::new(app, pod, page);
+    let key = rig.boundary_key();
+    let hidden: Vec<Seen> = (0..4).map(|_| rig.frame()).collect();
+    assert!(
+        rig.renderer.holds(key, WINDOW),
+        "the boundary's page is resident"
+    );
+
+    // The value flips and the owner is rebuilt; nothing requests a repaint.
+    shown.set(true);
+    let mut painted = 0;
+    for _ in 0..3 {
+        painted += u32::from(rig.frame().float);
+    }
+    assert_eq!(painted, 3, "the float paints on every frame after the flip");
+    assert_eq!(rig.tap(), (1, 0), "a tap at its rect reaches the float");
+
+    for (n, seen) in hidden.iter().enumerate() {
+        assert!(!seen.float, "hidden frame {n}: the float is withheld");
+        assert!(
+            seen.recorded(key) && seen.body,
+            "hidden frame {n}: the body is recorded, never replayed"
+        );
+    }
 }
