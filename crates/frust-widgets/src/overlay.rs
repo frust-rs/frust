@@ -1475,9 +1475,10 @@ impl<State: 'static> Widget for OverlayPortalWidget<State> {
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         self.child.paint_child(ctx, scene);
-        if let Some(visible) = &self.visible_when {
-            self.slot.set_visible(visible());
-        }
+        // No predicate means visible, so a portal that drops its predicate in
+        // a rebuild does not stay hidden on the predicate's last answer.
+        let visible = self.visible_when.as_ref().is_none_or(|visible| visible());
+        self.slot.set_visible(visible);
         // Registered, never painted here: the root paints it after the whole
         // main tree, which is what puts it above a later sibling.
         let size = ctx.size();
@@ -3305,6 +3306,22 @@ mod tests {
         portal_frame(&mut root, &ctl, true);
         press_on_pod(&mut root);
         assert_eq!(ctl.take_log(), pod_press());
+    }
+
+    #[test]
+    fn a_portal_that_drops_its_predicate_while_hidden_shows_again() {
+        let ctl = PortalCtl::new();
+        ctl.use_predicate.set(true);
+        ctl.visible.set(false);
+        let mut root: PortalRoot = RenderRoot::new();
+        portal_frame(&mut root, &ctl, true);
+        press_on_pod(&mut root);
+        assert_eq!(ctl.take_log(), child_press(), "hidden by the predicate");
+
+        ctl.use_predicate.set(false);
+        portal_frame(&mut root, &ctl, true);
+        press_on_pod(&mut root);
+        assert_eq!(ctl.take_log(), pod_press(), "no predicate: visible");
     }
 
     #[test]
