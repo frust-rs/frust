@@ -350,21 +350,22 @@ fn tree_update_from_semantics(update: SemanticsUpdate, scale: f64) -> TreeUpdate
     let focus = update.focus_id();
     let mut nodes = update.nodes;
     for (_, node) in &mut nodes {
-        publish_radio_selection_as_toggled(node);
+        publish_radio_selection_as_checked(node);
     }
     tree_update_from_parts(nodes, update.root, focus, scale)
 }
 
-/// Android-only: mirror a radio's `selected` value into `toggled`.
+/// Android-only: publish a radio's `selected` value as `toggled` instead.
 ///
 /// Radios publish `Role::RadioButton` / `Role::MenuItemRadio` with `selected`
 /// only, but `accesskit_android` 0.9.1 sets `checkable` and `checked` on the
 /// `AccessibilityNodeInfo` from `toggled` alone and maps `selected` to
 /// `setSelected`, so a selected radio would read checked=false. Setting
-/// `toggled` from `selected` makes it read checked=true; `selected` is kept.
+/// `toggled` from `selected` makes it read checked=true, and `selected` is
+/// cleared so TalkBack says only "checked", as a native radio does.
 /// A node that already carries `toggled`, or has no `selected`, is left alone.
 /// iOS and macOS read `selected` correctly and never call this.
-fn publish_radio_selection_as_toggled(node: &mut Node) {
+fn publish_radio_selection_as_checked(node: &mut Node) {
     if !matches!(node.role(), Role::RadioButton | Role::MenuItemRadio) {
         return;
     }
@@ -373,6 +374,7 @@ fn publish_radio_selection_as_toggled(node: &mut Node) {
     }
     if let Some(selected) = node.is_selected() {
         node.set_toggled(Toggled::from(selected));
+        node.clear_selected();
     }
 }
 
@@ -793,7 +795,7 @@ mod tests {
         for role in [Role::RadioButton, Role::MenuItemRadio] {
             let out = published(vec![with_selected(role, true)]);
             assert_eq!(out[0].toggled(), Some(Toggled::True));
-            assert_eq!(out[0].is_selected(), Some(true));
+            assert_eq!(out[0].is_selected(), None);
         }
     }
 
@@ -802,7 +804,7 @@ mod tests {
         for role in [Role::RadioButton, Role::MenuItemRadio] {
             let out = published(vec![with_selected(role, false)]);
             assert_eq!(out[0].toggled(), Some(Toggled::False));
-            assert_eq!(out[0].is_selected(), Some(false));
+            assert_eq!(out[0].is_selected(), None);
         }
     }
 
