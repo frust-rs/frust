@@ -22,9 +22,10 @@ Read when: changing `perform_accessibility_action`, `SemanticsAction`, `WidgetTr
   disabled, or sits outside the topmost open modal surface; one inside rides
   `OverlayEventKind::Semantics` through the main tree to the owner's slot (component state and
   reactive owners apply), refused if no owner delivers it. `handled` means the owner answered. A
-  widget that answers the routed `Click` (the baseline `Button` does) is activated without a
-  synthesized tap. The desktop shell runs its after-event syncs after an action, so a clipboard verb
-  reaches the system clipboard in the same turn.
+  widget that answers the routed `Click` (the baseline `Button`, `checkbox`, `radio`,
+  `icon_button`, a `rich_text` link and a `drag_target` that accepts a click-drop do) is activated
+  without a synthesized tap. The desktop shell runs its after-event syncs after an action, so a
+  clipboard verb reaches the system clipboard in the same turn.
 
 - **Floats in the semantics walk.** `SemanticsCtx::floats_only` is a walk that keeps only the pods
   published at an absolute origin (`ChildPod::semantics_child_at`); the navigator uses it for the

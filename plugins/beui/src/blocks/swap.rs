@@ -1159,7 +1159,7 @@ impl Widget for SwapWidget {
                         self.symbols[index].content()
                     );
                     ctx.push_node(Role::Label, |node| {
-                        node.set_label(label.as_str());
+                        node.set_value(label.as_str());
                     });
                     let token = format!("Choose token, {}", self.symbols[index].content());
                     ctx.push_node(Role::Button, |node| {
@@ -1178,7 +1178,7 @@ impl Widget for SwapWidget {
                         self.quote_values[index].content()
                     );
                     ctx.push_node(Role::Label, |node| {
-                        node.set_label(row.as_str());
+                        node.set_value(row.as_str());
                     });
                 }
                 let destination = self.destination_line.content().to_string();
@@ -2326,5 +2326,39 @@ mod tests {
     #[test]
     fn swap_text_follows_a_live_theme_family_swap() {
         assert_follows_a_live_family_swap("the swap card's text", probe_view, WINDOW);
+    }
+
+    /// Every `Label` node of the mounted tree: `(value, label)`.
+    fn label_nodes(h: &Harness) -> Vec<(Option<String>, Option<String>)> {
+        h.root
+            .semantics()
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Label)
+            .map(|(_, n)| (n.value().map(str::to_owned), n.label().map(str::to_owned)))
+            .collect()
+    }
+
+    /// Static text nodes carry their text in `value`, never a label.
+    fn assert_text_in_value(nodes: &[(Option<String>, Option<String>)], expect: &[&str]) {
+        for text in expect {
+            let found = nodes.iter().find(|n| n.0.as_deref() == Some(*text));
+            let found = found.unwrap_or_else(|| panic!("a Label valued {text:?}: {nodes:?}"));
+            assert!(found.1.is_none(), "no label on {text:?}: {nodes:?}");
+        }
+        assert!(
+            nodes.iter().all(|n| n.1.is_none()),
+            "a Label node with a label: {nodes:?}"
+        );
+    }
+
+    #[test]
+    fn the_side_and_quote_lines_carry_their_text_in_value() {
+        let h = Harness::new();
+        let nodes = label_nodes(&h);
+        // Two sides plus four quote rows.
+        assert_eq!(nodes.len(), 6, "{nodes:?}");
+        assert_text_in_value(&nodes, &[]);
+        assert!(nodes.iter().all(|n| n.0.is_some()), "{nodes:?}");
     }
 }

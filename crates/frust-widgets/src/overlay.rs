@@ -1297,11 +1297,12 @@ impl<PodState: 'static> OverlaySlot<PodState> {
 ///
 /// A portal built on a page hides while that page is covered by another route
 /// and returns when the covering route's exit transition has finished, not
-/// when the pop starts; a portal built outside any page is never gated. [`keep_when_covered`](OverlayPortalView::keep_when_covered)
-/// opts out: the surface then stays drawn and interactive above a transparent
-/// route, but not above an opaque one, under which its page is not painted at
-/// rest. [`visible_when`](OverlayPortalView::visible_when) hides the surface
-/// from paint with no rebuild.
+/// when the pop starts; a portal built outside any page is never gated.
+/// [`keep_when_covered`](OverlayPortalView::keep_when_covered) opts out: the
+/// surface then stays drawn and interactive above a transparent route, but not
+/// above an opaque one, under which its page is not painted at rest.
+/// [`visible_when`](OverlayPortalView::visible_when) hides the surface from
+/// paint with no rebuild.
 ///
 /// ```
 /// use frust_widgets::{OverlayPlacement, OverlaySide, overlay_portal, text};
@@ -1693,7 +1694,7 @@ mod tests {
     use super::*;
     use crate::test_support::RecordingScene;
     use crate::{SizedBox, StackView, column, scroll_view, stack};
-    use frust_core::accesskit::{Rect as AccessRect, Role};
+    use frust_core::accesskit::{Action, Rect as AccessRect, Role};
     use frust_core::{
         EditCommand, FrameTime, Key, KeyEvent, Modifiers, NamedKey, PointerButton, PointerPhase,
         RenderRoot, ScrollDelta,
@@ -4592,5 +4593,125 @@ mod tests {
         tab_press(&mut root, &mut state, false);
         assert!(state.owner.get());
         assert!(!state.pod.get(), "an unmounted pod is never a stop");
+    }
+
+    // -----------------------------------------------------------------------
+    // Semantics: no tap fallback for a transparent float inside an interactive one
+    // -----------------------------------------------------------------------
+
+    /// A `()`-typed 60 x 30 node that offers no action and logs the pointer
+    /// presses that reach it, so a synthesized tap shows in its log.
+    struct PressProbe {
+        name: &'static str,
+        log: Log,
+    }
+
+    struct PressProbeWidget {
+        name: &'static str,
+        log: Log,
+    }
+
+    impl View<()> for PressProbe {
+        type Element = PressProbeWidget;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> PressProbeWidget {
+            PressProbeWidget {
+                name: self.name,
+                log: Rc::clone(&self.log),
+            }
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _element: &mut PressProbeWidget,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+
+    impl Widget for PressProbeWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(Size::new(60.0, 30.0))
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+        fn event(&mut self, _ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            if let InputEvent::Pointer(p) = event
+                && p.phase == PointerPhase::Down
+            {
+                self.log.borrow_mut().push(format!("{} Down", self.name));
+                return EventResult::Handled;
+            }
+            EventResult::Ignored
+        }
+        fn semantics(&self, ctx: &mut SemanticsCtx) {
+            let name = self.name;
+            ctx.push_node(Role::Button, |n| n.set_label(name));
+        }
+    }
+
+    /// A float hosted in another floated surface is not published (the limitations
+    /// register records it), so a `Transparent` float inside an `Interactive` one has
+    /// no node to press through: only the outer float's node exists, and it still taps.
+    #[test]
+    fn a_transparent_float_inside_an_interactive_float_is_not_published_and_outer_taps() {
+        let log = Log::default();
+        let mut root: RenderRoot<(), AtPage<crate::FlexView<()>>> = RenderRoot::new();
+        let mut build = {
+            let log = Rc::clone(&log);
+            move |_: &mut ()| {
+                // The inner float sits exactly over the outer float's node.
+                let inner = overlay_portal(PressProbe {
+                    name: "outer",
+                    log: Rc::clone(&log),
+                })
+                .overlay(Some(PressProbe {
+                    name: "inner",
+                    log: Rc::clone(&log),
+                }))
+                .placement(
+                    OverlayPlacement::on(OverlaySide::Bottom)
+                        .offset(-30.0)
+                        .padding(0.0),
+                )
+                .input(OverlayInput::Transparent);
+                let portal = overlay_portal(SizedBox(Some(ANCHOR.width), Some(ANCHOR.height)))
+                    .overlay(Some(inner));
+                AtPage {
+                    cell: None,
+                    inner: column()
+                        .child(SizedBox(Some(ANCHOR.width), Some(100.0)))
+                        .child(portal),
+                }
+            }
+        };
+        root.rebuild(&mut build, &mut ());
+        let mut text = frust_text::TextContext::new();
+        root.layout_with_text(WINDOW, &mut text as &mut dyn Any);
+        for _ in 0..3 {
+            root.paint(&mut RecordingScene::default(), FrameTime::from_nanos(0));
+        }
+
+        let update = root.semantics();
+        let node = |name: &str| {
+            update
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(name))
+                .map(|(id, _)| *id)
+        };
+        assert_eq!(
+            node("inner"),
+            None,
+            "a float hosted in a float is not published"
+        );
+        let outer = node("outer").expect("the outer float's node is published");
+
+        // The press reaches the node (the log), whatever the root reports for a float.
+        root.perform_accessibility_action(&mut (), outer, Action::Click);
+        assert_eq!(
+            log.borrow().clone(),
+            vec!["outer Down".to_string()],
+            "the interactive outer float still gets its tap fallback"
+        );
     }
 }

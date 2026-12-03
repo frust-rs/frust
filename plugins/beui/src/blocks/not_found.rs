@@ -1029,10 +1029,10 @@ impl Widget for NotFoundWidget {
                 // The code is announced as itself, never as whatever glyph the
                 // scramble happens to be showing — upstream's own `aria-label`.
                 ctx.push_node(Role::Label, |node| {
-                    node.set_label(code.as_str());
+                    node.set_value(code.as_str());
                 });
                 ctx.push_node(Role::Label, |node| {
-                    node.set_label(description.as_str());
+                    node.set_value(description.as_str());
                 });
                 ctx.push_node(Role::Button, |node| {
                     node.set_label(home.as_str());
@@ -2075,5 +2075,38 @@ mod tests {
             let geist = back.iter().filter(|f| **f == Face::Geist).count();
             assert_eq!(geist, 4, "{style:?}: swapped back to Geist ({back:?})");
         }
+    }
+
+    /// Every `Label` node of the mounted tree: `(value, label)`.
+    fn label_nodes(h: &Harness) -> Vec<(Option<String>, Option<String>)> {
+        h.root
+            .semantics()
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Label)
+            .map(|(_, n)| (n.value().map(str::to_owned), n.label().map(str::to_owned)))
+            .collect()
+    }
+
+    /// Static text nodes carry their text in `value`, never a label.
+    fn assert_text_in_value(nodes: &[(Option<String>, Option<String>)], expect: &[&str]) {
+        for text in expect {
+            let found = nodes.iter().find(|n| n.0.as_deref() == Some(*text));
+            let found = found.unwrap_or_else(|| panic!("a Label valued {text:?}: {nodes:?}"));
+            assert!(found.1.is_none(), "no label on {text:?}: {nodes:?}");
+        }
+        assert!(
+            nodes.iter().all(|n| n.1.is_none()),
+            "a Label node with a label: {nodes:?}"
+        );
+    }
+
+    #[test]
+    fn the_code_and_description_carry_their_text_in_value() {
+        let h = Harness::new(NotFoundStyle::ALL[0]);
+        let nodes = label_nodes(&h);
+        assert_eq!(nodes.len(), 2, "{nodes:?}");
+        assert_text_in_value(&nodes, &[]);
+        assert!(nodes.iter().all(|n| n.0.is_some()), "{nodes:?}");
     }
 }

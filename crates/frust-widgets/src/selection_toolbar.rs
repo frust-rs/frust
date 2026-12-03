@@ -273,6 +273,21 @@ fn with_alpha(color: Color, alpha: f32) -> Color {
     Color::new([c[0], c[1], c[2], alpha])
 }
 
+impl ToolbarButtonWidget {
+    /// Fire this item's verb: Cut/Copy/Select all as an edit command, Paste as a paste request.
+    fn fire(&self, ctx: &mut EventCtx) {
+        match self.action {
+            ToolbarAction::Cut => ctx.dispatch_edit_command(EditCommand::Cut),
+            ToolbarAction::Copy => ctx.dispatch_edit_command(EditCommand::Copy),
+            ToolbarAction::SelectAll => ctx.dispatch_edit_command(EditCommand::SelectAll),
+            // Only the shell may read the host clipboard, so Paste asks for it instead of
+            // dispatching a command a field could apply directly — see
+            // `EventCtx::request_paste`.
+            ToolbarAction::Paste => ctx.request_paste(),
+        }
+    }
+}
+
 impl Widget for ToolbarButtonWidget {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         let inset = Size::new(PAD_X * 2.0, PAD_Y * 2.0);
@@ -303,6 +318,17 @@ impl Widget for ToolbarButtonWidget {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        // A routed accessibility Click aimed at this item's own node fires its verb directly.
+        // Not reached today: the toolbar is hosted in a non-modal float, into which the root
+        // routes no plain Semantics event, so an item is still activated by the synthesized tap.
+        if let InputEvent::Semantics(routed) = event {
+            if ctx.semantics_slot() == Some(0) && routed.action == Action::Click {
+                self.fire(ctx);
+                ctx.request_redraw();
+                return EventResult::Handled;
+            }
+            return EventResult::Ignored;
+        }
         let InputEvent::Pointer(p) = event else {
             return EventResult::Ignored;
         };
@@ -331,17 +357,7 @@ impl Widget for ToolbarButtonWidget {
                 }
                 // Fire on up-inside only.
                 if inside(p.position, ctx.size()) {
-                    match self.action {
-                        ToolbarAction::Cut => ctx.dispatch_edit_command(EditCommand::Cut),
-                        ToolbarAction::Copy => ctx.dispatch_edit_command(EditCommand::Copy),
-                        ToolbarAction::SelectAll => {
-                            ctx.dispatch_edit_command(EditCommand::SelectAll)
-                        }
-                        // Only the shell may read the host clipboard, so Paste
-                        // asks for it instead of dispatching a command a field
-                        // could apply directly — see `EventCtx::request_paste`.
-                        ToolbarAction::Paste => ctx.request_paste(),
-                    }
+                    self.fire(ctx);
                 }
                 self.pressed = false;
                 self.captured = false;
@@ -559,6 +575,60 @@ mod tests {
     fn no_enabled_actions_renders_nothing() {
         let w = build_widget(SelectionToolbarActions::default());
         assert!(w.items.is_empty());
+    }
+
+    /// A routed accessibility action aimed at `slot` of one `action` item; returns the result,
+    /// whether the item asked for a redraw, and the edit commands it queued.
+    fn routed(
+        action: ToolbarAction,
+        slot: u16,
+        routed_action: Action,
+    ) -> (EventResult, bool, Vec<EditCommand>) {
+        let view = ToolbarButtonView {
+            action,
+            label: "item",
+        };
+        let mut w = View::<()>::build(&view, &mut BuildCtx::new(&mut 0u64));
+        let event = InputEvent::Semantics(frust_core::SemanticsAction {
+            target: frust_core::accesskit::NodeId(0),
+            action: routed_action,
+            data: None,
+        });
+        let mut state = ();
+        let mut ctx = EventCtx::new(&mut state, Point::ZERO, Size::new(80.0, MIN_HEIGHT))
+            .with_semantics_slot(slot);
+        // Nothing left over from an earlier test on this thread.
+        ctx.take_edit_commands();
+        let result = w.event(&mut ctx, &event);
+        assert!(
+            !w.pressed && !w.captured,
+            "no pointer press was synthesized"
+        );
+        (result, ctx.needs_redraw(), ctx.take_edit_commands())
+    }
+
+    #[test]
+    fn a_routed_click_fires_each_items_verb_once_without_a_press() {
+        for (action, command) in [
+            (ToolbarAction::Cut, EditCommand::Cut),
+            (ToolbarAction::Copy, EditCommand::Copy),
+            (ToolbarAction::SelectAll, EditCommand::SelectAll),
+        ] {
+            let (result, redraw, commands) = routed(action, 0, Action::Click);
+            assert_eq!(result, EventResult::Handled, "{action:?}");
+            assert!(redraw, "{action:?}");
+            assert_eq!(commands, vec![command]);
+        }
+    }
+
+    #[test]
+    fn a_routed_click_aimed_at_another_node_or_action_fires_nothing() {
+        let (result, _, commands) = routed(ToolbarAction::Copy, 1, Action::Click);
+        assert_eq!(result, EventResult::Ignored);
+        assert!(commands.is_empty());
+        let (result, _, commands) = routed(ToolbarAction::Copy, 0, Action::Focus);
+        assert_eq!(result, EventResult::Ignored);
+        assert!(commands.is_empty());
     }
 
     #[test]

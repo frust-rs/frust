@@ -1772,3 +1772,148 @@ fn a_routed_click_still_reaches_a_node_without_tap_fallback() {
         "offered, then no tap"
     );
 }
+
+/// Publishes three clickers over the window origin through nested scopes: "inner" inside
+/// both, "middle" after the inner scope ends but inside the outer, "after" after both end.
+struct NestedTips {
+    pods: Vec<crate::widget::ChildPod>,
+}
+
+impl crate::widget::Widget for NestedTips {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        for pod in &mut self.pods {
+            pod.layout_child(ctx, &BoxConstraints::loose(Size::new(200.0, 200.0)));
+        }
+        bc.constrain(Size::new(200.0, 10.0))
+    }
+    fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if event.is_broadcast() {
+            for pod in &mut self.pods {
+                pod.event_child(ctx, event);
+            }
+        }
+        EventResult::Ignored
+    }
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        let pods = &self.pods;
+        ctx.without_tap_fallback(|ctx| {
+            ctx.without_tap_fallback(|ctx| pods[0].semantics_child_at(ctx, Point::ZERO));
+            pods[1].semantics_child_at(ctx, Point::ZERO);
+        });
+        pods[2].semantics_child_at(ctx, Point::ZERO);
+    }
+}
+
+#[test]
+fn a_nested_tap_fallback_scope_ends_with_the_inner_scope_and_then_the_outer() {
+    let log = ClickLog::default();
+    let mut root = {
+        let log = Rc::clone(&log);
+        routed_root(RoutedView(Rc::new(move |_ctx| {
+            let owner = NestedTips {
+                pods: vec![
+                    click_pod(inert_tip_named("inner", &log)),
+                    click_pod(inert_tip_named("middle", &log)),
+                    click_pod(inert_tip_named("after", &log)),
+                ],
+            };
+            Box::new(ClickColumn(vec![
+                click_pod(Clicker::new("under", &log)),
+                crate::widget::ChildPod::new(Box::new(owner)),
+            ]))
+        })))
+    };
+    let update = root.semantics();
+    for name in ["inner", "middle"] {
+        let node = node_labelled(&update, name);
+        let outcome = root.perform_accessibility_action(&mut (), node, Action::Click);
+        assert_eq!(outcome, EventOutcome::default(), "{name} is not handled");
+        assert_eq!(log_of(&log), Vec::<String>::new(), "{name} taps nothing");
+    }
+
+    let node = node_labelled(&update, "after");
+    let outcome = root.perform_accessibility_action(&mut (), node, Action::Click);
+    assert!(outcome.handled, "{outcome:?}");
+    assert_eq!(
+        log_of(&log),
+        vec!["under Down", "under Up"],
+        "a node published after both scopes taps the widget beneath again"
+    );
+}
+
+fn inert_tip_named(name: &'static str, log: &ClickLog) -> Clicker {
+    let mut tip = Clicker::new(name, log);
+    tip.advertises = false;
+    tip
+}
+
+/// Publishes a group container holding one clicker over the window origin, the container
+/// inside a `without_tap_fallback` scope.
+struct ScopedGroup {
+    child: crate::widget::ChildPod,
+}
+
+impl crate::widget::Widget for ScopedGroup {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        self.child
+            .layout_child(ctx, &BoxConstraints::loose(Size::new(200.0, 200.0)));
+        bc.constrain(Size::new(200.0, 10.0))
+    }
+    fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if event.is_broadcast() {
+            self.child.event_child(ctx, event);
+        }
+        EventResult::Ignored
+    }
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        ctx.without_tap_fallback(|ctx| {
+            ctx.push_container(
+                Role::Group,
+                |n| {
+                    n.set_label("box");
+                    // Over "under", as the child is, so a tap at its centre would press it.
+                    n.set_bounds(accesskit::Rect::new(0.0, 0.0, 40.0, 20.0));
+                },
+                |ctx| self.child.semantics_child_at(ctx, Point::ZERO),
+            );
+        });
+    }
+}
+
+#[test]
+fn a_tap_fallback_scope_covers_the_children_of_a_container_node() {
+    let log = ClickLog::default();
+    let mut root = {
+        let log = Rc::clone(&log);
+        routed_root(RoutedView(Rc::new(move |_ctx| {
+            let owner = ScopedGroup {
+                child: click_pod(inert_tip_named("child", &log)),
+            };
+            Box::new(ClickColumn(vec![
+                click_pod(Clicker::new("under", &log)),
+                crate::widget::ChildPod::new(Box::new(owner)),
+            ]))
+        })))
+    };
+    let update = root.semantics();
+    let under = node_labelled(&update, "under");
+    for name in ["box", "child"] {
+        let node = node_labelled(&update, name);
+        assert_eq!(
+            bounds_of(&update, node),
+            bounds_of(&update, under),
+            "{name} sits over the widget it must not press"
+        );
+        for action in [Action::Click, Action::Focus] {
+            let outcome = root.perform_accessibility_action(&mut (), node, action);
+            assert_eq!(outcome, EventOutcome::default(), "{name} {action:?}");
+            assert_eq!(
+                log_of(&log),
+                Vec::<String>::new(),
+                "{name} {action:?} taps nothing"
+            );
+        }
+    }
+}
