@@ -117,7 +117,8 @@
 //! - The plain panel publishes one [`frust::authoring::Role::Tooltip`] node
 //!   labelled with the message. It has no action, so it is not a Tab stop.
 //! - The rich panel publishes a `Group` holding a `Label` for the title (when
-//!   set), a `Label` for the body and the action buttons, which are the only
+//!   set), a `Label` for the body (each carrying its text in `value`, as the
+//!   baseline text widget does, with no label) and the action buttons, which are the only
 //!   nodes answering `Click`. Before the portal migration it published only
 //!   the `Group` of action buttons; the title and body were not published,
 //!   which this port corrects.
@@ -1589,7 +1590,7 @@ impl Widget for RichPanelWidget {
         let text = |ctx: &mut SemanticsCtx, run: &TooltipTextRun, at: Point| {
             let size = run.size();
             ctx.push_node(frust::authoring::Role::Label, |node| {
-                node.set_label(run.content.clone());
+                node.set_value(run.content.as_str());
                 node.set_bounds(frust::accesskit::Rect {
                     x0: origin.x + at.x,
                     y0: origin.y + at.y,
@@ -2556,10 +2557,18 @@ mod tests {
 
     use frust::accesskit::{Action, Role as AccessRole};
 
-    /// The panel's published nodes as `(role, label, bounds, supports Click)`.
+    /// The panel's published nodes as
+    /// `(role, label, bounds, supports Click, value)`.
+    #[allow(clippy::type_complexity)]
     fn published(
         h: &PortalHarness,
-    ) -> Vec<(AccessRole, Option<String>, frust::accesskit::Rect, bool)> {
+    ) -> Vec<(
+        AccessRole,
+        Option<String>,
+        frust::accesskit::Rect,
+        bool,
+        Option<String>,
+    )> {
         h.root
             .semantics()
             .nodes
@@ -2577,6 +2586,7 @@ mod tests {
                     n.label().map(str::to_string),
                     n.bounds().expect("a published node has bounds"),
                     n.supports_action(Action::Click),
+                    n.value().map(str::to_string),
                 )
             })
             .collect()
@@ -2641,8 +2651,14 @@ mod tests {
         h.open_by_hover();
         let nodes = published(&h);
         let label = |l: &str| nodes.iter().find(|n| n.1.as_deref() == Some(l));
-        assert!(label(RICH_TITLE).is_some(), "title: {nodes:?}");
-        assert!(label(RICH_BODY).is_some(), "body: {nodes:?}");
+        // The static text nodes carry their text in `value`, never a label.
+        for text in [RICH_TITLE, RICH_BODY] {
+            let node = nodes
+                .iter()
+                .find(|n| n.0 == AccessRole::Label && n.4.as_deref() == Some(text))
+                .unwrap_or_else(|| panic!("a Label valued {text:?}: {nodes:?}"));
+            assert!(node.1.is_none(), "no label on {text:?}: {nodes:?}");
+        }
         let action = label(RICH_ACTION).expect("the action button is published");
         assert!(action.3, "and answers Click");
         assert!(
