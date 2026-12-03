@@ -3597,13 +3597,14 @@ mod tests {
         let save = || crate::button("Save", |_: &mut ()| {});
         let portal = if at.nested {
             let inner = || crate::button("Inner", |_: &mut ()| {});
-            anchor.overlay(at.open.then(|| overlay_portal(save()).overlay(Some(inner()))))
+            anchor.overlay(
+                at.open
+                    .then(|| overlay_portal(save()).overlay(Some(inner()))),
+            )
         } else {
             anchor.overlay(at.open.then(save))
         };
-        let mut portal = portal
-            .input(at.input)
-            .keep_when_covered(ctl.keep.get());
+        let mut portal = portal.input(at.input).keep_when_covered(ctl.keep.get());
         if ctl.use_predicate.get() {
             let cell = Rc::clone(&ctl.visible);
             portal = portal.visible_when(move || cell.get());
@@ -3868,7 +3869,10 @@ mod tests {
         let mut rig = FloatRig::new(&ctl, at);
         rig.frame(true);
         rig.frame(false);
-        assert!(rig.walk().is_some(), "the outer float is shown and published");
+        assert!(
+            rig.walk().is_some(),
+            "the outer float is shown and published"
+        );
         let quiet = (0..20).any(|_| {
             let before = frust_core::repaint_generation();
             rig.frame(false);
