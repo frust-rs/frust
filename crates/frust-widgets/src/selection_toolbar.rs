@@ -318,9 +318,9 @@ impl Widget for ToolbarButtonWidget {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-        // A routed accessibility Click aimed at this item's own node fires its verb directly.
-        // Not reached today: the toolbar is hosted in a non-modal float, into which the root
-        // routes no plain Semantics event, so an item is still activated by the synthesized tap.
+        // A routed accessibility Click aimed at this item's own node fires its verb directly,
+        // with no synthesized tap: the slot hosting the toolbar forwards the plain Semantics
+        // broadcast into its pod while the bar is shown.
         if let InputEvent::Semantics(routed) = event {
             if ctx.semantics_slot() == Some(0) && routed.action == Action::Click {
                 self.fire(ctx);
@@ -656,9 +656,14 @@ mod tests {
 
     type Log = Rc<RefCell<Vec<EditCommand>>>;
 
+    /// Counts the pointer events that reach the host, floated or not, so a test can tell a
+    /// routed answer from a synthesized tap.
+    type Pointers = Rc<std::cell::Cell<u32>>;
+
     struct Host {
         actions: SelectionToolbarActions,
         log: Log,
+        pointers: Pointers,
     }
 
     struct HostWidget {
@@ -666,6 +671,7 @@ mod tests {
         view: Option<AnyView<()>>,
         actions: SelectionToolbarActions,
         log: Log,
+        pointers: Pointers,
     }
 
     impl Host {
@@ -687,6 +693,7 @@ mod tests {
                 view: Some(view),
                 actions: self.actions,
                 log: Rc::clone(&self.log),
+                pointers: Rc::clone(&self.pointers),
             }
         }
         fn rebuild(
@@ -697,6 +704,7 @@ mod tests {
         ) -> ChangeFlags {
             element.actions = self.actions;
             element.log = Rc::clone(&self.log);
+            element.pointers = Rc::clone(&self.pointers);
             let view = self.pod();
             let flags = element
                 .slot
@@ -716,16 +724,30 @@ mod tests {
             self.slot.paint(ctx, size);
         }
         fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-            let mut pod_state = ();
-            let Some(result) = self.slot.event(ctx, event, &mut pod_state) else {
-                return EventResult::Ignored;
+            let pointer = match event {
+                InputEvent::Pointer(_) => true,
+                InputEvent::Overlay(overlay) => {
+                    matches!(overlay.kind, frust_core::OverlayEventKind::Pointer(_))
+                }
+                _ => false,
             };
+            if pointer {
+                self.pointers.set(self.pointers.get() + 1);
+            }
+            let mut pod_state = ();
+            let result = self.slot.event(ctx, event, &mut pod_state);
             // Drained the instant the forward returns, per
-            // `EventCtx::take_edit_commands`'s own contract.
+            // `EventCtx::take_edit_commands`'s own contract, claimed or not: a
+            // routed Click the slot forwards without claiming it (`None`) queues
+            // its verb in this pass too.
             for command in ctx.take_edit_commands() {
                 self.log.borrow_mut().push(command);
             }
-            result
+            result.unwrap_or(EventResult::Ignored)
+        }
+        fn semantics(&self, ctx: &mut SemanticsCtx) {
+            // The hosting field publishes its toolbar the same way.
+            self.slot.semantics(ctx);
         }
     }
 
@@ -738,19 +760,27 @@ mod tests {
     /// `crate::overlay::place`'s `align_start` — so a click at that x is
     /// always inside the pill without this test needing to know its width.
     fn harness(actions: SelectionToolbarActions) -> (RenderRoot<(), Host>, Log) {
+        let (root, log, _) = counted_harness(actions);
+        (root, log)
+    }
+
+    /// [`harness`], also handing back the host's pointer-event count.
+    fn counted_harness(actions: SelectionToolbarActions) -> (RenderRoot<(), Host>, Log, Pointers) {
         let log: Log = Rc::new(RefCell::new(Vec::new()));
+        let pointers: Pointers = Rc::default();
         let mut root: RenderRoot<(), Host> = RenderRoot::new();
-        let captured = Rc::clone(&log);
+        let (captured, counted) = (Rc::clone(&log), Rc::clone(&pointers));
         let mut build = move |_: &mut ()| Host {
             actions,
             log: Rc::clone(&captured),
+            pointers: Rc::clone(&counted),
         };
         let mut state = ();
         root.rebuild(&mut build, &mut state);
         let mut tcx = frust_text::TextContext::new();
         root.layout_with_text(WINDOW, &mut tcx as &mut dyn std::any::Any);
         root.paint(&mut RecordingScene::default(), FrameTime::from_nanos(0));
-        (root, log)
+        (root, log, pointers)
     }
 
     /// The anchor's horizontal center (see `harness`'s doc comment) and a
@@ -823,6 +853,29 @@ mod tests {
             "an up-outside release must not dispatch anything"
         );
         assert!(!root.take_paste_request());
+    }
+
+    /// The floated bar's items are published by the hosting slot and answer a routed Click
+    /// in place: the verb fires once, and no pointer event reaches the host or the bar.
+    #[test]
+    fn a_hosted_toolbar_item_answers_a_routed_click_without_a_tap() {
+        let (mut root, log, pointers) = counted_harness(SelectionToolbarActions {
+            cut: true,
+            copy: true,
+            select_all: true,
+            ..Default::default()
+        });
+        let update = root.semantics();
+        let copy = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Button && node.label() == Some("Copy"))
+            .map(|(id, _)| *id)
+            .expect("the shown bar's Copy item is published");
+        let outcome = root.perform_accessibility_action(&mut (), copy, Action::Click);
+        assert!(outcome.handled, "{outcome:?}");
+        assert_eq!(log.borrow().clone(), vec![EditCommand::Copy]);
+        assert_eq!(pointers.get(), 0, "answered by routing, not by a tap");
     }
 
     #[test]
