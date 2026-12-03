@@ -858,6 +858,12 @@ impl Widget for ProjectFolderWidget {
         let count = self.count.content().to_string();
         let disabled = self.config.disabled;
         let open = self.open;
+        let origin = ctx.origin();
+        let size = ctx.size();
+        let count_rect = self.count_rest_rect(origin);
+        let sheet_rects: Vec<frust::accesskit::Rect> = (0..self.sheets.len())
+            .map(|index| self.sheet_rest_rect(origin, size, index))
+            .collect();
         ctx.push_container(
             Role::Button,
             move |node| {
@@ -871,14 +877,16 @@ impl Widget for ProjectFolderWidget {
             },
             |ctx| {
                 ctx.push_node(Role::Label, |node| {
+                    node.set_bounds(count_rect);
                     node.set_value(count.as_str());
                 });
                 // The sheets are decoration upstream (`aria-hidden`), but their
                 // labels are the only names these previews have, so they are
                 // announced as the list they stand for.
-                for sheet in &self.sheets {
+                for (sheet, rect) in self.sheets.iter().zip(sheet_rects) {
                     let text = sheet.content().to_string();
                     ctx.push_node(Role::ListItem, |node| {
+                        node.set_bounds(rect);
                         node.set_label(text.as_str());
                     });
                 }
@@ -912,6 +920,34 @@ fn paint_tilted_panel(
 }
 
 impl ProjectFolderWidget {
+    /// The count label's frame (absolute) with the card at rest, where the
+    /// flap is untilted: the meta row's left slot.
+    fn count_rest_rect(&self, origin: Point) -> frust::accesskit::Rect {
+        let count = self.count.size();
+        let x = origin.x + FLAP_PADDING_X;
+        let y = origin.y + FLAP_TITLE_HEIGHT + (FLAP_META_HEIGHT - count.height) / 2.0;
+        frust::accesskit::Rect {
+            x0: x,
+            y0: y,
+            x1: x + count.width,
+            y1: y + count.height,
+        }
+    }
+
+    /// Sheet `index`'s resting frame (absolute), the box it has with the fan
+    /// closed, clipped to the card.
+    fn sheet_rest_rect(&self, origin: Point, size: Size, index: usize) -> frust::accesskit::Rect {
+        let rest = folder_fan(index, self.sheet_count());
+        let (w, h) = (SHEET_WIDTH * rest.scale, SHEET_HEIGHT * rest.scale);
+        let x = origin.x + size.width / 2.0 + rest.x - w / 2.0;
+        let y = origin.y + rest.y;
+        // A resting sheet's top edge rises a little above the card; the frame
+        // is clipped to the card, which is all a pointer can reach.
+        let (x0, x1) = (x.max(origin.x), (x + w).min(origin.x + size.width));
+        let (y0, y1) = (y.max(origin.y), (y + h).min(origin.y + size.height));
+        frust::accesskit::Rect { x0, y0, x1, y1 }
+    }
+
     /// Where sheet `index` lands right now: its placement, its box's top-left
     /// **in the card's own space**, and the size it is drawn at.
     ///
@@ -1153,6 +1189,7 @@ impl ProjectFolderWidget {
 mod tests {
     use super::*;
     use crate::components::popover::tests::{Recorder, ft_ms, light, pointer, reduced};
+    use crate::test_support::{assert_own_frames, assert_text_in_value, label_nodes, nodes_of};
     use frust::authoring::text::TextContext;
     use frust_core::RenderRoot;
     use std::any::Any;
@@ -1620,36 +1657,24 @@ mod tests {
         assert_follows_a_live_family_swap("the fanned folder's text", probe_logic(true), WINDOW);
     }
 
-    /// Every `Label` node of the mounted tree: `(value, label)`.
-    fn label_nodes(h: &Harness) -> Vec<(Option<String>, Option<String>)> {
-        h.root
-            .semantics()
-            .nodes
-            .iter()
-            .filter(|(_, n)| n.role() == Role::Label)
-            .map(|(_, n)| (n.value().map(str::to_owned), n.label().map(str::to_owned)))
-            .collect()
-    }
-
-    /// Static text nodes carry their text in `value`, never a label.
-    fn assert_text_in_value(nodes: &[(Option<String>, Option<String>)], expect: &[&str]) {
-        for text in expect {
-            let found = nodes.iter().find(|n| n.0.as_deref() == Some(*text));
-            let found = found.unwrap_or_else(|| panic!("a Label valued {text:?}: {nodes:?}"));
-            assert!(found.1.is_none(), "no label on {text:?}: {nodes:?}");
-        }
-        assert!(
-            nodes.iter().all(|n| n.1.is_none()),
-            "a Label node with a label: {nodes:?}"
-        );
-    }
-
     #[test]
     fn the_count_line_carries_its_text_in_value() {
         let h = Harness::new();
-        let nodes = label_nodes(&h);
+        let update = h.root.semantics();
+        let nodes = label_nodes(&update.nodes);
         assert_eq!(nodes.len(), 1, "{nodes:?}");
-        assert_text_in_value(&nodes, &[]);
-        assert!(nodes[0].0.as_deref().is_some_and(|v| !v.is_empty()));
+        assert_text_in_value(&nodes, &["3 files"]);
+    }
+
+    #[test]
+    fn the_count_and_each_sheet_publish_their_own_frames() {
+        let h = Harness::new();
+        let update = h.root.semantics();
+        let button = nodes_of(&update.nodes, Role::Button);
+        let block = button[0].bounds().expect("the folder's frame");
+        let mut own = nodes_of(&update.nodes, Role::Label);
+        own.extend(nodes_of(&update.nodes, Role::ListItem));
+        assert_eq!(own.len(), 4, "the count and three sheets");
+        assert_own_frames(block, &own);
     }
 }

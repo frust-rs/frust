@@ -137,6 +137,28 @@ impl ChipWidget {
         self.remove_icon() + spacing(3.0) + spacing(1.0)
     }
 
+    /// The accessibility frames (absolute) of the body and the remove zone for a
+    /// widget at `origin` with hit-area `hit`: the remove zone is the drawn
+    /// glyph's hit area at the pill's trailing edge, the body the rest.
+    fn zone_frames(
+        &self,
+        origin: Point,
+        hit: Size,
+    ) -> (frust::accesskit::Rect, frust::accesskit::Rect) {
+        let rect = |x0: f64, x1: f64| frust::accesskit::Rect {
+            x0: origin.x + x0,
+            y0: origin.y,
+            x1: origin.x + x1,
+            y1: origin.y + hit.height,
+        };
+        if self.on_remove.is_none() {
+            return (rect(0.0, hit.width), rect(0.0, hit.width));
+        }
+        let pill_right = hit.width - (hit.width - self.pill.width).max(0.0) / 2.0;
+        let split = (pill_right - self.remove_zone_width()).max(0.0);
+        (rect(0.0, split), rect(split, pill_right.max(split)))
+    }
+
     /// Which zone `pos` (widget-local) falls in, over the laid-out hit area.
     fn zone_at(&self, pos: Point, hit: Size) -> Zone {
         if self.on_remove.is_none() {
@@ -435,6 +457,7 @@ impl Widget for ChipWidget {
             return;
         }
         let has_focus = ctx.has_focus();
+        let (body_rect, remove_rect) = self.zone_frames(ctx.origin(), ctx.size());
         let body_role = if self.on_press.is_some() {
             Role::Button
         } else {
@@ -444,14 +467,20 @@ impl Widget for ChipWidget {
         let id = ctx.push_container(
             body_role,
             |node| {
-                node.set_label(label);
+                node.set_bounds(body_rect);
                 if self.on_press.is_some() {
+                    node.set_label(label);
                     node.add_action(Action::Click);
+                } else {
+                    // A remove-only chip's body is static text: its text
+                    // rides in the value, like the non-pressable chip's.
+                    node.set_value(label);
                 }
             },
             |ctx| {
                 if self.on_remove.is_some() {
                     remove_id = Some(ctx.push_node(Role::Button, |node| {
+                        node.set_bounds(remove_rect);
                         node.set_label(format!("Remove {label}"));
                         node.add_action(Action::Click);
                     }));
@@ -1030,6 +1059,65 @@ mod tests {
         assert_eq!(got, vec![("Remove Tag".into(), true), ("Tag".into(), true)]);
         let got = actionable_buttons(chip("Tag").on_press(|_| {}));
         assert_eq!(got, vec![("Tag".into(), true)]);
+    }
+
+    /// The semantics nodes of one chip mounted alone.
+    fn chip_nodes(
+        view: ChipView<Count>,
+    ) -> Vec<(frust::accesskit::NodeId, frust::accesskit::Node)> {
+        let mut root = frust_core::RenderRoot::new();
+        root.set_theme(Box::new(crate::theme()));
+        let mut state = Count::default();
+        let mut logic = move |_s: &mut Count| ChipView {
+            label: view.label.clone(),
+            leading: None,
+            selected: false,
+            on_press: view.on_press.clone(),
+            on_remove: view.on_remove.clone(),
+        };
+        root.rebuild(&mut logic, &mut state);
+        root.layout_with_text(
+            Size::new(300.0, 300.0),
+            &mut TextContext::new() as &mut dyn Any,
+        );
+        root.semantics().nodes
+    }
+
+    #[test]
+    fn the_remove_button_has_its_own_frame_inside_the_chip() {
+        let nodes = chip_nodes(chip("Tag").on_press(|_| {}).on_remove(|_| {}));
+        let buttons = crate::test_support::nodes_of(&nodes, Role::Button);
+        let body = buttons
+            .iter()
+            .find(|n| n.label() == Some("Tag"))
+            .and_then(|n| n.bounds())
+            .expect("body frame");
+        let remove = buttons
+            .iter()
+            .find(|n| n.label() == Some("Remove Tag"))
+            .and_then(|n| n.bounds())
+            .expect("remove frame");
+        assert_ne!(body, remove);
+        assert!(
+            remove.x0 >= body.x1 - 0.01,
+            "the remove zone follows the body"
+        );
+        assert!(remove.width() > 0.0 && remove.height() > 0.0);
+        // Inside the chip: the union of both is the chip's hit area.
+        let chip_frame = frust::accesskit::Rect {
+            x0: body.x0,
+            y0: body.y0,
+            x1: remove.x1.max(body.x1),
+            y1: body.y1,
+        };
+        crate::test_support::assert_own_frames(chip_frame, &buttons);
+    }
+
+    #[test]
+    fn a_remove_only_chip_publishes_its_text_in_the_label_nodes_value() {
+        let nodes = chip_nodes(chip("Tag").on_remove(|_| {}));
+        let labels = crate::test_support::label_nodes(&nodes);
+        crate::test_support::assert_text_in_value(&labels, &["Tag"]);
     }
 
     #[test]
