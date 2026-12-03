@@ -244,6 +244,11 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - An accessibility Click is offered to the publishing widget before a tap is synthesized; the tap
   at the node's centre remains the fallback when nothing answers. A canvas `on_semantics_action`
   that returns true for every action now swallows Click.
+- `checkbox`, `radio`, `icon_button`, the links of `rich_text` and a `drag_target` that accepts a
+  click-drop answer an accessibility Click aimed at their own node with the callback and gating a
+  tap runs, so a float drawn over them no longer takes the activation. A `rich_text` link cut off
+  by `max_lines` has no node. The selection toolbar's items and `draggable` still take the
+  synthesized tap.
 - Overlay hosts take focus when they open, so Escape closes them and keys stop at a modal with no
   click first. Every shadcn, beUI, Material, Glyph and Cupertino modal host does; an anchored host
   does when its caller opts in with `focus_on_appear(true)`, which the menus, selects and popovers
@@ -271,6 +276,13 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   tooltip.
 - An accessibility Click on a `Button` that a floated surface covers activates that button;
   before, the float's control under the same point was activated.
+- The text of these shadcn and beUI components is published as the node's value, which is what the
+  platform bridges read for static text; it was a label, which they ignore for static text. shadcn:
+  `label`, `bubble`, `message_header`, `message_footer`, `sidebar_group_label` and
+  `sidebar_menu_badge`. beUI: `chip` (when not pressable), `infinite_masonry` (its empty and error
+  text), `project_folder` (the count), `not_found` (the code and the description), `swap` (two
+  texts), `knockout_bracket` (the round name), `prediction_market` (the amount) and `wallet_card`
+  (the balance). A beUI pressable chip, button, list item and status badge keep their labels.
 - The beUI adaptive stepper's buttons activate under a screen reader.
 - A text field and selectable text answer their Copy, Cut, Paste and Select all accessibility
   actions; they were offered and then ignored.
