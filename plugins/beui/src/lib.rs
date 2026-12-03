@@ -163,6 +163,9 @@ pub mod overlay;
 /// [module docs](press).
 pub(crate) mod press;
 pub mod style;
+/// Shared test-only helpers for checking published static text and node frames.
+#[cfg(test)]
+pub(crate) mod test_support;
 /// The cached shaped-text run types every text-bearing component in this
 /// catalog shapes its labels through — see the [module docs](text).
 pub(crate) mod text;
