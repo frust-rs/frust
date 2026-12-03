@@ -168,17 +168,33 @@
 //! # Accessibility of a floated panel
 //!
 //! The root never walks a floated pod for semantics, so the host publishes the
-//! content's nodes itself, from its own place in the main tree. A node's bounds
-//! come from the origin of the pod that publishes it, and the floated pod's
-//! origin is pinned to zero (the root paints it at the registered rect), so the
-//! floated pod translates its content by the placed rect's origin minus the
-//! host's own for the length of the semantics pass alone. Every node the
-//! content publishes therefore carries the rect the panel is painted at — in a
-//! full-area `Stack`, beside the trigger or inside a modal alike — and an
-//! assistive-technology `Click` or `Focus`, which the root performs as a press
-//! at a node's centre, lands on the painted panel. While the entrance or exit
-//! ramp plays the bounds are the panel's resting rect, which is also what a
-//! press is hit-tested against.
+//! content's nodes from its own place in the main tree, through
+//! [`OverlaySlot::semantics`]: the slot descends into the pod at the window
+//! rect its last paint placed the pod at. The host pins that rect itself (a
+//! window anchor at the rect [`place`] returned, never clamped again), so every
+//! node the content publishes carries the rect the panel is painted at, in a
+//! full-area `Stack`, beside the trigger or inside a modal alike. Node ids are
+//! cached on the pods, so they stay the same from walk to walk.
+//!
+//! Only an open host publishes, and only while its slot is shown: the root's
+//! most recent paint registered the pod. A walk before the first paint, or
+//! after a paint that did not paint the host (culled, scrolled away), reads no
+//! panel, and neither does a closing one. A floating host inside another
+//! floated surface publishes nothing either: the root drops a registration
+//! made from inside a floated pod's paint, so that panel is not painted. A
+//! catalog modal is not a floated surface (its panel is painted in the main
+//! tree), so a floating select inside one is published.
+//!
+//! An open panel consumes outside taps, which makes it the root's topmost modal
+//! surface: an action an assistive technology routes to one of its nodes
+//! reaches the content through the slot, and an unanswered `Click` falls back
+//! to a tap at the node's centre, which lands on the painted panel. While the
+//! entrance or exit ramp plays the bounds are the panel's resting rect, which
+//! is also what a press is hit-tested against.
+//!
+//! The host sets no page reach on its slot, so an open panel is not hidden
+//! while its page is covered: it is opened by the user and consumes every
+//! outside tap, as a modal surface does.
 //!
 //! What floating still costs, against the inline host:
 //!
@@ -199,7 +215,7 @@
 //!   `Housekeeping` pass, a shortcut or a file-drop end stops at the host.
 
 use std::any::Any;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -948,8 +964,8 @@ impl<State: 'static> View<State> for AnchoredOverlayView<State> {
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
         // Each frame's view carries a fresh cell; it inherits what the last
-        // layout and paint staged, so a pass that skips both (or a semantics
-        // walk before them) still reads the panel's current placement.
+        // layout and paint staged, so a pass that skips both still reads the
+        // panel's current staging and area.
         self.stage.set(element.stage.get());
         element.stage = self.stage.clone();
         if !element.anchor.is_same(&self.anchor) {
@@ -1121,11 +1137,9 @@ impl AnchoredOverlayWidget {
             Rect::from_origin_size(Point::ORIGIN, self.window),
             self.placement,
         );
+        // The light-dismiss fallback's rect; the slot's own window rect is
+        // set where the pod is placed, in paint.
         self.rect = placed - self.host_origin.to_vec2();
-        // Window space, so a semantics walk after this layout already
-        // publishes the panel where the coming paint will place it.
-        stage.placed = Some(placed.origin());
-        self.stage.set(stage);
         bc.constrain(Size::ZERO)
     }
 
@@ -1173,7 +1187,6 @@ impl AnchoredOverlayWidget {
             align: self.placement.align,
             open: self.open,
             area: self.window,
-            placed: Some(placed.origin()),
         });
         slot.set_outside_tap(if self.open {
             OutsideTap::Notify { consume: true }
@@ -1503,9 +1516,9 @@ impl Widget for AnchoredOverlayWidget {
         }
         match &self.floated {
             // The root walks no floated pod for semantics, so the host
-            // publishes it; the pod moves its content to the placed rect (see
-            // the module docs' accessibility section).
-            Some(slot) => slot.visit_pod(&mut |pod| pod.semantics_child(ctx)),
+            // publishes it through the slot, at the rect the slot was last
+            // painted at (see the module docs' accessibility section).
+            Some(slot) => slot.semantics(ctx),
             None => self.content.semantics_child(ctx),
         }
     }
@@ -1537,9 +1550,6 @@ struct Stage {
     /// The host's area — the pod's layout fallback under a bare layout
     /// context, whose window size is zero.
     area: Size,
-    /// The placed panel's window-space top-left, once a layout or paint has
-    /// placed it — what the pod publishes its content's semantics at.
-    placed: Option<Point>,
 }
 
 impl Default for Stage {
@@ -1551,7 +1561,6 @@ impl Default for Stage {
             align: OverlayAlign::default(),
             open: true,
             area: Size::ZERO,
-            placed: None,
         }
     }
 }
@@ -1581,10 +1590,7 @@ struct FloatedView<State: 'static> {
 
 /// The retained widget for a [`FloatedView`].
 struct FloatedWidget {
-    /// The content, in a cell only so the `&self` semantics pass can move it
-    /// to the placed rect for the length of that pass (see `semantics`); every
-    /// other pass reaches it through `get_mut`, with no runtime borrow.
-    content: RefCell<ChildPod>,
+    content: ChildPod,
     stage: StageCell,
 }
 
@@ -1593,7 +1599,7 @@ impl<State: 'static> View<State> for FloatedView<State> {
 
     fn build(&self, ctx: &mut BuildCtx<'_>) -> FloatedWidget {
         FloatedWidget {
-            content: RefCell::new(build_child(&*self.content, ctx)),
+            content: build_child(&*self.content, ctx),
             stage: self.stage.clone(),
         }
     }
@@ -1605,16 +1611,11 @@ impl<State: 'static> View<State> for FloatedView<State> {
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
         element.stage = self.stage.clone();
-        rebuild_child(
-            &*prev.content,
-            &*self.content,
-            element.content.get_mut(),
-            ctx,
-        )
+        rebuild_child(&*prev.content, &*self.content, &mut element.content, ctx)
     }
 
     fn teardown(&self, element: &mut FloatedWidget, ctx: &mut BuildCtx<'_>) {
-        teardown_child(&*self.content, element.content.get_mut(), ctx);
+        teardown_child(&*self.content, &mut element.content, ctx);
     }
 }
 
@@ -1627,9 +1628,8 @@ impl Widget for FloatedWidget {
         } else {
             &fallback
         };
-        let content = self.content.get_mut();
-        let size = content.layout_child(ctx, bc);
-        content.set_origin(Point::ORIGIN);
+        let size = self.content.layout_child(ctx, bc);
+        self.content.set_origin(Point::ORIGIN);
         bc.constrain(size)
     }
 
@@ -1644,7 +1644,7 @@ impl Widget for FloatedWidget {
             stage.scale,
             stage.alpha,
         );
-        self.content.get_mut().paint_child(ctx, scene);
+        self.content.paint_child(ctx, scene);
         pop_stage(scene, layer_pushed);
     }
 
@@ -1657,7 +1657,7 @@ impl Widget for FloatedWidget {
         if down && self.stage.get().open {
             ctx.request_focus();
         }
-        if route_event_single(self.content.get_mut(), ctx, event) == EventResult::Handled {
+        if route_event_single(&mut self.content, ctx, event) == EventResult::Handled {
             return EventResult::Handled;
         }
         // A press on the panel's own background is the panel's.
@@ -1668,34 +1668,14 @@ impl Widget for FloatedWidget {
         }
     }
 
-    /// Publish the content at the rect the panel is painted at.
-    ///
-    /// The host publishes this pod from its own place in the main tree, so the
-    /// walk arrives here at the host's origin (this pod's own is pinned to
-    /// zero; see [`OverlaySlot::layout`]). The content is moved by the placed
-    /// origin minus that one for the pass, then put back: paint and routing
-    /// keep reading the zero origin the root's placement relies on.
+    /// Publish the content. The host publishes this pod through
+    /// [`OverlaySlot::semantics`], which already descends at the window rect
+    /// the slot was painted at, so the content sits at this pod's own origin.
     fn semantics(&self, ctx: &mut SemanticsCtx) {
-        let Ok(mut content) = self.content.try_borrow_mut() else {
-            return;
-        };
-        let rest = content.origin();
-        let offset = self
-            .stage
-            .get()
-            .placed
-            .map_or(Vec2::ZERO, |placed| placed - ctx.origin());
-        content.set_origin(rest + offset);
-        content.semantics_child(ctx);
-        content.set_origin(rest);
+        self.content.semantics_child(ctx);
     }
 
-    // Hand-written rather than `visit_children!`: the one pod sits in a cell.
-    fn visit_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
-        if let Ok(content) = self.content.try_borrow() {
-            visitor(&content);
-        }
-    }
+    visit_children!(content);
 }
 
 /// A floating host's inline content: nothing, since its content is the pod.
@@ -1738,6 +1718,9 @@ trait FloatSlot {
     fn take_outside_down(&mut self) -> bool;
     fn take_escape(&mut self) -> bool;
     fn visit_pod(&self, visitor: &mut dyn FnMut(&ChildPod));
+    /// Publish the pod's nodes at the rect the last paint placed it at, while
+    /// the slot is shown ([`OverlaySlot::semantics`]).
+    fn semantics(&self, ctx: &mut SemanticsCtx);
     fn set_outside_tap(&mut self, outside_tap: OutsideTap);
     /// Pin the pod's window-space top-left (the host places it itself).
     fn place_at(&mut self, origin: Point);
@@ -1775,6 +1758,10 @@ impl<S: 'static> FloatSlot for OverlaySlot<S> {
 
     fn visit_pod(&self, visitor: &mut dyn FnMut(&ChildPod)) {
         self.visit_focus_pod(visitor);
+    }
+
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        OverlaySlot::semantics(self, ctx);
     }
 
     fn set_outside_tap(&mut self, outside_tap: OutsideTap) {
@@ -3128,6 +3115,108 @@ mod tests {
             (rect.x0, rect.y0, rect.x1, rect.y1),
             "at the placed rect, not at the host's own origin"
         );
+    }
+
+    /// The id of the floated content's node in `root`'s current tree.
+    fn panel_node_id<V: View<AppState>>(
+        root: &RenderRoot<AppState, V>,
+    ) -> frust::authoring::NodeId {
+        root.semantics()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("panel"))
+            .map(|(id, _)| *id)
+            .expect("the floated content is published")
+    }
+
+    /// The content's node keeps its id across walks and frames: the pod's
+    /// base id is cached on the pod, whichever entry point publishes it.
+    #[test]
+    fn a_floating_panels_node_id_is_stable_across_walks() {
+        let mut h = FloatHarness::new();
+        let first = panel_node_id(&h.root);
+        assert_eq!(
+            panel_node_id(&h.root),
+            first,
+            "the same id on a second walk"
+        );
+        frame(&mut h, 5_000);
+        assert_eq!(panel_node_id(&h.root), first, "and after another frame");
+    }
+
+    /// The host sits below a spacer, away from the window origin: the
+    /// content's node still carries the rect the panel is painted at.
+    #[test]
+    fn a_floating_panel_away_from_the_window_origin_is_published_where_it_is_painted() {
+        const SPACER: f64 = 90.0;
+        let anchor = OverlayAnchor::new();
+        anchor.set(ANCHOR);
+        let live = Rc::new(Cell::new(0));
+        let built = Rc::new(Cell::new(0));
+        let mut root: RenderRoot<AppState, AnyView<AppState>> = RenderRoot::new();
+        let mut state = AppState {
+            open: true,
+            ..AppState::default()
+        };
+        let mut tcx = TextContext::new();
+        let mut logic = move |s: &mut AppState| {
+            any(frust::column().child(SizedBoxSpacer(SPACER)).child(
+                anchored(Counted {
+                    live: live.clone(),
+                    built: built.clone(),
+                })
+                .floating(true)
+                .anchor(&anchor)
+                .open(s.open),
+            ))
+        };
+        root.rebuild(&mut logic, &mut state);
+        root.layout_with_text(WINDOW, &mut tcx as &mut dyn Any);
+        let mut rec = Recorder::default();
+        root.paint(&mut rec, FrameTime::from_nanos(5_000 * 1_000_000));
+        let host = root
+            .inspect()
+            .into_iter()
+            .find(|n| n.type_name.ends_with("AnchoredOverlayWidget"))
+            .map(|n| n.bounds)
+            .expect("the host is mounted");
+        assert_eq!(host.origin(), Point::new(0.0, SPACER), "off the origin");
+        assert!(
+            rec.rects.contains(&(placed().origin(), CONTENT)),
+            "painted at the placed rect: {:?}",
+            rec.rects
+        );
+        let update = root.semantics();
+        let (_, node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("panel"))
+            .expect("the floated content is published");
+        let bounds = node.bounds().expect("with bounds");
+        let rect = placed();
+        assert_eq!(
+            (bounds.x0, bounds.y0, bounds.x1, bounds.y1),
+            (rect.x0, rect.y0, rect.x1, rect.y1),
+            "at the painted rect, not shifted by the host's origin"
+        );
+    }
+
+    /// A fixed-height, zero-width leaf that pushes a later column child down.
+    struct SizedBoxSpacer(f64);
+
+    impl View<AppState> for SizedBoxSpacer {
+        type Element = PanelWidget;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> PanelWidget {
+            PanelWidget(Size::new(0.0, self.0))
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _element: &mut PanelWidget,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
     }
 
     /// The floating harness after one more rebuild, layout and paint.
