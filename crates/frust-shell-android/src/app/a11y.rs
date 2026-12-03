@@ -14,8 +14,8 @@ use accesskit_android::InjectingAdapter;
 use accesskit_android::jni as ak_jni;
 use frust_core::SemanticsUpdate;
 use frust_core::accesskit::{
-    Action, ActionData, ActionHandler, ActionRequest, ActivationHandler, Node, NodeId, TreeId,
-    TreeUpdate,
+    Action, ActionData, ActionHandler, ActionRequest, ActivationHandler, Node, NodeId, Role,
+    Toggled, TreeId, TreeUpdate,
 };
 use frust_shell_common::{sanitize_scale, tree_update_from_parts};
 
@@ -348,7 +348,32 @@ fn bridge_for(key: i64) -> Option<Arc<Mutex<A11yBridge>>> {
 /// ([`SemanticsUpdate::focus_id`]).
 fn tree_update_from_semantics(update: SemanticsUpdate, scale: f64) -> TreeUpdate {
     let focus = update.focus_id();
-    tree_update_from_parts(update.nodes, update.root, focus, scale)
+    let mut nodes = update.nodes;
+    for (_, node) in &mut nodes {
+        publish_radio_selection_as_toggled(node);
+    }
+    tree_update_from_parts(nodes, update.root, focus, scale)
+}
+
+/// Android-only: mirror a radio's `selected` value into `toggled`.
+///
+/// Radios publish `Role::RadioButton` / `Role::MenuItemRadio` with `selected`
+/// only, but `accesskit_android` 0.9.1 sets `checkable` and `checked` on the
+/// `AccessibilityNodeInfo` from `toggled` alone and maps `selected` to
+/// `setSelected`, so a selected radio would read checked=false. Setting
+/// `toggled` from `selected` makes it read checked=true; `selected` is kept.
+/// A node that already carries `toggled`, or has no `selected`, is left alone.
+/// iOS and macOS read `selected` correctly and never call this.
+fn publish_radio_selection_as_toggled(node: &mut Node) {
+    if !matches!(node.role(), Role::RadioButton | Role::MenuItemRadio) {
+        return;
+    }
+    if node.toggled().is_some() {
+        return;
+    }
+    if let Some(selected) = node.is_selected() {
+        node.set_toggled(Toggled::from(selected));
+    }
 }
 
 impl AndroidAppHandle {
@@ -525,7 +550,7 @@ mod tests {
     use frust_core::SemanticsUpdate;
     use frust_core::accesskit::{
         Action, ActionData, ActionHandler, ActionRequest, Affine, CustomAction, Node, NodeId, Rect,
-        Role, TreeId, TreeInfo, TreeUpdate,
+        Role, Toggled, TreeId, TreeInfo, TreeUpdate,
     };
 
     type Queue = Arc<Mutex<VecDeque<ActionRequest>>>;
@@ -733,5 +758,73 @@ mod tests {
         assert_eq!(queued.target_node, NodeId(7));
         assert_eq!(queued.action, Action::SetValue);
         assert_eq!(queued.data, Some(ActionData::NumericValue(0.75)));
+    }
+
+    /// The nodes of a tree update built from `nodes` under a window root.
+    fn published(nodes: Vec<Node>) -> Vec<Node> {
+        let mut all = vec![(NodeId(1), Node::new(Role::Window))];
+        all.extend(
+            nodes
+                .into_iter()
+                .enumerate()
+                .map(|(i, n)| (NodeId(2 + i as u64), n)),
+        );
+        let update = SemanticsUpdate {
+            nodes: all,
+            root: NodeId(1),
+            focus: None,
+        };
+        tree_update_from_semantics(update, 1.0)
+            .nodes
+            .into_iter()
+            .skip(1)
+            .map(|(_, n)| n)
+            .collect()
+    }
+
+    fn with_selected(role: Role, selected: bool) -> Node {
+        let mut node = Node::new(role);
+        node.set_selected(selected);
+        node
+    }
+
+    #[test]
+    fn a_selected_radio_gains_toggled_true() {
+        for role in [Role::RadioButton, Role::MenuItemRadio] {
+            let out = published(vec![with_selected(role, true)]);
+            assert_eq!(out[0].toggled(), Some(Toggled::True));
+            assert_eq!(out[0].is_selected(), Some(true));
+        }
+    }
+
+    #[test]
+    fn an_unselected_radio_gains_toggled_false() {
+        for role in [Role::RadioButton, Role::MenuItemRadio] {
+            let out = published(vec![with_selected(role, false)]);
+            assert_eq!(out[0].toggled(), Some(Toggled::False));
+            assert_eq!(out[0].is_selected(), Some(false));
+        }
+    }
+
+    #[test]
+    fn a_radio_that_already_has_toggled_is_left_alone() {
+        let mut radio = with_selected(Role::RadioButton, true);
+        radio.set_toggled(Toggled::Mixed);
+        let out = published(vec![radio.clone()]);
+        assert_eq!(out[0], radio);
+    }
+
+    #[test]
+    fn other_roles_and_unset_selection_are_unchanged() {
+        let mut check_box = Node::new(Role::CheckBox);
+        check_box.set_toggled(Toggled::True);
+        let nodes = vec![
+            check_box,
+            with_selected(Role::Tab, true),
+            with_selected(Role::ListBoxOption, true),
+            Node::new(Role::RadioButton),
+        ];
+        let out = published(nodes.clone());
+        assert_eq!(out, nodes);
     }
 }
