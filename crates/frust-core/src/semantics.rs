@@ -154,6 +154,10 @@ pub struct SemanticsCtx {
     /// Inside a [`floats_only`](Self::floats_only) scope that is dropping nodes: the
     /// index in `frames` of the frame open when the scope was entered.
     floats_anchor: Option<usize>,
+    /// Inside a [`without_tap_fallback`](Self::without_tap_fallback) scope.
+    no_tap_scope: bool,
+    /// Every published node pushed inside a `without_tap_fallback` scope.
+    no_tap_fallback: Vec<NodeId>,
 }
 
 impl SemanticsCtx {
@@ -172,6 +176,8 @@ impl SemanticsCtx {
             focus: None,
             has_focus: false,
             floats_anchor: None,
+            no_tap_scope: false,
+            no_tap_fallback: Vec::new(),
         }
     }
 
@@ -290,6 +296,9 @@ impl SemanticsCtx {
             .expect("a child frame is always open during a pass")
             .push(id);
         self.nodes.push((id, node));
+        if self.no_tap_scope {
+            self.no_tap_fallback.push(id);
+        }
     }
 
     /// Whether the pod being described holds live focus: its focus link names the
@@ -338,6 +347,22 @@ impl SemanticsCtx {
         let ids = self.frames.pop().expect("float frame was just pushed");
         self.frames[anchor].extend(ids);
         self.floats_anchor = Some(anchor);
+    }
+
+    /// Walk `f` marking every node it publishes as one no pointer can reach: a
+    /// platform `Click` or `Focus` aimed at such a node synthesizes no tap at its
+    /// bounds centre, since that tap would land on whatever lies beneath it. A
+    /// `Click` the publishing widget answers as a routed action still works. Ids,
+    /// bounds and the published tree are exactly those of a walk without the
+    /// scope; a nested scope changes nothing.
+    ///
+    /// An owner publishes a float that takes no pointer input (a tooltip panel
+    /// the pointer passes through) this way, so activating the panel from a
+    /// screen reader presses nothing under it.
+    pub fn without_tap_fallback(&mut self, f: impl FnOnce(&mut Self)) {
+        let outer = std::mem::replace(&mut self.no_tap_scope, true);
+        f(self);
+        self.no_tap_scope = outer;
     }
 
     /// Run `f` translated by `child_offset` into a `child_size` child, restoring
@@ -402,11 +427,21 @@ impl SemanticsCtx {
     }
 
     pub(crate) fn finish(self, root: NodeId) -> SemanticsUpdate {
-        SemanticsUpdate {
+        self.finish_with_no_tap_fallback(root).0
+    }
+
+    /// [`finish`](Self::finish), plus the nodes published inside a
+    /// [`without_tap_fallback`](Self::without_tap_fallback) scope.
+    pub(crate) fn finish_with_no_tap_fallback(
+        self,
+        root: NodeId,
+    ) -> (SemanticsUpdate, Vec<NodeId>) {
+        let update = SemanticsUpdate {
             nodes: self.nodes,
             root,
             focus: self.focus,
-        }
+        };
+        (update, self.no_tap_fallback)
     }
 }
 

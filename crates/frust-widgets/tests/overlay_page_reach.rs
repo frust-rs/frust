@@ -22,8 +22,8 @@ use std::time::Duration;
 use frust_core::accesskit::{Action, Node, NodeId, Role};
 use frust_core::{
     BoxConstraints, BuildCtx, ChangeFlags, Curve, DiscardScene, EventCtx, EventResult, FrameTime,
-    InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerButton, PointerEvent, PointerPhase,
-    RenderRoot, RetainedLedger, SemanticsCtx, SemanticsUpdate, View, Widget,
+    InputEvent, LayoutCtx, OverlayInput, PaintCtx, PaintScene, PointerButton, PointerEvent,
+    PointerPhase, RenderRoot, RetainedLedger, SemanticsCtx, SemanticsUpdate, View, Widget,
 };
 use frust_widgets::{
     NavigatorController, NavigatorView, OverlayAlign, OverlayPlacement, OverlaySide,
@@ -1494,4 +1494,69 @@ fn a_portal_hidden_by_visible_when_inside_a_retained_boundary_shows_after_a_rebu
             "hidden frame {n}: the body is recorded, never replayed"
         );
     }
+}
+
+/// A float of `input` over its page's main-tree button probe: both probes are
+/// press-and-release targets publishing a button node, and the float lies
+/// wholly over the page's button.
+fn float_over_a_button(
+    input: OverlayInput,
+) -> (
+    RenderRoot<(), frust_widgets::OverlayPortalView<()>>,
+    Shared,
+    Shared,
+) {
+    let (pod, page) = (counts(), counts());
+    let mut app = {
+        let (pod, page) = (Rc::clone(&pod), Rc::clone(&page));
+        move |_: &mut ()| floated_page_with(&page, &pod, false, true).input(input)
+    };
+    let mut root = RenderRoot::new();
+    frame(&mut root, &mut app);
+    (root, pod, page)
+}
+
+/// A float the pointer passes through offers its node to a screen reader to
+/// read, never to press: a `Click` or `Focus` aimed at it reaches neither the
+/// float nor the main-tree button under it.
+#[test]
+fn an_action_on_a_transparent_float_presses_nothing_beneath_it() {
+    for action in [Action::Click, Action::Focus] {
+        let (mut root, pod, page) = float_over_a_button(OverlayInput::Transparent);
+        let update = root.semantics();
+        let (_, float_id, float) = labelled(&update, FLOAT).expect("the transparent float is read");
+        let (_, _, button) = labelled(&update, PAGE).expect("the page's button is read");
+        let float_rect = float.bounds().expect("the float has bounds");
+        let button_rect = button.bounds().expect("the button has bounds");
+        assert!(
+            button_rect.x0 <= float_rect.x0
+                && button_rect.y0 <= float_rect.y0
+                && float_rect.x1 <= button_rect.x1
+                && float_rect.y1 <= button_rect.y1,
+            "the float lies over the button"
+        );
+
+        let outcome = root.perform_accessibility_action(&mut (), float_id, action);
+        assert!(!outcome.handled, "{action:?}: nothing took it");
+        assert!(
+            page.phases().is_empty(),
+            "{action:?}: the button beneath was not pressed: {:?}",
+            page.phases()
+        );
+        assert_eq!(page.taps.get(), 0);
+        assert!(pod.phases().is_empty(), "{action:?}: nor was the float");
+        assert!(!root.is_pointer_captured());
+    }
+}
+
+/// An interactive float's own control still takes an accessibility `Click`
+/// through the tap at its centre, and the button beneath sees nothing.
+#[test]
+fn a_click_on_an_interactive_float_still_taps_it() {
+    let (mut root, pod, page) = float_over_a_button(OverlayInput::Interactive);
+    let (_, float_id, _) = labelled(&root.semantics(), FLOAT).expect("the float is read");
+    let outcome = root.perform_accessibility_action(&mut (), float_id, Action::Click);
+    assert!(outcome.handled, "{outcome:?}");
+    assert_eq!(pod.taps.get(), 1, "the float's own control was tapped");
+    assert!(page.phases().is_empty(), "the button beneath saw nothing");
 }

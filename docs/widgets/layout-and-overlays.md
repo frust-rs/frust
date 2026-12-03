@@ -71,17 +71,18 @@ or `overlay_portal`.
   rect, handled or not, so an inert corner still blocks what is underneath; to let taps through use
   `OverlayInput::Transparent`, `visible_when`, or a smaller surface.
 - Overlay semantics: the slot owner publishes the pod with `OverlaySlot::semantics(ctx)` from its
-  own `Widget::semantics` (`overlay_portal` does it for its users), in place right after the
-  owner's own nodes, at the rect the float is painted at, and only while `is_shown()` (the root's
-  most recent paint registered it, so a float whose owner is culled or scrolled away is not
-  published); a
-  `Transparent` surface still publishes. An in-tree control a non-modal float covers stays in the
-  tree, and which of the two a screen reader reports at an overlapped point depends on the
-  platform (see `overlay-portal-v1-scope`). A show, hide
-  or move reaches the accessibility tree one frame later (the slot requests a repaint). A float
-  kept with `keep_when_covered(true)` is published while a transparent route covers its page,
-  before the covering page's nodes; under an opaque route the page is not painted at rest and
-  publishes nothing. A non-modal float's node is sent only Click; the topmost modal pod gets
+  own `Widget::semantics` (`overlay_portal` does it for its users), in place right after the owner's
+  own nodes, at the rect the float is painted at, and only while `is_shown()` (the root's most
+  recent paint registered it, so a float whose owner is culled or scrolled away is not published); a
+  `Transparent` surface still publishes, its nodes with no tap fallback, so an accessibility
+  activation aimed at one presses nothing beneath it. An in-tree control a non-modal float covers
+  stays in the tree, and which of the two a screen reader reports at an overlapped point depends on
+  the platform (see `overlay-portal-v1-scope`). A show, hide or move reaches the accessibility tree
+  one frame later (the slot requests a repaint). The catalogs' tooltips, rich tooltip, hover card
+  and the beUI floating host publish through the same call; the tooltip panels are gated on their
+  page. A float kept with `keep_when_covered(true)` is published while a transparent route covers
+  its page, before the covering page's nodes; under an opaque route the page is not painted at rest
+  and publishes nothing. A non-modal float's node is sent only Click; the topmost modal pod gets
   every routed action.
 
 ## Key Types

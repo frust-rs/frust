@@ -1630,3 +1630,145 @@ fn a_floats_only_scope_takes_focus_from_the_floated_pod_alone() {
     let update = walk_floats(&float_pod(true), &sibling, true, 2);
     assert_eq!(update.focus, Some(node_labelled(&update, "in-float")));
 }
+
+// `SemanticsCtx::without_tap_fallback`: an action aimed at a node published inside the
+// scope synthesizes no tap, so it never presses the main-tree widget under the node.
+
+/// Publishes its pod at the window origin, over whatever the main tree has there, inside a
+/// `without_tap_fallback` scope when `scoped`; forwards broadcasts to it and takes no pointer.
+struct TipOwner {
+    tip: crate::widget::ChildPod,
+    scoped: bool,
+}
+
+impl crate::widget::Widget for TipOwner {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        self.tip
+            .layout_child(ctx, &BoxConstraints::loose(Size::new(200.0, 200.0)));
+        bc.constrain(Size::new(200.0, 10.0))
+    }
+    fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if event.is_broadcast() {
+            self.tip.event_child(ctx, event);
+        }
+        EventResult::Ignored
+    }
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        let publish = |ctx: &mut SemanticsCtx| self.tip.semantics_child_at(ctx, Point::ZERO);
+        if self.scoped {
+            ctx.without_tap_fallback(publish);
+        } else {
+            publish(ctx);
+        }
+    }
+}
+
+/// A main-tree clicker "under" at (0, 0, 40, 20), then a `TipOwner` publishing a clicker
+/// "tip" (built by `tip`) at the same rect, so a tap at the tip's centre presses "under".
+fn under_a_tip(
+    log: &ClickLog,
+    scoped: bool,
+    tip: impl Fn(&ClickLog) -> Clicker + 'static,
+) -> RenderRoot<(), RoutedView> {
+    let log = Rc::clone(log);
+    routed_root(RoutedView(Rc::new(move |_ctx| {
+        let owner = TipOwner {
+            tip: click_pod(tip(&log)),
+            scoped,
+        };
+        Box::new(ClickColumn(vec![
+            click_pod(Clicker::new("under", &log)),
+            crate::widget::ChildPod::new(Box::new(owner)),
+        ]))
+    })))
+}
+
+/// A tip node that offers no action, as a tooltip panel's does.
+fn inert_tip(log: &ClickLog) -> Clicker {
+    let mut tip = Clicker::new("tip", log);
+    tip.advertises = false;
+    tip
+}
+
+#[test]
+fn click_and_focus_on_a_node_without_tap_fallback_press_nothing_beneath_it() {
+    for action in [Action::Click, Action::Focus] {
+        let log = ClickLog::default();
+        let mut root = under_a_tip(&log, true, inert_tip);
+        let tip = node_labelled(&root.semantics(), "tip");
+        let outcome = root.perform_accessibility_action(&mut (), tip, action);
+        assert_eq!(
+            outcome,
+            EventOutcome::default(),
+            "{action:?} is not handled"
+        );
+        assert_eq!(
+            log_of(&log),
+            Vec::<String>::new(),
+            "{action:?} synthesized no tap, so the widget beneath saw nothing"
+        );
+    }
+}
+
+#[test]
+fn a_node_outside_the_scope_still_taps_the_widget_beneath_it() {
+    let log = ClickLog::default();
+    let mut root = under_a_tip(&log, false, inert_tip);
+    let tip = node_labelled(&root.semantics(), "tip");
+    let outcome = root.perform_accessibility_action(&mut (), tip, Action::Click);
+    assert!(outcome.handled);
+    assert_eq!(log_of(&log), vec!["under Down", "under Up"]);
+
+    log.borrow_mut().clear();
+    root.perform_accessibility_action(&mut (), tip, Action::Focus);
+    assert_eq!(
+        log_of(&log),
+        vec!["under Down"],
+        "Focus presses, then cancels"
+    );
+}
+
+#[test]
+fn the_tap_fallback_scope_changes_no_id_and_no_published_node() {
+    let log = ClickLog::default();
+    let scoped = under_a_tip(&log, true, inert_tip).semantics();
+    let plain = under_a_tip(&log, false, inert_tip).semantics();
+    assert_eq!(scoped, plain);
+    let tip = node_labelled(&scoped, "tip");
+    let under = node_labelled(&scoped, "under");
+    assert_eq!(
+        bounds_of(&scoped, tip),
+        bounds_of(&scoped, under),
+        "the tip sits over the widget it must not press"
+    );
+}
+
+#[test]
+fn a_routed_click_still_reaches_a_node_without_tap_fallback() {
+    let log = ClickLog::default();
+    let mut root = under_a_tip(&log, true, |log| {
+        let mut tip = Clicker::new("tip", log);
+        tip.answers = true;
+        tip
+    });
+    let tip = node_labelled(&root.semantics(), "tip");
+    let outcome = root.perform_accessibility_action(&mut (), tip, Action::Click);
+    assert!(outcome.handled && outcome.needs_redraw, "{outcome:?}");
+    assert_eq!(
+        log_of(&log),
+        vec!["under semantics None", "tip semantics Some(0)"]
+    );
+
+    // Offered and unanswered: still no tap.
+    let log = ClickLog::default();
+    let mut root = under_a_tip(&log, true, |log| Clicker::new("tip", log));
+    let tip = node_labelled(&root.semantics(), "tip");
+    let outcome = root.perform_accessibility_action(&mut (), tip, Action::Click);
+    assert!(!outcome.handled, "{outcome:?}");
+    assert_eq!(
+        log_of(&log),
+        vec!["under semantics None", "tip semantics Some(0)"],
+        "offered, then no tap"
+    );
+}

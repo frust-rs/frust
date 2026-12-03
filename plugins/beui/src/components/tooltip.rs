@@ -77,10 +77,12 @@
 //! [`ANCHORED_EXIT`](crate::overlay::ANCHORED_EXIT) itself, reusing the very
 //! ramp `crate::overlay::anchored` is built from — the animation is kept, not
 //! dropped, just relocated. [`TooltipLayerWidget`] (this view's own retained
-//! widget) is the thin owner left: it decides only *whether* to keep
+//! widget) is the thin owner left: it decides *whether* to keep
 //! registering that pod each paint — open, or within
 //! [`ANCHORED_EXIT`](crate::overlay::ANCHORED_EXIT) of the latch having
-//! closed, so the exit is never truncated — and mirrors the latch's *close*
+//! closed, so the exit is never truncated; the slot itself also withholds it
+//! while its page is covered (see *Reaching assistive technology* below) —
+//! publishes it for assistive technology, and mirrors the latch's *close*
 //! back through [`TooltipView::on_open_change`]. **Before this port**, that
 //! callback fired `false` only when `crate::overlay::anchored`'s light
 //! dismiss closed the panel — an outside press, or Escape once it held focus
@@ -93,21 +95,28 @@
 //! only so a caller already holding one from before this port still compiles,
 //! not because it reports anything the trigger's own callback does not.
 //!
+//! # Reaching assistive technology
+//!
+//! The root walks no floated pod for semantics, so [`TooltipLayerWidget`]
+//! publishes its panel through [`frust::authoring::OverlaySlot::semantics`]:
+//! while the label is up, the panel is one [`Role::Tooltip`] node carrying the
+//! label, at the rect it is painted at. The trigger publishes its child
+//! unchanged and adds no tooltip text of its own, so the label is read once.
+//! Nothing is published while the latch is closed (a panel playing its exit is
+//! not read), before the first paint that floats the panel, or while the slot
+//! is withheld because its page is covered. The node offers no action, and
+//! the slot publishes the transparent panel with no tap fallback, so a `Click`
+//! or `Focus` an assistive technology aims at it does nothing: no tap is
+//! synthesized at its centre, and nothing beneath the panel is pressed.
+//!
+//! A tooltip built on a navigator page is gated on that page's reach
+//! ([`PageReach`]), captured while building: from the first frame the page is
+//! covered (a sheet or a dialog pushed over it) the panel is neither painted
+//! nor published, and it returns once the covering route's exit has finished.
+//! A tooltip built outside any page is never gated.
+//!
 //! # Degradations against the web original
 //!
-//! - **No accessibility node while the label is up, for now.** The panel now
-//!   floats through [`frust::authoring::OverlaySlot`], whose own docs list
-//!   "the pod contributes no semantics" among what the shared portal seam
-//!   does not do in v1 — the root never walks a registered pod's
-//!   `semantics`, so [`TooltipPanelWidget`]'s node is unreachable today; a
-//!   screen reader learns nothing where the tooltip's text would be, only
-//!   the trigger's own node. The wiring itself is kept live rather than
-//!   deleted — a deliberate choice, matching `plugins/shadcn`'s own ported
-//!   tooltip — so the node resumes reaching an assistive technology the day
-//!   that v1 restriction lifts, with nothing here needing re-authoring.
-//!   `crate::overlay::anchored`'s panels never had this gap, since they
-//!   painted through the ordinary tree walk; it is a cost specific to this
-//!   port's switch to the framework portal, not a `tooltip.tsx` degradation.
 //! - **No Escape dismissal.** `crate::overlay::anchored` claimed focus on a
 //!   press and closed on Escape; [`frust::authoring::OverlayInput::Transparent`]
 //!   claims no focus at all (nor does the trigger), so Escape now has nothing
@@ -167,7 +176,7 @@ use frust::authoring::{
     SemanticsCtx, Size, Vec2, View, Widget, any, build_child, erase_callback_arg, rebuild_child,
     route_event_single, teardown_child, visit_children,
 };
-use frust::{FrameTime, Theme};
+use frust::{FrameTime, PageReach, Theme};
 
 use crate::components::popover::{PanelChrome, paint_panel, resolve_panel};
 use crate::motion::{Presence, PresencePhase, Ramp};
@@ -551,12 +560,10 @@ impl Widget for TooltipPanelWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
-        // Unreachable today: the root never walks a pod registered through
-        // the framework overlay portal for semantics in v1 (see the [module
-        // docs](self)'s Degradations list). Kept live rather than deleted, so
-        // the node returns for free the day that restriction lifts, rather
-        // than needing to be re-authored from scratch — the same choice
-        // `plugins/shadcn`'s own ported tooltip makes for its panel.
+        // Published by the owner through its slot (see the [module
+        // docs](self)'s "Reaching assistive technology"): one tooltip node
+        // carrying the label, and none while the latch is closed, so a panel
+        // playing its exit is not read.
         if self.hover.is_open() {
             let label = self.label.content().to_string();
             ctx.push_node(Role::Tooltip, |node| node.set_label(label.as_str()));
@@ -688,11 +695,16 @@ impl<State: 'static> View<State> for TooltipView<State> {
         slot.set_input(OverlayInput::Transparent);
         slot.set_outside_tap(OutsideTap::Ignore);
         slot.set_placement(self.slot_placement());
+        // Hidden while the page it was built on is covered, and back once the
+        // covering route's exit has finished.
+        let reach = PageReach::capture();
+        slot.set_page_reach(reach.clone());
         let content = self.content();
         slot.rebuild(None, Some(&content), ctx);
         TooltipLayerWidget {
             hover: self.hover.clone(),
             slot,
+            reach,
             was_open: false,
             closing_since: None,
             reported_open: self.hover.is_open(),
@@ -707,6 +719,11 @@ impl<State: 'static> View<State> for TooltipView<State> {
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
         element.slot.set_placement(self.slot_placement());
+        // A rebuild that captures nothing keeps the handle stored at build.
+        if let Some(reach) = PageReach::capture() {
+            element.reach = Some(reach);
+        }
+        element.slot.set_page_reach(element.reach.clone());
         element.hover = self.hover.clone();
         element.on_open_change = self.on_open_change.clone();
         let prev_content = prev.content();
@@ -725,13 +742,18 @@ impl<State: 'static> View<State> for TooltipView<State> {
 
 /// The retained widget for a [`TooltipView`]: owns a
 /// [`frust::authoring::OverlaySlot`], anchored to the rect [`TooltipHover`]
-/// carries, and decides only *whether* to keep registering it each paint —
-/// the ramp itself runs in the registered pod ([`TooltipPanelWidget`]), which
-/// is the only widget that actually runs during the root's own separate
-/// overlay paint pass (see the [module docs](self)).
+/// carries and gated on the page it was built on: it decides *whether* to
+/// keep registering the pod each paint and publishes it for assistive
+/// technology — the ramp itself runs in the registered pod
+/// ([`TooltipPanelWidget`]), which is the only widget that actually runs
+/// during the root's own separate overlay paint pass (see the [module
+/// docs](self)).
 pub struct TooltipLayerWidget<State: 'static> {
     hover: TooltipHover,
     slot: OverlaySlot<State>,
+    /// The page reach last captured during build, kept across a rebuild that
+    /// captures nothing; the slot is gated on it.
+    reach: Option<PageReach>,
     /// Whether the latch was open as of the last paint.
     was_open: bool,
     /// When the latch last closed, if the exit ramp might still be running.
@@ -808,10 +830,10 @@ impl<State: 'static> Widget for TooltipLayerWidget<State> {
         EventResult::Ignored
     }
 
-    fn semantics(&self, _ctx: &mut SemanticsCtx) {
-        // The owner contributes no node of its own, and the registered pod
-        // contributes none either in v1 — see the [module docs](self)'s
-        // Degradations list.
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        // The owner contributes no node of its own; the slot publishes the
+        // panel's one tooltip node at the rect it is painted at, while shown.
+        self.slot.semantics(ctx);
     }
 
     visit_children!();
@@ -1418,6 +1440,158 @@ mod tests {
             size.height > TOOLTIP_PAD_Y * 2.0 && size.width > TOOLTIP_PAD_X * 2.0,
             "the panel is its text plus its padding: {size:?}"
         );
+    }
+
+    // ---- Reaching assistive technology -------------------------------------
+
+    /// The tooltip node in `root`'s current tree: its label and bounds.
+    fn tooltip_node<V: View<App>>(root: &RenderRoot<App, V>) -> Option<(String, Rect)> {
+        root.semantics()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Tooltip)
+            .map(|(_, node)| {
+                let b = node.bounds().expect("with bounds");
+                (
+                    node.label().unwrap_or_default().to_string(),
+                    Rect::new(b.x0, b.y0, b.x1, b.y1),
+                )
+            })
+    }
+
+    /// The painted panel's rrect, if one was painted.
+    fn painted_panel(rec: &Recorder) -> Option<Rect> {
+        rec.rrects
+            .iter()
+            .find(|(_, _, r, _)| *r == style::RADIUS_LG)
+            .map(|(origin, size, _, _)| Rect::from_origin_size(*origin, *size))
+    }
+
+    #[test]
+    fn a_shown_label_is_one_tooltip_node_at_the_rect_it_is_painted_at() {
+        let mut h = Harness::new();
+        h.side = OverlaySide::Bottom;
+        assert_eq!(tooltip_node(&h.root), None, "nothing while closed");
+        h.open(0.0);
+        let panel = painted_panel(&h.paint_at(2_000.0)).expect("the panel");
+        let (label, bounds) = tooltip_node(&h.root).expect("the label is published");
+        assert_eq!(label, "Add to library");
+        // The node is the floated pod's own box: the panel plus the tip that
+        // reaches from its top edge towards the trigger below the panel.
+        assert_eq!(
+            bounds,
+            Rect::new(panel.x0, panel.y0 - TOOLTIP_ARROW_SIZE, panel.x1, panel.y1),
+            "at the painted rect"
+        );
+        let tooltips = h
+            .root
+            .semantics()
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::Tooltip)
+            .count();
+        assert_eq!(tooltips, 1, "one node, not one per walk or per layer");
+    }
+
+    #[test]
+    fn a_hidden_label_publishes_nothing() {
+        let mut h = Harness::new();
+        h.open(0.0);
+        h.paint_at(2_000.0);
+        assert!(tooltip_node(&h.root).is_some());
+        h.event(pointer(PointerPhase::Move, 400.0, 400.0));
+        h.frame(2_100.0);
+        assert!(!h.hover.is_open());
+        assert_eq!(
+            tooltip_node(&h.root),
+            None,
+            "a label playing its exit is not read"
+        );
+        h.frame(3_000.0);
+        h.frame(3_016.0);
+        assert!(painted_panel(&h.paint_at(3_032.0)).is_none());
+        assert_eq!(tooltip_node(&h.root), None, "nor once it is gone");
+    }
+
+    /// One frame of a navigator whose root page holds a trigger pinned open
+    /// and its tooltip.
+    fn nav_frame(
+        root: &mut RenderRoot<App, frust::NavigatorView<App>>,
+        state: &mut App,
+        tcx: &mut TextContext,
+        controller: &frust::NavigatorController<App>,
+        hover: &TooltipHover,
+        ms: f64,
+    ) -> Recorder {
+        let controller = controller.clone();
+        let hover = hover.clone();
+        let mut logic = move |_: &mut App| {
+            let hover = hover.clone();
+            frust_widgets::navigator(&controller, move || {
+                any::<App, _>(
+                    frust::stack()
+                        .child(
+                            tooltip_trigger(
+                                &hover,
+                                SizedBox(Some(TRIGGER.width), Some(TRIGGER.height)),
+                            )
+                            .open(Some(true)),
+                        )
+                        .child(tooltip::<App>(&hover, "Add to library")),
+                )
+            })
+        };
+        root.rebuild(&mut logic, state);
+        root.layout_with_text(WINDOW, tcx as &mut dyn Any);
+        let mut rec = Recorder::default();
+        root.paint(&mut rec, ft_ms(ms));
+        rec
+    }
+
+    #[test]
+    fn a_label_on_a_covered_page_is_not_registered_until_the_cover_has_left() {
+        let controller = frust::NavigatorController::<App>::new();
+        let hover = TooltipHover::new();
+        let mut root: RenderRoot<App, frust::NavigatorView<App>> = RenderRoot::new();
+        root.set_theme(Box::new(light()));
+        let mut state = App::default();
+        let mut tcx = TextContext::new();
+        let mut frame = |root: &mut RenderRoot<App, frust::NavigatorView<App>>, ms: f64| {
+            nav_frame(root, &mut state, &mut tcx, &controller, &hover, ms)
+        };
+        frame(&mut root, 0.0);
+        frame(&mut root, 16.0);
+        assert!(
+            painted_panel(&frame(&mut root, 2_000.0)).is_some(),
+            "the label is up on the uncovered page"
+        );
+        assert!(tooltip_node(&root).is_some());
+
+        // A transparent route keeps the page painted underneath, so only the
+        // reach gate can withhold the label.
+        controller.push_transparent(|| any::<App, _>(SizedBox(Some(10.0), Some(10.0))));
+        let rec = frame(&mut root, 2_016.0);
+        assert!(
+            painted_panel(&rec).is_none(),
+            "not registered from the first covered frame"
+        );
+        assert_eq!(tooltip_node(&root), None, "and not published");
+        assert!(
+            painted_panel(&frame(&mut root, 4_000.0)).is_none(),
+            "nor once the push has settled"
+        );
+        assert_eq!(tooltip_node(&root), None);
+
+        controller.pop();
+        let mut back = false;
+        for i in 0..40 {
+            if painted_panel(&frame(&mut root, 5_000.0 + f64::from(i) * 50.0)).is_some() {
+                back = true;
+                break;
+            }
+        }
+        assert!(back, "the label returns once the covering route has left");
+        assert!(tooltip_node(&root).is_some(), "and is published again");
     }
 
     // ---- Typeface: the label follows the live theme ------------------------

@@ -97,12 +97,43 @@
 //! ([`OverlayAnchor::Rect`](frust::authoring::OverlayAnchor::Rect)).
 //!
 //! Two consequences of floating a pod rather than hosting it in the main tree,
-//! both of them the portal's own documented v1 shape rather than this port's
-//! choice: a pod publishes **no accessibility nodes** (they would attach under
-//! the owner's node, at the owner's position rather than the floated rect's),
-//! and a pod receives **no broadcast** events — neither panel needs one, since
-//! the trigger's long-press timer lives in the main tree and neither panel's
-//! own content runs a threshold-time gesture.
+//! both of them the portal's own documented shape rather than this port's
+//! choice: a pod receives **no broadcast** events — neither panel needs one,
+//! since the trigger's long-press timer lives in the main tree and neither
+//! panel's own content runs a threshold-time gesture — and the pod's
+//! accessibility nodes are not published by the tree walk under the owner
+//! (they would sit at the owner's position, not the floated rect's). Each owner
+//! forwards its semantics walk to [`frust::authoring::OverlaySlot::semantics`]
+//! instead, which publishes the pod at its painted rect only while the float is
+//! shown (the slot registered and the root's latest paint floated it). A walk
+//! with no paint before it, a closed tooltip and a covered page all publish
+//! nothing.
+//!
+//! # Accessibility
+//!
+//! The trigger publishes no description of its own, so the panel is the only
+//! carrier of the text:
+//!
+//! - The plain panel publishes one [`frust::authoring::Role::Tooltip`] node
+//!   labelled with the message. It has no action, so it is not a Tab stop,
+//!   and since the panel takes no pointer input its slot publishes it with no
+//!   tap fallback: a `Click` or `Focus` an assistive technology aims at it
+//!   does nothing, and presses nothing beneath the panel.
+//! - The rich panel publishes a `Group` holding a `Label` for the title (when
+//!   set), a `Label` for the body (each carrying its text in `value`, as the
+//!   baseline text widget does, with no label) and the action buttons, which are the only
+//!   nodes answering `Click`. Before the portal migration it published only
+//!   the `Group` of action buttons; the title and body were not published,
+//!   which this port corrects.
+//! - A tooltip hosted inside another floated surface is registered from inside
+//!   that surface's paint, which the root drops and never floats, so it
+//!   publishes nothing.
+//!
+//! Both owners capture the [`frust::PageReach`] at build (a rebuild that
+//! captures none keeps the stored handle) and set it on the slot, so a shown
+//! tooltip is withheld, and stops publishing, while its page is covered by a
+//! pushed route, and returns once the covering route's exit transition ends.
+//! They are not kept above a covering route.
 //!
 //! # The shared handle
 //!
@@ -189,7 +220,7 @@ use frust::authoring::{
     build_child, rebuild_child, rebuild_children, route_event, route_event_single, teardown_child,
     visit_children,
 };
-use frust::{AnimationController, FrameTime, GestureDetector, Theme};
+use frust::{AnimationController, FrameTime, GestureDetector, PageReach, Theme};
 
 use crate::badge::locale_stamp;
 use crate::button::text_button;
@@ -583,6 +614,11 @@ impl TooltipTextRun {
         }
     }
 
+    /// The shaped size, [`Size::ZERO`] before the first layout.
+    fn size(&self) -> Size {
+        self.layout.as_ref().map_or(Size::ZERO, |l| l.size())
+    }
+
     fn set_content(&mut self, content: &str) {
         if self.content != content {
             self.content = content.to_string();
@@ -815,10 +851,8 @@ impl Widget for RampedPanelWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
-        // Reached by nothing today — a floated pod publishes no accessibility
-        // nodes (see the module docs) — but the content's own nodes are correct
-        // if that ever changes, and dropping them here would be a second thing
-        // to remember.
+        // The pod's own nodes, published by the owner's slot at the painted
+        // rect while the float is shown.
         self.content.semantics_child(ctx);
     }
 
@@ -898,6 +932,8 @@ impl TooltipView {
 pub struct TooltipWidget {
     hover: TooltipHover,
     slot: OverlaySlot<()>,
+    /// The page this tooltip was built on, kept when a rebuild captures none.
+    reach: Option<PageReach>,
 }
 
 impl TooltipView {
@@ -923,10 +959,13 @@ impl<State: 'static> View<State> for TooltipView {
     fn build(&self, ctx: &mut BuildCtx<'_>) -> TooltipWidget {
         let mut slot = OverlaySlot::new();
         self.configure(&mut slot);
+        let reach = PageReach::capture();
+        slot.set_page_reach(reach.clone());
         slot.rebuild(None, Some(&self.content_view()), ctx);
         TooltipWidget {
             hover: self.hover.clone(),
             slot,
+            reach,
         }
     }
 
@@ -937,6 +976,11 @@ impl<State: 'static> View<State> for TooltipView {
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
         self.configure(&mut element.slot);
+        // A rebuild that captures nothing keeps the handle stored at build.
+        if let Some(reach) = PageReach::capture() {
+            element.reach = Some(reach);
+        }
+        element.slot.set_page_reach(element.reach.clone());
         element.hover = self.hover.clone();
         element
             .slot
@@ -985,9 +1029,10 @@ impl Widget for TooltipWidget {
             .unwrap_or(EventResult::Ignored)
     }
 
-    fn semantics(&self, _ctx: &mut SemanticsCtx) {
-        // A floated pod contributes no accessibility nodes in v1 (see the
-        // module docs), and this owner has nothing of its own to publish.
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        // Nothing of its own; the slot publishes the panel at its painted rect
+        // while the float is shown.
+        self.slot.semantics(ctx);
     }
 
     visit_children!();
@@ -1117,7 +1162,11 @@ impl Widget for PlainPanelWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
-        ctx.push_node(frust::authoring::Role::Label, |node| {
+        // One Tooltip node carrying the text, at the panel's painted rect. The
+        // trigger publishes no description of its own, so this node is the
+        // only carrier of the message. It has no action, so it is not a Tab
+        // stop; a screen reader reaches it by exploring the surface.
+        ctx.push_node(frust::authoring::Role::Tooltip, |node| {
             node.set_label(self.message.content.clone());
         });
     }
@@ -1257,6 +1306,8 @@ impl<State: 'static> RichTooltipView<State> {
 pub struct RichTooltipWidget<State: 'static> {
     hover: TooltipHover,
     slot: OverlaySlot<State>,
+    /// The page this tooltip was built on, kept when a rebuild captures none.
+    reach: Option<PageReach>,
 }
 
 impl<State: 'static> View<State> for RichTooltipView<State> {
@@ -1265,10 +1316,13 @@ impl<State: 'static> View<State> for RichTooltipView<State> {
     fn build(&self, ctx: &mut BuildCtx<'_>) -> RichTooltipWidget<State> {
         let mut slot = OverlaySlot::new();
         self.configure(&mut slot);
+        let reach = PageReach::capture();
+        slot.set_page_reach(reach.clone());
         slot.rebuild(None, Some(&self.content_view()), ctx);
         RichTooltipWidget {
             hover: self.hover.clone(),
             slot,
+            reach,
         }
     }
 
@@ -1279,6 +1333,11 @@ impl<State: 'static> View<State> for RichTooltipView<State> {
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
         self.configure(&mut element.slot);
+        // A rebuild that captures nothing keeps the handle stored at build.
+        if let Some(reach) = PageReach::capture() {
+            element.reach = Some(reach);
+        }
+        element.slot.set_page_reach(element.reach.clone());
         element.hover = self.hover.clone();
         element
             .slot
@@ -1323,9 +1382,10 @@ impl<State: 'static> Widget for RichTooltipWidget<State> {
         result
     }
 
-    fn semantics(&self, _ctx: &mut SemanticsCtx) {
-        // A floated pod contributes no accessibility nodes in v1 (see the
-        // module docs), and this owner has nothing of its own to publish.
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        // Nothing of its own; the slot publishes the panel at its painted rect
+        // while the float is shown.
+        self.slot.semantics(ctx);
     }
 
     visit_children!();
@@ -1525,10 +1585,31 @@ impl Widget for RichPanelWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        // A Group at the panel's rect holding the title, the body and the action
+        // buttons. The text nodes carry the shaped run's own rect (the origins
+        // `layout` recorded), are inert, and so are not Tab stops; only the
+        // buttons answer Click.
+        let origin = ctx.origin();
+        let text = |ctx: &mut SemanticsCtx, run: &TooltipTextRun, at: Point| {
+            let size = run.size();
+            ctx.push_node(frust::authoring::Role::Label, |node| {
+                node.set_value(run.content.as_str());
+                node.set_bounds(frust::accesskit::Rect {
+                    x0: origin.x + at.x,
+                    y0: origin.y + at.y,
+                    x1: origin.x + at.x + size.width,
+                    y1: origin.y + at.y + size.height,
+                });
+            });
+        };
         ctx.push_container(
             frust::authoring::Role::Group,
             |_node| {},
             |ctx| {
+                if let Some(title) = &self.title {
+                    text(ctx, title, self.title_origin);
+                }
+                text(ctx, &self.body, self.body_origin);
                 for pod in &self.action_pods {
                     pod.semantics_child(ctx);
                 }
@@ -2471,6 +2552,212 @@ mod tests {
             assert!(
                 !shown.rrects.is_empty(),
                 "and the panel is floated for it (rich: {rich})"
+            );
+        }
+    }
+
+    // ---- Accessibility: the panel is published, and hidden while covered ------
+
+    use frust::accesskit::{Action, Role as AccessRole};
+
+    /// The panel's published nodes as
+    /// `(role, label, bounds, supports Click, value)`.
+    #[allow(clippy::type_complexity)]
+    fn published(
+        h: &PortalHarness,
+    ) -> Vec<(
+        AccessRole,
+        Option<String>,
+        frust::accesskit::Rect,
+        bool,
+        Option<String>,
+    )> {
+        h.root
+            .semantics()
+            .nodes
+            .iter()
+            .filter(|(_, n)| {
+                matches!(
+                    n.role(),
+                    AccessRole::Tooltip | AccessRole::Label | AccessRole::Group
+                ) || n.supports_action(Action::Click)
+            })
+            .filter(|(_, n)| n.role() != AccessRole::Window)
+            .map(|(_, n)| {
+                (
+                    n.role(),
+                    n.label().map(str::to_string),
+                    n.bounds().expect("a published node has bounds"),
+                    n.supports_action(Action::Click),
+                    n.value().map(str::to_string),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_shown_plain_tooltip_publishes_one_tooltip_node_at_the_painted_rect() {
+        let mut h = PortalHarness::new(false);
+        let panel = h.open_by_hover().panel();
+        let nodes = published(&h);
+        let tips: Vec<_> = nodes
+            .iter()
+            .filter(|n| n.0 == AccessRole::Tooltip)
+            .collect();
+        assert_eq!(tips.len(), 1, "exactly one Tooltip node: {nodes:?}");
+        assert_eq!(tips[0].1.as_deref(), Some(RICH_TITLE));
+        assert!(!tips[0].3, "inert: no Click, so not a stop of its own");
+        let b = tips[0].2;
+        assert_eq!(
+            (b.x0, b.y0, b.x1, b.y1),
+            (panel.x0, panel.y0, panel.x1, panel.y1),
+            "at the painted panel rect"
+        );
+    }
+
+    #[test]
+    fn a_closed_or_unpainted_tooltip_publishes_nothing() {
+        for rich in [false, true] {
+            let mut h = PortalHarness::new(rich);
+            assert!(published(&h).is_empty(), "closed (rich: {rich})");
+            h.open_by_hover();
+            assert!(!published(&h).is_empty(), "open (rich: {rich})");
+            h.hover.set_open(false);
+            h.repaint(SETTLED_MS + 16.0);
+            assert!(published(&h).is_empty(), "closed again (rich: {rich})");
+        }
+
+        // A walk with no paint before it publishes nothing even when open.
+        let hover = TooltipHover::new();
+        hover.set_open(true);
+        let mut root: RenderRoot<PageState, frust::StackView<PageState>> = RenderRoot::new();
+        let mut state = PageState::default();
+        let mut logic = {
+            let hover = hover.clone();
+            move |_s: &mut PageState| PortalHarness::view(&hover, false)
+        };
+        root.rebuild(&mut logic, &mut state);
+        root.layout_with_text(WINDOW, &mut TextContext::new() as &mut dyn Any);
+        assert!(
+            !root
+                .semantics()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == AccessRole::Tooltip),
+            "nothing is published before the first paint"
+        );
+    }
+
+    #[test]
+    fn a_shown_rich_tooltip_publishes_title_body_and_a_clickable_action() {
+        let mut h = PortalHarness::new(true);
+        h.open_by_hover();
+        let nodes = published(&h);
+        let label = |l: &str| nodes.iter().find(|n| n.1.as_deref() == Some(l));
+        // The static text nodes carry their text in `value`, never a label.
+        for text in [RICH_TITLE, RICH_BODY] {
+            let node = nodes
+                .iter()
+                .find(|n| n.0 == AccessRole::Label && n.4.as_deref() == Some(text))
+                .unwrap_or_else(|| panic!("a Label valued {text:?}: {nodes:?}"));
+            assert!(node.1.is_none(), "no label on {text:?}: {nodes:?}");
+        }
+        let action = label(RICH_ACTION).expect("the action button is published");
+        assert!(action.3, "and answers Click");
+        assert!(
+            nodes
+                .iter()
+                .filter(|n| n.3)
+                .all(|n| n.1.as_deref() == Some(RICH_ACTION)),
+            "the buttons are the only nodes answering Click: {nodes:?}"
+        );
+    }
+
+    #[test]
+    fn a_routed_click_on_the_rich_actions_node_fires_it() {
+        let mut h = PortalHarness::new(true);
+        h.open_by_hover();
+        let id = h
+            .root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(RICH_ACTION) && n.supports_action(Action::Click))
+            .map(|(id, _)| *id)
+            .expect("the action node");
+        h.root
+            .perform_accessibility_action(&mut h.state, id, Action::Click);
+        assert_eq!(h.state.action_fired, 1, "the action fired");
+        assert_eq!(h.state.pressed, 0, "and nothing reached the page beneath");
+    }
+
+    /// A tooltip shown on a page a pushed (transparent, so the page still
+    /// paints) route then covers is withheld, and
+    /// returns once that route is gone.
+    #[test]
+    fn a_tooltip_on_a_covered_page_is_not_published_until_the_page_returns() {
+        use frust::NavigatorController;
+        use frust_widgets::navigator;
+
+        for rich in [false, true] {
+            let hover = TooltipHover::new();
+            let controller: NavigatorController<PageState> = NavigatorController::new();
+            let mut root: RenderRoot<PageState, frust::NavigatorView<PageState>> =
+                RenderRoot::new();
+            let mut state = PageState::default();
+            let mut tcx = TextContext::new();
+            let mut logic = {
+                let (hover, ctrl) = (hover.clone(), controller.clone());
+                move |_s: &mut PageState| {
+                    let hover = hover.clone();
+                    navigator(&ctrl, move || PortalHarness::view(&hover, rich))
+                }
+            };
+            let mut ms = 0.0;
+            let mut frame = |root: &mut RenderRoot<PageState, _>, state: &mut PageState| {
+                root.rebuild(&mut logic, state);
+                root.layout_with_text(WINDOW, &mut tcx as &mut dyn Any);
+                ms += 16.0;
+                root.paint(&mut Recorder::default(), ft(ms)).needs_frame
+            };
+            let tip_nodes = |root: &RenderRoot<PageState, _>| {
+                root.semantics()
+                    .nodes
+                    .iter()
+                    .filter(|(_, n)| {
+                        n.role() == AccessRole::Tooltip || n.label() == Some(RICH_ACTION)
+                    })
+                    .count()
+            };
+
+            frame(&mut root, &mut state);
+            root.event(&mut state, &moved(10.0, 10.0));
+            frame(&mut root, &mut state);
+            for _ in 0..70 {
+                frame(&mut root, &mut state);
+            }
+            assert!(hover.is_open());
+            assert!(tip_nodes(&root) > 0, "published while its page is on top");
+
+            controller.push_transparent(|| PageProbe);
+            frame(&mut root, &mut state);
+            assert_eq!(
+                tip_nodes(&root),
+                0,
+                "withheld from the first frame its page is covered (rich: {rich})"
+            );
+            for _ in 0..70 {
+                frame(&mut root, &mut state);
+            }
+            assert_eq!(tip_nodes(&root), 0, "and still while covered");
+
+            controller.pop();
+            for _ in 0..140 {
+                frame(&mut root, &mut state);
+            }
+            assert!(
+                tip_nodes(&root) > 0,
+                "back once the covering route has gone (rich: {rich})"
             );
         }
     }
