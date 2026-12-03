@@ -625,6 +625,42 @@ impl RichTextWidget {
         self.links.iter().position(|l| l.spans.contains(&span))
     }
 
+    /// The links [`Widget::semantics`] publishes a node for, in push order, each with its first
+    /// fragment: a link cut off by `max_lines` has no glyphs to activate and no node.
+    fn published_links(&self) -> impl Iterator<Item = (usize, &Fragment)> {
+        (0..self.links.len()).filter_map(|index| {
+            self.fragments
+                .iter()
+                .find(|f| self.link_of(f.span) == Some(index))
+                .map(|first| (index, first))
+        })
+    }
+
+    /// The link a routed `Click` at semantics slot `slot` activates: slot `0` is the paragraph
+    /// node, and the published link nodes follow it in push order.
+    fn link_at_slot(&self, slot: u16) -> Option<usize> {
+        let nth = usize::from(slot.checked_sub(1)?);
+        self.published_links().nth(nth).map(|(index, _)| index)
+    }
+
+    /// Answer a routed accessibility `Click` on a link's own node by running `on_link` with its
+    /// id, as a tap on its glyphs does; `None` when the event is no such Click.
+    fn link_click(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> Option<EventResult> {
+        let InputEvent::Semantics(routed) = event else {
+            return None;
+        };
+        if routed.action != Action::Click {
+            return None;
+        }
+        let link = ctx
+            .semantics_slot()
+            .and_then(|slot| self.link_at_slot(slot))?;
+        let on_link = self.on_link.as_mut()?;
+        on_link(ctx, self.links[link].id.clone());
+        ctx.request_redraw();
+        Some(EventResult::Handled)
+    }
+
     /// Every span's effective style, with the paragraph knobs applied.
     fn effective_styles(&self, theme: Option<&Theme>) -> Vec<TextStyle> {
         self.view
@@ -834,6 +870,9 @@ impl Widget for RichTextWidget {
         if self.on_link.is_none() || self.links.is_empty() {
             return EventResult::Ignored;
         }
+        if let Some(result) = self.link_click(ctx, event) {
+            return result;
+        }
         let InputEvent::Pointer(p) = event else {
             return EventResult::Ignored;
         };
@@ -939,15 +978,9 @@ impl Widget for RichTextWidget {
         }
         let origin = ctx.origin();
         let id = ctx.push_container(Role::Label, describe, |ctx| {
-            for (index, link) in self.links.iter().enumerate() {
-                // A link cut off by `max_lines` has no glyphs to activate.
-                let Some(first) = self
-                    .fragments
-                    .iter()
-                    .find(|f| self.link_of(f.span) == Some(index))
-                else {
-                    continue;
-                };
+            // Push order is the slot order `link_at_slot` reads back.
+            for (index, first) in self.published_links() {
+                let link = &self.links[index];
                 // The first fragment's bounds, so a Click synthesized at
                 // their centre lands on this link's glyphs.
                 let bounds = first.rect + origin.to_vec2();
@@ -1461,6 +1494,11 @@ impl RichTextWidget {
             }
             return result;
         }
+        // A link node's Click runs its link, as a tap on its glyphs does; the
+        // selection is left alone, no selecting gesture having happened.
+        if let Some(result) = self.link_click(ctx, event) {
+            return result;
+        }
         match event {
             InputEvent::Pointer(p) => self.select_pointer(select, ctx, p),
             InputEvent::Key(key) => {
@@ -1492,7 +1530,7 @@ impl RichTextWidget {
                 EventResult::Handled
             }
             // A clipboard verb invoked through assistive technology on the
-            // paragraph node (slot 0); link nodes stay on the tap path.
+            // paragraph node (slot 0); a link node's Click was answered above.
             InputEvent::Semantics(routed)
                 if ctx.semantics_slot() == Some(0) && routed.action == Action::CustomAction =>
             {
@@ -2937,5 +2975,110 @@ mod tests {
         let outcome = invoke(&mut root, &mut state, Role::Link, Action::Click, None);
         assert!(outcome.handled);
         assert_eq!(state, vec!["docs-id".to_string()]);
+    }
+
+    /// A block over `spans`, laid out at 300 px, whose link callback logs each id it runs.
+    fn linked(
+        spans: Vec<SpanView>,
+        selectable: bool,
+        tcx: &mut TextContext,
+    ) -> (RichTextWidget, Rc<std::cell::RefCell<Vec<String>>>) {
+        let log = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = Rc::clone(&log);
+        let view = rich_text(spans)
+            .selectable(selectable)
+            .on_link(move |_: &mut (), id: &str| sink.borrow_mut().push(id.to_owned()));
+        let (widget, _) = lay_out(&view, None, 300.0, tcx);
+        (widget, log)
+    }
+
+    /// A routed accessibility action aimed at `slot`, dispatched to `w`; returns the result and
+    /// whether the block asked for a redraw.
+    fn routed(w: &mut RichTextWidget, slot: u16, action: Action) -> (EventResult, bool) {
+        let event = InputEvent::Semantics(frust_core::SemanticsAction {
+            target: frust_core::accesskit::NodeId(0),
+            action,
+            data: None,
+        });
+        let mut state = ();
+        let mut ctx = EventCtx::new(&mut state, Point::ZERO, Size::new(300.0, 400.0))
+            .with_semantics_slot(slot);
+        let result = w.event(&mut ctx, &event);
+        (result, ctx.needs_redraw())
+    }
+
+    #[test]
+    fn a_routed_click_runs_the_link_its_slot_names_once() {
+        let _slot = crate::test_support::LocaleSlotGuard::hold();
+        let mut tcx = TextContext::new();
+        for selectable in [false, true] {
+            let spans = vec![
+                span("see "),
+                span("one").link("one-id"),
+                span(" and "),
+                span("two").link("two-id"),
+            ];
+            let (mut widget, log) = linked(spans, selectable, &mut tcx);
+            let (result, redraw) = routed(&mut widget, 2, Action::Click);
+            assert_eq!(result, EventResult::Handled, "selectable {selectable}");
+            assert!(redraw);
+            assert_eq!(*log.borrow(), ["two-id"], "slot 2 is the second link");
+            routed(&mut widget, 1, Action::Click);
+            assert_eq!(*log.borrow(), ["two-id", "one-id"]);
+            assert!(widget.press.is_none(), "no pointer press was synthesized");
+            if let Some(select) = widget.select.as_deref() {
+                assert!(select.range.is_empty(), "a link Click selects nothing");
+                assert_eq!(select.press, SelectPress::None);
+            }
+        }
+    }
+
+    #[test]
+    fn a_routed_click_on_the_paragraph_or_past_the_links_runs_nothing() {
+        let _slot = crate::test_support::LocaleSlotGuard::hold();
+        let mut tcx = TextContext::new();
+        for selectable in [false, true] {
+            let spans = vec![span("see "), span("one").link("one-id")];
+            let (mut widget, log) = linked(spans, selectable, &mut tcx);
+            for (slot, action) in [(0, Action::Click), (2, Action::Click), (1, Action::Focus)] {
+                let (result, _) = routed(&mut widget, slot, action);
+                assert_eq!(result, EventResult::Ignored, "{slot} {action:?}");
+            }
+            assert!(log.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_routed_click_on_a_block_with_no_link_callback_runs_nothing() {
+        let _slot = crate::test_support::LocaleSlotGuard::hold();
+        let mut tcx = TextContext::new();
+        for selectable in [false, true] {
+            let view = rich_text([span("see "), span("one").link("one-id")]).selectable(selectable);
+            let (mut widget, _) = lay_out(&view, None, 300.0, &mut tcx);
+            let (result, redraw) = routed(&mut widget, 1, Action::Click);
+            assert_eq!(result, EventResult::Ignored);
+            assert!(!redraw);
+        }
+    }
+
+    #[test]
+    fn link_slots_skip_a_link_cut_by_max_lines_as_its_node_does() {
+        let _slot = crate::test_support::LocaleSlotGuard::hold();
+        let mut tcx = TextContext::new();
+        let spans = vec![
+            span("first").link("first-id"),
+            span(" ".to_owned() + &"word ".repeat(40)),
+            span("tail").link("gone"),
+        ];
+        let view = rich_text(spans).max_lines(1);
+        let (widget, _) = lay_out(&view, None, 120.0, &mut tcx);
+        assert_eq!(widget.links.len(), 2);
+        assert_eq!(widget.link_at_slot(1), Some(0));
+        assert_eq!(
+            widget.link_at_slot(2),
+            None,
+            "the cut link publishes no node"
+        );
+        assert_eq!(widget.link_at_slot(0), None, "slot 0 is the paragraph");
     }
 }

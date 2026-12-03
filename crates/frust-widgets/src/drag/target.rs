@@ -703,11 +703,14 @@ impl<State: 'static, T: 'static> Widget for DragTargetWidget<State, T> {
         } else if let InputEvent::FileDrop(drop) = event {
             return self.handle_file_drop(ctx, drop);
         }
-        if let InputEvent::Pointer(p) = event
-            && p.phase == PointerPhase::Up
-            && presses(p)
-            && self.accepts_click_drop()
-        {
+        let pressed = matches!(event, InputEvent::Pointer(p)
+            if p.phase == PointerPhase::Up && presses(p));
+        // A routed accessibility Click aimed at this target's own node drops
+        // directly, so no tap is synthesized and a float over the target is
+        // irrelevant; one aimed at a node of the child is forwarded below.
+        let routed_click = matches!(event, InputEvent::Semantics(routed)
+            if ctx.semantics_slot() == Some(0) && routed.action == Action::Click);
+        if (pressed || routed_click) && self.accepts_click_drop() {
             self.coordinator.set_hovered(Some(self.id));
             self.coordinator.drop();
             // `drop` only moves the coordinator to `Dropping`; the usual
@@ -1196,6 +1199,99 @@ mod tests {
             DragPhase::Dragging,
             "a rejected click leaves the session exactly as it was"
         );
+    }
+
+    /// A routed accessibility action aimed at `slot`, dispatched straight into `w`; returns the
+    /// result and whether the target asked for a redraw.
+    fn routed<S: 'static, T: 'static>(
+        w: &mut DragTargetWidget<S, T>,
+        state: &mut S,
+        slot: u16,
+        action: Action,
+    ) -> (EventResult, bool) {
+        let state_any: &mut dyn Any = state;
+        let mut ctx = EventCtx::new(state_any, Point::ZERO, Size::new(100.0, 100.0))
+            .with_semantics_slot(slot);
+        let event = InputEvent::Semantics(frust_core::SemanticsAction {
+            target: frust_core::accesskit::NodeId(0),
+            action,
+            data: None,
+        });
+        let result = w.event(&mut ctx, &event);
+        (result, ctx.needs_redraw())
+    }
+
+    /// A target over `u32` taking values below 10, laid out, with a keyboard session lifted
+    /// elsewhere holding `payload`; the target's drops land in the returned log.
+    fn keyboard_session(
+        payload: u32,
+    ) -> (
+        DragTargetWidget<App, u32>,
+        DragCoordinator,
+        Rc<RefCell<Vec<u32>>>,
+    ) {
+        let coordinator = DragCoordinator::new();
+        let dropped = Rc::new(RefCell::new(Vec::new()));
+        let d2 = Rc::clone(&dropped);
+        let view: DragTargetView<App, u32> =
+            drag_target(SizedBox::<App>(Some(10.0), Some(10.0)), coordinator.clone())
+                .accepts(|v: &u32| *v < 10)
+                .on_drop(move |_s: &mut App, v: u32| d2.borrow_mut().push(v));
+        let mut w = build(&view);
+        laid_out(&mut w, Point::ZERO, Size::new(10.0, 10.0));
+        let source = coordinator.new_source_id();
+        coordinator.lift(source);
+        coordinator.begin(payload);
+        (w, coordinator, dropped)
+    }
+
+    #[test]
+    fn a_routed_click_drops_an_accepted_session_once_without_a_press() {
+        let (mut w, coordinator, dropped) = keyboard_session(7);
+        let mut state = App;
+        let (result, redraw) = routed(&mut w, &mut state, 0, Action::Click);
+        assert_eq!(result, EventResult::Handled);
+        assert!(redraw);
+        assert_eq!(
+            *dropped.borrow(),
+            vec![7],
+            "the routed click delivered the drop"
+        );
+        assert_eq!(coordinator.phase(), DragPhase::Idle);
+    }
+
+    #[test]
+    fn a_routed_click_with_no_session_or_a_rejected_payload_does_not_drop() {
+        let coordinator = DragCoordinator::new();
+        let view: DragTargetView<App, u32> =
+            drag_target(SizedBox::<App>(Some(10.0), Some(10.0)), coordinator.clone());
+        let mut w = build(&view);
+        laid_out(&mut w, Point::ZERO, Size::new(10.0, 10.0));
+        let mut state = App;
+        let (result, _) = routed(&mut w, &mut state, 0, Action::Click);
+        assert_eq!(result, EventResult::Ignored, "no session: nothing to drop");
+
+        let (mut w, coordinator, dropped) = keyboard_session(99);
+        let (result, _) = routed(&mut w, &mut state, 0, Action::Click);
+        assert_eq!(result, EventResult::Ignored);
+        assert!(dropped.borrow().is_empty());
+        assert_eq!(
+            coordinator.phase(),
+            DragPhase::Dragging,
+            "a rejected click leaves the session exactly as it was"
+        );
+    }
+
+    #[test]
+    fn a_routed_click_aimed_at_another_node_or_action_does_not_drop() {
+        let (mut w, coordinator, dropped) = keyboard_session(7);
+        let mut state = App;
+        let (result, _) = routed(&mut w, &mut state, 1, Action::Click);
+        assert_eq!(result, EventResult::Ignored);
+        let (result, _) = routed(&mut w, &mut state, 0, Action::Focus);
+        assert_eq!(result, EventResult::Ignored);
+        assert!(dropped.borrow().is_empty());
+        assert_eq!(coordinator.phase(), DragPhase::Dragging);
     }
 
     #[test]
