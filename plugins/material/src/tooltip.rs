@@ -115,7 +115,10 @@
 //! carrier of the text:
 //!
 //! - The plain panel publishes one [`frust::authoring::Role::Tooltip`] node
-//!   labelled with the message. It has no action, so it is not a Tab stop.
+//!   labelled with the message. It has no action, so it is not a Tab stop,
+//!   and since the panel takes no pointer input its slot publishes it with no
+//!   tap fallback: a `Click` or `Focus` an assistive technology aims at it
+//!   does nothing, and presses nothing beneath the panel.
 //! - The rich panel publishes a `Group` holding a `Label` for the title (when
 //!   set), a `Label` for the body (each carrying its text in `value`, as the
 //!   baseline text widget does, with no label) and the action buttons, which are the only

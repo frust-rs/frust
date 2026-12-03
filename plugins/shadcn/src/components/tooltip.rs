@@ -124,7 +124,9 @@
 //! ([`OverlaySlot::semantics`](frust::authoring::OverlaySlot::semantics)): one
 //! leaf node with [`Role::Tooltip`] carrying the text, at the painted rect, not
 //! focusable and not actionable (the label child is not walked, so the text is
-//! one stop, not two). The slot publishes only while the root's last paint
+//! one stop, not two). The panel takes no pointer input, so the slot publishes
+//! it with no tap fallback: a `Click` or `Focus` an assistive technology aims
+//! at it does nothing, and presses nothing beneath the panel. The slot publishes only while the root's last paint
 //! registered the panel, and a panel fading out after its latch dropped is not
 //! read. The owner captures the build-time [`PageReach`] and keeps it across a
 //! rebuild that captures none, so the panel is hidden while its page is covered

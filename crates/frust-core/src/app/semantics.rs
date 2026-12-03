@@ -44,6 +44,12 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// post-layout geometry. Always rooted at a synthetic window-sized
     /// [`accesskit::Role::Window`] node; an unbuilt tree yields that node alone.
     pub fn semantics(&self) -> SemanticsUpdate {
+        self.collect_semantics().0
+    }
+
+    /// The [`RenderRoot::semantics`] walk, plus the ids of the nodes published inside a
+    /// [`SemanticsCtx::without_tap_fallback`] scope, which an action must not tap at.
+    fn collect_semantics(&self) -> (SemanticsUpdate, Vec<accesskit::NodeId>) {
         let mut ctx = SemanticsCtx::new(self.window_size, self.semantics_alloc.get());
         let window = self.window_size;
         let root_pod = self.root_id.and_then(|id| self.tree.pod(id));
@@ -85,7 +91,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         );
         // Persist the high-water mark so later pods never reuse a base.
         self.semantics_alloc.set(ctx.next_base());
-        ctx.finish(root_node)
+        ctx.finish_with_no_tap_fallback(root_node)
     }
 
     /// The live focus, or `None` with no session. Valid after [`RenderRoot::layout`] like
@@ -185,15 +191,15 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// Perform a platform accessibility action through [`RenderRoot::event`]. `Click` is offered
     /// first, as a routed action, to the widget that published the node; unanswered, it is a tap
     /// (`Down` then `Up`) at the bounds center. `Focus` is `Down` (claiming focus for a widget
-    /// that opts in on `Down`) then `Cancel` (releasing capture, firing no on-press) there.
+    /// that opts in on `Down`) then `Cancel` (releasing capture, firing no on-press) there. A node
+    /// published in [`SemanticsCtx::without_tap_fallback`] gets no tap: that is not handled.
     ///
     /// A routed action is [`InputEvent::Semantics`] to the widget that published `node_id`
     /// ([`EventCtx::semantics_slot`](crate::event::EventCtx::semantics_slot)), or
-    /// [`OverlayEventKind::Semantics`] through the topmost modal surface's owner for a node inside
-    /// it. It is refused when the node is absent, does not advertise the action or is disabled,
-    /// and, under a modal, when it is outside the topmost modal surface (as touch is) or no owner
-    /// delivers it; `Click` then still falls back to the tap. `handled` means the owner answered.
-    /// Requires a prior [`RenderRoot::layout`].
+    /// [`OverlayEventKind::Semantics`] through the topmost modal surface's owner for a node in it,
+    /// refused when the node is absent, does not advertise the action or is disabled, and, under a
+    /// modal, outside the topmost modal surface (as touch is) or undelivered; `Click` then still
+    /// falls back to the tap. `handled` means the owner answered. Requires a prior layout.
     pub fn perform_accessibility_action_with_data(
         &mut self,
         state: &mut State,
@@ -202,7 +208,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         data: Option<accesskit::ActionData>,
     ) -> EventOutcome {
         // A fresh pass keeps the bounds in step with the live tree, no cache.
-        let update = self.semantics();
+        let (update, no_tap_fallback) = self.collect_semantics();
         let Some((_, node)) = update.nodes.iter().find(|(id, _)| *id == node_id) else {
             return EventOutcome::default();
         };
@@ -232,6 +238,12 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
                 return answer;
             }
             carried_redraw = answer.needs_redraw;
+        }
+        if no_tap_fallback.contains(&node_id) {
+            return EventOutcome {
+                handled: false,
+                needs_redraw: carried_redraw,
+            };
         }
         let center = Point::new((bounds.x0 + bounds.x1) / 2.0, (bounds.y0 + bounds.y1) / 2.0);
         let synth = |phase| {

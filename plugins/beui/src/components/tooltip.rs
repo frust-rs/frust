@@ -104,9 +104,10 @@
 //! unchanged and adds no tooltip text of its own, so the label is read once.
 //! Nothing is published while the latch is closed (a panel playing its exit is
 //! not read), before the first paint that floats the panel, or while the slot
-//! is withheld because its page is covered. The node offers no action: a `Click` an assistive technology
-//! performs on it is a tap at its centre, which, like any press on the
-//! transparent panel, reaches what lies beneath.
+//! is withheld because its page is covered. The node offers no action, and
+//! the slot publishes the transparent panel with no tap fallback, so a `Click`
+//! or `Focus` an assistive technology aims at it does nothing: no tap is
+//! synthesized at its centre, and nothing beneath the panel is pressed.
 //!
 //! A tooltip built on a navigator page is gated on that page's reach
 //! ([`PageReach`]), captured while building: from the first frame the page is

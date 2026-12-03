@@ -145,7 +145,10 @@
 //! bumps its semantics generation in that paint, so the stale nodes leave the
 //! published tree the same frame. A
 //! [`Transparent`](OverlayInput::Transparent) surface still publishes: a
-//! tooltip is read, not touched. When a paint shows, hides or moves the float,
+//! tooltip is read, not touched. Its nodes are published inside
+//! [`SemanticsCtx::without_tap_fallback`], so an accessibility `Click` or
+//! `Focus` aimed at one presses nothing, where the root's synthesized tap would
+//! have reached the main tree beneath the surface. When a paint shows, hides or moves the float,
 //! the slot requests a repaint (see [`OverlaySlot::paint`]), so the published
 //! nodes follow it one frame later with no rebuild. A float kept above a
 //! transparent route (`keep_when_covered`) is drawn, takes input and is
@@ -713,7 +716,11 @@ impl<PodState: 'static> OverlaySlot<PodState> {
     /// scrolled away) publishes nothing. A pod that is
     /// mutably borrowed at the time of the walk publishes nothing for that
     /// walk. A [`Transparent`](OverlayInput::Transparent) surface publishes
-    /// like any other: a tooltip is read, not touched.
+    /// like any other, inside [`SemanticsCtx::without_tap_fallback`]: a tooltip
+    /// is read, not touched, so an activation aimed at its nodes presses
+    /// nothing, rather than a synthesized tap at their centre reaching what lies
+    /// beneath. An [`Interactive`](OverlayInput::Interactive) surface's nodes
+    /// keep the tap, which its own controls take.
     ///
     /// The node ids are the ones the root's own collection of a modal pod
     /// produces, so an accessibility action aimed at a node inside a modal
@@ -726,7 +733,13 @@ impl<PodState: 'static> OverlaySlot<PodState> {
         if let Some(pod) = &self.pod
             && let Ok(pod) = pod.try_borrow()
         {
-            pod.semantics_child_at(ctx, self.window_rect.origin());
+            let origin = self.window_rect.origin();
+            match self.input {
+                OverlayInput::Transparent => {
+                    ctx.without_tap_fallback(|ctx| pod.semantics_child_at(ctx, origin));
+                }
+                OverlayInput::Interactive => pod.semantics_child_at(ctx, origin),
+            }
         }
     }
 
