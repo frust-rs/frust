@@ -1298,10 +1298,11 @@ impl<PodState: 'static> OverlaySlot<PodState> {
 /// A portal built on a page hides while that page is covered by another route
 /// and returns when the covering route's exit transition has finished, not
 /// when the pop starts; a portal built outside any page is never gated.
-/// [`keep_when_covered`](OverlayPortalView::keep_when_covered) opts out: the surface then stays drawn and interactive above a transparent
-/// route, but not above an opaque one, under which its page is not painted at
-/// rest. [`visible_when`](OverlayPortalView::visible_when) hides the surface
-/// from paint with no rebuild.
+/// [`keep_when_covered`](OverlayPortalView::keep_when_covered) opts out: the
+/// surface then stays drawn and interactive above a transparent route, but not
+/// above an opaque one, under which its page is not painted at rest.
+/// [`visible_when`](OverlayPortalView::visible_when) hides the surface from
+/// paint with no rebuild.
 ///
 /// ```
 /// use frust_widgets::{OverlayPlacement, OverlaySide, overlay_portal, text};
