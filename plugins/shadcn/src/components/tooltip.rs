@@ -1816,6 +1816,9 @@ mod tests {
 
     #[test]
     fn a_tooltip_on_a_covered_page_is_not_published_and_returns_on_pop() {
+        // A transparent push: the covered page stays painted, so only the
+        // owner's page-reach gate can withhold the slot (an opaque push
+        // leaves the page unpainted and would pass without the gate).
         let mut h = Paged {
             root: RenderRoot::new(),
             nav: frust_widgets::NavigatorController::new(),
@@ -1830,9 +1833,15 @@ mod tests {
         assert!(h.hover.is_open());
         assert_eq!(h.tips(), 1, "its page is reachable");
 
-        h.nav.push(|| SizedBox(Some(10.0), Some(10.0)));
+        h.nav.push_transparent(|| SizedBox(Some(10.0), Some(10.0)));
         h.frame(48.0);
+        assert_eq!(
+            h.tips(),
+            0,
+            "withheld from the first frame its page is covered"
+        );
         h.frame(64.0);
+        h.frame(400.0);
         assert_eq!(h.tips(), 0, "the page is covered: not registered");
 
         h.nav.pop();
