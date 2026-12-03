@@ -423,11 +423,15 @@ impl Widget for ChipWidget {
     fn semantics(&self, ctx: &mut SemanticsCtx) {
         let label = self.label.content();
         if self.kind != Kind::Chip || !self.pressable() {
-            let role = match self.kind {
-                Kind::Badge(_) => Role::Status,
-                Kind::Chip => Role::Label,
-            };
-            ctx.push_node(role, |node| node.set_label(label));
+            // A `Label` node carries its text in value; a `Status` keeps a label.
+            match self.kind {
+                Kind::Badge(_) => {
+                    ctx.push_node(Role::Status, |node| node.set_label(label));
+                }
+                Kind::Chip => {
+                    ctx.push_node(Role::Label, |node| node.set_value(label));
+                }
+            }
             return;
         }
         let has_focus = ctx.has_focus();
@@ -1042,5 +1046,37 @@ mod tests {
         assert!(!w.pressed && w.captured.is_none());
         dispatch(&mut w, &mut state, size, &ev(PointerPhase::Up, 8.0, 8.0));
         assert_eq!(state.press, 0);
+    }
+
+    #[test]
+    fn a_plain_chip_publishes_its_text_in_value_and_a_badge_in_its_label() {
+        fn nodes<V: View<Count>>(
+            role: Role,
+            make: impl Fn() -> V + 'static,
+        ) -> Vec<(Option<String>, Option<String>)> {
+            let mut root = frust_core::RenderRoot::new();
+            root.set_theme(Box::new(crate::theme()));
+            let mut state = Count::default();
+            let mut logic = move |_s: &mut Count| make();
+            root.rebuild(&mut logic, &mut state);
+            root.layout_with_text(
+                Size::new(300.0, 300.0),
+                &mut TextContext::new() as &mut dyn Any,
+            );
+            root.semantics()
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == role)
+                .map(|(_, n)| (n.value().map(str::to_owned), n.label().map(str::to_owned)))
+                .collect()
+        }
+        assert_eq!(
+            nodes(Role::Label, || chip::<Count>("Tag")),
+            vec![(Some("Tag".to_string()), None)]
+        );
+        assert_eq!(
+            nodes(Role::Status, || status_badge("New", StatusBadgeTone::Info)),
+            vec![(None, Some("New".to_string()))]
+        );
     }
 }

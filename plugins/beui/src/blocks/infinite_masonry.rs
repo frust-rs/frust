@@ -1120,7 +1120,7 @@ impl Widget for MasonryWidget {
                 if self.is_empty() {
                     let empty = self.empty.content().to_string();
                     ctx.push_node(Role::Label, |node| {
-                        node.set_label(empty.as_str());
+                        node.set_value(empty.as_str());
                     });
                     return;
                 }
@@ -1136,7 +1136,7 @@ impl Widget for MasonryWidget {
                 if self.config.error.is_some() {
                     let error = self.error.content().to_string();
                     ctx.push_node(Role::Label, |node| {
-                        node.set_label(error.as_str());
+                        node.set_value(error.as_str());
                     });
                     if self.config.retryable {
                         let retry = self.retry.content().to_string();
@@ -1851,5 +1851,44 @@ mod tests {
     fn feed_text_follows_a_live_theme_family_swap() {
         assert_follows_a_live_family_swap("the feed's text", feed_view, WINDOW);
         assert_follows_a_live_family_swap("the empty line", empty_view, WINDOW);
+    }
+
+    /// Every `Label` node of the mounted tree: `(value, label)`.
+    fn label_nodes(h: &Harness) -> Vec<(Option<String>, Option<String>)> {
+        h.root
+            .semantics()
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Label)
+            .map(|(_, n)| (n.value().map(str::to_owned), n.label().map(str::to_owned)))
+            .collect()
+    }
+
+    /// Static text nodes carry their text in `value`, never a label.
+    fn assert_text_in_value(nodes: &[(Option<String>, Option<String>)], expect: &[&str]) {
+        for text in expect {
+            let found = nodes.iter().find(|n| n.0.as_deref() == Some(*text));
+            let found = found.unwrap_or_else(|| panic!("a Label valued {text:?}: {nodes:?}"));
+            assert!(found.1.is_none(), "no label on {text:?}: {nodes:?}");
+        }
+        assert!(
+            nodes.iter().all(|n| n.1.is_none()),
+            "a Label node with a label: {nodes:?}"
+        );
+    }
+
+    #[test]
+    fn the_empty_and_error_lines_carry_their_text_in_value() {
+        let mut h = Harness::new(0);
+        h.state.has_more = false;
+        h.step(0.0);
+        let nodes = label_nodes(&h);
+        assert!(!nodes.is_empty(), "the empty line is published");
+        assert_text_in_value(&nodes, &[]);
+        assert!(nodes.iter().all(|n| n.0.is_some()), "{nodes:?}");
+        let mut h = Harness::new(3);
+        h.state.error = Some("Could not load".to_string());
+        h.step(0.0);
+        assert_text_in_value(&label_nodes(&h), &["Could not load"]);
     }
 }

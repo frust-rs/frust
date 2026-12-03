@@ -1212,7 +1212,7 @@ impl Widget for KnockoutBracketWidget {
                     }
                     let name = self.rounds[round].name.clone();
                     ctx.push_node(Role::Label, |node| {
-                        node.set_label(name.as_str());
+                        node.set_value(name.as_str());
                     });
                     for card in cards {
                         let announced = card.announced.clone();
@@ -2130,5 +2130,38 @@ mod tests {
     #[test]
     fn bracket_text_follows_a_live_theme_family_swap() {
         assert_follows_a_live_family_swap("the bracket's text", probe_view, WINDOW);
+    }
+
+    /// Every `Label` node of the mounted tree: `(value, label)`.
+    fn label_nodes(h: &Harness) -> Vec<(Option<String>, Option<String>)> {
+        h.root
+            .semantics()
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Label)
+            .map(|(_, n)| (n.value().map(str::to_owned), n.label().map(str::to_owned)))
+            .collect()
+    }
+
+    /// Static text nodes carry their text in `value`, never a label.
+    fn assert_text_in_value(nodes: &[(Option<String>, Option<String>)], expect: &[&str]) {
+        for text in expect {
+            let found = nodes.iter().find(|n| n.0.as_deref() == Some(*text));
+            let found = found.unwrap_or_else(|| panic!("a Label valued {text:?}: {nodes:?}"));
+            assert!(found.1.is_none(), "no label on {text:?}: {nodes:?}");
+        }
+        assert!(
+            nodes.iter().all(|n| n.1.is_none()),
+            "a Label node with a label: {nodes:?}"
+        );
+    }
+
+    #[test]
+    fn the_round_names_carry_their_text_in_value() {
+        let h = Harness::new();
+        let nodes = label_nodes(&h);
+        assert!(!nodes.is_empty(), "round names are published");
+        assert_text_in_value(&nodes, &[]);
+        assert!(nodes.iter().all(|n| n.0.is_some()), "{nodes:?}");
     }
 }
