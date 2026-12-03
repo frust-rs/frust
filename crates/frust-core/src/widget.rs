@@ -1023,10 +1023,13 @@ impl<'a> PaintCtx<'a> {
     /// Float `entry`'s pod above the app this frame and register it for input
     /// routing. The root paints it after the main tree, so the owner must not;
     /// the registry clears each pass, so the owner re-registers every paint.
-    /// Marks the pod [floated](ChildPod::is_floated).
+    /// Marks the pod [floated](ChildPod::is_floated), unless the call comes from inside a
+    /// floated pod's paint, where the registration is dropped.
     pub fn register_overlay(&mut self, entry: crate::overlay::OverlayEntry) {
         self.note_publication();
-        crate::overlay::mark_floated(&entry.pod, true);
+        if !crate::overlay::NestedOverlayPaint::active() {
+            crate::overlay::mark_floated(&entry.pod, true);
+        }
         crate::overlay::register(entry);
     }
 

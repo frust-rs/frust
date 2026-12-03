@@ -3575,6 +3575,8 @@ mod tests {
         open: bool,
         anchor_y: f64,
         input: OverlayInput,
+        /// Whether the float is itself a portal with an open float of its own.
+        nested: bool,
     }
 
     impl Default for FloatAt {
@@ -3583,6 +3585,7 @@ mod tests {
                 open: true,
                 anchor_y: 100.0,
                 input: OverlayInput::Interactive,
+                nested: false,
             }
         }
     }
@@ -3590,8 +3593,15 @@ mod tests {
     /// A portal whose float is a button labelled "Save", anchored to a box
     /// `at.anchor_y` down a column.
     fn labelled_float(ctl: &Rc<PortalCtl>, at: FloatAt) -> AtPage<crate::FlexView<()>> {
-        let mut portal = overlay_portal(SizedBox(Some(ANCHOR.width), Some(ANCHOR.height)))
-            .overlay(at.open.then(|| crate::button("Save", |_: &mut ()| {})))
+        let anchor = overlay_portal(SizedBox(Some(ANCHOR.width), Some(ANCHOR.height)));
+        let save = || crate::button("Save", |_: &mut ()| {});
+        let portal = if at.nested {
+            let inner = || crate::button("Inner", |_: &mut ()| {});
+            anchor.overlay(at.open.then(|| overlay_portal(save()).overlay(Some(inner()))))
+        } else {
+            anchor.overlay(at.open.then(save))
+        };
+        let mut portal = portal
             .input(at.input)
             .keep_when_covered(ctl.keep.get());
         if ctl.use_predicate.get() {
@@ -3843,6 +3853,28 @@ mod tests {
             frust_core::repaint_generation() == before
         });
         assert!(quiet, "a float at rest requests a repaint on every frame");
+    }
+
+    /// A float inside a float is registered from the outer pod's paint and
+    /// dropped by the root. Its slot is published (the outer pod's walk
+    /// reaches it) and must still come to rest.
+    #[test]
+    fn a_float_nested_in_a_float_requests_no_repaint_at_rest() {
+        let ctl = PortalCtl::new();
+        let at = FloatAt {
+            nested: true,
+            ..FloatAt::default()
+        };
+        let mut rig = FloatRig::new(&ctl, at);
+        rig.frame(true);
+        rig.frame(false);
+        assert!(rig.walk().is_some(), "the outer float is shown and published");
+        let quiet = (0..20).any(|_| {
+            let before = frust_core::repaint_generation();
+            rig.frame(false);
+            frust_core::repaint_generation() == before
+        });
+        assert!(quiet, "a nested float requests a repaint on every frame");
     }
 
     // -----------------------------------------------------------------------

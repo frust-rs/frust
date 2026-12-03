@@ -96,7 +96,9 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             .iter()
             .map(|entry| Rc::downgrade(&entry.pod))
             .collect();
+        let nested_paint = crate::overlay::NestedOverlayPaint::enter();
         let (holder, holder_ime) = self.paint_overlays(&entries, scene, clocks, &mut outcome);
+        drop(nested_paint);
         // A registration from inside a floated pod is dropped (no nesting), so never floated.
         for nested in overlay_pass.take() {
             if !entries

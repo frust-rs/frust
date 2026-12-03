@@ -1233,6 +1233,8 @@ fn a_modal_pod_ends_a_main_tree_session_and_keeps_its_own() {
 /// A pod's content; with `nested` set it registers that pod from inside a floated pod's paint.
 struct MarkLeaf {
     nested: Option<crate::overlay::OverlayPod>,
+    /// Whether the nested pod read floated right after this leaf registered it.
+    nested_marked: Rc<Cell<bool>>,
 }
 
 impl crate::widget::Widget for MarkLeaf {
@@ -1242,12 +1244,23 @@ impl crate::widget::Widget for MarkLeaf {
     fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
         if let Some(nested) = &self.nested {
             ctx.register_overlay(mark_entry(nested));
+            self.nested_marked.set(nested.borrow().is_floated());
         }
     }
 }
 
 fn mark_pod(nested: Option<crate::overlay::OverlayPod>) -> crate::overlay::OverlayPod {
-    let leaf = MarkLeaf { nested };
+    mark_pod_seen(nested, Rc::default())
+}
+
+fn mark_pod_seen(
+    nested: Option<crate::overlay::OverlayPod>,
+    nested_marked: Rc<Cell<bool>>,
+) -> crate::overlay::OverlayPod {
+    let leaf = MarkLeaf {
+        nested,
+        nested_marked,
+    };
     Rc::new(RefCell::new(crate::widget::ChildPod::new(Box::new(leaf))))
 }
 
@@ -1315,6 +1328,28 @@ fn mark_bump(root: &mut RenderRoot<(), MarkOwner>) -> Option<bool> {
     mark_frame(root);
     let quiet = quiet && crate::repaint::repaint_generation() == repaint;
     quiet.then(|| root.semantics_generation() != generation)
+}
+
+#[test]
+fn a_registration_from_inside_a_floated_pod_never_marks_that_pod() {
+    let nested = mark_pod(None);
+    let seen = Rc::new(Cell::new(true));
+    let owner = MarkOwner {
+        register: Rc::new(Cell::new(true)),
+        pod: mark_pod_seen(Some(Rc::clone(&nested)), Rc::clone(&seen)),
+        key: OverlayKey::next(),
+    };
+    let mut root: RenderRoot<(), MarkOwner> = RenderRoot::new();
+    root.rebuild(&mut |_: &mut ()| owner.clone(), &mut ());
+    for _ in 0..3 {
+        mark_frame(&mut root);
+        assert!(owner.pod.borrow().is_floated());
+        assert!(
+            !seen.get(),
+            "not marked even in the paint that registered it, so its owner sees no change"
+        );
+        assert!(!nested.borrow().is_floated());
+    }
 }
 
 #[test]

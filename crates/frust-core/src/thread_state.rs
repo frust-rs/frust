@@ -60,6 +60,9 @@ pub(crate) struct CoreLocals {
 
     pub(crate) overlay_pass_open: Cell<bool>,
 
+    /// Set while the root paints the floated pods: a registration made then is dropped.
+    pub(crate) overlay_nested: Cell<bool>,
+
     pub(crate) bind_pass_open: Cell<bool>,
 
     pub(crate) press: Cell<Press>,
@@ -172,6 +175,7 @@ impl CoreLocals {
             toolbar_pass_open: Cell::new(false),
             next_overlay_key: Cell::new(1),
             overlay_pass_open: Cell::new(false),
+            overlay_nested: Cell::new(false),
             bind_pass_open: Cell::new(false),
             press: Cell::new(Press::Idle),
             next_shortcut_id: Cell::new(1),
