@@ -170,6 +170,13 @@ showing the badge, chip and lift-and-fade switcher under the Custom-tagged
 theme). It needs a display; like every other rendering change in this repo it
 has no automated pixel-diff counterpart.
 
+**Not run, 2026-12-03 (Android, OnePlus 9, Android 15):** the accessibility listing of the
+shadcn static-text nodes (`label`, bubble, message meta, sidebar group label and menu badge) at
+`94c411cca`. This sample does not use the shadcn crate, and the crates that show those
+components (`examples/shadcn-demo`, `examples/gallery`, `examples/web-gallery`) have no
+`android/` host project, so nothing could be installed on the phone. The playground does not
+depend on the shadcn crate either.
+
 ## Not a design system worth shipping
 
 Four widgets, two hues, one pattern. It is scoped to be the smallest thing

@@ -186,6 +186,15 @@ aarch64-apple-ios` and `--target aarch64-apple-ios-sim` both pass.
 | 8. Navigation | iPhone 13 mini, iOS 27.2 | PASS | All 20 pages open; the page list closes on a backdrop tap and on choosing a page. |
 | 9. Draft dialog on Overlays | iPhone 13 mini, iOS 27.2 | PASS | Veto on: a backdrop tap keeps the dialog. Veto off: it closes. Focus return on: focus and the keyboard go back to Composer. Off: neither returns. |
 
+2026-12-03, Android: OnePlus 9 (LE2115), Android 15, 1080×2400; `frust build apk --debug
+--target-platform android-arm64` at `94c411cca`, compared with the build that was installed
+before the static-text change (installed 2026-12-03 16:07, commit not recorded). Nodes were read
+by an accessibility client over adb; TalkBack was off and nobody listened.
+
+| Check | Device and OS | Result | Note |
+|-------|---------------|--------|------|
+| 10. Static text of the blocks reaches the accessibility tree | OnePlus 9, Android 15 | PASS | Blocks · Showcase, 122 nodes in both builds. Before: 14 `TextView` nodes with empty text and empty description. After: the same 14 carry `5 files`; `Quarter-finals`, `Semi-finals`, `Grand final`; `You pay, 0.5 ETH`, `You get, 1,560 USDC`, `Rate: 1 ETH ≈ 3,120 USDC`, `Network fee: $0.42`, `Slippage: 0.50%`, `ETA: ≈ 24s`; `Amount, 115`; `$12,480.32`; `404` and the 404 description. No other node changed. Not run: the masonry (its card nodes carried their names in both builds), the non-interactive chip, speech. |
+
 ## GPU Effects
 
 ```bash
