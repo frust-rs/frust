@@ -203,6 +203,18 @@ nobody listened to VoiceOver.
 |-------|---------------|--------|------|
 | 11. Static text of the blocks reaches the accessibility tree | iPhone 13 mini, iOS 27.2 | PASS | Blocks · Showcase. Before: 13 `StaticText` nodes with no label and no value. After: the same 13 carry `Quarter-finals`, `Semi-finals`, `Grand final`; `You pay, 0.5 ETH`, `You get, 1,560 USDC`, `Rate: 1 ETH ≈ 3,120 USDC`, `Network fee: $0.42`, `Slippage: 0.50%`, `ETA: ≈ 24s`; `Amount, 115`; `$12,480.32`; `404` and the 404 description. The other 103 rows are the same in both builds. The project folder is one button, `Brand direction folder`, in both builds, with no separate count node. The system reports the text as the element's label. Seen in both builds and not addressed: every child node of a block reports the block's whole frame, not its own. Not run: speech. |
 
+2026-12-03, Android: OnePlus 9 (LE2115), Android 15, 1080×2400; `frust build apk --debug
+--target-platform android-arm64` at `12154412e` (task/fr-10), compared with the `94c411cca` build
+that was on the phone. Nodes and their screen rectangles were read by an accessibility client over
+adb; TalkBack was off and nobody listened. The floating select on Content was also re-run: its
+three option nodes are at the drawn panel ([45,1760][1035,2061], below the select at y 1625 to
+1737), and a Click on `Team`, `Starter` and `Pro` each closed the panel and changed the select's
+label.
+
+| Check | Device and OS | Result | Note |
+|-------|---------------|--------|------|
+| 12. Rows of a block have their own accessibility frame | OnePlus 9, Android 15 | PASS for five blocks, FAIL for the bracket and the masonry | Blocks · Showcase, page at the top; 122 nodes before, 121 after (the `Grand final` match card, drawn outside the block, is no longer published). Before: every node inside a block reported the block's whole frame, one distinct frame per block (two in the prediction market, where `$689` had its own). After, distinct frames among the nodes inside each block: swap 11 of 11, prediction market 12 of 12, wallet card 9 of 9, 404 4 of 4, project folder 6 of 6, bracket 10 of 11, masonry 3 of 16. In those first five no node reports the block's frame, none is empty, and no two share a frame; all are inside the block except the 404 description, which is wider than its block ([3,12583][1076,12635] against [45,11757][1035,12938]). Bracket: the four quarter-final cards, the third place card and `Quarter-finals` have their own frames where they are drawn, and the two semi-final cards are cut to the block's right edge (x 883 to 1035); the round titles `Semi-finals` and `Grand final`, which are not drawn inside the block at this page width, still report the block's whole frame; `Next round` reports [2278,3653][2401,3777], right of the 1080 px screen. Masonry: cards 1 and 2 have their own frames inside the feed; cards 3 to 16, which are below the feed's own viewport, all report the same empty rectangle at its bottom edge ([78,2089][1001,2089]). Observed on this page: after the page is scrolled by a drag the nodes keep their old rectangles until something else on the page changes, and a Click on a button whose node is outside the screen (`Advance round`, a row of the page list) returns success and does nothing; with the button on screen the Click works. The page list behaved the same on the build before. Not run: the chip's frame, speech, a finger. |
+
 ## GPU Effects
 
 ```bash
