@@ -91,3 +91,28 @@ procedure: [manual-tests-clipboard-keyboard.md](manual-tests-clipboard-keyboard.
   under a composing word.
 - **iPhone: OWED.** Only the Xcode device-target build ran (2026-12-01); the UIKeyboardType
   mapping, the responder cycle and the Done bar have not been walked on a phone.
+
+## Idle soft keyboard manual test (Android)
+
+Run 2026-12-03 on `examples/playground`, debug build of `70c20e32f`, scripted over `adb`, AOSP
+LatinIME; keyboard state read from `dumpsys input_method` (`mInputShown`) 3 to 5 s after each step,
+text and focus from screenshots. Baseline is the build installed before (it predates the fix).
+
+- **Pixel 4a, Android 16: PASS.** Baseline: keyboard shown at cold launch (twice) and on return from
+  Home, no field focused. With the fix: 1 cold launch, twice: hidden. 2 Home, relaunch: hidden.
+  3 Forms page, tap Field A: shown, `abc` typed with `input text` lands in the field. 4 tap outside:
+  hidden. 5 Home, relaunch: hidden. 6 force-stop, launch: hidden. 7 focus A (shown), Back (hidden,
+  the field keeps its focus border), tap A: shown. 8 A focused and keyboard up, Home, relaunch:
+  shown (accepted). 9 nothing focused, key `A`: the Keys page shows nothing (it reads keyboard
+  edits only; its zone, once tapped, raises the keyboard and reads `a`); on the Shortcuts page a
+  bare `I` counts 1 and the keyboard stays hidden. 10 NOT RUN: the playground has no read-only text
+  field. Also run: the Shortcuts key probe (focusable, not editable) focused: hidden, reads `a`;
+  Home, relaunch: hidden.
+- **OnePlus 9, Android 15: PASS.** Baseline: shown at cold launch (twice) and on return from Home.
+  With the fix: 1 hidden, twice. 2 hidden. 3 shown, `abc` lands in Field A. 4 hidden. 5 hidden.
+  6 hidden. 7 shown, Back hidden with the focus border kept, tap shown. 8 shown (accepted). 9 the
+  Keys page shows nothing and its tapped zone reads `a`; Shortcuts counts a bare `I`, keyboard
+  hidden. 10 NOT RUN, same reason. Key probe leg: hidden, reads `a`; Home, relaunch: hidden.
+
+NOT RUN on either phone: Gboard or another keyboard, a hardware keyboard, TalkBack, a second
+window or split screen, a release build.
