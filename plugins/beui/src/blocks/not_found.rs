@@ -59,6 +59,7 @@ use frust::authoring::{
 use frust::{FrameTime, Theme};
 
 use crate::components::popover::{paint_panel_hairline, resolve_panel};
+use crate::components::select::access_rect;
 use crate::motion::{PointerTracker, Ramp};
 use crate::press::{Lane, inside, is_activation_key, press_scale, presses};
 use crate::style;
@@ -525,6 +526,12 @@ pub struct NotFoundWidget {
     laid_terminal: [usize; 3],
     /// The two actions' boxes in the widget's own space.
     actions: [Rect; 2],
+    /// The code band and the description's line, in the widget's own space,
+    /// as the last layout resolved them. The band is the region the code is
+    /// painted in (each style draws its glyphs inside it); it is what the
+    /// code's accessibility node reports.
+    code_rect: Rect,
+    description_rect: Rect,
     /// The action a `Down` armed.
     armed: Option<usize>,
     /// The action the pointer is over.
@@ -661,6 +668,8 @@ impl<State: 'static> View<State> for NotFoundView<State> {
             laid_glitch: (0, 0),
             laid_terminal: [0; 3],
             actions: [Rect::ZERO; 2],
+            code_rect: Rect::ZERO,
+            description_rect: Rect::ZERO,
             armed: None,
             hovered: None,
             on_action: erase_callback_arg(&self.on_action),
@@ -829,7 +838,9 @@ impl Widget for NotFoundWidget {
             Rect::from_origin_size(Point::new(x, y), Size::new(browse, NOT_FOUND_ACTION_HEIGHT));
 
         self.tracker.set_size(Size::new(width, height));
-        bc.constrain(Size::new(width, height))
+        let size = bc.constrain(Size::new(width, height));
+        (self.code_rect, self.description_rect) = self.copy_rects(size);
+        size
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
@@ -909,19 +920,7 @@ impl Widget for NotFoundWidget {
         }
 
         // The code band: the top third of the stage, above the copy.
-        let band = Rect::from_origin_size(
-            Point::ORIGIN,
-            Size::new(
-                size.width,
-                (size.height
-                    - NOT_FOUND_ACTION_HEIGHT
-                    - self.title.size().height
-                    - self.description.size().height
-                    - NOT_FOUND_COPY_GAP
-                    - NOT_FOUND_STAGE_GAP * 3.0)
-                    .max(0.0),
-            ),
-        );
+        let (band, _) = self.copy_rects(size);
         match self.config.style {
             NotFoundStyle::Glitch => self.paint_glitch(scene, origin, band, chrome.ink),
             NotFoundStyle::Magnetic => self.paint_magnetic(scene, origin, band, chrome.ink),
@@ -946,13 +945,9 @@ impl Widget for NotFoundWidget {
             chrome.ink,
             scene,
         );
-        let body = self.description.size();
+        let (_, description) = self.copy_rects(size);
         self.description.paint(
-            origin
-                + Vec2::new(
-                    (size.width - body.width) / 2.0,
-                    copy_y + title.height + NOT_FOUND_COPY_GAP,
-                ),
+            origin + description.origin().to_vec2(),
             chrome.dim_ink,
             scene,
         );
@@ -1020,6 +1015,11 @@ impl Widget for NotFoundWidget {
         let description = self.description.content().to_string();
         let home = self.home.content().to_string();
         let browse = self.browse.content().to_string();
+        // Each node takes its own laid-out rect, window-absolute: an assistive
+        // `Click` presses at a node's centre. The buttons publish their resting
+        // rect; the press and hover scale is paint-only.
+        let origin = ctx.origin().to_vec2();
+        let frame = |rect: Rect| access_rect(rect + origin);
         ctx.push_container(
             Role::Group,
             move |node| {
@@ -1029,16 +1029,20 @@ impl Widget for NotFoundWidget {
                 // The code is announced as itself, never as whatever glyph the
                 // scramble happens to be showing — upstream's own `aria-label`.
                 ctx.push_node(Role::Label, |node| {
+                    node.set_bounds(frame(self.code_rect));
                     node.set_value(code.as_str());
                 });
                 ctx.push_node(Role::Label, |node| {
+                    node.set_bounds(frame(self.description_rect));
                     node.set_value(description.as_str());
                 });
                 ctx.push_node(Role::Button, |node| {
+                    node.set_bounds(frame(self.actions[0]));
                     node.set_label(home.as_str());
                     node.add_action(Action::Click);
                 });
                 ctx.push_node(Role::Button, |node| {
+                    node.set_bounds(frame(self.actions[1]));
                     node.set_label(browse.as_str());
                     node.add_action(Action::Click);
                 });
@@ -1050,6 +1054,36 @@ impl Widget for NotFoundWidget {
 impl NotFoundWidget {
     /// The code's own width once shaped, in logical px, with `overlap` taken out
     /// between consecutive cells.
+    /// The code band and the description's line for a stage of `size`: the
+    /// one place both `layout` (for the accessibility frames) and `paint`
+    /// place them.
+    fn copy_rects(&self, size: Size) -> (Rect, Rect) {
+        let band = Rect::from_origin_size(
+            Point::ORIGIN,
+            Size::new(
+                size.width,
+                (size.height
+                    - NOT_FOUND_ACTION_HEIGHT
+                    - self.title.size().height
+                    - self.description.size().height
+                    - NOT_FOUND_COPY_GAP
+                    - NOT_FOUND_STAGE_GAP * 3.0)
+                    .max(0.0),
+            ),
+        );
+        let title = self.title.size();
+        let body = self.description.size();
+        let copy_y = band.y1 + NOT_FOUND_STAGE_GAP;
+        let description = Rect::from_origin_size(
+            Point::new(
+                (size.width - body.width) / 2.0,
+                copy_y + title.height + NOT_FOUND_COPY_GAP,
+            ),
+            body,
+        );
+        (band, description)
+    }
+
     fn code_width(&self, overlap: f64) -> f64 {
         let total: f64 = self.cells.iter().map(|cell| cell.size().width).sum();
         (total - overlap * self.cells.len().saturating_sub(1) as f64).max(0.0)
@@ -2077,36 +2111,59 @@ mod tests {
         }
     }
 
-    /// Every `Label` node of the mounted tree: `(value, label)`.
-    fn label_nodes(h: &Harness) -> Vec<(Option<String>, Option<String>)> {
-        h.root
-            .semantics()
-            .nodes
-            .iter()
-            .filter(|(_, n)| n.role() == Role::Label)
-            .map(|(_, n)| (n.value().map(str::to_owned), n.label().map(str::to_owned)))
-            .collect()
-    }
-
-    /// Static text nodes carry their text in `value`, never a label.
-    fn assert_text_in_value(nodes: &[(Option<String>, Option<String>)], expect: &[&str]) {
-        for text in expect {
-            let found = nodes.iter().find(|n| n.0.as_deref() == Some(*text));
-            let found = found.unwrap_or_else(|| panic!("a Label valued {text:?}: {nodes:?}"));
-            assert!(found.1.is_none(), "no label on {text:?}: {nodes:?}");
-        }
-        assert!(
-            nodes.iter().all(|n| n.1.is_none()),
-            "a Label node with a label: {nodes:?}"
-        );
-    }
+    use crate::test_support::{assert_own_frames, assert_text_in_value, label_nodes, nodes_of};
 
     #[test]
     fn the_code_and_description_carry_their_text_in_value() {
         let h = Harness::new(NotFoundStyle::ALL[0]);
-        let nodes = label_nodes(&h);
+        let nodes = label_nodes(&h.root.semantics().nodes);
         assert_eq!(nodes.len(), 2, "{nodes:?}");
-        assert_text_in_value(&nodes, &[]);
-        assert!(nodes.iter().all(|n| n.0.is_some()), "{nodes:?}");
+        assert_text_in_value(
+            &nodes,
+            &[
+                NOT_FOUND_CODE,
+                "The page you are looking for moved, vanished, or never existed.",
+            ],
+        );
+    }
+
+    #[test]
+    fn every_node_publishes_its_own_frame() {
+        for style in NotFoundStyle::ALL {
+            let h = Harness::new(style);
+            let walk = h.root.semantics();
+            let group = nodes_of(&walk.nodes, Role::Group);
+            assert_eq!(group.len(), 1, "{style:?}");
+            let block = group[0].bounds().expect("the Group's bounds");
+            let nodes: Vec<&frust::accesskit::Node> = walk
+                .nodes
+                .iter()
+                .map(|(_, n)| n)
+                .filter(|n| matches!(n.role(), Role::Label | Role::Button))
+                .collect();
+            assert_eq!(nodes.len(), 4, "{style:?}");
+            assert_own_frames(block, &nodes);
+        }
+    }
+
+    #[test]
+    fn the_buttons_sit_where_they_are_laid_out() {
+        let h = Harness::new(NotFoundStyle::ALL[0]);
+        let walk = h.root.semantics();
+        let block = nodes_of(&walk.nodes, Role::Group)[0]
+            .bounds()
+            .expect("the Group's bounds");
+        let mut w = bare(NotFoundStyle::ALL[0]);
+        bare_layout(&mut w, Some(&light()));
+        let buttons = nodes_of(&walk.nodes, Role::Button);
+        assert_eq!(buttons.len(), 2);
+        for (node, rect) in buttons.iter().zip(w.actions) {
+            let want = rect + Vec2::new(block.x0, block.y0);
+            let got = node.bounds().expect("bounds");
+            assert_eq!(
+                (got.x0, got.y0, got.x1, got.y1),
+                (want.x0, want.y0, want.x1, want.y1)
+            );
+        }
     }
 }

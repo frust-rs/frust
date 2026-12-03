@@ -75,6 +75,7 @@ use frust::{FrameTime, Theme};
 
 use crate::components::number::{NumberMode, number};
 use crate::components::popover::{PanelChrome, paint_panel_hairline, resolve_panel};
+use crate::components::select::access_rect;
 use crate::motion::Ramp;
 use crate::press::{Lane, inside, is_activation_key, keyframes_at, press_scale, presses};
 use crate::style;
@@ -715,6 +716,10 @@ pub struct PredictionMarketWidget {
     order_type_rect: Rect,
     chip_rects: Vec<Rect>,
     amount_card: Rect,
+    /// The amount card's label-and-digits line, at rest: the digits roll
+    /// vertically while the amount changes, and the line publishes the rect
+    /// they settle in.
+    amount_line: Rect,
     action_rect: Rect,
     ticker_rect: Rect,
     /// The affordance a `Down` armed.
@@ -920,6 +925,7 @@ impl<State: 'static> View<State> for PredictionMarketView<State> {
             order_type_rect: Rect::ZERO,
             chip_rects: Vec::new(),
             amount_card: Rect::ZERO,
+            amount_line: Rect::ZERO,
             action_rect: Rect::ZERO,
             ticker_rect: Rect::ZERO,
             armed: None,
@@ -1223,6 +1229,17 @@ impl Widget for PredictionMarketWidget {
             card_bottom,
         );
 
+        self.amount_line = Rect::new(
+            self.amount_card.x0,
+            self.amount_card.y0 + MARKET_AMOUNT_PADDING,
+            self.amount_card.x1,
+            self.amount_card.y0
+                + MARKET_AMOUNT_PADDING
+                + self.amount_label.size().height
+                + style::GAP_MD
+                + amount_height,
+        );
+
         // The footer, or the bare `Connect` action when nobody is signed in.
         y = card_bottom + MARKET_BODY_PADDING;
         if self.config.authenticated {
@@ -1361,6 +1378,11 @@ impl Widget for PredictionMarketWidget {
     fn semantics(&self, ctx: &mut SemanticsCtx) {
         let action = self.action.content().to_string();
         let placing = self.config.status == MarketStatus::Placing;
+        // Each node takes its own laid-out rect, window-absolute: an assistive
+        // `Click` presses at a node's centre. Press shrinks and the refusal
+        // shake are paint-only; the resting rects are published.
+        let origin = ctx.origin().to_vec2();
+        let frame = |rect: Rect| access_rect(rect + origin);
         ctx.push_container(
             Role::Form,
             |node| {
@@ -1371,6 +1393,7 @@ impl Widget for PredictionMarketWidget {
                     let selected = mode == self.config.mode;
                     let label = self.modes[index].content().to_string();
                     ctx.push_node(Role::Tab, |node| {
+                        node.set_bounds(frame(self.mode_rects[index]));
                         node.set_label(label.as_str());
                         node.set_selected(selected);
                         node.add_action(Action::Click);
@@ -1380,6 +1403,7 @@ impl Widget for PredictionMarketWidget {
                     let label = cell.label.content().to_string();
                     let selected = index == self.selected;
                     ctx.push_node(Role::Tab, |node| {
+                        node.set_bounds(frame(cell.rect));
                         node.set_label(label.as_str());
                         node.set_selected(selected);
                         node.add_action(Action::Click);
@@ -1394,11 +1418,15 @@ impl Widget for PredictionMarketWidget {
                         .collect::<String>()
                 );
                 ctx.push_node(Role::Label, |node| {
+                    node.set_bounds(frame(self.amount_line));
                     node.set_value(amount.as_str());
                 });
-                for chip in &self.chips {
+                for (index, chip) in self.chips.iter().enumerate() {
                     let label = chip.content().to_string();
                     ctx.push_node(Role::Button, |node| {
+                        if let Some(rect) = self.chip_rects.get(index) {
+                            node.set_bounds(frame(*rect));
+                        }
                         node.set_label(label.as_str());
                         if placing {
                             node.set_disabled();
@@ -1413,6 +1441,7 @@ impl Widget for PredictionMarketWidget {
                     self.ticker.semantics_child(ctx);
                 }
                 ctx.push_node(Role::Button, |node| {
+                    node.set_bounds(frame(self.action_rect));
                     node.set_label(action.as_str());
                     node.add_action(Action::Click);
                 });
@@ -2236,34 +2265,71 @@ mod tests {
         assert_follows_a_live_family_swap("the ticket's text", probe_view, WINDOW);
     }
 
-    /// Every `Label` node of the mounted tree: `(value, label)`.
-    fn label_nodes(h: &Harness) -> Vec<(Option<String>, Option<String>)> {
-        h.root
-            .semantics()
-            .nodes
-            .iter()
-            .filter(|(_, n)| n.role() == Role::Label)
-            .map(|(_, n)| (n.value().map(str::to_owned), n.label().map(str::to_owned)))
-            .collect()
-    }
-
-    /// Static text nodes carry their text in `value`, never a label.
-    fn assert_text_in_value(nodes: &[(Option<String>, Option<String>)], expect: &[&str]) {
-        for text in expect {
-            let found = nodes.iter().find(|n| n.0.as_deref() == Some(*text));
-            let found = found.unwrap_or_else(|| panic!("a Label valued {text:?}: {nodes:?}"));
-            assert!(found.1.is_none(), "no label on {text:?}: {nodes:?}");
-        }
-        assert!(
-            nodes.iter().all(|n| n.1.is_none()),
-            "a Label node with a label: {nodes:?}"
-        );
-    }
+    use crate::test_support::{assert_own_frames, assert_text_in_value, label_nodes, nodes_of};
 
     #[test]
     fn the_amount_line_carries_its_text_in_value() {
         let h = Harness::new();
-        let nodes = label_nodes(&h);
-        assert_text_in_value(&nodes, &["$0"]);
+        let nodes = label_nodes(&h.root.semantics().nodes);
+        // The amount line, and the payout ticker's own node.
+        assert_eq!(nodes.len(), 2, "{nodes:?}");
+        assert_text_in_value(&nodes, &["Amount, 0", "$0"]);
+    }
+
+    #[test]
+    fn every_node_publishes_its_own_frame() {
+        let h = Harness::new();
+        let walk = h.root.semantics();
+        let form = nodes_of(&walk.nodes, Role::Form);
+        assert_eq!(form.len(), 1);
+        let block = form[0].bounds().expect("the Form's bounds");
+        let nodes: Vec<&frust::accesskit::Node> = walk
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .filter(|n| matches!(n.role(), Role::Label | Role::Button | Role::Tab))
+            .collect();
+        // Two modes, two outcomes, the amount line, the chips and the action.
+        assert!(nodes.len() >= 7, "{}", nodes.len());
+        assert_own_frames(block, &nodes);
+    }
+
+    #[test]
+    fn the_action_and_a_tab_sit_where_they_are_laid_out() {
+        let h = Harness::new();
+        let walk = h.root.semantics();
+        let block = nodes_of(&walk.nodes, Role::Form)[0]
+            .bounds()
+            .expect("the Form's bounds");
+        let view = prediction_market::<()>(vec![up(), down()])
+            .outcome_id("up")
+            .authenticated(true);
+        let mut counter = 0u64;
+        let mut w = View::<()>::build(&view, &mut frust::authoring::BuildCtx::new(&mut counter));
+        let mut tcx = TextContext::new();
+        let theme = light();
+        let mut ctx = frust::authoring::LayoutCtx::with_text_context(&mut tcx as &mut dyn Any)
+            .with_theme(&theme);
+        w.layout(
+            &mut ctx,
+            &frust::authoring::BoxConstraints::new(Size::ZERO, WINDOW),
+        );
+        let at = Vec2::new(block.x0, block.y0);
+        let close = |got: frust::accesskit::Rect, want: Rect| {
+            let want = want + at;
+            assert_eq!(
+                (got.x0, got.y0, got.x1, got.y1),
+                (want.x0, want.y0, want.x1, want.y1)
+            );
+        };
+        let buttons = nodes_of(&walk.nodes, Role::Button);
+        close(
+            buttons.last().expect("the action").bounds().unwrap(),
+            w.action_rect,
+        );
+        let tabs = nodes_of(&walk.nodes, Role::Tab);
+        close(tabs[0].bounds().unwrap(), w.mode_rects[0]);
+        let labels = nodes_of(&walk.nodes, Role::Label);
+        close(labels[0].bounds().unwrap(), w.amount_line);
     }
 }
