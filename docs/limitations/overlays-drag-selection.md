@@ -103,11 +103,9 @@ only by a route pushed above its own page chain** — a float whose owner is not
 that pushed the modal (a sibling navigator) is not hidden, and stays painted and tappable
 (`a_float_beside_the_navigator_that_pushed_stays_known_limit`).
 
-Two consequences for the published nodes: a non-modal float's node is sent only Click, through the
+Consequences for the published nodes: a non-modal float's node is sent only Click, through the
 tap fallback, so its other accessibility actions are not delivered (the topmost modal pod receives
-routed actions); and a float kept with `keep_when_covered(true)` on a page covered by a transparent
-route is drawn and takes input but has no node while covered, since the navigator walks only the
-input-routed page. The baseline `Button` answers an accessibility Click aimed at its own node
+routed actions). The baseline `Button` answers an accessibility Click aimed at its own node
 itself, so a float over it cannot take the activation; a covered widget that does not answer a
 routed Click has the synthesized tap at its centre taken by the float. An in-tree control that
 comes later in the tree than the float's owner stays in the accessibility tree under a non-modal

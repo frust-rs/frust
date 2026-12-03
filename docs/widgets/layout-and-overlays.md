@@ -72,13 +72,16 @@ or `overlay_portal`.
   `OverlayInput::Transparent`, `visible_when`, or a smaller surface.
 - Overlay semantics: the slot owner publishes the pod with `OverlaySlot::semantics(ctx)` from its
   own `Widget::semantics` (`overlay_portal` does it for its users), in place right after the
-  owner's own nodes, at the rect the float is painted at, and only while `is_shown()`; a
+  owner's own nodes, at the rect the float is painted at, and only while `is_shown()` (the root's
+  most recent paint registered it, so a float whose owner is culled or scrolled away is not
+  published); a
   `Transparent` surface still publishes. An in-tree control a non-modal float covers stays in the
   tree, and which of the two a screen reader reports at an overlapped point depends on the
   platform (see `overlay-portal-v1-scope`). A show, hide
   or move reaches the accessibility tree one frame later (the slot requests a repaint). A float
-  kept with `keep_when_covered(true)` on a covered page has no node, as the navigator walks only
-  its input-routed page. A non-modal float's node is sent only Click; the topmost modal pod gets
+  kept with `keep_when_covered(true)` is published while a transparent route covers its page,
+  before the covering page's nodes; under an opaque route the page is not painted at rest and
+  publishes nothing. A non-modal float's node is sent only Click; the topmost modal pod gets
   every routed action.
 
 ## Key Types
