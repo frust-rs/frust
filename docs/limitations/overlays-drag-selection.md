@@ -70,20 +70,16 @@ seam declines six things, each named in its own source:
    `frust_material::tooltip`/`rich_tooltip` are the catalogs' only components riding the portal
    unconditionally. A floated beUI panel pays named costs: no row hover highlight inside it; while it
    is open, main-tree shortcuts are masked and Tab only closes the panel (its consuming outside-tap
-   registration scopes keys to it); and the host publishes the panel's accessibility nodes itself,
-   at the painted rect, since that host does not use the slot's `semantics` (item 4).
+   registration scopes keys to it); and the floated panel's accessibility nodes are published
+   through the slot's `semantics`, at the painted rect, while shown (item 4).
 4. **A pod is published only by an owner that asks.** It is not reached by
    `Widget::visit_children` unless its owner chooses to visit it, so `RenderRoot::inspect` — the
    devtools widget tree — sees the owner and not the floated surface. The root walks no pod for
    semantics: an owner that calls `OverlaySlot::semantics` from its `Widget::semantics` (every
    `overlay_portal` does) publishes the pod's nodes at the painted rect, only while the slot is
    shown, and a hand-written owner that does not call it publishes nothing for its pod. A show,
-   hide or move reaches the tree one frame later. **`frust_material::tooltip`/`rich_tooltip` publish
-   nothing:** their panel owners (`TooltipWidget`, `RichTooltipWidget`) do not call the slot's
-   `semantics`, so a screen reader reaches neither panel's label nor the rich panel's action
-   buttons, whatever the input class (the plain panel is `Transparent`, the rich one
-   `Interactive`); the panels' own `semantics` methods still push those nodes and take effect once
-   an owner calls the slot.
+   hide or move reaches the tree one frame later. The catalogs' tooltip, rich tooltip and hover
+   card owners and the beUI floating host all call it.
 5. **Every overlay pointer event walks the whole tree.** A hit on a registered rect dispatches
    `InputEvent::Overlay` as a broadcast, and a broadcast is forwarded to every child
    unconditionally — no hit test, no capture fast path, no focus gate — so one press inside a
@@ -97,7 +93,8 @@ seam declines six things, each named in its own source:
 
 Three smaller consequences of the same per-pass registry and the page-reach gate: **no nesting**
 (a registration made from inside a floated pod's own paint is dropped, so a menu opening a submenu
-registers both surfaces from the one owner); **no hover inside a pod** (the root marks a hover
+registers both surfaces from the one owner, and a nested tooltip or hover card is also
+absent from the accessibility tree); **no hover inside a pod** (the root marks a hover
 pass on a hit-tested event only, and an overlay event is a broadcast); and **a float is hidden
 only by a route pushed above its own page chain** — a float whose owner is not under the navigator
 that pushed the modal (a sibling navigator) is not hidden, and stays painted and tappable
@@ -149,8 +146,8 @@ that reaches an owner without a full walk.
 
 **Observed**: `frust_widgets::drag::draggable()` floats its ghost through the overlay portal
 (`OverlayAnchor::Window`, band `Tooltip`, input `Transparent`), which is v1's floated-pod scope
-exactly: no semantics are published for its pod (its owner does not call
-`OverlaySlot::semantics`) and it is not reached by
+exactly: its owner does not call `OverlaySlot::semantics`, so the ghost
+publishes nothing by choice, and it is not reached by
 `RenderRoot::inspect()`/`WidgetTree::inspect()` unless its owner visits it (see
 `overlay-portal-v1-scope`'s item 4 above). The drag's actual semantics live on the in-tree
 `Draggable`/`DragTarget` nodes instead — a `Role::Button` source labelled `"Draggable"` idle,
