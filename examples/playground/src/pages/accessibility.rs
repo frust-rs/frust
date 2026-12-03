@@ -57,7 +57,14 @@
 //!     finger on "Float one" must not report it;
 //! 21. a check box "Show float" driving the float through `visible_when`;
 //! 22. a `text_input` prefilled with "select me" under the caption "Select text to raise the
-//!     toolbar".
+//!     toolbar";
+//! 23. "Cover", a button in an `overlay_portal` float drawn over three baseline controls that
+//!     sit in the page flow: a check box "Covered check", a radio "Covered radio" and an icon
+//!     button "Covered icon". Accessibility Click on each reaches the control and not the
+//!     float; a finger tap at the same place reaches the float. A second radio "Other radio"
+//!     lies outside the float, and a status line reads
+//!     `Cover: N \u{b7} Check: on|off \u{b7} Radio: covered|other \u{b7} Icon: M`;
+//! 24. a check box "Show cover" driving that float through `visible_when`.
 //!
 //! The Material `switch` carries no accessibility label, so "Show float" is a labelled check
 //! box. Deep link: `frustplay://section/a11y`.
@@ -69,8 +76,9 @@ use frust::authoring::{Action, PaintCtx, PaintScene, Point, Rect, Role, Semantic
 use frust::{
     ButtonStyle, Color, Component, EdgeInsets, GestureDetector, Get, GetUntracked, Image, ImageFit,
     ImageSource, OverlayPlacement, OverlaySide, Padding, RwSignal, Set, SizedBox, Theme, Update,
-    View, button, canvas, checkbox, colored_box, column, container, overlay_portal,
-    request_repaint, rich_text, row, semantics, slider, span, text, text_input, use_context,
+    View, button, canvas, checkbox, colored_box, column, container, icon_button, icons,
+    overlay_portal, radio, request_repaint, rich_text, row, semantics, slider, span, text,
+    text_input, use_context,
 };
 use frust_material::SliderRange;
 
@@ -300,7 +308,9 @@ pub fn page(state: &PlaygroundState) -> impl View<PlaygroundState> {
             .child(SizedBox(None, Some(24.0)))
             .child(activation(state))
             .child(SizedBox(None, Some(24.0)))
-            .child(frust::component(FloatedSurfaces)),
+            .child(frust::component(FloatedSurfaces))
+            .child(SizedBox(None, Some(24.0)))
+            .child(frust::component(CoveredControls)),
     )
 }
 
@@ -423,6 +433,129 @@ impl Component for FloatedSurfaces {
                     .size(11.0)
                     .color(muted),
             )
+    }
+}
+
+/// Room between the cover's anchor and the first covered control, which is also how far below
+/// the anchor the cover float starts, so the float's top meets the first control's top.
+const COVER_GAP: f64 = 8.0;
+
+/// Height of the cover float: it holds the centre of each covered control and ends above
+/// "Other radio".
+const COVER_H: f64 = 100.0;
+
+/// Width of the cover float and of the covered controls' column.
+const COVER_W: f64 = 220.0;
+
+/// The "Covered controls" section: see items 23 and 24 of the [module docs](self).
+struct CoveredControls;
+
+/// What the section keeps between builds.
+struct CoveredState {
+    /// Activations of the "Cover" button.
+    cover: u32,
+    /// The "Covered check" check box.
+    check: bool,
+    /// Whether "Covered radio" (and not "Other radio") is the selected one.
+    covered_radio: bool,
+    /// Activations of "Covered icon".
+    icon: u32,
+    /// The "Show cover" check box.
+    show: bool,
+    /// What the float's `visible_when` predicate reads; set by the check box handler.
+    visible: Rc<Cell<bool>>,
+}
+
+impl Component for CoveredControls {
+    type State = CoveredState;
+
+    fn init(&self) -> CoveredState {
+        CoveredState {
+            cover: 0,
+            check: false,
+            covered_radio: false,
+            icon: 0,
+            show: true,
+            visible: Rc::new(Cell::new(true)),
+        }
+    }
+
+    fn build(&self, state: &mut CoveredState) -> impl View<CoveredState> {
+        let theme = use_context::<Theme>().unwrap_or_else(frust_material::baseline);
+        let scheme = theme.scheme();
+
+        let anchor = semantics(
+            container(text("Cover anchor").size(13.0))
+                .fill(scheme.tertiary_container)
+                .radius(8.0)
+                .size_centered(COVER_W, 32.0),
+        )
+        .label("Cover anchor");
+        let cover = SizedBox(Some(COVER_W), Some(COVER_H)).child(
+            button("Cover", |state: &mut CoveredState| state.cover += 1)
+                .style(ButtonStyle::Primary),
+        );
+        let flag = Rc::clone(&state.visible);
+        let floated = overlay_portal(anchor)
+            .overlay(Some(cover))
+            .placement(OverlayPlacement::on(OverlaySide::Bottom).offset(COVER_GAP))
+            .visible_when(move || flag.get());
+
+        let toggle = Rc::clone(&state.visible);
+        let on_off = if state.check { "on" } else { "off" };
+        let which = if state.covered_radio {
+            "covered"
+        } else {
+            "other"
+        };
+        column::<CoveredState>()
+            .child(text("Covered controls").size(16.0).heading(2))
+            .child(caption("\"Covered controls, heading level 2\""))
+            .child(floated)
+            .child(SizedBox(None, Some(COVER_GAP)))
+            .child(checkbox(
+                state.check,
+                "Covered check",
+                |state: &mut CoveredState, on| state.check = on,
+            ))
+            .child(SizedBox(None, Some(8.0)))
+            .child(
+                radio(state.covered_radio, "Covered radio")
+                    .on_select(|state: &mut CoveredState| state.covered_radio = true),
+            )
+            .child(SizedBox(None, Some(8.0)))
+            .child(icon_button(
+                icons::SEARCH,
+                "Covered icon",
+                |state: &mut CoveredState| state.icon += 1,
+            ))
+            .child(SizedBox(None, Some(8.0)))
+            .child(
+                radio(!state.covered_radio, "Other radio")
+                    .on_select(|state: &mut CoveredState| state.covered_radio = false),
+            )
+            .child(SizedBox(None, Some(8.0)))
+            .child(checkbox(
+                state.show,
+                "Show cover",
+                move |state: &mut CoveredState, on| {
+                    state.show = on;
+                    toggle.set(on);
+                    request_repaint();
+                },
+            ))
+            .child(
+                text(format!(
+                    "Cover: {} \u{b7} Check: {on_off} \u{b7} Radio: {which} \u{b7} Icon: {}",
+                    state.cover, state.icon
+                ))
+                .size(14.0),
+            )
+            .child(caption(
+                "\"Covered check\", \"Covered radio\" and \"Covered icon\" lie under the \
+                 \"Cover\" button: activating one through accessibility changes its own readout \
+                 and leaves Cover at 0, while a finger on the same place raises Cover",
+            ))
     }
 }
 
@@ -1088,6 +1221,101 @@ mod tests {
         assert_eq!(
             line,
             "Float one: 0 \u{b7} Float two: 0 \u{b7} Under the float: 1"
+        );
+    }
+
+    /// The page's status line starting with `prefix`.
+    fn status(h: &Harness, prefix: &str) -> String {
+        h.root
+            .semantics()
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| n.value().map(str::to_string))
+            .find(|v| v.starts_with(prefix))
+            .unwrap_or_else(|| panic!("no status line starting {prefix}"))
+    }
+
+    const COVERED: [(Role, &str); 3] = [
+        (Role::CheckBox, "Covered check"),
+        (Role::RadioButton, "Covered radio"),
+        (Role::Button, "Covered icon"),
+    ];
+
+    #[test]
+    fn the_cover_float_contains_the_centre_of_each_covered_control() {
+        let mut h = Harness::new();
+        h.frames(2);
+        let cover = bounds_of(&h, Role::Button, "Cover").expect("the cover is published");
+        for (role, name) in COVERED {
+            let (_, advertises, centre) = h.node(role, name);
+            assert!(advertises, "{name} advertises Click");
+            assert!(
+                cover.contains(kurbo::Point::new(centre.x, centre.y)),
+                "{name} centre {centre:?} lies under {cover:?}"
+            );
+        }
+        let (_, _, other) = h.node(Role::RadioButton, "Other radio");
+        assert!(!cover.contains(kurbo::Point::new(other.x, other.y)));
+    }
+
+    #[test]
+    fn an_accessibility_click_on_a_covered_control_changes_its_readout_not_the_cover() {
+        let mut h = Harness::new();
+        h.frames(2);
+        for (role, name) in COVERED {
+            let (id, _, _) = h.node(role, name);
+            let outcome = h
+                .root
+                .perform_accessibility_action(&mut h.state, id, Action::Click);
+            assert!(outcome.handled, "{name}: {outcome:?}");
+            h.frames(3);
+        }
+        assert_eq!(
+            status(&h, "Cover:"),
+            "Cover: 0 \u{b7} Check: on \u{b7} Radio: covered \u{b7} Icon: 1"
+        );
+    }
+
+    #[test]
+    fn a_tap_at_a_covered_control_raises_the_cover_and_leaves_the_control() {
+        let mut h = Harness::new();
+        h.frames(2);
+        for (n, (role, name)) in COVERED.into_iter().enumerate() {
+            let (_, _, centre) = h.node(role, name);
+            h.pointer(PointerPhase::Down, centre);
+            h.pointer(PointerPhase::Up, centre);
+            h.frames(3);
+            assert_eq!(
+                status(&h, "Cover:"),
+                format!(
+                    "Cover: {} \u{b7} Check: off \u{b7} Radio: other \u{b7} Icon: 0",
+                    n + 1
+                ),
+                "after a tap on {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_the_cover_hidden_its_node_is_gone_and_a_tap_reaches_the_control() {
+        let mut h = Harness::new();
+        h.frames(2);
+        let (show, _, _) = h.node(Role::CheckBox, "Show cover");
+        let outcome = h
+            .root
+            .perform_accessibility_action(&mut h.state, show, Action::Click);
+        assert!(outcome.handled, "{outcome:?}");
+        h.frames(4);
+        assert!(bounds_of(&h, Role::Button, "Cover").is_none());
+        for (role, name) in COVERED {
+            let (_, _, centre) = h.node(role, name);
+            h.pointer(PointerPhase::Down, centre);
+            h.pointer(PointerPhase::Up, centre);
+            h.frames(3);
+        }
+        assert_eq!(
+            status(&h, "Cover:"),
+            "Cover: 0 \u{b7} Check: on \u{b7} Radio: covered \u{b7} Icon: 1"
         );
     }
 }

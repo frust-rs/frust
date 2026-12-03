@@ -320,6 +320,13 @@ The sections, in order:
     "Show float" check box (`visible_when`), a status line
     `Float one: N · Float two: M · Under the float: K`, and a text field
     prefilled with "select me" under "Select text to raise the toolbar".
+    Below it, a **Covered controls** fixture: a "Cover" button in a float drawn
+    over a check box "Covered check", a radio "Covered radio" and an icon button
+    "Covered icon", with "Other radio" outside the float to move the selection back,
+    a "Show cover" check box (`visible_when`), and a status line
+    `Cover: N · Check: on|off · Radio: covered|other · Icon: M`. An accessibility
+    Click on a covered control changes its own readout and leaves `Cover` at 0; a
+    finger on the same place raises `Cover`.
 25. **Forms** — fixtures for the safe-area / keyboard / back gate: a status line (the
     field whose caret reported last, the full-width navigator's depth, Return presses); two
     normal fields A and B; an obscured field C (password-classified); a **Push full-width
