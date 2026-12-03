@@ -253,11 +253,18 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   in place of one slider node announcing the pair as one string.
 - `ScrollController::scroll_to_item` reaches a keyed `ListView` or an `ItemStrip`. Any other
   surface ignores the command, and a debug build logs it, naming no concrete surface.
+- The Material tooltip and rich tooltip and the shadcn and beUI tooltip and hover card panels hide
+  while another route covers their page, and return after the covering route has left. The beUI
+  floating select panel does not.
 
 ### Fixed
 
 - On desktop, a Copy, Cut or Paste performed through an accessibility action reaches the system
   clipboard at once; before, the write waited for the next pointer or key event.
+- The Material tooltip and rich tooltip, the shadcn tooltip and hover card, and the beUI tooltip
+  are in the accessibility tree while shown. A tooltip is one node with the tooltip role; the rich
+  tooltip publishes its title, body and action buttons; a hover card's content is ordinary
+  content. Before, a screen reader could reach none of them.
 - An accessibility Click on a `Button` that a floated surface covers activates that button;
   before, the float's control under the same point was activated.
 - The beUI adaptive stepper's buttons activate under a screen reader.

@@ -78,8 +78,10 @@ or `overlay_portal`.
   `Transparent` surface still publishes. An in-tree control a non-modal float covers stays in the
   tree, and which of the two a screen reader reports at an overlapped point depends on the
   platform (see `overlay-portal-v1-scope`). A show, hide
-  or move reaches the accessibility tree one frame later (the slot requests a repaint). A float
-  kept with `keep_when_covered(true)` is published while a transparent route covers its page,
+  or move reaches the accessibility tree one frame later (the slot requests a repaint).
+  The catalogs' tooltips, rich tooltip, hover card and the beUI floating host publish through the
+  same call; the tooltip panels are gated on their page. A float kept
+  with `keep_when_covered(true)` is published while a transparent route covers its page,
   before the covering page's nodes; under an opaque route the page is not painted at rest and
   publishes nothing. A non-modal float's node is sent only Click; the topmost modal pod gets
   every routed action.
