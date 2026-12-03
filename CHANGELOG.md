@@ -273,10 +273,12 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - The beUI swap, wallet card, not found, knockout bracket, prediction market, project folder and
   infinite masonry blocks and the chip publish each accessibility node at its own rect, not the
   block's frame; a remove-only chip's text is in the node's value. Behaviour change: the knockout
-  bracket no longer publishes a match card or round title whose rect is fully clipped away (a round
-  paged out of the window). The masonry still publishes every card; one scrolled out of view gets a
-  zero-area rect at the viewport edge.
-- On Android, a selected radio (`RadioButton` or `MenuItemRadio`) is reported as checked.
+  bracket no longer publishes a match card, round title or pager button whose rect is fully
+  clipped away (a round paged out of the window, or a part that falls outside a narrow block). The
+  masonry still publishes every card; one scrolled out of view gets a zero-area rect at the
+  viewport edge.
+- On Android, a radio (`RadioButton` or `MenuItemRadio`) is reported as checked or not checked,
+  not as selected.
 - A baseline `radio` with no `on_select` no longer advertises Click.
 - On Android, the soft keyboard no longer appears at launch or when the app returns to the
   foreground while no text field is focused.
