@@ -253,9 +253,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   in place of one slider node announcing the pair as one string.
 - `ScrollController::scroll_to_item` reaches a keyed `ListView` or an `ItemStrip`. Any other
   surface ignores the command, and a debug build logs it, naming no concrete surface.
-- The Material tooltip and rich tooltip and the shadcn and beUI tooltip and hover card panels hide
-  while another route covers their page, and return after the covering route has left. The beUI
-  floating select panel does not.
+- The Material tooltip and rich tooltip, the shadcn tooltip and hover card and the beUI tooltip
+  hide while another route covers their page, and return after the covering route has left. The
+  beUI floating select panel does not.
 
 ### Fixed
 
