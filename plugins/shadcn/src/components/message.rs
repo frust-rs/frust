@@ -697,7 +697,7 @@ impl Widget for MessageMetaWidget {
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
         ctx.push_node(Role::Label, |node| {
-            node.set_label(self.text.as_str());
+            node.set_value(self.text.as_str());
         });
     }
 }
@@ -965,7 +965,9 @@ mod tests {
         let labels: Vec<String> = update
             .nodes
             .iter()
-            .filter_map(|(_, n)| n.label().map(|l| l.to_string()))
+            .filter(|(_, n)| n.role() == Role::Label)
+            .inspect(|(_, n)| assert!(n.label().is_none(), "text lives in value only"))
+            .filter_map(|(_, n)| n.value().map(|l| l.to_string()))
             .collect();
         for expected in ["Ed", "just now"] {
             assert!(

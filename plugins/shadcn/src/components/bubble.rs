@@ -293,7 +293,7 @@ impl Widget for BubbleWidget {
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
         ctx.push_node(Role::Label, |node| {
-            node.set_label(self.label.content());
+            node.set_value(self.label.content());
         });
     }
 }
@@ -415,6 +415,29 @@ mod tests {
     use super::*;
     use frust::authoring::text::TextContext;
     use std::any::Any;
+
+    /// The `(value, label)` of every `Role::Label` node a view publishes.
+    fn label_nodes<V: View<()> + 'static>(view: V) -> Vec<(Option<String>, Option<String>)> {
+        let mut root: frust_core::RenderRoot<(), V> = frust_core::RenderRoot::new();
+        let mut state = ();
+        let mut tcx = TextContext::new();
+        let cell = std::cell::RefCell::new(Some(view));
+        let mut logic = |_s: &mut ()| cell.borrow_mut().take().expect("built once");
+        root.rebuild(&mut logic, &mut state);
+        root.layout_with_text(Size::new(400.0, 400.0), &mut tcx as &mut dyn Any);
+        root.semantics()
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Label)
+            .map(|(_, n)| (n.value().map(str::to_string), n.label().map(str::to_string)))
+            .collect()
+    }
+
+    #[test]
+    fn bubble_text_is_published_in_value_not_label() {
+        let nodes = label_nodes(bubble("hi"));
+        assert_eq!(nodes, vec![(Some("hi".to_string()), None)]);
+    }
 
     fn build(view: &BubbleView) -> BubbleWidget {
         let mut counter = 0u64;
