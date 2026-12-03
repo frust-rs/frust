@@ -928,7 +928,7 @@ impl TooltipView {
 pub struct TooltipWidget {
     hover: TooltipHover,
     slot: OverlaySlot<()>,
-    /// The page this tooltip was built on; see [`capture_reach`].
+    /// The page this tooltip was built on, kept when a rebuild captures none.
     reach: Option<PageReach>,
 }
 
@@ -1302,7 +1302,7 @@ impl<State: 'static> RichTooltipView<State> {
 pub struct RichTooltipWidget<State: 'static> {
     hover: TooltipHover,
     slot: OverlaySlot<State>,
-    /// The page this tooltip was built on; see [`capture_reach`].
+    /// The page this tooltip was built on, kept when a rebuild captures none.
     reach: Option<PageReach>,
 }
 
