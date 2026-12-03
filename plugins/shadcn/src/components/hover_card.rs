@@ -23,6 +23,17 @@
 //! — its content (a link, a button) can genuinely be pressed, which the
 //! catalog's hover-driven panels could not do before this port.
 //!
+//! # Accessibility
+//!
+//! The owner publishes the open card through its slot
+//! ([`frust::authoring::OverlaySlot::semantics`]), at the painted rect, only
+//! while the root's last paint registered it. The content is ordinary
+//! content, so a link or a button inside is in the tree and a click on its node
+//! reaches it (a non-modal float's node answers `Click` only). The card is
+//! hidden while its page is covered by another route and returns when the
+//! covering route's exit ends. A card hosted inside another floated pod is
+//! dropped by the root and publishes nothing.
+//!
 //! The panel keeps the card open while the pointer is over it — the registered
 //! pod records that in the shared latch, and the trigger treats it as hover of
 //! its own.
@@ -314,6 +325,129 @@ mod tests {
                 .any(|(_, _, _, sd, _)| *sd == style::SHADOW_MD.std_dev),
             "shadow-md"
         );
+    }
+
+    use frust::authoring::{Action, Role};
+
+    struct ButtonHarness {
+        root: RenderRoot<AppState, frust::StackView<AppState>>,
+        state: AppState,
+        tcx: TextContext,
+        hover: TooltipHover,
+        inner: TooltipHover,
+    }
+
+    impl ButtonHarness {
+        fn new() -> Self {
+            let mut h = ButtonHarness {
+                root: RenderRoot::new(),
+                state: AppState::default(),
+                tcx: TextContext::new(),
+                hover: TooltipHover::new(),
+                inner: TooltipHover::new(),
+            };
+            h.root.set_theme(Box::new(light()));
+            h.frame(0.0);
+            h
+        }
+
+        fn frame(&mut self, ms: f64) {
+            let (hover, inner) = (self.hover.clone(), self.inner.clone());
+            let mut logic = move |_s: &mut AppState| {
+                let inner = inner.clone();
+                frust::stack()
+                    .child(hover_card_trigger(
+                        &hover,
+                        SizedBox(Some(TRIGGER.width), Some(TRIGGER.height)),
+                    ))
+                    .child(hover_card(
+                        &hover,
+                        frust::column()
+                            .child(frust::button("Follow", |s: &mut AppState| {
+                                s.link_pressed = true;
+                            }))
+                            .child(
+                                tooltip_trigger(&inner, SizedBox(Some(20.0), Some(20.0)))
+                                    .open(Some(true)),
+                            )
+                            .child(crate::components::tooltip::tooltip(&inner, "Nested")),
+                    ))
+            };
+            self.root.rebuild(&mut logic, &mut self.state);
+            self.root
+                .layout_with_text(WINDOW, &mut self.tcx as &mut dyn Any);
+            self.root.paint(&mut Recorder::default(), ft_ms(ms));
+        }
+    }
+
+    #[test]
+    fn a_shown_card_publishes_its_content_and_a_click_reaches_the_button() {
+        let mut h = ButtonHarness::new();
+        let none = h
+            .root
+            .semantics()
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Button)
+            .count();
+        assert_eq!(none, 0, "closed: nothing published");
+
+        h.root
+            .event(&mut h.state, &pointer(PointerPhase::Move, 10.0, 10.0));
+        h.frame(0.0);
+        h.frame(TOOLTIP_DELAY_MS as f64);
+        h.frame(TOOLTIP_DELAY_MS as f64 + 1000.0);
+        assert!(h.hover.is_open());
+
+        let update = h.root.semantics();
+        let buttons: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Button && n.label() == Some("Follow"))
+            .collect();
+        assert_eq!(buttons.len(), 1, "the card's button is in the tree");
+        let id = buttons[0].0;
+
+        h.root
+            .perform_accessibility_action(&mut h.state, id, Action::Click);
+        assert!(h.state.link_pressed, "the click activated the button");
+
+        // A tooltip hosted inside the card is registered from inside another
+        // floated pod's paint, which the root drops: it publishes nothing.
+        assert!(h.inner.is_open(), "the nested tooltip is open");
+        assert!(
+            update.nodes.iter().all(|(_, n)| n.role() != Role::Tooltip),
+            "a tooltip inside a float is not published"
+        );
+    }
+
+    #[test]
+    fn a_card_that_has_closed_publishes_nothing() {
+        let mut h = ButtonHarness::new();
+        let buttons = |h: &ButtonHarness| {
+            h.root
+                .semantics()
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == Role::Button)
+                .count()
+        };
+        h.root
+            .event(&mut h.state, &pointer(PointerPhase::Move, 10.0, 10.0));
+        h.frame(0.0);
+        h.frame(TOOLTIP_DELAY_MS as f64);
+        let settled = TOOLTIP_DELAY_MS as f64 + 1000.0;
+        h.frame(settled);
+        assert_eq!(buttons(&h), 1, "the open card publishes its button");
+
+        h.root
+            .event(&mut h.state, &pointer(PointerPhase::Move, 380.0, 560.0));
+        h.frame(settled);
+        let gone = settled + HOVER_CARD_CLOSE_DELAY_MS as f64 + 16.0;
+        h.frame(gone);
+        h.frame(gone + 400.0);
+        assert!(!h.hover.is_open());
+        assert_eq!(buttons(&h), 0, "closed: nothing published");
     }
 
     /// A probe filling whatever area it is given, recording whether it was

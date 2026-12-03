@@ -118,6 +118,21 @@
 //! tooltip is input-transparent by contract — and its `over_panel` grip is
 //! dropped with the latch, so a fading panel cannot hold its own card open.
 //!
+//! # Accessibility
+//!
+//! While the panel is shown the owner publishes it through its slot
+//! ([`OverlaySlot::semantics`](frust::authoring::OverlaySlot::semantics)): one
+//! leaf node with [`Role::Tooltip`] carrying the text, at the painted rect, not
+//! focusable and not actionable (the label child is not walked, so the text is
+//! one stop, not two). The slot publishes only while the root's last paint
+//! registered the panel, and a panel fading out after its latch dropped is not
+//! read. The owner captures the build-time [`PageReach`] and keeps it across a
+//! rebuild that captures none, so the panel is hidden while its page is covered
+//! by another route and returns after the covering route's exit ends (it is not
+//! kept above a covering route). A tooltip or hover card hosted inside another
+//! floated pod registers from that pod's paint, which the root drops, so it
+//! publishes nothing.
+//!
 //! # Touch
 //!
 //! Touch has no hover, so a tooltip never opens on a touch device.
@@ -131,11 +146,11 @@ use frust::authoring::{
     Affine, AnyView, BoxConstraints, Brush, BuildCtx, ChangeFlags, ChildPod, Color,
     ErasedArgCallback, EventCtx, EventResult, InputEvent, LayoutCtx, OutsideTap, OverlayAlign,
     OverlayAnchor, OverlayBand, OverlayInput, OverlayPlacement, OverlaySide, OverlaySlot, PaintCtx,
-    PaintScene, Point, PointerPhase, Rect, SemanticsCtx, Size, ThemeTextColor, ThemeTextType, View,
-    Widget, any, build_child, erase_callback_arg, rebuild_child, route_event_single,
+    PaintScene, Point, PointerPhase, Rect, Role, SemanticsCtx, Size, ThemeTextColor, ThemeTextType,
+    View, Widget, any, build_child, erase_callback_arg, rebuild_child, route_event_single,
     teardown_child, visit_children,
 };
-use frust::{AnimationController, Curve, FrameTime, Theme, text};
+use frust::{AnimationController, Curve, FrameTime, PageReach, Theme, text};
 
 use crate::hit::inside;
 use crate::style;
@@ -603,6 +618,9 @@ impl<State: 'static> TooltipLayerView<State> {
 pub struct TooltipLayerWidget<State: 'static> {
     hover: TooltipHover,
     slot: OverlaySlot<State>,
+    /// The page this layer was built on, captured while building and kept
+    /// across a rebuild that captures none (see [`PageReach`]).
+    reach: Option<PageReach>,
     /// Whether the latch was open as of the last paint.
     was_open: bool,
     /// When the latch last dropped, if a fade might still be running.
@@ -626,10 +644,13 @@ impl<State: 'static> View<State> for TooltipLayerView<State> {
     fn build(&self, ctx: &mut BuildCtx<'_>) -> TooltipLayerWidget<State> {
         let mut slot = OverlaySlot::new();
         self.configure(&mut slot);
+        let reach = PageReach::capture();
+        slot.set_page_reach(reach.clone());
         slot.rebuild(None, Some(&self.content), ctx);
         TooltipLayerWidget {
             hover: self.hover.clone(),
             slot,
+            reach,
             was_open: false,
             closing_since: None,
         }
@@ -643,6 +664,11 @@ impl<State: 'static> View<State> for TooltipLayerView<State> {
     ) -> ChangeFlags {
         self.configure(&mut element.slot);
         element.hover = self.hover.clone();
+        // A rebuild that captures nothing keeps the handle stored at build.
+        if let Some(reach) = PageReach::capture() {
+            element.reach = Some(reach);
+        }
+        element.slot.set_page_reach(element.reach.clone());
         element
             .slot
             .rebuild(Some(&prev.content), Some(&self.content), ctx)
@@ -745,9 +771,12 @@ impl<State: 'static> Widget for TooltipLayerWidget<State> {
         EventResult::Ignored
     }
 
-    fn semantics(&self, _ctx: &mut SemanticsCtx) {
-        // An overlay pod contributes no accessibility nodes in v1 (see
-        // `frust_widgets::overlay`'s "Not in v1" list) — nothing to attach.
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        // The slot publishes the pod at its painted rect while it is shown
+        // (registered by the last paint, and not withheld because its page is
+        // covered). A surface this owner registers from inside another
+        // floated pod's paint is dropped by the root, so it publishes nothing.
+        self.slot.semantics(ctx);
     }
 
     visit_children!();
@@ -939,6 +968,7 @@ impl Widget for RampedPanelWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        // Only while the latch is open: a panel fading out is no longer read.
         if self.hover.is_open() {
             self.content.semantics_child(ctx);
         }
@@ -1024,6 +1054,8 @@ struct TooltipPanel {
 /// The retained widget for a [`TooltipPanel`].
 struct TooltipPanelWidget {
     label: ChildPod,
+    /// The text the panel's tooltip node carries.
+    text: String,
 }
 
 impl TooltipPanel {
@@ -1042,6 +1074,7 @@ impl<State: 'static> View<State> for TooltipPanel {
     fn build(&self, ctx: &mut BuildCtx<'_>) -> TooltipPanelWidget {
         TooltipPanelWidget {
             label: build_child(&self.label_view::<State>(), ctx),
+            text: self.label.clone(),
         }
     }
 
@@ -1051,6 +1084,7 @@ impl<State: 'static> View<State> for TooltipPanel {
         element: &mut TooltipPanelWidget,
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
+        element.text.clone_from(&self.label);
         rebuild_child(
             &prev.label_view::<State>(),
             &self.label_view::<State>(),
@@ -1098,7 +1132,10 @@ impl Widget for TooltipPanelWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
-        self.label.semantics_child(ctx);
+        // One leaf node carrying the text; the label child is not walked, so
+        // the text is not a second stop. A tooltip is read, not focused.
+        let text = self.text.as_str();
+        ctx.push_node(Role::Tooltip, |node| node.set_label(text));
     }
 
     visit_children!(label);
@@ -1658,6 +1695,151 @@ mod tests {
             Rect::from_origin_size(Point::ORIGIN, TRIGGER),
             "the trigger publishes its own window rect at paint"
         );
+    }
+
+    // ---- Accessibility: the panel is published while shown ----------------
+
+    use frust::authoring::{Action, Node};
+
+    /// Every node of `role` in a fresh walk of `root`'s tree.
+    fn nodes_of(root: &RenderRoot<AppState, frust::StackView<AppState>>, role: Role) -> Vec<Node> {
+        root.semantics()
+            .nodes
+            .into_iter()
+            .map(|(_, node)| node)
+            .filter(|node| node.role() == role)
+            .collect()
+    }
+
+    #[test]
+    fn a_shown_tooltip_publishes_one_tooltip_node_at_its_painted_rect() {
+        let mut h = Harness::new();
+        assert!(
+            nodes_of(&h.root, Role::Tooltip).is_empty(),
+            "closed: nothing published"
+        );
+        let settled = h.opened();
+        h.frame(settled);
+        let rec = h.paint_at(settled);
+        let theme = light();
+        let (origin, size, _, _) = rec
+            .rrects
+            .iter()
+            .copied()
+            .find(|(_, _, _, c)| *c == theme.scheme().on_surface)
+            .expect("the painted panel");
+
+        let tips = nodes_of(&h.root, Role::Tooltip);
+        assert_eq!(tips.len(), 1, "one node, not a second swipe stop");
+        let tip = &tips[0];
+        assert_eq!(tip.label(), Some("Add to library"));
+        let bounds = tip.bounds().expect("bounds");
+        assert_eq!(
+            (bounds.x0, bounds.y0, bounds.x1, bounds.y1),
+            (
+                origin.x,
+                origin.y,
+                origin.x + size.width,
+                origin.y + size.height
+            ),
+            "at the painted rect"
+        );
+        assert!(
+            !tip.supports_action(Action::Focus) && !tip.supports_action(Action::Click),
+            "a tooltip is read, not focused or pressed"
+        );
+        let labelled: usize = h
+            .root
+            .semantics()
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.label() == Some("Add to library"))
+            .count();
+        assert_eq!(labelled, 1, "the text is not repeated by a label child");
+    }
+
+    #[test]
+    fn a_tooltip_that_closed_publishes_nothing_once_the_fade_settles() {
+        let mut h = Harness::new();
+        let settled = h.opened();
+        let closed = h.unhovered(settled);
+        assert!(
+            nodes_of(&h.root, Role::Tooltip).is_empty(),
+            "a closed latch is not read, even while the panel still fades"
+        );
+        h.frame(closed + ENTRANCE_MS as f64 * 2.0);
+        assert!(nodes_of(&h.root, Role::Tooltip).is_empty());
+    }
+
+    /// A navigator whose first page mounts the trigger and tooltip: pushing a
+    /// page covers it.
+    struct Paged {
+        root: RenderRoot<AppState, frust_widgets::NavigatorView<AppState>>,
+        nav: frust_widgets::NavigatorController<AppState>,
+        state: AppState,
+        tcx: TextContext,
+        hover: TooltipHover,
+    }
+
+    impl Paged {
+        fn frame(&mut self, ms: f64) {
+            let (nav, hover) = (self.nav.clone(), self.hover.clone());
+            let mut logic = move |_s: &mut AppState| {
+                let hover = hover.clone();
+                frust_widgets::navigator(&nav, move || {
+                    frust::stack()
+                        .child(
+                            tooltip_trigger(
+                                &hover,
+                                SizedBox(Some(TRIGGER.width), Some(TRIGGER.height)),
+                            )
+                            .open(Some(true)),
+                        )
+                        .child(tooltip(&hover, "Add to library"))
+                })
+            };
+            self.root.rebuild(&mut logic, &mut self.state);
+            self.root
+                .layout_with_text(WINDOW, &mut self.tcx as &mut dyn Any);
+            self.root.paint(&mut Recorder::default(), ft_ms(ms));
+        }
+
+        fn tips(&self) -> usize {
+            self.root
+                .semantics()
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == Role::Tooltip)
+                .count()
+        }
+    }
+
+    #[test]
+    fn a_tooltip_on_a_covered_page_is_not_published_and_returns_on_pop() {
+        let mut h = Paged {
+            root: RenderRoot::new(),
+            nav: frust_widgets::NavigatorController::new(),
+            state: AppState::default(),
+            tcx: TextContext::new(),
+            hover: TooltipHover::new(),
+        };
+        h.root.set_theme(Box::new(light()));
+        h.frame(0.0);
+        h.frame(16.0);
+        h.frame(32.0);
+        assert!(h.hover.is_open());
+        assert_eq!(h.tips(), 1, "its page is reachable");
+
+        h.nav.push(|| SizedBox(Some(10.0), Some(10.0)));
+        h.frame(48.0);
+        h.frame(64.0);
+        assert_eq!(h.tips(), 0, "the page is covered: not registered");
+
+        h.nav.pop();
+        h.frame(80.0);
+        h.frame(96.0);
+        h.frame(112.0);
+        assert_eq!(h.tips(), 1, "reachable again once the route is popped");
     }
 
     // ---- Typeface: the panel label follows the live theme -----------------
