@@ -30,6 +30,9 @@ sensor, the OS text-scale push, `ImeContentType` mapping, the clipboard worker o
   lists none of: the host view arms it, a Focus probe on the node records which node it names, and
   the host returns the actions TalkBack lists; picking one reaches
   `AppTree::perform_accessibility_action` with `ActionData::CustomAction`.
+  The pinned adapter derives checked only from `toggled`, so the Android tree build sets `toggled`
+  from `selected` on a `RadioButton` or `MenuItemRadio` node that has no `toggled`; `selected` is
+  kept.
 - **Reduced motion** has its own sensor: Android watches the animator duration scale
   (`ContentObserver` plus an `onResume` re-read), iOS the UIKit notification plus an activation
   re-read, desktop nothing. Delivery bypasses the theme-override path (which would latch an override
