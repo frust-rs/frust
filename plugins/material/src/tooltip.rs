@@ -2691,6 +2691,32 @@ mod tests {
         assert_eq!(h.state.pressed, 0, "and nothing reached the page beneath");
     }
 
+    /// The tooltip panel takes no pointer, so an accessibility `Click` or `Focus` aimed at
+    /// its node synthesizes no tap that would land on the page beneath it.
+    #[test]
+    fn a_click_or_focus_on_the_plain_tooltips_node_presses_nothing_beneath_it() {
+        let mut h = PortalHarness::new(false);
+        h.open_by_hover();
+        let tip = h
+            .root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == AccessRole::Tooltip)
+            .map(|(id, _)| *id)
+            .expect("the tooltip node");
+        for action in [Action::Click, Action::Focus] {
+            let outcome = h
+                .root
+                .perform_accessibility_action(&mut h.state, tip, action);
+            assert!(!outcome.handled, "{action:?} is not handled: {outcome:?}");
+            assert_eq!(
+                h.state.pressed, 0,
+                "{action:?} pressed nothing on the page beneath"
+            );
+        }
+    }
+
     /// A tooltip shown on a page a pushed (transparent, so the page still
     /// paints) route then covers is withheld, and
     /// returns once that route is gone.
