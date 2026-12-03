@@ -53,6 +53,12 @@ sensor, the OS text-scale push, `ImeContentType` mapping, the clipboard worker o
   reports no text to accessibility (the field's node, masked for a password, is the source). The
   Swift half is device-checked for password-field traits and a programmatic focus move; a Return-key
   focus move is not — [LIMITATIONS.md](../LIMITATIONS.md) `ime-ios-content-type-unverified`.
+- **Android editor report:** `FrustSurfaceView.onCheckIsTextEditor()` returns whether a frust field
+  is active (`imeActive`, set by the IME poll before the connection restarts), not `true`. The view
+  keeps Android focus at all times for hardware keys, and an idle view reporting as an editor makes
+  the system auto-show the soft keyboard on every window-focus gain (cold launch, return from Home)
+  in an `adjustResize` window. A field still focused when the app returns gets the keyboard back
+  from the system, as a native field does.
 - **IME keyboard type:** the `KeyboardType` layout hint crosses beside the content type (a
   `keyboardType` JSON key on both mobile shells, appended last) and never filters input.
 
