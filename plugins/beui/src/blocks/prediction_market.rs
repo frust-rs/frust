@@ -1394,7 +1394,7 @@ impl Widget for PredictionMarketWidget {
                         .collect::<String>()
                 );
                 ctx.push_node(Role::Label, |node| {
-                    node.set_label(amount.as_str());
+                    node.set_value(amount.as_str());
                 });
                 for chip in &self.chips {
                     let label = chip.content().to_string();
@@ -2234,5 +2234,36 @@ mod tests {
     #[test]
     fn ticket_text_follows_a_live_theme_family_swap() {
         assert_follows_a_live_family_swap("the ticket's text", probe_view, WINDOW);
+    }
+
+    /// Every `Label` node of the mounted tree: `(value, label)`.
+    fn label_nodes(h: &Harness) -> Vec<(Option<String>, Option<String>)> {
+        h.root
+            .semantics()
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Label)
+            .map(|(_, n)| (n.value().map(str::to_owned), n.label().map(str::to_owned)))
+            .collect()
+    }
+
+    /// Static text nodes carry their text in `value`, never a label.
+    fn assert_text_in_value(nodes: &[(Option<String>, Option<String>)], expect: &[&str]) {
+        for text in expect {
+            let found = nodes.iter().find(|n| n.0.as_deref() == Some(*text));
+            let found = found.unwrap_or_else(|| panic!("a Label valued {text:?}: {nodes:?}"));
+            assert!(found.1.is_none(), "no label on {text:?}: {nodes:?}");
+        }
+        assert!(
+            nodes.iter().all(|n| n.1.is_none()),
+            "a Label node with a label: {nodes:?}"
+        );
+    }
+
+    #[test]
+    fn the_amount_line_carries_its_text_in_value() {
+        let h = Harness::new();
+        let nodes = label_nodes(&h);
+        assert_text_in_value(&nodes, &["$0"]);
     }
 }

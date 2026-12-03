@@ -871,7 +871,7 @@ impl Widget for ProjectFolderWidget {
             },
             |ctx| {
                 ctx.push_node(Role::Label, |node| {
-                    node.set_label(count.as_str());
+                    node.set_value(count.as_str());
                 });
                 // The sheets are decoration upstream (`aria-hidden`), but their
                 // labels are the only names these previews have, so they are
@@ -1618,5 +1618,38 @@ mod tests {
     fn folder_text_follows_a_live_theme_family_swap() {
         assert_follows_a_live_family_swap("the resting folder's text", probe_logic(false), WINDOW);
         assert_follows_a_live_family_swap("the fanned folder's text", probe_logic(true), WINDOW);
+    }
+
+    /// Every `Label` node of the mounted tree: `(value, label)`.
+    fn label_nodes(h: &Harness) -> Vec<(Option<String>, Option<String>)> {
+        h.root
+            .semantics()
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Label)
+            .map(|(_, n)| (n.value().map(str::to_owned), n.label().map(str::to_owned)))
+            .collect()
+    }
+
+    /// Static text nodes carry their text in `value`, never a label.
+    fn assert_text_in_value(nodes: &[(Option<String>, Option<String>)], expect: &[&str]) {
+        for text in expect {
+            let found = nodes.iter().find(|n| n.0.as_deref() == Some(*text));
+            let found = found.unwrap_or_else(|| panic!("a Label valued {text:?}: {nodes:?}"));
+            assert!(found.1.is_none(), "no label on {text:?}: {nodes:?}");
+        }
+        assert!(
+            nodes.iter().all(|n| n.1.is_none()),
+            "a Label node with a label: {nodes:?}"
+        );
+    }
+
+    #[test]
+    fn the_count_line_carries_its_text_in_value() {
+        let h = Harness::new();
+        let nodes = label_nodes(&h);
+        assert_eq!(nodes.len(), 1, "{nodes:?}");
+        assert_text_in_value(&nodes, &[]);
+        assert!(nodes[0].0.as_deref().is_some_and(|v| !v.is_empty()));
     }
 }
