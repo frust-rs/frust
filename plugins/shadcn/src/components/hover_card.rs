@@ -450,6 +450,88 @@ mod tests {
         assert_eq!(buttons(&h), 0, "closed: nothing published");
     }
 
+    /// A navigator whose first page mounts the trigger and a card holding a
+    /// button: a transparent push covers the page but leaves it painted.
+    struct PagedCard {
+        root: RenderRoot<AppState, frust_widgets::NavigatorView<AppState>>,
+        nav: frust_widgets::NavigatorController<AppState>,
+        state: AppState,
+        tcx: TextContext,
+        hover: TooltipHover,
+    }
+
+    impl PagedCard {
+        fn frame(&mut self, ms: f64) {
+            let (nav, hover) = (self.nav.clone(), self.hover.clone());
+            let mut logic = move |_s: &mut AppState| {
+                let hover = hover.clone();
+                frust_widgets::navigator(&nav, move || {
+                    frust::stack()
+                        .child(hover_card_trigger(
+                            &hover,
+                            SizedBox(Some(TRIGGER.width), Some(TRIGGER.height)),
+                        ))
+                        .child(hover_card(
+                            &hover,
+                            frust::button("Follow", |s: &mut AppState| {
+                                s.link_pressed = true;
+                            }),
+                        ))
+                })
+            };
+            self.root.rebuild(&mut logic, &mut self.state);
+            self.root
+                .layout_with_text(WINDOW, &mut self.tcx as &mut dyn Any);
+            self.root.paint(&mut Recorder::default(), ft_ms(ms));
+        }
+
+        fn buttons(&self) -> usize {
+            self.root
+                .semantics()
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == Role::Button && n.label() == Some("Follow"))
+                .count()
+        }
+    }
+
+    #[test]
+    fn a_card_on_a_covered_page_is_not_published_and_returns_on_pop() {
+        let mut h = PagedCard {
+            root: RenderRoot::new(),
+            nav: frust_widgets::NavigatorController::new(),
+            state: AppState::default(),
+            tcx: TextContext::new(),
+            hover: TooltipHover::new(),
+        };
+        h.root.set_theme(Box::new(light()));
+        h.frame(0.0);
+        h.root
+            .event(&mut h.state, &pointer(PointerPhase::Move, 10.0, 10.0));
+        h.frame(16.0);
+        h.frame(TOOLTIP_DELAY_MS as f64);
+        h.frame(TOOLTIP_DELAY_MS as f64 + 1000.0);
+        assert!(h.hover.is_open());
+        assert_eq!(h.buttons(), 1, "its page is reachable");
+
+        // A transparent push keeps the covered page painted, so only the
+        // owner's page-reach gate can withhold the card.
+        let t = TOOLTIP_DELAY_MS as f64 + 1100.0;
+        h.nav.push_transparent(|| SizedBox(Some(10.0), Some(10.0)));
+        h.frame(t);
+        assert_eq!(h.buttons(), 0, "withheld from the first covered frame");
+        h.frame(t + 16.0);
+        h.frame(t + 500.0);
+        assert!(h.hover.is_open(), "the card is still open, only withheld");
+        assert_eq!(h.buttons(), 0, "and still while the route stays");
+
+        h.nav.pop();
+        h.frame(t + 600.0);
+        h.frame(t + 1200.0);
+        h.frame(t + 1800.0);
+        assert_eq!(h.buttons(), 1, "reachable again once the route is popped");
+    }
+
     /// A probe filling whatever area it is given, recording whether it was
     /// pressed — the content a hover card floats.
     struct LinkProbe;
