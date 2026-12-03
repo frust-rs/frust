@@ -100,16 +100,16 @@ only by a route pushed above its own page chain** — a float whose owner is not
 that pushed the modal (a sibling navigator) is not hidden, and stays painted and tappable
 (`a_float_beside_the_navigator_that_pushed_stays_known_limit`).
 
-Consequences for the published nodes: a non-modal float's node is sent only Click, through the
-tap fallback, so its other accessibility actions are not delivered (the topmost modal pod receives
-routed actions). The baseline `Button` answers an accessibility Click aimed at its own node
-itself, so a float over it cannot take the activation; a covered widget that does not answer a
-routed Click has the synthesized tap at its centre taken by the float. An in-tree control that
-comes later in the tree than the float's owner stays in the accessibility tree under a non-modal
-float. Observed at a point both cover: macOS (system hit test and VoiceOver) and Android
-(TalkBack, by an injected hover) report the covered in-tree control and iOS (VoiceOver touch
-exploration) reports the float's control; in gaps of the float that the control's frame covers,
-every platform reports the in-tree control.
+Consequences for the published nodes: an Interactive non-modal float's node is sent only Click,
+through the tap fallback, and a Transparent float's node is sent nothing, so its other accessibility
+actions are not delivered (the topmost modal pod receives routed actions). The baseline `Button`
+answers an accessibility Click aimed at its own node itself, so a float over it cannot take the
+activation; a covered widget that does not answer a routed Click has the synthesized tap at its
+centre taken by the float. An in-tree control that comes later in the tree than the float's owner
+stays in the accessibility tree under a non-modal float. Observed at a point both cover: macOS
+(system hit test and VoiceOver) and Android (TalkBack, by an injected hover) report the covered
+in-tree control and iOS (VoiceOver touch exploration) reports the float's control; in gaps of the
+float that the control's frame covers, every platform reports the in-tree control.
 
 **Applies to**: every caller of `frust::overlay_portal` or `frust::authoring::OverlaySlot` — today
 the baseline `TextInput`'s selection toolbar, the `frust_widgets::drag::draggable()` ghost,

@@ -82,6 +82,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   screen reader reaches them. A float kept with `keep_when_covered(true)` above a transparent route
   is published while its page is covered, before the covering page's nodes, through the new public
   `SemanticsCtx::floats_only` and `ChildPod::is_floated`.
+- `SemanticsCtx::without_tap_fallback(f)` publishes the nodes pushed inside `f` with no synthesized
+  tap, for a float that takes no pointer input; ids and the published tree are unchanged.
 - `PageReach` (`frust::PageReach`): `capture()` in build returns the reach of the page being built
   (`None` at the top level) and `is_reachable()` reads it live at any time. `overlay_portal` gains
   `visible_when(predicate)`, evaluated every paint (call `frust::request_repaint()` when the value
@@ -265,6 +267,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   are in the accessibility tree while shown. A tooltip is one node with the tooltip role; the rich
   tooltip publishes its title, body and action buttons; a hover card's content is ordinary
   content. Before, a screen reader could reach none of them.
+- An accessibility activation aimed at a tooltip's node no longer presses the control under the
+  tooltip.
 - An accessibility Click on a `Button` that a floated surface covers activates that button;
   before, the float's control under the same point was activated.
 - The beUI adaptive stepper's buttons activate under a screen reader.
