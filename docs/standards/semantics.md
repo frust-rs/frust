@@ -33,9 +33,10 @@ Conventions for `Widget::semantics` (see `docs/CORE_ARCHITECTURE.md`'s `semantic
 - **Keep it minimal: role, label, value, state and bounds, plus only the actions the widget
   answers.** Focus arrives as pointer input; `Click` is offered as `Semantics(Click)` first and
   falls back to a tap at the node's centre when unanswered. A widget that advertises Click on its
-  own node MUST answer the routed Click at its slot with the callback and gating the tap runs, or
-  a float drawn over it takes the activation (`Button` is the model); it also MUST when a node's
-  bounds centre does not hit its own press target (sub-nodes sharing the widget rect). A node
+  own node SHOULD answer the routed Click at its slot with the callback and gating the tap runs, or
+  a float drawn over it takes the activation (`Button` is the model; the widgets that do not yet
+  are in the limitations register); it MUST when a node's bounds centre does not hit its own press
+  target (sub-nodes sharing the widget rect). A node
   published inside `SemanticsCtx::without_tap_fallback` gets no synthesized press; an
   owner publishes a float that takes no pointer input there (`OverlaySlot` does). Any other
   advertised action arrives in `Widget::event` as `InputEvent::Semantics` and must be answered

@@ -48,4 +48,4 @@ Read when: changing `perform_accessibility_action`, `SemanticsAction`, `WidgetTr
 
 | Type | Purpose |
 |------|---------|
-| `WidgetTree` / `InspectNode` | Read-only tree accessors and the owned node snapshot they produce |
+| `WidgetTree` / `InspectNode` | Read-only tree accessors (`roots`/`children`/`inspect`/`inspect_layout_dirty`) and the plain owned snapshot node (id, type name, debug label, absolute bounds, children) they produce |

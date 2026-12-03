@@ -107,8 +107,8 @@ actions are not delivered (the topmost modal pod receives routed actions). The b
 click-drop answer an accessibility Click aimed at their own node themselves, so a float over them
 cannot take the activation; a covered widget that does not answer a routed Click (the selection
 toolbar's items, `draggable`, catalog widgets that advertise Click from their own nodes) has the
-synthesized tap at its centre taken by the float. An in-tree control that comes later in the tree than the float's owner
-stays in the accessibility tree under a non-modal float. Observed at a point both cover: macOS
+synthesized tap at its centre taken by the float. An in-tree control that comes later in the tree
+than the float's owner stays in the accessibility tree under a non-modal float. Observed at a point both cover: macOS
 (system hit test and VoiceOver) and Android (TalkBack, by an injected hover) report the covered
 in-tree control and iOS (VoiceOver touch exploration) reports the float's control; in gaps of the
 float that the control's frame covers, every platform reports the in-tree control.
