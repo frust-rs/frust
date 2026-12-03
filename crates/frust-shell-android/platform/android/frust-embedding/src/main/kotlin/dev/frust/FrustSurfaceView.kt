@@ -737,7 +737,10 @@ class FrustSurfaceView(
      */
     private var lastKnownState: ImeWireState? = null
 
-    /** Whether the soft keyboard is currently requested (edge-detects show/hide). */
+    /**
+     * Whether the soft keyboard is currently requested (edge-detects show/hide).
+     * Also answers [onCheckIsTextEditor]: the view is an editor only while this is set.
+     */
     private var imeActive = false
 
     /**
@@ -1715,8 +1718,12 @@ class FrustSurfaceView(
         pollImeAfterDispatch()
     }
 
-    /** A custom editor view MUST return true here to be offered an InputConnection. */
-    override fun onCheckIsTextEditor(): Boolean = true
+    /**
+     * The view is a text editor only while a frust field is active ([imeActive]). An idle
+     * surface that reported as an editor made Android auto-show the keyboard on every
+     * window-focus gain, because the surface holds view focus for hardware keys.
+     */
+    override fun onCheckIsTextEditor(): Boolean = imeActive
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
         val state = lastKnownState
@@ -1910,6 +1917,7 @@ class FrustSurfaceView(
         val suppressSoftKeyboardChanged =
             previous != null && previous.suppressSoftKeyboard != state.suppressSoftKeyboard
         if (state.active && !imeActive) {
+            // Order is load-bearing: onCheckIsTextEditor() reads this flag.
             imeActive = true
             requestFocus()
             // Rebuild the InputConnection so its mirror starts from `state` —
