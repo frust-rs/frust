@@ -101,6 +101,7 @@ use frust::authoring::{
 use frust::{FrameTime, Theme};
 
 use crate::components::popover::{PanelChrome, morph_rect, paint_panel_hairline, resolve_panel};
+use crate::components::select::access_rect;
 #[cfg(feature = "gpu-effects")]
 use crate::gpu_fx::card3d::{self, Card3d, FanCard};
 #[cfg(feature = "gpu-effects")]
@@ -648,6 +649,8 @@ pub struct WalletCardWidget {
     panel_box: Rect,
     actions: [Rect; 4],
     recent_rects: Vec<Rect>,
+    /// Top of the balance figure, in the card's own space.
+    number_y: f64,
     /// The affordance a `Down` armed.
     armed: Option<Target>,
     /// Whether the account switcher fans its rows in real depth.
@@ -954,6 +957,7 @@ impl<State: 'static> View<State> for WalletCardView<State> {
             panel_box: Rect::ZERO,
             actions: [Rect::ZERO; 4],
             recent_rects: Vec::new(),
+            number_y: 0.0,
             armed: None,
             #[cfg(feature = "gpu-effects")]
             gpu_fan: self.gpu_fan,
@@ -1134,6 +1138,7 @@ impl Widget for WalletCardWidget {
             ),
             Size::new(style::ICON_SIZE, label.height.max(style::ICON_SIZE)),
         );
+        self.number_y = balance_y + label.height + style::GAP_SM;
         let cell_height = self
             .balance_cells
             .first()
@@ -1302,6 +1307,38 @@ impl Widget for WalletCardWidget {
             format_balance(self.config.balance, &self.config.balance_prefix)
         };
         let open = self.panel != WalletPanel::None;
+        // Each node at its own laid-out rect, in absolute coordinates, not the
+        // whole card's: an assistive `Click` presses at a node's centre. A
+        // list row is published at its resting rect; its entrance slide is a
+        // few pixels of paint-only travel inside the panel.
+        let origin = ctx.origin().to_vec2();
+        let own = |rect: Rect| {
+            (rect.width() > 0.0 && rect.height() > 0.0).then(|| access_rect(rect + origin))
+        };
+        let cells_width: f64 = if self.hidden {
+            &self.mask_cells
+        } else {
+            &self.balance_cells
+        }
+        .iter()
+        .map(|cell| cell.size().width)
+        .sum();
+        let cells_height = self
+            .balance_cells
+            .first()
+            .map_or(0.0, |cell| cell.size().height);
+        let card_width = ctx.size().width;
+        let balance_rect = Rect::from_origin_size(
+            Point::new((card_width - cells_width) / 2.0, self.number_y),
+            Size::new(cells_width, cells_height),
+        );
+        let trigger_rect = own(self.trigger);
+        let search_rect = own(self.search_button);
+        let bell_rect = own(self.bell);
+        let privacy_rect = own(self.privacy_button);
+        let balance_bounds = own(balance_rect);
+        let action_rects = self.actions.map(own);
+        let row_bounds = |index: usize| self.recent_rects.get(index).copied().and_then(own);
         ctx.push_container(
             Role::Group,
             |node| {
@@ -1309,23 +1346,38 @@ impl Widget for WalletCardWidget {
             },
             |ctx| {
                 ctx.push_node(Role::Button, |node| {
+                    if let Some(b) = trigger_rect {
+                        node.set_bounds(b);
+                    }
                     node.set_label(name.as_str());
                     node.set_expanded(open && self.panel == WalletPanel::Accounts);
                     node.add_action(Action::Click);
                 });
                 ctx.push_node(Role::Button, |node| {
+                    if let Some(b) = search_rect {
+                        node.set_bounds(b);
+                    }
                     node.set_label("Search");
                     node.set_expanded(open && self.panel == WalletPanel::Search);
                     node.add_action(Action::Click);
                 });
                 ctx.push_node(Role::Button, |node| {
+                    if let Some(b) = bell_rect {
+                        node.set_bounds(b);
+                    }
                     node.set_label("Notifications");
                     node.add_action(Action::Click);
                 });
                 ctx.push_node(Role::Label, |node| {
+                    if let Some(b) = balance_bounds {
+                        node.set_bounds(b);
+                    }
                     node.set_value(balance.as_str());
                 });
                 ctx.push_node(Role::Button, |node| {
+                    if let Some(b) = privacy_rect {
+                        node.set_bounds(b);
+                    }
                     node.set_label(if self.hidden {
                         "Show balance"
                     } else {
@@ -1345,7 +1397,11 @@ impl Widget for WalletCardWidget {
                                 truncate_address(row.address.content())
                             );
                             let selected = index == self.selected;
+                            let bounds = row_bounds(index);
                             ctx.push_node(Role::ListBoxOption, |node| {
+                                if let Some(b) = bounds {
+                                    node.set_bounds(b);
+                                }
                                 node.set_label(label.as_str());
                                 node.set_selected(selected);
                                 node.add_action(Action::Click);
@@ -1353,9 +1409,13 @@ impl Widget for WalletCardWidget {
                         }
                     }
                     WalletPanel::Search => {
-                        for term in &self.recent {
+                        for (index, term) in self.recent.iter().enumerate() {
                             let label = term.content().to_string();
+                            let bounds = row_bounds(index);
                             ctx.push_node(Role::ListBoxOption, |node| {
+                                if let Some(b) = bounds {
+                                    node.set_bounds(b);
+                                }
                                 node.set_label(label.as_str());
                                 node.add_action(Action::Click);
                             });
@@ -1366,7 +1426,11 @@ impl Widget for WalletCardWidget {
                 for (index, action) in WalletAction::ALL.into_iter().enumerate() {
                     let label = self.action_labels[index].content().to_string();
                     let _ = action;
+                    let bounds = action_rects[index];
                     ctx.push_node(Role::Button, |node| {
+                        if let Some(b) = bounds {
+                            node.set_bounds(b);
+                        }
                         node.set_label(label.as_str());
                         node.add_action(Action::Click);
                     });
@@ -2135,6 +2199,8 @@ fn draw_action_mark(
 mod tests {
     use super::*;
     use crate::components::popover::tests::{Recorder, ft_ms, light, pointer, reduced};
+    use crate::test_support::{assert_own_frames, assert_text_in_value, label_nodes, nodes_of};
+    use frust::accesskit::{Node, NodeId};
     use frust::authoring::text::TextContext;
     use frust_core::RenderRoot;
     use std::any::Any;
@@ -2804,36 +2870,58 @@ mod tests {
         );
     }
 
-    /// Every `Label` node of the mounted tree: `(value, label)`.
-    fn label_nodes(h: &Harness) -> Vec<(Option<String>, Option<String>)> {
-        h.root
-            .semantics()
-            .nodes
-            .iter()
-            .filter(|(_, n)| n.role() == Role::Label)
-            .map(|(_, n)| (n.value().map(str::to_owned), n.label().map(str::to_owned)))
-            .collect()
-    }
-
-    /// Static text nodes carry their text in `value`, never a label.
-    fn assert_text_in_value(nodes: &[(Option<String>, Option<String>)], expect: &[&str]) {
-        for text in expect {
-            let found = nodes.iter().find(|n| n.0.as_deref() == Some(*text));
-            let found = found.unwrap_or_else(|| panic!("a Label valued {text:?}: {nodes:?}"));
-            assert!(found.1.is_none(), "no label on {text:?}: {nodes:?}");
-        }
-        assert!(
-            nodes.iter().all(|n| n.1.is_none()),
-            "a Label node with a label: {nodes:?}"
-        );
-    }
-
     #[test]
     fn the_balance_carries_its_text_in_value() {
         let h = Harness::new();
-        let nodes = label_nodes(&h);
+        let walk = h.root.semantics();
+        let nodes = label_nodes(&walk.nodes);
         assert!(!nodes.is_empty(), "the balance is published");
-        assert_text_in_value(&nodes, &[]);
-        assert!(nodes.iter().all(|n| n.0.is_some()), "{nodes:?}");
+        assert_text_in_value(&nodes, &["$12,345.67"]);
+    }
+
+    /// The card's container node bounds, which the other nodes sit inside.
+    fn block_rect(nodes: &[(NodeId, Node)]) -> frust::accesskit::Rect {
+        nodes_of(nodes, Role::Group)
+            .first()
+            .and_then(|n| n.bounds())
+            .expect("the card's container has bounds")
+    }
+
+    #[test]
+    fn every_closed_card_node_publishes_its_own_frame() {
+        let h = Harness::new();
+        let walk = h.root.semantics();
+        let block = block_rect(&walk.nodes);
+        let mut parts = nodes_of(&walk.nodes, Role::Button);
+        parts.extend(nodes_of(&walk.nodes, Role::Label));
+        // Trigger, search, notifications, privacy and the four actions, plus
+        // the balance.
+        assert_eq!(parts.len(), 9);
+        assert_own_frames(block, &parts);
+    }
+
+    #[test]
+    fn an_open_account_row_is_published_at_its_layout_rect() {
+        let mut h = Harness::new();
+        let at = h.trigger();
+        h.click(at);
+        h.step(2_000.0);
+        let walk = h.root.semantics();
+        let block = block_rect(&walk.nodes);
+        let rows = nodes_of(&walk.nodes, Role::ListBoxOption);
+        assert_eq!(rows.len(), 2);
+        let x0 = block.x0 + WALLET_PADDING - WALLET_HEAD_PADDING_X + WALLET_LIST_PADDING;
+        for (index, row) in rows.iter().enumerate() {
+            let b = row.bounds().expect("a row has bounds");
+            let y0 = block.y0
+                + WALLET_PADDING
+                + WALLET_HEAD_HEIGHT
+                + WALLET_LIST_PADDING
+                + index as f64 * WALLET_ROW_HEIGHT;
+            assert!((b.x0 - x0).abs() < 0.01, "row {index} x: {b:?}");
+            assert!((b.y0 - y0).abs() < 0.01, "row {index} y: {b:?}");
+            assert!((b.y1 - b.y0 - WALLET_ROW_HEIGHT).abs() < 0.01, "{b:?}");
+        }
+        assert_own_frames(block, &rows);
     }
 }
