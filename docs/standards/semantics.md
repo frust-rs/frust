@@ -31,11 +31,13 @@ Conventions for `Widget::semantics` (see `docs/CORE_ARCHITECTURE.md`'s `semantic
   answers.** Focus arrives as pointer input; `Click` is offered as `Semantics(Click)` first and
   falls back to a tap at the node's centre when unanswered. A widget MAY answer it at its slot; it
   MUST when a node's bounds centre does not hit its own press target (sub-nodes sharing the widget
-  rect). Any other advertised action arrives in `Widget::event` as `InputEvent::Semantics` and must
-  be answered there, since an action offered and then ignored is worse than none. A custom action
-  has a per-node stable id, is answered at the slot that published it, and re-checks its enabled
-  state when it arrives. A handler MUST return Ignored for actions it does not recognise. A
-  multi-node widget maps `semantics_slot()` to its parts by push order and binds the two with a
-  test. Live-region announcements and adapter wiring live in a shell.
+  rect). A node published inside `SemanticsCtx::without_tap_fallback` gets no synthesized press; an
+  owner publishes a float that takes no pointer input there (`OverlaySlot` does). Any other
+  advertised action arrives in `Widget::event` as `InputEvent::Semantics` and must be answered
+  there, since an action offered and then ignored is worse than none. A custom action has a per-node
+  stable id, is answered at the slot that published it, and re-checks its enabled state when it
+  arrives. A handler MUST return Ignored for actions it does not recognise. A multi-node widget maps
+  `semantics_slot()` to its parts by push order and binds the two with a test. Live-region
+  announcements and adapter wiring live in a shell.
 - **A platform adapter gates its pushes on `semantics_generation`**, comparing the last-seen
   generation before rebuilding a `TreeUpdate`, never pushing every frame unconditionally.
