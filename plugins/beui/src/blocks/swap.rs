@@ -66,6 +66,7 @@ use frust::authoring::{
 use frust::{FrameTime, SpringDescription, Theme};
 
 use crate::components::popover::{PanelChrome, paint_panel_hairline, resolve_panel};
+use crate::components::select::access_rect;
 use crate::motion::Ramp;
 use crate::press::{Lane, inside, is_activation_key, press_scale, presses};
 use crate::style;
@@ -606,6 +607,9 @@ pub struct SwapWidget {
     max_box: Rect,
     flip_box: Rect,
     quote_box: Rect,
+    /// One rect per quote row, in the widget's own space: the rows painted in
+    /// `paint_quote`, kept for the accessibility nodes.
+    quote_rows: [Rect; 4],
     destination_box: Rect,
     action_box: Rect,
     /// The affordance a `Down` armed.
@@ -809,6 +813,7 @@ impl<State: 'static> View<State> for SwapView<State> {
             max_box: Rect::ZERO,
             flip_box: Rect::ZERO,
             quote_box: Rect::ZERO,
+            quote_rows: [Rect::ZERO; 4],
             destination_box: Rect::ZERO,
             action_box: Rect::ZERO,
             armed: None,
@@ -1004,6 +1009,16 @@ impl Widget for SwapWidget {
         y += style::GAP_MD;
         self.quote_box =
             Rect::from_origin_size(Point::new(SWAP_PADDING, y), Size::new(inner, quote_height));
+        for (index, row) in self.quote_rows.iter_mut().enumerate() {
+            // The rows `paint_quote` lays its label and value on.
+            *row = Rect::from_origin_size(
+                Point::new(
+                    SWAP_PADDING,
+                    y + style::GAP_MD + index as f64 * SWAP_QUOTE_ROW_HEIGHT,
+                ),
+                Size::new(inner, SWAP_QUOTE_ROW_HEIGHT),
+            );
+        }
         y += quote_height + style::GAP_SM;
         let revealed = self.reveal.value().clamp(0.0, 1.0);
         self.destination_box = Rect::from_origin_size(
@@ -1145,6 +1160,10 @@ impl Widget for SwapWidget {
         let action = self.action.content().to_string();
         let enabled = self.state.is_enabled();
         let show = self.show_destination;
+        // Each node takes its own laid-out rect, window-absolute: an assistive
+        // `Click` presses at a node's centre.
+        let origin = ctx.origin().to_vec2();
+        let frame = |rect: Rect| access_rect(rect + origin);
         ctx.push_container(
             Role::Form,
             move |node| {
@@ -1159,15 +1178,20 @@ impl Widget for SwapWidget {
                         self.symbols[index].content()
                     );
                     ctx.push_node(Role::Label, |node| {
+                        node.set_bounds(frame(self.fields[index]));
                         node.set_value(label.as_str());
                     });
                     let token = format!("Choose token, {}", self.symbols[index].content());
                     ctx.push_node(Role::Button, |node| {
+                        node.set_bounds(frame(self.tokens[index]));
                         node.set_label(token.as_str());
                         node.add_action(Action::Click);
                     });
                 }
+                // The flip button turns while it animates; its resting rect is
+                // what is published.
                 ctx.push_node(Role::Button, |node| {
+                    node.set_bounds(frame(self.flip_box));
                     node.set_label("Reverse direction");
                     node.add_action(Action::Click);
                 });
@@ -1178,16 +1202,26 @@ impl Widget for SwapWidget {
                         self.quote_values[index].content()
                     );
                     ctx.push_node(Role::Label, |node| {
+                        node.set_bounds(frame(self.quote_rows[index]));
                         node.set_value(row.as_str());
                     });
                 }
                 let destination = self.destination_line.content().to_string();
+                // Only the row's header toggles it, so only the header is the
+                // button; the revealed field below is the app's. The box grows
+                // while it reveals, so the header keeps its fixed height.
+                let header = Rect::from_origin_size(
+                    self.destination_box.origin(),
+                    Size::new(self.destination_box.width(), SWAP_DEST_HEIGHT),
+                );
                 ctx.push_node(Role::Button, |node| {
+                    node.set_bounds(frame(header));
                     node.set_label(destination.as_str());
                     node.set_expanded(show);
                     node.add_action(Action::Click);
                 });
                 ctx.push_node(Role::Button, |node| {
+                    node.set_bounds(frame(self.action_box));
                     node.set_label(action.as_str());
                     if enabled {
                         node.add_action(Action::Click);
@@ -2328,37 +2362,67 @@ mod tests {
         assert_follows_a_live_family_swap("the swap card's text", probe_view, WINDOW);
     }
 
-    /// Every `Label` node of the mounted tree: `(value, label)`.
-    fn label_nodes(h: &Harness) -> Vec<(Option<String>, Option<String>)> {
-        h.root
-            .semantics()
-            .nodes
-            .iter()
-            .filter(|(_, n)| n.role() == Role::Label)
-            .map(|(_, n)| (n.value().map(str::to_owned), n.label().map(str::to_owned)))
-            .collect()
-    }
-
-    /// Static text nodes carry their text in `value`, never a label.
-    fn assert_text_in_value(nodes: &[(Option<String>, Option<String>)], expect: &[&str]) {
-        for text in expect {
-            let found = nodes.iter().find(|n| n.0.as_deref() == Some(*text));
-            let found = found.unwrap_or_else(|| panic!("a Label valued {text:?}: {nodes:?}"));
-            assert!(found.1.is_none(), "no label on {text:?}: {nodes:?}");
-        }
-        assert!(
-            nodes.iter().all(|n| n.1.is_none()),
-            "a Label node with a label: {nodes:?}"
-        );
-    }
+    use crate::test_support::{assert_own_frames, assert_text_in_value, label_nodes, nodes_of};
 
     #[test]
     fn the_side_and_quote_lines_carry_their_text_in_value() {
         let h = Harness::new();
-        let nodes = label_nodes(&h);
+        let nodes = label_nodes(&h.root.semantics().nodes);
         // Two sides plus four quote rows.
         assert_eq!(nodes.len(), 6, "{nodes:?}");
-        assert_text_in_value(&nodes, &[]);
-        assert!(nodes.iter().all(|n| n.0.is_some()), "{nodes:?}");
+        assert_text_in_value(
+            &nodes,
+            &[
+                "You pay, 1 ETH",
+                "You get, 20 SOL",
+                "Rate: 1 ETH",
+                "Network fee: $0.42",
+                "Slippage: 0.50%",
+                "ETA:",
+            ],
+        );
+    }
+
+    /// The card's frame in window space, and the widget laid out alone.
+    fn laid_out_card(h: &Harness) -> (frust::accesskit::Rect, SwapWidget) {
+        let walk = h.root.semantics();
+        let form = nodes_of(&walk.nodes, Role::Form);
+        assert_eq!(form.len(), 1);
+        let mut w = build_swap();
+        layout_swap(&mut w);
+        (form[0].bounds().expect("the Form's bounds"), w)
+    }
+
+    #[test]
+    fn every_node_publishes_its_own_frame() {
+        let h = Harness::new();
+        let (block, _) = laid_out_card(&h);
+        let walk = h.root.semantics();
+        let nodes: Vec<&frust::accesskit::Node> = walk
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .filter(|n| matches!(n.role(), Role::Label | Role::Button))
+            .collect();
+        // Two sides, two tokens, flip, four quote rows, destination, action.
+        assert_eq!(nodes.len(), 11);
+        assert_own_frames(block, &nodes);
+    }
+
+    #[test]
+    fn the_reverse_button_sits_where_it_is_laid_out() {
+        let h = Harness::new();
+        let (block, w) = laid_out_card(&h);
+        let walk = h.root.semantics();
+        let reverse = nodes_of(&walk.nodes, Role::Button)
+            .into_iter()
+            .find(|n| n.label() == Some("Reverse direction"))
+            .expect("the Reverse direction button");
+        let want = w.flip_box + Vec2::new(block.x0, block.y0);
+        let got = reverse.bounds().expect("bounds");
+        assert_eq!(
+            (got.x0, got.y0, got.x1, got.y1),
+            (want.x0, want.y0, want.x1, want.y1)
+        );
     }
 }
