@@ -840,6 +840,12 @@ impl Widget for NotFoundWidget {
         self.tracker.set_size(Size::new(width, height));
         let size = bc.constrain(Size::new(width, height));
         (self.code_rect, self.description_rect) = self.copy_rects(size);
+        // The copy is one unwrapped line, painted centred, so it can run past
+        // a narrow block on both sides; assistive technology gets the part
+        // that lies inside. Paint recomputes the full rect itself.
+        self.description_rect = self
+            .description_rect
+            .intersect(Rect::from_origin_size(Point::ORIGIN, size));
         size
     }
 
@@ -1562,11 +1568,20 @@ mod tests {
         state: App,
         tcx: TextContext,
         clock: f64,
+        window: Size,
     }
 
     impl Harness {
         fn new(style: NotFoundStyle) -> Self {
             Self::themed(style, light())
+        }
+
+        /// A page laid out in a window `width` px wide.
+        fn narrow(style: NotFoundStyle, width: f64) -> Self {
+            let mut h = Self::new(style);
+            h.window = Size::new(width, WINDOW.height);
+            h.step(0.0);
+            h
         }
 
         fn themed(style: NotFoundStyle, theme: Theme) -> Self {
@@ -1578,6 +1593,7 @@ mod tests {
                 },
                 tcx: TextContext::new(),
                 clock: 0.0,
+                window: WINDOW,
             };
             h.root.set_theme(Box::new(theme));
             h.step(0.0);
@@ -1595,7 +1611,7 @@ mod tests {
             };
             self.root.rebuild(&mut logic, &mut self.state);
             self.root
-                .layout_with_text(WINDOW, &mut self.tcx as &mut dyn Any);
+                .layout_with_text(self.window, &mut self.tcx as &mut dyn Any);
             let mut rec = Recorder::default();
             let now = self.clock;
             self.root.paint(&mut rec, ft_ms(now));
@@ -2135,6 +2151,25 @@ mod tests {
             let group = nodes_of(&walk.nodes, Role::Group);
             assert_eq!(group.len(), 1, "{style:?}");
             let block = group[0].bounds().expect("the Group's bounds");
+            let nodes: Vec<&frust::accesskit::Node> = walk
+                .nodes
+                .iter()
+                .map(|(_, n)| n)
+                .filter(|n| matches!(n.role(), Role::Label | Role::Button))
+                .collect();
+            assert_eq!(nodes.len(), 4, "{style:?}");
+            assert_own_frames(block, &nodes);
+        }
+    }
+
+    #[test]
+    fn a_narrow_page_publishes_every_frame_inside_its_block() {
+        for style in NotFoundStyle::ALL {
+            let h = Harness::narrow(style, 330.0);
+            let walk = h.root.semantics();
+            let block = nodes_of(&walk.nodes, Role::Group)[0]
+                .bounds()
+                .expect("the Group's bounds");
             let nodes: Vec<&frust::accesskit::Node> = walk
                 .nodes
                 .iter()

@@ -716,6 +716,11 @@ pub struct KnockoutBracketWidget {
     stage_height: f64,
     /// The two chevrons' boxes in the widget's own space, or `Rect::ZERO`.
     chevrons: [Rect; 2],
+    /// The part of each chevron that lies inside the block, published to
+    /// assistive technology. Below the bracket's content width the next
+    /// chevron is laid out, hit-tested and painted past the block's edge, so
+    /// this is empty there rather than a frame nothing is drawn in.
+    chevron_frames: [Rect; 2],
     /// Each round title's text box, in the widget's own space, as the last
     /// layout settled it on the current page. Published to assistive
     /// technology; a reflow glide in flight publishes where it lands.
@@ -921,6 +926,7 @@ impl<State: 'static> View<State> for KnockoutBracketView<State> {
             to_centres: centres,
             stage_height: 0.0,
             chevrons: [Rect::ZERO; 2],
+            chevron_frames: [Rect::ZERO; 2],
             header_rects: Vec::new(),
             card_rects: Vec::new(),
             third_rect: Rect::ZERO,
@@ -1049,6 +1055,7 @@ impl Widget for KnockoutBracketWidget {
         // header and the stage are clipped when painted, so the recorded boxes
         // are clipped to them too.
         let block = Rect::from_origin_size(Point::ORIGIN, size);
+        self.chevron_frames = self.chevrons.map(|rect| rect.intersect(block));
         let header_strip = Rect::new(0.0, 0.0, size.width, BRACKET_HEADER_HEIGHT);
         let stage_strip = Rect::new(
             0.0,
@@ -1278,22 +1285,18 @@ impl Widget for KnockoutBracketWidget {
                 node.set_label(label.as_str());
             },
             |ctx| {
-                if self.chevrons[0].width() > 0.0 {
-                    let bounds = own(self.chevrons[0]);
+                // A chevron with no part inside the block is not drawn there.
+                if let Some(bounds) = own(self.chevron_frames[0]) {
                     ctx.push_node(Role::Button, |node| {
-                        if let Some(b) = bounds {
-                            node.set_bounds(b);
-                        }
+                        node.set_bounds(bounds);
                         node.set_label("Previous round");
                         node.add_action(Action::Click);
                     });
                 }
-                if self.chevrons[1].width() > 0.0 {
-                    let bounds = own(self.chevrons[1]);
+                // A chevron with no part inside the block is not drawn there.
+                if let Some(bounds) = own(self.chevron_frames[1]) {
                     ctx.push_node(Role::Button, |node| {
-                        if let Some(b) = bounds {
-                            node.set_bounds(b);
-                        }
+                        node.set_bounds(bounds);
                         node.set_label("Next round");
                         node.add_action(Action::Click);
                     });
@@ -1307,12 +1310,14 @@ impl Widget for KnockoutBracketWidget {
                     }
                     let name = self.rounds[round].name.clone();
                     let bounds = self.header_rects.get(round).copied().and_then(own);
-                    ctx.push_node(Role::Label, |node| {
-                        if let Some(b) = bounds {
-                            node.set_bounds(b);
-                        }
-                        node.set_value(name.as_str());
-                    });
+                    // A title clipped away by the header strip is not drawn,
+                    // so it is not announced, like a card.
+                    if let Some(bounds) = bounds {
+                        ctx.push_node(Role::Label, |node| {
+                            node.set_bounds(bounds);
+                            node.set_value(name.as_str());
+                        });
+                    }
                     for (slot, card) in cards.iter().enumerate() {
                         let announced = card.announced.clone();
                         let bounds = self
@@ -1998,11 +2003,20 @@ mod tests {
         state: App,
         tcx: TextContext,
         clock: f64,
+        window: Size,
     }
 
     impl Harness {
         fn new() -> Self {
             Self::themed(light())
+        }
+
+        /// A bracket laid out in a window `width` px wide.
+        fn narrow(width: f64) -> Self {
+            let mut h = Self::new();
+            h.window = Size::new(width, WINDOW.height);
+            h.step(0.0);
+            h
         }
 
         fn themed(theme: Theme) -> Self {
@@ -2011,6 +2025,7 @@ mod tests {
                 state: App::default(),
                 tcx: TextContext::new(),
                 clock: 0.0,
+                window: WINDOW,
             };
             h.root.set_theme(Box::new(theme));
             h.step(0.0);
@@ -2038,7 +2053,7 @@ mod tests {
             };
             self.root.rebuild(&mut logic, &mut self.state);
             self.root
-                .layout_with_text(WINDOW, &mut self.tcx as &mut dyn Any);
+                .layout_with_text(self.window, &mut self.tcx as &mut dyn Any);
             let mut rec = Recorder::default();
             let now = self.clock;
             self.root.paint(&mut rec, ft_ms(now));
@@ -2261,6 +2276,70 @@ mod tests {
         let nodes = label_nodes(&walk.nodes);
         assert!(!nodes.is_empty(), "round names are published");
         assert_text_in_value(&nodes, &["Round of 16", "Quarter-finals", "Semi-finals"]);
+    }
+
+    /// Every part the bracket publishes, at `width` px and on `page`, with
+    /// the block's own frame.
+    fn narrow_frames(
+        width: f64,
+        page: usize,
+    ) -> (
+        frust::accesskit::Rect,
+        Vec<(Role, Option<String>, frust::accesskit::Rect)>,
+    ) {
+        let mut h = Harness::narrow(width);
+        h.state.page = page;
+        h.step(0.0);
+        let walk = h.root.semantics();
+        let block = nodes_of(&walk.nodes, Role::Group)[0]
+            .bounds()
+            .expect("the bracket's container has bounds");
+        let mut parts = Vec::new();
+        for role in [Role::Label, Role::ListItem, Role::Button] {
+            let nodes = nodes_of(&walk.nodes, role);
+            assert_own_frames(block, &nodes);
+            for node in nodes {
+                let text = node.value().or_else(|| node.label()).map(str::to_string);
+                parts.push((role, text, node.bounds().expect("bounds")));
+            }
+        }
+        (block, parts)
+    }
+
+    #[test]
+    fn a_narrow_bracket_publishes_every_frame_inside_its_block() {
+        for page in [0, 1, 2] {
+            let (block, parts) = narrow_frames(330.0, page);
+            assert!(block.width() < 340.0, "{block:?}");
+            assert!(!parts.is_empty(), "page {page}");
+        }
+    }
+
+    #[test]
+    fn a_round_title_clipped_away_is_not_published() {
+        let (block, parts) = narrow_frames(330.0, 0);
+        let titles: Vec<&str> = parts
+            .iter()
+            .filter(|(role, ..)| *role == Role::Label)
+            .filter_map(|(_, text, _)| text.as_deref())
+            .collect();
+        assert!(titles.contains(&"Round of 16"), "{titles:?}");
+        assert!(
+            !titles.contains(&"Semi-finals"),
+            "a title with no drawn box took a node: {titles:?} in {block:?}"
+        );
+    }
+
+    #[test]
+    fn a_chevron_off_the_narrow_block_is_not_published() {
+        let (_, parts) = narrow_frames(330.0, 0);
+        let buttons: Vec<_> = parts.iter().filter(|(r, ..)| *r == Role::Button).collect();
+        assert!(
+            buttons
+                .iter()
+                .all(|(_, text, _)| text.as_deref() != Some("Next round")),
+            "{buttons:?}"
+        );
     }
 
     #[test]
