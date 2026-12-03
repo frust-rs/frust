@@ -318,8 +318,9 @@ impl Widget for ToolbarButtonWidget {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-        // A routed accessibility Click aimed at this item's own node fires its verb directly,
-        // so no tap is synthesized and a float over the item is irrelevant.
+        // A routed accessibility Click aimed at this item's own node fires its verb directly.
+        // Not reached today: the toolbar is hosted in a non-modal float, into which the root
+        // routes no plain Semantics event, so an item is still activated by the synthesized tap.
         if let InputEvent::Semantics(routed) = event {
             if ctx.semantics_slot() == Some(0) && routed.action == Action::Click {
                 self.fire(ctx);
