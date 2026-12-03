@@ -50,9 +50,10 @@ Read when: changing back arbitration, `BackPolicy`, `overlay_host()`, edge-swipe
     target different controllers and the old one reports unmounted.
   - **NavigatorWidget semantics (R23):** `Widget::semantics` forwards via
     `ChildPod::semantics_child` to the main-tree nodes of exactly the pages input routing can
-    reach, CODE_STANDARDS.md's input-parity invariant; a covered page it still paints adds only the
-    floats it keeps shown, through `SemanticsCtx::floats_only`, before the routed page's nodes. Back
-    arbitration's reach check reads `input_routed_pages()`, the set input routing uses.
+    reach (pages under modals omitted), CODE_STANDARDS.md's input-parity invariant; a covered page
+    it still paints adds only the floats it keeps shown, through `SemanticsCtx::floats_only`,
+    before the routed page's nodes. Back arbitration's reach check reads `input_routed_pages()`,
+    the set input routing uses.
 
 - IndexedStack flow: `IndexedStack(index, children)` builds every child (each keeps its state, e.g.
   a tab's navigator stack) but paints, routes input to and exposes semantics for the selected one
