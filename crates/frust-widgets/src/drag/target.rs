@@ -102,11 +102,13 @@
 //! (a kanban column wrapping its own draggable cards) — so answering it here
 //! would let that ancestor claim a drop meant for its child. A keyboard
 //! session never captures a pointer gesture, so it carries no such risk.
-//! This is what makes [`Widget::semantics`]'s `Action::Click` meaningful
-//! without a widget-side change to `frust-core`'s accessibility-action
-//! routing: a shell's `ActionRequest(node_id, Action::Click)` already
-//! synthesizes exactly a `Down` then an `Up` at this node's own bounds
-//! center (see [`mod@super::draggable`]'s *Semantics* module docs for why a
+//! This is what makes [`Widget::semantics`]'s `Action::Click` meaningful:
+//! a shell's `ActionRequest(node_id, Action::Click)` is routed to this
+//! target's own node and answered directly (see `routed_click` in
+//! `event`), so no tap is synthesized and a float laid over the target
+//! cannot intercept it. The synthesized `Down` and `Up` at the node's
+//! bounds center is only the fallback for a platform that cannot route the
+//! action (see [`mod@super::draggable`]'s *Semantics* module docs for why a
 //! richer per-target action is not wired to anything today), so an
 //! assistive-technology user who lifted a keyboard session elsewhere can
 //! activate a target directly to drop on it, with no pointer travel at all.
@@ -776,8 +778,8 @@ mod tests {
         w.event(&mut ctx, &InputEvent::Housekeeping)
     }
 
-    /// A primary `Up` at the target's own local origin — the click-to-drop
-    /// route a shell's `ActionRequest(Action::Click)` would synthesize.
+    /// A primary `Up` at the target's own local origin — the tap fallback of the
+    /// click-to-drop route; a routed `Action::Click` is answered directly instead.
     fn click<S: 'static, T: 'static>(w: &mut DragTargetWidget<S, T>, state: &mut S) -> EventResult {
         let state_any: &mut dyn Any = state;
         let mut ctx = EventCtx::new(state_any, Point::ZERO, Size::new(100.0, 100.0));
@@ -2101,9 +2103,9 @@ mod tests {
         h.frame();
         assert_eq!(h.state.b_entered, 1, "cycling landed the hover on b");
 
-        // A synthesized click lands on `b` directly — the same `Down`-then-`Up`
-        // a shell's `ActionRequest(Action::Click)` delivers — and still drops,
-        // because `b`'s click-to-drop gate stays open for a keyboard session.
+        // A tap lands on `b` directly — the fallback a shell uses when it cannot
+        // route `ActionRequest(Action::Click)` — and still drops, because `b`'s
+        // click-to-drop gate stays open for a keyboard session.
         h.mouse(PointerPhase::Up, 150.0, 50.0);
         assert_eq!(h.state.b_dropped, Some(7), "the click delivered the drop");
         assert_eq!(h.state.coordinator.phase(), DragPhase::Idle);
