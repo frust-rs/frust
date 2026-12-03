@@ -261,6 +261,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Fixed
 
+- On Android, the soft keyboard no longer appears at launch or when the app returns to the
+  foreground while no text field is focused.
 - On desktop, a Copy, Cut or Paste performed through an accessibility action reaches the system
   clipboard at once; before, the write waited for the next pointer or key event.
 - The Material tooltip and rich tooltip, the shadcn tooltip and hover card, and the beUI tooltip
