@@ -243,10 +243,11 @@ impl Widget for RadioWidget {
         // A routed accessibility Click aimed at this radio's own node requests the selection
         // directly, so no tap is synthesized and a float over the radio is irrelevant.
         if let InputEvent::Semantics(routed) = event {
-            if ctx.semantics_slot() == Some(0) && routed.action == Action::Click {
-                if let Some(on_select) = self.on_select.as_mut() {
-                    (on_select)(ctx);
-                }
+            if ctx.semantics_slot() == Some(0)
+                && routed.action == Action::Click
+                && let Some(on_select) = self.on_select.as_mut()
+            {
+                (on_select)(ctx);
                 ctx.request_redraw();
                 return EventResult::Handled;
             }
@@ -316,11 +317,14 @@ impl Widget for RadioWidget {
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
         // A single RadioButton node carrying its selected state and label; it
-        // fires a Click to select.
+        // fires a Click to select, but only when there is a callback to run.
+        let selectable = self.on_select.is_some();
         let id = ctx.push_node(Role::RadioButton, |node| {
             node.set_label(self.label_text.as_str());
             node.set_selected(self.selected);
-            node.add_action(Action::Click);
+            if selectable {
+                node.add_action(Action::Click);
+            }
         });
         if ctx.has_focus() {
             ctx.set_focused(id);
@@ -490,6 +494,107 @@ mod tests {
         let (result, _) = routed(&mut w, &mut state, 0, Action::Focus);
         assert!(matches!(result, EventResult::Ignored));
         assert_eq!(state.selects, 0);
+    }
+
+    #[test]
+    fn a_radio_without_a_callback_advertises_no_click_and_ignores_a_routed_one() {
+        fn logic(_s: &mut SelectState) -> RadioView<SelectState> {
+            radio::<SelectState>(false, "daily")
+        }
+        let mut root: RenderRoot<SelectState, RadioView<SelectState>> = RenderRoot::new();
+        let mut state = SelectState::default();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = frust_text::TextContext::new();
+        root.layout_with_text(Size::new(200.0, 200.0), &mut tcx as &mut dyn Any);
+        let update = root.semantics();
+        let (_, node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::RadioButton)
+            .expect("radio contributes a Role::RadioButton node");
+        assert!(
+            !node.supports_action(Action::Click),
+            "no callback, no Click"
+        );
+        // Not advertised, so never routed: the tap fallback only presses and captures.
+        assert_eq!(state.selects, 0);
+
+        let mut view = radio::<SelectState>(false, "daily");
+        let mut counter = 0u64;
+        let mut w = View::<SelectState>::build(&view, &mut BuildCtx::new(&mut counter));
+        let mut state = SelectState::default();
+        let (result, _) = routed(&mut w, &mut state, 0, Action::Click);
+        assert!(matches!(result, EventResult::Ignored));
+        view = view.on_select(|s: &mut SelectState| s.selects += 1);
+        let mut w = View::<SelectState>::build(&view, &mut BuildCtx::new(&mut counter));
+        let (result, _) = routed(&mut w, &mut state, 0, Action::Click);
+        assert!(matches!(result, EventResult::Handled));
+    }
+
+    /// A float covering the radio takes a tap at its centre, which is what an accessibility
+    /// Click used to become; answered at the radio's own node, it no longer is.
+    #[test]
+    fn a_routed_click_selects_a_radio_a_float_covers_and_never_presses_the_float() {
+        use crate::overlay::{OverlayAlign, OverlayPlacement, OverlaySide, overlay_portal};
+        use frust_core::{DiscardScene, FrameTime};
+
+        #[derive(Default)]
+        struct App {
+            selects: u32,
+            covers: u32,
+        }
+
+        let mut logic = |_: &mut App| {
+            let cover = crate::SizedBox(Some(200.0), Some(100.0))
+                .child(crate::button("Cover", |s: &mut App| s.covers += 1));
+            let portal = overlay_portal(crate::SizedBox::<App>(Some(200.0), Some(0.0)))
+                .overlay(Some(cover))
+                .placement(OverlayPlacement {
+                    side: OverlaySide::Bottom,
+                    align: OverlayAlign::Start,
+                    offset: 0.0,
+                    flip: false,
+                    clamp: false,
+                    padding: 0.0,
+                });
+            crate::column()
+                .child(portal)
+                .child(radio(false, "daily").on_select(|s: &mut App| s.selects += 1))
+        };
+        let mut root: RenderRoot<App, crate::FlexView<App>> = RenderRoot::new();
+        let mut state = App::default();
+        let mut tcx = frust_text::TextContext::new();
+        root.rebuild(&mut logic, &mut state);
+        for _ in 0..2 {
+            root.layout_with_text(Size::new(400.0, 400.0), &mut tcx as &mut dyn Any);
+            root.paint(&mut DiscardScene, FrameTime::ZERO);
+        }
+        let update = root.semantics();
+        let (id, node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::RadioButton)
+            .expect("the radio is published");
+        let id = *id;
+        let bounds = node.bounds().expect("the radio node has bounds");
+        let center = Point::new((bounds.x0 + bounds.x1) / 2.0, (bounds.y0 + bounds.y1) / 2.0);
+
+        // Fixture: a real tap at the radio's centre lands on the float's button.
+        root.event(&mut state, &ev(PointerPhase::Down, center.x, center.y));
+        root.event(&mut state, &ev(PointerPhase::Up, center.x, center.y));
+        assert_eq!(
+            (state.selects, state.covers),
+            (0, 1),
+            "fixture: the float covers the radio's centre"
+        );
+
+        let outcome = root.perform_accessibility_action(&mut state, id, Action::Click);
+        assert!(outcome.handled);
+        assert_eq!(
+            (state.selects, state.covers),
+            (1, 1),
+            "the radio selected once and the float's button was not pressed"
+        );
     }
 
     /// Records the ring stroke and dot fill colors.
