@@ -1476,7 +1476,7 @@ impl Widget for SidebarGroupLabelWidget {
         if self.hidden {
             return;
         }
-        ctx.push_node(Role::Label, |node| node.set_label(self.label.content()));
+        ctx.push_node(Role::Label, |node| node.set_value(self.label.content()));
     }
 }
 
@@ -1560,7 +1560,7 @@ impl Widget for SidebarMenuBadgeWidget {
         if self.hidden {
             return;
         }
-        ctx.push_node(Role::Label, |node| node.set_label(self.label.content()));
+        ctx.push_node(Role::Label, |node| node.set_value(self.label.content()));
     }
 }
 
@@ -3203,6 +3203,35 @@ mod tests {
                 (MENU_BUTTON_ICON_EDGE - crate::style::ICON_SIZE) / 2.0
             )
         );
+    }
+
+    /// The `(value, label)` of every `Role::Label` node a view publishes.
+    fn label_nodes<V: View<()> + 'static>(view: V) -> Vec<(Option<String>, Option<String>)> {
+        let mut root: frust_core::RenderRoot<(), V> = frust_core::RenderRoot::new();
+        let mut state = ();
+        let mut tcx = TextContext::new();
+        let cell = std::cell::RefCell::new(Some(view));
+        let mut logic = |_s: &mut ()| cell.borrow_mut().take().expect("built once");
+        root.rebuild(&mut logic, &mut state);
+        root.layout_with_text(Size::new(400.0, 400.0), &mut tcx as &mut dyn Any);
+        root.semantics()
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Label)
+            .map(|(_, n)| (n.value().map(str::to_string), n.label().map(str::to_string)))
+            .collect()
+    }
+
+    #[test]
+    fn group_label_text_is_published_in_value_not_label() {
+        let nodes = label_nodes(sidebar_group_label("Platform"));
+        assert_eq!(nodes, vec![(Some("Platform".to_string()), None)]);
+    }
+
+    #[test]
+    fn menu_badge_text_is_published_in_value_not_label() {
+        let nodes = label_nodes(sidebar_menu_badge("3"));
+        assert_eq!(nodes, vec![(Some("3".to_string()), None)]);
     }
 
     #[test]
