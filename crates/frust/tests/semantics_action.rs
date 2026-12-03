@@ -2,7 +2,8 @@
 //! `Increment` through `Tester::perform_action`, `SetValue` through `perform_action_with`,
 //! and a control inside the topmost modal surface answers them while the page below it does not.
 //! A floated surface's nodes are published by its owner, so a `Click` reaches a floated button
-//! and, under a modal, a floated control outside the modal is refused.
+//! (routed into a shown non-modal float, with no pointer event) and, under a modal, a floated
+//! control outside the modal is refused.
 //!
 //! Needs the facade's `test-support` feature (`cargo test -p frust-ui --features test-support`);
 //! without it the file compiles to nothing.
@@ -15,7 +16,8 @@ use std::rc::Rc;
 use frust::authoring::{
     Action, ActionData, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx,
     EventResult, InputEvent, LayoutCtx, OverlayKeys, OverlaySlot, PaintCtx, PaintScene, Role,
-    SemanticsAction, SemanticsCtx, Size, View, Widget, any,
+    SemanticsAction, SemanticsCtx, Size, View, Widget, any, build_child, rebuild_child,
+    route_event_single, teardown_child,
 };
 use frust::testing::Tester;
 use frust::testing::find;
@@ -38,6 +40,8 @@ struct Level {
     under: u32,
     /// Activations of the button inside that float.
     over: u32,
+    /// Pointer events that reached a [`PointerSpy`]'s subtree.
+    spied_pointers: u32,
 }
 
 /// A slider-shaped leaf publishing one node that advertises Increment and SetValue.
@@ -574,4 +578,74 @@ fn a_routed_click_on_a_button_under_a_non_modal_float_activates_that_button() {
     assert!(outcome.handled, "{outcome:?}");
     assert_eq!(tester.state().over, 1, "the float's own button still fires");
     assert_eq!(tester.state().under, 1);
+}
+
+/// A transparent wrapper counting every pointer event that reaches it or its child, so a
+/// routed answer can be told from a synthesized tap.
+struct PointerSpy {
+    child: AnyView<Level>,
+}
+
+struct PointerSpyWidget {
+    child: ChildPod,
+}
+
+impl View<Level> for PointerSpy {
+    type Element = PointerSpyWidget;
+    fn build(&self, ctx: &mut BuildCtx<'_>) -> PointerSpyWidget {
+        PointerSpyWidget {
+            child: build_child(&self.child, ctx),
+        }
+    }
+    fn rebuild(
+        &self,
+        prev: &Self,
+        el: &mut PointerSpyWidget,
+        ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        rebuild_child(&prev.child, &self.child, &mut el.child, ctx)
+    }
+    fn teardown(&self, el: &mut PointerSpyWidget, ctx: &mut BuildCtx<'_>) {
+        teardown_child(&self.child, &mut el.child, ctx);
+    }
+}
+
+impl Widget for PointerSpyWidget {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        self.child.layout_child(ctx, bc)
+    }
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        self.child.paint_child(ctx, scene);
+    }
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if matches!(event, InputEvent::Pointer(_)) {
+            ctx.state_mut::<Level>().spied_pointers += 1;
+        }
+        route_event_single(&mut self.child, ctx, event)
+    }
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.child.semantics_child(ctx);
+    }
+}
+
+#[test]
+fn a_routed_click_reaches_a_button_in_a_non_modal_float_without_a_pointer_event() {
+    let mut tester = Tester::new(
+        Level::default(),
+        |level: &mut Level| {
+            overlay_portal(labelled_dial("Volume", level)).overlay(Some(PointerSpy {
+                child: any(button("Save", |level: &mut Level| level.over += 1)),
+            }))
+        },
+        SIZE,
+    );
+    let save = find::label(Role::Button, "Save");
+    let outcome = tester.perform_action(&save, Action::Click);
+    assert!(outcome.handled, "{outcome:?}");
+    assert_eq!(tester.state().over, 1, "the floated button fired once");
+    assert_eq!(
+        tester.state().spied_pointers,
+        0,
+        "the answer was routed: no pointer event reached the float"
+    );
 }

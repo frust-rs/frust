@@ -1480,14 +1480,18 @@ impl RichTextWidget {
             ctx.request_redraw();
         }
         // The floated toolbar gets first refusal, and its verbs land here in
-        // the pass it dispatched them in.
-        if let Some(result) = select.toolbar.event(ctx, event, &mut ()) {
-            let commands = ctx.take_edit_commands();
-            if select.focused {
-                for cmd in &commands {
-                    self.apply_command(select, ctx, cmd);
-                }
+        // the pass it dispatched them in, whether the slot claimed the event or
+        // not: a routed accessibility Click on an item is forwarded unclaimed
+        // (`None`) and still queues its verb. An unclaimed event then falls
+        // through to the block's own handling (its links, its custom actions).
+        let toolbar_result = select.toolbar.event(ctx, event, &mut ());
+        let commands = ctx.take_edit_commands();
+        if select.focused {
+            for cmd in &commands {
+                self.apply_command(select, ctx, cmd);
             }
+        }
+        if let Some(result) = toolbar_result {
             if select.toolbar.take_outside_down() {
                 select.outside_press_dismissed = select.toolbar_open;
                 select.hide_toolbar(ctx);
@@ -2847,6 +2851,9 @@ mod tests {
             FrameTime, PointerButton, PointerEvent, PointerPhase, SelectionToolbarBuilder,
             set_selection_toolbar_builder, set_selection_toolbar_policy,
         };
+        let _guard = crate::textinput::TOOLBAR_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let _slot = crate::test_support::LocaleSlotGuard::hold();
         let builder: SelectionToolbarBuilder =
             std::sync::Arc::new(|request: &SelectionToolbarRequest, _window: Size| {
@@ -2909,6 +2916,230 @@ mod tests {
             root.perform_accessibility_action_with_data(&mut state, copy, Action::Click, None);
         assert!(outcome.handled, "{outcome:?}");
         assert_eq!(block_range(&root), 0..10, "the routed click selected all");
+    }
+
+    /// One rich text block under a root that counts every pointer event
+    /// reaching it, in-tree or floated (an `Overlay` pointer): a routed answer
+    /// leaves the count alone, a synthesized tap does not.
+    struct Tally {
+        block: RichTextView,
+        pointers: Rc<Cell<u32>>,
+    }
+
+    /// [`Tally`]'s retained widget.
+    struct TallyWidget {
+        block: crate::authoring::ChildPod,
+        pointers: Rc<Cell<u32>>,
+    }
+
+    impl View<Vec<String>> for Tally {
+        type Element = TallyWidget;
+        fn build(&self, ctx: &mut BuildCtx<'_>) -> TallyWidget {
+            TallyWidget {
+                block: crate::authoring::build_child::<Vec<String>, _>(&self.block, ctx),
+                pointers: Rc::clone(&self.pointers),
+            }
+        }
+        fn rebuild(
+            &self,
+            prev: &Self,
+            element: &mut TallyWidget,
+            ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            element.pointers = Rc::clone(&self.pointers);
+            crate::authoring::rebuild_child::<Vec<String>, _>(
+                &prev.block,
+                &self.block,
+                &mut element.block,
+                ctx,
+            )
+        }
+    }
+
+    impl Widget for TallyWidget {
+        fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            let size = self.block.layout_child(ctx, bc);
+            self.block.set_origin(Point::ZERO);
+            bc.constrain(size)
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+            self.block.paint_child(ctx, scene);
+        }
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            let pointer = match event {
+                InputEvent::Pointer(_) => true,
+                InputEvent::Overlay(overlay) => {
+                    matches!(overlay.kind, frust_core::OverlayEventKind::Pointer(_))
+                }
+                _ => false,
+            };
+            if pointer {
+                self.pointers.set(self.pointers.get() + 1);
+            }
+            crate::authoring::route_event_single(&mut self.block, ctx, event)
+        }
+        fn semantics(&self, ctx: &mut SemanticsCtx) {
+            self.block.semantics_child(ctx);
+        }
+        fn hit_test_self(&self) -> bool {
+            false
+        }
+        crate::authoring::visit_children!(block);
+    }
+
+    /// The toolbar-shown fixture the routed-Click tests share (build it under
+    /// `TOOLBAR_LOCK`): the real bar installed, a selectable block over
+    /// `spans` (its links logged into the state) under a [`Tally`], and the
+    /// bar opened by a context press.
+    struct Shown {
+        root: frust_core::RenderRoot<Vec<String>, Tally>,
+        state: Vec<String>,
+        spans: Vec<SpanView>,
+        pointers: Rc<Cell<u32>>,
+    }
+
+    impl Shown {
+        fn new(spans: Vec<SpanView>) -> Self {
+            use frust_core::{SelectionToolbarBuilder, set_selection_toolbar_builder};
+            let builder: SelectionToolbarBuilder =
+                std::sync::Arc::new(|request: &SelectionToolbarRequest, _window: Size| {
+                    crate::selection_toolbar::selection_toolbar(request)
+                });
+            set_selection_toolbar_builder(builder);
+            frust_core::set_selection_toolbar_policy(SelectionToolbarPolicy::Framework);
+            let mut shown = Self {
+                root: frust_core::RenderRoot::new(),
+                state: Vec::new(),
+                spans,
+                pointers: Rc::default(),
+            };
+            shown.frame(0);
+            shown.context_press();
+            shown
+        }
+
+        fn frame(&mut self, ms: u64) {
+            let (spans, pointers) = (self.spans.clone(), Rc::clone(&self.pointers));
+            self.root.rebuild(
+                &mut |_: &mut Vec<String>| Tally {
+                    block: rich_text(spans.clone())
+                        .selectable(true)
+                        .on_link(|s: &mut Vec<String>, id: &str| s.push(id.to_owned())),
+                    pointers: Rc::clone(&pointers),
+                },
+                &mut self.state,
+            );
+            let mut tcx = TextContext::new();
+            self.root
+                .layout_with_text(Size::new(300.0, 200.0), &mut tcx as &mut dyn Any);
+            self.root.paint(
+                &mut Recorder::default(),
+                frust_core::FrameTime::from_nanos(ms * 1_000_000),
+            );
+        }
+
+        /// A secondary press on the first glyphs toggles the bar; the frame
+        /// after it floats the bar, and the pointer count restarts at zero.
+        fn context_press(&mut self) {
+            use frust_core::{PointerButton, PointerEvent};
+            self.root.event(
+                &mut self.state,
+                &InputEvent::Pointer(PointerEvent {
+                    phase: PointerPhase::Down,
+                    position: Point::new(5.0, 5.0),
+                    button: PointerButton::Secondary,
+                }),
+            );
+            self.frame(100);
+            self.pointers.set(0);
+        }
+
+        /// The published node of `role` (and `label`, when given).
+        fn node(&self, role: Role, label: Option<&str>) -> Option<frust_core::accesskit::NodeId> {
+            self.root
+                .semantics()
+                .nodes
+                .into_iter()
+                .find(|(_, n)| n.role() == role && label.is_none_or(|l| n.label() == Some(l)))
+                .map(|(id, _)| id)
+        }
+
+        fn click(&mut self, role: Role, label: Option<&str>) -> frust_core::EventOutcome {
+            let node = self.node(role, label).expect("the node is published");
+            self.root
+                .perform_accessibility_action(&mut self.state, node, Action::Click)
+        }
+
+        fn range(&self) -> Range<usize> {
+            let id = self.root.root_id().expect("root built");
+            let tally = self.root.tree().pod(id).expect("root pod").widget();
+            let tally = (tally as &dyn Any)
+                .downcast_ref::<TallyWidget>()
+                .expect("the tally root");
+            (tally.block.widget() as &dyn Any)
+                .downcast_ref::<RichTextWidget>()
+                .expect("rich text widget")
+                .select
+                .as_ref()
+                .expect("selectable")
+                .range
+                .clone()
+        }
+    }
+
+    #[test]
+    fn a_routed_click_on_a_toolbar_item_runs_its_verb_once_without_a_pointer_event() {
+        let _guard = crate::textinput::TOOLBAR_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _slot = crate::test_support::LocaleSlotGuard::hold();
+        let mut shown = Shown::new(vec![span("alpha beta")]);
+
+        // Nothing selected: the bar offers Select all.
+        let outcome = shown.click(Role::Button, Some("Select all"));
+        assert!(outcome.handled, "{outcome:?}");
+        assert_eq!(shown.range(), 0..10, "the block applied the Select all");
+        assert_eq!(shown.pointers.get(), 0, "answered by routing, not a tap");
+        shown.frame(200);
+        assert_eq!(
+            shown.node(Role::Button, None),
+            None,
+            "a verb taken closes the bar"
+        );
+
+        // Everything selected: the bar offers Copy.
+        shown.context_press();
+        let outcome = shown.click(Role::Button, Some("Copy"));
+        assert!(outcome.handled, "{outcome:?}");
+        assert_eq!(
+            shown.root.take_clipboard_write().as_deref(),
+            Some("alpha beta")
+        );
+        assert_eq!(shown.pointers.get(), 0, "answered by routing, not a tap");
+        assert_eq!(shown.range(), 0..10, "a copy keeps the selection");
+        assert!(shown.state.is_empty(), "no link ran");
+    }
+
+    #[test]
+    fn a_routed_link_click_still_runs_while_the_toolbar_is_shown() {
+        let _guard = crate::textinput::TOOLBAR_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _slot = crate::test_support::LocaleSlotGuard::hold();
+        let mut shown = Shown::new(vec![span("see "), span("docs").link("docs-id")]);
+        assert!(shown.node(Role::Button, Some("Select all")).is_some());
+
+        let outcome = shown.click(Role::Link, None);
+        assert!(outcome.handled, "{outcome:?}");
+        assert_eq!(shown.state, ["docs-id"], "the link ran once");
+        assert_eq!(shown.pointers.get(), 0, "answered by routing, not a tap");
+        assert!(shown.range().is_empty(), "a link Click selects nothing");
+
+        // The bar's own item is still answered by the bar, and runs no link.
+        let outcome = shown.click(Role::Button, Some("Select all"));
+        assert!(outcome.handled, "{outcome:?}");
+        assert_eq!(shown.range(), 0..8);
+        assert_eq!(shown.state, ["docs-id"]);
     }
 
     #[test]
