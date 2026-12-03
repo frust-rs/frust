@@ -27,11 +27,17 @@ Conventions for `Widget::semantics` (see `docs/CORE_ARCHITECTURE.md`'s `semantic
   **input parity**, not "it isn't painted": offering a screen reader a control the user cannot
   activate is worse than omitting it. A container that does *not* gate input has no such
   exception — forward every child.
+- **A `Role::Label` node carries its text in the value, not the label.** The platform bridges read
+  the value for static text and ignore a label on one; `Text` does this. A `Button`, `ListItem` or
+  `Status` node keeps its label.
 - **Keep it minimal: role, label, value, state and bounds, plus only the actions the widget
   answers.** Focus arrives as pointer input; `Click` is offered as `Semantics(Click)` first and
-  falls back to a tap at the node's centre when unanswered. A widget MAY answer it at its slot; it
-  MUST when a node's bounds centre does not hit its own press target (sub-nodes sharing the widget
-  rect). A node published inside `SemanticsCtx::without_tap_fallback` gets no synthesized press; an
+  falls back to a tap at the node's centre when unanswered. A widget that advertises Click on its
+  own node SHOULD answer the routed Click at its slot with the callback and gating the tap runs, or
+  a float drawn over it takes the activation (`Button` is the model; the widgets that do not yet
+  are in the limitations register); it MUST when a node's bounds centre does not hit its own press
+  target (sub-nodes sharing the widget rect). A node
+  published inside `SemanticsCtx::without_tap_fallback` gets no synthesized press; an
   owner publishes a float that takes no pointer input there (`OverlaySlot` does). Any other
   advertised action arrives in `Widget::event` as `InputEvent::Semantics` and must be answered
   there, since an action offered and then ignored is worse than none. A custom action has a per-node
