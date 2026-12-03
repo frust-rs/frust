@@ -2149,13 +2149,16 @@ impl ChildPod {
     /// may lie outside that parent's. Ids are allocated and cached exactly as in
     /// [`ChildPod::semantics_child`], so the same pod yields the same ids through
     /// either method. A transformed pod reports its bounding box size, placed at
-    /// `window_origin`.
+    /// `window_origin`. Inside [`SemanticsCtx::floats_only`] the pod is still
+    /// published, attached to the node open where that scope began.
     pub fn semantics_child_at(&self, ctx: &mut SemanticsCtx, window_origin: Point) {
         let (_, size) = self.semantics_frame();
         let base = self.semantics_base(ctx);
         let holds_focus = self.holds_live_focus();
-        ctx.descend_into_pod_at(base, window_origin, size, holds_focus, |ctx| {
-            self.widget.semantics(ctx);
+        ctx.publish_float(|ctx| {
+            ctx.descend_into_pod_at(base, window_origin, size, holds_focus, |ctx| {
+                self.widget.semantics(ctx);
+            });
         });
     }
 

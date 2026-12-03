@@ -148,9 +148,10 @@
 //! tooltip is read, not touched. When a paint shows, hides or moves the float,
 //! the slot requests a repaint (see [`OverlaySlot::paint`]), so the published
 //! nodes follow it one frame later with no rebuild. A float kept above a
-//! transparent route (`keep_when_covered`) is drawn and takes input there, but
-//! the navigator walks only its top page for semantics, so the nodes of a float
-//! owned by a covered page are not published until that page is on top again.
+//! transparent route (`keep_when_covered`) is drawn, takes input and is
+//! published there: the navigator walks its covered, painted pages for floats
+//! only ([`SemanticsCtx::floats_only`]), so the float is read at its painted
+//! rect while nothing else of its page is.
 //!
 //! # Not in v1
 //!
@@ -707,7 +708,7 @@ impl<PodState: 'static> OverlaySlot<PodState> {
     /// `Widget::semantics` calls this from it (after its own children, so the
     /// surface's nodes follow the owner's). The nodes are published only
     /// while the slot [is shown](Self::is_shown), registered by the root's
-    /// most recent paint: a closed, hidden or covered slot, one that has not
+    /// most recent paint: a closed, hidden or page-gated slot, one that has not
     /// painted yet, or one whose owner that paint did not paint (culled,
     /// scrolled away) publishes nothing. A pod that is
     /// mutably borrowed at the time of the walk publishes nothing for that
@@ -1474,11 +1475,13 @@ impl<State: 'static> OverlayPortalView<State> {
     /// route's exit transition has finished. A portal built at the top level,
     /// outside any page, is never gated. Pass `true` to opt out: the surface
     /// stays registered while its page is covered, so above a **transparent**
-    /// route it stays drawn and
-    /// interactive, and a gesture that begins on it is delivered to it to its
-    /// end. A page fully covered by an **opaque** route is not painted at
-    /// rest, so nothing on it, this surface included, is drawn until the page
-    /// is revealed again; it can show during the push and pop transitions.
+    /// route it stays drawn and interactive, and a gesture that begins on it
+    /// is delivered to it to its end. It is published to the accessibility
+    /// tree there too, at the rect it is painted at, while the rest of its
+    /// page is not. A page fully covered by an **opaque** route is not painted
+    /// at rest, so nothing on it, this surface included, is drawn or published
+    /// until the page is revealed again; it can show during the push and pop
+    /// transitions.
     pub fn keep_when_covered(mut self, keep: bool) -> Self {
         self.keep_when_covered = keep;
         self

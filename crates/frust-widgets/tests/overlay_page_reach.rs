@@ -19,7 +19,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use frust_core::accesskit::Role;
+use frust_core::accesskit::{Action, Node, NodeId, Role};
 use frust_core::{
     BoxConstraints, BuildCtx, ChangeFlags, Curve, DiscardScene, EventCtx, EventResult, FrameTime,
     InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerButton, PointerEvent, PointerPhase,
@@ -181,6 +181,10 @@ fn fill(counts: &Shared) -> Probe {
 
 /// The label of the floated probe of [`floated_page`].
 const FLOAT: &str = "float";
+/// The label of [`floated_page`]'s own content, on its page's main tree.
+const PAGE: &str = "page";
+/// The label of the page [`Rig::push_transparent_probe`] pushes.
+const TOP: &str = "top";
 
 /// Whether `update` carries the floated probe's node.
 fn float_node(update: &SemanticsUpdate) -> bool {
@@ -195,8 +199,8 @@ fn float_published<V: View<()>>(root: &RenderRoot<(), V>) -> bool {
     float_node(&root.semantics())
 }
 
-/// A page whose content is a window-filling probe with a float anchored to it.
-/// The float is a small probe of its own, labelled [`FLOAT`].
+/// A page whose content is a window-filling probe labelled [`PAGE`] with a float
+/// anchored to it. The float is a small probe of its own, labelled [`FLOAT`].
 fn floated_page(page: &Shared, pod: &Shared, keep: bool) -> frust_widgets::OverlayPortalView<()> {
     floated_page_with(page, pod, keep, false)
 }
@@ -208,7 +212,12 @@ fn floated_page_with(
     keep: bool,
     tap: bool,
 ) -> frust_widgets::OverlayPortalView<()> {
-    overlay_portal(Probe { tap, ..fill(page) })
+    let content = Probe {
+        tap,
+        label: Some(PAGE),
+        ..fill(page)
+    };
+    overlay_portal(content)
         .overlay(Some(Probe {
             counts: Rc::clone(pod),
             fixed: Some(Size::new(80.0, 30.0)),
@@ -321,10 +330,14 @@ impl Rig {
     fn pointer(&mut self, phase: PointerPhase, at: Point) {
         pointer(&mut self.root, phase, at);
     }
-    /// Push a transparent window-filling route that counts what reaches it.
+    /// Push a transparent window-filling route labelled [`TOP`] that counts
+    /// what reaches it.
     fn push_transparent_probe(&mut self) {
         let top = Rc::clone(&self.top);
-        self.controller.push_transparent(move || fill(&top));
+        self.controller.push_transparent(move || Probe {
+            label: Some(TOP),
+            ..fill(&top)
+        });
         self.frame();
     }
     /// Forget what every probe saw so far.
@@ -496,30 +509,120 @@ fn keep_when_covered_keeps_the_float_above_a_transparent_push() {
     );
 }
 
-/// The known limit: the navigator walks only its input-routed (top) page for
-/// semantics (rule R23). A float kept above a transparent route is drawn and
-/// takes a press there, but its owner sits on the covered page, whose
-/// semantics are not walked, so the float's node is not published until that
-/// page is on top again.
+/// The node labelled `label` in `update`, with its index in the node list.
+fn labelled<'a>(update: &'a SemanticsUpdate, label: &str) -> Option<(usize, NodeId, &'a Node)> {
+    let mut hits = update
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, node))| node.label() == Some(label));
+    let hit = hits.next().map(|(at, (id, node))| (at, *id, node));
+    assert!(hits.next().is_none(), "{label} is published at most once");
+    hit
+}
+
+/// A float kept above a transparent route is drawn, takes a press and is read
+/// there, at its painted rect, before the pushed page and with nothing else of
+/// its covered page; a Click on its node reaches it and not the pushed page.
 #[test]
-fn a_kept_float_under_a_transparent_push_publishes_no_node_known_limit() {
-    let mut rig = rig(true);
-    assert!(
-        float_published(&rig.root),
-        "on the top page the float is read"
-    );
+fn a_kept_float_under_a_transparent_push_is_published() {
+    let mut rig = rig_with(true, true);
+    let at_rest = rig.root.semantics();
+    let (_, _, float) = labelled(&at_rest, FLOAT).expect("on the top page the float is read");
+    let rect = float.bounds();
 
     rig.push_transparent_probe();
     assert!(rig.float_painted(), "the kept float is still drawn");
-    assert_eq!(rig.tap(), (1, 0), "and still takes a press");
+    let covered = rig.root.semantics();
+    let (float_at, float_id, float) = labelled(&covered, FLOAT).expect("the float is read");
+    assert_eq!(float.bounds(), rect, "at the rect it is painted at");
     assert!(
-        !float_published(&rig.root),
-        "its owner's page is covered, so its node is not published"
+        labelled(&covered, PAGE).is_none(),
+        "nothing of the covered page's main tree is read"
     );
+    let (top_at, top_id, _) = labelled(&covered, TOP).expect("the pushed page is read");
+    assert!(float_at < top_at, "the float comes before the pushed page");
+    let window = covered.nodes.last().map(|(_, node)| node).expect("window");
+    assert_eq!(window.children(), [float_id, top_id]);
+
+    rig.clear();
+    rig.root
+        .perform_accessibility_action(&mut (), float_id, Action::Click);
+    assert_eq!(rig.pod.taps.get(), 1, "a Click on the float's node taps it");
+    assert!(rig.top.phases().is_empty(), "the pushed page sees nothing");
+    assert!(rig.root_page.phases().is_empty());
 
     rig.controller.pop();
     rig.frame();
-    assert!(float_published(&rig.root), "on top again, it is read again");
+    assert_eq!(
+        rig.root.semantics(),
+        at_rest,
+        "popped, the tree is the old one"
+    );
+}
+
+#[test]
+fn a_gated_float_under_a_transparent_push_publishes_nothing() {
+    let mut rig = rig(false);
+    rig.push_transparent_probe();
+    let covered = rig.root.semantics();
+    assert!(!float_node(&covered), "the gated float is withheld");
+    assert!(labelled(&covered, PAGE).is_none());
+    assert!(labelled(&covered, TOP).is_some());
+}
+
+/// Under an opaque route the kept float is drawn, and read, only while the
+/// push runs, when its page is still painted; at rest its page is not painted.
+#[test]
+fn a_kept_float_under_an_opaque_push_is_read_only_while_its_page_paints() {
+    let mut rig = rig(true);
+    let top = Rc::clone(&rig.top);
+    rig.controller.push_with(move || fill(&top), sliding());
+    let mut at = 0;
+    let mut frames = 0;
+    while rig.frame_at(at) && rig.in_transition() {
+        assert!(float_published(&rig.root), "frame {frames} of the push");
+        frames += 1;
+        at += 16;
+    }
+    assert!(frames >= 3, "the push ran over several frames ({frames})");
+    rig.settle(at);
+    assert!(
+        !rig.float_painted(),
+        "at rest the covered page is not painted"
+    );
+    assert!(!float_published(&rig.root), "nor is its float read");
+}
+
+#[test]
+fn a_kept_float_in_a_nested_navigator_on_a_covered_page_is_published() {
+    let controller: NavigatorController<()> = NavigatorController::new();
+    let inner: NavigatorController<()> = NavigatorController::new();
+    let (pod, page, top) = (counts(), counts(), counts());
+    let mut app = {
+        let controller = controller.clone();
+        let (pod, page) = (Rc::clone(&pod), Rc::clone(&page));
+        move |_: &mut ()| {
+            let inner = inner.clone();
+            let (pod, page) = (Rc::clone(&pod), Rc::clone(&page));
+            overlay_host(&controller, move || {
+                let (pod, page) = (Rc::clone(&pod), Rc::clone(&page));
+                navigator(&inner, move || floated_page(&page, &pod, true))
+            })
+        }
+    };
+    let mut root: RenderRoot<(), NavigatorView<()>> = RenderRoot::new();
+    frame(&mut root, &mut app);
+    controller.push_transparent(move || Probe {
+        label: Some(TOP),
+        ..fill(&top)
+    });
+    frame(&mut root, &mut app);
+    assert!(pod_paints(&mut root, &pod), "the kept float is drawn");
+    let covered = root.semantics();
+    assert!(float_node(&covered), "and read");
+    assert!(labelled(&covered, PAGE).is_none());
+    assert!(labelled(&covered, TOP).is_some());
 }
 
 /// A point on the pushed page, away from the float.
