@@ -177,6 +177,9 @@ components (`examples/shadcn-demo`, `examples/gallery`, `examples/web-gallery`) 
 `android/` host project, so nothing could be installed on the phone. The playground does not
 depend on the shadcn crate either.
 
+**Not run, 2026-12-03 (iPhone 13 mini, iOS 27.2):** the same listing. No example with an `ios/`
+host project depends on the shadcn crate.
+
 ## Not a design system worth shipping
 
 Four widgets, two hues, one pattern. It is scoped to be the smallest thing

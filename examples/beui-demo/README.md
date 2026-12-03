@@ -195,6 +195,14 @@ by an accessibility client over adb; TalkBack was off and nobody listened.
 |-------|---------------|--------|------|
 | 10. Static text of the blocks reaches the accessibility tree | OnePlus 9, Android 15 | PASS | Blocks · Showcase, 122 nodes in both builds. Before: 14 `TextView` nodes with empty text and empty description. After: the same 14 carry `5 files`; `Quarter-finals`, `Semi-finals`, `Grand final`; `You pay, 0.5 ETH`, `You get, 1,560 USDC`, `Rate: 1 ETH ≈ 3,120 USDC`, `Network fee: $0.42`, `Slippage: 0.50%`, `ETA: ≈ 24s`; `Amount, 115`; `$12,480.32`; `404` and the 404 description. No other node changed. Not run: the masonry (its card nodes carried their names in both builds), the non-interactive chip, speech. |
 
+2026-12-03, iPhone: iPhone 13 mini, iOS 27.2, debug build at `94c411cca`, compared with the build
+left on the phone from `c86c62b70`. Nodes were read from an XCUITest tree dump of the whole page;
+nobody listened to VoiceOver.
+
+| Check | Device and OS | Result | Note |
+|-------|---------------|--------|------|
+| 11. Static text of the blocks reaches the accessibility tree | iPhone 13 mini, iOS 27.2 | PASS | Blocks · Showcase. Before: 13 `StaticText` nodes with no label and no value. After: the same 13 carry `Quarter-finals`, `Semi-finals`, `Grand final`; `You pay, 0.5 ETH`, `You get, 1,560 USDC`, `Rate: 1 ETH ≈ 3,120 USDC`, `Network fee: $0.42`, `Slippage: 0.50%`, `ETA: ≈ 24s`; `Amount, 115`; `$12,480.32`; `404` and the 404 description. The other 103 rows are the same in both builds. The project folder is one button, `Brand direction folder`, in both builds, with no separate count node. The system reports the text as the element's label. Seen in both builds and not addressed: every child node of a block reports the block's whole frame, not its own. Not run: speech. |
+
 ## GPU Effects
 
 ```bash
