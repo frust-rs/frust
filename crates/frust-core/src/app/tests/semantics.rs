@@ -1537,3 +1537,96 @@ fn semantics_child_at_allocates_the_same_ids_as_semantics_child() {
     assert_eq!(node_labelled(&second, "float"), float_id);
     assert_eq!(node_labelled(&third, "float"), float_id);
 }
+
+// `SemanticsCtx::floats_only`: only pods published with `semantics_child_at` are kept.
+
+/// A float holding one focusable leaf labelled "in-float", focused when `focused`.
+fn float_pod(focused: bool) -> crate::widget::ChildPod {
+    let mut leaf = crate::widget::ChildPod::new(Box::new(FocusLeaf { label: "in-float" }));
+    leaf.set_focused(focused);
+    let mut float = crate::widget::ChildPod::new(Box::new(FocusStack {
+        children: vec![leaf],
+    }));
+    float.set_focused(focused);
+    float
+}
+
+/// An "anchor" node over an "owner" holding `sibling`, then `float` at (300, 400);
+/// the owner is walked inside two nested floats-only scopes when `floats`.
+fn walk_floats(
+    float: &crate::widget::ChildPod,
+    sibling: &crate::widget::ChildPod,
+    floats: bool,
+    seed: u64,
+) -> SemanticsUpdate {
+    let mut ctx = SemanticsCtx::new(Size::new(500.0, 500.0), seed);
+    let owner = |ctx: &mut SemanticsCtx| {
+        ctx.push_container(
+            Role::Group,
+            |n| n.set_label("owner"),
+            |ctx| {
+                sibling.semantics_child(ctx);
+                float.semantics_child_at(ctx, Point::new(300.0, 400.0));
+            },
+        );
+    };
+    let anchor = ctx.push_container(
+        Role::Group,
+        |n| n.set_label("anchor"),
+        |ctx| {
+            if floats {
+                ctx.floats_only(|ctx| ctx.floats_only(owner));
+            } else {
+                owner(ctx);
+            }
+        },
+    );
+    ctx.finish(anchor)
+}
+
+fn labels(update: &SemanticsUpdate) -> Vec<&str> {
+    update.nodes.iter().filter_map(|(_, n)| n.label()).collect()
+}
+
+#[test]
+fn a_floats_only_scope_keeps_the_floated_pod_and_every_id() {
+    let float = float_pod(false);
+    let sibling = labelled_pod("sibling", Point::new(5.0, 5.0));
+    let normal = walk_floats(&float, &sibling, false, 2);
+    let id = |update: &SemanticsUpdate, label| node_labelled(update, label);
+
+    let floats = walk_floats(&float, &sibling, true, 90);
+    assert_eq!(labels(&floats), ["in-float", "anchor"]);
+    let leaf = id(&floats, "in-float");
+    assert_eq!(leaf, id(&normal, "in-float"), "the float keeps its ids");
+    assert_eq!(bounds_of(&floats, leaf).x0, 300.0);
+    let anchor = floats.nodes.last().map(|(_, n)| n).expect("anchor");
+    assert_eq!(anchor.children(), [leaf], "attached where the scope began");
+
+    let again = walk_floats(&float, &sibling, false, 90);
+    assert_eq!(
+        again, normal,
+        "a later normal walk gives every node its old id"
+    );
+
+    // Pods first visited inside the scope take the bases a normal walk gives them.
+    let (fresh, fresh_sibling) = (float_pod(false), labelled_pod("sibling", Point::ZERO));
+    let first = walk_floats(&fresh, &fresh_sibling, true, 2);
+    assert_eq!(id(&first, "in-float"), id(&normal, "in-float"));
+    let then = walk_floats(&fresh, &fresh_sibling, false, 90);
+    for label in ["owner", "sibling", "in-float", "anchor"] {
+        assert_eq!(id(&then, label), id(&normal, label), "{label}");
+    }
+}
+
+#[test]
+fn a_floats_only_scope_takes_focus_from_the_floated_pod_alone() {
+    let mut sibling = crate::widget::ChildPod::new(Box::new(FocusLeaf { label: "sibling" }));
+    sibling.set_focused(true);
+    assert!(sibling.holds_live_focus());
+    let update = walk_floats(&float_pod(false), &sibling, true, 2);
+    assert_eq!(update.focus, None, "a dropped node claims no focus");
+
+    let update = walk_floats(&float_pod(true), &sibling, true, 2);
+    assert_eq!(update.focus, Some(node_labelled(&update, "in-float")));
+}

@@ -359,6 +359,16 @@ mod tests {
             .to_string()
     }
 
+    /// How many published nodes are labelled `{tag} chip ...`.
+    fn chips(root: &RenderRoot<PlaygroundState, impl View<PlaygroundState>>, tag: &str) -> usize {
+        let prefix = format!("{tag} chip ");
+        root.semantics()
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.label().is_some_and(|l| l.starts_with(&prefix)))
+            .count()
+    }
+
     /// A tap at `point`, press and release.
     fn tap(root: &mut RenderRoot<PlaygroundState, impl View<PlaygroundState>>, point: Point) {
         for phase in [PointerPhase::Down, PointerPhase::Up] {
@@ -453,6 +463,8 @@ mod tests {
         let covered = frame(&mut root, &mut state);
         assert!(!painted_between(&covered, 60.0, 112.0), "F1 is not painted");
         assert!(painted_between(&covered, 161.0, 213.0), "F2 is painted");
+        assert_eq!(chips(&root, "F2"), 3, "F2's chips are read above the sheet");
+        assert_eq!(chips(&root, "F1"), 0, "F1's are not");
         tap(&mut root, F1_SPOT);
 
         nav.pop();
@@ -475,8 +487,8 @@ mod tests {
         );
 
         // A full tap on an F2 chip under the transparent route completes: the
-        // release reaches the chip on the covered page. The covered page
-        // publishes no semantics, so the count is read once the route pops.
+        // release reaches the chip on the covered page. The covered page's main
+        // tree is not published, so the count is read once the route pops.
         nav.push_transparent(|| frust::text("covering route"));
         frame(&mut root, &mut state);
         let covered = frame(&mut root, &mut state);

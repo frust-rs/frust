@@ -60,3 +60,27 @@ fn an_overlay_host_omits_the_app_root_and_its_chrome_from_semantics() {
         "R23 parity: what contributes no node is exactly what receives no input"
     );
 }
+
+/// A painted page under a transparent overlay is walked for the floats it keeps
+/// shown; with none, it contributes no node at all.
+#[test]
+fn a_covered_page_with_no_floats_contributes_no_node() {
+    let (controller, mut root, mut app, _, _) = overlay_host_fixture();
+    let mut state = ();
+    let overlay_hits = Rc::new(Cell::new(0u32));
+    controller.push_with_options(
+        move || host_probe("overlay", &overlay_hits),
+        PushOptions::transparent(),
+    );
+    for _ in 0..2 {
+        root.rebuild(&mut app, &mut state);
+        root.layout(Size::new(100.0, 100.0));
+        root.paint(&mut frust_core::DiscardScene, frust_core::FrameTime::ZERO);
+    }
+    let update = root.semantics();
+    let window = update.nodes.last().map(|(_, node)| node).expect("window");
+    let overlay = update.nodes.first().map(|(id, _)| *id).expect("overlay");
+    assert_eq!(update.nodes.len(), 2, "the overlay's node and the window");
+    assert_eq!(semantic_labels(&root), ["overlay"]);
+    assert_eq!(window.children(), [overlay]);
+}
