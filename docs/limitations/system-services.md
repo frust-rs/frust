@@ -305,12 +305,12 @@ shows the guard works, not that it was needed. Notification display was not obse
 
 **Observed**: a click action from a screen reader (an activate on TalkBack or VoiceOver) is offered to the publishing widget first as a routed `Semantics(Click)`; it is positional, a pointer tap at the centre of the node's bounds, only when no widget answers it (or the node does not advertise it, is disabled, or sits outside the open modal). A tappable child that does not cover the node's centre, or a node whose centre is covered by another view, then receives no tap. Focus is synthesized the same way.
 
-**Applies to**: `tappable`/`button` wrappers on `semantics(child)` without `on_click`; `draggable`; the selection toolbar's items; catalog widgets that push several Click nodes sharing the widget's bounds (a design-pass script flagged about 60 such sites, mostly in beUI, as leads, not verified bugs); nodes inside a non-modal floated pod.
+**Applies to**: `tappable`/`button` wrappers on `semantics(child)` without `on_click`; `draggable`; catalog widgets that push several Click nodes sharing the widget's bounds (a design-pass script flagged about 60 such sites, mostly in beUI, as leads, not verified bugs); nodes inside a non-modal floated pod whose widget has no routed handler (the beUI select, tooltip and popover, the shadcn tooltip and hover card).
 
 **Workaround**: `semantics(child).on_click(..)`, or answer `Click` in the widget at its slot; otherwise make the tappable child cover the node's centre.
 
-**Why accepted**: a click that nothing answers still goes through the same hit-testing path as a finger, so a tappable widget works with no action handling of its own; each remaining widget is moved to the routed path as it is found. The baseline `Button`, `checkbox`, `radio`, `icon_button`, `rich_text` links and a click-accepting `drag_target` already answer it; the selection toolbar's items still take the tap, because the root does not route a plain Semantics event into a non-modal float.
+**Why accepted**: a click that nothing answers still goes through the same hit-testing path as a finger, so a tappable widget works with no action handling of its own; each remaining widget is moved to the routed path as it is found. The baseline `Button`, `checkbox`, `radio`, `icon_button`, `rich_text` links and a click-accepting `drag_target` already answer it; the selection toolbar's items now answer it too, since a shown float is sent a plain routed action.
 
-**Trigger for removal**: every in-tree Click node answers the routed Click or has bounds of its own.
+**Trigger for removal**: every in-tree Click node, including those in floats, answers the routed Click or has bounds of its own.
 
 **Evidence**: `crates/frust-core/src/app/semantics.rs` (click delivery) and `crates/frust-widgets/src/semantics.rs` (`on_click`, `tappable`); the "A11y activation" rows of the gate table in `examples/playground/README.md` (TalkBack on an Android device, VoiceOver on an iPhone and on macOS: "Arrow up" answers the activation, "Plain tile" falls back to a tap).

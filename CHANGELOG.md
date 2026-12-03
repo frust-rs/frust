@@ -266,6 +266,18 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Fixed
 
+- An accessibility action aimed at a control inside a shown float, a non-modal one included, now
+  reaches that control: it answers a routed Click itself, and `SetValue`, custom, scroll and
+  increment actions arrive too. The selection toolbar's Cut, Copy and Select all run without a
+  synthesized tap. With a modal open a target outside it is still refused.
+- The beUI swap, wallet card, not found, knockout bracket, prediction market, project folder and
+  infinite masonry blocks and the chip publish each accessibility node at its own rect, not the
+  block's frame; a remove-only chip's text is in the node's value. Behaviour change: the knockout
+  bracket no longer publishes a match card or round title whose rect is fully clipped away (a round
+  paged out of the window). The masonry still publishes every card; one scrolled out of view gets a
+  zero-area rect at the viewport edge.
+- On Android, a selected radio (`RadioButton` or `MenuItemRadio`) is reported as checked.
+- A baseline `radio` with no `on_select` no longer advertises Click.
 - On Android, the soft keyboard no longer appears at launch or when the app returns to the
   foreground while no text field is focused.
 - On desktop, a Copy, Cut or Paste performed through an accessibility action reaches the system
