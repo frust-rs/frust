@@ -151,6 +151,9 @@ pub struct SemanticsCtx {
     focus: Option<NodeId>,
     /// Whether the pod being visited holds live focus (see [`SemanticsCtx::has_focus`]).
     has_focus: bool,
+    /// Inside a [`floats_only`](Self::floats_only) scope that is dropping nodes: the
+    /// index in `frames` of the frame open when the scope was entered.
+    floats_anchor: Option<usize>,
 }
 
 impl SemanticsCtx {
@@ -168,6 +171,7 @@ impl SemanticsCtx {
             frames: vec![Vec::new()],
             focus: None,
             has_focus: false,
+            floats_anchor: None,
         }
     }
 
@@ -278,6 +282,9 @@ impl SemanticsCtx {
     }
 
     fn attach(&mut self, id: NodeId, node: Node) {
+        if self.floats_anchor.is_some() {
+            return;
+        }
         self.frames
             .last_mut()
             .expect("a child frame is always open during a pass")
@@ -292,9 +299,45 @@ impl SemanticsCtx {
         self.has_focus
     }
 
-    /// Record `id` as the focused node; the last call in a pass wins.
+    /// Record `id` as the focused node; the last call in a pass wins. Ignored for a
+    /// node a [`floats_only`](Self::floats_only) scope drops.
     pub fn set_focused(&mut self, id: NodeId) {
-        self.focus = Some(id);
+        if self.floats_anchor.is_none() {
+            self.focus = Some(id);
+        }
+    }
+
+    /// Walk `f` publishing only floats: every node it would add is dropped, while
+    /// ids are allocated exactly as in a normal walk, so no pod's ids change. A pod
+    /// published with [`ChildPod::semantics_child_at`](crate::widget::ChildPod::semantics_child_at)
+    /// inside the scope is published in full, its top-level nodes attached to the
+    /// node open when the scope was entered. A nested scope adds nothing; one
+    /// opened inside such a published pod drops again.
+    ///
+    /// A navigator walks a page that is painted but routed no input this way, so
+    /// the floats that page keeps shown are read and nothing else of it is.
+    pub fn floats_only(&mut self, f: impl FnOnce(&mut Self)) {
+        if self.floats_anchor.is_some() {
+            f(self);
+            return;
+        }
+        self.floats_anchor = Some(self.frames.len() - 1);
+        f(self);
+        self.floats_anchor = None;
+    }
+
+    /// Run `f` publishing its nodes even inside a [`floats_only`](Self::floats_only)
+    /// scope, attaching its top-level nodes to the scope's anchor node.
+    pub(crate) fn publish_float(&mut self, f: impl FnOnce(&mut Self)) {
+        let Some(anchor) = self.floats_anchor.take() else {
+            f(self);
+            return;
+        };
+        self.frames.push(Vec::new());
+        f(self);
+        let ids = self.frames.pop().expect("float frame was just pushed");
+        self.frames[anchor].extend(ids);
+        self.floats_anchor = Some(anchor);
     }
 
     /// Run `f` translated by `child_offset` into a `child_size` child, restoring
@@ -325,12 +368,27 @@ impl SemanticsCtx {
         holds_focus: bool,
         f: impl FnOnce(&mut Self),
     ) {
+        let origin = self.origin + child_offset;
+        self.descend_into_pod_at(base, origin, child_size, holds_focus, f);
+    }
+
+    /// Like `descend_into_pod`, but the pod's origin is the absolute window-space
+    /// `origin` rather than the current origin plus an offset. Base, slot, focus
+    /// and geometry are all restored after.
+    pub(crate) fn descend_into_pod_at(
+        &mut self,
+        base: NonZeroU64,
+        origin: Point,
+        child_size: Size,
+        holds_focus: bool,
+        f: impl FnOnce(&mut Self),
+    ) {
         let saved_origin = self.origin;
         let saved_size = self.size;
         let saved_has_focus = self.has_focus;
         let saved_base = self.current_base;
         let saved_slot = self.current_slot;
-        self.origin = saved_origin + child_offset;
+        self.origin = origin;
         self.size = child_size;
         self.current_base = Some(base);
         self.current_slot = 0;

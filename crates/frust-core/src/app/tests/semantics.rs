@@ -955,6 +955,9 @@ fn stepper_beside_a_surface(shared: &SharedRouted, modal: bool) -> RoutedView {
             bc.constrain(Size::new(50.0, 50.0))
         }
         fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+        fn semantics(&self, ctx: &mut SemanticsCtx) {
+            ctx.push_node(Role::Group, |n| n.set_label("surface"));
+        }
     }
 
     struct SurfaceOwner {
@@ -984,6 +987,11 @@ fn stepper_beside_a_surface(shared: &SharedRouted, modal: bool) -> RoutedView {
                 insets: ctx.window_insets(),
             });
         }
+        fn semantics(&self, ctx: &mut SemanticsCtx) {
+            self.pod
+                .borrow()
+                .semantics_child_at(ctx, Point::new(120.0, 120.0));
+        }
     }
 
     let shared = Rc::clone(shared);
@@ -1004,6 +1012,12 @@ fn routed_action_is_refused_under_a_modal_overlay() {
         let shared = SharedRouted::default();
         let mut root = routed_root(stepper_beside_a_surface(&shared, modal));
         let target = node_labelled(&root.semantics(), "a value");
+        let surface = node_labelled(&root.semantics(), "surface");
+        let reach = root.modal_reach(surface);
+        assert!(
+            matches!(reach, crate::app::semantics::ModalReach::Inside(_)) == modal,
+            "modal: {modal}"
+        );
         let outcome = root.perform_accessibility_action(&mut (), target, Action::Increment);
         let routed = shared.borrow();
         if modal {
@@ -1415,4 +1429,204 @@ fn a_click_inside_the_topmost_modal_falls_back_to_a_tap_when_unanswered() {
         log_of(&log),
         vec!["inner semantics Some(0)", "inner Down", "inner Up"]
     );
+}
+
+/// A leaf that publishes one labelled node.
+struct Labelled(&'static str);
+
+impl crate::widget::Widget for Labelled {
+    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.constrain(Size::new(30.0, 30.0))
+    }
+    fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        let label = self.0;
+        ctx.push_node(Role::Group, |n| n.set_label(label));
+    }
+}
+
+fn bounds_of(update: &SemanticsUpdate, id: NodeId) -> accesskit::Rect {
+    update
+        .nodes
+        .iter()
+        .find(|(n, _)| *n == id)
+        .and_then(|(_, node)| node.bounds())
+        .expect("the node has bounds")
+}
+
+/// Publish `float` and `sibling` from an owner at (10, 10); `float` goes through
+/// `semantics_child_at` (300, 400) when `at` is set, else `semantics_child`.
+fn publish_float(
+    float: &crate::widget::ChildPod,
+    sibling: &crate::widget::ChildPod,
+    at: bool,
+    seed: u64,
+) -> SemanticsUpdate {
+    let mut ctx = SemanticsCtx::new(Size::new(500.0, 500.0), seed);
+    let mut owner = None;
+    ctx.descend(kurbo::Vec2::new(10.0, 10.0), Size::new(40.0, 20.0), |ctx| {
+        owner = Some(ctx.push_container(
+            Role::Group,
+            |n| n.set_label("owner"),
+            |ctx| {
+                if at {
+                    float.semantics_child_at(ctx, Point::new(300.0, 400.0));
+                } else {
+                    float.semantics_child(ctx);
+                }
+                sibling.semantics_child(ctx);
+            },
+        ));
+    });
+    ctx.finish(owner.expect("owner published"))
+}
+
+fn labelled_pod(label: &'static str, origin: Point) -> crate::widget::ChildPod {
+    let mut pod = crate::widget::ChildPod::new(Box::new(Labelled(label)));
+    pod.set_origin(origin);
+    pod
+}
+
+#[test]
+fn a_pod_published_at_a_window_origin_keeps_its_parent_chain_and_restores_the_origin() {
+    let float = labelled_pod("float", Point::new(1.0, 2.0));
+    let sibling = labelled_pod("sibling", Point::new(5.0, 5.0));
+    let update = publish_float(&float, &sibling, true, 2);
+    let float_id = node_labelled(&update, "float");
+    let sibling_id = node_labelled(&update, "sibling");
+    let owner_id = node_labelled(&update, "owner");
+    assert_eq!(bounds_of(&update, float_id).x0, 300.0);
+    assert_eq!(bounds_of(&update, float_id).y0, 400.0);
+    assert_eq!(
+        (
+            bounds_of(&update, sibling_id).x0,
+            bounds_of(&update, sibling_id).y0
+        ),
+        (15.0, 15.0),
+        "the sibling is where the owner's origin puts it"
+    );
+    let owner = update
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == owner_id)
+        .map(|(_, n)| n)
+        .expect("owner");
+    assert_eq!(owner.children(), [float_id, sibling_id]);
+}
+
+#[test]
+fn semantics_child_at_allocates_the_same_ids_as_semantics_child() {
+    let ids = |at: bool| {
+        let float = labelled_pod("float", Point::new(1.0, 2.0));
+        let sibling = labelled_pod("sibling", Point::new(5.0, 5.0));
+        let update = publish_float(&float, &sibling, at, 2);
+        (
+            node_labelled(&update, "float"),
+            node_labelled(&update, "sibling"),
+        )
+    };
+    assert_eq!(ids(true), ids(false));
+
+    // One pod published through either method, then again: same ids each time.
+    let float = labelled_pod("float", Point::new(1.0, 2.0));
+    let sibling = labelled_pod("sibling", Point::new(5.0, 5.0));
+    let first = publish_float(&float, &sibling, true, 2);
+    let second = publish_float(&float, &sibling, false, 50);
+    let third = publish_float(&float, &sibling, true, 90);
+    let float_id = node_labelled(&first, "float");
+    assert_eq!(node_labelled(&second, "float"), float_id);
+    assert_eq!(node_labelled(&third, "float"), float_id);
+}
+
+// `SemanticsCtx::floats_only`: only pods published with `semantics_child_at` are kept.
+
+/// A float holding one focusable leaf labelled "in-float", focused when `focused`.
+fn float_pod(focused: bool) -> crate::widget::ChildPod {
+    let mut leaf = crate::widget::ChildPod::new(Box::new(FocusLeaf { label: "in-float" }));
+    leaf.set_focused(focused);
+    let mut float = crate::widget::ChildPod::new(Box::new(FocusStack {
+        children: vec![leaf],
+    }));
+    float.set_focused(focused);
+    float
+}
+
+/// An "anchor" node over an "owner" holding `sibling`, then `float` at (300, 400);
+/// the owner is walked inside two nested floats-only scopes when `floats`.
+fn walk_floats(
+    float: &crate::widget::ChildPod,
+    sibling: &crate::widget::ChildPod,
+    floats: bool,
+    seed: u64,
+) -> SemanticsUpdate {
+    let mut ctx = SemanticsCtx::new(Size::new(500.0, 500.0), seed);
+    let owner = |ctx: &mut SemanticsCtx| {
+        ctx.push_container(
+            Role::Group,
+            |n| n.set_label("owner"),
+            |ctx| {
+                sibling.semantics_child(ctx);
+                float.semantics_child_at(ctx, Point::new(300.0, 400.0));
+            },
+        );
+    };
+    let anchor = ctx.push_container(
+        Role::Group,
+        |n| n.set_label("anchor"),
+        |ctx| {
+            if floats {
+                ctx.floats_only(|ctx| ctx.floats_only(owner));
+            } else {
+                owner(ctx);
+            }
+        },
+    );
+    ctx.finish(anchor)
+}
+
+fn labels(update: &SemanticsUpdate) -> Vec<&str> {
+    update.nodes.iter().filter_map(|(_, n)| n.label()).collect()
+}
+
+#[test]
+fn a_floats_only_scope_keeps_the_floated_pod_and_every_id() {
+    let float = float_pod(false);
+    let sibling = labelled_pod("sibling", Point::new(5.0, 5.0));
+    let normal = walk_floats(&float, &sibling, false, 2);
+    let id = |update: &SemanticsUpdate, label| node_labelled(update, label);
+
+    let floats = walk_floats(&float, &sibling, true, 90);
+    assert_eq!(labels(&floats), ["in-float", "anchor"]);
+    let leaf = id(&floats, "in-float");
+    assert_eq!(leaf, id(&normal, "in-float"), "the float keeps its ids");
+    assert_eq!(bounds_of(&floats, leaf).x0, 300.0);
+    let anchor = floats.nodes.last().map(|(_, n)| n).expect("anchor");
+    assert_eq!(anchor.children(), [leaf], "attached where the scope began");
+
+    let again = walk_floats(&float, &sibling, false, 90);
+    assert_eq!(
+        again, normal,
+        "a later normal walk gives every node its old id"
+    );
+
+    // Pods first visited inside the scope take the bases a normal walk gives them.
+    let (fresh, fresh_sibling) = (float_pod(false), labelled_pod("sibling", Point::ZERO));
+    let first = walk_floats(&fresh, &fresh_sibling, true, 2);
+    assert_eq!(id(&first, "in-float"), id(&normal, "in-float"));
+    let then = walk_floats(&fresh, &fresh_sibling, false, 90);
+    for label in ["owner", "sibling", "in-float", "anchor"] {
+        assert_eq!(id(&then, label), id(&normal, label), "{label}");
+    }
+}
+
+#[test]
+fn a_floats_only_scope_takes_focus_from_the_floated_pod_alone() {
+    let mut sibling = crate::widget::ChildPod::new(Box::new(FocusLeaf { label: "sibling" }));
+    sibling.set_focused(true);
+    assert!(sibling.holds_live_focus());
+    let update = walk_floats(&float_pod(false), &sibling, true, 2);
+    assert_eq!(update.focus, None, "a dropped node claims no focus");
+
+    let update = walk_floats(&float_pod(true), &sibling, true, 2);
+    assert_eq!(update.focus, Some(node_labelled(&update, "in-float")));
 }

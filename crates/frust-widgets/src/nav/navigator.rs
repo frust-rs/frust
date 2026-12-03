@@ -88,9 +88,11 @@
 //! The accessibility tree follows **input routing**, not painting:
 //! [`NavigatorWidget::semantics`](Widget::semantics) forwards exactly the pages
 //! [`NavigatorWidget::input_routed_pages`] says an event could reach — today the
-//! top page alone — and omits every other page outright: a deliberate, documented
-//! exception to the forward-to-every-child container rule in
-//! `docs/CODE_STANDARDS.md`, whose derivation the `semantics` doc comment carries.
+//! top page alone — and omits every other page's main-tree nodes outright: a
+//! deliberate, documented exception to the forward-to-every-child container rule
+//! in `docs/CODE_STANDARDS.md`, whose derivation the `semantics` doc comment
+//! carries. A covered page that is still painted contributes only the floats it
+//! keeps shown, which do take input (`keep_when_covered`).
 //!
 //! # Observation seams (reactive-free, by construction)
 //!
@@ -1187,9 +1189,38 @@ impl<State: 'static> NavigatorWidget<State> {
     /// This is deliberately **narrower** than the painted range
     /// [`base_visible_index`](Self::base_visible_index) yields: a page under a
     /// transparent overlay is [`PageVisibility::Visible`] — painted, but routed
-    /// no input — and is therefore *not* in this set.
+    /// no input — and is therefore *not* in this set. Such a page's main tree
+    /// stays out of both reaches; only the floats it keeps shown, which do take
+    /// input, are published ([`painted_unrouted_pods`](Self::painted_unrouted_pods)).
     fn input_routed_pages(&self) -> std::ops::Range<usize> {
         self.pages.len().saturating_sub(1)..self.pages.len()
+    }
+
+    /// The pages `paint` draws other than the input-routed ones, bottom to top:
+    /// at rest the visible range below the top; mid-transition the held
+    /// backdrop, then the leaving page (stashed or still in the stack).
+    fn painted_unrouted_pods(&self) -> Vec<&ChildPod> {
+        let routed = self.input_routed_pages();
+        let in_stack = |index: usize| (!routed.contains(&index)).then(|| &self.pages[index].pod);
+        let Some(transition) = &self.transition else {
+            return (self.base_visible_index()..routed.start)
+                .map(|index| &self.pages[index].pod)
+                .collect();
+        };
+        let mut pods = Vec::new();
+        if let Some(flight) = &self.held_flight {
+            for slot in &flight.backdrop {
+                pods.extend(match *slot {
+                    BackdropPage::Held(index) => Some(&flight.held[index].pod),
+                    BackdropPage::Stack(index) => in_stack(index),
+                });
+            }
+        }
+        match &transition.stashed {
+            Some(stashed) => pods.push(&stashed.pod),
+            None => pods.extend(self.stack_leaving_index().and_then(in_stack)),
+        }
+        pods
     }
 
     /// Route an event to the top page via the shared single-child router.
@@ -2804,8 +2835,9 @@ impl<State: 'static> Widget for NavigatorWidget<State> {
     /// contributes **no node of its own** and forwards
     /// [`ChildPod::semantics_child`] for exactly the pages
     /// [`input_routed_pages`](Self::input_routed_pages) says an input event
-    /// could reach — today `{ pages.last() }`. Every other page is **omitted**:
-    /// no node, no recursion. Offering a screen-reader user a control they
+    /// could reach — today `{ pages.last() }`. Every other page's main tree is
+    /// **omitted**: no node (a painted page contributes only the floats it
+    /// keeps shown, below). Offering a screen-reader user a control they
     /// physically cannot activate is worse than not offering it, so the two
     /// reaches are derived from one function rather than kept in sync by hand.
     ///
@@ -2842,6 +2874,16 @@ impl<State: 'static> Widget for NavigatorWidget<State> {
     /// mid-transition ([`event_at`](Self::event_at)), so a screen reader
     /// activating a node during those ≤340ms hits exactly the same suppression
     /// a finger would.
+    ///
+    /// # Floats a covered page keeps
+    ///
+    /// A float kept above a transparent route takes input there, so it is
+    /// read too: every page `paint` draws below the routed one is walked first,
+    /// bottom to top, in [`SemanticsCtx::floats_only`], which publishes the
+    /// floats that page keeps shown and drops all of its main-tree nodes.
+    /// Mid-transition those pages are the ones the transition paints, the
+    /// leaving page included; a float shown there is published, a withheld one
+    /// is not.
     fn semantics(&self, ctx: &mut SemanticsCtx) {
         // The routed set is always the top of the settled stack — i.e. exactly
         // the pages `visibility_of` calls `Current`. Pinned here so a future
@@ -2852,6 +2894,10 @@ impl<State: 'static> Widget for NavigatorWidget<State> {
                 .all(|i| self.visibility_of(i) == PageVisibility::Current),
             "R23: the input-routed page set must be exactly the Current page(s)"
         );
+        let covered = self.painted_unrouted_pods();
+        if !covered.is_empty() {
+            ctx.floats_only(|ctx| covered.iter().for_each(|pod| pod.semantics_child(ctx)));
+        }
         for i in self.input_routed_pages() {
             self.pages[i].pod.semantics_child(ctx);
         }

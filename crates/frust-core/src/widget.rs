@@ -1023,8 +1023,13 @@ impl<'a> PaintCtx<'a> {
     /// Float `entry`'s pod above the app this frame and register it for input
     /// routing. The root paints it after the main tree, so the owner must not;
     /// the registry clears each pass, so the owner re-registers every paint.
+    /// Marks the pod [floated](ChildPod::is_floated), unless the call comes from inside a
+    /// floated pod's paint, where the registration is dropped.
     pub fn register_overlay(&mut self, entry: crate::overlay::OverlayEntry) {
         self.note_publication();
+        if !crate::overlay::NestedOverlayPaint::active() {
+            crate::overlay::mark_floated(&entry.pod, true);
+        }
         crate::overlay::register(entry);
     }
 
@@ -1610,6 +1615,8 @@ pub struct ChildPod {
     last_sliver_constraints: Option<SliverConstraints>,
     /// The geometry the last sliver layout reported.
     sliver_geometry: Option<SliverGeometry>,
+    /// Whether the root's latest paint floated this pod ([`ChildPod::is_floated`]).
+    floated: Cell<bool>,
 }
 
 /// A root→pod focus grant ([`RenderRoot`](crate::app::RenderRoot)'s Tab traversal), open for one
@@ -1724,7 +1731,22 @@ impl ChildPod {
             painted_animating: false,
             last_sliver_constraints: None,
             sliver_geometry: None,
+            floated: Cell::new(false),
         }
+    }
+
+    /// Whether this pod is a floated overlay surface its root's most recent paint
+    /// registered ([`PaintCtx::register_overlay`]). A registration sets it at once,
+    /// so the paint in progress reads it from there on; the end of the root's main
+    /// walk clears it for a pod that paint did not register (its owner was not
+    /// painted). `false` for a pod never registered.
+    pub fn is_floated(&self) -> bool {
+        self.floated.get()
+    }
+
+    /// Set the [`ChildPod::is_floated`] mark.
+    pub(crate) fn set_floated(&self, floated: bool) {
+        self.floated.set(floated);
     }
 
     /// The wrapped widget's concrete type name, asked of the live widget
@@ -2110,8 +2132,40 @@ impl ChildPod {
     /// Collect the child's semantics at its absolute origin (a transformed pod
     /// reports its bounding box).
     pub fn semantics_child(&self, ctx: &mut SemanticsCtx) {
+        let (offset, size) = self.semantics_frame();
         let base = self.semantics_base(ctx);
-        let (offset, size) = match self.transform {
+        let holds_focus = self.holds_live_focus();
+        ctx.descend_into_pod(base, offset, size, holds_focus, |ctx| {
+            self.widget.semantics(ctx);
+        });
+    }
+
+    /// Collect the child's semantics with its origin at `window_origin` (window
+    /// space) instead of the walk's current origin plus the pod's own origin.
+    ///
+    /// Use this for content painted somewhere other than under its owner, such as
+    /// a float: the pod is not moved, only its published bounds are. The nodes
+    /// still attach under the node the walk is currently inside, and their bounds
+    /// may lie outside that parent's. Ids are allocated and cached exactly as in
+    /// [`ChildPod::semantics_child`], so the same pod yields the same ids through
+    /// either method. A transformed pod reports its bounding box size, placed at
+    /// `window_origin`. Inside [`SemanticsCtx::floats_only`] the pod is still
+    /// published, attached to the node open where that scope began.
+    pub fn semantics_child_at(&self, ctx: &mut SemanticsCtx, window_origin: Point) {
+        let (_, size) = self.semantics_frame();
+        let base = self.semantics_base(ctx);
+        let holds_focus = self.holds_live_focus();
+        ctx.publish_float(|ctx| {
+            ctx.descend_into_pod_at(base, window_origin, size, holds_focus, |ctx| {
+                self.widget.semantics(ctx);
+            });
+        });
+    }
+
+    /// The offset from the walk's origin and the size this pod publishes (a
+    /// transformed pod reports its bounding box).
+    fn semantics_frame(&self) -> (kurbo::Vec2, Size) {
+        match self.transform {
             None => (self.origin.to_vec2(), self.size),
             Some(transform) => {
                 let bounds = self
@@ -2124,11 +2178,7 @@ impl ChildPod {
                     (self.origin.to_vec2(), Size::ZERO)
                 }
             }
-        };
-        let holds_focus = self.holds_live_focus();
-        ctx.descend_into_pod(base, offset, size, holds_focus, |ctx| {
-            self.widget.semantics(ctx);
-        });
+        }
     }
 
     /// This pod's stable semantics base id, assigned on first visit.

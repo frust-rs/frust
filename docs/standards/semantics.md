@@ -18,13 +18,15 @@ Conventions for `Widget::semantics` (see `docs/CORE_ARCHITECTURE.md`'s `semantic
   accessibility tree with no compile-time or test signal, so every new container widget needs a
   `semantics` impl even a transparent one that just forwards (`self.child.semantics_child(ctx)`).
 - **The one carve-out: a container that gates input may forward only the children input can reach.**
-  The navigator (rule R23) contributes no node of its own and forwards *exactly* the pages
-  `NavigatorWidget::event` would route to — one shared `input_routed_pages()`, so the two reaches
-  cannot drift — omitting covered pages and the page under a modal entirely rather than flagging
-  them `hidden` (which needs a synthetic wrapper node and publishes the stale bounds of a page
-  `layout` skipped). The justification is **input parity**, not "it isn't painted": offering a
-  screen reader a control the user cannot activate is worse than omitting it. A container that
-  does *not* gate input has no such exception — forward every child.
+  The navigator (rule R23) contributes no node of its own and forwards the main-tree nodes of
+  *exactly* the pages `NavigatorWidget::event` would route to (`input_routed_pages()`), omitting
+  covered pages and the page under a modal rather than flagging them `hidden` (which needs a
+  synthetic wrapper node and publishes the stale bounds of a page `layout` skipped). A covered
+  page that is still painted contributes only the floats it keeps shown, which do take input,
+  through `SemanticsCtx::floats_only`; nothing else of it is published. The justification is
+  **input parity**, not "it isn't painted": offering a screen reader a control the user cannot
+  activate is worse than omitting it. A container that does *not* gate input has no such
+  exception — forward every child.
 - **Keep it minimal: role, label, value, state and bounds, plus only the actions the widget
   answers.** Focus arrives as pointer input; `Click` is offered as `Semantics(Click)` first and
   falls back to a tap at the node's centre when unanswered. A widget MAY answer it at its slot; it

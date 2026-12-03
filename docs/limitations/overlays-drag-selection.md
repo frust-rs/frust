@@ -71,29 +71,19 @@ seam declines six things, each named in its own source:
    unconditionally. A floated beUI panel pays named costs: no row hover highlight inside it; while it
    is open, main-tree shortcuts are masked and Tab only closes the panel (its consuming outside-tap
    registration scopes keys to it); and the host publishes the panel's accessibility nodes itself,
-   at the painted rect, since the portal walks none (item 4).
-4. **A pod is invisible to inspection and to assistive technology.** It is not reached by
+   at the painted rect, since that host does not use the slot's `semantics` (item 4).
+4. **A pod is published only by an owner that asks.** It is not reached by
    `Widget::visit_children` unless its owner chooses to visit it, so `RenderRoot::inspect` — the
-   devtools widget tree — sees the owner and not the floated surface; and the portal publishes no
-   semantics for it, because a pod's nodes would attach under the owner's node at the owner's
-   position rather than at the floated rect. An assistive-technology user reaches a floated surface
-   through the owner's own node (the text field's half is its own custom actions, answered in-tree). **For `frust_material::tooltip`/`rich_tooltip` this is a
-   regression, not only a scope note.** Before either panel rode the portal, both mounted through
-   the in-tree `crate::overlay::anchored` host and were reached by the ordinary widget-tree
-   semantics walk, so a screen reader learned the plain panel's label and the rich panel's action
-   buttons (its title and supporting text were never wired to semantics, ported or not — only the
-   action row was). Floated through the portal instead, neither owner (`TooltipWidget`,
-   `RichTooltipWidget`) declares its panel a semantics child, so a screen reader reaches none of
-   that today; the regression holds for both panels regardless of input class — the plain panel
-   registers `OverlayInput::Transparent` (skipped by hit-testing outright, the same class
-   `frust_beui::tooltip` rides), while the rich panel registers `OverlayInput::Interactive` with a
-   non-consuming outside-tap so its action row keeps routing and a tap elsewhere still dismisses it
-   — neither classification changes whether the portal walks a pod's semantics, which it does not,
-   for any registered pod, in v1. The panels' own `semantics` methods are otherwise untouched by
-   the port and still push those same nodes — dead code today that resumes for free the moment this
-   restriction lifts, the same shape `frust_beui::tooltip` deliberately restores after an interim
-   revision of its own port had dropped the push entirely; `frust_material`'s was simply carried
-   over unchanged and was never touched by the migration.
+   devtools widget tree — sees the owner and not the floated surface. The root walks no pod for
+   semantics: an owner that calls `OverlaySlot::semantics` from its `Widget::semantics` (every
+   `overlay_portal` does) publishes the pod's nodes at the painted rect, only while the slot is
+   shown, and a hand-written owner that does not call it publishes nothing for its pod. A show,
+   hide or move reaches the tree one frame later. **`frust_material::tooltip`/`rich_tooltip` publish
+   nothing:** their panel owners (`TooltipWidget`, `RichTooltipWidget`) do not call the slot's
+   `semantics`, so a screen reader reaches neither panel's label nor the rich panel's action
+   buttons, whatever the input class (the plain panel is `Transparent`, the rich one
+   `Interactive`); the panels' own `semantics` methods still push those nodes and take effect once
+   an owner calls the slot.
 5. **Every overlay pointer event walks the whole tree.** A hit on a registered rect dispatches
    `InputEvent::Overlay` as a broadcast, and a broadcast is forwarded to every child
    unconditionally — no hit test, no capture fast path, no focus gate — so one press inside a
@@ -112,6 +102,17 @@ pass on a hit-tested event only, and an overlay event is a broadcast); and **a f
 only by a route pushed above its own page chain** — a float whose owner is not under the navigator
 that pushed the modal (a sibling navigator) is not hidden, and stays painted and tappable
 (`a_float_beside_the_navigator_that_pushed_stays_known_limit`).
+
+Consequences for the published nodes: a non-modal float's node is sent only Click, through the
+tap fallback, so its other accessibility actions are not delivered (the topmost modal pod receives
+routed actions). The baseline `Button` answers an accessibility Click aimed at its own node
+itself, so a float over it cannot take the activation; a covered widget that does not answer a
+routed Click has the synthesized tap at its centre taken by the float. An in-tree control that
+comes later in the tree than the float's owner stays in the accessibility tree under a non-modal
+float. Observed at a point both cover: macOS (system hit test and VoiceOver) and Android
+(TalkBack, by an injected hover) report the covered in-tree control and iOS (VoiceOver touch
+exploration) reports the float's control; in gaps of the float that the control's frame covers,
+every platform reports the in-tree control.
 
 **Applies to**: every caller of `frust::overlay_portal` or `frust::authoring::OverlaySlot` — today
 the baseline `TextInput`'s selection toolbar, the `frust_widgets::drag::draggable()` ghost,
@@ -148,7 +149,8 @@ that reaches an owner without a full walk.
 
 **Observed**: `frust_widgets::drag::draggable()` floats its ghost through the overlay portal
 (`OverlayAnchor::Window`, band `Tooltip`, input `Transparent`), which is v1's floated-pod scope
-exactly: no semantics are published for a registered pod and it is not reached by
+exactly: no semantics are published for its pod (its owner does not call
+`OverlaySlot::semantics`) and it is not reached by
 `RenderRoot::inspect()`/`WidgetTree::inspect()` unless its owner visits it (see
 `overlay-portal-v1-scope`'s item 4 above). The drag's actual semantics live on the in-tree
 `Draggable`/`DragTarget` nodes instead — a `Role::Button` source labelled `"Draggable"` idle,

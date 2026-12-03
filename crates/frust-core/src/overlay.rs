@@ -9,6 +9,8 @@
 //! first; a hit is an [`InputEvent::Overlay`](crate::event::InputEvent::Overlay)
 //! broadcast that only the owner holding the key acts on.
 //!
+//! A registration marks its pod [floated](ChildPod::is_floated) until its root's paint omits it.
+//!
 //! A key the focus path declines goes to the focus session's forward pod, then (an Escape) to
 //! the topmost [`OverlayKeys::Modal`] pod, both as `OverlayEventKind::Key`, then to the shortcut
 //! table, masked to that modal pod's own declarations while one is registered.
@@ -187,6 +189,36 @@ pub(crate) fn register(entry: OverlayEntry) {
         entries.push(entry);
         t.overlay_registry.set(entries);
     });
+}
+
+/// Held while the root paints the floated pods; a registration made under it is dropped
+/// (no nesting), so [`PaintCtx::register_overlay`](crate::PaintCtx::register_overlay) leaves
+/// that pod unmarked.
+pub(crate) struct NestedOverlayPaint(());
+
+impl NestedOverlayPaint {
+    pub(crate) fn enter() -> Self {
+        thread_state::with(|t| t.overlay_nested.set(true));
+        NestedOverlayPaint(())
+    }
+
+    /// Whether this thread's root is painting its floated pods right now.
+    pub(crate) fn active() -> bool {
+        thread_state::with(|t| t.overlay_nested.get())
+    }
+}
+
+impl Drop for NestedOverlayPaint {
+    fn drop(&mut self) {
+        let _ = thread_state::try_with(|t| t.overlay_nested.set(false));
+    }
+}
+
+/// Set `pod`'s [`ChildPod::is_floated`] mark; a pod mutably borrowed right now keeps its mark.
+pub(crate) fn mark_floated(pod: &OverlayPod, floated: bool) {
+    if let Ok(pod) = pod.try_borrow() {
+        pod.set_floated(floated);
+    }
 }
 
 /// Stable sort by band: later registrations paint above earlier; reverse to hit-test.

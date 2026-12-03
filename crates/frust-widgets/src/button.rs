@@ -16,6 +16,12 @@
 //! (pointer-sourced, so `KeyboardOnly` paints no ring), so the next Tab continues from here; a
 //! touch tap never claims it.
 //!
+//! # Accessibility
+//!
+//! The button publishes one `Role::Button` node. An accessibility `Click` aimed at that node is
+//! answered by the button itself, as the keyboard activation is (no press visual, no focus
+//! change), not by a synthesized tap, so a float drawn over the button cannot take it.
+//!
 //! # Style variants
 //!
 //! [`ButtonStyle`] (`.style(...)`) adds four variants beside the default
@@ -877,6 +883,16 @@ impl Widget for ButtonWidget {
         if self.loading || self.disabled {
             return EventResult::Ignored;
         }
+        // A routed accessibility Click aimed at this button's own node runs the activation
+        // directly, so no tap is synthesized and a float over the button is irrelevant.
+        if let InputEvent::Semantics(routed) = event {
+            if ctx.semantics_slot() == Some(0) && routed.action == Action::Click {
+                (self.on_press)(ctx);
+                ctx.request_redraw();
+                return EventResult::Handled;
+            }
+            return EventResult::Ignored;
+        }
         if activation(ctx, event) {
             (self.on_press)(ctx);
             ctx.request_redraw();
@@ -1088,6 +1104,66 @@ mod tests {
         let result = w.event(&mut ctx, &ev(PointerPhase::Up, 20.0, 20.0));
         assert!(matches!(result, EventResult::Ignored));
         assert_eq!(state.presses, 0, "an unarmed Up must never fire");
+    }
+
+    /// A routed accessibility action aimed at `slot`, dispatched to `w`; returns the result and
+    /// whether the button asked for a redraw.
+    fn routed(
+        w: &mut ButtonWidget,
+        state: &mut Counter,
+        slot: u16,
+        action: Action,
+    ) -> (EventResult, bool) {
+        let event = InputEvent::Semantics(frust_core::SemanticsAction {
+            target: frust_core::accesskit::NodeId(0),
+            action,
+            data: None,
+        });
+        let state_any: &mut dyn Any = state;
+        let mut ctx =
+            EventCtx::new(state_any, Point::ZERO, Size::new(100.0, 40.0)).with_semantics_slot(slot);
+        let result = w.event(&mut ctx, &event);
+        (result, ctx.needs_redraw())
+    }
+
+    #[test]
+    fn a_routed_click_fires_once_without_a_press() {
+        let mut w = widget();
+        let mut state = Counter::default();
+        let (result, redraw) = routed(&mut w, &mut state, 0, Action::Click);
+        assert!(matches!(result, EventResult::Handled));
+        assert!(redraw);
+        assert_eq!(state.presses, 1);
+        assert!(
+            !w.pressed && !w.captured,
+            "no pointer press was synthesized"
+        );
+    }
+
+    #[test]
+    fn a_routed_click_is_not_answered_by_a_disabled_or_loading_button() {
+        for view in [
+            button::<Counter, _>("go", |s: &mut Counter| s.presses += 1).disabled(true),
+            button::<Counter, _>("go", |s: &mut Counter| s.presses += 1).loading(true),
+        ] {
+            let mut counter = 0u64;
+            let mut w = View::<Counter>::build(&view, &mut BuildCtx::new(&mut counter));
+            let mut state = Counter::default();
+            let (result, _) = routed(&mut w, &mut state, 0, Action::Click);
+            assert!(matches!(result, EventResult::Ignored));
+            assert_eq!(state.presses, 0);
+        }
+    }
+
+    #[test]
+    fn a_routed_click_aimed_at_another_node_or_action_does_not_fire() {
+        let mut w = widget();
+        let mut state = Counter::default();
+        let (result, _) = routed(&mut w, &mut state, 1, Action::Click);
+        assert!(matches!(result, EventResult::Ignored));
+        let (result, _) = routed(&mut w, &mut state, 0, Action::Focus);
+        assert!(matches!(result, EventResult::Ignored));
+        assert_eq!(state.presses, 0);
     }
 
     #[test]

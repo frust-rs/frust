@@ -74,6 +74,14 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Added
 
+- Floated surfaces are in the accessibility tree at the place they are drawn:
+  `OverlaySlot::semantics` publishes the floated pod at its painted rect while it is shown
+  (`overlay_portal` does it for its users; a hand-written slot owner calls `slot.semantics(ctx)`
+  from its own `Widget::semantics`), through the new `ChildPod::semantics_child_at`. The selection
+  toolbar's buttons are published after the text field's and the selectable text block's node, so a
+  screen reader reaches them. A float kept with `keep_when_covered(true)` above a transparent route
+  is published while its page is covered, before the covering page's nodes, through the new public
+  `SemanticsCtx::floats_only` and `ChildPod::is_floated`.
 - `PageReach` (`frust::PageReach`): `capture()` in build returns the reach of the page being built
   (`None` at the top level) and `is_reachable()` reads it live at any time. `overlay_portal` gains
   `visible_when(predicate)`, evaluated every paint (call `frust::request_repaint()` when the value
@@ -248,6 +256,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Fixed
 
+- On desktop, a Copy, Cut or Paste performed through an accessibility action reaches the system
+  clipboard at once; before, the write waited for the next pointer or key event.
+- An accessibility Click on a `Button` that a floated surface covers activates that button;
+  before, the float's control under the same point was activated.
 - The beUI adaptive stepper's buttons activate under a screen reader.
 - A text field and selectable text answer their Copy, Cut, Paste and Select all accessibility
   actions; they were offered and then ignored.

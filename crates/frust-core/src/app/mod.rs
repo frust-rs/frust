@@ -157,7 +157,7 @@ pub struct RenderRoot<State: 'static, V: View<State>> {
     /// the window node). A `Cell` because [`RenderRoot::semantics`] takes `&self`.
     semantics_alloc: Cell<u64>,
     root_semantics_id: Cell<Option<NonZeroU64>>,
-    /// Bumped when a rebuild, theme swap, inset change or repaint request may change semantics.
+    /// Bumped by a rebuild, theme swap, inset change, repaint request or dropped floated surface.
     semantics_gen: u64,
     /// Set when the deferred-callback flush owes a frame; the next paint reports `needs_frame`.
     deferred_frame: bool,
