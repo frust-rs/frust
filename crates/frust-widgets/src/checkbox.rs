@@ -202,6 +202,16 @@ impl Widget for CheckboxWidget {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        // A routed accessibility Click aimed at this checkbox's own node requests the toggle
+        // directly, so no tap is synthesized and a float over the checkbox is irrelevant.
+        if let InputEvent::Semantics(routed) = event {
+            if ctx.semantics_slot() == Some(0) && routed.action == Action::Click {
+                (self.on_toggle)(ctx, !self.checked);
+                ctx.request_redraw();
+                return EventResult::Handled;
+            }
+            return EventResult::Ignored;
+        }
         if activation(ctx, event) {
             (self.on_toggle)(ctx, !self.checked);
             ctx.request_redraw();
@@ -425,6 +435,125 @@ mod tests {
         // A follow-up hover Up must not fire.
         dispatch(&mut w, &mut state, &ev(PointerPhase::Up, 5.0, 12.0));
         assert_eq!(state.toggles, 0);
+    }
+
+    /// A routed accessibility action aimed at `slot`, dispatched to `w`; returns the result and
+    /// whether the checkbox asked for a redraw.
+    fn routed(
+        w: &mut CheckboxWidget,
+        state: &mut ToggleState,
+        slot: u16,
+        action: Action,
+    ) -> (EventResult, bool) {
+        let event = InputEvent::Semantics(frust_core::SemanticsAction {
+            target: frust_core::accesskit::NodeId(0),
+            action,
+            data: None,
+        });
+        let state_any: &mut dyn Any = state;
+        let mut ctx =
+            EventCtx::new(state_any, Point::ZERO, Size::new(120.0, 24.0)).with_semantics_slot(slot);
+        let result = w.event(&mut ctx, &event);
+        (result, ctx.needs_redraw())
+    }
+
+    #[test]
+    fn a_routed_click_requests_the_toggle_once_without_a_press() {
+        let mut w = widget(false);
+        let mut state = ToggleState::default();
+        let (result, redraw) = routed(&mut w, &mut state, 0, Action::Click);
+        assert!(matches!(result, EventResult::Handled));
+        assert!(redraw);
+        assert_eq!((state.last, state.toggles), (Some(true), 1));
+        assert!(!w.checked, "the checkbox still never toggles itself");
+        assert!(
+            !w.pressed && !w.captured,
+            "no pointer press was synthesized"
+        );
+
+        let mut w = widget(true);
+        let mut state = ToggleState::default();
+        routed(&mut w, &mut state, 0, Action::Click);
+        assert_eq!((state.last, state.toggles), (Some(false), 1));
+    }
+
+    #[test]
+    fn a_routed_click_aimed_at_another_node_or_action_does_not_toggle() {
+        let mut w = widget(false);
+        let mut state = ToggleState::default();
+        let (result, _) = routed(&mut w, &mut state, 1, Action::Click);
+        assert!(matches!(result, EventResult::Ignored));
+        let (result, _) = routed(&mut w, &mut state, 0, Action::Focus);
+        assert!(matches!(result, EventResult::Ignored));
+        assert_eq!(state.toggles, 0);
+    }
+
+    /// A float covering the checkbox takes a tap at the checkbox's centre, which is what an
+    /// accessibility Click used to become; answered at the checkbox's own node, it no longer is.
+    #[test]
+    fn a_routed_click_toggles_a_checkbox_a_float_covers_and_never_presses_the_float() {
+        use crate::overlay::{OverlayAlign, OverlayPlacement, OverlaySide, overlay_portal};
+        use frust_core::{DiscardScene, FrameTime, RenderRoot};
+
+        #[derive(Default)]
+        struct App {
+            toggles: u32,
+            covers: u32,
+        }
+
+        let mut logic = |_: &mut App| {
+            // A zero-height anchor at the top whose float, flush below it, is a 200x100 button
+            // laid over the checkbox that follows the anchor in the column.
+            let cover = crate::SizedBox(Some(200.0), Some(100.0))
+                .child(crate::button("Cover", |s: &mut App| s.covers += 1));
+            let portal = overlay_portal(crate::SizedBox::<App>(Some(200.0), Some(0.0)))
+                .overlay(Some(cover))
+                .placement(OverlayPlacement {
+                    side: OverlaySide::Bottom,
+                    align: OverlayAlign::Start,
+                    offset: 0.0,
+                    flip: false,
+                    clamp: false,
+                    padding: 0.0,
+                });
+            crate::column()
+                .child(portal)
+                .child(checkbox(false, "agree", |s: &mut App, _| s.toggles += 1))
+        };
+        let mut root: RenderRoot<App, crate::FlexView<App>> = RenderRoot::new();
+        let mut state = App::default();
+        let mut tcx = frust_text::TextContext::new();
+        root.rebuild(&mut logic, &mut state);
+        for _ in 0..2 {
+            root.layout_with_text(Size::new(400.0, 400.0), &mut tcx as &mut dyn Any);
+            root.paint(&mut DiscardScene, FrameTime::ZERO);
+        }
+        let update = root.semantics();
+        let (id, node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::CheckBox)
+            .expect("the checkbox is published");
+        let id = *id;
+        let bounds = node.bounds().expect("the checkbox node has bounds");
+        let center = Point::new((bounds.x0 + bounds.x1) / 2.0, (bounds.y0 + bounds.y1) / 2.0);
+
+        // Fixture: a real tap at the checkbox's centre lands on the float's button.
+        root.event(&mut state, &ev(PointerPhase::Down, center.x, center.y));
+        root.event(&mut state, &ev(PointerPhase::Up, center.x, center.y));
+        assert_eq!(
+            (state.toggles, state.covers),
+            (0, 1),
+            "fixture: the float covers the checkbox's centre"
+        );
+
+        let outcome = root.perform_accessibility_action(&mut state, id, Action::Click);
+        assert!(outcome.handled);
+        assert_eq!(
+            (state.toggles, state.covers),
+            (1, 1),
+            "the checkbox toggled once and the float's button was not pressed"
+        );
     }
 
     /// Records the box fill (rounded rect) and check-stroke colors.

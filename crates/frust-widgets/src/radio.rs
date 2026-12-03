@@ -240,6 +240,18 @@ impl Widget for RadioWidget {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        // A routed accessibility Click aimed at this radio's own node requests the selection
+        // directly, so no tap is synthesized and a float over the radio is irrelevant.
+        if let InputEvent::Semantics(routed) = event {
+            if ctx.semantics_slot() == Some(0) && routed.action == Action::Click {
+                if let Some(on_select) = self.on_select.as_mut() {
+                    (on_select)(ctx);
+                }
+                ctx.request_redraw();
+                return EventResult::Handled;
+            }
+            return EventResult::Ignored;
+        }
         if activation(ctx, event) {
             if let Some(on_select) = self.on_select.as_mut() {
                 (on_select)(ctx);
@@ -431,6 +443,52 @@ mod tests {
         assert!(!w.captured, "Cancel disarms the press");
         // A follow-up hover Up must not fire.
         dispatch(&mut w, &mut state, &ev(PointerPhase::Up, 5.0, 12.0));
+        assert_eq!(state.selects, 0);
+    }
+
+    /// A routed accessibility action aimed at `slot`, dispatched to `w`; returns the result and
+    /// whether the radio asked for a redraw.
+    fn routed(
+        w: &mut RadioWidget,
+        state: &mut SelectState,
+        slot: u16,
+        action: Action,
+    ) -> (EventResult, bool) {
+        let event = InputEvent::Semantics(frust_core::SemanticsAction {
+            target: frust_core::accesskit::NodeId(0),
+            action,
+            data: None,
+        });
+        let state_any: &mut dyn Any = state;
+        let mut ctx =
+            EventCtx::new(state_any, Point::ZERO, Size::new(120.0, 24.0)).with_semantics_slot(slot);
+        let result = w.event(&mut ctx, &event);
+        (result, ctx.needs_redraw())
+    }
+
+    #[test]
+    fn a_routed_click_selects_once_without_a_press() {
+        let mut w = widget(false);
+        let mut state = SelectState::default();
+        let (result, redraw) = routed(&mut w, &mut state, 0, Action::Click);
+        assert!(matches!(result, EventResult::Handled));
+        assert!(redraw);
+        assert_eq!(state.selects, 1);
+        assert!(!w.selected, "the radio still never selects itself");
+        assert!(
+            !w.pressed && !w.captured,
+            "no pointer press was synthesized"
+        );
+    }
+
+    #[test]
+    fn a_routed_click_aimed_at_another_node_or_action_does_not_select() {
+        let mut w = widget(false);
+        let mut state = SelectState::default();
+        let (result, _) = routed(&mut w, &mut state, 1, Action::Click);
+        assert!(matches!(result, EventResult::Ignored));
+        let (result, _) = routed(&mut w, &mut state, 0, Action::Focus);
+        assert!(matches!(result, EventResult::Ignored));
         assert_eq!(state.selects, 0);
     }
 
