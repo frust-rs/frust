@@ -1021,8 +1021,19 @@ impl Widget for KnockoutBracketWidget {
             + (visible.saturating_sub(1)) as f64 * BRACKET_GAP_X
             + BRACKET_PAD_X * 2.0;
 
-        // The chevrons sit inside the header strip, one at each edge, and only
-        // when there is somewhere to go.
+        let third_height = if self.third.is_some() {
+            style::spacing(8.0) + self.third_label.size().height + BRACKET_CARD_HEIGHT + 8.0
+        } else {
+            0.0
+        };
+        let size = bc.constrain(Size::new(
+            width,
+            BRACKET_HEADER_HEIGHT + self.stage_height + third_height,
+        ));
+
+        // The chevrons sit inside the header strip, one at each edge of the
+        // laid-out block (not of the content), and only when there is
+        // somewhere to go.
         let chevron_y = (BRACKET_HEADER_HEIGHT - BRACKET_CHEVRON_TARGET) / 2.0;
         self.chevrons[0] = if self.page > 0 {
             Rect::from_origin_size(
@@ -1034,22 +1045,15 @@ impl Widget for KnockoutBracketWidget {
         };
         self.chevrons[1] = if self.page < self.max_page() {
             Rect::from_origin_size(
-                Point::new(width - BRACKET_PAD_X - BRACKET_CHEVRON_TARGET, chevron_y),
+                Point::new(
+                    size.width - BRACKET_PAD_X - BRACKET_CHEVRON_TARGET,
+                    chevron_y,
+                ),
                 Size::new(BRACKET_CHEVRON_TARGET, BRACKET_CHEVRON_TARGET),
             )
         } else {
             Rect::ZERO
         };
-
-        let third_height = if self.third.is_some() {
-            style::spacing(8.0) + self.third_label.size().height + BRACKET_CARD_HEIGHT + 8.0
-        } else {
-            0.0
-        };
-        let size = bc.constrain(Size::new(
-            width,
-            BRACKET_HEADER_HEIGHT + self.stage_height + third_height,
-        ));
 
         // Where each part rests on this page, for the accessibility tree. The
         // header and the stage are clipped when painted, so the recorded boxes
@@ -2330,16 +2334,82 @@ mod tests {
         );
     }
 
+    /// The published chevron button named `label`: its node id, frame and the
+    /// block's frame.
+    fn chevron(
+        h: &mut Harness,
+        label: &str,
+    ) -> (
+        frust::accesskit::NodeId,
+        frust::accesskit::Rect,
+        frust::accesskit::Rect,
+    ) {
+        let walk = h.root.semantics();
+        let block = nodes_of(&walk.nodes, Role::Group)[0]
+            .bounds()
+            .expect("block");
+        let (id, node) = walk
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some(label))
+            .unwrap_or_else(|| panic!("no {label} chevron published"));
+        assert!(node.supports_action(Action::Click), "{label} takes Click");
+        (*id, node.bounds().expect("bounds"), block)
+    }
+
+    fn centre_of(r: frust::accesskit::Rect) -> Point {
+        Point::new((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0)
+    }
+
     #[test]
-    fn a_chevron_off_the_narrow_block_is_not_published() {
-        let (_, parts) = narrow_frames(330.0, 0);
-        let buttons: Vec<_> = parts.iter().filter(|(r, ..)| *r == Role::Button).collect();
-        assert!(
-            buttons
-                .iter()
-                .all(|(_, text, _)| text.as_deref() != Some("Next round")),
-            "{buttons:?}"
-        );
+    fn both_chevrons_stay_inside_a_narrow_block_and_page_by_pointer() {
+        for width in [319.0, 330.0, 375.0] {
+            let mut h = Harness::narrow(width);
+            let (_, next, block) = chevron(&mut h, "Next round");
+            assert!(block.width() <= width + 0.01, "{block:?}");
+            assert!(
+                next.x0 >= block.x0 && next.x1 <= block.x1,
+                "{next:?} {block:?}"
+            );
+            h.click(centre_of(next));
+            assert_eq!(h.state.pages, vec![1], "width {width}");
+            let (_, prev, block) = chevron(&mut h, "Previous round");
+            assert!(
+                prev.x0 >= block.x0 && prev.x1 <= block.x1,
+                "{prev:?} {block:?}"
+            );
+            h.click(centre_of(prev));
+            assert_eq!(h.state.pages, vec![1, 0], "width {width}");
+        }
+    }
+
+    #[test]
+    fn a_routed_click_on_a_narrow_chevron_pages_forward_and_back() {
+        let mut h = Harness::narrow(319.0);
+        let (next, ..) = chevron(&mut h, "Next round");
+        h.root
+            .perform_accessibility_action(&mut h.state, next, Action::Click);
+        h.step(0.0);
+        assert_eq!(h.state.pages, vec![1]);
+        let (prev, ..) = chevron(&mut h, "Previous round");
+        h.root
+            .perform_accessibility_action(&mut h.state, prev, Action::Click);
+        assert_eq!(h.state.pages, vec![1, 0]);
+    }
+
+    #[test]
+    fn a_wide_block_keeps_its_chevrons_where_the_content_puts_them() {
+        let mut h = Harness::new();
+        let (_, next, _) = chevron(&mut h, "Next round");
+        let want = h.forward();
+        assert!((centre_of(next).x - want.x).abs() < 0.01, "{next:?}");
+        assert!((centre_of(next).y - want.y).abs() < 0.01, "{next:?}");
+        h.state.page = 1;
+        h.step(0.0);
+        let (_, prev, _) = chevron(&mut h, "Previous round");
+        let want = h.back();
+        assert!((centre_of(prev).x - want.x).abs() < 0.01, "{prev:?}");
+        assert!((centre_of(prev).y - want.y).abs() < 0.01, "{prev:?}");
     }
 
     #[test]
