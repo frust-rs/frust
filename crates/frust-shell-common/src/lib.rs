@@ -13,7 +13,8 @@
 //! logical [`WindowMetrics`](frust_core::WindowMetrics) and
 //! [`WindowMetricsPublisher`] deciding — on all three shells — whether it
 //! actually changed and so may be re-provided to app code),
-//! the app-facing theme override slot ([`set_app_theme`]/[`clear_app_theme`]/
+//! the app-facing theme override slot ([`set_app_theme`]/
+//! [`set_app_theme_following_platform`]/[`clear_app_theme`]/
 //! [`ThemeOverrideWatcher`] — see [`theme_override`]'s module docs for the
 //! layering rationale), the [`perf`] module's frame-timing/startup-span
 //! instrumentation, the [`frame_gate`] module's shared skip-frame decision
@@ -123,6 +124,6 @@ pub use system_ui::{
 };
 pub use theme_default::{default_theme, set_default_theme};
 pub use theme_override::{
-    ThemeOverrideWatcher, clear_app_theme, effective_brightness_for_platform_change, set_app_theme,
-    theme_override_active,
+    OverridePoll, ThemeOverrideWatcher, clear_app_theme, effective_brightness_for_platform_change,
+    set_app_theme, set_app_theme_following_platform, theme_override_active,
 };
