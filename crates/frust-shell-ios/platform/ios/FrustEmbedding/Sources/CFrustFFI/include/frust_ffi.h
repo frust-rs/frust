@@ -238,6 +238,25 @@ void  frust_set_corner_insets(
     float bl_w, float bl_h, float br_w, float br_h
 );
 
+// Display features (fold, cutouts). `values` points to `count * 10` floats;
+// per feature, in order: x, y, width, height, margin_left, margin_top,
+// margin_right, margin_bottom, kind, active. Units are logical points in the
+// view's coordinate space (no scale multiplication, like frust_set_insets).
+// kind: 0 = fold, 1 = cutout. active: 0 = inactive, anything else = active.
+// count == 0 (values may be NULL) clears the collection; NULL values with
+// count > 0 is ignored with an error log. A chunk with a non-finite value, a
+// negative width/height or an unknown kind is skipped, and at most four
+// features are kept. `values` must be valid for reads of count * 10 properly
+// aligned, initialised floats for the duration of the call and must not be
+// written during it; at most 64 entries are examined (entries past the 64th are
+// ignored). Main-thread call; a missing handle is a no-op.
+void  frust_set_display_features(void *handle, uint32_t count, const float *values);
+
+// Vertical-bar edge: the side on which the platform places its vertical
+// toolbars. 0 = none, 1 = left, 2 = right; any other value is treated as none.
+// Main-thread call; a missing handle is a no-op.
+void  frust_set_vertical_bar_edge(void *handle, uint8_t edge);
+
 // System UI / SystemChrome: peek the process-wide `frust::set_system_ui_mode`
 // override slot, returning `frust_shell_common::system_ui::encoded_state()`'s
 // packed `(generation, mode)` u64 verbatim (see that fn's doc comment for the

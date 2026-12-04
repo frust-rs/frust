@@ -14,10 +14,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use frust_core::{
-    AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, Component, DiscardScene, EventCtx,
-    EventResult, FrameTime, InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerButton,
-    PointerEvent, PointerPhase, RenderRoot, View, Widget, WindowEdgeInsets, WindowInsets, any,
-    component,
+    AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, Component, DiscardScene,
+    DisplayFeature, DisplayFeatureKind, DisplayFeatures, EventCtx, EventResult, FrameTime,
+    InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerButton, PointerEvent, PointerPhase,
+    RenderRoot, VerticalBarEdge, View, Widget, WindowEdgeInsets, WindowInsets, any, component,
 };
 use kurbo::{Point, Size};
 use reactive_graph::owner::Owner;
@@ -1074,4 +1074,301 @@ fn a_request_frame_only_paint_and_its_landing_reach_the_shell_gate() {
     let (laid_out, needs_frame) = g.frame();
     assert!(!laid_out && !needs_frame);
     assert!(take_layouts().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// The window insets in the skip key: a root-level change of either
+// never-consumed half (display features, vertical-bar edge) lays out, and a
+// `with_window_insets` scope invalidates its subtree when its scoped part
+// changes and never skips while it overrides a never-consumed half.
+// ---------------------------------------------------------------------------
+
+fn fold_at(x: f64) -> DisplayFeatures {
+    DisplayFeatures::from_slice(&[DisplayFeature::new(
+        kurbo::Rect::new(x, 0.0, x + 12.0, 800.0),
+        DisplayFeatureKind::Fold,
+    )])
+}
+
+#[test]
+fn a_root_change_of_only_a_never_consumed_half_lays_out_everything() {
+    let mut h = Harness::new();
+    let folded = WindowInsets::default().with_display_features(fold_at(400.0));
+    h.root.set_insets(folded);
+    h.layout();
+    assert_eq!(take_layouts(), EVERYTHING, "display features alone");
+    h.root.set_insets(folded);
+    h.layout();
+    assert_eq!(take_layouts(), ["root"], "an identical push skips");
+
+    let barred = folded.with_vertical_bar_edge(VerticalBarEdge::Left);
+    h.root.set_insets(barred);
+    h.layout();
+    assert_eq!(take_layouts(), EVERYTHING, "the vertical-bar edge alone");
+    h.root.set_insets(barred);
+    h.layout();
+    assert_eq!(take_layouts(), ["root"], "an identical push skips");
+}
+
+/// What the scope root installs over the insets it receives.
+#[derive(Clone, Copy)]
+enum ScopeOverride {
+    /// A `SafeArea`-style override: only `view_padding.top` changes.
+    PaddingTop(f64),
+    /// Only the display features change: one fold at this x.
+    FoldAt(f64),
+}
+
+thread_local! {
+    static SCOPE_OVERRIDE: std::cell::Cell<ScopeOverride> =
+        const { std::cell::Cell::new(ScopeOverride::PaddingTop(0.0)) };
+}
+
+/// A root that lays its one child out inside `LayoutCtx::with_window_insets`.
+/// As the root it is laid out every pass, so only the child pods' skip key
+/// decides what below it runs.
+struct ScopeWidget {
+    child: ChildPod,
+}
+
+impl Widget for ScopeWidget {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        log_layout("scope");
+        let parent = ctx.window_insets();
+        let insets = match SCOPE_OVERRIDE.with(|o| o.get()) {
+            ScopeOverride::PaddingTop(top) => WindowInsets {
+                view_padding: WindowEdgeInsets {
+                    top,
+                    ..parent.view_padding
+                },
+                ..parent
+            },
+            ScopeOverride::FoldAt(x) => parent.with_display_features(fold_at(x)),
+        };
+        let child = &mut self.child;
+        ctx.with_window_insets(insets, |ctx| child.layout_child(ctx, bc))
+    }
+
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        self.child.paint_child(ctx, scene);
+    }
+
+    fn visit_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
+        visitor(&self.child);
+    }
+}
+
+struct ScopeView;
+
+impl View<()> for ScopeView {
+    type Element = ScopeWidget;
+
+    fn build(&self, ctx: &mut BuildCtx<'_>) -> ScopeWidget {
+        let inner = col::<()>("inner", 100.0, vec![any(leaf("scoped_leaf", 20.0))]);
+        ScopeWidget {
+            child: ChildPod::new(Box::new(View::<()>::build(&inner, ctx))),
+        }
+    }
+
+    fn rebuild(&self, _prev: &Self, _el: &mut ScopeWidget, _ctx: &mut BuildCtx<'_>) -> ChangeFlags {
+        ChangeFlags::NONE
+    }
+}
+
+/// A root over `ScopeView` under `insets`, laid out once and drained.
+fn scope_root(insets: WindowInsets, first: ScopeOverride) -> (RenderRoot<(), ScopeView>, Owner) {
+    let owner = Owner::new();
+    owner.set();
+    let mut root: RenderRoot<(), ScopeView> = RenderRoot::new();
+    root.set_insets(insets);
+    SCOPE_OVERRIDE.with(|o| o.set(first));
+    root.rebuild(&mut |_s: &mut ()| ScopeView, &mut ());
+    root.layout(WINDOW);
+    assert_eq!(take_layouts(), ["inner", "scope", "scoped_leaf"]);
+    (root, owner)
+}
+
+#[test]
+fn a_scope_whose_scoped_part_changes_lays_its_subtree_out() {
+    let (mut root, _owner) = scope_root(
+        WindowInsets::default().with_display_features(fold_at(400.0)),
+        ScopeOverride::PaddingTop(10.0),
+    );
+    // Unchanged override: the scope keeps the root's generation and skips.
+    root.layout(WINDOW);
+    assert_eq!(take_layouts(), ["scope"]);
+    // Only the scoped part moves, with no root change and no epoch bump.
+    let epoch = root.layout_epoch();
+    SCOPE_OVERRIDE.with(|o| o.set(ScopeOverride::PaddingTop(20.0)));
+    root.layout(WINDOW);
+    assert_eq!(root.layout_epoch(), epoch);
+    assert_eq!(take_layouts(), ["inner", "scope", "scoped_leaf"]);
+    root.layout(WINDOW);
+    assert_eq!(take_layouts(), ["scope"]);
+}
+
+#[test]
+fn a_scope_overriding_display_features_never_skips_wrongly() {
+    let (mut root, _owner) = scope_root(
+        WindowInsets::default().with_display_features(fold_at(400.0)),
+        ScopeOverride::FoldAt(300.0),
+    );
+    // Change only the override's display features inside the scope: the child
+    // sees new insets, so its layout must run.
+    let epoch = root.layout_epoch();
+    SCOPE_OVERRIDE.with(|o| o.set(ScopeOverride::FoldAt(200.0)));
+    root.layout(WINDOW);
+    assert_eq!(root.layout_epoch(), epoch, "no root change explains it");
+    assert_eq!(take_layouts(), ["inner", "scope", "scoped_leaf"]);
+    // Such a scope trades the skip for exactness: an unchanged pass lays out too.
+    root.layout(WINDOW);
+    assert_eq!(take_layouts(), ["inner", "scope", "scoped_leaf"]);
+    // Back to the root's own features: the scope shares its generation again.
+    SCOPE_OVERRIDE.with(|o| o.set(ScopeOverride::FoldAt(400.0)));
+    root.layout(WINDOW);
+    assert_eq!(take_layouts(), ["inner", "scope", "scoped_leaf"]);
+    root.layout(WINDOW);
+    assert_eq!(take_layouts(), ["scope"]);
+}
+
+// ---------------------------------------------------------------------------
+// Timing (ignored): the cost of a layout pass that hits the clean-pod skip on a
+// wide tree, and of a full paint pass over it. Run in release:
+// `cargo test -p frust-core --release --test layout_skip -- --ignored --nocapture`.
+// ---------------------------------------------------------------------------
+
+/// A leaf that neither logs nor looks anything up, so the timing measures the
+/// pod machinery rather than the test instrumentation.
+struct QuietLeafWidget;
+
+impl Widget for QuietLeafWidget {
+    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.constrain(Size::new(10.0, 10.0))
+    }
+
+    fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+}
+
+struct QuietLeaf;
+
+impl View<()> for QuietLeaf {
+    type Element = QuietLeafWidget;
+
+    fn build(&self, _ctx: &mut BuildCtx<'_>) -> QuietLeafWidget {
+        QuietLeafWidget
+    }
+
+    fn rebuild(
+        &self,
+        _prev: &Self,
+        _el: &mut QuietLeafWidget,
+        _ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        ChangeFlags::NONE
+    }
+}
+
+/// Insets shaped like a phone's: a status bar, a home indicator, one cutout.
+fn device_insets() -> WindowInsets {
+    WindowInsets::new(
+        WindowEdgeInsets::new(0.0, 47.0, 0.0, 34.0),
+        WindowEdgeInsets::ZERO,
+    )
+    .with_display_features(DisplayFeatures::from_slice(&[DisplayFeature::new(
+        kurbo::Rect::new(150.0, 0.0, 250.0, 37.0),
+        DisplayFeatureKind::Cutout,
+    )]))
+}
+
+/// `(min, median, max)` of `samples`.
+fn spread(samples: &mut [f64]) -> (f64, f64, f64) {
+    samples.sort_by(f64::total_cmp);
+    (
+        samples[0],
+        samples[samples.len() / 2],
+        samples[samples.len() - 1],
+    )
+}
+
+#[test]
+#[ignore = "timing; run in release with --ignored --nocapture"]
+fn timing_skip_hit_layout_and_paint_on_a_wide_tree() {
+    use std::time::Instant;
+    /// Root children; each is a column of two leaves, so the tree holds
+    /// `WIDE * 3` pods and every skip-hit pass checks `WIDE` of them.
+    const WIDE: usize = 4096;
+    const BATCHES: usize = 9;
+    const LAYOUT_PASSES: usize = 2000;
+    const PAINT_PASSES: usize = 100;
+
+    println!(
+        "sizes: WindowInsets {} B, DisplayFeatures {} B, ChildPod {} B",
+        std::mem::size_of::<WindowInsets>(),
+        std::mem::size_of::<DisplayFeatures>(),
+        std::mem::size_of::<ChildPod>(),
+    );
+
+    let owner = Owner::new();
+    owner.set();
+    let mut root: RenderRoot<(), ColView<()>> = RenderRoot::new();
+    root.set_insets(device_insets());
+    root.rebuild(
+        &mut |_s: &mut ()| {
+            let children = (0..WIDE)
+                .map(|_| any(col::<()>("c", 100.0, vec![any(QuietLeaf), any(QuietLeaf)])))
+                .collect();
+            col("root", 200.0, children)
+        },
+        &mut (),
+    );
+    root.layout(WINDOW);
+    root.paint(&mut DiscardScene, FrameTime::ZERO);
+    root.take_change_flags();
+    assert_eq!(
+        take_layouts().len(),
+        WIDE + 1,
+        "the first pass lays out every column"
+    );
+
+    // Warm both paths up.
+    for _ in 0..LAYOUT_PASSES {
+        root.layout(WINDOW);
+    }
+    for _ in 0..PAINT_PASSES / 4 {
+        root.paint(&mut DiscardScene, FrameTime::ZERO);
+    }
+    take_layouts();
+
+    let mut layout_ns = Vec::with_capacity(BATCHES);
+    let mut paint_us = Vec::with_capacity(BATCHES);
+    for _ in 0..BATCHES {
+        let start = Instant::now();
+        for _ in 0..LAYOUT_PASSES {
+            root.layout(WINDOW);
+        }
+        layout_ns.push(start.elapsed().as_nanos() as f64 / LAYOUT_PASSES as f64);
+        let start = Instant::now();
+        for _ in 0..PAINT_PASSES {
+            root.paint(&mut DiscardScene, FrameTime::ZERO);
+        }
+        paint_us.push(start.elapsed().as_nanos() as f64 / 1000.0 / PAINT_PASSES as f64);
+        let laid = take_layouts();
+        assert!(
+            laid.iter().all(|name| *name == "root"),
+            "every timed pass hit the skip below the root"
+        );
+    }
+    let (lo, med, hi) = spread(&mut layout_ns);
+    println!(
+        "skip-hit layout pass ({WIDE} pod checks): min {lo:.0} ns, median {med:.0} ns, \
+         max {hi:.0} ns over {BATCHES} batches of {LAYOUT_PASSES}; median {:.2} ns per check",
+        med / WIDE as f64
+    );
+    let (lo, med, hi) = spread(&mut paint_us);
+    println!(
+        "paint pass ({} pods): min {lo:.1} us, median {med:.1} us, max {hi:.1} us \
+         over {BATCHES} batches of {PAINT_PASSES}; median {:.1} ns per pod",
+        WIDE * 3,
+        med * 1000.0 / (WIDE * 3) as f64
+    );
 }
