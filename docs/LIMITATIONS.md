@@ -14,7 +14,7 @@ code comments can cite. When a limitation is fixed, delete its entry rather
 than marking it resolved-in-place — this file describes current-state gaps
 only.
 
-Entries: 392
+Entries: 393
 
 Entries live in one file per area under `docs/limitations/`, in their original order.
 
@@ -29,7 +29,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/dap.md](limitations/dap.md) | 7 | The frust-dap debug adapter and its IDE config generation. |
 | [limitations/database.md](limitations/database.md) | 6 | The sqlite and turso engines and their conformance gaps. |
 | [limitations/desktop-shells.md](limitations/desktop-shells.md) | 15 | Window, decoration, menu, installer and lifecycle limits of the macOS, Linux and Windows shells. |
-| [limitations/engine-frames-gpu.md](limitations/engine-frames-gpu.md) | 16 | Frame refusal, scheduling, layers, wgpu backend quirks, external passes and window insets. |
+| [limitations/engine-frames-gpu.md](limitations/engine-frames-gpu.md) | 17 | Frame refusal, scheduling, layers, wgpu backend quirks, external passes and window insets. |
 | [limitations/engine-text-glyphs.md](limitations/engine-text-glyphs.md) | 12 | Glyph and bitmap atlases, hinting, faux styles, hvgl faces, ellipsis and the font cache. |
 | [limitations/file-dialogs-clipboard.md](limitations/file-dialogs-clipboard.md) | 17 | The file-dialogs and clipboard plugins on every platform. |
 | [limitations/hot-reload-devtools.md](limitations/hot-reload-devtools.md) | 9 | Hot patching, the in-app devtools service, metrics and Windows hot-run constraints. |

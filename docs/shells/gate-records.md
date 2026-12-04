@@ -89,6 +89,22 @@ system strip under it followed the app. **Not observed:** the keyboard keeping i
 it stays up across a switch, because in the playground any tap outside a field (the theme button,
 the title) dismisses the keyboard.
 
+**iOS: iPhone Duo simulator run 2026-12-04** on an iPhone Duo simulator (iOS 27.2, Xcode 27.2
+(27B52)), `scripts/testing/ios-duo-poses.sh` (12 frames per app), screenshots read by eye.
+Playground Responsive page readout: closed portrait 466x678 pt, vertical bar edge right, status
+strip cutout 382,0 84x174 (right inset 84); closed landscape 678x466, edge right; open landscape
+951x669, edge right, fold 455.5,0 40x669 inactive, status cutout 867,0 84x124; open portrait
+669x951, edge none, fold 0,455.5 669x40, top cutout 525,0 144x82 (top inset 82); partially open: the
+same geometry with the fold reported active. material3-demo: the navigation bar fills edge to edge
+with its destinations inside the safe span in closed portrait, closed landscape (strip on either
+side) and open landscape, and a bottom sheet reaches the window bottom in the closed pose.
+Closed-pose screenshots of glyph-catalog, beui-demo and native-widgets-demo show content clear of
+the status strip. Open defects: the playground shell still wraps its bars in `safe_area`, so their
+fills stop at the status strip; one beui-demo description line clips at the closed width. Not run:
+design-system-sample (no `frust.toml`, so `frust run` cannot launch it), huddle, onnx-vision, the
+Glyph app bar with a centred title on the simulator, detail pages and modals in the open and
+partially open poses, and any physical device.
+
 ## Hardware keyboard manual test (Android and iOS)
 
 **Run state:** Android RUN 2026-11-30 with a physical Bluetooth keyboard (Xiaomi 12, Android 17,

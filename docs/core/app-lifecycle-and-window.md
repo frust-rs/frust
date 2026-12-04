@@ -40,7 +40,11 @@ host-signal layer; theme, insets, and now metrics are re-provided plain values e
 change. A widget or component reads them inside `Component::build` via
 `use_context::<WindowMetrics>()` without any signal subscription. `WindowMetrics.insets` carries the
 window-control corners too; a corner change republishes both `WindowInsets` and `WindowMetrics`
-through the same guarded path.
+through the same guarded path. It also carries `display_features` (at most four `DisplayFeature`s,
+each a fold or cutout rectangle in window logical px, with an `active` flag) and `vertical_bar_edge`
+(`VerticalBarEdge`: the physical side of the platform's vertical bars, a hint only). Both are
+window-global, reported by iOS 27.1+ only (empty / `None` elsewhere), and never consumed by
+`SafeArea`: an app places content around them itself.
 
 **Window commands and `WindowState`.** An app-drawn title bar asks for window actions through a
 process-global queue (`push_window_command` of a `WindowCommand`; bounded at 32, FIFO, overflow

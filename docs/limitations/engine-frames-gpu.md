@@ -379,15 +379,27 @@ frame-outcome signal a pass can use to redo work a refusal discarded.
 
 ### `corner-insets-ios-26-only` — `WindowInsets::corner_insets` reports zero on all platforms except iPadOS 26+
 
-**Observed**: `WindowInsets::corner_insets` is non-zero only on iPadOS 26+ under the system window control. Android, desktop, web, and iOS < 26 always report zero (by construction: no other shell reads a corner region), so the Glyph and Material app bar shifts never fire there. Bars do not consume the horizontal safe-area insets; corner widths are measured from the safe-area edge, so a hypothetical control on a notched horizontal edge would under-shift (no platform draws one there). Additionally, a bar hosted in a detail pane, sheet, dialog, or below other content cannot detect its window-space origin and still receives the window-wide corner values, causing over-shift; `corner_shift(false)` is exposed as the author's opt-out. Several bars do not honour corner insets at all: the `frust_cupertino::navbar`, `frust_material::selection_app_bar`'s contextual face, and shadcn/beUI header components.
+**Observed**: `WindowInsets::corner_insets` is non-zero only on iPadOS 26+ under the system window control. Android, desktop, web, and iOS < 26 always report zero (by construction: no other shell reads a corner region), so the Glyph and Material app bar shifts never fire there. The Glyph app bar and the Material `app_bar`/`search_app_bar` add the corner width on top of their side-inset padding (the sliver app bar shifts for corners but consumes no side inset), since corner widths are measured from the safe-area edge. Additionally, a bar hosted in a detail pane, sheet, dialog, or below other content cannot detect its window-space origin and still receives the window-wide corner values, causing over-shift; `corner_shift(false)` is exposed as the author's opt-out. Several bars do not honour corner insets at all: the `frust_cupertino::navbar`, `frust_material::selection_app_bar`'s contextual face, and shadcn/beUI header components.
 
 **Applies to**: Android, desktop, web, and iOS < 26; the `frust_glyph::app_bar` and `frust_material::{app_bar, search_app_bar, sliver_app_bar}` widget implementations; also `frust_cupertino::navbar`, `frust_material::selection_app_bar`, and shadcn/beUI headers.
 
-**Why not fixed**: on every other platform zero is the correct value, since no system control occupies a corner there, and the notched-edge case has no producer. Detecting a bar's placement automatically would need a scoped context that split views and sheets clear, which is a design change.
+**Why not fixed**: on every other platform zero is the correct value, since no system control occupies a corner there. Detecting a bar's placement automatically would need a scoped context that split views and sheets clear, which is a design change.
 
 **Watch item** (not reproduced on iOS 26.2): a developer-forum report that UIKit's corner layout guide does not reset to zero when a window returns to full screen. On the iPad Pro 13-inch (M5) iOS 26.2 Simulator the guide reset to zero on entering full screen and came back non-zero on return to a window; `.minimal` reports zero corners because the control takes a safe-area strip instead.
 
 **Evidence**: device gate PASSED 2026-10-01 on the iPad Pro 13-inch (M5) iOS 26.2 Simulator (Xcode 27.0; 12 legs — windowed readout TL 66x43 / TR 10x43, bar slot clear, full screen zeros, rotation, Stage Manager resize, automatic/unified/minimal styles, RTL, no-regression).
+
+### `display-features-ios-27-simulator-only` — display features and the vertical-bar edge are iOS 27.1+ only, drive no frust layout and are verified on the simulator alone
+
+**Observed**: `WindowInsets::display_features` and `vertical_bar_edge` are non-empty only on iOS 27.1+, and only when the embedding package is compiled by an Xcode whose SDK has the symbols; Android, desktop and web report empty and `None`. `vertical_bar_edge` is a hint: frust-drawn bars stay horizontal. No widget is fold-aware (there is no two-pane widget), so an app places content around `display_features` itself. The camera plugin keeps the lens the app opened and does not re-select the facing camera when the device folds. App Store submissions need iPhone Duo screenshots from April 2027.
+
+**Applies to**: iOS 27.1+ (iPhone Duo); the camera plugin on a folding device.
+
+**Why not fixed**: no other shell has a producer, and a fold-aware widget and bar orientation are design work no app has asked for.
+
+**Unmeasured**: verification is simulator-only; hardware refresh rate, real display scale, inner-camera occlusion, Split View on the inner display and Dynamic Island expansion were not measured.
+
+**Evidence**: iPhone Duo simulator run 2026-12-04 in [shells/gate-records.md](../shells/gate-records.md).
 
 ### `engine-parallel-walk-power-unmeasured` — the parallel strip walk spawns helper threads per frame; its tails are measured, its power cost is not
 

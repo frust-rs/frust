@@ -82,6 +82,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   becomes `Cleared`, and a `Following(theme)` is installed at the platform's current brightness
   without setting the pinned flag. `frust_shell_common::theme_override_active()` reports a pinned
   override only: it is `false` while a following override is installed.
+- `WindowInsets` gains the public fields `display_features` and `vertical_bar_edge`. Migration:
+  code that built it with a struct literal switches to `WindowInsets::new(view_padding,
+  view_insets)` plus the `with_corner_insets`, `with_display_features` and `with_vertical_bar_edge`
+  builders.
 
 ### Added
 
@@ -248,6 +252,12 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   and keeps following it: a later OS appearance change flips the theme's brightness in place on
   every shell. `set_app_theme` still pins brightness; `clear_app_theme` ends either mode. The
   brightness of the theme passed in is ignored.
+- `WindowInsets::display_features` (a `DisplayFeatures` of at most four `DisplayFeature`s, each a
+  fold or cutout rectangle in window logical px with margins and an `active` flag) and
+  `WindowInsets::vertical_bar_edge` (a `VerticalBarEdge` hint), with `with_display_features` and
+  `with_vertical_bar_edge` builders, exported from the facade. Both are window-global and never
+  consumed by `safe_area`. iOS 27.1+ reports them when the app's Xcode ships the symbols; Android,
+  desktop and web report empty and `None`.
 
 ### Changed
 
@@ -292,6 +302,12 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - The Material tooltip and rich tooltip, the shadcn tooltip and hover card and the beUI tooltip
   hide while another route covers their page, and return after the covering route has left. The
   beUI floating select panel does not.
+- The Material navigation bar and the Glyph app bar consume the left and right window insets in
+  their own layout and paint their fill edge to edge; an app no longer wraps them in `safe_area`
+  for the side edges. Migration: drop the `safe_area` wrapper around them; a Material navigation
+  bar that is still wrapped gets a fill that stops short of the edge. The Glyph app bar has no
+  opt-out and centres a centred title in the safe span between the side insets, not in the full bar
+  width.
 
 ### Fixed
 
@@ -345,6 +361,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   the keyboard; before, the host's focus-on-appear request took the session and keys did not reach
   the field until a second press. `request()` on a handle bound with `bind_focus_host` now does
   nothing while a field inside that host holds focus.
+- The iOS host reads the display scale from the trait collection (with an observer for the scene
+  moving between screens) and the refresh rate from the scene's screen, not `UIScreen.main`, and
+  converts the keyboard frame from the scene screen's coordinate space.
 
 ## 0.6.7 — 2026-11-28
 

@@ -94,6 +94,9 @@ Known gaps are tracked by the comprehensive-testing feature plan:
   lifecycle matrix. `scripts/testing/android-smoke.sh` (see § Android Emulator GPU Lab) covers
   automated launch, device-state normalization (wake/dismiss-keyguard), and a best-effort black-band
   visual probe against an attached device or emulator, but does not provision one.
+  `scripts/testing/ios-duo-poses.sh` walks the iPhone Duo simulator poses and captures one
+  screenshot per pose for a person to read, with no assertions (see
+  [manual-tests-mobile-ui.md](../shells/manual-tests-mobile-ui.md)).
 - No GPU-runner or device CI. `.github/workflows/ci.yml` runs the CPU gates on pull requests and on
   pushes to `main` (fmt, clippy, workspace tests, the standalone workspaces, commit hygiene, the
   `hotpatch-feature-gate` and macOS/Linux `hotpatch-canary` jobs (the Linux one covers the ELF
