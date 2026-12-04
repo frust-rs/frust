@@ -18,6 +18,14 @@
 //! bar. Content beneath a Glyph AppBar therefore never needs a top `SafeArea`
 //! edge — exactly Flutter's `AppBar` behavior.
 //!
+//! The same read takes `padding().left` and `padding().right`: every slot
+//! (leading, title, actions, the selection face, the large variant's big title
+//! and meta row, the banner text) is laid inside `[left, width - right]`, while
+//! the fill, border and banner fill still span the full width. This is what
+//! keeps the bar clear of a landscape notch or the folding iPhone's closed-pose
+//! status column. Each edge is consumed once, in the bar's own layout: a parent
+//! `safe_area` that already consumed a side leaves it reading `0` here.
+//!
 //! # Window-control corners (iPadOS 26+)
 //!
 //! A windowed iPadOS 26+ app has a window control (traffic-light cluster) that
@@ -25,7 +33,9 @@
 //! `ctx.window_insets().corner_insets` (physical corners, never consumed): a
 //! corner whose `height > 0.0` shifts that side's slot edge inward by the
 //! corner's `width` — the leading edge starts at `PAD_X + left` and the trailing
-//! edge ends at `width - PAD_X - right`. The bar's height never changes, and the
+//! edge ends at `width - PAD_X - right`. The shift is **additive** with the side
+//! inset above, measured from the safe-area rectangle's edge (the leading edge
+//! becomes `side_left + PAD_X + corner_left`). The bar's height never changes, and the
 //! title anchoring rules are unchanged (they simply see the shifted edges). A
 //! corner with zero height (full screen, every other platform) shifts nothing.
 //!
@@ -796,6 +806,9 @@ pub struct AppBarWidget {
     /// Leading/trailing slot shifts from the window-control corners (zero when
     /// a corner has no height); set each layout pass.
     corner_shift: (f64, f64),
+    /// Left/right window-inset padding the slots are laid inside (zero when a
+    /// parent consumed it); set each layout pass.
+    side_inset: (f64, f64),
     /// Whether the corner shift is applied (`AppBarView::corner_shift`).
     corner_shift_enabled: bool,
     total_size: Size,
@@ -885,6 +898,7 @@ impl<State: 'static> View<State> for AppBarView<State> {
             last_time: None,
             top_inset: 0.0,
             corner_shift: (0.0, 0.0),
+            side_inset: (0.0, 0.0),
             corner_shift_enabled: self.corner_shift,
             total_size: Size::ZERO,
             bar_height: 0.0,
@@ -1170,8 +1184,10 @@ impl Widget for AppBarWidget {
         } else {
             0.0
         };
-        let top_inset = ctx.window_insets().padding().top;
+        let padding = ctx.window_insets().padding();
+        let top_inset = padding.top;
         self.top_inset = top_inset;
+        self.side_inset = (padding.left.max(0.0), padding.right.max(0.0));
         self.corner_shift = if self.corner_shift_enabled {
             let corners = ctx.window_insets().corner_insets;
             (
@@ -1227,6 +1243,14 @@ impl Widget for AppBarWidget {
 }
 
 impl AppBarWidget {
+    /// Slot edge shifts: side window inset plus corner shift, per side.
+    fn slot_shift(&self) -> (f64, f64) {
+        (
+            self.side_inset.0 + self.corner_shift.0,
+            self.side_inset.1 + self.corner_shift.1,
+        )
+    }
+
     /// Lay out the compact three-zone bar, returning its total height
     /// (`top_inset + BAR_HEIGHT`). Unchanged from the original bar — factored
     /// out of `Widget::layout` so the large variant can slot in beside it.
@@ -1244,7 +1268,7 @@ impl AppBarWidget {
 
         // Leading edge: the selection close button (owned) or the normal-face
         // leading child, whichever this face uses.
-        let (shift_l, shift_r) = self.corner_shift;
+        let (shift_l, shift_r) = self.slot_shift();
         let lead_x = PAD_X + shift_l;
         let mut left = lead_x;
         let action_start;
@@ -1375,7 +1399,7 @@ impl AppBarWidget {
         // big title (below) is the title zone, so row 1 carries no compact title.
         self.close_rect = Rect::ZERO;
         let slot_bc = BoxConstraints::loose(Size::new(f64::INFINITY, ICON_SIZE));
-        let (shift_l, shift_r) = self.corner_shift;
+        let (shift_l, shift_r) = self.slot_shift();
         let action_start = if self.has_leading {
             let size = self.interactive[0].layout_child(ctx, &slot_bc);
             self.interactive[0].set_origin(Point::new(
@@ -1401,27 +1425,30 @@ impl AppBarWidget {
         // Big title (display font, interpolated size).
         let size_px = BIG_TITLE_SIZE_MAX - BIG_TITLE_SIZE_SPAN * p as f32;
         self.big_title_size_px = size_px;
-        let bt_max_w = (width - 2.0 * BIG_TITLE_PAD_X).max(0.0);
+        let (side_l, side_r) = self.side_inset;
+        let bt_max_w = (width - 2.0 * BIG_TITLE_PAD_X - side_l - side_r).max(0.0);
         let bt_size = self.big_title.layout(
             ctx,
             &big_title_style(&families.big_title, size_px, colors.title_ink),
             Some(bt_max_w as f32),
         );
         let bt_top = row1_bottom + BIG_TITLE_PAD_TOP;
-        self.big_title_pos = Point::new(BIG_TITLE_PAD_X, bt_top);
+        self.big_title_pos = Point::new(side_l + BIG_TITLE_PAD_X, bt_top);
         let bt_pad_bottom = BIG_TITLE_PAD_BOTTOM * (1.0 - p);
         let bt_bottom = bt_top + bt_size.height + bt_pad_bottom;
 
         // Meta row: collapses `20→0` with a `1-progress` fade.
         self.meta_alpha = (1.0 - p) as f32;
         let meta_h = META_HEIGHT * (1.0 - p);
-        self.meta_pos = Point::new(META_PAD_X, bt_bottom);
+        self.meta_pos = Point::new(side_l + META_PAD_X, bt_bottom);
         if let Some(pod) = self.meta.as_mut() {
-            let meta_bc =
-                BoxConstraints::loose(Size::new((width - 2.0 * META_PAD_X).max(0.0), META_HEIGHT));
+            let meta_bc = BoxConstraints::loose(Size::new(
+                (width - 2.0 * META_PAD_X - side_l - side_r).max(0.0),
+                META_HEIGHT,
+            ));
             let msize = pod.layout_child(ctx, &meta_bc);
             pod.set_origin(Point::new(
-                META_PAD_X,
+                side_l + META_PAD_X,
                 bt_bottom + (meta_h - msize.height).max(0.0) / 2.0,
             ));
         }
@@ -1447,10 +1474,13 @@ impl AppBarWidget {
         let banner_h = BANNER_HEIGHT * eased;
         self.banner_rect =
             Rect::from_origin_size(Point::new(0.0, bar_bottom), Size::new(width, banner_h));
-        let max_w = (width - 2.0 * BANNER_PAD_X).max(0.0);
+        let (side_l, side_r) = self.side_inset;
+        let max_w = (width - 2.0 * BANNER_PAD_X - side_l - side_r).max(0.0);
         let tsize = self.banner_run.layout(ctx, style, Some(max_w as f32));
-        self.banner_text_pos =
-            Point::new(BANNER_PAD_X, bar_bottom + (banner_h - tsize.height) / 2.0);
+        self.banner_text_pos = Point::new(
+            side_l + BANNER_PAD_X,
+            bar_bottom + (banner_h - tsize.height) / 2.0,
+        );
         banner_h
     }
 
@@ -2082,6 +2112,71 @@ mod tests {
         let last = w.interactive.last().expect("trailing action");
         let right_edge = last.origin().x + 40.0;
         assert_eq!(right_edge, 400.0 - PAD_X - 52.0);
+    }
+
+    fn side_padding(left: f64, right: f64) -> WindowEdgeInsets {
+        WindowEdgeInsets::new(left, 0.0, right, 0.0)
+    }
+
+    /// Lay a bare widget out under `insets` (the helper `layout` lends none).
+    fn layout_with_window_insets(w: &mut AppBarWidget, insets: WindowInsets, width: f64) -> Size {
+        let mut tcx = TextContext::new();
+        let mut lctx = LayoutCtx::with_text_context(&mut tcx as &mut dyn Any);
+        lctx.with_window_insets(insets, |c| {
+            w.layout(c, &BoxConstraints::loose(Size::new(width, 300.0)))
+        })
+    }
+
+    #[test]
+    fn left_side_inset_moves_slots_in_while_the_fill_spans_the_full_width() {
+        let view: AppBarView<()> = app_bar("Home").leading(leaf_any(40.0, 40.0));
+        let mut w = build(&view);
+        let insets = WindowInsets::new(side_padding(84.0, 0.0), WindowEdgeInsets::ZERO);
+        let size = layout_with_window_insets(&mut w, insets, 400.0);
+        assert_eq!(size.width, 400.0);
+        assert!(w.interactive[0].origin().x >= 84.0);
+        assert_eq!(w.interactive[0].origin().x, 84.0 + PAD_X);
+        assert!(w.title_pos.x >= 84.0 + PAD_X + 40.0);
+        let (rec, _) = paint(&mut w, FrameTime::default(), None);
+        let (o, s, _) = rec.rects.first().expect("surface fill");
+        assert_eq!((o.x, s.width), (0.0, 400.0));
+    }
+
+    #[test]
+    fn right_side_inset_keeps_the_last_action_inside_the_safe_area() {
+        let view: AppBarView<()> =
+            app_bar("Home").actions(vec![leaf_any(40.0, 40.0), leaf_any(40.0, 40.0)]);
+        let insets = WindowInsets::new(side_padding(0.0, 84.0), WindowEdgeInsets::ZERO);
+        let (_, root) = laid_out_with_insets(view, insets, 400.0);
+        let last = root_bar(&root).interactive.last().expect("action");
+        assert!(last.origin().x + 40.0 <= 400.0 - 84.0);
+        assert_eq!(last.origin().x + 40.0, 400.0 - 84.0 - PAD_X);
+    }
+
+    #[test]
+    fn side_inset_and_corner_shift_add() {
+        let view: AppBarView<()> = app_bar("Home").leading(leaf_any(40.0, 40.0));
+        let insets = WindowInsets::new(side_padding(84.0, 0.0), WindowEdgeInsets::ZERO)
+            .with_corner_insets(corners((44.0, 30.0), (0.0, 0.0)));
+        let (_, root) = laid_out_with_insets(view, insets, 400.0);
+        assert_eq!(
+            root_bar(&root).interactive[0].origin().x,
+            84.0 + PAD_X + 44.0
+        );
+    }
+
+    #[test]
+    fn sides_consumed_by_a_parent_leave_slots_at_full_width() {
+        let view: AppBarView<()> = app_bar("Home")
+            .leading(leaf_any(40.0, 40.0))
+            .actions(vec![leaf_any(40.0, 40.0)]);
+        let mut w = build(&view);
+        // What `SafeArea` lends its subtree once it consumed left and right.
+        let consumed = WindowInsets::new(side_padding(0.0, 0.0), WindowEdgeInsets::ZERO);
+        layout_with_window_insets(&mut w, consumed, 400.0);
+        assert_eq!(w.interactive[0].origin().x, PAD_X);
+        let last = w.interactive.last().expect("action");
+        assert_eq!(last.origin().x + 40.0, 400.0 - PAD_X);
     }
 
     #[test]
