@@ -33,6 +33,11 @@ person-driven check:
   corner-insets line shows a non-zero TL (TR under RTL) and the home bar's brand slot sits clear of
   the window control; full screen reads zeros.
 
+- **Theme chrome (iOS):** with the device in dark mode, force a light app theme; confirm dark
+  status-bar glyphs and, on the next raised keyboard, a light keyboard. Mirror case: device light,
+  app theme dark gives light glyphs and a dark keyboard. Swap the theme at runtime and confirm the
+  status bar flips without a relaunch.
+
 ## Pinch / pan-zoom manual test (Android + iOS + desktop)
 
 A device/emulator and desktop gate for the multi-contact pointer routing, touch ABI change, and
