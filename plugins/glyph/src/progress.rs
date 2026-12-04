@@ -17,8 +17,7 @@
 //!
 //! The shimmer is a repeating linear-gradient sweep (`AnimationController::repeat`,
 //! [`SHIMMER_PERIOD`] = 1.6s, linear) painted as the fill's own brush: a
-//! 3-stop gradient (fill → a highlight tint → fill; the tint mixes toward the
-//! fill's content colour `on_primary_container`, `WHITE` unthemed) whose `(start,
+//! 3-stop gradient (fill → a lighter highlight tint → fill) whose `(start,
 //! end)` points translate across the filled width every frame, so the
 //! highlight band enters from the left, sweeps across, and exits right,
 //! looping continuously. [`SHIMMER_PERIOD`]/[`SHIMMER_HIGHLIGHT_MIX`]/
@@ -131,12 +130,6 @@ pub struct ProgressWidget {
 }
 
 impl ProgressWidget {
-    /// The shimmer highlight's target: the content colour of the fill it sits
-    /// on (`colors.on_primary_container`), or [`WHITE`] without a theme.
-    fn resolve_highlight(theme: Option<&Theme>) -> Color {
-        theme.map_or(WHITE, |theme| theme.scheme().on_primary_container)
-    }
-
     /// The `(fill, track)` colors: themed `colors.primary_container`/
     /// `colors.surface_container_highest`, or the unthemed [`FALLBACK_FILL`]/
     /// [`FALLBACK_TRACK`] (see the [module docs](self)).
@@ -159,9 +152,8 @@ impl ProgressWidget {
         height: f64,
         phase: f64,
         fill: Color,
-        highlight_target: Color,
     ) -> Gradient {
-        let highlight = Tween::new(fill, highlight_target).lerp(SHIMMER_HIGHLIGHT_MIX);
+        let highlight = Tween::new(fill, WHITE).lerp(SHIMMER_HIGHLIGHT_MIX);
         let band_w = (fill_width * SHIMMER_BAND_FRACTION).max(1.0);
         let travel = fill_width + band_w;
         let x = origin.x - band_w + phase * travel;
@@ -188,7 +180,6 @@ impl Widget for ProgressWidget {
         let theme = Theme::from_paint_ctx(ctx);
         let reduce_motion = theme.map(|t| t.motion.reduce_motion).unwrap_or(false);
         let (fill, track) = Self::resolve_colors(theme);
-        let highlight_target = Self::resolve_highlight(theme);
         let size = ctx.size();
         let origin = ctx.origin();
         let radius = size.height / 2.0;
@@ -205,14 +196,7 @@ impl Widget for ProgressWidget {
         }
         self.shimmer.advance(ctx.frame_time());
         let phase = self.shimmer.value_clamped();
-        let gradient = Self::shimmer_gradient(
-            origin,
-            fill_width,
-            size.height,
-            phase,
-            fill,
-            highlight_target,
-        );
+        let gradient = Self::shimmer_gradient(origin, fill_width, size.height, phase, fill);
         scene.fill_rounded_rect_brush(
             origin,
             Size::new(fill_width, size.height),
@@ -434,76 +418,14 @@ mod tests {
     fn shimmer_gradient_endpoints_track_the_sweep_phase() {
         // Endpoint sanity: at phase 0.0 the band starts fully off the left
         // edge; at phase 1.0 it has traveled fully past the right edge.
-        let g0 = ProgressWidget::shimmer_gradient(
-            Point::ZERO,
-            100.0,
-            TRACK_HEIGHT,
-            0.0,
-            FALLBACK_FILL,
-            WHITE,
-        );
-        let g1 = ProgressWidget::shimmer_gradient(
-            Point::ZERO,
-            100.0,
-            TRACK_HEIGHT,
-            1.0,
-            FALLBACK_FILL,
-            WHITE,
-        );
+        let g0 =
+            ProgressWidget::shimmer_gradient(Point::ZERO, 100.0, TRACK_HEIGHT, 0.0, FALLBACK_FILL);
+        let g1 =
+            ProgressWidget::shimmer_gradient(Point::ZERO, 100.0, TRACK_HEIGHT, 1.0, FALLBACK_FILL);
         assert_ne!(
             g0.kind, g1.kind,
             "the gradient geometry must move with phase"
         );
         assert_eq!(g0.stops.len(), 3);
-    }
-
-    /// The painted shimmer's stops, paired with the stops the highlight
-    /// `target` over `fill` must produce.
-    fn painted_and_expected_stops(
-        theme: Option<&Theme>,
-        fill: Color,
-        target: Color,
-    ) -> (peniko::ColorStops, peniko::ColorStops) {
-        let mut w = build(0.5);
-        let scene = paint_at(&mut w, Point::ZERO, Size::new(100.0, TRACK_HEIGHT), theme);
-        let Brush::Gradient(painted) = &scene.brush_rrects[0].3 else {
-            panic!("the fill paints a gradient");
-        };
-        let expected =
-            ProgressWidget::shimmer_gradient(Point::ZERO, 50.0, TRACK_HEIGHT, 0.0, fill, target);
-        (painted.stops.clone(), expected.stops)
-    }
-
-    #[test]
-    fn the_shimmer_highlight_follows_the_fill_content_colour() {
-        let dark = crate::baseline();
-        let light = dark.clone().with_brightness(frust::Brightness::Light);
-        for theme in [&dark, &light] {
-            let scheme = theme.scheme();
-            let (painted, expected) =
-                painted_and_expected_stops(Some(theme), scheme.primary_container, {
-                    scheme.on_primary_container
-                });
-            assert_eq!(painted, expected);
-            let white_stops = ProgressWidget::shimmer_gradient(
-                Point::ZERO,
-                50.0,
-                TRACK_HEIGHT,
-                0.0,
-                scheme.primary_container,
-                WHITE,
-            )
-            .stops;
-            assert_ne!(
-                painted, white_stops,
-                "no pure-white highlight under a theme"
-            );
-        }
-    }
-
-    #[test]
-    fn the_unthemed_shimmer_highlight_stays_white() {
-        let (painted, expected) = painted_and_expected_stops(None, FALLBACK_FILL, WHITE);
-        assert_eq!(painted, expected);
     }
 }
