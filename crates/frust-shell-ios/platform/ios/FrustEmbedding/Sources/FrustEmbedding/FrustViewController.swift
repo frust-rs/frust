@@ -828,7 +828,7 @@ open class FrustViewController: UIViewController {
                 let f = region.frame
                 let m = region.margins
                 values += [
-                    Float(f.origin.x), Float(f.origin.y), Float(f.width), Float(f.height),
+                    Float(f.minX), Float(f.minY), Float(f.width), Float(f.height),
                     Float(m.left), Float(m.top), Float(m.right), Float(m.bottom),
                     kind, region.isActive ? 1 : 0,
                 ]
@@ -1899,7 +1899,9 @@ open class FrustViewController: UIViewController {
         {
             displayScaleDidChange()
         }
-        pushVerticalBarEdge()
+        // A trait change can reach a controller whose view is not loaded; the
+        // push reads `view`, which would load it early.
+        if isViewLoaded { pushVerticalBarEdge() }
         guard let handle else { return }
         frust_set_appearance(handle, traitCollection.userInterfaceStyle == .dark ? 1 : 0)
     }

@@ -792,8 +792,10 @@ macro_rules! ios_app {
         ///
         /// `handle` must be null (treated as no live handle and ignored) or a pointer
         /// returned by `frust_init` that has not been passed to `frust_destroy`.
-        /// `values` must be null (only with `count == 0`) or point to at least
-        /// `min(count, 64) * 10` readable `f32`s. The call must be made on the
+        /// `values` must be null (only with `count == 0`) or valid for reads of
+        /// `count * 10` properly aligned, initialised `f32`s for the duration of
+        /// the call, and must not be written during it; at most 64 entries are
+        /// examined (entries past the 64th are ignored). The call must be made on the
         /// main thread, with no other export active for the same `handle`, on the
         /// stack or concurrently (it is reborrowed as a `&mut IosAppHandle`).
         #[cfg(target_os = "ios")]

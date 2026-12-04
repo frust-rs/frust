@@ -159,15 +159,25 @@ impl IosAppHandle {
     /// change. Only the display-feature half is replaced. `features` is already
     /// decoded and sanitized by `display_features_from_pack` (non-finite chunks
     /// never reach here, so the `PartialEq` guard is sound). Unchanged: no
-    /// relayout, no re-provide, no log.
+    /// relayout, no re-provide, no log. `dropped` is the number of valid
+    /// features the decoder discarded over [`DisplayFeatures::MAX`]; a nonzero
+    /// value logs one warning, only on a real change (the host pushes on every
+    /// layout pass, so an unchanged push stays silent).
     ///
     /// Debug builds log an `info` line (target `frust`),
     /// `frust-display-features n=<len> [<kind> <x>,<y> <w>x<h> active=<bool>]...`.
-    pub(crate) fn set_display_features(&mut self, features: DisplayFeatures) {
+    pub(crate) fn set_display_features(&mut self, features: DisplayFeatures, dropped: usize) {
         let Some(insets) = merge_display_features(self.insets, features) else {
             return; // unchanged — Swift pushes on every layout
         };
         self.insets = insets;
+        if dropped > 0 {
+            log::warn!(
+                "frust_set_display_features: kept {} display features, dropped {dropped} over the limit of {}",
+                features.len(),
+                DisplayFeatures::MAX
+            );
+        }
         if cfg!(debug_assertions) {
             use std::fmt::Write as _;
             let mut line = format!("frust-display-features n={}", features.len());
