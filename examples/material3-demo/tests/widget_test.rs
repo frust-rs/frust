@@ -44,8 +44,8 @@
 //! nav_item}`) without mounting an inner navigator.
 
 use frust::{
-    AnyView, NavigatorController, Resolution, Route, RouteParams, Router, SizedBox, any, safe_area,
-    scaffold, shell_route, text,
+    AnyView, NavigatorController, Resolution, Route, RouteParams, Router, SizedBox, any, scaffold,
+    shell_route, text,
 };
 use frust_material::{app_bar, card_list_items, list_item, nav_item, navigation_bar};
 
@@ -87,7 +87,7 @@ fn shell_page(_params: &RouteParams) -> AnyView<St> {
     );
     any(scaffold(SizedBox::<St>(None, None))
         .app_bar(bar)
-        .bottom_bar(safe_area(nav_bar).top(false)))
+        .bottom_bar(nav_bar))
 }
 
 /// One section's list content — a single-row card list, mirroring

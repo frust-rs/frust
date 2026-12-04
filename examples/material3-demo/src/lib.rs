@@ -190,14 +190,19 @@ fn gallery_shell(
     let inner_view = navigator(inner, blank_page)
         .transition(TransitionSpec::duration(PageTransition::M3FadeThrough));
 
-    // The app bar self-insets its top and side edges (painting its container
-    // behind the status bar), so it needs no wrapper. The navigation bar
-    // self-insets the bottom and is wrapped only for the horizontal edges
-    // (respecting display-cutout insets).
-    scaffold(section_routes.observe(inner_view))
-        .app_bar(bar)
-        .bottom_bar(safe_area(nav_bar).top(false).bottom(false))
-        .background(theme.scheme().surface)
+    // The app bar and the navigation bar each inset their own edges (top and
+    // sides, bottom and sides) and paint their fill edge to edge, so neither
+    // needs a wrapper. The scaffold does not inset its body, so the body is
+    // wrapped for the left and right edges only (a display-cutout or status
+    // column); the scaffold's background keeps painting behind that strip.
+    scaffold(
+        safe_area(section_routes.observe(inner_view))
+            .top(false)
+            .bottom(false),
+    )
+    .app_bar(bar)
+    .bottom_bar(nav_bar)
+    .background(theme.scheme().surface)
 }
 
 #[derive(Default)]
