@@ -12,6 +12,12 @@ the default-on `bundled-fonts` feature.
 It is built on the `frust` facade's public `authoring` surface only. Applications
 depend on `frust-glyph` directly, next to `frust`; the facade does not re-export it.
 
+## Theming the terminal ink
+
+Replace `GlyphInk` through `ThemeBuilder::extension` to recolour the terminal block and tooltip;
+start from `GlyphInk::default_ink()` and set fields, since the struct is non-exhaustive. The
+terminal ink is dark under a light scheme by design.
+
 ## Chat components (`chat` feature)
 
 The opt-in `chat` feature adds `frust_glyph::chat`, a family for agent-conversation UIs. It is

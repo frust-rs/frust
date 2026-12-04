@@ -3,13 +3,13 @@
 //! rule (retrieved 2026-07-21): a small dark bubble, centered 8px above the
 //! wrapped child, shown while the child is held past the shared long-press
 //! threshold and dismissed on release. Like `crate::term_block`, every
-//! painted color here is a [`GlyphInk`] field or a literal fallback constant
-//! — never a brightness-swapped `ColorScheme` role ("a
+//! painted color here is a [`GlyphInk`] field (replaceable through the
+//! theme, brightness-invariant) — never a brightness-swapped `ColorScheme` role ("a
 //! tooltip is a floating overlay, not page content"). The design system's
 //! own light-page CSS override for `.tooltip-bubble` (border/shadow spelled
 //! out as literal `rgba(255,255,255,.1)`/`rgba(34,29,18,.25)`, distinct from
 //! the dark page's `var(--border-bright)`/black-shadow rule) is exactly what
-//! this module's [`TOOLTIP_BORDER`]/[`TOOLTIP_SHADOW_BASE`] pin — the same
+//! [`GlyphInk::tooltip_border`]/[`GlyphInk::tooltip_shadow`] pin — the same
 //! "light source's literal dark-ink swatches" precedent
 //! [`GlyphInk`]'s own module docs cite.
 //!
@@ -131,16 +131,12 @@ const FALLBACK_RADIUS: f64 = 6.0;
 
 // ---- Fixed (never brightness-swapped) border/shadow — see the module docs -
 
-/// `rgba(255,255,255,.1)` — the light page's literal `.tooltip-bubble`
-/// border override.
-const TOOLTIP_BORDER: Color = Color::new([1.0, 1.0, 1.0, 0.1]);
 /// `box-shadow:0 8px 20px rgba(34,29,18,.25)` — the light page's literal
 /// override (a softer warm-ink shadow than the dark page's black one; fixed
 /// regardless of the active brightness, per the module docs).
 const TOOLTIP_SHADOW_Y: f64 = 8.0;
 const TOOLTIP_SHADOW_BLUR: f64 = 20.0;
 const TOOLTIP_SHADOW_ALPHA: f32 = 0.25;
-const TOOLTIP_SHADOW_BASE: Color = Color::from_rgb8(0x22, 0x1d, 0x12);
 
 // ---- Motion (design-system values — see the module docs) -----------------
 
@@ -451,7 +447,7 @@ impl TooltipWidget {
             bubble_size,
             radius,
             TOOLTIP_SHADOW_BLUR,
-            with_alpha(TOOLTIP_SHADOW_BASE, TOOLTIP_SHADOW_ALPHA),
+            with_alpha(ink.tooltip_shadow, TOOLTIP_SHADOW_ALPHA),
         );
         scene.fill_rounded_rect(bubble_origin, bubble_size, radius, ink.tooltip_bg);
         let rr = RoundedRect::from_rect(Rect::from_origin_size(Point::ORIGIN, bubble_size), radius);
@@ -460,7 +456,7 @@ impl TooltipWidget {
             bubble_origin,
             &path,
             BORDER_WIDTH,
-            &Brush::Solid(TOOLTIP_BORDER),
+            &Brush::Solid(ink.tooltip_border),
         );
         self.bubble.paint(Point::new(bx + PAD_X, by + PAD_Y), scene);
         scene.pop_layer();
@@ -773,7 +769,7 @@ mod tests {
         let (_w, rec) = shown_layout_and_paint("Server settings", None);
         let ink = GlyphInk::default_ink();
         assert_eq!(rec.rrects[0].3, ink.tooltip_bg);
-        assert_eq!(rec.strokes[0], TOOLTIP_BORDER);
+        assert_eq!(rec.strokes[0], ink.tooltip_border);
         assert_eq!(rec.glyph_colors[0], ink.tooltip_fg);
         assert_eq!(rec.layers[0].2, 1.0, "Shown paints at full alpha");
     }
@@ -792,6 +788,29 @@ mod tests {
         assert_eq!(rec_dark.strokes, rec_light.strokes);
         assert_eq!(rec_dark.shadows, rec_light.shadows);
         assert_eq!(rec_dark.glyph_colors, rec_light.glyph_colors);
+    }
+
+    #[test]
+    fn replaced_ink_changes_border_and_shadow() {
+        let custom = GlyphInk {
+            tooltip_border: Color::new([0.2, 0.4, 0.6, 0.5]),
+            tooltip_shadow: Color::from_rgb8(0x12, 0x34, 0x56),
+            ..GlyphInk::default_ink()
+        };
+        let theme = Theme::builder(crate::baseline()).extension(custom).build();
+        let (_w, rec) = shown_layout_and_paint("Server settings", Some(&theme));
+        assert_eq!(rec.strokes[0], custom.tooltip_border);
+        assert_eq!(
+            rec.shadows[0],
+            with_alpha(custom.tooltip_shadow, TOOLTIP_SHADOW_ALPHA)
+        );
+        let base = GlyphInk::default_ink();
+        assert!(!rec.strokes.contains(&base.tooltip_border));
+        assert!(
+            !rec.shadows
+                .contains(&with_alpha(base.tooltip_shadow, TOOLTIP_SHADOW_ALPHA))
+        );
+        assert!(rec.rrects.iter().all(|r| r.3 != base.tooltip_shadow));
     }
 
     #[test]

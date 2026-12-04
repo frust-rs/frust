@@ -6,18 +6,20 @@
 //!
 //! # Brightness invariance
 //!
-//! Every painted color here is either a [`GlyphInk`] field or one of this
-//! module's own literal fallback constants — **never** a brightness-swapped
-//! `ColorScheme`/`StatusPalette` role, even though the design system's own
-//! CSS does source the header dots from `var(--error)`/`var(--warning)`/
-//! `var(--success)` (brightness-swapped tokens) and the border/shadow from
-//! brightness-swapped `var(--border...)` roles. This is a deliberate
-//! deviation from literal source fidelity: this widget requires **identical
-//! paint under Light and Dark [`baseline`](crate::baseline)
-//! brightness**, so the dot/border colors below are fixed to the **dark**
-//! scheme's literal values rather than resolved dynamically —
+//! Every painted color here is a [`GlyphInk`] field — **never** a
+//! brightness-swapped `ColorScheme`/`StatusPalette` role, even though the
+//! design system's own CSS does source the header dots from `var(--error)`/
+//! `var(--warning)`/`var(--success)` (brightness-swapped tokens) and the
+//! border/shadow from brightness-swapped `var(--border...)` roles. This is a
+//! deliberate deviation from literal source fidelity: this widget requires
+//! **identical paint under Light and Dark [`baseline`](crate::baseline)
+//! brightness**, so the outline ([`GlyphInk::terminal_outline`]) and the
+//! three dots ([`GlyphInk::terminal_dot_error`],
+//! [`GlyphInk::terminal_dot_warning`], [`GlyphInk::terminal_dot_success`])
+//! default to the **dark** scheme's values in both brightnesses —
 //! consistent with [`GlyphInk`]'s own "stays dark in both brightnesses"
-//! precedent ([`crate::tokens::color`]'s module docs).
+//! precedent ([`crate::tokens::color`]'s module docs). An app recolors them
+//! by installing its own [`GlyphInk`] through `ThemeBuilder::extension`.
 //!
 //! [`GlyphInk`] itself resolves themed (`theme.extension::<GlyphInk>()`) with
 //! an unthemed fallback of [`GlyphInk::default_ink`] — the catalog's normal
@@ -32,9 +34,9 @@
 //! # Header dots and border
 //!
 //! The `border-bright` hairline (`rgba(242,234,217,.18)`) is pre-flattened
-//! over [`GlyphInk::terminal_bg`] (`#1c1912`) into [`TERM_BORDER`] — the same
-//! alpha-preflattening convention [`crate::tokens::color`]'s module docs
-//! use for opaque roles composited over a known background. The header strip
+//! over [`GlyphInk::terminal_bg`] (`#1c1912`) into
+//! [`GlyphInk::terminal_outline`] — the same alpha-preflattening convention
+//! [`crate::tokens::color`]'s module docs use for opaque roles composited over a known background. The header strip
 //! paints as a plain rectangle (not clipped to the block's own rounded
 //! corners — the scene has no rounded-rect clip primitive), so its two top
 //! corners sit square against the block's rounded corner arc: a small,
@@ -112,17 +114,6 @@ const PROMPT_MARKER: &str = "$ ";
 const FALLBACK_RADIUS: f64 = 10.0;
 
 // ---- Fixed (never brightness-swapped) colors — see the module docs -------
-
-/// Header dot colors, in source order (error, warning, success — the
-/// classic traffic-light ordering). Fixed to the Glyph **dark** scheme's
-/// literal values regardless of the active brightness (see the module docs).
-const TERM_DOT_ERROR: Color = Color::from_rgb8(0xff, 0x6b, 0x6b);
-const TERM_DOT_WARNING: Color = Color::from_rgb8(0xf5, 0xc8, 0x60);
-const TERM_DOT_SUCCESS: Color = Color::from_rgb8(0x5f, 0xd8, 0x8f);
-
-/// `border-bright` (`rgba(242,234,217,.18)`) pre-flattened over
-/// [`GlyphInk::terminal_bg`] (`#1c1912`) — see the module docs.
-const TERM_BORDER: Color = Color::from_rgb8(0x43, 0x3f, 0x36);
 
 /// Which kind of line a [`TermLine`] is — each has its own ink color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -409,7 +400,12 @@ impl Widget for TermBlockWidget {
         scene.fill_rounded_rect(origin, size, radius, ink.terminal_bg);
         let rr = RoundedRect::from_rect(Rect::from_origin_size(Point::ORIGIN, size), radius);
         let path = rr.to_path(PATH_TOLERANCE);
-        scene.stroke_path(origin, &path, BORDER_WIDTH, &Brush::Solid(TERM_BORDER));
+        scene.stroke_path(
+            origin,
+            &path,
+            BORDER_WIDTH,
+            &Brush::Solid(ink.terminal_outline),
+        );
 
         scene.fill_rect(
             origin,
@@ -417,9 +413,13 @@ impl Widget for TermBlockWidget {
             ink.terminal_head,
         );
         let dot_y = origin.y + (HEADER_HEIGHT - DOT_D) / 2.0;
-        for (i, color) in [TERM_DOT_ERROR, TERM_DOT_WARNING, TERM_DOT_SUCCESS]
-            .into_iter()
-            .enumerate()
+        for (i, color) in [
+            ink.terminal_dot_error,
+            ink.terminal_dot_warning,
+            ink.terminal_dot_success,
+        ]
+        .into_iter()
+        .enumerate()
         {
             let dot_x = origin.x + HEAD_PAD_X + i as f64 * (DOT_D + DOT_GAP);
             scene.fill_rounded_rect(
@@ -582,13 +582,13 @@ mod tests {
         let rec = layout_and_paint(&mut w, None);
         let ink = GlyphInk::default_ink();
         assert_eq!(rec.rrects[0].3, ink.terminal_bg); // background
-        assert_eq!(rec.strokes[0], TERM_BORDER);
+        assert_eq!(rec.strokes[0], ink.terminal_outline);
         // rrects[1] is the header strip (`fill_rect`, radius 0.0); the three
         // dots follow at [2..=4].
         assert_eq!(rec.rrects[1].3, ink.terminal_head);
-        assert_eq!(rec.rrects[2].3, TERM_DOT_ERROR);
-        assert_eq!(rec.rrects[3].3, TERM_DOT_WARNING);
-        assert_eq!(rec.rrects[4].3, TERM_DOT_SUCCESS);
+        assert_eq!(rec.rrects[2].3, ink.terminal_dot_error);
+        assert_eq!(rec.rrects[3].3, ink.terminal_dot_warning);
+        assert_eq!(rec.rrects[4].3, ink.terminal_dot_success);
     }
 
     #[test]
@@ -616,6 +616,35 @@ mod tests {
         let ink = theme.extension::<GlyphInk>().unwrap();
         assert_eq!(rec.rrects[0].3, ink.terminal_bg);
         assert_eq!(rec.glyph_colors[0], ink.terminal_prompt);
+    }
+
+    #[test]
+    fn replaced_ink_changes_outline_and_dots() {
+        let custom = GlyphInk {
+            terminal_outline: Color::from_rgb8(0x11, 0x22, 0x33),
+            terminal_dot_error: Color::from_rgb8(0x12, 0x34, 0x56),
+            terminal_dot_warning: Color::from_rgb8(0x23, 0x45, 0x67),
+            terminal_dot_success: Color::from_rgb8(0x34, 0x56, 0x78),
+            ..GlyphInk::default_ink()
+        };
+        let theme = Theme::builder(crate::baseline()).extension(custom).build();
+        let mut w = build(demo_lines(), false);
+        let rec = layout_and_paint(&mut w, Some(&theme));
+        assert_eq!(rec.strokes[0], custom.terminal_outline);
+        assert_eq!(rec.rrects[2].3, custom.terminal_dot_error);
+        assert_eq!(rec.rrects[3].3, custom.terminal_dot_warning);
+        assert_eq!(rec.rrects[4].3, custom.terminal_dot_success);
+        let base = GlyphInk::default_ink();
+        let old = [
+            base.terminal_outline,
+            base.terminal_dot_error,
+            base.terminal_dot_warning,
+            base.terminal_dot_success,
+        ];
+        for c in &old {
+            assert!(!rec.strokes.contains(c));
+            assert!(rec.rrects.iter().all(|r| r.3 != *c));
+        }
     }
 
     #[test]

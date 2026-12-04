@@ -40,7 +40,6 @@ pub use frust::motion::{PeerCard, peer_card};
 use crate::badge::LayoutGuard;
 use crate::page_dots::page_dots;
 use crate::press::presses;
-use crate::tokens::scales::card_stage;
 
 /// The card's on-screen corner radius (the design's 24 px; Glyph's shape
 /// scale tops out at 22, so no shape token carries it).
@@ -132,20 +131,17 @@ pub fn card_switcher<State: 'static>(
     open: bool,
     live: impl View<State>,
 ) -> GlyphCardSwitcher<State> {
-    let shadow = card_stage().shadow_dark;
-    // The Glyph token stores the blur as CSS px; the pattern takes the
-    // Gaussian std-dev, half of it.
+    // The shadow is left to the stage pattern, which resolves the colour at
+    // paint: the theme's `colors.shadow` (black unthemed) at 55 %, offset 24,
+    // std-dev 24. Those are exactly the `card_stage` token's alpha, offset and
+    // blur (48 CSS px is a std-dev of 24; pinned by a test below), so no build
+    // time `.shadow(..)` call (which would bake a theme-less colour) is needed.
     GlyphCardSwitcher {
         open,
         stage: stage(open, live)
             .card_radius(CARD_RADIUS)
             .label_gap(LABEL_GAP)
             .dots_gap(DOTS_GAP)
-            .shadow(
-                Color::BLACK.multiply_alpha(shadow.color_alpha),
-                shadow.y_offset,
-                shadow.blur_std_dev / 2.0,
-            )
             .dots_for(|count, current| page_dots::<State>(count, current)),
         back: None,
         claim: None,
@@ -711,6 +707,7 @@ fn icon_path(icon: &IconData) -> BezPath {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tokens::scales::card_stage;
     use frust::FrameTime;
     use frust::authoring::{PointerButton, PointerEvent, WindowEdgeInsets, WindowInsets};
     use frust_reactive::{
@@ -879,7 +876,7 @@ mod tests {
 
         let card = Rect::from_center_size(PHONE.to_rect().center(), PHONE * 0.62);
         let spec = card_stage().shadow_dark;
-        let ink = Color::BLACK.multiply_alpha(spec.color_alpha);
+        let ink = rig.theme.scheme().shadow.multiply_alpha(spec.color_alpha);
         let shadow = ops.iter().find_map(|op| match op {
             Op::Shadow(rect, radius, std_dev, color) if *color == ink => {
                 Some((*rect, *radius, *std_dev))
@@ -905,6 +902,54 @@ mod tests {
         assert!(
             near(dots[0].0.y0, card.y1 + DOTS_GAP),
             "22 px below the card"
+        );
+    }
+
+    /// The stage's shadow ink painted for `theme` (`None` = no theme in reach).
+    fn shadow_ink(theme: Option<&Theme>) -> Color {
+        let view = stage_view(true, 3);
+        let mut counter = 0u64;
+        let mut w = View::<()>::build(&view, &mut BuildCtx::new(&mut counter));
+        let mut tcx = TextContext::new();
+        let mut lctx = LayoutCtx::with_text_context(&mut tcx as &mut dyn Any);
+        w.layout(&mut lctx, &BoxConstraints::tight(PHONE));
+        let mut ctx = PaintCtx::for_test(Point::ZERO, PHONE, ft_ms(16.0));
+        if let Some(theme) = theme {
+            ctx = ctx.with_theme(theme);
+        }
+        let mut ops = Ops::default();
+        w.paint(&mut ctx, &mut ops);
+        // The centred (live) card carries the full-alpha shadow; peers fade.
+        ops.0
+            .iter()
+            .filter_map(|op| match op {
+                Op::Shadow(_, _, _, color) => Some(*color),
+                _ => None,
+            })
+            .max_by(|a, b| a.components[3].total_cmp(&b.components[3]))
+            .expect("a card shadow")
+    }
+
+    #[test]
+    fn the_shadow_follows_the_theme_shadow_role_in_every_brightness() {
+        let alpha = card_stage().shadow_dark.color_alpha;
+        let dark = crate::baseline();
+        let light = dark.clone().with_brightness(frust::Brightness::Light);
+        assert_eq!(
+            shadow_ink(Some(&dark)),
+            dark.scheme().shadow.multiply_alpha(alpha)
+        );
+        let on_light = shadow_ink(Some(&light));
+        assert_eq!(on_light, light.scheme().shadow.multiply_alpha(alpha));
+        assert_ne!(
+            rgb(on_light),
+            rgb(Color::BLACK),
+            "the light shadow is the warm ink, not black"
+        );
+        assert_eq!(
+            shadow_ink(None),
+            Color::BLACK.multiply_alpha(alpha),
+            "black without a theme"
         );
     }
 
