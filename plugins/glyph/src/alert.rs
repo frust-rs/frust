@@ -11,11 +11,13 @@
 //! `.alert-body` explicitly overrides to `--fg-muted`. This widget mirrors
 //! that exactly:
 //!
-//! - **icon + title** resolve the variant's accent —
-//!   `theme.extension::<StatusPalette>()` for Info/Success/Warning (present on
-//!   every built-in baseline), `ColorScheme::error` directly for Error (M3's
-//!   baseline already carries an error role, no extension needed) — falling
-//!   back to a literal Glyph-dark constant with no theme threaded.
+//! - **icon + title** resolve the variant's accent. Info/Success/Warning take
+//!   three cases, in this order: a theme with a `StatusPalette` extension
+//!   (present on every built-in baseline) uses the palette's role; a theme
+//!   without one uses its scheme's `primary`; no theme at all uses a literal
+//!   Glyph-dark constant. Error resolves `ColorScheme::error` directly for any
+//!   theme (M3's baseline already carries an error role, no extension
+//!   needed), with the literal constant only when no theme is threaded.
 //! - **body** resolves `on_surface_variant` (`fg-muted`), themed or the
 //!   literal fallback.
 //! - **background** is the matching `*_container`/`error_container` faint
@@ -325,14 +327,14 @@ fn resolve_alert_colors(theme: Option<&Theme>, variant: AlertVariant) -> (Color,
                 let c = status.colors(theme.brightness);
                 (c.success, c.success_container)
             }
-            None => (ALERT_SUCCESS_ACCENT, ALERT_SUCCESS_BG),
+            None => (scheme.primary, scheme.primary_container),
         },
         AlertVariant::Warning => match status {
             Some(status) => {
                 let c = status.colors(theme.brightness);
                 (c.warning, c.warning_container)
             }
-            None => (ALERT_WARNING_ACCENT, ALERT_WARNING_BG),
+            None => (scheme.primary, scheme.primary_container),
         },
         AlertVariant::Error => (scheme.error, scheme.error_container),
     }
@@ -513,6 +515,23 @@ mod tests {
         assert_eq!(
             rec.strokes[0],
             with_alpha(ALERT_INFO_ACCENT, ALERT_BORDER_ALPHA)
+        );
+    }
+
+    #[test]
+    fn paletteless_light_theme_derives_success_and_warning_from_the_scheme() {
+        let mut theme = crate::baseline().with_brightness(frust::Brightness::Light);
+        theme.extensions = frust::ThemeExtensions::new();
+        assert!(theme.extension::<StatusPalette>().is_none());
+        let sc = theme.scheme();
+        for variant in [AlertVariant::Success, AlertVariant::Warning] {
+            let (accent, bg) = resolve_alert_colors(Some(&theme), variant);
+            assert_eq!((accent, bg), (sc.primary, sc.primary_container));
+            assert_ne!((accent, bg), unthemed_alert_colors(variant));
+        }
+        assert_eq!(
+            resolve_alert_colors(None, AlertVariant::Success),
+            (ALERT_SUCCESS_ACCENT, ALERT_SUCCESS_BG)
         );
     }
 

@@ -87,8 +87,9 @@
 //! # Colors (accent-role split)
 //!
 //! Every color resolves from [`Theme::scheme`] with a Glyph **dark** constant
-//! fallback (the [`super::navbar`] `resolve_nav_colors` precedent) — no
-//! `StatusPalette` here. The selection wash is `primary_container` (the bright
+//! fallback (the [`super::navbar`] `resolve_nav_colors` precedent). The one
+//! exception is the connection banner's warning and success inks, which read
+//! `StatusPalette` first (see `resolve_banner_colors`). The selection wash is `primary_container` (the bright
 //! *fill* role) while the count/close ink is `primary` (the accent *ink* role);
 //! conflating the two is the catalog's most common accent bug
 //! (`docs/CODE_STANDARDS.md`'s Glyph accent-role split).
@@ -283,10 +284,12 @@ fn resolve_colors(theme: Option<&Theme>) -> BarColors {
 }
 
 /// The resolved `(background, border, ink)` triple for a connection banner
-/// variant. Success/Warning resolve `StatusPalette` first (the badge
-/// Success/Warning precedent — extension-first, Glyph-dark constant fallback);
-/// the tint/border are the ink at [`BANNER_WARNING_BG_ALPHA`]/
-/// [`BANNER_SUCCESS_BG_ALPHA`] and [`BANNER_BORDER_ALPHA`] respectively.
+/// variant. Warning and success take three cases, in this order: a theme with
+/// a `StatusPalette` extension uses the palette's warning/success role; a theme
+/// without one uses its scheme's `primary` role; no theme at all uses the
+/// literal Glyph-dark constants. The tint/border are the ink at
+/// [`BANNER_WARNING_BG_ALPHA`]/[`BANNER_SUCCESS_BG_ALPHA`] and
+/// [`BANNER_BORDER_ALPHA`] respectively.
 fn resolve_banner_colors(theme: Option<&Theme>, variant: BannerVariant) -> (Color, Color, Color) {
     let ink = match theme {
         Some(theme) => match theme.extension::<frust::StatusPalette>() {
@@ -297,10 +300,7 @@ fn resolve_banner_colors(theme: Option<&Theme>, variant: BannerVariant) -> (Colo
                     BannerVariant::Success => c.success,
                 }
             }
-            None => match variant {
-                BannerVariant::Warning => FALLBACK_BANNER_WARNING,
-                BannerVariant::Success => FALLBACK_BANNER_SUCCESS,
-            },
+            None => theme.scheme().primary,
         },
         None => match variant {
             BannerVariant::Warning => FALLBACK_BANNER_WARNING,
@@ -2792,6 +2792,32 @@ mod tests {
         assert_ne!(w_ink, s_ink, "warning and success tints are distinct");
         assert_eq!(w_bg, with_alpha(c.warning, BANNER_WARNING_BG_ALPHA));
         assert_eq!(s_bg, with_alpha(c.success, BANNER_SUCCESS_BG_ALPHA));
+    }
+
+    #[test]
+    fn paletteless_theme_banner_ink_is_scheme_primary() {
+        let mut theme = crate::baseline().with_brightness(frust::Brightness::Light);
+        theme.extensions = frust::ThemeExtensions::new();
+        assert!(theme.extension::<frust::StatusPalette>().is_none());
+        let primary = theme.scheme().primary;
+        for (variant, alpha, literal) in [
+            (
+                BannerVariant::Warning,
+                BANNER_WARNING_BG_ALPHA,
+                FALLBACK_BANNER_WARNING,
+            ),
+            (
+                BannerVariant::Success,
+                BANNER_SUCCESS_BG_ALPHA,
+                FALLBACK_BANNER_SUCCESS,
+            ),
+        ] {
+            let (bg, border, ink) = resolve_banner_colors(Some(&theme), variant);
+            assert_eq!(ink, primary);
+            assert_eq!(bg, with_alpha(primary, alpha));
+            assert_eq!(border, with_alpha(primary, BANNER_BORDER_ALPHA));
+            assert_eq!(resolve_banner_colors(None, variant).2, literal);
+        }
     }
 
     #[test]
