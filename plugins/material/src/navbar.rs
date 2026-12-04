@@ -74,14 +74,17 @@
 //! * **Unported upstream props**: `density`, `shapeFamily`, `elevation`,
 //!   `padding`, and `selectedIcon` — container/decoration knobs with no axis
 //!   in this port's scope. `safeArea` **is** ported: the bar consumes the
-//!   bottom window inset itself by default, in its own `layout`
-//!   (`docs/CODE_STANDARDS.md`'s self-sizing-chrome rule), and paints its
-//!   `surface_container` fill through the consumed band; `.safe_area(false)`
-//!   opts out for a bar that isn't docked to the window's bottom edge. Do not
-//!   additionally wrap the bar in `frust::safe_area(..)` for the bottom edge:
-//!   a `SafeArea` removes what it consumes from its subtree, so this never
-//!   double-insets, but the safe area's own padding sits outside the bar's
-//!   box and is left unpainted instead of matching the bar's container color.
+//!   bottom, left and right window insets itself by default, in its own
+//!   `layout` (`docs/standards/interaction-events.md`'s self-sizing-chrome
+//!   rule), as Flutter's NavigationBar does with a `SafeArea` inside its
+//!   `Material`. The destinations sit inside the side insets and the
+//!   `surface_container` fill is painted edge to edge, through the side
+//!   insets and the consumed bottom band; `.safe_area(false)` opts out for a
+//!   bar that isn't docked to the window's edges. Do not wrap the bar in
+//!   `frust::safe_area(..)`: a `SafeArea` removes what it consumes from its
+//!   subtree, so this never double-insets, but the safe area's own padding
+//!   sits outside the bar's box and is left unpainted instead of matching
+//!   the bar's container color.
 //!
 //! # Semantics
 //!
@@ -744,19 +747,15 @@ impl<State: 'static> NavigationBarView<State> {
         self
     }
 
-    /// Whether the bar consumes the bottom window inset itself, self-sizing
-    /// around it and painting its container fill through it — matching Flutter's
-    /// Material 3 NavigationBar (which reads `MediaQuery.padding.bottom` only;
-    /// horizontals belong to the Scaffold). Default `true`. The bar consumes the
-    /// **bottom** inset **only**; left/right display-cutout insets are the
-    /// caller's responsibility.
-    ///
-    /// For a bottom-docked bar respecting horizontal safe areas / landscape
-    /// cutouts, wrap the bar in `safe_area(bar).top(false).bottom(false)`
-    /// — the bottom-false leaves the bar's self-inset unconsumed by the safe
-    /// area, so the bar still paints under its gesture area and self-paints
-    /// the cutout band. For a bar embedded mid-screen (e.g. in a preview or
-    /// gallery), use `.safe_area(false)`.
+    /// Whether the bar consumes the bottom, left and right window insets
+    /// itself — matching Flutter's Material 3 NavigationBar, whose `SafeArea`
+    /// sits inside its `Material`. The bar grows by the bottom inset, lays its
+    /// destinations out inside the side insets, and paints its container fill
+    /// edge to edge through all of them. Default `true`. An ancestor
+    /// `safe_area` that already consumed an edge leaves nothing on it for the
+    /// bar to consume, so nothing is inset twice; do not wrap the bar in one.
+    /// For a bar embedded mid-screen (e.g. in a preview or gallery), use
+    /// `.safe_area(false)`.
     ///
     /// (`M3ENavigationBar.safeArea`)
     pub fn safe_area(mut self, enabled: bool) -> Self {
@@ -1012,6 +1011,10 @@ pub struct NavigationBarWidget {
     /// so `paint`/tests can read what `layout` consumed without recomputing
     /// it against a live `LayoutCtx`.
     bottom_inset: f64,
+    /// The `(left, right)` window insets consumed on the last `layout` pass
+    /// — `(0.0, 0.0)` when `safe_area` is disabled or nothing is left to
+    /// consume. The destinations sit between them; the fill spans through.
+    side_insets: (f64, f64),
     indicator_style: NavBarIndicatorStyle,
     indicator: LiquidIndicator,
     /// Raised by `rebuild` when the selection moved, consumed by the next
@@ -1041,6 +1044,7 @@ impl<State: 'static> View<State> for NavigationBarView<State> {
             size: self.size,
             safe_area: self.safe_area,
             bottom_inset: 0.0,
+            side_insets: (0.0, 0.0),
             indicator_style: self.indicator_style,
             indicator: LiquidIndicator::new(),
             selection_moved: false,
@@ -1228,12 +1232,15 @@ impl Widget for NavigationBarWidget {
             0.0
         };
         let band = self.size.height();
-        let inset = if self.safe_area {
-            ctx.window_insets().padding().bottom
+        // An ancestor `safe_area` that consumed an edge reads 0 here.
+        let (inset, left, right) = if self.safe_area {
+            let padding = ctx.window_insets().padding();
+            (padding.bottom, padding.left, padding.right)
         } else {
-            0.0
+            (0.0, 0.0, 0.0)
         };
         self.bottom_inset = inset;
+        self.side_insets = (left, right);
         let height = band + inset;
         // Reduced motion turns the travel into the same jump every non-selection
         // geometry change takes.
@@ -1246,10 +1253,10 @@ impl Widget for NavigationBarWidget {
         if n == 0 {
             return bc.constrain(Size::new(width, height));
         }
-        let slot_w = width / n as f64;
+        let slot_w = (width - left - right).max(0.0) / n as f64;
         for (i, pod) in self.items.iter_mut().enumerate() {
             pod.layout_child(ctx, &BoxConstraints::tight(Size::new(slot_w, band)));
-            pod.set_origin(Point::new(i as f64 * slot_w, 0.0));
+            pod.set_origin(Point::new(left + i as f64 * slot_w, 0.0));
         }
         if let Some(rest) = self.selected_indicator_rect() {
             self.indicator.sync(rest, travel);
@@ -1364,6 +1371,24 @@ mod tests {
         let mut tcx = TextContext::new();
         let mut lctx = LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), None);
         lctx.with_window_insets(insets, |ctx| w.layout(ctx, bc))
+    }
+
+    /// Lay out under arbitrary `insets`.
+    fn layout_with_insets(
+        w: &mut NavigationBarWidget,
+        bc: &BoxConstraints,
+        insets: WindowInsets,
+    ) -> Size {
+        let mut tcx = TextContext::new();
+        let mut lctx = LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), None);
+        lctx.with_window_insets(insets, |ctx| w.layout(ctx, bc))
+    }
+
+    fn side_insets(left: f64, right: f64) -> WindowInsets {
+        WindowInsets::new(
+            WindowEdgeInsets::new(left, 0.0, right, 0.0),
+            WindowEdgeInsets::ZERO,
+        )
     }
 
     fn three_items() -> Vec<NavItem<()>> {
@@ -1568,6 +1593,185 @@ mod tests {
             ),
             "the container fill covers the band plus the consumed inset"
         );
+    }
+
+    fn assert_items_within(w: &NavigationBarWidget, lo: f64, hi: f64) {
+        for item in &w.items {
+            let x0 = item.origin().x;
+            assert!(x0 >= lo - 1e-9, "item starts at {x0}, before {lo}");
+            assert!(
+                x0 + item.size().width <= hi + 1e-9,
+                "item ends past {hi}: {}",
+                x0 + item.size().width
+            );
+        }
+    }
+
+    #[test]
+    fn a_right_inset_lays_destinations_inside_it_and_fills_full_width() {
+        let view: NavigationBarView<()> = navigation_bar(three_items(), 0, |_s: &mut (), _i| {});
+        let mut w = build(&view);
+        let bc = BoxConstraints::loose(Size::new(384.0, 200.0));
+        let size = layout_with_insets(&mut w, &bc, side_insets(0.0, 84.0));
+        assert_eq!(size.width, 384.0, "the bar's own width stays full");
+        assert_eq!(w.side_insets, (0.0, 84.0));
+        assert_items_within(&w, 0.0, 300.0);
+        assert_eq!(w.items[0].origin().x, 0.0);
+        assert_eq!(w.items[1].origin().x, 100.0);
+        assert_eq!(w.items[2].origin().x, 200.0);
+        let (scene, _) = paint_at(&mut w, size, ft(0.0));
+        assert_eq!(scene.rects[0], (Point::ZERO, size), "fill spans full width");
+    }
+
+    #[test]
+    fn a_left_inset_mirrors_the_right_one() {
+        let view: NavigationBarView<()> = navigation_bar(three_items(), 0, |_s: &mut (), _i| {});
+        let mut w = build(&view);
+        let bc = BoxConstraints::loose(Size::new(384.0, 200.0));
+        let size = layout_with_insets(&mut w, &bc, side_insets(84.0, 0.0));
+        assert_eq!(size.width, 384.0);
+        assert_items_within(&w, 84.0, 384.0);
+        assert_eq!(w.items[0].origin().x, 84.0);
+        assert_eq!(w.items[2].origin().x, 284.0);
+        let (scene, _) = paint_at(&mut w, size, ft(0.0));
+        assert_eq!(scene.rects[0], (Point::ZERO, size));
+    }
+
+    #[test]
+    fn side_insets_an_ancestor_consumed_are_not_applied_again() {
+        let view: NavigationBarView<()> = navigation_bar(three_items(), 0, |_s: &mut (), _i| {});
+        let mut w = build(&view);
+        let bc = BoxConstraints::loose(Size::new(384.0, 200.0));
+        let consumed = side_insets(84.0, 84.0).consuming(true, false, true, false);
+        layout_with_insets(&mut w, &bc, consumed);
+        assert_eq!(w.side_insets, (0.0, 0.0));
+        assert_items_within(&w, 0.0, 384.0);
+        assert_eq!(w.items[1].origin().x, 128.0);
+    }
+
+    #[test]
+    fn safe_area_false_ignores_side_insets() {
+        let view: NavigationBarView<()> =
+            navigation_bar(three_items(), 0, |_s: &mut (), _i| {}).safe_area(false);
+        let mut w = build(&view);
+        let bc = BoxConstraints::loose(Size::new(384.0, 200.0));
+        layout_with_insets(&mut w, &bc, side_insets(84.0, 84.0));
+        assert_eq!(w.side_insets, (0.0, 0.0));
+        assert_items_within(&w, 0.0, 384.0);
+        assert_eq!(w.items[1].origin().x, 128.0);
+    }
+
+    /// Tap each `x` on a 384-wide, three-destination bar laid out under
+    /// `insets`; each entry is the reported destination, `None` for a miss.
+    fn taps_under(insets: WindowInsets, xs: &[f64]) -> Vec<Option<usize>> {
+        let items = vec![nav_item("Home"), nav_item("Search"), nav_item("Profile")];
+        let view: NavigationBarView<Vec<usize>> =
+            navigation_bar(items, 0, |s: &mut Vec<usize>, i| s.push(i));
+        let mut counter = 0u64;
+        let mut w = View::<Vec<usize>>::build(&view, &mut ctx(&mut counter));
+        layout_with_insets(
+            &mut w,
+            &BoxConstraints::loose(Size::new(384.0, 200.0)),
+            insets,
+        );
+        xs.iter()
+            .map(|&x| {
+                let mut log: Vec<usize> = Vec::new();
+                dispatch(&mut w, &mut log, &ev(PointerPhase::Down, x, 20.0));
+                dispatch(&mut w, &mut log, &ev(PointerPhase::Up, x, 20.0));
+                log.first().copied()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_left_inset_shifts_the_hit_geometry() {
+        // Slots are [84,184) [184,284) [284,384); un-inset they would be
+        // [0,128) [128,256) [256,384), so every point below discriminates.
+        assert_eq!(
+            taps_under(side_insets(84.0, 0.0), &[150.0, 270.0, 60.0]),
+            vec![Some(0), Some(1), None]
+        );
+    }
+
+    #[test]
+    fn a_right_inset_shifts_the_hit_geometry() {
+        // Slots are [0,100) [100,200) [200,300); un-inset 120 would hit 0
+        // and 350 would hit 2.
+        assert_eq!(
+            taps_under(side_insets(0.0, 84.0), &[120.0, 350.0, 250.0]),
+            vec![Some(1), None, Some(2)]
+        );
+    }
+
+    fn selected_pill(w: &mut NavigationBarWidget, size: Size) -> Rect {
+        let (scene, _) = paint_at(w, size, ft(0.0));
+        let (origin, pill, _) = *scene.rounded.last().expect("a pill is painted");
+        Rect::from_origin_size(origin, pill)
+    }
+
+    #[test]
+    fn the_pill_stays_inside_the_side_insets() {
+        // Select the destination nearest the inset edge: un-inset, its pill
+        // would reach into the strip.
+        for (left, right, selected) in [(84.0, 0.0, 0), (0.0, 84.0, 2)] {
+            let view: NavigationBarView<()> =
+                navigation_bar(three_items(), selected, |_s: &mut (), _i| {});
+            let mut w = build(&view);
+            let bc = BoxConstraints::loose(Size::new(384.0, 200.0));
+            let size = layout_with_insets(&mut w, &bc, side_insets(left, right));
+            let pill = selected_pill(&mut w, size);
+            assert!(pill.x0 >= left, "pill {pill:?} starts left of {left}");
+            assert!(
+                pill.x1 <= 384.0 - right,
+                "pill {pill:?} ends right of {}",
+                384.0 - right
+            );
+        }
+    }
+
+    #[test]
+    fn the_underline_stays_inside_the_side_insets() {
+        for (left, right) in [(84.0, 0.0), (0.0, 84.0)] {
+            let view: NavigationBarView<()> =
+                navigation_bar(three_items(), 2, |_s: &mut (), _i| {})
+                    .indicator_style(NavBarIndicatorStyle::Underline);
+            let mut w = build(&view);
+            let bc = BoxConstraints::loose(Size::new(384.0, 200.0));
+            let size = layout_with_insets(&mut w, &bc, side_insets(left, right));
+            let (scene, _) = paint_at(&mut w, size, ft(0.0));
+            let (origin, line) = *scene
+                .rects
+                .iter()
+                .find(|(_, s)| s.height == UNDERLINE_THICKNESS)
+                .expect("an underline is painted");
+            assert!(origin.x >= left, "underline starts left of {left}");
+            assert!(
+                origin.x + line.width <= 384.0 - right,
+                "underline ends right of {}",
+                384.0 - right
+            );
+        }
+    }
+
+    #[test]
+    fn an_inset_only_change_snaps_the_indicator_instead_of_travelling() {
+        let view: NavigationBarView<()> = navigation_bar(three_items(), 1, |_s: &mut (), _i| {});
+        let mut w = build(&view);
+        let bc = BoxConstraints::loose(Size::new(384.0, 200.0));
+        let size = layout_with_insets(&mut w, &bc, side_insets(84.0, 0.0));
+        let first = selected_pill(&mut w, size);
+
+        // The closed-landscape strip flips sides at the same width and selection.
+        layout_with_insets(&mut w, &bc, side_insets(0.0, 84.0));
+        assert!(!w.indicator.is_animating(), "no travel after the flip");
+        let (scene, needs_frame) = paint_at(&mut w, size, ft(16.0));
+        assert!(!needs_frame, "no frame requested for a snap");
+        let (origin, pill, _) = *scene.rounded.last().unwrap();
+        let flipped = Rect::from_origin_size(origin, pill);
+        assert_ne!(first, flipped, "the pill moved with the geometry");
+        let rest = w.selected_indicator_rect().unwrap();
+        assert_eq!(flipped, rest, "and sits at its new resting rect at once");
     }
 
     #[test]
