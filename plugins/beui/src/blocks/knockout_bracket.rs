@@ -1046,7 +1046,7 @@ impl Widget for KnockoutBracketWidget {
         self.chevrons[1] = if self.page < self.max_page() {
             Rect::from_origin_size(
                 Point::new(
-                    size.width - BRACKET_PAD_X - BRACKET_CHEVRON_TARGET,
+                    size.width.min(width) - BRACKET_PAD_X - BRACKET_CHEVRON_TARGET,
                     chevron_y,
                 ),
                 Size::new(BRACKET_CHEVRON_TARGET, BRACKET_CHEVRON_TARGET),
