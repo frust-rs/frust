@@ -15,6 +15,8 @@ fn seam_items_resolve() {
         Size::ZERO
     }
     let _ = std::mem::size_of::<ChildPod>();
+    let _ = std::mem::size_of::<FinalCallbacks>();
+    let _ = std::mem::size_of::<FinalOutcome>();
     let _ = std::mem::size_of::<TextContext>();
     let _ = std::mem::size_of::<SceneBuilder>();
 }
