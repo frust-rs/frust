@@ -235,6 +235,12 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Changed
 
+- An `OverlaySlot` owner that hosts a selection toolbar must drain the queued edit commands
+  (`EventCtx::take_edit_commands`) after the slot's `event` returns `None` as well as `Some`: a
+  routed accessibility action is forwarded into the float unclaimed, and a verb it queues is lost
+  otherwise. `text_input` and selectable `rich_text` do so.
+- A baseline `radio` with no `on_select` no longer offers Click to assistive technology; before,
+  the activation only pressed it.
 - `DetentController` is no longer marked provisional: the playground's Sheet section is its first
   in-tree consumer. The resting sheet's feel on a phone is not yet judged by hand.
 - A single-line text field given a centred or end-aligned text style now aligns its text, caret
@@ -266,6 +272,19 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Fixed
 
+- An accessibility action aimed at a control inside a shown float, a non-modal one included, now
+  reaches that control: it answers a routed Click itself, and `SetValue`, custom, scroll and
+  increment actions arrive too. The selection toolbar's Cut, Copy and Select all run without a
+  synthesized tap. With a modal open a target outside it is still refused.
+- The beUI swap, wallet card, not found, knockout bracket, prediction market, project folder and
+  infinite masonry blocks and the chip publish each accessibility node at its own rect, not the
+  block's frame; a remove-only chip's text is in the node's value. Behaviour change: the knockout
+  bracket no longer publishes a match card, round title or pager button whose rect is fully
+  clipped away (a round paged out of the window, or a part that falls outside a narrow block). The
+  masonry still publishes every card; one scrolled out of view gets a zero-area rect at the
+  viewport edge.
+- On Android, a radio (`RadioButton` or `MenuItemRadio`) is reported as checked or not checked,
+  not as selected.
 - On Android, the soft keyboard no longer appears at launch or when the app returns to the
   foreground while no text field is focused.
 - On desktop, a Copy, Cut or Paste performed through an accessibility action reaches the system

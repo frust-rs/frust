@@ -19,7 +19,9 @@ Read when: changing `perform_accessibility_action`, `SemanticsAction`, `WidgetTr
   action is an `InputEvent::Semantics` broadcast of a `SemanticsAction { target, action, data }`
   that only the pod which published `target` answers, reading the node's push order in it from
   `EventCtx::semantics_slot()`. It is refused when the node is absent, does not advertise it, is
-  disabled, or sits outside the topmost open modal surface; one inside rides
+  disabled, or sits outside the topmost open modal surface. With no modal open, a plain action
+  (`Click` included) is also forwarded into the pod of every shown non-modal float, which a
+  control in it answers itself; the owner's tree sees it as well. One inside a modal rides
   `OverlayEventKind::Semantics` through the main tree to the owner's slot (component state and
   reactive owners apply), refused if no owner delivers it. `handled` means the owner answered. A
   widget that answers the routed `Click` (the baseline `Button`, `checkbox`, `radio`,

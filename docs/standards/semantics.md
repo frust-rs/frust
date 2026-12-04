@@ -36,7 +36,11 @@ Conventions for `Widget::semantics` (see `docs/CORE_ARCHITECTURE.md`'s `semantic
   own node SHOULD answer the routed Click at its slot with the callback and gating the tap runs, or
   a float drawn over it takes the activation (`Button` is the model; the widgets that do not yet
   are in the limitations register); it MUST when a node's bounds centre does not hit its own press
-  target (sub-nodes sharing the widget rect). A node
+  target (sub-nodes sharing the widget rect). A widget that acts on a routed action SHOULD return
+  Handled: inside a float an Ignored answer is followed by the synthesized tap. A widget that
+  publishes several nodes SHOULD give each its own rect with `set_bounds` inside its `push_node`
+  closure. An owner that hosts a selection toolbar MUST drain the queued edit commands after
+  the slot returns `None` as well as `Some`. A node
   published inside `SemanticsCtx::without_tap_fallback` gets no synthesized press; an
   owner publishes a float that takes no pointer input there (`OverlaySlot` does). Any other
   advertised action arrives in `Widget::event` as `InputEvent::Semantics` and must be answered

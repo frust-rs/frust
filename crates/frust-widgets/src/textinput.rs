@@ -3645,6 +3645,41 @@ impl TextInputWidget {
         }
     }
 
+    /// Drain and apply the verbs the floated toolbar queued while the event
+    /// was forwarded into it.
+    fn apply_toolbar_commands(&mut self, ctx: &mut EventCtx) {
+        // Drained in the same pass the pod dispatched them in — the queue is
+        // pass-scoped, not a mailbox (`EventCtx::dispatch_edit_command`).
+        // Drained unconditionally, *then* gated: leaving commands sitting in
+        // a pass-scoped queue would hand them to whoever drains it next.
+        let commands = ctx.take_edit_commands();
+        // The same focus gate the shell-delivered `InputEvent::EditCommand`
+        // route enforces, and for the same reason: a field answers a
+        // clipboard verb only for a session it actually holds. The pod is
+        // only ever mounted while this field is focused, so this is the
+        // invariant restated rather than a case seen in practice — but the
+        // two routes ending in `handle_command` must not disagree about
+        // when a verb is allowed to land.
+        if commands.is_empty() || !ctx.has_focus() {
+            return;
+        }
+        self.focused = true;
+        // A clipboard verb is not part of any tap sequence, exactly as on the
+        // shell-delivered route.
+        self.last_tap = None;
+        for cmd in &commands {
+            self.handle_command(ctx, cmd);
+        }
+        // Re-claim the session the tap was aimed at. The root never blurs on
+        // an overlay press, so this is belt-and-braces rather than the
+        // load-bearing half — what matters is that a verb taken from the bar
+        // leaves the field exactly as focused as it found it, which is the
+        // whole reason the bar is reachable.
+        if ctx.has_focus() {
+            ctx.request_focus();
+        }
+    }
+
     fn dispatch_event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
         // The focus gate IS the disabled gate: refusing focus here is what
         // makes `Key`/`Ime` (focus-routed, never hit-tested) unreachable, and a
@@ -3673,36 +3708,13 @@ impl TextInputWidget {
         // The floated toolbar gets first refusal: its own input arrives as an
         // `InputEvent::Overlay` broadcast addressed to this slot's key, and the
         // slot answers `Some` for exactly what belongs to the surface.
-        if let Some(result) = self.toolbar.event(ctx, event, &mut ()) {
-            // Drained in the same pass the pod dispatched them in — the queue is
-            // pass-scoped, not a mailbox (`EventCtx::dispatch_edit_command`).
-            // Drained unconditionally, *then* gated: leaving commands sitting in
-            // a pass-scoped queue would hand them to whoever drains it next.
-            let commands = ctx.take_edit_commands();
-            // The same focus gate the shell-delivered `InputEvent::EditCommand`
-            // route enforces, and for the same reason: a field answers a
-            // clipboard verb only for a session it actually holds. The pod is
-            // only ever mounted while this field is focused, so this is the
-            // invariant restated rather than a case seen in practice — but the
-            // two routes ending in `handle_command` must not disagree about
-            // when a verb is allowed to land.
-            if !commands.is_empty() && ctx.has_focus() {
-                self.focused = true;
-                // A clipboard verb is not part of any tap sequence, exactly as
-                // on the shell-delivered route.
-                self.last_tap = None;
-                for cmd in &commands {
-                    self.handle_command(ctx, cmd);
-                }
-                // Re-claim the session the tap was aimed at. The root never
-                // blurs on an overlay press, so this is belt-and-braces rather
-                // than the load-bearing half — what matters is that a verb
-                // taken from the bar leaves the field exactly as focused as it
-                // found it, which is the whole reason the bar is reachable.
-                if ctx.has_focus() {
-                    ctx.request_focus();
-                }
-            }
+        let toolbar_result = self.toolbar.event(ctx, event, &mut ());
+        // Applied whether the slot claimed the event or not: a routed
+        // accessibility Click on an item is forwarded unclaimed (`None`) and
+        // still queues its verb in this pass. The event itself then falls
+        // through to the field's own handling below.
+        self.apply_toolbar_commands(ctx);
+        if let Some(result) = toolbar_result {
             // A press that landed on nothing floated: the light-dismiss signal
             // this slot registered `OutsideTap::Notify` for. The press itself
             // is not consumed, so the field's own `Down` arm still runs below —
@@ -4096,6 +4108,14 @@ impl TextInputWidget {
         self.toolbar.semantics(ctx);
     }
 }
+
+/// Serialises every test that writes the process-global selection-toolbar
+/// slots — this module's and `rich_text`'s. Rust runs a crate's tests in
+/// parallel threads sharing one process, so two of them installing a builder
+/// would see each other's writes — `frust_core::selection_toolbar`'s own tests
+/// keep the identical lock for the identical reason.
+#[cfg(test)]
+pub(crate) static TOOLBAR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -9764,13 +9784,6 @@ mod tests {
     // Selection gestures and the floated toolbar
     // -----------------------------------------------------------------------
 
-    /// Serialises every test that writes the process-global selection-toolbar
-    /// slots. Rust runs a crate's tests in parallel threads sharing one process,
-    /// so two of them installing a builder would see each other's writes —
-    /// `frust_core::selection_toolbar`'s own tests keep the identical lock for
-    /// the identical reason.
-    static TOOLBAR_LOCK: Mutex<()> = Mutex::new(());
-
     /// What the toolbar double recorded. `Arc<Mutex<_>>` rather than the
     /// `Rc<RefCell<_>>` a pod fixture would normally use, because a
     /// [`SelectionToolbarBuilder`] is a process-global `Send + Sync` closure.
@@ -10502,6 +10515,151 @@ mod tests {
         assert_eq!(root.take_clipboard_write().as_deref(), Some("hello"));
         real_frame(&mut root, &mut logic, &mut state, 300.0);
         assert!(buttons(&root).is_empty(), "a verb taken closes the bar");
+    }
+
+    /// A one-item toolbar double: a "Cut" button node advertising Click. It
+    /// dispatches `Cut` for a routed Click aimed at its node and logs that and
+    /// every pointer event reaching it, so a routed answer shows no pointer.
+    struct RoutedToolbar {
+        log: ToolbarLog,
+    }
+
+    /// [`RoutedToolbar`]'s retained widget.
+    struct RoutedToolbarWidget {
+        log: ToolbarLog,
+    }
+
+    impl View<()> for RoutedToolbar {
+        type Element = RoutedToolbarWidget;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> RoutedToolbarWidget {
+            RoutedToolbarWidget {
+                log: Arc::clone(&self.log),
+            }
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            element: &mut RoutedToolbarWidget,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            element.log = Arc::clone(&self.log);
+            ChangeFlags::NONE
+        }
+    }
+
+    impl Widget for RoutedToolbarWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(PROBE_SIZE)
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+            scene.fill_rect(ctx.origin(), ctx.size(), PROBE_COLOR);
+        }
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            let mut log = self.log.lock().unwrap_or_else(|e| e.into_inner());
+            match event {
+                InputEvent::Pointer(p) => {
+                    log.push(format!("pointer {:?}", p.phase));
+                    EventResult::Handled
+                }
+                InputEvent::Semantics(routed)
+                    if ctx.semantics_slot() == Some(0) && routed.action == Action::Click =>
+                {
+                    log.push("click".to_owned());
+                    ctx.dispatch_edit_command(EditCommand::Cut);
+                    EventResult::Handled
+                }
+                _ => EventResult::Ignored,
+            }
+        }
+        fn semantics(&self, ctx: &mut SemanticsCtx) {
+            ctx.push_node(Role::Button, |n| {
+                n.set_label("Cut");
+                n.add_action(Action::Click);
+            });
+        }
+    }
+
+    /// Install [`RoutedToolbar`] (call under [`TOOLBAR_LOCK`]), then focus a
+    /// "hello world" field built by `logic` with "hello" selected and its bar
+    /// shown and painted.
+    fn routed_toolbar_field(
+        logic: &mut impl FnMut(&mut AppState) -> TextInputView<AppState>,
+    ) -> (
+        RenderRoot<AppState, TextInputView<AppState>>,
+        AppState,
+        ToolbarLog,
+    ) {
+        let log: ToolbarLog = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&log);
+        let builder: SelectionToolbarBuilder = Arc::new(move |_: &SelectionToolbarRequest, _| {
+            frust_core::any(RoutedToolbar {
+                log: Arc::clone(&captured),
+            })
+        });
+        set_selection_toolbar_builder(builder);
+        set_selection_toolbar_policy(SelectionToolbarPolicy::Framework);
+        let mut state = AppState {
+            value: "hello world".to_string(),
+            ..Default::default()
+        };
+        let mut root = options_root(logic, &mut state);
+        toolbar_frame(&mut root, logic, &mut state, 0.0);
+        tap(&mut root, &mut state, 20.0, 10.0);
+        toolbar_frame(&mut root, logic, &mut state, 100.0);
+        tap(&mut root, &mut state, 21.0, 10.0);
+        assert_eq!(selection(&root).as_deref(), Some("hello"));
+        open_toolbar(&mut root, logic, &mut state, 200.0);
+        (root, state, log)
+    }
+
+    #[test]
+    fn a_routed_click_on_a_toolbar_item_cuts_once_without_a_pointer_event() {
+        let _guard = TOOLBAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut logic = options_logic(true, false, false);
+        let (mut root, mut state, log) = routed_toolbar_field(&mut logic);
+        let cut = root
+            .semantics()
+            .nodes
+            .into_iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Cut"))
+            .map(|(id, _)| id)
+            .expect("the shown bar's Cut item is published");
+        let changes = state.changes;
+
+        let outcome = root.perform_accessibility_action(&mut state, cut, Action::Click);
+        assert!(outcome.handled, "{outcome:?}");
+        assert_eq!(
+            *log.lock().unwrap_or_else(|e| e.into_inner()),
+            ["click"],
+            "answered by routing: no pointer event reached the item"
+        );
+        assert_eq!(state.value, " world", "the field applied the Cut");
+        assert_eq!(state.changes, changes + 1, "exactly once");
+        assert_eq!(root.take_clipboard_write().as_deref(), Some("hello"));
+        assert!(!widget(&root).toolbar_open, "a verb taken closes the bar");
+        assert!(root.is_focus_active(), "with the session still standing");
+        assert!(
+            toolbar_frame(&mut root, &mut logic, &mut state, 300.0)
+                .probe()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_custom_action_on_the_field_still_runs_while_the_toolbar_is_shown() {
+        let _guard = TOOLBAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut logic = options_logic(true, false, false);
+        let (mut root, mut state, log) = routed_toolbar_field(&mut logic);
+        assert!(widget(&root).toolbar_open);
+
+        let outcome = invoke_verb(&mut state, &mut root, A11Y_COPY_ID);
+        assert!(outcome.handled, "{outcome:?}");
+        assert_eq!(root.take_clipboard_write().as_deref(), Some("hello"));
+        assert_eq!(state.value, "hello world", "a copy leaves the text alone");
+        assert!(
+            log.lock().unwrap_or_else(|e| e.into_inner()).is_empty(),
+            "the bar's item answered nothing and got no pointer event"
+        );
     }
 
     #[test]

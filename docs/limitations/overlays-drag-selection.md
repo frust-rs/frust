@@ -100,13 +100,15 @@ only by a route pushed above its own page chain** — a float whose owner is not
 that pushed the modal (a sibling navigator) is not hidden, and stays painted and tappable
 (`a_float_beside_the_navigator_that_pushed_stays_known_limit`).
 
-Consequences for the published nodes: an Interactive non-modal float's node is sent only Click,
-through the tap fallback, and a Transparent float's node is sent nothing, so its other accessibility
-actions are not delivered (the topmost modal pod receives routed actions). The baseline `Button`,
-`checkbox`, `radio`, `icon_button`, a `rich_text` link and a `drag_target` that accepts a
-click-drop answer an accessibility Click aimed at their own node themselves, so a float over them
-cannot take the activation; a covered widget that does not answer a routed Click (the selection
-toolbar's items, `draggable`, catalog widgets that advertise Click from their own nodes) has the
+Consequences for the published nodes: a shown float's pod, Transparent ones included, is sent a
+plain routed accessibility action, so a widget in it that answers the action is activated without
+a tap; Focus is never routed, and a Transparent float's node gets no synthesized tap. A float's
+content with no handler for a routed action (beUI select, tooltip and popover, shadcn tooltip and
+hover card) is activated only by the synthesized tap, and a Transparent one by nothing. The
+baseline `Button`, `checkbox`, `radio`, `icon_button`, a `rich_text` link and a `drag_target` that
+accepts a click-drop answer an accessibility Click aimed at their own node themselves, so a float
+over them cannot take the activation; a covered widget that does not answer a routed Click
+(`draggable`, catalog widgets that advertise Click from their own nodes) has the
 synthesized tap at its centre taken by the float. An in-tree control that comes later in the tree
 than the float's owner stays in the accessibility tree under a non-modal float. Observed at a point both cover: macOS
 (system hit test and VoiceOver) and Android (TalkBack, by an injected hover) report the covered

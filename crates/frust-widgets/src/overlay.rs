@@ -156,6 +156,17 @@
 //! only ([`SemanticsCtx::floats_only`]), so the float is read at its painted
 //! rect while nothing else of its page is.
 //!
+//! A published node is also answered. With no modal open, the root routes an
+//! accessibility action as a plain [`InputEvent::Semantics`] broadcast, and a
+//! shown slot forwards it into its pod (a withheld, hidden or closed slot
+//! forwards nothing), so a control in any shown float, `Transparent` ones
+//! included, answers a routed `Click`, `Increment`, custom action and the rest
+//! in place, with no synthesized tap. The slot claims nothing, so the owner's
+//! own children still receive the broadcast. With a modal open, only a node
+//! inside the topmost modal surface is routed (through its owner's key); a
+//! target outside it is refused, as touch would be. `Focus` is never routed:
+//! it stays a positional press at the node's centre.
+//!
 //! # Not in v1
 //!
 //! * **No hover inside a pod.** The root marks a hover pass on a hit-tested
@@ -724,7 +735,10 @@ impl<PodState: 'static> OverlaySlot<PodState> {
     ///
     /// The node ids are the ones the root's own collection of a modal pod
     /// produces, so an accessibility action aimed at a node inside a modal
-    /// surface is routed back here (see [`frust_core::overlay`]).
+    /// surface is routed back here (see [`frust_core::overlay`]); with no modal
+    /// open, the action's plain broadcast is forwarded into the pod while the
+    /// slot is shown, so a node published here is answered by the widget that
+    /// pushed it.
     pub fn semantics(&self, ctx: &mut SemanticsCtx) {
         self.published.set(true);
         if !self.is_shown() {
@@ -1063,7 +1077,9 @@ impl<PodState: 'static> OverlaySlot<PodState> {
     /// [`EventCtx::dispatch_edit_command`](frust_core::EventCtx::dispatch_edit_command)
     /// is drained by the owner's
     /// [`EventCtx::take_edit_commands`](frust_core::EventCtx::take_edit_commands)
-    /// in the same pass.
+    /// in the same pass. A routed accessibility action is forwarded with a
+    /// `None` return (see [`route`](Self::route)), so an owner that drains only
+    /// on `Some` drops a verb the action queued: drain after `None` as well.
     pub fn event(
         &mut self,
         ctx: &mut EventCtx<'_>,
@@ -1095,6 +1111,15 @@ impl<PodState: 'static> OverlaySlot<PodState> {
     /// [`event_ambient`](Self::event_ambient): decide whether this event belongs
     /// to the surface and, if it does, translate it into pod space and forward
     /// it.
+    ///
+    /// Two broadcasts are forwarded without being claimed (`None`), because
+    /// the owner's own children need them too: a deferred focus notice, and a
+    /// plain [`InputEvent::Semantics`] action, which the root sends when no
+    /// modal is open and which reaches the pod only while the slot
+    /// [is shown](Self::is_shown) — the same condition under which
+    /// [`semantics`](Self::semantics) publishes it. An action aimed into the
+    /// topmost modal surface arrives instead as an overlay event quoting this
+    /// slot's key.
     fn route(
         &mut self,
         ctx: &mut EventCtx<'_>,
@@ -1153,8 +1178,8 @@ impl<PodState: 'static> OverlaySlot<PodState> {
                     OverlayEventKind::ShortcutReleased(id) => {
                         self.forward(ctx, &InputEvent::ShortcutReleased(*id), substitute);
                     }
-                    // An accessibility action aimed into the pod: delivered as the plain broadcast,
-                    // whose publishing pod records the answer (`SemanticsProbe`).
+                    // An accessibility action aimed into the topmost modal pod: delivered as the
+                    // plain broadcast, whose publishing pod records the answer (`SemanticsProbe`).
                     OverlayEventKind::Semantics(action) => {
                         self.forward(ctx, &InputEvent::Semantics(action.clone()), substitute);
                     }
@@ -1198,6 +1223,14 @@ impl<PodState: 'static> OverlaySlot<PodState> {
             // A deferred focus notice may name a stop inside the surface; only then does the
             // broadcast walk it. The owner's own tree still gets it, so nothing is claimed.
             InputEvent::Housekeeping if ctx.focus_notice_open() => {
+                self.forward(ctx, event, substitute);
+                None
+            }
+            // An accessibility action routed with no modal open: a node the shown pod
+            // published answers it in place (its slot records the answer). Only a shown
+            // slot publishes, so only a shown one forwards; the owner's own tree still
+            // gets the broadcast, so nothing is claimed.
+            InputEvent::Semantics(_) if self.is_shown() => {
                 self.forward(ctx, event, substitute);
                 None
             }
@@ -4713,5 +4746,379 @@ mod tests {
             vec!["outer Down".to_string()],
             "the interactive outer float still gets its tap fallback"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Routed accessibility actions reach a control in a shown non-modal float
+    // -----------------------------------------------------------------------
+
+    /// A `()`-typed 60 x 30 control publishing one button node that advertises
+    /// Click and Increment. It logs every routed action aimed at its own node
+    /// and every pointer event that reaches it, so an answer that came through
+    /// routing shows no pointer entry.
+    struct ActionProbe {
+        name: &'static str,
+        log: Log,
+    }
+
+    struct ActionProbeWidget {
+        name: &'static str,
+        log: Log,
+    }
+
+    impl View<()> for ActionProbe {
+        type Element = ActionProbeWidget;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> ActionProbeWidget {
+            ActionProbeWidget {
+                name: self.name,
+                log: Rc::clone(&self.log),
+            }
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _element: &mut ActionProbeWidget,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+
+    impl Widget for ActionProbeWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(Size::new(60.0, 30.0))
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            match event {
+                InputEvent::Pointer(p) => {
+                    self.log
+                        .borrow_mut()
+                        .push(format!("{} {:?}", self.name, p.phase));
+                    EventResult::Handled
+                }
+                InputEvent::Semantics(routed) if ctx.semantics_slot() == Some(0) => {
+                    self.log
+                        .borrow_mut()
+                        .push(format!("{} {:?}", self.name, routed.action));
+                    ctx.request_redraw();
+                    EventResult::Handled
+                }
+                _ => EventResult::Ignored,
+            }
+        }
+        fn semantics(&self, ctx: &mut SemanticsCtx) {
+            let name = self.name;
+            ctx.push_node(Role::Button, |n| {
+                n.set_label(name);
+                n.add_action(Action::Click);
+                n.add_action(Action::Increment);
+            });
+        }
+    }
+
+    /// A window-filling in-tree layer under everything else, logging each
+    /// pointer event that reaches it: where a synthesized tap that missed
+    /// every control lands.
+    struct Floor(Log);
+    struct FloorWidget(Log);
+
+    impl View<()> for Floor {
+        type Element = FloorWidget;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> FloorWidget {
+            FloorWidget(Rc::clone(&self.0))
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _element: &mut FloorWidget,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+
+    impl Widget for FloorWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.max()
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+        fn event(&mut self, _ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            if let InputEvent::Pointer(p) = event {
+                self.0.borrow_mut().push(format!("floor {:?}", p.phase));
+                return EventResult::Handled;
+            }
+            EventResult::Ignored
+        }
+    }
+
+    type ActionRoot = RenderRoot<(), StackView<()>>;
+
+    /// A probe named `name` logging into `log`.
+    fn probe(name: &'static str, log: &Log) -> ActionProbe {
+        ActionProbe {
+            name,
+            log: Rc::clone(log),
+        }
+    }
+
+    /// `portal` 100px down a column, above a [`Floor`] logging into `log`.
+    fn over_floor(log: &Log, portal: impl View<()>) -> StackView<()> {
+        stack().child(Floor(Rc::clone(log))).child(
+            column()
+                .child(SizedBox(Some(ANCHOR.width), Some(100.0)))
+                .child(portal),
+        )
+    }
+
+    /// Build `build`'s tree, lay it out and paint it twice, so every float
+    /// is shown and published.
+    fn action_root(build: impl Fn() -> StackView<()> + 'static) -> ActionRoot {
+        let mut root: ActionRoot = RenderRoot::new();
+        let mut logic = move |_: &mut ()| build();
+        root.rebuild(&mut logic, &mut ());
+        let mut text = frust_text::TextContext::new();
+        root.layout_with_text(WINDOW, &mut text as &mut dyn Any);
+        for _ in 0..2 {
+            root.paint(&mut RecordingScene::default(), FrameTime::from_nanos(0));
+        }
+        root
+    }
+
+    /// The node labelled `name` in a fresh walk, if it is published.
+    fn labelled(root: &ActionRoot, name: &str) -> Option<frust_core::accesskit::NodeId> {
+        root.semantics()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(name))
+            .map(|(id, _)| *id)
+    }
+
+    /// Perform `action` on the node labelled `name`, which must be published.
+    fn act(root: &mut ActionRoot, name: &str, action: Action) -> frust_core::EventOutcome {
+        let node = labelled(root, name).unwrap_or_else(|| panic!("{name} is published"));
+        root.perform_accessibility_action(&mut (), node, action)
+    }
+
+    fn drain(log: &Log) -> Vec<String> {
+        std::mem::take(&mut *log.borrow_mut())
+    }
+
+    #[test]
+    fn a_routed_click_reaches_a_control_in_a_non_modal_float_without_a_press() {
+        let log = Log::default();
+        let mut root = action_root({
+            let log = Rc::clone(&log);
+            move || {
+                over_floor(
+                    &log,
+                    overlay_portal(SizedBox(Some(ANCHOR.width), Some(ANCHOR.height)))
+                        .overlay(Some(probe("float", &log))),
+                )
+            }
+        });
+        let outcome = act(&mut root, "float", Action::Click);
+        assert!(outcome.handled && outcome.needs_redraw, "{outcome:?}");
+        assert_eq!(
+            drain(&log),
+            vec!["float Click"],
+            "answered once, and no pointer event reached anything"
+        );
+    }
+
+    /// An owner sitting in another float owner's own child tree: the outer
+    /// slot forwards the broadcast into its pod without claiming it, so the
+    /// inner owner still gets it. (A float registered from inside a floated
+    /// pod is dropped by the root, so this is the nesting a tree can hold.)
+    #[test]
+    fn a_routed_click_reaches_a_float_whose_owner_sits_inside_another_float_owner() {
+        let log = Log::default();
+        let mut root = action_root({
+            let log = Rc::clone(&log);
+            move || {
+                let inner = overlay_portal(SizedBox(Some(ANCHOR.width), Some(ANCHOR.height)))
+                    .overlay(Some(probe("inner", &log)))
+                    .placement(OverlayPlacement::on(OverlaySide::Bottom));
+                let outer = overlay_portal(inner)
+                    .overlay(Some(probe("outer", &log)))
+                    .placement(OverlayPlacement::on(OverlaySide::Top));
+                over_floor(&log, outer)
+            }
+        });
+        let outcome = act(&mut root, "inner", Action::Click);
+        assert!(outcome.handled, "{outcome:?}");
+        assert_eq!(drain(&log), vec!["inner Click"]);
+        let outcome = act(&mut root, "outer", Action::Click);
+        assert!(outcome.handled, "{outcome:?}");
+        assert_eq!(drain(&log), vec!["outer Click"]);
+    }
+
+    /// The control is scrolled half out of a 60px viewport inside the float,
+    /// so its centre lies outside the visible area: a tap there would miss
+    /// it. The routed answer needs no position at all.
+    #[test]
+    fn a_routed_click_reaches_a_floated_control_clipped_by_a_scroll_view() {
+        let log = Log::default();
+        let mut root = action_root({
+            let log = Rc::clone(&log);
+            move || {
+                let content = SizedBox(Some(100.0), Some(60.0)).child(scroll_view(
+                    column()
+                        .child(SizedBox(Some(100.0), Some(50.0)))
+                        .child(probe("deep", &log))
+                        .child(SizedBox(Some(100.0), Some(200.0))),
+                ));
+                over_floor(
+                    &log,
+                    overlay_portal(SizedBox(Some(ANCHOR.width), Some(ANCHOR.height)))
+                        .overlay(Some(content)),
+                )
+            }
+        });
+        let outcome = act(&mut root, "deep", Action::Click);
+        assert!(outcome.handled, "{outcome:?}");
+        assert_eq!(
+            drain(&log),
+            vec!["deep Click"],
+            "answered in place; nothing in the float or under it was pressed"
+        );
+    }
+
+    #[test]
+    fn a_hidden_float_forwards_no_routed_action() {
+        let log = Log::default();
+        let visible = Rc::new(std::cell::Cell::new(true));
+        let mut root = action_root({
+            let (log, visible) = (Rc::clone(&log), Rc::clone(&visible));
+            move || {
+                let visible = Rc::clone(&visible);
+                over_floor(
+                    &log,
+                    overlay_portal(SizedBox(Some(ANCHOR.width), Some(ANCHOR.height)))
+                        .overlay(Some(probe("float", &log)))
+                        .visible_when(move || visible.get()),
+                )
+            }
+        });
+        let target = labelled(&root, "float").expect("the shown float is published");
+
+        visible.set(false);
+        root.paint(&mut RecordingScene::default(), FrameTime::from_nanos(0));
+        assert_eq!(
+            labelled(&root, "float"),
+            None,
+            "hidden, it is not published"
+        );
+        let outcome = root.perform_accessibility_action(&mut (), target, Action::Click);
+        assert!(!outcome.handled, "{outcome:?}");
+        // The broadcast itself, aimed at the node the float published while
+        // shown: the withheld slot must not forward it into its pod.
+        root.event(
+            &mut (),
+            &InputEvent::Semantics(frust_core::SemanticsAction {
+                target,
+                action: Action::Click,
+                data: None,
+            }),
+        );
+        assert!(drain(&log).is_empty(), "the hidden pod saw nothing");
+    }
+
+    /// A Transparent float drawn over an in-tree control: its own control
+    /// answers the routed action, and nothing beneath is pressed.
+    #[test]
+    fn a_routed_click_reaches_a_transparent_floats_control_and_presses_nothing_beneath() {
+        let log = Log::default();
+        let mut root = action_root({
+            let log = Rc::clone(&log);
+            move || {
+                over_floor(
+                    &log,
+                    overlay_portal(probe("under", &log))
+                        .overlay(Some(probe("tip", &log)))
+                        .input(OverlayInput::Transparent)
+                        // A negative gap draws the float over the anchor's centre.
+                        .placement(
+                            OverlayPlacement::on(OverlaySide::Bottom)
+                                .offset(-30.0)
+                                .padding(0.0)
+                                .flip(false),
+                        ),
+                )
+            }
+        });
+        let outcome = act(&mut root, "tip", Action::Click);
+        assert!(outcome.handled, "{outcome:?}");
+        assert_eq!(drain(&log), vec!["tip Click"]);
+    }
+
+    /// The slot forwards without claiming, so the owner's own child still
+    /// answers its own routed action while the float is shown.
+    #[test]
+    fn the_owners_own_child_still_answers_while_its_float_is_shown() {
+        let log = Log::default();
+        let mut root = action_root({
+            let log = Rc::clone(&log);
+            move || {
+                over_floor(
+                    &log,
+                    overlay_portal(probe("child", &log)).overlay(Some(probe("float", &log))),
+                )
+            }
+        });
+        assert!(labelled(&root, "float").is_some(), "the float is shown");
+        let outcome = act(&mut root, "child", Action::Click);
+        assert!(outcome.handled, "{outcome:?}");
+        assert_eq!(drain(&log), vec!["child Click"]);
+        let outcome = act(&mut root, "child", Action::Increment);
+        assert!(outcome.handled, "{outcome:?}");
+        assert_eq!(drain(&log), vec!["child Increment"]);
+    }
+
+    #[test]
+    fn a_non_click_action_reaches_a_control_in_a_non_modal_float() {
+        let log = Log::default();
+        let mut root = action_root({
+            let log = Rc::clone(&log);
+            move || {
+                over_floor(
+                    &log,
+                    overlay_portal(SizedBox(Some(ANCHOR.width), Some(ANCHOR.height)))
+                        .overlay(Some(probe("float", &log))),
+                )
+            }
+        });
+        let outcome = act(&mut root, "float", Action::Increment);
+        assert!(outcome.handled && outcome.needs_redraw, "{outcome:?}");
+        assert_eq!(drain(&log), vec!["float Increment"]);
+    }
+
+    /// A modal float is answered through its owner's key, exactly once (the
+    /// plain broadcast is not also sent). A portal inside the modal pod floats
+    /// nothing: the root drops a registration made from a floated pod, so its
+    /// float is neither shown nor published.
+    #[test]
+    fn a_modal_float_answers_once_and_a_float_nested_in_it_is_not_published() {
+        let log = Log::default();
+        let mut root = action_root({
+            let log = Rc::clone(&log);
+            move || {
+                let content =
+                    overlay_portal(probe("modal", &log)).overlay(Some(probe("nested", &log)));
+                over_floor(
+                    &log,
+                    overlay_portal(SizedBox(Some(ANCHOR.width), Some(ANCHOR.height)))
+                        .overlay(Some(content))
+                        .on_outside_tap(|_: &mut ()| {}),
+                )
+            }
+        });
+        assert_eq!(labelled(&root, "nested"), None);
+        let outcome = act(&mut root, "modal", Action::Click);
+        assert!(outcome.handled, "{outcome:?}");
+        assert_eq!(drain(&log), vec!["modal Click"]);
+        let outcome = act(&mut root, "modal", Action::Increment);
+        assert!(outcome.handled, "{outcome:?}");
+        assert_eq!(drain(&log), vec!["modal Increment"]);
     }
 }

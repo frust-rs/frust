@@ -1111,6 +1111,34 @@ impl Widget for MasonryWidget {
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
         let label = self.config.label.clone();
+        let origin = ctx.origin();
+        let size = ctx.size();
+        // The viewport, absolute: the frame every card is clipped to.
+        let view = Rect::from_origin_size(origin, Size::new(size.width, self.viewport));
+        let shift = origin.to_vec2() + Vec2::new(MASONRY_PADDING, MASONRY_PADDING - self.offset);
+        let clipped = |r: Rect| {
+            let x0 = r.x0.clamp(view.x0, view.x1);
+            let x1 = r.x1.clamp(view.x0, view.x1);
+            let y0 = r.y0.clamp(view.y0, view.y1);
+            let y1 = r.y1.clamp(view.y0, view.y1);
+            frust::accesskit::Rect { x0, y0, x1, y1 }
+        };
+        let card_rects: Vec<frust::accesskit::Rect> = self
+            .slots
+            .iter()
+            .map(|slot| clipped(self.slot_rect(slot) + shift))
+            .collect();
+        // The error tail's label and retry button, from the first tail slot.
+        let tail = self.tail.first().map(|slot| self.slot_rect(slot) + shift);
+        let error_rects = tail.map(|at| {
+            let msg = self.error.size();
+            let label_rect = Rect::from_origin_size(
+                at.origin() + Vec2::new(MASONRY_CARD_PADDING, MASONRY_CARD_PADDING),
+                msg,
+            );
+            let retry_rect = self.retry_rect(at.origin(), at.size()).map(&clipped);
+            (clipped(label_rect), retry_rect)
+        });
         ctx.push_container(
             Role::List,
             |node| {
@@ -1127,20 +1155,27 @@ impl Widget for MasonryWidget {
                 // Every declared card is announced, not only the windowed ones:
                 // the window is a paint budget, and a screen reader's cursor is
                 // not the viewport.
-                for card in &self.cards {
+                for (card, rect) in self.cards.iter().zip(card_rects) {
                     let title = card.title.content().to_string();
                     ctx.push_node(Role::ListItem, |node| {
+                        node.set_bounds(rect);
                         node.set_label(title.as_str());
                     });
                 }
                 if self.config.error.is_some() {
                     let error = self.error.content().to_string();
                     ctx.push_node(Role::Label, |node| {
+                        if let Some((rect, _)) = error_rects {
+                            node.set_bounds(rect);
+                        }
                         node.set_value(error.as_str());
                     });
                     if self.config.retryable {
                         let retry = self.retry.content().to_string();
                         ctx.push_node(Role::Button, |node| {
+                            if let Some((_, Some(rect))) = error_rects {
+                                node.set_bounds(rect);
+                            }
                             node.set_label(retry.as_str());
                             node.add_action(Action::Click);
                         });
@@ -1169,6 +1204,34 @@ fn paint_skeleton(scene: &mut dyn PaintScene, at: Point, size: Size, fill: Color
 }
 
 impl MasonryWidget {
+    /// A packed slot's rect in the content space the cards paint in, before the
+    /// padding and scroll shift.
+    fn slot_rect(&self, slot: &MasonrySlot) -> Rect {
+        Rect::from_origin_size(
+            Point::new(
+                slot.lane as f64 * (self.column_width + self.config.gap),
+                slot.y,
+            ),
+            Size::new(self.column_width, slot.height),
+        )
+    }
+
+    /// The retry button's rect inside an error card at `at` of `size`, in
+    /// whatever space `at` is in; `None` when the feed is not retryable.
+    fn retry_rect(&self, at: Point, size: Size) -> Option<Rect> {
+        if !self.config.retryable {
+            return None;
+        }
+        let label = self.retry.size();
+        Some(Rect::from_origin_size(
+            Point::new(
+                at.x + MASONRY_CARD_PADDING,
+                at.y + size.height - MASONRY_CARD_PADDING - style::HEIGHT_SM,
+            ),
+            Size::new(label.width + style::PADDING_X_MD * 2.0, style::HEIGHT_SM),
+        ))
+    }
+
     /// Paint the error tail — its wash, its message and (when the app supplied
     /// one) its retry button, whose box this also records for the event pass.
     fn paint_error_tail(
@@ -1194,13 +1257,10 @@ impl MasonryWidget {
             return;
         }
         let label = self.retry.size();
-        let button = Rect::from_origin_size(
-            Point::new(
-                at.x - origin.x + MASONRY_CARD_PADDING,
-                at.y - origin.y + size.height - MASONRY_CARD_PADDING - style::HEIGHT_SM,
-            ),
-            Size::new(label.width + style::PADDING_X_MD * 2.0, style::HEIGHT_SM),
-        );
+        let button = self
+            .retry_rect(at, size)
+            .map(|r| r - origin.to_vec2())
+            .expect("a retryable tail has a button");
         self.retry_box = button;
         let tint = if self.retry_pressed {
             style::scale_alpha(chrome.surface, style::HOVER_SOLID_ALPHA)
@@ -1301,6 +1361,7 @@ impl MasonryWidget {
 mod tests {
     use super::*;
     use crate::components::popover::tests::{Recorder, ft_ms, light, pointer, reduced};
+    use crate::test_support::{assert_own_frames, assert_text_in_value, label_nodes, nodes_of};
     use frust::authoring::text::TextContext;
     use frust_core::RenderRoot;
     use std::any::Any;
@@ -1853,42 +1914,38 @@ mod tests {
         assert_follows_a_live_family_swap("the empty line", empty_view, WINDOW);
     }
 
-    /// Every `Label` node of the mounted tree: `(value, label)`.
-    fn label_nodes(h: &Harness) -> Vec<(Option<String>, Option<String>)> {
-        h.root
-            .semantics()
-            .nodes
-            .iter()
-            .filter(|(_, n)| n.role() == Role::Label)
-            .map(|(_, n)| (n.value().map(str::to_owned), n.label().map(str::to_owned)))
-            .collect()
-    }
-
-    /// Static text nodes carry their text in `value`, never a label.
-    fn assert_text_in_value(nodes: &[(Option<String>, Option<String>)], expect: &[&str]) {
-        for text in expect {
-            let found = nodes.iter().find(|n| n.0.as_deref() == Some(*text));
-            let found = found.unwrap_or_else(|| panic!("a Label valued {text:?}: {nodes:?}"));
-            assert!(found.1.is_none(), "no label on {text:?}: {nodes:?}");
-        }
-        assert!(
-            nodes.iter().all(|n| n.1.is_none()),
-            "a Label node with a label: {nodes:?}"
-        );
-    }
-
     #[test]
     fn the_empty_and_error_lines_carry_their_text_in_value() {
         let mut h = Harness::new(0);
         h.state.has_more = false;
         h.step(0.0);
-        let nodes = label_nodes(&h);
+        let update = h.root.semantics();
+        let nodes = label_nodes(&update.nodes);
         assert!(!nodes.is_empty(), "the empty line is published");
-        assert_text_in_value(&nodes, &[]);
-        assert!(nodes.iter().all(|n| n.0.is_some()), "{nodes:?}");
+        assert_text_in_value(&nodes, &["No items yet"]);
         let mut h = Harness::new(3);
         h.state.error = Some("Could not load".to_string());
         h.step(0.0);
-        assert_text_in_value(&label_nodes(&h), &["Could not load"]);
+        let update = h.root.semantics();
+        assert_text_in_value(&label_nodes(&update.nodes), &["Could not load"]);
+    }
+
+    #[test]
+    fn cards_the_error_and_retry_publish_their_own_frames() {
+        let mut h = Harness::new(3);
+        h.state.error = Some("Could not load".to_string());
+        h.step(0.0);
+        let update = h.root.semantics();
+        let list = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::List)
+            .expect("the feed");
+        let block = list.1.bounds().expect("the feed's frame");
+        let mut own = nodes_of(&update.nodes, Role::ListItem);
+        own.extend(nodes_of(&update.nodes, Role::Label));
+        own.extend(nodes_of(&update.nodes, Role::Button));
+        assert_eq!(own.len(), 5, "three cards, the error and retry");
+        assert_own_frames(block, &own);
     }
 }

@@ -82,8 +82,14 @@ or `overlay_portal`.
   and the beUI floating host publish through the same call; the tooltip panels are gated on their
   page. A float kept with `keep_when_covered(true)` is published while a transparent route covers
   its page, before the covering page's nodes; under an opaque route the page is not painted at rest
-  and publishes nothing. A non-modal float's node is sent only Click; the topmost modal pod gets
-  every routed action.
+  and publishes nothing. `OverlaySlot::route` forwards a plain routed accessibility action into
+  the pod of every shown float, `Transparent` ones included, and returns `None` so the owner's own
+  tree sees it too: a control in a non-modal float answers a routed Click itself, and other
+  routed actions (`SetValue`, custom actions, scroll, increment) reach it. With a modal open only
+  a node inside the topmost modal is routed; `Focus` is never routed; a `Transparent` float's node
+  gets no synthesized tap. The beUI select, tooltip and popover contents and the shadcn tooltip and
+  hover-card contents have no handler for a routed action, so only the synthesized tap activates
+  them.
 
 ## Key Types
 

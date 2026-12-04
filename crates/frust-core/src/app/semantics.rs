@@ -18,7 +18,8 @@ use crate::view::View;
 
 /// Where a routed action's target sits relative to the topmost modal surface.
 pub(super) enum ModalReach {
-    /// No modal surface is registered.
+    /// No modal surface is registered: the plain broadcast reaches the main tree and every
+    /// shown non-modal surface.
     NoModal,
     /// Inside the topmost modal surface's pod: the action goes through the owner holding this
     /// key, over the state and reactive owner its other overlay events get.
@@ -161,8 +162,10 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         self.perform_accessibility_action_with_data(state, node_id, action, None)
     }
 
-    /// Route `routed` to the widget whose pod published its target: [`InputEvent::Semantics`]
-    /// through the main tree, or [`OverlayEventKind::Semantics`] through the topmost modal
+    /// Route `routed` to the widget whose pod published its target: with no modal open,
+    /// [`InputEvent::Semantics`] through the main tree, which every shown floated surface's slot
+    /// also forwards into its pod (so a node in any shown float is answered where it was
+    /// published); with a modal open, [`OverlayEventKind::Semantics`] through the topmost modal
     /// surface's owner for a node inside it. `None` when the target sits under the topmost modal.
     fn route_semantics_action(
         &mut self,
@@ -170,7 +173,8 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         routed: SemanticsAction,
     ) -> Option<EventOutcome> {
         // Parity with touch, which the topmost modal surface consumes before what is under it.
-        // A floated pod is reached only through its owner's slot, never by a bare broadcast.
+        // The root walks no floated pod itself: a pod is reached through its owner's slot, which
+        // forwards the plain broadcast while shown, or the keyed overlay event into a modal.
         let event = match self.modal_reach(routed.target) {
             ModalReach::Outside => return None,
             ModalReach::NoModal => InputEvent::Semantics(routed),
@@ -195,11 +199,11 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// published in [`SemanticsCtx::without_tap_fallback`] gets no tap: that is not handled.
     ///
     /// A routed action is [`InputEvent::Semantics`] to the widget that published `node_id`
-    /// ([`EventCtx::semantics_slot`](crate::event::EventCtx::semantics_slot)), or
-    /// [`OverlayEventKind::Semantics`] through the topmost modal surface's owner for a node in it,
-    /// refused when the node is absent, does not advertise the action or is disabled, and, under a
-    /// modal, outside the topmost modal surface (as touch is) or undelivered; `Click` then still
-    /// falls back to the tap. `handled` means the owner answered. Requires a prior layout.
+    /// ([`EventCtx::semantics_slot`](crate::event::EventCtx::semantics_slot)) in the main tree or,
+    /// with no modal open, any shown float; or [`OverlayEventKind::Semantics`] through the topmost
+    /// modal's owner for a node in it. Refused when the node is absent, does not advertise it or is
+    /// disabled, or under a modal outside the topmost one (as touch is) or undelivered; `Click`
+    /// then still taps. `handled` means the owner answered. Requires a prior layout.
     pub fn perform_accessibility_action_with_data(
         &mut self,
         state: &mut State,

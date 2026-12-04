@@ -70,6 +70,7 @@ use frust::authoring::{
 use frust::{FrameTime, SpringDescription, Theme};
 
 use crate::components::popover::{PanelChrome, paint_panel_hairline, resolve_panel};
+use crate::components::select::access_rect;
 use crate::motion::Ramp;
 use crate::press::{Lane, inside, presses};
 use crate::style;
@@ -715,6 +716,21 @@ pub struct KnockoutBracketWidget {
     stage_height: f64,
     /// The two chevrons' boxes in the widget's own space, or `Rect::ZERO`.
     chevrons: [Rect; 2],
+    /// The part of each chevron that lies inside the block, published to
+    /// assistive technology. Below the bracket's content width the next
+    /// chevron is laid out, hit-tested and painted past the block's edge, so
+    /// this is empty there rather than a frame nothing is drawn in.
+    chevron_frames: [Rect; 2],
+    /// Each round title's text box, in the widget's own space, as the last
+    /// layout settled it on the current page. Published to assistive
+    /// technology; a reflow glide in flight publishes where it lands.
+    header_rects: Vec<Rect>,
+    /// Each match card's box, in the widget's own space, as the last layout
+    /// settled it on the current page. Cards are clipped to the stage, so a
+    /// card of a round paged out of the window collapses to nothing here.
+    card_rects: Vec<Vec<Rect>>,
+    /// The third-place card's box, or `Rect::ZERO`.
+    third_rect: Rect,
     /// The chevron a `Down` armed.
     armed: Option<usize>,
     /// The chevron the pointer is over.
@@ -910,6 +926,10 @@ impl<State: 'static> View<State> for KnockoutBracketView<State> {
             to_centres: centres,
             stage_height: 0.0,
             chevrons: [Rect::ZERO; 2],
+            chevron_frames: [Rect::ZERO; 2],
+            header_rects: Vec::new(),
+            card_rects: Vec::new(),
+            third_rect: Rect::ZERO,
             armed: None,
             hovered: None,
             on_page_change: erase_callback_arg(&self.on_page_change),
@@ -1026,10 +1046,78 @@ impl Widget for KnockoutBracketWidget {
         } else {
             0.0
         };
-        bc.constrain(Size::new(
+        let size = bc.constrain(Size::new(
             width,
             BRACKET_HEADER_HEIGHT + self.stage_height + third_height,
-        ))
+        ));
+
+        // Where each part rests on this page, for the accessibility tree. The
+        // header and the stage are clipped when painted, so the recorded boxes
+        // are clipped to them too.
+        let block = Rect::from_origin_size(Point::ORIGIN, size);
+        self.chevron_frames = self.chevrons.map(|rect| rect.intersect(block));
+        let header_strip = Rect::new(0.0, 0.0, size.width, BRACKET_HEADER_HEIGHT);
+        let stage_strip = Rect::new(
+            0.0,
+            BRACKET_HEADER_HEIGHT,
+            size.width,
+            BRACKET_HEADER_HEIGHT + self.stage_height,
+        );
+        self.header_rects = self
+            .headers
+            .iter()
+            .enumerate()
+            .map(|(round, run)| {
+                let text = run.size();
+                let x = bracket_column_x(round, self.page);
+                Rect::from_origin_size(
+                    Point::new(
+                        x + (BRACKET_CARD_WIDTH - text.width) / 2.0,
+                        (BRACKET_HEADER_HEIGHT - text.height) / 2.0,
+                    ),
+                    text,
+                )
+                .intersect(header_strip)
+                .intersect(block)
+            })
+            .collect();
+        self.card_rects = self
+            .to_centres
+            .iter()
+            .enumerate()
+            .map(|(round, row)| {
+                let x = bracket_column_x(round, self.page);
+                row.iter()
+                    .map(|&centre| {
+                        Rect::from_origin_size(
+                            Point::new(
+                                x,
+                                BRACKET_HEADER_HEIGHT + centre - BRACKET_CARD_HEIGHT / 2.0,
+                            ),
+                            Size::new(BRACKET_CARD_WIDTH, BRACKET_CARD_HEIGHT),
+                        )
+                        .intersect(stage_strip)
+                        .intersect(block)
+                    })
+                    .collect()
+            })
+            .collect();
+        self.third_rect = if self.third.is_some() {
+            let y = BRACKET_HEADER_HEIGHT
+                + self.stage_height
+                + style::spacing(4.0)
+                + style::spacing(4.0)
+                + self.third_label.size().height
+                + style::GAP_SM;
+            Rect::from_origin_size(
+                Point::new(BRACKET_PAD_X, y),
+                Size::new(BRACKET_CARD_WIDTH, BRACKET_CARD_HEIGHT),
+            )
+            .intersect(block)
+        } else {
+            Rect::ZERO
+        };
+        size
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
@@ -1185,20 +1273,30 @@ impl Widget for KnockoutBracketWidget {
         let label = self.config.label.clone();
         let visible = self.visible_cols();
         let page = self.page;
+        // Each node at its own laid-out box, in absolute coordinates, not the
+        // whole block's: an assistive `Click` presses at a node's centre.
+        let origin = ctx.origin().to_vec2();
+        let own = |rect: Rect| {
+            (rect.width() > 0.0 && rect.height() > 0.0).then(|| access_rect(rect + origin))
+        };
         ctx.push_container(
             Role::Group,
             move |node| {
                 node.set_label(label.as_str());
             },
             |ctx| {
-                if self.chevrons[0].width() > 0.0 {
+                // A chevron with no part inside the block is not drawn there.
+                if let Some(bounds) = own(self.chevron_frames[0]) {
                     ctx.push_node(Role::Button, |node| {
+                        node.set_bounds(bounds);
                         node.set_label("Previous round");
                         node.add_action(Action::Click);
                     });
                 }
-                if self.chevrons[1].width() > 0.0 {
+                // A chevron with no part inside the block is not drawn there.
+                if let Some(bounds) = own(self.chevron_frames[1]) {
                     ctx.push_node(Role::Button, |node| {
+                        node.set_bounds(bounds);
                         node.set_label("Next round");
                         node.add_action(Action::Click);
                     });
@@ -1211,19 +1309,47 @@ impl Widget for KnockoutBracketWidget {
                         continue;
                     }
                     let name = self.rounds[round].name.clone();
-                    ctx.push_node(Role::Label, |node| {
-                        node.set_value(name.as_str());
-                    });
-                    for card in cards {
+                    let bounds = self.header_rects.get(round).copied().and_then(own);
+                    // A title clipped away by the header strip is not drawn,
+                    // so it is not announced, like a card.
+                    if let Some(bounds) = bounds {
+                        ctx.push_node(Role::Label, |node| {
+                            node.set_bounds(bounds);
+                            node.set_value(name.as_str());
+                        });
+                    }
+                    for (slot, card) in cards.iter().enumerate() {
                         let announced = card.announced.clone();
+                        let bounds = self
+                            .card_rects
+                            .get(round)
+                            .and_then(|row| row.get(slot))
+                            .copied()
+                            .and_then(own);
+                        // A card clipped away entirely by the stage shows
+                        // nothing, so it is not announced either.
+                        if bounds.is_none() {
+                            continue;
+                        }
                         ctx.push_node(Role::ListItem, |node| {
+                            if let Some(b) = bounds {
+                                node.set_bounds(b);
+                            }
                             node.set_label(announced.as_str());
                         });
                     }
                 }
                 if let Some(third) = &self.third {
                     let announced = third.announced.clone();
+                    let bounds = own(self.third_rect);
+                    // Likewise a play-off card the block's height clips away.
+                    if bounds.is_none() {
+                        return;
+                    }
                     ctx.push_node(Role::ListItem, |node| {
+                        if let Some(b) = bounds {
+                            node.set_bounds(b);
+                        }
                         node.set_label(announced.as_str());
                     });
                 }
@@ -1523,6 +1649,7 @@ fn draw_marker(scene: &mut dyn PaintScene, centre: Point, color: Color) {
 mod tests {
     use super::*;
     use crate::components::popover::tests::{Recorder, ft_ms, light, pointer, reduced};
+    use crate::test_support::{assert_own_frames, assert_text_in_value, label_nodes, nodes_of};
     use frust::authoring::text::TextContext;
     use frust_core::RenderRoot;
     use std::any::Any;
@@ -1876,11 +2003,20 @@ mod tests {
         state: App,
         tcx: TextContext,
         clock: f64,
+        window: Size,
     }
 
     impl Harness {
         fn new() -> Self {
             Self::themed(light())
+        }
+
+        /// A bracket laid out in a window `width` px wide.
+        fn narrow(width: f64) -> Self {
+            let mut h = Self::new();
+            h.window = Size::new(width, WINDOW.height);
+            h.step(0.0);
+            h
         }
 
         fn themed(theme: Theme) -> Self {
@@ -1889,6 +2025,7 @@ mod tests {
                 state: App::default(),
                 tcx: TextContext::new(),
                 clock: 0.0,
+                window: WINDOW,
             };
             h.root.set_theme(Box::new(theme));
             h.step(0.0);
@@ -1916,7 +2053,7 @@ mod tests {
             };
             self.root.rebuild(&mut logic, &mut self.state);
             self.root
-                .layout_with_text(WINDOW, &mut self.tcx as &mut dyn Any);
+                .layout_with_text(self.window, &mut self.tcx as &mut dyn Any);
             let mut rec = Recorder::default();
             let now = self.clock;
             self.root.paint(&mut rec, ft_ms(now));
@@ -2132,36 +2269,113 @@ mod tests {
         assert_follows_a_live_family_swap("the bracket's text", probe_view, WINDOW);
     }
 
-    /// Every `Label` node of the mounted tree: `(value, label)`.
-    fn label_nodes(h: &Harness) -> Vec<(Option<String>, Option<String>)> {
-        h.root
-            .semantics()
-            .nodes
-            .iter()
-            .filter(|(_, n)| n.role() == Role::Label)
-            .map(|(_, n)| (n.value().map(str::to_owned), n.label().map(str::to_owned)))
-            .collect()
+    #[test]
+    fn the_round_names_carry_their_text_in_value() {
+        let h = Harness::new();
+        let walk = h.root.semantics();
+        let nodes = label_nodes(&walk.nodes);
+        assert!(!nodes.is_empty(), "round names are published");
+        assert_text_in_value(&nodes, &["Round of 16", "Quarter-finals", "Semi-finals"]);
     }
 
-    /// Static text nodes carry their text in `value`, never a label.
-    fn assert_text_in_value(nodes: &[(Option<String>, Option<String>)], expect: &[&str]) {
-        for text in expect {
-            let found = nodes.iter().find(|n| n.0.as_deref() == Some(*text));
-            let found = found.unwrap_or_else(|| panic!("a Label valued {text:?}: {nodes:?}"));
-            assert!(found.1.is_none(), "no label on {text:?}: {nodes:?}");
+    /// Every part the bracket publishes, at `width` px and on `page`, with
+    /// the block's own frame.
+    fn narrow_frames(
+        width: f64,
+        page: usize,
+    ) -> (
+        frust::accesskit::Rect,
+        Vec<(Role, Option<String>, frust::accesskit::Rect)>,
+    ) {
+        let mut h = Harness::narrow(width);
+        h.state.page = page;
+        h.step(0.0);
+        let walk = h.root.semantics();
+        let block = nodes_of(&walk.nodes, Role::Group)[0]
+            .bounds()
+            .expect("the bracket's container has bounds");
+        let mut parts = Vec::new();
+        for role in [Role::Label, Role::ListItem, Role::Button] {
+            let nodes = nodes_of(&walk.nodes, role);
+            assert_own_frames(block, &nodes);
+            for node in nodes {
+                let text = node.value().or_else(|| node.label()).map(str::to_string);
+                parts.push((role, text, node.bounds().expect("bounds")));
+            }
         }
+        (block, parts)
+    }
+
+    #[test]
+    fn a_narrow_bracket_publishes_every_frame_inside_its_block() {
+        for page in [0, 1, 2] {
+            let (block, parts) = narrow_frames(330.0, page);
+            assert!(block.width() < 340.0, "{block:?}");
+            assert!(!parts.is_empty(), "page {page}");
+        }
+    }
+
+    #[test]
+    fn a_round_title_clipped_away_is_not_published() {
+        let (block, parts) = narrow_frames(330.0, 0);
+        let titles: Vec<&str> = parts
+            .iter()
+            .filter(|(role, ..)| *role == Role::Label)
+            .filter_map(|(_, text, _)| text.as_deref())
+            .collect();
+        assert!(titles.contains(&"Round of 16"), "{titles:?}");
         assert!(
-            nodes.iter().all(|n| n.1.is_none()),
-            "a Label node with a label: {nodes:?}"
+            !titles.contains(&"Semi-finals"),
+            "a title with no drawn box took a node: {titles:?} in {block:?}"
         );
     }
 
     #[test]
-    fn the_round_names_carry_their_text_in_value() {
-        let h = Harness::new();
-        let nodes = label_nodes(&h);
-        assert!(!nodes.is_empty(), "round names are published");
-        assert_text_in_value(&nodes, &[]);
-        assert!(nodes.iter().all(|n| n.0.is_some()), "{nodes:?}");
+    fn a_chevron_off_the_narrow_block_is_not_published() {
+        let (_, parts) = narrow_frames(330.0, 0);
+        let buttons: Vec<_> = parts.iter().filter(|(r, ..)| *r == Role::Button).collect();
+        assert!(
+            buttons
+                .iter()
+                .all(|(_, text, _)| text.as_deref() != Some("Next round")),
+            "{buttons:?}"
+        );
+    }
+
+    #[test]
+    fn every_bracket_node_publishes_its_own_frame() {
+        let mut h = Harness::new();
+        h.state.third = true;
+        h.step(0.0);
+        let walk = h.root.semantics();
+        let block = nodes_of(&walk.nodes, Role::Group)
+            .first()
+            .and_then(|n| n.bounds())
+            .expect("the bracket's container has bounds");
+        let mut parts = nodes_of(&walk.nodes, Role::Label);
+        let items = nodes_of(&walk.nodes, Role::ListItem);
+        // The window is shorter than the full stage: the cards it clips away
+        // entirely are not announced, the six first-round cards it shows are.
+        assert!(items.len() >= 6, "{} cards", items.len());
+        parts.extend(items);
+        parts.extend(nodes_of(&walk.nodes, Role::Button));
+        assert_own_frames(block, &parts);
+
+        // The first card sits at its layout rect: the first column, centred on
+        // the first slot under the header strip.
+        let first = nodes_of(&walk.nodes, Role::ListItem)[0]
+            .bounds()
+            .expect("a card has bounds");
+        let centres = bracket_centres(&[8, 4, 2, 1], 0);
+        let top = block.y0 + BRACKET_HEADER_HEIGHT + centres[0][0] - BRACKET_CARD_HEIGHT / 2.0;
+        assert!(
+            (first.x0 - (block.x0 + BRACKET_PAD_X)).abs() < 0.01,
+            "{first:?}"
+        );
+        assert!((first.y0 - top).abs() < 0.01, "{first:?}");
+        assert!(
+            (first.x1 - first.x0 - BRACKET_CARD_WIDTH).abs() < 0.01,
+            "{first:?}"
+        );
     }
 }
