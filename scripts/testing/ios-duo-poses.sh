@@ -6,7 +6,8 @@
 # Device Hub app, whose bottom-toolbar buttons (Rotate Right, Closed,
 # Partially Open, Open) are reachable through macOS accessibility scripting.
 # This script clicks them through System Events, locating each button by its
-# accessibility help text (never by index or screen coordinates), and takes a
+# accessibility help text (never by button index or screen coordinates; the
+# toolbar container itself is a fixed accessibility path), and takes a
 # `simctl io screenshot` after every step.
 #
 # Walk (12 screenshots), in order:
@@ -15,7 +16,9 @@
 #   partial  rotations 0..3   -> partial-r0..r3   inner display (--display=3)
 # Each pose is rotated four quarter turns (one Rotate Right click per step), so
 # it ends in the rotation it started in. The device is finally returned to the
-# Closed pose.
+# Closed pose. Rotation steps are relative to the rotation the device starts in
+# (start it upright), and a failure mid-walk leaves the device where it stopped:
+# the script then prints the pose and rotation step it had reached.
 #
 # Requirements:
 #   - macOS with Xcode 27.1 or later (Device Hub ships inside Xcode).
@@ -76,9 +79,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-case "$SETTLE" in
-  ''|*[!0-9.]*) die "--settle must be a number of seconds, got '$SETTLE'" ;;
-esac
+[[ "$SETTLE" =~ ^[0-9]+(\.[0-9]+)?$ ]] \
+  || die "--settle must be a number of seconds, got '$SETTLE'"
 
 [ "$(uname -s)" = "Darwin" ] || die "macOS only"
 command -v xcrun >/dev/null 2>&1 || die "xcrun not found (install Xcode 27.1 or later)"
@@ -150,7 +152,7 @@ inventory="$(osa_find_all 2>&1)" || {
   case "$inventory" in
     *NOWINDOW*) die "Device Hub is running but has no device window; open the iPhone Duo simulator window in it" ;;
     *-1743*|*-25211*|*"not allowed"*) die "Accessibility/Automation permission denied for this terminal: $inventory" ;;
-    *) die "could not read Device Hub toolbar: $inventory" ;;
+    *) die "could not read Device Hub toolbar: $inventory ($(xcode_version))" ;;
   esac
 }
 for want in "Closed" "Partially Open" "Open" "Rotate Right"; do
@@ -165,6 +167,16 @@ fi
 mkdir -p "$OUT"
 INDEX="$OUT/index.txt"
 printf '# file\tpose\trotation\tdisplay\tpixels\n' >"$INDEX"
+
+# Where the walk is, for the message printed when it stops early.
+AT_POSE="(not started)"
+AT_ROT=0
+DONE=0
+on_exit() {
+  [ "$DONE" -eq 1 ] \
+    || echo "ios-duo-poses: stopped early at pose '$AT_POSE', rotation step $AT_ROT; the device was left there" >&2
+}
+trap on_exit EXIT
 
 capture() {
   local pose="$1" rot="$2" display="$3" file w h
@@ -182,10 +194,13 @@ walk_pose() {
   local pose="$1" button="$2" display="$3" rot
   echo "pose: $pose"
   click_help "$button"
+  AT_POSE="$pose"
+  AT_ROT=0
   sleep "$SETTLE"
   for rot in 0 1 2 3; do
     capture "$pose" "$rot" "$display"
     click_help "Rotate Right"
+    AT_ROT=$(( (rot + 1) % 4 ))
     sleep "$SETTLE"
   done
   # The fourth click above completed the turn back to the starting rotation.
@@ -198,5 +213,6 @@ walk_pose partial "Partially Open" 3
 echo "returning to Closed"
 click_help "Closed"
 sleep "$SETTLE"
+DONE=1
 
 echo "$OUT"
