@@ -140,7 +140,9 @@ pub enum DisplayFeatureKind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DisplayFeature {
     /// The feature's rectangle in logical px, in window coordinates; it may
-    /// extend past the window.
+    /// extend past the window. Non-finite values are rejected by the shell
+    /// before they reach this type, and a hand-built feature should not carry
+    /// them (equality is by value).
     pub bounds: kurbo::Rect,
     /// Extra space the platform asks interactive content to keep clear around
     /// `bounds`.
@@ -162,12 +164,14 @@ impl DisplayFeature {
         }
     }
 
+    /// This feature with `margins` as the space to keep clear around its bounds.
     #[must_use]
     pub fn with_margins(mut self, margins: EdgeInsets) -> Self {
         self.margins = margins;
         self
     }
 
+    /// This feature with its `active` flag set to `active`.
     #[must_use]
     pub fn with_active(mut self, active: bool) -> Self {
         self.active = active;
@@ -178,7 +182,7 @@ impl DisplayFeature {
 /// Up to [`DisplayFeatures::MAX`] display features, stored inline (no heap
 /// allocation) so [`WindowInsets`] stays `Copy`. Unused slots always hold one
 /// canonical value, so equal contents compare equal.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct DisplayFeatures {
     items: [DisplayFeature; DisplayFeatures::MAX],
     len: usize,
@@ -210,28 +214,44 @@ impl DisplayFeatures {
         out
     }
 
+    /// How many features are held.
     pub const fn len(&self) -> usize {
         self.len
     }
 
+    /// Whether no features are held.
     pub const fn is_empty(&self) -> bool {
         self.len == 0
     }
 
+    /// The held features, in the order the platform reported them.
     pub fn as_slice(&self) -> &[DisplayFeature] {
         &self.items[..self.len]
     }
 
+    /// An iterator over the held features.
     pub fn iter(&self) -> std::slice::Iter<'_, DisplayFeature> {
         self.as_slice().iter()
     }
 
     /// The first feature that is a [`Fold`](DisplayFeatureKind::Fold) and
     /// active.
+    ///
+    /// Values are passed through from the platform unchanged, including
+    /// transitional values during a posture change, and `bounds` may lie partly
+    /// or wholly outside the window: an app laying out around a fold should
+    /// intersect the bounds with its own area.
     pub fn active_fold(&self) -> Option<DisplayFeature> {
         self.iter()
             .find(|f| f.kind == DisplayFeatureKind::Fold && f.active)
             .copied()
+    }
+}
+
+impl std::fmt::Debug for DisplayFeatures {
+    /// Prints the used entries only, never the unused placeholder slots.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.as_slice()).finish()
     }
 }
 
@@ -261,7 +281,11 @@ pub struct WindowInsets {
     /// Fully obscured edges: in practice the on-screen keyboard.
     pub view_insets: EdgeInsets,
     pub corner_insets: CornerInsets,
-    /// Folds and cutouts, in window coordinates; never consumed.
+    /// Folds and cutouts, in window coordinates; never consumed. Values are
+    /// passed through from the platform unchanged, including transitional values
+    /// during a posture change, and a feature's `bounds` may lie partly or wholly
+    /// outside the window: an app laying out around a fold should intersect the
+    /// bounds with its own area.
     pub display_features: DisplayFeatures,
     /// Where the platform places its vertical bars; never consumed.
     pub vertical_bar_edge: VerticalBarEdge,
@@ -286,12 +310,14 @@ impl WindowInsets {
         self
     }
 
+    /// These insets with `display_features` as the folds and cutouts.
     #[must_use]
     pub fn with_display_features(mut self, display_features: DisplayFeatures) -> Self {
         self.display_features = display_features;
         self
     }
 
+    /// These insets with `vertical_bar_edge` as the platform's vertical-bar side.
     #[must_use]
     pub fn with_vertical_bar_edge(mut self, vertical_bar_edge: VerticalBarEdge) -> Self {
         self.vertical_bar_edge = vertical_bar_edge;
@@ -540,6 +566,14 @@ mod tests {
         assert_eq!(none.active_fold(), None);
         let some = DisplayFeatures::from_slice(&[cutout(), fold(false), fold(true)]);
         assert_eq!(some.active_fold(), Some(fold(true)));
+    }
+
+    #[test]
+    fn display_features_debug_prints_used_entries_only() {
+        assert_eq!(format!("{:?}", DisplayFeatures::EMPTY), "[]");
+        let one = DisplayFeatures::from_slice(&[fold(true)]);
+        assert_eq!(format!("{one:?}"), format!("[{:?}]", fold(true)));
+        assert_eq!(format!("{one:?}").matches("DisplayFeature").count(), 1);
     }
 
     #[test]
