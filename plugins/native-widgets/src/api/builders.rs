@@ -2303,9 +2303,8 @@ fn icon_bytes(icon: Option<&TabIcon>) -> Option<Arc<[u8]>> {
 /// under the home indicator while UIKit keeps the items above it. Put it last
 /// in a `Column` docked to the window's bottom edge, and do **not** also
 /// consume the bottom inset above it: if you wrap it in `frust::safe_area`
-/// for horizontal cutouts, use `.top(false).bottom(false)` — the shape
-/// `examples/huddle` uses for Material's `navigation_bar`, which self-insets
-/// the same way. For a bar that is not docked to the bottom edge, call
+/// for horizontal cutouts, use `.top(false).bottom(false)` so the bottom
+/// inset stays with the bar. For a bar that is not docked to the bottom edge, call
 /// [`Self::safe_area`]`(false)` to get the bare 49pt.
 ///
 /// On iPadOS a bare `UITabBar` stays a bottom bar (the iPadOS 18 top tab bar

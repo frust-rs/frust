@@ -18,14 +18,28 @@
 //! bar. Content beneath a Glyph AppBar therefore never needs a top `SafeArea`
 //! edge — exactly Flutter's `AppBar` behavior.
 //!
+//! The same read takes `padding().left` and `padding().right` as `side_left` and
+//! `side_right`: every slot (leading, title, actions, the selection face, the
+//! large variant's big title and meta row, the banner text) is laid inside
+//! `[side_left, width - side_right]`, while the fill, border and banner fill
+//! still span the full width. This is what keeps the bar clear of a landscape
+//! notch or the folding iPhone's closed-pose status column. Each edge is
+//! consumed once, in the bar's own layout: a parent `safe_area` that already
+//! consumed a side leaves it reading `0` here. The bar always consumes the side
+//! insets (there is no opt-out), so a bar that does not span the window's side
+//! edges should sit under a `safe_area` that consumes them.
+//!
 //! # Window-control corners (iPadOS 26+)
 //!
 //! A windowed iPadOS 26+ app has a window control (traffic-light cluster) that
 //! protrudes into the bar's top corners. Layout reads
 //! `ctx.window_insets().corner_insets` (physical corners, never consumed): a
 //! corner whose `height > 0.0` shifts that side's slot edge inward by the
-//! corner's `width` — the leading edge starts at `PAD_X + left` and the trailing
-//! edge ends at `width - PAD_X - right`. The bar's height never changes, and the
+//! corner's `width` — the leading edge starts at `PAD_X + corner_left` and the
+//! trailing edge ends at `width - PAD_X - corner_right`. The shift is
+//! **additive** with the side inset above, measured from the safe-area
+//! rectangle's edge (the leading edge becomes
+//! `side_left + PAD_X + corner_left`). The bar's height never changes, and the
 //! title anchoring rules are unchanged (they simply see the shifted edges). A
 //! corner with zero height (full screen, every other platform) shifts nothing.
 //!
@@ -55,7 +69,8 @@
 //!
 //! The compact title (+subtitle) anchors leading-aligned by default —
 //! [`AppBarView::title_position`]`(`[`TitlePosition::Center`]`)` optically
-//! centers it over the bar's full width instead, clamped to the free span
+//! centers it over the safe span `[side_left, width - side_right]` (the full
+//! width when the side insets are zero) instead, clamped to the free span
 //! between the leading/trailing slots on collision (see
 //! [`AppBarWidget::resolve_title_x`] for the exact rule). The crossfade above
 //! keeps working under either position — its shift is relative to wherever
@@ -796,6 +811,9 @@ pub struct AppBarWidget {
     /// Leading/trailing slot shifts from the window-control corners (zero when
     /// a corner has no height); set each layout pass.
     corner_shift: (f64, f64),
+    /// Left/right window-inset padding the slots are laid inside (zero when a
+    /// parent consumed it); set each layout pass.
+    side_insets: (f64, f64),
     /// Whether the corner shift is applied (`AppBarView::corner_shift`).
     corner_shift_enabled: bool,
     total_size: Size,
@@ -885,6 +903,7 @@ impl<State: 'static> View<State> for AppBarView<State> {
             last_time: None,
             top_inset: 0.0,
             corner_shift: (0.0, 0.0),
+            side_insets: (0.0, 0.0),
             corner_shift_enabled: self.corner_shift,
             total_size: Size::ZERO,
             bar_height: 0.0,
@@ -1170,8 +1189,10 @@ impl Widget for AppBarWidget {
         } else {
             0.0
         };
-        let top_inset = ctx.window_insets().padding().top;
+        let padding = ctx.window_insets().padding();
+        let top_inset = padding.top;
         self.top_inset = top_inset;
+        self.side_insets = (padding.left.max(0.0), padding.right.max(0.0));
         self.corner_shift = if self.corner_shift_enabled {
             let corners = ctx.window_insets().corner_insets;
             (
@@ -1227,6 +1248,14 @@ impl Widget for AppBarWidget {
 }
 
 impl AppBarWidget {
+    /// Slot edge shifts: side window inset plus corner shift, per side.
+    fn slot_shift(&self) -> (f64, f64) {
+        (
+            self.side_insets.0 + self.corner_shift.0,
+            self.side_insets.1 + self.corner_shift.1,
+        )
+    }
+
     /// Lay out the compact three-zone bar, returning its total height
     /// (`top_inset + BAR_HEIGHT`). Unchanged from the original bar — factored
     /// out of `Widget::layout` so the large variant can slot in beside it.
@@ -1244,7 +1273,7 @@ impl AppBarWidget {
 
         // Leading edge: the selection close button (owned) or the normal-face
         // leading child, whichever this face uses.
-        let (shift_l, shift_r) = self.corner_shift;
+        let (shift_l, shift_r) = self.slot_shift();
         let lead_x = PAD_X + shift_l;
         let mut left = lead_x;
         let action_start;
@@ -1331,10 +1360,11 @@ impl AppBarWidget {
     /// the bar's original, only-ever layout.
     ///
     /// [`TitlePosition::Center`] optically centers the run over the bar's
-    /// **full** width (`0..width`, the standard mobile convention — not just
-    /// the free span between the slots). **Collision clamp:** if that
-    /// full-width-centered box (`[x, x + run_width]`) would overlap either
-    /// slot's own box (i.e. `x < left` or `x + run_width > right`), the run
+    /// **safe span** `[side_left, width - side_right]` (the standard mobile
+    /// convention, so `0..width` when the side insets are zero — not just the
+    /// free span between the slots; the window-control corner shift does not
+    /// move this centre). **Collision clamp:** if that safe-span-centered box
+    /// (`[x, x + run_width]`) would overlap either slot's own box (i.e. `x < left` or `x + run_width > right`), the run
     /// instead centers within the free span `[left, right]` alone, so it
     /// never overlaps a leading/trailing slot regardless of how much either
     /// occupies.
@@ -1342,9 +1372,11 @@ impl AppBarWidget {
         match self.title_position {
             TitlePosition::Leading => left,
             TitlePosition::Center => {
-                let full_width_centered = (width - run_width) / 2.0;
-                if full_width_centered >= left && full_width_centered + run_width <= right {
-                    full_width_centered
+                let (side_l, side_r) = self.side_insets;
+                let safe_span = (width - side_l - side_r).max(0.0);
+                let span_centered = side_l + (safe_span - run_width) / 2.0;
+                if span_centered >= left && span_centered + run_width <= right {
+                    span_centered
                 } else {
                     let free_span = (right - left).max(0.0);
                     left + ((free_span - run_width) / 2.0).max(0.0)
@@ -1375,7 +1407,7 @@ impl AppBarWidget {
         // big title (below) is the title zone, so row 1 carries no compact title.
         self.close_rect = Rect::ZERO;
         let slot_bc = BoxConstraints::loose(Size::new(f64::INFINITY, ICON_SIZE));
-        let (shift_l, shift_r) = self.corner_shift;
+        let (shift_l, shift_r) = self.slot_shift();
         let action_start = if self.has_leading {
             let size = self.interactive[0].layout_child(ctx, &slot_bc);
             self.interactive[0].set_origin(Point::new(
@@ -1401,27 +1433,30 @@ impl AppBarWidget {
         // Big title (display font, interpolated size).
         let size_px = BIG_TITLE_SIZE_MAX - BIG_TITLE_SIZE_SPAN * p as f32;
         self.big_title_size_px = size_px;
-        let bt_max_w = (width - 2.0 * BIG_TITLE_PAD_X).max(0.0);
+        let (side_l, side_r) = self.side_insets;
+        let bt_max_w = (width - 2.0 * BIG_TITLE_PAD_X - side_l - side_r).max(0.0);
         let bt_size = self.big_title.layout(
             ctx,
             &big_title_style(&families.big_title, size_px, colors.title_ink),
             Some(bt_max_w as f32),
         );
         let bt_top = row1_bottom + BIG_TITLE_PAD_TOP;
-        self.big_title_pos = Point::new(BIG_TITLE_PAD_X, bt_top);
+        self.big_title_pos = Point::new(side_l + BIG_TITLE_PAD_X, bt_top);
         let bt_pad_bottom = BIG_TITLE_PAD_BOTTOM * (1.0 - p);
         let bt_bottom = bt_top + bt_size.height + bt_pad_bottom;
 
         // Meta row: collapses `20→0` with a `1-progress` fade.
         self.meta_alpha = (1.0 - p) as f32;
         let meta_h = META_HEIGHT * (1.0 - p);
-        self.meta_pos = Point::new(META_PAD_X, bt_bottom);
+        self.meta_pos = Point::new(side_l + META_PAD_X, bt_bottom);
         if let Some(pod) = self.meta.as_mut() {
-            let meta_bc =
-                BoxConstraints::loose(Size::new((width - 2.0 * META_PAD_X).max(0.0), META_HEIGHT));
+            let meta_bc = BoxConstraints::loose(Size::new(
+                (width - 2.0 * META_PAD_X - side_l - side_r).max(0.0),
+                META_HEIGHT,
+            ));
             let msize = pod.layout_child(ctx, &meta_bc);
             pod.set_origin(Point::new(
-                META_PAD_X,
+                side_l + META_PAD_X,
                 bt_bottom + (meta_h - msize.height).max(0.0) / 2.0,
             ));
         }
@@ -1447,10 +1482,13 @@ impl AppBarWidget {
         let banner_h = BANNER_HEIGHT * eased;
         self.banner_rect =
             Rect::from_origin_size(Point::new(0.0, bar_bottom), Size::new(width, banner_h));
-        let max_w = (width - 2.0 * BANNER_PAD_X).max(0.0);
+        let (side_l, side_r) = self.side_insets;
+        let max_w = (width - 2.0 * BANNER_PAD_X - side_l - side_r).max(0.0);
         let tsize = self.banner_run.layout(ctx, style, Some(max_w as f32));
-        self.banner_text_pos =
-            Point::new(BANNER_PAD_X, bar_bottom + (banner_h - tsize.height) / 2.0);
+        self.banner_text_pos = Point::new(
+            side_l + BANNER_PAD_X,
+            bar_bottom + (banner_h - tsize.height) / 2.0,
+        );
         banner_h
     }
 
@@ -2082,6 +2120,217 @@ mod tests {
         let last = w.interactive.last().expect("trailing action");
         let right_edge = last.origin().x + 40.0;
         assert_eq!(right_edge, 400.0 - PAD_X - 52.0);
+    }
+
+    fn side_padding(left: f64, right: f64) -> WindowEdgeInsets {
+        WindowEdgeInsets::new(left, 0.0, right, 0.0)
+    }
+
+    /// Lay a bare widget out under `insets` (the helper `layout` lends none).
+    fn layout_with_window_insets(w: &mut AppBarWidget, insets: WindowInsets, width: f64) -> Size {
+        let mut tcx = TextContext::new();
+        let mut lctx = LayoutCtx::with_text_context(&mut tcx as &mut dyn Any);
+        lctx.with_window_insets(insets, |c| {
+            w.layout(c, &BoxConstraints::loose(Size::new(width, 300.0)))
+        })
+    }
+
+    #[test]
+    fn left_side_insets_moves_slots_in_while_the_fill_spans_the_full_width() {
+        let view: AppBarView<()> = app_bar("Home").leading(leaf_any(40.0, 40.0));
+        let mut w = build(&view);
+        let insets = WindowInsets::new(side_padding(84.0, 0.0), WindowEdgeInsets::ZERO);
+        let size = layout_with_window_insets(&mut w, insets, 400.0);
+        assert_eq!(size.width, 400.0);
+        assert_eq!(w.interactive[0].origin().x, 84.0 + PAD_X);
+        assert!(w.title_pos.x >= 84.0 + PAD_X + 40.0);
+        let (rec, _) = paint(&mut w, FrameTime::default(), None);
+        let (o, s, _) = rec.rects.first().expect("surface fill");
+        assert_eq!((o.x, s.width), (0.0, 400.0));
+    }
+
+    #[test]
+    fn right_side_insets_keeps_the_last_action_inside_the_safe_area() {
+        let view: AppBarView<()> =
+            app_bar("Home").actions(vec![leaf_any(40.0, 40.0), leaf_any(40.0, 40.0)]);
+        let insets = WindowInsets::new(side_padding(0.0, 84.0), WindowEdgeInsets::ZERO);
+        let (_, root) = laid_out_with_insets(view, insets, 400.0);
+        let last = root_bar(&root).interactive.last().expect("action");
+        assert!(last.origin().x + 40.0 <= 400.0 - 84.0);
+        assert_eq!(last.origin().x + 40.0, 400.0 - 84.0 - PAD_X);
+    }
+
+    #[test]
+    fn side_insets_and_corner_shift_add() {
+        let view: AppBarView<()> = app_bar("Home").leading(leaf_any(40.0, 40.0));
+        let insets = WindowInsets::new(side_padding(84.0, 0.0), WindowEdgeInsets::ZERO)
+            .with_corner_insets(corners((44.0, 30.0), (0.0, 0.0)));
+        let (_, root) = laid_out_with_insets(view, insets, 400.0);
+        assert_eq!(
+            root_bar(&root).interactive[0].origin().x,
+            84.0 + PAD_X + 44.0
+        );
+    }
+
+    #[test]
+    fn sides_consumed_by_a_real_safe_area_leave_slots_at_full_width() {
+        let bar: AppBarView<()> = app_bar("Home")
+            .leading(leaf_any(40.0, 40.0))
+            .actions(vec![leaf_any(40.0, 40.0)]);
+        let mut view = Some(frust::safe_area(bar).top(false).bottom(false));
+        let mut logic = move |_: &mut ()| view.take().expect("built once");
+        let mut root: RenderRoot<(), frust_widgets::SafeAreaView<()>> = RenderRoot::new();
+        let mut state = ();
+        root.rebuild(&mut logic, &mut state);
+        root.set_insets(WindowInsets::new(
+            side_padding(84.0, 84.0),
+            WindowEdgeInsets::ZERO,
+        ));
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(400.0, 300.0), &mut tcx as &mut dyn Any);
+
+        let area = root.root_id().expect("root built");
+        let area_widget = root.tree().pod(area).expect("root pod").widget();
+        // The safe area holds its child as an erased `Box<dyn Widget>`.
+        let mut found = 0;
+        area_widget.visit_children(&mut |pod| {
+            let erased = (pod.widget() as &dyn Any)
+                .downcast_ref::<Box<dyn Widget>>()
+                .expect("the child is an erased widget");
+            let w = (&**erased as &dyn Any)
+                .downcast_ref::<AppBarWidget>()
+                .expect("the safe area's child is the bar");
+            found += 1;
+            assert_eq!(pod.origin().x, 84.0, "the safe area padded the bar in");
+            assert_eq!(w.side_insets, (0.0, 0.0), "and the bar read nothing more");
+            assert_eq!(w.interactive[0].origin().x, PAD_X);
+            let last = w.interactive.last().expect("action");
+            assert_eq!(last.origin().x + 40.0, pod.size().width - PAD_X);
+        });
+        assert_eq!(found, 1);
+    }
+
+    #[test]
+    fn sides_consumed_by_a_parent_leave_slots_at_full_width() {
+        let view: AppBarView<()> = app_bar("Home")
+            .leading(leaf_any(40.0, 40.0))
+            .actions(vec![leaf_any(40.0, 40.0)]);
+        let mut w = build(&view);
+        let consumed = WindowInsets::new(side_padding(84.0, 84.0), WindowEdgeInsets::ZERO)
+            .consuming(true, false, true, false);
+        layout_with_window_insets(&mut w, consumed, 400.0);
+        assert_eq!(w.interactive[0].origin().x, PAD_X);
+        let last = w.interactive.last().expect("action");
+        assert_eq!(last.origin().x + 40.0, 400.0 - PAD_X);
+    }
+
+    /// The side-inset cases: a strip on either side, and both sides at once.
+    const SIDE_CASES: [(f64, f64); 3] = [(84.0, 0.0), (0.0, 84.0), (84.0, 84.0)];
+
+    #[test]
+    fn a_centered_title_centers_in_the_safe_span_under_a_side_inset() {
+        for (left, right) in SIDE_CASES {
+            let view: AppBarView<()> = app_bar("Hi").title_position(TitlePosition::Center);
+            let mut w = build(&view);
+            let insets = WindowInsets::new(side_padding(left, right), WindowEdgeInsets::ZERO);
+            layout_with_window_insets(&mut w, insets, 400.0);
+            let run = w.title.size().width;
+            let gap_l = w.title_pos.x - left;
+            let gap_r = (400.0 - right) - (w.title_pos.x + run);
+            assert!(gap_l >= 0.0 && gap_r >= 0.0, "title inside the span");
+            assert!(
+                (gap_l - gap_r).abs() < 0.5,
+                "left {left} right {right}: gaps {gap_l} vs {gap_r}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_slot_clamp_still_wins_under_a_side_inset() {
+        // A leading child wide enough that the safe-span centre crosses it.
+        let view: AppBarView<()> = app_bar("Hi")
+            .title_position(TitlePosition::Center)
+            .leading(leaf_any(260.0, 40.0));
+        let mut w = build(&view);
+        let insets = WindowInsets::new(side_padding(0.0, 84.0), WindowEdgeInsets::ZERO);
+        layout_with_window_insets(&mut w, insets, 400.0);
+        let left = PAD_X + 260.0 + SLOT_GAP;
+        let right = 400.0 - 84.0 - PAD_X;
+        let run = w.title.size().width;
+        assert!(
+            (400.0 - 84.0 - run) / 2.0 < left,
+            "test setup: the span centre would collide"
+        );
+        let expected = left + (right - left - run).max(0.0) / 2.0;
+        assert!((w.title_pos.x - expected).abs() < 0.5);
+        assert!(w.title_pos.x >= left);
+    }
+
+    #[test]
+    fn the_banner_text_stays_inside_the_side_insets_while_its_fill_spans_the_width() {
+        let theme = crate::baseline();
+        for (left, right) in SIDE_CASES {
+            let prev = app_bar("terminal");
+            let mut w = build(&prev);
+            let next = app_bar("terminal")
+                .banner(Some(banner_spec("connection lost", BannerVariant::Warning)));
+            rebuild(&prev, &next, &mut w);
+            w.banner_progress = 1.0;
+            let insets = WindowInsets::new(side_padding(left, right), WindowEdgeInsets::ZERO);
+            let mut tcx = TextContext::new();
+            let mut lctx =
+                LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), Some(&theme as &dyn Any));
+            lctx.with_window_insets(insets, |c| {
+                w.layout(c, &BoxConstraints::loose(Size::new(400.0, 300.0)))
+            });
+            let x = w.banner_text_pos.x;
+            let text_w = w.banner_run.size().width;
+            assert!(x >= left, "banner text starts left of {left}");
+            assert!(x + text_w <= 400.0 - right, "banner text crosses the right");
+            assert_eq!(
+                (w.banner_rect.x0, w.banner_rect.x1),
+                (0.0, 400.0),
+                "banner fill spans the full width"
+            );
+        }
+    }
+
+    #[test]
+    fn the_large_variant_stays_inside_the_side_insets() {
+        for (left, right) in SIDE_CASES {
+            let view: AppBarView<()> = app_bar("host")
+                .large(large_config("203.0.113.57", leaf_any(120.0, 12.0)))
+                .leading(leaf_any(40.0, 40.0))
+                .actions(vec![leaf_any(40.0, 40.0)]);
+            let insets = WindowInsets::new(side_padding(left, right), WindowEdgeInsets::ZERO);
+            let (_, root) = laid_out_with_insets(view, insets, 400.0);
+            let w = root_bar(&root);
+            let hi = 400.0 - right;
+            let title_w = w.big_title.size().width;
+            assert!(w.big_title_pos.x >= left, "big title starts left of {left}");
+            assert!(w.big_title_pos.x + title_w <= hi, "big title crosses {hi}");
+            let meta = w.meta.as_ref().expect("meta row");
+            assert!(meta.origin().x >= left, "meta row starts left of {left}");
+            assert!(meta.origin().x + meta.size().width <= hi);
+        }
+    }
+
+    #[test]
+    fn the_selection_face_stays_inside_the_side_insets() {
+        for (left, right) in SIDE_CASES {
+            let view: AppBarView<()> = app_bar("Home").selection(Some(
+                selection_bar(3, |_| {}).actions(vec![leaf_any(40.0, 40.0)]),
+            ));
+            let insets = WindowInsets::new(side_padding(left, right), WindowEdgeInsets::ZERO);
+            let (_, root) = laid_out_with_insets(view, insets, 400.0);
+            let w = root_bar(&root);
+            let hi = 400.0 - right;
+            assert!(w.close_rect.x0 >= left, "close starts left of {left}");
+            assert!(w.count_pos.x >= left, "count starts left of {left}");
+            assert!(w.count_pos.x + w.count.size().width <= hi, "count crosses");
+            let last = w.interactive.last().expect("bulk action");
+            assert!(last.origin().x + last.size().width <= hi, "action crosses");
+        }
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //! living inside it. The split layout has chrome of its own (the shell's app
 //! bar stays put), so it renders the playground body bare.
 
-use frust::{AnyView, Theme, View, icon, scaffold, use_context};
+use frust::{AnyView, Theme, View, icon, safe_area, scaffold, use_context};
 use frust_material::{app_bar, icon_button, icons};
 
 use crate::AppState;
@@ -25,8 +25,11 @@ pub fn playground_scaffold(title: &str, body: AnyView<AppState>) -> impl View<Ap
         )
         .actions(vec![brightness_action(theme.brightness)]);
 
-    // The bar self-insets its top and side edges; no `safe_area` wrapper.
-    scaffold(body)
+    // The app bar consumes the top edge and its own side slots. The body is
+    // wrapped for the side edges only, because these pages are pushed over the
+    // shell, outside the shell's own `safe_area`. The bottom edge is left to
+    // the page so modals and scrims reach the window's bottom edge.
+    scaffold(safe_area(body).top(false).bottom(false))
         .app_bar(bar)
         .background(theme.scheme().surface)
 }
