@@ -218,3 +218,50 @@ fn no_host_source_reads_uiscreen_main() {
         }
     }
 }
+
+#[test]
+fn status_bar_style_follows_the_app_brightness() {
+    let controller = code(&read(CONTROLLER));
+    let style = body(
+        &controller,
+        "override var preferredStatusBarStyle: UIStatusBarStyle",
+    );
+    assert!(style.contains("appIsDark"), "{style}");
+    assert!(style.contains(".lightContent"), "{style}");
+    assert!(style.contains(".darkContent"), "{style}");
+    assert!(style.contains(".default"), "{style}");
+    let poll = body(&controller, "func pollAppBrightness()");
+    assert!(poll.contains("frust_app_is_dark("), "{poll}");
+    assert!(
+        poll.contains("setNeedsStatusBarAppearanceUpdate()"),
+        "{poll}"
+    );
+    assert!(poll.contains("forgeView.keyboardAppearance"), "{poll}");
+    assert!(
+        !poll.contains("resignFirstResponder()"),
+        "a brightness change must not cycle the responder"
+    );
+    let tick = body(&controller, "func renderFrame(");
+    assert!(tick.contains("pollAppBrightness()"), "{tick}");
+}
+
+#[test]
+fn view_declares_keyboard_appearance() {
+    let view = code(&read(VIEW));
+    assert!(view.contains("var keyboardAppearance: UIKeyboardAppearance = .default"));
+}
+
+#[test]
+fn no_swift_file_overrides_the_user_interface_style() {
+    for rel in [VIEW, CONTROLLER] {
+        assert!(
+            !read(rel).contains("overrideUserInterfaceStyle"),
+            "{rel}: overriding the style would misreport the platform brightness"
+        );
+    }
+}
+
+#[test]
+fn header_declares_app_is_dark() {
+    assert!(read(HEADER).contains("uint8_t frust_app_is_dark(void *handle);"));
+}

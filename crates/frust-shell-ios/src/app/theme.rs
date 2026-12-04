@@ -142,7 +142,21 @@ fn effective_reduce_motion(authored: bool, os: bool) -> bool {
     authored || os
 }
 
+/// Whether `theme` (the app's resolved theme) is dark: the pure decision
+/// [`IosAppHandle::is_dark_theme`] exposes, split out so a unit test needs no
+/// live renderer.
+fn app_is_dark(theme: &Theme) -> bool {
+    theme.brightness == Brightness::Dark
+}
+
 impl IosAppHandle {
+    /// `frust_app_is_dark`: whether the app's resolved theme brightness is
+    /// dark (the forced theme's when the app set one, else the platform-derived
+    /// one). A pure read of [`Self::theme`], which every poll keeps resolved.
+    pub(crate) fn is_dark_theme(&self) -> bool {
+        app_is_dark(&self.theme)
+    }
+
     /// `frust_set_appearance`: flip the theme's brightness and re-push it to
     /// both delivery paths (mirrors the desktop shell's `apply_theme`).
     ///
@@ -317,7 +331,8 @@ impl IosAppHandle {
 #[cfg(test)]
 mod tests {
     use super::{
-        base_theme, effective_reduce_motion, follow_platform_brightness, theme_after_override_poll,
+        app_is_dark, base_theme, effective_reduce_motion, follow_platform_brightness,
+        theme_after_override_poll,
     };
     use frust_theme::{Brightness, DesignLanguage, Theme};
 
@@ -384,6 +399,22 @@ mod tests {
         assert_eq!(theme, seeded.clone().with_brightness(Brightness::Dark));
         follow_platform_brightness(&mut theme, false, Brightness::Light);
         assert_eq!(theme, seeded.with_brightness(Brightness::Light));
+    }
+
+    #[test]
+    fn app_is_dark_follows_set_appearance_on_the_default_seed() {
+        let mut theme = base_theme(None);
+        follow_platform_brightness(&mut theme, false, Brightness::Dark);
+        assert!(app_is_dark(&theme));
+        follow_platform_brightness(&mut theme, false, Brightness::Light);
+        assert!(!app_is_dark(&theme));
+    }
+
+    #[test]
+    fn app_is_dark_is_false_for_a_pinned_light_override_on_a_dark_platform() {
+        let mut theme = Theme::neutral().with_brightness(Brightness::Light);
+        follow_platform_brightness(&mut theme, true, Brightness::Dark);
+        assert!(!app_is_dark(&theme));
     }
 
     #[test]

@@ -245,6 +245,13 @@ void  frust_set_corner_insets(
 // process-global) — see FrustViewController's `pollSystemUiState`.
 uint64_t frust_system_ui_state(void *handle);
 
+// The app's resolved theme brightness: 1 dark, 0 light (the forced theme's
+// when the app set one via set_app_theme, else the platform-derived one). A
+// pure read with no generation or latch; compare with the value last applied.
+// A null or dead handle answers 0. Safe to call every display-link tick on the
+// thread that calls frust_render_frame.
+uint8_t frust_app_is_dark(void *handle);
+
 // Platform views: hosting native UIKit sibling views alongside the Frust
 // render surface.
 //
