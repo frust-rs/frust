@@ -239,6 +239,21 @@ impl<State: 'static> ToolCallView<State> {
     }
 }
 
+/// Opacity of the pressed-header wash.
+const PRESSED_WASH_ALPHA: f32 = 0.06;
+/// The unthemed pressed wash: white at 6 %, the glyph dark look.
+const FALLBACK_PRESSED_WASH: Color = Color::new([1.0, 1.0, 1.0, PRESSED_WASH_ALPHA]);
+
+/// The header's pressed wash: `on_surface` at 6 % under a theme (visible on
+/// light surfaces too), [`FALLBACK_PRESSED_WASH`] without one. Under the glyph
+/// dark baseline `on_surface` is a warm off-white, so the dark wash shifts
+/// slightly from the previous pure white; that is accepted.
+fn resolve_pressed_wash(theme: Option<&Theme>) -> Color {
+    theme.map_or(FALLBACK_PRESSED_WASH, |theme| {
+        theme.scheme().on_surface.multiply_alpha(PRESSED_WASH_ALPHA)
+    })
+}
+
 fn status_word(status: ToolStatus) -> &'static str {
     match status {
         ToolStatus::Pending => "pending",
@@ -558,7 +573,7 @@ impl Widget for ToolCallWidget {
             style::paint_layout(l, Point::new(o.x + right - w, o.y + centred(l)), scene);
         }
         if self.pressed {
-            let wash = Color::new([1.0, 1.0, 1.0, 0.06]);
+            let wash = resolve_pressed_wash(theme);
             scene.fill_rounded_rect(o, Size::new(self.width, self.header_h), style::RADIUS, wash);
         }
         if let Some(pod) = self.loader.as_mut() {
@@ -959,5 +974,25 @@ mod tests {
                     .paint(&mut DiscardScene, FrameTime::from_nanos(1_000_000));
             }
         }
+    }
+
+    #[test]
+    fn the_pressed_wash_follows_the_theme() {
+        let dark = crate::baseline();
+        let light = dark.clone().with_brightness(frust::Brightness::Light);
+        let white = Color::new([1.0, 1.0, 1.0, 0.06]);
+        assert_eq!(resolve_pressed_wash(None), white);
+        for theme in [&dark, &light] {
+            assert_eq!(
+                resolve_pressed_wash(Some(theme)),
+                theme.scheme().on_surface.multiply_alpha(0.06)
+            );
+        }
+        assert_ne!(
+            resolve_pressed_wash(Some(&light)),
+            white,
+            "not invisible white on a light surface"
+        );
+        assert_ne!(resolve_pressed_wash(Some(&dark)), white);
     }
 }
