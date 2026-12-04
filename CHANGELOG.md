@@ -80,7 +80,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `frust_shell_web::theme_after_override_poll` takes it. This affects shell authors only; the
   facade API is unchanged. Migration: `Some(Some(theme))` becomes `Pinned(theme)`, `Some(None)`
   becomes `Cleared`, and a `Following(theme)` is installed at the platform's current brightness
-  without setting the pinned flag.
+  without setting the pinned flag. `frust_shell_common::theme_override_active()` reports a pinned
+  override only: it is `false` while a following override is installed.
 
 ### Added
 
