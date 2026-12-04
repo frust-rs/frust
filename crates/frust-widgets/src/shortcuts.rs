@@ -854,6 +854,28 @@ mod tests {
     }
 
     #[test]
+    fn a_held_binding_dropped_from_the_tail_of_the_list_reports_false_once() {
+        let both = Cell::new(true);
+        let mut root: RenderRoot<App, ShortcutsView<App, crate::TextView>> = RenderRoot::new();
+        let mut logic = |_: &mut App| {
+            let view = shortcuts(text("body")).on("Ctrl+J", "B", |app: &mut App| app.opened += 1);
+            if both.get() {
+                view.on_hold("Ctrl+K", "A", |app: &mut App, held| app.holds.push(held))
+            } else {
+                view
+            }
+        };
+        let mut app = App::default();
+        frame_in(&mut root, &mut logic, &mut app);
+        root.event(&mut app, &ctrl("k"));
+        both.set(false);
+        frame_in(&mut root, &mut logic, &mut app);
+        frame_in(&mut root, &mut logic, &mut app);
+        assert_eq!(app.holds, [true, false]);
+        assert_eq!(app.opened, 0);
+    }
+
+    #[test]
     fn a_held_binding_replaced_by_a_press_binding_reports_false_once() {
         let press = Cell::new(false);
         let mut root: RenderRoot<App, ShortcutsView<App, crate::TextView>> = RenderRoot::new();
