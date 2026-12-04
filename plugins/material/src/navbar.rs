@@ -1661,23 +1661,117 @@ mod tests {
         assert_eq!(w.items[1].origin().x, 128.0);
     }
 
-    #[test]
-    fn a_tap_selects_the_destination_under_the_inset_geometry() {
+    /// Tap each `x` on a 384-wide, three-destination bar laid out under
+    /// `insets`; each entry is the reported destination, `None` for a miss.
+    fn taps_under(insets: WindowInsets, xs: &[f64]) -> Vec<Option<usize>> {
         let items = vec![nav_item("Home"), nav_item("Search"), nav_item("Profile")];
         let view: NavigationBarView<Vec<usize>> =
             navigation_bar(items, 0, |s: &mut Vec<usize>, i| s.push(i));
         let mut counter = 0u64;
         let mut w = View::<Vec<usize>>::build(&view, &mut ctx(&mut counter));
-        let bc = BoxConstraints::loose(Size::new(384.0, 200.0));
-        layout_with_insets(&mut w, &bc, side_insets(84.0, 0.0));
+        layout_with_insets(
+            &mut w,
+            &BoxConstraints::loose(Size::new(384.0, 200.0)),
+            insets,
+        );
+        xs.iter()
+            .map(|&x| {
+                let mut log: Vec<usize> = Vec::new();
+                dispatch(&mut w, &mut log, &ev(PointerPhase::Down, x, 20.0));
+                dispatch(&mut w, &mut log, &ev(PointerPhase::Up, x, 20.0));
+                log.first().copied()
+            })
+            .collect()
+    }
 
-        // Destinations are 100 wide from x = 84: [84,184) [184,284) [284,384).
-        let mut log: Vec<usize> = Vec::new();
-        for x in [234.0, 100.0, 350.0] {
-            dispatch(&mut w, &mut log, &ev(PointerPhase::Down, x, 20.0));
-            dispatch(&mut w, &mut log, &ev(PointerPhase::Up, x, 20.0));
+    #[test]
+    fn a_left_inset_shifts_the_hit_geometry() {
+        // Slots are [84,184) [184,284) [284,384); un-inset they would be
+        // [0,128) [128,256) [256,384), so every point below discriminates.
+        assert_eq!(
+            taps_under(side_insets(84.0, 0.0), &[150.0, 270.0, 60.0]),
+            vec![Some(0), Some(1), None]
+        );
+    }
+
+    #[test]
+    fn a_right_inset_shifts_the_hit_geometry() {
+        // Slots are [0,100) [100,200) [200,300); un-inset 120 would hit 0
+        // and 350 would hit 2.
+        assert_eq!(
+            taps_under(side_insets(0.0, 84.0), &[120.0, 350.0, 250.0]),
+            vec![Some(1), None, Some(2)]
+        );
+    }
+
+    fn selected_pill(w: &mut NavigationBarWidget, size: Size) -> Rect {
+        let (scene, _) = paint_at(w, size, ft(0.0));
+        let (origin, pill, _) = *scene.rounded.last().expect("a pill is painted");
+        Rect::from_origin_size(origin, pill)
+    }
+
+    #[test]
+    fn the_pill_stays_inside_the_side_insets() {
+        // Select the destination nearest the inset edge: un-inset, its pill
+        // would reach into the strip.
+        for (left, right, selected) in [(84.0, 0.0, 0), (0.0, 84.0, 2)] {
+            let view: NavigationBarView<()> =
+                navigation_bar(three_items(), selected, |_s: &mut (), _i| {});
+            let mut w = build(&view);
+            let bc = BoxConstraints::loose(Size::new(384.0, 200.0));
+            let size = layout_with_insets(&mut w, &bc, side_insets(left, right));
+            let pill = selected_pill(&mut w, size);
+            assert!(pill.x0 >= left, "pill {pill:?} starts left of {left}");
+            assert!(
+                pill.x1 <= 384.0 - right,
+                "pill {pill:?} ends right of {}",
+                384.0 - right
+            );
         }
-        assert_eq!(log, vec![1, 0, 2]);
+    }
+
+    #[test]
+    fn the_underline_stays_inside_the_side_insets() {
+        for (left, right) in [(84.0, 0.0), (0.0, 84.0)] {
+            let view: NavigationBarView<()> =
+                navigation_bar(three_items(), 2, |_s: &mut (), _i| {})
+                    .indicator_style(NavBarIndicatorStyle::Underline);
+            let mut w = build(&view);
+            let bc = BoxConstraints::loose(Size::new(384.0, 200.0));
+            let size = layout_with_insets(&mut w, &bc, side_insets(left, right));
+            let (scene, _) = paint_at(&mut w, size, ft(0.0));
+            let (origin, line) = *scene
+                .rects
+                .iter()
+                .find(|(_, s)| s.height == UNDERLINE_THICKNESS)
+                .expect("an underline is painted");
+            assert!(origin.x >= left, "underline starts left of {left}");
+            assert!(
+                origin.x + line.width <= 384.0 - right,
+                "underline ends right of {}",
+                384.0 - right
+            );
+        }
+    }
+
+    #[test]
+    fn an_inset_only_change_snaps_the_indicator_instead_of_travelling() {
+        let view: NavigationBarView<()> = navigation_bar(three_items(), 1, |_s: &mut (), _i| {});
+        let mut w = build(&view);
+        let bc = BoxConstraints::loose(Size::new(384.0, 200.0));
+        let size = layout_with_insets(&mut w, &bc, side_insets(84.0, 0.0));
+        let first = selected_pill(&mut w, size);
+
+        // The closed-landscape strip flips sides at the same width and selection.
+        layout_with_insets(&mut w, &bc, side_insets(0.0, 84.0));
+        assert!(!w.indicator.is_animating(), "no travel after the flip");
+        let (scene, needs_frame) = paint_at(&mut w, size, ft(16.0));
+        assert!(!needs_frame, "no frame requested for a snap");
+        let (origin, pill, _) = *scene.rounded.last().unwrap();
+        let flipped = Rect::from_origin_size(origin, pill);
+        assert_ne!(first, flipped, "the pill moved with the geometry");
+        let rest = w.selected_indicator_rect().unwrap();
+        assert_eq!(flipped, rest, "and sits at its new resting rect at once");
     }
 
     #[test]
