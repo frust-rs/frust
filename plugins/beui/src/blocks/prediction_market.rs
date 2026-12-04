@@ -1066,6 +1066,34 @@ fn amount_cells(amount: f64) -> Vec<LabelRun> {
         .collect()
 }
 
+/// The gap and per-side padding that fit the chip row into `available`.
+///
+/// A row that already fits keeps the stock gap and padding. A wider one gives
+/// up its gaps first, then shares the rest of the overflow evenly across every
+/// chip's padding; at zero padding and zero gap the row is as small as it
+/// gets and overflows only if the labels alone are wider than `available`.
+fn fit_chip_row(label_widths: impl Iterator<Item = f64>, available: f64) -> (f64, f64) {
+    let widths: Vec<f64> = label_widths.collect();
+    let count = widths.len() as f64;
+    if widths.is_empty() {
+        return (MARKET_CHIP_GAP, MARKET_CHIP_PADDING_X);
+    }
+    let gaps = MARKET_CHIP_GAP * (count - 1.0);
+    let padding = MARKET_CHIP_PADDING_X * 2.0 * count;
+    let excess = widths.iter().sum::<f64>() + gaps + padding - available;
+    if excess <= 0.0 {
+        return (MARKET_CHIP_GAP, MARKET_CHIP_PADDING_X);
+    }
+    let gap_cut = excess.min(gaps);
+    let gap = if count > 1.0 {
+        MARKET_CHIP_GAP - gap_cut / (count - 1.0)
+    } else {
+        MARKET_CHIP_GAP
+    };
+    let pad_cut = (excess - gap_cut).min(padding);
+    (gap, MARKET_CHIP_PADDING_X - pad_cut / (2.0 * count))
+}
+
 /// The chip tray's labels: `+$10`-style quick adds on a buy, bare counts on a
 /// sell, then `Max`.
 fn chip_labels(config: &MarketConfig) -> Vec<LabelRun> {
@@ -1207,17 +1235,23 @@ impl Widget for PredictionMarketWidget {
             + style::GAP_MD
             + amount_height.max(MARKET_AMOUNT_MIN_HEIGHT - 24.0)
             + MARKET_AMOUNT_PADDING * 2.0;
-        let mut chip_x = MARKET_BODY_PADDING + MARKET_AMOUNT_PADDING;
+        let tray_left = MARKET_BODY_PADDING + MARKET_AMOUNT_PADDING;
+        // The row may run to the amount card's edge: the stock row at the full
+        // width already uses a little of the card's right padding.
+        let tray_width = (width - tray_left - MARKET_BODY_PADDING).max(0.0);
+        let (chip_gap, chip_pad) =
+            fit_chip_row(self.chips.iter().map(|chip| chip.size().width), tray_width);
+        let mut chip_x = tray_left;
         self.chip_rects = self
             .chips
             .iter()
             .map(|chip| {
-                let chip_width = chip.size().width + MARKET_CHIP_PADDING_X * 2.0;
+                let chip_width = chip.size().width + chip_pad * 2.0;
                 let rect = Rect::from_origin_size(
                     Point::new(chip_x, chips_y),
                     Size::new(chip_width, MARKET_CHIP_HEIGHT),
                 );
-                chip_x += chip_width + MARKET_CHIP_GAP;
+                chip_x += chip_width + chip_gap;
                 rect
             })
             .collect();
@@ -1955,11 +1989,19 @@ mod tests {
         state: App,
         tcx: TextContext,
         clock: f64,
+        window: Size,
     }
 
     impl Harness {
         fn new() -> Self {
             Self::themed(light())
+        }
+
+        fn narrow(width: f64) -> Self {
+            let mut h = Self::new();
+            h.window = Size::new(width, WINDOW.height);
+            h.step(0.0);
+            h
         }
 
         fn themed(theme: Theme) -> Self {
@@ -1972,6 +2014,7 @@ mod tests {
                 },
                 tcx: TextContext::new(),
                 clock: 0.0,
+                window: WINDOW,
             };
             h.root.set_theme(Box::new(theme));
             h.step(0.0);
@@ -2005,7 +2048,7 @@ mod tests {
             };
             self.root.rebuild(&mut logic, &mut self.state);
             self.root
-                .layout_with_text(WINDOW, &mut self.tcx as &mut dyn Any);
+                .layout_with_text(self.window, &mut self.tcx as &mut dyn Any);
             let mut rec = Recorder::default();
             let now = self.clock;
             self.root.paint(&mut rec, ft_ms(now));
@@ -2126,6 +2169,92 @@ mod tests {
         let at = h.chip(1);
         h.click(at);
         assert_eq!(h.state.amounts, vec![10.0, 60.0], "50 added to the 10");
+    }
+
+    /// Every chip as painted, as published to accessibility, and the ticket.
+    fn chip_frames(h: &mut Harness) -> (Vec<Rect>, Vec<Rect>, Rect) {
+        let rec = h.step(0.0);
+        let painted: Vec<Rect> = rec
+            .rrects
+            .iter()
+            .filter(|(_, size, _, _)| (size.height - MARKET_CHIP_HEIGHT).abs() < 0.001)
+            .map(|(origin, size, _, _)| Rect::from_origin_size(*origin, *size))
+            .collect();
+        let walk = h.root.semantics();
+        let form = nodes_of(&walk.nodes, Role::Form)[0]
+            .bounds()
+            .expect("the Form's bounds");
+        let ticket = Rect::new(form.x0, form.y0, form.x1, form.y1);
+        let names = ["+$10", "+$50", "+$100", "+$500", "Max"];
+        let published: Vec<Rect> = nodes_of(&walk.nodes, Role::Button)
+            .iter()
+            .filter(|n| n.label().is_some_and(|l| names.contains(&l)))
+            .map(|n| {
+                let b = n.bounds().expect("a chip's bounds");
+                Rect::new(b.x0, b.y0, b.x1, b.y1)
+            })
+            .collect();
+        (painted, published, ticket)
+    }
+
+    fn assert_chips_fit(chips: &[Rect], ticket: Rect) {
+        assert_eq!(chips.len(), 5, "{chips:?}");
+        for chip in chips {
+            assert!(
+                chip.x0 >= ticket.x0 - 0.01 && chip.x1 <= ticket.x1 + 0.01,
+                "{chip:?} leaves {ticket:?}"
+            );
+        }
+        for pair in chips.windows(2) {
+            assert!(pair[0].x1 <= pair[1].x0 + 0.01, "{pair:?} overlap");
+        }
+    }
+
+    #[test]
+    fn the_chip_row_fits_a_narrow_ticket_in_every_frame() {
+        let mut h = Harness::narrow(319.0);
+        let (painted, published, ticket) = chip_frames(&mut h);
+        assert_eq!(ticket.width(), 319.0);
+        assert_chips_fit(&painted, ticket);
+        assert_chips_fit(&published, ticket);
+        let inner_right = ticket.x1 - MARKET_BODY_PADDING;
+        assert!(painted[4].x1 <= inner_right + 0.01, "{:?}", painted[4]);
+        for (a, b) in painted.iter().zip(&published) {
+            assert!((a.x0 - b.x0).abs() < 0.01 && (a.x1 - b.x1).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn a_wide_ticket_keeps_the_stock_chip_row() {
+        let mut h = Harness::new();
+        let (painted, published, ticket) = chip_frames(&mut h);
+        assert_chips_fit(&painted, ticket);
+        assert_chips_fit(&published, ticket);
+        for pair in painted.windows(2) {
+            assert!((pair[1].x0 - pair[0].x1 - MARKET_CHIP_GAP).abs() < 0.01);
+        }
+        let left = MARKET_BODY_PADDING + MARKET_AMOUNT_PADDING;
+        assert!((painted[0].x0 - (ticket.x0 + left)).abs() < 0.01);
+    }
+
+    #[test]
+    fn max_still_fires_from_the_centre_of_the_narrow_chip() {
+        let mut h = Harness::narrow(319.0);
+        let at = h.chip(4);
+        h.click(at);
+        assert_eq!(h.state.amounts, vec![MARKET_DEFAULT_BALANCE]);
+    }
+
+    #[test]
+    fn the_chip_row_fit_leaves_a_row_that_fits_alone() {
+        assert_eq!(
+            fit_chip_row([30.0, 30.0].into_iter(), 1_000.0),
+            (MARKET_CHIP_GAP, MARKET_CHIP_PADDING_X)
+        );
+        let (gap, pad) = fit_chip_row([30.0, 30.0].into_iter(), 100.0);
+        assert!((gap - MARKET_CHIP_GAP).abs() > 0.0 || pad < MARKET_CHIP_PADDING_X);
+        let total = 60.0 + gap + pad * 4.0;
+        assert!((total - 100.0).abs() < 1e-9, "{total}");
     }
 
     #[test]
