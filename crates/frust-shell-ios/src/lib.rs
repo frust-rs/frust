@@ -107,7 +107,8 @@ pub use frust_shell_common::{AppTree, new_boxed_app, new_boxed_app_with};
 /// `frust_init` cannot supply), `frust_set_insets` (the
 /// SafeArea inset delivery), `frust_system_ui_state`
 /// (the system-UI override peek — see
-/// `ffi_glue::system_ui_state`), plus `frust_set_surface_mode` and
+/// `ffi_glue::system_ui_state`), `frust_app_is_dark` (the app's resolved
+/// theme brightness read-back — see `ffi_glue::app_is_dark`), plus `frust_set_surface_mode` and
 /// `frust_platform_view_commands_json` (the
 /// translucent-surface opt-in latch and command-backlog peek getter — see
 /// `ffi_glue::set_surface_mode`/`ffi_glue::platform_view_commands_json`),
@@ -811,6 +812,16 @@ macro_rules! ios_app {
         #[unsafe(no_mangle)]
         pub extern "C" fn frust_system_ui_state(handle: *mut ::core::ffi::c_void) -> u64 {
             $crate::ffi_glue::system_ui_state(handle)
+        }
+
+        /// `frust_app_is_dark`: the app's resolved theme brightness, `1` dark
+        /// / `0` light (null or dead handle: `0`) — see
+        /// `ffi_glue::app_is_dark`.
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn frust_app_is_dark(handle: *mut ::core::ffi::c_void) -> u8 {
+            // SAFETY: forwarded unchanged under this fn's documented contract.
+            unsafe { $crate::ffi_glue::app_is_dark(handle) }
         }
 
         /// `frust_set_surface_mode`: latch the process-wide translucent-surface

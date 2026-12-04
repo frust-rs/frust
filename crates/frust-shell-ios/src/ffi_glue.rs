@@ -2611,6 +2611,25 @@ pub fn system_ui_state(handle: *mut c_void) -> u64 {
     })
 }
 
+/// `frust_app_is_dark`: the app's resolved theme brightness (the forced theme
+/// when the app set one, else the platform-derived one) as `1` dark / `0`
+/// light. A pure read: no generation, no latch; the caller compares with the
+/// value it last applied. A null or dead handle answers `0`. Safe to call
+/// every display-link tick on the thread that calls `frust_render_frame`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live handle (see `handle_mut`).
+pub unsafe fn app_is_dark(handle: *mut c_void) -> u8 {
+    guard("frust_app_is_dark", 0, || {
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        match unsafe { handle_mut(handle) } {
+            Some(app) => u8::from(app.is_dark_theme()),
+            None => 0,
+        }
+    })
+}
+
 /// `frust_set_surface_mode`: declare the process-wide translucent-surface
 /// latch — see
 /// `frust_shell_common::surface_mode`'s module docs for the one-way,
