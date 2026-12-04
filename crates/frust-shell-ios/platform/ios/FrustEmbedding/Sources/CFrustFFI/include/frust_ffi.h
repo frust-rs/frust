@@ -246,7 +246,10 @@ void  frust_set_corner_insets(
 // count == 0 (values may be NULL) clears the collection; NULL values with
 // count > 0 is ignored with an error log. A chunk with a non-finite value, a
 // negative width/height or an unknown kind is skipped, and at most four
-// features are kept. Main-thread call; a missing handle is a no-op.
+// features are kept. `values` must be valid for reads of count * 10 properly
+// aligned, initialised floats for the duration of the call and must not be
+// written during it; at most 64 entries are examined (entries past the 64th are
+// ignored). Main-thread call; a missing handle is a no-op.
 void  frust_set_display_features(void *handle, uint32_t count, const float *values);
 
 // Vertical-bar edge: the side on which the platform places its vertical

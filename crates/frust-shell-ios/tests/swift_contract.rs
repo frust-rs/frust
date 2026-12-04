@@ -422,3 +422,51 @@ fn controller_pushes_display_features_and_the_vertical_bar_edge() {
         "{surface}"
     );
 }
+
+/// The Swift packer and the Rust decoder must agree on the pack layout and the codes.
+#[test]
+fn display_feature_pack_layout_and_codes_match_the_rust_decoder() {
+    let controller = code(&read(CONTROLLER));
+    let features = body(&controller, "func pushDisplayFeatures()");
+    let append = body(features, "func append(");
+    // Mirrors `frust_shell_common::DISPLAY_FEATURE_STRIDE` (10); this test cannot
+    // depend on that crate, which `ffi_support.rs` pins with its own unit test.
+    let stride = 10;
+    let appended = append
+        .split("values += [")
+        .nth(1)
+        .and_then(|rest| rest.split(']').next())
+        .expect("append adds the packed floats to `values`");
+    let n = appended
+        .split(',')
+        .filter(|item| !item.trim().is_empty())
+        .count();
+    // `region.isActive ? 1 : 0` and `Float(...)` calls hold no commas.
+    assert_eq!(n, stride, "append must push {stride} values: {append}");
+    for rect in ["f.minX", "f.minY", "f.width", "f.height"] {
+        assert!(append.contains(rect), "the frame is packed via {rect}");
+    }
+    assert!(!append.contains("origin"), "pack minX/minY, not origin");
+    assert!(features.contains("for region in divisions { append(region, kind: 0) }"));
+    assert!(features.contains("for region in occlusions { append(region, kind: 1) }"));
+
+    let header = read(HEADER);
+    assert!(
+        header.contains("kind: 0 = fold, 1 = cutout"),
+        "the header names the kind codes"
+    );
+    assert!(
+        header.contains("0 = none, 1 = left, 2 = right"),
+        "the header names the edge codes"
+    );
+}
+
+#[test]
+fn trait_change_pushes_the_bar_edge_only_with_a_loaded_view() {
+    let controller = code(&read(CONTROLLER));
+    let b = body(&controller, "func traitCollectionDidChange(");
+    assert!(
+        b.contains("if isViewLoaded { pushVerticalBarEdge() }"),
+        "{b}"
+    );
+}

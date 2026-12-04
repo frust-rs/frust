@@ -2551,8 +2551,10 @@ const MAX_DISPLAY_FEATURES_PER_CALL: u32 = 64;
 ///
 /// `handle` must be null (treated as no live handle and ignored) or a pointer
 /// returned by [`init`] that has not been passed to [`destroy`]. `values` must
-/// be null (only with `count == 0`) or point to at least `min(count, 64) * 10`
-/// readable `f32`s for the duration of the call. The call must be made on the
+/// be null (only with `count == 0`) or valid for reads of `count * 10`
+/// properly aligned, initialised `f32`s for the duration of the call, and must
+/// not be written during it; at most 64 entries are examined (entries past the
+/// 64th are ignored). The call must be made on the
 /// main thread, with no other export active for the same `handle`, on the
 /// stack or concurrently (it is reborrowed as a `&mut IosAppHandle`).
 pub unsafe fn set_display_features(handle: *mut c_void, count: u32, values: *const f32) {
@@ -2561,8 +2563,8 @@ pub unsafe fn set_display_features(handle: *mut c_void, count: u32, values: *con
             log::error!("frust_set_display_features: null values with count {count}; ignored");
             return;
         }
-        let features = if count == 0 {
-            frust_core::insets::DisplayFeatures::EMPTY
+        let (features, dropped) = if count == 0 {
+            (frust_core::insets::DisplayFeatures::EMPTY, 0)
         } else {
             let n = count.min(MAX_DISPLAY_FEATURES_PER_CALL) as usize
                 * frust_shell_common::DISPLAY_FEATURE_STRIDE;
@@ -2573,7 +2575,7 @@ pub unsafe fn set_display_features(handle: *mut c_void, count: u32, values: *con
         };
         // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
         if let Some(app) = unsafe { handle_mut(handle) } {
-            app.set_display_features(features);
+            app.set_display_features(features, dropped);
         }
     });
 }
