@@ -194,6 +194,13 @@ fn header_declares_ime_action() {
 }
 
 #[test]
+fn header_declares_display_feature_exports() {
+    let header = read(HEADER);
+    assert!(header.contains("frust_set_display_features("));
+    assert!(header.contains("frust_set_vertical_bar_edge("));
+}
+
+#[test]
 fn controller_wires_ime_action_to_the_export() {
     let controller = code(&read(CONTROLLER));
     assert!(controller.contains("forgeView.imeAction"));

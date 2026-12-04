@@ -6,12 +6,13 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use frust_core::insets::{CornerInsets, WindowInsets};
+use frust_core::insets::{DisplayFeatures, VerticalBarEdge, WindowInsets};
 use frust_reactive::{ReactiveRuntime, provide_context};
 use frust_render::{RenderContext, SurfaceAlphaRequest, SurfacePhase, SurfaceRenderer};
 use frust_shell_common::{
-    AppTree, SurfaceSize, logical_corner_insets, logical_insets, publish_resolved_surface_mode,
-    sanitize_scale,
+    AppTree, SurfaceSize, logical_corner_insets, logical_insets, merge_corner_insets,
+    merge_display_features, merge_inset_edges, merge_vertical_bar_edge,
+    publish_resolved_surface_mode, sanitize_scale,
 };
 
 use super::IosAppHandle;
@@ -38,26 +39,6 @@ pub(super) fn seed_resolved_translucency(app: &mut dyn AppTree, translucent_reso
     let resolved_translucent = crate::ffi_support::read_resolved_translucency(translucent_resolved);
     app.set_surface_translucent(resolved_translucent);
     publish_resolved_surface_mode(resolved_translucent);
-}
-
-/// Merge a fresh corner half (`frust_set_corner_insets`) into the stored
-/// composite, keeping `current`'s edge half. `None` when the result equals
-/// `current` — the caller's no-op guard.
-///
-/// The iOS composite [`WindowInsets`] is fed by two FFI calls carrying disjoint
-/// halves (edges from `frust_set_insets`, corners from
-/// `frust_set_corner_insets`); each push must replace only its own half.
-fn merge_corner_insets(current: WindowInsets, corners: CornerInsets) -> Option<WindowInsets> {
-    let merged = current.with_corner_insets(corners);
-    (merged != current).then_some(merged)
-}
-
-/// Merge a fresh edge half (`frust_set_insets`: `view_padding` +
-/// `view_insets`) into the stored composite, keeping `current.corner_insets`.
-/// `None` when the result equals `current`. See [`merge_corner_insets`].
-fn merge_edge_insets(current: WindowInsets, edges: WindowInsets) -> Option<WindowInsets> {
-    let merged = edges.with_corner_insets(current.corner_insets);
-    (merged != current).then_some(merged)
 }
 
 impl IosAppHandle {
@@ -120,7 +101,7 @@ impl IosAppHandle {
     pub(crate) fn set_insets(&mut self, logical: [f64; 8]) {
         // iOS insets are already logical points (see the method doc): identity
         // scale, unlike Android's device-px `sanitize_scale(self.scale)` divisor.
-        let Some(insets) = merge_edge_insets(self.insets, logical_insets(logical, 1.0)) else {
+        let Some(insets) = merge_inset_edges(self.insets, logical_insets(logical, 1.0)) else {
             return; // no-op push — skip both the relayout and the re-provide
         };
         self.insets = insets;
@@ -170,6 +151,63 @@ impl IosAppHandle {
         }
         self.push_insets(insets);
         // The composite window-shape context carries a copy of these insets.
+        self.push_window_metrics();
+    }
+
+    /// `frust_set_display_features`: merge the display's reserved regions (fold,
+    /// cutouts) into the stored composite [`WindowInsets`] and push it on a real
+    /// change. Only the display-feature half is replaced. `features` is already
+    /// decoded and sanitized by `display_features_from_pack` (non-finite chunks
+    /// never reach here, so the `PartialEq` guard is sound). Unchanged: no
+    /// relayout, no re-provide, no log.
+    ///
+    /// Debug builds log an `info` line (target `frust`),
+    /// `frust-display-features n=<len> [<kind> <x>,<y> <w>x<h> active=<bool>]...`.
+    pub(crate) fn set_display_features(&mut self, features: DisplayFeatures) {
+        let Some(insets) = merge_display_features(self.insets, features) else {
+            return; // unchanged — Swift pushes on every layout
+        };
+        self.insets = insets;
+        if cfg!(debug_assertions) {
+            use std::fmt::Write as _;
+            let mut line = format!("frust-display-features n={}", features.len());
+            for f in features.iter() {
+                let _ = write!(
+                    line,
+                    " [{:?} {:.1},{:.1} {:.1}x{:.1} active={}]",
+                    f.kind,
+                    f.bounds.x0,
+                    f.bounds.y0,
+                    f.bounds.width(),
+                    f.bounds.height(),
+                    f.active,
+                );
+            }
+            log::info!(target: "frust", "{line}");
+        }
+        self.push_insets(insets);
+        self.push_window_metrics();
+    }
+
+    /// `frust_set_vertical_bar_edge`: merge the platform's vertical-bar edge into
+    /// the stored composite [`WindowInsets`] and push it on a real change. Only
+    /// that half is replaced; unchanged is a free no-op.
+    ///
+    /// Debug builds log `frust-vertical-bar-edge <none|left|right>` at `info`.
+    pub(crate) fn set_vertical_bar_edge(&mut self, edge: VerticalBarEdge) {
+        let Some(insets) = merge_vertical_bar_edge(self.insets, edge) else {
+            return;
+        };
+        self.insets = insets;
+        if cfg!(debug_assertions) {
+            let name = match edge {
+                VerticalBarEdge::None => "none",
+                VerticalBarEdge::Left => "left",
+                VerticalBarEdge::Right => "right",
+            };
+            log::info!(target: "frust", "frust-vertical-bar-edge {name}");
+        }
+        self.push_insets(insets);
         self.push_window_metrics();
     }
 
@@ -459,74 +497,5 @@ impl IosAppHandle {
             FrameExecutor::Inline(inline) => Some(inline.renderer.phase()),
             FrameExecutor::Split(_) => None,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use frust_core::insets::{CornerInset, EdgeInsets};
-
-    fn edges() -> WindowInsets {
-        WindowInsets::new(
-            EdgeInsets::new(0.0, 24.0, 0.0, 20.0),
-            EdgeInsets::new(0.0, 0.0, 0.0, 300.0),
-        )
-    }
-
-    fn corners() -> CornerInsets {
-        CornerInsets::new(
-            CornerInset::new(80.0, 20.0),
-            CornerInset::ZERO,
-            CornerInset::ZERO,
-            CornerInset::ZERO,
-        )
-    }
-
-    #[test]
-    fn edge_push_after_corner_push_keeps_corners() {
-        let after_corners = merge_corner_insets(WindowInsets::default(), corners())
-            .expect("a corner change is a change");
-        let after_edges =
-            merge_edge_insets(after_corners, edges()).expect("an edge change is a change");
-        assert_eq!(after_edges.corner_insets, corners());
-        assert_eq!(after_edges.view_padding, edges().view_padding);
-        assert_eq!(after_edges.view_insets, edges().view_insets);
-    }
-
-    #[test]
-    fn corner_push_after_edge_push_keeps_edges() {
-        let after_edges = merge_edge_insets(WindowInsets::default(), edges())
-            .expect("an edge change is a change");
-        let after_corners =
-            merge_corner_insets(after_edges, corners()).expect("a corner change is a change");
-        assert_eq!(after_corners.view_padding, edges().view_padding);
-        assert_eq!(after_corners.view_insets, edges().view_insets);
-        assert_eq!(after_corners.corner_insets, corners());
-    }
-
-    #[test]
-    fn unchanged_pushes_merge_to_none() {
-        let current = edges().with_corner_insets(corners());
-        assert_eq!(merge_corner_insets(current, corners()), None);
-        // The edge half carries zero corners on the wire; the merge must still
-        // see the composite as unchanged.
-        assert_eq!(merge_edge_insets(current, edges()), None);
-        assert_eq!(
-            merge_corner_insets(WindowInsets::default(), CornerInsets::ZERO),
-            None
-        );
-        assert_eq!(
-            merge_edge_insets(WindowInsets::default(), WindowInsets::default()),
-            None
-        );
-    }
-
-    #[test]
-    fn corner_push_to_zero_is_a_change() {
-        let current = edges().with_corner_insets(corners());
-        let cleared =
-            merge_corner_insets(current, CornerInsets::ZERO).expect("clearing is a change");
-        assert_eq!(cleared, edges());
     }
 }
