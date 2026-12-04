@@ -12,7 +12,7 @@ pacing.
 
 | Module | Responsibility |
 |--------|-----------------|
-| `frust-shell-ios` | Sanctioned-unsafe C-ABI FFI boundary, app-binding macro, and CADisplayLink-driven frame pipeline, with optional present-sync gating against platform-view geometry. `FrustSceneDelegate` forwards a web-browsing `NSUserActivity` (a universal link) through the same `handleDeepLink` path as a custom-scheme link, cold start and running; each mobile shell holds ONE pending link until the Rust side is ready (Android forwards any intent data URI the same way) |
+| `frust-shell-ios` | Sanctioned-unsafe C-ABI FFI boundary, app-binding macro, and CADisplayLink-driven frame pipeline, with optional present-sync gating against platform-view geometry. `FrustSceneDelegate` forwards a web-browsing `NSUserActivity` (a universal link) through the same `handleDeepLink` path as a custom-scheme link, cold start and running; each mobile shell holds ONE pending link until the Rust side is ready (Android forwards any intent data URI the same way). `frust_app_is_dark` exports the app's resolved brightness; the view controller polls it per tick and drives the status-bar style and keyboard appearance from it |
 
 ## Data Flow
 
