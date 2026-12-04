@@ -1041,10 +1041,12 @@ impl<State: 'static> TextInputView<State> {
     /// [`on_composing_change`](Self::on_composing_change)`(false)` fires
     /// before `false`.
     ///
-    /// Best effort at the end of a field's life: a field unmounted (or
-    /// removed with a route change) while focused reports `false` only if it
-    /// still receives a pass before it is gone. A callback replaced while
-    /// focused starts from the state last reported.
+    /// A field removed (unmounted, or dropped with a route change) while it
+    /// has reported `true` reports `false` once, after the diff that removed
+    /// it, with [`on_composing_change`](Self::on_composing_change)`(false)`
+    /// first. A field that never reported `true`, or already reported
+    /// `false`, reports nothing. A callback replaced while focused starts
+    /// from the state last reported.
     pub fn on_focus_change<F: Fn(&mut State, bool) + 'static>(mut self, f: F) -> Self {
         self.on_focus_change = Some(Rc::new(f));
         self
@@ -3061,6 +3063,31 @@ impl<State: 'static> View<State> for TextInputView<State> {
     }
 
     fn teardown(&self, element: &mut TextInputWidget, ctx: &mut BuildCtx<'_>) {
+        // A field removed while it has reported composing or focus owes the
+        // matching `false`: composing first, then focus. The callbacks run
+        // after the diff, over the owning boundary's state.
+        let composing = std::mem::take(&mut element.composing_reported);
+        let focused = std::mem::take(&mut element.focus_reported);
+        let mut on_composing = if composing {
+            element.on_composing_change.take()
+        } else {
+            None
+        };
+        let mut on_focus = if focused {
+            element.on_focus_change.take()
+        } else {
+            None
+        };
+        if on_composing.is_some() || on_focus.is_some() {
+            ctx.defer_final::<State>(move |ectx| {
+                if let Some(cb) = on_composing.as_mut() {
+                    cb(ectx, false);
+                }
+                if let Some(cb) = on_focus.as_mut() {
+                    cb(ectx, false);
+                }
+            });
+        }
         // The pod is a widget the field mounted; an unmounted field has to tear
         // it down itself, since nothing else holds a view to tear it through.
         let prev = element.toolbar_view.take();
@@ -5089,6 +5116,90 @@ mod tests {
             state.composing_log,
             ["composing:true", "change:ni", "composing:false"]
         );
+    }
+
+    /// A root that shows a logging field while `state.value` is not `"gone"`
+    /// and a plain text otherwise, so a rebuild removes the field.
+    fn removable(state: &mut AppState) -> RenderRoot<AppState, frust_core::AnyView<AppState>> {
+        let mut root = RenderRoot::new();
+        root.rebuild(&mut removable_build, state);
+        root.layout(Size::new(300.0, 200.0));
+        root
+    }
+
+    fn removable_build(s: &mut AppState) -> frust_core::AnyView<AppState> {
+        if s.value == "gone" {
+            return frust_core::any(crate::text::text("bye"));
+        }
+        frust_core::any(
+            text_input(s.value.clone(), |s: &mut AppState, v: String| s.value = v)
+                .on_composing_change(|s: &mut AppState, c: bool| {
+                    s.composing_log.push(format!("composing:{c}"));
+                })
+                .on_focus_change(|s: &mut AppState, f: bool| {
+                    s.composing_log.push(format!("focus:{f}"));
+                }),
+        )
+    }
+
+    fn remove_field(
+        root: &mut RenderRoot<AppState, frust_core::AnyView<AppState>>,
+        state: &mut AppState,
+    ) {
+        state.value = "gone".into();
+        root.rebuild(&mut removable_build, state);
+    }
+
+    #[test]
+    fn a_focused_field_removed_reports_focus_false_once() {
+        let mut state = AppState::default();
+        let mut root = removable(&mut state);
+        root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
+        assert_eq!(state.composing_log, ["focus:true"]);
+        remove_field(&mut root, &mut state);
+        assert_eq!(state.composing_log, ["focus:true", "focus:false"]);
+        root.rebuild(&mut removable_build, &mut state);
+        assert_eq!(state.composing_log, ["focus:true", "focus:false"]);
+    }
+
+    #[test]
+    fn a_composing_field_removed_reports_composing_false_then_focus_false() {
+        let mut state = AppState::default();
+        let mut root = removable(&mut state);
+        root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
+        root.event(
+            &mut state,
+            &InputEvent::Ime(ImeEvent::Compose {
+                text: "ni".into(),
+                cursor: Some((2, 2)),
+            }),
+        );
+        let before = state.composing_log.len();
+        assert!(state.composing_log.contains(&"composing:true".to_string()));
+        remove_field(&mut root, &mut state);
+        assert_eq!(
+            state.composing_log[before..],
+            ["composing:false", "focus:false"]
+        );
+    }
+
+    #[test]
+    fn an_unfocused_field_removed_reports_nothing() {
+        let mut state = AppState::default();
+        let mut root = removable(&mut state);
+        remove_field(&mut root, &mut state);
+        assert!(state.composing_log.is_empty());
+    }
+
+    #[test]
+    fn a_field_that_already_reported_false_reports_nothing_on_removal() {
+        let mut state = AppState::default();
+        let mut root = removable(&mut state);
+        root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
+        root.event(&mut state, &named(NamedKey::Escape, Modifiers::default()));
+        assert_eq!(state.composing_log, ["focus:true", "focus:false"]);
+        remove_field(&mut root, &mut state);
+        assert_eq!(state.composing_log, ["focus:true", "focus:false"]);
     }
 
     fn key_up_event() -> InputEvent {
