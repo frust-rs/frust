@@ -2130,9 +2130,15 @@ pub use frust_render::{max_backdrops_per_frame, set_max_backdrops_per_frame};
 /// this the same way it reads a [`Theme`] via `use_context`. Delivered as a
 /// plain value (not an `RwSignal`); see [`WindowMetrics`]'s own doc for the
 /// derived-[`Orientation`] and rebuild-cost notes.
+///
+/// Rule: types reachable from [`WindowMetrics`] are exported at the top level
+/// because app code names them. That is why [`WindowInsets`] (the type of
+/// `WindowMetrics.insets`), [`WindowEdgeInsets`] (the type of
+/// `DisplayFeature.margins`) and the display-feature types sit here as well as in
+/// [`authoring`].
 pub use frust_core::{
     DisplayFeature, DisplayFeatureKind, DisplayFeatures, Orientation, VerticalBarEdge,
-    WindowMetrics,
+    WindowEdgeInsets, WindowInsets, WindowMetrics,
 };
 
 /// The pointer-cursor vocabulary, flat-re-exported from `frust-core::event` (and
