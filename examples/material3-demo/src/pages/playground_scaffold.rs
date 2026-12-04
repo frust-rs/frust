@@ -25,14 +25,11 @@ pub fn playground_scaffold(title: &str, body: AnyView<AppState>) -> impl View<Ap
         )
         .actions(vec![brightness_action(theme.brightness)]);
 
-    // The bar self-insets its top and side edges, so it needs no `safe_area`
-    // wrapper and paints its fill edge to edge. `Scaffold` leaves its body
-    // bare, and these pages are pushed over the shell (outside the shell's own
-    // `safe_area`), so the body is wrapped here: left and right clear a folded
-    // phone's or a landscape notch's side inset, and bottom clears the home
-    // indicator because every body scrolls to the window's bottom edge (no
-    // bottom bar). The top edge stays off: the bar already consumed it.
-    scaffold(safe_area(body).top(false))
+    // The app bar consumes the top edge and its own side slots. The body is
+    // wrapped for the side edges only, because these pages are pushed over the
+    // shell, outside the shell's own `safe_area`. The bottom edge is left to
+    // the page so modals and scrims reach the window's bottom edge.
+    scaffold(safe_area(body).top(false).bottom(false))
         .app_bar(bar)
         .background(theme.scheme().surface)
 }
