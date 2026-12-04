@@ -14,5 +14,6 @@ mod route_state;
 mod semantics;
 mod set_pages;
 mod stack;
+mod teardown;
 mod transition;
 mod visibility;
