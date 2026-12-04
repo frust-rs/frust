@@ -78,9 +78,9 @@ impl Component for OnnxVisionApp {
         let nav_bar = navigation_bar(destinations, state.tab, |state: &mut AppState, index| {
             state.tab = index;
         });
-        scaffold(body)
+        scaffold(safe_area(body).top(false).bottom(false))
             .app_bar(app_bar("ONNX Vision"))
-            .bottom_bar(safe_area(nav_bar).top(false).bottom(false))
+            .bottom_bar(nav_bar)
     }
 }
 
