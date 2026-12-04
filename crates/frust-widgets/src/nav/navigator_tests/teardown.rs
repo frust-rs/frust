@@ -3,7 +3,6 @@
 
 use super::super::*;
 use super::support::*;
-use frust_core::any;
 use std::cell::RefCell;
 
 type Log = Rc<RefCell<Vec<String>>>;
@@ -110,7 +109,7 @@ fn a_nested_navigator_removed_with_its_host_page_delivers_its_results() {
     let mut ctx = BuildCtx::new(&mut next_id);
     let mut widget = view.build(&mut ctx);
     let nested = inner.clone();
-    outer.push(move || any(navigator(&nested, leaf)));
+    outer.push(move || navigator(&nested, leaf));
     rebuild(&view, &mut widget, &mut next_id);
     inner.push_for_result(leaf, logging(&seen.log, "x"));
     rebuild(&view, &mut widget, &mut next_id);
