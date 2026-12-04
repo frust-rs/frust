@@ -96,8 +96,10 @@ mod theme_override;
 pub use a11y::{build_tree_update, tree_update_from_parts};
 pub use app_tree::{AppTree, new_boxed_app, new_boxed_app_with};
 pub use ffi_support::{
-    WindowMetricsPublisher, guard, logical_corner_insets, logical_insets, logical_size,
-    run_guarded_thread, sanitize_scale, window_metrics,
+    DISPLAY_FEATURE_STRIDE, WindowMetricsPublisher, display_features_from_pack, guard,
+    logical_corner_insets, logical_insets, logical_size, merge_corner_insets,
+    merge_display_features, merge_inset_edges, merge_vertical_bar_edge, run_guarded_thread,
+    sanitize_scale, vertical_bar_edge_from_raw, window_metrics,
 };
 pub use frame_gate::{
     FrameDecision, FrameGate, FrameInputs, FramePacing, anim_pacing_kill_switch_engaged,

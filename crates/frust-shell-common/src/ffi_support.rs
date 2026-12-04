@@ -7,7 +7,10 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use frust_core::WindowMetrics;
-use frust_core::insets::{CornerInset, CornerInsets, EdgeInsets, WindowInsets};
+use frust_core::insets::{
+    CornerInset, CornerInsets, DisplayFeature, DisplayFeatureKind, DisplayFeatures, EdgeInsets,
+    VerticalBarEdge, WindowInsets,
+};
 use kurbo::Size;
 
 /// Sanitize a raw density (e.g. a JNI `jfloat`) into a scale safe to divide or
@@ -112,6 +115,125 @@ pub fn logical_corner_insets(physical: [f64; 8], scale: f64) -> CornerInsets {
         corner(physical[4], physical[5]),
         corner(physical[6], physical[7]),
     )
+}
+
+/// Floats per display feature in the `frust_set_display_features` pack:
+/// `x, y, width, height, margin_left, margin_top, margin_right, margin_bottom,
+/// kind, active`.
+pub const DISPLAY_FEATURE_STRIDE: usize = 10;
+
+/// Decode the `frust_set_display_features` float pack into
+/// [`DisplayFeatures`].
+///
+/// `values` holds consecutive chunks of [`DISPLAY_FEATURE_STRIDE`] floats in
+/// logical points (no scale is applied); `kind` is `0` fold or `1` cutout and
+/// `active` is `0` inactive, anything else active. A chunk is skipped when any
+/// value is non-finite, `width` or `height` is negative, or `kind` is unknown;
+/// skipping non-finite values is what keeps [`DisplayFeatures`]'s `f64`
+/// equality (the merge change guard) sound, since `NaN != NaN` would otherwise
+/// read as a change on every push. A trailing partial chunk is ignored. At
+/// most [`DisplayFeatures::MAX`] valid features are kept; dropping any logs one
+/// warning.
+pub fn display_features_from_pack(values: &[f32]) -> DisplayFeatures {
+    let mut kept: Vec<DisplayFeature> = Vec::new();
+    let mut valid = 0usize;
+    for chunk in values.as_chunks::<DISPLAY_FEATURE_STRIDE>().0 {
+        if chunk.iter().any(|v| !v.is_finite()) || chunk[2] < 0.0 || chunk[3] < 0.0 {
+            continue;
+        }
+        let kind = if chunk[8] == 0.0 {
+            DisplayFeatureKind::Fold
+        } else if chunk[8] == 1.0 {
+            DisplayFeatureKind::Cutout
+        } else {
+            continue;
+        };
+        valid += 1;
+        if kept.len() == DisplayFeatures::MAX {
+            continue;
+        }
+        let (x, y, w, h) = (
+            f64::from(chunk[0]),
+            f64::from(chunk[1]),
+            f64::from(chunk[2]),
+            f64::from(chunk[3]),
+        );
+        kept.push(
+            DisplayFeature::new(kurbo::Rect::new(x, y, x + w, y + h), kind)
+                .with_margins(EdgeInsets::new(
+                    f64::from(chunk[4]),
+                    f64::from(chunk[5]),
+                    f64::from(chunk[6]),
+                    f64::from(chunk[7]),
+                ))
+                .with_active(chunk[9] != 0.0),
+        );
+    }
+    if valid > kept.len() {
+        log::warn!(
+            "frust_set_display_features: {valid} display features reported, keeping {}",
+            kept.len()
+        );
+    }
+    DisplayFeatures::from_slice(&kept)
+}
+
+/// Decode the `frust_set_vertical_bar_edge` raw value: `1` left, `2` right,
+/// anything else none.
+#[inline]
+pub fn vertical_bar_edge_from_raw(raw: u8) -> VerticalBarEdge {
+    match raw {
+        1 => VerticalBarEdge::Left,
+        2 => VerticalBarEdge::Right,
+        _ => VerticalBarEdge::None,
+    }
+}
+
+// The stored `WindowInsets` is a composite of four halves pushed by separate
+// FFI calls: edges (`view_padding` + `view_insets`), corners, display features
+// and the vertical-bar edge. The rule for the four `merge_*` functions below:
+// each writer replaces only its own half and carries the others over from
+// `current`; each returns `None` when the result equals `current` (the caller's
+// no-op guard). A new half must be carried through `merge_inset_edges`, which
+// rebuilds from the fresh edges and would otherwise zero it.
+
+/// Merge a fresh edge half (`view_padding` + `view_insets` of `edges`) into
+/// `current`, keeping `current`'s corners, display features and bar edge.
+/// `None` when unchanged. Each writer replaces only its own half; a new half
+/// must be carried through this function.
+pub fn merge_inset_edges(current: WindowInsets, edges: WindowInsets) -> Option<WindowInsets> {
+    let merged = WindowInsets::new(edges.view_padding, edges.view_insets)
+        .with_corner_insets(current.corner_insets)
+        .with_display_features(current.display_features)
+        .with_vertical_bar_edge(current.vertical_bar_edge);
+    (merged != current).then_some(merged)
+}
+
+/// Merge a fresh corner half into `current`, keeping every other half. `None`
+/// when unchanged. Each writer replaces only its own half.
+pub fn merge_corner_insets(current: WindowInsets, corners: CornerInsets) -> Option<WindowInsets> {
+    let merged = current.with_corner_insets(corners);
+    (merged != current).then_some(merged)
+}
+
+/// Merge a fresh display-feature half into `current`, keeping every other
+/// half. `None` when unchanged. Each writer replaces only its own half.
+pub fn merge_display_features(
+    current: WindowInsets,
+    features: DisplayFeatures,
+) -> Option<WindowInsets> {
+    let merged = current.with_display_features(features);
+    (merged != current).then_some(merged)
+}
+
+/// Merge a fresh vertical-bar edge into `current`, keeping every other half.
+/// `None` when unchanged. Each writer replaces only its own half.
+pub fn merge_vertical_bar_edge(
+    current: WindowInsets,
+    edge: VerticalBarEdge,
+) -> Option<WindowInsets> {
+    let merged = current.with_vertical_bar_edge(edge);
+    (merged != current).then_some(merged)
 }
 
 /// Assemble the app-facing [`WindowMetrics`] from a shell's raw surface
@@ -421,6 +543,237 @@ mod tests {
         assert_eq!(c.top_right, CornerInset::ZERO);
         assert_eq!(c.bottom_left, CornerInset::new(5.0, 0.0));
         assert_eq!(c.bottom_right, CornerInset::new(0.0, 10.0));
+    }
+
+    // --- display features pack + insets merge ----------------------------------
+
+    fn pack(kind: f32, active: f32) -> [f32; 10] {
+        [10.0, 20.0, 30.0, 40.0, 1.0, 2.0, 3.0, 4.0, kind, active]
+    }
+
+    #[test]
+    fn display_features_pack_empty() {
+        assert_eq!(display_features_from_pack(&[]), DisplayFeatures::EMPTY);
+    }
+
+    #[test]
+    fn display_features_pack_one_fold() {
+        let f = display_features_from_pack(&pack(0.0, 1.0));
+        assert_eq!(f.len(), 1);
+        let one = f.as_slice()[0];
+        assert_eq!(one.bounds, kurbo::Rect::new(10.0, 20.0, 40.0, 60.0));
+        assert_eq!(one.margins, EdgeInsets::new(1.0, 2.0, 3.0, 4.0));
+        assert_eq!(one.kind, DisplayFeatureKind::Fold);
+        assert!(one.active);
+    }
+
+    #[test]
+    fn display_features_pack_mixed_kinds_and_active_flags() {
+        let mut v = pack(0.0, 0.0).to_vec();
+        v.extend_from_slice(&pack(1.0, 2.0));
+        let f = display_features_from_pack(&v);
+        assert_eq!(f.len(), 2);
+        assert_eq!(f.as_slice()[0].kind, DisplayFeatureKind::Fold);
+        assert!(!f.as_slice()[0].active);
+        assert_eq!(f.as_slice()[1].kind, DisplayFeatureKind::Cutout);
+        assert!(f.as_slice()[1].active);
+    }
+
+    #[test]
+    fn display_features_pack_truncates_at_max() {
+        let mut v = Vec::new();
+        for i in 0..(DisplayFeatures::MAX + 2) {
+            let mut c = pack(1.0, 1.0);
+            c[0] = i as f32;
+            v.extend_from_slice(&c);
+        }
+        let f = display_features_from_pack(&v);
+        assert_eq!(f.len(), DisplayFeatures::MAX);
+        assert_eq!(f.as_slice()[DisplayFeatures::MAX - 1].bounds.x0, 3.0);
+    }
+
+    #[test]
+    fn display_features_pack_rejects_bad_chunks_and_keeps_good_ones() {
+        for i in 0..10 {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut c = pack(0.0, 1.0);
+                c[i] = bad;
+                assert_eq!(display_features_from_pack(&c), DisplayFeatures::EMPTY);
+            }
+        }
+        let mut neg_w = pack(0.0, 1.0);
+        neg_w[2] = -1.0;
+        let mut neg_h = pack(0.0, 1.0);
+        neg_h[3] = -0.5;
+        for c in [neg_w, neg_h, pack(2.0, 1.0), pack(0.5, 1.0)] {
+            assert_eq!(display_features_from_pack(&c), DisplayFeatures::EMPTY);
+        }
+        let mut v = neg_w.to_vec();
+        v.extend_from_slice(&pack(1.0, 1.0));
+        let f = display_features_from_pack(&v);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f.as_slice()[0].kind, DisplayFeatureKind::Cutout);
+    }
+
+    #[test]
+    fn display_features_pack_ignores_trailing_partial_chunk() {
+        let mut v = pack(0.0, 1.0).to_vec();
+        v.extend_from_slice(&[1.0, 2.0, 3.0]);
+        assert_eq!(display_features_from_pack(&v).len(), 1);
+        assert_eq!(
+            display_features_from_pack(&pack(0.0, 1.0)[..9]),
+            DisplayFeatures::EMPTY
+        );
+    }
+
+    #[test]
+    fn display_features_pack_is_stable_for_the_change_guard() {
+        // A chunk with NaN is skipped, so repeated pushes compare equal.
+        let mut c = pack(0.0, 1.0);
+        c[4] = f32::NAN;
+        let a = display_features_from_pack(&c);
+        let b = display_features_from_pack(&c);
+        assert_eq!(a, b);
+        let cur = WindowInsets::default().with_display_features(a);
+        assert_eq!(merge_display_features(cur, b), None);
+        // A valid pack is also stable.
+        let v = display_features_from_pack(&pack(0.0, 1.0));
+        let cur = WindowInsets::default().with_display_features(v);
+        assert_eq!(
+            merge_display_features(cur, display_features_from_pack(&pack(0.0, 1.0))),
+            None
+        );
+    }
+
+    #[test]
+    fn vertical_bar_edge_raw_values() {
+        assert_eq!(vertical_bar_edge_from_raw(0), VerticalBarEdge::None);
+        assert_eq!(vertical_bar_edge_from_raw(1), VerticalBarEdge::Left);
+        assert_eq!(vertical_bar_edge_from_raw(2), VerticalBarEdge::Right);
+        assert_eq!(vertical_bar_edge_from_raw(3), VerticalBarEdge::None);
+        assert_eq!(vertical_bar_edge_from_raw(255), VerticalBarEdge::None);
+    }
+
+    fn m_edges() -> WindowInsets {
+        WindowInsets::new(
+            EdgeInsets::new(0.0, 24.0, 0.0, 20.0),
+            EdgeInsets::new(0.0, 0.0, 0.0, 300.0),
+        )
+    }
+
+    fn m_corners() -> CornerInsets {
+        CornerInsets::new(
+            CornerInset::new(80.0, 20.0),
+            CornerInset::ZERO,
+            CornerInset::ZERO,
+            CornerInset::ZERO,
+        )
+    }
+
+    fn m_features() -> DisplayFeatures {
+        display_features_from_pack(&pack(0.0, 1.0))
+    }
+
+    const M_BAR: VerticalBarEdge = VerticalBarEdge::Right;
+
+    fn full() -> WindowInsets {
+        m_edges()
+            .with_corner_insets(m_corners())
+            .with_display_features(m_features())
+            .with_vertical_bar_edge(M_BAR)
+    }
+
+    fn push(current: WindowInsets, half: usize) -> WindowInsets {
+        let merged = match half {
+            0 => merge_inset_edges(current, m_edges()),
+            1 => merge_corner_insets(current, m_corners()),
+            2 => merge_display_features(current, m_features()),
+            _ => merge_vertical_bar_edge(current, M_BAR),
+        };
+        merged.expect("each half differs from the default")
+    }
+
+    fn permutations(items: Vec<usize>) -> Vec<Vec<usize>> {
+        if items.len() <= 1 {
+            return vec![items];
+        }
+        let mut out = Vec::new();
+        for i in 0..items.len() {
+            let mut rest = items.clone();
+            let head = rest.remove(i);
+            for mut p in permutations(rest) {
+                p.insert(0, head);
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_push_order_keeps_the_other_halves() {
+        // Halves: 0 edges, 1 corners, 2 display features, 3 bar edge.
+        let perms = permutations(vec![0, 1, 2, 3]);
+        assert_eq!(perms.len(), 24);
+        for order in perms {
+            let end = order
+                .iter()
+                .fold(WindowInsets::default(), |cur, h| push(cur, *h));
+            assert_eq!(end, full(), "order {order:?}");
+        }
+    }
+
+    #[test]
+    fn edge_push_after_corner_push_keeps_corners() {
+        let after_corners = merge_corner_insets(WindowInsets::default(), m_corners())
+            .expect("a corner change is a change");
+        let after_edges =
+            merge_inset_edges(after_corners, m_edges()).expect("an edge change is a change");
+        assert_eq!(after_edges.corner_insets, m_corners());
+        assert_eq!(after_edges.view_padding, m_edges().view_padding);
+        assert_eq!(after_edges.view_insets, m_edges().view_insets);
+    }
+
+    #[test]
+    fn corner_push_after_edge_push_keeps_edges() {
+        let after_edges = merge_inset_edges(WindowInsets::default(), m_edges())
+            .expect("an edge change is a change");
+        let after_corners =
+            merge_corner_insets(after_edges, m_corners()).expect("a corner change is a change");
+        assert_eq!(after_corners.view_padding, m_edges().view_padding);
+        assert_eq!(after_corners.view_insets, m_edges().view_insets);
+        assert_eq!(after_corners.corner_insets, m_corners());
+    }
+
+    #[test]
+    fn unchanged_pushes_merge_to_none() {
+        let current = full();
+        assert_eq!(merge_corner_insets(current, m_corners()), None);
+        // The edge half carries zero corners on the wire; the merge must still
+        // see the composite as unchanged.
+        assert_eq!(merge_inset_edges(current, m_edges()), None);
+        assert_eq!(merge_display_features(current, m_features()), None);
+        assert_eq!(merge_vertical_bar_edge(current, M_BAR), None);
+        let d = WindowInsets::default();
+        assert_eq!(merge_corner_insets(d, CornerInsets::ZERO), None);
+        assert_eq!(merge_inset_edges(d, d), None);
+        assert_eq!(merge_display_features(d, DisplayFeatures::EMPTY), None);
+        assert_eq!(merge_vertical_bar_edge(d, VerticalBarEdge::None), None);
+    }
+
+    #[test]
+    fn clearing_a_half_is_a_change_that_keeps_the_rest() {
+        let cleared = merge_corner_insets(full(), CornerInsets::ZERO).expect("change");
+        assert_eq!(cleared, full().with_corner_insets(CornerInsets::ZERO));
+        let cleared = merge_display_features(full(), DisplayFeatures::EMPTY).expect("change");
+        assert_eq!(
+            cleared,
+            full().with_display_features(DisplayFeatures::EMPTY)
+        );
+        let cleared = merge_vertical_bar_edge(full(), VerticalBarEdge::None).expect("change");
+        assert_eq!(
+            cleared,
+            full().with_vertical_bar_edge(VerticalBarEdge::None)
+        );
     }
 
     // --- WindowMetrics: units, derived orientation, change detection ---------

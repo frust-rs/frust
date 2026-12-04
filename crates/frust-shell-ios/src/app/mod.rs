@@ -302,13 +302,16 @@ pub struct IosAppHandle {
     /// (`WindowInsets` is `PartialEq`) — both the relayout and the app-side
     /// `provide_context` re-provide only fire on a real change.
     ///
-    /// A composite fed by **two** FFI calls carrying disjoint halves:
+    /// A composite fed by **four** FFI calls carrying disjoint halves:
     /// `frust_set_insets` delivers the edges (`view_padding` from the safe
-    /// area, `view_insets` from the keyboard frame) and
+    /// area, `view_insets` from the keyboard frame),
     /// `frust_set_corner_insets` delivers `corner_insets` (the iPadOS 26+ window
-    /// control). Each call replaces only its own half and keeps the other.
-    /// Starts zero until Swift's first push; the corners stay zero below
-    /// iOS 26.
+    /// control), `frust_set_display_features` delivers `display_features` and
+    /// `frust_set_vertical_bar_edge` delivers `vertical_bar_edge`. Each writer
+    /// replaces only its own half and keeps the others, via the
+    /// `frust_shell_common::merge_*` functions; a new half must be carried
+    /// through `merge_inset_edges`. Starts zero/empty until Swift's first push;
+    /// the corners stay zero below iOS 26.
     insets: WindowInsets,
     /// Change detector for the app-facing [`WindowMetrics`](frust_core::WindowMetrics)
     /// context: seeded before the first rebuild in [`Self::new`] and re-polled
