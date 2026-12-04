@@ -223,6 +223,14 @@ open class FrustViewController: UIViewController {
     private var statusBarHidden = false
     private var homeIndicatorAutoHidden = false
 
+    /// The app's resolved theme brightness (`frust_app_is_dark`) as last
+    /// applied by [pollAppBrightness], or `nil` before the first read. Read
+    /// back by [preferredStatusBarStyle] below and pushed to
+    /// `forgeView.keyboardAppearance`. This is the APP's brightness — a theme
+    /// forced with `set_app_theme` included — not the device's
+    /// `traitCollection.userInterfaceStyle`.
+    private var appIsDark: Bool?
+
     /// HID usages of the hardware-key presses a widget handled
     /// (`frust_key` verdict 2): `pressesBegan` kept them from `super`, so their
     /// `pressesEnded` is kept from it too. Removed as each press ends; cleared
@@ -759,6 +767,10 @@ open class FrustViewController: UIViewController {
             // appearance before the first frame; live changes
             // arrive later via `traitCollectionDidChange`.
             frust_set_appearance(handle, traitCollection.userInterfaceStyle == .dark ? 1 : 0)
+            // Apply the app's resolved brightness to the status bar and
+            // keyboard now, so the first frame is right; the tick keeps it
+            // current from here on.
+            pollAppBrightness()
             // Seed the reduce-motion accessibility preference beside the
             // appearance; live changes arrive via
             // `reduceMotionStatusDidChangeNotification` (see `viewDidLoad`),
@@ -1499,15 +1511,55 @@ open class FrustViewController: UIViewController {
         setNeedsUpdateOfHomeIndicatorAutoHidden()
     }
 
+    /// Per-tick poll of the app's resolved theme brightness
+    /// (`frust_app_is_dark`), applied only when it differs from [appIsDark]:
+    /// stores it, asks UIKit to re-query [preferredStatusBarStyle], and sets
+    /// the keyboard appearance the next raised keyboard uses. The model is
+    /// the Android shell's `pollAppBrightness`: a runtime
+    /// `set_app_theme`/`clear_app_theme` has no UIKit event of its own, so a
+    /// poll is what reaches it.
+    ///
+    /// Deliberately no user-interface-style override on the view or window:
+    /// that would rewrite `traitCollection.userInterfaceStyle`, which
+    /// `traitCollectionDidChange` reports to Rust as the PLATFORM brightness,
+    /// so a pinned theme would then misreport the device and
+    /// `clear_app_theme()` would not return to the device's appearance.
+    private func pollAppBrightness() {
+        guard let handle else { return }
+        let dark = frust_app_is_dark(handle) != 0
+        guard dark != appIsDark else { return }
+        appIsDark = dark
+        setNeedsStatusBarAppearanceUpdate()
+        // Not followed by a resign/become cycle (unlike the content-type and
+        // keyboard-type changes in `syncImeFocus`): a keyboard already on
+        // screen keeps its appearance until it is next raised, because
+        // cycling the responder would drop composing text.
+        forgeView.keyboardAppearance = dark ? .dark : .light
+    }
+
     public override var prefersStatusBarHidden: Bool { statusBarHidden }
 
     public override var prefersHomeIndicatorAutoHidden: Bool { homeIndicatorAutoHidden }
+
+    /// Status-bar glyphs that contrast with the app's own theme, not the
+    /// device appearance: dark glyphs over a light app, light glyphs over a
+    /// dark one, and UIKit's default until [pollAppBrightness] first reads it.
+    public override var preferredStatusBarStyle: UIStatusBarStyle {
+        switch appIsDark {
+        case .some(true): return .lightContent
+        case .some(false): return .darkContent
+        case .none: return .default
+        }
+    }
 
     @objc private func renderFrame(_ link: CADisplayLink) {
         guard let handle else { return }
         // Cheap, generation-gated per-tick poll: applied
         // only on an actual `set_system_ui_mode` change.
         pollSystemUiState()
+        // Same shape for the app's theme brightness: applied only when it
+        // changed (status-bar style and keyboard appearance).
+        pollAppBrightness()
         // `link.timestamp` is a `CFTimeInterval` (seconds); the Rust side wants
         // the shell-owned monotonic frame clock in nanoseconds. The
         // f64 * 1e9 multiply/round is tolerated here because Rust only ever

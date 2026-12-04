@@ -173,6 +173,11 @@ final class FrustView: UIView {
     var autocorrectionType: UITextAutocorrectionType = .yes
     var keyboardType: UIKeyboardType = .default
     var returnKeyType: UIReturnKeyType = .done
+    // UITextInputTraits: `.dark`/`.light` from the app's resolved theme
+    // brightness, set by `FrustViewController.pollAppBrightness` (not the
+    // device appearance). Read when the keyboard is raised, so a change
+    // reaches the next keyboard, not one already on screen.
+    var keyboardAppearance: UIKeyboardAppearance = .default
 
     // UITextInputTraits: the security/suggestion knobs the published
     // `ImeState.content_type` hint drives (see
