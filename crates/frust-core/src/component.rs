@@ -20,6 +20,7 @@ use kurbo::{Point, Size};
 use reactive_graph::owner::Owner;
 
 use crate::event::{EventCtx, EventResult, InputEvent, PointerPhase};
+use crate::finals::FinalCallbacks;
 #[cfg(feature = "hotpatch")]
 use crate::hotpatch::SeamWitness;
 use crate::layout::BoxConstraints;
@@ -179,6 +180,7 @@ impl<Outer: 'static, C: Component> View<Outer> for ComponentView<C> {
             // session can be orphaned (see `BuildCtx::has_focus`).
             inner.set_has_focus(false);
             let element: Box<dyn Widget> = view.build(&mut inner);
+            run_finals::<C::State>(&mut state, inner.take_finals());
             (state, view, ChildPod::new(Box::new(element)), next_id)
         });
         ComponentWidget {
@@ -227,7 +229,7 @@ impl<Outer: 'static, C: Component> View<Outer> for ComponentView<C> {
             let new_view = AnyView::new(self.component.build(element.state_mut()));
             // The live link: a stranded one extends no chain and orphans nothing.
             let child_focused = element.child.holds_live_focus();
-            let (flags, swapped) = {
+            let (mut flags, swapped, finals) = {
                 let boxed = element
                     .child
                     .widget_mut_for_rebuild()
@@ -250,7 +252,7 @@ impl<Outer: 'static, C: Component> View<Outer> for ComponentView<C> {
                     let any: &dyn Any = &**boxed;
                     any.type_id()
                 };
-                (flags, before != after || replaced)
+                (flags, before != after || replaced, inner.take_finals())
             };
             if swapped {
                 element.child.set_active(false);
@@ -271,6 +273,9 @@ impl<Outer: 'static, C: Component> View<Outer> for ComponentView<C> {
             } else if flags.contains(ChangeFlags::PAINT) {
                 element.child.mark_paint_dirty();
             }
+            if run_finals(element.state_mut(), finals) {
+                flags |= ChangeFlags::PAINT;
+            }
             element.prev = new_view;
             flags
         })
@@ -279,6 +284,7 @@ impl<Outer: 'static, C: Component> View<Outer> for ComponentView<C> {
     fn teardown(&self, element: &mut Self::Element, ctx: &mut BuildCtx<'_>) {
         #[cfg(feature = "hotpatch")]
         if crate::hotpatch::verify_witness::<C>(element.witness).is_err() {
+            log::debug!("frust-core: a foreign-layout component's subtree finals are dropped");
             return;
         }
         let hints = ctx.shortcut_hints();
@@ -292,6 +298,7 @@ impl<Outer: 'static, C: Component> View<Outer> for ComponentView<C> {
             if let Some(boxed) = element.child.widget_mut().downcast_mut::<Box<dyn Widget>>() {
                 element.prev.teardown(boxed, &mut inner);
             }
+            run_finals(element.state_mut(), inner.take_finals());
         });
         element.dispose();
     }
@@ -420,6 +427,16 @@ impl<C: Component> SliverWidget for ComponentWidget<C> {
             SliverGeometry::ZERO
         })
     }
+}
+
+/// Run a component diff's finals over its state; when any ran, mark the result flush so the root
+/// re-diffs the change. Returns whether any ran.
+fn run_finals<S: 'static>(state: &mut S, finals: FinalCallbacks) -> bool {
+    if finals.is_empty() || finals.run(state).ran == 0 {
+        return false;
+    }
+    crate::event::mark_pending_result_flush();
+    true
 }
 
 /// Route an event to the single child pod (the in-crate mirror of
@@ -1835,6 +1852,386 @@ mod tests {
             assert_eq!(*inside.borrow(), Some(ambient_owner));
             drop(widget);
             assert_eq!(probe.load(Ordering::SeqCst), 0, "nothing registered on it");
+        }
+    }
+
+    // --- Final callbacks drain against the component's own state -------------
+
+    mod finals {
+        use super::*;
+        use crate::event::take_pending_result_flush;
+        use reactive_graph::graph::{
+            AnySource, AnySubscriber, ReactiveNode, Subscriber, WithObserver,
+        };
+        use reactive_graph::signal::ArcRwSignal;
+        use reactive_graph::traits::{GetUntracked, Read, Set};
+        use std::cell::RefCell;
+
+        type Log = Arc<Mutex<Vec<&'static str>>>;
+        type Hook = Rc<dyn Fn(&mut BuildCtx<'_>)>;
+
+        /// A leaf over any state whose rebuild and teardown run optional hooks.
+        struct Hooked<const K: u8> {
+            rebuild: Option<Hook>,
+            teardown: Option<Hook>,
+        }
+        struct HookedWidget<const K: u8>;
+        impl<const K: u8> Widget for HookedWidget<K> {
+            fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+                bc.constrain(Size::new(10.0, 10.0))
+            }
+            fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+        }
+        impl<S: 'static, const K: u8> View<S> for Hooked<K> {
+            type Element = HookedWidget<K>;
+            fn build(&self, _ctx: &mut BuildCtx<'_>) -> HookedWidget<K> {
+                HookedWidget
+            }
+            fn rebuild(
+                &self,
+                _prev: &Self,
+                _element: &mut HookedWidget<K>,
+                ctx: &mut BuildCtx<'_>,
+            ) -> ChangeFlags {
+                if let Some(hook) = &self.rebuild {
+                    hook(ctx);
+                }
+                ChangeFlags::NONE
+            }
+            fn teardown(&self, _element: &mut HookedWidget<K>, ctx: &mut BuildCtx<'_>) {
+                if let Some(hook) = &self.teardown {
+                    hook(ctx);
+                }
+            }
+        }
+
+        fn plain<const K: u8>() -> Hooked<K> {
+            Hooked {
+                rebuild: None,
+                teardown: None,
+            }
+        }
+
+        fn on_teardown<const K: u8>(hook: impl Fn(&mut BuildCtx<'_>) + 'static) -> Hooked<K> {
+            Hooked {
+                rebuild: None,
+                teardown: Some(Rc::new(hook)),
+            }
+        }
+
+        /// Defer a final over `S` that bumps its tally and logs `name`.
+        fn tally_final<S: Tallied>(
+            log: &Log,
+            name: &'static str,
+        ) -> impl Fn(&mut BuildCtx<'_>) + use<S> {
+            let log = log.clone();
+            move |ctx| {
+                let log = log.clone();
+                ctx.defer_final::<S>(move |e| {
+                    *e.state_mut::<S>().hits() += 1;
+                    log.lock().unwrap().push(name);
+                });
+            }
+        }
+
+        trait Tallied: 'static {
+            fn hits(&mut self) -> &mut u32;
+        }
+
+        /// Logs `state drop` when dropped, so a test can order it against finals and cleanup.
+        struct Tally {
+            hits: u32,
+            log: Log,
+        }
+        impl Tallied for Tally {
+            fn hits(&mut self) -> &mut u32 {
+                &mut self.hits
+            }
+        }
+        impl Drop for Tally {
+            fn drop(&mut self) {
+                self.log.lock().unwrap().push("state drop");
+            }
+        }
+
+        /// Shows a leaf whose teardown defers a final while `show` is set.
+        struct Shown {
+            show: Rc<Cell<bool>>,
+            log: Log,
+        }
+        impl Component for Shown {
+            type State = Tally;
+            fn init(&self) -> Tally {
+                let log = self.log.clone();
+                on_cleanup(move || log.lock().unwrap().push("cleanup"));
+                Tally {
+                    hits: 0,
+                    log: self.log.clone(),
+                }
+            }
+            fn build(&self, _state: &mut Tally) -> impl View<Tally> {
+                if self.show.get() {
+                    any::<Tally, _>(on_teardown::<0>(tally_final::<Tally>(&self.log, "final")))
+                } else {
+                    any(plain::<1>())
+                }
+            }
+        }
+
+        fn outer_ctx_rebuild<C: Component>(
+            view: &ComponentView<C>,
+            widget: &mut ComponentWidget<C>,
+        ) -> (ChangeFlags, bool) {
+            let mut next_id = 0u64;
+            let mut ctx = BuildCtx::new(&mut next_id);
+            let flags = View::<u64>::rebuild(view, view, widget, &mut ctx);
+            (flags, ctx.take_finals().is_empty())
+        }
+
+        fn outer_ctx_teardown<C: Component>(
+            view: &ComponentView<C>,
+            widget: &mut ComponentWidget<C>,
+        ) -> bool {
+            let mut next_id = 0u64;
+            let mut ctx = BuildCtx::new(&mut next_id);
+            View::<u64>::teardown(view, widget, &mut ctx);
+            ctx.take_finals().is_empty()
+        }
+
+        #[test]
+        fn a_final_below_a_component_runs_against_the_components_state() {
+            let _owner = ambient();
+            let (show, log) = (Rc::new(Cell::new(true)), Log::default());
+            let view = component(Shown {
+                show: show.clone(),
+                log: log.clone(),
+            });
+            let mut widget = build_widget::<u64, _>(&view);
+            show.set(false);
+            let (flags, outer_empty) = outer_ctx_rebuild(&view, &mut widget);
+            assert_eq!(widget.state().hits, 1);
+            assert!(outer_empty, "the final never reaches the outer context");
+            assert!(flags.needs_paint());
+            assert!(take_pending_result_flush());
+            assert_eq!(*log.lock().unwrap(), ["final"]);
+        }
+
+        #[test]
+        fn a_removed_components_finals_run_before_its_cleanup() {
+            let _owner = ambient();
+            let log = Log::default();
+            let view = component(Shown {
+                show: Rc::new(Cell::new(true)),
+                log: log.clone(),
+            });
+            let mut widget = build_widget::<u64, _>(&view);
+            assert!(outer_ctx_teardown(&view, &mut widget));
+            assert_eq!(widget.state().hits, 1);
+            drop(widget);
+            assert_eq!(*log.lock().unwrap(), ["final", "cleanup", "state drop"]);
+            assert!(take_pending_result_flush());
+        }
+
+        /// Two children diffed under one context, as a row or column would.
+        struct Pair<A, B>(A, B);
+        struct PairWidget {
+            a: ChildPod,
+            b: ChildPod,
+        }
+        impl Widget for PairWidget {
+            fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+                bc.constrain(Size::new(10.0, 10.0))
+            }
+            fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+        }
+        impl<S: 'static, A: View<S>, B: View<S>> View<S> for Pair<A, B> {
+            type Element = PairWidget;
+            fn build(&self, ctx: &mut BuildCtx<'_>) -> PairWidget {
+                PairWidget {
+                    a: ChildPod::new(Box::new(self.0.build(ctx))),
+                    b: ChildPod::new(Box::new(self.1.build(ctx))),
+                }
+            }
+            fn rebuild(
+                &self,
+                prev: &Self,
+                element: &mut PairWidget,
+                ctx: &mut BuildCtx<'_>,
+            ) -> ChangeFlags {
+                let a = element.a.widget_mut().downcast_mut::<A::Element>();
+                let a = self.0.rebuild(&prev.0, a.expect("first child"), ctx);
+                let b = element.b.widget_mut().downcast_mut::<B::Element>();
+                a | self.1.rebuild(&prev.1, b.expect("second child"), ctx)
+            }
+            fn teardown(&self, element: &mut PairWidget, ctx: &mut BuildCtx<'_>) {
+                if let Some(a) = element.a.widget_mut().downcast_mut::<A::Element>() {
+                    self.0.teardown(a, ctx);
+                }
+                if let Some(b) = element.b.widget_mut().downcast_mut::<B::Element>() {
+                    self.1.teardown(b, ctx);
+                }
+            }
+        }
+
+        struct InnerTally(u32);
+        impl Tallied for InnerTally {
+            fn hits(&mut self) -> &mut u32 {
+                &mut self.0
+            }
+        }
+        struct Inner {
+            log: Log,
+        }
+        impl Component for Inner {
+            type State = InnerTally;
+            fn init(&self) -> InnerTally {
+                InnerTally(0)
+            }
+            fn build(&self, _state: &mut InnerTally) -> impl View<InnerTally> {
+                on_teardown::<0>(tally_final::<InnerTally>(&self.log, "inner final"))
+            }
+        }
+        struct Outer {
+            log: Log,
+        }
+        impl Component for Outer {
+            type State = Tally;
+            fn init(&self) -> Tally {
+                Tally {
+                    hits: 0,
+                    log: self.log.clone(),
+                }
+            }
+            fn build(&self, _state: &mut Tally) -> impl View<Tally> {
+                Pair(
+                    component(Inner {
+                        log: self.log.clone(),
+                    }),
+                    on_teardown::<1>(tally_final::<Tally>(&self.log, "outer final")),
+                )
+            }
+        }
+
+        #[test]
+        fn nested_components_each_drain_their_own_finals() {
+            let _owner = ambient();
+            let log = Log::default();
+            let view = component(Outer { log: log.clone() });
+            let mut widget = build_widget::<u64, _>(&view);
+            assert!(outer_ctx_teardown(&view, &mut widget));
+            assert_eq!(
+                widget.state().hits,
+                1,
+                "only the outer final ran over Tally"
+            );
+            assert_eq!(*log.lock().unwrap(), ["inner final", "outer final"]);
+            assert!(take_pending_result_flush());
+        }
+
+        struct Rebuilt {
+            log: Log,
+        }
+        impl Component for Rebuilt {
+            type State = Tally;
+            fn init(&self) -> Tally {
+                Tally {
+                    hits: 0,
+                    log: self.log.clone(),
+                }
+            }
+            fn build(&self, _state: &mut Tally) -> impl View<Tally> {
+                Hooked::<0> {
+                    rebuild: Some(Rc::new(tally_final::<Tally>(&self.log, "final"))),
+                    teardown: None,
+                }
+            }
+        }
+
+        #[test]
+        fn finals_deferred_in_rebuild_run_too() {
+            let _owner = ambient();
+            let log = Log::default();
+            let view = component(Rebuilt { log: log.clone() });
+            let mut widget = build_widget::<u64, _>(&view);
+            assert_eq!(widget.state().hits, 0, "build runs no rebuild hook");
+            for expected in 1..=2 {
+                let (flags, outer_empty) = outer_ctx_rebuild(&view, &mut widget);
+                assert_eq!(widget.state().hits, expected);
+                assert!(outer_empty && flags.needs_paint());
+                assert!(take_pending_result_flush());
+            }
+        }
+
+        /// Counts the notifications it receives while subscribed.
+        #[derive(Default)]
+        struct CountingObserver(AtomicU32);
+        impl ReactiveNode for CountingObserver {
+            fn mark_dirty(&self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+            fn mark_check(&self) {
+                self.mark_dirty();
+            }
+            fn mark_subscribers_check(&self) {}
+            fn update_if_necessary(&self) -> bool {
+                false
+            }
+        }
+        impl Subscriber for CountingObserver {
+            fn add_source(&self, _source: AnySource) {}
+            fn clear_sources(&self, _subscriber: &AnySubscriber) {}
+        }
+        fn any_subscriber(observer: &Arc<CountingObserver>) -> AnySubscriber {
+            let weak: std::sync::Weak<dyn Subscriber + Send + Sync> = Arc::downgrade(observer) as _;
+            AnySubscriber(Arc::as_ptr(observer) as usize, weak)
+        }
+
+        /// Reads `sig` in `build`; while `show` is set its leaf's teardown final writes it.
+        struct SignalComp {
+            sig: ArcRwSignal<u32>,
+            show: Rc<Cell<bool>>,
+            seen: Rc<RefCell<Vec<u32>>>,
+        }
+        impl Component for SignalComp {
+            type State = ();
+            fn init(&self) {}
+            fn build(&self, _state: &mut ()) -> impl View<()> {
+                self.seen.borrow_mut().push(*self.sig.read());
+                if !self.show.get() {
+                    return any(plain::<1>());
+                }
+                let sig = self.sig.clone();
+                any(on_teardown::<0>(move |ctx| {
+                    let sig = sig.clone();
+                    ctx.defer_final::<()>(move |_| sig.set(7));
+                }))
+            }
+        }
+
+        #[test]
+        fn a_final_that_writes_a_signal_its_component_reads_rebuilds_without_panicking() {
+            let _owner = ambient();
+            let observer = Arc::new(CountingObserver::default());
+            let (sig, show) = (ArcRwSignal::new(0u32), Rc::new(Cell::new(true)));
+            let seen: Rc<RefCell<Vec<u32>>> = Rc::default();
+            let view = component(SignalComp {
+                sig: sig.clone(),
+                show: show.clone(),
+                seen: seen.clone(),
+            });
+            let tracked = || any_subscriber(&observer);
+            let mut widget = tracked().with_observer(|| build_widget::<u64, _>(&view));
+            show.set(false);
+            tracked().with_observer(|| outer_ctx_rebuild(&view, &mut widget));
+            assert_eq!(sig.get_untracked(), 7);
+            assert!(
+                observer.0.load(Ordering::SeqCst) >= 1,
+                "the write marks the reading scope dirty"
+            );
+            assert_eq!(*seen.borrow(), [0, 0], "no synchronous re-entry into build");
+            assert!(take_pending_result_flush());
+            tracked().with_observer(|| outer_ctx_rebuild(&view, &mut widget));
+            assert_eq!(*seen.borrow(), [0, 0, 7]);
         }
     }
 
