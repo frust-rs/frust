@@ -6,18 +6,20 @@
 //!
 //! # Brightness invariance
 //!
-//! Every painted color here is either a [`GlyphInk`] field or one of this
-//! module's own literal fallback constants — **never** a brightness-swapped
-//! `ColorScheme`/`StatusPalette` role, even though the design system's own
-//! CSS does source the header dots from `var(--error)`/`var(--warning)`/
-//! `var(--success)` (brightness-swapped tokens) and the border/shadow from
-//! brightness-swapped `var(--border...)` roles. This is a deliberate
-//! deviation from literal source fidelity: this widget requires **identical
-//! paint under Light and Dark [`baseline`](crate::baseline)
-//! brightness**, so the dot/border colors below are fixed to the **dark**
-//! scheme's literal values rather than resolved dynamically —
+//! Every painted color here is a [`GlyphInk`] field — **never** a
+//! brightness-swapped `ColorScheme`/`StatusPalette` role, even though the
+//! design system's own CSS does source the header dots from `var(--error)`/
+//! `var(--warning)`/`var(--success)` (brightness-swapped tokens) and the
+//! border/shadow from brightness-swapped `var(--border...)` roles. This is a
+//! deliberate deviation from literal source fidelity: this widget requires
+//! **identical paint under Light and Dark [`baseline`](crate::baseline)
+//! brightness**, so the outline ([`GlyphInk::terminal_outline`]) and the
+//! three dots ([`GlyphInk::terminal_dot_error`],
+//! [`GlyphInk::terminal_dot_warning`], [`GlyphInk::terminal_dot_success`])
+//! default to the **dark** scheme's values in both brightnesses —
 //! consistent with [`GlyphInk`]'s own "stays dark in both brightnesses"
-//! precedent ([`crate::tokens::color`]'s module docs).
+//! precedent ([`crate::tokens::color`]'s module docs). An app recolors them
+//! by installing its own [`GlyphInk`] through `ThemeBuilder::extension`.
 //!
 //! [`GlyphInk`] itself resolves themed (`theme.extension::<GlyphInk>()`) with
 //! an unthemed fallback of [`GlyphInk::default_ink`] — the catalog's normal
@@ -32,9 +34,9 @@
 //! # Header dots and border
 //!
 //! The `border-bright` hairline (`rgba(242,234,217,.18)`) is pre-flattened
-//! over [`GlyphInk::terminal_bg`] (`#1c1912`) into [`GlyphInk::terminal_outline`] — the same
-//! alpha-preflattening convention [`crate::tokens::color`]'s module docs
-//! use for opaque roles composited over a known background. The header strip
+//! over [`GlyphInk::terminal_bg`] (`#1c1912`) into
+//! [`GlyphInk::terminal_outline`] — the same alpha-preflattening convention
+//! [`crate::tokens::color`]'s module docs use for opaque roles composited over a known background. The header strip
 //! paints as a plain rectangle (not clipped to the block's own rounded
 //! corners — the scene has no rounded-rect clip primitive), so its two top
 //! corners sit square against the block's rounded corner arc: a small,
