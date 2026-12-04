@@ -84,7 +84,8 @@ Conventions for `Widget::event` implementations in every interactive `frust-widg
 
 - **A self-sizing chrome widget consumes its own window inset exactly once, in its own `layout`,
   never pre-inset by its container** (`Scaffold`'s R-B4-inset: `app_bar`/`bottom_bar` self-size for
-  top/bottom this way, so a bar that doesn't self-inset must wrap itself in `safe_area(...)` instead
+  their top, bottom and, for the Material top and navigation bars and the Glyph app bar, left/right
+  edges this way, so a bar that doesn't self-inset must wrap itself in `safe_area(...)` instead
   — see `docs/WIDGETS_ARCHITECTURE.md`'s Scaffold flow). `safe_area` removes what it consumed, so
   wrapping a self-insetting bar in it is harmless but leaves the band unpainted — pick one.
 

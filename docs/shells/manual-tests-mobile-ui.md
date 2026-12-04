@@ -33,6 +33,16 @@ person-driven check:
   corner-insets line shows a non-zero TL (TR under RTL) and the home bar's brand slot sits clear of
   the window control; full screen reads zeros.
 
+- **iPhone Duo (simulator):** needs Xcode 27.1+ and its Device Hub, whose poses (Closed, Partially
+  Open, Open, and Rotate Right) `scripts/testing/ios-duo-poses.sh` walks, capturing `simctl io
+  <device> screenshot --display=1` for the closed pose and `--display=3` for the inner display.
+  Device Hub's device window must be on the current desktop (a full-screen app in front hides it
+  from accessibility and the script fails), and the calling terminal needs the Accessibility
+  permission. On the playground's Responsive page check: closed portrait 466x678 pt with a right
+  inset of 84; open landscape 951x669 pt with a 40 pt fold at x 455.5; open portrait 669x951 pt
+  with a top inset of 82. A Material navigation bar fills edge to edge with its destinations
+  inside the side insets.
+
 - **Theme chrome (iOS):** with the device in dark mode, force a light app theme; confirm dark
   status-bar glyphs and, on the next raised keyboard, a light keyboard. Mirror case: device light,
   app theme dark gives light glyphs and a dark keyboard. Swap the theme at runtime and confirm the

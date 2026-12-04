@@ -28,16 +28,23 @@ Read when: changing `push_app_lifecycle`, `push_memory_pressure`, `request_app_e
   `resolve_close_action` yields `CloseAction::Exit`; macOS app-menu Quit is the frust item
   `frust.app.quit` (`QUIT_ID`); Windows menu Quit posts `WM_CLOSE`. Not asked: macOS Dock Quit,
   logout/shutdown, force quit, Android, iOS, web.
-- **Window metrics** (logical size, scale, derived orientation, insets snapshot) are published where
-  the window's shape changes, guarded by `WindowMetricsPublisher` (see
-  [CORE_ARCHITECTURE.md](../CORE_ARCHITECTURE.md)); desktop seeds default insets (winit 0.30 has no
-  cross-platform safe-area accessor). On iOS 26+, `FrustViewController` also pushes
-  four **physical** window-control corner sizes through `frust_set_corner_insets` (beside
-  `frust_set_insets`); the Rust handle merges both calls into one `WindowInsets` (zero elsewhere and
-  below iOS 26). An app's `FrustSceneDelegate` subclass owns `preferredWindowingControlStyle(for:)`
-  and `windowScene.sizeRestrictions`; it stores the surface as `frustViewController` and roots the
-  window at `makeWindowRootViewController(hosting:)` (default: that controller; a plugin may
-  re-root).
+- **Window metrics** (logical size, scale, derived orientation, insets snapshot) are published
+  where the window's shape changes, guarded by `WindowMetricsPublisher` (see
+  [CORE_ARCHITECTURE.md](../CORE_ARCHITECTURE.md)); desktop seeds default insets (winit 0.30 has
+  no cross-platform safe-area accessor). On iOS 26+, `FrustViewController` also pushes four
+  **physical** window-control corner sizes through `frust_set_corner_insets` (beside
+  `frust_set_insets`). On iOS 27.1+ it also pushes the view's reserved regions
+  (`frust_set_display_features`) and the system's vertical-bar edge
+  (`frust_set_vertical_bar_edge`). The regions are read inside `updateConstraints()`, UIKit's only
+  signal for a fold going active or inactive, and again from `viewDidLayoutSubviews`; a pose
+  change can push transitional lists before the final one. The four calls are independently pushed
+  halves of one `WindowInsets`: the merge functions in `frust-shell-common`'s `ffi_support.rs` let
+  each writer replace only its own half (zero / empty / `None` below its OS version and on
+  Android, desktop and web). The Swift reads sit behind a compile-time `#if compiler(>=6.4.2)`
+  guard, so a package built by an older Xcode pushes nothing. An app's `FrustSceneDelegate`
+  subclass owns `preferredWindowingControlStyle(for:)` and `windowScene.sizeRestrictions`; it
+  stores the surface as `frustViewController` and roots the window at
+  `makeWindowRootViewController(hosting:)` (default: that controller; a plugin may re-root).
 - **Android edge-to-edge:** `FrustActivity`, not the manifest theme, owns edge-to-edge — `onCreate`
   calls androidx `enableEdgeToEdge` with transparent `SystemBarStyle`s, then on API < 35 adds
   `FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS` and (API 29+) clears the bar contrast scrim, so transparent

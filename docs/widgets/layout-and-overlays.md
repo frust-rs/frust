@@ -26,20 +26,21 @@ or `overlay_portal`.
   beyond the safe area, logical px) are ignored by `safe_area` and `padding()`.
 
 - Scaffold flow: `scaffold(body)` assembles the four fixed chrome slots
-  (`app_bar`/`body`/`bottom_bar`/`fab`), theme-agnostic (a design system's bars plug into the slots
-  from app code). **R-B4-inset:** the Scaffold itself consumes no window inset; `app_bar` and
-  `bottom_bar` self-size for the top/bottom inset by reading `ctx.window_insets()` in their own
+  (`app_bar`/`body`/`bottom_bar`/`fab`), theme-agnostic (a design system's bars plug into the
+  slots from app code). **R-B4-inset:** the Scaffold itself consumes no window inset; `app_bar`
+  and `bottom_bar` self-size for the window insets by reading `ctx.window_insets()` in their own
   `layout` (Material's `app_bar`/`search_app_bar` self-inset the top and the left/right edges by
-  default and `navigation_bar` the bottom only, see
-  [PLUGINS_ARCHITECTURE.md](../PLUGINS_ARCHITECTURE.md); the sliver and bottom app bars do not, wrap
-  them in `safe_area`), and `body` is never pre-inset; `fab` is the one slot the Scaffold insets
-  itself, floating above `bottom_bar` when present and off the raw window edge otherwise. **Bar
-  contract:** the Glyph app bar and the Material top and sliver app bars shift their leading slot
-  right by `top_left.width` and their trailing edge left by `top_right.width` whenever that corner's
-  height > 0. The shift assumes the bar spans the window's top edge (layout cannot see a bar's
-  window-space position), so a bar hosted in a pane, sheet or dialog opts out with
-  `corner_shift(false)`. Other catalogs' top bars do not yet apply the rule; see
-  `corner-insets-ios-26-only` in [LIMITATIONS.md](../LIMITATIONS.md).
+  default, its `navigation_bar` the bottom and the left/right edges, and Glyph's app bar the top
+  and the left/right edges, each painting its fill edge to edge, see
+  [PLUGINS_ARCHITECTURE.md](../PLUGINS_ARCHITECTURE.md); the sliver and bottom app bars do not,
+  wrap them in `safe_area`), and `body` is never pre-inset, so wrapping it is the app's job; `fab`
+  is the one slot the Scaffold insets itself, floating above `bottom_bar` when present and off the
+  raw window edge otherwise. **Bar contract:** the Glyph app bar and the Material top and sliver
+  app bars shift their leading slot right by `top_left.width` and their trailing edge left by
+  `top_right.width` whenever that corner's height > 0. The shift assumes the bar spans the
+  window's top edge (layout cannot see a bar's window-space position), so a bar hosted in a pane,
+  sheet or dialog opts out with `corner_shift(false)`. Other catalogs' top bars do not yet apply
+  the rule; see `corner-insets-ios-26-only` in [LIMITATIONS.md](../LIMITATIONS.md).
 
 - Overlay flow: anchored placement is framework-owned — `place(anchor, content, area, placement)`
   and `OverlaySlot` resolve a side, a cross-axis alignment, an offset, a collision flip and a

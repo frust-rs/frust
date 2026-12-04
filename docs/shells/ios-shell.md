@@ -31,3 +31,12 @@ drawable was rejected, as one parked across a `Pause` is a watchdog hazard. A `p
 `FRUST_PACE_TRACE` dial emits one `frust-perf ios-pace` line per rendered frame (wake/idle/acquire/
 submit/loop time plus `p2p_us`, the submit-to-submit cadence). `FramePasses::total` sums the UI and
 render threads' concurrent spans, so it is a cost, not an interval to read a dropped vsync out of.
+
+### iOS display features and scene-screen reads
+
+`frust_set_display_features` and `frust_set_vertical_bar_edge` (declared in `frust_ffi.h`) deliver
+the reserved regions and the vertical-bar edge into `IosAppHandle` (iOS 27.1+; see
+[lifecycle-and-signals.md](lifecycle-and-signals.md)). The host reads no `UIScreen.main`: the
+scale comes from the trait collection (a display-scale observer follows the scene between
+screens), the refresh rate from the scene's screen, and the keyboard frame is converted from the
+scene screen's coordinate space.
