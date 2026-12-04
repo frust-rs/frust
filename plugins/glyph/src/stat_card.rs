@@ -13,11 +13,15 @@
 //!   uppercase with the micro tracking.
 //! - **value** resolves `on_surface` (Glyph `fg`) in the Space Mono display
 //!   face at `700`.
-//! - **delta** resolves a semantic hue by [`StatDelta`] direction —
-//!   [`StatDelta::Up`] the `StatusPalette` success green, [`StatDelta::Down`]
-//!   the `ColorScheme::error` red (M3's baseline already carries an error
-//!   role, so no extension is needed for it — the same split
-//!   [`super::badge`]'s Error/Success variants use).
+//! - **delta** resolves a semantic hue by [`StatDelta`] direction.
+//!   [`StatDelta::Up`] takes three cases, in this order: a theme with a
+//!   `StatusPalette` extension uses the palette's success green; a theme
+//!   without one uses its scheme's `primary`; no theme at all uses the
+//!   literal Glyph-dark success constant. [`StatDelta::Down`] is the
+//!   `ColorScheme::error` red for any theme (M3's baseline already carries an
+//!   error role, so no extension is needed for it — the same split
+//!   [`super::badge`]'s Error/Success variants use), and the literal Glyph-dark
+//!   constant with no theme.
 //! - **background/border/radius** mirror [`super::card`] exactly
 //!   (`surface_container` / `outline` / `shape.large`).
 //!
@@ -28,8 +32,10 @@
 //! `labelSmall` and the delta from `labelMedium` (both IBM Plex Mono) — so a
 //! theme swap reshapes every run (see [`super::badge`]'s Typeface section).
 //!
-//! Unthemed, every value falls back to a literal Glyph **dark** constant, and
-//! every family to the matching Glyph stack.
+//! With no theme at all, every value falls back to a literal Glyph **dark**
+//! constant, and every family to the matching Glyph stack. A theme without a
+//! `StatusPalette` is not "unthemed": its status delta derives from the scheme
+//! (see the delta bullet above).
 
 use crate::badge::LayoutGuard;
 use frust::authoring::Role;

@@ -3,10 +3,11 @@
 //!
 //! Glyph has no spacing token scale: padding and gaps are per-widget
 //! constants, and the chat family's live here. Colours resolve from the live
-//! `Theme` (`ColorScheme`, [`StatusPalette`]) with an unthemed Glyph-dark
-//! fallback per value, never a panic and never a design-language match. A
-//! status hue (success, warning, info) reads the `StatusPalette` extension
-//! first and falls back to the Glyph-dark palette when a theme carries none.
+//! `Theme` (`ColorScheme`, [`StatusPalette`]), never a panic and never a
+//! design-language match. A status hue (success, warning, info) takes three
+//! cases, in this order: a theme with a `StatusPalette` extension uses the
+//! palette at the theme's brightness; a theme without one uses the scheme's
+//! `primary` role; no theme at all uses the Glyph-dark palette literals.
 //!
 //! The glyph characters below are all present in the bundled IBM Plex Mono
 //! (the face [`mono_family`] resolves to); `●`, `○`, `✗`, `▶` and friends are

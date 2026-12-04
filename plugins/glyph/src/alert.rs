@@ -11,11 +11,13 @@
 //! `.alert-body` explicitly overrides to `--fg-muted`. This widget mirrors
 //! that exactly:
 //!
-//! - **icon + title** resolve the variant's accent —
-//!   `theme.extension::<StatusPalette>()` for Info/Success/Warning (present on
-//!   every built-in baseline), `ColorScheme::error` directly for Error (M3's
-//!   baseline already carries an error role, no extension needed) — falling
-//!   back to a literal Glyph-dark constant with no theme threaded.
+//! - **icon + title** resolve the variant's accent. Info/Success/Warning take
+//!   three cases, in this order: a theme with a `StatusPalette` extension
+//!   (present on every built-in baseline) uses the palette's role; a theme
+//!   without one uses its scheme's `primary`; no theme at all uses a literal
+//!   Glyph-dark constant. Error resolves `ColorScheme::error` directly for any
+//!   theme (M3's baseline already carries an error role, no extension
+//!   needed), with the literal constant only when no theme is threaded.
 //! - **body** resolves `on_surface_variant` (`fg-muted`), themed or the
 //!   literal fallback.
 //! - **background** is the matching `*_container`/`error_container` faint

@@ -9,11 +9,14 @@
 //! baseline) carries no `success`/`warning` roles at all (see
 //! `frust_theme::extensions`' module docs):
 //!
-//! - **Success/Warning** resolve `theme.extension::<StatusPalette>()` first
-//!   (`Theme::neutral` and every design system's baseline — this crate's
-//!   [`crate::baseline`] included — attach one), falling back to this
-//!   module's literal Glyph-dark constants only in the defensive case where
-//!   an app cleared the extension.
+//! - **Success/Warning/Info** resolve in three cases, in this order:
+//!   1. a theme with a `StatusPalette` extension (`Theme::neutral` and every
+//!      design system's baseline — this crate's [`crate::baseline`] included —
+//!      attach one) uses the palette's success/warning/info roles;
+//!   2. a theme without one derives from its scheme's `primary` roles:
+//!      `primary_container`/`on_primary_container` for the fill and text, and
+//!      `primary` at the `BADGE_BORDER_ALPHA` alpha for the border;
+//!   3. no theme at all uses this module's literal Glyph-dark constants.
 //! - **Error** resolves directly from `ColorScheme::error`/`error_container` —
 //!   M3's baseline *does* carry an error role, so no extension is needed.
 //! - **Neutral** resolves `surface_container_high`/`on_surface_variant` (the
