@@ -509,7 +509,7 @@ mod tests {
     use frust::testing::{Tester, TesterOptions, find};
     use frust::{Brightness, CrossAxisAlignment, IconWidget, Theme, View, row};
     use frust_beui::{BeuiMetrics, Density, theme_with_density};
-    use frust_shell_common::ThemeOverrideWatcher;
+    use frust_shell_common::{OverridePoll, ThemeOverrideWatcher};
 
     use super::{MAX_CONTENT_WIDTH, density_theme, page};
     use crate::nav::{Page, scroll_slot, shell_sidebar};
@@ -644,6 +644,14 @@ mod tests {
         assert_eq!(tester.find(&find::value("2 presses")).len(), 1);
     }
 
+    /// The theme one override poll installed, in either mode; a clear is `None`.
+    fn installed_theme(polled: OverridePoll) -> Option<Theme> {
+        match polled {
+            OverridePoll::Pinned(theme) | OverridePoll::Following(theme) => Some(theme),
+            OverridePoll::Cleared => None,
+        }
+    }
+
     /// Both controls write the app-theme override; this polls it the way a
     /// shell does each frame and re-themes a fresh page with what it read.
     #[test]
@@ -660,7 +668,7 @@ mod tests {
         tester.pump(FRAME);
         let touch = watcher
             .poll()
-            .flatten()
+            .and_then(installed_theme)
             .expect("the Touch chip pushes an app theme");
         assert_eq!(BeuiMetrics::resolve(Some(&touch)), BeuiMetrics::touch());
         assert_eq!(
@@ -674,7 +682,7 @@ mod tests {
         tester.pump(FRAME);
         let flipped = watcher
             .poll()
-            .flatten()
+            .and_then(installed_theme)
             .expect("the toggle pushes an app theme");
         assert_eq!(flipped.brightness, Brightness::Light);
         assert_eq!(

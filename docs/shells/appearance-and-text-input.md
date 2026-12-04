@@ -17,13 +17,17 @@ sensor, the OS text-scale push, `ImeContentType` mapping, the clipboard worker o
   re-provide under the root owner; on desktop a third path fires the per-OS brightness hook only
   when the resolved brightness moves (one dark theme swapped for another fires nothing). Android
   also reads the resolved brightness back over JNI after every appearance change and on any frame
-  whose `nativeFrameSync` word reports a flip, so a Rust-forced theme reaches the status bar.
-  iOS is the counterpart: the view controller polls `frust_app_is_dark` each tick and, only when
-  the value changes, reports `preferredStatusBarStyle` (dark glyphs on a light app, light glyphs on
-  a dark one) and sets the text-input view's `keyboardAppearance`; a keyboard already on screen
-  keeps its appearance until next raised. `overrideUserInterfaceStyle` is deliberately unset, as
-  the trait it changes is what the shell reads as the platform brightness. An app that embeds the
-  view controller in its own container must forward `childForStatusBarStyle` for the style to apply.
+  whose `nativeFrameSync` word reports a flip, so a Rust-forced theme reaches the status bar. An
+  app override has two modes: `set_app_theme` pins the theme including its brightness, so the
+  appearance handler ignores platform changes until `clear_app_theme`;
+  `set_app_theme_following_platform` installs the theme at the platform's brightness and leaves
+  the override flag false, so the handler keeps flipping brightness in place. iOS is the
+  counterpart: the view controller polls `frust_app_is_dark` each tick and, only when the value
+  changes, reports `preferredStatusBarStyle` (dark glyphs on a light app, light glyphs on a dark
+  one) and sets the text-input view's `keyboardAppearance`; a keyboard already on screen keeps its
+  appearance until next raised. `overrideUserInterfaceStyle` is deliberately unset, as the trait
+  it changes is what the shell reads as the platform brightness. An app that embeds the view
+  controller in its own container must forward `childForStatusBarStyle` for the style to apply.
 - **Accessibility:** semantics `bounds` are logical, accesskit wants physical: all three shells push
   one assembly (`build_tree_update` / `tree_update_from_parts`) whose root carries
   `Affine::scale(sanitize_scale(scale))` (none at 1.0) — window scale factor on desktop, display
