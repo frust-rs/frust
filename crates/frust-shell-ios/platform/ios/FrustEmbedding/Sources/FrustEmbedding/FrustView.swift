@@ -110,6 +110,28 @@ final class FrustView: UIView {
         metalLayer.frame = bounds
     }
 
+    /// Set by the view controller: called at the top of every
+    /// `updateConstraints()` pass, before `super`, so the controller reads
+    /// this view's reserved regions (fold, camera/status occlusions) and the
+    /// vertical-bar edge INSIDE the pass UIKit tracks.
+    ///
+    /// UIKit records which reserved regions and traits a view reads during
+    /// `updateConstraints()` and re-runs it when one of them changes. A
+    /// folding iPhone going flat <-> partially open changes only the fold's
+    /// `isActive` (no size, safe-area or trait change), so this pass is the
+    /// one place that transition is delivered.
+    var onUpdateConstraints: (() -> Void)?
+
+    /// Opts the view into the constraint pass. The view itself has no
+    /// constraints, so without this UIKit never runs `updateConstraints()`
+    /// for it and the region tracking above never starts.
+    override class var requiresConstraintBasedLayout: Bool { true }
+
+    override func updateConstraints() {
+        onUpdateConstraints?()
+        super.updateConstraints()
+    }
+
     // MARK: - Accessibility (text)
     //
     // Rule: this view is the single `UITextInput` responder and holds the

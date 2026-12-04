@@ -337,3 +337,88 @@ fn no_swift_file_overrides_the_user_interface_style() {
 fn header_declares_app_is_dark() {
     assert!(read(HEADER).contains("uint8_t frust_app_is_dark(void *handle);"));
 }
+
+/// UIKit tracks the reserved regions a view reads inside `updateConstraints()` and re-runs
+/// it when they change; a fold going flat <-> partially open moves nothing else, so the read
+/// must happen in that pass, before `super`.
+#[test]
+fn view_reads_display_features_inside_update_constraints() {
+    let view = code(&read(VIEW));
+    let b = body(&view, "override func updateConstraints()");
+    let hook = b
+        .find("onUpdateConstraints?()")
+        .expect("updateConstraints calls the controller hook");
+    let sup = b
+        .find("super.updateConstraints()")
+        .expect("updateConstraints calls super");
+    assert!(hook < sup, "the hook must run before super: {b}");
+    assert!(view.contains("var onUpdateConstraints: (() -> Void)?"));
+    // A view without constraints never gets an `updateConstraints()` pass otherwise.
+    assert!(view.contains("override class var requiresConstraintBasedLayout: Bool { true }"));
+}
+
+#[test]
+fn controller_pushes_display_features_and_the_vertical_bar_edge() {
+    let controller = code(&read(CONTROLLER));
+    let features = body(&controller, "func pushDisplayFeatures()");
+    assert!(
+        features.contains("frust_set_display_features("),
+        "{features}"
+    );
+    assert!(features.contains("#available(iOS 27.1, *)"), "{features}");
+    assert!(features.contains("#if compiler(>="), "{features}");
+    let division = features
+        .find("kind: .division")
+        .expect("divisions are read");
+    let occlusion = features
+        .find("kind: .occlusion")
+        .expect("occlusions are read");
+    assert!(division < occlusion, "divisions must be packed first");
+    assert!(features.contains(".includeInactive"), "{features}");
+    assert!(features.contains("withUnsafeBufferPointer"), "{features}");
+    // The first constraints pass runs before `frust_init`; reading there is what
+    // starts UIKit's tracking, so the handle check must follow the reads.
+    let guard_at = features
+        .find("guard let handle")
+        .expect("pushDisplayFeatures checks the handle");
+    assert!(
+        occlusion < guard_at,
+        "regions must be read before the handle check"
+    );
+
+    let edge = body(&controller, "func pushVerticalBarEdge()");
+    assert!(edge.contains("frust_set_vertical_bar_edge("), "{edge}");
+    assert!(edge.contains("#available(iOS 27.1, *)"), "{edge}");
+    assert!(edge.contains("#if compiler(>="), "{edge}");
+    assert!(
+        edge.contains("effectiveUserInterfaceLayoutDirection"),
+        "{edge}"
+    );
+    let trait_read = edge.find("verticalBarEdge").expect("the trait is read");
+    let edge_guard = edge
+        .find("guard let handle")
+        .expect("pushVerticalBarEdge checks the handle");
+    assert!(
+        trait_read < edge_guard,
+        "the trait must be read before the handle check"
+    );
+
+    let hook = body(&controller, "forgeView.onUpdateConstraints =");
+    assert!(hook.contains("pushDisplayFeatures()"), "{hook}");
+    assert!(hook.contains("pushVerticalBarEdge()"), "{hook}");
+    let layout = body(&controller, "override func viewDidLayoutSubviews()");
+    assert!(layout.contains("pushDisplayFeatures()"), "{layout}");
+    assert!(layout.contains("pushVerticalBarEdge()"), "{layout}");
+    let traits = body(&controller, "override func traitCollectionDidChange(");
+    assert!(traits.contains("pushVerticalBarEdge()"), "{traits}");
+    let surface = body(&controller, "func updateSurface()");
+    assert!(surface.contains("pushDisplayFeatures()"), "{surface}");
+    assert!(
+        surface.contains("view.setNeedsUpdateConstraints()"),
+        "{surface}"
+    );
+    assert!(
+        surface.contains("view.updateConstraintsIfNeeded()"),
+        "{surface}"
+    );
+}
