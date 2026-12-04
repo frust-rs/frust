@@ -2224,8 +2224,8 @@ mod tests {
         assert_eq!(last.origin().x + 40.0, 400.0 - PAD_X);
     }
 
-    /// The side-inset cases the strip can take: closed pose on either side.
-    const SIDE_CASES: [(f64, f64); 2] = [(84.0, 0.0), (0.0, 84.0)];
+    /// The side-inset cases: a strip on either side, and both sides at once.
+    const SIDE_CASES: [(f64, f64); 3] = [(84.0, 0.0), (0.0, 84.0), (84.0, 84.0)];
 
     #[test]
     fn a_centered_title_centers_in_the_safe_span_under_a_side_inset() {
