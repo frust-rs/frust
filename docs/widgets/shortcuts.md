@@ -39,7 +39,10 @@ Semantics.
   re-fires. The chord needs a non-modifier key. A held binding also reports `false` once, after
   the diff, when its wrapper unmounts, when it is dropped from the list, or when its slot becomes a
   press binding or another chord or scope. A rebuild keeps the held flag only where the binding at
-  that position is the same hold (chord and scope).
+  that position is the same hold (chord and scope). Bindings are matched by position, so removing
+  or reordering an earlier binding also ends the hold of a later held binding: it reports `false`
+  once although it is still declared and the keys are still down, and a key auto-repeat reports
+  `true` again. Keep hold bindings at stable positions.
 
 - **A widget that answers `KeyUp` treats it as idempotent "no longer down", never as activation.**
   It reaches whatever holds focus at delivery, so it may name a key this widget never saw pressed,

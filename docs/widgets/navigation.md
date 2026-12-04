@@ -42,7 +42,9 @@ observation.
     eager pop delivers in that rebuild, an edge-swipe pop on its settle frame. `pop_with_result` is
     single-shot per page; a repeat before the first applies is dropped. A torn-down navigator
     delivers its queued results with payloads, then an empty result per remaining page, top to
-    bottom; a queued push that never became a page gets nothing.
+    bottom; a queued push that never became a page gets nothing. This includes a router `go` that
+    leaves a shell, such as a redirect, so an `on_result` handler must treat an empty result as a
+    dismissal.
   - **RouteNavigator:** an `Arc<Mutex<Vec<NavRequest>>>` handle with no closures or reactive types
     (`Send + Sync`, any thread); its requests wake the shell and apply in the next rebuild.
   - **Route params:** Query parameters merge **under** path captures (a capture wins);
