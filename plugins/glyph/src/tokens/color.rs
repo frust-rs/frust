@@ -279,6 +279,7 @@ const FIXED_ON_TERTIARY_VARIANT: Color = L_CYAN;
 /// `Copy + Clone + Send + Sync` so it satisfies the extension-slot bounds and
 /// a [`frust::Theme`] clone stays cheap.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct GlyphInk {
     /// Terminal/code block background (`.term-block` `#1c1912`).
     pub terminal_bg: Color,
@@ -293,13 +294,29 @@ pub struct GlyphInk {
     /// Terminal prompt marker and blinking caret — the amber accent
     /// (`.term-prompt`/`.term-caret` `#ffb627`).
     pub terminal_prompt: Color,
-    /// Terminal card/panel outline and status-row button border
-    /// (`--term-border` rgba(255,238,210,0.07) flattened over `#1c1912`).
+    /// The 0.07-alpha hairline (`--term-border` rgba(255,238,210,0.07)
+    /// flattened over `#1c1912`) for borders and fills that app code draws
+    /// on the terminal background. No catalog component paints with it; the
+    /// term block's own outline is [`terminal_outline`](Self::terminal_outline).
     pub terminal_border: Color,
+    /// The term block's outline (`border-bright` rgba(242,234,217,.18)
+    /// pre-flattened over `#1c1912`, `#433f36`).
+    pub terminal_outline: Color,
+    /// Term block header dot, error (`#ff6b6b`).
+    pub terminal_dot_error: Color,
+    /// Term block header dot, warning (`#f5c860`).
+    pub terminal_dot_warning: Color,
+    /// Term block header dot, success (`#5fd88f`).
+    pub terminal_dot_success: Color,
     /// Tooltip bubble background (`.tooltip-bubble` `#2a2519`).
     pub tooltip_bg: Color,
     /// Tooltip text (`.tooltip-bubble` color `#f2ead9` — the dark-mode fg).
     pub tooltip_fg: Color,
+    /// Tooltip bubble border (`rgba(255,255,255,.1)`, white at 0.1 alpha).
+    pub tooltip_border: Color,
+    /// Tooltip shadow base colour (`#221d12`, full alpha; the component
+    /// applies its own shadow alpha).
+    pub tooltip_shadow: Color,
 }
 
 impl GlyphInk {
@@ -314,8 +331,14 @@ impl GlyphInk {
             terminal_comment: Color::from_rgb8(0x6b, 0x62, 0x52),
             terminal_prompt: D_AMBER, // #ffb627
             terminal_border: Color::from_rgb8(0x2c, 0x28, 0x1f),
+            terminal_outline: Color::from_rgb8(0x43, 0x3f, 0x36),
+            terminal_dot_error: Color::from_rgb8(0xff, 0x6b, 0x6b),
+            terminal_dot_warning: Color::from_rgb8(0xf5, 0xc8, 0x60),
+            terminal_dot_success: Color::from_rgb8(0x5f, 0xd8, 0x8f),
             tooltip_bg: Color::from_rgb8(0x2a, 0x25, 0x19),
             tooltip_fg: D_FG, // #f2ead9
+            tooltip_border: Color::new([1.0, 1.0, 1.0, 0.1]),
+            tooltip_shadow: Color::from_rgb8(0x22, 0x1d, 0x12),
         }
     }
 }
@@ -620,6 +643,12 @@ mod tests {
         assert_eq!(ink.terminal_border, Color::from_rgb8(0x2c, 0x28, 0x1f));
         assert_eq!(ink.tooltip_bg, Color::from_rgb8(0x2a, 0x25, 0x19));
         assert_eq!(ink.tooltip_fg, Color::from_rgb8(0xf2, 0xea, 0xd9));
+        assert_eq!(ink.terminal_outline, Color::from_rgb8(0x43, 0x3f, 0x36));
+        assert_eq!(ink.terminal_dot_error, Color::from_rgb8(0xff, 0x6b, 0x6b));
+        assert_eq!(ink.terminal_dot_warning, Color::from_rgb8(0xf5, 0xc8, 0x60));
+        assert_eq!(ink.terminal_dot_success, Color::from_rgb8(0x5f, 0xd8, 0x8f));
+        assert_eq!(ink.tooltip_border, Color::new([1.0, 1.0, 1.0, 0.1]));
+        assert_eq!(ink.tooltip_shadow, Color::from_rgb8(0x22, 0x1d, 0x12));
     }
 
     #[test]
