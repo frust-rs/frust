@@ -920,6 +920,7 @@ impl Widget for AdaptiveStepperWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        let origin = ctx.origin().to_vec2();
         ctx.push_container(
             Role::Group,
             |node| {
@@ -934,7 +935,9 @@ impl Widget for AdaptiveStepperWidget {
             },
             |ctx| {
                 for (_, side, label) in BUTTON_SLOTS {
+                    let frame = self.button_rect(side) + origin;
                     ctx.push_node(Role::Button, |node| {
+                        node.set_bounds(super::select::access_rect(frame));
                         node.set_label(label);
                         if self.active(side) {
                             node.add_action(Action::Click);
@@ -1519,6 +1522,35 @@ mod tests {
         assert!(nodes[1].1.is_disabled());
         root.perform_accessibility_action(&mut state, nodes[1].0, Action::Click);
         assert!(state.requested.is_empty());
+    }
+
+    #[test]
+    fn each_button_publishes_its_own_frame_holding_its_click_point() {
+        for value in [0.0, 3.0, 10.0] {
+            let (mut root, _) = mount(value);
+            let nodes = buttons(&mut root);
+            let refs: Vec<&frust::authoring::Node> = nodes.iter().map(|(_, n)| n).collect();
+            let own = Rect::from_origin_size(Point::ZERO, BOX);
+            let block = frust::accesskit::Rect {
+                x0: own.x0,
+                y0: own.y0,
+                x1: own.x1,
+                y1: own.y1,
+            };
+            crate::test_support::assert_own_frames(block, &refs);
+        }
+        let (mut root, _) = mount(3.0);
+        let nodes = buttons(&mut root);
+        for (node, point) in nodes.iter().map(|(_, n)| n).zip([
+            Point::new(DECREMENT_X + 24.0, 24.0),
+            Point::new(INCREMENT_X + 24.0, 24.0),
+        ]) {
+            let b = node.bounds().expect("bounds");
+            assert!(
+                b.x0 <= point.x && point.x <= b.x1 && b.y0 <= point.y && point.y <= b.y1,
+                "{b:?} misses {point:?}"
+            );
+        }
     }
 
     #[test]

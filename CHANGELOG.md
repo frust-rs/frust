@@ -305,6 +305,13 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   texts), `knockout_bracket` (the round name), `prediction_market` (the amount) and `wallet_card`
   (the balance). A beUI pressable chip, button, list item and status badge keep their labels.
 - The beUI adaptive stepper's buttons activate under a screen reader.
+- The beUI knockout bracket keeps its round buttons inside a block narrower than its content, so
+  the bracket can be paged on a phone; before, the "Next round" button was drawn and hit-tested
+  outside the block.
+- The beUI multi-select's Remove buttons and the adaptive stepper's buttons publish their own
+  accessibility frames; before, each reported its parent's frame.
+- The beUI prediction market's quick-amount chips shrink their gaps, then their padding, to fit a
+  narrow trade ticket; before, the `Max` chip ran past the ticket's edge.
 - A text field and selectable text answer their Copy, Cut, Paste and Select all accessibility
   actions; they were offered and then ignored.
 - A text field inside a dialog, sheet or menu that is pressed in the frame the host appears keeps

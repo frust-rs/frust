@@ -893,6 +893,7 @@ impl Widget for MultiSelectTriggerWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        let origin = ctx.origin().to_vec2();
         ctx.push_container(
             Role::ComboBox,
             |node| {
@@ -904,7 +905,13 @@ impl Widget for MultiSelectTriggerWidget {
             |ctx| {
                 self.field.semantics_child(ctx);
                 for chip in self.live() {
+                    // A chip not yet laid out has no box to publish.
+                    if chip.rect.is_zero_area() {
+                        continue;
+                    }
+                    let remove = ChipCell::remove_rect(chip.rect) + origin;
                     ctx.push_node(Role::Button, |node| {
+                        node.set_bounds(select::access_rect(remove));
                         node.set_label(format!("Remove {}", chip.text.content()));
                         if self.disabled {
                             node.set_disabled();
@@ -1740,6 +1747,44 @@ mod tests {
             rows.windows(2).any(|pair| pair[1] > pair[0]),
             "some chip started a new row: {rows:?}"
         );
+    }
+
+    #[test]
+    fn each_remove_button_publishes_its_own_frame_holding_its_click_point() {
+        use crate::test_support::{assert_own_frames, nodes_of};
+        let mut root: frust_core::RenderRoot<App, MultiSelectTriggerView<App>> =
+            frust_core::RenderRoot::new();
+        root.set_theme(Box::new(crate::theme()));
+        let mut state = App::default();
+        root.rebuild(&mut |_: &mut App| trigger_view(vec![0, 1, 2]), &mut state);
+        root.layout_with_text(
+            Size::new(300.0, TRIGGER_MIN_HEIGHT),
+            &mut TextContext::new() as &mut dyn Any,
+        );
+        let walk = root.semantics();
+        let removes = nodes_of(&walk.nodes, Role::Button);
+        assert_eq!(removes.len(), 3);
+        let block = frust::accesskit::Rect {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 300.0,
+            y1: TRIGGER_MIN_HEIGHT,
+        };
+        assert_own_frames(block, &removes);
+
+        let mut w = build::<App, _>(&trigger_view(vec![0, 1, 2]));
+        layout(
+            &mut w,
+            &BoxConstraints::tight(Size::new(300.0, TRIGGER_MIN_HEIGHT)),
+        );
+        for (node, chip) in removes.iter().zip(&w.chips) {
+            let p = ChipCell::remove_rect(chip.rect).center();
+            let b = node.bounds().expect("bounds");
+            assert!(
+                b.x0 <= p.x && p.x <= b.x1 && b.y0 <= p.y && p.y <= b.y1,
+                "{b:?} misses {p:?}"
+            );
+        }
     }
 
     #[test]
