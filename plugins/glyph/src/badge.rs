@@ -9,11 +9,14 @@
 //! baseline) carries no `success`/`warning` roles at all (see
 //! `frust_theme::extensions`' module docs):
 //!
-//! - **Success/Warning** resolve `theme.extension::<StatusPalette>()` first
-//!   (`Theme::neutral` and every design system's baseline — this crate's
-//!   [`crate::baseline`] included — attach one), falling back to this
-//!   module's literal Glyph-dark constants only in the defensive case where
-//!   an app cleared the extension.
+//! - **Success/Warning/Info** resolve in three cases, in this order:
+//!   1. a theme with a `StatusPalette` extension (`Theme::neutral` and every
+//!      design system's baseline — this crate's [`crate::baseline`] included —
+//!      attach one) uses the palette's success/warning/info roles;
+//!   2. a theme without one derives from its scheme's `primary` roles:
+//!      `primary_container`/`on_primary_container` for the fill and text, and
+//!      `primary` at the `BADGE_BORDER_ALPHA` alpha for the border;
+//!   3. no theme at all uses this module's literal Glyph-dark constants.
 //! - **Error** resolves directly from `ColorScheme::error`/`error_container` —
 //!   M3's baseline *does* carry an error role, so no extension is needed.
 //! - **Neutral** resolves `surface_container_high`/`on_surface_variant` (the
@@ -344,7 +347,7 @@ fn resolve_badge_colors(
                 let c = status.colors(theme.brightness);
                 (c.success_container, c.success, None)
             }
-            None => (BADGE_SUCCESS_BG, BADGE_SUCCESS_FG, None),
+            None => (scheme.primary_container, scheme.on_primary_container, None),
         },
         BadgeVariant::Warning => match theme.extension::<StatusPalette>() {
             Some(status) => {
@@ -356,9 +359,9 @@ fn resolve_badge_colors(
                 )
             }
             None => (
-                BADGE_WARNING_BG,
-                BADGE_WARNING_FG,
-                Some(BADGE_WARNING_BORDER),
+                scheme.primary_container,
+                scheme.on_primary_container,
+                Some(with_alpha(scheme.primary, BADGE_BORDER_ALPHA)),
             ),
         },
         BadgeVariant::Error => (scheme.error_container, scheme.error, None),
@@ -371,7 +374,11 @@ fn resolve_badge_colors(
                     Some(with_alpha(c.info, BADGE_BORDER_ALPHA)),
                 )
             }
-            None => (BADGE_INFO_BG, BADGE_INFO_FG, Some(BADGE_INFO_FG)),
+            None => (
+                scheme.primary_container,
+                scheme.on_primary_container,
+                Some(with_alpha(scheme.primary, BADGE_BORDER_ALPHA)),
+            ),
         },
         BadgeVariant::Neutral => (
             scheme.surface_container_high,
@@ -667,6 +674,34 @@ mod tests {
             with_alpha(BADGE_ACCENT_FG, BADGE_ACCENT_WASH_ALPHA)
         );
         assert_eq!(rec.glyph_colors[0], BADGE_ACCENT_FG);
+    }
+
+    #[test]
+    fn paletteless_light_theme_derives_status_badges_from_the_scheme() {
+        let mut theme = crate::baseline().with_brightness(Brightness::Light);
+        theme.extensions = frust::ThemeExtensions::new();
+        assert!(theme.extension::<StatusPalette>().is_none());
+        let sc = theme.scheme();
+        for variant in [
+            BadgeVariant::Success,
+            BadgeVariant::Warning,
+            BadgeVariant::Info,
+        ] {
+            let (bg, fg, border) = resolve_badge_colors(Some(&theme), variant);
+            assert_eq!(bg, sc.primary_container, "{variant:?}");
+            assert_eq!(fg, sc.on_primary_container, "{variant:?}");
+            let (ubg, ufg, _) = unthemed_badge_colors(variant);
+            assert_ne!(bg, ubg, "{variant:?}");
+            assert_ne!(fg, ufg, "{variant:?}");
+            if variant != BadgeVariant::Success {
+                assert_eq!(border, Some(with_alpha(sc.primary, BADGE_BORDER_ALPHA)));
+            }
+        }
+        // No theme: literals unchanged.
+        assert_eq!(
+            resolve_badge_colors(None, BadgeVariant::Success),
+            (BADGE_SUCCESS_BG, BADGE_SUCCESS_FG, None)
+        );
     }
 
     #[test]

@@ -3,10 +3,11 @@
 //!
 //! Glyph has no spacing token scale: padding and gaps are per-widget
 //! constants, and the chat family's live here. Colours resolve from the live
-//! `Theme` (`ColorScheme`, [`StatusPalette`]) with an unthemed Glyph-dark
-//! fallback per value, never a panic and never a design-language match. A
-//! status hue (success, warning, info) reads the `StatusPalette` extension
-//! first and falls back to the Glyph-dark palette when a theme carries none.
+//! `Theme` (`ColorScheme`, [`StatusPalette`]), never a panic and never a
+//! design-language match. A status hue (success, warning, info) takes three
+//! cases, in this order: a theme with a `StatusPalette` extension uses the
+//! palette at the theme's brightness; a theme without one uses the scheme's
+//! `primary` role; no theme at all uses the Glyph-dark palette literals.
 //!
 //! The glyph characters below are all present in the bundled IBM Plex Mono
 //! (the face [`mono_family`] resolves to); `●`, `○`, `✗`, `▶` and friends are
@@ -138,15 +139,25 @@ pub(crate) fn error(theme: Option<&Theme>) -> Color {
     theme.map_or(DARK.error, |t| t.scheme().error)
 }
 
-/// A status hue: the theme's `StatusPalette` at its brightness, else the
-/// Glyph-dark palette.
+/// A status hue: the theme's `StatusPalette` at its brightness; a theme
+/// without one gives `scheme.primary`; no theme gives the Glyph-dark palette.
 fn status_hue(theme: Option<&Theme>, pick: fn(&StatusColors) -> Color) -> Color {
-    theme
-        .and_then(|t| {
-            t.extension::<StatusPalette>()
-                .map(|s| pick(s.colors(t.brightness)))
-        })
-        .unwrap_or_else(|| pick(&DARK_STATUS.dark))
+    status_hue_or(theme, pick, |c| c.primary)
+}
+
+/// [`status_hue`] with the scheme role a palette-less theme derives from.
+fn status_hue_or(
+    theme: Option<&Theme>,
+    pick: fn(&StatusColors) -> Color,
+    from_scheme: fn(&ColorScheme) -> Color,
+) -> Color {
+    match theme {
+        Some(t) => match t.extension::<StatusPalette>() {
+            Some(s) => pick(s.colors(t.brightness)),
+            None => from_scheme(t.scheme()),
+        },
+        None => pick(&DARK_STATUS.dark),
+    }
 }
 
 /// The success hue.
@@ -166,7 +177,7 @@ pub(crate) fn info(theme: Option<&Theme>) -> Color {
 
 /// Background of an added diff row (the success wash).
 pub(crate) fn added_bg(theme: Option<&Theme>) -> Color {
-    status_hue(theme, |s| s.success_container)
+    status_hue_or(theme, |s| s.success_container, |c| c.primary_container)
 }
 
 /// Background of a removed diff row (the error wash).
@@ -534,6 +545,29 @@ mod tests {
         for s in STATUSES {
             assert_eq!(status_color(Some(&t), s), status_color(None, s), "{s:?}");
         }
+    }
+
+    /// A baseline-schemed theme with no `StatusPalette` attached.
+    fn paletteless(brightness: frust::Brightness) -> Theme {
+        let mut t = crate::baseline().with_brightness(brightness);
+        t.extensions = frust::ThemeExtensions::new();
+        assert!(t.extension::<StatusPalette>().is_none());
+        t
+    }
+
+    #[test]
+    fn paletteless_theme_derives_status_from_the_scheme() {
+        let t = paletteless(frust::Brightness::Light);
+        let sc = t.scheme();
+        assert_eq!(success(Some(&t)), sc.primary);
+        assert_eq!(warning(Some(&t)), sc.primary);
+        assert_eq!(info(Some(&t)), sc.primary);
+        assert_eq!(added_bg(Some(&t)), sc.primary_container);
+        assert_ne!(success(Some(&t)), DARK_STATUS.dark.success);
+        assert_ne!(added_bg(Some(&t)), DARK_STATUS.dark.success_container);
+        // No theme: the literals.
+        assert_eq!(success(None), DARK_STATUS.dark.success);
+        assert_eq!(added_bg(None), DARK_STATUS.dark.success_container);
     }
 
     #[test]

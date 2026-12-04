@@ -57,9 +57,15 @@ colour.
   (`TextInput`'s `PAD_X`/`PAD_Y`/`CARET_W` precedent).
 
 - **Glyph's token set adds five resolution precedents.** A per-status color with no `ColorScheme`
-  field (Success/Warning/Info) resolves `Theme::extension::<StatusPalette>()` first, before a role
-  that already has one (Error) resolves it directly. `GlyphInk` is never brightness-swapped like a
-  scheme role. Accent role split: `primary`/`on_primary` is accent text/icon ink,
+  field (Success/Warning/Info) has three cases: a `Theme::extension::<StatusPalette>()` first; a
+  theme without one derives Success, Warning and Info from the scheme's primary roles (the alert's
+  Info from tertiary); dark literals only with no theme. A role that already has a field (Error)
+  resolves it directly.
+  `GlyphInk` stays brightness-invariant and dark by design, never swapped like a scheme role; it
+  carries the term block's outline and header dots and the tooltip's border and shadow, so an app
+  replaces them by installing its own `GlyphInk`. `terminal_border` is the hairline token for
+  app-drawn borders on the terminal background. Accent role split:
+  `primary`/`on_primary` is accent text/icon ink,
   `primary_container`/`on_primary_container` is the bright fill — conflating the two is the
   catalog's most common accent bug. `--fg-dim` has no `ColorScheme` role at all, so it resolves to
   `on_surface_variant` in **every** position — fill or text alike, not just as a fill — reading

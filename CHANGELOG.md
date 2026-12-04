@@ -15,6 +15,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Breaking
 
+- `frust_glyph::GlyphInk` is `#[non_exhaustive]` and gains `terminal_outline`,
+  `terminal_dot_error`, `terminal_dot_warning`, `terminal_dot_success`, `tooltip_border` and
+  `tooltip_shadow`. Migration: code that built it with a struct literal starts from
+  `GlyphInk::default_ink()` and assigns fields.
 - `overlay_portal` floats now hide on the first frame another route covers their page, and return
   when the covering route's exit transition has finished; they used to stay painted and tappable
   above the covering route. Migration: call `.keep_when_covered(true)` on a portal to keep it
@@ -235,6 +239,13 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Changed
 
+- Glyph colours follow the theme: the term block's outline and header dots and the tooltip's border
+  and shadow are `GlyphInk` tokens; status colours (success, warning, info) in a theme without a
+  `StatusPalette` come from the scheme's primary roles (the alert's Info keeps tertiary); the
+  tool-call pressed wash resolves from `on_surface`, and the card-switcher shadow uses the scheme's shadow role. Baseline colours that
+  change: the tool-call pressed wash was white at 6% and is `on_surface` at 6% (`#f2ead9` under the
+  dark baseline), and under the light baseline the card-switcher shadow ink is the scheme's shadow
+  role instead of black.
 - An `OverlaySlot` owner that hosts a selection toolbar must drain the queued edit commands
   (`EventCtx::take_edit_commands`) after the slot's `event` returns `None` as well as `Some`: a
   routed accessibility action is forwarded into the float unclaimed, and a verb it queues is lost
