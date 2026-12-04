@@ -66,7 +66,7 @@ impl FinalCallbacks {
         }
         outcome.needs_redraw = ctx.needs_redraw() || unit_ctx.needs_redraw();
         if outcome.skipped > 0 {
-            log::debug!(
+            log::warn!(
                 "frust-core: dropped {} final callback(s) written for another state type",
                 outcome.skipped
             );

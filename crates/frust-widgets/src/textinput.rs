@@ -5181,6 +5181,9 @@ mod tests {
             state.composing_log[before..],
             ["composing:false", "focus:false"]
         );
+        let after = state.composing_log.clone();
+        root.rebuild(&mut removable_build, &mut state);
+        assert_eq!(state.composing_log, after);
     }
 
     #[test]
