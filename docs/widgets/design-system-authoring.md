@@ -33,9 +33,10 @@ surface.
 
 - **A design system installs itself via `set_default_theme` + (if it bundles fonts)
   `register_app_fonts` from an `app!` `setup` block — never `Component::init` (no kept ordering
-  contract) or `set_app_theme` (pins brightness, breaking platform dark/light following).** Each
-  built-in design-system crate's `install()` is a caller; which of them also register fonts is
-  recorded once, in [PLUGINS_ARCHITECTURE.md](../PLUGINS_ARCHITECTURE.md)'s Design-System Plugins.
+  contract) or `set_app_theme` (pins brightness, breaking platform dark/light following); the
+  app-side call that does not pin is `set_app_theme_following_platform`.** Each built-in
+  design-system crate's `install()` is a caller; which of them also register fonts is recorded
+  once, in [PLUGINS_ARCHITECTURE.md](../PLUGINS_ARCHITECTURE.md)'s Design-System Plugins.
 
 - **State-layer opacity has one source: `frust_material::state_layer`'s constants**
   (`HOVER_OPACITY`/`FOCUS_OPACITY`/`PRESSED_OPACITY`/ `DRAGGED_OPACITY`, M3 `StateTokens`,
