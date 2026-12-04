@@ -68,8 +68,8 @@ use frust_shell_common::font_registry::FontRegistryWatcher;
 use frust_shell_common::perf::UiSpans;
 use frust_shell_common::pressed_keys::PressedKeys;
 use frust_shell_common::{
-    LocaleDefaultWatcher, SurfaceSize, ThemeOverrideWatcher, WindowMetricsPublisher, default_theme,
-    effective_brightness_for_platform_change, render_thread_enabled,
+    LocaleDefaultWatcher, OverridePoll, SurfaceSize, ThemeOverrideWatcher, WindowMetricsPublisher,
+    default_theme, effective_brightness_for_platform_change, render_thread_enabled,
 };
 use frust_text::TextContext;
 use frust_theme::{Brightness, Theme};
@@ -1187,8 +1187,11 @@ fn reverted_theme(seeded: Option<Theme>, platform: Brightness) -> Theme {
 /// per-frame poll arm in `RedrawRequested` and its unit tests.
 ///
 /// Returns `None` when the poll reported no change (the shell leaves its theme
-/// alone), else the new active theme paired with whether an app-forced override
-/// is now pinning it (`ShellHandler::theme_override_active`).
+/// alone), else the new active theme paired with whether a pinned app-forced
+/// override (`set_app_theme`) now holds its brightness — `false` for a
+/// following override (`set_app_theme_following_platform`), which takes the
+/// platform's brightness now and on every later appearance change, and for a
+/// cleared one (`ShellHandler::theme_override_active`).
 ///
 /// `seeded`/`platform` are suppliers rather than values because only the
 /// cleared-override arm needs them: reading the process-global default slot
@@ -1196,7 +1199,7 @@ fn reverted_theme(seeded: Option<Theme>, platform: Brightness) -> Theme {
 /// the window's reported appearance would otherwise become per-frame cost for a
 /// poll that reports "nothing changed" on all but a handful of frames.
 fn theme_after_override_poll(
-    polled: Option<Option<Theme>>,
+    polled: Option<OverridePoll>,
     seeded: impl FnOnce() -> Option<Theme>,
     platform: impl FnOnce() -> Brightness,
 ) -> Option<(Theme, bool)> {
@@ -1204,19 +1207,24 @@ fn theme_after_override_poll(
         // `set_app_theme`: the forced theme wins wholesale — neither the seeded
         // default nor the platform's brightness is even consulted (the
         // override-wins rule).
-        Some(Some(theme)) => Some((theme, true)),
+        Some(OverridePoll::Pinned(theme)) => Some((theme, true)),
+        // `set_app_theme_following_platform`: the app's theme at the
+        // platform's current brightness, not pinned — the appearance arm keeps
+        // flipping it in place, as it does a seeded default.
+        Some(OverridePoll::Following(theme)) => Some((theme.with_brightness(platform()), false)),
         // `clear_app_theme`: back to the seeded base at the platform's own
         // current brightness.
-        Some(None) => Some((reverted_theme(seeded(), platform()), false)),
+        Some(OverridePoll::Cleared) => Some((reverted_theme(seeded(), platform()), false)),
         None => None,
     }
 }
 
 /// Re-derive `theme`'s brightness from a platform appearance report, honouring
-/// the override-wins rule ([`effective_brightness_for_platform_change`]): an
-/// app-forced override pins brightness, a design-system-seeded default does not
-/// — `theme` still IS that base, so flipping it in place re-derives light/dark
-/// against the design system's own tokens.
+/// the override-wins rule ([`effective_brightness_for_platform_change`]): a
+/// pinned app-forced override (`set_app_theme`) pins brightness; a following
+/// one (`set_app_theme_following_platform`) and a design-system-seeded default
+/// do not — `theme` still IS that installed theme, so flipping it in place
+/// re-derives light/dark against its own tokens.
 ///
 /// Extracted for the same reason as [`reverted_theme`]: the
 /// `WindowEvent::ThemeChanged` arm and the seed-ladder tests share one
@@ -2229,10 +2237,13 @@ struct ShellHandler<State: 'static, Build, V: View<State>, E> {
     theme_override: ThemeOverrideWatcher,
     /// Polled beside `theme_override`: a default-locale change re-lays out untagged text.
     locale_default: LocaleDefaultWatcher,
-    /// Whether an app-forced theme override is currently active. While `true`,
-    /// `WindowEvent::ThemeChanged` must not flip `self.theme`'s brightness —
-    /// the override wins entirely until `clear_app_theme` runs (see
-    /// `effective_brightness_for_platform_change`).
+    /// Whether a **pinned** app-forced theme override (`set_app_theme`) is
+    /// currently active. While `true`, `WindowEvent::ThemeChanged` must not
+    /// flip `self.theme`'s brightness — the override wins entirely until
+    /// `clear_app_theme` runs (see `effective_brightness_for_platform_change`).
+    /// `false` with no override and with a following one
+    /// (`set_app_theme_following_platform`), whose brightness the platform
+    /// keeps driving.
     theme_override_active: bool,
     /// Polls the process-wide app-facing pending-font registry
     /// (`frust::register_app_fonts`) once per frame, before rebuild in
@@ -3555,8 +3566,8 @@ where
             // next paint resolves the dark scheme through `PaintCtx::theme_as`
             // and the next rebuild sees the new `use_context::<Theme>()` value.
             //
-            // Override-wins rule: while an app-forced theme
-            // override is active, this platform change must not flip
+            // Override-wins rule: while a pinned app-forced theme
+            // override (`set_app_theme`) is active, this platform change must not flip
             // brightness — `effective_brightness_for_platform_change` passes
             // the current brightness through unchanged in that case. A seeded
             // *default* is deliberately not pinned that way: `self.theme` still
@@ -3841,9 +3852,11 @@ where
 
                 // Poll the app-facing theme override slot once
                 // per frame, before rebuild — mirrors the mobile shells'
-                // frame-callback poll. `Some(Some(theme))` is a new forced
-                // theme; `Some(None)` is a `clear_app_theme` reverting to the
-                // platform-derived default; `None` means nothing changed.
+                // frame-callback poll. `Pinned` is a new forced theme;
+                // `Following` is the app's theme at the window's current
+                // brightness, still following it; `Cleared` is a
+                // `clear_app_theme` reverting to the platform-derived default;
+                // `None` means nothing changed.
                 //
                 // Reverting an override lands on the base this shell seeded
                 // itself from — the design-system default when one was
@@ -4500,16 +4513,17 @@ mod tests {
     use super::{
         ClipboardAccess, ClipboardError, ClipboardFailure, ClipboardRequest, ClipboardWarnings,
         ComposeLatch, DesktopConfig, DesktopExtensions, ElementState, FileDropAccumulator,
-        FileHoverLatch, Ime, ImeSync, LogicalSize, MouseScrollDelta, NoExtensions, PasteText,
-        ShellUserEvent, WHEEL_SCALE_RATE_PER_LINE, WindowKnobSource, WinitCursorIcon, WinitKey,
-        WinitNamedKey, WinitTheme, apply_window_size, base_theme, brightness_change_to_notify,
-        brightness_from_winit, build_tree_update, clipboard_loop, clipboard_warning,
-        cursor_change_to_apply, default_theme, finish, follow_platform_brightness, ime_purpose_for,
-        map_gesture_phase, map_key_event, map_key_release, map_modifiers, map_mouse_button,
-        map_named_key, map_scroll_delta, map_wheel_scale_delta, mouse_button_should_dispatch,
-        parse_window_maximized, paste_answer_dispatch, paste_input_event, physical_to_logical,
-        push_modifiers, resolved_window_knob, strip_adjustable_string_values,
-        theme_after_override_poll, wheel_zoom_chord_held, window_attributes, winit_cursor_for,
+        FileHoverLatch, Ime, ImeSync, LogicalSize, MouseScrollDelta, NoExtensions, OverridePoll,
+        PasteText, ShellUserEvent, WHEEL_SCALE_RATE_PER_LINE, WindowKnobSource, WinitCursorIcon,
+        WinitKey, WinitNamedKey, WinitTheme, apply_window_size, base_theme,
+        brightness_change_to_notify, brightness_from_winit, build_tree_update, clipboard_loop,
+        clipboard_warning, cursor_change_to_apply, default_theme, finish,
+        follow_platform_brightness, ime_purpose_for, map_gesture_phase, map_key_event,
+        map_key_release, map_modifiers, map_mouse_button, map_named_key, map_scroll_delta,
+        map_wheel_scale_delta, mouse_button_should_dispatch, parse_window_maximized,
+        paste_answer_dispatch, paste_input_event, physical_to_logical, push_modifiers,
+        resolved_window_knob, strip_adjustable_string_values, theme_after_override_poll,
+        wheel_zoom_chord_held, window_attributes, winit_cursor_for,
     };
     use crate::config::Decorations;
     use frust_core::FrameTime;
@@ -6330,14 +6344,14 @@ mod tests {
 
     #[test]
     fn an_app_theme_override_beats_a_seeded_default_and_pins_brightness() {
-        // Behavior 3. The override poll's `Some(Some(theme))` arm takes the
+        // Behavior 3. The override poll's `Some(OverridePoll::Pinned(theme))` arm takes the
         // forced theme wholesale. The suppliers panic rather than answer, which
         // proves more than an inequality could: the arm cannot even observe the
         // seeded default or the platform brightness, so no seeded value and no
         // platform preference can influence what an override resolves to.
         let forced = Theme::neutral().with_brightness(Brightness::Light);
         let decided = theme_after_override_poll(
-            Some(Some(forced.clone())),
+            Some(OverridePoll::Pinned(forced.clone())),
             || panic!("an active override must not consult the seeded default"),
             || panic!("an active override must not consult the platform brightness"),
         );
@@ -6355,13 +6369,13 @@ mod tests {
 
     #[test]
     fn clearing_an_override_reverts_to_the_seeded_default_not_the_builtin() {
-        // Behavior 4. The `Some(None)` arm with a design system's default
+        // Behavior 4. The `Some(OverridePoll::Cleared)` arm with a design system's default
         // seeded: the revert lands on THAT base at the window's current
         // brightness — not on the built-in fallback, and not on the cleared
         // override's pinned brightness.
         let seeded = seeded_design_system_theme();
         let decided = theme_after_override_poll(
-            Some(None),
+            Some(OverridePoll::Cleared),
             || Some(seeded.clone()),
             || brightness_from_winit(Some(WinitTheme::Dark)),
         );
@@ -6382,7 +6396,7 @@ mod tests {
         // Behavior 5. The same arm with an empty slot: the built-in fallback at
         // the platform's brightness.
         let decided = theme_after_override_poll(
-            Some(None),
+            Some(OverridePoll::Cleared),
             || None,
             || brightness_from_winit(Some(WinitTheme::Dark)),
         );
@@ -6404,6 +6418,42 @@ mod tests {
             || panic!("an unchanged poll must not query the window's appearance"),
         );
         assert_eq!(decided, None);
+    }
+
+    #[test]
+    fn a_following_override_takes_the_platform_brightness_and_keeps_following_it() {
+        // Behavior 6. The `Some(OverridePoll::Following(theme))` arm
+        // (`set_app_theme_following_platform`): the app's own theme, at the
+        // window's current brightness rather than the one it was handed with,
+        // and not pinned. The seeded supplier panics: a following override
+        // replaces the base, it is not layered over it.
+        let app_theme = seeded_design_system_theme().with_brightness(Brightness::Light);
+        let decided = theme_after_override_poll(
+            Some(OverridePoll::Following(app_theme.clone())),
+            || panic!("a following override must not consult the seeded default"),
+            || brightness_from_winit(Some(WinitTheme::Dark)),
+        );
+        assert_eq!(
+            decided,
+            Some((app_theme.clone().with_brightness(Brightness::Dark), false))
+        );
+
+        // ...so the `ThemeChanged` arm, handed that `false`, keeps flipping
+        // the installed theme in place both ways — where a pinned override
+        // (behavior 3) held its brightness.
+        let (mut active, pinned) = decided.expect("a following set is a change");
+        follow_platform_brightness(
+            &mut active,
+            pinned,
+            brightness_from_winit(Some(WinitTheme::Light)),
+        );
+        assert_eq!(active, app_theme.clone().with_brightness(Brightness::Light));
+        follow_platform_brightness(
+            &mut active,
+            pinned,
+            brightness_from_winit(Some(WinitTheme::Dark)),
+        );
+        assert_eq!(active, app_theme.with_brightness(Brightness::Dark));
     }
 
     #[test]
@@ -6440,7 +6490,9 @@ mod tests {
         // ...and the revert arm, reading that same slot through the same
         // supplier the production arm passes.
         assert_eq!(
-            theme_after_override_poll(Some(None), default_theme, || Brightness::Dark),
+            theme_after_override_poll(Some(OverridePoll::Cleared), default_theme, || {
+                Brightness::Dark
+            }),
             Some((seeded.with_brightness(Brightness::Dark), false))
         );
     }

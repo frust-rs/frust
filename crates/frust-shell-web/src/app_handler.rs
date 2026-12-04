@@ -56,7 +56,9 @@ use frust_core::insets::WindowInsets;
 use frust_core::view::View;
 use frust_reactive::{ReactiveRuntime, provide_context};
 use frust_shell_common::pressed_keys::PressedKeys;
-use frust_shell_common::{WindowMetricsPublisher, effective_brightness_for_platform_change};
+use frust_shell_common::{
+    OverridePoll, WindowMetricsPublisher, effective_brightness_for_platform_change,
+};
 use frust_theme::{Brightness, Theme};
 use kurbo::Point;
 use winit::dpi::PhysicalPosition;
@@ -1155,8 +1157,11 @@ pub fn reverted_theme(seeded: Option<Theme>, platform: Brightness) -> Theme {
 /// ladder's top two rungs as one pure function.
 ///
 /// Returns `None` when the poll reported no change (the shell leaves its theme
-/// alone), else the new active theme paired with whether an app-forced override
-/// is now pinning it.
+/// alone), else the new active theme paired with whether a pinned app-forced
+/// override (`set_app_theme`) now holds its brightness — `false` for a
+/// following override (`set_app_theme_following_platform`), which takes the
+/// platform's brightness now and on every later appearance change, and for a
+/// cleared one.
 ///
 /// `seeded`/`platform` are suppliers rather than values because only the
 /// cleared-override arm needs them: reading the process-global default slot (a
@@ -1164,24 +1169,29 @@ pub fn reverted_theme(seeded: Option<Theme>, platform: Brightness) -> Theme {
 /// appearance would otherwise become per-frame cost for a poll that reports
 /// "nothing changed" on all but a handful of frames.
 pub fn theme_after_override_poll(
-    polled: Option<Option<Theme>>,
+    polled: Option<OverridePoll>,
     seeded: impl FnOnce() -> Option<Theme>,
     platform: impl FnOnce() -> Brightness,
 ) -> Option<(Theme, bool)> {
     match polled {
-        // A forced theme wins wholesale — neither the seeded default nor the
+        // A pinned theme wins wholesale — neither the seeded default nor the
         // platform's brightness is consulted.
-        Some(Some(theme)) => Some((theme, true)),
+        Some(OverridePoll::Pinned(theme)) => Some((theme, true)),
+        // A following theme: the app's theme at the platform's current
+        // brightness, not pinned — `follow_platform_brightness` keeps flipping
+        // it on every later `prefers-color-scheme` change.
+        Some(OverridePoll::Following(theme)) => Some((theme.with_brightness(platform()), false)),
         // Cleared: back to the seeded base at the platform's own brightness.
-        Some(None) => Some((reverted_theme(seeded(), platform()), false)),
+        Some(OverridePoll::Cleared) => Some((reverted_theme(seeded(), platform()), false)),
         None => None,
     }
 }
 
 /// Re-derive `theme`'s brightness from a platform appearance report, honouring
-/// the override-wins rule: an app-forced override pins brightness, a
-/// design-system-seeded default does not — `theme` still *is* that base, so
-/// flipping it in place re-derives light/dark against the design system's own
+/// the override-wins rule: a pinned app-forced override (`set_app_theme`) pins
+/// brightness; a following one (`set_app_theme_following_platform`) and a
+/// design-system-seeded default do not — `theme` still *is* that installed
+/// theme, so flipping it in place re-derives light/dark against its own
 /// tokens.
 ///
 /// This is the whole of what a `WindowEvent::ThemeChanged` needs on the web:
@@ -1812,8 +1822,11 @@ mod browser_loop {
         /// frame, before rebuild.
         theme_override: ThemeOverrideWatcher,
         locale_default: LocaleDefaultWatcher,
-        /// Whether an app-forced theme override is active. While `true`, a
-        /// `prefers-color-scheme` flip must not move `theme.brightness`.
+        /// Whether a **pinned** app-forced theme override (`set_app_theme`) is
+        /// active. While `true`, a `prefers-color-scheme` flip must not move
+        /// `theme.brightness`. `false` with no override and with a following
+        /// one (`set_app_theme_following_platform`), whose brightness the
+        /// browser keeps driving.
         theme_override_active: bool,
         /// Polls the process-wide pending-font registry once per frame,
         /// draining any late registration into `text_ctx`.
@@ -2793,6 +2806,7 @@ mod tests {
         CursorIcon, EditCommand, ImeEvent, InputEvent, Key, KeyEvent, Modifiers, NamedKey,
         PointerButton, PointerPhase, ScrollDelta,
     };
+    use frust_shell_common::OverridePoll;
     use frust_theme::{Brightness, Theme};
     use kurbo::Point;
     use winit::dpi::{PhysicalPosition, PhysicalSize};
@@ -4065,7 +4079,7 @@ mod tests {
         let mut forced = Theme::neutral();
         forced.brightness = Brightness::Dark;
         let (theme, pinned) = theme_after_override_poll(
-            Some(Some(forced)),
+            Some(OverridePoll::Pinned(forced)),
             || panic!("a forced theme must not consult the seeded default"),
             || panic!("a forced theme must not consult the platform brightness"),
         )
@@ -4078,11 +4092,38 @@ mod tests {
     fn clearing_an_override_reverts_to_the_seed_at_the_platform_brightness() {
         let mut seeded = Theme::neutral();
         seeded.brightness = Brightness::Dark;
-        let (theme, pinned) =
-            theme_after_override_poll(Some(None), || Some(seeded), || Brightness::Light)
-                .expect("clearing an override is a change");
+        let (theme, pinned) = theme_after_override_poll(
+            Some(OverridePoll::Cleared),
+            || Some(seeded),
+            || Brightness::Light,
+        )
+        .expect("clearing an override is a change");
         assert_eq!(theme.brightness, Brightness::Light);
         assert!(!pinned);
+    }
+
+    #[test]
+    fn a_following_override_takes_the_platform_brightness_and_keeps_following_it() {
+        // `set_app_theme_following_platform`: the app's theme at the browser's
+        // current `prefers-color-scheme` answer, not its own brightness, and
+        // not pinned.
+        let mut app_theme = Theme::neutral();
+        app_theme.brightness = Brightness::Light;
+        let (mut theme, pinned) = theme_after_override_poll(
+            Some(OverridePoll::Following(app_theme)),
+            || panic!("a following override must not consult the seeded default"),
+            || Brightness::Dark,
+        )
+        .expect("a following set is a change");
+        assert_eq!(theme.brightness, Brightness::Dark);
+        assert!(!pinned);
+
+        // ...so a later `prefers-color-scheme` flip, handed that flag, keeps
+        // moving it both ways.
+        follow_platform_brightness(&mut theme, pinned, Brightness::Light);
+        assert_eq!(theme.brightness, Brightness::Light);
+        follow_platform_brightness(&mut theme, pinned, Brightness::Dark);
+        assert_eq!(theme.brightness, Brightness::Dark);
     }
 
     #[test]
