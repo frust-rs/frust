@@ -14,7 +14,10 @@
 //! A hold binding ([`ShortcutsView::on_hold`]) reports `true` once when its chord goes down and
 //! `false` once when the key is released or held keys are cancelled, or when the wrapper or the
 //! binding goes away (or changes kind or chord) while held; auto-repeat is answered but does
-//! not re-fire.
+//! not re-fire. Bindings are matched by position, so removing or reordering an earlier binding
+//! ends the hold of a later held binding too: it reports `false` once although it is still
+//! declared and its keys are down, and a key auto-repeat then reports `true` again. Keep hold
+//! bindings at stable positions and append conditional bindings after them.
 //!
 //! Bindings are declared before the child paints, so a nested wrapper's binding for the same
 //! chord in the same tier is the newer declaration and wins (`frust_core::shortcuts`).
@@ -151,6 +154,9 @@ impl<State: 'static, V> ShortcutsView<State, V> {
     /// - `false` also arrives when the wrapper unmounts while held, or when the binding is
     ///   removed, or becomes a press binding or a different chord or scope, while held. It runs
     ///   after the diff through [`BuildCtx::defer_final`], once.
+    /// - Bindings are matched by position: removing or reordering an earlier binding ends a later
+    ///   hold too (`false` once, then `true` again on the next auto-repeat). Keep hold bindings at
+    ///   stable positions; append conditional bindings after them.
     ///
     /// # Panics
     ///

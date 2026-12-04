@@ -101,7 +101,7 @@
 //!   an earlier `Down`. A detector removed from the tree delivers the same
 //!   callbacks a `Cancel` at that moment would have owed, once, from a final
 //!   callback that runs against application state right after the diff that
-//!   removed it (see [Removal](self#press-state)).
+//!   removed it (see the Removal bullet under Press state).
 //!   A release of a non-primary button ends a started drag the same way the
 //!   press ends, but immediately: the `cancel` fires from the `Up` arm, because
 //!   the root releases the pointer capture on that release and the primary's
@@ -122,8 +122,10 @@
 //! [`on_tap_cancel`](GestureDetectorView::on_tap_cancel) make a still press
 //! observable (a "hold to see" preview, a pressed highlight). The contract:
 //! while the detector stays mounted, every `on_tap_down` is followed by exactly
-//! one `on_tap_up` or `on_tap_cancel` before the next `on_tap_down`, including
-//! across removal of the detector.
+//! one `on_tap_up` or `on_tap_cancel` before the next `on_tap_down`. On
+//! removal the follow-up arrives when the detector is torn down under a build
+//! context the root or a `Component` drains (the normal case); a pod dropped
+//! without teardown or a hot-patch layout mismatch delivers nothing.
 //!
 //! - **Down.** A primary `Down` fires `on_tap_down` at once, with no delay and
 //!   even inside a scroll view, carrying the local position. A second `Down`
@@ -159,7 +161,10 @@
 //!   held double-tap `on_tap`), once, after the diff that removed it, in that
 //!   order of payment: held tap, drag cancel, tap cancel, long-press cancel.
 //!   Hold progress, `on_long_press_end`, `on_*_drag_end` and `on_tap_up` do not
-//!   fire. This also covers an `AnyView` type swap or `Either` arm swap.
+//!   fire. This also covers an `AnyView` type swap or `Either` arm swap. These
+//!   callbacks run after the diff that removed the detector, so a held `on_tap`,
+//!   like the cancel callbacks, can run after its control is gone and must not
+//!   assume it is still mounted.
 //!
 //! # Double tap
 //!
@@ -851,9 +856,12 @@ impl<State: 'static> GestureDetectorView<State> {
     }
 
     /// Call `f` the instant a primary press lands on the detector, with the
-    /// local position. No delay, even inside a scroll view. Exactly one of [`on_tap_up`](Self::on_tap_up) or
-    /// [`on_tap_cancel`](Self::on_tap_cancel) follows before the next
-    /// `on_tap_down`; see the [module docs](self#press-state).
+    /// local position. No delay, even inside a scroll view. Exactly one of
+    /// [`on_tap_up`](Self::on_tap_up) or [`on_tap_cancel`](Self::on_tap_cancel)
+    /// follows before the next `on_tap_down`; on removal it arrives only when the
+    /// detector is torn down under a build context the root or a `Component`
+    /// drains. A pod dropped without teardown or a hot-patch layout mismatch
+    /// delivers nothing. See the [module docs](self).
     pub fn on_tap_down<F: Fn(&mut State, TapDownDetails) + 'static>(mut self, f: F) -> Self {
         self.on_tap_down = Some(Rc::new(f));
         self
@@ -863,7 +871,7 @@ impl<State: 'static> GestureDetectorView<State> {
     /// [`on_long_press`](Self::on_long_press) when the press resolved as a
     /// long-press, and before [`on_tap`](Self::on_tap). A press held past the
     /// long-press threshold still ends here. See the [module
-    /// docs](self#press-state).
+    /// docs](self).
     pub fn on_tap_up<F: Fn(&mut State, TapUpDetails) + 'static>(mut self, f: F) -> Self {
         self.on_tap_up = Some(Rc::new(f));
         self
@@ -875,7 +883,7 @@ impl<State: 'static> GestureDetectorView<State> {
     /// system cancel (one frame late, from the next state-bearing pass).
     /// Stricter than [`on_tap`](Self::on_tap): leaving the bounds within the
     /// slop cancels the press but not a later tap. See the [module
-    /// docs](self#press-state).
+    /// docs](self).
     pub fn on_tap_cancel<F: Fn(&mut State) + 'static>(mut self, f: F) -> Self {
         self.on_tap_cancel = Some(Rc::new(f));
         self
@@ -1039,7 +1047,7 @@ pub struct GestureDetectorWidget {
     /// Where the active press began, for the tap-cancel slop check.
     press_origin: Point,
     /// A `Cancel` ended an active press, whose `on_tap_cancel` is owed to the
-    /// next state-bearing pass (see the [module docs](self#press-state)).
+    /// next state-bearing pass (see the [module docs](self)).
     owed_tap_cancel: bool,
     /// The contact whose `Down` armed the press in flight
     /// ([`EventCtx::pointer_id`]); `None` with no press in flight. Any other

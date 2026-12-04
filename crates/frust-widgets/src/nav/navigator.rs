@@ -64,7 +64,11 @@
 //! holds to [`BuildCtx::defer_final`](frust_core::BuildCtx::defer_final): queued pop
 //! results first, with their payloads, then an empty result for each remaining
 //! page, top to bottom. They run against the enclosing state after that diff. A
-//! queued push that never became a page has no callback to deliver.
+//! navigator torn down by a structural change (its host page or shell removed,
+//! including a router `go` that leaves a shell, such as a redirect) delivers an empty
+//! result to every page still open, so an `on_result` handler must treat an empty
+//! result as a dismissal. A queued push that never became a page has no callback to
+//! deliver.
 //!
 //! # Declarative stack op
 //!
