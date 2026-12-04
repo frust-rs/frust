@@ -157,7 +157,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         };
         let bc = BoxConstraints::loose(window_size);
         let theme = self.theme.as_deref();
-        let insets = self.insets;
+        let (insets, insets_generation) = (self.insets, self.insets_generation);
         let layout_epoch = self.layout_epoch;
         let Some(pod) = self.tree.pod_mut(root_id) else {
             return Size::ZERO;
@@ -166,7 +166,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         // One context reaches the whole tree, so the global inputs (insets,
         // window size, layout epoch, force switch) are set once here. The root
         // sits in no `ChildPod`, so it is always laid out.
-        ctx.set_window_insets(insets);
+        ctx.set_window_insets(insets, insets_generation);
         ctx.set_window_size(window_size);
         ctx.set_layout_epoch(layout_epoch);
         ctx.set_layout_force(force);

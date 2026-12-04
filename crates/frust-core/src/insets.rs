@@ -356,6 +356,75 @@ impl WindowInsets {
             vertical_bar_edge: self.vertical_bar_edge,
         }
     }
+
+    /// These insets as their scoped part (what [`consuming`](Self::consuming) may
+    /// narrow) and their never-consumed part. The destructuring is exhaustive, so a
+    /// new field must be sorted into one of the two before this compiles.
+    pub(crate) fn split(&self) -> (ScopedInsets, UnscopedInsets) {
+        let WindowInsets {
+            view_padding,
+            view_insets,
+            corner_insets,
+            display_features,
+            vertical_bar_edge,
+        } = *self;
+        (
+            ScopedInsets {
+                view_padding,
+                view_insets,
+                corner_insets,
+            },
+            UnscopedInsets {
+                display_features,
+                vertical_bar_edge,
+            },
+        )
+    }
+
+    /// The scoped part alone (see [`WindowInsets::split`]).
+    pub(crate) fn scoped(&self) -> ScopedInsets {
+        ScopedInsets {
+            view_padding: self.view_padding,
+            view_insets: self.view_insets,
+            corner_insets: self.corner_insets,
+        }
+    }
+
+    /// Whether `other` carries the same never-consumed part as these insets.
+    pub(crate) fn same_unscoped(&self, other: &WindowInsets) -> bool {
+        self.vertical_bar_edge == other.vertical_bar_edge
+            && self.display_features == other.display_features
+    }
+
+    /// Reassemble insets from the two parts [`WindowInsets::split`] returns.
+    pub(crate) fn from_parts(scoped: ScopedInsets, unscoped: UnscopedInsets) -> Self {
+        WindowInsets {
+            view_padding: scoped.view_padding,
+            view_insets: scoped.view_insets,
+            corner_insets: scoped.corner_insets,
+            display_features: unscoped.display_features,
+            vertical_bar_edge: unscoped.vertical_bar_edge,
+        }
+    }
+}
+
+/// The part of [`WindowInsets`] a scope may narrow: the three fields
+/// [`WindowInsets::consuming`] reads or rewrites (corners ride along unchanged
+/// but have always been part of the per-pod skip key).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ScopedInsets {
+    pub(crate) view_padding: EdgeInsets,
+    pub(crate) view_insets: EdgeInsets,
+    pub(crate) corner_insets: CornerInsets,
+}
+
+/// The never-consumed part of [`WindowInsets`]: identical in every scope unless a
+/// widget hands [`with_window_insets`](crate::widget::LayoutCtx::with_window_insets)
+/// a value that changes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct UnscopedInsets {
+    pub(crate) display_features: DisplayFeatures,
+    pub(crate) vertical_bar_edge: VerticalBarEdge,
 }
 
 #[cfg(test)]
@@ -609,5 +678,21 @@ mod tests {
         let c = w.consuming(true, true, true, true);
         assert_eq!(c.display_features, w.display_features);
         assert_eq!(c.vertical_bar_edge, VerticalBarEdge::Right);
+    }
+
+    #[test]
+    fn split_round_trips_and_same_unscoped_ignores_the_scoped_part() {
+        let w = WindowInsets::new(EdgeInsets::new(5.0, 24.0, 6.0, 34.0), EdgeInsets::ZERO)
+            .with_corner_insets(sample_corners())
+            .with_display_features(DisplayFeatures::from_slice(&[fold(true)]))
+            .with_vertical_bar_edge(VerticalBarEdge::Left);
+        let (scoped, unscoped) = w.split();
+        assert_eq!(scoped, w.scoped());
+        assert_eq!(WindowInsets::from_parts(scoped, unscoped), w);
+        assert_eq!(WindowInsets::default().split(), Default::default());
+
+        assert!(w.same_unscoped(&w.consuming(true, true, true, true)));
+        assert!(!w.same_unscoped(&w.with_vertical_bar_edge(VerticalBarEdge::Right)));
+        assert!(!w.same_unscoped(&w.with_display_features(DisplayFeatures::EMPTY)));
     }
 }
