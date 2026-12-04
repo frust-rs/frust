@@ -781,6 +781,54 @@ macro_rules! ios_app {
             }
         }
 
+        /// `frust_set_display_features`: deliver the display's reserved
+        /// regions (fold, cutouts). `values` points to `count * 10` floats,
+        /// per feature `x, y, width, height, margin_left, margin_top,
+        /// margin_right, margin_bottom, kind (0 fold, 1 cutout), active`, in
+        /// **logical points**. `count == 0` clears the collection (`values` may
+        /// be null); null `values` with `count > 0` is ignored.
+        ///
+        /// # Safety
+        ///
+        /// `handle` must be null (treated as no live handle and ignored) or a pointer
+        /// returned by `frust_init` that has not been passed to `frust_destroy`.
+        /// `values` must be null (only with `count == 0`) or valid for reads of
+        /// `count * 10` properly aligned, initialised `f32`s for the duration of
+        /// the call, and must not be written during it; at most 64 entries are
+        /// examined (entries past the 64th are ignored). The call must be made on the
+        /// main thread, with no other export active for the same `handle`, on the
+        /// stack or concurrently (it is reborrowed as a `&mut IosAppHandle`).
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn frust_set_display_features(
+            handle: *mut ::core::ffi::c_void,
+            count: u32,
+            values: *const f32,
+        ) {
+            // SAFETY: forwarded unchanged under this fn's documented contract.
+            unsafe { $crate::ffi_glue::set_display_features(handle, count, values) }
+        }
+
+        /// `frust_set_vertical_bar_edge`: deliver the side on which the
+        /// platform places its vertical bars (`0` none, `1` left, `2` right;
+        /// anything else is none).
+        ///
+        /// # Safety
+        ///
+        /// `handle` must be null (treated as no live handle and ignored) or a pointer
+        /// returned by `frust_init` that has not been passed to `frust_destroy`. The call must be
+        /// made on the main thread, with no other export active for the same `handle`,
+        /// on the stack or concurrently (it is reborrowed as a `&mut IosAppHandle`).
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn frust_set_vertical_bar_edge(
+            handle: *mut ::core::ffi::c_void,
+            edge: u8,
+        ) {
+            // SAFETY: forwarded unchanged under this fn's documented contract.
+            unsafe { $crate::ffi_glue::set_vertical_bar_edge(handle, edge) }
+        }
+
         /// `frust_on_deep_link`: deliver a platform deep link (cold-start
         /// or running) into the process-wide deep-link source.
         /// `url` is the URL's `absoluteString` as a UTF-8 C string.

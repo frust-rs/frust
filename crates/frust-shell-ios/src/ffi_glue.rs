@@ -2532,6 +2532,74 @@ pub unsafe fn set_corner_insets(
     });
 }
 
+/// Most display features a single `frust_set_display_features` call may carry;
+/// a larger `count` is clamped before the slice length is computed, so a wild
+/// value can never build a huge slice. (The decoder keeps only
+/// `DisplayFeatures::MAX` of them anyway.)
+const MAX_DISPLAY_FEATURES_PER_CALL: u32 = 64;
+
+/// `frust_set_display_features`: deliver the display's reserved regions (fold,
+/// cutouts). `values` points to `count` packs of ten `f32`s — `x, y, width,
+/// height, margin_left, margin_top, margin_right, margin_bottom, kind, active`
+/// — in **logical points** (no scale division, like [`set_insets`]);
+/// [`display_features_from_pack`](frust_shell_common::display_features_from_pack)
+/// decodes and sanitizes it. `count == 0` clears the collection (`values` may
+/// then be null); a null `values` with `count > 0` is ignored with an error
+/// log. A missing handle is a no-op.
+///
+/// # Safety
+///
+/// `handle` must be null (treated as no live handle and ignored) or a pointer
+/// returned by [`init`] that has not been passed to [`destroy`]. `values` must
+/// be null (only with `count == 0`) or valid for reads of `count * 10`
+/// properly aligned, initialised `f32`s for the duration of the call, and must
+/// not be written during it; at most 64 entries are examined (entries past the
+/// 64th are ignored). The call must be made on the
+/// main thread, with no other export active for the same `handle`, on the
+/// stack or concurrently (it is reborrowed as a `&mut IosAppHandle`).
+pub unsafe fn set_display_features(handle: *mut c_void, count: u32, values: *const f32) {
+    guard("frust_set_display_features", (), || {
+        if count > 0 && values.is_null() {
+            log::error!("frust_set_display_features: null values with count {count}; ignored");
+            return;
+        }
+        let (features, dropped) = if count == 0 {
+            (frust_core::insets::DisplayFeatures::EMPTY, 0)
+        } else {
+            let n = count.min(MAX_DISPLAY_FEATURES_PER_CALL) as usize
+                * frust_shell_common::DISPLAY_FEATURE_STRIDE;
+            // SAFETY: `values` is non-null and, per the fn contract, points to
+            // at least `n` readable floats.
+            let pack = unsafe { core::slice::from_raw_parts(values, n) };
+            frust_shell_common::display_features_from_pack(pack)
+        };
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        if let Some(app) = unsafe { handle_mut(handle) } {
+            app.set_display_features(features, dropped);
+        }
+    });
+}
+
+/// `frust_set_vertical_bar_edge`: deliver the side on which the platform places
+/// its vertical bars — `0` none, `1` left, `2` right; any other value is none
+/// ([`vertical_bar_edge_from_raw`](frust_shell_common::vertical_bar_edge_from_raw)).
+/// A missing handle is a no-op.
+///
+/// # Safety
+///
+/// `handle` must be null (treated as no live handle and ignored) or a pointer
+/// returned by [`init`] that has not been passed to [`destroy`]. The call must be
+/// made on the main thread, with no other export active for the same `handle`,
+/// on the stack or concurrently (it is reborrowed as a `&mut IosAppHandle`).
+pub unsafe fn set_vertical_bar_edge(handle: *mut c_void, edge: u8) {
+    guard("frust_set_vertical_bar_edge", (), || {
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        if let Some(app) = unsafe { handle_mut(handle) } {
+            app.set_vertical_bar_edge(frust_shell_common::vertical_bar_edge_from_raw(edge));
+        }
+    });
+}
+
 /// `frust_on_deep_link`: deliver a platform deep link (cold-start, from
 /// `SceneDelegate.scene(_:willConnectTo:options:)`'s
 /// `connectionOptions.urlContexts`, or running, from

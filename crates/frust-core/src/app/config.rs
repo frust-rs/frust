@@ -217,6 +217,10 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         if self.insets == insets {
             return;
         }
+        // Pod skip keys name the never-consumed part by this generation (`widget::InsetsKey`).
+        if !self.insets.same_unscoped(&insets) {
+            self.insets_generation = crate::widget::next_insets_generation(self.insets_generation);
+        }
         self.insets = insets;
         self.pending |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         self.bump_layout_epoch();

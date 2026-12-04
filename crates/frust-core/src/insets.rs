@@ -8,7 +8,7 @@
 //! A widget that pads by the safe area installs [`WindowInsets::consuming`] for its
 //! subtree (Flutter's `MediaQuery.removePadding`), so nested self-insetting widgets
 //! do not inset twice; an overlay entry carries its owner's consumed value along.
-//! [`CornerInsets`] are never consumed.
+//! [`CornerInsets`], [`DisplayFeatures`] and [`VerticalBarEdge`] are never consumed.
 
 /// The footprint of a system window control at one corner, in logical px; see
 /// [`CornerInsets`].
@@ -126,6 +126,152 @@ impl EdgeInsets {
     }
 }
 
+/// What a [`DisplayFeature`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayFeatureKind {
+    /// A region that divides the window: a folding display's hinge area.
+    Fold,
+    /// A region that a hardware element or a system status area covers.
+    Cutout,
+}
+
+/// A region of the display that content should account for (Flutter's
+/// `DisplayFeature`): a fold or a cutout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DisplayFeature {
+    /// The feature's rectangle in logical px, in window coordinates; it may
+    /// extend past the window. Non-finite values are rejected by the shell
+    /// before they reach this type, and a hand-built feature should not carry
+    /// them (equality is by value).
+    pub bounds: kurbo::Rect,
+    /// Extra space the platform asks interactive content to keep clear around
+    /// `bounds`.
+    pub margins: EdgeInsets,
+    pub kind: DisplayFeatureKind,
+    /// Whether the feature currently affects layout: a fold is active only
+    /// while the device is partially open.
+    pub active: bool,
+}
+
+impl DisplayFeature {
+    /// A feature with zero margins that is active.
+    pub const fn new(bounds: kurbo::Rect, kind: DisplayFeatureKind) -> Self {
+        Self {
+            bounds,
+            margins: EdgeInsets::ZERO,
+            kind,
+            active: true,
+        }
+    }
+
+    /// This feature with `margins` as the space to keep clear around its bounds.
+    #[must_use]
+    pub fn with_margins(mut self, margins: EdgeInsets) -> Self {
+        self.margins = margins;
+        self
+    }
+
+    /// This feature with its `active` flag set to `active`.
+    #[must_use]
+    pub fn with_active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+}
+
+/// Up to [`DisplayFeatures::MAX`] display features, stored inline (no heap
+/// allocation) so [`WindowInsets`] stays `Copy`. Unused slots always hold one
+/// canonical value, so equal contents compare equal.
+#[derive(Clone, Copy, PartialEq)]
+pub struct DisplayFeatures {
+    items: [DisplayFeature; DisplayFeatures::MAX],
+    len: usize,
+}
+
+impl DisplayFeatures {
+    /// The most features kept; a platform reporting more is truncated.
+    pub const MAX: usize = 4;
+
+    const EMPTY_SLOT: DisplayFeature = DisplayFeature {
+        bounds: kurbo::Rect::ZERO,
+        margins: EdgeInsets::ZERO,
+        kind: DisplayFeatureKind::Cutout,
+        active: false,
+    };
+
+    /// No display features (the default).
+    pub const EMPTY: DisplayFeatures = DisplayFeatures {
+        items: [Self::EMPTY_SLOT; Self::MAX],
+        len: 0,
+    };
+
+    /// The first [`MAX`](Self::MAX) of `features`; the rest are dropped.
+    pub fn from_slice(features: &[DisplayFeature]) -> Self {
+        let mut out = Self::EMPTY;
+        let n = features.len().min(Self::MAX);
+        out.items[..n].copy_from_slice(&features[..n]);
+        out.len = n;
+        out
+    }
+
+    /// How many features are held.
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether no features are held.
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The held features, in the order the platform reported them.
+    pub fn as_slice(&self) -> &[DisplayFeature] {
+        &self.items[..self.len]
+    }
+
+    /// An iterator over the held features.
+    pub fn iter(&self) -> std::slice::Iter<'_, DisplayFeature> {
+        self.as_slice().iter()
+    }
+
+    /// The first feature that is a [`Fold`](DisplayFeatureKind::Fold) and
+    /// active.
+    ///
+    /// Values are passed through from the platform unchanged, including
+    /// transitional values during a posture change, and `bounds` may lie partly
+    /// or wholly outside the window: an app laying out around a fold should
+    /// intersect the bounds with its own area.
+    pub fn active_fold(&self) -> Option<DisplayFeature> {
+        self.iter()
+            .find(|f| f.kind == DisplayFeatureKind::Fold && f.active)
+            .copied()
+    }
+}
+
+impl std::fmt::Debug for DisplayFeatures {
+    /// Prints the used entries only, never the unused placeholder slots.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.as_slice()).finish()
+    }
+}
+
+impl Default for DisplayFeatures {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+/// The physical side on which the platform places its own vertical toolbars,
+/// tab bars or status bar; [`None`](Self::None) when it uses horizontal bars
+/// or has no such concept. A hint only: frust consumes nothing because of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VerticalBarEdge {
+    #[default]
+    None,
+    Left,
+    Right,
+}
+
 /// The window's inset state, mirroring Flutter's `ViewportMetrics`; `Default` is
 /// no occlusion.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -135,21 +281,46 @@ pub struct WindowInsets {
     /// Fully obscured edges: in practice the on-screen keyboard.
     pub view_insets: EdgeInsets,
     pub corner_insets: CornerInsets,
+    /// Folds and cutouts, in window coordinates; never consumed. Values are
+    /// passed through from the platform unchanged, including transitional values
+    /// during a posture change, and a feature's `bounds` may lie partly or wholly
+    /// outside the window: an app laying out around a fold should intersect the
+    /// bounds with its own area.
+    pub display_features: DisplayFeatures,
+    /// Where the platform places its vertical bars; never consumed.
+    pub vertical_bar_edge: VerticalBarEdge,
 }
 
 impl WindowInsets {
-    /// From the two per-edge sets, with [`CornerInsets::ZERO`].
+    /// From the two per-edge sets, with [`CornerInsets::ZERO`], no display
+    /// features and [`VerticalBarEdge::None`].
     pub fn new(view_padding: EdgeInsets, view_insets: EdgeInsets) -> Self {
         Self {
             view_padding,
             view_insets,
             corner_insets: CornerInsets::ZERO,
+            display_features: DisplayFeatures::EMPTY,
+            vertical_bar_edge: VerticalBarEdge::None,
         }
     }
 
     #[must_use]
     pub fn with_corner_insets(mut self, corner_insets: CornerInsets) -> Self {
         self.corner_insets = corner_insets;
+        self
+    }
+
+    /// These insets with `display_features` as the folds and cutouts.
+    #[must_use]
+    pub fn with_display_features(mut self, display_features: DisplayFeatures) -> Self {
+        self.display_features = display_features;
+        self
+    }
+
+    /// These insets with `vertical_bar_edge` as the platform's vertical-bar side.
+    #[must_use]
+    pub fn with_vertical_bar_edge(mut self, vertical_bar_edge: VerticalBarEdge) -> Self {
+        self.vertical_bar_edge = vertical_bar_edge;
         self
     }
 
@@ -181,8 +352,79 @@ impl WindowInsets {
             },
             view_insets: self.view_insets,
             corner_insets: self.corner_insets,
+            display_features: self.display_features,
+            vertical_bar_edge: self.vertical_bar_edge,
         }
     }
+
+    /// These insets as their scoped part (what [`consuming`](Self::consuming) may
+    /// narrow) and their never-consumed part. The destructuring is exhaustive, so a
+    /// new field must be sorted into one of the two before this compiles.
+    pub(crate) fn split(&self) -> (ScopedInsets, UnscopedInsets) {
+        let WindowInsets {
+            view_padding,
+            view_insets,
+            corner_insets,
+            display_features,
+            vertical_bar_edge,
+        } = *self;
+        (
+            ScopedInsets {
+                view_padding,
+                view_insets,
+                corner_insets,
+            },
+            UnscopedInsets {
+                display_features,
+                vertical_bar_edge,
+            },
+        )
+    }
+
+    /// The scoped part alone (see [`WindowInsets::split`]).
+    pub(crate) fn scoped(&self) -> ScopedInsets {
+        ScopedInsets {
+            view_padding: self.view_padding,
+            view_insets: self.view_insets,
+            corner_insets: self.corner_insets,
+        }
+    }
+
+    /// Whether `other` carries the same never-consumed part as these insets.
+    pub(crate) fn same_unscoped(&self, other: &WindowInsets) -> bool {
+        self.vertical_bar_edge == other.vertical_bar_edge
+            && self.display_features == other.display_features
+    }
+
+    /// Reassemble insets from the two parts [`WindowInsets::split`] returns.
+    pub(crate) fn from_parts(scoped: ScopedInsets, unscoped: UnscopedInsets) -> Self {
+        WindowInsets {
+            view_padding: scoped.view_padding,
+            view_insets: scoped.view_insets,
+            corner_insets: scoped.corner_insets,
+            display_features: unscoped.display_features,
+            vertical_bar_edge: unscoped.vertical_bar_edge,
+        }
+    }
+}
+
+/// The part of [`WindowInsets`] a scope may narrow: the three fields
+/// [`WindowInsets::consuming`] reads or rewrites (corners ride along unchanged
+/// but have always been part of the per-pod skip key).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ScopedInsets {
+    pub(crate) view_padding: EdgeInsets,
+    pub(crate) view_insets: EdgeInsets,
+    pub(crate) corner_insets: CornerInsets,
+}
+
+/// The never-consumed part of [`WindowInsets`]: identical in every scope unless a
+/// widget hands [`with_window_insets`](crate::widget::LayoutCtx::with_window_insets)
+/// a value that changes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct UnscopedInsets {
+    pub(crate) display_features: DisplayFeatures,
+    pub(crate) vertical_bar_edge: VerticalBarEdge,
 }
 
 #[cfg(test)]
@@ -334,5 +576,123 @@ mod tests {
             assert_eq!(once.consuming(l, t, r, b), once, "edges {edges:?}");
         }
         assert_eq!(insets.consuming(false, false, false, false), insets);
+    }
+
+    fn fold(active: bool) -> DisplayFeature {
+        DisplayFeature::new(
+            kurbo::Rect::new(400.0, 0.0, 412.0, 800.0),
+            DisplayFeatureKind::Fold,
+        )
+        .with_active(active)
+    }
+
+    fn cutout() -> DisplayFeature {
+        DisplayFeature::new(
+            kurbo::Rect::new(0.0, 0.0, 100.0, 30.0),
+            DisplayFeatureKind::Cutout,
+        )
+        .with_margins(EdgeInsets::new(1.0, 2.0, 3.0, 4.0))
+    }
+
+    #[test]
+    fn display_features_default_is_empty_and_bar_edge_none() {
+        let w = WindowInsets::default();
+        assert!(w.display_features.is_empty());
+        assert_eq!(w.display_features, DisplayFeatures::EMPTY);
+        assert_eq!(w.vertical_bar_edge, VerticalBarEdge::None);
+        let n = WindowInsets::new(EdgeInsets::ZERO, EdgeInsets::ZERO);
+        assert_eq!(n, w);
+    }
+
+    #[test]
+    fn from_slice_truncates_at_max_and_compares_equal() {
+        let many = [fold(true); 6];
+        let a = DisplayFeatures::from_slice(&many);
+        assert_eq!(a.len(), DisplayFeatures::MAX);
+        assert_eq!(a, DisplayFeatures::from_slice(&many));
+        assert_eq!(
+            a,
+            DisplayFeatures::from_slice(&many[..DisplayFeatures::MAX])
+        );
+        let one = DisplayFeatures::from_slice(&[cutout()]);
+        assert_eq!(one, DisplayFeatures::from_slice(&[cutout()]));
+        assert_ne!(one, DisplayFeatures::EMPTY);
+    }
+
+    #[test]
+    fn as_slice_round_trips() {
+        let list = [cutout(), fold(false), fold(true)];
+        let f = DisplayFeatures::from_slice(&list);
+        assert_eq!(f.as_slice(), &list);
+        assert_eq!(f.iter().count(), 3);
+        assert_eq!(DisplayFeatures::EMPTY.as_slice(), &[]);
+    }
+
+    #[test]
+    fn active_fold_ignores_inactive_folds_and_cutouts() {
+        assert_eq!(DisplayFeatures::EMPTY.active_fold(), None);
+        let none = DisplayFeatures::from_slice(&[cutout(), fold(false)]);
+        assert_eq!(none.active_fold(), None);
+        let some = DisplayFeatures::from_slice(&[cutout(), fold(false), fold(true)]);
+        assert_eq!(some.active_fold(), Some(fold(true)));
+    }
+
+    #[test]
+    fn display_features_debug_prints_used_entries_only() {
+        assert_eq!(format!("{:?}", DisplayFeatures::EMPTY), "[]");
+        let one = DisplayFeatures::from_slice(&[fold(true)]);
+        assert_eq!(format!("{one:?}"), format!("[{:?}]", fold(true)));
+        assert_eq!(format!("{one:?}").matches("DisplayFeature").count(), 1);
+    }
+
+    #[test]
+    fn display_feature_builders_set_fields() {
+        let f = DisplayFeature::new(kurbo::Rect::ZERO, DisplayFeatureKind::Fold);
+        assert!(f.active);
+        assert_eq!(f.margins, EdgeInsets::ZERO);
+        assert!(!f.with_active(false).active);
+    }
+
+    #[test]
+    fn display_builders_keep_padding_insets_and_corners() {
+        let base = WindowInsets::new(
+            EdgeInsets::new(0.0, 24.0, 0.0, 34.0),
+            EdgeInsets::new(0.0, 0.0, 0.0, 10.0),
+        )
+        .with_corner_insets(sample_corners());
+        let with = base
+            .with_display_features(DisplayFeatures::from_slice(&[fold(true)]))
+            .with_vertical_bar_edge(VerticalBarEdge::Left);
+        assert_eq!(with.view_padding, base.view_padding);
+        assert_eq!(with.view_insets, base.view_insets);
+        assert_eq!(with.corner_insets, base.corner_insets);
+        assert_eq!(with.vertical_bar_edge, VerticalBarEdge::Left);
+        assert_eq!(with.display_features.len(), 1);
+    }
+
+    #[test]
+    fn consuming_leaves_display_features_and_bar_edge_untouched() {
+        let w = WindowInsets::new(EdgeInsets::new(5.0, 24.0, 6.0, 34.0), EdgeInsets::ZERO)
+            .with_display_features(DisplayFeatures::from_slice(&[fold(true), cutout()]))
+            .with_vertical_bar_edge(VerticalBarEdge::Right);
+        let c = w.consuming(true, true, true, true);
+        assert_eq!(c.display_features, w.display_features);
+        assert_eq!(c.vertical_bar_edge, VerticalBarEdge::Right);
+    }
+
+    #[test]
+    fn split_round_trips_and_same_unscoped_ignores_the_scoped_part() {
+        let w = WindowInsets::new(EdgeInsets::new(5.0, 24.0, 6.0, 34.0), EdgeInsets::ZERO)
+            .with_corner_insets(sample_corners())
+            .with_display_features(DisplayFeatures::from_slice(&[fold(true)]))
+            .with_vertical_bar_edge(VerticalBarEdge::Left);
+        let (scoped, unscoped) = w.split();
+        assert_eq!(scoped, w.scoped());
+        assert_eq!(WindowInsets::from_parts(scoped, unscoped), w);
+        assert_eq!(WindowInsets::default().split(), Default::default());
+
+        assert!(w.same_unscoped(&w.consuming(true, true, true, true)));
+        assert!(!w.same_unscoped(&w.with_vertical_bar_edge(VerticalBarEdge::Right)));
+        assert!(!w.same_unscoped(&w.with_display_features(DisplayFeatures::EMPTY)));
     }
 }

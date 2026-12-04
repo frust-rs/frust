@@ -56,10 +56,38 @@
 //! in `frust_material` and `frust_glyph`) reads `corner_insets` the same way
 //! as `safe_area`. This line (the g4-01 gate readout) displays the current
 //! corner footprints for human verification.
+//!
+//! # Display features and the vertical-bar edge (foldables, iPhone Duo)
+//!
+//! `WindowMetrics.insets.display_features` lists the folds and cutouts the
+//! platform reports, in window coordinates; `vertical_bar_edge` says which side
+//! the platform puts its vertical bars on. Three readout lines show them: the
+//! bar edge, the feature count, and one line per feature (`fold` or `cutout`,
+//! its `x,y WxH` bounds, `active` or `inactive`). While a fold is active a
+//! translucent band is drawn over its bounds so a screenshot shows where the
+//! hinge is. The band is painted by [`FoldBandWidget`], a transparent wrapper
+//! around the page that reports exactly the page's size, so the band takes no
+//! part in layout (a stack or a window-sized canvas would grow the page and its
+//! scroll extent to the window). It paints the page, then the fold's window-space
+//! bounds clipped to its own box; it hit-tests nothing and publishes no
+//! accessibility node. It is always in the tree and takes the fold's bounds as an
+//! `Option` (`None` paints no band), so the page keeps its element when a fold
+//! turns active or inactive; it repaints whenever the bounds change. The overlay portal is not used:
+//! the facade only anchors a floated surface to its owner's own bounds, never to
+//! a window rect. Any device on iOS 27.1 or later may report cutouts (an ordinary
+//! iPhone reports its status-area cutout); only a folding iPhone reports a fold;
+//! other platforms report no features and a bar edge of `none`.
 
+use frust::authoring::{
+    BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent, LayoutCtx,
+    PaintCtx, PaintScene, SemanticsCtx, Widget, build_child, rebuild_child, route_event_single,
+    teardown_child,
+};
+use frust::kurbo::{Point, Rect, Size};
 use frust::{
-    Axis, Color, CrossAxisAlignment, EdgeInsets, FlexView, Orientation, Padding, SizedBox, Theme,
-    View, WindowMetrics, column, inflexible, row, text, use_context, wrap,
+    Axis, Color, CrossAxisAlignment, DisplayFeature, DisplayFeatureKind, EdgeInsets, FlexView,
+    Orientation, Padding, SizedBox, Theme, VerticalBarEdge, View, WindowInsets, WindowMetrics,
+    column, inflexible, row, text, use_context, wrap,
 };
 
 use crate::PlaygroundState;
@@ -156,6 +184,160 @@ fn orientation_label(orientation: Orientation) -> &'static str {
     }
 }
 
+/// The side the platform puts its vertical bars on, as a plain word.
+fn bar_edge_label(edge: VerticalBarEdge) -> &'static str {
+    match edge {
+        VerticalBarEdge::None => "none",
+        VerticalBarEdge::Left => "left",
+        VerticalBarEdge::Right => "right",
+    }
+}
+
+/// One display feature as `fold 455.5,0.0 40.0x669.0 active`: its kind, its
+/// window-space `x,y` and `WxH` (one decimal place), then active or inactive.
+fn display_feature_line(feature: &DisplayFeature) -> String {
+    let kind = match feature.kind {
+        DisplayFeatureKind::Fold => "fold",
+        DisplayFeatureKind::Cutout => "cutout",
+    };
+    let bounds = feature.bounds;
+    let state = if feature.active { "active" } else { "inactive" };
+    format!(
+        "{kind} {:.1},{:.1} {:.1}x{:.1} {state}",
+        bounds.x0,
+        bounds.y0,
+        bounds.width(),
+        bounds.height(),
+    )
+}
+
+/// The display-feature readout: the bar edge, the feature count, then one line
+/// per feature (none of those when the platform reports no features).
+fn display_feature_lines(insets: &WindowInsets) -> Vec<String> {
+    let mut lines = vec![
+        format!(
+            "vertical bar edge: {}",
+            bar_edge_label(insets.vertical_bar_edge)
+        ),
+        format!("display features: {}", insets.display_features.len()),
+    ];
+    lines.extend(insets.display_features.iter().map(display_feature_line));
+    lines
+}
+
+/// The fold band's colour: a fixed translucent orange. It is a diagnostic
+/// marker meant to read the same in light and dark themes, so it is deliberately
+/// not a theme role.
+const BAND_COLOR: Color = Color::new([1.0, 0.6, 0.0, 0.25]);
+
+/// The part of the fold's window-space `bounds` that lies inside `area` (the
+/// wrapper's own window-space box), or `None` when they do not overlap.
+fn fold_band_rect(bounds: Rect, area: Rect) -> Option<Rect> {
+    let rect = bounds.intersect(area);
+    (rect.width() > 0.0 && rect.height() > 0.0).then_some(rect)
+}
+
+/// A rect's four edges as bit patterns, for an exact change check.
+fn rect_bits(rect: Rect) -> [u64; 4] {
+    [
+        rect.x0.to_bits(),
+        rect.y0.to_bits(),
+        rect.x1.to_bits(),
+        rect.y1.to_bits(),
+    ]
+}
+
+/// The page, plus a translucent band painted over the active fold. See the
+/// module docs: the wrapper's size is the child's size, so the band never takes
+/// part in layout.
+struct FoldBandView<V> {
+    child: V,
+    /// The active fold's window-space bounds, or `None` for no band.
+    bounds: Option<Rect>,
+}
+
+/// The retained half of [`FoldBandView`].
+struct FoldBandWidget {
+    child: ChildPod,
+    bounds: Option<Rect>,
+}
+
+impl<State: 'static, V: View<State>> View<State> for FoldBandView<V> {
+    type Element = FoldBandWidget;
+
+    fn build(&self, ctx: &mut BuildCtx<'_>) -> FoldBandWidget {
+        FoldBandWidget {
+            child: build_child(&self.child, ctx),
+            bounds: self.bounds,
+        }
+    }
+
+    fn rebuild(
+        &self,
+        prev: &Self,
+        element: &mut FoldBandWidget,
+        ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        let mut flags = ChangeFlags::NONE;
+        // Compared by bit pattern so a moved fold always repaints, even when
+        // the window (and so the page) keeps its size.
+        if self.bounds.map(rect_bits) != prev.bounds.map(rect_bits) {
+            element.bounds = self.bounds;
+            flags |= ChangeFlags::PAINT;
+        }
+        flags | rebuild_child(&prev.child, &self.child, &mut element.child, ctx)
+    }
+
+    fn teardown(&self, element: &mut FoldBandWidget, ctx: &mut BuildCtx<'_>) {
+        teardown_child(&self.child, &mut element.child, ctx);
+    }
+}
+
+impl Widget for FoldBandWidget {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        // Transparent: exactly the child's size, so the band changes no layout.
+        let size = self.child.layout_child(ctx, bc);
+        self.child.set_origin(Point::ZERO);
+        size
+    }
+
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        self.child.paint_child(ctx, scene);
+        let area = Rect::from_origin_size(ctx.origin(), ctx.size());
+        if let Some(rect) = self.bounds.and_then(|bounds| fold_band_rect(bounds, area)) {
+            scene.fill_rect(
+                Point::new(rect.x0, rect.y0),
+                Size::new(rect.width(), rect.height()),
+                BAND_COLOR,
+            );
+        }
+    }
+
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        route_event_single(&mut self.child, ctx, event)
+    }
+
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        // Forward the page only; the band publishes nothing.
+        self.child.semantics_child(ctx);
+    }
+
+    fn baseline(&self) -> Option<f64> {
+        self.child.baseline_in_parent()
+    }
+
+    // The band is never a hit target; only the page beneath receives input.
+    fn hit_test_self(&self) -> bool {
+        false
+    }
+
+    // The page is this widget's one pod; the tree walk (inspector, tooling)
+    // reaches it only through here.
+    fn visit_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
+        visitor(&self.child);
+    }
+}
+
 /// A live "Width / number / px" readout whose three runs share one text
 /// baseline: the small labels sit on the same line as the large mono number
 /// instead of being centred against it, so the row demonstrates
@@ -237,7 +419,7 @@ fn wide_layout(muted: Color) -> impl View<PlaygroundState> {
 const CHIP_COUNT: usize = 20;
 
 /// See the page-fn contract in [`crate::pages`].
-pub fn page(_state: &PlaygroundState) -> impl View<PlaygroundState> {
+pub fn page(_state: &PlaygroundState) -> impl View<PlaygroundState> + use<> {
     // Live theme read for the muted caption color, the same pattern every
     // other section page uses.
     let theme = use_context::<Theme>().unwrap_or_else(frust_material::baseline);
@@ -261,7 +443,21 @@ pub fn page(_state: &PlaygroundState) -> impl View<PlaygroundState> {
         ));
     }
 
-    column()
+    // Display features: a readout block for the bar edge and every feature, and
+    // a band over the active fold (the only one that paints anything). Both use
+    // the window size and insets read above, so a fold appears on the same
+    // rebuild that reports it.
+    let mut feature_readout = column::<PlaygroundState>().cross_axis(CrossAxisAlignment::Start);
+    if let Some(m) = metrics {
+        for line in display_feature_lines(&m.insets) {
+            feature_readout = feature_readout.child(text(line).size(10.5).color(muted));
+        }
+    }
+    let fold_bounds = metrics
+        .and_then(|m| m.insets.display_features.active_fold())
+        .map(|fold| fold.bounds);
+
+    let page = column()
         .child(Padding(
             EdgeInsets::symmetric(16.0, 12.0),
             column()
@@ -278,6 +474,7 @@ pub fn page(_state: &PlaygroundState) -> impl View<PlaygroundState> {
                 .child(SizedBox(None, Some(6.0)))
                 .child(text(status_line(metrics)).size(10.5).color(muted))
                 .child(text(corner_line(metrics)).size(10.5).color(muted))
+                .child(feature_readout)
                 .child(frust::either(
                     metrics.is_some(),
                     || baseline_readout(metrics.map_or(0.0, |m| m.size.width), muted),
@@ -306,5 +503,339 @@ pub fn page(_state: &PlaygroundState) -> impl View<PlaygroundState> {
                 .child(chips)
                 .cross_axis(CrossAxisAlignment::Start),
         ))
-        .cross_axis(CrossAxisAlignment::Start)
+        .cross_axis(CrossAxisAlignment::Start);
+
+    // The wrapper is always present so the page keeps its element when a fold
+    // turns active or inactive; `None` paints no band.
+    FoldBandView {
+        child: page,
+        bounds: fold_bounds,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::any::Any;
+    use std::sync::Arc;
+
+    use frust::authoring::PaintScene;
+    use frust::kurbo::Affine;
+    use frust::{Brightness, DisplayFeatures, Theme, provide_context};
+    use frust_core::{FrameTime, RenderRoot, WidgetId};
+    use frust_reactive::ReactiveRuntime;
+    use frust_text::TextContext;
+    use reactive_graph::owner::Owner;
+
+    use super::*;
+
+    /// A window wide enough for the wide layout, with a vertical fold at x 455.5.
+    const WINDOW: Size = Size::new(900.0, 700.0);
+
+    fn fold(active: bool) -> DisplayFeature {
+        DisplayFeature::new(
+            Rect::new(455.5, 0.0, 495.5, 669.0),
+            DisplayFeatureKind::Fold,
+        )
+        .with_active(active)
+    }
+
+    fn cutout() -> DisplayFeature {
+        DisplayFeature::new(
+            Rect::new(382.0, 0.0, 466.0, 174.0),
+            DisplayFeatureKind::Cutout,
+        )
+        .with_active(false)
+    }
+
+    /// A scene that records every `fill_rect` it receives and ignores the rest.
+    #[derive(Default)]
+    struct RecordingScene {
+        fills: Vec<(Point, Size, Color)>,
+    }
+
+    impl PaintScene for RecordingScene {
+        fn fill_rect(&mut self, origin: Point, size: Size, color: Color) {
+            self.fills.push((origin, size, color));
+        }
+        fn fill_rounded_rect(&mut self, _origin: Point, _size: Size, _radius: f64, _color: Color) {}
+        fn draw_text(&mut self, _origin: Point, _text: &str) {}
+        fn push_layer(&mut self, _origin: Point, _size: Size, _alpha: f32) {}
+        fn pop_layer(&mut self) {}
+        fn push_transform(&mut self, _transform: Affine) {}
+        fn pop_transform(&mut self) {}
+    }
+
+    /// What one headless frame of the page produced.
+    struct Frame {
+        /// Every text value the frame publishes.
+        text: Vec<String>,
+        /// Every `fill_rect` in the band's colour.
+        band_fills: Vec<(Point, Size)>,
+        /// The page's layout: widget type and window-space bounds, in tree order,
+        /// without the band wrapper.
+        layout: Vec<(&'static str, Rect)>,
+        /// The ids of the same nodes as `layout`, in the same order.
+        ids: Vec<WidgetId>,
+        /// The id of the band wrapper, the render root's widget.
+        wrapper_id: WidgetId,
+    }
+
+    /// Headless frames of the page in a `WINDOW` window, one per entry of
+    /// `insets`, all through one render root (so later frames are rebuilds of
+    /// the first).
+    fn frames(insets: &[WindowInsets]) -> Vec<Frame> {
+        let _ = ReactiveRuntime::init(Arc::new(|| {}));
+        let owner = Owner::new();
+        owner.set();
+        let theme = Theme::builder(frust_material::baseline())
+            .brightness(Brightness::Light)
+            .build();
+        provide_context(theme.clone());
+        let mut state = PlaygroundState::new();
+        let mut root = RenderRoot::new();
+        root.set_theme(Box::new(theme));
+        let mut tcx = TextContext::new();
+        let mut build = |state: &mut PlaygroundState| page(state);
+        insets
+            .iter()
+            .map(|insets| {
+                provide_context(WindowMetrics::new(WINDOW, 1.0, *insets));
+                root.rebuild(&mut build, &mut state);
+                let tcx: &mut dyn Any = &mut tcx;
+                root.layout_with_text(WINDOW, tcx);
+                let mut scene = RecordingScene::default();
+                root.paint(&mut scene, FrameTime::from_nanos(16_000_000));
+                let nodes = root.inspect();
+                Frame {
+                    text: root
+                        .semantics()
+                        .nodes
+                        .iter()
+                        .filter_map(|(_, node)| node.value().map(|v| v.to_string()))
+                        .collect(),
+                    band_fills: scene
+                        .fills
+                        .iter()
+                        .filter(|(_, _, color)| *color == BAND_COLOR)
+                        .map(|(origin, size, _)| (*origin, *size))
+                        .collect(),
+                    layout: nodes
+                        .iter()
+                        .filter(|node| !node.type_name.ends_with("::FoldBandWidget"))
+                        .map(|node| (node.type_name, node.bounds))
+                        .collect(),
+                    ids: nodes
+                        .iter()
+                        .filter(|node| !node.type_name.ends_with("::FoldBandWidget"))
+                        .map(|node| node.id)
+                        .collect(),
+                    wrapper_id: nodes
+                        .iter()
+                        .find(|node| node.type_name.ends_with("::FoldBandWidget"))
+                        .expect("the band wrapper is always in the tree")
+                        .id,
+                }
+            })
+            .collect()
+    }
+
+    /// One headless frame of the page published with `insets`.
+    fn frame(insets: WindowInsets) -> Frame {
+        frames(&[insets]).remove(0)
+    }
+
+    fn with_fold(bounds: Rect, active: bool) -> WindowInsets {
+        WindowInsets::default().with_display_features(DisplayFeatures::from_slice(&[
+            DisplayFeature::new(bounds, DisplayFeatureKind::Fold).with_active(active),
+        ]))
+    }
+
+    #[test]
+    fn fold_line_names_bounds_state_and_bar_edge() {
+        let insets = WindowInsets::default()
+            .with_display_features(DisplayFeatures::from_slice(&[fold(true)]))
+            .with_vertical_bar_edge(VerticalBarEdge::Right);
+        let lines = display_feature_lines(&insets);
+        assert_eq!(lines[0], "vertical bar edge: right");
+        assert_eq!(lines[1], "display features: 1");
+        assert_eq!(lines[2], "fold 455.5,0.0 40.0x669.0 active");
+        assert_eq!(lines.len(), 3);
+    }
+
+    #[test]
+    fn cutout_line_is_inactive_when_flagged() {
+        assert_eq!(
+            display_feature_line(&cutout()),
+            "cutout 382.0,0.0 84.0x174.0 inactive"
+        );
+    }
+
+    #[test]
+    fn defaults_read_none_and_zero_features() {
+        let lines = display_feature_lines(&WindowInsets::default());
+        assert_eq!(lines, ["vertical bar edge: none", "display features: 0"]);
+    }
+
+    #[test]
+    fn fold_band_rect_is_the_part_of_the_fold_inside_the_area() {
+        let bounds = Rect::new(455.5, 0.0, 495.5, 669.0);
+        let area = Rect::new(0.0, 0.0, 900.0, 600.0);
+        assert_eq!(
+            fold_band_rect(bounds, area),
+            Some(Rect::new(455.5, 0.0, 495.5, 600.0))
+        );
+        assert_eq!(
+            fold_band_rect(bounds, Rect::new(0.0, 0.0, 400.0, 600.0)),
+            None
+        );
+    }
+
+    #[test]
+    fn active_fold_paints_exactly_one_band_at_its_rect() {
+        let fold_rect = Rect::new(455.5, 0.0, 495.5, 100.0);
+        let frame = frame(with_fold(fold_rect, true));
+        assert_eq!(
+            frame.band_fills,
+            [(Point::new(455.5, 0.0), Size::new(40.0, 100.0))]
+        );
+    }
+
+    #[test]
+    fn band_is_clipped_to_the_page() {
+        let fold_rect = Rect::new(455.5, 0.0, 495.5, 5000.0);
+        let frame = frame(with_fold(fold_rect, true));
+        // The page's own box in this (active) frame: the first non-wrapper node.
+        let page_box = frame.layout[0].1;
+        assert!(
+            page_box.height() < 5000.0,
+            "the page took the fold's height"
+        );
+        assert_eq!(frame.band_fills.len(), 1);
+        let (origin, size) = frame.band_fills[0];
+        assert_eq!(
+            Rect::from_origin_size(origin, size),
+            fold_rect.intersect(page_box)
+        );
+    }
+
+    #[test]
+    fn no_band_without_an_active_fold() {
+        let rect = Rect::new(455.5, 0.0, 495.5, 100.0);
+        assert!(frame(WindowInsets::default()).band_fills.is_empty());
+        assert!(frame(with_fold(rect, false)).band_fills.is_empty());
+        let cutout_only =
+            WindowInsets::default().with_display_features(DisplayFeatures::from_slice(&[cutout()]));
+        assert!(frame(cutout_only).band_fills.is_empty());
+    }
+
+    #[test]
+    fn band_follows_the_fold_when_it_moves_with_the_window_size_unchanged() {
+        let first = Rect::new(100.0, 0.0, 140.0, 100.0);
+        let moved = Rect::new(300.0, 0.0, 340.0, 100.0);
+        let frames = frames(&[
+            with_fold(first, true),
+            with_fold(moved, true),
+            WindowInsets::default(),
+        ]);
+        assert_eq!(
+            frames[0].band_fills,
+            [(Point::new(100.0, 0.0), Size::new(40.0, 100.0))]
+        );
+        assert_eq!(
+            frames[1].band_fills,
+            [(Point::new(300.0, 0.0), Size::new(40.0, 100.0))]
+        );
+        assert!(frames[2].band_fills.is_empty());
+    }
+
+    #[test]
+    fn an_active_fold_leaves_the_page_layout_untouched() {
+        // The same fold reported inactive publishes the same readout lines, so
+        // the only difference between the two pages is the band. The wrapper is
+        // in both trees, so the two layouts line up node for node.
+        let rect = Rect::new(455.5, 0.0, 495.5, 5000.0);
+        let active = frame(with_fold(rect, true));
+        let inactive = frame(with_fold(rect, false));
+        assert_eq!(active.layout[0], inactive.layout[0], "page box changed");
+        assert!(active.layout[0].1.height() < 5000.0);
+        // Every non-text widget keeps its type and box. Text boxes are left out
+        // because the words `active` and `inactive` differ in width; the one
+        // other box that shrink-wraps those texts (the readout column) may
+        // differ in its right edge only.
+        let widgets = |layout: &[(&'static str, Rect)]| {
+            layout
+                .iter()
+                .filter(|(name, _)| !name.contains("TextWidget"))
+                .map(|(name, r)| (*name, *r))
+                .collect::<Vec<_>>()
+        };
+        let (a, i) = (widgets(&active.layout), widgets(&inactive.layout));
+        assert_eq!(a.len(), i.len());
+        let mut shrink_wrapped = 0;
+        for ((name, ar), (_, ir)) in a.iter().zip(&i) {
+            if ar == ir {
+                continue;
+            }
+            shrink_wrapped += 1;
+            assert_eq!(
+                (ar.x0, ar.y0, ar.y1),
+                (ir.x0, ir.y0, ir.y1),
+                "{name} moved or changed height"
+            );
+        }
+        assert!(
+            shrink_wrapped <= 1,
+            "more than the readout column changed width: {a:?} vs {i:?}"
+        );
+    }
+
+    #[test]
+    fn the_page_keeps_its_element_when_a_fold_comes_and_goes() {
+        let rect = Rect::new(455.5, 0.0, 495.5, 100.0);
+        let frames = frames(&[
+            WindowInsets::default(),
+            with_fold(rect, true),
+            WindowInsets::default(),
+        ]);
+        assert!(frames[0].band_fills.is_empty());
+        assert_eq!(
+            frames[1].band_fills,
+            [(Point::new(455.5, 0.0), Size::new(40.0, 100.0))]
+        );
+        assert!(frames[2].band_fills.is_empty());
+        // The wrapper and the page's first widgets keep their ids across the
+        // switches (a remount would allocate new ones). The fold's own readout
+        // line adds a widget in the middle frame, so compare the leading nodes.
+        assert_eq!(frames[0].wrapper_id, frames[1].wrapper_id);
+        assert_eq!(frames[0].wrapper_id, frames[2].wrapper_id);
+        assert_eq!(frames[0].ids[..3], frames[1].ids[..3], "page remounted");
+        // Back to no fold, the whole tree is the first frame's, node for node.
+        assert_eq!(frames[0].ids, frames[2].ids, "page remounted");
+        assert_eq!(frames[0].layout, frames[2].layout);
+    }
+
+    #[test]
+    fn page_publishes_fold_readout_with_right_bar_edge() {
+        let insets = WindowInsets::default()
+            .with_display_features(DisplayFeatures::from_slice(&[fold(true)]))
+            .with_vertical_bar_edge(VerticalBarEdge::Right);
+        let published = frame(insets).text;
+        assert!(
+            published.iter().any(|v| v == "vertical bar edge: right"),
+            "bar edge line missing: {published:?}"
+        );
+        assert!(
+            published
+                .iter()
+                .any(|v| v == "fold 455.5,0.0 40.0x669.0 active"),
+            "fold line missing: {published:?}"
+        );
+    }
+
+    #[test]
+    fn page_without_features_reads_none_and_zero() {
+        let published = frame(WindowInsets::default()).text;
+        assert!(published.iter().any(|v| v == "vertical bar edge: none"));
+        assert!(published.iter().any(|v| v == "display features: 0"));
+    }
 }

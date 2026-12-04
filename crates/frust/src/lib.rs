@@ -1075,8 +1075,13 @@ pub mod authoring {
     /// return — lifted because a widget that lays itself out around the status
     /// bar, notch, or on-screen keyboard cannot otherwise name the value those
     /// accessors hand it. A bar laying out around the iPadOS window control
-    /// names the corner value, [`CornerInsets`].
-    pub use frust_core::{CornerInset, CornerInsets, WindowEdgeInsets, WindowInsets};
+    /// names the corner value, [`CornerInsets`]; one that reads a fold or cutout
+    /// names [`DisplayFeatures`], and the side of the platform's vertical bars
+    /// is a [`VerticalBarEdge`].
+    pub use frust_core::{
+        CornerInset, CornerInsets, DisplayFeature, DisplayFeatureKind, DisplayFeatures,
+        VerticalBarEdge, WindowEdgeInsets, WindowInsets,
+    };
 
     /// The window-shape value recovered via
     /// `use_context::<`[`WindowMetrics`]`>()` inside `Component::build` — lifted
@@ -2125,7 +2130,16 @@ pub use frust_render::{max_backdrops_per_frame, set_max_backdrops_per_frame};
 /// this the same way it reads a [`Theme`] via `use_context`. Delivered as a
 /// plain value (not an `RwSignal`); see [`WindowMetrics`]'s own doc for the
 /// derived-[`Orientation`] and rebuild-cost notes.
-pub use frust_core::{Orientation, WindowMetrics};
+///
+/// Rule: types reachable from [`WindowMetrics`] are exported at the top level
+/// because app code names them. That is why [`WindowInsets`] (the type of
+/// `WindowMetrics.insets`), [`WindowEdgeInsets`] (the type of
+/// `DisplayFeature.margins`) and the display-feature types sit here as well as in
+/// [`authoring`].
+pub use frust_core::{
+    DisplayFeature, DisplayFeatureKind, DisplayFeatures, Orientation, VerticalBarEdge,
+    WindowEdgeInsets, WindowInsets, WindowMetrics,
+};
 
 /// The pointer-cursor vocabulary, flat-re-exported from `frust-core::event` (and
 /// also available through [`authoring::CursorIcon`]).

@@ -405,6 +405,14 @@ open class FrustViewController: UIViewController {
             self?.claimKeyResponderIfIdle()
         }
 
+        // Read the reserved regions and the vertical-bar edge inside the
+        // view's tracked `updateConstraints()` pass, so UIKit re-runs it (and
+        // these pushes) on a fold change that moves nothing else.
+        forgeView.onUpdateConstraints = { [weak self] in
+            self?.pushDisplayFeatures()
+            self?.pushVerticalBarEdge()
+        }
+
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(appWillResignActive),
@@ -495,6 +503,8 @@ open class FrustViewController: UIViewController {
         updateSurface()
         refreshFrameRateRange()
         pushCornerInsets()
+        pushDisplayFeatures()
+        pushVerticalBarEdge()
     }
 
     public override func viewWillAppear(_ animated: Bool) {
@@ -775,6 +785,92 @@ open class FrustViewController: UIViewController {
         }
     }
 
+    // MARK: - Display features
+    //
+    // The reserved-region and vertical-bar-edge APIs exist only in SDKs from
+    // iOS 27.1 on, and this package is compiled by each app's own Xcode, so
+    // every use sits behind a COMPILE-time condition as well as the runtime
+    // `#available`. Swift 6.4.2 is the compiler of Xcode 27.2, the first
+    // toolchain verified to ship those symbols (its iOS 27.2 SDK's UIKit
+    // swiftinterface annotates them `@available(iOS 27.1, *)`); the
+    // Xcode 26.x SDKs (Swift 6.3.x) do not have them. On an older toolchain
+    // both pushes compile to nothing and Rust keeps its empty defaults.
+
+    /// Pushes the view's reserved regions to `frust_set_display_features`:
+    /// divisions (a fold) as kind 0, then occlusions (camera/status cutouts)
+    /// as kind 1, inactive ones included with `active` 0. Ten floats per
+    /// region — frame x, y, width, height, then margins left, top, right,
+    /// bottom, kind, active — in the view's own coordinates, logical points
+    /// (no scale multiplication, like `frust_set_insets`). Divisions go first
+    /// so a fold is never the entry dropped when the Rust side truncates.
+    ///
+    /// Called from the `updateConstraints()` pass (the only signal for a fold
+    /// going active <-> inactive), from `viewDidLayoutSubviews`, and once
+    /// after `frust_init`. The Rust side no-op-guards an unchanged value, so
+    /// the repeated pushes are free. Below iOS 27.1 nothing is pushed (the
+    /// Rust default is empty).
+    ///
+    /// The regions are read BEFORE the handle check: the first constraints
+    /// pass runs before `frust_init`, and a read there is what makes UIKit
+    /// track the regions (and re-run the pass on a fold change) from launch.
+    /// Without a handle the values are dropped; `updateSurface` pushes once
+    /// the handle exists.
+    private func pushDisplayFeatures() {
+        #if compiler(>=6.4.2)
+        if #available(iOS 27.1, *) {
+            let options: UIView.ReservedRegion.QueryOptions = [.includeInactive]
+            let divisions = view.reservedRegions(kind: .division, options: options)
+            let occlusions = view.reservedRegions(kind: .occlusion, options: options)
+            guard let handle else { return }
+            var values: [Float] = []
+            values.reserveCapacity((divisions.count + occlusions.count) * 10)
+            func append(_ region: UIView.ReservedRegion, kind: Float) {
+                let f = region.frame
+                let m = region.margins
+                values += [
+                    Float(f.minX), Float(f.minY), Float(f.width), Float(f.height),
+                    Float(m.left), Float(m.top), Float(m.right), Float(m.bottom),
+                    kind, region.isActive ? 1 : 0,
+                ]
+            }
+            for region in divisions { append(region, kind: 0) }
+            for region in occlusions { append(region, kind: 1) }
+            let count = UInt32(divisions.count + occlusions.count)
+            values.withUnsafeBufferPointer { buffer in
+                frust_set_display_features(handle, count, buffer.baseAddress)
+            }
+        }
+        #endif
+    }
+
+    /// Pushes the system's vertical-bar edge to `frust_set_vertical_bar_edge`
+    /// as a PHYSICAL side: 0 none, 1 left, 2 right. `.leading` is left in a
+    /// left-to-right layout and right in a right-to-left one, `.trailing` the
+    /// opposite; `.unspecified` is none.
+    ///
+    /// Called from the `updateConstraints()` pass, `viewDidLayoutSubviews`,
+    /// `traitCollectionDidChange` and once after `frust_init`. The Rust side
+    /// no-op-guards an unchanged value, so the repeated pushes are free. Below
+    /// iOS 27.1 nothing is pushed (the Rust default is none). The trait is
+    /// read before the handle check, like the regions in
+    /// `pushDisplayFeatures`, so the first constraints pass tracks it.
+    private func pushVerticalBarEdge() {
+        #if compiler(>=6.4.2)
+        if #available(iOS 27.1, *) {
+            let leftToRight = view.effectiveUserInterfaceLayoutDirection == .leftToRight
+            let edge: UInt8
+            switch view.traitCollection.verticalBarEdge {
+            case .leading: edge = leftToRight ? 1 : 2
+            case .trailing: edge = leftToRight ? 2 : 1
+            case .unspecified: edge = 0
+            @unknown default: edge = 0
+            }
+            guard let handle else { return }
+            frust_set_vertical_bar_edge(handle, edge)
+        }
+        #endif
+    }
+
     public override func viewWillTransition(
         to size: CGSize,
         with coordinator: UIViewControllerTransitionCoordinator
@@ -849,6 +945,15 @@ open class FrustViewController: UIViewController {
             // `handle` existed, so `pushInsets()`'s guard silently dropped
             // it; push once explicitly now that a handle is live.
             pushInsets()
+            // Same for the display features and the vertical-bar edge, then
+            // run one constraints pass now so `updateConstraints()` reads the
+            // regions with a live handle. This runs inside
+            // `viewDidLayoutSubviews`, after this cycle's constraints pass, so
+            // the flag alone would wait for a later cycle that may never come.
+            pushDisplayFeatures()
+            pushVerticalBarEdge()
+            view.setNeedsUpdateConstraints()
+            view.updateConstraintsIfNeeded()
             // Seed the lifecycle state from the app's current state. The
             // observers above only act once a handle exists, so a launch or
             // presentation that already became active before this first
@@ -1794,6 +1899,9 @@ open class FrustViewController: UIViewController {
         {
             displayScaleDidChange()
         }
+        // A trait change can reach a controller whose view is not loaded; the
+        // push reads `view`, which would load it early.
+        if isViewLoaded { pushVerticalBarEdge() }
         guard let handle else { return }
         frust_set_appearance(handle, traitCollection.userInterfaceStyle == .dark ? 1 : 0)
     }
