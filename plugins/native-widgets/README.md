@@ -104,8 +104,8 @@ promptly so its highlight and `selected` never keep diverging. The bar
 sizes itself to 49pt plus the window's bottom safe-area inset,
 so its background runs under the home indicator: put it last in a `Column`
 docked to the bottom edge, and if you wrap it in `frust::safe_area` for
-horizontal cutouts use `.top(false).bottom(false)` (the way `examples/huddle`
-docks Material's `navigation_bar`); `.safe_area(false)` gives the bare 49pt
+horizontal cutouts use `.top(false).bottom(false)` so the bottom inset stays
+with the bar; `.safe_area(false)` gives the bare 49pt
 for a bar that isn't docked to the bottom. The selected item wears the
 theme's `accent_ink`, unselected items its `on_surface_variant`, and the bar
 its `surface` colour (an opaque appearance, set for both the standard and the
