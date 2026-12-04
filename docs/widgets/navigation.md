@@ -40,7 +40,9 @@ observation.
   - **Pop-result delivery:** `push_for_result`'s `on_result` needs `&mut State`, so a pop queues it
     behind CORE's pending-result-flush flag, drained by the rebuild's `Housekeeping` broadcast: an
     eager pop delivers in that rebuild, an edge-swipe pop on its settle frame. `pop_with_result` is
-    single-shot per page; a repeat before the first applies is dropped.
+    single-shot per page; a repeat before the first applies is dropped. A torn-down navigator
+    delivers its queued results with payloads, then an empty result per remaining page, top to
+    bottom; a queued push that never became a page gets nothing.
   - **RouteNavigator:** an `Arc<Mutex<Vec<NavRequest>>>` handle with no closures or reactive types
     (`Send + Sync`, any thread); its requests wake the shell and apply in the next rebuild.
   - **Route params:** Query parameters merge **under** path captures (a capture wins);

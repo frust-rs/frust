@@ -89,6 +89,11 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Added
 
+- `BuildCtx::defer_final::<State>(f)` queues a closing callback during a view diff; it runs once,
+  after the diff, against the state of the root or of the enclosing `Component` (a dying
+  `Component`'s run in its teardown, before `on_cleanup`). `FinalCallbacks` is the queue
+  (`BuildCtx::take_finals`) and `FinalOutcome` its drain result; both are in `frust::authoring`.
+  Only `state_mut` and `request_redraw` take effect in a final.
 - Floated surfaces are in the accessibility tree at the place they are drawn:
   `OverlaySlot::semantics` publishes the floated pod at its painted rect while it is shown
   (`overlay_portal` does it for its users; a hand-written slot owner calls `slot.semantics(ctx)`
@@ -261,6 +266,15 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Changed
 
+- Removing a widget now closes the callbacks it still owed. `GestureDetector` fires what a pointer
+  cancel would have (`on_tap_cancel`, drag cancel, `on_long_press_cancel`, a held tap); the
+  navigator delivers queued and remaining `push_for_result` results (empty for a page still
+  open); `TextInput` reports `on_composing_change(false)` and `on_focus_change(false)` if each had
+  reported `true`; `DragTarget` fires `on_leave` once if engaged; a `shortcuts(..)` hold binding
+  reports `false` once when its wrapper unmounts, it is dropped from the list or its slot changes
+  kind or chord. A closing callback can now run after the UI it refers to was removed, so a
+  closure that indexes state by a position captured at build time must tolerate the item being
+  gone.
 - Glyph colours follow the theme: the term block's outline and header dots and the tooltip's border
   and shadow are `GlyphInk` tokens; status colours (success, warning, info) in a theme without a
   `StatusPalette` come from the scheme's primary roles (the alert's Info keeps tertiary); the

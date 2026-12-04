@@ -16,10 +16,10 @@ or route reads.
 `frust::testing::Tester<S, V>` (facade `test-support` feature) is a state-generic headless driver
 over a real `RenderRoot`: it owns the view state and a manual clock, so a test drives gestures and
 frames without a window or GPU. It is the T1 tool for "does this tap/drag/long-press do the right
-thing". Build one with `Tester::new(state, build, size)`, `with_options` (`TesterOptions`: theme,
-scale, insets, start time, `allow_refused_frames`), or `new_with(size, &options, setup)`, whose
-`setup` closure runs inside the Tester's owner so signals and contexts it creates belong to that
-Tester.
+thing"; the `removal_finals` and `gesture_removal` tests drive a widget's removal mid-gesture. Build
+one with `Tester::new(state, build, size)`, `with_options` (`TesterOptions`: theme, scale, insets,
+start time, `allow_refused_frames`), or `new_with(size, &options, setup)`, whose `setup` closure
+runs inside the Tester's owner so signals and contexts it creates belong to that Tester.
 
 | Flutter | Tester |
 |---|---|
