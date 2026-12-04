@@ -98,7 +98,10 @@
 //!   [`frust_core::mark_pending_result_flush`], and the callback runs from the
 //!   next pass that carries real state — the `Housekeeping` broadcast of the
 //!   next `RenderRoot::rebuild` (the same rebuild, for a structural cancel), or
-//!   an earlier `Down`. A detector torn down mid-drag fires no `cancel`.
+//!   an earlier `Down`. A detector removed from the tree delivers the same
+//!   callbacks a `Cancel` at that moment would have owed, once, from a final
+//!   callback that runs against application state right after the diff that
+//!   removed it (see [Removal](self#press-state)).
 //!   A release of a non-primary button ends a started drag the same way the
 //!   press ends, but immediately: the `cancel` fires from the `Up` arm, because
 //!   the root releases the pointer capture on that release and the primary's
@@ -119,9 +122,8 @@
 //! [`on_tap_cancel`](GestureDetectorView::on_tap_cancel) make a still press
 //! observable (a "hold to see" preview, a pressed highlight). The contract:
 //! while the detector stays mounted, every `on_tap_down` is followed by exactly
-//! one `on_tap_up` or `on_tap_cancel` before the next `on_tap_down`; a detector
-//! removed mid-press fires neither (see LIMITATIONS
-//! `gesture-drag-no-cancel-on-removal`).
+//! one `on_tap_up` or `on_tap_cancel` before the next `on_tap_down`, including
+//! across removal of the detector.
 //!
 //! - **Down.** A primary `Down` fires `on_tap_down` at once, with no delay and
 //!   even inside a scroll view, carrying the local position. A second `Down`
@@ -152,9 +154,12 @@
 //! - **Cancel by a second contact.** Another finger landing during the press
 //!   fires `on_tap_cancel` at once, when the detector hears it (see [Several
 //!   contacts](self#several-contacts)); the later `Up` fires no `on_tap_up`.
-//! - **Removal.** A detector torn down mid-press fires neither, so the
-//!   one-follow-up guarantee holds only while the detector stays mounted (see
-//!   LIMITATIONS `gesture-drag-no-cancel-on-removal`).
+//! - **Removal.** A detector removed mid-press fires `on_tap_cancel` (and
+//!   a started drag's `cancel`, a live long-press's `on_long_press_cancel`, a
+//!   held double-tap `on_tap`), once, after the diff that removed it, in that
+//!   order of payment: held tap, drag cancel, tap cancel, long-press cancel.
+//!   Hold progress, `on_long_press_end`, `on_*_drag_end` and `on_tap_up` do not
+//!   fire. This also covers an `AnyView` type swap or `Either` arm swap.
 //!
 //! # Double tap
 //!
@@ -838,17 +843,15 @@ impl<State: 'static> GestureDetectorView<State> {
     /// setting this also stops a fired long-press from falling back to
     /// [`on_tap`](Self::on_tap).
     ///
-    /// A detector torn down while its long-press is live delivers no terminal
-    /// callback: teardown has no application state to call it with. It does
-    /// lower the scroll veto the press raised.
+    /// A detector removed while its long-press is live fires this once, after
+    /// the diff that removed it, and lowers the scroll veto the press raised.
     pub fn on_long_press_cancel<F: Fn(&mut State) + 'static>(mut self, f: F) -> Self {
         self.on_long_press_cancel = Some(Rc::new(f));
         self
     }
 
     /// Call `f` the instant a primary press lands on the detector, with the
-    /// local position. No delay, even inside a scroll view. While the detector
-    /// stays mounted, exactly one of [`on_tap_up`](Self::on_tap_up) or
+    /// local position. No delay, even inside a scroll view. Exactly one of [`on_tap_up`](Self::on_tap_up) or
     /// [`on_tap_cancel`](Self::on_tap_cancel) follows before the next
     /// `on_tap_down`; see the [module docs](self#press-state).
     pub fn on_tap_down<F: Fn(&mut State, TapDownDetails) + 'static>(mut self, f: F) -> Self {
@@ -1148,6 +1151,67 @@ impl GestureDetectorWidget {
         }
     }
 
+    /// The state-free half of a `Cancel`: record every callback the cancel
+    /// owes, stop long-press tracking, and return the recognizer to `Idle`.
+    /// Returns whether any debt was newly recorded. Idempotent: a second call
+    /// finds nothing live and records nothing.
+    fn settle_cancel(&mut self) -> bool {
+        let mut owed = false;
+        if let Recognizer::Dragging { axis, .. } = self.state
+            && self.drag_callbacks(axis).cancel.is_some()
+        {
+            self.owed_cancel = Some(axis);
+            owed = true;
+        }
+        if self.long_press.live && self.on_long_press_cancel.is_some() {
+            self.long_press.owed_cancel = true;
+            owed = true;
+        }
+        self.end_long_press_tracking();
+        if std::mem::take(&mut self.press_active) {
+            self.owed_tap_cancel = true;
+            owed = true;
+        }
+        // A `Cancel` with a double-tap window open ends the window: the held
+        // `on_tap` is owed like the `on_tap_cancel` above.
+        if matches!(self.state, Recognizer::DoubleTapPending { .. }) {
+            self.owed_single_tap = true;
+            owed = true;
+        }
+        self.second_tap = false;
+        self.state = Recognizer::Idle;
+        self.primary = None;
+        owed
+    }
+
+    /// Clear every owed flag and move the callbacks that pay them out of the
+    /// widget, in flush order: held tap, drag cancel, tap cancel, long-press
+    /// cancel. Used by teardown, which hands them to a final callback.
+    fn take_owed_callbacks(&mut self) -> Vec<ErasedCallback> {
+        let mut owed = Vec::new();
+        if std::mem::take(&mut self.owed_single_tap)
+            && let Some(cb) = self.on_tap.take()
+        {
+            owed.push(cb);
+        }
+        if let Some(axis) = self.owed_cancel.take()
+            && let Some(cb) = self.drag_callbacks(axis).cancel.take()
+        {
+            owed.push(cb);
+        }
+        if std::mem::take(&mut self.owed_tap_cancel)
+            && let Some(cb) = self.on_tap_cancel.take()
+        {
+            owed.push(cb);
+        }
+        if std::mem::take(&mut self.long_press.owed_cancel)
+            && let Some(cb) = self.on_long_press_cancel.take()
+        {
+            owed.push(cb);
+        }
+        owed
+    }
+
     /// Stop tracking a fired long-press and lower the scroll veto this
     /// detector raised. A press that never fired raised nothing, so it writes
     /// no cell.
@@ -1402,9 +1466,21 @@ impl<State: 'static> View<State> for GestureDetectorView<State> {
     }
 
     fn teardown(&self, element: &mut GestureDetectorWidget, ctx: &mut BuildCtx<'_>) {
-        // A live press cannot report its end from here (no application state
-        // is in scope), but the veto it raised must not outlive it.
-        element.end_long_press_tracking();
+        // Removal delivers what a `Cancel` at this moment would have. No
+        // application state is in scope here, so the owed callbacks ride one
+        // final callback that runs against the enclosing state after the diff.
+        // `settle_cancel` also lowers the long-press veto, and is idempotent
+        // after a `Cancel` the child pod already synthesized.
+        element.settle_cancel();
+        let mut owed = element.take_owed_callbacks();
+        if !owed.is_empty() {
+            ctx.defer_final::<State>(move |e| {
+                for cb in &mut owed {
+                    cb(e);
+                }
+                e.request_redraw();
+            });
+        }
         crate::authoring::teardown_child(&self.child, &mut element.child, ctx);
     }
 }
@@ -1904,34 +1980,10 @@ impl Widget for GestureDetectorWidget {
                     // started drag's `cancel` is owed instead: latch the
                     // deferred-callback flush so the next rebuild's Housekeeping
                     // broadcast (real state in scope) pays it.
-                    if let Recognizer::Dragging { axis, .. } = self.state
-                        && self.drag_callbacks(axis).cancel.is_some()
-                    {
-                        self.owed_cancel = Some(axis);
+                    if self.settle_cancel() {
                         frust_core::mark_pending_result_flush();
                         ctx.request_redraw();
                     }
-                    if self.long_press.live && self.on_long_press_cancel.is_some() {
-                        self.long_press.owed_cancel = true;
-                        frust_core::mark_pending_result_flush();
-                        ctx.request_redraw();
-                    }
-                    self.end_long_press_tracking();
-                    if std::mem::take(&mut self.press_active) {
-                        self.owed_tap_cancel = true;
-                        frust_core::mark_pending_result_flush();
-                        ctx.request_redraw();
-                    }
-                    // A `Cancel` with a double-tap window open ends the window:
-                    // the held `on_tap` is owed like the `on_tap_cancel` above.
-                    if matches!(self.state, Recognizer::DoubleTapPending { .. }) {
-                        self.owed_single_tap = true;
-                        frust_core::mark_pending_result_flush();
-                        ctx.request_redraw();
-                    }
-                    self.second_tap = false;
-                    self.state = Recognizer::Idle;
-                    self.primary = None;
                     self.child.event_child(ctx, event);
                     self.child.set_active(false);
                     return EventResult::Handled;
@@ -4978,5 +5030,203 @@ mod tests {
         root.event(&mut log, &ev(PointerPhase::Down, 10.0, 10.0));
         root.event(&mut log, &ev(PointerPhase::Up, 10.0, 10.0));
         assert!(log.seen.iter().all(|(_, m)| *m == Modifiers::NONE));
+    }
+
+    // --- Removal ---------------------------------------------------------------
+
+    #[derive(Default)]
+    struct Rm {
+        show: bool,
+        log: Vec<&'static str>,
+    }
+
+    type RmView = GestureDetectorView<Rm>;
+
+    fn rm_drag(axis: &str) -> RmView {
+        let d = GestureDetector::<Rm, _>(Blank);
+        match axis {
+            "v" => d
+                .on_vertical_drag_end(|s: &mut Rm, _| s.log.push("end v"))
+                .on_vertical_drag_cancel(|s: &mut Rm| s.log.push("cancel v")),
+            "h" => d
+                .on_horizontal_drag_end(|s: &mut Rm, _| s.log.push("end h"))
+                .on_horizontal_drag_cancel(|s: &mut Rm| s.log.push("cancel h")),
+            _ => d
+                .on_pan_end(|s: &mut Rm, _| s.log.push("end pan"))
+                .on_pan_cancel(|s: &mut Rm| s.log.push("cancel pan")),
+        }
+    }
+
+    fn rm_press() -> RmView {
+        GestureDetector::<Rm, _>(Blank)
+            .on_tap_down(|s: &mut Rm, _| s.log.push("down"))
+            .on_tap_up(|s: &mut Rm, _| s.log.push("up"))
+            .on_tap_cancel(|s: &mut Rm| s.log.push("tap cancel"))
+    }
+
+    fn rm_widget(view: &RmView) -> GestureDetectorWidget {
+        let mut counter = 0u64;
+        View::<Rm>::build(view, &mut BuildCtx::new(&mut counter))
+    }
+
+    fn rm_send(w: &mut GestureDetectorWidget, state: &mut Rm, event: &InputEvent) {
+        let state_any: &mut dyn Any = state;
+        let mut ctx = EventCtx::new(state_any, Point::ZERO, Size::new(100.0, 100.0));
+        w.event(&mut ctx, event);
+    }
+
+    /// Tear the detector down as a reconciler does, then run what it queued
+    /// over `state`, as the owning root or component does after its diff.
+    fn rm_remove(
+        view: &RmView,
+        w: &mut GestureDetectorWidget,
+        state: &mut Rm,
+    ) -> frust_core::FinalOutcome {
+        let mut counter = 0u64;
+        let mut ctx = BuildCtx::new(&mut counter);
+        View::<Rm>::teardown(view, w, &mut ctx);
+        ctx.take_finals().run(state)
+    }
+
+    #[test]
+    fn a_detector_removed_mid_drag_fires_cancel_once() {
+        for (axis, to, expected) in [
+            ("v", (50.0, 40.0), "cancel v"),
+            ("h", (80.0, 10.0), "cancel h"),
+            ("pan", (80.0, 40.0), "cancel pan"),
+        ] {
+            let view = rm_drag(axis);
+            let mut w = rm_widget(&view);
+            let mut state = Rm::default();
+            rm_send(&mut w, &mut state, &ev(PointerPhase::Down, 50.0, 10.0));
+            rm_send(&mut w, &mut state, &ev(PointerPhase::Move, to.0, to.1));
+            assert!(state.log.is_empty());
+            let outcome = rm_remove(&view, &mut w, &mut state);
+            assert_eq!(outcome.ran, 1, "{axis}");
+            assert_eq!(state.log, [expected]);
+            rm_send(&mut w, &mut state, &InputEvent::Housekeeping);
+            assert_eq!(state.log, [expected], "{axis}: paid once");
+        }
+    }
+
+    #[test]
+    fn removed_mid_press_fires_tap_cancel_once() {
+        let view = rm_press();
+        let mut w = rm_widget(&view);
+        let mut state = Rm::default();
+        rm_send(&mut w, &mut state, &ev(PointerPhase::Down, 50.0, 50.0));
+        rm_remove(&view, &mut w, &mut state);
+        assert_eq!(state.log, ["down", "tap cancel"]);
+        rm_send(&mut w, &mut state, &InputEvent::Housekeeping);
+        assert_eq!(state.log, ["down", "tap cancel"]);
+    }
+
+    #[test]
+    fn removed_with_a_live_long_press_fires_long_press_cancel_and_lowers_the_veto() {
+        let cell = Rc::new(Cell::new(false));
+        let view = GestureDetector::<Rm, _>(Blank)
+            .on_long_press_end(|s: &mut Rm, _| s.log.push("lp end"))
+            .on_long_press_cancel(|s: &mut Rm| s.log.push("lp cancel"));
+        let mut w = rm_widget(&view);
+        let mut state = Rm::default();
+        crate::scroll::with_scroll_veto(&cell, || {
+            rm_send(&mut w, &mut state, &ev(PointerPhase::Down, 10.0, 10.0));
+        });
+        w.begin_long_press_tracking(Point::new(10.0, 10.0));
+        assert!(cell.get());
+        rm_remove(&view, &mut w, &mut state);
+        assert!(!cell.get(), "the veto is lowered");
+        assert_eq!(state.log, ["lp cancel"], "no end callback");
+    }
+
+    #[test]
+    fn removed_with_an_open_double_tap_window_fires_the_held_tap() {
+        let view = GestureDetector::<Rm, _>(Blank)
+            .on_tap(|s: &mut Rm| s.log.push("tap"))
+            .on_double_tap(|s: &mut Rm, _| s.log.push("double"));
+        let mut w = rm_widget(&view);
+        let mut state = Rm::default();
+        rm_send(&mut w, &mut state, &ev(PointerPhase::Down, 50.0, 50.0));
+        rm_send(&mut w, &mut state, &ev(PointerPhase::Up, 50.0, 50.0));
+        assert!(state.log.is_empty(), "the tap is held by the window");
+        rm_remove(&view, &mut w, &mut state);
+        assert_eq!(state.log, ["tap"]);
+    }
+
+    #[test]
+    fn removed_before_the_drag_started_fires_no_drag_callback() {
+        let view = rm_drag("v");
+        let mut w = rm_widget(&view);
+        let mut state = Rm::default();
+        rm_send(&mut w, &mut state, &ev(PointerPhase::Down, 50.0, 10.0));
+        rm_send(&mut w, &mut state, &ev(PointerPhase::Move, 50.0, 12.0));
+        let outcome = rm_remove(&view, &mut w, &mut state);
+        assert_eq!(outcome.ran, 0);
+        assert!(state.log.is_empty());
+    }
+
+    fn rm_swap_logic(s: &mut Rm) -> AnyView<Rm> {
+        if s.show {
+            AnyView::new(rm_drag("v"))
+        } else {
+            AnyView::new(Blank)
+        }
+    }
+
+    #[test]
+    fn removed_through_an_any_view_type_swap_fires_cancel_once() {
+        let mut root: RenderRoot<Rm, AnyView<Rm>> = RenderRoot::new();
+        let mut state = Rm {
+            show: true,
+            ..Rm::default()
+        };
+        root.rebuild(&mut { rm_swap_logic }, &mut state);
+        root.layout(Size::new(100.0, 100.0));
+        root.event(&mut state, &ev(PointerPhase::Down, 50.0, 10.0));
+        root.event(&mut state, &ev(PointerPhase::Move, 50.0, 40.0));
+        state.show = false;
+        root.rebuild(&mut { rm_swap_logic }, &mut state);
+        assert_eq!(state.log, ["cancel v"]);
+        root.rebuild(&mut { rm_swap_logic }, &mut state);
+        assert_eq!(state.log, ["cancel v"], "delivered once");
+    }
+
+    #[test]
+    fn removed_after_a_synthesized_cancel_fires_each_callback_once() {
+        let view = rm_drag("v").on_tap_cancel(|s: &mut Rm| s.log.push("tap cancel"));
+        let run = |cancel_first: bool| {
+            let mut w = rm_widget(&view);
+            let mut state = Rm::default();
+            rm_send(&mut w, &mut state, &ev(PointerPhase::Down, 50.0, 10.0));
+            rm_send(&mut w, &mut state, &ev(PointerPhase::Move, 50.0, 40.0));
+            if cancel_first {
+                // The pod's synthesized Cancel runs over throwaway state.
+                let mut unit = ();
+                let mut ctx = EventCtx::new(&mut unit, Point::ZERO, Size::new(100.0, 100.0));
+                w.event(&mut ctx, &ev(PointerPhase::Cancel, 50.0, 40.0));
+            }
+            rm_remove(&view, &mut w, &mut state);
+            rm_send(&mut w, &mut state, &InputEvent::Housekeeping);
+            state.log
+        };
+        let direct = run(false);
+        assert_eq!(direct.iter().filter(|e| **e == "cancel v").count(), 1);
+        assert_eq!(run(true), direct);
+    }
+
+    #[test]
+    fn removed_after_a_cancel_already_paid_fires_nothing() {
+        let view = rm_drag("v").on_tap_cancel(|s: &mut Rm| s.log.push("tap cancel"));
+        let mut w = rm_widget(&view);
+        let mut state = Rm::default();
+        rm_send(&mut w, &mut state, &ev(PointerPhase::Down, 50.0, 10.0));
+        rm_send(&mut w, &mut state, &ev(PointerPhase::Move, 50.0, 40.0));
+        rm_send(&mut w, &mut state, &ev(PointerPhase::Cancel, 50.0, 40.0));
+        rm_send(&mut w, &mut state, &InputEvent::Housekeeping);
+        let paid = state.log.clone();
+        assert!(!paid.is_empty());
+        let outcome = rm_remove(&view, &mut w, &mut state);
+        assert_eq!(outcome.ran, 0);
+        assert_eq!(state.log, paid);
     }
 }
