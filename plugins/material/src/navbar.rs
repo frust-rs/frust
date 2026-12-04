@@ -1607,6 +1607,26 @@ mod tests {
         }
     }
 
+    /// The destinations tile the safe span evenly:
+    /// each is `(width - left - right) / n` wide and the i-th starts at
+    /// `left + i * slot`.
+    fn assert_even_tiling(w: &NavigationBarWidget, width: f64, left: f64, right: f64) {
+        let slot = (width - left - right) / w.items.len() as f64;
+        for (i, item) in w.items.iter().enumerate() {
+            assert!(
+                (item.size().width - slot).abs() < 0.01,
+                "item {i} is {} wide, expected {slot}",
+                item.size().width
+            );
+            let want = left + i as f64 * slot;
+            assert!(
+                (item.origin().x - want).abs() < 0.01,
+                "item {i} starts at {}, expected {want}",
+                item.origin().x
+            );
+        }
+    }
+
     #[test]
     fn a_right_inset_lays_destinations_inside_it_and_fills_full_width() {
         let view: NavigationBarView<()> = navigation_bar(three_items(), 0, |_s: &mut (), _i| {});
@@ -1616,9 +1636,7 @@ mod tests {
         assert_eq!(size.width, 384.0, "the bar's own width stays full");
         assert_eq!(w.side_insets, (0.0, 84.0));
         assert_items_within(&w, 0.0, 300.0);
-        assert_eq!(w.items[0].origin().x, 0.0);
-        assert_eq!(w.items[1].origin().x, 100.0);
-        assert_eq!(w.items[2].origin().x, 200.0);
+        assert_even_tiling(&w, 384.0, 0.0, 84.0);
         let (scene, _) = paint_at(&mut w, size, ft(0.0));
         assert_eq!(scene.rects[0], (Point::ZERO, size), "fill spans full width");
     }
@@ -1631,10 +1649,32 @@ mod tests {
         let size = layout_with_insets(&mut w, &bc, side_insets(84.0, 0.0));
         assert_eq!(size.width, 384.0);
         assert_items_within(&w, 84.0, 384.0);
-        assert_eq!(w.items[0].origin().x, 84.0);
-        assert_eq!(w.items[2].origin().x, 284.0);
+        assert_even_tiling(&w, 384.0, 84.0, 0.0);
         let (scene, _) = paint_at(&mut w, size, ft(0.0));
         assert_eq!(scene.rects[0], (Point::ZERO, size));
+    }
+
+    #[test]
+    fn bottom_left_and_right_insets_together_wrap_the_band() {
+        let view: NavigationBarView<()> = navigation_bar(three_items(), 0, |_s: &mut (), _i| {});
+        let mut w = build(&view);
+        let bc = BoxConstraints::loose(Size::new(384.0, 200.0));
+        let insets = WindowInsets::new(
+            WindowEdgeInsets::new(40.0, 0.0, 60.0, 30.0),
+            WindowEdgeInsets::ZERO,
+        );
+        let band = w.size.height();
+        let size = layout_with_insets(&mut w, &bc, insets);
+        assert_eq!(size.height, band + 30.0, "band plus the bottom inset");
+        assert_eq!(size.width, 384.0);
+        assert_items_within(&w, 40.0, 324.0);
+        assert_even_tiling(&w, 384.0, 40.0, 60.0);
+        let (scene, _) = paint_at(&mut w, size, ft(0.0));
+        assert_eq!(
+            scene.rects[0],
+            (Point::ZERO, size),
+            "the fill covers the whole rect, bottom band included"
+        );
     }
 
     #[test]

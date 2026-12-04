@@ -13,9 +13,8 @@
 //!
 //! # SafeArea
 //!
-//! This widget does **no** internal inset handling — matching the precedent of
-//! the existing bottom bars (`crate::material::navbar` lays out at its fixed
-//! metrics and leaves system-bar/gesture-nav insets to the caller). Compose it
+//! This widget does **no** internal inset handling: it lays out at its fixed
+//! metrics and leaves system-bar/gesture-nav insets to the caller. Compose it
 //! with `crate::SafeArea` (the sole consumer of the inset channel — see
 //! `docs/ARCHITECTURE.md`'s Inset delivery) when the bar must clear the
 //! platform's bottom inset.

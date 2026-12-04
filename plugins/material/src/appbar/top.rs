@@ -1371,9 +1371,8 @@ mod tests {
 
     #[test]
     fn a_top_consuming_safe_area_leaves_no_inset_to_consume_again() {
-        // `safe_area(bar).bottom(false)` is how material3-demo and the gallery
-        // dock the bar: the safe area pads 24 and hands the bar zero, so the
-        // whole stack is 24 + 64, never 24 + 24 + 64.
+        // With `safe_area(bar).bottom(false)` the safe area pads 24 and hands
+        // the bar zero, so the whole stack is 24 + 64, never 24 + 24 + 64.
         let wrapped = frust::safe_area(app_bar::<()>("Home")).bottom(false);
         let mut counter = 0u64;
         let mut w = View::<()>::build(&wrapped, &mut ctx(&mut counter));
