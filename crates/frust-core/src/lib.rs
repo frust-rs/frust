@@ -198,7 +198,10 @@ pub use input::{
     TOUCH_SLOP, TapCounter, VELOCITY_WINDOW_MS, VelocityTracker, WHEEL_LINE_PX, fling_decay,
     fling_displacement,
 };
-pub use insets::{CornerInset, CornerInsets, EdgeInsets as WindowEdgeInsets, WindowInsets};
+pub use insets::{
+    CornerInset, CornerInsets, DisplayFeature, DisplayFeatureKind, DisplayFeatures,
+    EdgeInsets as WindowEdgeInsets, VerticalBarEdge, WindowInsets,
+};
 pub use layout::BoxConstraints;
 pub use overlay::{
     OutsideTap, OverlayBand, OverlayEntry, OverlayHit, OverlayInput, OverlayKey, OverlayKeys,
