@@ -200,21 +200,86 @@ fn controller_wires_ime_action_to_the_export() {
     assert!(controller.contains("frust_ime_action("));
 }
 
+/// True when `code` names `UIScreen`, then (whitespace allowed) a dot, then
+/// (whitespace allowed) `main` or `screens` as a whole identifier.
+fn reads_uiscreen_global(code: &str) -> bool {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut from = 0;
+    while let Some(at) = code[from..].find("UIScreen") {
+        let start = from + at;
+        let end = start + "UIScreen".len();
+        from = end;
+        if code[..start].chars().next_back().is_some_and(is_ident) {
+            continue;
+        }
+        let rest = code[end..].trim_start();
+        let Some(rest) = rest.strip_prefix('.') else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        for name in ["main", "screens"] {
+            if let Some(after) = rest.strip_prefix(name)
+                && !after.chars().next().is_some_and(is_ident)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn swift_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap_or_else(|e| panic!("reading {}: {e}", dir.display())) {
+        let path = entry.expect("entry").path();
+        if path.is_dir() {
+            swift_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "swift") {
+            out.push(path);
+        }
+    }
+}
+
 /// The scene can move between two screens (folding iPhone) while `UIScreen.main`
 /// keeps reporting the outer one, so no host source may read it.
 #[test]
 fn no_host_source_reads_uiscreen_main() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("platform/ios/FrustEmbedding/Sources/FrustEmbedding");
-    for entry in fs::read_dir(&dir).expect("Sources dir") {
-        let path = entry.expect("entry").path();
-        if path.extension().is_some_and(|e| e == "swift") {
-            let src = code(&fs::read_to_string(&path).expect("read"));
-            assert!(
-                !src.contains("UIScreen.main"),
-                "{} reads UIScreen.main",
-                path.display()
-            );
-        }
+    let mut files = Vec::new();
+    swift_files(&dir, &mut files);
+    assert!(
+        !files.is_empty(),
+        "no Swift sources under {}",
+        dir.display()
+    );
+    for path in files {
+        let src = code(&fs::read_to_string(&path).expect("read"));
+        assert!(
+            !reads_uiscreen_global(&src),
+            "{} reads UIScreen.main or UIScreen.screens",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn uiscreen_matcher_catches_spaced_and_screens_forms() {
+    for hit in [
+        "UIScreen.main",
+        "UIScreen .main",
+        "UIScreen\n    .main",
+        "UIScreen.screens.first",
+        "let s = UIScreen . main.scale",
+    ] {
+        assert!(reads_uiscreen_global(hit), "should match: {hit:?}");
+    }
+    for miss in [
+        "UIScreen.self",
+        "view.window?.windowScene?.screen",
+        "UIScreen.mainLoop",
+        "myUIScreen.main",
+        "UIScreen.screensaver",
+    ] {
+        assert!(!reads_uiscreen_global(miss), "should not match: {miss:?}");
     }
 }

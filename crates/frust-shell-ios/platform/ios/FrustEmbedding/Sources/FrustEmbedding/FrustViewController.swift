@@ -489,8 +489,14 @@ open class FrustViewController: UIViewController {
         pushCornerInsets()
     }
 
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        refreshFrameRateRange()
+    }
+
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        refreshFrameRateRange()
         claimKeyResponderIfIdle()
     }
 
@@ -654,10 +660,19 @@ open class FrustViewController: UIViewController {
     /// the surface so `frust_resize` carries the new scale.
     private func displayScaleDidChange() {
         let scale = currentDisplayScale()
-        guard scale != view.contentScaleFactor else { return }
-        view.contentScaleFactor = scale
-        forgeView.metalLayer.contentsScale = scale
-        updateSurface()
+        // "Changed" is judged against what was last handed to Rust, not the
+        // view property: UIKit may already have updated `contentScaleFactor`
+        // when the window moved to a screen with another scale.
+        var changed = scale != lastScale
+        if view.contentScaleFactor != scale {
+            view.contentScaleFactor = scale
+            changed = true
+        }
+        if forgeView.metalLayer.contentsScale != scale {
+            forgeView.metalLayer.contentsScale = scale
+            changed = true
+        }
+        if changed { updateSurface() }
     }
 
     /// Observes display-scale changes (the scene moving between screens). iOS 17+
@@ -1490,16 +1505,17 @@ open class FrustViewController: UIViewController {
         }
     }
 
-    private func sceneMaxFPS() -> Int {
-        view.window?.windowScene?.screen.maximumFramesPerSecond ?? 60
+    /// The scene screen's maximum refresh rate, or nil while the view has no
+    /// window scene (a fallback read must never be recorded as applied).
+    private func sceneMaxFPS() -> Int? {
+        view.window?.windowScene?.screen.maximumFramesPerSecond
     }
 
     /// Re-applies the frame-rate range when the view's screen reports a different
     /// maximum (the scene moved between screens). Writes only on change.
     private func refreshFrameRateRange() {
         guard let link = displayLink else { return }
-        let maxFPS = sceneMaxFPS()
-        guard maxFPS != appliedMaxFPS else { return }
+        guard let maxFPS = sceneMaxFPS(), maxFPS != appliedMaxFPS else { return }
         appliedMaxFPS = maxFPS
         link.preferredFrameRateRange = CAFrameRateRange(
             minimum: 30,
@@ -1516,13 +1532,16 @@ open class FrustViewController: UIViewController {
         // on idle/thermal throttle (the framework's own dirty-gate is
         // what actually saves power on skipped frames). The maximum comes from the
         // scene's screen, not the process-wide main screen.
-        let maxFPS = sceneMaxFPS()
+        // Without a window scene yet, use 60 for the link but leave
+        // `appliedMaxFPS` at 0 so the next refresh re-applies a real read.
+        let sceneFPS = sceneMaxFPS()
+        let maxFPS = sceneFPS ?? 60
         link.preferredFrameRateRange = CAFrameRateRange(
             minimum: 30,
             maximum: Float(maxFPS),
             preferred: Float(maxFPS)
         )
-        appliedMaxFPS = maxFPS
+        appliedMaxFPS = sceneFPS ?? 0
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
