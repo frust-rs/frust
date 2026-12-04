@@ -36,11 +36,10 @@ Semantics.
   held|)` (`.global_hold`, `.bind_hold` likewise) reports `true` once when the chord goes down and
   `false` exactly once on the key's release (a modifier let go first does not matter) or a held-key
   cancel (window focus loss); an auto-repeat is answered, so it falls to no lower tier, but never
-  re-fires. The chord needs a non-modifier key. Keep the wrapper mounted above whatever the hold
-  toggles: a wrapper unmounted while held gets no `false`, and a hold binding removed or turned into
-  a press binding while held drops its flag silently. A rebuild keeps the held flag only where the
-  binding at that position is the same hold (chord and scope); since ids follow position, removing a
-  held hold binding can send one stale release to a held hold binding that moves into its slot.
+  re-fires. The chord needs a non-modifier key. A held binding also reports `false` once, after
+  the diff, when its wrapper unmounts, when it is dropped from the list, or when its slot becomes a
+  press binding or another chord or scope. A rebuild keeps the held flag only where the binding at
+  that position is the same hold (chord and scope).
 
 - **A widget that answers `KeyUp` treats it as idempotent "no longer down", never as activation.**
   It reaches whatever holds focus at delivery, so it may name a key this widget never saw pressed,

@@ -14,7 +14,7 @@ code comments can cite. When a limitation is fixed, delete its entry rather
 than marking it resolved-in-place — this file describes current-state gaps
 only.
 
-Entries: 393
+Entries: 392
 
 Entries live in one file per area under `docs/limitations/`, in their original order.
 
@@ -48,7 +48,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/text-input.md](limitations/text-input.md) | 15 | IME, keyboard avoidance, text fields, selection toolbar, shortcuts and text scale. |
 | [limitations/tui-mcp.md](limitations/tui-mcp.md) | 11 | The terminal workbench and the MCP server. |
 | [limitations/url-launcher-share.md](limitations/url-launcher-share.md) | 13 | The url-launcher, share, secure-storage and IAP plugins and deep-link hand-off. |
-| [limitations/view-reconcile-navigation.md](limitations/view-reconcile-navigation.md) | 18 | Child sequences, focus wrappers, gesture arbitration, navigator back routing and test drivers. |
+| [limitations/view-reconcile-navigation.md](limitations/view-reconcile-navigation.md) | 17 | Child sequences, focus wrappers, gesture arbitration, navigator back routing and test drivers. |
 | [limitations/web-shell.md](limitations/web-shell.md) | 7 | The web shell and desktop pinch input. |
 
 ## Find an entry

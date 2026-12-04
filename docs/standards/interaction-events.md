@@ -93,6 +93,8 @@ Conventions for `Widget::event` implementations in every interactive `frust-widg
   (`self.pressed`/`self.captured`/`self.armed`) and request a redraw. A rebuild can synthesize a
   `Cancel` to a still-captured child over a throwaway `()` state (`docs/CORE_ARCHITECTURE.md`'s
   event-routing data flow) — reaching for real state there panics on the `()` downcast, a tripwire.
+  A closing callback owed when the widget is removed goes through `ctx.defer_final::<State>` from
+  `View::teardown` instead.
 
 - **Read `ctx.modifiers()` at the event that acts on it** — the `Down` that picks a mode, the `Move`
   that applies one — never from a `Cancel` arm and never cached across events: it is pass-scoped, so

@@ -59,6 +59,14 @@ rebuild pass.
   effect is `EventCtx::request_redraw` still wakes the mobile frame gate and the desktop `Wait`
   loop; `has_pending_result_flush`, a non-draining peek, feeds the gate's
   `deferred_callbacks_pending` input.
+- `BuildCtx::defer_final::<State>(f)` queues a closing callback on the build context during a diff.
+  The root drains its context after each diff and each `Component` drains its own against its own
+  state; a final that changed state is re-diffed in the same rebuild, up to the pass cap above. A
+  dying `Component`'s finals run in its teardown, before `on_cleanup`. Each entry is tagged with its
+  state type: a unit-tagged one runs over a fresh `()`, any other mismatch is dropped, counted and
+  logged. Only `state_mut` and `request_redraw` take effect on a final's `EventCtx`. Delivery needs
+  a context the root or a `Component` drains: a pod dropped without teardown, a hot-patch witness
+  mismatch or a build context made elsewhere delivers nothing.
 
 ## Key Types
 
@@ -67,5 +75,6 @@ rebuild pass.
 | `View<State>` / `Widget` | The declarative/retained pair every UI element implements |
 | `RenderRoot<State, V>` | Owns the widget tree and theme; drives rebuild/layout/paint/event |
 | `Component` / `ComponentView` / `ComponentWidget` | Stateful widget analog with a per-instance reactive `Owner`; `build` returns `impl View<Self::State>` |
+| `FinalCallbacks` / `FinalOutcome` | The queue `BuildCtx::defer_final` fills and its drain result (`ran`, `skipped`, `needs_redraw`) |
 | `AnyView<State>` / `any()` | Type-erased `View` (`Element = Box<dyn Widget>`); construction is idempotent, so erasure happens once at an API boundary |
 | `ViewSeq<State, M>` / `views()` | Child-sequence trait a container's list parameter takes (`impl ViewSeq<State, M>`, `M` an inference marker): a `View`, a tuple ≤ 12, `Vec`, array, `Option`, or `views(iter)`; `extend_views` erases each element once into the container's `Vec<AnyView>` |
