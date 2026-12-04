@@ -11,7 +11,9 @@
 //! ([`DragCoordinator::new_target_id`]) and registers it as accepting `T`
 //! ([`DragCoordinator::register_target_for`]), so the coordinator's
 //! resolution and keyboard cycling never pick it for a session carrying any
-//! other payload type; [`DragTargetView::teardown`] unregisters it. Every
+//! other payload type; [`DragTargetView::teardown`] unregisters it, and a target
+//! removed while engaged fires its `on_leave` once as a final callback
+//! ([`frust_core::BuildCtx::defer_final`]) so every `on_enter` is still closed. Every
 //! paint reports the widget's window-space bounds
 //! ([`DragCoordinator::report_target_bounds`], stamped with the paint's
 //! raw [`frust_core::PaintCtx::input_time`]) so cross-container resolution can
@@ -398,6 +400,14 @@ impl<State: 'static, T: 'static> View<State> for DragTargetView<State, T> {
 
     fn teardown(&self, element: &mut Self::Element, ctx: &mut BuildCtx<'_>) {
         element.coordinator.unregister_target(element.id);
+        // Removal while engaged closes the open `on_enter`: `poll` no longer runs
+        // for this id, so the owed `on_leave` rides one final callback that runs
+        // against the enclosing state after the diff.
+        if std::mem::take(&mut element.engaged)
+            && let Some(mut cb) = element.on_leave.take()
+        {
+            ctx.defer_final::<State>(move |e| cb(e));
+        }
         crate::authoring::teardown_child(&self.child, &mut element.child, ctx);
     }
 }
@@ -830,6 +840,137 @@ mod tests {
 
         view.teardown(&mut w, &mut BuildCtx::new(&mut counter));
         assert!(!coordinator.registered_targets().contains(&w.id));
+    }
+
+    /// Tear `w` down and run the final callbacks its removal queued against `state`.
+    fn remove<S: 'static, T: 'static>(
+        view: &DragTargetView<S, T>,
+        w: &mut DragTargetWidget<S, T>,
+        state: &mut S,
+    ) {
+        let mut counter = 0u64;
+        let mut ctx = BuildCtx::new(&mut counter);
+        view.teardown(w, &mut ctx);
+        ctx.take_finals().run(state);
+    }
+
+    #[test]
+    fn an_engaged_target_removed_fires_leave_once() {
+        let coordinator = DragCoordinator::new();
+        let entered = Rc::new(RefCell::new(0u32));
+        let left = Rc::new(RefCell::new(0u32));
+        let e2 = Rc::clone(&entered);
+        let l2 = Rc::clone(&left);
+        let view: DragTargetView<App, u32> =
+            drag_target(SizedBox::<App>(Some(10.0), Some(10.0)), coordinator.clone())
+                .on_enter(move |_s: &mut App| *e2.borrow_mut() += 1)
+                .on_leave(move |_s: &mut App| *l2.borrow_mut() += 1);
+        let mut w = build(&view);
+        laid_out(&mut w, Point::ZERO, Size::new(10.0, 10.0));
+        let mut state = App;
+
+        let source = coordinator.new_source_id();
+        coordinator.arm(source, Point::ZERO);
+        coordinator.begin(42u32);
+        coordinator.set_hovered(Some(w.id));
+        housekeeping(&mut w, &mut state);
+        assert_eq!(*entered.borrow(), 1);
+
+        remove(&view, &mut w, &mut state);
+        assert_eq!(
+            *left.borrow(),
+            1,
+            "removing an engaged target closes its on_enter"
+        );
+        assert!(!coordinator.registered_targets().contains(&w.id));
+    }
+
+    #[test]
+    fn an_idle_target_removed_fires_nothing() {
+        let coordinator = DragCoordinator::new();
+        let left = Rc::new(RefCell::new(0u32));
+        let l2 = Rc::clone(&left);
+        let view: DragTargetView<App, u32> =
+            drag_target(SizedBox::<App>(Some(10.0), Some(10.0)), coordinator.clone())
+                .on_leave(move |_s: &mut App| *l2.borrow_mut() += 1);
+        let mut w = build(&view);
+        laid_out(&mut w, Point::ZERO, Size::new(10.0, 10.0));
+
+        let mut counter = 0u64;
+        let mut ctx = BuildCtx::new(&mut counter);
+        view.teardown(&mut w, &mut ctx);
+        assert!(
+            ctx.take_finals().is_empty(),
+            "an idle target queues no final callback"
+        );
+        assert_eq!(*left.borrow(), 0);
+    }
+
+    #[test]
+    fn a_target_removed_after_its_drop_fires_no_leave() {
+        let coordinator = DragCoordinator::new();
+        let dropped = Rc::new(RefCell::new(Vec::new()));
+        let left = Rc::new(RefCell::new(0u32));
+        let d2 = Rc::clone(&dropped);
+        let l2 = Rc::clone(&left);
+        let view: DragTargetView<App, u32> =
+            drag_target(SizedBox::<App>(Some(10.0), Some(10.0)), coordinator.clone())
+                .on_drop(move |_s: &mut App, v: u32| d2.borrow_mut().push(v))
+                .on_leave(move |_s: &mut App| *l2.borrow_mut() += 1);
+        let mut w = build(&view);
+        laid_out(&mut w, Point::ZERO, Size::new(10.0, 10.0));
+        let mut state = App;
+
+        let source = coordinator.new_source_id();
+        coordinator.arm(source, Point::ZERO);
+        coordinator.begin(7u32);
+        coordinator.set_hovered(Some(w.id));
+        housekeeping(&mut w, &mut state);
+        coordinator.drop();
+        housekeeping(&mut w, &mut state);
+        assert_eq!(*dropped.borrow(), vec![7]);
+
+        remove(&view, &mut w, &mut state);
+        assert_eq!(
+            *left.borrow(),
+            0,
+            "an accepted drop already ended the engagement"
+        );
+    }
+
+    #[test]
+    fn a_target_removed_while_dropping_onto_it_fires_leave_once() {
+        let coordinator = DragCoordinator::new();
+        let dropped = Rc::new(RefCell::new(Vec::new()));
+        let left = Rc::new(RefCell::new(0u32));
+        let d2 = Rc::clone(&dropped);
+        let l2 = Rc::clone(&left);
+        let view: DragTargetView<App, u32> =
+            drag_target(SizedBox::<App>(Some(10.0), Some(10.0)), coordinator.clone())
+                .on_drop(move |_s: &mut App, v: u32| d2.borrow_mut().push(v))
+                .on_leave(move |_s: &mut App| *l2.borrow_mut() += 1);
+        let mut w = build(&view);
+        laid_out(&mut w, Point::ZERO, Size::new(10.0, 10.0));
+        let mut state = App;
+
+        let source = coordinator.new_source_id();
+        coordinator.arm(source, Point::ZERO);
+        coordinator.begin(7u32);
+        coordinator.set_hovered(Some(w.id));
+        housekeeping(&mut w, &mut state);
+        coordinator.drop();
+
+        remove(&view, &mut w, &mut state);
+        assert_eq!(
+            *left.borrow(),
+            1,
+            "the cancelled drop closes the engagement once"
+        );
+        assert!(
+            dropped.borrow().is_empty(),
+            "a removed target never takes the drop"
+        );
+        assert_eq!(coordinator.phase(), DragPhase::Idle);
     }
 
     #[test]
