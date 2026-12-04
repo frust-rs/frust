@@ -17,7 +17,7 @@
 use std::rc::Rc;
 
 use frust::{
-    DesignLanguage, Get, RouterDeepLinks, RwSignal, Set, View, any, icon, icons, safe_area,
+    DesignLanguage, EitherOf4, Get, RouterDeepLinks, RwSignal, Set, View, icon, icons, safe_area,
 };
 use frust_cupertino::{cupertino_tab_bar, tab_item};
 use frust_glyph::{glyph_nav_bar, glyph_nav_item_icon};
@@ -165,15 +165,13 @@ impl Tab {
 /// destination records it in `tab` (the highlight) and drives the router to
 /// that tab's route.
 ///
-/// The Material navigation bar self-insets its bottom and side edges and
-/// paints its fill edge to edge, so it is passed unwrapped (as is the
-/// fallback for external design systems). The Glyph bar self-insets the
-/// bottom and stays wrapped in `safe_area` with `top(false)` for the
-/// horizontal edges. Cupertino's tab bar does not yet self-inset (its
-/// home-indicator handling is noted as shell-future work in
-/// plugins/cupertino/src/tabbar.rs), so it also remains wrapped with
-/// `top(false)` only.
-// erasure: keep the match arms are different bar widgets chosen at runtime by design language
+/// The Material navigation bar (and the Material-chrome fallback for
+/// external design systems) consumes the left, right and bottom window
+/// insets itself and paints its fill edge to edge, so those arms are passed
+/// unwrapped. The Glyph bar (plugins/glyph/src/navbar.rs) and Cupertino's tab
+/// bar (home-indicator handling is noted as shell-future work in
+/// plugins/cupertino/src/tabbar.rs) do no inset handling of their own, so
+/// those arms stay wrapped in `safe_area` with `top(false)`.
 pub fn bottom_bar(
     design: DesignLanguage,
     nav: Rc<RouterDeepLinks<HuddleState>>,
@@ -181,7 +179,7 @@ pub fn bottom_bar(
 ) -> impl View<HuddleState> {
     let selected = tab.get().index();
     match design {
-        DesignLanguage::Material3 => any(navigation_bar::<HuddleState, _>(
+        DesignLanguage::Material3 => EitherOf4::A(navigation_bar::<HuddleState, _>(
             Tab::ALL
                 .iter()
                 .map(|t| nav_item::<HuddleState>(t.label()).icon(icon(t.icon()).size(24.0)))
@@ -196,35 +194,39 @@ pub fn bottom_bar(
         // `glyph_nav_bar`'s (items, selected, on_select(index)) shape is the
         // same controlled-index contract `navigation_bar`/`cupertino_tab_bar`
         // use above, so it fits this shell's tab model directly.
-        DesignLanguage::Glyph => any(safe_area(glyph_nav_bar::<HuddleState, _>(
-            Tab::ALL
-                .iter()
-                .map(|t| glyph_nav_item_icon(t.glyph_icon(), t.label()))
-                .collect(),
-            selected,
-            move |_s: &mut HuddleState, idx: usize| {
-                let t = Tab::from_index(idx);
-                tab.set(t);
-                nav.router().go(t.route());
-            },
-        ))
-        .top(false)),
-        DesignLanguage::Cupertino => any(safe_area(cupertino_tab_bar::<HuddleState, _>(
-            Tab::ALL
-                .iter()
-                .map(|t| tab_item::<HuddleState>(t.label()).icon(icon(t.icon()).size(24.0)))
-                .collect(),
-            selected,
-            move |_s: &mut HuddleState, idx: usize| {
-                let t = Tab::from_index(idx);
-                tab.set(t);
-                nav.router().go(t.route());
-            },
-        ))
-        .top(false)),
+        DesignLanguage::Glyph => EitherOf4::B(
+            safe_area(glyph_nav_bar::<HuddleState, _>(
+                Tab::ALL
+                    .iter()
+                    .map(|t| glyph_nav_item_icon(t.glyph_icon(), t.label()))
+                    .collect(),
+                selected,
+                move |_s: &mut HuddleState, idx: usize| {
+                    let t = Tab::from_index(idx);
+                    tab.set(t);
+                    nav.router().go(t.route());
+                },
+            ))
+            .top(false),
+        ),
+        DesignLanguage::Cupertino => EitherOf4::C(
+            safe_area(cupertino_tab_bar::<HuddleState, _>(
+                Tab::ALL
+                    .iter()
+                    .map(|t| tab_item::<HuddleState>(t.label()).icon(icon(t.icon()).size(24.0)))
+                    .collect(),
+                selected,
+                move |_s: &mut HuddleState, idx: usize| {
+                    let t = Tab::from_index(idx);
+                    tab.set(t);
+                    nav.router().go(t.route());
+                },
+            ))
+            .top(false),
+        ),
         _ => {
             // external design systems (DesignLanguage::Custom) fall back to Material chrome here
-            any(navigation_bar::<HuddleState, _>(
+            EitherOf4::D(navigation_bar::<HuddleState, _>(
                 Tab::ALL
                     .iter()
                     .map(|t| nav_item::<HuddleState>(t.label()).icon(icon(t.icon()).size(24.0)))
