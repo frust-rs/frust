@@ -241,8 +241,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 - Glyph colours follow the theme: the term block's outline and header dots and the tooltip's border
   and shadow are `GlyphInk` tokens; status colours (success, warning, info) in a theme without a
-  `StatusPalette` come from the scheme's primary roles; the tool-call pressed wash resolves from
-  `on_surface`, and the card-switcher shadow uses the scheme's shadow role. Baseline colours that
+  `StatusPalette` come from the scheme's primary roles (the alert's Info keeps tertiary); the
+  tool-call pressed wash resolves from `on_surface`, and the card-switcher shadow uses the scheme's shadow role. Baseline colours that
   change: the tool-call pressed wash was white at 6% and is `on_surface` at 6% (`#f2ead9` under the
   dark baseline), and under the light baseline the card-switcher shadow ink is the scheme's shadow
   role instead of black.

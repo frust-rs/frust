@@ -58,8 +58,9 @@ colour.
 
 - **Glyph's token set adds five resolution precedents.** A per-status color with no `ColorScheme`
   field (Success/Warning/Info) has three cases: a `Theme::extension::<StatusPalette>()` first; a
-  theme without one derives Success, Warning and Info from the scheme's primary roles; dark
-  literals only with no theme. A role that already has a field (Error) resolves it directly.
+  theme without one derives Success, Warning and Info from the scheme's primary roles (the alert's
+  Info from tertiary); dark literals only with no theme. A role that already has a field (Error)
+  resolves it directly.
   `GlyphInk` stays brightness-invariant and dark by design, never swapped like a scheme role; it
   carries the term block's outline and header dots and the tooltip's border and shadow, so an app
   replaces them by installing its own `GlyphInk`. `terminal_border` is the hairline token for
