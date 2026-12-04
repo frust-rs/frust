@@ -297,10 +297,7 @@ fn resolve_banner_colors(theme: Option<&Theme>, variant: BannerVariant) -> (Colo
                     BannerVariant::Success => c.success,
                 }
             }
-            None => match variant {
-                BannerVariant::Warning => FALLBACK_BANNER_WARNING,
-                BannerVariant::Success => FALLBACK_BANNER_SUCCESS,
-            },
+            None => theme.scheme().primary,
         },
         None => match variant {
             BannerVariant::Warning => FALLBACK_BANNER_WARNING,
@@ -2792,6 +2789,32 @@ mod tests {
         assert_ne!(w_ink, s_ink, "warning and success tints are distinct");
         assert_eq!(w_bg, with_alpha(c.warning, BANNER_WARNING_BG_ALPHA));
         assert_eq!(s_bg, with_alpha(c.success, BANNER_SUCCESS_BG_ALPHA));
+    }
+
+    #[test]
+    fn paletteless_theme_banner_ink_is_scheme_primary() {
+        let mut theme = crate::baseline().with_brightness(frust::Brightness::Light);
+        theme.extensions = frust::ThemeExtensions::new();
+        assert!(theme.extension::<frust::StatusPalette>().is_none());
+        let primary = theme.scheme().primary;
+        for (variant, alpha, literal) in [
+            (
+                BannerVariant::Warning,
+                BANNER_WARNING_BG_ALPHA,
+                FALLBACK_BANNER_WARNING,
+            ),
+            (
+                BannerVariant::Success,
+                BANNER_SUCCESS_BG_ALPHA,
+                FALLBACK_BANNER_SUCCESS,
+            ),
+        ] {
+            let (bg, border, ink) = resolve_banner_colors(Some(&theme), variant);
+            assert_eq!(ink, primary);
+            assert_eq!(bg, with_alpha(primary, alpha));
+            assert_eq!(border, with_alpha(primary, BANNER_BORDER_ALPHA));
+            assert_eq!(resolve_banner_colors(None, variant).2, literal);
+        }
     }
 
     #[test]

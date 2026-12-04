@@ -325,14 +325,14 @@ fn resolve_alert_colors(theme: Option<&Theme>, variant: AlertVariant) -> (Color,
                 let c = status.colors(theme.brightness);
                 (c.success, c.success_container)
             }
-            None => (ALERT_SUCCESS_ACCENT, ALERT_SUCCESS_BG),
+            None => (scheme.primary, scheme.primary_container),
         },
         AlertVariant::Warning => match status {
             Some(status) => {
                 let c = status.colors(theme.brightness);
                 (c.warning, c.warning_container)
             }
-            None => (ALERT_WARNING_ACCENT, ALERT_WARNING_BG),
+            None => (scheme.primary, scheme.primary_container),
         },
         AlertVariant::Error => (scheme.error, scheme.error_container),
     }
@@ -513,6 +513,23 @@ mod tests {
         assert_eq!(
             rec.strokes[0],
             with_alpha(ALERT_INFO_ACCENT, ALERT_BORDER_ALPHA)
+        );
+    }
+
+    #[test]
+    fn paletteless_light_theme_derives_success_and_warning_from_the_scheme() {
+        let mut theme = crate::baseline().with_brightness(frust::Brightness::Light);
+        theme.extensions = frust::ThemeExtensions::new();
+        assert!(theme.extension::<StatusPalette>().is_none());
+        let sc = theme.scheme();
+        for variant in [AlertVariant::Success, AlertVariant::Warning] {
+            let (accent, bg) = resolve_alert_colors(Some(&theme), variant);
+            assert_eq!((accent, bg), (sc.primary, sc.primary_container));
+            assert_ne!((accent, bg), unthemed_alert_colors(variant));
+        }
+        assert_eq!(
+            resolve_alert_colors(None, AlertVariant::Success),
+            (ALERT_SUCCESS_ACCENT, ALERT_SUCCESS_BG)
         );
     }
 

@@ -304,7 +304,7 @@ fn resolve_delta_color(theme: Option<&Theme>, direction: StatDelta) -> Color {
         Some(theme) => match direction {
             StatDelta::Up => match theme.extension::<StatusPalette>() {
                 Some(status) => status.colors(theme.brightness).success,
-                None => STAT_UP_FG,
+                None => theme.scheme().primary,
             },
             StatDelta::Down => theme.scheme().error,
         },
@@ -489,6 +489,19 @@ mod tests {
             .success;
         assert_eq!(*rec_l.glyph_colors.last().unwrap(), success_l);
         assert_ne!(success_d, success_l);
+    }
+
+    #[test]
+    fn paletteless_theme_up_delta_is_scheme_primary() {
+        let mut theme = crate::baseline().with_brightness(Brightness::Light);
+        theme.extensions = frust::ThemeExtensions::new();
+        assert!(theme.extension::<StatusPalette>().is_none());
+        assert_eq!(
+            resolve_delta_color(Some(&theme), StatDelta::Up),
+            theme.scheme().primary
+        );
+        assert_ne!(resolve_delta_color(Some(&theme), StatDelta::Up), STAT_UP_FG);
+        assert_eq!(resolve_delta_color(None, StatDelta::Up), STAT_UP_FG);
     }
 
     #[test]
