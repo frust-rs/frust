@@ -199,3 +199,22 @@ fn controller_wires_ime_action_to_the_export() {
     assert!(controller.contains("forgeView.imeAction"));
     assert!(controller.contains("frust_ime_action("));
 }
+
+/// The scene can move between two screens (folding iPhone) while `UIScreen.main`
+/// keeps reporting the outer one, so no host source may read it.
+#[test]
+fn no_host_source_reads_uiscreen_main() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("platform/ios/FrustEmbedding/Sources/FrustEmbedding");
+    for entry in fs::read_dir(&dir).expect("Sources dir") {
+        let path = entry.expect("entry").path();
+        if path.extension().is_some_and(|e| e == "swift") {
+            let src = code(&fs::read_to_string(&path).expect("read"));
+            assert!(
+                !src.contains("UIScreen.main"),
+                "{} reads UIScreen.main",
+                path.display()
+            );
+        }
+    }
+}

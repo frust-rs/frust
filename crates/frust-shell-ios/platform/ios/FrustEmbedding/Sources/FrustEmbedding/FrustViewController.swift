@@ -66,6 +66,12 @@ open class FrustViewController: UIViewController {
 
     private var forgeView: FrustView { view as! FrustView }
     private var displayLink: CADisplayLink?
+    /// The frame-rate ceiling last applied to `displayLink`; `viewDidLayoutSubviews`
+    /// re-applies only when the scene's screen reports a different maximum.
+    private var appliedMaxFPS: Int = 0
+    /// The scale last handed to `frust_init` / `frust_resize`, so a scale-only
+    /// change (same pixel size) still reaches `frust_resize`.
+    private var lastScale: CGFloat = 0
     private var handle: UnsafeMutableRawPointer?
     /// Hosts native UIKit sibling views driven by the platform-view command
     /// channel. Constructed once `frust_init` has a
@@ -292,9 +298,10 @@ open class FrustViewController: UIViewController {
         // host-app Swift code the Rust `perf::enabled()` switch doesn't
         // reach, and a single log line at launch has no measurable cost.
         NSLog("frust-perf vc-load")
-        let scale = UIScreen.main.scale
+        let scale = currentDisplayScale()
         view.contentScaleFactor = scale
         forgeView.metalLayer.contentsScale = scale
+        observeDisplayScale()
 
         // Translucent surface opt-in: latch the process-global surface mode
         // BEFORE the first `frust_init`
@@ -476,7 +483,9 @@ open class FrustViewController: UIViewController {
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        displayScaleDidChange()
         updateSurface()
+        refreshFrameRateRange()
         pushCornerInsets()
     }
 
@@ -626,8 +635,43 @@ open class FrustViewController: UIViewController {
         pushInsets()
     }
 
+    /// The display scale to render at. Never the process-wide main screen: on a folding
+    /// iPhone the scene moves between two screens while that screen keeps
+    /// reporting the outer one. The trait collection follows the scene's screen;
+    /// before a window exists (`viewDidLoad`) it falls back to the current trait
+    /// environment.
+    private func currentDisplayScale() -> CGFloat {
+        let traitScale = traitCollection.displayScale
+        if traitScale > 0 { return traitScale }
+        if let screenScale = view.window?.windowScene?.screen.scale, screenScale > 0 {
+            return screenScale
+        }
+        let current = UITraitCollection.current.displayScale
+        return current > 0 ? current : view.contentScaleFactor
+    }
+
+    /// Applies a changed display scale to the view and the layer, then resizes
+    /// the surface so `frust_resize` carries the new scale.
+    private func displayScaleDidChange() {
+        let scale = currentDisplayScale()
+        guard scale != view.contentScaleFactor else { return }
+        view.contentScaleFactor = scale
+        forgeView.metalLayer.contentsScale = scale
+        updateSurface()
+    }
+
+    /// Observes display-scale changes (the scene moving between screens). iOS 17+
+    /// registers a trait observer; earlier systems use `traitCollectionDidChange`.
+    private func observeDisplayScale() {
+        if #available(iOS 17.0, *) {
+            registerForTraitChanges([UITraitDisplayScale.self]) { (self: Self, _) in
+                self.displayScaleDidChange()
+            }
+        }
+    }
+
     /// Computes the keyboard's occlusion of this view as the intersection of
-    /// its end frame (delivered in screen/window coordinates) with
+    /// its end frame (delivered in the scene screen's coordinate space) with
     /// `view.bounds`, converted into the view's coordinate space first
     /// (`FlutterViewController.mm:1593-1622`'s model — no animation
     /// interpolation in this v1 port).
@@ -636,7 +680,13 @@ open class FrustViewController: UIViewController {
             let endFrameValue = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey]
                 as? NSValue
         else { return }
-        let localFrame = view.convert(endFrameValue.cgRectValue, from: nil)
+        let frame = endFrameValue.cgRectValue
+        let localFrame: CGRect
+        if let screen = view.window?.windowScene?.screen {
+            localFrame = view.convert(frame, from: screen.coordinateSpace)
+        } else {
+            localFrame = view.convert(frame, from: nil)
+        }
         let intersection = localFrame.intersection(view.bounds)
         keyboardViewInsetBottom = intersection.isNull ? 0 : intersection.height
         pushInsets()
@@ -808,10 +858,11 @@ open class FrustViewController: UIViewController {
                 pendingDeepLink = nil
                 deliverDeepLink(pending)
             }
-        } else if pixelSize != lastDrawableSize {
+        } else if pixelSize != lastDrawableSize || scale != lastScale {
             frust_resize(handle, width, height, Float(scale))
         }
         lastDrawableSize = pixelSize
+        lastScale = scale
     }
 
     // MARK: - Deep links
@@ -1439,18 +1490,39 @@ open class FrustViewController: UIViewController {
         }
     }
 
+    private func sceneMaxFPS() -> Int {
+        view.window?.windowScene?.screen.maximumFramesPerSecond ?? 60
+    }
+
+    /// Re-applies the frame-rate range when the view's screen reports a different
+    /// maximum (the scene moved between screens). Writes only on change.
+    private func refreshFrameRateRange() {
+        guard let link = displayLink else { return }
+        let maxFPS = sceneMaxFPS()
+        guard maxFPS != appliedMaxFPS else { return }
+        appliedMaxFPS = maxFPS
+        link.preferredFrameRateRange = CAFrameRateRange(
+            minimum: 30,
+            maximum: Float(maxFPS),
+            preferred: Float(maxFPS)
+        )
+    }
+
     private func startDisplayLink() {
         guard displayLink == nil else { return }
         let link = CADisplayLink(target: self, selector: #selector(renderFrame(_:)))
         // Enable up to 120Hz on ProMotion hardware (iOS 15+): request the device's
         // maximum refresh rate with a minimum of 30fps to let the system down-clock
         // on idle/thermal throttle (the framework's own dirty-gate is
-        // what actually saves power on skipped frames).
+        // what actually saves power on skipped frames). The maximum comes from the
+        // scene's screen, not the process-wide main screen.
+        let maxFPS = sceneMaxFPS()
         link.preferredFrameRateRange = CAFrameRateRange(
             minimum: 30,
-            maximum: Float(UIScreen.main.maximumFramesPerSecond),
-            preferred: Float(UIScreen.main.maximumFramesPerSecond)
+            maximum: Float(maxFPS),
+            preferred: Float(maxFPS)
         )
+        appliedMaxFPS = maxFPS
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
@@ -1646,6 +1718,11 @@ open class FrustViewController: UIViewController {
     /// `reduceMotionDidChange`.
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        if #unavailable(iOS 17.0),
+            previousTraitCollection?.displayScale != traitCollection.displayScale
+        {
+            displayScaleDidChange()
+        }
         guard let handle else { return }
         frust_set_appearance(handle, traitCollection.userInterfaceStyle == .dark ? 1 : 0)
     }
