@@ -7,6 +7,7 @@ use kurbo::Rect;
 
 use super::{FocusRun, MAX_PENDING_RESULT_FLUSH_PASSES, RenderRoot};
 use crate::event::InputEvent;
+use crate::finals::FinalCallbacks;
 use crate::focus_handle::FocusNoticePass;
 use crate::shortcuts::AmbientHints;
 use crate::tree::{InspectNode, WidgetPod, WidgetTree};
@@ -81,7 +82,8 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// [`InputEvent::Housekeeping`] broadcast (where `&mut State` is in scope) and re-diffs, capped
     /// by `MAX_PENDING_RESULT_FLUSH_PASSES`: past it the mark stays raised and one more frame is
     /// requested. A broadcast's `needs_redraw` requests that frame too. The same broadcast carries
-    /// the deferred focus-change notifications of `crate::focus_handle`.
+    /// the deferred focus-change notifications of `crate::focus_handle`. The root diff's final
+    /// callbacks ([`BuildCtx::defer_final`]) run over `state` after each diff and raise the mark.
     pub fn rebuild(
         &mut self,
         build: &mut impl FnMut(&mut State) -> V,
@@ -92,7 +94,8 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         // First: a pod the diff severs reads this root's session from its destructor.
         self.publish_focus_session();
         let view = build(state);
-        let mut flags = self.rebuild_view(view);
+        let (mut flags, finals) = self.rebuild_view(view);
+        flags |= self.run_finals(state, finals);
 
         let mut passes = 0usize;
         loop {
@@ -118,7 +121,8 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
                 self.deferred_frame = true;
             }
             let view = build(state);
-            flags |= self.rebuild_view(view);
+            let (diff, finals) = self.rebuild_view(view);
+            flags |= diff | self.run_finals(state, finals);
             passes += 1;
         }
 
@@ -164,7 +168,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// The rebuild body. Seeds the diff's focus chain ([`BuildCtx::has_focus`]) with "is there a
     /// session to lose" (`focus_active` or a standing IME surface), so a reconciler marks an orphan
     /// only when the whole chain down to it is live.
-    fn rebuild_view(&mut self, view: V) -> ChangeFlags {
+    fn rebuild_view(&mut self, view: V) -> (ChangeFlags, FinalCallbacks) {
         let session_live = self.focus_active || self.ime_state.is_some();
         match (self.root_id, self.prev_view.take()) {
             // Reconcile against the previous view of the same type.
@@ -187,7 +191,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
                     pod.merge_flags(flags);
                 }
                 self.prev_view = Some(view);
-                flags
+                (flags, ctx.take_finals())
             }
             // First build: materialise the widget and insert it as the root.
             _ => {
@@ -202,8 +206,25 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
                 let root_id = self.tree.insert_root(pod);
                 self.root_id = Some(root_id);
                 self.prev_view = Some(view);
-                ChangeFlags::LAYOUT | ChangeFlags::PAINT
+                (ChangeFlags::LAYOUT | ChangeFlags::PAINT, ctx.take_finals())
             }
         }
+    }
+
+    /// Run the root diff's finals over `state`; running any marks the result flush so the loop
+    /// re-diffs the state they changed.
+    fn run_finals(&mut self, state: &mut State, finals: FinalCallbacks) -> ChangeFlags {
+        if finals.is_empty() {
+            return ChangeFlags::NONE;
+        }
+        let outcome = finals.run(state);
+        if outcome.needs_redraw {
+            self.deferred_frame = true;
+        }
+        if outcome.ran == 0 {
+            return ChangeFlags::NONE;
+        }
+        crate::event::mark_pending_result_flush();
+        ChangeFlags::PAINT
     }
 }
