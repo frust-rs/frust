@@ -21,7 +21,7 @@ use peniko::{Brush, Color};
 
 use crate::anim::FrameTime;
 use crate::event::{EventCtx, EventResult, ImeState, InputEvent};
-use crate::insets::WindowInsets;
+use crate::insets::{ScopedInsets, UnscopedInsets, WindowInsets};
 use crate::layout::BoxConstraints;
 use crate::semantics::SemanticsCtx;
 use crate::shortcuts::ShortcutId;
@@ -439,6 +439,10 @@ pub struct LayoutCtx<'a> {
     theme: Option<&'a dyn Any>,
     /// The window insets, global except inside a `with_window_insets` scope.
     window_insets: WindowInsets,
+    /// Names `window_insets`' never-consumed part for the per-pod skip key
+    /// ([`InsetsKey`]): the root's generation, or [`UNSHARED_INSETS_GENERATION`]
+    /// inside a scope that changed that part.
+    insets_generation: u64,
     /// The window's logical size, for laying out overlay pods.
     window_size: Size,
     /// The root's layout epoch, bumped for global inputs that bypass constraints.
@@ -454,6 +458,7 @@ impl<'a> LayoutCtx<'a> {
             text_ctx: None,
             theme: None,
             window_insets: WindowInsets::default(),
+            insets_generation: 0,
             window_size: Size::ZERO,
             epoch: 0,
             force: true,
@@ -466,6 +471,7 @@ impl<'a> LayoutCtx<'a> {
             text_ctx: Some(text_ctx),
             theme: None,
             window_insets: WindowInsets::default(),
+            insets_generation: 0,
             window_size: Size::ZERO,
             epoch: 0,
             force: true,
@@ -478,6 +484,7 @@ impl<'a> LayoutCtx<'a> {
             text_ctx,
             theme,
             window_insets: WindowInsets::default(),
+            insets_generation: 0,
             window_size: Size::ZERO,
             epoch: 0,
             force: true,
@@ -510,9 +517,11 @@ impl<'a> LayoutCtx<'a> {
         self.window_insets
     }
 
-    /// Seed the window insets lent by the render root.
-    pub(crate) fn set_window_insets(&mut self, insets: WindowInsets) {
+    /// Seed the window insets lent by the render root, with the root's
+    /// generation for their never-consumed part ([`InsetsKey`]).
+    pub(crate) fn set_window_insets(&mut self, insets: WindowInsets, generation: u64) {
         self.window_insets = insets;
+        self.insets_generation = generation;
     }
 
     /// Run `f` with `insets` as the window insets, then restore them (how
@@ -522,10 +531,28 @@ impl<'a> LayoutCtx<'a> {
         insets: WindowInsets,
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
+        // The one comparison of the never-consumed part per scope install: an
+        // unchanged part keeps naming the parent's generation, a changed one makes
+        // the scope's pods unskippable (see `UNSHARED_INSETS_GENERATION`).
+        let generation = if insets.same_unscoped(&self.window_insets) {
+            self.insets_generation
+        } else {
+            UNSHARED_INSETS_GENERATION
+        };
         let saved = std::mem::replace(&mut self.window_insets, insets);
+        let saved_generation = std::mem::replace(&mut self.insets_generation, generation);
         let result = f(self);
         self.window_insets = saved;
+        self.insets_generation = saved_generation;
         result
+    }
+
+    /// The per-pod skip key for the insets this context currently carries.
+    fn insets_key(&self) -> InsetsKey {
+        InsetsKey {
+            scoped: self.window_insets.scoped(),
+            generation: self.insets_generation,
+        }
     }
 
     /// The window's logical size ([`Size::ZERO`] before the first root layout);
@@ -628,7 +655,11 @@ pub struct PaintCtx<'a> {
     /// The shell's raw clock, never scaled.
     input_time: FrameTime,
     theme: Option<&'a dyn Any>,
-    window_insets: WindowInsets,
+    /// The window insets' scoped part, copied into every child context.
+    window_insets: ScopedInsets,
+    /// Their never-consumed part, shared with child contexts rather than copied;
+    /// `None` is the default part (no display features, no bar edge).
+    unscoped_insets: Option<std::rc::Rc<UnscopedInsets>>,
     /// The presented-frame count, stored without dirtying change flags.
     presented_frames: Option<u64>,
     /// The hero reporter, `None` outside a shared-element transition.
@@ -676,7 +707,8 @@ impl<'a> PaintCtx<'a> {
             frame_time: FrameTime::ZERO,
             input_time: FrameTime::ZERO,
             theme: None,
-            window_insets: WindowInsets::default(),
+            window_insets: ScopedInsets::default(),
+            unscoped_insets: None,
             presented_frames: None,
             hero: None,
             visible_rect: None,
@@ -747,17 +779,22 @@ impl<'a> PaintCtx<'a> {
 
     /// The window insets for this paint pass.
     pub fn window_insets(&self) -> WindowInsets {
-        self.window_insets
+        let unscoped = self.unscoped_insets.as_deref().copied().unwrap_or_default();
+        WindowInsets::from_parts(self.window_insets, unscoped)
     }
 
     /// Seed the window insets lent by the render root.
     pub(crate) fn set_window_insets(&mut self, insets: WindowInsets) {
-        self.window_insets = insets;
+        let (scoped, unscoped) = insets.split();
+        self.window_insets = scoped;
+        self.unscoped_insets = share_unscoped(unscoped);
     }
 
-    /// The window insets, copied for re-lending to a child context.
-    pub(crate) fn window_insets_ref(&self) -> WindowInsets {
-        self.window_insets
+    /// Lend `parent`'s window insets to this (child) context: the scoped part is
+    /// copied, the never-consumed part shared.
+    fn inherit_window_insets(&mut self, parent: &PaintCtx) {
+        self.window_insets = parent.window_insets;
+        self.unscoped_insets = parent.unscoped_insets.clone();
     }
 
     /// Run `f` with `insets` as the window insets, then restore them; wrapping
@@ -767,9 +804,23 @@ impl<'a> PaintCtx<'a> {
         insets: WindowInsets,
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        let saved = std::mem::replace(&mut self.window_insets, insets);
+        let (scoped, unscoped) = insets.split();
+        // An unchanged never-consumed part (`consuming` carries it through) keeps
+        // the shared value; only a changed one allocates.
+        let same = match self.unscoped_insets.as_deref() {
+            Some(current) => *current == unscoped,
+            None => unscoped == UnscopedInsets::default(),
+        };
+        let shared = if same {
+            self.unscoped_insets.clone()
+        } else {
+            share_unscoped(unscoped)
+        };
+        let saved = std::mem::replace(&mut self.window_insets, scoped);
+        let saved_unscoped = std::mem::replace(&mut self.unscoped_insets, shared);
         let result = f(self);
         self.window_insets = saved;
+        self.unscoped_insets = saved_unscoped;
         result
     }
 
@@ -1150,6 +1201,7 @@ impl<'a> PaintCtx<'a> {
             input_time: self.input_time,
             theme: self.theme,
             window_insets: self.window_insets,
+            unscoped_insets: self.unscoped_insets.clone(),
             presented_frames: self.presented_frames,
             hero: Some(registry),
             visible_rect: self.visible_rect,
@@ -1566,6 +1618,60 @@ impl Widget for Box<dyn Widget> {
     }
 }
 
+/// A paint context's shared never-consumed insets part: `None` for the default.
+fn share_unscoped(unscoped: UnscopedInsets) -> Option<std::rc::Rc<UnscopedInsets>> {
+    (unscoped != UnscopedInsets::default()).then(|| std::rc::Rc::new(unscoped))
+}
+
+/// The insets generation of a `with_window_insets` scope whose never-consumed part
+/// (display features, vertical-bar edge) differs from its parent's. No pod key
+/// ever matches it, so every pod laid out in such a scope lays out again on every
+/// pass. Chosen over minting a fresh generation per scope install: each pass
+/// re-installs the scope, so a fresh generation would also never match, and the
+/// reserved value needs no counter. No production scope changes that part today
+/// (`SafeArea` installs `WindowInsets::consuming`, which carries it through).
+pub(crate) const UNSHARED_INSETS_GENERATION: u64 = u64::MAX;
+
+/// The render root's next insets generation after `generation`, never the
+/// reserved [`UNSHARED_INSETS_GENERATION`].
+pub(crate) fn next_insets_generation(generation: u64) -> u64 {
+    match generation.wrapping_add(1) {
+        UNSHARED_INSETS_GENERATION => 0,
+        next => next,
+    }
+}
+
+/// The insets half of a pod's layout-skip key. It holds the scoped part a
+/// `with_window_insets` scope may narrow (`view_padding`, `view_insets`,
+/// `corner_insets`) by value, and the never-consumed part (`display_features`,
+/// `vertical_bar_edge`, about 300 bytes) only as the generation the render root
+/// assigns it ([`RenderRoot::set_insets`](crate::app::RenderRoot::set_insets)
+/// bumps it when that part changes). That part is compared once per scope
+/// install ([`LayoutCtx::with_window_insets`]), never per pod; a scope that
+/// changes it carries [`UNSHARED_INSETS_GENERATION`] and never skips.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct InsetsKey {
+    scoped: ScopedInsets,
+    generation: u64,
+}
+
+impl InsetsKey {
+    /// The key of a pod never laid out: matches no context.
+    fn unset() -> Self {
+        Self {
+            scoped: ScopedInsets::default(),
+            generation: UNSHARED_INSETS_GENERATION,
+        }
+    }
+
+    /// Whether `ctx`'s insets equal the ones this key recorded.
+    fn matches(&self, ctx: &LayoutCtx) -> bool {
+        ctx.insets_generation != UNSHARED_INSETS_GENERATION
+            && self.generation == ctx.insets_generation
+            && self.scoped == ctx.window_insets.scoped()
+    }
+}
+
 /// A container's owned child: a boxed widget plus the geometry and
 /// capture/focus/hover bookkeeping the container keeps for it. Children are
 /// pods, not arena nodes; `origin`/`size` are in the container's space.
@@ -1605,10 +1711,10 @@ pub struct ChildPod {
     /// Whether anything under this pod may have changed since its last paint.
     paint_dirty: bool,
     painted_epoch: u64,
-    /// The skip key: constraints, epoch and insets of the last layout.
+    /// The skip key: constraints, epoch and insets ([`InsetsKey`]) of the last layout.
     last_constraints: Option<BoxConstraints>,
     last_epoch: u64,
-    last_insets: WindowInsets,
+    last_insets: InsetsKey,
     /// Whether the last paint requested a frame or layout (for the landing paint).
     painted_animating: bool,
     /// The sliver skip key; at most one of this and `last_constraints` is set.
@@ -1727,7 +1833,7 @@ impl ChildPod {
             painted_epoch: 0,
             last_constraints: None,
             last_epoch: 0,
-            last_insets: WindowInsets::default(),
+            last_insets: InsetsKey::unset(),
             painted_animating: false,
             last_sliver_constraints: None,
             sliver_geometry: None,
@@ -1961,7 +2067,7 @@ impl ChildPod {
             && !self.layout_dirty
             && self.last_constraints == Some(*bc)
             && self.last_epoch == ctx.epoch
-            && self.last_insets == ctx.window_insets
+            && self.last_insets.matches(ctx)
         {
             return self.size;
         }
@@ -1971,7 +2077,7 @@ impl ChildPod {
         self.last_sliver_constraints = None;
         self.sliver_geometry = None;
         self.last_epoch = ctx.epoch;
-        self.last_insets = ctx.window_insets;
+        self.last_insets = ctx.insets_key();
         self.layout_dirty = false;
         self.paint_dirty = true;
         size
@@ -1989,7 +2095,7 @@ impl ChildPod {
             && !self.layout_dirty
             && self.last_sliver_constraints == Some(*sc)
             && self.last_epoch == ctx.epoch
-            && self.last_insets == ctx.window_insets
+            && self.last_insets.matches(ctx)
             && let Some(geometry) = self.sliver_geometry
         {
             return Some(geometry);
@@ -2002,7 +2108,7 @@ impl ChildPod {
         self.last_sliver_constraints = Some(*sc);
         self.last_constraints = None;
         self.last_epoch = ctx.epoch;
-        self.last_insets = ctx.window_insets;
+        self.last_insets = ctx.insets_key();
         self.layout_dirty = geometry.scroll_offset_correction.is_some();
         self.paint_dirty = true;
         Some(geometry)
@@ -2057,7 +2163,7 @@ impl ChildPod {
         child_ctx.set_frame_time(ctx.frame_time());
         child_ctx.set_input_time(ctx.input_time());
         child_ctx.set_theme(ctx.theme_ref());
-        child_ctx.set_window_insets(ctx.window_insets_ref());
+        child_ctx.inherit_window_insets(ctx);
         child_ctx.set_presented_frames(ctx.presented_frames());
         child_ctx.set_hero(ctx.hero_ref());
         child_ctx.set_visible_rect(visible_rect);
@@ -2802,7 +2908,7 @@ mod tests {
         let scoped = root.consuming(true, true, true, true);
 
         let mut lctx = LayoutCtx::new();
-        lctx.set_window_insets(root);
+        lctx.set_window_insets(root, 1);
         let inside = lctx.with_window_insets(scoped, |ctx| ctx.window_insets());
         assert_eq!(inside, scoped);
         assert_eq!(lctx.window_insets(), root, "layout override restored");
@@ -2812,6 +2918,125 @@ mod tests {
         let inside = pctx.with_window_insets(scoped, |ctx| ctx.window_insets());
         assert_eq!(inside, scoped);
         assert_eq!(pctx.window_insets(), root, "paint override restored");
+    }
+
+    /// Insets carrying both never-consumed halves, as a foldable reports them.
+    fn fold_insets() -> WindowInsets {
+        use crate::insets::{
+            DisplayFeature, DisplayFeatureKind, DisplayFeatures, EdgeInsets, VerticalBarEdge,
+        };
+        WindowInsets::new(EdgeInsets::new(0.0, 24.0, 0.0, 34.0), EdgeInsets::ZERO)
+            .with_display_features(DisplayFeatures::from_slice(&[DisplayFeature::new(
+                Rect::new(400.0, 0.0, 412.0, 800.0),
+                DisplayFeatureKind::Fold,
+            )]))
+            .with_vertical_bar_edge(VerticalBarEdge::Left)
+    }
+
+    #[test]
+    fn the_per_pod_insets_key_stays_compact() {
+        // Before display features and the bar edge joined `WindowInsets` it was
+        // 128 bytes (two `EdgeInsets` and a `CornerInsets`, 16 f64s); the key may
+        // add only its 8-byte generation to that.
+        assert!(
+            std::mem::size_of::<InsetsKey>() <= 128 + 8,
+            "InsetsKey is {} bytes; the per-pod key may be at most 136 (the pre-display-feature \
+             WindowInsets plus a u64 generation): keep new never-consumed insets out of it",
+            std::mem::size_of::<InsetsKey>()
+        );
+    }
+
+    #[test]
+    fn a_scope_keeps_the_generation_only_while_the_unscoped_part_is_unchanged() {
+        use crate::insets::{DisplayFeatures, VerticalBarEdge};
+        let root = fold_insets();
+        let mut ctx = LayoutCtx::new();
+        ctx.set_window_insets(root, 5);
+        let root_key = ctx.insets_key();
+        assert!(root_key.matches(&ctx));
+
+        // `consuming` carries the never-consumed part through: same generation.
+        let consumed = root.consuming(true, true, true, true);
+        ctx.with_window_insets(consumed, |ctx| {
+            assert_eq!(ctx.insets_generation, 5);
+            assert_eq!(ctx.window_insets(), consumed);
+            assert!(ctx.insets_key().matches(ctx), "a shared scope can skip");
+            assert!(!root_key.matches(ctx), "the scoped part still differs");
+        });
+
+        // A changed half (either one) reserves the never-matching generation,
+        // and nesting an unchanged scope inside keeps it.
+        for changed in [
+            root.with_display_features(DisplayFeatures::EMPTY),
+            root.with_vertical_bar_edge(VerticalBarEdge::Right),
+        ] {
+            ctx.with_window_insets(changed, |ctx| {
+                assert_eq!(ctx.insets_generation, UNSHARED_INSETS_GENERATION);
+                assert!(
+                    !ctx.insets_key().matches(ctx),
+                    "never skips, not even itself"
+                );
+                ctx.with_window_insets(changed.consuming(true, true, true, true), |ctx| {
+                    assert_eq!(ctx.insets_generation, UNSHARED_INSETS_GENERATION);
+                });
+            });
+        }
+        assert_eq!(ctx.insets_generation, 5, "restored");
+        assert_eq!(ctx.window_insets(), root);
+        assert!(root_key.matches(&ctx));
+        assert!(
+            !InsetsKey::unset().matches(&ctx),
+            "a fresh pod matches nothing"
+        );
+    }
+
+    #[test]
+    fn next_insets_generation_never_lands_on_the_reserved_value() {
+        assert_eq!(next_insets_generation(0), 1);
+        assert_eq!(next_insets_generation(UNSHARED_INSETS_GENERATION - 1), 0);
+    }
+
+    /// Records the window insets its paint context carried.
+    struct InsetsProbe(std::rc::Rc<Cell<Option<WindowInsets>>>);
+
+    impl Widget for InsetsProbe {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.max()
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+            self.0.set(Some(ctx.window_insets()));
+        }
+    }
+
+    #[test]
+    fn every_descendant_paint_sees_the_whole_window_insets() {
+        use crate::insets::DisplayFeatures;
+        let seen = std::rc::Rc::new(Cell::new(None));
+        let mut pod = ChildPod::new(Box::new(InsetsProbe(std::rc::Rc::clone(&seen))));
+        let root = fold_insets();
+        let mut ctx = PaintCtx::new(Point::ZERO, Size::new(100.0, 100.0));
+        ctx.set_window_insets(root);
+        pod.paint_child(&mut ctx, &mut DiscardScene);
+        assert_eq!(seen.get(), Some(root), "the shared half reaches the child");
+
+        let registry = RefCell::new(HeroFrames::default());
+        ctx.with_hero_registry(&registry, |ctx| pod.paint_child(ctx, &mut DiscardScene));
+        assert_eq!(seen.get(), Some(root), "a hero scope keeps it");
+
+        // A scope changing the shared half, and one emptying it.
+        let moved = root.with_display_features(DisplayFeatures::EMPTY);
+        ctx.with_window_insets(moved, |ctx| pod.paint_child(ctx, &mut DiscardScene));
+        assert_eq!(seen.get(), Some(moved));
+        let consumed = root.consuming(true, false, true, false);
+        ctx.with_window_insets(consumed, |ctx| pod.paint_child(ctx, &mut DiscardScene));
+        assert_eq!(seen.get(), Some(consumed));
+        assert_eq!(ctx.window_insets(), root, "restored");
+
+        // Default insets carry no shared allocation.
+        ctx.set_window_insets(WindowInsets::default());
+        assert!(ctx.unscoped_insets.is_none());
+        pod.paint_child(&mut ctx, &mut DiscardScene);
+        assert_eq!(seen.get(), Some(WindowInsets::default()));
     }
 
     #[test]

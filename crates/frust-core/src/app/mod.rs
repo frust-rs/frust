@@ -149,6 +149,7 @@ pub struct RenderRoot<State: 'static, V: View<State>> {
     /// The active theme, type-erased so this crate needs no `frust-theme` dependency.
     theme: Option<Box<dyn Any>>,
     insets: WindowInsets,
+    insets_generation: u64,
     /// The shell's presented-frame count: a paint-time observation that dirties nothing.
     presented_frames: Option<u64>,
     /// Whether the GPU surface is translucent ("Mode B"); read by the platform-view hole-punch.
@@ -246,6 +247,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             pending: ChangeFlags::NONE,
             theme: None,
             insets: WindowInsets::default(),
+            insets_generation: 0,
             presented_frames: None,
             surface_translucent: false,
             semantics_alloc: Cell::new(2),
