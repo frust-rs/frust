@@ -791,9 +791,10 @@ impl<State: 'static> Router<State> {
     /// makes the stack one error page.
     ///
     /// Across a [`shell_route`] each controller's stack becomes its own segment, and
-    /// anything queued on a shell the chain sets no pages on is discarded. Depth,
-    /// back interest and the route stack report the result on the rebuild that
-    /// applies the go, and within one frame the last go wins.
+    /// anything queued on a shell the chain sets no pages on is discarded. A nested
+    /// navigator leaving with its host page delivers its pages' results, each
+    /// empty. Depth, back interest and the route stack report the result on the
+    /// rebuild that applies the go, and within one frame the last go wins.
     ///
     /// See the [module docs](self)' *What a go does*, which also says why identifying
     /// values belong in the path and a security gate in a route redirect.
@@ -3338,6 +3339,33 @@ mod tests {
         re_enter(&h.router);
         h.rebuild();
         h
+    }
+
+    #[test]
+    fn a_go_out_of_a_shell_delivers_the_nested_pages_results() {
+        let mut h = ShellHarness::new();
+        h.router.go("/");
+        h.rebuild();
+        h.router.push("/sessions");
+        h.rebuild();
+        let seen = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+        for name in ["a", "b"] {
+            let seen = Rc::clone(&seen);
+            h.inner.push_for_result(
+                || sized(12.0, 12.0),
+                move |_: &mut (), result: PopResult| {
+                    assert!(result.is_empty());
+                    seen.borrow_mut().push(name);
+                },
+            );
+        }
+        h.rebuild();
+        assert!(seen.borrow().is_empty(), "nothing fires while mounted");
+
+        h.router.go("/");
+        h.rebuild();
+        assert!(!h.inner.is_mounted());
+        assert_eq!(*seen.borrow(), vec!["b", "a"], "top to bottom, each empty");
     }
 
     #[test]
