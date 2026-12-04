@@ -75,6 +75,13 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   a drag continues the drag from the new position, and `set_extent` during a drag keeps the panel's
   pixel position. Migration: call `begin_drag` before `drag_by` as before; drop a workaround that
   re-seeded a drag after `jump_to` or `set_extent`.
+- `frust_shell_common::ThemeOverrideWatcher::poll` returns `Option<OverridePoll>`
+  (`Pinned(Theme)`, `Following(Theme)` or `Cleared`) in place of `Option<Option<Theme>>`, and
+  `frust_shell_web::theme_after_override_poll` takes it. This affects shell authors only; the
+  facade API is unchanged. Migration: `Some(Some(theme))` becomes `Pinned(theme)`, `Some(None)`
+  becomes `Cleared`, and a `Following(theme)` is installed at the platform's current brightness
+  without setting the pinned flag. `frust_shell_common::theme_override_active()` reports a pinned
+  override only: it is `false` while a following override is installed.
 
 ### Added
 
@@ -236,6 +243,11 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   one of a shared, rewritable list of offsets. A fling never settles behind its release, and a slow
   release past the last offset stays put. Re-exported from `frust`. The drag, fling and snap feel
   of the strip and the physics on a phone has not been checked on a device.
+- `set_app_theme_following_platform(theme)` (`frust::set_app_theme_following_platform`) installs
+  the app's own theme, light and dark schemes both, at the platform's current light/dark setting
+  and keeps following it: a later OS appearance change flips the theme's brightness in place on
+  every shell. `set_app_theme` still pins brightness; `clear_app_theme` ends either mode. The
+  brightness of the theme passed in is ignored.
 
 ### Changed
 

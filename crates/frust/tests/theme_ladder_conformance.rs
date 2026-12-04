@@ -52,6 +52,14 @@
 //!    unit tests (`frust-shell-desktop`'s `app_handler::tests`); this pins the
 //!    two mobile copies to it, so a divergence in a body no host test can
 //!    reach is a failure here rather than a device-only surprise.
+//! 6. **Each shell's override decision carries both override modes.** A
+//!    following override (`set_app_theme_following_platform`) must resolve to
+//!    the app's theme at the platform's brightness with the pinned flag
+//!    `false`, so the appearance arm keeps flipping it; a pinned one
+//!    (`set_app_theme`) to the theme as-is with the flag `true`. Check 5 keeps
+//!    the mobile bodies equal to the desktop one; this names the arms
+//!    themselves, so dropping the following mode back to a pinned install
+//!    fails with that reason.
 //!
 //! # What this is NOT
 //!
@@ -336,6 +344,36 @@ fn the_three_shells_ladder_helpers_are_identical() {
                  unifying them), but only the desktop copy is covered by host-run unit \
                  tests — a mobile body that differs is a behavior no `cargo test \
                  --workspace` can reach.\n  {reference_rel}: {expected}\n  {rel}: {actual}"
+            );
+        }
+    }
+}
+
+/// Check 6: the override decision's pinned and following arms, in every shell.
+///
+/// Compared with all whitespace removed, so a rustfmt line split inside an arm
+/// does not matter.
+#[test]
+fn every_shell_resolves_both_override_modes() {
+    const ARMS: &[(&str, &str)] = &[
+        (
+            "Some(OverridePoll::Pinned(theme)) => Some((theme, true)),",
+            "a pinned override (`set_app_theme`) installs the theme as-is and pins it",
+        ),
+        (
+            "Some(OverridePoll::Following(theme)) => Some((theme.with_brightness(platform()), false)),",
+            "a following override (`set_app_theme_following_platform`) installs the theme at the \
+             platform's brightness, unpinned, so the appearance arm keeps flipping it",
+        ),
+    ];
+    let squash = |text: &str| text.split_whitespace().collect::<String>();
+    for rel in SHELL_SOURCES {
+        let src = read_shell(rel);
+        let body = squash(&helper_body(rel, &src, "theme_after_override_poll"));
+        for (arm, rule) in ARMS {
+            assert!(
+                body.contains(&squash(arm)),
+                "{rel}'s `theme_after_override_poll` must contain the arm `{arm}`: {rule}"
             );
         }
     }

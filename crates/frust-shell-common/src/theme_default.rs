@@ -11,7 +11,9 @@
 //! [`crate::theme_override::effective_brightness_for_platform_change`]). A
 //! Glyph-themed app installed that way would silently stop honouring system
 //! dark mode — wrong for a design system that only wants to supply the app's
-//! *starting point*, not commandeer its appearance forever. This module is
+//! *starting point*, not commandeer its appearance forever. (An *app* that
+//! wants its own theme and the platform's light/dark setting at once has
+//! [`crate::theme_override::set_app_theme_following_platform`].) This module is
 //! the narrower seam that closes that gap: it supplies the **base** theme a
 //! shell seeds itself with in place of its own built-in fallback, while
 //! leaving brightness free to keep following the platform.
@@ -20,9 +22,11 @@
 //!
 //! A shell resolves the active theme in this order, highest wins:
 //!
-//! 1. [`crate::theme_override::set_app_theme`] — an app-forced override, if
-//!    one is active. Brightness is pinned; see that module's
-//!    override-wins-over-appearance rule.
+//! 1. [`crate::theme_override::set_app_theme`] or
+//!    [`crate::theme_override::set_app_theme_following_platform`] — an
+//!    app-forced override, if one is active. Brightness is pinned in the first
+//!    mode and follows the platform in the second; see that module's two
+//!    override modes.
 //! 2. [`set_default_theme`] — the design-system-supplied base, if one was
 //!    seeded. Brightness is **not** pinned: the shell's base theme object
 //!    re-derives light/dark from the platform's own appearance against this
@@ -63,10 +67,14 @@
 //!
 //! Intended to be called before a shell's first frame — typically from a
 //! design-system plugin's `install()`, which runs during app construction.
-//! A call *after* the first frame takes effect only on the next
-//! `clear_app_theme`-driven reseed, which may never happen if no app override
-//! is ever set. Late calls are supported but carry this limitation: a plugin
-//! cannot dynamically re-theme a live app by calling this at runtime.
+//! A call *after* the first frame changes nothing live on its own: the shell
+//! reads this slot only at construction and when an override is cleared. It
+//! takes effect when `clear_app_theme()` is called after it — the clear
+//! re-seeds from the newest default (the last `set_default_theme` wins) at the
+//! platform's current brightness, and the shell follows the platform's
+//! light/dark setting from then on. So a runtime re-theme is
+//! `set_default_theme(theme)` followed by `clear_app_theme()`; the clear needs
+//! no override to have been set.
 
 use std::sync::Mutex;
 
@@ -94,9 +102,11 @@ static DEFAULT: Mutex<DefaultSlot> = Mutex::new(DefaultSlot {
 /// Unlike [`crate::theme_override::set_app_theme`], this does NOT pin
 /// brightness: the shell's retained theme object continues to re-derive
 /// light/dark from the platform's appearance against this same base (see the
-/// module docs' Precedence section). A late call (after the first frame) takes
-/// effect only if the app later calls `clear_app_theme`; until then, any
-/// active override dominates.
+/// module docs' Precedence section). A late call (after the first frame)
+/// changes nothing live on its own; it takes effect when `clear_app_theme` is
+/// called after it, which re-seeds from this newest default at the platform's
+/// current brightness and keeps following the platform afterwards (see the
+/// module docs' Timing section). Until then, any active override dominates.
 ///
 /// Callable from any thread (see the module docs' thread contract); the
 /// process-wide slot is a plain `Mutex`, not a UI-thread-only primitive.
@@ -203,5 +213,43 @@ mod tests {
         handle.join().expect("spawned thread must not panic");
 
         assert_eq!(default_theme(), Some(theme));
+    }
+
+    #[test]
+    fn a_clear_after_two_default_seeds_reverts_to_the_newest() {
+        // The runtime re-theme path: `set_default_theme(a)`, then
+        // `set_default_theme(b)`, then `clear_app_theme()`. A shell's cleared
+        // arm reads the `default_theme` supplier only after its watcher reports
+        // `OverridePoll::Cleared`, so this walks that same shell-independent
+        // path: the watcher reports the clear, and the supplier answers `b`.
+        // The shell-side composition (`reverted_theme` at the platform's
+        // brightness) lives in each shell; the desktop shell's ladder tests
+        // cover it on the host.
+        use crate::theme_override::{
+            OVERRIDE_TEST_LOCK, OverridePoll, ThemeOverrideWatcher, clear_app_theme,
+        };
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _override_guard = OVERRIDE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_slot();
+
+        let a = Theme::neutral();
+        let b = Theme::neutral().with_brightness(Brightness::Dark);
+        assert_ne!(
+            a, b,
+            "the two seeds must differ for this test to be able to fail"
+        );
+
+        let mut watcher = ThemeOverrideWatcher::new();
+        // Catch the watcher up with whatever generation earlier tests left.
+        let _ = watcher.poll();
+
+        set_default_theme(a);
+        set_default_theme(b.clone());
+        // Neither seed is an override: nothing for a shell to act on yet.
+        assert_eq!(watcher.poll(), None);
+
+        clear_app_theme();
+        assert_eq!(watcher.poll(), Some(OverridePoll::Cleared));
+        assert_eq!(default_theme(), Some(b));
     }
 }

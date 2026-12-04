@@ -12,7 +12,7 @@
 //! must live in one file.
 
 use frust_reactive::{ReactiveRuntime, provide_context};
-use frust_shell_common::{default_theme, effective_brightness_for_platform_change};
+use frust_shell_common::{OverridePoll, default_theme, effective_brightness_for_platform_change};
 use frust_theme::{Brightness, TextScale, Theme};
 
 use super::IosAppHandle;
@@ -81,8 +81,11 @@ fn reverted_theme(seeded: Option<Theme>, platform: Brightness) -> Theme {
 /// tests.
 ///
 /// Returns `None` when the poll reported no change (the shell leaves its theme
-/// alone), else the new active theme paired with whether an app-forced override
-/// is now pinning it ([`IosAppHandle::theme_override_active`]).
+/// alone), else the new active theme paired with whether a pinned app-forced
+/// override (`set_app_theme`) now holds its brightness — `false` for a
+/// following override (`set_app_theme_following_platform`), which takes the
+/// platform's brightness now and on every later appearance change, and for a
+/// cleared one ([`IosAppHandle::theme_override_active`]).
 ///
 /// `seeded`/`platform` are suppliers rather than values because only the
 /// cleared-override arm needs them: reading the process-global default slot
@@ -90,7 +93,7 @@ fn reverted_theme(seeded: Option<Theme>, platform: Brightness) -> Theme {
 /// otherwise become per-frame cost on every `CADisplayLink` tick, for a poll
 /// that reports "nothing changed" on all but a handful of frames.
 fn theme_after_override_poll(
-    polled: Option<Option<Theme>>,
+    polled: Option<OverridePoll>,
     seeded: impl FnOnce() -> Option<Theme>,
     platform: impl FnOnce() -> Brightness,
 ) -> Option<(Theme, bool)> {
@@ -98,19 +101,24 @@ fn theme_after_override_poll(
         // `set_app_theme`: the forced theme wins wholesale — neither the seeded
         // default nor the platform's brightness is even consulted (the
         // override-wins rule).
-        Some(Some(theme)) => Some((theme, true)),
+        Some(OverridePoll::Pinned(theme)) => Some((theme, true)),
+        // `set_app_theme_following_platform`: the app's theme at the
+        // platform's current brightness, not pinned — the appearance arm keeps
+        // flipping it in place, as it does a seeded default.
+        Some(OverridePoll::Following(theme)) => Some((theme.with_brightness(platform()), false)),
         // `clear_app_theme`: back to the seeded base at the platform's own
         // current brightness.
-        Some(None) => Some((reverted_theme(seeded(), platform()), false)),
+        Some(OverridePoll::Cleared) => Some((reverted_theme(seeded(), platform()), false)),
         None => None,
     }
 }
 
 /// Re-derive `theme`'s brightness from a platform appearance report, honouring
-/// the override-wins rule ([`effective_brightness_for_platform_change`]): an
-/// app-forced override pins brightness, a design-system-seeded default does not
-/// — `theme` still IS that base, so flipping it in place re-derives light/dark
-/// against the design system's own tokens.
+/// the override-wins rule ([`effective_brightness_for_platform_change`]): a
+/// pinned app-forced override (`set_app_theme`) pins brightness; a following
+/// one (`set_app_theme_following_platform`) and a design-system-seeded default
+/// do not — `theme` still IS that installed theme, so flipping it in place
+/// re-derives light/dark against its own tokens.
 ///
 /// Extracted for the same reason as [`reverted_theme`]: the
 /// `frust_set_appearance` arm ([`IosAppHandle::set_appearance`]) and the
@@ -167,8 +175,8 @@ impl IosAppHandle {
     /// scheduled — the continuous `CADisplayLink` loop already repaints every
     /// tick.
     ///
-    /// Override-wins rule: while an app-forced theme override is
-    /// active, this platform-appearance report must not flip brightness (see
+    /// Override-wins rule: while a pinned app-forced theme override
+    /// (`set_app_theme`) is active, this platform-appearance report must not flip brightness (see
     /// `effective_brightness_for_platform_change`). A seeded *default* is
     /// deliberately not pinned that way: [`Self::theme`] still IS that base
     /// ([`base_theme`] seeded it and nothing replaced it), so flipping its
@@ -331,7 +339,7 @@ impl IosAppHandle {
 #[cfg(test)]
 mod tests {
     use super::{
-        app_is_dark, base_theme, effective_reduce_motion, follow_platform_brightness,
+        OverridePoll, app_is_dark, base_theme, effective_reduce_motion, follow_platform_brightness,
         theme_after_override_poll,
     };
     use frust_theme::{Brightness, DesignLanguage, Theme};
@@ -419,14 +427,14 @@ mod tests {
 
     #[test]
     fn an_app_theme_override_beats_a_seeded_default_and_pins_brightness() {
-        // Behavior 3. The override poll's `Some(Some(theme))` arm takes the
+        // Behavior 3. The override poll's `Some(OverridePoll::Pinned(theme))` arm takes the
         // forced theme wholesale. The suppliers panic rather than answer, which
         // proves more than an inequality could: the arm cannot even observe the
         // seeded default or the platform brightness, so no seeded value and no
         // device preference can influence what an override resolves to.
         let forced = Theme::neutral().with_brightness(Brightness::Light);
         let decided = theme_after_override_poll(
-            Some(Some(forced.clone())),
+            Some(OverridePoll::Pinned(forced.clone())),
             || panic!("an active override must not consult the seeded default"),
             || panic!("an active override must not consult the platform brightness"),
         );
@@ -444,13 +452,16 @@ mod tests {
 
     #[test]
     fn clearing_an_override_reverts_to_the_seeded_default_not_the_builtin() {
-        // Behavior 4. The `Some(None)` arm with a design system's default
+        // Behavior 4. The `Some(OverridePoll::Cleared)` arm with a design system's default
         // seeded: the revert lands on THAT base at the device's last reported
         // brightness (`platform_brightness`) — not on the built-in fallback,
         // and not on the cleared override's pinned brightness.
         let seeded = seeded_design_system_theme();
-        let decided =
-            theme_after_override_poll(Some(None), || Some(seeded.clone()), || Brightness::Dark);
+        let decided = theme_after_override_poll(
+            Some(OverridePoll::Cleared),
+            || Some(seeded.clone()),
+            || Brightness::Dark,
+        );
         assert_eq!(
             decided,
             Some((seeded.with_brightness(Brightness::Dark), false))
@@ -467,7 +478,8 @@ mod tests {
     fn clearing_an_override_with_nothing_seeded_reverts_to_the_builtin() {
         // Behavior 5. The same arm with an empty slot: the built-in fallback at
         // the platform's brightness.
-        let decided = theme_after_override_poll(Some(None), || None, || Brightness::Dark);
+        let decided =
+            theme_after_override_poll(Some(OverridePoll::Cleared), || None, || Brightness::Dark);
         assert_eq!(
             decided,
             Some((Theme::neutral().with_brightness(Brightness::Dark), false))
@@ -486,6 +498,34 @@ mod tests {
             || panic!("an unchanged poll must not read the platform brightness"),
         );
         assert_eq!(decided, None);
+    }
+
+    #[test]
+    fn a_following_override_takes_the_platform_brightness_and_keeps_following_it() {
+        // The `Some(OverridePoll::Following(theme))` arm
+        // (`set_app_theme_following_platform`): the app's own theme, at the
+        // device's last reported brightness rather than the one it was handed
+        // with, and not pinned. The seeded supplier panics: a following
+        // override replaces the base, it is not layered over it.
+        let app_theme = seeded_design_system_theme().with_brightness(Brightness::Light);
+        let decided = theme_after_override_poll(
+            Some(OverridePoll::Following(app_theme.clone())),
+            || panic!("a following override must not consult the seeded default"),
+            || Brightness::Dark,
+        );
+        assert_eq!(
+            decided,
+            Some((app_theme.clone().with_brightness(Brightness::Dark), false))
+        );
+
+        // ...so the `set_appearance` arm, handed that `false`, keeps flipping
+        // the installed theme in place both ways — where a pinned override
+        // held its brightness.
+        let (mut active, pinned) = decided.expect("a following set is a change");
+        follow_platform_brightness(&mut active, pinned, Brightness::Light);
+        assert_eq!(active, app_theme.clone().with_brightness(Brightness::Light));
+        follow_platform_brightness(&mut active, pinned, Brightness::Dark);
+        assert_eq!(active, app_theme.with_brightness(Brightness::Dark));
     }
 
     // --- the reduced-motion floor (`frust_set_reduce_motion`) ---------------

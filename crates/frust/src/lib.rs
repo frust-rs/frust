@@ -1907,9 +1907,10 @@ pub use peniko::Color;
 /// light/dark-derived default. See `frust_shell_common::theme_override`'s
 /// module docs for the full layering rationale, the thread contract (a plain
 /// `Mutex`-guarded process-global — no UI-thread panic, unlike
-/// [`push_deep_link`]), and the override-wins-over-appearance rule (an app
-/// override, once set, is never overridden back by a live platform dark-mode
-/// flip until [`clear_app_theme`] runs).
+/// [`push_deep_link`]), and the two override modes: a theme set here is
+/// pinned, never overridden back by a live platform dark-mode flip until
+/// [`clear_app_theme`] runs, while one set with
+/// [`set_app_theme_following_platform`] keeps following the platform.
 ///
 /// A theme read from context carries the OS text scale and may be handed back
 /// here without compounding it; to change the type scale itself, edit it on the
@@ -1925,6 +1926,38 @@ pub use peniko::Color;
 /// ```
 pub use frust_shell_common::{clear_app_theme, set_app_theme};
 
+/// App-facing theme override that keeps following the platform:
+/// [`set_app_theme_following_platform`] installs the app's own [`Theme`] —
+/// both its light and dark schemes — through the same two delivery paths as
+/// [`set_app_theme`], at the platform's current light/dark setting, and every
+/// later platform appearance change flips its brightness in place. Use it for
+/// "my theme, and follow the OS setting"; use [`set_app_theme`] to force one
+/// appearance regardless of the OS.
+///
+/// The `brightness` field of the theme passed in is ignored: the platform
+/// decides it. The call replaces any earlier override, pinned or following;
+/// [`clear_app_theme`] ends it. Callable from any thread, applied on the
+/// running shell's next frame.
+///
+/// ```no_run
+/// use frust::{Color, Theme, set_app_theme_following_platform};
+///
+/// // The app's own light and dark schemes, shown in whichever one the OS
+/// // currently selects and switched when the user changes it.
+/// let theme = Theme::builder(Theme::neutral())
+///     .map_colors_light(|mut c| {
+///         c.primary = Color::from_rgb8(0x6B, 0x4E, 0xFF);
+///         c
+///     })
+///     .map_colors_dark(|mut c| {
+///         c.primary = Color::from_rgb8(0xB3, 0xA6, 0xFF);
+///         c
+///     })
+///     .build();
+/// set_app_theme_following_platform(theme);
+/// ```
+pub use frust_shell_common::set_app_theme_following_platform;
+
 /// Design-system-facing base-theme seed:
 /// [`set_default_theme`] supplies the *starting* theme a shell seeds itself
 /// with, in place of its own built-in fallback — the seam a design-system
@@ -1936,6 +1969,13 @@ pub use frust_shell_common::{clear_app_theme, set_app_theme};
 /// order ([`set_app_theme`] override → [`set_default_theme`] base → the
 /// shell's built-in fallback) and the brightness-following contrast with
 /// [`set_app_theme`] spelled out in full.
+///
+/// A shell reads this slot when it is constructed and when an override is
+/// cleared, so a call made while the app is running changes nothing live on
+/// its own. It takes effect when [`clear_app_theme`] is called after it: the
+/// clear re-seeds from the newest default at the platform's current
+/// brightness, and the shell follows the OS setting from then on (no override
+/// needs to have been set for the clear to do this).
 ///
 /// ```no_run
 /// use frust::{Color, Theme, set_default_theme};

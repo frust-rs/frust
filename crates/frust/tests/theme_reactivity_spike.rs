@@ -30,7 +30,7 @@ use frust_core::layout::BoxConstraints;
 use frust_core::view::{BuildCtx, ChangeFlags, View, any};
 use frust_core::widget::{LayoutCtx, PaintCtx, PaintScene, Widget};
 use frust_reactive::Owner;
-use frust_shell_common::ThemeOverrideWatcher;
+use frust_shell_common::{OverridePoll, ThemeOverrideWatcher};
 use kurbo::Size;
 
 /// Trivial leaf to fill the component subtree (mirrors frust-core's own
@@ -109,10 +109,9 @@ fn use_context_theme_param_rebuilds_on_set_app_theme() {
     // `theme_or_appearance_changed` input so the frame is never skipped),
     // then re-provide under the root owner, then rebuild.
     let mut watcher = ThemeOverrideWatcher::new();
-    let delivered = watcher
-        .poll()
-        .expect("set_app_theme must be observable on the next poll")
-        .expect("a set (not a clear) must deliver the forced theme");
+    let Some(OverridePoll::Pinned(delivered)) = watcher.poll() else {
+        panic!("set_app_theme must deliver the forced theme on the next poll");
+    };
     assert_eq!(delivered.brightness, Brightness::Dark);
     root.with(|| provide_context(delivered));
     root.with(|| {

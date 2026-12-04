@@ -258,7 +258,8 @@ pub struct IosAppHandle {
     theme_override: ThemeOverrideWatcher,
     /// Polled by [`Self::poll_locale_default`] beside the theme override.
     locale_default: LocaleDefaultWatcher,
-    /// Whether an app-forced theme override is currently active. While `true`,
+    /// Whether a pinned app theme override (`set_app_theme`) is currently
+    /// active; a following one leaves this `false`. While `true`,
     /// [`Self::set_appearance`] must not flip `self.theme`'s brightness — the
     /// override wins entirely until `clear_app_theme` runs (see
     /// `effective_brightness_for_platform_change`).

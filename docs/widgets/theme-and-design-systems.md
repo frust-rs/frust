@@ -23,6 +23,11 @@ catalog outside the workspace.
   generally re-resolved every paint; `Text`/`TextInput` instead bake the resolved color and a themed
   family (`.themed_family`/`.themed_mono_family`) at layout: `Text` yields to an explicit
   `.family()`/`.style()`, `TextInput` does not.
+- App theme override: `set_app_theme` pins a theme with its brightness against platform appearance
+  changes; `set_app_theme_following_platform` installs the theme's light and dark schemes at the
+  platform's brightness (the passed brightness is ignored) and keeps tracking it. `clear_app_theme`
+  returns to the default theme at the platform's brightness; a runtime `set_default_theme` changes
+  nothing live until the next `clear_app_theme`.
 
 - Design-system layering: the five design-system plugins (PLUGINS unit) assemble their own `Theme`
   via `ThemeBuilder`'s editors over `frust-theme`'s neutral floor; `frust-cupertino` owns its
