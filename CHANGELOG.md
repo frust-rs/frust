@@ -298,6 +298,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   not as selected.
 - On Android, the soft keyboard no longer appears at launch or when the app returns to the
   foreground while no text field is focused.
+- On iOS, the status-bar style and the soft keyboard's appearance follow the app's resolved theme
+  brightness, a theme forced with `set_app_theme` included; they followed the device appearance, so
+  a light app on a dark-mode iPhone drew light status glyphs over a light page and raised a dark
+  keyboard. A keyboard already on screen changes the next time it is raised.
 - On desktop, a Copy, Cut or Paste performed through an accessibility action reaches the system
   clipboard at once; before, the write waited for the next pointer or key event.
 - The Material tooltip and rich tooltip, the shadcn tooltip and hover card, and the beUI tooltip

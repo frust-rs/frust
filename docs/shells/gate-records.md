@@ -74,6 +74,21 @@ drag from a filler row or the focused field dismisses. Outside the checks: a scr
 on an unfocused text field focuses it, the keyboard opens, and the field can end below the shrunken
 page body until a key is typed.
 
+**iOS: status bar and keyboard appearance from the app theme, run 2026-12-04** on an iPhone 13 mini
+(iOS 27.2), XCUITest-driven with screenshots read by eye, against `examples/playground` built from
+`199c5469` with Xcode 27.2; the theme was switched with the app bar's brightness button
+(`set_app_theme`) and the device appearance through Siri. The Swift compiled with no fix. Pass:
+device dark with a forced light theme (dark status-bar glyphs, light keyboard); device light with a
+forced dark theme (light glyphs, dark keyboard); a run-time theme switch flips the status bar with
+no relaunch; after a switch the next keyboard raised matches the new theme, both directions, and
+text typed before the switch stays in the field; with no forced theme (cold launch) the theme,
+status bar and keyboard follow the device, both appearances; the style holds after a rotation to
+landscape and back and after background and foreground. Keyboard results are from the system
+keyboard: a third-party keyboard kept its own dark keys after the device went light while the
+system strip under it followed the app. **Not observed:** the keyboard keeping its appearance while
+it stays up across a switch, because in the playground any tap outside a field (the theme button,
+the title) dismisses the keyboard.
+
 ## Hardware keyboard manual test (Android and iOS)
 
 **Run state:** Android RUN 2026-11-30 with a physical Bluetooth keyboard (Xiaomi 12, Android 17,
