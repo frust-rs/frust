@@ -68,9 +68,8 @@ from a `vX.Y.Z` checkout, the maintainer:
 
 Then re-run the failed `publish` job so `github-release` runs.
 
-`frust-charts`, `frust-models` and `frust-onnx` are new crates, so the first release that carries
-them stops here and needs this first publish for each (`frust-charts` and `frust-models` in either
-order; `frust-onnx` after `frust-models`, because it depends on it).
+A release that carries a crate absent from crates.io stops at this step and needs the first
+publish, a crate being published before any crate that depends on it.
 
 ### Ownership
 

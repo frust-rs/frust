@@ -10,7 +10,7 @@ aggregate `ci-ok`).
 - One version for every crate: `[workspace.package] version` in the root `Cargo.toml`.
 - Before 1.0, a minor version (0.x) may break API. A patch release (0.x.y) may carry a narrow source
   break — a new enum variant, a new struct field, a dropped derive, an enum made `#[non_exhaustive]`
-  — only when the CHANGELOG's Changed list marks each one with its migration and the release
+  — only when the CHANGELOG lists each one under Breaking with its migration and the release
   summary names them; a change that removes or reshapes an API waits for the next minor version, except
   that while the project is in its alpha a patch may reshape an API when the CHANGELOG lists it
   under Breaking with its migration and the release summary names it. The alpha ends with 0.7.0, and
@@ -35,9 +35,10 @@ aggregate `ci-ok`).
    with `git grep -n 'path = ".*version = "'`.
 3. `plugins/clean-signals-frust` is a standalone workspace with its own literal package `version`;
    raise it too.
-4. The `Cargo.lock` of each standalone workspace records the frust crate versions. Refresh each by
-   running `cargo metadata --format-version 1 > /dev/null` inside its directory (the list is in
-   [DEVELOPMENT.md](DEVELOPMENT.md) § Test), then commit the lock files.
+4. The `Cargo.lock` of each standalone workspace records the frust crate versions.
+   `git ls-files '*Cargo.lock'` lists them (the root plus one per standalone workspace). Refresh
+   each standalone one by running `cargo metadata --format-version 1 > /dev/null` inside its
+   directory, then commit the lock files.
 5. The root `Cargo.lock`, refreshed by `cargo update -w` (or any `cargo build --workspace`).
 6. Check: `git grep -n '"<old version>"' -- '*Cargo.toml'` prints nothing, and every lock-file diff
    consists of frust `version` lines only — a third-party line in it is a pin change, not a bump.
@@ -92,7 +93,8 @@ The root gate does not cover the standalone workspaces (`examples/huddle`, `exam
 `examples/native-widgets-demo`, `examples/design-system-sample`, `examples/material3-demo`,
 `examples/beui-demo`, `examples/onnx-vision`, `plugins/clean-signals-frust`, `benchmarks/frust_bench`, `testing/hotpatch-canary`, and the other
 excluded examples). Their gates must pass, run from their own directories, before tagging;
-[DEVELOPMENT.md](DEVELOPMENT.md) § Test is canonical for the full list and the
-`standalone` job of [ci.yml](../.github/workflows/ci.yml) runs the same set. Refresh their lock
+[DEVELOPMENT.md](DEVELOPMENT.md) § Test is canonical for the gates. The `standalone` job of
+[ci.yml](../.github/workflows/ci.yml) covers the workspaces in its matrix; `examples/hotpatch-spike`
+is in no CI job and is gated by hand before tagging. Refresh their lock
 files as described under "What a bump touches" first, so they are tested against the bumped
 versions.
