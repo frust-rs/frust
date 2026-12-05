@@ -72,8 +72,9 @@ part a small block clips away.
   custom `AppTree` delegates them to `RenderRoot::set_modifiers` and `RenderRoot::cancel_held_keys`;
   a test double answers `false` and `EventOutcome::default()`.
 - `AppTree::perform_accessibility_action` takes the request's `Option<accesskit::ActionData>` as a
-  third argument; the desktop, Android and iOS shells pass it. Migration: a custom shell passes
-  `request.data`, a test `None`.
+  third argument; the desktop, Android and iOS shells pass it. Migration: a custom `AppTree`
+  implementation (a shell, an embedder or a test double) adds the `data` parameter to its method; a
+  caller passes `request.data`, a test `None`.
 - `frust_shell_common::ThemeOverrideWatcher::poll` returns `Option<OverridePoll>`
   (`Pinned(Theme)`, `Following(Theme)` or `Cleared`) in place of `Option<Option<Theme>>`, and
   `frust_shell_web::theme_after_override_poll` takes it. Any code that polls the watcher is
