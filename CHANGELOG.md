@@ -135,8 +135,10 @@ part a small block clips away.
 - Overlay hosts take focus when they open, so Escape closes them and keys stop at a modal with no
   click first. Every shadcn, beUI, Material, Glyph and Cupertino modal host does, except the Glyph
   command palette, which takes focus at its first event as before; an anchored host does when its
-  caller opts in with `focus_on_appear(true)`, which the menus, selects and popovers do (tooltips
-  never take focus). A bare Tab moves between a modal's controls when the modal is pushed as a
+  caller opts in with `focus_on_appear(true)`. The design-system menus, selects and popovers take
+  focus as they open, through that opt-in or their own `AppearFocus`, except a searchable Material
+  dropdown and the comboboxes; tooltips never take focus. A bare Tab moves between a modal's
+  controls when the modal is pushed as a
   page. The Glyph bottom and side sheets and the Material bottom sheet also close on an Escape that
   a Tab-focused control inside declines. Migration: an app or test that sent keys to the
   page under an open host closes the host first; a modal host has no opt-out, an anchored one takes
