@@ -18,7 +18,8 @@ Semantics.
   `Local` tier, `.global(..)` in `AppGlobal`, and `.bind(Chord, label, scope, handler)` takes a
   built `Chord`; the result, `ShortcutsView`, holds its child inline, so it is transparent to
   layout, hit testing, traversal and slivers. Bindings declare before the child paints, so a nested
-  wrapper's binding for the same chord wins; ids are allocated at build and kept by position.
+  wrapper's binding for the same chord wins; an id stays with its chord and scope at its
+  position, a held hold's moves with it.
   `.on`/`.global` panic on a spec that does not parse — use `.bind` for a spec read at runtime. A
   palette lists `frust::shortcut_hints()` from `Component::build` (`BuildCtx::shortcut_hints()` in a
   hand-written view): the previous frame's declarations, then the enabled menu chords, labelled with
@@ -36,13 +37,11 @@ Semantics.
   held|)` (`.global_hold`, `.bind_hold` likewise) reports `true` once when the chord goes down and
   `false` exactly once on the key's release (a modifier let go first does not matter) or a held-key
   cancel (window focus loss); an auto-repeat is answered, so it falls to no lower tier, but never
-  re-fires. The chord needs a non-modifier key. A held binding also reports `false` once, after
-  the diff, when its wrapper unmounts, when it is dropped from the list, or when its slot becomes a
-  press binding or another chord or scope. A rebuild keeps the held flag only where the binding at
-  that position is the same hold (chord and scope). Bindings are matched by position, so removing
-  or reordering an earlier binding also ends the hold of a later held binding: it reports `false`
-  once although it is still declared and the keys are still down, and a key auto-repeat reports
-  `true` again. Keep hold bindings at stable positions.
+  re-fires. The chord needs a non-modifier key. Holds are matched by chord and scope across a
+  rebuild, so inserting, removing or reordering other bindings keeps a held hold held. It also
+  reports `false` once, after the diff, on unmount or when no hold binding with that chord and
+  scope remains (dropped, or turned into a press binding). A hold is identified by chord and
+  scope only: a surviving hold on them takes over a dropped held one and gets the `false`.
 
 - **A widget that answers `KeyUp` treats it as idempotent "no longer down", never as activation.**
   It reaches whatever holds focus at delivery, so it may name a key this widget never saw pressed,

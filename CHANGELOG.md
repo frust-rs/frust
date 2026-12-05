@@ -266,13 +266,19 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Changed
 
+- `mouse_region`: a region removed while hovered now runs `on_exit` once after the diff that
+  removed it. An `on_exit` that indexes state by a position captured at build must tolerate the
+  item being gone.
+- `shortcuts(..)` hold bindings are matched by chord and scope, so inserting, removing or
+  reordering another binding no longer ends a held hold. A hold's identity is its chord and scope
+  only, so a surviving hold on the same chord and scope takes over a dropped held one.
 - Removing a widget now closes the callbacks it still owed. `GestureDetector` fires what a pointer
   cancel would have (`on_tap_cancel`, drag cancel, `on_long_press_cancel`, a held tap); the
   navigator delivers queued and remaining `push_for_result` results (empty for a page still
   open); `TextInput` reports `on_composing_change(false)` and `on_focus_change(false)` if each had
   reported `true`; `DragTarget` fires `on_leave` once if engaged; a `shortcuts(..)` hold binding
-  reports `false` once when its wrapper unmounts, it is dropped from the list or its slot changes
-  kind or chord. A closing callback can now run after the UI it refers to was removed, so a
+  reports `false` once when its wrapper unmounts or no hold binding with that chord and scope
+  remains. A closing callback can now run after the UI it refers to was removed, so a
   closure that indexes state by a position captured at build time must tolerate the item being
   gone.
 - Glyph colours follow the theme: the term block's outline and header dots and the tooltip's border
