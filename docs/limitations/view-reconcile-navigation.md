@@ -184,20 +184,16 @@ Not affected: sibling navigators under an `IndexedStack` (only the selected chil
 tie-break arises between siblings) and a `BackFallback` (it ranks after every navigator by role; wire
 order only orders fallbacks among themselves).
 
-### `nav-go-undelivered-results` — a `go` does not deliver every result callback it makes unreachable
+### `nav-go-undelivered-results` — a `go` discards a queued push on a shell the new chain does not cross
 
 **Observed**: `Router::go` fires `on_result` once with an empty result for each page it removes from a
-navigator. Two cases get nothing: a page inside a nested navigator torn down with its host page, and a
-push still queued on a shell controller the new chain does not cross, whose queue the `go` discards.
+navigator, and a navigator torn down with its host page delivers its queued and remaining results. One case gets nothing: a push still queued on a shell controller the new chain does not cross, whose queue the `go` discards.
 
-**Applies to**: code that clears state only in `on_result` for a page inside a `shell_route`, when a
-`go` can leave that shell.
+**Applies to**: code that clears state only in `on_result` for a `push_for_result` issued on a `shell_route` controller and still queued when a `go` leaves that shell.
 
-**Why accepted, not fixed**: `NavigatorView::teardown` has no `&mut State` pass to flush results in, and
-Flutter loses a nested navigator's route results the same way. The queued push never became a page.
+**Why accepted, not fixed**: the queued push never became a page, so there is no route to close.
 
-**Evidence**: `NavigatorView::teardown` in `crates/frust-widgets/src/nav/navigator.rs`; `forget_queued_outside`
-and `a_go_out_of_a_shell_discards_a_stale_push_before_a_push_back_in` in `crates/frust-widgets/src/nav/router.rs`.
+**Evidence**: `forget_queued_outside` and `a_go_out_of_a_shell_discards_a_stale_push_before_a_push_back_in` in `crates/frust-widgets/src/nav/router.rs`.
 
 ### `nav-go-closes-routeless-overlays` — a `go` closes a dialog even over a page it keeps
 
@@ -237,18 +233,6 @@ apps rely on to leave nothing below a finished flow.
 **Trigger for removal**: an explicit per-pod secondary-contact route, or a mutable child visitor the root can use to address an arbitrary descendant pod directly instead of riding the broadcast channel.
 
 **Evidence**: `crates/frust-core/src/widget.rs`'s `ChildPod::walk_secondary`/`event_child` doc comments (the "On the path, above the captor" fallback case).
-
-### `gesture-drag-no-cancel-on-removal` — a `GestureDetector` removed mid-drag fires no `cancel`, or mid-press no `on_tap_cancel`
-
-**Observed**: a started vertical, horizontal or pan drag owes its `cancel` callback to the next pass that carries application state after a platform `Cancel`. A detector removed from the tree while its drag is in flight (its subtree changing shape, or its page torn down) never reaches that pass, so its `start` and `update` callbacks are not followed by `end` or `cancel`. The same holds for press state: a detector removed between `on_tap_down` and its release fires no `on_tap_cancel`, so `on_tap_down` is not followed by `on_tap_up` or `on_tap_cancel`.
-
-**Applies to**: apps that pair `on_*_drag_start` with state that `on_*_drag_cancel` or `on_*_drag_end` must release, or `on_tap_down` with state that `on_tap_up` or `on_tap_cancel` must clear (a pressed highlight).
-
-**Workaround**: reset the drag's state from the code path that removes the detector, or treat a drag with no `end` or `cancel` as abandoned when the next one starts; clear the pressed state on unmount.
-
-**Why accepted**: a torn-down detector has no `&mut State` to call back into, and the teardown path never carries one.
-
-**Evidence**: `crates/frust-widgets/src/gesture.rs` (module docs, *Drag recognition* / Cancel).
 
 ### `gesture-second-contact-needs-a-contact-captor` — a bare `GestureDetector` never hears a second finger
 

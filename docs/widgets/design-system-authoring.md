@@ -31,6 +31,12 @@ surface.
   the toolkit's `VisitPods` trait for that struct instead and stays on the same seam (see
   WIDGETS_ARCHITECTURE.md's Data Flow).
 
+- **A widget with a begin/end callback pair closes it from `View::teardown` with
+  `ctx.defer_final::<State>`, and clears its owed flags when it does.** Fire what a cancel would
+  fire, once; a removed widget gets no further event, so an unpaired begin callback otherwise leaves
+  the app's state open. Only `state_mut` and `request_redraw` take effect there (see
+  `docs/core/view-and-component.md`).
+
 - **A design system installs itself via `set_default_theme` + (if it bundles fonts)
   `register_app_fonts` from an `app!` `setup` block — never `Component::init` (no kept ordering
   contract) or `set_app_theme` (pins brightness, breaking platform dark/light following); the

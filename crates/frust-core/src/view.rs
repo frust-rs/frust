@@ -10,6 +10,8 @@
 
 use std::any::Any;
 
+use crate::event::EventCtx;
+use crate::finals::FinalCallbacks;
 use crate::widget::Widget;
 
 /// Bitflags describing what work a [`View::rebuild`] pass invalidated; combine with `|`.
@@ -92,6 +94,7 @@ pub struct BuildCtx<'a> {
     element_replaced: bool,
     /// The owning root's last paint snapshot; `None` outside a root.
     hints: Option<std::rc::Rc<[crate::shortcuts::ShortcutHint]>>,
+    finals: FinalCallbacks,
 }
 
 impl<'a> BuildCtx<'a> {
@@ -106,6 +109,7 @@ impl<'a> BuildCtx<'a> {
             has_focus: true,
             element_replaced: false,
             hints: None,
+            finals: FinalCallbacks::default(),
         }
     }
 
@@ -184,6 +188,19 @@ impl<'a> BuildCtx<'a> {
         let result = f(self);
         let replaced = std::mem::replace(&mut self.element_replaced, outer);
         (result, replaced)
+    }
+
+    /// Queue `f` to run once after this context's diff (from `rebuild` or `teardown`), over the
+    /// state of the boundary owning it: the nearest enclosing `Component`, else the root. Only a
+    /// context the root or a `Component` drains delivers it; on its [`EventCtx`] only `state_mut`
+    /// and `request_redraw` take effect. See [`FinalCallbacks::run`].
+    pub fn defer_final<State: 'static>(&mut self, f: impl FnOnce(&mut EventCtx<'_>) + 'static) {
+        self.finals.push::<State>(f);
+    }
+
+    /// Take the queued finals, for the boundary that owns this context to run.
+    pub fn take_finals(&mut self) -> FinalCallbacks {
+        std::mem::take(&mut self.finals)
     }
 }
 

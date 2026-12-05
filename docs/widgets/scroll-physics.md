@@ -74,10 +74,10 @@ distance, no slop), its release (`LongPressEndDetails`) or its cancel, and no lo
 `on_tap`. Until its `Up` or `Cancel` it vetoes every enclosing scroll surface on both axes (the
 controller can still scroll); before it fires, a drag past the slop still scrolls and cancels the
 press. The veto is one flag per scroll surface, shared with a nested multi-contact recognizer: the
-detector re-asserts it on every move and lowers it when the press ends; teardown lowers it without a
-callback. `global_position` is the detector's last painted origin plus the local position, so it can
-lag when an ancestor moves without repainting and is inexact under a scaled ancestor.
-`on_long_press_cancel` runs on the next state-bearing pass after a system cancel;
+detector re-asserts it on every move and lowers it when the press ends; teardown lowers it and
+delivers `on_long_press_cancel`. `global_position` is the detector's last painted origin plus the
+local position, so it can lag when an ancestor moves without repainting and is inexact under a
+scaled ancestor. `on_long_press_cancel` runs on the next state-bearing pass after a system cancel;
 `Tester::long_press_then_drag` drives the sequence.
 
 **Programmatic scroll (`scroll_controller.rs`).** `ScrollController` is a cloneable, reactive-free

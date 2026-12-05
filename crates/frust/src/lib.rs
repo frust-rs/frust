@@ -965,6 +965,12 @@ pub mod authoring {
         PointerPhase, ScrollDelta, SemanticsAction, SemanticsCtx, SemanticsUpdate, TickClass, View,
         ViewSeq, Widget, WidgetId, any, views,
     };
+    /// The final-callback queue a view fills through [`BuildCtx::defer_final`] while it
+    /// rebuilds or tears down, and what draining it reports. A widget closing a
+    /// begin/change/end bracket when it is removed queues its `on_end` here from `teardown`; the
+    /// root or the nearest enclosing `Component` runs it once, over that boundary's state, after
+    /// the diff that queued it.
+    pub use frust_core::{FinalCallbacks, FinalOutcome};
     /// The retained widget a [`text`](crate::text) view builds, lifted so a widget-tree query
     /// (`frust::testing::find::by_type::<TextWidget>()`) or an inspector can name it.
     pub use frust_widgets::TextWidget;

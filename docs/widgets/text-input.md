@@ -94,8 +94,9 @@ both builders, and the shadcn textarea forwards `text_align`.
   newline. `on_composing_change(state, bool)` reports each transition once: `true` before the
   `on_change` of the first preedit update, `false` after the `on_change` of the text that ended it
   (a desktop empty preedit followed by the commit counts as one ending). A cancelled composition
-  reports `false` with the next event the field handles; teardown and a callback replaced
-  mid-composition report nothing. `TextEditor::is_composing` is the underlying read.
+  reports `false` with the next event the field handles; a callback replaced
+  mid-composition reports nothing, and teardown reports `false` (composing, then focus) for each
+  that had reported `true`. `TextEditor::is_composing` is the underlying read.
 - **Single line.** Both modes clip selection, text, placeholder and caret to the inner box and
   report it through `InspectDetail::Clip`, so a single-line field always records a clip. A
   single-line field scrolls horizontally by a retained offset that keeps the caret in view,

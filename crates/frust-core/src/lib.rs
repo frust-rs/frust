@@ -20,7 +20,7 @@
 //! * [`shortcuts`] — the [`Chord`] spec and the per-paint keyboard-shortcut declarations.
 //! * [`sliver`] — the sliver protocol a scrolling viewport lays children out with.
 //! * [`tree`] — the [`WidgetTree`] arena and the read-only [`InspectNode`] walk.
-//! * [`view`] — the [`View`] trait, [`ChangeFlags`], [`BuildCtx`] and [`ViewSeq`].
+//! * [`view`] — the [`View`] trait, [`ChangeFlags`], [`BuildCtx`] and [`ViewSeq`]; [`finals`] — its final callbacks.
 //! * [`widget`] — the [`Widget`] trait, its contexts, [`PaintScene`] and [`ChildPod`].
 
 pub mod anim;
@@ -28,6 +28,7 @@ pub mod app;
 pub mod component;
 pub mod event;
 pub mod feedback;
+pub mod finals;
 pub mod focus_handle;
 pub mod focus_scope;
 #[cfg(feature = "hotpatch")]
@@ -189,6 +190,7 @@ pub use event::{
 pub use feedback::{
     HapticFeedback, HapticSink, haptic_sink_installed, perform_haptic, set_haptic_sink,
 };
+pub use finals::{FinalCallbacks, FinalOutcome};
 pub use focus_handle::{AppearFocus, FocusHandle};
 pub use focus_scope::FocusScopeKey;
 #[cfg(feature = "hotpatch")]

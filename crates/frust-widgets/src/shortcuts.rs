@@ -12,8 +12,12 @@
 //! item fires, by activation or by its chord.
 //!
 //! A hold binding ([`ShortcutsView::on_hold`]) reports `true` once when its chord goes down and
-//! `false` once when the key is released or held keys are cancelled; auto-repeat is answered but
-//! does not re-fire.
+//! `false` once when the key is released or held keys are cancelled, or when the wrapper or the
+//! binding goes away (or changes kind or chord) while held; auto-repeat is answered but does
+//! not re-fire. Bindings are matched by position, so removing or reordering an earlier binding
+//! ends the hold of a later held binding too: it reports `false` once although it is still
+//! declared and its keys are down, and a key auto-repeat then reports `true` again. Keep hold
+//! bindings at stable positions and append conditional bindings after them.
 //!
 //! Bindings are declared before the child paints, so a nested wrapper's binding for the same
 //! chord in the same tier is the newer declaration and wins (`frust_core::shortcuts`).
@@ -147,10 +151,12 @@ impl<State: 'static, V> ShortcutsView<State, V> {
     ///   no lower tier.
     /// - The chord needs a non-modifier key.
     /// - Release fires on the key's release even if a modifier was let go first.
-    /// - A wrapper that unmounts while held gets no `false`: keep the wrapper mounted above
-    ///   whatever the hold toggles.
-    /// - A hold binding removed, or turned into a press binding, while held drops its flag
-    ///   silently.
+    /// - `false` also arrives when the wrapper unmounts while held, or when the binding is
+    ///   removed, or becomes a press binding or a different chord or scope, while held. It runs
+    ///   after the diff through [`BuildCtx::defer_final`], once.
+    /// - Bindings are matched by position: removing or reordering an earlier binding ends a later
+    ///   hold too (`false` once, then `true` again on the next auto-repeat). Keep hold bindings at
+    ///   stable positions; append conditional bindings after them.
     ///
     /// # Panics
     ///
@@ -245,6 +251,20 @@ impl EntryHandler {
     }
 }
 
+/// Queue the owed `false` for `entry` when it is a held hold; anything else owes nothing.
+fn defer_release<State: 'static>(entry: Entry, ctx: &mut BuildCtx<'_>) {
+    if let EntryHandler::Hold {
+        mut callback,
+        held: true,
+    } = entry.handler
+    {
+        ctx.defer_final::<State>(move |e| {
+            callback(e, false);
+            e.request_redraw();
+        });
+    }
+}
+
 /// The retained widget for a [`ShortcutsView`]: the child's widget plus its bindings.
 pub struct ShortcutsWidget<W> {
     child: W,
@@ -290,7 +310,11 @@ impl<State: 'static, V: View<State>> View<State> for ShortcutsView<State, V> {
     ) -> ChangeFlags {
         let mut flags = self.child.rebuild(&prev.child, &mut element.child, ctx);
         let before: Vec<Target> = element.entries.iter().map(|e| e.target.clone()).collect();
-        element.entries.truncate(self.bindings.len());
+        if element.entries.len() > self.bindings.len() {
+            for entry in element.entries.drain(self.bindings.len()..) {
+                defer_release::<State>(entry, ctx);
+            }
+        }
         for (i, binding) in self.bindings.iter().enumerate() {
             match element.entries.get_mut(i) {
                 Some(entry) => {
@@ -300,7 +324,10 @@ impl<State: 'static, V: View<State>> View<State> for ShortcutsView<State, V> {
                     let held = entry.handler.is_held()
                         && matches!(binding.handler, Handler::Hold(_))
                         && same_key(&entry.target, &binding.target);
-                    *entry = binding.entry(entry.id, held);
+                    let old = std::mem::replace(entry, binding.entry(entry.id, held));
+                    if !held {
+                        defer_release::<State>(old, ctx);
+                    }
                 }
                 None => element
                     .entries
@@ -314,6 +341,9 @@ impl<State: 'static, V: View<State>> View<State> for ShortcutsView<State, V> {
     }
 
     fn teardown(&self, element: &mut Self::Element, ctx: &mut BuildCtx<'_>) {
+        for entry in std::mem::take(&mut element.entries) {
+            defer_release::<State>(entry, ctx);
+        }
         self.child.teardown(&mut element.child, ctx);
     }
 
@@ -490,8 +520,16 @@ mod tests {
     }
 
     fn frame<V: View<App>>(root: &mut RenderRoot<App, V>, logic: &mut impl FnMut(&mut App) -> V) {
-        let mut state = App::default();
-        root.rebuild(logic, &mut state);
+        frame_in(root, logic, &mut App::default());
+    }
+
+    /// A frame over the caller's state, so a final callback's effect is visible to the test.
+    fn frame_in<V: View<App>>(
+        root: &mut RenderRoot<App, V>,
+        logic: &mut impl FnMut(&mut App) -> V,
+        state: &mut App,
+    ) {
+        root.rebuild(logic, state);
         root.layout_with_text(
             Size::new(300.0, 300.0),
             &mut TextContext::new() as &mut dyn Any,
@@ -775,14 +813,120 @@ mod tests {
         root.event(&mut app, &ctrl("k"));
         assert_eq!(app.opened, 1, "A is held");
         both.set(false);
-        frame(&mut root, &mut logic);
+        frame_in(&mut root, &mut logic, &mut app);
+        assert_eq!(app.closed, 1, "A's removal reports false once");
         // A's release is delivered by A's recorded id, which B now holds by position; B was
         // never pressed, so it gets nothing.
         root.event(&mut app, &key_up("k"));
         assert!(app.holds.is_empty(), "A's release never reaches B");
-        assert_eq!(app.closed, 0);
+        assert_eq!(app.closed, 1);
         root.event(&mut app, &ctrl("j"));
         assert_eq!(app.holds, [true], "B reports its own press");
+    }
+
+    #[test]
+    fn a_held_binding_reports_false_when_its_wrapper_unmounts() {
+        let shown = Cell::new(true);
+        let mut root = RenderRoot::new();
+        let mut logic = |_: &mut App| either(shown.get(), holding, || text("gone"));
+        let mut app = App::default();
+        frame_in(&mut root, &mut logic, &mut app);
+        root.event(&mut app, &ctrl("k"));
+        shown.set(false);
+        frame_in(&mut root, &mut logic, &mut app);
+        assert_eq!(app.holds, [true, false]);
+    }
+
+    #[test]
+    fn a_held_binding_dropped_from_the_list_reports_false_once() {
+        let both = Cell::new(true);
+        let mut root: RenderRoot<App, ShortcutsView<App, crate::TextView>> = RenderRoot::new();
+        let mut logic = |_: &mut App| {
+            let view = shortcuts(text("body"));
+            let view = if both.get() {
+                view.on_hold("Ctrl+K", "A", |app: &mut App, held| app.holds.push(held))
+            } else {
+                view
+            };
+            view.on("Ctrl+J", "B", |app: &mut App| app.opened += 1)
+        };
+        let mut app = App::default();
+        frame_in(&mut root, &mut logic, &mut app);
+        root.event(&mut app, &ctrl("k"));
+        both.set(false);
+        frame_in(&mut root, &mut logic, &mut app);
+        frame_in(&mut root, &mut logic, &mut app);
+        assert_eq!(app.holds, [true, false]);
+    }
+
+    #[test]
+    fn a_held_binding_dropped_from_the_tail_of_the_list_reports_false_once() {
+        let both = Cell::new(true);
+        let mut root: RenderRoot<App, ShortcutsView<App, crate::TextView>> = RenderRoot::new();
+        let mut logic = |_: &mut App| {
+            let view = shortcuts(text("body")).on("Ctrl+J", "B", |app: &mut App| app.opened += 1);
+            if both.get() {
+                view.on_hold("Ctrl+K", "A", |app: &mut App, held| app.holds.push(held))
+            } else {
+                view
+            }
+        };
+        let mut app = App::default();
+        frame_in(&mut root, &mut logic, &mut app);
+        root.event(&mut app, &ctrl("k"));
+        both.set(false);
+        frame_in(&mut root, &mut logic, &mut app);
+        frame_in(&mut root, &mut logic, &mut app);
+        assert_eq!(app.holds, [true, false]);
+        assert_eq!(app.opened, 0);
+    }
+
+    #[test]
+    fn a_held_binding_replaced_by_a_press_binding_reports_false_once() {
+        let press = Cell::new(false);
+        let mut root: RenderRoot<App, ShortcutsView<App, crate::TextView>> = RenderRoot::new();
+        let mut logic = |_: &mut App| {
+            let view = shortcuts(text("body"));
+            if press.get() {
+                view.on("Ctrl+K", "A", |app: &mut App| app.opened += 1)
+            } else {
+                view.on_hold("Ctrl+K", "A", |app: &mut App, held| app.holds.push(held))
+            }
+        };
+        let mut app = App::default();
+        frame_in(&mut root, &mut logic, &mut app);
+        root.event(&mut app, &ctrl("k"));
+        press.set(true);
+        frame_in(&mut root, &mut logic, &mut app);
+        frame_in(&mut root, &mut logic, &mut app);
+        assert_eq!(app.holds, [true, false]);
+    }
+
+    #[test]
+    fn a_key_up_after_the_unmount_reports_nothing_more() {
+        let shown = Cell::new(true);
+        let mut root = RenderRoot::new();
+        let mut logic = |_: &mut App| either(shown.get(), holding, || text("gone"));
+        let mut app = App::default();
+        frame_in(&mut root, &mut logic, &mut app);
+        root.event(&mut app, &ctrl("k"));
+        shown.set(false);
+        frame_in(&mut root, &mut logic, &mut app);
+        root.event(&mut app, &key_up("k"));
+        root.cancel_held_keys(&mut app);
+        assert_eq!(app.holds, [true, false]);
+    }
+
+    #[test]
+    fn an_unheld_binding_removed_reports_nothing() {
+        let shown = Cell::new(true);
+        let mut root = RenderRoot::new();
+        let mut logic = |_: &mut App| either(shown.get(), holding, || text("gone"));
+        let mut app = App::default();
+        frame_in(&mut root, &mut logic, &mut app);
+        shown.set(false);
+        frame_in(&mut root, &mut logic, &mut app);
+        assert!(app.holds.is_empty());
     }
 
     #[test]

@@ -95,6 +95,28 @@
 //! `glyph`) consume exactly this surface and nothing more, so a third-party design
 //! system authored against it is at parity with the built-ins by construction.
 //!
+//! # Closing a bracket on removal
+//!
+//! A widget that brackets a gesture (`on_begin` / `on_change` / `on_end`) owes its `on_end` when
+//! it is removed mid-gesture. [`teardown_child`] first synthesizes a `Cancel` for an active pod,
+//! but that `Cancel` runs over a throwaway `()` state, so a `Cancel` arm still only records the
+//! debt (it never reads app state). Deliver the end from `teardown` with
+//! [`BuildCtx::defer_final`], which runs it once after the diff, against the state of the
+//! enclosing `Component` (else the root):
+//!
+//! ```ignore
+//! fn teardown(&self, element: &mut ScrubWidget, ctx: &mut BuildCtx<'_>) {
+//!     // `open`: on_begin ran and on_end has not (covers drag, glide, and a Cancel-owed end).
+//!     if std::mem::take(&mut element.open)
+//!         && let Some(mut on_end) = element.on_end.take()
+//!     {
+//!         let last = element.value;
+//!         ctx.defer_final::<State>(move |ectx| on_end(ectx, last));
+//!     }
+//!     teardown_child(&self.child, &mut element.child, ctx);
+//! }
+//! ```
+//!
 //! # Example: a one-child container widget
 //!
 //! A container that offsets its single child, wired through the full lifecycle —

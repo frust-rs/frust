@@ -59,6 +59,17 @@
 //! `NavigatorWidget::event` directly, never through the op queue, so it still
 //! needs its own explicit mark). See [`NavigatorController::push_for_result`].
 //!
+//! A navigator torn down (a nested one leaving with its host page, or one the app
+//! unmounts) has no app state to flush against, so it hands every result it still
+//! holds to [`BuildCtx::defer_final`](frust_core::BuildCtx::defer_final): queued pop
+//! results first, with their payloads, then an empty result for each remaining
+//! page, top to bottom. They run against the enclosing state after that diff. A
+//! navigator torn down by a structural change (its host page or shell removed,
+//! including a router `go` that leaves a shell, such as a redirect) delivers an empty
+//! result to every page still open, so an `on_result` handler must treat an empty
+//! result as a dismissal. A queued push that never became a page has no callback to
+//! deliver.
+//!
 //! # Declarative stack op
 //!
 //! Besides the imperative ops, the crate-internal `NavOp::SetPages` makes the stack
@@ -2696,6 +2707,24 @@ impl<State: 'static> View<State> for NavigatorView<State> {
     fn teardown(&self, element: &mut NavigatorWidget<State>, ctx: &mut BuildCtx<'_>) {
         // Tear down a transition's retained (leaving) page first, then the stack.
         element.finalize_transition(ctx);
+        // Results this navigator still holds have no app state to run against
+        // here, so hand them to the enclosing boundary to run after the diff:
+        // queued pop results with their payloads first, then an empty result
+        // for each remaining page, top to bottom (pages are stored bottom to top).
+        let mut results = std::mem::take(&mut element.pending_results);
+        for entry in element.pages.iter_mut().rev() {
+            if let Some(callback) = entry.on_result.take() {
+                results.push((callback, PopResult::empty()));
+            }
+        }
+        if !results.is_empty() {
+            ctx.defer_final::<State>(move |ectx| {
+                let state = ectx.state_mut::<State>();
+                for (callback, result) in results {
+                    callback(state, result);
+                }
+            });
+        }
         for entry in &mut element.pages {
             crate::authoring::teardown_child(&entry.view, &mut entry.pod, ctx);
         }
