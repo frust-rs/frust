@@ -13,38 +13,39 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ## Unreleased
 
+A patch release (the 0.6.x line continues) about input and what assistive technology reaches:
+keyboard and pointer input (key release, held modifiers, hardware keyboards on phones and tablets,
+hover regions), menus and shortcuts that work on every desktop OS, accessibility actions delivered
+to the widget that published the node, and overlay floats that hide under a covering route and are
+published at the place they are drawn. It also adds text-field and layout pieces (keyboard types,
+alignment, baselines, an item strip, sheet detents), themes that follow the OS light/dark setting,
+and display features such as a fold. The minimum supported Rust version is unchanged at 1.89
+(`frust-onnx` alone needs 1.92), and no crate is new.
+
+The release has twenty-eight source and behaviour breaks, each listed under Breaking with its
+migration. Source breaks: `InputEvent` and `OverlayEventKind` gain key-release and
+accessibility-action variants, `ImeState` gains `keyboard_type`, `WindowInsets` gains display
+features, `CrossAxisAlignment` gains `Baseline`, `AppTree` gains `set_modifiers` and
+`cancel_held_keys`, `AppTree::perform_accessibility_action` takes the action data,
+`ThemeOverrideWatcher::poll` returns `OverridePoll`, `MenuItemSpec::with_accelerator` becomes
+`with_shortcut` and `with_chord`, `frust-shell-web`'s `InputState` drops `Copy` and `PartialEq` and
+its `OverlayHint` gains a field, and `frust_glyph::GlyphInk` is `#[non_exhaustive]`. Behaviour
+changes to published APIs: a removed view closes the callbacks it still owes, an accessibility Click
+is offered to the widget that published the node before a tap (and a radio without `on_select`
+offers none), floated surfaces are published in the accessibility tree, an `OverlaySlot` owner
+drains edit commands after an unclaimed event, `overlay_portal` floats and the design-system
+tooltips hide under a covering route, overlay hosts take focus as they open, hardware keys on
+Android and iOS reach the app, menu chords fire on every desktop OS and a native accelerator is
+offered to the focused widget and the app's shortcuts first, `shortcut_hints` lists menu chords,
+`text_input` keeps its placeholder while focused, a single-line field applies its style's
+alignment, and `DetentController`'s `drag_by`, `jump_to` and `set_extent` act on a drag
+differently. In the plugins, Glyph colours follow the theme, the Material range slider publishes a
+node per thumb, the Material navigation bar and the Glyph app bar consume the side insets, shadcn
+and beUI static text is published as a value, and the beUI knockout bracket publishes no in-window
+part a small block clips away.
+
 ### Breaking
 
-- `frust_glyph::GlyphInk` is `#[non_exhaustive]` and gains `terminal_outline`,
-  `terminal_dot_error`, `terminal_dot_warning`, `terminal_dot_success`, `tooltip_border` and
-  `tooltip_shadow`. Migration: code that built it with a struct literal starts from
-  `GlyphInk::default_ink()` and assigns fields.
-- `overlay_portal` floats now hide on the first frame another route covers their page, and return
-  when the covering route's exit transition has finished; they used to stay painted and tappable
-  above the covering route. Migration: call `.keep_when_covered(true)` on a portal to keep it
-  drawn and interactive above a transparent route (the old behaviour there). A page under an
-  opaque route is not painted at rest, so its floats are not drawn there.
-- `text_input` keeps its placeholder visible while the field is focused and empty; it used to hide
-  it on focus. The beUI input's placeholder now paints the theme's muted role at 60% alpha, as its
-  docs said; it painted at full alpha before. Migration: call `placeholder_while_focused(false)` to
-  restore the old behaviour on a field; the design-system fields do not expose the opt-out.
-- `CrossAxisAlignment` gains a `Baseline` variant on an exhaustive public enum. Migration: add an
-  arm to any exhaustive `match`; `column` and `item_strip` treat it as `Start`.
-- `MenuItemSpec::with_accelerator(&str)` is replaced by `with_shortcut(&str)` and
-  `with_chord(Chord)`, and `MenuItemSpec::Item::accelerator: Option<String>` becomes
-  `shortcut: Option<Chord>`. The shortcut uses the shortcut chord grammar. Migration: write
-  `Mod+O`, not `CmdOrCtrl+O`; `with_shortcut` panics on a spec that does not parse.
-- Menu chords on macOS and Windows: an item's chord becomes a native accelerator only when the
-  platform can take it without stealing typed keys (macOS: Command or Control, or a function key;
-  Windows: Ctrl plus a letter, digit, Space or named key, or a function key other than bare F10 and
-  Alt+F4). Any other chord shows no shortcut in the menu and fires the item through the shared key
-  path, after the focused widget and the app's own shortcuts decline it. A native accelerator is
-  also offered to the focused widget first, so Cmd+C or Ctrl+C in a text field with a selection
-  copies and does not fire a Copy item; a click on the item still fires it. Migration: give an item
-  that must fire while a field is focused a chord the field declines.
-- `RenderRoot::shortcut_hints`, `BuildCtx::shortcut_hints` and `PaintCtx::shortcut_hints` list each
-  enabled menu item's chord, as `AppGlobal`, after the paint's own declarations. Migration: a
-  palette that already adds its menu entries by hand drops them.
 - `InputEvent` gains `KeyUp(KeyEvent)`, a key's release routed down the focus path, and
   `ShortcutReleased(ShortcutId)`, a broadcast naming the shortcut whose key was released;
   `OverlayEventKind` gains `ShortcutReleased(ShortcutId)`. Neither enum is `#[non_exhaustive]`, so
@@ -53,39 +54,186 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `ShortcutReleased` to every child like any other broadcast (`is_broadcast()`); an overlay owner
   forwards `OverlayEventKind::ShortcutReleased(id)` into its pod as
   `InputEvent::ShortcutReleased(id)`.
-- `frust-shell-web`: the public `InputState` no longer derives `Copy` or `PartialEq`, because it
-  now records the keys held. Migration: `.clone()` where a value was copied, and compare the
-  fields you need.
 - `InputEvent` gains `Semantics(SemanticsAction)`, a broadcast carrying an accessibility action to
-  the widget that published its target node, and `OverlayEventKind` gains `Semantics(SemanticsAction)`
-  for an action aimed into a modal surface. An exhaustive `match` on either no longer compiles.
-  Migration: add the arms. A container forwards `Semantics` to every child like any other broadcast
-  (`is_broadcast()`); an overlay owner forwards `OverlayEventKind::Semantics(action)` into its pod as
-  `InputEvent::Semantics(action)`.
-- `AppTree::perform_accessibility_action` takes the request's `Option<accesskit::ActionData>` as a
-  third argument; the desktop, Android and iOS shells pass it. Migration: a custom shell passes
-  `request.data`, a test `None`.
+  the widget that published its target node, and `OverlayEventKind` gains
+  `Semantics(SemanticsAction)` for an action aimed into a modal surface. An exhaustive `match` on
+  either no longer compiles. Migration: add the arms. A container forwards `Semantics` to every
+  child like any other broadcast (`is_broadcast()`); an overlay owner forwards
+  `OverlayEventKind::Semantics(action)` into its pod as `InputEvent::Semantics(action)`.
+- `ImeState` gains a public `keyboard_type: KeyboardType` field (`ImeState::keyboard_type`, the
+  layout hint under Added). Migration: a struct literal naming every field adds `keyboard_type:
+  KeyboardType::Text`, and an exhaustive destructuring pattern adds the field or `..`.
+- `WindowInsets` gains the public fields `display_features` and `vertical_bar_edge` (see Added).
+  Migration: code that built it with a struct literal switches to `WindowInsets::new(view_padding,
+  view_insets)` plus the `with_corner_insets`, `with_display_features` and `with_vertical_bar_edge`
+  builders; an exhaustive destructuring pattern adds the two fields or `..`.
 - `AppTree` gains two required methods, `set_modifiers(Modifiers) -> bool` and
   `cancel_held_keys() -> EventOutcome`, which the mobile shells call for hardware keys. Migration: a
   custom `AppTree` delegates them to `RenderRoot::set_modifiers` and `RenderRoot::cancel_held_keys`;
   a test double answers `false` and `EventOutcome::default()`.
-- `ImeState` gains a public `keyboard_type: KeyboardType` field. Migration: an exhaustive
-  `ImeState { .. }` literal outside the tree adds `keyboard_type: KeyboardType::Text`.
-- `DetentController`: `drag_by` with no open drag now begins one (it was a no-op), `jump_to` during
-  a drag continues the drag from the new position, and `set_extent` during a drag keeps the panel's
-  pixel position. Migration: call `begin_drag` before `drag_by` as before; drop a workaround that
-  re-seeded a drag after `jump_to` or `set_extent`.
+- `AppTree::perform_accessibility_action` takes the request's `Option<accesskit::ActionData>` as a
+  third argument; the desktop, Android and iOS shells pass it. Migration: a custom shell passes
+  `request.data`, a test `None`.
 - `frust_shell_common::ThemeOverrideWatcher::poll` returns `Option<OverridePoll>`
   (`Pinned(Theme)`, `Following(Theme)` or `Cleared`) in place of `Option<Option<Theme>>`, and
-  `frust_shell_web::theme_after_override_poll` takes it. This affects shell authors only; the
-  facade API is unchanged. Migration: `Some(Some(theme))` becomes `Pinned(theme)`, `Some(None)`
-  becomes `Cleared`, and a `Following(theme)` is installed at the platform's current brightness
-  without setting the pinned flag. `frust_shell_common::theme_override_active()` reports a pinned
-  override only: it is `false` while a following override is installed.
-- `WindowInsets` gains the public fields `display_features` and `vertical_bar_edge`. Migration:
-  code that built it with a struct literal switches to `WindowInsets::new(view_padding,
-  view_insets)` plus the `with_corner_insets`, `with_display_features` and `with_vertical_bar_edge`
-  builders.
+  `frust_shell_web::theme_after_override_poll` takes it. Any code that polls the watcher is
+  affected; the facade API is unchanged. Migration: `Some(Some(theme))` becomes
+  `Some(OverridePoll::Pinned(theme))`, `Some(None)` becomes `Some(OverridePoll::Cleared)`, and the
+  new `Some(OverridePoll::Following(theme))` arm installs the theme at the platform's current
+  brightness without setting the pinned flag. `frust_shell_common::theme_override_active()` reports
+  a pinned override only: it is `false` while a following override is installed.
+- Removing a widget now closes the callbacks it still owed, after the diff that removed it.
+  `GestureDetector` fires what a pointer cancel would have (`on_tap_cancel`, drag cancel,
+  `on_long_press_cancel`, a held tap); a navigator leaving the tree delivers its queued
+  `push_for_result` results, then an empty result for each page still open; `TextInput` reports
+  `on_composing_change(false)` and `on_focus_change(false)` if each had reported `true`;
+  `DragTarget` fires `on_leave` once if engaged. Delivery needs the removed view's teardown to run
+  under the root's or a `Component`'s build context, so a hand-written container calls
+  `teardown_child` for a child it drops. These used to die with the widget, except that a focused
+  `TextInput` reported `on_focus_change(false)` when it still received a pass before removal.
+  Migration: a closing callback can now run after the UI it refers to was removed, so a closure
+  that indexes state by a position captured at build time must tolerate the item being gone, and a
+  `push_for_result` callback handles the empty result.
+- An accessibility Click is offered first, as a routed action, to the widget that published the
+  node; the tap at the node's centre is now the fallback when nothing answers. `Button`,
+  `checkbox`, `radio`, `icon_button`, the links of `rich_text` and a `drag_target` that accepts a
+  click-drop answer a Click aimed at their own node with the callback and gating a tap runs, so a
+  float drawn over them no longer takes the activation (before, a `Button` under a floated surface
+  activated the float's control at the same point). A baseline `radio` with no `on_select` no
+  longer offers Click to assistive technology; before, the activation only pressed it.
+  `draggable` still takes the synthesized tap, a node published inside `without_tap_fallback` gets
+  no fallback tap (see Added), and a `rich_text` link cut off by `max_lines` still has no node.
+  Migration: read a screen reader's activation of these controls from the control's own callback,
+  not from a pointer handler around it, which no longer sees a tap; give a radio an `on_select` if
+  assistive technology should activate it.
+- Floated surfaces are now published in the accessibility tree at the place they are drawn, while
+  they are shown: an `overlay_portal` float, the selection toolbar (its buttons follow the text
+  field's or the selectable text block's node, and its Cut, Copy, Paste and Select all answer a
+  routed Click with no synthesized tap), and a float kept above a transparent route, published
+  before the covering page's nodes. A float hosted inside another floated pod is not published. The
+  Material tooltip and rich tooltip, the shadcn tooltip and hover card, and the beUI tooltip are
+  among them: a tooltip is one node with the tooltip role; the rich tooltip publishes its title,
+  body and action buttons; a hover card's content is ordinary content. Before, a screen reader
+  could reach none of these. Migration: a test that finds a text by `text(..)` and
+  expects one match narrows its finder when a shown float repeats that text; a hand-written
+  `OverlaySlot` owner calls `slot.semantics(ctx)` from its own `Widget::semantics` to publish its
+  float (see Added).
+- An `OverlaySlot` owner that hosts a selection toolbar must drain the queued edit commands
+  (`EventCtx::take_edit_commands`) after the slot's `event` returns `None` as well as `Some`: a
+  routed accessibility action is forwarded into the float unclaimed, and a verb it queues is lost
+  otherwise. Migration: drain after every `event` call on the slot; `text_input` and selectable
+  `rich_text` do so.
+- `overlay_portal` floats now hide on the first frame another route covers their page, and return
+  when the covering route's exit transition has finished; they used to stay painted and tappable
+  above the covering route. A page under an opaque route is not painted at rest, so its floats are
+  not drawn there. The Material tooltip and rich tooltip, the shadcn tooltip and hover card and the
+  beUI tooltip hide the same way, with no opt-out. The beUI floating anchored panels (the select and
+  multi-select panels) do not hide, and a portal built outside any page is never gated. Migration:
+  call `.keep_when_covered(true)` on a portal to keep it drawn and interactive above a transparent
+  route (the old behaviour there).
+- Overlay hosts take focus when they open, so Escape closes them and keys stop at a modal with no
+  click first. Every shadcn, beUI, Material, Glyph and Cupertino modal host does, except the Glyph
+  command palette, which takes focus at its first event as before; an anchored host does when its
+  caller opts in with `focus_on_appear(true)`, which the menus, selects and popovers do (tooltips
+  never take focus). A bare Tab moves between a modal's controls when the modal is pushed as a
+  page. The Glyph bottom and side sheets and the Material bottom sheet also close on an Escape that
+  a Tab-focused control inside declines. Migration: an app or test that sent keys to the
+  page under an open host closes the host first; a modal host has no opt-out, an anchored one takes
+  focus only with `focus_on_appear(true)`.
+- Hardware keyboards on Android and iOS: presses and releases now reach the app as
+  `InputEvent::Key` and `KeyUp`, so shortcuts, menu chords, Tab traversal, Escape and the arrow keys
+  work with a keyboard attached to a phone or tablet. Before, the only hardware keys either shell
+  delivered were Android's in a focused field: Enter as the field's editor action (a plain
+  `Key(Enter)`) and Ctrl+C, X, V and A as edit commands. With a text field focused, typing, Enter,
+  Backspace, Delete and the clipboard and select-all chords stay with the platform's text input (on
+  iOS the caret keys too), so a modified Enter, Backspace or Delete does not reach the app with its
+  modifiers from a focused field; on Android an Enter under any modifier still runs the field's
+  editor action, which the app sees as a plain Enter. On Android a printable key a soft keyboard
+  sends as a key event (the AOSP number pad sends digits so) is typed once on the input connection
+  and does not reach the key hook or shortcuts. iOS sends no auto-repeat. A key held when the app
+  pauses, goes to the background or loses key focus is released. Run on Android with a physical
+  Bluetooth keyboard; not yet run on an iPhone or iPad. Migration: a shortcut meant for desktop only
+  is installed under `cfg(not(any(target_os = "android", target_os = "ios")))`.
+- Menu chords fire on every desktop OS. An item's chord fires it through the shared key path, after
+  the focused widget and the app's own shortcuts decline the key, and `menu_events()` reports it; on
+  Linux, the BSDs and the zero-config preview, which have no native menu, the chord did nothing
+  before. On macOS and Windows a chord becomes a native accelerator only when the accelerator
+  shorthand can spell it and the platform can take it without stealing typed keys (macOS: Command or
+  Control, or a function key; Windows: Ctrl plus a letter, digit, Space or named key, or a function
+  key other than bare F10 and Alt+F4, and never a chord with Ctrl+Alt or the Windows key); any other
+  chord shows no shortcut in the menu and takes the shared path. A native accelerator is replayed
+  through that path too, offered to the focused widget and then the app's shortcuts before the item,
+  so Cmd+C or Ctrl+C in a text field with a selection copies and does not fire a Copy item; a click
+  on the item still fires it. Migration: give an item that must fire while a field is focused a
+  chord the field declines. An app shortcut bound to an item's chord now takes the key first on
+  every OS (on macOS and Windows the item used to fire instead); remove the duplicate binding if the
+  item must fire.
+- `MenuItemSpec::with_accelerator(impl Into<String>)` is replaced by `with_shortcut(&str)` and
+  `with_chord(Chord)`, and `MenuItemSpec::Item::accelerator: Option<String>` becomes
+  `shortcut: Option<Chord>`. The shortcut uses the shortcut chord grammar. Migration: write
+  `Mod+O`, not `CmdOrCtrl+O`, and spell a key the old form named by its character (`Mod+,`, not
+  `CmdOrCtrl+Comma`); `with_shortcut` panics on any token the chord grammar does not know.
+- `RenderRoot::shortcut_hints`, `BuildCtx::shortcut_hints` and `PaintCtx::shortcut_hints` list each
+  enabled menu item's chord, as `AppGlobal`, after the paint's own declarations. Migration: a
+  palette that already adds its menu entries by hand drops them.
+- `frust-shell-web`: the public `InputState` no longer derives `Copy` or `PartialEq`, because it
+  now records the keys held, and the public `ime::OverlayHint` gains the field `keyboard_type`.
+  Migration: `.clone()` where an `InputState` was copied, and compare through its accessors
+  (`cursor_position()`, `modifiers()`, `is_composing()`, `has_open_session()`), since its fields
+  are private; an `OverlayHint` literal adds `keyboard_type: KeyboardType::Text`.
+- `CrossAxisAlignment` gains a `Baseline` variant on an exhaustive public enum. Migration: add an
+  arm to any exhaustive `match`; `column` and `item_strip` treat it as `Start`.
+- `text_input` keeps its placeholder visible while the field is focused and empty; it used to hide
+  it on focus. The beUI input's placeholder now paints the theme's muted role at 60% alpha, as its
+  docs said; it painted at full alpha before. Migration: call `placeholder_while_focused(false)` to
+  restore the old behaviour on a field; the design-system fields do not expose the opt-out.
+- A single-line text field given a centred, end-aligned or right-aligned text style now aligns its
+  text, caret and placeholder; the style's alignment was inert before. Migration: call
+  `.text_align(TextAlign::Start)` (see Added) to keep a field start-aligned.
+- `DetentController`: `drag_by` with no open drag (before any `begin_drag`, or after a release) now
+  begins a drag from the shown progress; it used to scrub from the origin the last `begin_drag`
+  recorded, `0.0` on a fresh controller. `jump_to` during a drag continues the drag from the new
+  position, and `set_extent` during a drag keeps the panel's pixel position. Migration: a caller
+  that relied on scrubbing from the old origin calls `begin_drag` at the point it wants; drop a
+  workaround that re-seeded a drag after `jump_to` or `set_extent`.
+- `frust_glyph::GlyphInk` is `#[non_exhaustive]` and gains `terminal_outline`,
+  `terminal_dot_error`, `terminal_dot_warning`, `terminal_dot_success`, `tooltip_border` and
+  `tooltip_shadow`, the `GlyphInk` tokens the term block's outline and header dots and the
+  tooltip's border and shadow now read (their defaults are the colours drawn before). Migration:
+  code that built it with a struct literal starts from `GlyphInk::default_ink()` and assigns
+  fields.
+- `frust-glyph` colours follow the theme. The tool-call pressed wash resolves from `on_surface` and
+  the card-switcher shadow uses the scheme's shadow role, so under the baselines the pressed wash,
+  white at 6% before, is `on_surface` at 6% (`#f2ead9` under the dark baseline), and under the light
+  baseline the card-switcher shadow ink is the scheme's shadow role instead of black. Under a theme
+  without a `StatusPalette`, the status colours (success, warning, info) of the badge, alert, stat
+  card, app bar banner and chat style come from the scheme's primary roles (the alert's Info keeps
+  tertiary) instead of fixed dark-palette colours. Migration: regenerate golden images of these
+  parts; a theme that wants fixed status colours attaches its own `StatusPalette`.
+- `frust-material`: the range slider publishes a group holding one slider node per thumb (named by
+  `RangeSliderView::semantic_labels`, "Start" and "End" by default), each stepping its own thumb,
+  in place of one slider node announcing the pair as one string. Migration: a test that found the
+  slider by its combined text finds each thumb by its own label.
+- The Material navigation bar and the Glyph app bar consume the left and right window insets in
+  their own layout and paint their fill edge to edge. A bar not wrapped in `safe_area` now lays its
+  destinations inside the side insets (the Glyph app bar its slots, and a centred title in the safe
+  span between them rather than the full bar width); a bar still wrapped renders as in 0.6.7, its
+  fill stopping short of the edge. Migration: drop the `safe_area` wrapper for an edge-to-edge
+  fill; the Material navigation bar opts out of inset consumption with `.safe_area(false)`, and the
+  Glyph app bar has no opt-out.
+- The text of these shadcn and beUI components is published as the node's value, which is what the
+  platform bridges read for static text; it was a label, which they ignore for static text. shadcn:
+  `label`, `bubble`, `message_header`, `message_footer`, `sidebar_group_label` and
+  `sidebar_menu_badge`. beUI: `chip` (when not pressable; a remove-only chip included),
+  `infinite_masonry` (its empty and error text), `project_folder` (the count), `not_found` (the code
+  and the description), `swap` (two texts), `knockout_bracket` (the round name), `prediction_market`
+  (the amount) and `wallet_card` (the balance). A beUI chip with `on_press`, and the beUI button,
+  list item and status badge, keep their labels. Migration: a test that found such text with
+  `frust::testing::find::label_text` or `label(..)` uses `text(..)` or `value(..)`.
+- `frust-beui`: the knockout bracket no longer publishes an in-window round title, match card (the
+  third-place card included) or pager button whose rect a narrow or short block clips away entirely;
+  rounds outside the paged window were already not published. Migration: a test that reads such a
+  part lays the bracket out wide and tall enough to show it, or pages that round to the front.
 
 ### Added
 
@@ -94,94 +242,31 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `Component`'s run in its teardown, before `on_cleanup`). `FinalCallbacks` is the queue
   (`BuildCtx::take_finals`) and `FinalOutcome` its drain result; both are in `frust::authoring`.
   Only `state_mut` and `request_redraw` take effect in a final.
-- Floated surfaces are in the accessibility tree at the place they are drawn:
-  `OverlaySlot::semantics` publishes the floated pod at its painted rect while it is shown
-  (`overlay_portal` does it for its users; a hand-written slot owner calls `slot.semantics(ctx)`
-  from its own `Widget::semantics`), through the new `ChildPod::semantics_child_at`. The selection
-  toolbar's buttons are published after the text field's and the selectable text block's node, so a
-  screen reader reaches them. A float kept with `keep_when_covered(true)` above a transparent route
-  is published while its page is covered, before the covering page's nodes, through the new public
-  `SemanticsCtx::floats_only` and `ChildPod::is_floated`.
-- `SemanticsCtx::without_tap_fallback(f)` publishes the nodes pushed inside `f` with no synthesized
-  tap, for a float that takes no pointer input; ids and the published tree are unchanged.
-- `PageReach` (`frust::PageReach`): `capture()` in build returns the reach of the page being built
-  (`None` at the top level) and `is_reachable()` reads it live at any time. `overlay_portal` gains
-  `visible_when(predicate)`, evaluated every paint (call `frust::request_repaint()` when the value
-  changes), and `OverlaySlot` gains `set_visible` and `set_page_reach`.
-- `TextInputView::placeholder_color(Color)` overrides the placeholder colour; a disabled field dims
-  it like the themed colour.
-- `DetentRules` (`Floor`, `Overdrag`, `ReleaseTargeting`, `DEFAULT_FLING_PROJECTION`) and the
-  `Detents` methods `lowest`, `bounds`, `resting_targets`, `drag_to_with`, `release_target_with` and
-  `settle_with`: an opt-in floor above closed, a rubber-band drag past the bounds and a projected
-  release. The plain methods keep their results.
-- `DetentController::{with_rules, set_rules, rules, is_dragging, animate_to, release_to,
-  set_reduce_motion, reduce_motion, set_detents}` and `DetentTarget` (Index, Progress, Nearest):
-  move to a chosen detent, keep a mid-drag panel's height across a new detent set, and land moves at
-  once under reduce motion. Under rubber band `progress()` can exceed `1.0`.
-- `AnimationController::set_value`: place the value at once, unclamped, and stop any motion; a
-  non-finite value is ignored.
-- `KeyboardType` (non-exhaustive: Text, Number, SignedNumber, Decimal, SignedDecimal, Phone, Email,
-  Url; `KeyboardType::number_with_options(signed, decimal)`) and `text_input().keyboard_type(..)`,
-  published as `ImeState::keyboard_type`: a soft-keyboard layout hint, never a filter, independent
-  of `ImeContentType`. Android sets `EditorInfo.inputType`, iOS the `UIKeyboardType` (with a system
-  Done bar on the pads without a Return key), and the web the overlay `inputmode`; desktop ignores
-  it. The shadcn, Material and beUI fields forward it. Exported from `frust-core`,
-  `frust::authoring` and the facade root.
-- `text_input().text_align(..)` (wins over the alignment in `.text_style(..)`), forwarded by the
-  shadcn, Material and beUI fields and the shadcn textarea, and `TextAlign` exported flat from the
-  facade root. A single-line field aligns by the free space in its box; Start and End do not follow
-  the paragraph direction yet.
-
-- First-line text baselines: `Widget::baseline` (default `None`), `ChildPod::baseline` and
-  `baseline_in_parent`, `TextLayout::first_baseline` and `TextEditor::first_baseline`. `Text`,
-  `rich_text` and `TextInput` report theirs, transparent wrappers forward it, and
-  `row(..).cross_axis(CrossAxisAlignment::Baseline)` aligns its children on it.
-  `with_baseline(offset, child)` reports a baseline for a widget that draws its own text.
-  Design-system labels and fields report none yet.
-- `ConstrainedBox` and `BoxConstraints::enforce`: a min/max size box whose bounds are enforced
-  inside the incoming constraints (an inverted pair resolves to the minimum, non-finite bounds are
-  sanitised, one child layout).
-- `frust::input` publishes `LONG_PRESS_MS`, `DOUBLE_TAP_MS`, `DOUBLE_TAP_SLOP` and `PAN_SLOP`, and
-  `TapCounter`, a clock-free multi-tap counter for custom raw-pointer widgets.
+- Held modifiers: `EventCtx::modifiers()` reads the chord held for the event being handled — a key
+  event's own chord, otherwise the chord the shell last saw (`Modifiers::NONE` outside an event
+  pass). Every gesture details struct gains `modifiers`, the chord at the event behind that
+  callback, and `Modifiers` is re-exported flat as `frust::Modifiers`, with `NONE`, `SHIFT`, `CTRL`,
+  `ALT` and `META` constants. On desktop ctrl (⌘ on macOS) plus the wheel is a `Scale` gesture, as
+  before, so use Alt or Shift for a wheel chord. Shells push the chord with
+  `RenderRoot::set_modifiers`.
+- Modifiers for pointer input on Android and iOS: a Shift-, Ctrl- or Command-tap with a hardware
+  keyboard attached reads its chord through `EventCtx::modifiers()` and the gesture details.
+- Key release delivery (the new variants are under Breaking): every shell delivers one
+  `InputEvent::KeyUp` per press (on Android and iOS, per hardware key press), naming the key that
+  went down, then `InputEvent::ShortcutReleased` for the shortcut that answered it. A window losing
+  focus releases every held key (`RenderRoot::cancel_held_keys`; `RenderRoot::held_keys` lists
+  them). The Android and iOS soft-keyboard action, keys the browser carries through the DOM and
+  devtools-injected text send their release right after the press, and the web and iOS shells
+  release the keys pressed under Cmd when Cmd lifts, for a browser or UIKit sending no key-up there.
+- `NamedKey::PageUp` and `NamedKey::PageDown`, delivered by every shell. Chord specs accept
+  `PageUp`/`PgUp` and `PageDown`/`PgDn`, displayed ⇞/⇟ on Apple and PgUp/PgDn elsewhere, and the
+  desktop menu accelerators name them.
 - `EventCtx::input_time()` gives the event pass the raw input clock, with
   `RenderRoot::advance_input_time` and `AppTree::advance_input_time` for shells to report event
   receipt time. Mobile direct deliveries (touch with the resampler off, hardware keys, IME, edit
   commands) read the last paint's clock.
-- `semantics(..).custom_action(id, label, handler)` publishes a named custom accessibility action
-  on the wrapper's node, with `SemanticsAction::custom_action_id` to read the invoked id and
-  `CustomAction` in `frust::authoring`. Android exposes them to TalkBack as actions of the node;
-  the pinned iOS, macOS, Windows and Linux adapters do not surface custom actions.
-- `semantics(..).on_click(..)` answers an accessibility Click on the wrapper itself, advertising
-  the action, so screen reader activation no longer depends on a tap at the node's centre.
-- Held modifiers: `EventCtx::modifiers()` reads the chord held for the event being handled — a key
-  event's own chord, otherwise the chord the shell last saw (`Modifiers::NONE` outside an event
-  pass). Every gesture details struct gains `modifiers`,
-  the chord at the event behind that callback, and `Modifiers` is re-exported flat as
-  `frust::Modifiers`, with `NONE`, `SHIFT`, `CTRL`, `ALT` and `META` constants. On desktop ctrl
-  (⌘ on macOS) plus the wheel is a `Scale` gesture, so use Alt or Shift for a wheel chord. Shells
-  push the chord with `RenderRoot::set_modifiers`.
-- Key release: every shell delivers one `InputEvent::KeyUp` per press (on Android and iOS, per
-  hardware key press), naming the key that went down, then `InputEvent::ShortcutReleased` for the shortcut that answered it. A window
-  losing focus releases every held key (`RenderRoot::cancel_held_keys`; `RenderRoot::held_keys`
-  lists them). The Android and iOS soft-keyboard action, keys the browser carries through the DOM
-  and devtools-injected text send their release right after the press, and the web and iOS shells
-  release the keys pressed under Cmd when Cmd lifts, for a browser or UIKit sending no key-up there.
-- Hardware keyboards on Android and iOS: presses and releases reach the app as `InputEvent::Key` and
-  `KeyUp`, so shortcuts, menu chords, Tab traversal, Escape and the arrow keys work with a keyboard
-  attached to a phone or tablet. With a text field focused, typing, Enter, Backspace, Delete and the
-  clipboard and select-all chords stay with the platform's text input (on iOS the caret keys too),
-  so a modified Enter, Backspace or Delete does not reach the app from a focused field. iOS sends no
-  auto-repeat. A key held when the app pauses, goes to the background or loses key focus is
-  released. Not yet run on a device.
-- `NamedKey::PageUp` and `NamedKey::PageDown`, delivered by every shell. Chord specs accept
-  `PageUp`/`PgUp` and `PageDown`/`PgDn`, displayed ⇞/⇟ on Apple and PgUp/PgDn elsewhere, and the
-  desktop menu accelerators name them.
-- Modifiers for pointer input on Android and iOS: a Shift-, Ctrl- or Command-tap with a hardware
-  keyboard attached reads its chord through `EventCtx::modifiers()` and the gesture details.
-- Hold bindings: `shortcuts(child).on_hold(spec, label, |state, held| ..)`, `.global_hold(..)` and
-  `.bind_hold(..)` report `true` when the chord goes down and `false` once when its key is released
-  or the window loses focus; auto-repeat does not call the handler again. A wrapper unmounted while
-  a hold is down gets no `false`, so keep it mounted above whatever the hold toggles.
+- `frust::input` publishes `LONG_PRESS_MS`, `DOUBLE_TAP_MS`, `DOUBLE_TAP_SLOP` and `PAN_SLOP`, and
+  `TapCounter`, a clock-free multi-tap counter for custom raw-pointer widgets.
 - Cursors: `CursorIcon::Crosshair`, `Move`, `ZoomIn` and `ZoomOut`, shown on desktop and web.
 - Pointer leaving the window: `RenderRoot::pointer_left()` ends the standing hover link and resets
   the cursor to the arrow (a captured drag keeps its shape). The desktop and web shells call it when
@@ -189,22 +274,26 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   moves from one widget to another, the root now also repaints the widget that lost it.
 - `mouse_region(child)` with `on_enter`, `on_exit`, `on_hover` and `cursor`: hover callbacks and a
   cursor for any child. Enter and exit strictly alternate; the exit runs at the next housekeeping
-  pass, and unmounting a hovered region delivers none.
+  pass, and a `mouse_region` removed while hovered runs `on_exit` once after the diff that removed
+  it, so an `on_exit` that indexes state by a position captured at build must tolerate the item
+  being gone.
 - Focus on appear: `AppearFocus` and `PaintCtx::bind_focus_host` let a modal or popover host that
   is no Tab stop take the focus session as it opens, so keys reach it with no press while Tab never
-  lands on it. A field inside that autofocuses keeps the session.
-- `text_input().on_key(|state, key| ..)` sees each key press before the field handles it and
-  answers a `KeyEventResult`: `Ignored`, `Handled`, or `SkipRemainingHandlers`, which hands the key
-  to the surrounding shortcuts, modal Escape and Tab. The shadcn, beUI and Material text fields
-  forward it.
-- `frust::testing::Tester` gains `set_modifiers`, `modifiers` and `with_modifiers` (a held chord),
-  `hover` and `scroll_at`, `key_down`, `key_up`, `key_repeat` and `key` (chord specs such as
-  `"Mod+K"`), `cancel_held_keys` (window focus loss), `pointer_leave` and `cursor`.
-- Menu items carry shortcuts that work without a native menu: the desktop shell installs every
-  `MenuSpec` app item into the root, so on Linux, the BSDs and the zero-config preview an item's
-  chord fires it when the focused widget and the app's shortcuts decline the key, and
-  `menu_events()` reports it. `shortcuts(..).on_menu` answers a menu item from the widget tree.
-  `DesktopExtensions` gains `native_accelerator` and `take_menu_activation` (with
+  lands on it. A field inside that autofocuses keeps the session, and so does a field pressed in the
+  frame the host appears: `request()` on a handle bound with `bind_focus_host` does nothing while a
+  field inside that host holds focus.
+- `frust::set_focus_ring_policy` and `frust::set_tab_traversal` choose when the focused control
+  draws its ring and whether Tab moves focus, for every window, from setup or any UI-thread handler;
+  each window applies the setting at its next event or frame.
+- Hold bindings: `shortcuts(child).on_hold(spec, label, |state, held| ..)`, `.global_hold(..)` and
+  `.bind_hold(..)` report `true` when the chord goes down and `false` once when its key is released,
+  the window loses focus, the wrapper unmounts, or no hold binding with that chord and scope
+  remains; auto-repeat does not call the handler again. A hold's identity is its chord and scope,
+  so inserting, removing or reordering another binding in `shortcuts(..)` does not end a held
+  hold, and a surviving hold on the same chord and scope takes over a dropped held one.
+- Menu bindings and the menu table: the desktop shell installs every `MenuSpec` app item into the
+  root (chord behaviour under Breaking), and `shortcuts(..).on_menu` answers a menu item from the
+  widget tree. `DesktopExtensions` gains `native_accelerator` and `take_menu_activation` (with
   `MenuActivation` and `MenuTrigger`), so a per-OS shell hands its native activations to the
   shared core, which routes them and delivers the menu event itself. In `frust-core`,
   `RenderRoot::set_menu_commands` installs the menu table (`MenuCommand`), `activate_menu_item`
@@ -214,173 +303,151 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust::shortcut_hints()` lists the hints a palette or help sheet shows from `Component::build`
   or an event handler: the last paint's shortcut declarations, then the menu chords. It lags one
   paint and re-runs the build when the set changes.
-- `frust::set_focus_ring_policy` and `frust::set_tab_traversal` choose when the focused control
-  draws its ring and whether Tab moves focus, for every window, from setup or any UI-thread handler;
-  each window applies the setting at its next event or frame.
 - Adjustable accessibility actions: a screen reader's Increment, Decrement, SetValue and other
   actions besides Click and Focus reach the widget that published the node, as
-  `InputEvent::Semantics`; the widget reads which of its nodes from `EventCtx::semantics_slot()`
-  (`with_semantics_slot` in a unit test). `RenderRoot::perform_accessibility_action_with_data`
-  carries the action data. An action is refused when the node does not advertise it, is disabled,
-  or sits outside the topmost open modal surface. Click and Focus still land as a tap at the node's
-  centre. `frust::authoring` re-exports `SemanticsAction` and `ActionData`.
-- `semantics(child).on_increment(..)`, `.on_decrement(..)` and `.on_set_value(..)` make the wrapper a
-  control a screen reader steps (a slider unless a role is set); `on_set_value` gets a finite number,
-  clamped into the range `.numeric_value(value, min, max)` publishes. Also `.step`, `.slider()` and
-  `.disabled(bool)`.
+  `InputEvent::Semantics`; a `SetValue`, custom, scroll or increment action aimed at a control
+  inside a shown float, a non-modal one included, reaches it too. The widget reads which of its
+  nodes from `EventCtx::semantics_slot()` (`with_semantics_slot` in a unit test).
+  `RenderRoot::perform_accessibility_action_with_data` carries the action data. An action is
+  refused when the node does not advertise it, is disabled, or sits outside the topmost open modal
+  surface. Focus still lands as a tap at the node's centre, and Click is routed as described under
+  Breaking. `frust::authoring` re-exports `SemanticsAction` and `ActionData`.
+- `semantics(child).on_increment(..)`, `.on_decrement(..)` and `.on_set_value(..)` make the
+  wrapper a control a screen reader steps (a slider unless a role is set); `on_set_value` gets a
+  finite number, clamped into the range `.numeric_value(value, min, max)` publishes. Also `.step`,
+  `.slider()` and `.disabled(bool)`.
+- `semantics(..).on_click(..)` answers an accessibility Click on the wrapper itself, advertising
+  the action, so screen reader activation no longer depends on a tap at the node's centre.
+- `semantics(..).custom_action(id, label, handler)` publishes a named custom accessibility action
+  on the wrapper's node, with `SemanticsAction::custom_action_id` to read the invoked id and
+  `CustomAction` in `frust::authoring`. Android exposes them to TalkBack as actions of the node;
+  the pinned iOS, macOS, Windows and Linux adapters do not surface custom actions.
 - Canvas semantics: `canvas(..).semantics(|nodes, size| ..)` declares accessibility nodes over
   canvas-local rects with `CanvasSemantics::node`, and `.on_semantics_action(|state, index, action|
-  ..)` answers an action by the node's declaration index. The nodes republish when `repaint_key`
-  changes.
+  ..)` answers an action by the node's declaration index; an `on_semantics_action` that returns
+  true for every action also takes Click, so no tap is synthesized. The nodes republish when
+  `repaint_key` changes.
 - Sliders: the baseline `slider` gains `.label`, `.value_text` and `.step` and answers Increment,
   Decrement and SetValue. The shadcn slider, the beUI range slider, and the Material slider, range
   slider and time-picker dial answer the actions they advertise. Several actions a shell delivers
   before the next rebuild each count. On macOS VoiceOver speaks a stepped slider's value as a
   percent of its range, not its value text.
-- `frust::testing::Tester::perform_action` routes actions other than Click and Focus to the
-  publishing widget, and `perform_action_with` carries action data.
+- Float semantics for widget authors: `OverlaySlot::semantics` publishes the floated pod at its
+  painted rect while it is shown (`overlay_portal` does it for its users; a hand-written slot owner
+  calls `slot.semantics(ctx)` from its own `Widget::semantics`), through the new
+  `ChildPod::semantics_child_at`. A float kept with `keep_when_covered(true)` is published while its
+  page is covered through the new public `SemanticsCtx::floats_only` and `ChildPod::is_floated`.
+- `SemanticsCtx::without_tap_fallback(f)` publishes the nodes pushed inside `f` with no synthesized
+  tap, for a float that takes no pointer input; ids and the published tree are unchanged. An
+  accessibility Click or Focus on such a node presses nothing at its centre (a Click the publishing
+  widget answers as a routed action still works), and `OverlaySlot::semantics` publishes a float
+  the pointer passes through (a plain tooltip panel) this way, so activating it from a screen reader
+  never presses the control under the float.
+- `PageReach` (`frust::PageReach`): `capture()` in build returns the reach of the page being built
+  (`None` at the top level) and `is_reachable()` reads it live at any time. `overlay_portal` gains
+  `visible_when(predicate)`, evaluated every paint (call `frust::request_repaint()` when the value
+  changes), and `OverlaySlot` gains `set_visible` and `set_page_reach`.
+- `text_input().on_key(|state, key| ..)` sees each key press before the field handles it and
+  answers a `KeyEventResult`: `Ignored`, `Handled`, or `SkipRemainingHandlers`, which hands the key
+  to the surrounding shortcuts, modal Escape and Tab. The shadcn, beUI and Material text fields
+  forward it.
+- `KeyboardType` (non-exhaustive: Text, Number, SignedNumber, Decimal, SignedDecimal, Phone, Email,
+  Url; `KeyboardType::number_with_options(signed, decimal)`) and `text_input().keyboard_type(..)`:
+  a soft-keyboard layout hint, never a filter, independent of `ImeContentType`. Android sets
+  `EditorInfo.inputType`, iOS the `UIKeyboardType` (with a system Done bar on the pads without a
+  Return key), and the web the overlay `inputmode`; desktop ignores it. The shadcn, Material and
+  beUI fields forward it. Exported from `frust-core`, `frust::authoring` and the facade root.
+- `text_input().text_align(..)` (wins over the alignment in `.text_style(..)`), forwarded by the
+  shadcn, Material and beUI fields and the shadcn textarea, and `TextAlign` exported flat from the
+  facade root. A single-line field aligns by the free space in its box; Start and End do not follow
+  the paragraph direction yet.
+- `TextInputView::placeholder_color(Color)` overrides the placeholder colour; a disabled field dims
+  it like the themed colour.
+- First-line text baselines: `Widget::baseline` (default `None`), `ChildPod::baseline` and
+  `baseline_in_parent`, `TextLayout::first_baseline` and `TextEditor::first_baseline`. `Text`,
+  `rich_text` and `TextInput` report theirs, transparent wrappers forward it, and
+  `row(..).cross_axis(CrossAxisAlignment::Baseline)` aligns its children on it.
+  `with_baseline(offset, child)` reports a baseline for a widget that draws its own text.
+  Design-system labels and fields report none yet.
+- `ConstrainedBox` and `BoxConstraints::enforce`: a min/max size box whose bounds are enforced
+  inside the incoming constraints (an inverted pair resolves to the minimum, non-finite bounds are
+  sanitised, one child layout).
 - `item_strip(items)`: an eager keyed strip of items of unequal main-axis extent, horizontal by
   default. `ItemStrip` and `ItemStripWidget` lay each item out at its own extent with `.gap` between
   neighbours and `.insets` at the ends, and take `.axis`, `.pad_ends`, `.snap`, `.physics`,
   `.overscroll_effect`, `.controller` and `.on_scroll`. `ItemSnap::{Start, Center, End}` names where
   `.snap` settles an item, so a release ends on an item. The strip answers
-  `ScrollController::scroll_to_item`. With snap on, a strip at rest on a snap offset, or on the
-  offset an item command placed, re-anchors to its item across a resize or a keyed reorder; a rest
-  past the first or last snap offset keeps its position across a geometry change. With an unbounded
-  cross axis it sizes to its tallest child. Re-exported from `frust`.
+  `ScrollController::scroll_to_item`, as a keyed `ListView` does. With snap on, a strip at rest on a
+  snap offset, or on the offset an item command placed, re-anchors to its item across a resize or a
+  keyed reorder; a rest past the first or last snap offset keeps its position across a geometry
+  change. With an unbounded cross axis it sizes to its tallest child. Re-exported from `frust`.
 - `SnapPoints` and `SnapOffsets` scroll physics: chained over a parent physics, a release ends on
   one of a shared, rewritable list of offsets. A fling never settles behind its release, and a slow
   release past the last offset stays put. Re-exported from `frust`. The drag, fling and snap feel
   of the strip and the physics on a phone has not been checked on a device.
+- `DetentRules` (`Floor`, `Overdrag`, `ReleaseTargeting`, `DEFAULT_FLING_PROJECTION`) and the
+  `Detents` methods `lowest`, `bounds`, `resting_targets`, `drag_to_with`, `release_target_with` and
+  `settle_with`: an opt-in floor above closed, a rubber-band drag past the bounds and a projected
+  release. The plain methods keep their results.
+- `DetentController::{with_rules, set_rules, rules, is_dragging, animate_to, release_to,
+  set_reduce_motion, reduce_motion, set_detents}` and `DetentTarget` (Index, Progress, Nearest):
+  move to a chosen detent, keep a mid-drag panel's height across a new detent set, and land moves at
+  once under reduce motion. Under the opt-in rubber band `progress()` can exceed `1.0`.
+- `AnimationController::set_value`: place the value at once, unclamped, and stop any motion; a
+  non-finite value is ignored.
 - `set_app_theme_following_platform(theme)` (`frust::set_app_theme_following_platform`) installs
   the app's own theme, light and dark schemes both, at the platform's current light/dark setting
   and keeps following it: a later OS appearance change flips the theme's brightness in place on
   every shell. `set_app_theme` still pins brightness; `clear_app_theme` ends either mode. The
   brightness of the theme passed in is ignored.
-- `WindowInsets::display_features` (a `DisplayFeatures` of at most four `DisplayFeature`s, each a
-  fold or cutout rectangle in window logical px with margins and an `active` flag) and
-  `WindowInsets::vertical_bar_edge` (a `VerticalBarEdge` hint), with `with_display_features` and
-  `with_vertical_bar_edge` builders, exported from the facade. Both are window-global and never
-  consumed by `safe_area`. iOS 27.1+ reports them when the app's Xcode ships the symbols; Android,
-  desktop and web report empty and `None`.
+- Display features: `WindowInsets::display_features` (a `DisplayFeatures` of at most four
+  `DisplayFeature`s, each a fold or cutout rectangle in window logical px with margins and an
+  `active` flag) and `WindowInsets::vertical_bar_edge` (a `VerticalBarEdge` hint), exported from
+  the facade. Both are window-global and never consumed by `safe_area`. iOS 27.1+ reports them when
+  the app's Xcode ships the symbols; Android, desktop and web report empty and `None`.
+- `frust::testing::Tester` gains `set_modifiers`, `modifiers` and `with_modifiers` (a held chord),
+  `hover` and `scroll_at`, `key_down`, `key_up`, `key_repeat` and `key` (chord specs such as
+  `"Mod+K"`), `cancel_held_keys` (window focus loss), `pointer_leave` and `cursor`.
+- `frust::testing::Tester::perform_action` routes actions other than Click and Focus to the
+  publishing widget, and `perform_action_with` carries action data.
+- For iOS embedders, `ios_app!` stamps four new C exports that the `FrustEmbedding` package calls:
+  `frust_key` (hardware keys), `frust_set_display_features`, `frust_set_vertical_bar_edge` and
+  `frust_app_is_dark`, the app's resolved theme brightness (`1` dark, `0` light).
 
 ### Changed
 
-- `mouse_region`: a region removed while hovered now runs `on_exit` once after the diff that
-  removed it. An `on_exit` that indexes state by a position captured at build must tolerate the
-  item being gone.
-- `shortcuts(..)` hold bindings are matched by chord and scope, so inserting, removing or
-  reordering another binding no longer ends a held hold. A hold's identity is its chord and scope
-  only, so a surviving hold on the same chord and scope takes over a dropped held one.
-- Removing a widget now closes the callbacks it still owed. `GestureDetector` fires what a pointer
-  cancel would have (`on_tap_cancel`, drag cancel, `on_long_press_cancel`, a held tap); the
-  navigator delivers queued and remaining `push_for_result` results (empty for a page still
-  open); `TextInput` reports `on_composing_change(false)` and `on_focus_change(false)` if each had
-  reported `true`; `DragTarget` fires `on_leave` once if engaged; a `shortcuts(..)` hold binding
-  reports `false` once when its wrapper unmounts or no hold binding with that chord and scope
-  remains. A closing callback can now run after the UI it refers to was removed, so a
-  closure that indexes state by a position captured at build time must tolerate the item being
-  gone.
-- Glyph colours follow the theme: the term block's outline and header dots and the tooltip's border
-  and shadow are `GlyphInk` tokens; status colours (success, warning, info) in a theme without a
-  `StatusPalette` come from the scheme's primary roles (the alert's Info keeps tertiary); the
-  tool-call pressed wash resolves from `on_surface`, and the card-switcher shadow uses the scheme's shadow role. Baseline colours that
-  change: the tool-call pressed wash was white at 6% and is `on_surface` at 6% (`#f2ead9` under the
-  dark baseline), and under the light baseline the card-switcher shadow ink is the scheme's shadow
-  role instead of black.
-- An `OverlaySlot` owner that hosts a selection toolbar must drain the queued edit commands
-  (`EventCtx::take_edit_commands`) after the slot's `event` returns `None` as well as `Some`: a
-  routed accessibility action is forwarded into the float unclaimed, and a verb it queues is lost
-  otherwise. `text_input` and selectable `rich_text` do so.
-- A baseline `radio` with no `on_select` no longer offers Click to assistive technology; before,
-  the activation only pressed it.
 - `DetentController` is no longer marked provisional: the playground's Sheet section is its first
   in-tree consumer. The resting sheet's feel on a phone is not yet judged by hand.
-- A single-line text field given a centred or end-aligned text style now aligns its text, caret
-  and placeholder; the style was inert before.
-- Android: a printable key an IME sends as a key event (the AOSP number pad sends digits so) is
-  typed once on the input connection and no longer reaches the key hook or shortcuts.
-- An accessibility Click is offered to the publishing widget before a tap is synthesized; the tap
-  at the node's centre remains the fallback when nothing answers. A canvas `on_semantics_action`
-  that returns true for every action now swallows Click.
-- `checkbox`, `radio`, `icon_button`, the links of `rich_text` and a `drag_target` that accepts a
-  click-drop answer an accessibility Click aimed at their own node with the callback and gating a
-  tap runs, so a float drawn over them no longer takes the activation. A `rich_text` link cut off
-  by `max_lines` has no node. The selection toolbar's items and `draggable` still take the
-  synthesized tap.
-- Overlay hosts take focus when they open, so Escape closes them and keys stop at a modal with no
-  click first. Every shadcn, beUI, Material, Glyph and Cupertino modal host does; an anchored host
-  does when its caller opts in with `focus_on_appear(true)`, which the menus, selects and popovers
-  do (tooltips never take focus). A bare Tab moves between a modal's controls when the modal is
-  pushed as a page. The Glyph bottom and side sheets and the Material bottom sheet also close on an
-  Escape that a Tab-focused control inside declines.
-- The Material range slider publishes a group holding one slider node per thumb (named by
-  `RangeSliderView::semantic_labels`, "Start" and "End" by default), each stepping its own thumb,
-  in place of one slider node announcing the pair as one string.
-- `ScrollController::scroll_to_item` reaches a keyed `ListView` or an `ItemStrip`. Any other
-  surface ignores the command, and a debug build logs it, naming no concrete surface.
-- The Material tooltip and rich tooltip, the shadcn tooltip and hover card and the beUI tooltip
-  hide while another route covers their page, and return after the covering route has left. The
-  beUI floating select panel does not.
-- The Material navigation bar and the Glyph app bar consume the left and right window insets in
-  their own layout and paint their fill edge to edge; an app no longer wraps them in `safe_area`
-  for the side edges. Migration: drop the `safe_area` wrapper around them; a Material navigation
-  bar that is still wrapped gets a fill that stops short of the edge. The Glyph app bar has no
-  opt-out and centres a centred title in the safe span between the side insets, not in the full bar
-  width.
+- `ScrollController::scroll_to_item` on a surface that resolves no keys is still ignored; a debug
+  build's log for it now names no concrete surface (it always said `ScrollView`).
 
 ### Fixed
 
-- An accessibility action aimed at a control inside a shown float, a non-modal one included, now
-  reaches that control: it answers a routed Click itself, and `SetValue`, custom, scroll and
-  increment actions arrive too. The selection toolbar's Cut, Copy and Select all run without a
-  synthesized tap. With a modal open a target outside it is still refused.
+- A text field and selectable text answer their Copy, Cut, Paste and Select all accessibility
+  actions; they were offered and then ignored.
+- On desktop, a Copy, Cut or Paste performed through an accessibility action reaches the system
+  clipboard at once; before, the write waited for the next pointer or key event.
 - The beUI swap, wallet card, not found, knockout bracket, prediction market, project folder and
   infinite masonry blocks and the chip publish each accessibility node at its own rect, not the
-  block's frame; a remove-only chip's text is in the node's value. Behaviour change: the knockout
-  bracket no longer publishes a match card, round title or pager button whose rect is fully
-  clipped away (a round paged out of the window, or a part that falls outside a narrow block). The
-  masonry still publishes every card; one scrolled out of view gets a zero-area rect at the
-  viewport edge.
+  block's frame, clipped to what is drawn. The masonry still publishes every card; one scrolled out
+  of view gets a zero-area rect at the viewport edge.
+- The beUI multi-select's Remove buttons and the adaptive stepper's buttons publish their own
+  accessibility frames; before, each reported its parent's frame.
+- The beUI adaptive stepper's buttons activate under a screen reader.
+- The beUI knockout bracket keeps its round buttons inside a block narrower than its content, so
+  the bracket can be paged on a phone; before, the "Next round" button was drawn and hit-tested
+  outside the block.
+- The beUI prediction market's quick-amount chips shrink their gaps, then their padding, to fit a
+  narrow trade ticket; before, the `Max` chip ran past the ticket's edge.
 - On Android, a radio (`RadioButton` or `MenuItemRadio`) is reported as checked or not checked,
   not as selected.
 - On Android, the soft keyboard no longer appears at launch or when the app returns to the
   foreground while no text field is focused.
 - On iOS, the status-bar style and the soft keyboard's appearance follow the app's resolved theme
-  brightness, a theme forced with `set_app_theme` included; they followed the device appearance, so
-  a light app on a dark-mode iPhone drew light status glyphs over a light page and raised a dark
-  keyboard. A keyboard already on screen changes the next time it is raised.
-- On desktop, a Copy, Cut or Paste performed through an accessibility action reaches the system
-  clipboard at once; before, the write waited for the next pointer or key event.
-- The Material tooltip and rich tooltip, the shadcn tooltip and hover card, and the beUI tooltip
-  are in the accessibility tree while shown. A tooltip is one node with the tooltip role; the rich
-  tooltip publishes its title, body and action buttons; a hover card's content is ordinary
-  content. Before, a screen reader could reach none of them.
-- An accessibility activation aimed at a tooltip's node no longer presses the control under the
-  tooltip.
-- An accessibility Click on a `Button` that a floated surface covers activates that button;
-  before, the float's control under the same point was activated.
-- The text of these shadcn and beUI components is published as the node's value, which is what the
-  platform bridges read for static text; it was a label, which they ignore for static text. shadcn:
-  `label`, `bubble`, `message_header`, `message_footer`, `sidebar_group_label` and
-  `sidebar_menu_badge`. beUI: `chip` (when not pressable), `infinite_masonry` (its empty and error
-  text), `project_folder` (the count), `not_found` (the code and the description), `swap` (two
-  texts), `knockout_bracket` (the round name), `prediction_market` (the amount) and `wallet_card`
-  (the balance). A beUI pressable chip, button, list item and status badge keep their labels.
-- The beUI adaptive stepper's buttons activate under a screen reader.
-- The beUI knockout bracket keeps its round buttons inside a block narrower than its content, so
-  the bracket can be paged on a phone; before, the "Next round" button was drawn and hit-tested
-  outside the block.
-- The beUI multi-select's Remove buttons and the adaptive stepper's buttons publish their own
-  accessibility frames; before, each reported its parent's frame.
-- The beUI prediction market's quick-amount chips shrink their gaps, then their padding, to fit a
-  narrow trade ticket; before, the `Max` chip ran past the ticket's edge.
-- A text field and selectable text answer their Copy, Cut, Paste and Select all accessibility
-  actions; they were offered and then ignored.
-- A text field inside a dialog, sheet or menu that is pressed in the frame the host appears keeps
-  the keyboard; before, the host's focus-on-appear request took the session and keys did not reach
-  the field until a second press. `request()` on a handle bound with `bind_focus_host` now does
-  nothing while a field inside that host holds focus.
+  brightness, a theme forced with `set_app_theme` included, read through the new
+  `frust_app_is_dark` export; they followed the device appearance, so a light app on a dark-mode
+  iPhone drew light status glyphs over a light page and raised a dark keyboard. A keyboard already
+  on screen changes the next time it is raised.
 - The iOS host reads the display scale from the trait collection (with an observer for the scene
   moving between screens) and the refresh rate from the scene's screen, not `UIScreen.main`, and
   converts the keyboard frame from the scene screen's coordinate space.
