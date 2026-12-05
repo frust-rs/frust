@@ -39,7 +39,8 @@
 //!   the region at paint, so a test pumps after the move. It is never run from paint itself.
 //! - While a control inside the region holds a press, the region stays hovered, so a
 //!   hover-revealed button is not unmounted between its press and release.
-//! - Unmounting a hovered region delivers no exit.
+//! - A region removed while entered runs `on_exit` once, as a final callback after the diff that
+//!   removed it. One that never entered, or whose exit already ran, owes nothing.
 //! - A click ends the hover link: the region exits, and enters again on the next pointer move.
 //! - A captured pointer (a drag in progress) never enters the region.
 
@@ -160,6 +161,15 @@ impl<State: 'static, V: View<State>> View<State> for MouseRegionView<State, V> {
     }
 
     fn teardown(&self, element: &mut MouseRegionWidget, ctx: &mut BuildCtx<'_>) {
+        // Removal while entered (hovered, or an exit still owed) closes the open `on_enter`:
+        // housekeeping no longer reaches this widget, so the exit rides one final callback that
+        // runs against the enclosing state after the diff. Both flags clear so it runs once.
+        let entered = element.hovered || element.exit_owed;
+        element.hovered = false;
+        element.exit_owed = false;
+        if entered && let Some(mut cb) = element.on_exit.take() {
+            ctx.defer_final::<State>(move |e| cb(e));
+        }
         crate::authoring::teardown_child(&self.child, &mut element.child, ctx);
     }
 }

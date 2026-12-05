@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use frust::authoring::Point;
 use frust::testing::{Tester, TesterOptions};
-use frust::{CursorIcon, View, button, colored_box, column, mouse_region, request_repaint};
+use frust::{CursorIcon, View, button, colored_box, column, either, mouse_region, request_repaint};
 use kurbo::Size;
 
 const SIZE: Size = Size::new(200.0, 200.0);
@@ -29,6 +29,7 @@ struct Log {
     taps: u32,
     b_enters: u32,
     b_exits: u32,
+    hidden: bool,
 }
 
 fn two_regions(_: &mut Log) -> impl View<Log> + use<> {
@@ -229,4 +230,93 @@ fn a_captured_move_does_not_enter() {
     assert_eq!(tester.state().enters, 0);
     assert!(tester.state().hovers.is_empty());
     tester.up(gesture);
+}
+
+/// One region over the whole top-left box, removed while `hidden`.
+fn removable(log: &mut Log) -> impl View<Log> + use<> {
+    either(
+        log.hidden,
+        || colored_box().size(100.0, 50.0),
+        || {
+            mouse_region(colored_box().size(100.0, 50.0))
+                .on_enter(|log: &mut Log| log.enters += 1)
+                .on_exit(|log: &mut Log| log.exits += 1)
+        },
+    )
+}
+
+fn hide(tester: &mut Tester<Log, impl View<Log>>) {
+    tester.state_mut().hidden = true;
+    pump(tester);
+}
+
+#[test]
+fn removing_a_hovered_region_fires_exit_once() {
+    let mut tester = Tester::new(Log::default(), removable, SIZE);
+    tester.hover(IN_A);
+    pump(&mut tester);
+    assert_eq!((tester.state().enters, tester.state().exits), (1, 0));
+    hide(&mut tester);
+    assert_eq!((tester.state().enters, tester.state().exits), (1, 1));
+    pump(&mut tester);
+    assert_eq!(tester.state().exits, 1, "nothing more arrives later");
+}
+
+#[test]
+fn removing_a_region_that_never_entered_fires_nothing() {
+    let mut tester = Tester::new(Log::default(), removable, SIZE);
+    pump(&mut tester);
+    hide(&mut tester);
+    assert_eq!((tester.state().enters, tester.state().exits), (0, 0));
+}
+
+#[test]
+fn removing_a_region_whose_exit_already_ran_fires_nothing_more() {
+    let mut tester = Tester::new(Log::default(), removable, SIZE);
+    tester.hover(IN_A);
+    pump(&mut tester);
+    tester.hover(OUTSIDE);
+    pump(&mut tester);
+    assert_eq!((tester.state().enters, tester.state().exits), (1, 1));
+    hide(&mut tester);
+    assert_eq!((tester.state().enters, tester.state().exits), (1, 1));
+}
+
+#[test]
+fn removing_a_region_with_an_owed_exit_fires_exit_exactly_once() {
+    let mut tester = Tester::new(Log::default(), removable, SIZE);
+    tester.hover(IN_A);
+    pump(&mut tester);
+    // A paint-only frame sees the lost link and owes the exit; housekeeping has not run yet.
+    tester.hover(OUTSIDE);
+    request_repaint();
+    assert!(tester.repaint().is_some(), "the paint-only frame ran");
+    assert_eq!(tester.state().exits, 0, "the exit is still owed");
+    hide(&mut tester);
+    assert_eq!((tester.state().enters, tester.state().exits), (1, 1));
+    pump(&mut tester);
+    assert_eq!(tester.state().exits, 1);
+}
+
+#[test]
+fn removing_a_hovered_region_without_on_exit_does_not_panic() {
+    let mut tester = Tester::new(
+        Log::default(),
+        |log: &mut Log| {
+            either(
+                log.hidden,
+                || colored_box().size(100.0, 50.0),
+                || {
+                    mouse_region(colored_box().size(100.0, 50.0))
+                        .on_enter(|l: &mut Log| l.enters += 1)
+                },
+            )
+        },
+        SIZE,
+    );
+    tester.hover(IN_A);
+    pump(&mut tester);
+    assert_eq!(tester.state().enters, 1);
+    hide(&mut tester);
+    assert_eq!(tester.state().exits, 0);
 }
