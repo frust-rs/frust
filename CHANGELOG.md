@@ -141,8 +141,8 @@ part a small block clips away.
   page under an open host closes the host first; a modal host has no opt-out, an anchored one takes
   focus only with `focus_on_appear(true)`.
 - Hardware keyboards on Android and iOS: presses and releases now reach the app as
-  `InputEvent::Key` and `KeyUp`, so shortcuts, menu chords, Tab traversal, Escape and the arrow keys
-  work with a keyboard attached to a phone or tablet. Before, the only hardware keys either shell
+  `InputEvent::Key` and `KeyUp`, so shortcuts, Tab traversal, Escape and the arrow keys work with a
+  keyboard attached to a phone or tablet. Before, the only hardware keys either shell
   delivered were Android's in a focused field: Enter as the field's editor action (a plain
   `Key(Enter)`) and Ctrl+C, X, V and A as edit commands. With a text field focused, typing, Enter,
   Backspace, Delete and the clipboard and select-all chords stay with the platform's text input (on
