@@ -18,7 +18,8 @@ Semantics.
   `Local` tier, `.global(..)` in `AppGlobal`, and `.bind(Chord, label, scope, handler)` takes a
   built `Chord`; the result, `ShortcutsView`, holds its child inline, so it is transparent to
   layout, hit testing, traversal and slivers. Bindings declare before the child paints, so a nested
-  wrapper's binding for the same chord wins; ids are allocated at build and kept by position.
+  wrapper's binding for the same chord wins; an id stays with its chord and scope at its
+  position, a held hold's moves with it.
   `.on`/`.global` panic on a spec that does not parse — use `.bind` for a spec read at runtime. A
   palette lists `frust::shortcut_hints()` from `Component::build` (`BuildCtx::shortcut_hints()` in a
   hand-written view): the previous frame's declarations, then the enabled menu chords, labelled with
@@ -39,7 +40,8 @@ Semantics.
   re-fires. The chord needs a non-modifier key. Holds are matched by chord and scope across a
   rebuild, so inserting, removing or reordering other bindings keeps a held hold held. It also
   reports `false` once, after the diff, on unmount or when no hold binding with that chord and
-  scope remains (dropped, or turned into a press binding).
+  scope remains (dropped, or turned into a press binding). A hold is identified by chord and
+  scope only: a surviving hold on them takes over a dropped held one and gets the `false`.
 
 - **A widget that answers `KeyUp` treats it as idempotent "no longer down", never as activation.**
   It reaches whatever holds focus at delivery, so it may name a key this widget never saw pressed,

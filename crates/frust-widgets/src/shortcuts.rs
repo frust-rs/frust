@@ -3,9 +3,10 @@
 //!
 //! The wrapper declares every binding on each paint through [`PaintCtx::register_shortcut`]; a
 //! key the focus path leaves unhandled that presses one comes back as [`InputEvent::Shortcut`]
-//! and runs its handler like a button press. Ids are allocated once, when the wrapper is built;
-//! an unmounted wrapper stops declaring at the next paint. The child is held inline, not in a
-//! pod, so the wrapper is transparent to layout, hit testing, focus traversal and slivers.
+//! and runs its handler like a button press. Ids are allocated when the wrapper is built and follow
+//! a binding's chord and scope across rebuilds; an unmounted wrapper stops declaring at the next
+//! paint. The child is held inline, not in a pod, so the wrapper is transparent to layout, hit
+//! testing, focus traversal and slivers.
 //!
 //! A menu binding ([`ShortcutsView::on_menu`]) declares a native menu item id through
 //! [`PaintCtx::register_menu_handler`]; core delivers the same [`InputEvent::Shortcut`] when the
@@ -16,7 +17,9 @@
 //! when no hold binding with that chord and scope remains (dropped, turned into a press binding,
 //! or changed chord or scope); auto-repeat is answered but does not re-fire. Holds are matched
 //! by chord and scope, so inserting, removing or reordering other bindings leaves a held hold
-//! held.
+//! held. A hold's identity is its chord and scope only, so when the held binding goes away while
+//! another hold on the same chord and scope remains, that binding takes over and receives the
+//! `false`.
 //!
 //! Bindings are declared before the child paints, so a nested wrapper's binding for the same
 //! chord in the same tier is the newer declaration and wins (`frust_core::shortcuts`).
@@ -154,7 +157,9 @@ impl<State: 'static, V> ShortcutsView<State, V> {
     ///   that chord and scope remains (dropped, turned into a press binding, or changed chord or
     ///   scope). It runs after the diff through [`BuildCtx::defer_final`], once.
     /// - Holds are matched by chord and scope, not position: inserting, removing or reordering
-    ///   other bindings keeps a held hold held.
+    ///   other bindings keeps a held hold held. A hold's identity is its chord and scope only, so
+    ///   when the held binding goes away while another hold on the same chord and scope remains,
+    ///   that binding takes over and receives the `false`.
     ///
     /// # Panics
     ///
@@ -221,6 +226,44 @@ fn same_key(old: &Target, new: &Target) -> bool {
             Target::Chord { chord: b, scope: sb, .. },
         ) if a == b && sa == sb
     )
+}
+
+/// Whether a rebuilt slot may keep the id of the entry that sat there: a menu item keeps it by
+/// position, a chord binding only while its chord and scope are unchanged.
+fn keeps_id(old: &Target, new: &Target) -> bool {
+    matches!((old, new), (Target::Menu(_), Target::Menu(_))) || same_key(old, new)
+}
+
+/// Pair each held hold in `old` with the hold binding that takes it over. Returns, per new slot,
+/// the carried old index, plus the held holds left without a binding (they owe their `false`).
+fn match_holds<State>(old: &[Entry], new: &[Binding<State>]) -> (Vec<Option<usize>>, Vec<usize>) {
+    let is_hold = |b: &Binding<State>| matches!(b.handler, Handler::Hold(_));
+    let mut carried: Vec<Option<usize>> = vec![None; new.len()];
+    let held = |j: &usize| old[*j].handler.is_held();
+    // Pass 1: a held hold whose own position still binds its chord and scope stays there.
+    for j in (0..old.len()).filter(held) {
+        if let Some(b) = new.get(j)
+            && is_hold(b)
+            && same_key(&old[j].target, &b.target)
+        {
+            carried[j] = Some(j);
+        }
+    }
+    // Pass 2: the rest take the first unclaimed hold binding with their chord and scope.
+    let mut owed = Vec::new();
+    for j in (0..old.len()).filter(held) {
+        if carried.get(j) == Some(&Some(j)) {
+            continue;
+        }
+        let slot = new.iter().enumerate().position(|(i, b)| {
+            carried[i].is_none() && is_hold(b) && same_key(&old[j].target, &b.target)
+        });
+        match slot {
+            Some(i) => carried[i] = Some(j),
+            None => owed.push(j),
+        }
+    }
+    (carried, owed)
 }
 
 fn parse(spec: &str) -> Chord {
@@ -299,9 +342,11 @@ impl<State: 'static, V: View<State>> View<State> for ShortcutsView<State, V> {
         }
     }
 
-    /// Unheld bindings keep their ids by position. A held hold is carried, id and flag, to the
-    /// first unclaimed hold binding with its chord and scope, because core addresses the release
-    /// by the id it recorded at the press. A held hold with no such binding owes its `false`.
+    /// A held hold stays at its own position when that binding has its chord and scope, else
+    /// moves to the first unclaimed hold binding with them, and a held hold with none owes its
+    /// `false`. Ids follow chord and scope: a carried slot takes the carried id, another slot
+    /// keeps its position's id only while the binding there is the same one, and a held hold's
+    /// id is never reused.
     fn rebuild(
         &self,
         prev: &Self,
@@ -309,51 +354,33 @@ impl<State: 'static, V: View<State>> View<State> for ShortcutsView<State, V> {
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
         let mut flags = self.child.rebuild(&prev.child, &mut element.child, ctx);
-        let before: Vec<Target> = element.entries.iter().map(|e| e.target.clone()).collect();
         let old = std::mem::take(&mut element.entries);
-        // `carried[i]` is the old entry whose hold the binding at slot `i` takes over.
-        let mut carried: Vec<Option<usize>> = vec![None; self.bindings.len()];
-        let mut owed = Vec::new();
-        for (j, entry) in old.iter().enumerate() {
-            if !entry.handler.is_held() {
-                continue;
-            }
-            let slot = self.bindings.iter().enumerate().position(|(i, b)| {
-                carried[i].is_none()
-                    && matches!(b.handler, Handler::Hold(_))
-                    && same_key(&entry.target, &b.target)
+        let (carried, owed) = match_holds(&old, &self.bindings);
+        let mut entries = Vec::with_capacity(self.bindings.len());
+        for (i, binding) in self.bindings.iter().enumerate() {
+            entries.push(match carried[i] {
+                Some(j) => binding.entry(old[j].id, true),
+                None => {
+                    let reusable = old
+                        .get(i)
+                        .filter(|e| !e.handler.is_held() && keeps_id(&e.target, &binding.target));
+                    binding.entry(reusable.map_or_else(ShortcutId::next, |e| e.id), false)
+                }
             });
-            match slot {
-                Some(i) => carried[i] = Some(j),
-                None => owed.push(j),
-            }
         }
-        let carried_ids: Vec<ShortcutId> = carried.iter().flatten().map(|&j| old[j].id).collect();
-        let mut old: Vec<Option<Entry>> = old.into_iter().map(Some).collect();
-        let slot_ids: Vec<Option<ShortcutId>> =
-            old.iter().map(|e| e.as_ref().map(|e| e.id)).collect();
-        for j in owed {
-            if let Some(entry) = old[j].take() {
+        let moved = entries.len() != old.len()
+            || entries.iter().zip(&old).any(|(new, old)| new.id != old.id);
+        let retargeted = entries
+            .iter()
+            .map(|e| &e.target)
+            .ne(old.iter().map(|e| &e.target));
+        for (j, entry) in old.into_iter().enumerate() {
+            if owed.contains(&j) {
                 defer_release::<State>(entry, ctx);
             }
         }
-        for (i, binding) in self.bindings.iter().enumerate() {
-            let entry = match carried[i] {
-                Some(j) => binding.entry(slot_ids[j].expect("carried id"), true),
-                None => {
-                    // A slot's own id, unless a carried hold took it.
-                    let id = slot_ids
-                        .get(i)
-                        .copied()
-                        .flatten()
-                        .filter(|id| !carried_ids.contains(id))
-                        .unwrap_or_else(ShortcutId::next);
-                    binding.entry(id, false)
-                }
-            };
-            element.entries.push(entry);
-        }
-        if element.entries.iter().map(|e| &e.target).ne(before.iter()) {
+        element.entries = entries;
+        if moved || retargeted {
             flags |= ChangeFlags::PAINT;
         }
         flags
@@ -497,6 +524,7 @@ mod tests {
         opened: u32,
         closed: u32,
         holds: Vec<bool>,
+        other: Vec<bool>,
     }
 
     fn key(key: Key, modifiers: Modifiers) -> InputEvent {
@@ -921,8 +949,9 @@ mod tests {
         assert_eq!(app.holds, [true, false]);
     }
 
-    /// A wrapper whose bindings vary by `layout`: 0 holds Ctrl+K alone, 1 puts a press binding
-    /// ahead of it, 2 puts a press and a hold ahead of it, 3 swaps two holds.
+    /// A wrapper whose bindings vary by `layout`: 0 holds Ctrl+K alone, 1 puts a Ctrl+L press
+    /// binding ahead of it, 2 puts a Ctrl+L press and a Ctrl+J hold ahead of it, 3 holds Ctrl+K
+    /// then Ctrl+J, 4 holds the same two in the opposite order.
     fn varied(layout: u8) -> ShortcutsView<App, crate::TextView> {
         let hold_k = |v: ShortcutsView<App, crate::TextView>| {
             v.on_hold("Ctrl+K", "K", |app: &mut App, held| app.holds.push(held))
@@ -939,12 +968,16 @@ mod tests {
             1 => hold_k(view.on("Ctrl+L", "L", |_: &mut App| {})),
             2 => hold_k(hold_j(view.on("Ctrl+L", "L", |_: &mut App| {}))),
             3 => hold_j(hold_k(view)),
-            _ => hold_k(hold_j(view)),
+            4 => hold_k(hold_j(view)),
+            _ => unreachable!("no layout {layout}"),
         }
     }
 
-    /// Press Ctrl+K under layout `from`, rebuild to layout `to`, then release; returns the app.
-    fn hold_across(from: u8, to: u8) -> App {
+    type Root = RenderRoot<App, ShortcutsView<App, crate::TextView>>;
+
+    /// Press Ctrl+K under layout `from`, rebuild to layout `to`, then release; returns the app
+    /// and the root, still mounted at layout `to`.
+    fn hold_across(from: u8, to: u8) -> (App, Root) {
         let layout = Cell::new(from);
         let mut root: RenderRoot<App, ShortcutsView<App, crate::TextView>> = RenderRoot::new();
         let mut logic = |_: &mut App| varied(layout.get());
@@ -959,30 +992,38 @@ mod tests {
         assert_eq!(app.holds, [true], "a repeat does not report true again");
         root.event(&mut app, &key_up("k"));
         root.event(&mut app, &key_up("k"));
-        app
+        (app, root)
     }
 
     #[test]
     fn inserting_a_binding_ahead_of_a_held_hold_keeps_it_held() {
-        assert_eq!(hold_across(0, 1).holds, [true, false]);
-        assert_eq!(hold_across(0, 2).holds, [true, false]);
+        assert_eq!(hold_across(0, 1).0.holds, [true, false]);
+        assert_eq!(hold_across(0, 2).0.holds, [true, false]);
     }
 
     #[test]
     fn removing_a_binding_ahead_of_a_held_hold_keeps_it_held() {
-        assert_eq!(hold_across(1, 0).holds, [true, false]);
-        assert_eq!(hold_across(2, 1).holds, [true, false]);
+        assert_eq!(hold_across(1, 0).0.holds, [true, false]);
+        assert_eq!(hold_across(2, 1).0.holds, [true, false]);
     }
 
     #[test]
     fn swapping_two_holds_while_one_is_held_keeps_the_hold() {
-        let app = hold_across(3, 4);
+        let (mut app, mut root) = hold_across(3, 4);
         assert_eq!(app.holds, [true, false]);
         assert_eq!(
             (app.opened, app.closed),
             (0, 0),
             "the other hold is untouched"
         );
+        root.event(&mut app, &ctrl("j"));
+        root.event(&mut app, &key_up("j"));
+        assert_eq!(
+            (app.opened, app.closed),
+            (1, 1),
+            "the other hold reports once"
+        );
+        assert_eq!(app.holds, [true, false], "and the first one is left alone");
     }
 
     #[test]
@@ -1010,28 +1051,157 @@ mod tests {
         }
     }
 
+    /// Two holds on Ctrl+K: A logs to `holds`, B to `other`; B is declared last and so wins.
+    fn twin_holds(both: bool) -> ShortcutsView<App, crate::TextView> {
+        let view = shortcuts(text("body"))
+            .on_hold("Ctrl+K", "A", |app: &mut App, held| app.holds.push(held));
+        if both {
+            view.on_hold("Ctrl+K", "B", |app: &mut App, held| app.other.push(held))
+        } else {
+            view
+        }
+    }
+
     #[test]
-    fn two_holds_on_one_chord_release_once_without_panicking() {
-        let two = Cell::new(true);
-        let mut root: RenderRoot<App, ShortcutsView<App, crate::TextView>> = RenderRoot::new();
+    fn two_holds_on_one_chord_release_to_the_handler_that_was_pressed() {
+        let mut root: Root = RenderRoot::new();
+        let mut logic = |_: &mut App| twin_holds(true);
+        let mut app = App::default();
+        frame_in(&mut root, &mut logic, &mut app);
+        root.event(&mut app, &ctrl("k"));
+        assert_eq!((&app.holds[..], &app.other[..]), (&[][..], &[true][..]));
+        frame_in(&mut root, &mut logic, &mut app);
+        frame_in(&mut root, &mut logic, &mut app);
+        root.event(&mut app, &key_up("k"));
+        root.event(&mut app, &key_up("k"));
+        assert_eq!(app.other, [true, false], "B got the press and the release");
+        assert!(app.holds.is_empty(), "A got nothing");
+    }
+
+    #[test]
+    fn a_dropped_held_hold_hands_the_chord_to_the_surviving_hold() {
+        let both = Cell::new(true);
+        let mut root: Root = RenderRoot::new();
+        let mut logic = |_: &mut App| twin_holds(both.get());
+        let mut app = App::default();
+        frame_in(&mut root, &mut logic, &mut app);
+        root.event(&mut app, &ctrl("k"));
+        both.set(false);
+        frame_in(&mut root, &mut logic, &mut app);
+        assert!(app.holds.is_empty(), "the survivor is told only on release");
+        root.event(&mut app, &key_up("k"));
+        root.event(&mut app, &key_up("k"));
+        assert_eq!(
+            app.other,
+            [true],
+            "the dropped hold never hears the release"
+        );
+        assert_eq!(
+            app.holds,
+            [false],
+            "the survivor takes over and gets the false"
+        );
+    }
+
+    #[test]
+    fn a_held_hold_that_changes_chord_does_not_pass_its_id_to_the_new_chord() {
+        let m = Cell::new(false);
+        let mut root: Root = RenderRoot::new();
         let mut logic = |_: &mut App| {
             let view = shortcuts(text("body"));
-            let view = view.on_hold("Ctrl+K", "A", |app: &mut App, held| app.holds.push(held));
-            if two.get() {
-                view.on_hold("Ctrl+K", "B", |app: &mut App, held| app.holds.push(held))
+            if m.get() {
+                view.on_hold("Ctrl+M", "M", |app: &mut App, held| app.other.push(held))
             } else {
-                view
+                view.on_hold("Ctrl+K", "K", |app: &mut App, held| app.holds.push(held))
             }
         };
         let mut app = App::default();
         frame_in(&mut root, &mut logic, &mut app);
         root.event(&mut app, &ctrl("k"));
+        m.set(true);
         frame_in(&mut root, &mut logic, &mut app);
-        two.set(false);
-        frame_in(&mut root, &mut logic, &mut app);
+        assert_eq!(
+            app.holds,
+            [true, false],
+            "K reports false once at the rebuild"
+        );
+        root.event(&mut app, &ctrl("m"));
+        assert_eq!(app.other, [true]);
         root.event(&mut app, &key_up("k"));
-        root.event(&mut app, &key_up("k"));
+        assert_eq!(app.other, [true], "K's release does not reach M");
+        root.event(&mut app, &key_up("m"));
+        assert_eq!(app.other, [true, false]);
         assert_eq!(app.holds, [true, false]);
+    }
+
+    #[test]
+    fn a_dropped_held_hold_does_not_hand_its_slot_to_a_shifted_hold() {
+        let k = Cell::new(true);
+        let mut root: Root = RenderRoot::new();
+        let mut logic = |_: &mut App| {
+            let view = shortcuts(text("body"));
+            let view = if k.get() {
+                view.on_hold("Ctrl+K", "K", |app: &mut App, held| app.holds.push(held))
+            } else {
+                view
+            };
+            view.on_hold("Ctrl+J", "J", |app: &mut App, held| app.other.push(held))
+        };
+        let mut app = App::default();
+        frame_in(&mut root, &mut logic, &mut app);
+        root.event(&mut app, &ctrl("k"));
+        k.set(false);
+        frame_in(&mut root, &mut logic, &mut app);
+        assert_eq!(app.holds, [true, false], "K reports false once");
+        root.event(&mut app, &key_up("k"));
+        assert!(app.other.is_empty(), "K's release does not reach J");
+        root.event(&mut app, &ctrl("j"));
+        root.event(&mut app, &key_up("j"));
+        assert_eq!(app.other, [true, false]);
+        assert_eq!(app.holds, [true, false]);
+    }
+
+    fn ids(widget: &ShortcutsWidget<crate::TextWidget>) -> Vec<ShortcutId> {
+        widget.entries.iter().map(|e| e.id).collect()
+    }
+
+    #[test]
+    fn an_unchanged_rebuild_keeps_ids_and_flags_and_does_not_repaint() {
+        let mut counter = 0u64;
+        let mut ctx = BuildCtx::new(&mut counter);
+        let prev = twin_holds(true);
+        let mut widget = prev.build(&mut ctx);
+        let EntryHandler::Hold { held, .. } = &mut widget.entries[1].handler else {
+            unreachable!()
+        };
+        *held = true;
+        let before = ids(&widget);
+        let same = twin_holds(true);
+        assert_eq!(
+            same.rebuild(&prev, &mut widget, &mut ctx),
+            ChangeFlags::NONE
+        );
+        assert_eq!(ids(&widget), before);
+        let flags: Vec<bool> = widget.entries.iter().map(|e| e.handler.is_held()).collect();
+        assert_eq!(flags, [false, true]);
+    }
+
+    #[test]
+    fn a_rebuild_that_moves_a_held_id_repaints() {
+        let mut counter = 0u64;
+        let mut ctx = BuildCtx::new(&mut counter);
+        let prev = varied(3);
+        let mut widget = prev.build(&mut ctx);
+        let EntryHandler::Hold { held, .. } = &mut widget.entries[0].handler else {
+            unreachable!()
+        };
+        *held = true;
+        let before = ids(&widget);
+        let next = varied(4);
+        assert!(next.rebuild(&prev, &mut widget, &mut ctx).needs_paint());
+        let after = ids(&widget);
+        assert_eq!(after[1], before[0], "the held hold keeps its id");
+        assert_ne!(after[0], before[0], "and no other slot takes it");
     }
 
     #[test]
