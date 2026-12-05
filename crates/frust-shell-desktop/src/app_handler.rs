@@ -6182,6 +6182,9 @@ mod tests {
     #[test]
     fn the_string_is_stripped_only_under_the_macos_gate() {
         let mut update = one_node_update(slider_node());
+        // `build_tree_update` has already applied the host gate, so on macOS the
+        // string is gone by now. Put it back so the `false` call has one to keep.
+        update.nodes[0].1.set_value("+0.35 EV");
         strip_adjustable_string_values(&mut update, false);
         assert_eq!(update.nodes[0].1.value(), Some("+0.35 EV"));
         // The production call site feeds the host gate.
