@@ -40,8 +40,9 @@
 //! ([`BuildCtx::mark_element_replaced`]), and the enclosing reconciler (the
 //! `ChildPod` that holds it, through `rebuild_child` / `rebuild_children`, or a
 //! component's child pod) drops the pod's capture and focus link exactly as for
-//! an `AnyView` concrete-type swap — and, in a positional list, cancels the
-//! recorded paths of every later sibling. An enum nested inline inside another
+//! an `AnyView` concrete-type swap. A positional list that kept its length
+//! clears only the swapped slot; one whose length also changed clears every
+//! surviving sibling from the swap on. An enum nested inline inside another
 //! enum propagates the report to the outer one's pod; a pod inside the swapped
 //! arm consumes its own.
 //!

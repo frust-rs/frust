@@ -571,14 +571,15 @@ pub(crate) fn cancel_pod(pod: &mut ChildPod) {
 /// both the capture (`active`) path and the focus (`focused`) path — after a
 /// structural change.
 ///
-/// Called by [`rebuild_children_positional`] on exactly the **swapped slots**
-/// (the pods whose widget identity changed in place). Every other pod keeps the
-/// same live widget across the rebuild, so its recorded paths stay valid and are
-/// *not* passed here — that is Flutter's focus/IME retention invariant (see
-/// [`rebuild_children_positional`]), and it holds for pods after a swap as well
-/// as before it. The keyed reconciler does not
-/// call this at all: a key-matched pod relocates with its flags intact, and only
-/// a torn-down or type-swapped pod (identity broken) is cleared inline there.
+/// Called by [`rebuild_children_positional`] with the pods whose identity may
+/// have changed. When the list kept its length that is exactly the **swapped
+/// slots**: an in-place swap shifts nothing, so every other pod keeps the same
+/// live widget and its recorded paths stay valid (Flutter's focus/IME retention
+/// invariant). When the length changed as well, it is every surviving pod **from
+/// the first swap on**: an insert or removal at or before that index may have
+/// shifted later same-typed pods onto other content. The keyed reconciler does
+/// not call this at all: a key-matched pod relocates with its flags intact, and
+/// only a torn-down or type-swapped pod (identity broken) is cleared inline there.
 ///
 /// For each pod handed in, any surviving armed widget is unwound via [`cancel_pod`]
 /// and its `active` flag dropped, and any focused child has its `focused` flag
@@ -666,10 +667,12 @@ fn cancel_active_children(pods: &mut [ChildPod], ctx: &BuildCtx<'_>) {
 ///
 /// **A structural change preserves focus/capture for unchanged siblings
 /// (Flutter's invariant).** A structural edit among siblings only cancels the
-/// recorded capture/focus paths of children whose own identity actually changed:
-/// the positional path cancels only the slots that type-swapped, leaving later
-/// siblings rebuilt against the same widget untouched; the keyed path relocates a key-matched child's paths
-/// intact and cancels only a torn-down or type-swapped child. A
+/// recorded capture/focus paths of children whose own identity may have changed.
+/// The positional path cancels only the type-swapped slots when the length is
+/// unchanged (an in-place swap shifts nothing), and every surviving pod from the
+/// first swap on when a swap comes with a length change (later pods may have
+/// shifted onto other content); the keyed path relocates a key-matched child's
+/// paths intact and cancels only a torn-down or type-swapped child. A
 /// structural-change-free rebuild leaves every recorded path untouched, so an
 /// ordinary every-frame rebuild never breaks a captured drag or dismisses the
 /// keyboard for an unchanged child. A "type swap" here is whatever
@@ -679,7 +682,7 @@ fn cancel_active_children(pods: &mut [ChildPod], ctx: &BuildCtx<'_>) {
 ///
 /// **A child that loses a LIVE focus path takes the root's session with it.**
 /// Every route that severs a recorded focus path here — a torn-down child
-/// ([`teardown_child`]), a swapped slot ([`cancel_active_children`]), a
+/// ([`teardown_child`]), a cleared pod ([`cancel_active_children`]), a
 /// key-reused type swap — raises
 /// [`mark_focus_orphaned`](frust_core::mark_focus_orphaned) *when the severed
 /// link was on the live focus chain* ([`mark_orphan_if_live`]), and
@@ -720,25 +723,23 @@ pub fn rebuild_children<State: 'static, C>(
 /// `LAYOUT | PAINT`.
 ///
 /// **Focus/capture survive a sibling structural change (Flutter's invariant).**
-/// Only a child whose own identity changes loses focus or capture. Positional
-/// matching rebuilds each common index `i` in place against the *same* live
-/// widget, so a recorded focus/capture path to it stays valid unless that very
-/// slot was an in-place type swap. We therefore collect exactly the swapped
-/// indices and run [`cancel_active_children`] on those pods alone: a swapped
-/// slot holds a fresh widget that never saw `Down`, so its capture is dropped and
-/// its focus flag cleared (raising the orphan mark when the severed link was
-/// live). A pod after a swap that was rebuilt in place against its same widget
-/// keeps its capture and focus, so a held press on a later sibling survives an
-/// earlier sibling's type swap. A grown tail is fresh pods (nothing to unwind)
-/// and a truncated active pod is cancelled in [`teardown_child`], so a pure
-/// length change with no swap cancels nothing. A structural-change-free rebuild
-/// leaves every path untouched, so an ordinary every-frame rebuild never breaks a
-/// captured drag *or* dismisses the keyboard for an unchanged sibling.
+/// Each common index is rebuilt in place against the *same* live widget, so its
+/// recorded focus/capture path stays valid unless the slot type-swapped (a fresh
+/// widget that never saw `Down`). [`cancel_active_children`] then clears by rule:
 ///
-/// Positional matching cannot distinguish a same-typed prepend from a
-/// content-change-plus-append: an index that positionally kept its widget but
-/// semantically moved keeps its recorded path (the documented positional
-/// limitation; a caller wanting identity across reorders uses `keyed`).
+/// - **Same length:** exactly the swapped slots. An in-place swap shifts
+///   nothing, so a held press on a later sibling survives an earlier sibling's
+///   type swap.
+/// - **Length changed, at least one swap:** every surviving pod from the first
+///   swap on. The swap shows an insert or removal sits at or before that index,
+///   so later same-typed pods may now hold other content (a banner inserted
+///   above held row 1 rebuilds that pod with row 0's view and callbacks).
+/// - **Length changed, no swap:** nothing. The grown tail is fresh pods and a
+///   truncated active pod is cancelled in [`teardown_child`].
+///
+/// A structural-change-free rebuild leaves every path untouched. Positional
+/// matching cannot tell a same-typed prepend from a content change plus append,
+/// so such a shift keeps its recorded path (use `keyed` for identity).
 fn rebuild_children_positional<State: 'static, C>(
     prev: &[C],
     next: &[C],
@@ -748,8 +749,8 @@ fn rebuild_children_positional<State: 'static, C>(
 ) -> ChangeFlags {
     let mut flags = ChangeFlags::NONE;
     let common = prev.len().min(next.len());
-    // Indices whose slot was an in-place type swap: only these lose their
-    // recorded focus/capture; every other common pod keeps the same live widget.
+    // Indices whose slot was an in-place type swap; which pods lose their
+    // recorded focus/capture is decided after the length change, below.
     let mut swapped: Vec<usize> = Vec::new();
     for i in 0..common {
         let (child_flags, child_swapped) =
@@ -761,6 +762,7 @@ fn rebuild_children_positional<State: 'static, C>(
             swapped.push(i);
         }
     }
+    let length_changed = prev.len() != next.len();
     if next.len() > prev.len() {
         for child in &next[prev.len()..] {
             pods.push(build_child(view_of(child), ctx));
@@ -773,13 +775,21 @@ fn rebuild_children_positional<State: 'static, C>(
         pods.truncate(next.len());
         flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
     }
-    // Clear exactly the swapped slots (every one is `< common <= pods.len()`).
-    // A pure length change cancels nothing: the grown tail is fresh pods and a
-    // truncated active pod was already cancelled in `teardown_child`. `ctx`
-    // carries the chain down to *this container*; each pod's own flag is ANDed
-    // onto it inside.
-    for i in swapped {
-        cancel_active_children(std::slice::from_mut(&mut pods[i]), ctx);
+    // Every swapped index is `< common <= pods.len()`. `ctx` carries the chain
+    // down to *this container*; each pod's own flag is ANDed onto it inside.
+    match swapped.first() {
+        // A swap plus a length change: an insert or removal may have shifted
+        // later pods onto other content, so clear every surviving pod from the
+        // first swap on.
+        Some(&first) if length_changed => cancel_active_children(&mut pods[first..], ctx),
+        // An in-place swap shifted nothing: clear exactly the swapped slots. A
+        // pure length change cancels nothing (fresh tail; a truncated active pod
+        // was cancelled in `teardown_child`).
+        _ => {
+            for &i in &swapped {
+                cancel_active_children(std::slice::from_mut(&mut pods[i]), ctx);
+            }
+        }
     }
     flags
 }
@@ -1654,13 +1664,14 @@ mod tests {
         );
     }
 
-    /// The [`cancel_active_children`] marking site (a swapped slot), pinned in both directions: it marks on a live chain and
-    /// stays silent under a blurred one.
+    /// The [`cancel_active_children`] marking site (a swapped slot), pinned in
+    /// both directions: it marks on a live chain and stays silent under a
+    /// blurred one.
     #[test]
     fn a_swapped_slot_marks_only_on_a_live_chain() {
         // Index 0 type-swaps (Leaf -> SwapLeaf) and holds the focus flag, so its
         // recorded path is cleared.
-        fn shrink_tail(build: &mut dyn FnMut(&mut u64) -> BuildCtx<'_>) -> bool {
+        fn swap_focused_slot(build: &mut dyn FnMut(&mut u64) -> BuildCtx<'_>) -> bool {
             let _ = frust_core::take_focus_orphaned();
             let mut counter = 0u64;
             let prev: Vec<AnyView<()>> = vec![leaf_any(10.0, 10.0), leaf_any(10.0, 10.0)];
@@ -1683,11 +1694,11 @@ mod tests {
         }
 
         assert!(
-            shrink_tail(&mut ctx),
+            swap_focused_slot(&mut ctx),
             "a live focus link cleared in a swapped slot releases the session"
         );
         assert!(
-            !shrink_tail(&mut blurred_ctx),
+            !swap_focused_slot(&mut blurred_ctx),
             "the same clear over a stale flag below a cleared link marks nothing"
         );
     }
@@ -1939,6 +1950,84 @@ mod tests {
             assert!(pods[i].is_active() && pods[i].is_focused(), "slot {i}");
         }
         let _ = frust_core::take_focus_orphaned();
+    }
+
+    /// A swap at index 0 that comes with a grow (`[A, B] -> [X, A, B]`, an item
+    /// inserted on top): pod 1 keeps its type but now holds `A`'s content, so its
+    /// capture and focus are cleared rather than handed to the shifted content.
+    #[test]
+    fn a_swap_with_a_grow_clears_the_shifted_pods() {
+        let _ = frust_core::take_focus_orphaned();
+        let mut counter = 0u64;
+        let prev: Vec<AnyView<()>> = vec![leaf_any(10.0, 10.0), leaf_any(20.0, 20.0)];
+        let mut pods: Vec<ChildPod> = prev
+            .iter()
+            .map(|v| build_child(v, &mut ctx(&mut counter)))
+            .collect();
+        pods[1].set_active(true);
+        pods[1].set_focused(true);
+
+        let next: Vec<AnyView<()>> = vec![
+            swap_leaf().into_any(),
+            leaf_any(10.0, 10.0),
+            leaf_any(20.0, 20.0),
+        ];
+        rebuild_children(
+            &prev,
+            &next,
+            &mut pods,
+            &mut ctx(&mut counter),
+            |v: &AnyView<()>| v,
+            |_: &AnyView<()>| None::<ChildKey>,
+        );
+        assert_eq!(pods.len(), 3);
+        assert!(
+            !pods[1].is_active(),
+            "the shifted pod's capture is cancelled"
+        );
+        assert!(!pods[1].is_focused(), "the shifted pod's focus is cleared");
+        assert!(
+            frust_core::take_focus_orphaned(),
+            "the shifted pod held live focus, so the session is released"
+        );
+    }
+
+    /// A swap at index 0 that comes with a shrink (`[X, B, B] -> [B, B]`, an
+    /// item removed from the top) clears every surviving pod from the swap on.
+    #[test]
+    fn a_swap_with_a_shrink_clears_the_survivors_from_the_swap_on() {
+        let _ = frust_core::take_focus_orphaned();
+        let mut counter = 0u64;
+        let prev: Vec<AnyView<()>> = vec![
+            swap_leaf().into_any(),
+            leaf_any(10.0, 10.0),
+            leaf_any(10.0, 10.0),
+        ];
+        let mut pods: Vec<ChildPod> = prev
+            .iter()
+            .map(|v| build_child(v, &mut ctx(&mut counter)))
+            .collect();
+        pods[1].set_active(true);
+        pods[1].set_focused(true);
+        pods[2].set_active(true);
+
+        let next: Vec<AnyView<()>> = vec![leaf_any(10.0, 10.0), leaf_any(10.0, 10.0)];
+        rebuild_children(
+            &prev,
+            &next,
+            &mut pods,
+            &mut ctx(&mut counter),
+            |v: &AnyView<()>| v,
+            |_: &AnyView<()>| None::<ChildKey>,
+        );
+        assert_eq!(pods.len(), 2);
+        for (i, pod) in pods.iter().enumerate() {
+            assert!(!pod.is_active() && !pod.is_focused(), "slot {i}");
+        }
+        assert!(
+            frust_core::take_focus_orphaned(),
+            "a surviving pod held live focus, so the session is released"
+        );
     }
 
     /// The keyed reconciler treats a key-matched `Either` arm swap like a key
