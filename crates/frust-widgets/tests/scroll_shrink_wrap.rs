@@ -11,7 +11,7 @@ use frust_core::{
 };
 use frust_widgets::{
     Clamping, Column, ConstrainedBox, ConstrainedBoxView, CrossAxisAlignment, ScrollController,
-    ScrollView, ScrollbarShow, ScrollbarStyle, SizedBox, scroll_view,
+    ScrollView, ScrollbarShow, ScrollbarStyle, scroll_view,
 };
 use kurbo::{Point, Size};
 
@@ -229,26 +229,36 @@ fn a_fitting_view_paints_no_scrollbar_and_an_overflowing_one_does() {
 
 // --- A drag over a view with nothing to scroll ------------------------------
 
-/// An outer scroll view over a shrink-wrapped inner one (`inner` tall) and a
-/// long tail. A drag that starts on the inner one moves the outer one only
-/// when the inner one has nothing to scroll.
+/// An outer scroll view over an inner one (`inner` tall) and a long tail. The
+/// inner one sits in a box of `bound` height, tight (`tight`) or only capped.
+/// A drag that starts on the inner one moves the outer one only when the inner
+/// one has nothing to scroll; that depends on overflow alone, not on the flag.
 struct Nested {
     outer: ScrollController,
     inner: ScrollController,
     root: RenderRoot<Cfg, ScrollView<Cfg>>,
     inner_content: f64,
     shrink: bool,
+    /// Whether the box around the inner view is tight (else only capped).
+    tight: bool,
+    bound: f64,
     clock_ms: f64,
 }
 
 impl Nested {
     fn new(inner_content: f64, shrink: bool) -> Self {
+        Self::bounded(inner_content, shrink, true, 100.0)
+    }
+
+    fn bounded(inner_content: f64, shrink: bool, tight: bool, bound: f64) -> Self {
         let mut n = Self {
             outer: ScrollController::new(),
             inner: ScrollController::new(),
             root: RenderRoot::new(),
             inner_content,
             shrink,
+            tight,
+            bound,
             clock_ms: 0.0,
         };
         n.frame();
@@ -260,15 +270,19 @@ impl Nested {
         let (outer, inner) = (self.outer.clone(), self.inner.clone());
         let content = self.inner_content;
         let shrink = self.shrink;
+        let (tight, bound) = (self.tight, self.bound);
         let mut logic = move |_: &mut Cfg| {
             scroll_view(
                 Column((
-                    SizedBox::<Cfg>(None, Some(100.0)).child(
-                        scroll_view(Block { height: content })
-                            .physics(Clamping::new())
-                            .controller(inner.clone())
-                            .shrink_wrap(shrink),
-                    ),
+                    ConstrainedBox::<Cfg>()
+                        .min_height(if tight { bound } else { 0.0 })
+                        .max_height(bound)
+                        .child(
+                            scroll_view(Block { height: content })
+                                .physics(Clamping::new())
+                                .controller(inner.clone())
+                                .shrink_wrap(shrink),
+                        ),
                     Block { height: 2000.0 },
                 ))
                 .cross_axis(CrossAxisAlignment::Stretch),
@@ -332,8 +346,8 @@ fn a_drag_over_a_fitting_view_reaches_the_outer_scrollable() {
     assert_eq!(n.inner.offset(), 0.0);
 }
 
-/// The same setup with the flag off and overflowing content keeps the drag in
-/// the inner view; this fails if the flag (or the overflow) were ignored.
+/// Overflowing content keeps the drag in the inner view, flag on or off: the
+/// routing depends on the overflow, not on `shrink_wrap`.
 #[test]
 fn a_drag_over_an_overflowing_view_belongs_to_it() {
     for shrink in [false, true] {
@@ -350,4 +364,23 @@ fn a_drag_over_an_overflowing_view_belongs_to_it() {
             "the outer one stayed put (shrink {shrink})"
         );
     }
+}
+
+/// Under loose constraints the flag decides the inner viewport's height, and
+/// with it on, content that fits hands the drag to the outer scrollable.
+#[test]
+fn under_loose_constraints_shrink_wrap_sizes_the_inner_view_and_the_drag_falls_through() {
+    let off = Nested::bounded(60.0, false, false, 300.0);
+    assert_eq!(off.inner.viewport_extent(), 300.0, "off fills the bound");
+
+    let mut on = Nested::bounded(60.0, true, false, 300.0);
+    assert_eq!(on.inner.viewport_extent(), 60.0, "on wraps the content");
+    assert_eq!(on.inner.max_offset(), 0.0);
+    on.drag_up();
+    assert!(
+        on.outer.offset() > 0.0,
+        "the outer scroll view took the drag (at {})",
+        on.outer.offset()
+    );
+    assert_eq!(on.inner.offset(), 0.0);
 }
