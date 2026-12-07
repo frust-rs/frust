@@ -325,6 +325,38 @@ mod tests {
     }
 
     #[test]
+    fn a_change_restating_the_rows_value_owes_no_frame_and_reaches_no_native_item() {
+        use frust_core::{MenuItemChange, push_menu_item_update, take_native_menu_item_updates};
+        let _guard = MenuQueueTestGuard::take();
+        let mut root: RenderRoot<(), frust_core::AnyView<()>> = RenderRoot::new();
+        root.set_menu_commands(menu_commands(Some(&spec()), |_| false));
+        let disable_open = || {
+            push_menu_item_update(MenuItemUpdate {
+                id: "open".to_string(),
+                change: MenuItemChange::Enabled(false),
+            });
+        };
+
+        disable_open();
+        assert!(
+            apply_menu_item_updates(&mut root),
+            "the first push moves it"
+        );
+        assert_eq!(take_native_menu_item_updates().len(), 1);
+
+        // What a build that pushes its state on every rebuild does: the same value again.
+        disable_open();
+        assert!(
+            !apply_menu_item_updates(&mut root),
+            "a restated value is no change, so the frame owes no follow-up"
+        );
+        assert!(
+            take_native_menu_item_updates().is_empty(),
+            "and nothing is forwarded to the native item"
+        );
+    }
+
+    #[test]
     fn an_event_reads_the_table_after_the_changes_queued_before_it() {
         use frust_core::{MenuItemChange, push_menu_item_update, take_native_menu_item_updates};
         let _guard = MenuQueueTestGuard::take();
