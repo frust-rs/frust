@@ -111,23 +111,34 @@ impl<C: Component> ComponentWidget<C> {
     }
 
     /// Run the dirty effects over the state under the owner (the `Housekeeping` drain). A disposed
-    /// or foreign-layout widget runs none.
+    /// widget runs none; a foreign-layout one never can, so it drops them and stays inert.
     fn drain_effects(&mut self) {
         if self.disposed || !self.effects.any_dirty() {
             return;
         }
-        #[cfg(feature = "hotpatch")]
-        if crate::hotpatch::verify_witness::<C>(self.witness).is_err() {
-            return;
+        let mut effects = std::mem::take(&mut self.effects);
+        let owner = self.owner.clone();
+        match self.checked_state() {
+            Some(state) => owner.with(|| effects.drain(state)),
+            None => effects.clear(),
         }
+        self.effects = effects;
+    }
+
+    /// The state, when this image may form `&mut C::State`: `None` under `hotpatch` for a widget
+    /// another image built with a different layout, or one whose state was leaked.
+    fn checked_state(&mut self) -> Option<&mut C::State> {
         #[cfg(feature = "hotpatch")]
-        let Some(state) = self.state.as_deref_mut() else {
-            return;
-        };
+        {
+            if crate::hotpatch::verify_witness::<C>(self.witness).is_err() {
+                return None;
+            }
+            self.state.as_deref_mut()
+        }
         #[cfg(not(feature = "hotpatch"))]
-        let state = &mut self.state;
-        let effects = &mut self.effects;
-        self.owner.with(|| effects.drain(state));
+        {
+            Some(&mut self.state)
+        }
     }
 
     #[cfg(feature = "hotpatch")]
@@ -313,10 +324,7 @@ impl<Outer: 'static, C: Component> View<Outer> for ComponentView<C> {
             if run_finals(element.state_mut(), finals) {
                 flags |= ChangeFlags::PAINT;
             }
-            // An effect another thread dirtied could not raise this thread's flush itself.
-            if element.effects.any_dirty() {
-                crate::event::mark_pending_result_flush();
-            }
+            // No effect flush here: the write that dirtied one already owed it.
             element.prev = new_view;
             flags
         })
@@ -2279,6 +2287,109 @@ mod tests {
         }
     }
 
+    // --- Effects: owed by the write, never re-raised by a diff ---------------
+
+    mod effects {
+        use super::*;
+        use crate::app::RenderRoot;
+        use crate::event::{has_pending_result_flush, take_pending_result_flush};
+        use std::sync::atomic::AtomicBool;
+
+        /// A component registering one effect that starts dirty and counts its runs.
+        struct Effectful {
+            runs: Rc<Cell<u32>>,
+        }
+        impl Component for Effectful {
+            type State = ();
+            fn init(&self) {
+                let runs = Rc::clone(&self.runs);
+                assert!(crate::effects::register_effect::<()>(
+                    Arc::new(AtomicBool::new(true)),
+                    move |_| runs.set(runs.get() + 1),
+                ));
+            }
+            fn build(&self, _state: &mut ()) -> impl View<()> {
+                Empty
+            }
+        }
+
+        /// A container that routes no event at all to its child, broadcasts included: the
+        /// child component is never reached by the `Housekeeping` drain.
+        struct Deaf<V>(V);
+        struct DeafWidget(ChildPod);
+        impl Widget for DeafWidget {
+            fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+                self.0.layout_child(ctx, bc)
+            }
+            fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+                self.0.paint_child(ctx, scene);
+            }
+            fn visit_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
+                visitor(&self.0);
+            }
+        }
+        impl<V: View<()>> View<()> for Deaf<V> {
+            type Element = DeafWidget;
+            fn build(&self, ctx: &mut BuildCtx<'_>) -> DeafWidget {
+                DeafWidget(ChildPod::new(Box::new(self.0.build(ctx))))
+            }
+            fn rebuild(
+                &self,
+                prev: &Self,
+                element: &mut DeafWidget,
+                ctx: &mut BuildCtx<'_>,
+            ) -> ChangeFlags {
+                let child = element
+                    .0
+                    .widget_mut()
+                    .downcast_mut::<V::Element>()
+                    .expect("the deaf container's child");
+                self.0.rebuild(&prev.0, child, ctx)
+            }
+        }
+
+        #[test]
+        fn a_dirty_component_the_drain_never_reaches_leaves_no_flush_marked() {
+            let _owner = ambient();
+            let _ = take_pending_result_flush();
+            let runs = Rc::new(Cell::new(0));
+            let mut root: RenderRoot<(), Deaf<ComponentView<Effectful>>> = RenderRoot::new();
+            let probe = Rc::clone(&runs);
+            let mut build = move |_: &mut ()| {
+                Deaf(component(Effectful {
+                    runs: Rc::clone(&probe),
+                }))
+            };
+            for frame in 0..3 {
+                root.rebuild(&mut build, &mut ());
+                assert!(
+                    !has_pending_result_flush(),
+                    "frame {frame}: a dirty effect no drain reaches re-owes nothing"
+                );
+            }
+            assert_eq!(runs.get(), 0, "the drain never reached it");
+        }
+
+        #[test]
+        fn a_reached_component_drains_its_first_run_in_the_same_rebuild() {
+            let _owner = ambient();
+            let _ = take_pending_result_flush();
+            let runs = Rc::new(Cell::new(0));
+            let mut root: RenderRoot<(), ComponentView<Effectful>> = RenderRoot::new();
+            let probe = Rc::clone(&runs);
+            let mut build = move |_: &mut ()| {
+                component(Effectful {
+                    runs: Rc::clone(&probe),
+                })
+            };
+            root.rebuild(&mut build, &mut ());
+            assert_eq!(runs.get(), 1);
+            assert!(!has_pending_result_flush());
+            root.rebuild(&mut build, &mut ());
+            assert_eq!(runs.get(), 1, "a clean effect runs nothing");
+        }
+    }
+
     // --- Hot-patch seam: the creator-image layout witness --------------------
 
     #[cfg(feature = "hotpatch")]
@@ -2553,6 +2664,66 @@ mod tests {
             drop(widget);
             assert_eq!(probe.drops.load(Ordering::SeqCst), 1);
             assert!(!take_reported::<Counted<3>>());
+        }
+
+        /// A component over `Counted<4>` registering one effect that starts dirty.
+        struct Effectful {
+            dirty: Arc<std::sync::atomic::AtomicBool>,
+            runs: Arc<AtomicU32>,
+            drops: Arc<AtomicU32>,
+        }
+        impl Component for Effectful {
+            type State = Counted<4>;
+            fn init(&self) -> Counted<4> {
+                let runs = self.runs.clone();
+                assert!(crate::effects::register_effect::<Counted<4>>(
+                    self.dirty.clone(),
+                    move |_| {
+                        runs.fetch_add(1, Ordering::SeqCst);
+                    },
+                ));
+                Counted {
+                    value: 0,
+                    drops: self.drops.clone(),
+                }
+            }
+            fn build(&self, _state: &mut Counted<4>) -> impl View<Counted<4>> {
+                Inert
+            }
+        }
+
+        #[test]
+        fn a_foreign_witness_drain_drops_the_effects_and_runs_none() {
+            let _owner = ambient();
+            let (dirty, runs) = (
+                Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                Arc::new(AtomicU32::new(0)),
+            );
+            let view = component(Effectful {
+                dirty: dirty.clone(),
+                runs: runs.clone(),
+                drops: Arc::new(AtomicU32::new(0)),
+            });
+            let mut widget = build_widget::<(), _>(&view);
+            let _ = crate::event::take_pending_result_flush();
+            widget.set_witness_for_test(foreign::<Effectful>());
+            let held = Arc::strong_count(&dirty);
+            let mut outer = ();
+            let mut ectx = EventCtx::new(&mut outer, Point::ZERO, Size::new(10.0, 10.0));
+            widget.event(&mut ectx, &InputEvent::Housekeeping);
+            assert_eq!(
+                runs.load(Ordering::SeqCst),
+                0,
+                "never run over a foreign state"
+            );
+            assert!(
+                !widget.effects.any_dirty(),
+                "dropped, so nothing stays owed"
+            );
+            assert_eq!(Arc::strong_count(&dirty), held - 1, "the entry is gone");
+            assert!(take_reported::<Counted<4>>(), "the mismatch is reported");
+            drop(widget);
+            let _ = take_reported::<Counted<4>>();
         }
 
         struct Tiny;
