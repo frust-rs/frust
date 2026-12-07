@@ -73,6 +73,9 @@ impl FolderGrant {
     /// refuses the UI thread with [`FileDialogError::UiThread`]. A provider may return no row
     /// or no name, which is `Ok(None)`, so show a fallback label. A grant that is no longer
     /// honoured fails with [`FileDialogError::AccessLost`], as [`FolderGrant::list`] does.
+    ///
+    /// On Android the call asks the document provider and can be slow for a remote provider:
+    /// cache the result instead of calling it per frame or per row.
     pub fn display_name(&self) -> Result<Option<String>, FileDialogError> {
         if let Some(path) = &self.local_path {
             return Ok(path_display_name(path));

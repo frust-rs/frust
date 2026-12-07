@@ -106,6 +106,13 @@ internal object MediaStoreBrowser {
     private const val MEDIA_TYPE_VIDEO = MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
 
     /**
+     * The authority segment of a system photo-picker URI that names the local
+     * provider. A cloud provider's picked item carries its own authority and
+     * its own id space, so its last segment is not a `_ID` of this library.
+     */
+    private const val PICKER_LOCAL_AUTHORITY = "com.android.providers.media.photopicker"
+
+    /**
      * Newest first by the timestamp [readRows] reports: `DATE_TAKEN` when it is
      * positive, otherwise `DATE_ADDED` in milliseconds. A plain
      * `DATE_TAKEN DESC` would sort NULL and 0 last, away from the reported time.
@@ -524,7 +531,11 @@ internal object MediaStoreBrowser {
      * the media type does. Only when [size] is unknown is the row's display
      * name required to equal [name]. Null for no library permission (no
      * permission is requested), an unknown type, a cloud-only or
-     * document-provider item, a mismatch and any failure.
+     * document-provider item, a picker URI whose provider authority is not the
+     * local picker ([PICKER_LOCAL_AUTHORITY]), a mismatch and any failure. The
+     * picker URI shape is `content://media/picker/<user>/<authority>/media/<id>`
+     * (or `picker_get_content` as the first segment); a plain MediaStore item
+     * URI has no authority segment to check.
      */
     internal fun libraryIdOfPicked(ctx: Context, pickedUri: Uri, name: String?, mime: String?, size: Long?): String? {
         try {
@@ -540,6 +551,13 @@ internal object MediaStoreBrowser {
             // Only the media provider's URIs (the picker's included) end in a
             // row id; a document-provider URI is the fallback path: no id.
             if (pickedUri.scheme != ContentResolver.SCHEME_CONTENT || pickedUri.authority != MediaStore.AUTHORITY) return null
+            // A picker URI names its provider in the third segment; only the local provider's ids are this library's.
+            val segments = pickedUri.pathSegments
+            if (segments.firstOrNull().let { it == "picker" || it == "picker_get_content" } &&
+                segments.getOrNull(2) != PICKER_LOCAL_AUTHORITY
+            ) {
+                return null
+            }
             val candidate = pickedUri.lastPathSegment?.toLongOrNull()?.takeIf { it > 0 } ?: return null
             val column = MediaStore.Files.FileColumns.MEDIA_TYPE
             val type = if (video) MEDIA_TYPE_VIDEO else MEDIA_TYPE_IMAGE
@@ -558,6 +576,7 @@ internal object MediaStoreBrowser {
             }
             return assetId(video, candidate)
         } catch (e: Exception) {
+            Log.d(TAG, "frust-photo-library: libraryIdOfPicked failed: ${e.javaClass.name}")
             return null
         }
     }
