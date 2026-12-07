@@ -11,7 +11,7 @@
 //! deliberately **not** [`NavigatorController::push_transparent_for_result`]
 //! (`material::dialog`'s). The page below stays visible under the scrim, the
 //! navigator's modal contract makes it modal, and [`show_glyph_sheet`] wraps the
-//! push, wiring dismissal to `controller.pop()` **composed with** any
+//! push, wiring dismissal to removing its own page **composed with** any
 //! [`on_close`](GlyphSheetView::on_close) the caller set (see *Programmatic
 //! close* below); nav is consumed read-only. Enforcing "at most one
 //! dialog/sheet/overlay at a time" stays the app's (or the navigator's) concern
@@ -92,8 +92,11 @@
 //!
 //! **The drag never fights the enter/exit staging.** A handle `Down` starts a
 //! drag only in `Phase::Shown`; during `Enter`/`Exit` the phase machine owns the
-//! panel's offset, so the press falls through to the modal-barrier arm instead
-//! (swallowed — a press *inside* the panel dismisses nothing). In the other
+//! panel's offset, so the press is swallowed by the modal barrier instead (a
+//! press *inside* the panel dismisses nothing). Once the exit has begun the
+//! sheet is no longer interactive at all: it stays modal, swallowing every
+//! press and key until its page is removed, but routes nothing to the content,
+//! and a scrim tap starts no second exit. In the other
 //! direction, a [`GlyphSheetHandle::close`] landing mid-drag wins at once and
 //! exits from the finger's current offset; the drag's own release is then
 //! absorbed, since `begin_exit` is idempotent and a spring-back only ever starts
@@ -163,7 +166,10 @@
 //! # Programmatic close — [`GlyphSheetHandle`], the same staged exit
 //!
 //! [`show_glyph_sheet`] returns a cheap cloneable [`GlyphSheetHandle`], and
-//! [`close`](GlyphSheetHandle::close) bumps that very same dismiss-signal cell.
+//! [`close`](GlyphSheetHandle::close) bumps that very same dismiss-signal cell
+//! and requests a repaint, so a close issued from a timer or an async
+//! continuation on a still screen starts the exit on the next frame with no
+//! other input.
 //! So an app-driven close (a picker row that closes on selection) plays the
 //! **identical** scrim-fade + panel-slide exit and pops on completion — where a
 //! bare `controller.pop()` tears the page, and with it this widget, down
@@ -183,16 +189,18 @@
 //! handle is the app's own act, the same act `controller.pop()` already was; a
 //! sheet the app cannot close is a stuck app, not a strict one.
 //!
-//! # `on_close` composition: the pop is enqueued first
+//! # `on_close` composition: the sheet's own page is removed first
 //!
 //! [`show_glyph_sheet`] composes rather than replaces: if the built view already
-//! carries an [`on_close`](GlyphSheetView::on_close), the wired callback runs
-//! `controller.pop()` **first** and the caller's callback second, each exactly
-//! once, on the one exit completion. That order is load-bearing — both run
-//! inside the same paint, so any navigator op the caller's callback issues
-//! (pushing a confirmation dialog as the sheet leaves) queues *behind* the
-//! sheet's own pop and is applied after it; caller-first would pop the very page
-//! the callback just pushed.
+//! carries an [`on_close`](GlyphSheetView::on_close), the wired callback removes
+//! the sheet's own page **first** and runs the caller's callback second, each
+//! exactly once, on the one exit completion. The page is marked with a
+//! [`PageToken`] at push time and removed with
+//! [`NavigatorController::pop_page`], never a bare `pop()`: a page pushed above
+//! the sheet while it was exiting stays, and the sheet's page leaves from under
+//! it. The order is still load-bearing — both run inside the same paint, so any
+//! navigator op the caller's callback issues (pushing a confirmation dialog as
+//! the sheet leaves) queues *behind* the sheet's own removal.
 //!
 //! # Interaction with `overlay_host`
 //!
@@ -220,7 +228,7 @@ use kurbo::{Affine, Point, Rect, RoundedRect, RoundedRectRadii, Shape, Size};
 use peniko::{Brush, Color};
 
 use frust::Timing;
-use frust::{BackPolicy, NavigatorController, PopResult, PushOptions};
+use frust::{BackPolicy, NavigatorController, PageToken, PopResult, PushOptions};
 use frust::{TransitionDriver, TransitionSpec, make_driver};
 
 use crate::press::presses;
@@ -474,9 +482,9 @@ impl<State: 'static> GlyphSheetView<State> {
     /// Set the state-free close callback — invoked once, from paint, when the
     /// exit animation completes after any dismissal (a scrim tap, handle drag,
     /// `Escape`, back press, or [`GlyphSheetHandle::close`]).
-    /// [`show_glyph_sheet`] *composes* `controller.pop()` with this rather than
-    /// replacing it: the pop is enqueued first, then this callback runs (see
-    /// the [module docs](self)'s "`on_close` composition").
+    /// [`show_glyph_sheet`] *composes* the removal of the sheet's own page with
+    /// this rather than replacing it: the removal is enqueued first, then this
+    /// callback runs (see the [module docs](self)'s "`on_close` composition").
     pub fn on_close<F: Fn() + 'static>(mut self, on_close: F) -> Self {
         self.on_close = Some(Rc::new(on_close));
         self
@@ -508,8 +516,13 @@ impl GlyphSheetHandle {
     /// [`dismissable(false)`](GlyphSheetView::dismissable) sheet too: that flag
     /// gates *user* dismissal, and this is the app's own act (see the
     /// [module docs](self)).
+    ///
+    /// Asks for a frame itself ([`frust::request_repaint`]), so a close from
+    /// a timer or an async continuation starts the exit on a still screen
+    /// with no other input.
     pub fn close(&self) {
         self.signal.set(self.signal.get().wrapping_add(1));
+        frust::request_repaint();
     }
 }
 
@@ -517,12 +530,12 @@ impl GlyphSheetHandle {
 /// visible under the scrim), register `on_result` for the value the sheet pops
 /// with, and return the sheet's [`GlyphSheetHandle`] for a programmatic close.
 ///
-/// The scrim tap/handle drag/Escape cancel is wired to `controller.pop()` (an
-/// empty [`PopResult`]) **composed** with any
+/// The scrim tap/handle drag/Escape cancel is wired to removing the sheet's own
+/// page (an empty [`PopResult`]) **composed** with any
 /// [`on_close`](GlyphSheetView::on_close) `build`'s view already carries: on
-/// the one exit completion the pop is enqueued first, then the caller's
+/// the one exit completion the removal is enqueued first, then the caller's
 /// callback runs, each exactly once (see the [module docs](self)'s "`on_close`
-/// composition").
+/// composition"). A page pushed above the sheet while it exits is left alone.
 ///
 /// The sheet is pushed with [`TransitionSpec::NONE`] — the navigator supplies
 /// the modal contract, the widget supplies its own scrim-fade + panel-slide
@@ -560,6 +573,10 @@ where
     // navigator only gets it when a back press may legitimately dismiss.
     let signal = Rc::new(Cell::new(0u64));
     let widget_signal = signal.clone();
+    // Marks this page, so the exit removes exactly it: by the time the exit
+    // lands, the app may have pushed another page on top, which a bare
+    // `pop()` would take instead.
+    let token = PageToken::new();
     let mut options = PushOptions::transparent()
         .transition(TransitionSpec::NONE)
         .back(if dismissable {
@@ -567,19 +584,21 @@ where
         } else {
             BackPolicy::Veto
         })
-        .on_result(on_result);
+        .on_result(on_result)
+        .token(token.clone());
     if dismissable {
         options = options.dismiss_signal(signal.clone());
     }
     controller.push_with_options(
         move || {
             let ctrl = close_ctrl.clone();
+            let token = token.clone();
             let mut view = build();
             // Compose, never clobber: the caller's own `on_close` survives the
-            // wiring, and runs after the pop it is composed with.
+            // wiring, and runs after the removal it is composed with.
             let caller_close = view.on_close.take();
             let mut view = view.on_close(move || {
-                ctrl.pop();
+                ctrl.pop_page(&token);
                 if let Some(on_close) = &caller_close {
                     on_close();
                 }
@@ -774,6 +793,12 @@ impl GlyphSheetWidget {
         self.begin_exit_from(self.current_offset_frac());
     }
 
+    /// Whether a dismissal has begun (`Exit`) or landed (`Dismissed`): the
+    /// sheet takes no more input into its content.
+    fn is_exiting(&self) -> bool {
+        matches!(self.phase, Phase::Exit | Phase::Dismissed)
+    }
+
     /// [`begin_exit`](Self::begin_exit) from an explicit offset fraction, for
     /// the one caller that knows the panel's position a frame ahead of paint:
     /// the release itself, which has the finger's final y in hand.
@@ -845,8 +870,8 @@ impl GlyphSheetWidget {
     /// docs) and begin the exit staging exactly once per bump — whether the
     /// bump came from a back press or from [`GlyphSheetHandle::close`]
     /// (mirrors `crate::dialog::observe_dismiss_signal`). A back request
-    /// flags `PAINT`, so this always runs before the next frame is shown;
-    /// a handle close rides the app's own rebuild.
+    /// flags `PAINT`, and a handle close requests a repaint, so either way
+    /// this runs on the next frame with no other input.
     ///
     /// Deliberately **not** gated on `dismissable`: the navigator only routes a
     /// back press here for a dismissable sheet in the first place (a
@@ -1144,7 +1169,26 @@ impl GlyphSheetWidget {
                 _ => EventResult::Handled,
             };
         }
-        // 3. Fresh events.
+        // 3. An exiting sheet stays modal until its page is removed, but is no
+        //    longer interactive: every fresh event is swallowed here, never
+        //    routed to the content and never passed to the page below. A Down
+        //    still re-claims focus (arm 4's reason) and arms no drag and no
+        //    scrim press, so no second exit can start. A Cancel alone reaches
+        //    the content, so a gesture in flight when the exit began can
+        //    release; a Cancel activates nothing.
+        if self.is_exiting() {
+            if let InputEvent::Pointer(p) = event {
+                match p.phase {
+                    PointerPhase::Down => ctx.request_focus(),
+                    PointerPhase::Cancel => {
+                        frust::authoring::route_event_single(&mut self.content, ctx, event);
+                    }
+                    PointerPhase::Move | PointerPhase::Up => {}
+                }
+            }
+            return EventResult::Handled;
+        }
+        // 4. Fresh events.
         let InputEvent::Pointer(p) = event else {
             // Escape begins the exit/cancel: at once when the sheet itself
             // holds the focus path, else once the content holding it declines
@@ -1177,10 +1221,11 @@ impl GlyphSheetWidget {
                 // change-guarded no-op (no generation bump) — do not add a
                 // claim-once guard, it kills the session on the second tap.
                 ctx.request_focus();
-                // A drag starts only from `Shown`: during Enter/Exit the phase
+                // A drag starts only from `Shown`: during Enter the phase
                 // machine owns the panel's offset and a drag would fight it, so
                 // the press falls through to the barrier arm below instead —
                 // which swallows it (an inside-panel press dismisses nothing).
+                // Exit never reaches here (arm 3).
                 // Primary-only: a secondary press drags no handle.
                 if presses(p)
                     && self.phase == Phase::Shown
@@ -1846,6 +1891,8 @@ mod tests {
     #[derive(Default)]
     struct NavState {
         results: usize,
+        /// Pop results delivered to a dialog pushed over the sheet.
+        dialog_results: usize,
     }
 
     /// A fixed-size leaf over `NavState` (the crate fixture's `Leaf` is
@@ -1954,6 +2001,18 @@ mod tests {
         fn flush(&mut self) {
             self.rebuild();
             self.event(&ev(PointerPhase::Move, 5.0, 5.0));
+        }
+
+        /// A frame every 50ms from `from_ms` through `to_ms`, each followed by
+        /// a [`flush`](Self::flush): the app's frame loop, run until every
+        /// ramp in it has settled and every op it enqueued has applied.
+        fn pump(&mut self, from_ms: f64, to_ms: f64) {
+            let mut t = from_ms;
+            while t <= to_ms {
+                self.paint(t);
+                self.flush();
+                t += 50.0;
+            }
         }
     }
 
@@ -2506,6 +2565,230 @@ mod tests {
 
         assert_eq!(controller.depth(), 1, "the sheet closed itself out");
         assert_eq!(h.state.results, 1);
+    }
+
+    // -- The exit removes its own page; a close wakes a frame; no input mid-exit
+
+    /// What a [`Probe`] saw: its paints, the `Down`s routed to it, and the
+    /// taps it completed (an `Up` after one of those `Down`s).
+    #[derive(Default)]
+    struct ProbeHits {
+        paints: Cell<u32>,
+        downs: Cell<u32>,
+        taps: Cell<u32>,
+    }
+
+    /// A fixed-size leaf recording into shared [`ProbeHits`]: the "this page
+    /// is built" probe, and a content row with a tap handler.
+    struct Probe {
+        size: Size,
+        hits: Rc<ProbeHits>,
+    }
+    struct ProbeWidget {
+        size: Size,
+        hits: Rc<ProbeHits>,
+        pressed: bool,
+    }
+    fn probe(width: f64, height: f64, hits: &Rc<ProbeHits>) -> Probe {
+        Probe {
+            size: Size::new(width, height),
+            hits: hits.clone(),
+        }
+    }
+    impl View<NavState> for Probe {
+        type Element = ProbeWidget;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> ProbeWidget {
+            ProbeWidget {
+                size: self.size,
+                hits: self.hits.clone(),
+                pressed: false,
+            }
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            element: &mut ProbeWidget,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            element.hits = self.hits.clone();
+            ChangeFlags::NONE
+        }
+    }
+    impl Widget for ProbeWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(self.size)
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+            self.hits.paints.set(self.hits.paints.get() + 1);
+        }
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            let InputEvent::Pointer(p) = event else {
+                return EventResult::Ignored;
+            };
+            match p.phase {
+                PointerPhase::Down => {
+                    self.hits.downs.set(self.hits.downs.get() + 1);
+                    self.pressed = true;
+                    ctx.capture_pointer();
+                }
+                PointerPhase::Up => {
+                    if self.pressed {
+                        self.hits.taps.set(self.hits.taps.get() + 1);
+                    }
+                    self.pressed = false;
+                }
+                PointerPhase::Cancel => self.pressed = false,
+                PointerPhase::Move => {}
+            }
+            EventResult::Handled
+        }
+    }
+
+    /// Push a sheet whose content is a 300x200 [`probe`] into `content` and
+    /// whose caller-set `on_close` counts into `closes`. In the 400x600
+    /// [`area`] the content spans `(50, 400)..(350, 600)`.
+    fn show_probed_sheet(
+        controller: &NavigatorController<NavState>,
+        content: &Rc<ProbeHits>,
+        closes: &Rc<Cell<u32>>,
+    ) -> GlyphSheetHandle {
+        let content = content.clone();
+        let closes = closes.clone();
+        show_glyph_sheet(
+            controller,
+            move || {
+                let closes = closes.clone();
+                glyph_sheet(probe(300.0, 200.0, &content))
+                    .on_close(move || closes.set(closes.get() + 1))
+            },
+            |state: &mut NavState, _result: PopResult| state.results += 1,
+        )
+    }
+
+    /// Tap one: the scrim starts the sheet's exit. Tap two: the app pushes a
+    /// transparent dialog on the same navigator while that exit runs. When the
+    /// exit lands it removes the sheet's own page — not the dialog now on top
+    /// of it. Tap three dismisses the dialog.
+    #[test]
+    fn an_exit_under_a_newly_pushed_dialog_removes_the_sheets_own_page() {
+        let controller: NavigatorController<NavState> = NavigatorController::new();
+        let mut h = Harness::new(&controller);
+        let sheet_content = Rc::new(ProbeHits::default());
+        let dialog_body = Rc::new(ProbeHits::default());
+        let closes = Rc::new(Cell::new(0u32));
+        show_probed_sheet(&controller, &sheet_content, &closes);
+        h.open();
+        assert_eq!(controller.depth(), 2, "the sheet is up");
+
+        h.event(&ev(PointerPhase::Down, 10.0, 10.0));
+        h.event(&ev(PointerPhase::Up, 10.0, 10.0));
+        h.paint(ENTER_SETTLED_MS); // seeds the exit
+        let body = dialog_body.clone();
+        crate::dialog::show_glyph_dialog(
+            &controller,
+            move || crate::dialog::glyph_dialog().content(probe(200.0, 40.0, &body)),
+            |state: &mut NavState, _result: PopResult| state.dialog_results += 1,
+        );
+        h.rebuild();
+        assert_eq!(controller.depth(), 3, "the dialog landed over the exit");
+
+        h.pump(ENTER_SETTLED_MS + 50.0, ENTER_SETTLED_MS + 1000.0);
+        assert_eq!(h.state.results, 1, "the sheet's page left with its result");
+        assert_eq!(
+            h.state.dialog_results, 0,
+            "the dialog was not popped for it"
+        );
+        assert_eq!(controller.depth(), 2, "root + dialog");
+        assert_eq!(closes.get(), 1, "the caller's on_close ran once");
+        sheet_content.paints.set(0);
+        dialog_body.paints.set(0);
+        h.paint(ENTER_SETTLED_MS + 1100.0);
+        assert!(
+            dialog_body.paints.get() > 0,
+            "the dialog is built and painting"
+        );
+        assert_eq!(sheet_content.paints.get(), 0, "the sheet's page is gone");
+
+        h.event(&ev(PointerPhase::Down, 5.0, 5.0));
+        h.event(&ev(PointerPhase::Up, 5.0, 5.0));
+        h.pump(ENTER_SETTLED_MS + 1150.0, ENTER_SETTLED_MS + 1600.0);
+        assert_eq!(
+            controller.depth(),
+            1,
+            "the dialog's exit removed the dialog"
+        );
+        assert_eq!(h.state.dialog_results, 1);
+        assert_eq!(closes.get(), 1, "the sheet's on_close never ran again");
+    }
+
+    /// A close from a timer or an async continuation lands on a still screen:
+    /// no input, no animation, so nothing else would schedule the frame the
+    /// exit starts on. The close asks for it itself.
+    #[test]
+    fn a_handle_close_on_a_still_screen_asks_for_its_own_frame() {
+        let controller: NavigatorController<NavState> = NavigatorController::new();
+        let mut h = Harness::new(&controller);
+        let content = Rc::new(ProbeHits::default());
+        let closes = Rc::new(Cell::new(0u32));
+        let sheet = show_probed_sheet(&controller, &content, &closes);
+        h.open();
+        h.paint(ENTER_SETTLED_MS + 100.0); // settled: this frame owes no other
+
+        sheet.close();
+        assert!(
+            h.root.repaint_pending(),
+            "the close asked for a frame with no other input"
+        );
+        sheet.close();
+        // The next frames start and play the exit: no event, no rebuild.
+        h.paint(ENTER_SETTLED_MS + 200.0);
+        let rec = h.paint_recorded(ENTER_SETTLED_MS + 275.0);
+        assert!(
+            scrim_is_mid_fade(&rec),
+            "the exit started on the next frame"
+        );
+
+        h.pump(ENTER_SETTLED_MS + 300.0, ENTER_SETTLED_MS + 600.0);
+        assert_eq!(closes.get(), 1, "two closes, one exit");
+        assert_eq!(h.state.results, 1, "one page removal");
+        assert_eq!(controller.depth(), 1);
+    }
+
+    /// An exiting sheet is still modal but no longer interactive: a tap on a
+    /// content row reaches no handler, and a scrim tap starts no second exit.
+    #[test]
+    fn a_tap_on_the_content_during_the_exit_reaches_no_handler() {
+        let controller: NavigatorController<NavState> = NavigatorController::new();
+        let mut h = Harness::new(&controller);
+        let content = Rc::new(ProbeHits::default());
+        let closes = Rc::new(Cell::new(0u32));
+        let sheet = show_probed_sheet(&controller, &content, &closes);
+        h.open();
+
+        // At rest the content row takes the tap: the probe sits where it lands.
+        let (x, y) = (200.0, 500.0);
+        h.event(&ev(PointerPhase::Down, x, y));
+        h.event(&ev(PointerPhase::Up, x, y));
+        assert_eq!(content.taps.get(), 1, "the content row is under the tap");
+
+        sheet.close();
+        h.paint(ENTER_SETTLED_MS + 100.0); // the exit begins, scrim still up
+        h.event(&ev(PointerPhase::Down, x, y));
+        h.event(&ev(PointerPhase::Up, x, y));
+        h.event(&escape_event());
+        assert_eq!(
+            content.downs.get(),
+            1,
+            "no Down reached the content mid-exit"
+        );
+        assert_eq!(content.taps.get(), 1, "and no tap completed");
+
+        h.event(&ev(PointerPhase::Down, 10.0, 10.0));
+        h.event(&ev(PointerPhase::Up, 10.0, 10.0));
+        h.pump(ENTER_SETTLED_MS + 150.0, ENTER_SETTLED_MS + 600.0);
+        assert_eq!(closes.get(), 1, "one exit");
+        assert_eq!(h.state.results, 1, "one page removal");
+        assert_eq!(controller.depth(), 1);
     }
 
     // -- Focus on appear: no press needed --
