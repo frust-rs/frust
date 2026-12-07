@@ -1042,9 +1042,10 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// Fire an Edit menu item: with a widget holding focus, Cut, Copy and Select All go to it as a
     /// focus-routed [`InputEvent::EditCommand`] pass of their own, and Paste raises the paste
     /// request ([`RenderRoot::take_paste_request`]) the shell answers with the clipboard's text
-    /// as an `EditCommand::Paste`, as for a field's own paste key, but only while a text-input
-    /// (IME) session is live: a focused button or list raises no request. With nothing focused it
-    /// does nothing. No activation is recorded and no `on_menu` handler runs.
+    /// as an `EditCommand::Paste`, as for a field's own paste key. The request is raised for any
+    /// focused widget: one that takes pasted text without a text-input session (a one-time-code
+    /// field) must get it, and one that takes none drops the event. With nothing focused it does
+    /// nothing. No activation is recorded and no `on_menu` handler runs.
     fn fire_menu_edit(&mut self, state: &mut State, edit: MenuEdit, carried: &mut EventOutcome) {
         carried.handled = true;
         carried.needs_redraw = true;
@@ -1056,9 +1057,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             MenuEdit::Copy => EditCommand::Copy,
             MenuEdit::SelectAll => EditCommand::SelectAll,
             MenuEdit::Paste => {
-                // Only a live text-input (IME) session takes pasted text; a focused button or
-                // list would only make the shell read the clipboard for nothing.
-                self.pending_paste_request = self.ime_state.is_some();
+                self.pending_paste_request = true;
                 return;
             }
         };
@@ -1078,7 +1077,15 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// row neither activates nor joins the hints, exactly as one the spec declared disabled, and
     /// the hints pick a change up from the next paint.
     pub fn apply_menu_item_update(&mut self, update: &MenuItemUpdate) -> bool {
+        self.apply_menu_item_change(update).is_some()
+    }
+
+    /// [`RenderRoot::apply_menu_item_update`], answering `None` for an id the table does not
+    /// hold and otherwise whether any row's value actually moved. A value the rows already hold
+    /// marks no paint: only a real change may owe a frame.
+    fn apply_menu_item_change(&mut self, update: &MenuItemUpdate) -> Option<bool> {
         let mut found = false;
+        let mut changed = false;
         for command in self
             .menu_commands
             .iter_mut()
@@ -1086,41 +1093,51 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         {
             found = true;
             match &update.change {
-                MenuItemChange::Enabled(enabled) => command.enabled = *enabled,
-                MenuItemChange::Label(label) => command.label.clone_from(label),
+                MenuItemChange::Enabled(enabled) => {
+                    changed |= command.enabled != *enabled;
+                    command.enabled = *enabled;
+                }
+                MenuItemChange::Label(label) => {
+                    if command.label != *label {
+                        changed = true;
+                        command.label.clone_from(label);
+                    }
+                }
             }
         }
-        if found {
+        if changed {
             self.pending |= ChangeFlags::PAINT;
         }
-        found
+        found.then_some(changed)
     }
 
     /// Drain the app's queued menu-item changes ([`take_menu_item_updates`]) into the table with
-    /// [`RenderRoot::apply_menu_item_update`], then hand the changes the table held on to the
+    /// [`RenderRoot::apply_menu_item_update`], then hand the changes that moved a row on to the
     /// per-OS shell's native items ([`forward_native_menu_item_updates`]). An id the table does
-    /// not hold is ignored with one debug line and never forwarded. Answers whether any row took
-    /// a change; an empty queue, or one naming only unknown ids, answers `false`.
+    /// not hold is ignored with one debug line and never forwarded. Answers whether any row's
+    /// value actually changed; an empty queue, one naming only unknown ids, or one that re-states
+    /// the values the rows already hold answers `false` and forwards nothing, so a build that
+    /// pushes the same state on every rebuild owes no frame.
     ///
     /// A shell calls this before each input event it dispatches, so a change queued earlier is
     /// in force when the event reads the table, and right after a rebuild, which is where effects
     /// and menu-event listeners run.
     pub fn apply_queued_menu_item_updates(&mut self) -> bool {
-        let known: Vec<MenuItemUpdate> = take_menu_item_updates()
+        let moved: Vec<MenuItemUpdate> = take_menu_item_updates()
             .into_iter()
-            .filter(|update| {
-                let applied = self.apply_menu_item_update(update);
-                if !applied {
+            .filter(|update| match self.apply_menu_item_change(update) {
+                Some(changed) => changed,
+                None => {
                     log::debug!(
                         "frust-core: menu item {:?} is not in the menu table; change ignored",
                         update.id
                     );
+                    false
                 }
-                applied
             })
             .collect();
-        let any = !known.is_empty();
-        forward_native_menu_item_updates(known);
+        let any = !moved.is_empty();
+        forward_native_menu_item_updates(moved);
         any
     }
 
@@ -1563,9 +1580,8 @@ fn pass_modifiers(event: &InputEvent, held: Modifiers) -> Modifiers {
 #[cfg(test)]
 mod menu_edit_tests {
     use super::{MenuEdit, RenderRoot, menu_edit};
-    use crate::event::ImeState;
     use crate::shortcuts::{Chord, MenuCommand, MenuTrigger};
-    use crate::view::AnyView;
+    use crate::view::{AnyView, ChangeFlags};
     use crate::window_control::{MenuItemChange, MenuItemUpdate};
 
     fn command(id: &str) -> MenuCommand {
@@ -1586,7 +1602,7 @@ mod menu_edit_tests {
     }
 
     #[test]
-    fn a_menu_paste_asks_the_shell_only_while_a_text_session_is_live() {
+    fn a_menu_paste_asks_the_shell_for_any_focused_widget() {
         let mut root: RenderRoot<(), AnyView<()>> = RenderRoot::new();
         root.set_menu_commands(vec![command("frust.edit.paste")]);
         let paste = |root: &mut RenderRoot<(), AnyView<()>>| {
@@ -1599,18 +1615,36 @@ mod menu_edit_tests {
         assert!(!paste(&mut root), "nothing focused");
         root.focus_active = true;
         assert!(
-            !paste(&mut root),
-            "a focused widget with no text session (a button) takes no paste"
-        );
-        root.ime_state = Some(ImeState {
-            active: true,
-            ..ImeState::default()
-        });
-        assert!(
             paste(&mut root),
-            "a live text session asks for the clipboard"
+            "a focused widget with no text session (a one-time-code field) still gets the paste"
         );
         assert!(root.take_menu_activations().is_empty());
+    }
+
+    #[test]
+    fn a_change_that_restates_the_rows_value_moves_nothing_and_marks_no_paint() {
+        let mut root: RenderRoot<(), AnyView<()>> = RenderRoot::new();
+        root.set_menu_commands(vec![command("save")]);
+        let off = update("save", MenuItemChange::Enabled(false));
+
+        assert_eq!(root.apply_menu_item_change(&off), Some(true));
+        root.pending = ChangeFlags::NONE;
+        assert_eq!(root.apply_menu_item_change(&off), Some(false), "same value");
+        let label = root.menu_commands()[0].label.clone();
+        assert_eq!(
+            root.apply_menu_item_change(&update("save", MenuItemChange::Label(label))),
+            Some(false),
+            "same label"
+        );
+        assert!(
+            !root.pending.contains(ChangeFlags::PAINT),
+            "a restated value owes no paint"
+        );
+        assert!(root.apply_menu_item_update(&off), "the id is still known");
+        assert_eq!(
+            root.apply_menu_item_change(&update("none", MenuItemChange::Enabled(false))),
+            None
+        );
     }
 
     #[test]
