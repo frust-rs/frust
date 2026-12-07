@@ -303,6 +303,10 @@ impl DesktopExtensions for MacosExtensions {
         if let Some(level) = self.pending_pressure.take() {
             frust_reactive::push_memory_pressure(level);
         }
+        // Runtime enabled/label changes the core already applied to its table: update the
+        // native items the same frame (a no-op while the queue is empty).
+        #[cfg(target_os = "macos")]
+        menu::apply_item_updates(frust_shell_desktop::extensions::take_native_menu_item_updates());
     }
 
     fn native_accelerator(&self, chord: &Chord) -> bool {

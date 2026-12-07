@@ -58,7 +58,7 @@ use crate::app_handler::ShellUserEvent;
 /// type, and must be installed before the loop is built.
 pub type DesktopEventLoopBuilder = EventLoopBuilder<ShellUserEvent>;
 
-pub use frust_core::MenuTrigger;
+pub use frust_core::{MenuItemChange, MenuItemUpdate, MenuTrigger, take_native_menu_item_updates};
 
 /// One native menu activation an extension hands the core
 /// ([`DesktopExtensions::take_menu_activation`]): the activated item's

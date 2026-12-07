@@ -96,6 +96,92 @@ pub fn take_window_commands() -> Vec<WindowCommand> {
     std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// What a runtime menu-item change sets: the item's enabled state or its label.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuItemChange {
+    /// Enable (`true`) or disable (`false`) the item.
+    Enabled(bool),
+    /// Show this text as the item's label.
+    Label(String),
+}
+
+/// One queued change to the menu item `id`, set while the app runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuItemUpdate {
+    pub id: String,
+    pub change: MenuItemChange,
+}
+
+impl MenuItemUpdate {
+    /// Whether `other` sets the same property of the same item, so only the later one matters.
+    fn supersedes(&self, other: &Self) -> bool {
+        self.id == other.id
+            && std::mem::discriminant(&self.change) == std::mem::discriminant(&other.change)
+    }
+}
+
+/// The most distinct pending changes a menu-item queue holds; a push beyond it drops the oldest.
+const MENU_ITEM_UPDATE_CAP: usize = 256;
+
+/// A queue of [`MenuItemUpdate`]s in which a later change to the same property of the same item
+/// replaces the earlier one, so a flood of writes to one item stays one entry.
+struct MenuItemQueue(Mutex<Vec<MenuItemUpdate>>);
+
+impl MenuItemQueue {
+    const fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+
+    fn push(&self, update: MenuItemUpdate) {
+        let mut queue = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        queue.retain(|queued| !update.supersedes(queued));
+        if queue.len() >= MENU_ITEM_UPDATE_CAP {
+            queue.remove(0);
+        }
+        queue.push(update);
+    }
+
+    fn take(&self) -> Vec<MenuItemUpdate> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+/// Changes the app queued, awaiting the desktop core.
+static MENU_ITEM_UPDATES: MenuItemQueue = MenuItemQueue::new();
+
+/// Changes the desktop core already applied to the root's table, awaiting the per-OS shell that
+/// owns the native items.
+static NATIVE_MENU_ITEM_UPDATES: MenuItemQueue = MenuItemQueue::new();
+
+/// Queue a runtime change to menu item `update.id` for the desktop shell, which applies it after
+/// the current input dispatch or at the top of the next frame. Later changes to the same
+/// property of the same item replace earlier ones. Push from UI-thread contexts; on mobile and
+/// web nothing drains the queue, which stays bounded.
+pub fn push_menu_item_update(update: MenuItemUpdate) {
+    MENU_ITEM_UPDATES.push(update);
+}
+
+/// Drain every pending menu-item change, oldest first, leaving the queue empty. The desktop core
+/// calls this; it applies each change to the root's table
+/// ([`RenderRoot::apply_menu_item_update`](crate::RenderRoot::apply_menu_item_update)) and hands
+/// the same changes on with [`forward_native_menu_item_updates`].
+pub fn take_menu_item_updates() -> Vec<MenuItemUpdate> {
+    MENU_ITEM_UPDATES.take()
+}
+
+/// Hand changes the root's table already took to the per-OS shell that owns the native items.
+pub fn forward_native_menu_item_updates(updates: impl IntoIterator<Item = MenuItemUpdate>) {
+    for update in updates {
+        NATIVE_MENU_ITEM_UPDATES.push(update);
+    }
+}
+
+/// Drain the changes forwarded for the native menu, oldest first. A per-OS shell calls this
+/// once per frame and applies each to the native item with that id.
+pub fn take_native_menu_item_updates() -> Vec<MenuItemUpdate> {
+    NATIVE_MENU_ITEM_UPDATES.take()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,5 +322,76 @@ mod tests {
             labels.push(label(command));
         }
         assert_eq!(labels.len(), edges.len() + commands.len());
+    }
+
+    fn enabled(id: &str, on: bool) -> MenuItemUpdate {
+        MenuItemUpdate {
+            id: id.to_string(),
+            change: MenuItemChange::Enabled(on),
+        }
+    }
+
+    fn labelled(id: &str, text: &str) -> MenuItemUpdate {
+        MenuItemUpdate {
+            id: id.to_string(),
+            change: MenuItemChange::Label(text.to_string()),
+        }
+    }
+
+    /// The menu-item queues are process-global too; they share the one lock.
+    fn lock_and_drain_menu() -> std::sync::MutexGuard<'static, ()> {
+        let guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        take_menu_item_updates();
+        take_native_menu_item_updates();
+        guard
+    }
+
+    #[test]
+    fn menu_item_updates_drain_in_order_once() {
+        let _guard = lock_and_drain_menu();
+        push_menu_item_update(enabled("a", false));
+        push_menu_item_update(labelled("a", "A"));
+        push_menu_item_update(enabled("b", true));
+        assert_eq!(
+            take_menu_item_updates(),
+            vec![enabled("a", false), labelled("a", "A"), enabled("b", true)]
+        );
+        assert!(take_menu_item_updates().is_empty());
+    }
+
+    #[test]
+    fn a_later_change_to_the_same_property_replaces_the_earlier_one() {
+        let _guard = lock_and_drain_menu();
+        push_menu_item_update(enabled("a", false));
+        push_menu_item_update(labelled("a", "One"));
+        push_menu_item_update(enabled("a", true));
+        push_menu_item_update(labelled("a", "Two"));
+        assert_eq!(
+            take_menu_item_updates(),
+            vec![enabled("a", true), labelled("a", "Two")]
+        );
+    }
+
+    #[test]
+    fn the_menu_item_queue_drops_the_oldest_past_its_cap() {
+        let _guard = lock_and_drain_menu();
+        for i in 0..MENU_ITEM_UPDATE_CAP + 5 {
+            push_menu_item_update(enabled(&i.to_string(), false));
+        }
+        let drained = take_menu_item_updates();
+        assert_eq!(drained.len(), MENU_ITEM_UPDATE_CAP);
+        assert_eq!(drained[0], enabled("5", false));
+    }
+
+    #[test]
+    fn forwarded_updates_reach_the_native_queue_and_not_the_app_queue() {
+        let _guard = lock_and_drain_menu();
+        forward_native_menu_item_updates(vec![enabled("a", false), labelled("a", "A")]);
+        assert!(take_menu_item_updates().is_empty());
+        assert_eq!(
+            take_native_menu_item_updates(),
+            vec![enabled("a", false), labelled("a", "A")]
+        );
+        assert!(take_native_menu_item_updates().is_empty());
     }
 }

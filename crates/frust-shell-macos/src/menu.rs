@@ -341,7 +341,7 @@ pub(crate) fn quit_label(app_name: &str) -> String {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use platform::{install_event_handler, install_menu};
+pub(crate) use platform::{apply_item_updates, install_event_handler, install_menu};
 
 #[cfg(target_os = "macos")]
 mod platform {
@@ -350,19 +350,53 @@ mod platform {
     //! only in a `cfg(target_os = "macos")` dependency table) and the shell's
     //! menu hooks are inert.
 
+    use std::cell::RefCell;
+    use std::collections::HashMap;
     use std::sync::Once;
 
     use frust_shell_desktop::config::{
         Chord, MenuItemSpec, MenuRole, MenuSpec, accelerator_shorthand, is_reserved_menu_id,
         warn_reserved_menu_id,
     };
-    use frust_shell_desktop::extensions::MenuTrigger;
+    use frust_shell_desktop::extensions::{MenuItemChange, MenuItemUpdate, MenuTrigger};
     use muda::accelerator::{Accelerator, KeyAccelerator};
     use muda::{IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 
     use super::{
         QUIT_ID, about_label, bridge, hide_label, native_chord, quit_label, quit_proceeds,
     };
+
+    thread_local! {
+        /// The native item behind each frust-owned item id (app items and the reserved edit
+        /// ids), so a runtime change can reach it. `muda`'s `MenuItem` is a cheap clonable
+        /// handle onto the live `NSMenuItem`, but not `Send`: it lives on the UI thread, where
+        /// the menu is built and where [`apply_item_updates`] runs. Predefined role items and
+        /// the Quit item are not here.
+        static ITEM_HANDLES: RefCell<HashMap<String, MenuItem>> = RefCell::new(HashMap::new());
+    }
+
+    /// Apply the runtime changes the core forwarded to the native items, in order. An id with no
+    /// retained item (a role item, an unknown id) is ignored with one debug line.
+    pub(crate) fn apply_item_updates(updates: Vec<MenuItemUpdate>) {
+        if updates.is_empty() {
+            return;
+        }
+        ITEM_HANDLES.with_borrow(|handles| {
+            for update in updates {
+                let Some(item) = handles.get(&update.id) else {
+                    log::debug!(
+                        "frust-shell-macos: menu item {:?} has no native item to update; ignored",
+                        update.id
+                    );
+                    continue;
+                };
+                match update.change {
+                    MenuItemChange::Enabled(enabled) => item.set_enabled(enabled),
+                    MenuItemChange::Label(label) => item.set_text(label),
+                }
+            }
+        });
+    }
 
     /// Route `muda`'s activations into this crate's queue, exactly once per
     /// process.
@@ -444,6 +478,7 @@ mod platform {
         spec: Option<&MenuSpec>,
     ) -> Option<(Menu, Vec<Chord>)> {
         let mut installed = Vec::new();
+        ITEM_HANDLES.with_borrow_mut(HashMap::clear);
         let menu = match build_menu(app_name, spec, &mut installed) {
             Ok(menu) => menu,
             Err(err) => {
@@ -570,6 +605,9 @@ mod platform {
         {
             installed.push(chord.clone());
         }
+        ITEM_HANDLES.with_borrow_mut(|handles| {
+            handles.insert(id.to_string(), menu_item.clone());
+        });
         container.append_item(&menu_item)
     }
 

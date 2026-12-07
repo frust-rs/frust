@@ -27,6 +27,7 @@ use crate::shortcuts::{
 use crate::tree::WidgetPod;
 use crate::view::{ChangeFlags, View};
 use crate::widget::{ChildPod, FocusGrant};
+use crate::window_control::{MenuItemChange, MenuItemUpdate};
 
 /// Per-dispatch state the steps of `RenderRoot::event` share, read after the overlay route.
 struct DispatchFrame {
@@ -1063,6 +1064,26 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         self.menu_commands = commands;
         self.pending |= ChangeFlags::PAINT;
         warn_duplicate_chords(&self.menu_commands);
+    }
+
+    /// Apply one runtime change to the table row with `update.id`: its enabled state or its label.
+    /// Answers whether the table holds that id; an unknown id changes nothing. A disabled row
+    /// neither activates nor joins the hints, exactly as one the spec declared disabled, and the
+    /// hints pick a change up from the next paint.
+    pub fn apply_menu_item_update(&mut self, update: &MenuItemUpdate) -> bool {
+        let Some(command) = self
+            .menu_commands
+            .iter_mut()
+            .find(|command| *command.id == *update.id)
+        else {
+            return false;
+        };
+        match &update.change {
+            MenuItemChange::Enabled(enabled) => command.enabled = *enabled,
+            MenuItemChange::Label(label) => command.label.clone_from(label),
+        }
+        self.pending |= ChangeFlags::PAINT;
+        true
     }
 
     /// The app menu table [`RenderRoot::set_menu_commands`] installed.

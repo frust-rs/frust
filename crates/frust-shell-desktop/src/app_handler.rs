@@ -86,7 +86,7 @@ use winit::window::{
 
 use crate::config::{Decorations, DesktopConfig};
 use crate::extensions::{CloseAction, DesktopExtensions, MenuActivation, NoExtensions};
-use crate::menu_route::{MenuSignalQueue, menu_commands};
+use crate::menu_route::{MenuSignalQueue, apply_menu_item_updates, menu_commands};
 use crate::paced_wake::{
     ControlFlowIntent, next_paced_wake, paced_wake_action, schedule_present_retry,
 };
@@ -2462,8 +2462,9 @@ where
         // Inside the input dispatch, not only per frame: macOS starts a move drag from
         // the event being handled, and a drain outside one is ignored.
         self.close_pending |= self.drain_window_commands();
+        let relabelled = apply_menu_item_updates(&mut self.root);
         let queued = queue_menu_activations(&mut self.root, &mut self.menu_signals);
-        outcome.needs_redraw || queued
+        outcome.needs_redraw || queued || relabelled
     }
 
     /// Release every held key and shortcut in the tree (window focus lost), then run the same
@@ -3836,6 +3837,13 @@ where
                 // before rebuilding, so their signal writes are visible to this
                 // frame. Cheap no-op when the queue is empty.
                 self.runtime.pump_local();
+
+                // Menu-item changes the app queued outside an input dispatch (a timer, a
+                // task), before the pump so the native items take them this frame and before
+                // the activation below so a just-disabled item cannot fire.
+                if apply_menu_item_updates(&mut self.root) {
+                    self.other_frame_cause = true;
+                }
 
                 // Drain the per-OS extension's own once-per-frame queue beside
                 // the polls below — a native menu's activations, pushed into
