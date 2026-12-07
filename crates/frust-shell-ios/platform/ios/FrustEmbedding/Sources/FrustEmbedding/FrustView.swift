@@ -374,6 +374,17 @@ final class FrustView: UIView {
     /// boundary.
     var onEditCommand: ((UInt8, String?) -> Void)?
 
+    /// Called when the soft keyboard's backspace arrives with nothing to
+    /// delete (empty selection at caret 0, no marked text). The controller
+    /// forwards it to `frust_soft_backspace`; a closure for the same reason
+    /// as `onEditCommand`.
+    var onSoftBackspace: (() -> Void)?
+
+    /// Whether the focused field is a Terminal content type, whose content is
+    /// not the platform text buffer. Set by the controller's
+    /// `applyImeContentType`; read by `hasText`.
+    var isTerminalInput: Bool = false
+
     /// The iOS 16+ `UIEditMenuInteraction`, stored type-erased.
     ///
     /// `UIEditMenuInteraction` is iOS 16+ and a stored property cannot be
