@@ -110,7 +110,7 @@ use frust_core::{
     EventResult, InputEvent, LayoutCtx, PaintCtx, PaintScene, SemanticsCtx, View, Widget, any,
 };
 use kurbo::{Point, RoundedRect, Shape, Size};
-use peniko::{Brush, Color};
+use peniko::{Brush, Color, GradientKind};
 
 /// Flattening tolerance for the border's rounded-rect stroke path (mirrors
 /// `material::card`'s / `Button`'s identical precedent).
@@ -159,7 +159,7 @@ enum Sizing {
 /// A declarative decorated box. See the [module docs](self).
 pub struct ContainerView<State: 'static> {
     child: Option<AnyView<State>>,
-    fill: Option<Color>,
+    fill: Option<Brush>,
     radius: CornerRadii,
     border: Option<(Color, f64)>,
     border_style: BorderStyle,
@@ -207,9 +207,41 @@ impl<State: 'static> ContainerView<State> {
     }
 
     /// Paint a solid fill behind the child (or, childless, behind whatever
-    /// extent `.expand()`/`.size(...)` gives it). No fill by default.
+    /// extent `.expand()`/`.size(...)` gives it). No fill by default. Equivalent
+    /// to [`ContainerView::fill_brush`] with a solid brush; the later of the two
+    /// calls wins.
     pub fn fill(mut self, color: Color) -> Self {
-        self.fill = Some(color);
+        self.fill = Some(Brush::Solid(color));
+        self
+    }
+
+    /// Paint a [`Brush`] fill behind the child — a gradient or any other
+    /// brush — with the same corner radii, clip and border ordering as
+    /// [`ContainerView::fill`]. The later of `fill`/`fill_brush` wins.
+    ///
+    /// Gradient coordinates are in the box's **local** space: the origin is
+    /// the box's top-left corner, so `(0, 0)` is the top-left and
+    /// `(width, height)` the bottom-right. The paint pass translates them to
+    /// scene space itself. A top-to-bottom linear gradient over a 100 px tall
+    /// box:
+    ///
+    /// ```
+    /// use frust_widgets::colored_box;
+    /// use peniko::{Color, Gradient};
+    ///
+    /// let gradient = Gradient::new_linear((0.0, 0.0), (0.0, 100.0))
+    ///     .with_stops([Color::WHITE, Color::BLACK]);
+    /// let header = colored_box::<()>().fill_brush(gradient).expand();
+    /// # let _ = header;
+    /// ```
+    ///
+    /// Limitation: [`PaintScene`] has no per-corner brush fill, so a brush
+    /// paints with the *largest* of the four corner radii as one uniform
+    /// radius. Uniform radii (`.radius(8.0)`) are exact; a per-corner radius
+    /// with unequal corners rounds every corner to the largest one. A solid
+    /// brush keeps the exact per-corner path.
+    pub fn fill_brush(mut self, brush: impl Into<Brush>) -> Self {
+        self.fill = Some(brush.into());
         self
     }
 
@@ -338,7 +370,7 @@ impl<State: 'static> ContainerView<State> {
 /// The retained widget for a [`ContainerView`]. See the [module docs](self).
 pub struct ContainerWidget {
     child: Option<ChildPod>,
-    fill: Option<Color>,
+    fill: Option<Brush>,
     radius: CornerRadii,
     border: Option<(Color, f64)>,
     border_style: BorderStyle,
@@ -355,7 +387,7 @@ impl<State: 'static> View<State> for ContainerView<State> {
                 .child
                 .as_ref()
                 .map(|view| crate::authoring::build_child(view, ctx)),
-            fill: self.fill,
+            fill: self.fill.clone(),
             radius: self.radius,
             border: self.border,
             border_style: self.border_style,
@@ -377,7 +409,7 @@ impl<State: 'static> View<State> for ContainerView<State> {
             || prev.border_style != self.border_style
             || prev.glow != self.glow
         {
-            element.fill = self.fill;
+            element.fill = self.fill.clone();
             element.radius = self.radius;
             element.border = self.border;
             element.border_style = self.border_style;
@@ -446,6 +478,32 @@ pub(crate) fn resolve_corner_radii(radii: CornerRadii, size: Size) -> CornerRadi
         resolve(radii.bottom_right),
         resolve(radii.bottom_left),
     )
+}
+
+/// Moves a gradient's positions from the box's local space (origin at its
+/// top-left) into scene space by `origin`, so the gradient travels with the
+/// box. Solid and image brushes are returned unchanged. Called once per paint,
+/// on the non-solid path only.
+fn localize_brush(brush: &Brush, origin: Point) -> Brush {
+    let Brush::Gradient(gradient) = brush else {
+        return brush.clone();
+    };
+    let offset = origin.to_vec2();
+    let mut gradient = gradient.clone();
+    match &mut gradient.kind {
+        GradientKind::Linear(pos) => {
+            pos.start += offset;
+            pos.end += offset;
+        }
+        GradientKind::Radial(pos) => {
+            pos.start_center += offset;
+            pos.end_center += offset;
+        }
+        GradientKind::Sweep(pos) => {
+            pos.center += offset;
+        }
+    }
+    Brush::Gradient(gradient)
 }
 
 /// One axis of a childless `.expand()`ed container's intrinsic size: `max`
@@ -538,8 +596,22 @@ impl Widget for ContainerWidget {
             let shadow_radius = clamped_fill_radius + spread.max(0.0);
             scene.draw_shadow(shadow_origin, shadow_size, shadow_radius, std_dev, color);
         }
-        if let Some(fill) = self.fill {
-            scene.fill_rounded_rect_radii(origin, size, resolved, fill);
+        if let Some(fill) = &self.fill {
+            match fill {
+                // Solid fast path: the exact per-corner call every solid box
+                // has always emitted.
+                Brush::Solid(color) => {
+                    scene.fill_rounded_rect_radii(origin, size, resolved, *color)
+                }
+                // Non-solid brushes: the scene's brush fill is uniform-radius
+                // only, so the largest corner stands in for all four.
+                other => scene.fill_rounded_rect_brush(
+                    origin,
+                    size,
+                    resolved.largest(),
+                    &localize_brush(other, origin),
+                ),
+            }
         }
         if let Some((color, width)) = self.border {
             // Inset by half the stroke width so the border paints fully
