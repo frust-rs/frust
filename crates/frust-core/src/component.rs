@@ -19,6 +19,7 @@ use std::any::Any;
 use kurbo::{Point, Size};
 use reactive_graph::owner::Owner;
 
+use crate::effects::ComponentEffects;
 use crate::event::{EventCtx, EventResult, InputEvent, PointerPhase};
 use crate::finals::FinalCallbacks;
 #[cfg(feature = "hotpatch")]
@@ -94,16 +95,39 @@ pub struct ComponentWidget<C: Component> {
     owner: Owner,
     /// Component-local id counter for the child's [`BuildCtx`] (pod children never enter the arena).
     next_id: u64,
+    /// What `init` registered through [`crate::effects::register_effect`].
+    effects: ComponentEffects<C::State>,
     disposed: bool,
 }
 
 impl<C: Component> ComponentWidget<C> {
-    /// Dispose the owner once, running its `on_cleanup`s; idempotent.
+    /// Drop the effects, then dispose the owner once, running its `on_cleanup`s; idempotent.
     fn dispose(&mut self) {
+        self.effects.clear();
         if !self.disposed {
             self.owner.cleanup();
             self.disposed = true;
         }
+    }
+
+    /// Run the dirty effects over the state under the owner (the `Housekeeping` drain). A disposed
+    /// or foreign-layout widget runs none.
+    fn drain_effects(&mut self) {
+        if self.disposed || !self.effects.any_dirty() {
+            return;
+        }
+        #[cfg(feature = "hotpatch")]
+        if crate::hotpatch::verify_witness::<C>(self.witness).is_err() {
+            return;
+        }
+        #[cfg(feature = "hotpatch")]
+        let Some(state) = self.state.as_deref_mut() else {
+            return;
+        };
+        #[cfg(not(feature = "hotpatch"))]
+        let state = &mut self.state;
+        let effects = &mut self.effects;
+        self.owner.with(|| effects.drain(state));
     }
 
     #[cfg(feature = "hotpatch")]
@@ -159,11 +183,13 @@ impl<Outer: 'static, C: Component> View<Outer> for ComponentView<C> {
         let owner = Owner::new();
         #[cfg(feature = "hotpatch")]
         let witness = SeamWitness::of::<C>();
-        let (state, prev, child, next_id) = owner.with(|| {
+        let (state, prev, child, next_id, effects) = owner.with(|| {
+            let slot = ComponentEffects::<C::State>::open();
             #[cfg(feature = "hotpatch")]
             let mut state = Box::new(self.component.init());
             #[cfg(not(feature = "hotpatch"))]
             let mut state = self.component.init();
+            let effects = ComponentEffects::close(slot);
             // Erase at the boundary; under hotpatch the seam erases inside the hot
             // function and a patch that already changed `C`'s layout yields an inert child.
             #[cfg(feature = "hotpatch")]
@@ -181,7 +207,17 @@ impl<Outer: 'static, C: Component> View<Outer> for ComponentView<C> {
             inner.set_has_focus(false);
             let element: Box<dyn Widget> = view.build(&mut inner);
             run_finals::<C::State>(&mut state, inner.take_finals());
-            (state, view, ChildPod::new(Box::new(element)), next_id)
+            // A new effect is owed its first run, after this first build.
+            if effects.any_dirty() {
+                crate::event::mark_pending_result_flush();
+            }
+            (
+                state,
+                view,
+                ChildPod::new(Box::new(element)),
+                next_id,
+                effects,
+            )
         });
         ComponentWidget {
             #[cfg(feature = "hotpatch")]
@@ -194,6 +230,7 @@ impl<Outer: 'static, C: Component> View<Outer> for ComponentView<C> {
             child,
             owner,
             next_id,
+            effects,
             disposed: false,
         }
     }
@@ -276,6 +313,10 @@ impl<Outer: 'static, C: Component> View<Outer> for ComponentView<C> {
             if run_finals(element.state_mut(), finals) {
                 flags |= ChangeFlags::PAINT;
             }
+            // An effect another thread dirtied could not raise this thread's flush itself.
+            if element.effects.any_dirty() {
+                crate::event::mark_pending_result_flush();
+            }
             element.prev = new_view;
             flags
         })
@@ -344,6 +385,9 @@ impl<C: Component> Widget for ComponentWidget<C> {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if matches!(event, InputEvent::Housekeeping) {
+            self.drain_effects();
+        }
         // The state boundary: dispatch over an inner context on the component's own
         // state, then mirror the results onto the outer one. A synthesized `Cancel`
         // arrives over throwaway outer `()` state, but this handler never touches outer

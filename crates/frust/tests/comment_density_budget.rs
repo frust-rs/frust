@@ -74,6 +74,7 @@ const CAPS: &[(&str, f32)] = &[
     ("crates/frust-core/src/app/tests/semantics.rs", 12.0), // measured 9.0
     ("crates/frust-core/src/app/tests/time_scale.rs", 8.5), // measured 5.5
     ("crates/frust-core/src/component.rs", 25.0), // measured 23.7
+    ("crates/frust-core/src/effects.rs", 22.7), // measured 19.7
     ("crates/frust-core/src/event/contact.rs", 23.8), // measured 20.8
     ("crates/frust-core/src/event/ctx.rs", 25.0), // measured 24.0
     ("crates/frust-core/src/event/flags.rs", 25.0), // measured 24.4
