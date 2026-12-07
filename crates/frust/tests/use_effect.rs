@@ -231,10 +231,10 @@ impl Component for SelfWriter {
     }
 }
 
-fn mount_self_writer(
-    initial: i32,
-    step: fn(RwSignal<i32>, i32),
-) -> (Tester<(), AnyView<()>>, RwSignal<i32>, Rc<Cell<u32>>) {
+/// What [`mount_self_writer`] hands back: the tester, the signal and the run counter.
+type MountedSelfWriter = (Tester<(), AnyView<()>>, RwSignal<i32>, Rc<Cell<u32>>);
+
+fn mount_self_writer(initial: i32, step: fn(RwSignal<i32>, i32)) -> MountedSelfWriter {
     let runs = Rc::new(Cell::new(0));
     let mut sig = None;
     let tester = Tester::new_with(SIZE, &TesterOptions::default(), || {
