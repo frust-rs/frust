@@ -2415,6 +2415,69 @@ pub use frust_reactive::{
 /// the way `examples/navdemo` simulates a warm deep link. A test may push one
 /// through `push_menu_event`, re-exported under the `test-support` feature only.
 pub use frust_reactive::{MenuEvent, MenuEvents, menu_events};
+
+/// Disable or enable a native menu item at runtime, by the `id` the app gave it in its
+/// [`MenuSpec`] (or a reserved edit item's `MenuEditCommand::id`). Queues the change and
+/// returns at once; the desktop shell applies it after the current input dispatch (or at the top
+/// of the next frame) to the native item and to the table that gates activations and feeds
+/// [`shortcut_hints`]. Call it from an event handler or an effect on the UI thread.
+///
+/// A disabled item does not fire from a click, from its native accelerator, or from its chord:
+/// the key then falls through as if the item did not exist, exactly as for an item the spec
+/// declared with `MenuItemSpec::disabled`. It also leaves the shortcut hints. The state stays
+/// until changed again. A later call for the same id replaces an earlier one still queued.
+///
+/// An unknown id, or a role item such as Quit (not addressable by id), is ignored. Edit items
+/// are addressable: a disabled one no longer cuts, copies, pastes or selects all from a click or
+/// its key, while a focused field's own handling of that key is unaffected. With no native menu
+/// (Linux, mobile) only the table changes, or nothing at all off desktop. The desktop shell
+/// drives one window, so the state is the menu's, not a window's.
+///
+/// ```no_run
+/// use frust::{Component, View, button, column, set_menu_item_enabled, set_menu_item_label};
+///
+/// #[derive(Default)]
+/// struct Editor;
+///
+/// impl Component for Editor {
+///     type State = bool;
+///
+///     fn init(&self) -> Self::State {
+///         // No editor page is open yet, so "Copy edits" has nothing to act on.
+///         set_menu_item_enabled("edits.copy", false);
+///         false
+///     }
+///
+///     fn build(&self, open: &mut Self::State) -> impl View<Self::State> {
+///         let title = if *open { "Close editor" } else { "Open editor" };
+///         column().child(button(title, |open: &mut bool| {
+///             *open = !*open;
+///             set_menu_item_enabled("edits.copy", *open);
+///             set_menu_item_label("edits.copy", if *open { "Copy edits" } else { "Copy edits (no editor)" });
+///         }))
+///     }
+/// }
+///
+/// frust::app!(Editor);
+/// # fn main() {}
+/// ```
+pub fn set_menu_item_enabled(id: &str, enabled: bool) {
+    frust_core::push_menu_item_update(frust_core::MenuItemUpdate {
+        id: id.to_string(),
+        change: frust_core::MenuItemChange::Enabled(enabled),
+    });
+}
+
+/// Change a native menu item's label at runtime, by the `id` the app gave it (see
+/// [`set_menu_item_enabled`] for the id rules, timing and which items answer): a language change
+/// relabels the menu without rebuilding it. The new text also becomes the item's label in the
+/// shortcut hints. The label stays until changed again; role items keep their platform text.
+pub fn set_menu_item_label(id: &str, label: impl Into<String>) {
+    frust_core::push_menu_item_update(frust_core::MenuItemUpdate {
+        id: id.to_string(),
+        change: frust_core::MenuItemChange::Label(label.into()),
+    });
+}
 pub use reactive_graph::computed::Memo;
 pub use reactive_graph::signal::{ReadSignal, WriteSignal, signal};
 // The access traits the signal types' methods are defined through — without

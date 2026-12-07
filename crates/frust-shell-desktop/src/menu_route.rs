@@ -6,7 +6,10 @@
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use frust_core::{Chord, MenuCommand};
+use frust_core::{
+    Chord, MenuCommand, MenuItemUpdate, RenderRoot, View, forward_native_menu_item_updates,
+    take_menu_item_updates,
+};
 
 use crate::config::MenuSpec;
 
@@ -43,6 +46,38 @@ pub(crate) fn menu_commands(
         }
     });
     app.chain(edit).collect()
+}
+
+/// Apply the app's queued menu-item changes (`frust::set_menu_item_enabled`,
+/// `frust::set_menu_item_label`) to `root`'s table, then hand every change on to the per-OS
+/// shell's native items. Answers whether any change was queued.
+///
+/// The table takes a change first so the activation gate and the shortcut hints agree with the
+/// native item at once. An id the table does not hold (a role item, a typo) is ignored with one
+/// debug line and never forwarded. With no native menu (Linux) the forwarded changes sit in a
+/// bounded queue nothing drains.
+pub(crate) fn apply_menu_item_updates<State: 'static, V: View<State>>(
+    root: &mut RenderRoot<State, V>,
+) -> bool {
+    let updates = take_menu_item_updates();
+    if updates.is_empty() {
+        return false;
+    }
+    let known: Vec<MenuItemUpdate> = updates
+        .into_iter()
+        .filter(|update| {
+            let applied = root.apply_menu_item_update(update);
+            if !applied {
+                log::debug!(
+                    "frust-shell-desktop: menu item {:?} is not in the menu table; change ignored",
+                    update.id
+                );
+            }
+            applied
+        })
+        .collect();
+    forward_native_menu_item_updates(known);
+    true
 }
 
 /// How many fired ids [`MenuSignalQueue`] holds; a held non-native chord queues one per
@@ -195,6 +230,34 @@ mod tests {
                 ("frust.edit.paste", false),
                 ("frust.edit.select_all", false),
             ]
+        );
+    }
+
+    #[test]
+    fn applying_updates_changes_the_table_and_forwards_only_known_ids() {
+        use frust_core::{MenuItemChange, push_menu_item_update, take_native_menu_item_updates};
+        let mut root: RenderRoot<(), frust_core::AnyView<()>> = RenderRoot::new();
+        root.set_menu_commands(menu_commands(Some(&spec()), |_| false));
+        let update = |id: &str, change| MenuItemUpdate {
+            id: id.to_string(),
+            change,
+        };
+        assert!(!apply_menu_item_updates(&mut root), "nothing queued");
+
+        push_menu_item_update(update("open", MenuItemChange::Enabled(false)));
+        push_menu_item_update(update("copy", MenuItemChange::Label("Copier".into())));
+        push_menu_item_update(update("Quit", MenuItemChange::Enabled(false)));
+        assert!(apply_menu_item_updates(&mut root));
+
+        let table = root.menu_commands();
+        assert!(!table[0].enabled);
+        assert_eq!(table[1].label, "Copier");
+        let forwarded = take_native_menu_item_updates();
+        let ids: Vec<&str> = forwarded.iter().map(|u| u.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["open", "copy"],
+            "the unknown id never reaches the native menu"
         );
     }
 

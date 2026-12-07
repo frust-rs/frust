@@ -236,5 +236,7 @@ pub use widget::{
     PaintCtx, PaintOutcome, PaintScene, TickClass, Widget,
 };
 pub use window_control::{
-    ResizeEdge, WindowCommand, WindowState, push_window_command, take_window_commands,
+    MenuItemChange, MenuItemUpdate, ResizeEdge, WindowCommand, WindowState,
+    forward_native_menu_item_updates, push_menu_item_update, push_window_command,
+    take_menu_item_updates, take_native_menu_item_updates, take_window_commands,
 };
