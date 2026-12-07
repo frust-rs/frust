@@ -8,8 +8,9 @@ use std::time::Duration;
 
 use frust::testing::Tester;
 use frust::{
-    AnyView, BackPolicy, NavigatorController, PopResult, PushOptions, Route, RouteParams, Router,
-    View, any, column, navigator, push_back_press, shell_route, text,
+    AnyView, BackPolicy, NavigatorController, PageTransition, PopResult, PushOptions, Route,
+    RouteParams, Router, TransitionSpec, View, any, column, navigator, push_back_press,
+    shell_route, text,
 };
 use kurbo::Size;
 
@@ -219,6 +220,8 @@ fn a_plain_replace_still_drops_the_callback() {
     assert!(t.state().log.is_empty(), "replace drops the callback");
 }
 
+/// An inner page at depth 1 that is given a non-Pop back policy keeps Back by
+/// design: it owns the press, and the press does not fall through to the shell.
 #[test]
 fn replace_with_on_a_shell_route_resolves_the_navigator_replace_does() {
     let mut t = tester();
@@ -269,4 +272,129 @@ fn a_false_can_pop_cell_keeps_back_on_the_replacement() {
     t.state().can_pop.set(true);
     back(&mut t);
     assert_eq!(t.state().nav.depth(), 1, "a true cell pops again");
+}
+
+fn pop_inner<V: View<App>>(tester: &mut Tester<App, V>, value: u32) {
+    tester.state().inner.pop_with_result(PopResult::of(value));
+    settle(tester);
+}
+
+#[test]
+fn an_unplaced_shell_carries_the_callback_to_the_shell_page() {
+    let mut t = tester();
+    t.state()
+        .router
+        .push_with("/a", PushOptions::opaque().on_result(logging("a")));
+    settle(&mut t);
+    t.state()
+        .router
+        .replace_with("/sessions", PushOptions::opaque());
+    settle(&mut t);
+    assert_eq!(t.state().nav.depth(), 2, "the outer depth is unchanged");
+    assert_eq!(t.state().inner.depth(), 2, "inner root plus the leaf");
+    assert!(t.state().log.is_empty(), "nothing fires at the replace");
+
+    pop_inner(&mut t, 1);
+    assert_eq!(t.state().inner.depth(), 1);
+    assert!(t.state().log.is_empty(), "the leaf's pop does not fire it");
+
+    pop_with(&mut t, 5);
+    assert_eq!(t.state().nav.depth(), 1);
+    assert_eq!(t.state().log, vec!["a:5"], "once, at the shell's pop");
+    settle(&mut t);
+    assert_eq!(t.state().log.len(), 1);
+}
+
+#[test]
+fn an_unplaced_shell_gives_own_options_to_the_leaf_and_still_carries() {
+    let mut t = tester();
+    t.state()
+        .router
+        .push_with("/a", PushOptions::opaque().on_result(logging("a")));
+    settle(&mut t);
+    t.state().router.replace_with(
+        "/sessions",
+        PushOptions::opaque().on_result(logging("leaf")),
+    );
+    settle(&mut t);
+    assert!(t.state().log.is_empty());
+
+    pop_inner(&mut t, 1);
+    assert_eq!(t.state().log, vec!["leaf:1"], "the leaf's fires at its pop");
+
+    pop_with(&mut t, 2);
+    assert_eq!(
+        t.state().log,
+        vec!["leaf:1", "a:2"],
+        "the carried one fires at the shell's pop"
+    );
+}
+
+#[test]
+fn the_error_page_takes_the_outgoing_callback() {
+    let mut t = tester();
+    t.state()
+        .router
+        .push_with("/a", PushOptions::opaque().on_result(logging("a")));
+    settle(&mut t);
+    t.state()
+        .router
+        .replace_with("/no/such/place", PushOptions::opaque());
+    settle(&mut t);
+    assert_eq!(t.state().nav.depth(), 2);
+    assert!(t.state().log.is_empty(), "nothing fires at the replace");
+
+    pop_with(&mut t, 4);
+    assert_eq!(t.state().log, vec!["a:4"], "fired when the error page pops");
+}
+
+#[test]
+fn a_depth_one_replacement_keeps_its_back_policy() {
+    let mut t = tester();
+    assert_eq!(t.state().nav.depth(), 1);
+    let options = PushOptions::opaque()
+        .back(BackPolicy::DismissAnimated)
+        .dismiss_signal(Rc::clone(&t.state().dismiss));
+    t.state().router.replace_with("/b", options);
+    settle(&mut t);
+    assert_eq!(App::paths(&t.state().nav), vec!["/b"]);
+
+    back(&mut t);
+    assert_eq!(t.state().dismiss.get(), 1, "the depth-1 page owns Back");
+    assert_eq!(t.state().nav.depth(), 1, "and Back did not pop it");
+    assert_eq!(App::paths(&t.state().nav), vec!["/b"]);
+}
+
+#[test]
+fn a_pop_queued_with_the_replace_fires_the_carried_callback_once() {
+    let mut t = tester();
+    t.state()
+        .router
+        .push_with("/a", PushOptions::opaque().on_result(logging("a")));
+    settle(&mut t);
+    t.state().router.replace_with("/b", PushOptions::opaque());
+    t.state().nav.pop_with_result(PopResult::of(8u32));
+    settle(&mut t);
+    assert_eq!(t.state().nav.depth(), 1);
+    assert_eq!(t.state().log, vec!["a:8"], "once, with that pop");
+}
+
+#[test]
+fn an_animated_replace_with_a_can_pop_cell_still_carries() {
+    let mut t = tester();
+    t.state()
+        .router
+        .push_with("/a", PushOptions::opaque().on_result(logging("a")));
+    settle(&mut t);
+    let options = PushOptions::opaque()
+        .transition(TransitionSpec::duration(PageTransition::SlideUp))
+        .can_pop(Rc::clone(&t.state().can_pop));
+    t.state().router.replace_with("/b", options);
+    settle(&mut t);
+    assert!(t.state().log.is_empty());
+    assert_eq!(t.state().nav.depth(), 2);
+
+    pop_with(&mut t, 6);
+    assert_eq!(t.state().log, vec!["a:6"]);
+    assert_eq!(t.state().nav.depth(), 1);
 }

@@ -865,24 +865,40 @@ impl<State: 'static> Router<State> {
     /// and the navigator replaced are exactly `replace`'s, the depth is
     /// unchanged, and no pop transition runs.
     ///
-    /// The result callback moves with the page:
+    /// The result callback moves with the page. Whenever `replace_with`
+    /// replaces the top page of a navigator, the outgoing top's pending
+    /// callback moves to the page that takes its place in **that** navigator,
+    /// and fires once, when that page is finally popped, with that pop's result
+    /// (empty where a pop delivers none). It never fires at the replace itself.
+    /// The one exception is a leaf given an `on_result` of its own: that leaf
+    /// uses it, and the outgoing callback is dropped, as `replace` drops it.
     ///
-    /// - if `options` carries an [`on_result`](PushOptions::on_result), the
-    ///   replacement uses it and the outgoing page's pending callback is
-    ///   dropped, as `replace` drops it;
-    /// - if it carries none, the outgoing page's pending callback is moved to
-    ///   the replacement and fires once, with the result the replacement is
-    ///   finally popped with (empty where a pop delivers none). It never
-    ///   fires at the replace itself.
+    /// - Flat, or onto a shell page that is already placed: the replacement
+    ///   leaf takes the outgoing callback unless `options` carries its own.
+    /// - Onto a shell whose page is not yet placed: the outer navigator's
+    ///   outgoing callback is carried onto the **shell page** that replaces it,
+    ///   so it fires when the shell page is popped from the outer navigator.
+    ///   `options`, an `on_result` of their own included, go to the leaf pushed
+    ///   inside the shell and fire when that leaf pops.
+    /// - A location that resolves to the error page: the outgoing callback is
+    ///   carried onto the error page, and `options` are ignored.
     ///
     /// Transition precedence, the stamped location and the shell rules follow
     /// [`push_with`](Self::push_with), with these differences: a leaf that
     /// lands on a shell whose page is already placed replaces that shell's
     /// inner top, as `replace` does; and where the shell page has to be placed
     /// first, the leaf is pushed over the root page the inner navigator names,
-    /// because a root page can only be replaced without these options. A
-    /// location that resolves to the error page replaces with it and ignores
-    /// `options`.
+    /// because that root is placed by the shell route, which takes no options.
+    ///
+    /// A page that `replace_with` leaves at depth 1 of its navigator keeps the
+    /// options it was given: a back policy other than [`Pop`](super::options::BackPolicy::Pop) there
+    /// means the page owns Back (as a `can_pop` cell reading false does for a
+    /// replaced root; compare a Flutter root route in `PopScope(canPop: false)`).
+    /// At depth 1 `pop` does nothing, so such a page's dismiss handler must
+    /// navigate ([`go`](Self::go) / [`replace`](Self::replace)) instead of
+    /// popping. Inside a shell this keeps the press from falling through to the
+    /// shell. An `on_result` given for a depth-1 replacement cannot fire by a
+    /// pop; debug builds log it.
     ///
     /// A library page pushes an editor for a result; the editor swaps itself
     /// for the neighbouring editor. Back from the second editor returns to the
@@ -949,13 +965,17 @@ impl<State: 'static> Router<State> {
                 let mut segments = self.split_chain(pages);
                 if segments.len() == 1 {
                     let segment = segments.pop().expect("a chain has at least one segment");
-                    Self::apply_flat(&segment.controller, segment.pages, verb, leaf);
+                    Self::apply_flat(&segment.controller, segment.pages, verb, leaf, false);
                 } else {
                     self.apply_shell_chain(segments, verb, leaf);
                 }
             }
             Resolution::Error { location } => match verb {
                 Verb::Push => self.controller.push(self.error_page_builder(location)),
+                // `replace_with` moves the outgoing callback onto the error page.
+                Verb::Replace if leaf.is_some() => self
+                    .controller
+                    .replace_carrying(self.error_page_builder(location)),
                 Verb::Replace | Verb::Place => {
                     self.controller.replace(self.error_page_builder(location))
                 }
@@ -1092,6 +1112,9 @@ impl<State: 'static> Router<State> {
         // the verb below it").
         let mut enclosing_kept = true;
         let mut leaf = leaf;
+        // A `replace_with` moves the outgoing top's callback onto the page that
+        // takes its place, which a fresh shell placement makes the shell page.
+        let carry_outgoing = verb == Verb::Replace && leaf.is_some();
         // A shell route matched as the leaf has no inner page: the caller's
         // options belong to the shell page itself.
         let shell_is_leaf = segments[last].pages.is_empty();
@@ -1104,14 +1127,24 @@ impl<State: 'static> Router<State> {
                         // The shell page was already placed, so no op carries
                         // the caller's options.
                         log_ignored(
-                            "push_with",
+                            if verb == Verb::Push {
+                                "push_with"
+                            } else {
+                                "replace_with"
+                            },
                             "the matched shell page is already on the stack, so its options do not apply",
                         );
                     }
                 } else if !enclosing_kept && leaf.is_some() {
                     Self::push_onto_shell_root(&segment.controller, segment.pages, leaf.take());
                 } else {
-                    Self::apply_flat(&segment.controller, segment.pages, effective, leaf.take());
+                    Self::apply_flat(
+                        &segment.controller,
+                        segment.pages,
+                        effective,
+                        leaf.take(),
+                        false,
+                    );
                 }
                 continue;
             }
@@ -1134,7 +1167,13 @@ impl<State: 'static> Router<State> {
             } else {
                 segment.pages
             };
-            Self::place_segment(&segment.controller, pages, effective, shell_options);
+            Self::place_segment(
+                &segment.controller,
+                pages,
+                effective,
+                shell_options,
+                carry_outgoing && effective == Verb::Replace,
+            );
         }
     }
 
@@ -1173,10 +1212,12 @@ impl<State: 'static> Router<State> {
     /// Push a freshly placed shell's inner chain on top of the root page its
     /// navigator names, with the caller's options on the leaf.
     ///
-    /// A root page can only be replaced, and a replace carries no result
-    /// callback, back policy, barrier, dismiss signal, visibility callback or
-    /// edge-swipe override. Pushing keeps every field of the caller's options
-    /// in force, at the price of one extra page beneath the leaf.
+    /// The shell's root page is placed by the shell route, which takes no
+    /// options, so there is no page of the caller's to put them on by replacing
+    /// it. Pushing the leaf over that root keeps every field of the caller's
+    /// options in force (result callback, back policy, barrier, dismiss signal,
+    /// visibility callback, edge-swipe override), at the price of one extra
+    /// page beneath the leaf.
     fn push_onto_shell_root(
         controller: &NavigatorController<State>,
         pages: Vec<ResolvedPage<State>>,
@@ -1280,18 +1321,27 @@ impl<State: 'static> Router<State> {
     /// Apply one segment's pages to `controller` with the flat, single-controller
     /// semantics `push` and `replace` have always had — the behaviour a chain
     /// crossing no shell keeps byte-for-byte.
+    ///
+    /// `carry_outgoing` moves the replaced top's pending result callback onto the
+    /// first page of a [`Verb::Place`] (the page that takes its place); a replace
+    /// with caller options carries it itself.
     fn apply_flat(
         controller: &NavigatorController<State>,
         pages: Vec<ResolvedPage<State>>,
         verb: Verb,
         leaf_options: Option<PushOptions<State>>,
+        carry_outgoing: bool,
     ) {
         match verb {
             Verb::Place => {
                 let mut pages = pages.into_iter();
                 if let Some(first) = pages.next() {
                     let options = first.replace_options();
-                    controller.replace_with_options(first.into_page_builder(), options);
+                    controller.replace_with_options_carrying(
+                        first.into_page_builder(),
+                        options,
+                        carry_outgoing,
+                    );
                 }
                 Self::push_chain(controller, pages, leaf_options);
             }
@@ -1325,11 +1375,15 @@ impl<State: 'static> Router<State> {
     ///
     /// `shell_options` are the caller's options when the shell page is itself
     /// the matched leaf; they are applied to the shell page, never dropped.
+    ///
+    /// `carry_outgoing` moves the replaced top's pending result callback onto the
+    /// page that takes its place (a `replace_with` placing a shell).
     fn place_segment(
         controller: &NavigatorController<State>,
         pages: Vec<ResolvedPage<State>>,
         verb: Verb,
         shell_options: Option<PushOptions<State>>,
+        carry_outgoing: bool,
     ) {
         match verb {
             Verb::Push => Self::push_chain(controller, pages.into_iter(), shell_options),
@@ -1346,8 +1400,11 @@ impl<State: 'static> Router<State> {
                         controller.replace_with_push_options(page.into_page_builder(), options);
                     }
                 }
+                // A replace becomes a push here: the options belong to a page
+                // that is not the shell page, and only a push keeps all of them
+                // in force (see `push_onto_shell_root`).
                 Some(_) => Self::push_onto_shell_root(controller, pages, shell_options),
-                None => Self::apply_flat(controller, pages, Verb::Place, None),
+                None => Self::apply_flat(controller, pages, Verb::Place, None, carry_outgoing),
             },
         }
     }

@@ -166,7 +166,7 @@ use crate::repaint_boundary::{RetainedBoundary, within};
 
 use super::ambient::{ambient_swipe_claim, host_reachable, with_page_reach, with_swipe_claim};
 use super::edge_swipe::{EDGE_SWIPE_ZONE_DP, EdgeSwipe};
-use super::options::{NavOp, PageKey, PageSpec};
+use super::options::{NavOp, PageKey, PageSpec, ReplaceExtras, ResultSlot};
 use super::path::Location;
 use super::route_state::RouteStack;
 use super::transition::{
@@ -1872,24 +1872,36 @@ impl<State: 'static> NavigatorWidget<State> {
                     can_pop,
                     dismiss_signal,
                     key,
-                    back,
-                    on_result,
-                    carry_result,
-                    on_visibility,
-                    pop_swipe,
-                    barrier,
-                    barrier_dismissible,
+                    extras,
                 } => {
+                    let ReplaceExtras {
+                        back,
+                        result,
+                        on_visibility,
+                        pop_swipe,
+                        barrier,
+                        barrier_dismissible,
+                    } = extras;
                     let spec = self.effective_spec(transition);
                     // The outgoing page's pending callback moves to the
                     // replacement when asked and the replacement has none of its
                     // own; otherwise it dies with the page, never fired here.
-                    let on_result = match on_result {
-                        Some(callback) => Some(callback),
-                        None if carry_result => {
+                    let on_result = match result {
+                        ResultSlot::Set(callback) => {
+                            // A depth-1 page is never popped, so a callback of
+                            // its own cannot fire by a pop.
+                            #[cfg(debug_assertions)]
+                            if self.pages.len() == 1 {
+                                eprintln!(
+                                    "frust-widgets: Router::replace_with gave a depth-1 page an on_result; it cannot fire by a pop"
+                                );
+                            }
+                            Some(callback)
+                        }
+                        ResultSlot::Carry => {
                             self.pages.last_mut().and_then(|top| top.on_result.take())
                         }
-                        None => None,
+                        ResultSlot::Drop => None,
                     };
                     // The replaced top is the outgoing pod; read its link before
                     // `cancel_top` drops it (see `top_pod_focused`).
