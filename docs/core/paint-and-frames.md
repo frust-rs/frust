@@ -15,7 +15,7 @@ pacing.
 | `frust-core::retained` | `RetainedLedger`/`RetainedEntry` (`from_entries`, keyed by `RetainedKey`) — the renderer's resident-key ledger (each retained page's key, extent and scale as rasterized), published by the shell after submit and threaded into every paint through `PaintCtx::with_retained_ledger`; empty until a shell publishes |
 | `frust-scene::scene` / `builder` | `Scene`/`SceneBuilder`/`Command` — the renderer-agnostic vector display list consumed by `frust-render`. `Command::SceneTexture { id, dest, transform }` draws a caller-owned GPU texture scaled to fill `dest`; `id` is opaque scene-layer data (the same precedent `ShaderProgram`'s own id sets) only the render backend resolves — an unregistered id draws nothing. `Command::ShaderQuad`'s fragment-shader output is treated as premultiplied alpha and rendered by the engine into such a texture ahead of the scene pass |
 | `frust-scene::glyph` / `shader` | Carries shaped text and opaque WGSL shader handles from `frust-text` through the `Scene` |
-| `frust-core::repaint` | The process-wide repaint request: `request_repaint()` (any thread) advances a monotonic `repaint_generation()` and runs the shell's `set_repaint_hook` wake once per owed edge; the shell's `take_repaint_owed()` drain re-arms it |
+| `frust-core::repaint` | The process-wide repaint request: `request_repaint()` (any thread) advances a monotonic `repaint_generation()`, and `request_semantics_refresh()` a separate `semantics_refresh_generation()`; either runs the shell's `set_repaint_hook` wake once per owed edge, and the shell's `take_repaint_owed()` drain re-arms it |
 
 ## Data Flow
 
@@ -74,6 +74,10 @@ pacing.
   (semantics republish without a rebuild). It is not per-widget: every live root repaints its whole
   tree once. The facade's `repaint_on(read)` bridges signals to it — an owned `RepaintBinding` over
   a `RepaintScope` requests a repaint on every write to a signal `read` read, until dropped.
+  `request_semantics_refresh()` (any thread) is the narrower request: it moves only
+  `semantics_refresh_generation()`, never the repaint generation, and wakes a frame the same way.
+  `RenderRoot` reads it before and after paint and bumps just the semantics generation, so the
+  accessibility tree republishes with no retained boundary re-recorded.
 
 - A compile-time `Send` assertion on `Scene` guards a future render-thread split.
 
@@ -86,4 +90,4 @@ pacing.
 | `CornerRadii` / `DashPattern` / `TextAlign` / `TextOverflow` | Re-exported through `frust-core` and `frust::authoring`; the per-corner-rounding, dashed-stroke, and text-overflow vocabulary `PaintScene`/`frust-text` consume (see RENDER_ARCHITECTURE.md) |
 | `Scene` / `SceneBuilder` / `Command` | The renderer-agnostic vector display list |
 | `GlyphRun` / `ShaderProgram` | Shaped-text carrier and opaque shader handle riding through `Scene` |
-| `request_repaint` / `repaint_on` / `RepaintBinding` | Paint-only repaint request (flat and under `frust::authoring`) and its rebuild-free signal bridge |
+| `request_repaint` / `request_semantics_refresh` / `repaint_on` / `RepaintBinding` | Paint-only repaint request and its semantics-only sibling (flat and under `frust::authoring`), and the rebuild-free signal bridge |

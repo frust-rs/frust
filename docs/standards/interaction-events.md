@@ -48,7 +48,8 @@ Conventions for `Widget::event` implementations in every interactive `frust-widg
 - **Focus routes by recorded path, like capture; `Key`/`KeyUp`/`Ime`/`EditCommand` events never
   hit-test.** A container forwards them to its focused child; a `Down` that doesn't (re)claim focus
   on the child it hits blurs the chain. **A structural container rebuild clears capture and focus
-  only where identity is actually lost** — stable-prefix/key-matched, not a blanket clear. A
+  only where identity is actually lost** — per slot or key-matched, not a blanket clear (the
+  positional rule is in [child lists](../widgets/child-lists-and-erasure.md)). A
   reconciler that tears down (or type-swaps) a focused pod has no `RenderRoot` handle inside a
   `BuildCtx` pass, so it marks the pod orphaned instead, gated on the *live* focus chain —
   `ctx.has_focus() && pod.is_focused()`, never the recorded `focused` flag alone, which a
