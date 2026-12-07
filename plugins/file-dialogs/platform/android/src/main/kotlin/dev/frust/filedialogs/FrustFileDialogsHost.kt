@@ -51,6 +51,7 @@ import java.util.concurrent.Executors
  * | Rust to Kotlin | `pickTree(requestId: Long): Int` | as above |
  * | Rust to Kotlin | `listTree(requestId: Long, uri: String, recursive: Boolean, maxDepth: Int, maxEntries: Int, extensions: Array<String>, includeHidden: Boolean): Int` | [PENDING] after queuing the walk, or [NOT_INITIALIZED] |
  * | Rust to Kotlin | `resolveEntry(requestId: Long, treeUri: String, segments: Array<String>): Int` | [PENDING] after queuing the lookup, or [NOT_INITIALIZED]; answered through [nativeOnListing] with zero entries (not found) or one |
+ * | Rust to Kotlin | `treeDisplayName(requestId: Long, treeUri: String): Int` | [PENDING] after queuing the query, or [NOT_INITIALIZED]; answered through [nativeOnTree] carrying the tree root's display name (null when the provider has none), or [nativeOnCode] |
  * | Rust to Kotlin | `copyDocument(requestId: Long, uri: String, destPath: String, maxBytes: Long): Int` | [PENDING] after queuing the copy, or [NOT_INITIALIZED]; a negative `maxBytes` means no limit |
  * | Rust to Kotlin | `cancel(requestId: Long)` | nothing; an unknown or already-answered id is ignored |
  * | Rust to Kotlin | `isTreeGranted(uri: String): Boolean` | whether a persisted read grant covers `uri` |
@@ -346,6 +347,20 @@ object FrustFileDialogsHost {
         jobs[requestId] = job
         val path = segments.toList()
         workExecutor.execute { runResolve(ctx, requestId, treeUri, path, job) }
+        return PENDING
+    }
+
+    /**
+     * Query the display name of [treeUri]'s root document on [workExecutor]. Answered through
+     * [nativeOnTree] with the name, or null when the provider returns no row or a null name,
+     * or through [nativeOnCode] ([ACCESS_LOST] for a tree no persisted grant covers).
+     */
+    @JvmStatic
+    fun treeDisplayName(requestId: Long, treeUri: String): Int {
+        val ctx = appContext ?: return NOT_INITIALIZED
+        val job = Job()
+        jobs[requestId] = job
+        workExecutor.execute { runTreeDisplayName(ctx, requestId, treeUri) }
         return PENDING
     }
 
@@ -1033,6 +1048,34 @@ object FrustFileDialogsHost {
         }
         jobs.remove(requestId)
         if (failure == null) notifyListing(requestId, listing) else notifyCode(requestId, failure)
+    }
+
+    /** One [treeDisplayName], on [workExecutor]: answers Rust exactly once, as [runResolve] does. */
+    private fun runTreeDisplayName(ctx: Context, requestId: Long, treeUri: String) {
+        var name: String? = null
+        val failure = try {
+            if (!isTreeGranted(treeUri)) {
+                ACCESS_LOST
+            } else {
+                val tree = Uri.parse(treeUri)
+                val root = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+                val columns = arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val cursor = ctx.contentResolver.query(root, columns, null, null, null)
+                if (cursor == null) {
+                    ACCESS_LOST
+                } else {
+                    name = cursor.use { if (it.moveToFirst()) it.getString(0) else null }
+                    null
+                }
+            }
+        } catch (e: SecurityException) {
+            ACCESS_LOST
+        } catch (e: Exception) {
+            Log.w(TAG, "frust-file-dialogs: reading a folder name failed: ${e.javaClass.name}")
+            ERROR
+        }
+        jobs.remove(requestId)
+        if (failure == null) notifyTree(requestId, name) else notifyCode(requestId, failure)
     }
 
     /**
