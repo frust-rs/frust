@@ -500,6 +500,12 @@ class FrustSurfaceView(
         repeatCount: Int,
     ): Int
 
+    // The soft keyboard's Backspace had nothing to delete (caret at 0, no
+    // selection), so the platform buffer did not change and Rust was told
+    // nothing. Delivers a Backspace press and release to the focused widget.
+    // Returns whether the tree took it.
+    private external fun nativeOnSoftBackspace(handle: Long): Boolean
+
     // Appearance: flip the app's theme brightness between
     // light and dark. `dark` mirrors Configuration.UI_MODE_NIGHT_YES — see
     // [isDarkMode]. Called once right after `nativeInit` returns a handle and
@@ -2771,8 +2777,12 @@ class FrustSurfaceView(
         }
 
         override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+            val nothingToDelete = beforeLength > 0 && afterLength == 0 && caretAtStart()
             val handled = super.deleteSurroundingText(beforeLength, afterLength)
             sync()
+            if (nothingToDelete) {
+                reportSoftBackspace()
+            }
             return handled
         }
 
@@ -2780,8 +2790,12 @@ class FrustSurfaceView(
             beforeLength: Int,
             afterLength: Int,
         ): Boolean {
+            val nothingToDelete = beforeLength > 0 && afterLength == 0 && caretAtStart()
             val handled = super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
             sync()
+            if (nothingToDelete) {
+                reportSoftBackspace()
+            }
             return handled
         }
 
@@ -2801,7 +2815,19 @@ class FrustSurfaceView(
                 (event.keyCode == KeyEvent.KEYCODE_DEL ||
                     event.keyCode == KeyEvent.KEYCODE_FORWARD_DEL)
             ) {
+                val nothingToDelete = event.keyCode == KeyEvent.KEYCODE_DEL && caretAtStart()
                 deleteAtSelection(event.keyCode == KeyEvent.KEYCODE_FORWARD_DEL)
+                if (nothingToDelete) {
+                    reportSoftBackspace()
+                }
+                return true
+            }
+            // The release of a soft delete: its down was consumed above, so the
+            // up must not reach the view as a lone hardware release.
+            if (event.action == KeyEvent.ACTION_UP &&
+                (event.keyCode == KeyEvent.KEYCODE_DEL ||
+                    event.keyCode == KeyEvent.KEYCODE_FORWARD_DEL)
+            ) {
                 return true
             }
             if (commitImeKey(event)) {
@@ -2860,6 +2886,21 @@ class FrustSurfaceView(
             sync()
             traceKey("ime", "ime-key-commit", event, KEY_VERDICT_NOT_OFFERED)
             return true
+        }
+
+        /** Whether the mirror has no selection and its caret is at 0. */
+        private fun caretAtStart(): Boolean =
+            Selection.getSelectionStart(editable) == 0 && Selection.getSelectionEnd(editable) == 0
+
+        /**
+         * Tell Rust a soft Backspace had nothing to delete; it delivers the
+         * press and release itself. Called once per soft backspace, never for
+         * forward delete or a physical keyboard.
+         */
+        private fun reportSoftBackspace() {
+            if (handle != 0L) {
+                nativeOnSoftBackspace(handle)
+            }
         }
 
         /**
