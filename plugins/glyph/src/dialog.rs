@@ -156,7 +156,7 @@ use std::time::Duration;
 
 use frust::Theme;
 use frust::authoring::Role;
-use frust::authoring::text::{FontWeight, LineHeight};
+use frust::authoring::text::{FontWeight, LineHeight, TextOverflow};
 use frust::authoring::{
     AnyView, AppearFocus, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EditingState, EventCtx,
     EventResult, FocusScopeKey, ImeState, InputEvent, Key, KeyboardType, LayoutCtx, NamedKey,
@@ -181,6 +181,8 @@ const SCRIM_ALPHA: f32 = 0.6;
 /// Panel padding on all four edges, in logical px (an original, hand-picked
 /// value — Glyph's roomy `--space-5` gutter).
 const DIALOG_PADDING: f64 = 20.0;
+/// Horizontal spacing between the title and its trailing slot, in logical px.
+const TITLE_TRAILING_GAP: f64 = 12.0;
 /// Vertical spacing between the title and body, in logical px.
 const TITLE_BODY_GAP: f64 = 10.0;
 /// Vertical spacing between the body and the action row, in logical px.
@@ -355,14 +357,20 @@ fn finite_or_zero(v: f64) -> f64 {
 
 /// The title child view (15/700, `onSurface`, family from the theme's
 /// `headlineSmall` role at layout — unthemed, `Text`'s own system family).
-fn title_view<State: 'static>(s: &str) -> AnyView<State> {
-    any::<State, _>(
-        text(s.to_string())
-            .size(TITLE_SIZE)
-            .weight(TITLE_WEIGHT)
-            .line_height(LineHeight::Absolute(TITLE_LINE_HEIGHT))
-            .themed_family(ThemeTextType::HeadlineSmall),
-    )
+///
+/// With a trailing slot present (`ellipsize`) the title is one line cut with
+/// an ellipsis, so it yields width to the slot; without one it wraps as ever.
+fn title_view<State: 'static>(s: &str, ellipsize: bool) -> AnyView<State> {
+    let t = text(s.to_string())
+        .size(TITLE_SIZE)
+        .weight(TITLE_WEIGHT)
+        .line_height(LineHeight::Absolute(TITLE_LINE_HEIGHT))
+        .themed_family(ThemeTextType::HeadlineSmall);
+    if ellipsize {
+        any::<State, _>(t.max_lines(1).overflow(TextOverflow::Ellipsis))
+    } else {
+        any::<State, _>(t)
+    }
 }
 
 /// The body child view (12.5, `onSurfaceVariant`, family from the theme's
@@ -384,6 +392,12 @@ type OnClose = Rc<dyn Fn()>;
 /// A declarative Glyph modal dialog. See the [module docs](self).
 pub struct GlyphDialogView<State: 'static> {
     title: Option<String>,
+    /// A view laid out at the trailing edge of the title row — see
+    /// [`title_trailing`](GlyphDialogView::title_trailing).
+    title_trailing: Option<AnyView<State>>,
+    /// Explicit `Role::Dialog` label — see
+    /// [`semantics_label`](GlyphDialogView::semantics_label).
+    semantics_label: Option<String>,
     body: Option<String>,
     /// Arbitrary body/content-slot widget — see
     /// [`content`](GlyphDialogView::content) and the [module docs](self)'s
@@ -434,6 +448,8 @@ impl<State: 'static> GlyphDialogView<State> {
 pub fn glyph_dialog<State: 'static>() -> GlyphDialogView<State> {
     GlyphDialogView {
         title: None,
+        title_trailing: None,
+        semantics_label: None,
         body: None,
         content: None,
         actions: Vec::new(),
@@ -455,6 +471,24 @@ impl<State: 'static> GlyphDialogView<State> {
     /// `headlineSmall` role — Glyph's display family, Space Mono).
     pub fn title(mut self, title: impl Into<String>) -> Self {
         self.title = Some(title.into());
+        self
+    }
+
+    /// Place a view (a logo, a session name) at the trailing edge of the
+    /// title row, vertically centred with the title. The title takes the
+    /// remaining width and ellipsizes on one line; without a title the slot
+    /// still occupies a title row. Its children receive pointer and key input
+    /// like the body does, and none once the dialog is exiting.
+    pub fn title_trailing(mut self, trailing: impl View<State>) -> Self {
+        self.title_trailing = Some(AnyView::new(trailing));
+        self
+    }
+
+    /// Set the `Role::Dialog` accessibility label explicitly (for a dialog
+    /// with no string title). Wins over the title when both are set; the
+    /// title string stays the label otherwise.
+    pub fn semantics_label(mut self, label: impl Into<String>) -> Self {
+        self.semantics_label = Some(label.into());
         self
     }
 
@@ -620,6 +654,10 @@ enum Phase {
 pub struct GlyphDialogWidget {
     title: Option<ChildPod>,
     title_text: Option<String>,
+    /// The trailing slot of the title row.
+    title_trailing: Option<ChildPod>,
+    /// Explicit dialog label; wins over `title_text`.
+    semantics_label: Option<String>,
     /// The body/content slot — either the built `body` text
     /// ([`body_view`]) or an app-provided [`GlyphDialogView::content`] view,
     /// whichever [`BodySlot`] resolved to (see the [module docs](self)'s
@@ -660,30 +698,69 @@ pub struct GlyphDialogWidget {
     focus_scope: FocusScopeKey,
 }
 
-/// Reconcile one optional text child (title/body) in place.
-fn reconcile_optional<State: 'static>(
-    prev: Option<&String>,
-    next: Option<&String>,
+/// Reconcile the title child in place. `prev_ell`/`next_ell` say whether a
+/// trailing slot was present, which switches the title to one ellipsized line.
+fn reconcile_title<State: 'static>(
+    prev: Option<(&String, bool)>,
+    next: Option<(&String, bool)>,
     pod: &mut Option<ChildPod>,
-    make: impl Fn(&str) -> AnyView<State>,
     ctx: &mut BuildCtx<'_>,
 ) -> ChangeFlags {
     match (prev, next) {
-        (None, Some(s)) => {
-            *pod = Some(frust::authoring::build_child(&make(s.as_str()), ctx));
+        (None, Some((s, e))) => {
+            *pod = Some(frust::authoring::build_child(
+                &title_view::<State>(s.as_str(), e),
+                ctx,
+            ));
             ChangeFlags::LAYOUT | ChangeFlags::PAINT
         }
-        (Some(s), None) => {
+        (Some((s, e)), None) => {
             if let Some(p) = pod.as_mut() {
-                frust::authoring::teardown_child(&make(s.as_str()), p, ctx);
+                frust::authoring::teardown_child(&title_view::<State>(s.as_str(), e), p, ctx);
+            }
+            *pod = None;
+            ChangeFlags::LAYOUT | ChangeFlags::PAINT
+        }
+        (Some((a, ea)), Some((b, eb))) => match pod.as_mut() {
+            Some(p) => {
+                let mut flags = frust::authoring::rebuild_child(
+                    &title_view::<State>(a.as_str(), ea),
+                    &title_view::<State>(b.as_str(), eb),
+                    p,
+                    ctx,
+                );
+                if ea != eb {
+                    flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+                }
+                flags
+            }
+            None => ChangeFlags::NONE,
+        },
+        (None, None) => ChangeFlags::NONE,
+    }
+}
+
+/// Reconcile the optional trailing slot in place.
+fn reconcile_trailing<State: 'static>(
+    prev: Option<&AnyView<State>>,
+    next: Option<&AnyView<State>>,
+    pod: &mut Option<ChildPod>,
+    ctx: &mut BuildCtx<'_>,
+) -> ChangeFlags {
+    match (prev, next) {
+        (None, Some(v)) => {
+            *pod = Some(frust::authoring::build_child(v, ctx));
+            ChangeFlags::LAYOUT | ChangeFlags::PAINT
+        }
+        (Some(v), None) => {
+            if let Some(p) = pod.as_mut() {
+                frust::authoring::teardown_child(v, p, ctx);
             }
             *pod = None;
             ChangeFlags::LAYOUT | ChangeFlags::PAINT
         }
         (Some(a), Some(b)) => match pod.as_mut() {
-            Some(p) => {
-                frust::authoring::rebuild_child(&make(a.as_str()), &make(b.as_str()), p, ctx)
-            }
+            Some(p) => frust::authoring::rebuild_child(a, b, p, ctx),
             None => ChangeFlags::NONE,
         },
         (None, None) => ChangeFlags::NONE,
@@ -777,11 +854,18 @@ impl<State: 'static> View<State> for GlyphDialogView<State> {
 
     fn build(&self, ctx: &mut BuildCtx<'_>) -> GlyphDialogWidget {
         GlyphDialogWidget {
-            title: self
-                .title
-                .as_ref()
-                .map(|s| frust::authoring::build_child(&title_view::<State>(s), ctx)),
+            title: self.title.as_ref().map(|s| {
+                frust::authoring::build_child(
+                    &title_view::<State>(s, self.title_trailing.is_some()),
+                    ctx,
+                )
+            }),
             title_text: self.title.clone(),
+            title_trailing: self
+                .title_trailing
+                .as_ref()
+                .map(|v| frust::authoring::build_child(v, ctx)),
+            semantics_label: self.semantics_label.clone(),
             body: match self.body_slot() {
                 BodySlot::None => None,
                 BodySlot::Text(s) => {
@@ -820,14 +904,24 @@ impl<State: 'static> View<State> for GlyphDialogView<State> {
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
         let mut flags = ChangeFlags::NONE;
-        flags |= reconcile_optional(
-            prev.title.as_ref(),
-            self.title.as_ref(),
+        flags |= reconcile_title::<State>(
+            prev.title
+                .as_ref()
+                .map(|t| (t, prev.title_trailing.is_some())),
+            self.title
+                .as_ref()
+                .map(|t| (t, self.title_trailing.is_some())),
             &mut element.title,
-            title_view::<State>,
             ctx,
         );
         element.title_text = self.title.clone();
+        flags |= reconcile_trailing(
+            prev.title_trailing.as_ref(),
+            self.title_trailing.as_ref(),
+            &mut element.title_trailing,
+            ctx,
+        );
+        element.semantics_label = self.semantics_label.clone();
         flags |= reconcile_body_slot(prev, self, &mut element.body, ctx);
         element.body_text = match self.body_slot() {
             BodySlot::Text(s) => Some(s.to_string()),
@@ -858,7 +952,14 @@ impl<State: 'static> View<State> for GlyphDialogView<State> {
 
     fn teardown(&self, element: &mut GlyphDialogWidget, ctx: &mut BuildCtx<'_>) {
         if let (Some(s), Some(p)) = (&self.title, element.title.as_mut()) {
-            frust::authoring::teardown_child(&title_view::<State>(s), p, ctx);
+            frust::authoring::teardown_child(
+                &title_view::<State>(s, self.title_trailing.is_some()),
+                p,
+                ctx,
+            );
+        }
+        if let (Some(v), Some(p)) = (&self.title_trailing, element.title_trailing.as_mut()) {
+            frust::authoring::teardown_child(v, p, ctx);
         }
         match (self.body_slot(), element.body.as_mut()) {
             (BodySlot::Text(s), Some(p)) => {
@@ -973,11 +1074,31 @@ impl Widget for GlyphDialogWidget {
         let child_bc = BoxConstraints::loose(Size::new(content_max_w, f64::INFINITY));
 
         let mut content_w: f64 = 0.0;
-        let title_size = self.title.as_mut().map(|p| {
-            let s = p.layout_child(ctx, &child_bc);
-            content_w = content_w.max(s.width);
-            s
-        });
+        // The trailing slot lays out first: the title takes what it leaves.
+        let trailing_size = self
+            .title_trailing
+            .as_mut()
+            .map(|p| p.layout_child(ctx, &child_bc));
+        let title_bc = match trailing_size {
+            Some(ts) => BoxConstraints::loose(Size::new(
+                (content_max_w - ts.width - TITLE_TRAILING_GAP).max(0.0),
+                f64::INFINITY,
+            )),
+            None => child_bc,
+        };
+        let title_size = self.title.as_mut().map(|p| p.layout_child(ctx, &title_bc));
+        let has_title_row = title_size.is_some() || trailing_size.is_some();
+        let title_row_h = title_size
+            .map_or(0.0, |s| s.height)
+            .max(trailing_size.map_or(0.0, |s| s.height));
+        let mut row_w = title_size.map_or(0.0, |s| s.width);
+        if let Some(ts) = trailing_size {
+            if title_size.is_some() {
+                row_w += TITLE_TRAILING_GAP;
+            }
+            row_w += ts.width;
+        }
+        content_w = content_w.max(row_w);
         let body_size = self.body.as_mut().map(|p| {
             let s = p.layout_child(ctx, &child_bc);
             content_w = content_w.max(s.width);
@@ -1009,19 +1130,19 @@ impl Widget for GlyphDialogWidget {
         let mut title_y = 0.0;
         let mut body_y = 0.0;
         let mut actions_y = 0.0;
-        if let Some(s) = title_size {
+        if has_title_row {
             title_y = y;
-            y += s.height;
+            y += title_row_h;
         }
         if let Some(s) = body_size {
-            if title_size.is_some() {
+            if has_title_row {
                 y += TITLE_BODY_GAP;
             }
             body_y = y;
             y += s.height;
         }
         if !self.actions.is_empty() {
-            if title_size.is_some() || body_size.is_some() {
+            if has_title_row || body_size.is_some() {
                 y += BODY_ACTIONS_GAP;
             }
             actions_y = y;
@@ -1042,8 +1163,16 @@ impl Widget for GlyphDialogWidget {
         let panel_y = (free_top + (free_h - panel_h) / 2.0).max(0.0);
         self.panel = Rect::new(panel_x, panel_y, panel_x + panel_w, panel_y + panel_h);
 
-        if let Some(p) = self.title.as_mut() {
-            p.set_origin(Point::new(panel_x + DIALOG_PADDING, panel_y + title_y));
+        if let (Some(p), Some(s)) = (self.title.as_mut(), title_size) {
+            let dy = (title_row_h - s.height) / 2.0;
+            p.set_origin(Point::new(panel_x + DIALOG_PADDING, panel_y + title_y + dy));
+        }
+        if let (Some(p), Some(s)) = (self.title_trailing.as_mut(), trailing_size) {
+            let dy = (title_row_h - s.height) / 2.0;
+            p.set_origin(Point::new(
+                panel_x + panel_w - DIALOG_PADDING - s.width,
+                panel_y + title_y + dy,
+            ));
         }
         if let Some(p) = self.body.as_mut() {
             p.set_origin(Point::new(panel_x + DIALOG_PADDING, panel_y + body_y));
@@ -1118,6 +1247,9 @@ impl Widget for GlyphDialogWidget {
         if let Some(p) = self.title.as_mut() {
             p.paint_child(ctx, scene);
         }
+        if let Some(p) = self.title_trailing.as_mut() {
+            p.paint_child(ctx, scene);
+        }
         if let Some(p) = self.body.as_mut() {
             p.paint_child(ctx, scene);
         }
@@ -1170,6 +1302,9 @@ impl Widget for GlyphDialogWidget {
                 }
                 if p.phase == PointerPhase::Cancel {
                     frust::authoring::route_event(&mut self.actions, ctx, event);
+                    if let Some(pod) = self.title_trailing.as_mut() {
+                        frust::authoring::route_event_single(pod, ctx, event);
+                    }
                     if let Some(pod) = self.body.as_mut() {
                         frust::authoring::route_event_single(pod, ctx, event);
                     }
@@ -1179,6 +1314,12 @@ impl Widget for GlyphDialogWidget {
         }
         // An action already capturing (or freshly hit) consumes the event first.
         if frust::authoring::route_event(&mut self.actions, ctx, event) == EventResult::Handled {
+            return EventResult::Handled;
+        }
+        // The title row's trailing slot routes like the body does.
+        if let Some(pod) = self.title_trailing.as_mut()
+            && frust::authoring::route_event_single(pod, ctx, event) == EventResult::Handled
+        {
             return EventResult::Handled;
         }
         // The body/content slot is next — this is what lets a focused
@@ -1285,7 +1426,10 @@ impl Widget for GlyphDialogWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
-        let label = self.title_text.clone();
+        let label = self
+            .semantics_label
+            .clone()
+            .or_else(|| self.title_text.clone());
         ctx.push_container(
             Role::Dialog,
             |node| {
@@ -1298,6 +1442,9 @@ impl Widget for GlyphDialogWidget {
                 if let Some(p) = &self.title {
                     p.semantics_child(ctx);
                 }
+                if let Some(p) = &self.title_trailing {
+                    p.semantics_child(ctx);
+                }
                 if let Some(p) = &self.body {
                     p.semantics_child(ctx);
                 }
@@ -1308,7 +1455,7 @@ impl Widget for GlyphDialogWidget {
         );
     }
 
-    frust::authoring::visit_children!(title, body, actions);
+    frust::authoring::visit_children!(title, title_trailing, body, actions);
 }
 
 #[cfg(test)]
@@ -3353,6 +3500,262 @@ mod tests {
         assert_eq!(closes.get(), 1, "one exit");
         assert_eq!(rig.state.results, vec![None], "one page removal");
         assert_eq!(controller.depth(), 1);
+    }
+
+    // -- Title trailing slot and explicit semantics label -----------------
+
+    fn lay(w: &mut GlyphDialogWidget) -> Size {
+        let mut tcx = TextContext::new();
+        let mut lctx = LayoutCtx::with_text_context(&mut tcx as &mut dyn Any);
+        w.layout(&mut lctx, &BoxConstraints::tight(Size::new(400.0, 600.0)))
+    }
+
+    fn dialog_label(view: GlyphDialogView<()>) -> Option<String> {
+        let mut root: RenderRoot<(), GlyphDialogView<()>> = RenderRoot::new();
+        let mut state = ();
+        let mut view = Some(view);
+        root.rebuild(
+            &mut move |_s: &mut ()| view.take().expect("built once"),
+            &mut state,
+        );
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(400.0, 600.0), &mut tcx as &mut dyn Any);
+        let update = root.semantics();
+        let (_, node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Dialog)
+            .expect("a Role::Dialog node");
+        node.label().map(str::to_string)
+    }
+
+    #[test]
+    fn title_and_trailing_share_one_row_trailing_at_the_edge() {
+        let view: GlyphDialogView<()> = glyph_dialog().title("Session").title_trailing(tap_action(
+            40.0,
+            40.0,
+            |_s: &mut ()| {},
+        ));
+        let mut w = build(&view);
+        lay(&mut w);
+        let title = w.title.as_ref().expect("title");
+        let trailing = w.title_trailing.as_ref().expect("trailing");
+        let (t, r) = (title.size(), trailing.size());
+        assert_eq!(r, Size::new(40.0, 40.0));
+        assert_eq!(
+            trailing.origin().x + r.width,
+            w.panel.x1 - DIALOG_PADDING,
+            "trailing sits on the trailing content edge"
+        );
+        assert!(title.origin().x + t.width + TITLE_TRAILING_GAP <= trailing.origin().x + 1e-6);
+        // Both centred on the row, which is the taller of the two.
+        let row_top = w.panel.y0 + DIALOG_PADDING;
+        assert_eq!(trailing.origin().y, row_top);
+        let title_mid = title.origin().y + t.height / 2.0;
+        let trailing_mid = trailing.origin().y + r.height / 2.0;
+        assert!(
+            (title_mid - trailing_mid).abs() < 1e-6,
+            "vertically centred"
+        );
+        assert_eq!(
+            w.panel.height(),
+            2.0 * DIALOG_PADDING + 40.0,
+            "one row only"
+        );
+    }
+
+    #[test]
+    fn long_title_ellipsizes_on_one_line_before_the_trailing_slot() {
+        let long = "An extremely long dialog title that cannot possibly fit beside the slot";
+        let with: GlyphDialogView<()> =
+            glyph_dialog()
+                .title(long)
+                .title_trailing(tap_action(40.0, 20.0, |_s: &mut ()| {}));
+        let mut w = build(&with);
+        lay(&mut w);
+        let title = w.title.as_ref().expect("title");
+        let trailing = w.title_trailing.as_ref().expect("trailing");
+        assert!(
+            title.origin().x + title.size().width + TITLE_TRAILING_GAP
+                <= trailing.origin().x + 1e-6,
+            "the title ends before the slot"
+        );
+        assert_eq!(
+            title.size().height,
+            f64::from(TITLE_LINE_HEIGHT),
+            "one line"
+        );
+
+        // Without the slot the same title keeps wrapping.
+        let without: GlyphDialogView<()> = glyph_dialog().title(long);
+        let mut w2 = build(&without);
+        lay(&mut w2);
+        assert!(
+            w2.title.as_ref().expect("title").size().height > f64::from(TITLE_LINE_HEIGHT),
+            "no slot: today's wrapping"
+        );
+    }
+
+    #[test]
+    fn trailing_without_a_title_still_takes_a_title_row_at_the_edge() {
+        let view: GlyphDialogView<()> = glyph_dialog()
+            .title_trailing(tap_action(40.0, 30.0, |_s: &mut ()| {}))
+            .body("Body");
+        let mut w = build(&view);
+        lay(&mut w);
+        assert!(w.title.is_none());
+        let trailing = w.title_trailing.as_ref().expect("trailing");
+        assert_eq!(
+            trailing.origin().x + trailing.size().width,
+            w.panel.x1 - DIALOG_PADDING
+        );
+        assert_eq!(trailing.origin().y, w.panel.y0 + DIALOG_PADDING);
+        let body = w.body.as_ref().expect("body");
+        assert_eq!(
+            body.origin().y,
+            w.panel.y0 + DIALOG_PADDING + 30.0 + TITLE_BODY_GAP,
+            "the body sits below the slot's row"
+        );
+    }
+
+    #[test]
+    fn a_button_in_the_trailing_slot_receives_its_tap() {
+        #[derive(Default)]
+        struct S {
+            taps: u32,
+        }
+        let view: GlyphDialogView<S> =
+            glyph_dialog()
+                .title("T")
+                .title_trailing(tap_action(40.0, 30.0, |s: &mut S| s.taps += 1));
+        let mut root: RenderRoot<S, GlyphDialogView<S>> = RenderRoot::new();
+        let mut state = S::default();
+        let mut view = Some(view);
+        root.rebuild(
+            &mut move |_s: &mut S| view.take().expect("once"),
+            &mut state,
+        );
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(400.0, 600.0), &mut tcx as &mut dyn Any);
+        // Panel is MIN_WIDTH wide, 2*padding + 30 tall, centred in 400x600;
+        // the slot's centre is on the trailing edge, inside the padding.
+        let panel_w = MIN_WIDTH;
+        let x = (400.0 - panel_w) / 2.0 + panel_w - DIALOG_PADDING - 20.0;
+        let y = (600.0 - (2.0 * DIALOG_PADDING + 30.0)) / 2.0 + DIALOG_PADDING + 15.0;
+        root.event(&mut state, &ev(PointerPhase::Down, x, y));
+        root.event(&mut state, &ev(PointerPhase::Up, x, y));
+        assert_eq!(state.taps, 1);
+    }
+
+    #[test]
+    fn a_trailing_tap_during_the_exit_reaches_no_handler() {
+        #[derive(Default)]
+        struct S {
+            taps: u32,
+        }
+        let mut root: RenderRoot<S, GlyphDialogView<S>> = RenderRoot::new();
+        let mut state = S::default();
+        let mut logic = |_s: &mut S| {
+            glyph_dialog()
+                .title("T")
+                .title_trailing(tap_action(40.0, 30.0, |s: &mut S| s.taps += 1))
+        };
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(400.0, 600.0), &mut tcx as &mut dyn Any);
+        let x = (400.0 - MIN_WIDTH) / 2.0 + MIN_WIDTH - DIALOG_PADDING - 20.0;
+        let y = (600.0 - (2.0 * DIALOG_PADDING + 30.0)) / 2.0 + DIALOG_PADDING + 15.0;
+        root.paint(&mut Recorder::default(), ft_ms(0.0));
+        root.paint(&mut Recorder::default(), ft_ms(400.0));
+        root.event(&mut state, &ev(PointerPhase::Down, x, y));
+        root.event(&mut state, &ev(PointerPhase::Up, x, y));
+        assert_eq!(state.taps, 1, "at rest the slot takes the tap");
+
+        // A scrim tap starts the exit; taps during it reach nothing.
+        root.event(&mut state, &ev(PointerPhase::Down, 5.0, 5.0));
+        root.event(&mut state, &ev(PointerPhase::Up, 5.0, 5.0));
+        root.paint(&mut Recorder::default(), ft_ms(450.0));
+        root.event(&mut state, &ev(PointerPhase::Down, x, y));
+        root.event(&mut state, &ev(PointerPhase::Up, x, y));
+        assert_eq!(state.taps, 1, "no tap during the exit");
+    }
+
+    #[test]
+    fn dialog_label_is_the_title_and_semantics_label_overrides() {
+        let titled: GlyphDialogView<()> = glyph_dialog().title("Confirm");
+        assert_eq!(dialog_label(titled).as_deref(), Some("Confirm"));
+        let trailing: GlyphDialogView<()> = glyph_dialog()
+            .title("Confirm")
+            .title_trailing(tap_action(10.0, 10.0, |_s: &mut ()| {}));
+        assert_eq!(dialog_label(trailing).as_deref(), Some("Confirm"));
+        let overridden: GlyphDialogView<()> = glyph_dialog()
+            .title("Confirm")
+            .semantics_label("Session dialog");
+        assert_eq!(dialog_label(overridden).as_deref(), Some("Session dialog"));
+        let untitled: GlyphDialogView<()> = glyph_dialog()
+            .title_trailing(tap_action(10.0, 10.0, |_s: &mut ()| {}))
+            .semantics_label("Session dialog");
+        assert_eq!(dialog_label(untitled).as_deref(), Some("Session dialog"));
+    }
+
+    #[test]
+    fn a_dialog_without_the_new_setters_keeps_its_size() {
+        let view: GlyphDialogView<()> = glyph_dialog().title("Hi").body("Body").action(tap_action(
+            80.0,
+            36.0,
+            |_s: &mut ()| {},
+        ));
+        let mut w = build(&view);
+        lay(&mut w);
+        assert!(w.title_trailing.is_none());
+        let title_h = w.title.as_ref().expect("title").size().height;
+        let body_h = w.body.as_ref().expect("body").size().height;
+        assert_eq!(
+            w.panel.height(),
+            DIALOG_PADDING
+                + title_h
+                + TITLE_BODY_GAP
+                + body_h
+                + BODY_ACTIONS_GAP
+                + 36.0
+                + DIALOG_PADDING,
+            "title, body, actions stack exactly as before"
+        );
+        assert_eq!(w.panel.width(), MIN_WIDTH);
+        assert_eq!(
+            w.title.as_ref().expect("title").origin().y,
+            w.panel.y0 + DIALOG_PADDING,
+            "no centring offset without a slot"
+        );
+    }
+
+    #[test]
+    fn rebuild_swaps_the_trailing_slots_view() {
+        let a: GlyphDialogView<()> =
+            glyph_dialog()
+                .title("T")
+                .title_trailing(tap_action(40.0, 20.0, |_s: &mut ()| {}));
+        let b: GlyphDialogView<()> = glyph_dialog()
+            .title("T")
+            .title_trailing(focus_field::<()>(60.0, 20.0));
+        let mut w = build(&a);
+        lay(&mut w);
+        assert_eq!(w.title_trailing.as_ref().expect("slot").size().width, 40.0);
+        let mut counter = 0u64;
+        let flags = View::<()>::rebuild(&b, &a, &mut w, &mut BuildCtx::new(&mut counter));
+        assert!(
+            flags != ChangeFlags::NONE,
+            "a swapped view dirties the dialog"
+        );
+        lay(&mut w);
+        assert_eq!(w.title_trailing.as_ref().expect("slot").size().width, 60.0);
+
+        // Removing and re-adding the slot builds and tears the pod.
+        let none: GlyphDialogView<()> = glyph_dialog().title("T");
+        View::<()>::rebuild(&none, &b, &mut w, &mut BuildCtx::new(&mut counter));
+        assert!(w.title_trailing.is_none());
+        View::<()>::rebuild(&a, &none, &mut w, &mut BuildCtx::new(&mut counter));
+        assert!(w.title_trailing.is_some());
     }
 
     // -- Typeface: title and body follow their type-scale roles -----------
