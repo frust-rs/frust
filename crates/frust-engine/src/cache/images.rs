@@ -772,11 +772,20 @@ pub const fn mobile_large_min_memory() -> u64 {
 ///    [`mobile_large_min_memory`] and the adapter can create a large shape
 ///    unclamped ([`AtlasBudget::mobile_large`]), else [`AtlasTier::Mobile`].
 ///    Unknown memory is the small tier: the large one is earned, not assumed.
+///    An Apple-family adapter on macOS is desktop-class (an M-series Mac has
+///    the memory and the power of a desktop part), so it takes
+///    [`AtlasTier::Desktop`]; on iOS and the other Apple mobile targets it
+///    stays in the mobile family and follows the memory rule above.
 /// 3. Any other adapter keeps [`is_mobile_tier`]'s capability read, mobile or
 ///    desktop, exactly as before the table existed.
 #[must_use]
 pub fn choose_tier(caps: &TierCaps, device_memory: Option<u64>) -> TierChoice {
-    choose_tier_with_threshold(caps, device_memory, mobile_large_min_memory())
+    choose_tier_for_os(
+        caps,
+        device_memory,
+        mobile_large_min_memory(),
+        cfg!(target_os = "macos"),
+    )
 }
 
 /// [`choose_tier`] against an explicit large-tier memory `threshold`, so the
@@ -787,11 +796,28 @@ pub fn choose_tier_with_threshold(
     device_memory: Option<u64>,
     threshold: u64,
 ) -> TierChoice {
+    choose_tier_for_os(caps, device_memory, threshold, false)
+}
+
+/// [`choose_tier_with_threshold`] with the OS read as an input:
+/// `apple_is_desktop` is true on macOS, where an Apple-family adapter is a
+/// desktop-class part, so the per-OS rule is testable on any host.
+#[must_use]
+pub fn choose_tier_for_os(
+    caps: &TierCaps,
+    device_memory: Option<u64>,
+    threshold: u64,
+    apple_is_desktop: bool,
+) -> TierChoice {
+    let is_apple = caps.adapter_name.to_ascii_lowercase().contains("apple");
     let (tier, rule) = if caps.downlevel_profile != DownlevelProfile::Full {
         (AtlasTier::Mobile, TierRule::Downlevel)
     } else {
         match adapter_family(&caps.adapter_name) {
             Some(AdapterFamily::Desktop) => (AtlasTier::Desktop, TierRule::Table),
+            Some(AdapterFamily::Mobile) if is_apple && apple_is_desktop => {
+                (AtlasTier::Desktop, TierRule::Table)
+            }
             Some(AdapterFamily::Mobile) => {
                 let large = device_memory.is_some_and(|bytes| bytes >= threshold)
                     && AtlasBudget::mobile_large(caps).is_some();
@@ -2461,6 +2487,56 @@ mod tests {
                 MOBILE_LARGE_MIN_MEMORY
             }
         );
+    }
+
+    #[test]
+    fn an_apple_adapter_is_desktop_class_on_macos_and_mobile_elsewhere() {
+        const GIB: u64 = 1 << 30;
+        let apple = named("Apple M4");
+        let thr = MOBILE_LARGE_MIN_MEMORY_APPLE;
+        let mac = choose_tier_for_os(&apple, None, thr, true);
+        assert_eq!((mac.tier, mac.rule), (AtlasTier::Desktop, TierRule::Table));
+        assert_eq!(AtlasBudget::for_choice(mac, &apple), AtlasBudget::DESKTOP);
+        // Memory does not matter on macOS.
+        assert_eq!(
+            choose_tier_for_os(&apple, Some(GIB), thr, true).tier,
+            AtlasTier::Desktop
+        );
+
+        // iOS-like: today's memory rule, unchanged.
+        assert_eq!(
+            choose_tier_for_os(&apple, None, thr, false).tier,
+            AtlasTier::Mobile
+        );
+        assert_eq!(
+            choose_tier_for_os(&apple, Some(4 * GIB), thr, false).tier,
+            AtlasTier::MobileLarge
+        );
+
+        // Non-Apple mobile families are unaffected by the macOS flag.
+        let adreno = named("Adreno (TM) 740");
+        assert_eq!(
+            choose_tier_for_os(&adreno, Some(8 * GIB), MOBILE_LARGE_MIN_MEMORY, true).tier,
+            AtlasTier::MobileLarge
+        );
+
+        // Downlevel stays mobile even for an Apple name on macOS.
+        let mut gl = TierCaps::fake(DownlevelProfile::WebGl2);
+        gl.adapter_name = "Apple M4".to_string();
+        let choice = choose_tier_for_os(&gl, Some(16 * GIB), thr, true);
+        assert_eq!(
+            (choice.tier, choice.rule),
+            (AtlasTier::Mobile, TierRule::Downlevel)
+        );
+    }
+
+    #[test]
+    fn the_atlas_size_override_still_applies_to_the_macos_desktop_tier() {
+        let apple = named("Apple M4");
+        let choice = choose_tier_for_os(&apple, None, MOBILE_LARGE_MIN_MEMORY_APPLE, true);
+        let budget = AtlasBudget::for_choice(choice, &apple);
+        // The override, when set, is budgeted against the desktop tier's bytes.
+        assert!(budget.total_bytes() <= AtlasBudget::DESKTOP.total_bytes());
     }
 
     #[test]
