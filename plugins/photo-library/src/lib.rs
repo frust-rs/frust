@@ -50,6 +50,13 @@
 //!     Err(_) => {}
 //! }
 //! ```
+//!
+//! # Test support
+//!
+//! The `test-support` feature (off by default) compiles `Asset::for_test`, `Album::for_test` and
+//! `AssetCursorPage::for_test`, each with `with_*` setters, so an app can build the listing types
+//! in its own tests. Their defaults are arbitrary: they are for tests only, not a stable way to
+//! mint real assets.
 
 // The ImageIO property reader serves `asset_metadata` (`library`) as well as the decoder.
 #[cfg(all(
