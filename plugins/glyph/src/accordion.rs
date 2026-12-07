@@ -265,12 +265,14 @@ fn reconcile_slot<State: 'static>(
     }
 }
 
-/// A minimal retained single-line, ellipsized text run — see
+/// A minimal retained text run, optionally one ellipsized line — see
 /// [`super::badge`]'s `GlyphLabel`.
 struct GlyphLabel {
     content: String,
     layout: Option<TextLayout>,
     guard: LayoutGuard,
+    /// Whether the cached layout was the one-line ellipsized form.
+    single_line: bool,
 }
 
 impl GlyphLabel {
@@ -279,6 +281,7 @@ impl GlyphLabel {
             content: content.into(),
             layout: None,
             guard: LayoutGuard::default(),
+            single_line: false,
         }
     }
 
@@ -290,22 +293,36 @@ impl GlyphLabel {
         }
     }
 
-    fn layout(&mut self, ctx: &mut LayoutCtx, style: &TextStyle, max_width: Option<f32>) -> Size {
+    /// Lay the run out. `single_line` caps it at one ellipsized line; otherwise
+    /// it wraps in `max_width` exactly as an unbounded run does.
+    fn layout(
+        &mut self,
+        ctx: &mut LayoutCtx,
+        style: &TextStyle,
+        max_width: Option<f32>,
+        single_line: bool,
+    ) -> Size {
         if let Some(cached) = &self.layout
+            && self.single_line == single_line
             && self.guard.matches(style, max_width)
         {
             return cached.size();
         }
         let stamp = LayoutGuard::stamp(style);
         let text_ctx = ctx.text_context::<TextContext>();
-        let laid = text_ctx.layout_bounded(
-            &self.content,
-            style,
-            max_width,
-            Some(1),
-            TextOverflow::Ellipsis,
-        );
+        let laid = if single_line {
+            text_ctx.layout_bounded(
+                &self.content,
+                style,
+                max_width,
+                Some(1),
+                TextOverflow::Ellipsis,
+            )
+        } else {
+            text_ctx.layout(&self.content, style, max_width)
+        };
         let size = laid.size();
+        self.single_line = single_line;
         self.layout = Some(laid);
         self.guard.record(style, max_width, stamp);
         size
@@ -535,15 +552,19 @@ impl Widget for AccordionWidget {
         }
         if let Some(count) = self.count.as_mut() {
             let max_w = ((right - cursor) / 2.0).max(20.0) as f32;
-            self.count_size = count.layout(ctx, &count_style, Some(max_w));
+            self.count_size = count.layout(ctx, &count_style, Some(max_w), true);
             right -= f64::from(self.count_size.width as f32) + SLOT_GAP;
         } else {
             self.count_size = Size::ZERO;
         }
 
-        // The title is one ellipsized line in the width that remains.
+        // With any header slot or count, the title is one ellipsized line in the
+        // width that remains; with none it lays out as it always did.
+        let slotted = self.leading.is_some() || self.trailing.is_some() || self.count.is_some();
         let title_max = (right - cursor).max(20.0) as f32;
-        self.title_size = self.title.layout(ctx, &title_style, Some(title_max));
+        self.title_size = self
+            .title
+            .layout(ctx, &title_style, Some(title_max), slotted);
         self.title_x = cursor;
         self.count_x = cursor + self.title_size.width + SLOT_GAP;
 
@@ -1580,6 +1601,92 @@ mod tests {
             lead < header && header < trail,
             "order: {lead} {header} {trail}"
         );
+    }
+
+    // ---- Rework: slotless geometry, theming, keyboard ----------------------
+
+    const LONG: &str = "An extremely long accordion title that cannot possibly fit in one line";
+
+    #[test]
+    fn a_slotless_long_title_keeps_its_unbounded_wrapping_layout() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let view: AccordionView<()> = accordion(LONG, body());
+        let mut w = build(&view);
+        layout(&mut w, None);
+        // Pre-card behaviour: the title wraps in the width left by the
+        // chevron, so it is taller than one line and the header follows it.
+        let one_line: AccordionView<()> = accordion("Details", body());
+        let mut o = build(&one_line);
+        layout(&mut o, None);
+        assert!(w.title_size.height > o.title_size.height);
+        assert_eq!(w.header_height, w.title_size.height + HEADER_PAD_Y * 2.0);
+        assert!(!w.title.single_line);
+    }
+
+    #[test]
+    fn a_slotted_long_title_ellipsizes_on_one_line() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let view: AccordionView<()> = accordion(LONG, body()).count("3");
+        let mut w = build(&view);
+        layout(&mut w, None);
+        let one_line: AccordionView<()> = accordion("Details", body());
+        let mut o = build(&one_line);
+        layout(&mut o, None);
+        assert!(w.title.single_line);
+        assert_eq!(w.title_size.height, o.title_size.height);
+    }
+
+    #[test]
+    fn a_slotless_header_has_the_literal_size() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let view: AccordionView<()> = accordion("Details", body());
+        let mut w = build(&view);
+        let size = layout(&mut w, None);
+        // Closed, 320 wide: the width is the constraint max (320). The height
+        // is one title line plus HEADER_PAD_Y (14) above and below, so
+        // line + 14 + 14 = line + 28; the line itself is pinned to a band.
+        assert_eq!(size.width, 320.0);
+        assert_eq!(HEADER_PAD_Y, 14.0);
+        assert_eq!(size.height, w.title_size.height + 28.0);
+        assert!(w.title_size.height > 13.0 && w.title_size.height < 25.0);
+        assert_eq!(w.title_x, 16.0);
+    }
+
+    #[test]
+    fn the_count_label_paints_in_the_muted_colour_of_a_non_baseline_theme() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let theme = crate::baseline();
+        let muted = theme.scheme().on_surface_variant;
+        let title = theme.scheme().on_surface;
+        assert_ne!(muted, title);
+        let view: AccordionView<()> = accordion("", body()).count("12");
+        let mut w = build(&view);
+        let size = layout(&mut w, Some(&theme));
+        let mut ctx = PaintCtx::new(Point::ZERO, size).with_theme(&theme);
+        let mut rec = RunRecorder::default();
+        w.paint(&mut ctx, &mut rec);
+        assert!(!rec.brushes.is_empty(), "the count paints a glyph run");
+        assert!(
+            rec.brushes.iter().all(|b| *b == Brush::Solid(muted)),
+            "count run uses the theme's muted colour"
+        );
+    }
+
+    #[derive(Default)]
+    struct RunRecorder {
+        brushes: Vec<Brush>,
+    }
+    impl PaintScene for RunRecorder {
+        fn fill_rect(&mut self, _o: Point, _s: Size, _c: Color) {}
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+        fn fill_rounded_rect(&mut self, _o: Point, _s: Size, _r: f64, _c: Color) {}
+        fn push_clip(&mut self, _o: Point, _s: Size) {}
+        fn pop_clip(&mut self) {}
+        fn stroke_line(&mut self, _a: Point, _b: Point, _w: f64, _c: Color) {}
+        fn stroke_path(&mut self, _o: Point, _p: &kurbo::BezPath, _w: f64, _b: &Brush) {}
+        fn draw_glyph_run(&mut self, run: frust::authoring::scene::GlyphRun) {
+            self.brushes.push(run.brush);
+        }
     }
 
     // ---- Typeface: the title's family follows its type-scale role ---------
