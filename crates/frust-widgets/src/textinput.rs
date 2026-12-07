@@ -565,8 +565,16 @@ struct Chrome {
 impl Chrome {
     /// A per-field `placeholder_override` replaces the resolved placeholder
     /// colour *before* the disabled dimming, so an overridden colour dims by
-    /// the same rule as the themed one.
-    fn resolve(theme: Option<&Theme>, enabled: bool, placeholder_override: Option<Color>) -> Self {
+    /// the same rule as the themed one. The same holds for `border_override`
+    /// (the unfocused border) and, deliberately without dimming, for
+    /// `background_override` (the background is never dimmed — see below).
+    fn resolve(
+        theme: Option<&Theme>,
+        enabled: bool,
+        placeholder_override: Option<Color>,
+        background_override: Option<Color>,
+        border_override: Option<Color>,
+    ) -> Self {
         let mut chrome = match theme {
             Some(theme) => {
                 let s = theme.scheme();
@@ -590,6 +598,12 @@ impl Chrome {
         };
         if let Some(color) = placeholder_override {
             chrome.placeholder = color;
+        }
+        if let Some(color) = background_override {
+            chrome.bg = color;
+        }
+        if let Some(color) = border_override {
+            chrome.border = color;
         }
         if !enabled {
             // `bg` is deliberately left opaque: it is this field's own
@@ -710,6 +724,13 @@ pub struct TextInputView<State: 'static> {
     placeholder_while_focused: bool,
     /// Per-field placeholder colour overriding the resolved one.
     placeholder_color: Option<Color>,
+    /// Per-field background fill replacing the resolved one — see
+    /// [`TextInputView::background`].
+    background: Option<Color>,
+    /// Per-field unfocused border colour — see [`TextInputView::border_color`].
+    border_color: Option<Color>,
+    /// Whether the field paints no chrome — see [`TextInputView::chromeless`].
+    chromeless: bool,
     /// The accessible name, published on the field's semantics node and never
     /// drawn — see [`TextInputView::label`]. Empty = unset.
     label: String,
@@ -796,6 +817,9 @@ pub fn text_input<State: 'static, F: Fn(&mut State, String) + 'static>(
         placeholder: String::new(),
         placeholder_while_focused: true,
         placeholder_color: None,
+        background: None,
+        border_color: None,
+        chromeless: false,
         label: String::new(),
         text_style: TextStyle::default(),
         text_style_explicit: false,
@@ -859,6 +883,58 @@ impl<State: 'static> TextInputView<State> {
     /// the unthemed constant, supplies it).
     pub fn placeholder_color(mut self, color: Color) -> Self {
         self.placeholder_color = Some(color);
+        self
+    }
+
+    /// Replace the field's background fill with `color`, instead of the theme
+    /// surface (or the unthemed constant). The fill is never dimmed by
+    /// [`enabled(false)`](Self::enabled); the content and border still dim.
+    /// Ignored while [`chromeless`](Self::chromeless) is set.
+    ///
+    /// ```ignore
+    /// fn build(&self, _ctx: &mut BuildCtx<'_>) -> impl View {
+    ///     text_input(self.name.clone(), |s: &mut App, v: String| s.name = v)
+    ///         .background(Color::from_rgb8(0xF5, 0xF5, 0xF7))
+    /// }
+    /// ```
+    pub fn background(mut self, color: Color) -> Self {
+        self.background = Some(color);
+        self
+    }
+
+    /// Replace the field's *unfocused* border colour with `color`. The focused
+    /// border stays the accent colour, and a disabled field dims the override
+    /// just as it dims the themed border. Ignored while
+    /// [`chromeless`](Self::chromeless) is set.
+    ///
+    /// ```ignore
+    /// fn build(&self, _ctx: &mut BuildCtx<'_>) -> impl View {
+    ///     text_input(self.name.clone(), |s: &mut App, v: String| s.name = v)
+    ///         .border_color(Color::from_rgb8(0x94, 0xA3, 0xB8))
+    /// }
+    /// ```
+    pub fn border_color(mut self, color: Color) -> Self {
+        self.border_color = Some(color);
+        self
+    }
+
+    /// Paint no chrome: neither the border nor the background fill. Text,
+    /// selection, caret and placeholder paint as before, and the box model
+    /// (padding and border width) is unchanged, so toggling this never moves
+    /// the text.
+    ///
+    /// This also removes the accent focus ring, so the app must show its own
+    /// focus cue. [`background`](Self::background) and
+    /// [`border_color`](Self::border_color) have no effect while chromeless.
+    ///
+    /// ```ignore
+    /// fn build(&self, _ctx: &mut BuildCtx<'_>) -> impl View {
+    ///     text_input(self.name.clone(), |s: &mut App, v: String| s.name = v)
+    ///         .chromeless()
+    /// }
+    /// ```
+    pub fn chromeless(mut self) -> Self {
+        self.chromeless = true;
         self
     }
 
@@ -1374,6 +1450,11 @@ pub struct TextInputWidget {
     placeholder: String,
     placeholder_while_focused: bool,
     placeholder_color: Option<Color>,
+    /// Chrome overrides — see [`TextInputView::background`],
+    /// [`TextInputView::border_color`] and [`TextInputView::chromeless`].
+    background: Option<Color>,
+    border_color: Option<Color>,
+    chromeless: bool,
     /// The accessible name published on the semantics node (empty = unset).
     /// Feeds only the semantics pass; see [`TextInputView::label`].
     label: String,
@@ -2821,6 +2902,9 @@ impl<State: 'static> View<State> for TextInputView<State> {
             placeholder: self.placeholder.clone(),
             placeholder_while_focused: self.placeholder_while_focused,
             placeholder_color: self.placeholder_color,
+            background: self.background,
+            border_color: self.border_color,
+            chromeless: self.chromeless,
             label: self.label.clone(),
             max_visible_lines: self.max_visible_lines,
             applied_wrap_width: None,
@@ -2926,6 +3010,20 @@ impl<State: 'static> View<State> for TextInputView<State> {
         }
         if prev.placeholder_color != self.placeholder_color {
             element.placeholder_color = self.placeholder_color;
+            flags |= ChangeFlags::PAINT;
+        }
+        // Chrome overrides only feed the paint pass (no box-model input), so a
+        // change repaints without relayout.
+        if prev.background != self.background {
+            element.background = self.background;
+            flags |= ChangeFlags::PAINT;
+        }
+        if prev.border_color != self.border_color {
+            element.border_color = self.border_color;
+            flags |= ChangeFlags::PAINT;
+        }
+        if prev.chromeless != self.chromeless {
+            element.chromeless = self.chromeless;
             flags |= ChangeFlags::PAINT;
         }
         // The label feeds only the semantics pass, so a change repaints (the
@@ -3212,7 +3310,13 @@ impl Widget for TextInputWidget {
         let size = ctx.size();
         let theme = Theme::from_paint_ctx(ctx);
         let reduce_motion = theme.map(|t| t.motion.reduce_motion).unwrap_or(false);
-        let chrome = Chrome::resolve(theme, self.enabled, self.placeholder_color);
+        let chrome = Chrome::resolve(
+            theme,
+            self.enabled,
+            self.placeholder_color,
+            self.background,
+            self.border_color,
+        );
 
         // Record the blink epoch from the raw input clock once per pending
         // reset (a focus/edit flagged it during the clockless event pass).
@@ -3336,16 +3440,18 @@ impl Widget for TextInputWidget {
             self.border_width
         };
         let radius = resolve_corner_radii(CornerRadii::uniform(self.corner_radius), size).top_left;
-        scene.fill_rounded_rect(origin, size, radius, border_color);
-        scene.fill_rounded_rect(
-            Point::new(origin.x + border_w, origin.y + border_w),
-            Size::new(
-                (size.width - 2.0 * border_w).max(0.0),
-                (size.height - 2.0 * border_w).max(0.0),
-            ),
-            (radius - border_w).max(0.0),
-            chrome.bg,
-        );
+        if !self.chromeless {
+            scene.fill_rounded_rect(origin, size, radius, border_color);
+            scene.fill_rounded_rect(
+                Point::new(origin.x + border_w, origin.y + border_w),
+                Size::new(
+                    (size.width - 2.0 * border_w).max(0.0),
+                    (size.height - 2.0 * border_w).max(0.0),
+                ),
+                (radius - border_w).max(0.0),
+                chrome.bg,
+            );
+        }
 
         let text_origin = Point::new(
             origin.x + self.content_origin_x(),
@@ -7991,8 +8097,8 @@ mod tests {
             ("translucent-role", Some(translucent)),
         ];
         for (name, theme) in languages {
-            let enabled = Chrome::resolve(theme.as_ref(), true, None);
-            let disabled = Chrome::resolve(theme.as_ref(), false, None);
+            let enabled = Chrome::resolve(theme.as_ref(), true, None, None, None);
+            let disabled = Chrome::resolve(theme.as_ref(), false, None, None, None);
             assert_eq!(
                 disabled.placeholder,
                 enabled.placeholder.multiply_alpha(DISABLED_CONTENT_ALPHA),
@@ -8390,7 +8496,7 @@ mod tests {
             if let Some(theme) = theme.clone() {
                 root.set_theme(Box::new(theme));
             }
-            let live_border = Chrome::resolve(theme.as_ref(), true, None).border;
+            let live_border = Chrome::resolve(theme.as_ref(), true, None, None, None).border;
             let rec = paint_chrome(&mut root);
             assert_eq!(
                 rec.rrects[0], live_border,
@@ -12243,6 +12349,72 @@ mod tests {
             paint_placeholder(&mut root).glyph_colors,
             vec![custom.multiply_alpha(DISABLED_CONTENT_ALPHA)]
         );
+    }
+
+    #[test]
+    fn background_override_is_the_painted_fill() {
+        let custom = Color::from_rgb8(0xF5, 0xF5, 0xF7);
+        let mut state = AppState::default();
+        let mut logic = |s: &mut AppState| build(s).background(custom);
+        let mut root = RenderRoot::new();
+        root.rebuild(&mut logic, &mut state);
+        root.layout(Size::new(300.0, 200.0));
+        // Unfocused: border (outline) then the background fill.
+        assert_eq!(paint_chrome(&mut root).rrects[1], custom);
+        root.set_theme(Box::new(Theme::neutral()));
+        root.layout(Size::new(300.0, 200.0));
+        assert_eq!(
+            paint_chrome(&mut root).rrects[1],
+            custom,
+            "wins over the theme"
+        );
+    }
+
+    #[test]
+    fn border_override_applies_unfocused_and_yields_to_the_accent_when_focused() {
+        let custom = Color::from_rgb8(0x94, 0xA3, 0xB8);
+        let mut state = AppState::default();
+        let mut logic = |s: &mut AppState| build(s).border_color(custom);
+        let mut root = RenderRoot::new();
+        root.rebuild(&mut logic, &mut state);
+        root.layout(Size::new(300.0, 200.0));
+        assert_eq!(paint_chrome(&mut root).rrects[0], custom, "unfocused");
+        focus_field(&mut root, &mut state);
+        assert_eq!(paint_chrome(&mut root).rrects[0], ACCENT, "focused");
+    }
+
+    #[test]
+    fn chromeless_paints_no_fill_but_still_paints_text_and_caret() {
+        let mut state = AppState::default();
+        let mut logic = |s: &mut AppState| build(s).chromeless();
+        let mut root = RenderRoot::new();
+        root.rebuild(&mut logic, &mut state);
+        root.layout(Size::new(300.0, 200.0));
+        focus_field(&mut root, &mut state);
+        assert!(
+            paint_chrome(&mut root).rrects.is_empty(),
+            "no border or background rounded rect"
+        );
+        let rec = paint_placeholder(&mut root);
+        assert_eq!(
+            rec.glyph_colors,
+            vec![PLACEHOLDER],
+            "placeholder still painted"
+        );
+        assert_eq!(rec.rects.last().expect("caret painted").2, CARET);
+    }
+
+    #[test]
+    fn toggling_chromeless_on_rebuild_repaints_without_relayout() {
+        let mut state = AppState::default();
+        let mut plain = |s: &mut AppState| build(s);
+        let mut chromeless = |s: &mut AppState| build(s).chromeless();
+        let mut root = RenderRoot::new();
+        root.rebuild(&mut plain, &mut state);
+        root.layout(Size::new(300.0, 200.0));
+        let flags = root.rebuild(&mut chromeless, &mut state);
+        assert!(flags.contains(ChangeFlags::PAINT), "repaints");
+        assert!(!flags.contains(ChangeFlags::LAYOUT), "no relayout");
     }
 
     #[test]
