@@ -58,7 +58,8 @@ leaf carrying its text as a plain value.
 ## Field Chrome
 
 Three builder setters on `text_input` restyle the box without a theme. `.background(color)` replaces
-the fill (never dimmed by `enabled(false)`, though content and border still dim);
+the fill (never dimmed by `enabled(false)`, though content and border still dim; a translucent or
+transparent colour is honoured, the border then painting as a ring around it);
 `.border_color(color)` replaces the *unfocused* border only, the focused border staying the accent
 and a disabled field dimming the override; `.chromeless()` paints no fill or border while text,
 selection, caret and placeholder paint as before, and the box model (padding, border width) is

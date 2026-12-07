@@ -26,7 +26,9 @@ Read when: changing back arbitration, `BackPolicy`, `overlay_host()`, edge-swipe
     bumps the page's `dismiss_signal` cell once, which is how the page observes the refused press;
     `swipe_armable` refuses to arm and an already armed swipe is refused at its steal; and the
     navigator claims back even at depth 1, so the press never reaches the platform.
-    `ReplaceOptions::can_pop`/`dismiss_signal` give a replacing page the same gate.
+    `ReplaceOptions::can_pop`/`dismiss_signal` give a replacing page the same gate. The gate covers
+    its own navigator: an enclosing navigator's edge swipe can still pop the page hosting it, as
+    for an inner `Veto` or `DismissAnimated` page.
   - **overlay_host() constructor:** a `NavigatorView` with pop_swipe disabled and a no-op
     transition. Back interest is ranked by **the wiring entry point**, never by when or how often a
     controller wires: an overlay host outranks a plain navigator, and navigator peers

@@ -31,8 +31,9 @@ A timer armed from a call chain whose ambient owner is incidental (a controller-
 timer) uses `Timer::unowned(duration, callback)` instead: no owner cleanup reaches it, so it ends
 only on drop, `cancel` or a `TimerCancel`, and its callback runs with no owner (no context reads,
 no owned reactive state). `Timer::cancel_handle()` yields a `Send + Sync`, cloneable `TimerCancel`
-that cancels from any thread; the callback is dropped on the UI thread when the timer task is next
-polled, so `Timer::is_active` there may read `true` until then.
+that cancels from any thread: `Timer::is_active` reads `false` as soon as the cancel is visible,
+and the callback (with what it captured) is dropped on the UI thread when the timer task is next
+polled.
 
 An app that needs its own runtime, for example for a long-lived gRPC channel, may create one on its
 own thread. The framework does not pause or resume it. Register an `AppLifecycleListener`
