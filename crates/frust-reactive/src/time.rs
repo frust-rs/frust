@@ -596,7 +596,8 @@ impl Timer {
     /// owner is incidental (a screen's event handler, a wake handler) and must not cancel
     /// the timer when that component is removed. A component-local timer wants
     /// [`new`](Self::new), which dies with the component. The callback has no owner, so it
-    /// cannot read context or create owned reactive state.
+    /// cannot read context or create owned reactive state. Whatever the callback captures
+    /// stays alive until the timer fires, is cancelled or is dropped.
     ///
     /// # Panics
     ///
@@ -608,7 +609,7 @@ impl Timer {
     fn arm(duration: Duration, callback: Box<dyn FnOnce()>, unowned: bool) -> Self {
         assert!(
             is_ui_thread(),
-            "frust-reactive: Timer::new was called off the UI thread (the one \
+            "frust-reactive: a Timer was armed off the UI thread (the one \
              `ReactiveRuntime::init` ran on). This is a wiring bug: a Timer's callback is \
              `!Send`, so hand the work back to the UI thread before arming one."
         );
@@ -697,10 +698,10 @@ impl Timer {
 
 /// Cancels a [`Timer`] from any thread, from [`Timer::cancel_handle`]. Clone it freely.
 ///
-/// After [`cancel`](Self::cancel) the callback will not run, but the callback itself is
-/// dropped on the UI thread when the timer task is next polled, so [`Timer::is_active`]
-/// on the UI thread may still read `true` until then. Cancelling a timer that has already
-/// fired is a no-op.
+/// After [`cancel`](Self::cancel) the callback will not run and [`Timer::is_active`] reads
+/// `false` as soon as the cancel is visible. Only the release of the callback (and what it
+/// captured) waits, on the UI thread, for the timer task's next poll. Cancelling a timer
+/// that has already fired is a no-op.
 #[derive(Clone, Debug)]
 pub struct TimerCancel {
     abort: AbortHandle,
@@ -940,6 +941,22 @@ mod tests {
         rt.pump_local();
         assert_eq!(dropped.get(), 0, "a dropped handle cancels");
         assert_eq!(detached.get(), 1, "a detached handle keeps running");
+    }
+
+    #[test]
+    fn a_cross_thread_cancel_reads_inactive_with_no_clock_advance() {
+        let (_guard, rt) = setup();
+        let _clock = install_virtual_clock();
+        let (_count, bump) = counter();
+        let timer = Timer::new(LONG, bump);
+        rt.pump_local();
+        assert!(timer.is_active());
+
+        timer.cancel_handle().cancel();
+        assert!(
+            !timer.is_active(),
+            "inactive as soon as the cancel is visible"
+        );
     }
 
     #[test]
