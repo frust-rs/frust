@@ -253,6 +253,25 @@ larger live-claim seam, not a change to the controller.
 
 **Evidence**: `examples/playground/src/pages/sheet.rs` module docs; `examples/playground/tests/resting_sheet.rs`.
 
+### `scroll-detent-semantics-bounds-at-rest` — accessibility bounds of content inside a moving detent or scroll surface refresh when the motion comes to rest, not during it
+
+**Observed**: a `DetentController` panel or a scroll surface moves its content in paint and events,
+outside a rebuild, so the published accessibility tree keeps the positions of the last frame it was
+pushed on. Both raise `request_semantics_refresh` when a drag, settle, fling or controller motion
+ends, so the bounds catch up at rest. While the motion runs, a screen reader or an automation query
+reads the pre-motion bounds.
+
+**Applies to**: assistive technology and drive queries that read node bounds of content inside a
+moving sheet or scroll surface mid-motion; a widget whose geometry moves in paint without raising
+the refresh has the same lag.
+
+**Why accepted**: republishing the tree every frame of a motion costs far more than the one refresh
+at rest, and an accessibility client acts on a node once the surface has settled.
+
+**Evidence**: `crates/frust-widgets/src/motion/detent.rs` (`request_semantics_refresh` at drag end,
+settle end and placement); `crates/frust-widgets/src/scroll_core.rs` (`ScrollSurface` doc and the
+pump's rest edge); `crates/frust-core/src/repaint.rs`.
+
 ### `detent-feel-constants-untuned` — the detent resistance and projection constants are community-approximate and not tuned on a device
 
 **Observed**: a rubber-banded drag resists at the scroll code's `OVERSCROLL_RESISTANCE` (0.5, flat,

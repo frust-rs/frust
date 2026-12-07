@@ -46,6 +46,13 @@ Read when: changing `perform_accessibility_action`, `SemanticsAction`, `WidgetTr
   cannot swap. Core carries no serde or devtools-specific knowledge; the DEVTOOLS unit owns turning
   the snapshot into wire types (see DEVTOOLS_ARCHITECTURE.md).
 
+- **Republishing semantics.** The semantics generation moves on a rebuild, on `request_repaint()`
+  (with a whole-tree repaint) and on `request_semantics_refresh()` (semantics only, no repaint; see
+  [paint-and-frames.md](paint-and-frames.md)). A widget whose published geometry moves in paint or
+  events, outside a rebuild, raises the refresh when that motion comes to rest, not per frame:
+  `DetentController` does when a drag, settle or placement ends, and the scroll surfaces when a
+  drag, fling or controller motion stops.
+
 ## Key Types
 
 | Type | Purpose |

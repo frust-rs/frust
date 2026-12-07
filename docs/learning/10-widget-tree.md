@@ -121,9 +121,13 @@ after lab 2 and before lab 3.
    `TypeId`. On a swap it drops `active`/`focused` and calls `mark_orphan_if_live` (≈432). That sets
    the `focus_orphaned` `Cell<bool>` of the per-thread `CoreLocals` behind `frust_core::mark_focus_orphaned`, but **only if** the link
    was focused *and* the chain above it was live. `teardown_child` first sends a synthetic `Cancel`
-   to a captured pod. The positional reconciler computes the **stable prefix** `k`: the first
-   type-swap index, or the common length if there is none. Pods before `k` keep their paths, and
-   `cancel_active_children` (≈533) clears the rest. That is Flutter's focus-retention invariant.
+   to a captured pod. The positional reconciler classifies each in-place swap (`SlotSwap`) and
+   `cancel_active_children` (≈533) clears by rule. An `Either`/`EitherOfN` arm swap in a list that
+   kept its length clears only that slot, so a press held on a later sibling survives. An `AnyView`
+   slot whose concrete type changed clears every surviving child from that slot on (it may be a
+   removal that moved the later children up). A swap of either kind plus a length change clears from
+   the first swap on; a pure length change clears nothing; use `keyed` for identity. That is
+   Flutter's focus-retention invariant.
    Keyed lists (`ChildKey`, `crates/frust-widgets/src/lib.rs` ≈129) are all-or-nothing per list:
    a mixed list falls back to positional in `rebuild_children` ≈581. They *move* whole pods, flags
    included. A container exposes its pods with one `visit_children!(fields…)` line over `VisitPods`
@@ -155,7 +159,7 @@ then `inspect_walks_pre_order_with_absolute_bounds` (relative origins accumulate
 root is in the arena; pod ids start at `ChildPod::INSPECT_ID_BASE` = 2^48), and finally
 `a_widget_that_ignores_the_seam_reads_as_a_leaf` (`len() == 1` even though it owns a pod).
 
-### 10.2 — Type swaps, the stable prefix, and the orphan mark
+### 10.2 — Type swaps, the clearing rule, and the orphan mark
 
 ```bash
 cargo test -p frust-widgets --lib -- rebuild_child_clears_active_on_type_swap \
@@ -164,11 +168,11 @@ cargo test -p frust-widgets --lib -- rebuild_child_clears_active_on_type_swap \
   focus_on_child_survives_append_after
 ```
 
-6 pass. The first four pin the swap and orphan arms; the stable-prefix rule itself is in the last
-two. In `a_cleared_tail_marks_only_on_a_live_chain`, index 0 swaps, so `k = 0`, and
+6 pass. The first four pin the swap and orphan arms; the clearing rule itself is in the last
+two. In `a_cleared_tail_marks_only_on_a_live_chain`, index 0 swaps, so the clearing starts at 0, and
 `assert!(!pods[1].is_focused(), "the cleared tail drops the flag")` shows the tail being cleared.
-`flex.rs`'s `focus_on_child_survives_append_after` is the other half: a pod before `k` keeps its
-link. In `the_focus_chain_composes_through_nested_containers`, the two `drop_inner_leaf` calls use
+`flex.rs`'s `focus_on_child_survives_append_after` is the other half: a pod before the first swap
+keeps its link. In `the_focus_chain_composes_through_nested_containers`, the two `drop_inner_leaf` calls use
 the same leaf flag with a different outer link and get opposite marks.
 
 ### 10.3 — Routing lives in the container
@@ -236,7 +240,7 @@ Helper functions return `impl View<State>` (or `impl View<State> + use<>` when t
 - Nothing skips a subtree. A frame costs the whole diff, which is why `Component::build` must stay cheap
   (lab 3, experiment 3.3).
 - A `ChildPod` is a *slot*. Identity, geometry, and interaction paths hang off the slot, not the
-  widget. Keys decide which slot a child lands in; type swaps decide whether the slot's paths
+  widget. Keys decide which slot a child lands in; swaps decide whether the slot's paths
   survive.
 - `ChangeFlags` are only as good as their least careful producer, and the one shell that trusts
   them for layout is the one you test least on a desktop.

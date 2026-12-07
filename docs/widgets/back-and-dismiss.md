@@ -18,6 +18,15 @@ Read when: changing back arbitration, `BackPolicy`, `overlay_host()`, edge-swipe
     `reduce_motion` an armed swipe collapses to `ReducedCrossfade` on its first
     paint. **R-B3-inner:** a left-edge `Down` does not capture, so a nested navigator underneath can
     arm too; the outer only defers at the `Move` steal, after reading back the inner's claim.
+  - **`PushOptions::can_pop(cell)`** is the counterpart of Flutter's `PopScope(canPop:)`: a live
+    `Rc<Cell<bool>>` gate on a `BackPolicy::Pop` page (ignored for `DismissAnimated`/`Veto`). The
+    navigator reads it at every decision, so flipping it from an event handler takes effect on the
+    next press or swipe with no rebuild (the controller's `back_interest` reads the top page's cell
+    live too). While it reads `false`, a back press or dismissible-barrier tap does not pop and
+    bumps the page's `dismiss_signal` cell once, which is how the page observes the refused press;
+    `swipe_armable` refuses to arm and an already armed swipe is refused at its steal; and the
+    navigator claims back even at depth 1, so the press never reaches the platform.
+    `ReplaceOptions::can_pop`/`dismiss_signal` give a replacing page the same gate.
   - **overlay_host() constructor:** a `NavigatorView` with pop_swipe disabled and a no-op
     transition. Back interest is ranked by **the wiring entry point**, never by when or how often a
     controller wires: an overlay host outranks a plain navigator, and navigator peers
