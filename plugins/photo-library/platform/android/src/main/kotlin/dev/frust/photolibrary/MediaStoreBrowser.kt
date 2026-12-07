@@ -517,11 +517,14 @@ internal object MediaStoreBrowser {
      * picker's result URI; its last path segment is only a candidate `_ID`
      * (the segment is not known to equal the row id), so the candidate is
      * confirmed by a query for that `_ID` restricted to the media type [mime]
-     * names, and accepted only when the row's display name and size agree
-     * with every one of [name] and [size] that is known (at least one must
-     * be). Null for no library permission (no permission is requested), an
-     * unknown type, a cloud-only or document-provider item, a mismatch and
-     * any failure.
+     * names. When [size] is known the row's size must equal it and the display
+     * name is not compared: the system picker reports a masked display name
+     * (the row id plus an extension, not the library's name), so the name
+     * cannot confirm a row, whereas the byte size together with the `_ID` and
+     * the media type does. Only when [size] is unknown is the row's display
+     * name required to equal [name]. Null for no library permission (no
+     * permission is requested), an unknown type, a cloud-only or
+     * document-provider item, a mismatch and any failure.
      */
     internal fun libraryIdOfPicked(ctx: Context, pickedUri: Uri, name: String?, mime: String?, size: Long?): String? {
         try {
@@ -547,8 +550,11 @@ internal object MediaStoreBrowser {
             cursor.use { c ->
                 if (!c.moveToFirst()) return null
                 if (c.getLong(0) != candidate) return null
-                if (!name.isNullOrEmpty() && (c.isNull(1) || c.getString(1) != name)) return null
-                if (knownSize != null && (c.isNull(2) || c.getLong(2) != knownSize)) return null
+                if (knownSize != null) {
+                    if (c.isNull(2) || c.getLong(2) != knownSize) return null
+                } else if (c.isNull(1) || c.getString(1) != name) {
+                    return null
+                }
             }
             return assetId(video, candidate)
         } catch (e: Exception) {
