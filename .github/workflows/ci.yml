@@ -53,7 +53,7 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 15
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - run: cargo fmt --check
@@ -63,7 +63,7 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 60
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - name: Install Linux build packages
@@ -103,7 +103,7 @@ jobs:
     # default limit is six hours.
     timeout-minutes: 120
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - name: Install Linux build packages
@@ -195,7 +195,7 @@ jobs:
             # The hot-patch canary's fixture; the canary itself runs in its own job.
             gate: cargo test --locked && cargo clippy --all-targets --locked -- -D warnings && cargo fmt --check
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - name: Add the wasm32 target
@@ -229,7 +229,7 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 30
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - name: Add the wasm32 target
@@ -284,7 +284,7 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 120
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - name: Install Linux build packages
@@ -532,7 +532,7 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 60
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - name: Add the Android target
@@ -585,7 +585,7 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 45
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           fetch-depth: 0
       - name: Does this change touch the Kotlin paths
@@ -640,7 +640,7 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 15
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           fetch-depth: 0
       - name: Commit-hygiene guard self-test
@@ -674,7 +674,7 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 15
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
       - name: Install the pinned toolchain
         # cargo-deny reads the workspace through cargo, which rustup resolves to
         # the pinned toolchain in rust-toolchain.toml.
