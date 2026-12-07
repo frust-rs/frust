@@ -151,3 +151,32 @@ fn a_bound_signal_repaints_without_a_rebuild_or_dirty_signals() {
     );
     assert_eq!(chart.builds.get(), builds);
 }
+
+#[test]
+fn request_semantics_refresh_wakes_the_hook_once_per_owed_edge() {
+    let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+    let wakes = Arc::new(AtomicU32::new(0));
+    let counter = Arc::clone(&wakes);
+    frust_core::take_repaint_owed();
+    let previous = frust_core::set_repaint_hook(Some(Arc::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    })));
+    let repaint = frust_core::repaint_generation();
+    let before = frust_core::semantics_refresh_generation();
+
+    frust::request_semantics_refresh();
+    frust::request_semantics_refresh();
+    assert_eq!(wakes.load(Ordering::SeqCst), 1, "one wake per owed edge");
+    assert_eq!(frust_core::semantics_refresh_generation(), before + 2);
+    assert_eq!(
+        frust_core::repaint_generation(),
+        repaint,
+        "the repaint generation never moves"
+    );
+    assert!(frust_core::take_repaint_owed());
+    frust::request_semantics_refresh();
+    assert_eq!(wakes.load(Ordering::SeqCst), 2, "a drain re-arms the edge");
+
+    frust_core::take_repaint_owed();
+    frust_core::set_repaint_hook(previous);
+}

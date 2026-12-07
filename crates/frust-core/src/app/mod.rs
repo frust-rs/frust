@@ -194,6 +194,8 @@ pub struct RenderRoot<State: 'static, V: View<State>> {
     painted_links: (Option<u64>, u64),
     /// The [`repaint_generation`](crate::repaint::repaint_generation) the last paint honoured.
     painted_repaint: u64,
+    /// The semantics refresh generation the last paint honoured.
+    painted_semantics_refresh: u64,
     retained_layers: bool,
     /// The renderer's resident-key ledger as of the previous frame.
     retained_ledger: crate::retained::RetainedLedger,
@@ -271,6 +273,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             hover_link: None,
             painted_links: (None, 1),
             painted_repaint: crate::repaint::repaint_generation(),
+            painted_semantics_refresh: crate::repaint::semantics_refresh_generation(),
             retained_layers: true,
             retained_ledger: crate::retained::RetainedLedger::empty(),
             layout_skip: true,
@@ -280,10 +283,11 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         }
     }
 
-    /// Whether a [`request_repaint`](crate::repaint::request_repaint) landed since this root's
-    /// last paint (a fresh root owes none). Read-only, for a shell gathering frame inputs.
+    /// Whether a repaint or semantics refresh request landed since this root's last paint (a
+    /// fresh root owes none). Read-only, for a shell gathering frame inputs.
     pub fn repaint_pending(&self) -> bool {
         crate::repaint::repaint_generation() != self.painted_repaint
+            || crate::repaint::semantics_refresh_generation() != self.painted_semantics_refresh
     }
 
     /// The last paint's declarations, then its menu chords, that `filter` keeps: a palette's list.

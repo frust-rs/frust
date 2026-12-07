@@ -1572,7 +1572,7 @@ mod tests {
     #[test]
     fn append_after_preserves_captured_drag_before_change() {
         // An armed child BEFORE the change point survives
-        // an append-after: the appended tail is past the stable prefix, so the
+        // an append-after: the appended tail is fresh pods and no slot swapped, so the
         // captured row keeps its `active` path and fires on Up as normal. This is
         // Flutter's invariant — a sibling structural change must not break an
         // unchanged child's in-flight gesture.
@@ -1594,7 +1594,7 @@ mod tests {
         appended.rebuild(&prev, &mut w, &mut ctx(&mut counter));
         assert!(
             w.children[1].is_active(),
-            "append-after preserves the captured row's active path (stable prefix)"
+            "append-after preserves the captured row's active path"
         );
 
         // The captured drag completes and fires on the still-armed row.
@@ -1604,12 +1604,13 @@ mod tests {
     }
 
     #[test]
-    fn type_swap_before_armed_index_cancels_with_synthetic_cancel() {
-        // An armed child at an index PAST the change point
-        // (a type swap at an earlier index drops the stable prefix to that swap, so
-        // the armed row sits in the cancelled tail) still receives a synthetic
-        // `Cancel` — it unwinds its state machine rather than being silently
-        // dropped or firing on a later hit-tested `Up`.
+    fn type_swap_before_armed_index_clears_the_armed_row() {
+        // A concrete-type change at an EARLIER index may be a removal that pulled
+        // the later rows up one slot (positional matching cannot tell), so every
+        // surviving pod from that slot on loses its capture: the armed row is
+        // cancelled and does not fire on Up. (An `Either` arm swap, which keeps
+        // the slot's element type, clears only its own slot: see
+        // `a_positional_either_arm_swap_clears_only_the_swapped_slot`.)
         let mut counter = 0u64;
         let prev: FlexView<Vec<u32>> = column().child(captor(0)).child(captor(1)).child(captor(2));
         let mut w = prev.build(&mut ctx(&mut counter));
@@ -1619,10 +1620,7 @@ mod tests {
         dispatch(&mut w, &mut log, &ev(PointerPhase::Down, 10.0, row_y(2)));
         assert!(w.children[2].is_active(), "row 2 captured the pointer");
 
-        // Swap row 0 (before the armed index) to a different concrete type → the
-        // stable prefix ends at index 0, so the armed row 2 is in the cancelled
-        // tail. A CaptorWidget that received `Cancel` disarms (its Cancel arm sets
-        // `armed = false`); one that never received it would still fire on Up.
+        // Swap row 0 (before the armed index) to a different concrete type.
         let seen = Rc::new(Cell::new(0u32));
         let swapped: FlexView<Vec<u32>> = column()
             .child(Recorder { seen })
@@ -1631,15 +1629,12 @@ mod tests {
         swapped.rebuild(&prev, &mut w, &mut ctx(&mut counter));
         assert!(
             w.children.iter().all(|p| !p.is_active()),
-            "swap before the armed index cancelled the tail's active path"
+            "a type change before the armed index clears the pods after it"
         );
 
         layout_column(&mut w);
         dispatch(&mut w, &mut log, &ev(PointerPhase::Up, 10.0, row_y(2)));
-        assert!(
-            log.is_empty(),
-            "no fire on Up — the armed row was synthetically cancelled"
-        );
+        assert!(log.is_empty(), "the cancelled row does not fire on Up");
     }
 
     #[test]
@@ -1741,7 +1736,7 @@ mod tests {
     #[test]
     fn focus_on_child_survives_append_after() {
         // Focus on child 0 survives appending a row after it (a count change beyond
-        // the focused index): the focused pod stays in the stable prefix, so its
+        // the focused index): the focused pod's slot did not swap, so its
         // `focused` flag — and thus the next paint's `PaintCtx::has_focus` and the
         // published IME surface — stays live, and a Key event still reaches it.
         let mut counter = 0u64;
@@ -1773,7 +1768,7 @@ mod tests {
     #[test]
     fn focus_on_child_survives_remove_after() {
         // Symmetric to the append case: removing a row AFTER the focused index
-        // (a shrink beyond it) leaves the focused pod in the stable prefix.
+        // (a shrink beyond it) leaves the focused pod, whose slot did not swap, alone.
         let mut counter = 0u64;
         let prev: FlexView<Vec<u32>> = column()
             .child(FocusRow { id: 0 })

@@ -374,6 +374,39 @@ fn a_detent_button_animates_the_sheet() {
     assert_eq!(sheet.handle_value().as_deref(), Some("Mid"));
 }
 
+/// The handle's bounds in the last publication a shell would have made: after
+/// each paint, a new tree only when the semantics generation moved.
+#[test]
+fn the_handle_is_published_where_the_sheet_comes_to_rest() {
+    let mut sheet = mount(false);
+    let mut seen = 0;
+    let mut published = sheet.handle().1;
+    let start = published;
+    sheet.act(Role::Button, "Mid", Action::Click);
+    let mut rested = false;
+    for _ in 0..240 {
+        let outcome = sheet.frame();
+        if let Some(update) = sheet.root.semantics_if_changed(seen) {
+            seen = sheet.root.semantics_generation();
+            let (_, node) = update
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == Role::Slider && n.label() == Some(HANDLE_LABEL))
+                .expect("the handle publishes a node");
+            let b = node.bounds().expect("the handle node has bounds");
+            published = Rect::new(b.x0, b.y0, b.x1, b.y1);
+        }
+        if !outcome.needs_frame {
+            rested = true;
+            break;
+        }
+    }
+    assert!(rested, "the sheet never came to rest");
+    let live = sheet.handle().1;
+    assert!(live.y0 < start.y0, "the sheet rose to Mid");
+    assert_eq!(published, live, "the published handle is where it rests");
+}
+
 #[test]
 fn the_handle_steps_between_detents_by_accessibility_action() {
     let mut sheet = mount(false);

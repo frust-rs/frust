@@ -167,6 +167,9 @@ pub struct ScrollSurfaceCore {
     /// physics — which is exactly what lets a pinned surface still report how
     /// hard the finger is pulling.
     pub(crate) drag_position: f64,
+    /// The surface's pixels when the current scroll drag began, so a release
+    /// can tell whether the drag moved the offset at all.
+    pub(crate) drag_began_at: f64,
     /// Whether we have taken the gesture over as a scroll drag (past the slop).
     pub(crate) scrolling: bool,
     /// Whether a release-settle is easing an overscrolled surface back to its
@@ -273,6 +276,7 @@ impl Default for ScrollSurfaceCore {
             effect: default_overscroll_effect(),
             edge_pull: 0.0,
             drag_position: 0.0,
+            drag_began_at: 0.0,
             scrolling: false,
             settling: false,
             ballistic: None,
@@ -589,6 +593,11 @@ impl ScrollSurfaceCore {
 /// The **pixels** the core reasons in are the owner's raw scroll position,
 /// past-edge displacement included — `0.0` is the leading edge,
 /// [`ScrollSurface::max_scroll_extent`] the trailing one.
+///
+/// A surface whose offset changes outside a rebuild (drag, fling, wheel,
+/// controller) must request a semantics refresh
+/// ([`frust_core::request_semantics_refresh`]) when that motion comes to rest, so
+/// the published accessibility tree catches up with the live positions.
 pub(crate) trait ScrollSurface {
     // --- Required: the owner's state and geometry. ---
 
@@ -983,6 +992,10 @@ pub(crate) trait ScrollSurface {
         }
         if self.core().is_moving() {
             ctx.request_frame();
+        } else if dt > 0.0 {
+            // The frame the motion came to rest on: the published tree still holds the
+            // positions of the last frame it was pushed on.
+            frust_core::request_semantics_refresh();
         }
     }
 
@@ -1412,6 +1425,7 @@ pub(crate) trait ScrollSurface {
             // mid-bounce displacement, so a regrab continues from what is on
             // screen.
             core.drag_position = seed;
+            core.drag_began_at = seed;
             self.take_over_from_content(ctx, p.position);
             ctx.request_redraw();
         }
@@ -1421,6 +1435,7 @@ pub(crate) trait ScrollSurface {
     /// The `Up` arm of [`ScrollSurface::handle_pointer`].
     fn pointer_up(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
         if self.core().scrolling {
+            let moved = self.pixels() != self.core().drag_began_at;
             let core = self.core_mut();
             // Pull-to-refresh: released past the leading trigger fires the app
             // hook (an Up, so mutating state is allowed). Measured on
@@ -1458,6 +1473,11 @@ pub(crate) trait ScrollSurface {
                     // Offset moves opposite the finger.
                     core.fling = Some(core.fling_start_velocity(-finger_v));
                 }
+            }
+            // A release that starts no motion and follows a drag that moved the offset is
+            // itself the rest edge; one that does start motion is ended by the pump.
+            if moved && !self.core().is_moving() {
+                frust_core::request_semantics_refresh();
             }
             self.notify_scroll(ctx);
         } else {
