@@ -3,8 +3,10 @@
 //!
 //! Like `menu_dispatch_conformance.rs`, the tests own a `RenderRoot` with the table a shell
 //! builds from its spec installed by `set_menu_commands`. The drain is what
-//! `frust_shell_desktop`'s `apply_menu_item_updates` does: take the queue, apply each change with
-//! `RenderRoot::apply_menu_item_update`.
+//! `frust_shell_desktop`'s `apply_menu_item_updates` does, which is
+//! `RenderRoot::apply_queued_menu_item_updates`: take the queue, apply each change to the table.
+//! The facade tests cannot reach the desktop shell's event path, so the ordering test drives that
+//! same root call where the shell does: before the event.
 #![cfg(feature = "test-support")]
 
 use std::any::Any;
@@ -71,6 +73,13 @@ fn drain<V: View<App>>(root: &mut RenderRoot<App, V>) -> usize {
         .iter()
         .filter(|update| root.apply_menu_item_update(update))
         .count()
+}
+
+/// A page whose rebuild queues the disable, as an effect or a `menu_events()` listener does:
+/// both run inside the rebuild, after the shell's frame-top drain.
+fn page_that_disables_on_rebuild(app: &mut App) -> impl View<App> + use<> {
+    set_menu_item_enabled("file.open", false);
+    page(app)
 }
 
 /// Two frames: hints lag one paint, so the second rebuild reads what the first published.
@@ -202,4 +211,46 @@ fn a_reserved_edit_id_can_be_disabled_and_relabelled_and_then_does_not_fire() {
     drain(&mut root);
     let outcome = root.activate_menu_item(&mut app, copy.id(), MenuTrigger::Pointer);
     assert!(outcome.handled, "re-enabled, it is answered again");
+}
+
+#[test]
+fn a_change_queued_during_a_rebuild_is_in_force_when_the_next_chord_arrives() {
+    use frust_core::{InputEvent, Key, KeyEvent, Modifiers};
+    let _lock = serial();
+    let mut root = RenderRoot::new();
+    root.set_menu_commands(open_menu());
+    let mut logic = page_that_disables_on_rebuild;
+    let mut app = App::default();
+    // The pump: the rebuild queues the disable, and nothing has applied it yet.
+    frame(&mut root, &mut logic, &mut app);
+    assert!(root.menu_commands()[0].enabled, "still queued, not applied");
+
+    // The shell applies the queue before it dispatches the next event.
+    assert!(root.apply_queued_menu_item_updates());
+    assert!(!root.menu_commands()[0].enabled);
+    let key = KeyEvent {
+        key: Key::Character("o".to_string()),
+        modifiers: Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+        repeat: false,
+    };
+    let outcome = root.event(&mut app, &InputEvent::Key(key));
+    assert!(!outcome.handled, "the key falls through");
+    assert_eq!(app.opened, 0, "the item the effect disabled did not fire");
+    assert!(root.take_menu_activations().is_empty());
+}
+
+#[test]
+fn applying_the_queue_answers_only_for_ids_the_table_holds() {
+    let _lock = serial();
+    let mut root: RenderRoot<App, frust_core::AnyView<App>> = RenderRoot::new();
+    root.set_menu_commands(open_menu());
+    set_menu_item_enabled("no.such.item", false);
+    assert!(!root.apply_queued_menu_item_updates(), "all ids unknown");
+    set_menu_item_enabled("no.such.item", false);
+    set_menu_item_label("file.open", "Ouvrir");
+    assert!(root.apply_queued_menu_item_updates());
+    assert_eq!(root.menu_commands()[0].label, "Ouvrir");
 }

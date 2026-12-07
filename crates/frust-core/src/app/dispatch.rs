@@ -27,7 +27,9 @@ use crate::shortcuts::{
 use crate::tree::WidgetPod;
 use crate::view::{ChangeFlags, View};
 use crate::widget::{ChildPod, FocusGrant};
-use crate::window_control::{MenuItemChange, MenuItemUpdate};
+use crate::window_control::{
+    MenuItemChange, MenuItemUpdate, forward_native_menu_item_updates, take_menu_item_updates,
+};
 
 /// Per-dispatch state the steps of `RenderRoot::event` share, read after the overlay route.
 struct DispatchFrame {
@@ -197,7 +199,9 @@ enum MenuEdit {
 
 /// The Edit item a menu id names. These are the reserved ids the desktop shell gives its
 /// `MenuItemSpec::Edit` items (`MenuEditCommand::id` in `frust-shell-desktop`, which sits above
-/// this crate and so cannot be named here); an app item never carries one.
+/// this crate and so cannot be named here); an app item never carries one. The same four
+/// literals are `MenuEditCommand::id` in `crates/frust-shell-desktop/src/config.rs`; the test in
+/// `crates/frust/tests/menu_edit_items.rs` that walks every `MenuEditCommand` ties the two.
 fn menu_edit(id: &str) -> Option<MenuEdit> {
     match id {
         "frust.edit.cut" => Some(MenuEdit::Cut),
@@ -1038,8 +1042,9 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// Fire an Edit menu item: with a widget holding focus, Cut, Copy and Select All go to it as a
     /// focus-routed [`InputEvent::EditCommand`] pass of their own, and Paste raises the paste
     /// request ([`RenderRoot::take_paste_request`]) the shell answers with the clipboard's text
-    /// as an `EditCommand::Paste`, as for a field's own paste key. With nothing focused it does
-    /// nothing. No activation is recorded and no `on_menu` handler runs.
+    /// as an `EditCommand::Paste`, as for a field's own paste key, but only while a text-input
+    /// (IME) session is live: a focused button or list raises no request. With nothing focused it
+    /// does nothing. No activation is recorded and no `on_menu` handler runs.
     fn fire_menu_edit(&mut self, state: &mut State, edit: MenuEdit, carried: &mut EventOutcome) {
         carried.handled = true;
         carried.needs_redraw = true;
@@ -1051,7 +1056,9 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             MenuEdit::Copy => EditCommand::Copy,
             MenuEdit::SelectAll => EditCommand::SelectAll,
             MenuEdit::Paste => {
-                self.pending_paste_request = true;
+                // Only a live text-input (IME) session takes pasted text; a focused button or
+                // list would only make the shell read the clipboard for nothing.
+                self.pending_paste_request = self.ime_state.is_some();
                 return;
             }
         };
@@ -1066,24 +1073,55 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         warn_duplicate_chords(&self.menu_commands);
     }
 
-    /// Apply one runtime change to the table row with `update.id`: its enabled state or its label.
-    /// Answers whether the table holds that id; an unknown id changes nothing. A disabled row
-    /// neither activates nor joins the hints, exactly as one the spec declared disabled, and the
-    /// hints pick a change up from the next paint.
+    /// Apply one runtime change to every table row with `update.id`: its enabled state or its
+    /// label. Answers whether the table holds that id; an unknown id changes nothing. A disabled
+    /// row neither activates nor joins the hints, exactly as one the spec declared disabled, and
+    /// the hints pick a change up from the next paint.
     pub fn apply_menu_item_update(&mut self, update: &MenuItemUpdate) -> bool {
-        let Some(command) = self
+        let mut found = false;
+        for command in self
             .menu_commands
             .iter_mut()
-            .find(|command| *command.id == *update.id)
-        else {
-            return false;
-        };
-        match &update.change {
-            MenuItemChange::Enabled(enabled) => command.enabled = *enabled,
-            MenuItemChange::Label(label) => command.label.clone_from(label),
+            .filter(|command| *command.id == *update.id)
+        {
+            found = true;
+            match &update.change {
+                MenuItemChange::Enabled(enabled) => command.enabled = *enabled,
+                MenuItemChange::Label(label) => command.label.clone_from(label),
+            }
         }
-        self.pending |= ChangeFlags::PAINT;
-        true
+        if found {
+            self.pending |= ChangeFlags::PAINT;
+        }
+        found
+    }
+
+    /// Drain the app's queued menu-item changes ([`take_menu_item_updates`]) into the table with
+    /// [`RenderRoot::apply_menu_item_update`], then hand the changes the table held on to the
+    /// per-OS shell's native items ([`forward_native_menu_item_updates`]). An id the table does
+    /// not hold is ignored with one debug line and never forwarded. Answers whether any row took
+    /// a change; an empty queue, or one naming only unknown ids, answers `false`.
+    ///
+    /// A shell calls this before each input event it dispatches, so a change queued earlier is
+    /// in force when the event reads the table, and right after a rebuild, which is where effects
+    /// and menu-event listeners run.
+    pub fn apply_queued_menu_item_updates(&mut self) -> bool {
+        let known: Vec<MenuItemUpdate> = take_menu_item_updates()
+            .into_iter()
+            .filter(|update| {
+                let applied = self.apply_menu_item_update(update);
+                if !applied {
+                    log::debug!(
+                        "frust-core: menu item {:?} is not in the menu table; change ignored",
+                        update.id
+                    );
+                }
+                applied
+            })
+            .collect();
+        let any = !known.is_empty();
+        forward_native_menu_item_updates(known);
+        any
     }
 
     /// The app menu table [`RenderRoot::set_menu_commands`] installed.
@@ -1524,7 +1562,74 @@ fn pass_modifiers(event: &InputEvent, held: Modifiers) -> Modifiers {
 
 #[cfg(test)]
 mod menu_edit_tests {
-    use super::{MenuEdit, menu_edit};
+    use super::{MenuEdit, RenderRoot, menu_edit};
+    use crate::event::ImeState;
+    use crate::shortcuts::{Chord, MenuCommand, MenuTrigger};
+    use crate::view::AnyView;
+    use crate::window_control::{MenuItemChange, MenuItemUpdate};
+
+    fn command(id: &str) -> MenuCommand {
+        MenuCommand {
+            id: id.into(),
+            label: id.to_string(),
+            chord: Some(Chord::parse("Ctrl+V").unwrap()),
+            enabled: true,
+            native: false,
+        }
+    }
+
+    fn update(id: &str, change: MenuItemChange) -> MenuItemUpdate {
+        MenuItemUpdate {
+            id: id.to_string(),
+            change,
+        }
+    }
+
+    #[test]
+    fn a_menu_paste_asks_the_shell_only_while_a_text_session_is_live() {
+        let mut root: RenderRoot<(), AnyView<()>> = RenderRoot::new();
+        root.set_menu_commands(vec![command("frust.edit.paste")]);
+        let paste = |root: &mut RenderRoot<(), AnyView<()>>| {
+            let outcome =
+                root.activate_menu_item(&mut (), "frust.edit.paste", MenuTrigger::Pointer);
+            assert!(outcome.handled, "the item is answered either way");
+            root.take_paste_request()
+        };
+
+        assert!(!paste(&mut root), "nothing focused");
+        root.focus_active = true;
+        assert!(
+            !paste(&mut root),
+            "a focused widget with no text session (a button) takes no paste"
+        );
+        root.ime_state = Some(ImeState {
+            active: true,
+            ..ImeState::default()
+        });
+        assert!(
+            paste(&mut root),
+            "a live text session asks for the clipboard"
+        );
+        assert!(root.take_menu_activations().is_empty());
+    }
+
+    #[test]
+    fn a_runtime_change_reaches_every_row_sharing_the_id() {
+        let mut root: RenderRoot<(), AnyView<()>> = RenderRoot::new();
+        let mut first = command("save");
+        first.label = "First".to_string();
+        root.set_menu_commands(vec![first, command("open"), command("save")]);
+
+        assert!(root.apply_menu_item_update(&update("save", MenuItemChange::Enabled(false))));
+        assert!(root.apply_menu_item_update(&update("save", MenuItemChange::Label("Keep".into()))));
+        let table = root.menu_commands();
+        let enabled: Vec<bool> = table.iter().map(|c| c.enabled).collect();
+        assert_eq!(enabled, [false, true, false]);
+        assert_eq!(table[0].label, "Keep");
+        assert_eq!(table[1].label, "open", "another id is untouched");
+        assert_eq!(table[2].label, "Keep");
+        assert!(!root.apply_menu_item_update(&update("none", MenuItemChange::Enabled(false))));
+    }
 
     #[test]
     fn only_the_reserved_edit_ids_name_an_edit_item() {

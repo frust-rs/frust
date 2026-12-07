@@ -6,10 +6,7 @@
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use frust_core::{
-    Chord, MenuCommand, MenuItemUpdate, RenderRoot, View, forward_native_menu_item_updates,
-    take_menu_item_updates,
-};
+use frust_core::{Chord, EventOutcome, MenuCommand, RenderRoot, View};
 
 use crate::config::MenuSpec;
 
@@ -49,35 +46,79 @@ pub(crate) fn menu_commands(
 }
 
 /// Apply the app's queued menu-item changes (`frust::set_menu_item_enabled`,
-/// `frust::set_menu_item_label`) to `root`'s table, then hand every change on to the per-OS
-/// shell's native items. Answers whether any change was queued.
+/// `frust::set_menu_item_label`) to `root`'s table, then hand every change the table held on to
+/// the per-OS shell's native items ([`RenderRoot::apply_queued_menu_item_updates`]). Answers
+/// whether any table row changed: an empty queue, or one naming only unknown ids, answers
+/// `false` and owes no redraw.
 ///
 /// The table takes a change first so the activation gate and the shortcut hints agree with the
 /// native item at once. An id the table does not hold (a role item, a typo) is ignored with one
 /// debug line and never forwarded. With no native menu (Linux) the forwarded changes sit in a
 /// bounded queue nothing drains.
+///
+/// The shell calls this at each point a change can have been queued ahead of a reader: before an
+/// input event is dispatched ([`event_after_menu_updates`]), right after a frame's rebuild
+/// (effects and menu-event listeners run inside it), at the top of a frame, and after an event
+/// pass (a handler queued it).
 pub(crate) fn apply_menu_item_updates<State: 'static, V: View<State>>(
     root: &mut RenderRoot<State, V>,
 ) -> bool {
-    let updates = take_menu_item_updates();
-    if updates.is_empty() {
-        return false;
+    // Tests only: wait out another thread's guarded push-then-dispatch rather than drain it.
+    #[cfg(test)]
+    let _serial = (!HOLDS_MENU_QUEUE.with(|held| held.get())).then(|| {
+        MENU_QUEUE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    });
+    root.apply_queued_menu_item_updates()
+}
+
+/// Dispatch one input event so it reads the menu table only after every change queued before it
+/// was applied: a chord sent right after an effect disabled its item finds the item disabled.
+/// `deliver` runs the event pass. Answers `deliver`'s outcome, asking for a redraw when the
+/// changes applied first moved the table.
+pub(crate) fn event_after_menu_updates<State: 'static, V: View<State>>(
+    root: &mut RenderRoot<State, V>,
+    deliver: impl FnOnce(&mut RenderRoot<State, V>) -> EventOutcome,
+) -> EventOutcome {
+    let applied = apply_menu_item_updates(root);
+    let mut outcome = deliver(root);
+    outcome.needs_redraw |= applied;
+    outcome
+}
+
+/// The menu-item queues are process-global, and every event pass drains them, so a unit test
+/// that pushes a change and expects its own event pass to be the one that applies it holds this
+/// guard across both; any other test's drain waits for it instead of stealing the push.
+#[cfg(test)]
+pub(crate) struct MenuQueueTestGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+#[cfg(test)]
+static MENU_QUEUE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+thread_local! {
+    static HOLDS_MENU_QUEUE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+impl MenuQueueTestGuard {
+    pub(crate) fn take() -> Self {
+        let guard = MENU_QUEUE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        HOLDS_MENU_QUEUE.with(|held| held.set(true));
+        frust_core::take_menu_item_updates();
+        frust_core::take_native_menu_item_updates();
+        Self(guard)
     }
-    let known: Vec<MenuItemUpdate> = updates
-        .into_iter()
-        .filter(|update| {
-            let applied = root.apply_menu_item_update(update);
-            if !applied {
-                log::debug!(
-                    "frust-shell-desktop: menu item {:?} is not in the menu table; change ignored",
-                    update.id
-                );
-            }
-            applied
-        })
-        .collect();
-    forward_native_menu_item_updates(known);
-    true
+}
+
+#[cfg(test)]
+impl Drop for MenuQueueTestGuard {
+    fn drop(&mut self) {
+        HOLDS_MENU_QUEUE.with(|held| held.set(false));
+    }
 }
 
 /// How many fired ids [`MenuSignalQueue`] holds; a held non-native chord queues one per
@@ -119,6 +160,7 @@ impl MenuSignalQueue {
 mod tests {
     use super::*;
     use crate::config::{MenuEditCommand, MenuItemSpec, MenuRole, is_reserved_menu_id};
+    use frust_core::MenuItemUpdate;
 
     fn spec() -> MenuSpec {
         MenuSpec::new()
@@ -236,6 +278,7 @@ mod tests {
     #[test]
     fn applying_updates_changes_the_table_and_forwards_only_known_ids() {
         use frust_core::{MenuItemChange, push_menu_item_update, take_native_menu_item_updates};
+        let _guard = MenuQueueTestGuard::take();
         let mut root: RenderRoot<(), frust_core::AnyView<()>> = RenderRoot::new();
         root.set_menu_commands(menu_commands(Some(&spec()), |_| false));
         let update = |id: &str, change| MenuItemUpdate {
@@ -259,6 +302,53 @@ mod tests {
             ["open", "copy"],
             "the unknown id never reaches the native menu"
         );
+    }
+
+    #[test]
+    fn a_batch_of_only_unknown_ids_changes_nothing_and_owes_no_redraw() {
+        use frust_core::{MenuItemChange, push_menu_item_update, take_native_menu_item_updates};
+        let _guard = MenuQueueTestGuard::take();
+        let mut root: RenderRoot<(), frust_core::AnyView<()>> = RenderRoot::new();
+        root.set_menu_commands(menu_commands(Some(&spec()), |_| false));
+        let before = root.menu_commands().to_vec();
+        push_menu_item_update(MenuItemUpdate {
+            id: "Quit".to_string(),
+            change: MenuItemChange::Enabled(false),
+        });
+        push_menu_item_update(MenuItemUpdate {
+            id: "no.such.item".to_string(),
+            change: MenuItemChange::Label("x".into()),
+        });
+        assert!(!apply_menu_item_updates(&mut root), "no row took a change");
+        assert_eq!(root.menu_commands(), before.as_slice());
+        assert!(take_native_menu_item_updates().is_empty());
+    }
+
+    #[test]
+    fn an_event_reads_the_table_after_the_changes_queued_before_it() {
+        use frust_core::{MenuItemChange, push_menu_item_update, take_native_menu_item_updates};
+        let _guard = MenuQueueTestGuard::take();
+        let mut root: RenderRoot<(), frust_core::AnyView<()>> = RenderRoot::new();
+        root.set_menu_commands(menu_commands(Some(&spec()), |_| false));
+        push_menu_item_update(MenuItemUpdate {
+            id: "open".to_string(),
+            change: MenuItemChange::Enabled(false),
+        });
+        let mut seen_enabled = None;
+        let outcome = event_after_menu_updates(&mut root, |root| {
+            seen_enabled = Some(root.menu_commands()[0].enabled);
+            EventOutcome::default()
+        });
+        assert_eq!(
+            seen_enabled,
+            Some(false),
+            "the event pass saw the table already changed"
+        );
+        assert!(outcome.needs_redraw, "a changed table owes a frame");
+        take_native_menu_item_updates();
+
+        let outcome = event_after_menu_updates(&mut root, |_| EventOutcome::default());
+        assert!(!outcome.needs_redraw, "nothing queued, nothing owed");
     }
 
     #[test]
