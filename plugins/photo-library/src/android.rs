@@ -31,10 +31,11 @@
 //!
 //! ## Kotlin → Rust (this crate's own `#[unsafe(no_mangle)]` exports)
 //!
-//! - [`Java_dev_frust_photolibrary_FrustPhotoLibraryHost_nativeOnPickResult`]`(env, class, requestId: jlong, paths: String[], names: String[], mimes: String[])`
+//! - [`Java_dev_frust_photolibrary_FrustPhotoLibraryHost_nativeOnPickResult`]`(env, class, requestId: jlong, paths: String[], names: String[], mimes: String[], ids: String[])`
 //!   — one staging copy per chosen item, in pick order, with the provider's
-//!   display name and MIME type (each element may be null). Three empty
-//!   arrays mean the user cancelled, or the launching Activity was destroyed
+//!   display name and MIME type and the library asset id (each element may
+//!   be null; the id is non-null only for a local library item the listing
+//!   also returns). Four empty arrays mean the user cancelled, or the launching Activity was destroyed
 //!   while the picker was up.
 //! - [`Java_dev_frust_photolibrary_FrustPhotoLibraryHost_nativeOnPickError`]`(env, class, requestId: jlong, code: jint)`
 //!   — [`NO_ACTIVITY`], [`LAUNCH_FAILED`], [`COPY_FAILED`] or [`CANCELLED`]
@@ -164,7 +165,7 @@ use crate::cancel::ProgressThrottle;
 use crate::media_types::classify_path;
 use crate::pick_cache;
 use crate::{
-    CancelToken, MediaFilter, MediaKind, PhotoError, PickOptions, PickProgress, PickedItem,
+    AssetId, CancelToken, MediaFilter, MediaKind, PhotoError, PickOptions, PickProgress, PickedItem,
 };
 
 /// The Kotlin host's fully-qualified class name, in the dotted form
@@ -233,6 +234,7 @@ struct HostCopy {
     path: String,
     name: Option<String>,
     mime: Option<String>,
+    asset_id: Option<String>,
 }
 
 /// The crate root's `pick` arm. Blocks while the picker is up; see the
@@ -405,7 +407,7 @@ fn finish_copies(
             kind,
             file_name,
             mime,
-            asset_id: None,
+            asset_id: copy.asset_id.map(AssetId::from_raw),
             is_copy: true,
         });
     }
@@ -700,25 +702,29 @@ fn read_strings(
     Ok(out)
 }
 
-/// Zip the three parallel arrays of `nativeOnPickResult`. Mismatched lengths,
+/// Zip the four parallel arrays of `nativeOnPickResult`. Mismatched lengths,
 /// or a null path, fail the pick rather than misattribute a name or type.
 fn host_copies(
     paths: Vec<Option<String>>,
     names: Vec<Option<String>>,
     mimes: Vec<Option<String>>,
+    ids: Vec<Option<String>>,
 ) -> Option<Vec<HostCopy>> {
-    if names.len() != paths.len() || mimes.len() != paths.len() {
+    if names.len() != paths.len() || mimes.len() != paths.len() || ids.len() != paths.len() {
         return None;
     }
     paths
         .into_iter()
         .zip(names)
         .zip(mimes)
-        .map(|((path, name), mime)| {
+        .zip(ids)
+        .map(|(((path, name), mime), asset_id)| {
             Some(HostCopy {
                 path: path?,
                 name,
                 mime,
+                // An empty string is never a library id.
+                asset_id: asset_id.filter(|id| !id.is_empty()),
             })
         })
         .collect()
@@ -739,6 +745,7 @@ pub extern "system" fn Java_dev_frust_photolibrary_FrustPhotoLibraryHost_nativeO
     paths: JObjectArray<'local>,
     names: JObjectArray<'local>,
     mimes: JObjectArray<'local>,
+    ids: JObjectArray<'local>,
 ) {
     env.with_env(|env| {
         // The inverse of `pick`'s own `as jlong`.
@@ -748,10 +755,11 @@ pub extern "system" fn Java_dev_frust_photolibrary_FrustPhotoLibraryHost_nativeO
                 read_strings(env, &paths)?,
                 read_strings(env, &names)?,
                 read_strings(env, &mimes)?,
+                read_strings(env, &ids)?,
             ))
         })();
         let answer = match read {
-            Ok((paths, names, mimes)) => match host_copies(paths, names, mimes) {
+            Ok((paths, names, mimes, ids)) => match host_copies(paths, names, mimes, ids) {
                 Some(copies) => Answer::Picked(copies),
                 None => Answer::Failed(COPY_FAILED),
             },
@@ -874,4 +882,48 @@ pub(crate) fn decode_file(
 ) -> Result<crate::DecodedImage, PhotoError> {
     with_host(|env, _class| ensure_off_ui_thread(env))?;
     android_decode::decode(path, options)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::host_copies;
+
+    fn some(v: &[Option<&str>]) -> Vec<Option<String>> {
+        v.iter().map(|s| s.map(str::to_owned)).collect()
+    }
+
+    #[test]
+    fn host_copies_carries_ids_and_null_ids() {
+        let copies = host_copies(
+            some(&[Some("/a"), Some("/b")]),
+            some(&[Some("a.jpg"), None]),
+            some(&[Some("image/jpeg"), None]),
+            some(&[Some("content://media/external/images/media/7"), None]),
+        )
+        .expect("equal lengths decode");
+        assert_eq!(
+            copies[0].asset_id.as_deref(),
+            Some("content://media/external/images/media/7")
+        );
+        assert_eq!(copies[1].asset_id, None);
+    }
+
+    #[test]
+    fn host_copies_treats_an_empty_id_as_none() {
+        let copies = host_copies(
+            some(&[Some("/a")]),
+            some(&[None]),
+            some(&[None]),
+            some(&[Some("")]),
+        )
+        .expect("decodes");
+        assert_eq!(copies[0].asset_id, None);
+    }
+
+    #[test]
+    fn host_copies_rejects_a_length_mismatch_or_null_path() {
+        assert!(host_copies(some(&[Some("/a")]), some(&[None]), some(&[None]), vec![]).is_none());
+        assert!(host_copies(some(&[Some("/a")]), some(&[None]), vec![], some(&[None])).is_none());
+        assert!(host_copies(some(&[None]), some(&[None]), some(&[None]), some(&[None])).is_none());
+    }
 }

@@ -278,7 +278,7 @@ fn jni_names_match_the_kotlin_package_and_object() {
         "src/android.rs must load `{fqcn}`"
     );
 
-    let result_decl = "external fun nativeOnPickResult(\n        requestId: Long,\n        paths: Array<String>,\n        names: Array<String?>,\n        mimes: Array<String?>,\n    )";
+    let result_decl = "external fun nativeOnPickResult(\n        requestId: Long,\n        paths: Array<String>,\n        names: Array<String?>,\n        mimes: Array<String?>,\n        ids: Array<String?>,\n    )";
     assert!(
         kotlin.contains(&format!("@JvmStatic\n    {result_decl}")),
         "Kotlin `nativeOnPickResult` signature changed"
@@ -304,6 +304,7 @@ fn jni_names_match_the_kotlin_package_and_object() {
                 "paths: JObjectArray<'local>,",
                 "names: JObjectArray<'local>,",
                 "mimes: JObjectArray<'local>,",
+                "ids: JObjectArray<'local>,",
             ],
         ),
         ("nativeOnPickError", &["request_id: jlong,", "code: jint,"]),
@@ -481,7 +482,7 @@ fn the_host_never_names_a_file_from_platform_text() {
     assert!(finish.contains("staging.parent() != Some(dir)"));
     assert!(finish.contains("fs::rename(&staging, &path)?;"));
     assert!(finish.contains("is_copy: true,"));
-    assert!(finish.contains("asset_id: None,"));
+    assert!(finish.contains("asset_id: copy.asset_id.map(AssetId::from_raw),"));
 }
 
 #[test]
