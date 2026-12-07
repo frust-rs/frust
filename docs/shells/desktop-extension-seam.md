@@ -96,13 +96,36 @@ the focus path first, a click runs the item's handlers directly), queues the fir
 dropped) and pushes exactly one per frame to `frust_reactive::push_menu_event`: the menu source is a
 single-slot signal, so a batch would coalesce. App code reads the facade's `menu_events()` (compiled
 on **every** target): a `MenuEvent` is the item id plus a monotonic sequence, so the same item twice
-reads as two. The spec is read once, at window creation, so an item's label, chord and enabled state
-are fixed, and an item stays selectable while a modal pod is open (reported, with the main tree's
-handlers masked).
+reads as two. The spec is read once, at window creation; an item's label and enabled state change
+only through *Menu item updates* below. An item stays selectable while a modal pod is open
+(reported, with the main tree's handlers masked).
+
+**Edit items.** `MenuItemSpec::Edit` (`MenuEditCommand`: Cut, Copy, Paste, Select All; no
+Undo/Redo) is a frust-owned item, never `muda`'s predefined one: a predefined item sends an AppKit
+selector to the first responder, which is not a field frust draws. Each carries a reserved
+`frust.edit.*` id and its fixed `Mod` chord, and joins the root's menu table after every app item
+(`menu_commands`), so an app item sharing an edit chord is first in the table and the core's
+duplicate-chord rule fires it on the key path. Firing one acts on the focused widget (Cut, Copy and
+Select All as an `EditCommand` pass) and records no activation or `menu_events()` entry; Paste
+raises the clipboard request for any focused widget, one that takes pasted text without a
+text-input session included. An app item whose id is in the reserved space is dropped.
+
+**Menu item updates.** The app queues a change with `set_menu_item_enabled` or
+`set_menu_item_label`; the desktop core is the only drainer of that queue
+(`RenderRoot::apply_queued_menu_item_updates`), applying it to the root's table before each input
+event's pass, at the frame top, after the frame's rebuild and after the event pass, so a chord
+reads the item as the app last set it. Only a change that moves a row (a restated value moves
+none and owes no frame) is forwarded, in a bounded queue, to the per-OS shell, which applies it to
+the native item once per frame: macOS in the extension `pump`, Windows in `take_menu_activation`,
+before it takes the next activation. Linux and mobile leave the forwarded queue undrained. An id the
+table does not hold is ignored with a debug line. A shell unit test holds `MenuQueueTestGuard`
+across its push and event so another test's drain cannot take the change; facade tests call the
+root method directly.
 
 ## Key Types
 
 | Type | Purpose |
 |------|---------|
 | `DesktopExtensions` / `NoExtensions` / `CloseAction` / `DesktopEventLoopBuilder` / `MenuActivation` | The per-OS desktop seam: its eleven hooks — including `on_platform_view_commands` (the per-frame native-view batch), `on_platform_views_suspended` (remove every hosted view) and the `native_accelerator`/`take_menu_activation` menu hand-off — the whole-set no-op, the close verdict, the builder type a platform crate extends, and one native activation (item id plus `MenuTrigger`, re-exported from `frust-core`) |
+| `set_menu_item_enabled` / `set_menu_item_label` / `MenuEditCommand` | Facade functions queueing a runtime enabled or label change by item id (drained only by the desktop core, see Menu item updates), and the four frust-owned edit commands behind `MenuItemSpec::Edit` |
 | `DesktopConfig` / `MenuSpec` / `MenuItemSpec` / `MenuRole` / `IconData` | Platform-independent desktop identity and native-menu vocabulary (an item's shortcut a `Chord`; `MenuSpec::app_items`, `accelerator_shorthand`), re-exported by the facade (`IconData` as `DesktopIconData`) |

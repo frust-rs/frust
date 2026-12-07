@@ -14,7 +14,7 @@ code comments can cite. When a limitation is fixed, delete its entry rather
 than marking it resolved-in-place — this file describes current-state gaps
 only.
 
-Entries: 393
+Entries: 395
 
 Entries live in one file per area under `docs/limitations/`, in their original order.
 
@@ -28,7 +28,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/cli-scaffolding.md](limitations/cli-scaffolding.md) | 19 | The frust CLI/TUI scaffolding, plugin add and manifest limits, build gaps and release-graph quirks. |
 | [limitations/dap.md](limitations/dap.md) | 7 | The frust-dap debug adapter and its IDE config generation. |
 | [limitations/database.md](limitations/database.md) | 6 | The sqlite and turso engines and their conformance gaps. |
-| [limitations/desktop-shells.md](limitations/desktop-shells.md) | 15 | Window, decoration, menu, installer and lifecycle limits of the macOS, Linux and Windows shells. |
+| [limitations/desktop-shells.md](limitations/desktop-shells.md) | 16 | Window, decoration, menu, installer and lifecycle limits of the macOS, Linux and Windows shells. |
 | [limitations/engine-frames-gpu.md](limitations/engine-frames-gpu.md) | 17 | Frame refusal, scheduling, layers, wgpu backend quirks, external passes and window insets. |
 | [limitations/engine-text-glyphs.md](limitations/engine-text-glyphs.md) | 12 | Glyph and bitmap atlases, hinting, faux styles, hvgl faces, ellipsis and the font cache. |
 | [limitations/file-dialogs-clipboard.md](limitations/file-dialogs-clipboard.md) | 17 | The file-dialogs and clipboard plugins on every platform. |
@@ -48,7 +48,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/text-input.md](limitations/text-input.md) | 15 | IME, keyboard avoidance, text fields, selection toolbar, shortcuts and text scale. |
 | [limitations/tui-mcp.md](limitations/tui-mcp.md) | 11 | The terminal workbench and the MCP server. |
 | [limitations/url-launcher-share.md](limitations/url-launcher-share.md) | 13 | The url-launcher, share, secure-storage and IAP plugins and deep-link hand-off. |
-| [limitations/view-reconcile-navigation.md](limitations/view-reconcile-navigation.md) | 17 | Child sequences, focus wrappers, gesture arbitration, navigator back routing and test drivers. |
+| [limitations/view-reconcile-navigation.md](limitations/view-reconcile-navigation.md) | 18 | Child sequences, focus wrappers, gesture arbitration, navigator back routing and test drivers. |
 | [limitations/web-shell.md](limitations/web-shell.md) | 7 | The web shell and desktop pinch input. |
 
 ## Find an entry

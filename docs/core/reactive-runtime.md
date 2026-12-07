@@ -33,6 +33,13 @@ per-thread state.
 
 - `Component::init`/`teardown` creates/disposes a per-instance reactive `Owner` nested under its
   parent's.
+- **Effects (`use_effect`).** `use_effect(deps, effect)` called in `Component::init` of a hosted
+  component registers a dirty flag and a closure over `&mut State` with `frust-core::effects`
+  (`register_effect`); a `RepaintScope` tracks `deps`, and `effect` runs only when the value
+  differs from the last run. A write on the component's thread raises that thread's pending-result
+  flush; a write from another thread owes the registering thread its pass
+  (`mark_effects_owed(thread)`) and wakes the frame loop, so a write from any thread runs the
+  effect on the next frame. A ROOT component's `init` registers nothing (logged).
 
 ## Key Types
 
