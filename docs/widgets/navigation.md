@@ -45,6 +45,11 @@ observation.
     bottom; a queued push that never became a page gets nothing. This includes a router `go` that
     leaves a shell, such as a redirect, so an `on_result` handler must treat an empty result as a
     dismissal.
+  - **Result across `replace_with`:** `Router::replace_with(location, options)` replaces like
+    `replace` but gives the new page the `PushOptions`. The outgoing page's pending result callback
+    moves to the page that takes its place in that navigator (the leaf; the shell page when a shell
+    has to be placed; the error page) and fires once, when that page is popped, never at the
+    replace. A leaf with its own `on_result` uses that one; plain `replace` drops the callback.
   - **RouteNavigator:** an `Arc<Mutex<Vec<NavRequest>>>` handle with no closures or reactive types
     (`Send + Sync`, any thread); its requests wake the shell and apply in the next rebuild.
   - **Route params:** Query parameters merge **under** path captures (a capture wins);

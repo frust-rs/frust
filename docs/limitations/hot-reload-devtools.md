@@ -218,7 +218,8 @@ that created a component's state) is a backstop with two limits. It covers only 
 in its own erased `Box<dyn Widget>`; one held inline by a generic container (`Either`, or an app
 `View` whose `Element` embeds a child element) is covered by L3 alone. And on a witness mismatch the
 creator's `Box<C::State>` is leaked (`mem::forget`, never dropped or freed by another image) and the
-run restarts: one `C::State` per mismatched widget, once.
+run restarts: one `C::State` per mismatched widget, once. A state-layout mismatch also drops that
+component's `use_effect` effects, and it keeps none for the rest of its life.
 
 **Applies to**: hot patching on debug builds for macOS and Linux desktop, Windows x64 MSVC (the
 layout gate reads PDB type records, and the devtools token comes from the OS CSPRNG,

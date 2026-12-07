@@ -59,6 +59,12 @@ rebuild pass.
   effect is `EventCtx::request_redraw` still wakes the mobile frame gate and the desktop `Wait`
   loop; `has_pending_result_flush`, a non-draining peek, feeds the gate's
   `deferred_callbacks_pending` input.
+- **Component effects.** A hosted `ComponentWidget` drains the effects its `init` registered with
+  `use_effect` (see [reactive-runtime.md](reactive-runtime.md)) in its own `Housekeeping` pass,
+  never in `build`; the writer owes that pass, so the diff does not re-raise the flush for a dirty
+  effect. A drain runs each dirty effect once per pass; one that re-dirties itself is bounded by the
+  same pass cap, with a rate-limited warning. Effects are dropped with the component; a ROOT
+  component's `init` registers none.
 - `BuildCtx::defer_final::<State>(f)` queues a closing callback on the build context during a diff.
   The root drains its context after each diff and each `Component` drains its own against its own
   state; a final that changed state is re-diffed in the same rebuild, up to the pass cap above. A

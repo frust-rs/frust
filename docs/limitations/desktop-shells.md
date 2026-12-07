@@ -295,3 +295,29 @@ match arm); `crates/frust-drive/src/plugin/mod.rs`'s `Contribution::MacosEntitle
 **Why accepted**: each needs its own platform signal (Windows `CreateMemoryResourceNotification`, Linux PSI) that no shell wires yet; the event and `push_memory_pressure` seam are ready for it.
 
 **Evidence**: `push_memory_pressure` (`crates/frust-reactive/src/app_lifecycle.rs`) is called only from `crates/frust-shell-ios/src/ffi_glue.rs` (`memory_warning`), `crates/frust-shell-android/src/jni_glue.rs` (`native_on_trim_memory`) and `crates/frust-shell-macos/src/lib.rs` (`pump`); `frust-shell-desktop`, `frust-shell-windows`, `frust-shell-linux` and `frust-shell-web` have no caller.
+
+### `desktop-exit-wait-unexplained` — a slow desktop exit has no cause beyond the wait that logged it
+
+**Observed**: after the event loop returns, the desktop shell waits on two things in turn: the
+clipboard shutdown handshake and the join of the render thread. Neither wait is bounded, so an
+exit that hangs or drags can sit in either with no cause given. Each wait now logs at `info`:
+`frust-shell-desktop: exit: event loop returned`, `exit: clipboard shutdown took <n> ms`,
+`exit: joining the render thread`, `exit: render thread joined after <n> ms` and
+`exit: shell returned`; a render thread still running after 2 s adds one `warn`, `exit: still
+waiting for the render thread after 2000 ms`, and the wait carries on. The lines say where the time
+went, not why the render thread or the clipboard manager is slow. They are never written on macOS
+when the app quits through Cmd+Q or the menu's Quit item, which ends the process without returning
+from the loop (see `desktop-macos-quit-skips-executor-drop`).
+
+**Applies to**: Linux, Windows and macOS apps that exit by closing the window, or by a quit that
+returns from the event loop.
+
+**Workaround**: read the last `exit:` line in the log; the wait that follows it is the slow one.
+
+**Why accepted**: forcing the exit would skip the final present and the cache persist, so the
+shell logs and keeps waiting rather than guess which waits are safe to cut.
+
+**Trigger for removal**: a cause is found for the slow wait and fixed, or the waits are bounded.
+
+**Evidence**: `crates/frust-shell-desktop/src/app_handler.rs` (the `exit:` lines after `run_app`),
+`crates/frust-shell-desktop/src/render.rs` (`join_render_thread`, `RENDER_JOIN_WARN_AFTER`).
