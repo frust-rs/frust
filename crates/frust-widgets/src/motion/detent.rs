@@ -11,7 +11,7 @@
 use std::cmp::Ordering;
 use std::time::Duration;
 
-use frust_core::{AnimationController, FrameTime, SpringDesc};
+use frust_core::{AnimationController, FrameTime, SpringDesc, request_semantics_refresh};
 
 use crate::scroll::OVERSCROLL_RESISTANCE;
 
@@ -600,6 +600,10 @@ impl DetentController {
     pub fn set_extent(&mut self, extent: f64) {
         let old = self.extent;
         self.extent = extent;
+        if old != extent && !(old.is_nan() && extent.is_nan()) {
+            // The panel's painted position scales with the extent.
+            request_semantics_refresh();
+        }
         if self.drag.is_none() {
             return;
         }
@@ -745,8 +749,12 @@ impl DetentController {
             return;
         }
         let placed = progress.max(self.floor().unwrap_or(0.0)).min(1.0);
+        let moved = placed != self.progress();
         self.settle = None;
         self.anim.set_value(placed);
+        if moved {
+            request_semantics_refresh();
+        }
         if self.drag.is_some() {
             self.reanchor(placed, false);
         }
@@ -889,8 +897,12 @@ impl DetentController {
 
     /// Rest at `target` at once, ending any settle.
     fn place(&mut self, target: f64) {
+        let moved = target != self.progress();
         self.settle = None;
         self.anim.set_value(target);
+        if moved {
+            request_semantics_refresh();
+        }
     }
 
     /// The progress `target` names, or `None` when it names nothing.
@@ -989,6 +1001,12 @@ impl DetentController {
         let Some(mut settle) = self.settle else {
             return moving;
         };
+        // One request per settle, on the frame it comes to rest.
+        let rested = |moving: bool| {
+            if !moving {
+                request_semantics_refresh();
+            }
+        };
         let value = self.anim.value();
         if value >= settle.floor {
             settle.min = settle.floor;
@@ -996,9 +1014,11 @@ impl DetentController {
         if value < settle.min && settle.target <= settle.min + PROGRESS_EPSILON {
             self.anim.set_value(settle.target);
             self.settle = None;
+            rested(false);
             return false;
         }
         self.settle = moving.then_some(settle);
+        rested(moving);
         moving
     }
 }

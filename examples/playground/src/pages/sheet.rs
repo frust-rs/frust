@@ -551,7 +551,8 @@ impl Widget for RestingSheetWidget {
         scene.pop_clip();
 
         // Semantics publish only when something asks for them: a new value
-        // under the handle does.
+        // under the handle does. Its bounds at rest are published by the
+        // controller's own refresh request, not by this one.
         let value = self.value();
         if self
             .painted_value
