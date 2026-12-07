@@ -44,7 +44,7 @@ pub use metrics::{Orientation, WindowMetrics};
 pub use semantics::FocusInfo;
 
 /// Rebuild flush passes per frame: a result that navigates once, plus that page's own result.
-const MAX_PENDING_RESULT_FLUSH_PASSES: usize = 3;
+pub(crate) const MAX_PENDING_RESULT_FLUSH_PASSES: usize = 3;
 
 /// Allocates `root_identity` (`0` = no root); module-level so distinct `<State, V>` never collide.
 static NEXT_ROOT_IDENTITY: AtomicU64 = AtomicU64::new(1);
