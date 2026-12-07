@@ -11,7 +11,7 @@ use frust_core::{
 };
 use frust_widgets::{
     Clamping, Column, ConstrainedBox, ConstrainedBoxView, CrossAxisAlignment, ScrollController,
-    ScrollView, SizedBox, scroll_view,
+    ScrollView, ScrollbarShow, ScrollbarStyle, SizedBox, scroll_view,
 };
 use kurbo::{Point, Size};
 
@@ -52,11 +52,24 @@ impl Widget for BlockWidget {
     fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
 }
 
-struct NullScene;
+/// Counts the rounded rects painted (the scrollbar's track and thumb).
+#[derive(Default)]
+struct NullScene {
+    rounded: usize,
+}
 
 impl PaintScene for NullScene {
     fn fill_rect(&mut self, _origin: Point, _size: Size, _color: peniko::Color) {}
     fn draw_text(&mut self, _origin: Point, _text: &str) {}
+    fn fill_rounded_rect(
+        &mut self,
+        _origin: Point,
+        _size: Size,
+        _radius: f64,
+        _color: peniko::Color,
+    ) {
+        self.rounded += 1;
+    }
 }
 
 /// What the app decides each frame.
@@ -73,6 +86,8 @@ struct Harness {
     root: RenderRoot<Cfg, ConstrainedBoxView<Cfg>>,
     cfg: Cfg,
     clock_ms: f64,
+    /// Rounded rects the last frame painted.
+    bars: usize,
 }
 
 impl Harness {
@@ -86,6 +101,7 @@ impl Harness {
                 min: 0.0,
             },
             clock_ms: 0.0,
+            bars: 0,
         }
     }
 
@@ -99,16 +115,19 @@ impl Harness {
                 })
                 .physics(Clamping::new())
                 .controller(controller.clone())
+                .scrollbar(ScrollbarStyle::new(ScrollbarShow::Always))
                 .shrink_wrap(cfg.shrink),
             )
         };
         let mut cfg = self.cfg;
         self.root.rebuild(&mut logic, &mut cfg);
         let size = self.root.layout(WINDOW);
+        let mut scene = NullScene::default();
         self.root.paint(
-            &mut NullScene,
+            &mut scene,
             FrameTime::from_nanos((self.clock_ms * 1_000_000.0) as u64),
         );
+        self.bars = scene.rounded;
         self.clock_ms += 16.0;
         size
     }
@@ -184,6 +203,30 @@ fn toggling_the_flag_relayouts() {
     assert_eq!(h.frame().height, WINDOW.height);
 }
 
+#[test]
+fn a_fitting_view_paints_no_scrollbar_and_an_overflowing_one_does() {
+    let mut fits = Harness::new(100.0, true);
+    fits.frame();
+    assert_eq!(fits.controller.max_offset(), 0.0);
+    assert_eq!(fits.bars, 0, "no scrollbar without a scroll extent");
+
+    let mut overflows = Harness::new(900.0, true);
+    overflows.frame();
+    assert!(overflows.controller.max_offset() > 0.0);
+    assert!(overflows.bars > 0, "a scrollbar once the content overflows");
+
+    // The same view crossing the cap gains and loses the bar.
+    let mut h = Harness::new(100.0, true);
+    h.frame();
+    assert_eq!(h.bars, 0);
+    h.cfg.content = 900.0;
+    h.frame();
+    assert!(h.bars > 0);
+    h.cfg.content = 100.0;
+    h.frame();
+    assert_eq!(h.bars, 0);
+}
+
 // --- A drag over a view with nothing to scroll ------------------------------
 
 /// An outer scroll view over a shrink-wrapped inner one (`inner` tall) and a
@@ -194,16 +237,18 @@ struct Nested {
     inner: ScrollController,
     root: RenderRoot<Cfg, ScrollView<Cfg>>,
     inner_content: f64,
+    shrink: bool,
     clock_ms: f64,
 }
 
 impl Nested {
-    fn new(inner_content: f64) -> Self {
+    fn new(inner_content: f64, shrink: bool) -> Self {
         let mut n = Self {
             outer: ScrollController::new(),
             inner: ScrollController::new(),
             root: RenderRoot::new(),
             inner_content,
+            shrink,
             clock_ms: 0.0,
         };
         n.frame();
@@ -214,6 +259,7 @@ impl Nested {
     fn frame(&mut self) {
         let (outer, inner) = (self.outer.clone(), self.inner.clone());
         let content = self.inner_content;
+        let shrink = self.shrink;
         let mut logic = move |_: &mut Cfg| {
             scroll_view(
                 Column((
@@ -221,7 +267,7 @@ impl Nested {
                         scroll_view(Block { height: content })
                             .physics(Clamping::new())
                             .controller(inner.clone())
-                            .shrink_wrap(true),
+                            .shrink_wrap(shrink),
                     ),
                     Block { height: 2000.0 },
                 ))
@@ -238,7 +284,7 @@ impl Nested {
         self.root.rebuild(&mut logic, &mut cfg);
         self.root.layout(WINDOW);
         self.root.paint(
-            &mut NullScene,
+            &mut NullScene::default(),
             FrameTime::from_nanos((self.clock_ms * 1_000_000.0) as u64),
         );
         self.clock_ms += 16.0;
@@ -260,20 +306,22 @@ impl Nested {
                 }),
             );
         };
-        at(self, PointerPhase::Down, 60.0);
+        at(self, PointerPhase::Down, 30.0);
         self.frame();
         for step in 1..=10 {
-            at(self, PointerPhase::Move, 60.0 - 4.0 * step as f64);
+            at(self, PointerPhase::Move, 30.0 - 4.0 * step as f64);
             self.frame();
         }
-        at(self, PointerPhase::Up, 20.0);
+        at(self, PointerPhase::Up, -10.0);
         self.frame();
     }
 }
 
+/// With the flag on and content that fits, the drag falls through to the outer
+/// scrollable.
 #[test]
 fn a_drag_over_a_fitting_view_reaches_the_outer_scrollable() {
-    let mut n = Nested::new(60.0);
+    let mut n = Nested::new(60.0, true);
     assert_eq!(n.inner.max_offset(), 0.0);
     n.drag_up();
     assert!(
@@ -284,11 +332,22 @@ fn a_drag_over_a_fitting_view_reaches_the_outer_scrollable() {
     assert_eq!(n.inner.offset(), 0.0);
 }
 
+/// The same setup with the flag off and overflowing content keeps the drag in
+/// the inner view; this fails if the flag (or the overflow) were ignored.
 #[test]
 fn a_drag_over_an_overflowing_view_belongs_to_it() {
-    let mut n = Nested::new(600.0);
-    assert!(n.inner.max_offset() > 0.0);
-    n.drag_up();
-    assert!(n.inner.offset() > 0.0, "the inner view scrolled");
-    assert_eq!(n.outer.offset(), 0.0, "the outer one stayed put");
+    for shrink in [false, true] {
+        let mut n = Nested::new(600.0, shrink);
+        assert!(n.inner.max_offset() > 0.0, "shrink {shrink}");
+        n.drag_up();
+        assert!(
+            n.inner.offset() > 0.0,
+            "the inner view scrolled (shrink {shrink})"
+        );
+        assert_eq!(
+            n.outer.offset(),
+            0.0,
+            "the outer one stayed put (shrink {shrink})"
+        );
+    }
 }
