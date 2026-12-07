@@ -55,13 +55,21 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   shell page being placed, or the error page) and fires once when that page is popped. A leaf
   given its own `on_result` keeps it, and the outgoing callback is dropped. Plain `replace` drops
   the outgoing callback.
-- `FolderGrant::display_name()` returns the granted folder's label, or `None` when it has none. For
-  a local path it is the last path component. On Android the host asks the tree root document for
-  its display name.
+- `FolderGrant::display_name()` returns `Result<Option<String>, FileDialogError>`: the granted
+  folder's label, `Ok(None)` when it has none. For a local path (desktop and iOS) it is the last
+  path component and does not block. On Android it asks the tree root document for its display name
+  in one blocking host query, which fails with `UiThread` on the UI thread and with `AccessLost`
+  when the grant is gone.
 - `frust-photo-library` gains a `test-support` feature (off by default) with the listing
   constructors an app's tests need: `Asset::for_test(id)`, `Album::for_test(id)` and
   `AssetCursorPage::for_test(items)`, which builds a last page. Every other field takes a neutral
   default.
+- `.yield_drag_at_edge()` on `scroll_view` and `list_view` lets an enclosing same-axis
+  `GestureDetector` (a bottom sheet around a list) take the drags that would only pull the scroll
+  past its edge. One decision is made at the `Down`: resting at an edge the scroll leaves the
+  pull-away direction to the detector, and mid-content, moving or displaced it takes both; nothing
+  to scroll takes neither. There is no hand-off after the scroll took the drag, it is same-axis
+  only, and a detector separated from the flagged scroll by another scroll surface is not covered.
 - `use_effect(deps, effect)` runs `effect(&mut State, &D)` when the value `deps` returns changes.
   Call it in `Component::init` of a component hosted with `component(..)`. In a root component's
   `init`, in `build` or in a handler it registers nothing and logs a warning. The effect runs once

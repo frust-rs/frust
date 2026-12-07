@@ -9,6 +9,15 @@ Read when: changing `draggable`, `drag_target`, `reorderable_list`, `pinch_detec
 Custom raw-pointer widgets take their thresholds from `frust::input` and count multi-taps with
 `TapCounter`; `GestureDetector` keeps its own recogniser.
 
+A `GestureDetector` with a vertical drag callback above a same-axis `ScrollView`/`ListView` reads
+the scroll's nested-scroll claim at its own slop. Only a scroll built with `.yield_drag_at_edge()`
+makes it stand down: when that surface will take the drag's direction the press is the scroll's and
+no drag starts, once the scroll took the drag the detector stays out whichever way the finger
+turns, and a direction the surface yields (resting at its edge, or nothing to scroll) starts the
+detector's drag as usual. Without the flag both act, as before. The rule, its limits and the
+detector's horizontal exemption are in [scroll-physics.md](scroll-physics.md) (*Yielding at an
+edge*).
+
 ## Module Structure
 
 | Module | Responsibility |
