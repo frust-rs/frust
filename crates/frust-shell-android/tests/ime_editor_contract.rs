@@ -103,3 +103,48 @@ fn inactive_edge_clears_the_flag_before_hiding_the_keyboard() {
          still reports as an editor while the keyboard is dismissed and it can reopen"
     );
 }
+
+#[test]
+fn soft_backspace_is_reported_only_when_a_backward_delete_has_nothing_to_delete() {
+    let src = view();
+    assert!(
+        src.contains("private external fun nativeOnSoftBackspace(handle: Long): Boolean"),
+        "the soft-backspace JNI entry must be declared"
+    );
+    // The only call site is the helper; every route guards it.
+    assert_eq!(src.matches("nativeOnSoftBackspace(handle)").count(), 1);
+
+    let send = block(&src, "override fun sendKeyEvent");
+    assert!(
+        send.contains(
+            "val nothingToDelete = event.keyCode == KeyEvent.KEYCODE_DEL && caretAtStart()"
+        ),
+        "only the backward key may be a soft backspace; forward delete never reports"
+    );
+    assert!(send.contains("if (nothingToDelete) { reportSoftBackspace() }"));
+    assert_eq!(send.matches("reportSoftBackspace()").count(), 1);
+    assert!(
+        send.contains("event.action == KeyEvent.ACTION_UP") && send.contains("return true"),
+        "the release of a soft delete must be consumed, not offered as a hardware key"
+    );
+
+    for signature in [
+        "override fun deleteSurroundingText(",
+        "override fun deleteSurroundingTextInCodePoints(",
+    ] {
+        let route = block(&src, signature);
+        assert!(
+            route.contains("beforeLength > 0 && afterLength == 0 && caretAtStart()"),
+            "{signature} must report only a backward delete at the start"
+        );
+        assert!(route.contains("if (nothingToDelete) { reportSoftBackspace() }"));
+    }
+
+    // The shared delete (also the physical-keyboard fallback) never reports.
+    let delete = block(&src, "fun deleteAtSelection");
+    assert!(!delete.contains("reportSoftBackspace") && !delete.contains("nativeOnSoftBackspace"));
+    let fallback = block(&src, "private fun hardwareTextFallback");
+    assert!(
+        !fallback.contains("reportSoftBackspace") && !fallback.contains("nativeOnSoftBackspace")
+    );
+}
