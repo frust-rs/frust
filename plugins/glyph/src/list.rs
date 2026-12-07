@@ -1,38 +1,30 @@
 //! [`glyph_list`]/[`GlyphListView`] + [`GlyphListItem`]: a bordered, rounded
-//! list container whose rows are **data** (not child views) — each a leading
-//! glyph box (a 32px raised square holding an accent glyph char) + a title/sub
-//! text column + an optional right-aligned meta + an optional chevron (the
-//! Glyph design system's `.list`/`.list-item`).
+//! list whose rows are **data** (not child views) — a 32px glyph box, a
+//! title/sub column, optional meta, selected mark and chevron (Glyph's
+//! `.list`/`.list-item`). A row needing a leading/trailing *view* is
+//! [`crate::list_row`], which shares this module's metrics and helpers.
 //!
-//! Because the rows are the widget's own data, it shapes/paints every text run
-//! directly (like [`super::badge`]) and hit-tests presses itself: a press
-//! captures the row under the pointer and fires `on_press(index)` on
-//! release **inside that same row** (fire-on-up-inside), with a `Cancel`
-//! clearing the pressed wash — the controlled, never-self-mutating contract
-//! `crate::material::navbar` uses.
+//! The widget shapes/paints its own text (like [`super::badge`]) and hit-tests
+//! presses itself: `on_press(index)` fires on a release inside the pressed row,
+//! and `Cancel` clears the wash — controlled, never self-mutating.
+//! [`GlyphListItem::selected`] makes a row selectable: the mark's width is
+//! reserved either way (a selection change never re-wraps the title), a
+//! selected row paints a check left of the chevron, and its node carries the
+//! selected state.
 //!
-//! # Token resolution
-//!
-//! - **container** = `surface_container` fill + `outline` border,
-//!   `shape.medium` corner; rows divided by an `outline_variant` hairline.
-//! - **glyph box** = `surface_container_high` (Glyph `bg-raised`) fill; the
-//!   glyph char is `primary` (the accent).
-//! - **title** = `on_surface`; **sub/meta/chevron** = `on_surface_variant`.
-//! - **pressed wash** = `on_surface` at [`PRESS_WASH_ALPHA`].
-//! - **families**, read at layout from the live type scale: the glyph char
-//!   from `headlineSmall` (Space Mono under Glyph's own scale), the title from
-//!   `titleSmall`, the sub and meta from `bodySmall` (all IBM Plex Mono), so
-//!   a theme swap reshapes every row (see [`super::badge`]'s Typeface
-//!   section).
-//!
-//! Unthemed, each falls back to the literal Glyph **dark** constant (each
-//! family to the matching Glyph stack).
+//! Tokens: container `surface_container` + `outline` border, `shape.medium`
+//! corner, `outline_variant` hairlines; glyph box `surface_container_high`;
+//! glyph char and check `primary`; title `on_surface`; sub/meta/chevron
+//! `on_surface_variant`; pressed wash `on_surface` at [`PRESS_WASH_ALPHA`].
+//! Families come from the live type scale (glyph `headlineSmall`, title
+//! `titleSmall`, sub/meta `bodySmall`), so a theme swap reshapes every row.
+//! Unthemed, each falls back to the Glyph **dark** constant and font stack.
 
 use crate::badge::LayoutGuard;
 use std::rc::Rc;
 
 use frust::authoring::text::{
-    FontFamily, FontWeight, GenericSlot, TextContext, TextLayout, TextStyle,
+    FontFamily, FontWeight, GenericSlot, TextContext, TextLayout, TextOverflow, TextStyle,
 };
 use frust::authoring::{Action, Role};
 use frust::authoring::{
@@ -48,27 +40,33 @@ use crate::press::presses;
 /// Corner-rounding tolerance for the container border stroke.
 const PATH_TOLERANCE: f64 = 0.1;
 /// Horizontal padding inside a row, in logical px.
-const ROW_PAD_X: f64 = 14.0;
+pub(crate) const ROW_PAD_X: f64 = 14.0;
 /// Vertical padding inside a row, in logical px.
-const ROW_PAD_Y: f64 = 12.0;
+pub(crate) const ROW_PAD_Y: f64 = 12.0;
 /// The leading glyph box edge, in logical px.
-const GLYPH_BOX: f64 = 32.0;
+pub(crate) const GLYPH_BOX: f64 = 32.0;
 /// Gap between the glyph box and the text column, in logical px.
-const GLYPH_GAP: f64 = 12.0;
+pub(crate) const GLYPH_GAP: f64 = 12.0;
 /// Gap between the title and sub rows, in logical px.
-const TITLE_SUB_GAP: f64 = 2.0;
+pub(crate) const TITLE_SUB_GAP: f64 = 2.0;
 /// Gap between the text column / meta and the chevron, in logical px.
-const CHEVRON_GAP: f64 = 12.0;
+pub(crate) const CHEVRON_GAP: f64 = 12.0;
 /// The chevron's arm length, in logical px.
 const CHEVRON_ARM: f64 = 4.5;
 /// The chevron stroke width, in logical px.
 const CHEVRON_WIDTH: f64 = 1.5;
+/// The selected mark's box edge (the check is drawn inside it), in logical px.
+const CHECK_BOX: f64 = 12.0;
 /// Container border width, in logical px.
 const LIST_BORDER_WIDTH: f64 = 1.0;
 /// Row divider (hairline) width, in logical px.
-const DIVIDER_WIDTH: f64 = 1.0;
+pub(crate) const DIVIDER_WIDTH: f64 = 1.0;
 /// The pressed-row wash alpha over `on_surface`.
-const PRESS_WASH_ALPHA: f32 = 0.06;
+pub(crate) const PRESS_WASH_ALPHA: f32 = 0.06;
+/// The narrowest a text column is ever given, in logical px.
+pub(crate) const TEXT_COL_MIN: f64 = 20.0;
+/// The row width when the incoming constraint is unbounded, in logical px.
+pub(crate) const INTRINSIC_WIDTH: f64 = 280.0;
 
 /// Title font size, in logical px.
 const TITLE_SIZE: f32 = 13.0;
@@ -96,7 +94,7 @@ const MUTED_FG: Color = Color::from_rgb8(0xa3, 0x9c, 0x88); // fg-muted
 const PRESS_WASH_BASE: Color = Color::from_rgb8(0xf2, 0xea, 0xd9); // on_surface
 
 /// Return `color` with its alpha channel replaced by `alpha`.
-fn with_alpha(color: Color, alpha: f32) -> Color {
+pub(crate) fn with_alpha(color: Color, alpha: f32) -> Color {
     let c = color.components;
     Color::new([c[0], c[1], c[2], alpha])
 }
@@ -110,6 +108,8 @@ pub struct GlyphListItem {
     sub: Option<String>,
     meta: Option<String>,
     chevron: bool,
+    /// `None` until [`GlyphListItem::selected`] makes the row selectable.
+    selected: Option<bool>,
 }
 
 /// Create a list row with a leading `glyph` char and a `title`.
@@ -120,6 +120,7 @@ pub fn glyph_list_item(glyph: impl Into<String>, title: impl Into<String>) -> Gl
         sub: None,
         meta: None,
         chevron: false,
+        selected: None,
     }
 }
 
@@ -140,6 +141,14 @@ impl GlyphListItem {
     /// Show (or hide) the trailing chevron.
     pub fn chevron(mut self, chevron: bool) -> Self {
         self.chevron = chevron;
+        self
+    }
+
+    /// Make the row selectable and set whether it is selected: a selected row
+    /// paints the accent check mark before the chevron. Either value reserves
+    /// the mark's width — see the [module docs](self)'s *Selected mark*.
+    pub fn selected(mut self, on: bool) -> Self {
+        self.selected = Some(on);
         self
     }
 }
@@ -173,22 +182,38 @@ impl<State: 'static> GlyphListView<State> {
 }
 
 /// A minimal retained text run — see [`super::badge`]'s `GlyphLabel`.
-struct GlyphLabel {
+pub(crate) struct GlyphLabel {
     content: String,
+    /// One line, ellipsized at the wrap width, instead of wrapping.
+    single_line: bool,
     layout: Option<TextLayout>,
     guard: LayoutGuard,
 }
 
 impl GlyphLabel {
-    fn new(content: impl Into<String>) -> Self {
+    pub(crate) fn new(content: impl Into<String>) -> Self {
         Self {
             content: content.into(),
+            single_line: false,
             layout: None,
             guard: LayoutGuard::default(),
         }
     }
 
-    fn layout(&mut self, ctx: &mut LayoutCtx, style: &TextStyle, max_width: Option<f32>) -> Size {
+    /// A label that keeps to one line and ends in `…` when it overflows.
+    pub(crate) fn single_line(content: impl Into<String>) -> Self {
+        Self {
+            single_line: true,
+            ..Self::new(content)
+        }
+    }
+
+    pub(crate) fn layout(
+        &mut self,
+        ctx: &mut LayoutCtx,
+        style: &TextStyle,
+        max_width: Option<f32>,
+    ) -> Size {
         if let Some(cached) = &self.layout
             && self.guard.matches(style, max_width)
         {
@@ -196,14 +221,24 @@ impl GlyphLabel {
         }
         let stamp = LayoutGuard::stamp(style);
         let text_ctx = ctx.text_context::<TextContext>();
-        let laid = text_ctx.layout(&self.content, style, max_width);
+        let laid = if self.single_line {
+            text_ctx.layout_bounded(
+                &self.content,
+                style,
+                max_width,
+                Some(1),
+                TextOverflow::Ellipsis,
+            )
+        } else {
+            text_ctx.layout(&self.content, style, max_width)
+        };
         let size = laid.size();
         self.layout = Some(laid);
         self.guard.record(style, max_width, stamp);
         size
     }
 
-    fn paint(&self, origin: Point, scene: &mut dyn PaintScene) {
+    pub(crate) fn paint(&self, origin: Point, scene: &mut dyn PaintScene) {
         if let Some(layout) = &self.layout {
             for run in layout.to_scene_runs(origin) {
                 scene.draw_glyph_run(run);
@@ -225,6 +260,9 @@ struct Row {
     meta: Option<GlyphLabel>,
     meta_size: Size,
     chevron: bool,
+    selected: Option<bool>,
+    /// The text column's wrap width from the last layout.
+    text_max: f64,
     y: f64,
     height: f64,
 }
@@ -242,6 +280,8 @@ impl Row {
             meta: item.meta.as_ref().map(GlyphLabel::new),
             meta_size: Size::ZERO,
             chevron: item.chevron,
+            selected: item.selected,
+            text_max: 0.0,
             y: 0.0,
             height: 0.0,
         }
@@ -311,6 +351,7 @@ fn items_equal(a: &GlyphListItem, b: &GlyphListItem) -> bool {
         && a.sub == b.sub
         && a.meta == b.meta
         && a.chevron == b.chevron
+        && a.selected == b.selected
 }
 
 /// Glyph's UI face stack (IBM Plex Mono): the title's, sub's and meta's
@@ -325,21 +366,21 @@ fn display_face() -> FontFamily {
 }
 
 /// The title's style; family from the theme's `titleSmall` role.
-fn title_style(theme: Option<&Theme>, color: Color) -> TextStyle {
+pub(crate) fn title_style(theme: Option<&Theme>, color: Color) -> TextStyle {
     TextStyle::new(TITLE_SIZE, color)
         .with_family(theme.map_or_else(ui_face, |t| t.type_scale.title_small.family.clone()))
         .with_weight(FontWeight::MEDIUM)
 }
 
 /// The sub line's style; family from the theme's `bodySmall` role.
-fn sub_style(theme: Option<&Theme>, color: Color) -> TextStyle {
+pub(crate) fn sub_style(theme: Option<&Theme>, color: Color) -> TextStyle {
     TextStyle::new(SUB_SIZE, color)
         .with_family(theme.map_or_else(ui_face, |t| t.type_scale.body_small.family.clone()))
         .with_weight(FontWeight::REGULAR)
 }
 
 /// The meta's style; family from the theme's `bodySmall` role.
-fn meta_style(theme: Option<&Theme>, color: Color) -> TextStyle {
+pub(crate) fn meta_style(theme: Option<&Theme>, color: Color) -> TextStyle {
     TextStyle::new(META_SIZE, color)
         .with_family(theme.map_or_else(ui_face, |t| t.type_scale.body_small.family.clone()))
         .with_weight(FontWeight::REGULAR)
@@ -356,7 +397,9 @@ fn glyph_style(theme: Option<&Theme>, color: Color) -> TextStyle {
 
 /// Resolve `(bg, border, divider, box_bg, glyph, title, muted)`.
 #[allow(clippy::type_complexity)]
-fn resolve_colors(theme: Option<&Theme>) -> (Color, Color, Color, Color, Color, Color, Color) {
+pub(crate) fn resolve_colors(
+    theme: Option<&Theme>,
+) -> (Color, Color, Color, Color, Color, Color, Color) {
     match theme {
         Some(theme) => {
             let s = theme.scheme();
@@ -396,6 +439,66 @@ fn resolve_box_radius(theme: Option<&Theme>) -> f64 {
     }
 }
 
+/// The pressed-row wash's base colour (`on_surface`), before
+/// [`PRESS_WASH_ALPHA`].
+pub(crate) fn resolve_press_base(theme: Option<&Theme>) -> Color {
+    theme
+        .map(|t| t.scheme().on_surface)
+        .unwrap_or(PRESS_WASH_BASE)
+}
+
+/// The width a row's trailing marks take from the text column: the chevron
+/// and the selected mark, each with its gap, the way meta reserves its own.
+/// A selectable row reserves the mark whether or not it is selected.
+pub(crate) fn marks_width(chevron: bool, selected: Option<bool>) -> f64 {
+    let chevron_w = if chevron {
+        CHEVRON_ARM + CHEVRON_GAP
+    } else {
+        0.0
+    };
+    let check_w = if selected.is_some() {
+        CHECK_BOX + CHEVRON_GAP
+    } else {
+        0.0
+    };
+    chevron_w + check_w
+}
+
+/// Paint a row's trailing marks right to left from local `right_x` — the
+/// chevron at the edge, then the selected mark (only when selected) — and
+/// return the x left of both, which is where the next trailing item ends.
+/// `row_y`/`row_h` are the row's local band; `o` is the paint origin.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_marks(
+    scene: &mut dyn PaintScene,
+    o: Point,
+    row_y: f64,
+    row_h: f64,
+    right_x: f64,
+    chevron: bool,
+    selected: Option<bool>,
+    muted: Color,
+    accent: Color,
+) -> f64 {
+    let cy = o.y + row_y + row_h / 2.0;
+    let mut right_x = right_x;
+    if chevron {
+        draw_chevron(scene, Point::new(o.x + right_x - CHEVRON_ARM, cy), muted);
+        right_x -= CHEVRON_ARM + CHEVRON_GAP;
+    }
+    if let Some(on) = selected {
+        if on {
+            draw_check(
+                scene,
+                Point::new(o.x + right_x - CHECK_BOX / 2.0, cy),
+                accent,
+            );
+        }
+        right_x -= CHECK_BOX + CHEVRON_GAP;
+    }
+    right_x
+}
+
 impl GlyphListWidget {
     /// The row index containing local `y`, if any.
     fn row_at(&self, y: f64) -> Option<usize> {
@@ -419,7 +522,7 @@ impl Widget for GlyphListWidget {
         let width = if bc.max().width.is_finite() {
             bc.max().width
         } else {
-            280.0 // a sensible intrinsic width when unconstrained
+            INTRINSIC_WIDTH
         };
         let text_col_x = ROW_PAD_X + GLYPH_BOX + GLYPH_GAP;
 
@@ -432,13 +535,9 @@ impl Widget for GlyphListWidget {
             } else {
                 0.0
             };
-            let chevron_w = if row.chevron {
-                CHEVRON_ARM + CHEVRON_GAP
-            } else {
-                0.0
-            };
-            let text_col_max =
-                ((width - text_col_x - ROW_PAD_X - meta_w - chevron_w).max(20.0)) as f32;
+            let marks_w = marks_width(row.chevron, row.selected);
+            row.text_max = (width - text_col_x - ROW_PAD_X - meta_w - marks_w).max(TEXT_COL_MIN);
+            let text_col_max = row.text_max as f32;
             row.title_size = row.title.layout(ctx, &title_style, Some(text_col_max));
             let text_col_h = if let Some(sub) = row.sub.as_mut() {
                 row.sub_size = sub.layout(ctx, &sub_style, Some(text_col_max));
@@ -459,10 +558,8 @@ impl Widget for GlyphListWidget {
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let theme = Theme::from_paint_ctx(ctx);
-        let (bg, border, divider, box_bg, _glyph_c, _title_c, muted_c) = resolve_colors(theme);
-        let press_base = theme
-            .map(|t| t.scheme().on_surface)
-            .unwrap_or(PRESS_WASH_BASE);
+        let (bg, border, divider, box_bg, accent, _title_c, muted_c) = resolve_colors(theme);
+        let press_base = resolve_press_base(theme);
         let radius = resolve_radius(theme, ctx.size());
         let box_radius = resolve_box_radius(theme);
         let o = ctx.origin();
@@ -520,14 +617,18 @@ impl Widget for GlyphListWidget {
                 );
             }
 
-            // Chevron (far right), then meta to its left.
-            let mut right_x = size.width - ROW_PAD_X;
-            if row.chevron {
-                let cx = o.x + right_x - CHEVRON_ARM;
-                let cy = row_origin.y + row.height / 2.0;
-                draw_chevron(scene, Point::new(cx, cy), muted_c);
-                right_x -= CHEVRON_ARM + CHEVRON_GAP;
-            }
+            // Chevron (far right), the selected mark, then meta to their left.
+            let right_x = paint_marks(
+                scene,
+                o,
+                row.y,
+                row.height,
+                size.width - ROW_PAD_X,
+                row.chevron,
+                row.selected,
+                muted_c,
+                accent,
+            );
             if let Some(meta) = &row.meta {
                 let mx = right_x - row.meta_size.width;
                 let my = row.y + (row.height - row.meta_size.height) / 2.0;
@@ -607,6 +708,9 @@ impl Widget for GlyphListWidget {
                     ctx.push_node(Role::ListItem, |node| {
                         node.set_label(row.title_text.as_str());
                         node.add_action(Action::Click);
+                        if let Some(on) = row.selected {
+                            node.set_selected(on);
+                        }
                     });
                 }
             },
@@ -623,6 +727,18 @@ fn draw_chevron(scene: &mut dyn PaintScene, center: Point, color: Color) {
     scene.stroke_line(tip, bottom, CHEVRON_WIDTH, color);
 }
 
+/// Draw the selected mark — a check (`✓`) filling a [`CHECK_BOX`] square —
+/// centered at `center` in `color`. Stroked like the chevron rather than
+/// shaped, so it never depends on a face covering the glyph.
+fn draw_check(scene: &mut dyn PaintScene, center: Point, color: Color) {
+    let half = CHECK_BOX / 2.0;
+    let start = Point::new(center.x - half, center.y);
+    let knee = Point::new(center.x - half / 3.0, center.y + half * 2.0 / 3.0);
+    let end = Point::new(center.x + half, center.y - half * 2.0 / 3.0);
+    scene.stroke_line(start, knee, CHEVRON_WIDTH, color);
+    scene.stroke_line(knee, end, CHEVRON_WIDTH, color);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -633,6 +749,8 @@ mod tests {
         rects: Vec<(Point, Size, Color)>,
         rrects: Vec<(Point, Size, f64, Color)>,
         lines: usize,
+        /// Every stroked line as `(p0, p1, color)`.
+        strokes: Vec<(Point, Point, Color)>,
         glyph_colors: Vec<Color>,
     }
 
@@ -644,8 +762,9 @@ mod tests {
         fn fill_rounded_rect(&mut self, o: Point, s: Size, radius: f64, color: Color) {
             self.rrects.push((o, s, radius, color));
         }
-        fn stroke_line(&mut self, _p0: Point, _p1: Point, _w: f64, _c: Color) {
+        fn stroke_line(&mut self, p0: Point, p1: Point, _w: f64, c: Color) {
             self.lines += 1;
+            self.strokes.push((p0, p1, c));
         }
         fn stroke_path(&mut self, _o: Point, _p: &kurbo::BezPath, _w: f64, _b: &Brush) {}
         fn draw_glyph_run(&mut self, run: frust::authoring::scene::GlyphRun) {
@@ -834,6 +953,113 @@ mod tests {
             .collect();
         assert!(labels.contains(&"deploy"));
         assert!(labels.contains(&"rollback"));
+    }
+
+    // ---- Selected mark ----------------------------------------------------
+
+    /// Three otherwise-identical rows: plain, selected, selectable but not
+    /// selected.
+    fn selectable_items() -> Vec<GlyphListItem> {
+        let row = || glyph_list_item("$", "deploy").meta("2m").chevron(true);
+        vec![row(), row().selected(true), row().selected(false)]
+    }
+
+    /// The strokes painted in `color` inside row `i`'s band.
+    fn strokes_in_row(
+        rec: &Recorder,
+        w: &GlyphListWidget,
+        i: usize,
+        color: Color,
+    ) -> Vec<(Point, Point)> {
+        let (top, bottom) = (w.rows[i].y, w.rows[i].y + w.rows[i].height);
+        rec.strokes
+            .iter()
+            .filter(|(p0, p1, c)| {
+                *c == color && p0.y > top && p0.y < bottom && p1.y > top && p1.y < bottom
+            })
+            .map(|(p0, p1, _)| (*p0, *p1))
+            .collect()
+    }
+
+    #[test]
+    fn selected_item_reserves_the_mark_width_and_paints_the_check() {
+        let view: GlyphListView<()> = glyph_list(selectable_items());
+        let mut w = build(&view);
+        let size = layout::<()>(&mut w, None);
+
+        // The mark's width comes out of the text column, for either value.
+        let reserved = w.rows[0].text_max - w.rows[1].text_max;
+        assert!((reserved - (CHECK_BOX + CHEVRON_GAP)).abs() < 1e-9);
+        assert_eq!(w.rows[1].text_max, w.rows[2].text_max);
+
+        let rec = paint(&mut w, size, None);
+        // Only the selected row paints the accent check (two strokes).
+        assert!(strokes_in_row(&rec, &w, 0, GLYPH_FG).is_empty());
+        assert!(strokes_in_row(&rec, &w, 2, GLYPH_FG).is_empty());
+        let check = strokes_in_row(&rec, &w, 1, GLYPH_FG);
+        assert_eq!(check.len(), 2);
+
+        // It sits left of the chevron and right of the meta column.
+        let check_min = check
+            .iter()
+            .map(|(a, b)| a.x.min(b.x))
+            .fold(f64::MAX, f64::min);
+        let check_max = check
+            .iter()
+            .map(|(a, b)| a.x.max(b.x))
+            .fold(f64::MIN, f64::max);
+        let chevron = strokes_in_row(&rec, &w, 1, MUTED_FG);
+        let chevron_min = chevron
+            .iter()
+            .map(|(a, b)| a.x.min(b.x))
+            .fold(f64::MAX, f64::min);
+        assert!(check_max < chevron_min, "check is left of the chevron");
+        let meta_right = size.width - ROW_PAD_X - marks_width(true, Some(true));
+        assert!(check_min >= meta_right + CHEVRON_GAP - 1e-9);
+    }
+
+    #[test]
+    fn selected_mark_follows_a_non_baseline_accent() {
+        let sentinel = Color::from_rgb8(0x12, 0x34, 0x56);
+        let mut theme = crate::baseline();
+        theme.light.primary = sentinel;
+        theme.dark.primary = sentinel;
+        let view: GlyphListView<()> = glyph_list(selectable_items());
+        let mut w = build(&view);
+        let size = layout::<()>(&mut w, Some(&theme));
+        let rec = paint(&mut w, size, Some(&theme));
+        assert_eq!(strokes_in_row(&rec, &w, 1, sentinel).len(), 2);
+        assert!(
+            strokes_in_row(&rec, &w, 1, GLYPH_FG).is_empty(),
+            "no baseline accent literal under a themed paint"
+        );
+    }
+
+    #[test]
+    fn semantics_carry_the_selected_state_only_for_selectable_rows() {
+        fn logic(_s: &mut ()) -> GlyphListView<()> {
+            glyph_list(vec![
+                glyph_list_item("$", "plain"),
+                glyph_list_item("$", "on").selected(true),
+                glyph_list_item("$", "off").selected(false),
+            ])
+        }
+        let mut root: frust_core::RenderRoot<(), GlyphListView<()>> = frust_core::RenderRoot::new();
+        root.rebuild(&mut logic, &mut ());
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(320.0, 400.0), &mut tcx as &mut dyn Any);
+        let update = root.semantics();
+        let selected_of = |label: &str| {
+            update
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(label))
+                .map(|(_, n)| n.is_selected())
+                .expect("row node")
+        };
+        assert_eq!(selected_of("plain"), None);
+        assert_eq!(selected_of("on"), Some(true));
+        assert_eq!(selected_of("off"), Some(false));
     }
 
     // ---- Typeface: every run's family follows its type-scale role ---------

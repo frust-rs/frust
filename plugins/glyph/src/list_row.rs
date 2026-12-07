@@ -1,0 +1,909 @@
+//! [`glyph_list_row`]/[`GlyphListRowView`]: one Glyph list row with view slots,
+//! laid out left to right as leading view | title/sub | meta | trailing view |
+//! selected mark | chevron. The app composes rows in a column or scroll view;
+//! [`super::list`]'s data-only `glyph_list` cannot hold a view.
+//!
+//! It reuses the list's metrics, type, colours, hairline, pressed wash, row
+//! height and selected mark (shared from [`super::list`]), minus the container
+//! border. Layout: the leading view is centred in the list's 32px box (a wider
+//! view widens it); the title and sub take the remaining width, one ellipsized
+//! line each; the row is as tall as its tallest part plus the list's padding.
+//! The hairline sits inside the bottom edge unless
+//! [`GlyphListRowView::divider`] is off.
+//!
+//! Input: the slots see a pointer first (trailing, then leading), so a press
+//! that a slot's interactive child handles never arms the row. Otherwise
+//! [`GlyphListRowView::on_press`] fires on a release inside the row, and
+//! `Cancel` clears the wash. A row without `on_press` takes no presses.
+//!
+//! Semantics: one node labelled by the title, with the sub as its description
+//! and the selected state when selectable; a `Button` with a click action when
+//! the row has `on_press`, else a `ListItem`. Slot views keep their own nodes
+//! as its children.
+
+use std::rc::Rc;
+
+use frust::Theme;
+use frust::authoring::{
+    Action, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, ErasedCallback, EventCtx,
+    EventResult, InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerPhase, Role, SemanticsCtx,
+    View, Widget,
+};
+use kurbo::{Point, Rect, Size, Vec2};
+
+use crate::list::{
+    CHEVRON_GAP, DIVIDER_WIDTH, GLYPH_BOX, GLYPH_GAP, GlyphLabel, INTRINSIC_WIDTH,
+    PRESS_WASH_ALPHA, ROW_PAD_X, ROW_PAD_Y, TEXT_COL_MIN, TITLE_SUB_GAP, marks_width, meta_style,
+    paint_marks, resolve_colors, resolve_press_base, sub_style, title_style, with_alpha,
+};
+use crate::press::presses;
+
+/// A view-held, typed row-press callback (erased on build).
+type OnPress<State> = Rc<dyn Fn(&mut State)>;
+
+/// A declarative Glyph list row with view slots. See the [module docs](self).
+pub struct GlyphListRowView<State: 'static> {
+    title: String,
+    sub: Option<String>,
+    meta: Option<String>,
+    leading: Option<AnyView<State>>,
+    trailing: Option<AnyView<State>>,
+    chevron: bool,
+    selected: Option<bool>,
+    divider: bool,
+    on_press: Option<OnPress<State>>,
+}
+
+/// Create a Glyph list row titled `title`. Chain the slot and text builders,
+/// and [`GlyphListRowView::on_press`] to make it interactive.
+pub fn glyph_list_row<State: 'static>(title: impl Into<String>) -> GlyphListRowView<State> {
+    GlyphListRowView {
+        title: title.into(),
+        sub: None,
+        meta: None,
+        leading: None,
+        trailing: None,
+        chevron: false,
+        selected: None,
+        divider: true,
+        on_press: None,
+    }
+}
+
+impl<State: 'static> GlyphListRowView<State> {
+    /// Put `view` in the leading slot, centred in the list's leading box.
+    pub fn leading(mut self, view: impl View<State>) -> Self {
+        self.leading = Some(AnyView::new(view));
+        self
+    }
+
+    /// Add a sub-title line under the title.
+    #[allow(clippy::should_implement_trait)] // `.sub(..)` is a builder, not arithmetic
+    pub fn sub(mut self, sub: impl Into<String>) -> Self {
+        self.sub = Some(sub.into());
+        self
+    }
+
+    /// Add right-aligned meta text, left of the trailing slot.
+    pub fn meta(mut self, meta: impl Into<String>) -> Self {
+        self.meta = Some(meta.into());
+        self
+    }
+
+    /// Put `view` in the trailing slot: after meta, before the selected mark
+    /// and the chevron.
+    pub fn trailing(mut self, view: impl View<State>) -> Self {
+        self.trailing = Some(AnyView::new(view));
+        self
+    }
+
+    /// Show (or hide) the trailing chevron.
+    pub fn chevron(mut self, chevron: bool) -> Self {
+        self.chevron = chevron;
+        self
+    }
+
+    /// Make the row selectable and set whether it is selected: a selected row
+    /// paints the accent check mark before the chevron.
+    pub fn selected(mut self, on: bool) -> Self {
+        self.selected = Some(on);
+        self
+    }
+
+    /// Fire `on_press(state)` on a release inside the row that no slot child
+    /// took (fire-on-up-inside). The row never mutates itself.
+    pub fn on_press<F: Fn(&mut State) + 'static>(mut self, on_press: F) -> Self {
+        self.on_press = Some(Rc::new(on_press));
+        self
+    }
+
+    /// Draw (or omit) the list's hairline under the row. Default `true`.
+    pub fn divider(mut self, divider: bool) -> Self {
+        self.divider = divider;
+        self
+    }
+}
+
+/// The retained widget for a [`GlyphListRowView`].
+pub struct GlyphListRowWidget {
+    title: GlyphLabel,
+    title_text: String,
+    title_size: Size,
+    sub: Option<GlyphLabel>,
+    sub_text: Option<String>,
+    sub_size: Size,
+    meta: Option<GlyphLabel>,
+    meta_size: Size,
+    leading: Option<ChildPod>,
+    trailing: Option<ChildPod>,
+    chevron: bool,
+    selected: Option<bool>,
+    divider: bool,
+    on_press: Option<ErasedCallback>,
+    /// Whether the wash shows (armed and the pointer still inside).
+    pressed: bool,
+    /// Whether the row holds the active gesture.
+    captured: bool,
+    /// The row's size from the last layout (hit-testing).
+    size: Size,
+    /// The text column's local x and wrap width from the last layout.
+    text_x: f64,
+    text_max: f64,
+    /// The meta run's local x from the last layout.
+    meta_x: f64,
+}
+
+/// Reconcile one optional view slot in place.
+fn reconcile_slot<State: 'static>(
+    prev: Option<&AnyView<State>>,
+    next: Option<&AnyView<State>>,
+    pod: &mut Option<ChildPod>,
+    ctx: &mut BuildCtx<'_>,
+) -> ChangeFlags {
+    match (prev, next) {
+        (None, None) => ChangeFlags::NONE,
+        (Some(p), Some(n)) if pod.is_some() => {
+            let pod = pod.as_mut().expect("guarded by is_some");
+            frust::authoring::rebuild_child(p, n, pod, ctx)
+        }
+        (_, Some(n)) => {
+            *pod = Some(frust::authoring::build_child(n, ctx));
+            ChangeFlags::LAYOUT | ChangeFlags::PAINT
+        }
+        (Some(p), None) => {
+            if let Some(c) = pod.as_mut() {
+                frust::authoring::teardown_child(p, c, ctx);
+            }
+            *pod = None;
+            ChangeFlags::LAYOUT | ChangeFlags::PAINT
+        }
+    }
+}
+
+impl<State: 'static> View<State> for GlyphListRowView<State> {
+    type Element = GlyphListRowWidget;
+
+    fn build(&self, ctx: &mut BuildCtx<'_>) -> GlyphListRowWidget {
+        GlyphListRowWidget {
+            title: GlyphLabel::single_line(self.title.clone()),
+            title_text: self.title.clone(),
+            title_size: Size::ZERO,
+            sub: self.sub.as_ref().map(GlyphLabel::single_line),
+            sub_text: self.sub.clone(),
+            sub_size: Size::ZERO,
+            meta: self.meta.as_ref().map(GlyphLabel::new),
+            meta_size: Size::ZERO,
+            leading: self
+                .leading
+                .as_ref()
+                .map(|v| frust::authoring::build_child(v, ctx)),
+            trailing: self
+                .trailing
+                .as_ref()
+                .map(|v| frust::authoring::build_child(v, ctx)),
+            chevron: self.chevron,
+            selected: self.selected,
+            divider: self.divider,
+            on_press: self.on_press.as_ref().map(frust::authoring::erase_callback),
+            pressed: false,
+            captured: false,
+            size: Size::ZERO,
+            text_x: 0.0,
+            text_max: 0.0,
+            meta_x: 0.0,
+        }
+    }
+
+    fn rebuild(
+        &self,
+        prev: &Self,
+        element: &mut GlyphListRowWidget,
+        ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        let mut flags = ChangeFlags::NONE;
+        if prev.title != self.title {
+            element.title = GlyphLabel::single_line(self.title.clone());
+            element.title_text = self.title.clone();
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        if prev.sub != self.sub {
+            element.sub = self.sub.as_ref().map(GlyphLabel::single_line);
+            element.sub_text = self.sub.clone();
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        if prev.meta != self.meta {
+            element.meta = self.meta.as_ref().map(GlyphLabel::new);
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        if prev.chevron != self.chevron
+            || prev.selected != self.selected
+            || prev.divider != self.divider
+        {
+            element.chevron = self.chevron;
+            element.selected = self.selected;
+            element.divider = self.divider;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        flags |= reconcile_slot(
+            prev.leading.as_ref(),
+            self.leading.as_ref(),
+            &mut element.leading,
+            ctx,
+        );
+        flags |= reconcile_slot(
+            prev.trailing.as_ref(),
+            self.trailing.as_ref(),
+            &mut element.trailing,
+            ctx,
+        );
+        // Losing `on_press` mid-gesture drops the armed press with it.
+        if self.on_press.is_none() && element.captured {
+            element.captured = false;
+            element.pressed = false;
+            flags |= ChangeFlags::PAINT;
+        }
+        // A cheap closure swap, so the newest app state is captured.
+        element.on_press = self.on_press.as_ref().map(frust::authoring::erase_callback);
+        flags
+    }
+
+    fn teardown(&self, element: &mut GlyphListRowWidget, ctx: &mut BuildCtx<'_>) {
+        if let (Some(v), Some(p)) = (&self.leading, element.leading.as_mut()) {
+            frust::authoring::teardown_child(v, p, ctx);
+        }
+        if let (Some(v), Some(p)) = (&self.trailing, element.trailing.as_mut()) {
+            frust::authoring::teardown_child(v, p, ctx);
+        }
+    }
+}
+
+impl GlyphListRowWidget {
+    /// Whether local `pos` falls inside the row.
+    fn contains(&self, pos: Point) -> bool {
+        Rect::from_origin_size(Point::ORIGIN, self.size).contains(pos)
+    }
+
+    /// Offer `event` to the slot views, trailing first (it sits on top of the
+    /// row's own press target), then leading.
+    fn route_to_slots(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        for pod in [self.trailing.as_mut(), self.leading.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            if frust::authoring::route_event_single(pod, ctx, event) == EventResult::Handled {
+                return EventResult::Handled;
+            }
+        }
+        EventResult::Ignored
+    }
+
+    /// The text column's height: title over the optional sub.
+    fn text_col_h(&self) -> f64 {
+        if self.sub.is_some() {
+            self.title_size.height + TITLE_SUB_GAP + self.sub_size.height
+        } else {
+            self.title_size.height
+        }
+    }
+}
+
+impl Widget for GlyphListRowWidget {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        // Resolve every style up front so the immutable theme borrow ends
+        // before the `&mut ctx` shaping calls below.
+        let theme = Theme::from_layout_ctx(ctx);
+        let (_, _, _, _, _, title_c, muted_c) = resolve_colors(theme);
+        let title_style = title_style(theme, title_c);
+        let sub_style = sub_style(theme, muted_c);
+        let meta_style = meta_style(theme, muted_c);
+
+        let width = if bc.max().width.is_finite() {
+            bc.max().width
+        } else {
+            INTRINSIC_WIDTH
+        };
+        let inner_w = (width - ROW_PAD_X * 2.0).max(0.0);
+
+        // Leading slot: the list's box, widened by a wider view.
+        let leading_bc = BoxConstraints::loose(Size::new(inner_w / 2.0, f64::INFINITY));
+        let leading_size = self
+            .leading
+            .as_mut()
+            .map(|p| p.layout_child(ctx, &leading_bc));
+        let leading_box_w = leading_size.map(|s| s.width.max(GLYPH_BOX));
+        self.text_x = match leading_box_w {
+            Some(w) => ROW_PAD_X + w + GLYPH_GAP,
+            None => ROW_PAD_X,
+        };
+
+        // Right to left: marks, trailing view, meta — each with its gap.
+        let marks_w = marks_width(self.chevron, self.selected);
+        let meta_w = match self.meta.as_mut() {
+            Some(meta) => {
+                self.meta_size = meta.layout(ctx, &meta_style, None);
+                self.meta_size.width + CHEVRON_GAP
+            }
+            None => {
+                self.meta_size = Size::ZERO;
+                0.0
+            }
+        };
+        let trailing_max =
+            (width - self.text_x - ROW_PAD_X - marks_w - meta_w - TEXT_COL_MIN).max(0.0);
+        let trailing_bc = BoxConstraints::loose(Size::new(trailing_max, f64::INFINITY));
+        let trailing_size = self
+            .trailing
+            .as_mut()
+            .map(|p| p.layout_child(ctx, &trailing_bc));
+        let trailing_w = trailing_size.map_or(0.0, |s| s.width + CHEVRON_GAP);
+
+        // The title column takes what is left, one ellipsized line each.
+        self.text_max =
+            (width - self.text_x - ROW_PAD_X - marks_w - meta_w - trailing_w).max(TEXT_COL_MIN);
+        let text_max = Some(self.text_max as f32);
+        self.title_size = self.title.layout(ctx, &title_style, text_max);
+        self.sub_size = match self.sub.as_mut() {
+            Some(sub) => sub.layout(ctx, &sub_style, text_max),
+            None => Size::ZERO,
+        };
+
+        // The list's row-height rule, grown by a taller slot view.
+        let content_h = self
+            .text_col_h()
+            .max(GLYPH_BOX)
+            .max(leading_size.map_or(0.0, |s| s.height))
+            .max(trailing_size.map_or(0.0, |s| s.height));
+        let size = bc.constrain(Size::new(width, content_h + ROW_PAD_Y * 2.0));
+        self.size = size;
+
+        // Place the slots, each vertically centred on the row.
+        if let (Some(p), Some(s), Some(box_w)) =
+            (self.leading.as_mut(), leading_size, leading_box_w)
+        {
+            p.set_origin(Point::new(
+                ROW_PAD_X + (box_w - s.width) / 2.0,
+                (size.height - s.height) / 2.0,
+            ));
+        }
+        let trailing_right = size.width - ROW_PAD_X - marks_w;
+        if let (Some(p), Some(s)) = (self.trailing.as_mut(), trailing_size) {
+            p.set_origin(Point::new(
+                trailing_right - s.width,
+                (size.height - s.height) / 2.0,
+            ));
+        }
+        self.meta_x = trailing_right - trailing_w - self.meta_size.width;
+        size
+    }
+
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        let theme = Theme::from_paint_ctx(ctx);
+        let (bg, _, divider, _, accent, _, muted_c) = resolve_colors(theme);
+        let press_base = resolve_press_base(theme);
+        let o = ctx.origin();
+        let size = ctx.size();
+
+        scene.fill_rect(o, size, bg);
+        if self.pressed {
+            scene.fill_rect(o, size, with_alpha(press_base, PRESS_WASH_ALPHA));
+        }
+
+        if let Some(p) = self.leading.as_mut() {
+            p.paint_child(ctx, scene);
+        }
+
+        let text_top = (size.height - self.text_col_h()) / 2.0;
+        self.title
+            .paint(o + Vec2::new(self.text_x, text_top), scene);
+        if let Some(sub) = &self.sub {
+            let sub_y = text_top + self.title_size.height + TITLE_SUB_GAP;
+            sub.paint(o + Vec2::new(self.text_x, sub_y), scene);
+        }
+        if let Some(meta) = &self.meta {
+            let my = (size.height - self.meta_size.height) / 2.0;
+            meta.paint(o + Vec2::new(self.meta_x, my), scene);
+        }
+
+        if let Some(p) = self.trailing.as_mut() {
+            p.paint_child(ctx, scene);
+        }
+        paint_marks(
+            scene,
+            o,
+            0.0,
+            size.height,
+            size.width - ROW_PAD_X,
+            self.chevron,
+            self.selected,
+            muted_c,
+            accent,
+        );
+
+        if self.divider {
+            let y = o.y + size.height - DIVIDER_WIDTH / 2.0;
+            scene.stroke_line(
+                Point::new(o.x, y),
+                Point::new(o.x + size.width, y),
+                DIVIDER_WIDTH,
+                divider,
+            );
+        }
+    }
+
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        let InputEvent::Pointer(p) = event else {
+            // Broadcasts and focus-routed events belong to the slots.
+            return self.route_to_slots(ctx, event);
+        };
+        if self.captured {
+            return match p.phase {
+                PointerPhase::Down => EventResult::Handled,
+                PointerPhase::Move => {
+                    // The wash follows the pointer in and out of the row.
+                    let inside = self.contains(p.position);
+                    if inside != self.pressed {
+                        self.pressed = inside;
+                        ctx.request_redraw();
+                    }
+                    EventResult::Handled
+                }
+                PointerPhase::Up => {
+                    self.captured = false;
+                    self.pressed = false;
+                    if self.contains(p.position)
+                        && let Some(cb) = self.on_press.as_mut()
+                    {
+                        cb(ctx);
+                    }
+                    ctx.request_redraw();
+                    EventResult::Handled
+                }
+                PointerPhase::Cancel => {
+                    self.captured = false;
+                    self.pressed = false;
+                    ctx.request_redraw();
+                    EventResult::Handled
+                }
+            };
+        }
+        // A slot's own interactive child (or its live gesture) comes first.
+        if self.route_to_slots(ctx, event) == EventResult::Handled {
+            return EventResult::Handled;
+        }
+        if p.phase == PointerPhase::Down
+            && presses(p)
+            && self.on_press.is_some()
+            && self.contains(p.position)
+        {
+            self.pressed = true;
+            self.captured = true;
+            ctx.capture_pointer();
+            ctx.request_redraw();
+            return EventResult::Handled;
+        }
+        EventResult::Ignored
+    }
+
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        let interactive = self.on_press.is_some();
+        let role = if interactive {
+            Role::Button
+        } else {
+            Role::ListItem
+        };
+        ctx.push_container(
+            role,
+            |node| {
+                node.set_label(self.title_text.as_str());
+                if let Some(sub) = &self.sub_text {
+                    node.set_description(sub.as_str());
+                }
+                if interactive {
+                    node.add_action(Action::Click);
+                }
+                if let Some(on) = self.selected {
+                    node.set_selected(on);
+                }
+            },
+            |ctx| {
+                if let Some(p) = &self.leading {
+                    p.semantics_child(ctx);
+                }
+                if let Some(p) = &self.trailing {
+                    p.semantics_child(ctx);
+                }
+            },
+        );
+    }
+
+    frust::authoring::visit_children!(leading, trailing);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::list::{GlyphListView, glyph_list, glyph_list_item};
+    use frust::SizedBox;
+    use frust::authoring::text::TextContext;
+    use peniko::{Brush, Color};
+    use std::any::Any;
+
+    #[derive(Default)]
+    struct Recorder {
+        /// Every stroked line as `(p0, p1, color)`.
+        strokes: Vec<(Point, Point, Color)>,
+    }
+
+    impl PaintScene for Recorder {
+        fn fill_rect(&mut self, _o: Point, _s: Size, _c: Color) {}
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+        fn stroke_line(&mut self, p0: Point, p1: Point, _w: f64, c: Color) {
+            self.strokes.push((p0, p1, c));
+        }
+        fn stroke_path(&mut self, _o: Point, _p: &kurbo::BezPath, _w: f64, _b: &Brush) {}
+    }
+
+    const WIDTH: f64 = 320.0;
+
+    fn build<S: 'static>(view: &GlyphListRowView<S>) -> GlyphListRowWidget {
+        let mut counter = 0u64;
+        View::<S>::build(view, &mut BuildCtx::new(&mut counter))
+    }
+
+    fn layout(w: &mut GlyphListRowWidget, theme: Option<&frust::Theme>) -> Size {
+        let mut tcx = TextContext::new();
+        let mut lctx = match theme {
+            Some(t) => {
+                LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), Some(t as &dyn Any))
+            }
+            None => LayoutCtx::with_text_context(&mut tcx as &mut dyn Any),
+        };
+        w.layout(
+            &mut lctx,
+            &BoxConstraints::new(Size::new(WIDTH, 0.0), Size::new(WIDTH, f64::INFINITY)),
+        )
+    }
+
+    fn paint(w: &mut GlyphListRowWidget, size: Size, theme: Option<&frust::Theme>) -> Recorder {
+        let mut rec = Recorder::default();
+        let mut ctx = match theme {
+            Some(t) => PaintCtx::new(Point::ZERO, size).with_theme(t),
+            None => PaintCtx::new(Point::ZERO, size),
+        };
+        w.paint(&mut ctx, &mut rec);
+        rec
+    }
+
+    /// `(min x, max x)` over the strokes painted in `color` above the hairline.
+    fn stroke_span(rec: &Recorder, color: Color, below: f64) -> Option<(f64, f64)> {
+        let xs: Vec<f64> = rec
+            .strokes
+            .iter()
+            .filter(|(p0, _, c)| *c == color && p0.y < below)
+            .flat_map(|(p0, p1, _)| [p0.x, p1.x])
+            .collect();
+        if xs.is_empty() {
+            return None;
+        }
+        Some((
+            xs.iter().copied().fold(f64::MAX, f64::min),
+            xs.iter().copied().fold(f64::MIN, f64::max),
+        ))
+    }
+
+    /// The unthemed accent and muted colours (the check's and chevron's).
+    fn accent_and_muted() -> (Color, Color) {
+        let (_, _, _, _, accent, _, muted) = resolve_colors(None);
+        (accent, muted)
+    }
+
+    fn full_row() -> GlyphListRowView<()> {
+        glyph_list_row("deploy")
+            .sub("staged")
+            .leading(SizedBox::<()>(Some(24.0), Some(24.0)))
+            .meta("2m")
+            .trailing(SizedBox::<()>(Some(40.0), Some(20.0)))
+            .selected(true)
+            .chevron(true)
+    }
+
+    #[test]
+    fn slots_lay_out_in_order_at_the_list_row_height() {
+        let mut w = build(&full_row());
+        let size = layout(&mut w, None);
+        assert_eq!(size.width, WIDTH);
+
+        // The list's row height for the same text.
+        let list: GlyphListView<()> = glyph_list(vec![
+            glyph_list_item("$", "deploy").sub("staged").meta("2m"),
+        ]);
+        let mut counter = 0u64;
+        let mut lw = View::<()>::build(&list, &mut BuildCtx::new(&mut counter));
+        let mut tcx = TextContext::new();
+        // One row, so the list's height is that row's height.
+        let list_row_h = lw.layout(
+            &mut LayoutCtx::with_text_context(&mut tcx as &mut dyn Any),
+            &BoxConstraints::new(Size::new(WIDTH, 0.0), Size::new(WIDTH, f64::INFINITY)),
+        );
+        assert_eq!(size.height, list_row_h.height);
+
+        // leading | title | meta | trailing | check | chevron.
+        let leading = w.leading.as_ref().unwrap();
+        let lo = leading.origin();
+        assert_eq!(
+            lo.x,
+            ROW_PAD_X + (GLYPH_BOX - 24.0) / 2.0,
+            "centred in the box"
+        );
+        assert_eq!(lo.y, (size.height - 24.0) / 2.0, "vertically centred");
+        assert_eq!(w.text_x, ROW_PAD_X + GLYPH_BOX + GLYPH_GAP);
+        assert!(lo.x + 24.0 <= w.text_x);
+
+        assert!(w.text_x + w.title_size.width <= w.meta_x - CHEVRON_GAP + 1e-9);
+        let trailing = w.trailing.as_ref().unwrap();
+        let to = trailing.origin();
+        assert!(w.meta_x + w.meta_size.width + CHEVRON_GAP <= to.x + 1e-9);
+        assert_eq!(to.y, (size.height - 20.0) / 2.0);
+
+        let rec = paint(&mut w, size, None);
+        let (accent, muted) = accent_and_muted();
+        let below = size.height - DIVIDER_WIDTH;
+        let (check_min, check_max) = stroke_span(&rec, accent, below).expect("check painted");
+        let (chevron_min, chevron_max) = stroke_span(&rec, muted, below).expect("chevron");
+        assert!(
+            to.x + 40.0 + CHEVRON_GAP <= check_min + 1e-9,
+            "check after trailing"
+        );
+        assert!(check_max < chevron_min, "chevron after check");
+        assert!(chevron_max <= size.width - ROW_PAD_X + 1e-9);
+    }
+
+    #[test]
+    fn a_wider_leading_view_widens_the_box() {
+        let view: GlyphListRowView<()> =
+            glyph_list_row("deploy").leading(SizedBox::<()>(Some(60.0), Some(20.0)));
+        let mut w = build(&view);
+        layout(&mut w, None);
+        assert_eq!(w.leading.as_ref().unwrap().origin().x, ROW_PAD_X);
+        assert_eq!(w.text_x, ROW_PAD_X + 60.0 + GLYPH_GAP);
+    }
+
+    #[test]
+    fn long_title_ellipsizes_without_overlapping_trailing() {
+        let long = "a very long deployment title that cannot possibly fit ".repeat(8);
+        let short: GlyphListRowView<()> = glyph_list_row("deploy");
+        let mut ws = build(&short);
+        layout(&mut ws, None);
+
+        let view: GlyphListRowView<()> = glyph_list_row(long)
+            .meta("2m")
+            .trailing(SizedBox::<()>(Some(40.0), Some(20.0)))
+            .chevron(true);
+        let mut w = build(&view);
+        let size = layout(&mut w, None);
+        assert!(
+            (w.title_size.height - ws.title_size.height).abs() < 1e-6,
+            "one line, not wrapped"
+        );
+        assert!(w.title_size.width <= w.text_max + 1e-3);
+        let right = w.text_x + w.title_size.width;
+        assert!(right <= w.meta_x - CHEVRON_GAP + 1e-3, "stays left of meta");
+        assert!(right < w.trailing.as_ref().unwrap().origin().x);
+        assert_eq!(size.height, ws.size.height, "row height unchanged");
+    }
+
+    #[derive(Default)]
+    struct Taps {
+        row: u32,
+        button: u32,
+    }
+
+    fn tap_view(_: &mut Taps) -> GlyphListRowView<Taps> {
+        glyph_list_row("deploy")
+            .trailing(frust::button("undo", |s: &mut Taps| s.button += 1))
+            .on_press(|s: &mut Taps| s.row += 1)
+    }
+
+    fn ptr(phase: PointerPhase, p: Point) -> InputEvent {
+        InputEvent::Pointer(frust_core::PointerEvent {
+            phase,
+            position: p,
+            button: frust_core::PointerButton::Primary,
+        })
+    }
+
+    #[test]
+    fn on_press_fires_on_a_row_tap_and_not_on_a_trailing_button_tap() {
+        let mut root: frust_core::RenderRoot<Taps, GlyphListRowView<Taps>> =
+            frust_core::RenderRoot::new();
+        let mut state = Taps::default();
+        root.rebuild(&mut tap_view, &mut state);
+        let mut tcx = TextContext::new();
+        let size = root.layout_with_text(Size::new(WIDTH, 400.0), &mut tcx as &mut dyn Any);
+
+        // The trailing button's bounds, from the inspector.
+        let button = root
+            .inspect()
+            .into_iter()
+            .find(|n| n.type_name.contains("Button"))
+            .expect("the trailing button is in the tree")
+            .bounds;
+        let on_button = button.center();
+        let on_title = Point::new(ROW_PAD_X + 4.0, size.height / 2.0);
+        assert!(!button.contains(on_title));
+
+        root.event(&mut state, &ptr(PointerPhase::Down, on_title));
+        root.event(&mut state, &ptr(PointerPhase::Up, on_title));
+        assert_eq!((state.row, state.button), (1, 0), "row tap fires on_press");
+
+        root.event(&mut state, &ptr(PointerPhase::Down, on_button));
+        root.event(&mut state, &ptr(PointerPhase::Up, on_button));
+        assert_eq!(
+            (state.row, state.button),
+            (1, 1),
+            "a trailing button tap goes to the button only"
+        );
+    }
+
+    #[test]
+    fn release_outside_and_cancel_do_not_fire() {
+        let view = tap_view(&mut Taps::default());
+        let mut w = build(&view);
+        let size = layout(&mut w, None);
+        let inside = Point::new(ROW_PAD_X + 4.0, size.height / 2.0);
+        let outside = Point::new(ROW_PAD_X + 4.0, size.height + 40.0);
+        let mut state = Taps::default();
+        let mut dispatch = |w: &mut GlyphListRowWidget, e: &InputEvent| {
+            let sa: &mut dyn Any = &mut state;
+            let mut ctx = EventCtx::new(sa, Point::ZERO, Size::new(WIDTH, 400.0));
+            w.event(&mut ctx, e)
+        };
+        dispatch(&mut w, &ptr(PointerPhase::Down, inside));
+        assert!(w.pressed && w.captured);
+        dispatch(&mut w, &ptr(PointerPhase::Move, outside));
+        assert!(!w.pressed, "the wash leaves with the pointer");
+        dispatch(&mut w, &ptr(PointerPhase::Up, outside));
+        dispatch(&mut w, &ptr(PointerPhase::Down, inside));
+        dispatch(&mut w, &ptr(PointerPhase::Cancel, inside));
+        assert!(!w.pressed && !w.captured);
+        dispatch(&mut w, &ptr(PointerPhase::Up, inside));
+        assert_eq!(state.row, 0);
+    }
+
+    #[test]
+    fn a_row_without_on_press_ignores_presses() {
+        let view: GlyphListRowView<()> = glyph_list_row("deploy");
+        let mut w = build(&view);
+        let size = layout(&mut w, None);
+        let mut state = ();
+        let sa: &mut dyn Any = &mut state;
+        let mut ctx = EventCtx::new(sa, Point::ZERO, size);
+        let r = w.event(
+            &mut ctx,
+            &ptr(PointerPhase::Down, Point::new(20.0, size.height / 2.0)),
+        );
+        assert_eq!(r, EventResult::Ignored);
+        assert!(!w.captured);
+    }
+
+    #[test]
+    fn a_non_baseline_theme_changes_the_mark_colour() {
+        let sentinel = Color::from_rgb8(0x12, 0x34, 0x56);
+        let mut theme = crate::baseline();
+        theme.light.primary = sentinel;
+        theme.dark.primary = sentinel;
+        let mut w = build(&full_row());
+        let size = layout(&mut w, Some(&theme));
+        let rec = paint(&mut w, size, Some(&theme));
+        let below = size.height - DIVIDER_WIDTH;
+        assert!(stroke_span(&rec, sentinel, below).is_some());
+        let (baseline_accent, _) = accent_and_muted();
+        assert!(stroke_span(&rec, baseline_accent, below).is_none());
+    }
+
+    #[test]
+    fn only_a_selected_row_paints_the_check_and_both_reserve_it() {
+        let (accent, _) = accent_and_muted();
+        let mut on = build(&glyph_list_row::<()>("deploy").selected(true));
+        let mut off = build(&glyph_list_row::<()>("deploy").selected(false));
+        let mut plain = build(&glyph_list_row::<()>("deploy"));
+        let size = layout(&mut on, None);
+        layout(&mut off, None);
+        layout(&mut plain, None);
+        assert_eq!(on.text_max, off.text_max);
+        assert!(plain.text_max > on.text_max);
+        let below = size.height - DIVIDER_WIDTH;
+        assert!(stroke_span(&paint(&mut on, size, None), accent, below).is_some());
+        assert!(stroke_span(&paint(&mut off, size, None), accent, below).is_none());
+    }
+
+    #[test]
+    fn the_hairline_is_drawn_inside_the_bottom_edge_unless_turned_off() {
+        let (_, _, divider, _, _, _, _) = resolve_colors(None);
+        let mut with = build(&glyph_list_row::<()>("deploy"));
+        let size = layout(&mut with, None);
+        let rec = paint(&mut with, size, None);
+        let line = rec
+            .strokes
+            .iter()
+            .find(|(_, _, c)| *c == divider)
+            .expect("hairline painted by default");
+        assert!(line.0.y < size.height && line.0.y > size.height - DIVIDER_WIDTH - 1e-9);
+
+        let mut without = build(&glyph_list_row::<()>("deploy").divider(false));
+        layout(&mut without, None);
+        let rec = paint(&mut without, size, None);
+        assert!(rec.strokes.iter().all(|(_, _, c)| *c != divider));
+    }
+
+    #[test]
+    fn rebuild_with_a_changed_slot_view_updates_the_child() {
+        let a: GlyphListRowView<()> =
+            glyph_list_row("deploy").trailing(SizedBox::<()>(Some(20.0), Some(20.0)));
+        let b: GlyphListRowView<()> =
+            glyph_list_row("deploy").trailing(SizedBox::<()>(Some(40.0), Some(20.0)));
+        let mut w = build(&a);
+        layout(&mut w, None);
+        assert_eq!(w.trailing.as_ref().unwrap().size().width, 20.0);
+
+        let mut counter = 0u64;
+        let flags = View::<()>::rebuild(&b, &a, &mut w, &mut BuildCtx::new(&mut counter));
+        assert!(flags.contains(ChangeFlags::LAYOUT));
+        layout(&mut w, None);
+        assert_eq!(w.trailing.as_ref().unwrap().size().width, 40.0);
+
+        // Removing the slot tears the pod down; adding one back builds it.
+        let none: GlyphListRowView<()> = glyph_list_row("deploy");
+        View::<()>::rebuild(&none, &b, &mut w, &mut BuildCtx::new(&mut counter));
+        assert!(w.trailing.is_none());
+        View::<()>::rebuild(&a, &none, &mut w, &mut BuildCtx::new(&mut counter));
+        layout(&mut w, None);
+        assert_eq!(w.trailing.as_ref().unwrap().size().width, 20.0);
+    }
+
+    #[test]
+    fn semantics_is_one_row_node_with_selected_state_and_slot_children() {
+        fn logic(s: &mut Taps) -> GlyphListRowView<Taps> {
+            tap_view(s).sub("staged").selected(true)
+        }
+        let mut root: frust_core::RenderRoot<Taps, GlyphListRowView<Taps>> =
+            frust_core::RenderRoot::new();
+        let mut state = Taps::default();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(WIDTH, 400.0), &mut tcx as &mut dyn Any);
+        let update = root.semantics();
+        let (_, row) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("deploy"))
+            .expect("the row contributes a node labelled by its title");
+        assert_eq!(row.role(), Role::Button);
+        assert_eq!(row.description(), Some("staged"));
+        assert_eq!(row.is_selected(), Some(true));
+        assert!(
+            !row.children().is_empty(),
+            "the trailing button keeps its own node"
+        );
+    }
+}
