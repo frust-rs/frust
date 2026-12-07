@@ -580,7 +580,8 @@ pub enum MenuItemSpec {
     /// ([`MenuEditCommand::chord`], `Mod+X`/`C`/`V`/`A`). When it fires — a
     /// click, or its chord once nothing took the key — the focused widget
     /// receives the matching `InputEvent::EditCommand` (Paste reads the system
-    /// clipboard first). It reports no activation: `menu_events()` never sees
+    /// clipboard first, and only while a text field holds an input session: a focused button or
+    /// list does not make the shell read it). It reports no activation: `menu_events()` never sees
     /// it, and an `on_menu` handler is never run for it.
     ///
     /// # The same chord bound elsewhere
@@ -730,6 +731,10 @@ impl MenuEditCommand {
 
     /// The reserved menu id the native item and the root's menu table carry.
     /// `frust-core` recognises exactly these ids when the item fires.
+    ///
+    /// The four literals are repeated in `menu_edit()` in
+    /// `crates/frust-core/src/app/dispatch.rs`, which cannot name this crate; the test in
+    /// `crates/frust/tests/menu_edit_items.rs` that walks every variant ties the two.
     pub fn id(self) -> &'static str {
         match self {
             Self::Cut => "frust.edit.cut",

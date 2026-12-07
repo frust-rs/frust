@@ -335,3 +335,38 @@ mod listener {
         );
     }
 }
+
+/// The four `frust.edit.*` literals live twice: in `MenuEditCommand::id` (the desktop shell) and
+/// in `menu_edit()` in `frust-core`'s dispatch, which cannot name the shell crate. This ties them:
+/// for every variant, the core must treat the shell's id as an edit item, which records no
+/// activation, where an unrecognised id would record one. The exhaustive match keeps `ALL`
+/// complete when a variant is added.
+#[test]
+fn every_edit_command_id_is_one_the_core_recognises_as_an_edit_item() {
+    for command in MenuEditCommand::ALL {
+        match command {
+            MenuEditCommand::Cut
+            | MenuEditCommand::Copy
+            | MenuEditCommand::Paste
+            | MenuEditCommand::SelectAll => {}
+        }
+        assert_eq!(MenuEditCommand::from_id(command.id()), Some(command));
+        assert!(command.id().starts_with(MenuEditCommand::ID_PREFIX));
+    }
+    assert_eq!(MenuEditCommand::ALL.len(), 4, "ALL lists every variant");
+
+    let mut root = RenderRoot::new();
+    root.set_menu_commands(edit_menu(false));
+    let mut logic = field;
+    let mut app = App::holding(TEXT);
+    frame(&mut root, &mut logic, &mut app);
+    for command in MenuEditCommand::ALL {
+        let outcome = root.activate_menu_item(&mut app, command.id(), MenuTrigger::Pointer);
+        assert!(outcome.handled, "{command:?} is answered");
+        assert!(
+            root.take_menu_activations().is_empty(),
+            "{command:?}: the core did not recognise {:?} as an edit item",
+            command.id()
+        );
+    }
+}

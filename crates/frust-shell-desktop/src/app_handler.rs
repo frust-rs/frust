@@ -86,7 +86,9 @@ use winit::window::{
 
 use crate::config::{Decorations, DesktopConfig};
 use crate::extensions::{CloseAction, DesktopExtensions, MenuActivation, NoExtensions};
-use crate::menu_route::{MenuSignalQueue, apply_menu_item_updates, menu_commands};
+use crate::menu_route::{
+    MenuSignalQueue, apply_menu_item_updates, event_after_menu_updates, menu_commands,
+};
 use crate::paced_wake::{
     ControlFlowIntent, next_paced_wake, paced_wake_action, schedule_present_retry,
 };
@@ -3051,7 +3053,7 @@ fn event_under_owner<State: 'static, V: View<State>>(
     state: &mut State,
     event: &InputEvent,
 ) -> EventOutcome {
-    runtime.with_owner(|| root.event(state, event))
+    runtime.with_owner(|| event_after_menu_updates(root, |root| root.event(state, event)))
 }
 
 /// Run one native menu activation through `root` under the reactive root [`Owner`], like
@@ -3967,6 +3969,10 @@ where
                     &mut self.state,
                 );
                 let rebuild_dur = rebuild_start.elapsed();
+                // Effects and `menu_events()` listeners ran inside the rebuild and may have
+                // queued item changes: apply them before this frame lays out and paints its
+                // shortcut hints, and owe one more frame so the native items take them.
+                let menu_changed_in_rebuild = rebuilt && apply_menu_item_updates(&mut self.root);
                 if rebuilt {
                     // Perf instrumentation: the app's first-ever rebuild,
                     // recorded once. Inline records it here; in the split path the
@@ -4127,7 +4133,7 @@ where
                 // event will arrive for it — request the follow-up frame here,
                 // mirroring the `needs_frame` animation path above. A menu signal
                 // still queued owes one too.
-                if self.scope.is_dirty() || menu_signals_owed {
+                if self.scope.is_dirty() || menu_signals_owed || menu_changed_in_rebuild {
                     follow_up = true;
                     window.request_redraw();
                 }
@@ -8102,6 +8108,25 @@ mod tests {
             assert_eq!(*rig.fired.borrow(), ["open"]);
             assert_eq!(rig.signals.pop_one().as_deref(), Some("open"));
             assert_eq!(rig.signals.pop_one(), None, "one press, one signal");
+        }
+
+        #[test]
+        fn a_change_queued_before_a_chord_is_applied_before_the_chord_reads_the_table() {
+            use frust_core::{MenuItemChange, MenuItemUpdate, push_menu_item_update};
+            let _guard = crate::menu_route::MenuQueueTestGuard::take();
+            let mut rig = Rig::new();
+            // What an effect does during a rebuild: queue the change, nothing applies it yet.
+            push_menu_item_update(MenuItemUpdate {
+                id: "open".to_string(),
+                change: MenuItemChange::Enabled(false),
+            });
+            rig.dispatch(&key("Ctrl+O"));
+            assert!(
+                rig.fired.borrow().is_empty(),
+                "the disabled item did not fire"
+            );
+            assert!(rig.signals.is_empty(), "and queued no menu event");
+            frust_core::take_native_menu_item_updates();
         }
 
         #[test]
