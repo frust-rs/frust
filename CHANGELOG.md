@@ -13,6 +13,48 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ## Unreleased
 
+### Breaking
+
+- An unkeyed child list (`column`, `row`, `stack` and every container built on the same reconciler)
+  no longer cancels every later sibling when an `Either` / `EitherOfN` child flips arms. In a list
+  that keeps its length, the arm swap now drops the held press and the focus of that slot only;
+  later siblings keep theirs. Before, every sibling after the first swap was cancelled and blurred.
+  Two cases still clear every surviving sibling from the changed slot on: an erased (`AnyView`) slot
+  whose concrete widget type changes, which may be a removal that moved the later children up, and
+  any swap that comes with a length change. Migration: code that relied on a later field losing
+  focus when an earlier `Either` sibling flipped must blur it explicitly; give children a `keyed`
+  identity where a list reorders.
+
+### Added
+
+- `request_semantics_refresh()`, flat and under `frust::authoring`: asks every live root to
+  republish its accessibility tree on the next frame without a rebuild and without re-recording
+  retained paint. Call it when published geometry moved outside a rebuild, once the motion is at
+  rest. It can be called from any thread.
+- `text_input` takes `.background(Color)` and `.border_color(Color)` for a per-field fill and
+  unfocused border, and `.chromeless()` to paint neither. A chromeless field keeps its padding and
+  box model, so toggling it does not move the text, but it also loses the accent focus ring: the
+  app must draw its own focus cue. The two colour setters have no effect while chromeless.
+- `PushOptions::can_pop(Rc<Cell<bool>>)` lets a mounted page decide each Back press. While the cell
+  reads `true` the page pops as before. While it reads `false`, Back and a tap on a dismissible
+  barrier do not pop and bump the page's `dismiss_signal` once, the edge swipe does not arm, and
+  the navigator claims Back even at depth 1. The cell is read at the press, so a handler can flip
+  it with no rebuild. It applies to `BackPolicy::Pop` pages only. `ReplaceOptions` gains `can_pop`
+  and `dismiss_signal` with the same meaning for a replacement page.
+- `Timer::unowned(duration, callback)` arms a timer that is not cancelled when the reactive owner
+  current at arming is cleaned up; its lifetime is the handle alone and its callback runs with no
+  owner current. `Timer::cancel_handle()` returns a `TimerCancel`, a `Clone + Send + Sync` handle
+  that cancels an owned or unowned timer from any thread. `frust::time` exports `TimerCancel`.
+
+### Fixed
+
+- Accessibility bounds of content inside a `DetentController`-driven surface are published at the
+  painted position once the surface settles, jumps, is placed or changes extent, and those of
+  content inside a scroll surface once the scroll comes to rest. Before, assistive technology and
+  UI tests saw the bounds one resting state behind.
+- A long press that flips an earlier `Either` sibling (a header that changes when selection starts)
+  keeps receiving its move updates and its end, where it used to be cancelled in the same pass.
+
 ## 0.6.8 — 2026-12-06
 
 A patch release (the 0.6.x line continues) about input and what assistive technology reaches:
