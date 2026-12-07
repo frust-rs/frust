@@ -2519,10 +2519,15 @@ fn assets_by_id_result_and_host_match_their_rust_reads() {
     );
 }
 
+// The picked-item behaviour itself (picker URI shapes, masked names) is device-gated on a real picker; these tests pin the source only.
 #[test]
 fn picked_item_is_confirmed_by_size_when_the_size_is_known() {
     let browser = read(KOTLIN_BROWSER);
     let picked = function(&browser, "internal fun libraryIdOfPicked(");
+    assert!(
+        picked.contains("segments.getOrNull(2) != PICKER_LOCAL_AUTHORITY"),
+        "a picker URI's provider segment must equal the local picker authority constant"
+    );
     assert!(
         picked.contains("if (knownSize != null) {")
             && picked.contains("if (c.isNull(2) || c.getLong(2) != knownSize) return null"),
