@@ -39,8 +39,8 @@ pub(crate) use contact::{
 };
 pub use ctx::{EventCtx, EventOutcome, EventResult};
 pub use flags::{
-    has_pending_result_flush, mark_focus_orphaned, mark_pending_result_flush, take_focus_orphaned,
-    take_pending_result_flush,
+    has_pending_result_flush, mark_effects_owed, mark_focus_orphaned, mark_pending_result_flush,
+    take_focus_orphaned, take_pending_result_flush,
 };
 pub(crate) use flags::{
     live_hover_link_is, mark_hover_orphaned, set_live_hover_link, take_hover_orphaned,

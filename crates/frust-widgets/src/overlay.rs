@@ -1113,7 +1113,7 @@ impl<PodState: 'static> OverlaySlot<PodState> {
     /// it.
     ///
     /// Two broadcasts are forwarded without being claimed (`None`), because
-    /// the owner's own children need them too: a deferred focus notice, and a
+    /// the owner's own children need them too: every `Housekeeping` pass, and a
     /// plain [`InputEvent::Semantics`] action, which the root sends when no
     /// modal is open and which reaches the pod only while the slot
     /// [is shown](Self::is_shown) — the same condition under which
@@ -1220,9 +1220,11 @@ impl<PodState: 'static> OverlaySlot<PodState> {
             event if event.is_focus_routed() && self.pod_has_focus() => {
                 Some(self.forward(ctx, event, substitute))
             }
-            // A deferred focus notice may name a stop inside the surface; only then does the
-            // broadcast walk it. The owner's own tree still gets it, so nothing is claimed.
-            InputEvent::Housekeeping if ctx.focus_notice_open() => {
+            // The deferred pass (pending results, finals, focus notices, component effects)
+            // activates nothing, so it walks the pod whether or not the surface is shown: work
+            // queued inside it, an effect included, drains as it would in the main tree. The
+            // owner's own tree still gets it, so nothing is claimed.
+            InputEvent::Housekeeping => {
                 self.forward(ctx, event, substitute);
                 None
             }

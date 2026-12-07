@@ -1020,6 +1020,9 @@ pub mod authoring {
         HapticFeedback, HapticSink, haptic_sink_installed, perform_haptic, set_haptic_sink,
     };
 
+    /// The component-scoped signal effect a hosted component registers in `init`. Also flat at
+    /// the crate root.
+    pub use crate::effect_glue::use_effect;
     /// The repaint request a widget or plugin makes when its paint changed without a rebuild:
     /// any thread, process-wide, repaint only. [`repaint_on`] bridges signals to it, guarded by a
     /// [`RepaintBinding`]. Also flat at the crate root.
@@ -1592,6 +1595,7 @@ pub use peniko;
 pub mod testing;
 
 mod back_glue;
+mod effect_glue;
 mod repaint_glue;
 mod route_state;
 mod router_glue;
@@ -1607,6 +1611,11 @@ pub use thread_slot::ThreadSlot;
 /// reads and calls [`request_repaint`] on every change until its [`RepaintBinding`] drops. See
 /// `repaint_glue`'s module docs.
 pub use repaint_glue::{RepaintBinding, repaint_on};
+
+/// A component-scoped signal effect: [`use_effect`], called in a hosted component's `init`, runs
+/// its effect with the component's state, after a build, whenever the value its deps closure
+/// returns changes. See `effect_glue`'s module docs.
+pub use effect_glue::use_effect;
 
 /// Android back-press ⇄ navigator auto-wiring:
 /// [`attach_back_handler`]/[`BackHandler`] pop a [`NavigatorController`] on a
