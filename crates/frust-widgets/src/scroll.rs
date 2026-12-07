@@ -143,16 +143,39 @@
 //! A nested drag a registered inner surface claims is deferred exactly as
 //! before; the yield applies only where this surface would take the drag.
 //!
-//! The opted-in surface also reports the yield in its ambient claim
-//! ([`InnerScrollState::yields_at_edge`]), with `can_consume_*` already
-//! leaving out the yielded direction. An enclosing `GestureDetector` with a
-//! vertical drag callback reads that claim at its own slop and does not start
-//! a drag the surface will take; one it will yield the detector starts as
-//! usual. An enclosing scroll surface reads the same claim, so it takes a
-//! yielded drag over as it would from an inner pinned against that edge. A
-//! detector above a surface **without** the flag behaves exactly as before —
-//! both act on a same-axis drag, the surface scrolling and the detector
-//! reporting its drag — and so does an enclosing scroll surface.
+//! One decision serves both parties. On a primary `Down` the surface
+//! computes, per direction, whether it **will take** a drag that way this
+//! gesture, and stores the answer: it takes a direction unless it rests at
+//! the edge that direction pulls away from; a surface that was moving at the
+//! `Down` (fling, settle, recoil, or displaced past an edge by more than the
+//! settle tolerance) takes both; one with nothing to scroll takes neither.
+//! The slop-time yield reads that same stored answer, never live pixels or
+//! extents, so a controller jump or appended rows between the `Down` and the
+//! slop cannot make the two disagree.
+//!
+//! The opted-in surface also reports that answer in its ambient claim
+//! ([`InnerScrollState::yields_at_edge`]), `can_consume_*` equal to exactly
+//! the directions it will take whatever its physics says about free edges.
+//! An enclosing `GestureDetector` with a vertical drag callback reads that
+//! claim at its own slop and does not start a drag the surface will take; one
+//! it will yield the detector starts as usual. Once the surface has taken a
+//! drag over, the detector also stays out for the rest of that press,
+//! whichever way the finger then turns. An enclosing scroll surface reads the
+//! same claim, so it takes a yielded drag over as it would from an inner
+//! pinned against that edge. A detector above a surface **without** the flag
+//! behaves exactly as before — both act on a same-axis drag, the surface
+//! scrolling and the detector reporting its drag — and so does an enclosing
+//! scroll surface.
+//!
+//! "Exactly one of the two acts" holds when no nested claimant registered
+//! below the flagged surface on this `Down` and no multi-contact veto is
+//! live. A nested claimant (a `pan_zoom` or an inner scroll surface that can
+//! consume the direction) keeps today's behaviour: the flagged surface defers
+//! to it before it ever yields, and the detector, reading the flagged
+//! surface's claim, may start its drag alongside. Under a live multi-contact
+//! veto neither the surface nor the detector starts. The flag is same-axis
+//! only: these widgets scroll vertically and the claim carries no axis, so a
+//! detector's horizontal drag is not stood down for.
 //!
 //! # Fling driver (v1)
 //!
@@ -474,6 +497,14 @@ pub(crate) struct InnerScrollState {
     /// inner only when this is set (the module docs' *Yielding at an
     /// edge*); every other reader ignores it.
     pub(crate) yields_at_edge: bool,
+    /// Whether the inner opted into the yield and **took** this gesture's
+    /// drag over (its takeover ran: the `Cancel` forwarded to its content).
+    /// Written into the host's claim cell by that surface at takeover, long
+    /// after the `Down`-time report, and read by an enclosing same-axis
+    /// `GestureDetector` at its own slop decision: a drag the surface took is
+    /// never started by the detector later in the same press, whatever
+    /// direction the finger turns. Reset with the cell on every `Down`.
+    pub(crate) took_drag: bool,
 }
 
 impl InnerScrollState {
@@ -625,6 +656,7 @@ pub(crate) fn inner_claim_state(
         can_consume_down_drag: metrics.pixels > metrics.min_scroll_extent || leading_free,
         can_consume_up_drag: metrics.pixels < metrics.max_scroll_extent || trailing_free,
         yields_at_edge: false,
+        took_drag: false,
     }
 }
 
@@ -886,8 +918,14 @@ impl<State: 'static> ScrollView<State> {
     /// its end) is not taken at all for the rest of that gesture: no
     /// scrolling, no overscroll and no pull-to-refresh. Any other drag
     /// scrolls as usual, and an enclosing `GestureDetector` with a vertical
-    /// drag callback then stands down for it, so exactly one of the two acts.
-    /// A view with nothing to scroll counts as resting at both edges.
+    /// drag callback then stands down for it. Exactly one of the two acts
+    /// when no nested claimant (a `pan_zoom`, an inner scroll surface)
+    /// registered below this view on that `Down` and no multi-contact veto is
+    /// live: a nested claimant keeps today's behaviour, and under a live veto
+    /// neither starts. The flag is same-axis only: this view scrolls
+    /// vertically and the claim carries no axis, so a horizontal drag
+    /// recogniser is not stood down for. A view with nothing to scroll counts
+    /// as resting at both edges (it takes neither direction).
     ///
     /// ```
     /// use frust_widgets::{GestureDetector, ScrollView, scroll_view, text};
