@@ -3729,6 +3729,142 @@ mod tests {
         );
     }
 
+    /// Records the solid brush colour of every glyph run painted.
+    #[derive(Default)]
+    struct RunColors(Vec<Color>);
+    impl PaintScene for RunColors {
+        fn fill_rect(&mut self, _o: Point, _s: Size, _c: Color) {}
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+        fn draw_glyph_run(&mut self, run: frust::authoring::scene::GlyphRun) {
+            if let Brush::Solid(c) = run.brush {
+                self.0.push(c);
+            }
+        }
+    }
+
+    /// Lays out and paints a titled dialog with a trailing slot under `theme`,
+    /// returning the title's glyph colour and the slot's size and offset from
+    /// the panel's top-right corner.
+    fn trailing_title_probe(theme: Option<&Theme>) -> (Color, Size, Point) {
+        let view: GlyphDialogView<()> = glyph_dialog().title("Session").title_trailing(tap_action(
+            40.0,
+            40.0,
+            |_s: &mut ()| {},
+        ));
+        let mut w = build(&view);
+        let mut tcx = TextContext::new();
+        let area = Size::new(400.0, 600.0);
+        let mut lctx =
+            LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), theme.map(|t| t as &dyn Any));
+        w.layout(&mut lctx, &BoxConstraints::tight(area));
+        w.phase = Phase::Shown;
+        let mut pctx = PaintCtx::new(Point::ZERO, area);
+        if let Some(t) = theme {
+            pctx = pctx.with_theme(t);
+        }
+        let mut rec = RunColors::default();
+        w.paint(&mut pctx, &mut rec);
+        let slot = w.title_trailing.as_ref().expect("slot");
+        let offset = Point::new(w.panel.x1 - slot.origin().x, slot.origin().y - w.panel.y0);
+        (*rec.0.first().expect("title run"), slot.size(), offset)
+    }
+
+    #[test]
+    fn title_colour_follows_the_theme_with_a_trailing_slot_laid_out_the_same() {
+        let dark = crate::baseline();
+        let light = dark.clone().with_brightness(frust::Brightness::Light);
+        let (dark_title, dark_size, dark_off) = trailing_title_probe(Some(&dark));
+        let (light_title, light_size, light_off) = trailing_title_probe(Some(&light));
+        assert_eq!(dark_title, dark.scheme().on_surface);
+        assert_eq!(light_title, light.scheme().on_surface);
+        assert_ne!(dark_title, light_title, "the title colour tracks the theme");
+        // The slot child is laid out identically whatever the theme.
+        assert_eq!(dark_size, Size::new(40.0, 40.0));
+        assert_eq!(light_size, dark_size);
+        assert_eq!(light_off, dark_off);
+        let (_, bare_size, bare_off) = trailing_title_probe(None);
+        assert_eq!(bare_size, dark_size);
+        assert_eq!(bare_off, dark_off);
+    }
+
+    /// Where the text field sits in the dialog under test.
+    #[derive(Clone, Copy)]
+    enum FieldSlot {
+        Content,
+        TitleTrailing,
+    }
+
+    /// Taps a text field in `slot`, types "a", starts the exit, types "b";
+    /// returns (focused after the tap, text after "a", text after the exit).
+    fn type_into_slot(slot: FieldSlot) -> (bool, String, String) {
+        #[derive(Default)]
+        struct FieldState {
+            text: String,
+        }
+        let field = || {
+            core_any::<FieldState, _>(text_input(String::new(), |s: &mut FieldState, v| {
+                s.text = v;
+            }))
+        };
+        let base: GlyphDialogView<FieldState> = glyph_dialog().title("Rename");
+        let view = match slot {
+            FieldSlot::Content => base.content(field()),
+            FieldSlot::TitleTrailing => base.title_trailing(field()),
+        };
+        let mut w = build(&view);
+        let mut tcx = TextContext::new();
+        let mut lctx = LayoutCtx::with_text_context(&mut tcx as &mut dyn Any);
+        let area = Size::new(400.0, 600.0);
+        w.layout(&mut lctx, &BoxConstraints::tight(area));
+        let pod = match slot {
+            FieldSlot::Content => w.body.as_ref(),
+            FieldSlot::TitleTrailing => w.title_trailing.as_ref(),
+        }
+        .expect("slot pod");
+        let tap = Point::new(
+            pod.origin().x + pod.size().width / 2.0,
+            pod.origin().y + pod.size().height / 2.0,
+        );
+        let mut state = FieldState::default();
+        let dispatch = |w: &mut GlyphDialogWidget, state: &mut FieldState, e: &InputEvent| {
+            let s: &mut dyn Any = state;
+            let mut ctx = EventCtx::new(s, Point::ZERO, area);
+            w.event(&mut ctx, e)
+        };
+        let key = |c: &str| {
+            InputEvent::Key(KeyEvent {
+                key: Key::Character(c.to_string()),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            })
+        };
+        dispatch(&mut w, &mut state, &ev(PointerPhase::Down, tap.x, tap.y));
+        let pod = match slot {
+            FieldSlot::Content => w.body.as_ref(),
+            FieldSlot::TitleTrailing => w.title_trailing.as_ref(),
+        }
+        .expect("slot pod");
+        let focused = pod.is_focused();
+        dispatch(&mut w, &mut state, &ev(PointerPhase::Up, tap.x, tap.y));
+        dispatch(&mut w, &mut state, &key("a"));
+        let typed = state.text.clone();
+        w.begin_exit();
+        dispatch(&mut w, &mut state, &key("b"));
+        (focused, typed, state.text)
+    }
+
+    #[test]
+    fn a_key_reaches_a_focused_trailing_child_like_content_but_not_while_exiting() {
+        let content = type_into_slot(FieldSlot::Content);
+        assert_eq!(content, (true, "a".to_string(), "a".to_string()));
+        let trailing = type_into_slot(FieldSlot::TitleTrailing);
+        assert_eq!(
+            trailing, content,
+            "the trailing slot takes focus and keys exactly as the content does, \
+             and neither takes a key once the dialog is exiting"
+        );
+    }
+
     #[test]
     fn rebuild_swaps_the_trailing_slots_view() {
         let a: GlyphDialogView<()> =
