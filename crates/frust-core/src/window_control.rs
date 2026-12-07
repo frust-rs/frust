@@ -123,6 +123,9 @@ impl MenuItemUpdate {
 /// The most distinct pending changes a menu-item queue holds; a push beyond it drops the oldest.
 const MENU_ITEM_UPDATE_CAP: usize = 256;
 
+/// Latched after the first menu-item queue overflow warning, so a flood logs one line per process.
+static MENU_ITEM_OVERFLOW_WARNED: AtomicBool = AtomicBool::new(false);
+
 /// A queue of [`MenuItemUpdate`]s in which a later change to the same property of the same item
 /// replaces the earlier one, so a flood of writes to one item stays one entry.
 struct MenuItemQueue(Mutex<Vec<MenuItemUpdate>>);
@@ -137,6 +140,12 @@ impl MenuItemQueue {
         queue.retain(|queued| !update.supersedes(queued));
         if queue.len() >= MENU_ITEM_UPDATE_CAP {
             queue.remove(0);
+            if !MENU_ITEM_OVERFLOW_WARNED.swap(true, Ordering::Relaxed) {
+                log::warn!(
+                    "frust-core: more than {MENU_ITEM_UPDATE_CAP} menu item changes are queued \
+                     and dropping the oldest; nothing is draining them"
+                );
+            }
         }
         queue.push(update);
     }
@@ -153,8 +162,8 @@ static MENU_ITEM_UPDATES: MenuItemQueue = MenuItemQueue::new();
 /// owns the native items.
 static NATIVE_MENU_ITEM_UPDATES: MenuItemQueue = MenuItemQueue::new();
 
-/// Queue a runtime change to menu item `update.id` for the desktop shell, which applies it after
-/// the current input dispatch or at the top of the next frame. Later changes to the same
+/// Queue a runtime change to menu item `update.id` for the desktop shell, which applies it before
+/// the next input event is dispatched and right after the current frame's rebuild. Later changes to the same
 /// property of the same item replace earlier ones. Push from UI-thread contexts; on mobile and
 /// web nothing drains the queue, which stays bounded.
 pub fn push_menu_item_update(update: MenuItemUpdate) {
@@ -393,5 +402,30 @@ mod tests {
             vec![enabled("a", false), labelled("a", "A")]
         );
         assert!(take_native_menu_item_updates().is_empty());
+    }
+
+    #[test]
+    fn applying_the_queue_reports_only_changes_a_row_took_and_forwards_those() {
+        use crate::{AnyView, MenuCommand, RenderRoot};
+        let _guard = lock_and_drain_menu();
+        let mut root: RenderRoot<(), AnyView<()>> = RenderRoot::new();
+        root.set_menu_commands(vec![MenuCommand {
+            id: "a".into(),
+            label: "A".to_string(),
+            chord: None,
+            enabled: true,
+            native: false,
+        }]);
+        assert!(!root.apply_queued_menu_item_updates(), "empty queue");
+
+        push_menu_item_update(enabled("nope", false));
+        assert!(!root.apply_queued_menu_item_updates(), "only unknown ids");
+        assert!(take_native_menu_item_updates().is_empty());
+
+        push_menu_item_update(enabled("nope", false));
+        push_menu_item_update(enabled("a", false));
+        assert!(root.apply_queued_menu_item_updates());
+        assert!(!root.menu_commands()[0].enabled);
+        assert_eq!(take_native_menu_item_updates(), vec![enabled("a", false)]);
     }
 }

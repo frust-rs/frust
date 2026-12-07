@@ -2418,9 +2418,16 @@ pub use frust_reactive::{MenuEvent, MenuEvents, menu_events};
 
 /// Disable or enable a native menu item at runtime, by the `id` the app gave it in its
 /// [`MenuSpec`] (or a reserved edit item's `MenuEditCommand::id`). Queues the change and
-/// returns at once; the desktop shell applies it after the current input dispatch (or at the top
-/// of the next frame) to the native item and to the table that gates activations and feeds
-/// [`shortcut_hints`]. Call it from an event handler or an effect on the UI thread.
+/// returns at once; the desktop shell applies it to the native item and to the table that gates
+/// activations and feeds [`shortcut_hints`]. Call it from an event handler or an effect on the UI
+/// thread.
+///
+/// Timing: a change queued before an input event is dispatched is in force when that event reads
+/// the table, so a chord sent right after an effect disabled its item does not fire it. A change
+/// queued while a frame rebuilds, which is when effects and `menu_events()` listeners run, is
+/// applied straight after that rebuild, before the frame paints its shortcut hints, and the shell
+/// asks for one more frame so the native item catches up. A change queued from a timer or task is
+/// applied at the top of the next frame.
 ///
 /// A disabled item does not fire from a click, from its native accelerator, or from its chord:
 /// the key then falls through as if the item did not exist, exactly as for an item the spec
@@ -2453,7 +2460,10 @@ pub use frust_reactive::{MenuEvent, MenuEvents, menu_events};
 ///         column().child(button(title, |open: &mut bool| {
 ///             *open = !*open;
 ///             set_menu_item_enabled("edits.copy", *open);
-///             set_menu_item_label("edits.copy", if *open { "Copy edits" } else { "Copy edits (no editor)" });
+///             set_menu_item_label(
+///                 "edits.copy",
+///                 if *open { "Copy edits" } else { "Copy edits (no editor)" },
+///             );
 ///         }))
 ///     }
 /// }
@@ -2469,8 +2479,8 @@ pub fn set_menu_item_enabled(id: &str, enabled: bool) {
 }
 
 /// Change a native menu item's label at runtime, by the `id` the app gave it (see
-/// [`set_menu_item_enabled`] for the id rules, timing and which items answer): a language change
-/// relabels the menu without rebuilding it. The new text also becomes the item's label in the
+/// [`set_menu_item_enabled`] for the id rules, which items answer and the timing, which is the
+/// same): a language change relabels the menu without rebuilding it. The new text also becomes the item's label in the
 /// shortcut hints. The label stays until changed again; role items keep their platform text.
 pub fn set_menu_item_label(id: &str, label: impl Into<String>) {
     frust_core::push_menu_item_update(frust_core::MenuItemUpdate {

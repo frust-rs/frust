@@ -756,6 +756,11 @@ impl MenuBridge {
     /// Take the oldest queued activation, if any, asking for another frame when
     /// the queue is not empty afterwards.
     ///
+    /// Side effect: every call first applies the runtime enabled/label changes the core
+    /// forwarded to the native items (`apply_native_item_updates`), whether or not an activation
+    /// is queued. The core calls this once per frame on the UI thread, which is where the native
+    /// items may be touched.
+    ///
     /// One per call on purpose — see the module docs' single-slot rationale.
     /// The rewake is what keeps the remaining activations moving: the core
     /// takes only from a redraw, so a queue left non-empty without one would
