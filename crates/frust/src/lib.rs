@@ -2450,7 +2450,9 @@ pub use frust_reactive::spawn_local_scoped;
 /// timer whose delay must be honoured while the app stays visible. Keep a flagged
 /// callback within the budget of 8 ms per callback and 16 ms per drain; debug builds on
 /// native targets log a warning when one is exceeded. That is a development aid, not a
-/// guarantee: release builds and the web do not measure.
+/// guarantee: release builds and the web do not measure. [`time::Timer::unowned`]
+/// arms a timer no owner cleanup cancels, for controller- or app-lifetime work, and
+/// [`time::Timer::cancel_handle`] gives a `Send` [`time::TimerCancel`] to cancel from any thread.
 ///
 /// ```no_run
 /// use frust::time::{Duration, Timer};
@@ -2462,7 +2464,7 @@ pub use frust_reactive::spawn_local_scoped;
 /// # let _ = timer;
 /// ```
 pub mod time {
-    pub use frust_reactive::time::{Timer, sleep};
+    pub use frust_reactive::time::{Timer, TimerCancel, sleep};
     pub use std::time::Duration;
 }
 

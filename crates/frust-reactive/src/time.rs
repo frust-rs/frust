@@ -24,6 +24,10 @@
 //! split-screen on Android; Control Center or a call on iOS. The timer is one-shot and is
 //! consumed, so do not flag a timer whose delay must be honoured while the app stays visible.
 //!
+//! A [`Timer`] is bound to the owner current when it is armed, so removing that component
+//! cancels it; [`Timer::unowned`] is the controller- or app-lifetime variant that no owner
+//! cleanup reaches, and [`Timer::cancel_handle`] gives a `Send` handle to cancel from any thread.
+//!
 //! Arming and calling are safe anywhere on the UI thread, `Component::build` and event
 //! handlers included: the underlying wait is only constructed on first poll, inside a pump.
 
@@ -442,6 +446,8 @@ pub(crate) struct TimerInner {
     callback: RefCell<Option<Box<dyn FnOnce()>>>,
     abort: AbortHandle,
     owner: Option<Owner>,
+    /// Armed by [`Timer::unowned`]: the callback runs with no reactive owner current.
+    unowned: bool,
     state: Cell<State>,
     detached: Cell<bool>,
     flush: Cell<bool>,
@@ -495,9 +501,15 @@ impl TimerInner {
             return;
         };
         let callback = AssertUnwindSafe(callback);
-        let outcome = match &self.owner {
-            Some(owner) => owner.with(|| catch_unwind(callback)),
-            None => catch_unwind(callback),
+        let outcome = match (&self.owner, Owner::current()) {
+            (Some(owner), _) => owner.with(|| catch_unwind(callback)),
+            // `unset` only clears the thread-local when the owner is current, and `with`
+            // restores the previous owner afterwards, so the ambient owner comes back.
+            (None, Some(ambient)) if self.unowned => ambient.clone().with(|| {
+                ambient.unset();
+                catch_unwind(callback)
+            }),
+            (None, _) => catch_unwind(callback),
         };
         if let Err(payload) = outcome {
             log::error!(
@@ -571,6 +583,29 @@ impl Timer {
     ///
     /// Panics off the UI thread, or before [`ReactiveRuntime::init`](crate::ReactiveRuntime::init).
     pub fn new(duration: Duration, callback: impl FnOnce() + 'static) -> Self {
+        Self::arm(duration, Box::new(callback), false)
+    }
+
+    /// Arms a timer bound to no owner: the same deadline, virtual-clock and flush behaviour
+    /// as [`new`](Self::new), but no owner cleanup reaches it and the callback runs with no
+    /// reactive owner current, whatever was current when it was armed. Its lifetime is the
+    /// handle alone: dropping it cancels, [`detach`](Self::detach) lets it run to its
+    /// deadline, [`cancel`](Self::cancel) or a [`TimerCancel`] cancels.
+    ///
+    /// Use it for controller- or app-lifetime timers armed from a call chain whose ambient
+    /// owner is incidental (a screen's event handler, a wake handler) and must not cancel
+    /// the timer when that component is removed. A component-local timer wants
+    /// [`new`](Self::new), which dies with the component. The callback has no owner, so it
+    /// cannot read context or create owned reactive state.
+    ///
+    /// # Panics
+    ///
+    /// Panics off the UI thread, or before [`ReactiveRuntime::init`](crate::ReactiveRuntime::init).
+    pub fn unowned(duration: Duration, callback: impl FnOnce() + 'static) -> Self {
+        Self::arm(duration, Box::new(callback), true)
+    }
+
+    fn arm(duration: Duration, callback: Box<dyn FnOnce()>, unowned: bool) -> Self {
         assert!(
             is_ui_thread(),
             "frust-reactive: Timer::new was called off the UI thread (the one \
@@ -578,12 +613,15 @@ impl Timer {
              `!Send`, so hand the work back to the UI thread before arming one."
         );
         let (abort, registration) = AbortHandle::new_pair();
-        let on_owner_cleanup = abort.clone();
-        on_cleanup(move || on_owner_cleanup.abort());
+        if !unowned {
+            let on_owner_cleanup = abort.clone();
+            on_cleanup(move || on_owner_cleanup.abort());
+        }
         let inner = Rc::new(TimerInner {
-            callback: RefCell::new(Some(Box::new(callback))),
+            callback: RefCell::new(Some(callback)),
             abort,
-            owner: Owner::current(),
+            owner: if unowned { None } else { Owner::current() },
+            unowned,
             state: Cell::new(State::Armed),
             detached: Cell::new(false),
             flush: Cell::new(false),
@@ -596,6 +634,13 @@ impl Timer {
             }
         });
         Self { inner }
+    }
+
+    /// A `Send + Sync` handle that cancels this timer from any thread; see [`TimerCancel`].
+    pub fn cancel_handle(&self) -> TimerCancel {
+        TimerCancel {
+            abort: self.inner.abort.clone(),
+        }
     }
 
     /// Cancels the timer; the callback is dropped unrun. A no-op once it has fired.
@@ -647,6 +692,24 @@ impl Timer {
             register_flush(&self.inner);
         }
         self
+    }
+}
+
+/// Cancels a [`Timer`] from any thread, from [`Timer::cancel_handle`]. Clone it freely.
+///
+/// After [`cancel`](Self::cancel) the callback will not run, but the callback itself is
+/// dropped on the UI thread when the timer task is next polled, so [`Timer::is_active`]
+/// on the UI thread may still read `true` until then. Cancelling a timer that has already
+/// fired is a no-op.
+#[derive(Clone, Debug)]
+pub struct TimerCancel {
+    abort: AbortHandle,
+}
+
+impl TimerCancel {
+    /// Cancels the timer so its callback does not run.
+    pub fn cancel(&self) {
+        self.abort.abort();
     }
 }
 
@@ -908,6 +971,96 @@ mod tests {
         );
         timer.fire_now();
         assert_eq!(held.get(), 0, "fire_now after an owner cleanup is a no-op");
+    }
+
+    #[test]
+    fn timer_cancel_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<TimerCancel>();
+    }
+
+    #[test]
+    fn an_unowned_timer_survives_owner_cleanup_and_an_owned_one_does_not() {
+        let (_guard, rt) = setup();
+        let _clock = install_virtual_clock();
+        let (unowned, bump_unowned) = counter();
+        let (owned, bump_owned) = counter();
+        let owner = rt.with_owner(Owner::new);
+        owner.with(|| {
+            Timer::unowned(SHORT, bump_unowned).detach();
+            Timer::new(SHORT, bump_owned).detach();
+        });
+        rt.pump_local();
+        owner.cleanup();
+        advance(LONG);
+        rt.pump_local();
+        assert_eq!(unowned.get(), 1);
+        assert_eq!(owned.get(), 0);
+    }
+
+    #[test]
+    fn dropping_an_unowned_handle_cancels_and_detach_fires() {
+        let (_guard, rt) = setup();
+        let _clock = install_virtual_clock();
+        let (dropped, bump_dropped) = counter();
+        let (detached, bump_detached) = counter();
+        drop(Timer::unowned(SHORT, bump_dropped));
+        Timer::unowned(SHORT, bump_detached).detach();
+        rt.pump_local();
+        advance(LONG);
+        rt.pump_local();
+        assert_eq!(dropped.get(), 0);
+        assert_eq!(detached.get(), 1);
+    }
+
+    #[test]
+    fn a_cross_thread_cancel_prevents_the_callback() {
+        let (_guard, rt) = setup();
+        let _clock = install_virtual_clock();
+        for unowned in [true, false] {
+            let (count, bump) = counter();
+            let timer = if unowned {
+                Timer::unowned(SHORT, bump)
+            } else {
+                Timer::new(SHORT, bump)
+            };
+            let handle = timer.cancel_handle();
+            rt.pump_local();
+            std::thread::spawn(move || handle.cancel()).join().unwrap();
+            advance(LONG);
+            rt.pump_local();
+            assert_eq!(count.get(), 0, "unowned: {unowned}");
+            assert!(!timer.is_active());
+        }
+    }
+
+    #[test]
+    fn an_unowned_flagged_timer_flushes_on_background() {
+        let (_guard, _rt) = setup();
+        push_app_lifecycle(AppLifecycleState::Resumed);
+        let (count, bump) = counter();
+        let timer = Timer::unowned(LONG, bump).flush_on_background();
+        push_app_lifecycle(AppLifecycleState::Inactive);
+        assert_eq!(count.get(), 1);
+        assert!(!timer.is_active());
+        push_app_lifecycle(AppLifecycleState::Resumed);
+    }
+
+    #[test]
+    fn an_unowned_callback_sees_no_owner_and_the_ambient_one_is_restored() {
+        let (_guard, rt) = setup();
+        let _clock = install_virtual_clock();
+        let seen = Rc::new(Cell::new(None));
+        let write = Rc::clone(&seen);
+        let owner = rt.with_owner(Owner::new);
+        let timer = owner
+            .with(|| Timer::unowned(SHORT, move || write.set(Some(Owner::current().is_none()))));
+        rt.pump_local();
+        owner.with(|| {
+            timer.fire_now();
+            assert!(Owner::current().is_some(), "the ambient owner is restored");
+        });
+        assert_eq!(seen.get(), Some(true));
     }
 
     #[test]
