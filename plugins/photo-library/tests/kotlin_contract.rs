@@ -2520,6 +2520,25 @@ fn assets_by_id_result_and_host_match_their_rust_reads() {
 }
 
 #[test]
+fn picked_item_is_confirmed_by_size_when_the_size_is_known() {
+    let browser = read(KOTLIN_BROWSER);
+    let picked = function(&browser, "internal fun libraryIdOfPicked(");
+    assert!(
+        picked.contains("if (knownSize != null) {")
+            && picked.contains("if (c.isNull(2) || c.getLong(2) != knownSize) return null"),
+        "a known picked size must equal the row's size"
+    );
+    assert!(
+        picked.contains("} else if (c.isNull(1) || c.getString(1) != name) {"),
+        "the display name confirms a row only when the picked size is unknown"
+    );
+    assert!(
+        !picked.contains("!name.isNullOrEmpty() && (c.isNull(1)"),
+        "the picker masks the display name, so it is not required when the size is known"
+    );
+}
+
+#[test]
 fn assets_by_id_queries_media_rows_in_bounded_chunks() {
     let browser = read(KOTLIN_BROWSER);
     assert!(browser.contains("internal const val BY_ID_CHUNK = 500"));
