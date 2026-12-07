@@ -63,6 +63,26 @@ impl FolderGrant {
         self.local_path.as_deref()
     }
 
+    /// The folder's name for display, such as `Pictures`. A label for the user, not a path:
+    /// never join it onto another path or use it to find the folder.
+    ///
+    /// Where the grant has a [`local_path`](FolderGrant::local_path) (desktop and iOS) this is
+    /// the path's last component, converted lossily, and does not block; `Ok(None)` only for a
+    /// path with no file name, such as a filesystem root. On Android it is the display name
+    /// the document provider reports for the tree's root document, one blocking host query that
+    /// refuses the UI thread with [`FileDialogError::UiThread`]. A provider may return no row
+    /// or no name, which is `Ok(None)`, so show a fallback label. A grant that is no longer
+    /// honoured fails with [`FileDialogError::AccessLost`], as [`FolderGrant::list`] does.
+    ///
+    /// On Android the call asks the document provider and can be slow for a remote provider:
+    /// cache the result instead of calling it per frame or per row.
+    pub fn display_name(&self) -> Result<Option<String>, FileDialogError> {
+        if let Some(path) = &self.local_path {
+            return Ok(path_display_name(path));
+        }
+        remote_display_name(self)
+    }
+
     /// Lists the regular files in the folder, sorted by relative path. Links
     /// are neither followed nor listed. Blocks.
     pub fn list(&self, options: &ListOptions) -> Result<Vec<FolderEntry>, FileDialogError> {
@@ -319,6 +339,24 @@ impl FolderEntry {
     }
 }
 
+/// The last component of a grant's path as text, `None` for a path with no file name.
+fn path_display_name(path: &Path) -> Option<String> {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+}
+
+#[cfg(target_os = "android")]
+fn remote_display_name(grant: &FolderGrant) -> Result<Option<String>, FileDialogError> {
+    backend::folder_display_name(grant)
+}
+
+/// Only Android has grants without a path; elsewhere nothing reaches this.
+#[cfg(not(target_os = "android"))]
+#[allow(clippy::unnecessary_wraps)]
+fn remote_display_name(_grant: &FolderGrant) -> Result<Option<String>, FileDialogError> {
+    Ok(None)
+}
+
 /// The segments of a [`FolderGrant::entry`] path, checked before any platform call.
 ///
 /// `Err(Io)` for a path no listing can produce: empty, starting with `/`, holding `\` or
@@ -455,6 +493,24 @@ mod tests {
             size: None,
             modified_unix_ms: None,
             location: EntryLocation::Path(path),
+        }
+    }
+
+    #[test]
+    fn display_name_is_the_last_path_component() {
+        for (path, expected) in [
+            ("/home/me/Pictures", Some("Pictures")),
+            ("/home/me/Pictures/", Some("Pictures")),
+            ("Pictures", Some("Pictures")),
+            ("/home/me/My Photos", Some("My Photos")),
+            ("/", None),
+            ("", None),
+        ] {
+            assert_eq!(
+                path_display_name(Path::new(path)).as_deref(),
+                expected,
+                "{path:?}"
+            );
         }
     }
 

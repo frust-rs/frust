@@ -278,7 +278,7 @@ fn jni_names_match_the_kotlin_package_and_object() {
         "src/android.rs must load `{fqcn}`"
     );
 
-    let result_decl = "external fun nativeOnPickResult(\n        requestId: Long,\n        paths: Array<String>,\n        names: Array<String?>,\n        mimes: Array<String?>,\n    )";
+    let result_decl = "external fun nativeOnPickResult(\n        requestId: Long,\n        paths: Array<String>,\n        names: Array<String?>,\n        mimes: Array<String?>,\n        ids: Array<String?>,\n    )";
     assert!(
         kotlin.contains(&format!("@JvmStatic\n    {result_decl}")),
         "Kotlin `nativeOnPickResult` signature changed"
@@ -304,6 +304,7 @@ fn jni_names_match_the_kotlin_package_and_object() {
                 "paths: JObjectArray<'local>,",
                 "names: JObjectArray<'local>,",
                 "mimes: JObjectArray<'local>,",
+                "ids: JObjectArray<'local>,",
             ],
         ),
         ("nativeOnPickError", &["request_id: jlong,", "code: jint,"]),
@@ -481,7 +482,7 @@ fn the_host_never_names_a_file_from_platform_text() {
     assert!(finish.contains("staging.parent() != Some(dir)"));
     assert!(finish.contains("fs::rename(&staging, &path)?;"));
     assert!(finish.contains("is_copy: true,"));
-    assert!(finish.contains("asset_id: None,"));
+    assert!(finish.contains("asset_id: copy.asset_id.map(AssetId::from_raw),"));
 }
 
 #[test]
@@ -2515,6 +2516,30 @@ fn assets_by_id_result_and_host_match_their_rust_reads() {
     assert!(
         !arm.contains("PickGuard"),
         "`assets_by_id` is read-only and never takes the pick guard"
+    );
+}
+
+// The picked-item behaviour itself (picker URI shapes, masked names) is device-gated on a real picker; these tests pin the source only.
+#[test]
+fn picked_item_is_confirmed_by_size_when_the_size_is_known() {
+    let browser = read(KOTLIN_BROWSER);
+    let picked = function(&browser, "internal fun libraryIdOfPicked(");
+    assert!(
+        picked.contains("segments.getOrNull(2) != PICKER_LOCAL_AUTHORITY"),
+        "a picker URI's provider segment must equal the local picker authority constant"
+    );
+    assert!(
+        picked.contains("if (knownSize != null) {")
+            && picked.contains("if (c.isNull(2) || c.getLong(2) != knownSize) return null"),
+        "a known picked size must equal the row's size"
+    );
+    assert!(
+        picked.contains("} else if (c.isNull(1) || c.getString(1) != name) {"),
+        "the display name confirms a row only when the picked size is unknown"
+    );
+    assert!(
+        !picked.contains("!name.isNullOrEmpty() && (c.isNull(1)"),
+        "the picker masks the display name, so it is not required when the size is known"
     );
 }
 

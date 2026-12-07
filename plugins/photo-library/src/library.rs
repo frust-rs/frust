@@ -524,6 +524,176 @@ impl fmt::Debug for Thumbnail {
     }
 }
 
+/// Test constructors for the listing types an app receives from a query. Compiled only under
+/// `cfg(test)` or the `test-support` feature. The defaults are arbitrary, for tests only.
+#[cfg(any(test, feature = "test-support"))]
+impl Asset {
+    /// An asset for tests: every field but `id` takes a neutral default (an image, unknown
+    /// size, no timestamps, no details). Shape it with the `with_*` setters.
+    #[must_use]
+    pub fn for_test(id: AssetId) -> Self {
+        Self {
+            id,
+            kind: MediaKind::Image,
+            width: 0,
+            height: 0,
+            created_unix_ms: None,
+            duration_ms: None,
+            modified_unix_ms: None,
+            is_favorite: None,
+            burst_id: None,
+            file_name: None,
+            content_type: None,
+            size_bytes: None,
+        }
+    }
+
+    /// Sets [`id`](Self::id).
+    #[must_use]
+    pub fn with_id(mut self, id: AssetId) -> Self {
+        self.id = id;
+        self
+    }
+
+    /// Sets [`kind`](Self::kind).
+    #[must_use]
+    pub fn with_kind(mut self, kind: MediaKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// Sets [`width`](Self::width).
+    #[must_use]
+    pub fn with_width(mut self, width: u32) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// Sets [`height`](Self::height).
+    #[must_use]
+    pub fn with_height(mut self, height: u32) -> Self {
+        self.height = height;
+        self
+    }
+
+    /// Sets [`created_unix_ms`](Self::created_unix_ms) to `Some(ms)`.
+    #[must_use]
+    pub fn with_created_unix_ms(mut self, ms: i64) -> Self {
+        self.created_unix_ms = Some(ms);
+        self
+    }
+
+    /// Sets [`duration_ms`](Self::duration_ms) to `Some(ms)`.
+    #[must_use]
+    pub fn with_duration_ms(mut self, ms: u64) -> Self {
+        self.duration_ms = Some(ms);
+        self
+    }
+
+    /// Sets [`modified_unix_ms`](Self::modified_unix_ms) to `Some(ms)`.
+    #[must_use]
+    pub fn with_modified_unix_ms(mut self, ms: i64) -> Self {
+        self.modified_unix_ms = Some(ms);
+        self
+    }
+
+    /// Sets [`is_favorite`](Self::is_favorite) to `Some(favorite)`.
+    #[must_use]
+    pub fn with_is_favorite(mut self, favorite: bool) -> Self {
+        self.is_favorite = Some(favorite);
+        self
+    }
+
+    /// Sets [`burst_id`](Self::burst_id) to `Some(burst_id)`.
+    #[must_use]
+    pub fn with_burst_id(mut self, burst_id: impl Into<String>) -> Self {
+        self.burst_id = Some(burst_id.into());
+        self
+    }
+
+    /// Sets [`file_name`](Self::file_name) to `Some(name)`.
+    #[must_use]
+    pub fn with_file_name(mut self, name: impl Into<String>) -> Self {
+        self.file_name = Some(name.into());
+        self
+    }
+
+    /// Sets [`content_type`](Self::content_type) to `Some(content_type)`.
+    #[must_use]
+    pub fn with_content_type(mut self, content_type: impl Into<String>) -> Self {
+        self.content_type = Some(content_type.into());
+        self
+    }
+
+    /// Sets [`size_bytes`](Self::size_bytes) to `Some(bytes)`.
+    #[must_use]
+    pub fn with_size_bytes(mut self, bytes: u64) -> Self {
+        self.size_bytes = Some(bytes);
+        self
+    }
+}
+
+/// Test constructors for [`Album`]; see the `Asset` impl above for the rules.
+#[cfg(any(test, feature = "test-support"))]
+impl Album {
+    /// An album for tests: an empty title, a user album, no count.
+    #[must_use]
+    pub fn for_test(id: AlbumId) -> Self {
+        Self {
+            id,
+            title: String::new(),
+            kind: AlbumKind::User,
+            count: None,
+        }
+    }
+
+    /// Sets [`id`](Self::id).
+    #[must_use]
+    pub fn with_id(mut self, id: AlbumId) -> Self {
+        self.id = id;
+        self
+    }
+
+    /// Sets [`title`](Self::title).
+    #[must_use]
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = title.into();
+        self
+    }
+
+    /// Sets [`kind`](Self::kind).
+    #[must_use]
+    pub fn with_kind(mut self, kind: AlbumKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// Sets [`count`](Self::count) to `Some(count)`.
+    #[must_use]
+    pub fn with_count(mut self, count: u64) -> Self {
+        self.count = Some(count);
+        self
+    }
+}
+
+/// Test constructors for [`AssetCursorPage`]. `next` stays `None`: an [`AssetCursor`] has no
+/// public constructor, so a test page is always the last page.
+#[cfg(any(test, feature = "test-support"))]
+impl AssetCursorPage {
+    /// A last page holding `items`.
+    #[must_use]
+    pub fn for_test(items: Vec<Asset>) -> Self {
+        Self { items, next: None }
+    }
+
+    /// Sets [`items`](Self::items).
+    #[must_use]
+    pub fn with_items(mut self, items: Vec<Asset>) -> Self {
+        self.items = items;
+        self
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -617,20 +787,76 @@ mod tests {
     }
 
     fn asset(id: &str) -> Asset {
-        Asset {
-            id: AssetId::from_raw(id),
-            kind: MediaKind::Image,
-            width: 1,
-            height: 1,
-            created_unix_ms: None,
-            duration_ms: None,
-            modified_unix_ms: None,
-            is_favorite: None,
-            burst_id: None,
-            file_name: None,
-            content_type: None,
-            size_bytes: None,
-        }
+        Asset::for_test(AssetId::from_raw(id))
+            .with_width(1)
+            .with_height(1)
+    }
+
+    #[test]
+    fn for_test_asset_has_neutral_defaults_and_setters_read_back() {
+        let a = Asset::for_test(AssetId::from_raw("a1"));
+        assert_eq!(a.id.as_str(), "a1");
+        assert_eq!(a.kind, MediaKind::Image);
+        assert_eq!((a.width, a.height), (0, 0));
+        assert_eq!(a.created_unix_ms, None);
+        assert_eq!(a.duration_ms, None);
+        assert_eq!(a.modified_unix_ms, None);
+        assert_eq!(a.is_favorite, None);
+        assert_eq!(a.burst_id, None);
+        assert_eq!(a.file_name, None);
+        assert_eq!(a.content_type, None);
+        assert_eq!(a.size_bytes, None);
+
+        let a = a
+            .with_id(AssetId::from_raw("b2"))
+            .with_kind(MediaKind::Video)
+            .with_width(1920)
+            .with_height(1080)
+            .with_created_unix_ms(1_700_000_000_000)
+            .with_duration_ms(4_500)
+            .with_modified_unix_ms(1_700_000_100_000)
+            .with_is_favorite(true)
+            .with_burst_id("burst-1")
+            .with_file_name("clip.mov")
+            .with_content_type("com.apple.quicktime-movie")
+            .with_size_bytes(2_048);
+        assert_eq!(a.id.as_str(), "b2");
+        assert_eq!(a.kind, MediaKind::Video);
+        assert_eq!((a.width, a.height), (1920, 1080));
+        assert_eq!(a.created_unix_ms, Some(1_700_000_000_000));
+        assert_eq!(a.duration_ms, Some(4_500));
+        assert_eq!(a.modified_unix_ms, Some(1_700_000_100_000));
+        assert_eq!(a.is_favorite, Some(true));
+        assert_eq!(a.burst_id.as_deref(), Some("burst-1"));
+        assert_eq!(a.file_name.as_deref(), Some("clip.mov"));
+        assert_eq!(a.content_type.as_deref(), Some("com.apple.quicktime-movie"));
+        assert_eq!(a.size_bytes, Some(2_048));
+    }
+
+    #[test]
+    fn for_test_album_and_page_read_back() {
+        let album = Album::for_test(AlbumId::from_raw("al"));
+        assert_eq!(album.id.as_str(), "al");
+        assert_eq!(album.title, "");
+        assert_eq!(album.kind, AlbumKind::User);
+        assert_eq!(album.count, None);
+
+        let album = album
+            .with_id(AlbumId::from_raw("al2"))
+            .with_title("Trips")
+            .with_kind(AlbumKind::Smart)
+            .with_count(12);
+        assert_eq!(album.id.as_str(), "al2");
+        assert_eq!(album.title, "Trips");
+        assert_eq!(album.kind, AlbumKind::Smart);
+        assert_eq!(album.count, Some(12));
+
+        let page = AssetCursorPage::for_test(vec![asset("x"), asset("y")]);
+        assert_eq!(page.items.len(), 2);
+        assert!(page.next.is_none());
+        let page = page.with_items(Vec::new());
+        assert!(page.items.is_empty());
+        assert!(page.next.is_none());
     }
 
     #[test]

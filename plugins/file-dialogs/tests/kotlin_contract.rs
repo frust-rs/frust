@@ -252,6 +252,11 @@ fn rust_calls_match_the_kotlin_declarations() {
             "fun resolveEntry(requestId: Long, treeUri: String, segments: Array<String>): Int",
         ),
         (
+            "treeDisplayName",
+            "(JLjava/lang/String;)I",
+            "fun treeDisplayName(requestId: Long, treeUri: String): Int",
+        ),
+        (
             "copyDocument",
             "(JLjava/lang/String;Ljava/lang/String;J)I",
             "fun copyDocument(requestId: Long, uri: String, destPath: String, maxBytes: Long): Int",

@@ -145,6 +145,12 @@ pub struct PickedItem {
     /// The MIME type when known.
     pub mime: Option<String>,
     /// The platform asset identifier when the picker exposes one.
+    ///
+    /// On Android the id is best-effort. The picked row is confirmed by its row id, media type
+    /// and byte size, so `Some` is a strong hint that the item is that library asset: an app can
+    /// recognise it and skip a duplicate import. `None` covers a cloud-only item, the
+    /// document-provider fallback and missing library access. The lookup requests no permission
+    /// and never fails the pick.
     pub asset_id: Option<AssetId>,
     /// `true` when [`path`](Self::path) is a copy in the app's pick cache (mobile);
     /// `false` when it is the user's original file (desktop).

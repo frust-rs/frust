@@ -106,6 +106,13 @@ internal object MediaStoreBrowser {
     private const val MEDIA_TYPE_VIDEO = MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
 
     /**
+     * The authority segment of a system photo-picker URI that names the local
+     * provider. A cloud provider's picked item carries its own authority and
+     * its own id space, so its last segment is not a `_ID` of this library.
+     */
+    private const val PICKER_LOCAL_AUTHORITY = "com.android.providers.media.photopicker"
+
+    /**
      * Newest first by the timestamp [readRows] reports: `DATE_TAKEN` when it is
      * positive, otherwise `DATE_ADDED` in milliseconds. A plain
      * `DATE_TAKEN DESC` would sort NULL and 0 last, away from the reported time.
@@ -502,6 +509,78 @@ internal object MediaStoreBrowser {
             AssetsByIdResult(FrustPhotoLibraryHost.OK, positions.toIntArray(), assetsPage(rows, 0))
         }
 
+    /**
+     * The asset id of row [rowId]: the typed collection's URI, which
+     * `loadThumbnail` resolves on every API level. The one builder every id
+     * this module reports goes through.
+     */
+    private fun assetId(video: Boolean, rowId: Long): String {
+        val base = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        return ContentUris.withAppendedId(base, rowId).toString()
+    }
+
+    /**
+     * The library asset id of a picked item, or null. [pickedUri] is the
+     * picker's result URI; its last path segment is only a candidate `_ID`
+     * (the segment is not known to equal the row id), so the candidate is
+     * confirmed by a query for that `_ID` restricted to the media type [mime]
+     * names. When [size] is known the row's size must equal it and the display
+     * name is not compared: the system picker reports a masked display name
+     * (the row id plus an extension, not the library's name), so the name
+     * cannot confirm a row, whereas the byte size together with the `_ID` and
+     * the media type does. Only when [size] is unknown is the row's display
+     * name required to equal [name]. Null for no library permission (no
+     * permission is requested), an unknown type, a cloud-only or
+     * document-provider item, a picker URI whose provider authority is not the
+     * local picker ([PICKER_LOCAL_AUTHORITY]), a mismatch and any failure. The
+     * picker URI shape is `content://media/picker/<user>/<authority>/media/<id>`
+     * (or `picker_get_content` as the first segment); a plain MediaStore item
+     * URI has no authority segment to check.
+     */
+    internal fun libraryIdOfPicked(ctx: Context, pickedUri: Uri, name: String?, mime: String?, size: Long?): String? {
+        try {
+            if (!hasAccess(ctx)) return null
+            val video = when {
+                mime == null -> return null
+                mime.startsWith("image/", ignoreCase = true) -> false
+                mime.startsWith("video/", ignoreCase = true) -> true
+                else -> return null
+            }
+            val knownSize = size?.takeIf { it > 0 }
+            if (name.isNullOrEmpty() && knownSize == null) return null
+            // Only the media provider's URIs (the picker's included) end in a
+            // row id; a document-provider URI is the fallback path: no id.
+            if (pickedUri.scheme != ContentResolver.SCHEME_CONTENT || pickedUri.authority != MediaStore.AUTHORITY) return null
+            // A picker URI names its provider in the third segment; only the local provider's ids are this library's.
+            val segments = pickedUri.pathSegments
+            if (segments.firstOrNull().let { it == "picker" || it == "picker_get_content" } &&
+                segments.getOrNull(2) != PICKER_LOCAL_AUTHORITY
+            ) {
+                return null
+            }
+            val candidate = pickedUri.lastPathSegment?.toLongOrNull()?.takeIf { it > 0 } ?: return null
+            val column = MediaStore.Files.FileColumns.MEDIA_TYPE
+            val type = if (video) MEDIA_TYPE_VIDEO else MEDIA_TYPE_IMAGE
+            val projection = arrayOf(BaseColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE)
+            val selection = "$column = $type AND ${BaseColumns._ID} = ?"
+            val cursor = ctx.contentResolver.query(FILES_URI, projection, selection, arrayOf(candidate.toString()), null)
+                ?: return null
+            cursor.use { c ->
+                if (!c.moveToFirst()) return null
+                if (c.getLong(0) != candidate) return null
+                if (knownSize != null) {
+                    if (c.isNull(2) || c.getLong(2) != knownSize) return null
+                } else if (c.isNull(1) || c.getString(1) != name) {
+                    return null
+                }
+            }
+            return assetId(video, candidate)
+        } catch (e: Exception) {
+            Log.d(TAG, "frust-photo-library: libraryIdOfPicked failed: ${e.javaClass.name}")
+            return null
+        }
+    }
+
     /** At most [limit] rows of [cursor]; on API 29 the cursor is unpaged, so it seeks [offset]. */
     private fun readRows(cursor: Cursor, offset: Int, limit: Int, details: Boolean): List<Row> {
         val first = if (Build.VERSION.SDK_INT < 30) offset else 0
@@ -515,14 +594,13 @@ internal object MediaStoreBrowser {
         val sizeAt = if (details) cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE) else -1
         do {
             val video = cursor.getInt(1) == MEDIA_TYPE_VIDEO
-            val base = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             val (width, height) = displaySize(cursor.getInt(2), cursor.getInt(3), cursor.getInt(7))
             val taken = cursor.getLong(4)
             val rowId = cursor.getLong(0)
             rows.add(
                 Row(
                     // The typed collection's URI: `loadThumbnail` resolves it on every API level.
-                    id = ContentUris.withAppendedId(base, rowId).toString(),
+                    id = assetId(video, rowId),
                     rowId = rowId,
                     kind = if (video) FrustPhotoLibraryHost.KIND_VIDEO else FrustPhotoLibraryHost.KIND_IMAGE,
                     width = width,

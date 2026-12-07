@@ -53,7 +53,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * |---|---|---|
  * | Rust → Kotlin | `pick(requestId: Long, filter: Int, limit: Int, destDir: String): Int` — `(JIILjava/lang/String;)I` | [PENDING] after posting the launch, [NO_ACTIVITY], [BUSY], [NOT_INITIALIZED], or [LAUNCH_FAILED] for an unknown filter |
  * | Rust → Kotlin | `cancel(requestId: Long)` — `(J)V` | nothing; an id that does not hold the slot is ignored |
- * | Kotlin → Rust | `nativeOnPickResult(requestId: Long, paths: Array<String>, names: Array<String?>, mimes: Array<String?>)` | the copies, in pick order; three empty arrays mean cancelled |
+ * | Kotlin → Rust | `nativeOnPickResult(requestId: Long, paths: Array<String>, names: Array<String?>, mimes: Array<String?>, ids: Array<String?>)` | the copies, in pick order, with each item's library asset id when it is a local library row (else null); four empty arrays mean cancelled |
  * | Kotlin → Rust | `nativeOnPickError(requestId: Long, code: Int)` | [NO_ACTIVITY], [LAUNCH_FAILED], [COPY_FAILED] or [CANCELLED] |
  * | Kotlin → Rust | `nativeOnPickProgress(requestId: Long, done: Int, items: Int, fraction: Double)` | copy progress, never an answer |
  * | Rust → Kotlin | `albums(): AlbumsResult` | an [AlbumsResult]; `code` is [OK], [NOT_INITIALIZED], [PERMISSION_DENIED] or [QUERY_FAILED] |
@@ -62,7 +62,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * | Rust → Kotlin | `assetsById(ids: Array<String>, details: Boolean): AssetsByIdResult` — `([Ljava/lang/String;Z)Ldev/frust/photolibrary/FrustPhotoLibraryHost$AssetsByIdResult;` | an [AssetsByIdResult], same codes as `albums`; an id with no row is simply absent |
  * | Rust → Kotlin | `thumbnail(requestId: Long, id: String, width: Int, height: Int, fill: Boolean): ThumbnailResult` | a [ThumbnailResult], same codes plus [NOT_FOUND] and [CANCELLED] |
  * | Rust → Kotlin | `cancelThumbnail(requestId: Long)` — `(J)V` | nothing; an unknown or finished id is ignored |
- * | Rust → Kotlin | `manageLimitedSelection(requestId: Long): Int` — `(J)I` | [PENDING] after posting the prompt, [NOT_LIMITED], [NO_ACTIVITY], [BUSY] or [NOT_INITIALIZED]; answered through [nativeOnPickResult] (three empty arrays) or [nativeOnPickError] |
+ * | Rust → Kotlin | `manageLimitedSelection(requestId: Long): Int` — `(J)I` | [PENDING] after posting the prompt, [NOT_LIMITED], [NO_ACTIVITY], [BUSY] or [NOT_INITIALIZED]; answered through [nativeOnPickResult] (four empty arrays) or [nativeOnPickError] |
  * | Rust → Kotlin | `exportOriginal(requestId: Long, uri: String, destPath: String): Int` — `(JLjava/lang/String;Ljava/lang/String;)I` | [PENDING] after queuing the copy, [NOT_INITIALIZED], or [NOT_FOUND] for an id that is not a `MediaStore` image or video item on an external volume |
  * | Rust → Kotlin | `cancelExport(requestId: Long)` — `(J)V` | nothing; an unknown or already-answered id is ignored |
  * | Rust → Kotlin | `saveToLibrary(requestId: Long, sourcePath: String, isVideo: Boolean, displayName: String, album: String?): Int` — `(JLjava/lang/String;ZLjava/lang/String;Ljava/lang/String;)I` | [PENDING] after queuing the save, or [NOT_INITIALIZED] |
@@ -564,7 +564,7 @@ object FrustPhotoLibraryHost {
     /**
      * Re-show the Android 14 photo selection UI by requesting the SDK media
      * set (class doc, "Browsing"). Returns [PENDING] after posting the prompt,
-     * answered through [nativeOnPickResult] with three empty arrays, or
+     * answered through [nativeOnPickResult] with four empty arrays, or
      * [NOT_LIMITED] when the app does not hold a partial grant.
      */
     @JvmStatic
@@ -690,7 +690,10 @@ object FrustPhotoLibraryHost {
     /**
      * Answers the [pick] that returned [PENDING] with the same [requestId]:
      * the staging copies in pick order with each item's display name and MIME
-     * type (either may be null). Three empty arrays mean the user cancelled.
+     * type (either may be null), and [ids] the library asset id of each item
+     * that is a local library row the listing also returns (else null; never
+     * a guess, see `MediaStoreBrowser.libraryIdOfPicked`). All four arrays have
+     * the same length; four empty arrays mean the user cancelled.
      * Implemented in `plugins/photo-library/src/android.rs`. The native
      * library is already loaded by the embedding's `FrustActivity`, so no
      * `System.loadLibrary` happens here.
@@ -701,6 +704,7 @@ object FrustPhotoLibraryHost {
         paths: Array<String>,
         names: Array<String?>,
         mimes: Array<String?>,
+        ids: Array<String?>,
     )
 
     /** Fails the [pick] that returned [PENDING] with the same [requestId]. */
@@ -736,16 +740,17 @@ object FrustPhotoLibraryHost {
         paths: Array<String>,
         names: Array<String?>,
         mimes: Array<String?>,
+        ids: Array<String?>,
     ) {
         try {
-            nativeOnPickResult(requestId, paths, names, mimes)
+            nativeOnPickResult(requestId, paths, names, mimes, ids)
         } catch (e: Throwable) {
             Log.w(TAG, "frust-photo-library: nativeOnPickResult unavailable", e)
         }
     }
 
     private fun notifyCancelled(requestId: Long) {
-        notifyResult(requestId, emptyArray(), emptyArray(), emptyArray())
+        notifyResult(requestId, emptyArray(), emptyArray(), emptyArray(), emptyArray())
     }
 
     private fun notifyError(requestId: Long, code: Int) {
@@ -960,6 +965,7 @@ object FrustPhotoLibraryHost {
                         copies.map { it.path }.toTypedArray(),
                         copies.map { it.name }.toTypedArray(),
                         copies.map { it.mime }.toTypedArray(),
+                        copies.map { it.assetId }.toTypedArray(),
                     )
                 }
             }
@@ -967,7 +973,7 @@ object FrustPhotoLibraryHost {
     }
 
     /** One copied item: the staging path plus what the provider reported. */
-    private class Copy(val path: String, val name: String?, val mime: String?)
+    private class Copy(val path: String, val name: String?, val mime: String?, val assetId: String?)
 
     /** What the provider reports about one item before it is copied. */
     private class Meta(val name: String?, val mime: String?, val size: Long?)
@@ -999,7 +1005,10 @@ object FrustPhotoLibraryHost {
                 FileOutputStream(dest).use { sink -> copyChunks(source, sink, flight, progress) }
             }
             if (!finished) return null
-            copies.add(Copy(dest.absolutePath, metas[index].name, metas[index].mime))
+            val meta = metas[index]
+            // Null on any failure: the id never fails the pick.
+            val assetId = MediaStoreBrowser.libraryIdOfPicked(ctx, uri, meta.name, meta.mime, meta.size)
+            copies.add(Copy(dest.absolutePath, meta.name, meta.mime, assetId))
             progress.itemDone()
         }
         return copies
