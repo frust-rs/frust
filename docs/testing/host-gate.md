@@ -116,8 +116,8 @@ executes them: `frust-drive`'s PDB-fixture tests of `hotpatch::pe` and `hotpatch
 `rust-lld` links), and `frust-devtools`' tests built with its `hotpatch` feature, whose
 `cfg(windows)` token-source and hot-patch-gate tests run nowhere else; the filter also takes in
 `hotpatch::thin_link`. CI's `hotpatch-windows` job (`.github/workflows/ci.yml`, a Windows runner)
-runs them on every pull request that reaches `ci.yml`, with no path filter, and is a required check in
-`ci-ok`'s `needs` (the owner's standing decision). Run the same two commands on a Windows host
+runs them on every pull request that reaches `ci.yml`, with no path filter, and is a required
+check in `ci-ok`'s `needs` (the owner's standing decision). Run the same two commands on a Windows host
 before changing a `hotpatch` module or the devtools token/gate:
 
 ```bash
