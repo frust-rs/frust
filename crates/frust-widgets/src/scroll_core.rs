@@ -228,7 +228,7 @@ pub struct ScrollSurfaceCore {
     /// toward its leading edge) or up this gesture. A direction is taken
     /// unless the surface rests at the edge that direction pulls away from;
     /// a surface moving at the `Down` takes both, one with nothing to scroll
-    /// neither. Both [`ScrollSurface::claim_report`] and
+    /// neither (moving or not). Both [`ScrollSurface::claim_report`] and
     /// [`ScrollSurface::yields_drag`] read this, so the enclosing detector's
     /// decision and the surface's own can never disagree. `None` outside a
     /// gesture, where the same rule is evaluated live. Cleared with
@@ -792,13 +792,18 @@ pub(crate) trait ScrollSurface {
     /// settle calls settled) of that edge, and no motion running when this
     /// gesture's `Down` landed. A surface displaced past an edge by more than
     /// that, or caught mid-fling or mid-settle, rests against neither; one
-    /// with nothing to scroll rests against both.
+    /// with nothing to scroll rests against both, moving or not (its claim
+    /// is not `registered`, so an enclosing detector does not stand down for
+    /// it: taking a direction here would leave both acting).
     fn resting_edges(&self) -> (bool, bool) {
+        let max = self.max_scroll_extent().max(0.0);
+        if max <= 0.0 {
+            return (true, true);
+        }
         if self.core().moving_at_down {
             return (false, false);
         }
         let pixels = self.pixels();
-        let max = self.max_scroll_extent().max(0.0);
         (
             pixels.abs() <= SETTLE_STOP_PX,
             (pixels - max).abs() <= SETTLE_STOP_PX,
@@ -2141,6 +2146,14 @@ mod tests {
     fn assert_one_decision(probe: &Probe, what: &str) {
         let claim = probe.claim_report();
         assert!(claim.yields_at_edge, "{what}");
+        // The detector stands down only for a `registered` claim, so a
+        // surface that is not registered must take neither direction.
+        if !claim.registered {
+            assert!(
+                probe.yields_drag(40.0) && probe.yields_drag(-40.0),
+                "{what}: an unregistered surface must yield both ways"
+            );
+        }
         assert_eq!(
             claim.can_consume_down_drag,
             !probe.yields_drag(40.0),
@@ -2173,6 +2186,22 @@ mod tests {
             ),
             ("mid", 400.0, 0.0, 1000.0, false, (true, true)),
             ("nothing to scroll", 0.0, 0.0, 100.0, false, (false, false)),
+            (
+                "nothing to scroll, moving",
+                0.0,
+                0.0,
+                100.0,
+                true,
+                (false, false),
+            ),
+            (
+                "nothing to scroll, displaced",
+                0.0,
+                -30.0,
+                100.0,
+                false,
+                (false, false),
+            ),
             ("moving at an edge", 0.0, 0.0, 1000.0, true, (true, true)),
             ("moving mid", 400.0, 0.0, 1000.0, true, (true, true)),
             (

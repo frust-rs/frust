@@ -11,13 +11,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use frust_core::{
-    AnyView, BoxConstraints, BuildCtx, ChangeFlags, FrameTime, InputEvent, LayoutCtx, PaintCtx,
-    PaintScene, PointerButton, PointerEvent, PointerPhase, RenderRoot, View, Widget, any,
+    AnyView, BoxConstraints, BuildCtx, ChangeFlags, Curve, FrameTime, InputEvent, LayoutCtx,
+    PaintCtx, PaintScene, PointerButton, PointerEvent, PointerPhase, RenderRoot, View, Widget, any,
 };
 use frust_widgets::{
-    Bouncing, Clamping, DragEndDetails, DragStartBehavior, DragStartDetails, DragUpdateDetails,
-    GestureDetector, GestureDetectorView, ListView, ScrollController, ScrollInfo,
-    ScrollSubscription, ScrollView, SizedBox, column, list_view, scroll_view,
+    AnimateTo, Bouncing, Clamping, DragEndDetails, DragStartBehavior, DragStartDetails,
+    DragUpdateDetails, GestureDetector, GestureDetectorView, ListView, ScrollController,
+    ScrollInfo, ScrollSubscription, ScrollView, SizedBox, column, list_view, scroll_view,
 };
 use kurbo::{Point, Size};
 
@@ -606,6 +606,38 @@ fn with_nothing_to_scroll_the_detector_takes_the_drag_both_ways() {
         for dy in [TRAVEL, -TRAVEL] {
             let what = format!("{fixture:?} finger {dy}");
             let (h, _) = run(fixture, Start::Top, dy);
+            assert_detector_took_it(h, dy, &what);
+        }
+    }
+}
+
+/// A flagged surface with nothing to scroll takes neither direction even
+/// while it is moving at the `Down` (a controller tween still running): its
+/// claim is not registered, so the detector does not stand down, and the
+/// surface must not take the drag as well.
+#[test]
+fn with_nothing_to_scroll_a_moving_surface_still_leaves_the_drag_to_the_detector() {
+    for fixture in flagged() {
+        let fixture = fixture.short();
+        for dy in [TRAVEL, -TRAVEL] {
+            let what = format!("{fixture:?} finger {dy}, tween running");
+            let mut h = Harness::new(fixture);
+            place(&mut h, Start::Top);
+            h.controller.animate_to(
+                0.0,
+                AnimateTo {
+                    duration_ms: 2000.0,
+                    curve: Curve::Linear,
+                },
+            );
+            h.frame();
+            h.frame();
+            assert!(
+                h.controller.is_animating(),
+                "{what}: the tween is running at the Down"
+            );
+            h.published.borrow_mut().clear();
+            h.drag(dy);
             assert_detector_took_it(h, dy, &what);
         }
     }

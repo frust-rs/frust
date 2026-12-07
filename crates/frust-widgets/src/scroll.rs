@@ -148,7 +148,8 @@
 //! gesture, and stores the answer: it takes a direction unless it rests at
 //! the edge that direction pulls away from; a surface that was moving at the
 //! `Down` (fling, settle, recoil, or displaced past an edge by more than the
-//! settle tolerance) takes both; one with nothing to scroll takes neither.
+//! settle tolerance) takes both; one with nothing to scroll takes neither,
+//! moving or not.
 //! The slop-time yield reads that same stored answer, never live pixels or
 //! extents, so a controller jump or appended rows between the `Down` and the
 //! slop cannot make the two disagree.
