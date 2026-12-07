@@ -187,6 +187,11 @@ pub struct MacosExtensions {
     /// menu down.
     #[cfg(target_os = "macos")]
     menu: Option<muda::Menu>,
+    /// The native item behind each frust-owned item id of the installed menu,
+    /// so a runtime enabled/label change can reach it (see
+    /// [`menu::apply_item_updates`]). Empty with no menu installed.
+    #[cfg(target_os = "macos")]
+    menu_items: std::collections::HashMap<String, muda::MenuItem>,
     /// The item chords the installed menu holds as key equivalents; empty
     /// until the menu is installed (see [`menu::native_chord`]).
     installed_accelerators: Vec<Chord>,
@@ -230,6 +235,8 @@ impl MacosExtensions {
             memory_pressure: None,
             #[cfg(target_os = "macos")]
             menu: None,
+            #[cfg(target_os = "macos")]
+            menu_items: std::collections::HashMap::new(),
             installed_accelerators: Vec::new(),
             #[cfg(target_os = "macos")]
             activation: None,
@@ -269,13 +276,15 @@ impl DesktopExtensions for MacosExtensions {
             // menu that produces them exists.
             menu::install_event_handler();
             match menu::install_menu(&self.app_name, self.menu_spec.as_ref()) {
-                Some((menu, installed)) => {
+                Some((menu, installed, items)) => {
                     self.menu = Some(menu);
                     self.installed_accelerators = installed;
+                    self.menu_items = items;
                 }
                 None => {
                     self.menu = None;
                     self.installed_accelerators.clear();
+                    self.menu_items.clear();
                 }
             }
             self.activation =
@@ -306,7 +315,10 @@ impl DesktopExtensions for MacosExtensions {
         // Runtime enabled/label changes the core already applied to its table: update the
         // native items the same frame (a no-op while the queue is empty).
         #[cfg(target_os = "macos")]
-        menu::apply_item_updates(frust_shell_desktop::extensions::take_native_menu_item_updates());
+        menu::apply_item_updates(
+            &self.menu_items,
+            frust_shell_desktop::extensions::take_native_menu_item_updates(),
+        );
     }
 
     fn native_accelerator(&self, chord: &Chord) -> bool {

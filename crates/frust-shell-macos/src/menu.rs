@@ -350,7 +350,6 @@ mod platform {
     //! only in a `cfg(target_os = "macos")` dependency table) and the shell's
     //! menu hooks are inert.
 
-    use std::cell::RefCell;
     use std::collections::HashMap;
     use std::sync::Once;
 
@@ -366,36 +365,32 @@ mod platform {
         QUIT_ID, about_label, bridge, hide_label, native_chord, quit_label, quit_proceeds,
     };
 
-    thread_local! {
-        /// The native item behind each frust-owned item id (app items and the reserved edit
-        /// ids), so a runtime change can reach it. `muda`'s `MenuItem` is a cheap clonable
-        /// handle onto the live `NSMenuItem`, but not `Send`: it lives on the UI thread, where
-        /// the menu is built and where [`apply_item_updates`] runs. Predefined role items and
-        /// the Quit item are not here.
-        static ITEM_HANDLES: RefCell<HashMap<String, MenuItem>> = RefCell::new(HashMap::new());
-    }
-
-    /// Apply the runtime changes the core forwarded to the native items, in order. An id with no
-    /// retained item (a role item, an unknown id) is ignored with one debug line.
-    pub(crate) fn apply_item_updates(updates: Vec<MenuItemUpdate>) {
-        if updates.is_empty() {
-            return;
-        }
-        ITEM_HANDLES.with_borrow(|handles| {
-            for update in updates {
-                let Some(item) = handles.get(&update.id) else {
-                    log::debug!(
-                        "frust-shell-macos: menu item {:?} has no native item to update; ignored",
-                        update.id
-                    );
-                    continue;
-                };
-                match update.change {
-                    MenuItemChange::Enabled(enabled) => item.set_enabled(enabled),
-                    MenuItemChange::Label(label) => item.set_text(label),
-                }
+    /// Apply the runtime changes the core forwarded to the native items, in order. `items` is the
+    /// map [`install_menu`] returned: the native item behind each frust-owned item id (app items
+    /// and the reserved edit ids). An id with no retained item (a role item, an unknown id) is
+    /// ignored with one debug line.
+    ///
+    /// `muda`'s `MenuItem` is a cheap clonable handle onto the live `NSMenuItem`, but not `Send`,
+    /// so the map lives on the extension that owns the menu and is touched only on the UI thread,
+    /// where the menu is built and where this runs. Predefined role items and the Quit item are
+    /// not in it.
+    pub(crate) fn apply_item_updates(
+        items: &HashMap<String, MenuItem>,
+        updates: Vec<MenuItemUpdate>,
+    ) {
+        for update in updates {
+            let Some(item) = items.get(&update.id) else {
+                log::debug!(
+                    "frust-shell-macos: menu item {:?} has no native item to update; ignored",
+                    update.id
+                );
+                continue;
+            };
+            match update.change {
+                MenuItemChange::Enabled(enabled) => item.set_enabled(enabled),
+                MenuItemChange::Label(label) => item.set_text(label),
             }
-        });
+        }
     }
 
     /// Route `muda`'s activations into this crate's queue, exactly once per
@@ -463,9 +458,14 @@ mod platform {
         MenuItem::with_id(QUIT_ID, label, true, parse_accelerator("CmdOrCtrl+Q"))
     }
 
+    /// The native items [`install_menu`] built, by frust-owned item id (see
+    /// [`apply_item_updates`]).
+    pub(crate) type ItemHandles = HashMap<String, MenuItem>;
+
     /// Build the menu bar and make it `NSApp`'s main menu, returning the menu
-    /// to retain (dropping it would tear the native menu down) and the chords
-    /// installed as key equivalents (see the module docs).
+    /// to retain (dropping it would tear the native menu down), the chords
+    /// installed as key equivalents (see the module docs), and the native items
+    /// behind the frust-owned ids (see [`apply_item_updates`]).
     ///
     /// This *replaces* the placeholder menu bar `winit` installs while
     /// launching (`EventLoopBuilderExtMacOS::with_default_menu`, on by
@@ -476,10 +476,10 @@ mod platform {
     pub(crate) fn install_menu(
         app_name: &str,
         spec: Option<&MenuSpec>,
-    ) -> Option<(Menu, Vec<Chord>)> {
+    ) -> Option<(Menu, Vec<Chord>, ItemHandles)> {
         let mut installed = Vec::new();
-        ITEM_HANDLES.with_borrow_mut(HashMap::clear);
-        let menu = match build_menu(app_name, spec, &mut installed) {
+        let mut items = ItemHandles::new();
+        let menu = match build_menu(app_name, spec, &mut installed, &mut items) {
             Ok(menu) => menu,
             Err(err) => {
                 log::warn!("frust-shell-macos: failed to build the native menu bar: {err}");
@@ -487,7 +487,7 @@ mod platform {
             }
         };
         menu.init_for_nsapp();
-        Some((menu, installed))
+        Some((menu, installed, items))
     }
 
     /// The application menu, then the app's own items (see the module docs).
@@ -495,6 +495,7 @@ mod platform {
         app_name: &str,
         spec: Option<&MenuSpec>,
         installed: &mut Vec<Chord>,
+        items: &mut ItemHandles,
     ) -> muda::Result<Menu> {
         let menu = Menu::new();
         menu.append(&app_submenu(app_name)?)?;
@@ -506,7 +507,7 @@ mod platform {
                          level; the declared item is installed but may not be reachable"
                     );
                 }
-                append(&menu, item, installed)?;
+                append(&menu, item, installed, items)?;
             }
         }
         Ok(menu)
@@ -536,11 +537,13 @@ mod platform {
 
     /// Translate one spec item and append it to `container` (a `Menu` or a
     /// `Submenu` — both implement `append`), recording in `installed` each
-    /// chord that became a key equivalent.
+    /// chord that became a key equivalent and in `items` each frust-owned
+    /// native item.
     fn append(
         container: &dyn Container,
         item: &MenuItemSpec,
         installed: &mut Vec<Chord>,
+        items: &mut ItemHandles,
     ) -> muda::Result<()> {
         match item {
             MenuItemSpec::Item { id, .. } if is_reserved_menu_id(id) => {
@@ -552,7 +555,15 @@ mod platform {
                 label,
                 shortcut,
                 enabled,
-            } => owned_item(container, id, label, *enabled, shortcut.as_ref(), installed),
+            } => owned_item(
+                container,
+                id,
+                label,
+                *enabled,
+                shortcut.as_ref(),
+                installed,
+                items,
+            ),
             // A frust-owned item, not muda's predefined copy/paste: those send
             // AppKit selectors to the first responder, which never reaches a
             // text field frust draws itself. Reported through the bridge like
@@ -565,6 +576,7 @@ mod platform {
                 true,
                 Some(&command.chord()),
                 installed,
+                items,
             ),
             // An app-declared Quit role is cancelable too: same frust-owned item.
             MenuItemSpec::Role {
@@ -578,7 +590,7 @@ mod platform {
             MenuItemSpec::Submenu { label, menu } => {
                 let submenu = Submenu::new(label, true);
                 for child in &menu.items {
-                    append(&submenu, child, installed)?;
+                    append(&submenu, child, installed, items)?;
                 }
                 container.append_item(&submenu)
             }
@@ -587,7 +599,7 @@ mod platform {
 
     /// Append a frust-owned item reported through the bridge under `id`, its
     /// `shortcut` installed as a key equivalent when eligible (and recorded in
-    /// `installed`).
+    /// `installed`), and its native handle kept in `items`.
     fn owned_item(
         container: &dyn Container,
         id: &str,
@@ -595,6 +607,7 @@ mod platform {
         enabled: bool,
         shortcut: Option<&Chord>,
         installed: &mut Vec<Chord>,
+        items: &mut ItemHandles,
     ) -> muda::Result<()> {
         let menu_item = MenuItem::with_id(id, label, enabled, None);
         // Before the append: the native item is created there, from whatever
@@ -605,9 +618,7 @@ mod platform {
         {
             installed.push(chord.clone());
         }
-        ITEM_HANDLES.with_borrow_mut(|handles| {
-            handles.insert(id.to_string(), menu_item.clone());
-        });
+        items.insert(id.to_string(), menu_item.clone());
         container.append_item(&menu_item)
     }
 
