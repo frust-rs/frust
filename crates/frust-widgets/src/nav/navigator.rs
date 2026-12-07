@@ -235,8 +235,9 @@ pub(super) struct PageEntry<State: 'static> {
     pub(super) pop_swipe: Option<bool>,
     /// This page's live pop gate from [`PushOptions::can_pop`], read at every
     /// back press, swipe arm and swipe steal (see
-    /// [`pop_blocked`](Self::pop_blocked)). `None` for the root page, a
-    /// replaced page and any page pushed without one.
+    /// [`pop_blocked`](Self::pop_blocked)). `None` for the root page and
+    /// any page pushed or replaced without one; a replaced page carries the
+    /// [`ReplaceOptions::can_pop`] cell when one was given.
     pub(super) can_pop: Option<Rc<Cell<bool>>>,
     /// Whether an input event can reach **this page**, all the way up: this
     /// navigator is itself reachable AND this page is in
