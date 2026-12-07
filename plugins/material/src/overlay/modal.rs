@@ -29,8 +29,9 @@
 //! Mirrors [`mod@crate::dialog`]/[`crate::sheet`] end to end (see [`super`]'s
 //! mounting note): the scrim belongs to *this* widget rather than to the
 //! navigator, the panel is a modal barrier that swallows every input its content
-//! did not take, dismissal is the app's `on_dismiss` (wired to
-//! `controller.pop()` by [`show_overlay_modal`]), and an action inside the
+//! did not take, dismissal is the app's `on_dismiss` (wired by
+//! [`show_overlay_modal`] to a `controller.pop_page(..)` of the modal's own
+//! page), and an action inside the
 //! content pops with a value through the navigator's own pop-result machinery.
 //!
 //! Three pointer dismiss gestures, each independently disableable:
@@ -109,28 +110,28 @@
 //! runs back down to `0.0`, the barrier keeps swallowing input the whole way, a
 //! second trigger mid-exit is a no-op, and only when the ramp settles is the
 //! dismissal fired — from `paint`, which is sound because
-//! [`NavigatorController::pop`] merely *enqueues* an op applied on the next
-//! rebuild (the [`crate::sheet`]/`frust_glyph::dialog` precedent; the same paint
-//! asks for one more frame so that rebuild is guaranteed to come).
+//! [`NavigatorController::pop_page`] merely *enqueues* an op applied on the
+//! next rebuild (the [`crate::sheet`]/`frust_glyph::dialog` precedent; the same
+//! paint asks for one more frame so that rebuild is guaranteed to come).
 //!
 //! Firing from paint is why the staged path's callback is
 //! [`OverlayModalView::on_close`] — a plain `Fn()` — and not the
 //! `Fn(&mut State)` [`OverlayModalView::on_dismiss`] takes: `PaintCtx` carries
-//! no app state. [`show_overlay_modal`] wires `on_close` to `controller.pop()`
-//! for every component, so the navigator path animates out with no app
-//! involvement, and app state rides the navigator's own `on_result` (delivered
-//! with `&mut State` after the pop) exactly as before. **A modal with no
-//! `on_close` wired** — a `Stack` mount that only set `on_dismiss` — keeps the
-//! immediate, unstaged dismissal: there is no state-bearing pass to defer into,
-//! so staging one would leave an invisible barrier standing. `reduce_motion`
-//! collapses the exit the same way it collapses the entrance.
+//! no app state. [`show_overlay_modal`] wires `on_close` to a removal of the
+//! modal's own page for every component, so the navigator path animates out
+//! with no app involvement, and app state rides the navigator's own
+//! `on_result` (delivered with `&mut State` after the pop) exactly as before.
+//! **A modal with no `on_close` wired** — a `Stack` mount that only set
+//! `on_dismiss` — keeps the immediate, unstaged dismissal: there is no
+//! state-bearing pass to defer into, so staging one would leave an invisible
+//! barrier standing. `reduce_motion` collapses the exit the same way it
+//! collapses the entrance.
 //!
 //! Deferring the pop by a whole ramp is also why the hook is a [`StagedPop`]
-//! rather than a bare `Fn()`: a pop takes the *top* page, so a page pushed while
-//! the ramp runs would be popped instead of this one. The hook is armed with the
-//! stack's identity when the exit is staged and refuses to fire if it moved —
-//! and the refusal is reported, so a refused exit ramps back open instead of
-//! latching `closed` over a page it never removed.
+//! rather than a bare `Fn()`: a plain pop takes the *top* page, so a page pushed
+//! while the ramp runs would be popped instead of this one. The navigator hook
+//! names the modal's page by its [`PageToken`] instead, so the page removed is
+//! always the modal's own and a page pushed meanwhile survives.
 //!
 //! # App-initiated dismiss: the [`ModalDismiss`] handle
 //!
@@ -186,8 +187,8 @@
 //! * **The generation is latched by whichever pass saw the request**, accepted
 //!   or refused, so it acts exactly once. A refusal ("already exiting, already
 //!   closed") is spent, not deferred: the ramp in flight *is* the dismissal,
-//!   and holding the request open to re-stage after that ramp ends would arm a
-//!   fresh pop against a stack the refusal already told us had moved.
+//!   and holding the request open to re-stage after that ramp ends would stage
+//!   a second exit of a panel the first one already closed.
 //! * **The payload is taken only by the observation that accepted the
 //!   dismissal.** A refused request leaves its [`PopResult`] with the handle,
 //!   so a shared handle's "OK" pressed during a "Cancel" ramp cannot retarget
@@ -316,8 +317,8 @@ use frust::authoring::{
 use frust::input::{TOUCH_SLOP, VelocityTracker};
 use frust::motion::detent::{self, DetentRelease, Detents, DismissPolicy};
 use frust::{
-    AnimationController, BackPolicy, Curve, FrameTime, IconData, NavigatorController, PopResult,
-    PushOptions, Theme, TransitionSpec,
+    AnimationController, BackPolicy, Curve, FrameTime, IconData, NavigatorController, PageToken,
+    PopResult, PushOptions, Theme, TransitionSpec,
 };
 
 use super::{OverlayContainer, OverlayElevation, OverlaySide, finite_or_zero, reduce_motion};
@@ -728,70 +729,54 @@ impl OverlayModalConfig {
 type OnDismiss<State> = Rc<dyn Fn(&mut State)>;
 
 /// A state-free close hook, fired from `paint` when an exit ramp settles (see
-/// the [module docs](self)) — a [`StagedPop`], so a deferred navigator pop can
-/// refuse to fire onto a stack that moved under it.
+/// the [module docs](self)) — a [`StagedPop`], so a deferred navigator pop
+/// removes the modal's own page rather than whatever page is on top by then.
 pub type OnClose = Rc<StagedPop>;
 
-/// The state-free close a staged exit fires on settle, paired with the navigator
-/// stack identity the exit was staged against.
+/// The state-free close a staged exit fires on settle: on the navigator path, a
+/// removal of the one page the modal was pushed as.
 ///
 /// Staging puts a whole exit ramp — hundreds of milliseconds — between the
-/// *decision* to dismiss and the [`NavigatorController::pop`] that carries it
-/// out, and a pop always takes the **top** page. Anything pushed inside that
-/// window (a deep link, an async completion landing) therefore ends up popped
-/// *instead of* this panel — and since nav ops drain FIFO, the deferred pop
-/// queues up behind that push rather than racing it, so it loses every time.
-/// `arm` snapshots the stack the exit was staged against; `fire` re-reads it and
-/// refuses the pop if it moved, *reporting* the refusal so the widget can
-/// recover instead of latching itself closed over a page it never removed.
+/// *decision* to dismiss and the navigator op that carries it out. A plain
+/// [`NavigatorController::pop`] takes whichever page is on **top** when it is
+/// applied, so anything pushed inside that window (a deep link, an async
+/// completion landing) would be popped *instead of* this panel. The navigator
+/// path therefore names its page by identity: [`show_overlay_modal`] (and
+/// [`crate::sheet`]'s `show_bottom_sheet`) push the page with a [`PageToken`],
+/// and the close is [`NavigatorController::pop_page_with_result`] on that
+/// token. The page removed is always the modal's own, wherever it sits by the
+/// time the op is applied, and a page pushed meanwhile survives with its state.
 ///
-/// **Why depth, not `route_generation`.** Both are public identities on
-/// [`NavigatorController`], but what makes a deferred pop wrong here is
-/// precisely that a page was pushed *on top of* this one — and a push is exactly
-/// what moves [`NavigatorController::depth`]. Nothing else can change this
-/// widget's standing while it is alive to fire at all: a pop takes this very
-/// page and tears the widget down with it, and a page below cannot be removed
-/// out from under it.
-/// [`route_generation`](NavigatorController::route_generation) answers a
-/// different question — whether the stack's *route content* changed — which is a
-/// superset signal here (it also moves for a route edit that leaves this page on
-/// top). Both share the same advisory staleness: they publish at the last
-/// rebuild, so a push enqueued *after* the rebuild preceding the settling paint
-/// is still invisible. That narrows the exposure from the ramp's whole length to
-/// a single frame; it does not erase it.
+/// Identity holds at the moment the op is *applied*, not when the exit was
+/// staged or fired, so no window is left for a push to slip through (an earlier
+/// depth snapshot published only at the last rebuild, which left a push
+/// enqueued after that rebuild invisible for one frame).
 ///
 /// Public only because it names the [`OnClose`] alias; it is built for a caller
 /// by [`show_overlay_modal`], by [`crate::sheet`]'s own `show_bottom_sheet`, or
 /// by [`OverlayModalView::on_close`] wrapping an app's hook — never directly.
 pub struct StagedPop {
-    /// Reads the navigator's live page-stack depth — `None` for a hook with no
-    /// navigator behind it (an app-wired [`OverlayModalView::on_close`] on a
-    /// `Stack` mount), whose close is always authoritative.
-    depth: Option<Box<dyn Fn() -> usize>>,
-    /// The close itself: `controller.pop_with_result(..)` on the navigator
-    /// path, which is `pop()` exactly when the payload is
-    /// [`PopResult::empty`]. A hook with no navigator behind it takes no
-    /// payload and drops it (see [`unguarded`](Self::unguarded)).
+    /// The close itself: `controller.pop_page_with_result(&token, ..)` on the
+    /// navigator path. A hook with no navigator behind it takes no payload and
+    /// drops it (see [`unguarded`](Self::unguarded)).
     close: Box<dyn Fn(PopResult)>,
-    /// The depth [`arm`](Self::arm) last snapshotted; `None` until it runs.
-    staged_depth: Cell<Option<usize>>,
 }
 
 impl StagedPop {
-    /// A navigator pop, guarded by the stack identity above, carrying whatever
-    /// payload [`fire_with`](Self::fire_with) is handed (empty for every
-    /// gesture dismissal — only [`ModalDismiss::dismiss_with`] supplies one).
-    pub(crate) fn navigator_pop<State: 'static>(controller: &NavigatorController<State>) -> Self {
-        let depth_ctrl = controller.clone();
+    /// A navigator removal of the page `page` marks, carrying whatever payload
+    /// [`fire_with`](Self::fire_with) is handed (empty for every gesture
+    /// dismissal — only [`ModalDismiss::dismiss_with`] supplies one).
+    pub(crate) fn navigator_pop<State: 'static>(
+        controller: &NavigatorController<State>,
+        page: PageToken,
+    ) -> Self {
         let pop_ctrl = controller.clone();
         Self {
-            depth: Some(Box::new(move || depth_ctrl.depth())),
-            close: Box::new(move |result| pop_ctrl.pop_with_result(result)),
-            staged_depth: Cell::new(None),
+            close: Box::new(move |result| pop_ctrl.pop_page_with_result(&page, result)),
         }
     }
 
-    /// A close hook with no navigator identity to check — an app's own
+    /// A close hook with no page identity behind it — an app's own
     /// [`OverlayModalView::on_close`], which may be a signal write rather than a
     /// pop at all and is not this module's to second-guess. It takes no
     /// argument, so a [`ModalDismiss::dismiss_with`] payload has nowhere to go
@@ -799,43 +784,18 @@ impl StagedPop {
     /// `Stack` mount to deliver it to.
     pub(crate) fn unguarded<F: Fn() + 'static>(close: F) -> Self {
         Self {
-            depth: None,
             close: Box::new(move |_result| close()),
-            staged_depth: Cell::new(None),
         }
     }
 
-    /// Snapshot the stack this exit is being staged against.
-    ///
-    /// Called by the widget the moment a trigger stages an exit — deliberately
-    /// **not** at construction: the page builder re-runs on every navigator
-    /// rebuild, so a construction-time snapshot would simply be re-taken after
-    /// the very push it exists to catch.
-    pub(crate) fn arm(&self) {
-        self.staged_depth
-            .set(self.depth.as_ref().map(|depth| depth()));
-    }
-
-    /// Fire the close, handing it `result`'s payload, unless the stack moved
-    /// since [`arm`](Self::arm) — returns whether it actually fired.
-    ///
-    /// An unarmed hook fires unconditionally: an unstaged close lands in the same
-    /// turn its trigger arrives, leaving no window for the stack to move.
-    ///
-    /// `result` is taken **only when the pop actually happens**: a refused pop
-    /// removed no page and delivered no result, so the payload is left with the
-    /// caller — which drops it, since it was scoped to the exit that did not
-    /// land (the panel ramps back open rather than closing; see
-    /// [`OverlayModalWidget::pending_result`]).
-    #[must_use]
-    pub(crate) fn fire_with(&self, result: &mut Option<PopResult>) -> bool {
-        if let (Some(depth), Some(staged)) = (&self.depth, self.staged_depth.get())
-            && depth() != staged
-        {
-            return false;
-        }
+    /// Fire the close, handing it `result`'s payload (empty when none is
+    /// pending). It always fires: on the navigator path the op names the
+    /// modal's own page, so there is no wrong page for it to land on and
+    /// nothing to refuse. A page already gone by the time the op is applied (an
+    /// app pop of the same page got there first) makes it a no-op, the payload
+    /// dropped, which still delivers the page's result exactly once.
+    pub(crate) fn fire_with(&self, result: &mut Option<PopResult>) {
         (self.close)(result.take().unwrap_or_else(PopResult::empty));
-        true
     }
 }
 
@@ -937,6 +897,11 @@ impl ModalDismiss {
     /// [`Self::dismiss`] clears whatever an earlier, still-unobserved
     /// [`Self::dismiss_with`] left there. The newest request is the live one,
     /// and a plain dismissal asks to pop with nothing.
+    ///
+    /// The bump writes no tracked signal, so it then asks for a repaint: the
+    /// widget's `paint` is where a request raised outside an event (a timer, an
+    /// async completion) is observed, and on a still screen no other input
+    /// would bring that paint.
     fn request(&self, result: Option<PopResult>) {
         let next = self.0.generation.get().wrapping_add(1);
         // Displace first, drop second: the superseded payload's own `Drop` runs
@@ -944,6 +909,7 @@ impl ModalDismiss {
         let superseded = self.0.result.replace(result.map(|result| (next, result)));
         drop(superseded);
         self.0.generation.set(next);
+        frust::request_repaint();
     }
 
     /// The live request generation.
@@ -1075,16 +1041,16 @@ impl<State: 'static> OverlayModalView<State> {
     }
 
     /// Set the state-free close hook fired when the exit ramp settles — the
-    /// staged-dismissal path. [`show_overlay_modal`] wires this to
-    /// `controller.pop()`; a `Stack`-mounted modal wires its own (a signal
-    /// write, a navigator pop).
+    /// staged-dismissal path. [`show_overlay_modal`] wires this to a
+    /// `controller.pop_page(..)` of the modal's own page; a `Stack`-mounted
+    /// modal wires its own (a signal write, a navigator pop).
     ///
     /// Pinned at `build`: a directly constructed (non-staged) view's later
     /// rebuilds neither update nor clear this hook once installed — see
     /// [`OverlayModalWidget`]'s `on_close` field doc for why.
     ///
     /// An app hook is wrapped *unguarded*: only the navigator pop
-    /// [`show_overlay_modal`] wires has a stack identity to check.
+    /// [`show_overlay_modal`] wires names a page of its own.
     pub fn on_close<F: Fn() + 'static>(mut self, on_close: F) -> Self {
         self.on_close = Some(Rc::new(StagedPop::unguarded(on_close)));
         self
@@ -1138,10 +1104,13 @@ impl<State: 'static> OverlayModalContent<State> for OverlayModalView<State> {
 /// `on_result` for the value it pops with — the shared push behind every modal
 /// component's `show_*` wrapper.
 ///
-/// The modal's dismissal is wired to `controller.pop()` (an *empty*
-/// [`PopResult`], overriding any `on_dismiss` the builder set); an action inside
-/// the content pops with a value via `controller.pop_with_result(..)`. The
-/// navigator transition is [`TransitionSpec::NONE`] on purpose: the modal stages
+/// The modal's dismissal is wired to `controller.pop_page(..)` of the modal's
+/// own page, marked with a [`PageToken`] per call (an *empty* [`PopResult`]
+/// unless a [`ModalDismiss::dismiss_with`] supplied one, overriding any
+/// `on_dismiss` the builder set): a page pushed above the modal while its exit
+/// runs is left in place, and the modal's page alone leaves (see
+/// [`StagedPop`]). An action inside the content pops with a value via
+/// `controller.pop_with_result(..)`. The navigator transition is [`TransitionSpec::NONE`] on purpose: the modal stages
 /// its own entrance *and exit* ([`OverlayEntrance`]), so a page transition on
 /// top of it would animate the same thing twice.
 ///
@@ -1168,10 +1137,13 @@ pub fn show_overlay_modal<State, V, B, R>(
     R: Fn(&mut State, PopResult) + 'static,
 {
     let dismiss_ctrl = controller.clone();
+    // This push's own page: both close channels remove exactly it, so a page
+    // pushed above the modal while its exit runs survives the close.
+    let page = PageToken::new();
+    let dismiss_page = page.clone();
     // Built **once**, outside the page builder, and only cloned into each build:
-    // the builder re-runs on every navigator rebuild, and a fresh hook per pass
-    // would throw away the identity an in-flight exit armed (see [`StagedPop`]).
-    let staged: OnClose = Rc::new(StagedPop::navigator_pop(controller));
+    // the builder re-runs on every navigator rebuild.
+    let staged: OnClose = Rc::new(StagedPop::navigator_pop(controller, page.clone()));
     let dismissable = build().modal_dismissable();
     // A `Veto` page is pushed with no cell at all: the navigator consumes the
     // back press and fires nothing.
@@ -1184,15 +1156,18 @@ pub fn show_overlay_modal<State, V, B, R>(
         } else {
             BackPolicy::Veto
         })
-        .on_result(on_result);
+        .on_result(on_result)
+        .token(page);
     if let Some(sig) = &signal {
         options = options.dismiss_signal(sig.clone());
     }
     controller.push_with_options(
         move || {
             let ctrl = dismiss_ctrl.clone();
+            let page = dismiss_page.clone();
             any::<State, _>(StagedExit {
-                inner: build().on_modal_dismiss(Rc::new(move |_state: &mut State| ctrl.pop())),
+                inner: build()
+                    .on_modal_dismiss(Rc::new(move |_state: &mut State| ctrl.pop_page(&page))),
                 on_close: staged.clone(),
                 dismiss_signal: widget_signal.clone(),
             })
@@ -1295,8 +1270,8 @@ pub struct OverlayModalWidget {
     /// wraps) therefore has its `on_close` pinned at whatever `build` installed
     /// for the widget's whole mounted lifetime — a later rebuild neither updates
     /// nor clears it, since only the staged wrapper needs a live reinstall (its
-    /// own hook is a fixed `controller.pop()` closure that never changes across
-    /// rebuilds anyway).
+    /// own hook is a fixed removal of the modal's own page that never changes
+    /// across rebuilds anyway).
     on_close: Option<OnClose>,
     /// The shared back-press dismiss-signal cell (the `DismissAnimated` seam;
     /// see [`Self::observe_dismiss_signal`]), installed by [`StagedExit`].
@@ -1318,8 +1293,7 @@ pub struct OverlayModalWidget {
     /// **Scoped to the exit its own request staged, and to no other.** It is
     /// taken from the handle only by the observation that *accepted* the
     /// request ([`Self::accept_dismiss_request`]), and dropped by every leg
-    /// that ends that exit without a landed pop: a refused staged pop (the
-    /// stack moved — see [`StagedPop::fire_with`]), a drag that catches the
+    /// that ends that exit without a landed pop: a drag that catches the
     /// closing panel ([`Self::scrub`]), any ramp aimed back open
     /// ([`Self::begin_ramp`]). A payload left standing across one of those
     /// would be delivered by whatever dismissal happened to land next — a
@@ -1350,13 +1324,8 @@ pub struct OverlayModalWidget {
     /// widget's mounted lifetime: the hook only *enqueues* a navigator pop, so
     /// the widget stays mounted and still a barrier for one or more frames
     /// after firing, during which a further dismiss trigger must not re-fire it
-    /// — that would pop whatever page is now underneath this one.
-    /// `request_dismiss` refuses every trigger once set; nothing ever clears it
-    /// back to `false`.
-    ///
-    /// Set only when the hook actually closed: a [`StagedPop`] that *refused*
-    /// its pop removed no page, so latching here would brick a still-live
-    /// widget rather than record a finished dismissal.
+    /// — an app-wired hook would close twice. `request_dismiss` refuses every
+    /// trigger once set; nothing ever clears it back to `false`.
     closed: bool,
     /// [`Self::closed`]'s twin for the *unstaged* route: the one-shot latch set
     /// the instant [`OverlayModalView::on_dismiss`] is actually invoked (see
@@ -1525,20 +1494,15 @@ impl OverlayModalWidget {
     /// duration scaled by how much of the travel is left, eased by its own
     /// direction's curve.
     ///
-    /// The one choke point every staging path goes through, so it is also where
-    /// the staged pop is armed against the stack as it stands right now (see
-    /// [`StagedPop`]); a leg aimed anywhere but closed is not a dismissal and
-    /// arms nothing — it *ends* whatever exit was staged, and the payload that
-    /// exit was carrying goes with it (see [`Self::pending_result`]).
+    /// The one choke point every staging path goes through. A leg aimed
+    /// anywhere but closed is not a dismissal — it *ends* whatever exit was
+    /// staged, and the payload that exit was carrying goes with it (see
+    /// [`Self::pending_result`]).
     fn begin_ramp(&mut self, to: f64, exiting: bool) {
         let from = self.progress;
         self.ramp = (from, to);
         self.exiting = exiting;
-        if exiting {
-            if let Some(on_close) = &self.on_close {
-                on_close.arm();
-            }
-        } else {
+        if !exiting {
             self.pending_result = None;
         }
         let fraction = (to - from).abs().clamp(0.0, 1.0);
@@ -1605,15 +1569,15 @@ impl OverlayModalWidget {
 
     /// Fire the state-free close hook now, with any payload a
     /// [`ModalDismiss::dismiss_with`] request armed — the unstaged close, in
-    /// the same turn its trigger arrived, so the hook is unarmed and always
-    /// closes (see [`StagedPop::fire_with`]). Returns whether it fired.
+    /// the same turn its trigger arrived (see [`StagedPop::fire_with`]).
+    /// Returns whether a hook was there to fire.
     fn fire_close_now(&mut self) -> bool {
         let Some(on_close) = self.on_close.clone() else {
             return false;
         };
-        let fired = on_close.fire_with(&mut self.pending_result);
-        self.closed = fired;
-        fired
+        on_close.fire_with(&mut self.pending_result);
+        self.closed = true;
+        true
     }
 
     /// Fire the state-bearing [`OverlayModalView::on_dismiss`] now — the
@@ -1666,8 +1630,8 @@ impl OverlayModalWidget {
     ///
     /// This is what a *refused* request gets (an exit already in flight, or a
     /// widget already closed): the trigger is spent, since the ramp in flight
-    /// is the dismissal and re-staging it later would arm a pop against a stack
-    /// that has moved on. Its payload stays with the handle rather than
+    /// is the dismissal and re-staging it later would close a panel that is
+    /// already gone. Its payload stays with the handle rather than
     /// retargeting an exit that was never asked to carry it — a shared handle's
     /// "OK" pressed during a "Cancel" ramp must not make the cancelled panel
     /// pop confirmed.
@@ -2267,26 +2231,14 @@ impl Widget for OverlayModalWidget {
         if self.exiting && !self.anim.is_animating() && self.progress <= PROGRESS_EPSILON {
             self.exiting = false;
             self.progress = 0.0;
-            // Cloned out of `self` so the recovery arm below can take `&mut
-            // self`; it is an `Rc`, and this runs once per exit.
-            if let Some(on_close) = self.on_close.clone() {
-                // With whatever payload an app dismissal armed.
-                if on_close.fire_with(&mut self.pending_result) {
-                    self.closed = true;
-                    ctx.request_frame();
-                } else {
-                    // The stack moved under the staged pop, so it was refused
-                    // ([`StagedPop`]). Do **not** latch `closed`: that latch is
-                    // terminal and would leave an invisible, undismissable
-                    // barrier standing over a page this widget never removed.
-                    // Ramp back open instead — the panel is recoverable, and a
-                    // later dismiss stages a fresh, correctly-armed exit. That
-                    // reopening leg also drops the payload this exit was
-                    // carrying (`begin_ramp`): it was scoped to a pop that
-                    // never happened, and must not ride the next dismissal.
-                    self.begin_ramp(self.open_progress(), false);
-                    self.request_continuation(ctx);
-                }
+            // With whatever payload an app dismissal armed. On the navigator
+            // path the op names this modal's own page ([`StagedPop`]), so it
+            // always closes: a page pushed above meanwhile is not the one
+            // removed, and there is no refusal to recover from.
+            if let Some(on_close) = &self.on_close {
+                on_close.fire_with(&mut self.pending_result);
+                self.closed = true;
+                ctx.request_frame();
             }
         }
         let progress = self.progress;
@@ -4175,12 +4127,13 @@ mod tests {
         assert_eq!(h.controller.depth(), 1);
     }
 
-    /// The staged pop waits out a whole exit ramp, and a navigator pop always
+    /// The staged pop waits out a whole exit ramp, and a plain navigator pop
     /// takes the *top* page: a page the app pushes inside that window must not
-    /// be popped in the modal's place, and the modal must stay dismissible
-    /// afterwards rather than latching `closed` over a page it never removed.
+    /// be popped in the modal's place. The pop names the modal's own page, so
+    /// the newer page survives, the modal's page is removed, and the modal's
+    /// result is delivered exactly once.
     #[test]
-    fn a_page_pushed_during_the_exit_ramp_is_not_popped_in_the_modals_place() {
+    fn a_page_pushed_during_the_exit_ramp_survives_and_the_modal_page_leaves() {
         let mut h = NavHarness::new();
         show_overlay_modal(
             &h.controller,
@@ -4206,42 +4159,37 @@ mod tests {
         // …and one frame into the ramp the app pushes a page of its own (a deep
         // link, an async completion landing). Transparent, so the modal keeps
         // painting underneath it and its ramp really does reach the settle that
-        // fires the staged pop; an opaque page would cull the modal's paint and
-        // the pop would never fire at all.
+        // fires the staged pop; an opaque page would cull the modal's paint, and
+        // the pop would wait until that page left.
         h.pass();
         h.paint(3000);
-        h.controller
-            .push_transparent(|| core_any::<NavState, _>(BgPage(Size::new(400.0, 100.0))));
+        let pushed = PageToken::new();
+        h.controller.push_with_options(
+            || core_any::<NavState, _>(BgPage(Size::new(400.0, 100.0))),
+            PushOptions::transparent().token(pushed.clone()),
+        );
         h.drive(3100);
 
-        assert_eq!(
-            h.controller.depth(),
-            3,
-            "the pushed page survives — the staged pop was refused, not aimed at it"
-        );
         assert!(
-            h.state.results.is_empty(),
-            "and nothing reported a dismissal"
+            h.controller.has_page(&pushed),
+            "the pushed page survives the modal's close"
         );
-
-        // Recoverable, not bricked: back out of the pushed page, then dismiss
-        // the modal again — the fresh exit is staged against the stack it
-        // actually pops.
-        h.controller.request_back();
-        h.drive(6000);
         assert_eq!(
             h.controller.depth(),
             2,
-            "the pushed page backs out normally"
+            "the root and the pushed page: the modal's own page was removed"
         );
-        h.controller.request_back();
-        h.drive(9000);
         assert_eq!(
             h.state.results,
             vec![None],
-            "the modal is still dismissible after the refused pop"
+            "the modal's result, delivered once"
         );
-        assert_eq!(h.controller.depth(), 1);
+
+        // The pushed page backs out normally, and nothing else is delivered.
+        h.controller.request_back();
+        h.drive(6000);
+        assert_eq!(h.controller.depth(), 1, "only the root is left");
+        assert_eq!(h.state.results, vec![None], "still exactly once");
     }
 
     #[test]
@@ -4435,12 +4383,12 @@ mod tests {
         assert_eq!(h.controller.depth(), 1);
     }
 
-    /// A payload is scoped to the exit its own request staged. A staged pop
-    /// **refused** at fire time (the stack moved — see [`StagedPop`]) delivered
-    /// nothing and ramps the panel back open, so the payload dies with it
-    /// rather than riding whichever unrelated dismissal lands next.
+    /// A payload is scoped to the exit its own request staged, and a page
+    /// pushed above the modal during that exit does not take it: the staged pop
+    /// names the modal's own page ([`StagedPop`]), so the payload reaches the
+    /// modal's `on_result` once and the pushed page leaves with nothing.
     #[test]
-    fn a_refused_staged_pop_drops_the_payload_it_was_carrying() {
+    fn a_staged_pop_delivers_its_payload_past_a_page_pushed_during_the_exit() {
         let mut h = NavHarness::new();
         let dismiss = ModalDismiss::new();
         let installed = dismiss.clone();
@@ -4464,26 +4412,70 @@ mod tests {
         dismiss.dismiss_with(PopResult::of(7));
         h.pass();
         h.paint(3000);
-        // …and a page lands on top before the ramp settles, so the pop is
-        // refused and the panel ramps back open.
-        h.controller
-            .push_transparent(|| core_any::<NavState, _>(BgPage(Size::new(400.0, 100.0))));
+        // …and a page lands on top before the ramp settles.
+        let pushed = PageToken::new();
+        let pushed_results = Rc::new(Cell::new(0u32));
+        let counted = pushed_results.clone();
+        h.controller.push_with_options(
+            || core_any::<NavState, _>(BgPage(Size::new(400.0, 100.0))),
+            PushOptions::transparent()
+                .token(pushed.clone())
+                .on_result(move |_: &mut NavState, _: PopResult| counted.set(counted.get() + 1)),
+        );
         h.drive(3100);
-        assert_eq!(h.controller.depth(), 3, "the pushed page survives");
-        assert!(h.state.results.is_empty(), "nothing was delivered");
-
-        // Back out of the pushed page, then dismiss the modal the ordinary
-        // way: the payload of the exit that never landed must not ride it.
-        h.controller.request_back();
-        h.drive(6000);
-        assert_eq!(h.controller.depth(), 2);
-        h.controller.request_back();
-        h.drive(9000);
+        assert!(h.controller.has_page(&pushed), "the pushed page survives");
+        assert_eq!(h.controller.depth(), 2, "the modal's page was removed");
         assert_eq!(
             h.state.results,
-            vec![None],
-            "a later, unrelated dismissal pops with its own empty result"
+            vec![Some(7)],
+            "the payload reached the modal's own on_result, once"
         );
+        assert_eq!(pushed_results.get(), 0, "and not the pushed page's");
+
+        // The pushed page backs out with its own (empty) result.
+        h.controller.request_back();
+        h.drive(6000);
+        assert_eq!(h.controller.depth(), 1);
+        assert_eq!(h.state.results, vec![Some(7)], "still exactly once");
+        assert_eq!(pushed_results.get(), 1);
+    }
+
+    /// A [`ModalDismiss`] request raised outside any event (a timer, an async
+    /// completion) on a settled modal over a still screen: no input follows,
+    /// and nothing else would bring the paint that observes it. The request
+    /// asks for that repaint itself, so the very next frame stages the exit,
+    /// with no rebuild in between.
+    #[test]
+    fn a_dismiss_request_on_a_still_screen_starts_the_exit_on_the_next_frame() {
+        let mut h = NavHarness::new();
+        let dismiss = ModalDismiss::new();
+        let installed = dismiss.clone();
+        show_overlay_modal(
+            &h.controller,
+            move || {
+                overlay_modal(
+                    Block(Size::new(200.0, 120.0)),
+                    OverlayModalConfig::centered(OVERLAY_DIALOG_MAX_WIDTH),
+                )
+                .dismiss_handle(installed.clone())
+            },
+            |state: &mut NavState, result: PopResult| {
+                state.results.push(result.take::<i32>());
+            },
+        );
+        h.pass();
+        h.drive(0);
+        assert!(!h.paint(2500), "settled: the screen is still");
+
+        dismiss.dismiss();
+        assert!(h.root.repaint_pending(), "the request asked for a repaint");
+        assert!(
+            h.paint(3000),
+            "the next frame observed the request and staged the exit"
+        );
+        assert_eq!(h.controller.depth(), 2, "still up, mid-ramp");
+        h.drive(3100);
+        assert_eq!(h.state.results, vec![None]);
         assert_eq!(h.controller.depth(), 1);
     }
 

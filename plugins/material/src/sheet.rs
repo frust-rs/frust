@@ -99,7 +99,7 @@
 //!
 //! Staging costs no public surface because the pop it defers is **state-free**:
 //! [`show_bottom_sheet`] wires an internal `on_close` (a [`StagedPop`] around
-//! `controller.pop()`) onto the view the same private way it already wires the
+//! a `controller.pop_page(..)` of the sheet's own page) onto the view the same private way it already wires the
 //! back-press [`dismiss_signal`](PushOptions::dismiss_signal) cell — neither is
 //! a builder method, and neither is reachable from outside this module. Every
 //! dismiss trigger (scrim tap, handle-drag release, Escape, Android back) then
@@ -115,14 +115,12 @@
 //! `reduce_motion` collapses the wait rather than skipping it: the exit snaps to
 //! `0` and fires on the next paint.
 //!
-//! The deferred pop is identity-guarded, not blind. It takes the navigator's
-//! *top* page, and the ramp it waits out is long enough for the app to push
-//! another one (a deep link, an async completion) — which a bare `pop()` would
-//! then take instead of this sheet. The hook is therefore a
-//! [`StagedPop`]: armed with the stack's identity when the exit is staged, and
-//! refusing to fire if that identity moved. A refused pop is *reported* rather
-//! than swallowed — the sheet springs back open and stays dismissible, instead
-//! of latching `closed` over a page it never removed.
+//! The deferred pop names its page, not the top. The ramp it waits out is long
+//! enough for the app to push another page (a deep link, an async completion) —
+//! which a bare `pop()` would then take instead of this sheet. The hook is
+//! therefore a [`StagedPop`] around the [`frust::PageToken`] the sheet's page
+//! was pushed with: it removes that page wherever it sits when the op is
+//! applied, and a page pushed meanwhile survives.
 //!
 //! **A mount with no `on_close` — a standalone [`frust::Stack`] mount, or any
 //! sheet built by [`bottom_sheet`] alone — keeps the immediate, state-touching
@@ -286,8 +284,8 @@ use kurbo::{Point, Rect, RoundedRect, RoundedRectRadii, Shape, Size};
 use peniko::{Brush, Color};
 
 use frust::{
-    AnimationController, BackPolicy, FrameTime, NavigatorController, PopResult, PushOptions,
-    SpringDesc, TransitionSpec,
+    AnimationController, BackPolicy, FrameTime, NavigatorController, PageToken, PopResult,
+    PushOptions, SpringDesc, TransitionSpec,
 };
 
 use super::press::presses;
@@ -381,9 +379,9 @@ type OnDismiss<State> = Rc<dyn Fn(&mut State)>;
 /// what makes staging possible at all: `paint` carries no app state.
 ///
 /// The [`StagedPop`] shared with [`crate::overlay::modal`] (the same convergence
-/// as this module's theme accessors — one implementation of the guard, so both
-/// hosts provably behave the same): it carries the stack identity the exit was
-/// staged against and refuses a pop the stack moved out from under.
+/// as this module's theme accessors — one implementation, so both hosts
+/// provably behave the same): it removes the sheet's own page by its
+/// [`PageToken`], never whatever page is on top by then.
 type OnClose = Rc<StagedPop>;
 
 /// A declarative modal M3 bottom sheet wrapping a single content child. See the
@@ -480,9 +478,10 @@ impl<State: 'static> BottomSheetView<State> {
 /// top would animate the same slide twice, in both directions.
 ///
 /// The sheet's dismiss (scrim tap + handle drag + Escape + Android back) is
-/// wired to `controller.pop()` for you (dismiss pops with an *empty*
-/// [`PopResult`], overriding any [`BottomSheetView::on_dismiss`] the builder
-/// set).
+/// wired for you to a `controller.pop_page(..)` of the sheet's own page, marked
+/// with a [`PageToken`] per call (dismiss pops with an *empty* [`PopResult`],
+/// overriding any [`BottomSheetView::on_dismiss`] the builder set): a page
+/// pushed above the sheet while its exit runs is left in place.
 ///
 /// The pop is wired **twice, by design** — as the state-free `on_close` hook
 /// the exit spring fires on settle (the path every dismissal takes here), and
@@ -507,11 +506,13 @@ pub fn show_bottom_sheet<State, B, R>(
     R: Fn(&mut State, PopResult) + 'static,
 {
     let dismiss_ctrl = controller.clone();
+    // This push's own page: both close channels remove exactly it, so a page
+    // pushed above the sheet while its exit runs survives the close.
+    let page = PageToken::new();
+    let dismiss_page = page.clone();
     // Built **once**, outside the page builder below, and only cloned into each
-    // build: that builder re-runs on every navigator rebuild, and a fresh hook
-    // per pass would throw away the stack identity an in-flight staged exit
-    // armed (see [`StagedPop`]).
-    let staged: OnClose = Rc::new(StagedPop::navigator_pop(controller));
+    // build: that builder re-runs on every navigator rebuild.
+    let staged: OnClose = Rc::new(StagedPop::navigator_pop(controller, page.clone()));
     // Peeked once, at show-time: the back policy/dismiss-signal wiring is
     // fixed for the life of this pushed page (mirrors the navigator's
     // push-time `PushOptions` contract, and
@@ -528,14 +529,16 @@ pub fn show_bottom_sheet<State, B, R>(
         } else {
             BackPolicy::Veto
         })
-        .on_result(on_result);
+        .on_result(on_result)
+        .token(page);
     if let Some(sig) = &signal {
         options = options.dismiss_signal(sig.clone());
     }
     controller.push_with_options(
         move || {
             let ctrl = dismiss_ctrl.clone();
-            let mut view = build().on_dismiss(move |_state: &mut State| ctrl.pop());
+            let page = dismiss_page.clone();
+            let mut view = build().on_dismiss(move |_state: &mut State| ctrl.pop_page(&page));
             view.on_close = Some(staged.clone());
             view.dismiss_signal = widget_signal.clone();
             any::<State, _>(view)
@@ -578,8 +581,7 @@ pub struct BottomSheetWidget {
     /// rule `crate::overlay::modal::OverlayModalWidget`'s own `pending_result`
     /// states at length. It is taken from the handle only by the observation
     /// that *accepted* the request ([`Self::accept_dismiss_request`]), and
-    /// dropped by every leg that ends that exit without a landed pop: a
-    /// refused pop (the stack moved — see [`StagedPop::fire_with`]), a drag
+    /// dropped by every leg that ends that exit without a landed pop: a drag
     /// that catches the closing sheet, any leg aimed back open
     /// ([`Self::spring_open`]). Left standing across one of those, it would be
     /// delivered by whatever dismissal happened to land next.
@@ -594,11 +596,7 @@ pub struct BottomSheetWidget {
     /// Terminal for this widget's mounted lifetime: the hook only *enqueues* a
     /// navigator pop, so the sheet stays mounted (and still a modal barrier) for
     /// one or more frames after firing, during which a further dismiss trigger
-    /// must not re-fire it — that would pop whatever page is now underneath.
-    /// Nothing ever clears it back to `false`, which is exactly why a
-    /// [`StagedPop`] that *refused* its pop must not set it: no page was
-    /// removed, so latching would brick a still-live sheet instead of recording
-    /// a finished dismissal.
+    /// must not re-fire it. Nothing ever clears it back to `false`.
     closed: bool,
     /// [`Self::closed`]'s twin for the *unstaged* route: the one-shot latch set
     /// the instant [`BottomSheetView::on_dismiss`] is actually invoked (see
@@ -928,49 +926,27 @@ impl BottomSheetWidget {
     /// frame gate `Skip`s the next tick, so the enqueued pop never drains until
     /// an unrelated later frame.
     ///
-    /// **The refused pop.** The hook may decline to pop at all, when the stack
-    /// moved out from under the staged exit (see [`StagedPop`]) — a page pushed
-    /// while the ramp ran would otherwise be popped in this sheet's place. A
-    /// refusal must not latch [`Self::closed`]: that latch is terminal, and
-    /// setting it over a page this widget never removed would leave an
-    /// invisible, permanently undismissable barrier. The sheet springs back
-    /// open instead (`reduce_motion` snaps it), and a later dismiss stages a
-    /// fresh, correctly-armed exit.
+    /// **Always the sheet's own page.** The hook removes the page the sheet was
+    /// pushed as, by its [`PageToken`] (see [`StagedPop`]), so a page pushed
+    /// while the ramp ran is not popped in this sheet's place and survives the
+    /// close; there is no refusal to recover from.
     ///
     /// **The carried payload.** [`Self::pending_result`], armed by a
     /// [`ModalDismiss::dismiss_with`] request, rides this fire via
-    /// [`StagedPop::fire_with`] — taken only when the pop actually happens.
-    /// A refused pop drops it instead of holding it: it was scoped to *this*
-    /// exit's pop, which never happened, and a payload left standing would be
-    /// delivered by whatever dismissal landed next (a scrim tap, `Escape`, a
-    /// back press) to a pusher that was never handed it.
-    fn fire_staged_close(&mut self, ctx: &mut PaintCtx, reduce: bool) {
+    /// [`StagedPop::fire_with`] to the sheet's own `on_result`.
+    fn fire_staged_close(&mut self, ctx: &mut PaintCtx) {
         if !self.exiting || self.anim.is_animating() || self.progress > SETTLED_EPSILON {
             return;
         }
         self.exiting = false;
         self.progress = 0.0;
-        // Cloned out of `self` so the recovery arm below can take `&mut self`;
-        // it is an `Rc`, and this runs once per staged exit.
-        let Some(on_close) = self.on_close.clone() else {
+        let Some(on_close) = &self.on_close else {
             return;
         };
-        if on_close.fire_with(&mut self.pending_result) {
-            self.closed = true;
-            // Guarantee the enqueued pop one draining rebuild — see the
-            // `Scheduling the draining frame` note above.
-            ctx.request_frame();
-            return;
-        }
-        // Refused: the payload goes with the exit that did not land (see the
-        // `The carried payload` note above; `spring_open` clears it on the
-        // animated leg, this covers the `reduce_motion` snap too).
-        self.pending_result = None;
-        if reduce {
-            self.progress = 1.0;
-        } else {
-            self.spring_open(SPRING_KICK);
-        }
+        on_close.fire_with(&mut self.pending_result);
+        self.closed = true;
+        // Guarantee the enqueued pop one draining rebuild — see the
+        // `Scheduling the draining frame` note above.
         ctx.request_frame();
     }
 
@@ -1010,15 +986,11 @@ impl BottomSheetWidget {
         self.spring_to(velocity);
     }
 
-    /// Stage an exit: launch the closing leg at `velocity`, flag it, and arm the
-    /// staged pop against the navigator stack as it stands right now (see
-    /// [`StagedPop`]). The one choke point every staging path goes through.
+    /// Stage an exit: launch the closing leg at `velocity` and flag it. The one
+    /// choke point every staging path goes through.
     fn stage_exit(&mut self, velocity: f64) {
         self.spring_to(velocity);
         self.exiting = true;
-        if let Some(on_close) = &self.on_close {
-            on_close.arm();
-        }
     }
 
     /// Take a dismiss trigger (scrim tap, Escape, a handle-drag release
@@ -1163,7 +1135,7 @@ impl Widget for BottomSheetWidget {
             self.progress = self.anim.value();
         }
         // A settled exit is where the staged pop is finally fired.
-        self.fire_staged_close(ctx, reduce);
+        self.fire_staged_close(ctx);
         // Keep the geometry in step with whatever `progress` this frame
         // settled on — the spring above (and `observe_dismiss_signal`) only
         // ever touches `progress` itself, so re-derive the panel/handle/
@@ -2879,13 +2851,13 @@ mod tests {
         assert_eq!(controller.depth(), 1);
     }
 
-    /// The staged pop waits out a whole exit ramp, and a navigator pop always
+    /// The staged pop waits out a whole exit ramp, and a plain navigator pop
     /// takes the *top* page: a page the app pushes inside that window must not
-    /// be popped in the sheet's place — and the sheet must stay dismissible
-    /// afterwards rather than latching itself closed over a page it never
-    /// removed.
+    /// be popped in the sheet's place. The pop names the sheet's own page, so
+    /// the newer page survives, the sheet's page is removed, and the sheet's
+    /// result is delivered exactly once.
     #[test]
-    fn a_page_pushed_during_the_exit_ramp_survives_and_the_sheet_stays_dismissable() {
+    fn a_page_pushed_during_the_exit_ramp_survives_and_the_sheet_page_leaves() {
         let controller: NavigatorController<NavState> = NavigatorController::new();
         let mut root: RenderRoot<NavState, NavigatorView<NavState>> = RenderRoot::new();
         let mut app = {
@@ -2920,12 +2892,16 @@ mod tests {
         // link, an async completion landing — it cannot come from the user,
         // since the sheet is a barrier). Transparent, so the sheet keeps
         // painting underneath it and its ramp really does reach the settle that
-        // fires the staged pop; an opaque page would cull the sheet's paint and
-        // the pop would simply never fire.
+        // fires the staged pop; an opaque page would cull the sheet's paint,
+        // and the pop would wait until that page left.
         root.rebuild(&mut app, &mut state);
         root.layout_with_text(area, &mut tcx as &mut dyn Any);
         root.paint(&mut Recorder::default(), ft(1000));
-        controller.push_transparent(|| core_any::<NavState, _>(bg_page(400.0, 100.0)));
+        let pushed = PageToken::new();
+        controller.push_with_options(
+            || core_any::<NavState, _>(bg_page(400.0, 100.0)),
+            PushOptions::transparent().token(pushed.clone()),
+        );
 
         for i in 0..40u64 {
             root.rebuild(&mut app, &mut state);
@@ -2934,40 +2910,30 @@ mod tests {
         }
         root.event(&mut state, &ev(PointerPhase::Move, 5.0, 5.0));
 
+        assert!(
+            controller.has_page(&pushed),
+            "the pushed page survives the sheet's close"
+        );
         assert_eq!(
             controller.depth(),
-            3,
-            "the pushed page survives — the staged pop was refused, not aimed at it"
+            2,
+            "the root and the pushed page: the sheet's own page was removed"
         );
-        assert!(
-            state.results.is_empty(),
-            "and the sheet reported no dismissal it never made"
+        assert_eq!(
+            state.results,
+            vec![None],
+            "the sheet's result, delivered once"
         );
 
-        // Recoverable, not bricked: back out of the pushed page, then dismiss
-        // the sheet again. The fresh exit is staged against the stack it
-        // actually pops, so this one lands.
+        // The pushed page backs out normally, and nothing else is delivered.
         controller.request_back();
         for i in 0..40u64 {
             root.rebuild(&mut app, &mut state);
             root.layout_with_text(area, &mut tcx as &mut dyn Any);
             root.paint(&mut Recorder::default(), ft(2000 + i * 20));
         }
-        assert_eq!(controller.depth(), 2, "the pushed page backs out normally");
-
-        controller.request_back();
-        for i in 0..40u64 {
-            root.rebuild(&mut app, &mut state);
-            root.layout_with_text(area, &mut tcx as &mut dyn Any);
-            root.paint(&mut Recorder::default(), ft(3000 + i * 20));
-        }
-        root.event(&mut state, &ev(PointerPhase::Move, 5.0, 5.0));
-        assert_eq!(
-            state.results,
-            vec![None],
-            "the sheet is still dismissible after the refused pop"
-        );
-        assert_eq!(controller.depth(), 1);
+        assert_eq!(controller.depth(), 1, "only the root is left");
+        assert_eq!(state.results, vec![None], "still exactly once");
     }
 
     // --- The app-initiated dismiss (`ModalDismiss`) seam — the same handle
@@ -3270,36 +3236,43 @@ mod tests {
         assert_eq!(rig.controller.depth(), 1);
     }
 
-    /// A payload is scoped to the exit its own request staged: a staged pop
-    /// **refused** at fire time delivered nothing and springs the sheet back
-    /// open, so the payload dies with it rather than riding whichever
-    /// unrelated dismissal lands next.
+    /// A payload is scoped to the exit its own request staged, and a page
+    /// pushed above the sheet during that exit does not take it: the staged
+    /// pop names the sheet's own page ([`StagedPop`]), so the payload reaches
+    /// the sheet's `on_result` once and the pushed page leaves with nothing.
     #[test]
-    fn a_refused_staged_pop_drops_the_payload_it_was_carrying() {
+    fn a_staged_pop_delivers_its_payload_past_a_page_pushed_during_the_exit() {
         let (mut rig, dismiss) = SheetRig::presented();
 
         dismiss.dismiss_with(PopResult::of(7));
         rig.frame();
-        rig.controller
-            .push_transparent(|| core_any::<NavState, _>(bg_page(400.0, 100.0)));
+        let pushed = PageToken::new();
+        let pushed_results = Rc::new(Cell::new(0u32));
+        let counted = pushed_results.clone();
+        rig.controller.push_with_options(
+            || core_any::<NavState, _>(bg_page(400.0, 100.0)),
+            PushOptions::transparent()
+                .token(pushed.clone())
+                .on_result(move |_: &mut NavState, _: PopResult| counted.set(counted.get() + 1)),
+        );
         rig.drive(60);
         rig.flush();
-        assert_eq!(rig.controller.depth(), 3, "the pushed page survives");
-        assert!(rig.state.results.is_empty(), "nothing was delivered");
-
-        // Back out of the pushed page, then dismiss the sheet the ordinary way.
-        rig.controller.request_back();
-        rig.drive(60);
-        assert_eq!(rig.controller.depth(), 2);
-        rig.controller.request_back();
-        rig.drive(60);
-        rig.flush();
+        assert!(rig.controller.has_page(&pushed), "the pushed page survives");
+        assert_eq!(rig.controller.depth(), 2, "the sheet's page was removed");
         assert_eq!(
             rig.state.results,
-            vec![None],
-            "a later, unrelated dismissal pops with its own empty result"
+            vec![Some(7)],
+            "the payload reached the sheet's own on_result, once"
         );
+        assert_eq!(pushed_results.get(), 0, "and not the pushed page's");
+
+        // The pushed page backs out with its own (empty) result.
+        rig.controller.request_back();
+        rig.drive(60);
+        rig.flush();
         assert_eq!(rig.controller.depth(), 1);
+        assert_eq!(rig.state.results, vec![Some(7)], "still exactly once");
+        assert_eq!(pushed_results.get(), 1);
     }
 
     /// A payload-free `dismiss()` pops empty even when an earlier
@@ -3322,8 +3295,7 @@ mod tests {
         assert_eq!(rig.controller.depth(), 1);
     }
 
-    // --- The staging flags: what cancels a staged exit, and what a refused pop
-    //     must not latch. ---
+    // --- The staging flags: what cancels a staged exit. ---
 
     /// A sheet wired the way [`show_bottom_sheet`] wires one — the state-free
     /// close hook plus the shared back-press dismiss cell — but mounted
