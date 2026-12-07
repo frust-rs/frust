@@ -632,9 +632,43 @@ impl Drop for SplitExecutor {
         // window is destroyed on the main thread).
         self.sender.take();
         if let Some(join) = self.join.take() {
-            let _ = join.join();
+            log::info!("frust-shell-desktop: exit: joining the render thread");
+            let started = Instant::now();
+            join_render_thread(join, RENDER_JOIN_WARN_AFTER);
+            log::info!(
+                "frust-shell-desktop: exit: render thread joined after {:.1} ms",
+                started.elapsed().as_secs_f64() * 1e3
+            );
         }
     }
+}
+
+/// How long the exit path waits on the render thread before logging that it is
+/// still waiting. Diagnostic only: the wait itself is never bounded.
+const RENDER_JOIN_WARN_AFTER: Duration = Duration::from_secs(2);
+
+/// How often [`join_render_thread`] checks whether the render thread has finished.
+const RENDER_JOIN_POLL: Duration = Duration::from_millis(10);
+
+/// Join the render thread on the exit path, logging one warning if it has not
+/// finished `warn_after` into the wait. The wait is unbounded: the join runs to
+/// completion whether or not the warning fires, and the process is never exited
+/// from here. Returns whether the warning fired.
+fn join_render_thread(join: JoinHandle<()>, warn_after: Duration) -> bool {
+    let started = Instant::now();
+    let mut warned = false;
+    while !join.is_finished() {
+        if !warned && started.elapsed() >= warn_after {
+            log::warn!(
+                "frust-shell-desktop: exit: still waiting for the render thread after {} ms",
+                warn_after.as_millis()
+            );
+            warned = true;
+        }
+        std::thread::sleep(RENDER_JOIN_POLL);
+    }
+    let _ = join.join();
+    warned
 }
 
 /// The dedicated render thread's loop: own the
@@ -1576,5 +1610,29 @@ mod tests {
         assert_eq!(log.borrow().as_slice(), ["drop 0x10"]);
         assert_eq!(released, [0x10], "queued only after its surface dropped");
         assert_eq!(table.len(), 1, "overlay 2 keeps its surface");
+    }
+
+    #[test]
+    fn a_slow_render_thread_warns_but_the_join_still_waits_for_it() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let finished = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&finished);
+        let join = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            flag.store(true, Ordering::SeqCst);
+        });
+        let warned = join_render_thread(join, Duration::from_millis(10));
+        assert!(warned, "a thread past the warn point logs the warning");
+        assert!(
+            finished.load(Ordering::SeqCst),
+            "the join returns only after the thread has finished"
+        );
+    }
+
+    #[test]
+    fn a_prompt_render_thread_joins_without_a_warning() {
+        let join = std::thread::spawn(|| {});
+        assert!(!join_render_thread(join, Duration::from_secs(2)));
     }
 }

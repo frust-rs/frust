@@ -1137,11 +1137,23 @@ where
     // handshake is what gives a copy made just before quitting its chance to
     // reach a clipboard manager; see `ShellHandler::shutdown_clipboard`.
     let loop_result = event_loop.run_app(&mut handler);
+    log::info!("frust-shell-desktop: exit: event loop returned");
     frust_render::texture_bus::set_frame_request_hook(None);
     frust_core::set_repaint_hook(None);
+    let clipboard_started = Instant::now();
     handler.shutdown_clipboard();
+    log::info!(
+        "frust-shell-desktop: exit: clipboard shutdown took {:.1} ms",
+        clipboard_started.elapsed().as_secs_f64() * 1e3
+    );
+    // Take the stashed fatal and drop the handler here rather than at the end of
+    // this function: dropping it drops the `SplitExecutor`, which joins the render
+    // thread (logged there), so the `shell returned` line follows that join.
+    let fatal = handler.fatal.take();
+    drop(handler);
+    log::info!("frust-shell-desktop: exit: shell returned");
     loop_result?;
-    finish(handler.fatal)
+    finish(fatal)
 }
 
 /// The base [`Theme`] this shell seeds itself from: the design-system-supplied
