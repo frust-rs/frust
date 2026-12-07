@@ -32,10 +32,10 @@ concurrency:
 
 jobs:
   hygiene:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           fetch-depth: 0
       - name: Commit-hygiene guard self-test
@@ -53,7 +53,7 @@ jobs:
     # a documentation-only change so the merge rule is satisfied without ci.yml.
     if: always()
     needs: [hygiene]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 5
     steps:
       - name: Require every needed job to have succeeded

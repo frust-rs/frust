@@ -125,6 +125,59 @@
 //! [`TOUCH_SLOP`](frust_core::TOUCH_SLOP) while the second
 //! finger was down takes over immediately once the veto lifts.
 //!
+//! ## Yielding at an edge
+//!
+//! [`ScrollView::yield_drag_at_edge`] (and `ListView`'s builder of the same
+//! name) opts a surface out of the drags that would only pull it past the
+//! edge it rests against, so an enclosing drag recogniser — a bottom sheet's
+//! `GestureDetector` — gets them instead. The decision is taken once, at the
+//! takeover site: a drag past the slop that the surface would otherwise take,
+//! moving the finger down while the surface rests at its leading edge (or up
+//! at its trailing one), is **yielded** — no takeover, no overscroll, no edge
+//! pull, no pull-to-refresh — and the surface stops arming until the next
+//! `Down`, forwarding the rest of the gesture to its content. "Resting"
+//! means its pixels sit within [`SETTLE_STOP_PX`] of that edge and no fling,
+//! settle or simulation was running when the `Down` landed: a surface already
+//! displaced past an edge, or caught mid-settle, is not at the edge and takes
+//! the drag as before. A surface with nothing to scroll rests at both edges.
+//! A nested drag a registered inner surface claims is deferred exactly as
+//! before; the yield applies only where this surface would take the drag.
+//!
+//! One decision serves both parties. On a primary `Down` the surface
+//! computes, per direction, whether it **will take** a drag that way this
+//! gesture, and stores the answer: it takes a direction unless it rests at
+//! the edge that direction pulls away from; a surface that was moving at the
+//! `Down` (fling, settle, recoil, or displaced past an edge by more than the
+//! settle tolerance) takes both; one with nothing to scroll takes neither,
+//! moving or not.
+//! The slop-time yield reads that same stored answer, never live pixels or
+//! extents, so a controller jump or appended rows between the `Down` and the
+//! slop cannot make the two disagree.
+//!
+//! The opted-in surface also reports that answer in its ambient claim
+//! ([`InnerScrollState::yields_at_edge`]), `can_consume_*` equal to exactly
+//! the directions it will take whatever its physics says about free edges.
+//! An enclosing `GestureDetector` with a vertical drag callback reads that
+//! claim at its own slop and does not start a drag the surface will take; one
+//! it will yield the detector starts as usual. Once the surface has taken a
+//! drag over, the detector also stays out for the rest of that press,
+//! whichever way the finger then turns. An enclosing scroll surface reads the
+//! same claim, so it takes a yielded drag over as it would from an inner
+//! pinned against that edge. A detector above a surface **without** the flag
+//! behaves exactly as before — both act on a same-axis drag, the surface
+//! scrolling and the detector reporting its drag — and so does an enclosing
+//! scroll surface.
+//!
+//! "Exactly one of the two acts" holds when no nested claimant registered
+//! below the flagged surface on this `Down` and no multi-contact veto is
+//! live. A nested claimant (a `pan_zoom` or an inner scroll surface that can
+//! consume the direction) keeps today's behaviour: the flagged surface defers
+//! to it before it ever yields, and the detector, reading the flagged
+//! surface's claim, may start its drag alongside. Under a live multi-contact
+//! veto neither the surface nor the detector starts. The flag is same-axis
+//! only: these widgets scroll vertically and the claim carries no axis, so a
+//! detector's horizontal drag is not stood down for.
+//!
 //! # Fling driver (v1)
 //!
 //! On release with sufficient velocity a fling begins, integrated
@@ -437,6 +490,22 @@ pub(crate) struct InnerScrollState {
     /// Whether the inner can consume a finger-moving-UP drag: content below
     /// (`pixels < max_scroll_extent`), or past-trailing displacement allowed.
     pub(crate) can_consume_up_drag: bool,
+    /// Whether the inner opted into [`ScrollView::yield_drag_at_edge`] (or
+    /// the `ListView` builder of the same name). Its two `can_consume_*`
+    /// answers then already leave out a drag pulling away from the edge it
+    /// rests against, which it yields rather than takes. An enclosing
+    /// same-axis `GestureDetector` drag recogniser defers to a registered
+    /// inner only when this is set (the module docs' *Yielding at an
+    /// edge*); every other reader ignores it.
+    pub(crate) yields_at_edge: bool,
+    /// Whether the inner opted into the yield and **took** this gesture's
+    /// drag over (its takeover ran: the `Cancel` forwarded to its content).
+    /// Written into the host's claim cell by that surface at takeover, long
+    /// after the `Down`-time report, and read by an enclosing same-axis
+    /// `GestureDetector` at its own slop decision: a drag the surface took is
+    /// never started by the detector later in the same press, whatever
+    /// direction the finger turns. Reset with the cell on every `Down`.
+    pub(crate) took_drag: bool,
 }
 
 impl InnerScrollState {
@@ -587,6 +656,8 @@ pub(crate) fn inner_claim_state(
         registered: has_capacity && physics.should_accept_user_offset(metrics),
         can_consume_down_drag: metrics.pixels > metrics.min_scroll_extent || leading_free,
         can_consume_up_drag: metrics.pixels < metrics.max_scroll_extent || trailing_free,
+        yields_at_edge: false,
+        took_drag: false,
     }
 }
 
@@ -648,6 +719,9 @@ pub struct ScrollView<State: 'static> {
     /// Whether a downward drag ends the focus session. See
     /// [`ScrollView::dismiss_keyboard_on_drag`].
     dismiss_keyboard_on_drag: bool,
+    /// Whether the drag a resting edge would pull away from is left to an
+    /// enclosing recogniser. See [`ScrollView::yield_drag_at_edge`].
+    yield_drag_at_edge: bool,
 }
 
 impl<State: 'static> ScrollView<State> {
@@ -663,6 +737,7 @@ impl<State: 'static> ScrollView<State> {
             scrollbar: None,
             reveal_focused_caret: true,
             dismiss_keyboard_on_drag: false,
+            yield_drag_at_edge: false,
         }
     }
 
@@ -833,6 +908,36 @@ impl<State: 'static> ScrollView<State> {
     /// build and rebuild.
     pub fn dismiss_keyboard_on_drag(mut self, dismiss: bool) -> Self {
         self.dismiss_keyboard_on_drag = dismiss;
+        self
+    }
+
+    /// Leave a drag that would pull the content away from the edge it rests
+    /// against to an enclosing drag recogniser — a bottom sheet whose body is
+    /// this view (off by default). The module docs' *Yielding at an edge*
+    /// spells the rule out: decided once, when the drag passes the slop, a
+    /// finger-down drag with the content at its top (or a finger-up drag at
+    /// its end) is not taken at all for the rest of that gesture: no
+    /// scrolling, no overscroll and no pull-to-refresh. Any other drag
+    /// scrolls as usual, and an enclosing `GestureDetector` with a vertical
+    /// drag callback then stands down for it. Exactly one of the two acts
+    /// when no nested claimant (a `pan_zoom`, an inner scroll surface)
+    /// registered below this view on that `Down` and no multi-contact veto is
+    /// live: a nested claimant keeps today's behaviour, and under a live veto
+    /// neither starts. The flag is same-axis only: this view scrolls
+    /// vertically and the claim carries no axis, so a horizontal drag
+    /// recogniser is not stood down for. A view with nothing to scroll counts
+    /// as resting at both edges (it takes neither direction).
+    ///
+    /// ```
+    /// use frust_widgets::{GestureDetector, ScrollView, scroll_view, text};
+    /// let body: ScrollView<()> = scroll_view(text("hi")).yield_drag_at_edge();
+    /// let sheet = GestureDetector::<(), _>(body).on_vertical_drag_update(|_, _| {});
+    /// # let _ = sheet;
+    /// ```
+    ///
+    /// Plain view-owned data, carried down on every build and rebuild.
+    pub fn yield_drag_at_edge(mut self) -> Self {
+        self.yield_drag_at_edge = true;
         self
     }
 }
@@ -1262,6 +1367,7 @@ impl<State: 'static> View<State> for ScrollView<State> {
         widget.core.attach_controller(self.controller.as_ref());
         widget.set_reveal_focused_caret(self.reveal_focused_caret);
         widget.dismiss_keyboard_on_drag = self.dismiss_keyboard_on_drag;
+        widget.core.yield_drag_at_edge = self.yield_drag_at_edge;
         widget
     }
 
@@ -1287,6 +1393,7 @@ impl<State: 'static> View<State> for ScrollView<State> {
         // is plain data the view owns and is always carried down.
         element.core.install(self.physics.as_ref(), self.effect);
         element.dismiss_keyboard_on_drag = self.dismiss_keyboard_on_drag;
+        element.core.yield_drag_at_edge = self.yield_drag_at_edge;
         let mut flags =
             crate::authoring::rebuild_child(&prev.child, &self.child, &mut element.child, ctx);
         if element.reveal.enabled != self.reveal_focused_caret {
