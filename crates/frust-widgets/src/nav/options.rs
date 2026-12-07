@@ -553,6 +553,46 @@ pub(super) struct PageSpec<State: 'static> {
     pub(super) route: Option<Location>,
 }
 
+/// What a queued replace does with the outgoing page's pending result callback.
+pub(super) enum ResultSlot<State: 'static> {
+    /// Drop it with the page, never fired: what every plain replace does.
+    Drop,
+    /// Move it to the replacement, which fires it when it is finally popped.
+    Carry,
+    /// The replacement brings its own; the outgoing callback is dropped.
+    Set(ResultCallback<State>),
+}
+
+/// The pass-through fields a [`NavOp::Replace`] takes beyond the page itself.
+/// Their defaults (a plain replace) live here, in one place.
+pub(super) struct ReplaceExtras<State: 'static> {
+    /// The back policy of the replacement.
+    pub(super) back: BackPolicy,
+    /// The result callback rule.
+    pub(super) result: ResultSlot<State>,
+    /// The visibility observer of the replacement.
+    pub(super) on_visibility: Option<VisibilityCallback>,
+    /// The per-route edge-swipe override.
+    pub(super) pop_swipe: Option<bool>,
+    /// The route-owned barrier colour.
+    pub(super) barrier: Option<Color>,
+    /// Whether a tap on that barrier dismisses the page.
+    pub(super) barrier_dismissible: bool,
+}
+
+impl<State: 'static> Default for ReplaceExtras<State> {
+    fn default() -> Self {
+        Self {
+            back: BackPolicy::Pop,
+            result: ResultSlot::Drop,
+            on_visibility: None,
+            pop_swipe: None,
+            barrier: None,
+            barrier_dismissible: false,
+        }
+    }
+}
+
 /// One queued navigation op, recorded by the [`NavigatorController`] and drained
 /// (in order) by [`NavigatorView::rebuild`].
 pub(super) enum NavOp<State: 'static> {
@@ -619,22 +659,9 @@ pub(super) enum NavOp<State: 'static> {
         /// The [`PageKey`] a later [`SetPages`](Self::SetPages) retains this page
         /// by, `None` for every page not given one.
         key: Option<PageKey>,
-        /// The back policy of the replacement ([`BackPolicy::Pop`] for every
-        /// replace but [`NavigatorController::replace_with_push_options`]).
-        back: BackPolicy,
-        /// The replacement's result callback; `None` leaves it without one.
-        on_result: Option<ResultCallback<State>>,
-        /// Move the outgoing page's pending `on_result` to the replacement when
-        /// `on_result` is `None`. `false` drops it, as every plain replace does.
-        carry_result: bool,
-        /// The visibility observer of the replacement, `None` for a plain replace.
-        on_visibility: Option<VisibilityCallback>,
-        /// The per-route edge-swipe override, `None` for a plain replace.
-        pop_swipe: Option<bool>,
-        /// The route-owned barrier colour, `None` for a plain replace.
-        barrier: Option<Color>,
-        /// Whether a tap on that barrier dismisses the page.
-        barrier_dismissible: bool,
+        /// The fields only [`NavigatorController::replace_with_push_options`]
+        /// sets; every other replace takes [`ReplaceExtras::default`].
+        extras: ReplaceExtras<State>,
     },
     /// Make the stack exactly this list, bottom to top, retaining every old page
     /// whose [`PageKey`] the list names. Never empty.
