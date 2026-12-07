@@ -425,6 +425,34 @@ fn rebuild_child_tracked<State: 'static, V: View<State>>(
     pod: &mut ChildPod,
     ctx: &mut BuildCtx<'_>,
 ) -> (ChangeFlags, bool) {
+    let (flags, swap) = rebuild_child_swap(prev, next, pod, ctx);
+    (flags, swap != SlotSwap::None)
+}
+
+/// What a rebuild did to the widget in one slot, for the positional
+/// reconciler's sibling rule (see `rebuild_children_positional`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SlotSwap {
+    /// The same live widget, rebuilt in place.
+    None,
+    /// A fresh widget of the **same** element type: an
+    /// [`Either`](crate::Either) / `EitherOfN` arm swap, reported through
+    /// [`BuildCtx::mark_element_replaced`]. The slot still holds the same
+    /// branch point, so no sibling moved.
+    Arm,
+    /// A fresh widget of a **different** type: an [`AnyView`] concrete-type
+    /// change. Positional matching cannot tell a replacement from a removal
+    /// that pulled every later child up one slot.
+    Type,
+}
+
+/// [`rebuild_child_tracked`] with the swap classified (see [`SlotSwap`]).
+fn rebuild_child_swap<State: 'static, V: View<State>>(
+    prev: &V,
+    next: &V,
+    pod: &mut ChildPod,
+    ctx: &mut BuildCtx<'_>,
+) -> (ChangeFlags, SlotSwap) {
     // Read before the `widget_mut` borrow below. The live link, never the raw
     // flag: a link the session stranded extends no chain (see
     // `mark_orphan_if_live`).
@@ -440,7 +468,14 @@ fn rebuild_child_tracked<State: 'static, V: View<State>>(
         ctx.with_focus_link(link_focused, |ctx| next.rebuild(prev, element, ctx))
     });
     let after = widget_type_id(element);
-    let swapped = before != after || replaced;
+    let swap = if before != after {
+        SlotSwap::Type
+    } else if replaced {
+        SlotSwap::Arm
+    } else {
+        SlotSwap::None
+    };
+    let swapped = swap != SlotSwap::None;
     // The layout-skip dirty source of the rebuild pass: a child whose rebuild
     // reports `LAYOUT` (or whose widget was replaced) is laid out again on the
     // next pass. PAINT-only does not dirty layout. Every reconciler route —
@@ -455,7 +490,7 @@ fn rebuild_child_tracked<State: 'static, V: View<State>>(
     } else if flags.contains(ChangeFlags::PAINT) {
         pod.mark_paint_dirty();
     }
-    (flags, swapped)
+    (flags, swap)
 }
 
 /// The [`TypeId`](std::any::TypeId) of the widget an element *is*, for swap
@@ -727,13 +762,17 @@ pub fn rebuild_children<State: 'static, C>(
 /// recorded focus/capture path stays valid unless the slot type-swapped (a fresh
 /// widget that never saw `Down`). [`cancel_active_children`] then clears by rule:
 ///
-/// - **Same length:** exactly the swapped slots. An in-place swap shifts
-///   nothing, so a held press on a later sibling survives an earlier sibling's
-///   type swap.
-/// - **Length changed, at least one swap:** every surviving pod from the first
-///   swap on. The swap shows an insert or removal sits at or before that index,
-///   so later same-typed pods may now hold other content (a banner inserted
-///   above held row 1 rebuilds that pod with row 0's view and callbacks).
+/// - **An arm swap** ([`Either`](crate::Either) / `EitherOfN`, same element
+///   type, list length unchanged): exactly that slot. The slot is still the same
+///   branch point, so nothing moved and a held press on a later sibling survives.
+/// - **A type change** (an [`AnyView`] slot whose concrete widget type
+///   changed): every surviving pod from that slot on. A replacement and a
+///   removal that pulled the later children up one slot look the same here
+///   (`[a, b, c]` to `[b, c, d]` keeps the length), so a later same-typed pod
+///   may now hold other content.
+/// - **Length changed, at least one swap of either kind:** every surviving pod
+///   from the first swap on (a banner inserted above held row 1 rebuilds that
+///   pod with row 0's view and callbacks).
 /// - **Length changed, no swap:** nothing. The grown tail is fresh pods and a
 ///   truncated active pod is cancelled in [`teardown_child`].
 ///
@@ -752,14 +791,19 @@ fn rebuild_children_positional<State: 'static, C>(
     // Indices whose slot was an in-place type swap; which pods lose their
     // recorded focus/capture is decided after the length change, below.
     let mut swapped: Vec<usize> = Vec::new();
+    // The first slot whose widget *type* changed: later pods may have shifted.
+    let mut first_type_change: Option<usize> = None;
     for i in 0..common {
-        let (child_flags, child_swapped) =
-            rebuild_child_tracked(view_of(&prev[i]), view_of(&next[i]), &mut pods[i], ctx);
+        let (child_flags, swap) =
+            rebuild_child_swap(view_of(&prev[i]), view_of(&next[i]), &mut pods[i], ctx);
         flags |= child_flags;
-        if child_swapped {
+        if swap != SlotSwap::None {
             // Fresh widget at this slot: drop the stale capture, nothing to cancel.
             pods[i].set_active(false);
             swapped.push(i);
+            if swap == SlotSwap::Type && first_type_change.is_none() {
+                first_type_change = Some(i);
+            }
         }
     }
     let length_changed = prev.len() != next.len();
@@ -777,19 +821,22 @@ fn rebuild_children_positional<State: 'static, C>(
     }
     // Every swapped index is `< common <= pods.len()`. `ctx` carries the chain
     // down to *this container*; each pod's own flag is ANDed onto it inside.
-    match swapped.first() {
-        // A swap plus a length change: an insert or removal may have shifted
-        // later pods onto other content, so clear every surviving pod from the
-        // first swap on.
-        Some(&first) if length_changed => cancel_active_children(&mut pods[first..], ctx),
-        // An in-place swap shifted nothing: clear exactly the swapped slots. A
-        // pure length change cancels nothing (fresh tail; a truncated active pod
-        // was cancelled in `teardown_child`).
-        _ => {
-            for &i in &swapped {
-                cancel_active_children(std::slice::from_mut(&mut pods[i]), ctx);
-            }
-        }
+    // From `shifted_from` on, a pod may hold other content than before: a type
+    // change always (it may be a removal that pulled the tail up), and any swap
+    // when the length changed too. Arm swaps before it shifted nothing and
+    // clear exactly their own slot; a pure length change cancels nothing (fresh
+    // tail; a truncated active pod was cancelled in `teardown_child`).
+    let shifted_from = if length_changed {
+        swapped.first().copied()
+    } else {
+        first_type_change
+    };
+    let cut = shifted_from.unwrap_or(pods.len());
+    for &i in swapped.iter().take_while(|&&i| i < cut) {
+        cancel_active_children(std::slice::from_mut(&mut pods[i]), ctx);
+    }
+    if cut < pods.len() {
+        cancel_active_children(&mut pods[cut..], ctx);
     }
     flags
 }

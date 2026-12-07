@@ -1,7 +1,8 @@
-//! A held long press on a child survives a type swap of an EARLIER sibling in an unkeyed child
-//! list that kept its length: only the swapped slot loses its capture, not the pods rebuilt in
-//! place after it. A swap that comes with a length change may have shifted the held pod onto
-//! another child's content, so that press is cancelled instead.
+//! A held long press on a child survives an `Either` arm swap of an EARLIER sibling in an
+//! unkeyed child list that kept its length: only the swapped slot loses its capture, not the
+//! pods rebuilt in place after it. A swap that comes with a length change, or an earlier slot
+//! whose concrete widget type changed, may have shifted the held pod onto another child's
+//! content, so that press is cancelled instead.
 //!
 //! Needs the facade's `test-support` feature (`cargo test -p frust-ui --features test-support`);
 //! without it the file compiles to nothing.
@@ -10,7 +11,7 @@
 
 use frust::authoring::Point;
 use frust::testing::Tester;
-use frust::{Column, Either, GestureDetector, View, colored_box, column, text};
+use frust::{AnyView, Column, Either, GestureDetector, View, any, colored_box, column, text};
 use kurbo::Size;
 use std::time::Duration;
 
@@ -104,5 +105,62 @@ fn a_header_arm_swap_does_not_cancel_the_held_cell() {
     assert!(
         !events.iter().any(|e| e == "cancel"),
         "no cancel for the held cell: {events:?}"
+    );
+}
+
+#[derive(Default)]
+struct Shifting {
+    shifted: bool,
+    events: Vec<String>,
+}
+
+/// Three slots that keep their count: a spacer above two rows, then (once a row is long
+/// pressed) the two rows above a spacer. The spacer was removed from the top and one appended
+/// at the bottom, so every row moved up one slot while the list length stayed the same.
+fn shifting(state: &mut Shifting) -> impl View<Shifting> + use<> {
+    let row = |i: usize| -> AnyView<Shifting> {
+        any(
+            GestureDetector::<Shifting, _>(colored_box().size(200.0, 50.0))
+                .on_tap(move |s: &mut Shifting| s.events.push(format!("tap{i}")))
+                .on_long_press(move |s: &mut Shifting| {
+                    s.shifted = true;
+                    s.events.push(format!("long{i}"));
+                })
+                .on_long_press_end(move |s: &mut Shifting, _| s.events.push(format!("end{i}")))
+                .on_long_press_cancel(move |s: &mut Shifting| s.events.push(format!("cancel{i}"))),
+        )
+    };
+    let spacer = || -> AnyView<Shifting> { any(colored_box().size(200.0, 50.0)) };
+    let children = if state.shifted {
+        vec![row(0), row(1), spacer()]
+    } else {
+        vec![spacer(), row(0), row(1)]
+    };
+    Column(children)
+}
+
+/// Removing the first child and appending another keeps the list length, but the held pod
+/// (slot 1, row 0) is rebuilt with row 1's view. The type change at slot 0 is the only sign of
+/// the shift, so it must cancel the press on the slots after it, not hand it to row 1.
+#[test]
+fn a_same_length_shift_cancels_the_held_row() {
+    let mut tester = Tester::new(Shifting::default(), shifting, SIZE);
+    tester.long_press((100.0, 75.0));
+    tester.pump(Duration::from_millis(16));
+    let events = &tester.state().events;
+    assert!(tester.state().shifted, "the long press shifted the rows");
+    assert!(
+        events.iter().any(|e| e == "long0"),
+        "row 0 fired: {events:?}"
+    );
+    let released = |e: &String| e.starts_with("tap") || e.starts_with("end");
+    assert!(
+        !events.iter().any(released),
+        "no row's tap or long-press end fires for the release: {events:?}"
+    );
+    assert_eq!(
+        events.iter().filter(|e| e.starts_with("cancel")).count(),
+        1,
+        "the held row's long press is cancelled once: {events:?}"
     );
 }

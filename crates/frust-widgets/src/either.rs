@@ -41,8 +41,10 @@
 //! `ChildPod` that holds it, through `rebuild_child` / `rebuild_children`, or a
 //! component's child pod) drops the pod's capture and focus link exactly as for
 //! an `AnyView` concrete-type swap. A positional list that kept its length
-//! clears only the swapped slot; one whose length also changed clears every
-//! surviving sibling from the swap on. An enum nested inline inside another
+//! clears only the swapped slot, so a press held on a later sibling survives;
+//! one whose length also changed clears every surviving sibling from the swap
+//! on. (An `AnyView` slot whose concrete type changes clears from that slot on
+//! in either case: it may be a removal that moved the later children up.) An enum nested inline inside another
 //! enum propagates the report to the outer one's pod; a pod inside the swapped
 //! arm consumes its own.
 //!

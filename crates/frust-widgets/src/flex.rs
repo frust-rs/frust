@@ -1604,10 +1604,13 @@ mod tests {
     }
 
     #[test]
-    fn type_swap_before_armed_index_keeps_the_armed_row() {
-        // A type swap at an EARLIER index clears only the swapped slot. The armed
-        // row past it is rebuilt in place against the same live widget, so it keeps
-        // its capture and fires on Up.
+    fn type_swap_before_armed_index_clears_the_armed_row() {
+        // A concrete-type change at an EARLIER index may be a removal that pulled
+        // the later rows up one slot (positional matching cannot tell), so every
+        // surviving pod from that slot on loses its capture: the armed row is
+        // cancelled and does not fire on Up. (An `Either` arm swap, which keeps
+        // the slot's element type, clears only its own slot: see
+        // `a_positional_either_arm_swap_clears_only_the_swapped_slot`.)
         let mut counter = 0u64;
         let prev: FlexView<Vec<u32>> = column().child(captor(0)).child(captor(1)).child(captor(2));
         let mut w = prev.build(&mut ctx(&mut counter));
@@ -1624,15 +1627,14 @@ mod tests {
             .child(captor(1))
             .child(captor(2));
         swapped.rebuild(&prev, &mut w, &mut ctx(&mut counter));
-        assert!(!w.children[0].is_active(), "the swapped slot holds no path");
         assert!(
-            w.children[2].is_active(),
-            "a swap before the armed index leaves its capture alone"
+            w.children.iter().all(|p| !p.is_active()),
+            "a type change before the armed index clears the pods after it"
         );
 
         layout_column(&mut w);
         dispatch(&mut w, &mut log, &ev(PointerPhase::Up, 10.0, row_y(2)));
-        assert_eq!(log, vec![2], "the armed row fires on Up as normal");
+        assert!(log.is_empty(), "the cancelled row does not fire on Up");
     }
 
     #[test]
