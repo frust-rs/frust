@@ -14,6 +14,14 @@ keep` marker.
   falls back to positional matching in release (never panics live). A matched reorder relocates the
   existing widget rather than rebuilding it.
 
+- **The positional (unkeyed) reconciler clears a held press or focus only where identity may have
+  moved.** An `Either`/`EitherOfN` arm swap in a list that kept its length clears just that slot, so
+  a press held on a later sibling survives. An `AnyView` slot whose concrete widget type changed
+  clears every surviving child from that slot on, since it may be a removal that moved the later
+  children up. A swap of either kind together with a length change clears from the first swap on. A
+  pure length change clears nothing. Positional matching cannot tell a same-typed prepend from a
+  content change, so use `keyed(..)` when a child's identity must follow its content.
+
 - **Children are a sequence; write tuples for mixed types.** `Column`/`Row`/`Stack`, the builders'
   `.children(..)` and every catalog list parameter take `impl ViewSeq<State, M>` (declare the marker
   generic `M` on the API; callers never name it). Pass a tuple of up to 12 views when the children

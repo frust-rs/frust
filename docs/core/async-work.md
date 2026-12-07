@@ -27,6 +27,13 @@ component and stops when the component is removed (see
 passes"). Work that must outlive a page is started under a longer-lived owner or with
 `frust::spawn`.
 
+A timer armed from a call chain whose ambient owner is incidental (a controller- or app-lifetime
+timer) uses `Timer::unowned(duration, callback)` instead: no owner cleanup reaches it, so it ends
+only on drop, `cancel` or a `TimerCancel`, and its callback runs with no owner (no context reads,
+no owned reactive state). `Timer::cancel_handle()` yields a `Send + Sync`, cloneable `TimerCancel`
+that cancels from any thread; the callback is dropped on the UI thread when the timer task is next
+polled, so `Timer::is_active` there may read `true` until then.
+
 An app that needs its own runtime, for example for a long-lived gRPC channel, may create one on its
 own thread. The framework does not pause or resume it. Register an `AppLifecycleListener`
 (re-exported by `frust`; `frust::app_lifecycle()` reads the state) and close or re-establish
