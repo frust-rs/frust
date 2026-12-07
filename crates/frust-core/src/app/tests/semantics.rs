@@ -1917,3 +1917,109 @@ fn a_tap_fallback_scope_covers_the_children_of_a_container_node() {
         }
     }
 }
+
+// Semantics refresh request: `crate::repaint::request_semantics_refresh`.
+
+/// The refresh generation is process-wide: every test that requests one holds this.
+static REFRESH_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A leaf that raises a refresh from inside its own paint, once per armed flag.
+struct RefreshOnPaint {
+    armed: Rc<Cell<bool>>,
+}
+
+impl crate::widget::Widget for RefreshOnPaint {
+    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.constrain(Size::new(10.0, 10.0))
+    }
+    fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+        if self.armed.replace(false) {
+            crate::repaint::request_semantics_refresh();
+        }
+    }
+}
+
+struct RefreshOnPaintView {
+    armed: Rc<Cell<bool>>,
+}
+
+impl View<()> for RefreshOnPaintView {
+    type Element = RefreshOnPaint;
+    fn build(&self, _ctx: &mut BuildCtx<'_>) -> RefreshOnPaint {
+        RefreshOnPaint {
+            armed: Rc::clone(&self.armed),
+        }
+    }
+    fn rebuild(
+        &self,
+        _prev: &Self,
+        _el: &mut RefreshOnPaint,
+        _ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        ChangeFlags::NONE
+    }
+}
+
+fn refresh_root(armed: &Rc<Cell<bool>>) -> RenderRoot<(), RefreshOnPaintView> {
+    let armed = Rc::clone(armed);
+    let mut root: RenderRoot<(), RefreshOnPaintView> = RenderRoot::new();
+    root.rebuild(
+        &mut |_: &mut ()| RefreshOnPaintView {
+            armed: Rc::clone(&armed),
+        },
+        &mut (),
+    );
+    root.layout(Size::new(200.0, 200.0));
+    root.paint(&mut RecordingScene::default(), FrameTime::ZERO);
+    root
+}
+
+#[test]
+fn a_refresh_request_moves_the_generation_and_leaves_the_paint_epoch() {
+    let _serial = REFRESH_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut root = refresh_root(&Rc::new(Cell::new(false)));
+    let (generation, epoch) = (root.semantics_generation(), root.paint_epoch);
+    assert!(!root.repaint_pending());
+
+    crate::repaint::request_semantics_refresh();
+    assert!(root.repaint_pending(), "a shell sees the debt");
+    root.paint(&mut RecordingScene::default(), FrameTime::ZERO);
+    assert_ne!(root.semantics_generation(), generation);
+    assert!(root.semantics_if_changed(generation).is_some());
+    assert_eq!(root.paint_epoch, epoch, "no retained page is re-recorded");
+    assert!(!root.repaint_pending(), "the paint honoured it");
+}
+
+#[test]
+fn a_refresh_raised_inside_paint_lands_in_that_paint() {
+    let _serial = REFRESH_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let armed = Rc::new(Cell::new(false));
+    let mut root = refresh_root(&armed);
+    let (generation, epoch) = (root.semantics_generation(), root.paint_epoch);
+
+    armed.set(true);
+    root.paint(&mut RecordingScene::default(), FrameTime::ZERO);
+    assert_ne!(
+        root.semantics_generation(),
+        generation,
+        "the generation moved by the end of the paint that raised it"
+    );
+    assert_eq!(root.paint_epoch, epoch);
+    assert!(!root.repaint_pending());
+}
+
+#[test]
+fn no_refresh_request_leaves_the_generation_alone() {
+    let _serial = REFRESH_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut root = refresh_root(&Rc::new(Cell::new(false)));
+    let generation = root.semantics_generation();
+    root.paint(&mut RecordingScene::default(), FrameTime::ZERO);
+    root.paint(&mut RecordingScene::default(), FrameTime::ZERO);
+    assert_eq!(root.semantics_generation(), generation);
+}

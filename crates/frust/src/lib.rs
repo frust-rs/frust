@@ -418,6 +418,12 @@ pub use frust_core::{
 /// ```
 pub use frust_core::request_repaint;
 
+/// The semantics-only refresh request: [`request_semantics_refresh`] asks every live root to
+/// republish its accessibility tree on its next frame without re-recording retained paint. Use it
+/// when published geometry moved without a rebuild; prefer calling it when motion settles, since
+/// each request costs a whole-tree push.
+pub use frust_core::request_semantics_refresh;
+
 /// Platform-view embedding (platform-views feature): reserve
 /// layout space for a native view (a map, a video player, ...) composited
 /// alongside the frust surface. [`platform_view`] takes the
@@ -1018,6 +1024,9 @@ pub mod authoring {
     /// [`RepaintBinding`]. Also flat at the crate root.
     pub use crate::repaint_glue::{RepaintBinding, repaint_on};
     pub use frust_core::request_repaint;
+    /// A semantics-only refresh request, for geometry that moved without a rebuild; prefer calling
+    /// it when motion settles, since each request costs a whole-tree push.
+    pub use frust_core::request_semantics_refresh;
 
     /// The clipboard/selection vocabulary an editable widget matches on —
     /// [`InputEvent::EditCommand`] carries one of these four verbs, already

@@ -1,12 +1,10 @@
 //! The process-wide repaint request: any thread says "the next frame must repaint".
 //!
-//! A request means repaint and nothing else. It never implies a rebuild, a layout or a frame
-//! loop; it advances a monotonic generation that every live [`RenderRoot`](crate::RenderRoot)
-//! compares in [`RenderRoot::paint`](crate::RenderRoot::paint), so each root repaints its whole
-//! tree once (retained pages included) and republishes semantics. A shell reads
-//! [`RenderRoot::repaint_pending`](crate::RenderRoot::repaint_pending) while gathering frame
-//! inputs and drains [`take_repaint_owed`], whose edge re-arms the wake [`set_repaint_hook`]
-//! installed.
+//! A request means repaint and nothing else: no rebuild, layout or frame loop. It advances a
+//! monotonic generation that every live [`RenderRoot`](crate::RenderRoot) compares in
+//! [`RenderRoot::paint`](crate::RenderRoot::paint). A shell reads
+//! [`RenderRoot::repaint_pending`](crate::RenderRoot::repaint_pending) and drains
+//! [`take_repaint_owed`], whose edge re-arms the wake [`set_repaint_hook`] installed.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -15,6 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 pub type RepaintHook = Arc<dyn Fn() + Send + Sync>;
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+static SEMANTICS_GENERATION: AtomicU64 = AtomicU64::new(0);
 static OWED: AtomicBool = AtomicBool::new(false);
 static HOOK: Mutex<Option<RepaintHook>> = Mutex::new(None);
 
@@ -23,11 +22,14 @@ fn hook() -> Option<RepaintHook> {
     HOOK.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
-/// Ask every live root to repaint on its next frame. Callable from any thread and never
-/// blocks on the UI thread: it advances the generation, then runs the hook only on the
-/// not-owed to owed edge, so any number of requests before a drain post one wake.
+/// Ask every live root to repaint its whole tree and republish semantics next frame. Any
+/// thread, never blocks; any number of requests before a drain post one wake.
 pub fn request_repaint() {
     GENERATION.fetch_add(1, Ordering::AcqRel);
+    owe_a_frame();
+}
+
+fn owe_a_frame() {
     if !OWED.swap(true, Ordering::AcqRel)
         && let Some(hook) = hook()
     {
@@ -35,13 +37,25 @@ pub fn request_repaint() {
     }
 }
 
+/// Ask every live root to republish its accessibility tree next frame, re-recording no
+/// retained paint. Wakes as [`request_repaint`] does but advances only
+/// [`semantics_refresh_generation`], never [`repaint_generation`]. Any thread, never blocks.
+pub fn request_semantics_refresh() {
+    SEMANTICS_GENERATION.fetch_add(1, Ordering::AcqRel);
+    owe_a_frame();
+}
+
+/// The current semantics refresh generation; it moves on every [`request_semantics_refresh`].
+pub fn semantics_refresh_generation() -> u64 {
+    SEMANTICS_GENERATION.load(Ordering::Acquire)
+}
+
 /// The current repaint generation; it moves on every [`request_repaint`].
 pub fn repaint_generation() -> u64 {
     GENERATION.load(Ordering::Acquire)
 }
 
-/// Clear and return the owed flag: `true` once per debt, then `false`. The shell's drain;
-/// it re-arms the hook edge.
+/// Clear and return the owed flag: `true` once per debt. The shell's drain; re-arms the hook.
 pub fn take_repaint_owed() -> bool {
     OWED.swap(false, Ordering::AcqRel)
 }

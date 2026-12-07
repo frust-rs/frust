@@ -210,7 +210,8 @@ pub use overlay::{
     OverlayPod,
 };
 pub use repaint::{
-    RepaintHook, repaint_generation, request_repaint, set_repaint_hook, take_repaint_owed,
+    RepaintHook, repaint_generation, request_repaint, request_semantics_refresh,
+    semantics_refresh_generation, set_repaint_hook, take_repaint_owed,
 };
 pub use retained::{RetainedEntry, RetainedKey, RetainedLedger};
 pub use selection_toolbar::{

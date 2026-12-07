@@ -72,6 +72,8 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             self.paint_epoch = self.paint_epoch.wrapping_add(1);
             self.semantics_gen = self.semantics_gen.wrapping_add(1);
         }
+        // A semantics refresh republishes the tree and leaves the retained pages alone.
+        self.honour_semantics_refresh();
 
         self.input_clock = frame_time;
         let clocks = Clocks {
@@ -99,6 +101,8 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         let nested_paint = crate::overlay::NestedOverlayPaint::enter();
         let (holder, holder_ime) = self.paint_overlays(&entries, scene, clocks, &mut outcome);
         drop(nested_paint);
+        // A refresh raised by a widget's own paint lands in this frame's post-paint push.
+        self.honour_semantics_refresh();
         // A registration from inside a floated pod is dropped (no nesting), so never floated.
         for nested in overlay_pass.take() {
             if !entries
@@ -143,6 +147,16 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         self.resolve_selection_toolbar(toolbar_pass.take());
 
         outcome
+    }
+
+    /// Honour a pending [`request_semantics_refresh`](crate::repaint::request_semantics_refresh):
+    /// bump the semantics generation only, never the paint epoch.
+    fn honour_semantics_refresh(&mut self) {
+        let refresh = crate::repaint::semantics_refresh_generation();
+        if refresh != self.painted_semantics_refresh {
+            self.painted_semantics_refresh = refresh;
+            self.semantics_gen = self.semantics_gen.wrapping_add(1);
+        }
     }
 
     /// Mark this paint's pods floated and clear the mark on the last paint's pods it left out.
