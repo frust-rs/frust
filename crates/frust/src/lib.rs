@@ -171,13 +171,14 @@ pub use frust_widgets::{
     OverlayAlign, OverlayPlacement, OverlayPortalView, OverlaySide, OverscrollEffect, Padding,
     PaddingView, PageBuilder, PageController, PageReach, PageSnap, PageTransition, PageView,
     PageVisibility, PopResult, PushOptions, Radio, RadioView, RadioWidget, ReorderableListView,
-    RepaintBoundaryView, ResultCallback, RichTextView, Row, RubberBand, SafeAreaView, ScaffoldView,
-    ScrollAxis, ScrollController, ScrollInfo, ScrollMetrics, ScrollPhysics, ScrollSubscription,
-    ScrollView, ScrollbarShow, ScrollbarStyle, SemanticsLabelView, SemanticsView, ShortcutsView,
-    Simulation, SizedBox, SizedBoxView, Slider, SliderView, SliverBoxView, SliverFillRemainingView,
-    SliverFixedExtentListView, SliverGridDelegate, SliverGridView, SliverListView,
-    SliverPaddingView, SliverPersistentHeaderDelegate, SliverPersistentHeaderView, SnapOffsets,
-    SnapPoints, SourceFeedback, SpanView, SpringDescription, Stack, StackView, StrokedIconSource,
+    RepaintBoundaryView, ReplaceOptions, ResultCallback, RichTextView, Row, RubberBand,
+    SafeAreaView, ScaffoldView, ScrollAxis, ScrollController, ScrollInfo, ScrollMetrics,
+    ScrollPhysics, ScrollSubscription, ScrollView, ScrollbarShow, ScrollbarStyle,
+    SemanticsLabelView, SemanticsView, ShortcutsView, Simulation, SizedBox, SizedBoxView, Slider,
+    SliderView, SliverBoxView, SliverFillRemainingView, SliverFixedExtentListView,
+    SliverGridDelegate, SliverGridView, SliverListView, SliverPaddingView,
+    SliverPersistentHeaderDelegate, SliverPersistentHeaderView, SnapOffsets, SnapPoints,
+    SourceFeedback, SpanView, SpringDescription, Stack, StackView, StrokedIconSource,
     TapDownDetails, TapUpDetails, TextInput, TextInputView, TextView, Timing, Tolerance,
     TransitionSpec, TransitionState, VisibilityCallback, WindowDragRegionView, WrapAlignment,
     WrapCrossAlignment, WrapView, WrapWidget, auto_scroll_zone, button, checkbox, clip,
@@ -2450,7 +2451,9 @@ pub use frust_reactive::spawn_local_scoped;
 /// timer whose delay must be honoured while the app stays visible. Keep a flagged
 /// callback within the budget of 8 ms per callback and 16 ms per drain; debug builds on
 /// native targets log a warning when one is exceeded. That is a development aid, not a
-/// guarantee: release builds and the web do not measure.
+/// guarantee: release builds and the web do not measure. [`time::Timer::unowned`]
+/// arms a timer no owner cleanup cancels, for controller- or app-lifetime work, and
+/// [`time::Timer::cancel_handle`] gives a `Send` [`time::TimerCancel`] to cancel from any thread.
 ///
 /// ```no_run
 /// use frust::time::{Duration, Timer};
@@ -2462,7 +2465,7 @@ pub use frust_reactive::spawn_local_scoped;
 /// # let _ = timer;
 /// ```
 pub mod time {
-    pub use frust_reactive::time::{Timer, sleep};
+    pub use frust_reactive::time::{Timer, TimerCancel, sleep};
     pub use std::time::Duration;
 }
 

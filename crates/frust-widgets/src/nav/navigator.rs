@@ -233,6 +233,12 @@ pub(super) struct PageEntry<State: 'static> {
     /// without one, deferring to the navigator's own resolved default
     /// (`pop_swipe_enabled`).
     pub(super) pop_swipe: Option<bool>,
+    /// This page's live pop gate from [`PushOptions::can_pop`], read at every
+    /// back press, swipe arm and swipe steal (see
+    /// [`pop_blocked`](Self::pop_blocked)). `None` for the root page and
+    /// any page pushed or replaced without one; a replaced page carries the
+    /// [`ReplaceOptions::can_pop`] cell when one was given.
+    pub(super) can_pop: Option<Rc<Cell<bool>>>,
     /// Whether an input event can reach **this page**, all the way up: this
     /// navigator is itself reachable AND this page is in
     /// [`input_routed_pages`](NavigatorWidget::input_routed_pages). Republished
@@ -285,6 +291,16 @@ pub(super) struct PageEntry<State: 'static> {
     /// What a [`NavOp::SetPages`] retains this page by. `None` for the root page,
     /// a bare push or replace: such a page is never retained.
     key: Option<PageKey>,
+}
+
+impl<State: 'static> PageEntry<State> {
+    /// Whether this page refuses to be popped by the user right now: a
+    /// [`Pop`](BackPolicy::Pop) page whose [`can_pop`](Self::can_pop) cell
+    /// reads `false`. Always `false` for the other policies, which ignore the
+    /// cell.
+    pub(super) fn pop_blocked(&self) -> bool {
+        self.back == BackPolicy::Pop && self.can_pop.as_ref().is_some_and(|cell| !cell.get())
+    }
 }
 
 /// A primary press the top page left unhandled over its dismissible barrier,
@@ -514,6 +530,12 @@ pub struct NavigatorWidget<State: 'static> {
     /// from the current depth + top-page [`BackPolicy`] after every stack
     /// mutation so `NavigatorController::back_interest` is authoritative.
     back_interest: Rc<Cell<bool>>,
+    /// The shared top-page `can_pop` slot published to the
+    /// [`NavigatorController`] beside `back_interest`: a clone of the
+    /// controller's slot, set by [`publish_state`](Self::publish_state) to the
+    /// top [`Pop`](BackPolicy::Pop) page's [`PageEntry::can_pop`] cell (or
+    /// `None`), which `NavigatorController::back_interest` reads live.
+    top_can_pop: Rc<RefCell<Option<Rc<Cell<bool>>>>>,
     /// The shared [`TransitionState`] slot published to the
     /// [`NavigatorController`]. A clone of the controller's
     /// `Rc<Cell<TransitionState>>`, written at every transition edge
@@ -662,6 +684,13 @@ impl<State: 'static> NavigatorWidget<State> {
         self.publish_reach();
         self.back_interest
             .set(compute_back_interest(self.pages.len(), top_policy));
+        // The cell, not its value: the controller reads it live, so a flip
+        // from an event handler claims the next press with no rebuild.
+        *self.top_can_pop.borrow_mut() = self
+            .pages
+            .last()
+            .filter(|top| top.back == BackPolicy::Pop)
+            .and_then(|top| top.can_pop.clone());
         // Keep the published transition's depths coherent even for a stack
         // mutation that started no transition at all (an instant push/pop): the
         // stack is always the transition's *destination*, and with nothing in
@@ -1390,7 +1419,8 @@ impl<State: 'static> NavigatorWidget<State> {
                     // BackPolicy/pop_swipe re-check (§4.1): a push applied between
                     // `Down` and now may have put a page on top this arm no longer
                     // honours (a DismissAnimated/Veto top, or a page-level
-                    // `pop_swipe(false)` override).
+                    // `pop_swipe(false)` override), and the top page's
+                    // `can_pop` cell may have flipped to `false` since.
                     //
                     // Depth re-check: a programmatic pop/replace applied at a
                     // rebuild between this arm's `Down` and now may have emptied
@@ -1528,7 +1558,9 @@ impl<State: 'static> NavigatorWidget<State> {
     /// Route a back press through the top page's [`BackPolicy`]:
     ///
     /// - [`Pop`](BackPolicy::Pop) → a normal [`apply_pop`](Self::apply_pop) (the
-    ///   existing path, transitions preserved; a no-op at the root);
+    ///   existing path, transitions preserved; a no-op at the root) — unless
+    ///   the page's [`PushOptions::can_pop`] cell reads `false` at this moment,
+    ///   which keeps the page and bumps its dismiss signal once, as below;
     /// - [`DismissAnimated`](BackPolicy::DismissAnimated) → increment the top
     ///   page's dismiss-signal generation (the page's own subtree observes it
     ///   and begins its exit, then pops itself); the stack is unchanged now, so
@@ -1539,14 +1571,17 @@ impl<State: 'static> NavigatorWidget<State> {
     ///   happens — no signal, no stack change, no dirtiness.
     fn apply_request_back(&mut self, ctx: &mut BuildCtx<'_>) -> ChangeFlags {
         let policy = self.pages.last().map(|p| p.back).unwrap_or(BackPolicy::Pop);
+        // The `can_pop` cell is read now, as the press is applied, not when it
+        // was queued.
+        let blocked = self.pages.last().is_some_and(PageEntry::pop_blocked);
         match policy {
-            BackPolicy::Pop => self.apply_pop(PopResult::empty(), ctx),
-            BackPolicy::DismissAnimated => {
+            BackPolicy::Pop if !blocked => self.apply_pop(PopResult::empty(), ctx),
+            BackPolicy::Pop | BackPolicy::DismissAnimated => {
                 if let Some(top) = self.pages.last()
                     && let Some(signal) = &top.dismiss_signal
                 {
                     // Bump exactly once per request — the page compares the shared
-                    // generation against its last-seen value and stages its exit.
+                    // generation against its last-seen value and reacts.
                     signal.set(signal.get().wrapping_add(1));
                 }
                 ChangeFlags::PAINT
@@ -1650,6 +1685,7 @@ impl<State: 'static> NavigatorWidget<State> {
                         reconciled_covered: false,
                         route: spec.route,
                         pop_swipe: None,
+                        can_pop: None,
                         reach,
                         revealing,
                         boundary: RetainedBoundary::new(),
@@ -1752,6 +1788,7 @@ impl<State: 'static> NavigatorWidget<State> {
                     on_visibility,
                     route,
                     pop_swipe,
+                    can_pop,
                     barrier,
                     barrier_dismissible,
                     key,
@@ -1799,6 +1836,7 @@ impl<State: 'static> NavigatorWidget<State> {
                         reconciled_covered: false,
                         route,
                         pop_swipe,
+                        can_pop,
                         reach,
                         revealing,
                         boundary: RetainedBoundary::new(),
@@ -1831,6 +1869,8 @@ impl<State: 'static> NavigatorWidget<State> {
                     opaque,
                     transition,
                     route,
+                    can_pop,
+                    dismiss_signal,
                     key,
                 } => {
                     let spec = self.effective_spec(transition);
@@ -1862,7 +1902,8 @@ impl<State: 'static> NavigatorWidget<State> {
                             // A replaced page pops on back like the root — an
                             // overlay uses `push_with_options`, never replace.
                             back: BackPolicy::Pop,
-                            dismiss_signal: None,
+                            // Bumped only by a press its `can_pop` gate keeps.
+                            dismiss_signal,
                             visibility: None,
                             // A replace has no `PushOptions`, so the incoming
                             // page carries no observer (the outgoing one's dies
@@ -1875,6 +1916,7 @@ impl<State: 'static> NavigatorWidget<State> {
                             // navigator's own resolved default, same as a
                             // page pushed with no override.
                             pop_swipe: None,
+                            can_pop,
                             reach: Rc::clone(&reach),
                             revealing: Rc::clone(&revealing),
                             boundary: RetainedBoundary::new(),
@@ -1904,12 +1946,13 @@ impl<State: 'static> NavigatorWidget<State> {
                             on_result: None,
                             transition: spec,
                             back: BackPolicy::Pop,
-                            dismiss_signal: None,
+                            dismiss_signal,
                             visibility: None,
                             on_visibility: None,
                             reconciled_covered: false,
                             route,
                             pop_swipe: None,
+                            can_pop,
                             reach,
                             revealing,
                             boundary: RetainedBoundary::new(),
@@ -2501,6 +2544,7 @@ impl<State: 'static> View<State> for NavigatorView<State> {
                 // `root_visibility`/`root_route`'s shape) — it defers to the
                 // navigator's own resolved default.
                 pop_swipe: None,
+                can_pop: None,
                 reach: root_reach,
                 revealing: root_revealing,
                 boundary: RetainedBoundary::new(),
@@ -2520,6 +2564,7 @@ impl<State: 'static> View<State> for NavigatorView<State> {
             last_input_time: FrameTime::ZERO,
             depth: Rc::clone(&self.controller.depth),
             back_interest: Rc::clone(&self.controller.back_interest),
+            top_can_pop: Rc::clone(&self.controller.top_can_pop),
             transition_state: Rc::clone(&self.controller.transition),
             mounted: Rc::clone(&self.controller.mounted),
             cull_covered_builds: self.cull_covered_builds,
@@ -2595,6 +2640,7 @@ impl<State: 'static> View<State> for NavigatorView<State> {
             unmount_cell(&element.mounted);
             element.depth = Rc::clone(&self.controller.depth);
             element.back_interest = Rc::clone(&self.controller.back_interest);
+            element.top_can_pop = Rc::clone(&self.controller.top_can_pop);
             element.transition_state = Rc::clone(&self.controller.transition);
             element.mounted = Rc::clone(&self.controller.mounted);
             element.route_stack = Rc::clone(&self.controller.route_stack);

@@ -71,6 +71,13 @@ pub struct NavigatorController<State: 'static> {
     /// ([`is_mounted`](Self::is_mounted)) are ANDed on at read time by
     /// [`back_interest()`](Self::back_interest), never baked in.
     pub(super) back_interest: Rc<Cell<bool>>,
+    /// The top page's [`PushOptions::can_pop`] cell, published by the attached
+    /// [`NavigatorWidget`] beside [`back_interest`](Self::back_interest);
+    /// `None` when the top page has none or is not a [`Pop`](BackPolicy::Pop)
+    /// page. Holds the cell itself, not its value, so
+    /// [`back_interest()`](Self::back_interest) sees a flip made from an event
+    /// handler before any rebuild republishes.
+    pub(super) top_can_pop: Rc<RefCell<Option<Rc<Cell<bool>>>>>,
     /// The published snapshot of the navigator's single in-flight page
     /// transition, written by the attached [`NavigatorWidget`] at every
     /// transition edge *and* on every paint frame that advances the driver. The
@@ -143,6 +150,7 @@ impl<State: 'static> Clone for NavigatorController<State> {
             result_pop_is_tail: Rc::clone(&self.result_pop_is_tail),
             depth: Rc::clone(&self.depth),
             back_interest: Rc::clone(&self.back_interest),
+            top_can_pop: Rc::clone(&self.top_can_pop),
             transition: Rc::clone(&self.transition),
             mounted: Rc::clone(&self.mounted),
             host_reach: Rc::clone(&self.host_reach),
@@ -165,6 +173,7 @@ impl<State: 'static> NavigatorController<State> {
             result_pop_is_tail: Rc::new(Cell::new(false)),
             depth: Rc::new(Cell::new(0)),
             back_interest: Rc::new(Cell::new(false)),
+            top_can_pop: Rc::new(RefCell::new(None)),
             transition: Rc::new(Cell::new(TransitionState::default())),
             mounted: Rc::new(Cell::new(0)),
             host_reach: Rc::new(RefCell::new(None)),
@@ -259,7 +268,10 @@ impl<State: 'static> NavigatorController<State> {
     /// Whether the navigator claims the next back press ahead-of-time
     /// (predictive-back parity) — `true` iff the stack is poppable
     /// **or** the top page declares a non-[`Pop`](BackPolicy::Pop) policy (a
-    /// dismissable/veto overlay). The facade's back handler reads this
+    /// dismissable/veto overlay) **or** the top page's
+    /// [`PushOptions::can_pop`] cell reads `false` (read live, so a flip from
+    /// an event handler counts before the next rebuild). The facade's back
+    /// handler reads this
     /// (in preference to [`can_pop`](Self::can_pop)) to compute the shell's
     /// `handles_back`, so a dismissable overlay at the root still consumes back
     /// rather than exiting the app.
@@ -295,8 +307,14 @@ impl<State: 'static> NavigatorController<State> {
         // navigator never rebuilds — see `host_reach`. The liveness gate is
         // live for the same reason: teardown writes `mounted` directly but
         // never republishes the cell, so a torn-down navigator's last published
-        // answer would otherwise keep claiming presses.
-        self.back_interest.get() && self.host_reachable() && self.is_mounted()
+        // answer would otherwise keep claiming presses. The top page's
+        // `can_pop` cell is read here too, live, for the same no-rebuild reason.
+        let pop_blocked = self
+            .top_can_pop
+            .borrow()
+            .as_ref()
+            .is_some_and(|cell| !cell.get());
+        (self.back_interest.get() || pop_blocked) && self.host_reachable() && self.is_mounted()
     }
 
     /// The navigator's current [`TransitionState`] — the observation seam chrome
@@ -456,6 +474,7 @@ impl<State: 'static> NavigatorController<State> {
             on_visibility: options.on_visibility,
             route: options.route,
             pop_swipe: options.pop_swipe,
+            can_pop: options.can_pop,
             barrier: options.barrier,
             barrier_dismissible: options.barrier_dismissible,
             key: options.key,
@@ -484,6 +503,7 @@ impl<State: 'static> NavigatorController<State> {
             on_visibility: None,
             route: None,
             pop_swipe: None,
+            can_pop: None,
             barrier: None,
             barrier_dismissible: false,
             key: None,
@@ -554,6 +574,8 @@ impl<State: 'static> NavigatorController<State> {
             opaque: true,
             transition: None,
             route: None,
+            can_pop: None,
+            dismiss_signal: None,
             key: None,
         });
     }
@@ -570,14 +592,16 @@ impl<State: 'static> NavigatorController<State> {
             opaque: true,
             transition: Some(transition),
             route: None,
+            can_pop: None,
+            dismiss_signal: None,
             key: None,
         });
     }
 
     /// Replace the top page with an explicit [`ReplaceOptions`] — the
     /// full-control variant carrying a route identity alongside opacity
-    /// and transition. [`Router::replace`](super::router::Router::replace) goes
-    /// through this.
+    /// and transition, and an optional [`ReplaceOptions::can_pop`] gate.
+    /// [`Router::replace`](super::router::Router::replace) goes through this.
     pub fn replace_with_options<V: View<State>>(
         &self,
         builder: impl Fn() -> V + 'static,
@@ -588,6 +612,8 @@ impl<State: 'static> NavigatorController<State> {
             opaque: options.opaque,
             transition: options.transition,
             route: options.route,
+            can_pop: options.can_pop,
+            dismiss_signal: options.dismiss_signal,
             key: options.key,
         });
     }

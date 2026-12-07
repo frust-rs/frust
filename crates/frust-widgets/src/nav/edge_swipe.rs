@@ -287,6 +287,9 @@ impl<State: 'static> NavigatorWidget<State> {
     /// with the page, so an edge-anchored gesture inside it keeps working).
     /// (2) [`PushOptions::pop_swipe`] — this page's own override, if any, wins
     /// over the navigator's resolved default (`pop_swipe_enabled`).
+    /// (3) [`PushOptions::can_pop`] — a `Pop` page whose cell reads `false`
+    /// right now refuses to arm, the same arm-refusal as (1), read live so a
+    /// flip from an event handler needs no rebuild.
     ///
     /// Consulted both at `Down` (the initial arm) and re-consulted at the
     /// `Move` steal site (a push landed between `Down` and the decisive `Move`
@@ -295,7 +298,9 @@ impl<State: 'static> NavigatorWidget<State> {
     pub(super) fn swipe_armable(&self) -> bool {
         match self.pages.last() {
             Some(top) => {
-                top.back == BackPolicy::Pop && top.pop_swipe.unwrap_or(self.pop_swipe_enabled)
+                top.back == BackPolicy::Pop
+                    && !top.pop_blocked()
+                    && top.pop_swipe.unwrap_or(self.pop_swipe_enabled)
             }
             None => false,
         }
