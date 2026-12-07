@@ -209,6 +209,19 @@ pub struct ScrollSurfaceCore {
     /// direction reversal cannot steal the drag back. Cleared with
     /// [`ScrollSurfaceCore::inner_at_down`].
     pub(crate) deferring: bool,
+    /// The view's `.yield_drag_at_edge()` opt-in (`scroll.rs`'s *Yielding at
+    /// an edge*), carried down on every build and rebuild. Off by default.
+    pub(crate) yield_drag_at_edge: bool,
+    /// Whether this gesture's drag was yielded at the takeover site —
+    /// **sticky** until the next `Down`: the surface stops arming and
+    /// forwards the rest of the gesture to its content. Cleared with
+    /// [`ScrollSurfaceCore::deferring`].
+    pub(crate) yielding: bool,
+    /// Whether a fling, settle or simulation was running when this gesture's
+    /// `Down` landed (and halted it): such a surface is not resting at an
+    /// edge for the yield rule ([`ScrollSurface::resting_edges`]). Written by
+    /// every primary `Down`, cleared with [`ScrollSurfaceCore::deferring`].
+    pub(crate) moving_at_down: bool,
     /// The live multi-contact veto a nested recognizer (`pinch_detector`,
     /// [`crate::pan_zoom()`]'s child-owned-press branch) raises for the rest of
     /// this gesture while it tracks more than the claimant's own contact
@@ -285,6 +298,9 @@ impl Default for ScrollSurfaceCore {
             down_active: false,
             inner_at_down: InnerScrollState::default(),
             deferring: false,
+            yield_drag_at_edge: false,
+            yielding: false,
+            moving_at_down: false,
             live_veto: Rc::new(Cell::new(false)),
             down_start: Point::ZERO,
             last_drag: Point::ZERO,
@@ -463,14 +479,16 @@ impl ScrollSurfaceCore {
     }
 
     /// Clear every per-gesture flag a `Down` arms: the drag/armed flags, the
-    /// `Down`-time claim snapshot, the sticky defer decision, and a fresh,
-    /// unset multi-contact veto cell (never the previous one, which a
+    /// `Down`-time claim snapshot, the sticky defer and yield decisions, and a
+    /// fresh, unset multi-contact veto cell (never the previous one, which a
     /// since-torn-down recognizer may still hold a clone of).
     fn reset_gesture(&mut self) {
         self.scrolling = false;
         self.down_active = false;
         self.inner_at_down = InnerScrollState::default();
         self.deferring = false;
+        self.yielding = false;
+        self.moving_at_down = false;
         self.live_veto = Rc::new(Cell::new(false));
     }
 
@@ -745,6 +763,53 @@ pub(crate) trait ScrollSurface {
     /// [`ScrollSurface::pixels`].
     fn metrics(&self) -> ScrollMetrics {
         self.metrics_at(self.pixels())
+    }
+
+    /// Which edges — `(leading, trailing)` — this surface rests against for
+    /// the yield rule (`scroll.rs`'s *Yielding at an edge*): its
+    /// [`ScrollSurface::pixels`] within [`SETTLE_STOP_PX`] (the distance the
+    /// settle calls settled) of that edge, and no motion running when this
+    /// gesture's `Down` landed. A surface displaced past an edge by more than
+    /// that, or caught mid-fling or mid-settle, rests against neither; one
+    /// with nothing to scroll rests against both.
+    fn resting_edges(&self) -> (bool, bool) {
+        if self.core().moving_at_down {
+            return (false, false);
+        }
+        let pixels = self.pixels();
+        let max = self.max_scroll_extent().max(0.0);
+        (
+            pixels.abs() <= SETTLE_STOP_PX,
+            (pixels - max).abs() <= SETTLE_STOP_PX,
+        )
+    }
+
+    /// Whether a drag of `travel` finger px along the axis (positive = the
+    /// finger moved toward the trailing side, revealing leading content) is
+    /// one this surface yields: the view opted in and the drag would pull it
+    /// away from the edge it rests against.
+    fn yields_drag(&self, travel: f64) -> bool {
+        if !self.core().yield_drag_at_edge {
+            return false;
+        }
+        let (leading, trailing) = self.resting_edges();
+        if travel > 0.0 { leading } else { trailing }
+    }
+
+    /// What this surface reports into its host's claim cell on a primary
+    /// `Down`: [`inner_claim_state`], and for a surface that opted into the
+    /// yield the direction it would yield taken out of `can_consume_*` and
+    /// [`InnerScrollState::yields_at_edge`] set.
+    fn claim_report(&self) -> InnerScrollState {
+        let core = self.core();
+        let mut state = inner_claim_state(core.physics.as_ref(), &self.metrics());
+        if core.yield_drag_at_edge {
+            let (leading, trailing) = self.resting_edges();
+            state.can_consume_down_drag &= !leading;
+            state.can_consume_up_drag &= !trailing;
+            state.yields_at_edge = true;
+        }
+        state
     }
 
     /// Ask the installed physics for post-release motion at the release
@@ -1285,8 +1350,9 @@ pub(crate) trait ScrollSurface {
 
     /// The pointer gesture machinery: a primary `Down` arms a gesture (and
     /// runs the innermost-wins claim around its forward), a `Move` past
-    /// [`TOUCH_SLOP`] takes the drag over unless a nested surface claimed it or
-    /// the live veto is up, an established drag feeds
+    /// [`TOUCH_SLOP`] takes the drag over unless a nested surface claimed it,
+    /// the live veto is up or the surface yields it at an edge
+    /// ([`ScrollSurface::yields_drag`]), an established drag feeds
     /// [`ScrollSurface::apply_drag_offset`], and `Up` picks the release motion
     /// (firing pull-to-refresh past [`crate::scroll::REFRESH_TRIGGER_PX`]).
     /// `Cancel` snaps back into range and fires nothing.
@@ -1322,6 +1388,9 @@ pub(crate) trait ScrollSurface {
         let core = self.core_mut();
         core.reset_gesture();
         core.down_active = true;
+        // A surface caught in motion is not resting at an edge for the yield
+        // rule, even once this press has halted it.
+        core.moving_at_down = core.is_moving();
         // Remember what this press interrupted before killing it — the next
         // fling asks the physics how much of it to carry forward (`0.0` under
         // `RubberBand`, i.e. start cold).
@@ -1348,10 +1417,7 @@ pub(crate) trait ScrollSurface {
         // so a nested scrollable's write lands here and never in the
         // grandparent's.
         if let Some(host) = ambient_scroll_claim() {
-            host.set(inner_claim_state(
-                self.core().physics.as_ref(),
-                &self.metrics(),
-            ));
+            host.set(self.claim_report());
         }
         let claim = Rc::new(Cell::new(InnerScrollState::default()));
         let veto = Rc::clone(&self.core().live_veto);
@@ -1393,7 +1459,8 @@ pub(crate) trait ScrollSurface {
             return EventResult::Handled;
         }
         let travel = along - axis_along(core.axis, core.down_start);
-        let armed = !core.deferring && !core.live_veto.get() && travel.abs() > TOUCH_SLOP;
+        let armed =
+            !core.deferring && !core.yielding && !core.live_veto.get() && travel.abs() > TOUCH_SLOP;
         let accepts = armed && {
             let metrics = self.metrics();
             self.core().physics.should_accept_user_offset(&metrics)
@@ -1409,6 +1476,15 @@ pub(crate) trait ScrollSurface {
             // decision is sticky (`deferring` gates this whole branch), and the
             // inner's own slop machinery cancels its own content from here.
             self.core_mut().deferring = true;
+            self.forward_pointer(ctx, event);
+        } else if self.yields_drag(travel) {
+            // Yielding at an edge (`scroll.rs`'s *Yielding at an edge*): the
+            // drag would only pull this surface past the edge it rests
+            // against, and the view opted out of that. Take nothing over —
+            // no takeover, no edge pull, no refresh — and stay out until the
+            // next `Down` (`yielding` gates this whole branch), forwarding
+            // the gesture to the content as when nothing is armed.
+            self.core_mut().yielding = true;
             self.forward_pointer(ctx, event);
         } else {
             // Take the gesture over: cancel the content, stop forwarding —
@@ -1878,6 +1954,125 @@ mod tests {
         assert_eq!(probe.offset, 55.0, "only the horizontal delta scrolls");
         wheel(&mut probe, ScrollDelta::Lines(1.0, -3.0));
         assert_eq!(probe.offset, 55.0 + WHEEL_LINE_PX);
+    }
+
+    /// Press at `y`, then move the finger to `to` (one move, past the slop).
+    fn press_and_move(probe: &mut Probe, y: f64, to: f64) {
+        send(probe, PointerPhase::Down, Point::new(100.0, y), 0.0);
+        send(probe, PointerPhase::Move, Point::new(100.0, to), 16.0);
+    }
+
+    #[test]
+    fn a_yielding_surface_resting_at_an_edge_stays_out_of_the_drag_that_pulls_away() {
+        let mut probe = Probe::new(ScrollAxis::Vertical);
+        probe.core.yield_drag_at_edge = true;
+        // At the top, a finger-down drag is yielded, and stays yielded when
+        // the finger turns back.
+        press_and_move(&mut probe, 100.0, 140.0);
+        assert!(!probe.core.scrolling);
+        assert!(probe.core.yielding);
+        send(
+            &mut probe,
+            PointerPhase::Move,
+            Point::new(100.0, 40.0),
+            32.0,
+        );
+        assert!(!probe.core.scrolling, "the yield is sticky for the gesture");
+        assert_eq!(
+            (probe.offset, probe.overscroll, probe.core.edge_pull),
+            (0.0, 0.0, 0.0)
+        );
+        send(&mut probe, PointerPhase::Up, Point::new(100.0, 40.0), 48.0);
+        assert!(!probe.core.yielding, "the next Down re-arms");
+        // A finger-up drag at the top is taken as usual.
+        press_and_move(&mut probe, 100.0, 60.0);
+        assert!(probe.core.scrolling);
+        send(
+            &mut probe,
+            PointerPhase::Cancel,
+            Point::new(100.0, 60.0),
+            32.0,
+        );
+        // At the end the directions swap.
+        probe.offset = 800.0;
+        press_and_move(&mut probe, 100.0, 60.0);
+        assert!(probe.core.yielding && !probe.core.scrolling);
+        send(&mut probe, PointerPhase::Up, Point::new(100.0, 60.0), 32.0);
+        press_and_move(&mut probe, 100.0, 140.0);
+        assert!(probe.core.scrolling);
+        send(
+            &mut probe,
+            PointerPhase::Cancel,
+            Point::new(100.0, 140.0),
+            32.0,
+        );
+        // Nothing to scroll: both edges at once.
+        probe.offset = 0.0;
+        probe.content = 100.0;
+        for to in [140.0, 60.0] {
+            press_and_move(&mut probe, 100.0, to);
+            assert!(probe.core.yielding && !probe.core.scrolling, "to {to}");
+            send(&mut probe, PointerPhase::Up, Point::new(100.0, to), 32.0);
+        }
+    }
+
+    #[test]
+    fn a_surface_displaced_or_in_motion_at_its_down_is_not_resting_at_the_edge() {
+        let mut probe = Probe::new(ScrollAxis::Vertical);
+        probe.core.yield_drag_at_edge = true;
+        // Displaced past the top: the regrab takes the drag.
+        probe.overscroll = -20.0;
+        press_and_move(&mut probe, 100.0, 140.0);
+        assert!(
+            probe.core.scrolling,
+            "an overscrolled surface is not at the edge"
+        );
+        send(
+            &mut probe,
+            PointerPhase::Cancel,
+            Point::new(100.0, 140.0),
+            32.0,
+        );
+        // Within the settled tolerance it is.
+        probe.overscroll = -SETTLE_STOP_PX / 2.0;
+        press_and_move(&mut probe, 100.0, 140.0);
+        assert!(probe.core.yielding && !probe.core.scrolling);
+        send(&mut probe, PointerPhase::Up, Point::new(100.0, 140.0), 32.0);
+        // Caught mid-settle at the edge: the press halts the settle, yet the
+        // drag is taken.
+        probe.overscroll = 0.0;
+        probe.core.settling = true;
+        press_and_move(&mut probe, 100.0, 140.0);
+        assert!(!probe.core.settling);
+        assert!(
+            probe.core.scrolling,
+            "a settling surface is not at the edge"
+        );
+        send(
+            &mut probe,
+            PointerPhase::Cancel,
+            Point::new(100.0, 140.0),
+            32.0,
+        );
+    }
+
+    #[test]
+    fn the_claim_report_leaves_out_the_yielded_direction_only_when_opted_in() {
+        let mut probe = Probe::new(ScrollAxis::Vertical);
+        // RubberBand holds a pull past either edge: unflagged, it claims both.
+        let plain = probe.claim_report();
+        assert!(plain.registered && !plain.yields_at_edge);
+        assert!(plain.can_consume_down_drag && plain.can_consume_up_drag);
+        probe.core.yield_drag_at_edge = true;
+        let top = probe.claim_report();
+        assert!(top.registered && top.yields_at_edge);
+        assert!(!top.can_consume_down_drag && top.can_consume_up_drag);
+        probe.offset = 400.0;
+        let middle = probe.claim_report();
+        assert!(middle.can_consume_down_drag && middle.can_consume_up_drag);
+        probe.offset = 800.0;
+        let end = probe.claim_report();
+        assert!(end.can_consume_down_drag && !end.can_consume_up_drag);
     }
 
     #[test]
