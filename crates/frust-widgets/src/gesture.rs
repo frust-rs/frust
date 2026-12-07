@@ -115,6 +115,22 @@
 //! A started cross-axis drag that later travels past the scroll's slop on the
 //! scroll axis is taken over too, and receives its `cancel`.
 //!
+//! **Around a scroll view** — the detector above a same-axis `ScrollView` or
+//! `ListView`, the shape of a bottom sheet whose body is a list — the
+//! detector's recogniser and the scroll reach their slops on the same `Move`,
+//! and the scroll cancels only its own content, so by default both act: the
+//! scroll scrolls (or overscrolls at an edge) and the detector reports the
+//! drag. A scroll built with `.yield_drag_at_edge()` splits the drag instead.
+//! With a vertical drag wired, the detector listens to the nested-scroll claim
+//! around its `Down` forward (sharing an enclosing scroll's claim cell when
+//! one is forwarding the `Down`, otherwise providing its own), and at its own
+//! slop it does not start the vertical drag when an opted-in surface below
+//! registered and can take the drag's direction — the press is the scroll's
+//! and no drag starts for the rest of it. A drag the surface yields (finger
+//! down with its content at the top, finger up at the end, or either way with
+//! nothing to scroll) starts here as usual, with the scroll staying out. A
+//! surface without the opt-in never makes the detector stand down.
+//!
 //! # Press state
 //!
 //! [`on_tap_down`](GestureDetectorView::on_tap_down),
@@ -349,6 +365,7 @@ use crate::authoring::{
     ErasedArgCallback, ErasedCallback, TypedArgCallback, erase_callback, erase_callback_arg,
     presses,
 };
+use crate::scroll::{InnerScrollState, ambient_scroll_claim, with_scroll_claim};
 
 pub(crate) use frust_core::input::{DOUBLE_TAP_MS, DOUBLE_TAP_SLOP, LONG_PRESS_MS, PAN_SLOP};
 
@@ -975,7 +992,9 @@ enum Recognizer {
         progress: f64,
     },
     /// The press moved past the slop — became a drag; neither recogniser fires.
-    /// Reached only when no drag recognizer is wired.
+    /// Reached when no drag recognizer is wired, or when the vertical one
+    /// stood down for an opted-in scroll surface below (see the [module
+    /// docs](self#drag-recognition)); no drag starts for the rest of the press.
     Dragged,
     /// The press moved past the tap slop (tap, long-press and hold are
     /// disarmed) and a drag recognizer is wired, but none has crossed its own
@@ -1086,6 +1105,15 @@ pub struct GestureDetectorWidget {
     /// Where a started drag reports its start (see
     /// [`GestureDetectorView::drag_start_behavior`]).
     drag_start_behavior: DragStartBehavior,
+    /// What a scroll surface below reported about this press at its `Down`,
+    /// read through the ambient claim cell (see the [module
+    /// docs](self#drag-recognition)); unregistered unless a vertical drag is
+    /// wired and a surface reported. Replaced on every primary `Down`.
+    scroll_claim: InnerScrollState,
+    /// The claim cell `scroll_claim` was read from, kept for the press: a
+    /// flagged scroll surface marks `took_drag` in it when its takeover runs,
+    /// after the `Down`-time report. Replaced on every primary `Down`.
+    scroll_claim_cell: Option<Rc<Cell<InnerScrollState>>>,
 }
 
 impl GestureDetectorWidget {
@@ -1121,6 +1149,48 @@ impl GestureDetectorWidget {
             }
         }
         winner.map(|(axis, _)| axis)
+    }
+
+    /// Forward a primary `Down` to the child, returning what a scroll surface
+    /// below reported into the ambient claim cell on the way. Only a detector
+    /// with a vertical drag wired listens: it reads the cell of an enclosing
+    /// scroll surface when one is forwarding this `Down` (that surface reads
+    /// the same report back afterwards, so nested-scroll arbitration is
+    /// untouched), and otherwise provides a cell of its own around the
+    /// forward, the way an outer scroll surface does for an inner one.
+    fn forward_down(
+        &mut self,
+        ctx: &mut EventCtx,
+        event: &InputEvent,
+    ) -> (InnerScrollState, Option<Rc<Cell<InnerScrollState>>>) {
+        if !self.vertical_drag.is_wired() {
+            self.child.event_child(ctx, event);
+            return (InnerScrollState::default(), None);
+        }
+        if let Some(host) = ambient_scroll_claim() {
+            self.child.event_child(ctx, event);
+            return (host.get(), Some(host));
+        }
+        let claim = Rc::new(Cell::new(InnerScrollState::default()));
+        with_scroll_claim(&claim, || self.child.event_child(ctx, event));
+        (claim.get(), Some(claim))
+    }
+
+    /// Whether the vertical recognizer must not start on a drag of `dy` finger
+    /// px: a scroll surface below opted into yielding at its edge, registered
+    /// on this press's `Down`, and will take a drag in this direction itself.
+    /// A surface without the opt-in never makes the detector stand down. Once
+    /// such a surface has taken the drag over (`took_drag`, written into the
+    /// press's claim cell at its takeover) the detector stays out for the
+    /// rest of the press, whatever direction the finger turns.
+    fn vertical_defers_to_scroll(&self, dy: f64) -> bool {
+        let claim = self.scroll_claim;
+        if claim.registered && claim.yields_at_edge && claim.defers(dy) {
+            return true;
+        }
+        self.scroll_claim_cell
+            .as_ref()
+            .is_some_and(|cell| cell.get().took_drag)
     }
 
     /// Whether the press is one whose `Move`s feed the velocity trackers.
@@ -1438,6 +1508,8 @@ impl<State: 'static> View<State> for GestureDetectorView<State> {
             last_input_time: FrameTime::ZERO,
             owed_cancel: None,
             drag_start_behavior: self.drag_start_behavior,
+            scroll_claim: InnerScrollState::default(),
+            scroll_claim_cell: None,
         }
     }
 
@@ -1650,7 +1722,7 @@ impl Widget for GestureDetectorWidget {
                     ctx.capture_pointer();
                     // Prompt a paint so the long-press/progress timer starts promptly.
                     ctx.request_redraw();
-                    self.child.event_child(ctx, event);
+                    (self.scroll_claim, self.scroll_claim_cell) = self.forward_down(ctx, event);
                     return EventResult::Handled;
                 }
                 PointerPhase::Move => {
@@ -1761,7 +1833,15 @@ impl Widget for GestureDetectorWidget {
                     }
                     match self.state {
                         Recognizer::DragArmed { down_pos } => {
-                            if let Some(axis) = self.drag_winner(p.position - down_pos) {
+                            let winner = self.drag_winner(p.position - down_pos);
+                            if winner == Some(DragAxis::Vertical)
+                                && self.vertical_defers_to_scroll(p.position.y - down_pos.y)
+                            {
+                                // The opted-in scroll surface below takes this
+                                // drag: the press is the scroll's, and no
+                                // recognizer starts for the rest of it.
+                                self.state = Recognizer::Dragged;
+                            } else if let Some(axis) = winner {
                                 // Under `Start` the start point is where the slop
                                 // was crossed and the first update measures from
                                 // here, so the slop travel is never replayed.

@@ -736,6 +736,8 @@ impl PanZoomWidget {
                     registered: true,
                     can_consume_down_drag: true,
                     can_consume_up_drag: true,
+                    yields_at_edge: false,
+                    took_drag: false,
                 });
             }
         }
