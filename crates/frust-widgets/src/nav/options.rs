@@ -1,7 +1,7 @@
 //! The navigator's option and vocabulary types: the page/callback type
 //! aliases, [`PageVisibility`], [`PopResult`], [`BackPolicy`], [`PushOptions`],
-//! [`ReplaceOptions`], the queued [`NavOp`] with its [`PageSpec`]/[`PageKey`], and
-//! [`NavigatorId`].
+//! [`ReplaceOptions`], [`PageToken`], the queued [`NavOp`] with its
+//! [`PageSpec`]/[`PageKey`], and [`NavigatorId`].
 //!
 //! [`navigator`](super::navigator) re-exports every public name here, so the
 //! `nav::navigator::*` paths callers already use keep resolving.
@@ -172,6 +172,7 @@ pub struct PushOptions<State: 'static> {
     pub(super) barrier: Option<Color>,
     pub(super) barrier_dismissible: bool,
     pub(super) key: Option<PageKey>,
+    pub(super) token: Option<PageToken>,
 }
 
 impl<State: 'static> PushOptions<State> {
@@ -192,6 +193,7 @@ impl<State: 'static> PushOptions<State> {
             barrier: None,
             barrier_dismissible: false,
             key: None,
+            token: None,
         }
     }
 
@@ -446,6 +448,131 @@ impl<State: 'static> PushOptions<State> {
         self.key = Some(key);
         self
     }
+
+    /// Mark the pushed page with `token`, so the pusher can later remove
+    /// exactly this page with [`NavigatorController::pop_page`] (or
+    /// [`pop_page_with_result`](NavigatorController::pop_page_with_result)),
+    /// whatever has been pushed above it since, and ask whether it is still
+    /// open with [`NavigatorController::has_page`].
+    ///
+    /// A token marks **one** page, once. A token that has already marked a
+    /// page (still open or long gone) is refused: that push still lands, but
+    /// carries no token, so the token keeps naming the page it marked first.
+    /// The page loses its token when it is popped, replaced, or dropped by a
+    /// router `go`; the token never moves to another page.
+    pub fn token(mut self, token: PageToken) -> Self {
+        self.token = Some(token);
+        self
+    }
+}
+
+/// Identifies one pushed page, so the code that pushed it can later remove
+/// that page and no other: a sheet that dismisses itself after an exit
+/// animation, say, by when another page may have been pushed above it.
+///
+/// Create one with [`PageToken::new`], attach it with [`PushOptions::token`],
+/// then remove the page with [`NavigatorController::pop_page`]. Clones name
+/// the same page; two tokens from separate `new` calls never do. Equality is
+/// identity.
+///
+/// ```no_run
+/// use frust_widgets::{NavigatorController, PageToken, PushOptions, text};
+/// let nav: NavigatorController<()> = NavigatorController::new();
+/// let sheet = PageToken::new();
+/// nav.push_with_options(|| text("sheet"), PushOptions::transparent().token(sheet.clone()));
+/// // Later, even after another page was pushed above it:
+/// nav.pop_page(&sheet);
+/// ```
+#[derive(Clone)]
+pub struct PageToken(Rc<TokenSlot>);
+
+/// The shared state behind a [`PageToken`] and its clones.
+struct TokenSlot {
+    /// The stack the marked page is on right now (see [`stack_id`]); `None`
+    /// before the page lands and after it leaves.
+    holder: Cell<Option<usize>>,
+    /// Whether the token has marked a page; a marked token is never reused.
+    spent: Cell<bool>,
+}
+
+impl PageToken {
+    /// A fresh token that marks no page yet.
+    pub fn new() -> Self {
+        Self(Rc::new(TokenSlot {
+            holder: Cell::new(None),
+            spent: Cell::new(false),
+        }))
+    }
+
+    /// Whether the page this token marks is on the stack identified by `stack`.
+    pub(super) fn is_held_by(&self, stack: usize) -> bool {
+        self.0.holder.get() == Some(stack)
+    }
+}
+
+impl Default for PageToken {
+    /// The same as [`PageToken::new`]: a fresh token.
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PartialEq for PageToken {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for PageToken {}
+
+impl std::fmt::Debug for PageToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PageToken")
+            .field("id", &Rc::as_ptr(&self.0))
+            .field("on_stack", &self.0.holder.get().is_some())
+            .finish()
+    }
+}
+
+/// The identity of the stack a navigator publishes to: the address of its
+/// controller's shared depth cell, which every page-holding widget keeps alive.
+pub(super) fn stack_id(depth: &Rc<Cell<usize>>) -> usize {
+    Rc::as_ptr(depth) as usize
+}
+
+/// A [`PageToken`] as held by the page it marks. Dropping it (the page leaves
+/// the stack, or the entry is dropped) clears the token's holder.
+pub(super) struct HeldToken(PageToken);
+
+impl HeldToken {
+    /// Mark a page on `stack` with `token`, or `None` when the token has
+    /// already marked a page.
+    pub(super) fn attach(token: PageToken, stack: usize) -> Option<Self> {
+        if token.0.spent.replace(true) {
+            #[cfg(debug_assertions)]
+            eprintln!("frust: PageToken already marked a page; this push carries no token");
+            return None;
+        }
+        token.0.holder.set(Some(stack));
+        Some(Self(token))
+    }
+
+    /// Whether this is `token`.
+    pub(super) fn is(&self, token: &PageToken) -> bool {
+        self.0 == *token
+    }
+
+    /// Move the marked page to `stack` (the navigator was rebound to another
+    /// controller).
+    pub(super) fn rebind(&self, stack: usize) {
+        self.0.0.holder.set(Some(stack));
+    }
+}
+
+impl Drop for HeldToken {
+    fn drop(&mut self) {
+        self.0.0.holder.set(None);
+    }
 }
 
 /// Options for [`NavigatorController::replace_with_options`] — opacity, an
@@ -578,6 +705,8 @@ pub(super) struct ReplaceExtras<State: 'static> {
     pub(super) barrier: Option<Color>,
     /// Whether a tap on that barrier dismisses the page.
     pub(super) barrier_dismissible: bool,
+    /// The replacement's own [`PageToken`]; the outgoing page's never moves.
+    pub(super) token: Option<PageToken>,
 }
 
 impl<State: 'static> Default for ReplaceExtras<State> {
@@ -589,6 +718,7 @@ impl<State: 'static> Default for ReplaceExtras<State> {
             pop_swipe: None,
             barrier: None,
             barrier_dismissible: false,
+            token: None,
         }
     }
 }
@@ -632,11 +762,18 @@ pub(super) enum NavOp<State: 'static> {
         /// The [`PageKey`] a later [`SetPages`](Self::SetPages) retains this page
         /// by, `None` for every page not given one.
         key: Option<PageKey>,
+        /// The [`PageToken`] from [`PushOptions::token`], attached as the page
+        /// lands unless it already marked a page.
+        token: Option<PageToken>,
     },
     /// Pop the top page (never the last/root page), delivering `result` to the
     /// popped page's pusher-registered callback. A pop *reverses* the popped
     /// page's own stored transition (no override slot).
     Pop { result: PopResult },
+    /// Remove the page `token` marks, wherever it sits: a [`Pop`](Self::Pop)
+    /// when it is the top, a silent removal when it is covered, nothing when no
+    /// page carries the token or it marks the root.
+    PopPage { token: PageToken, result: PopResult },
     /// Route a back press through the top page's [`BackPolicy`]:
     /// [`Pop`](BackPolicy::Pop) pops, [`DismissAnimated`](BackPolicy::DismissAnimated)
     /// fires the page's dismiss signal, [`Veto`](BackPolicy::Veto) consumes it.

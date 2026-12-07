@@ -141,7 +141,7 @@ pub use mouse_region::{MouseRegionView, MouseRegionWidget, mouse_region};
 pub use nav::hero::{HeroView, HeroWidget, hero};
 pub use nav::navigator::{
     BackPolicy, NavigatorController, NavigatorId, NavigatorView, NavigatorWidget, PageBuilder,
-    PageReach, PageVisibility, PopResult, PushOptions, ReplaceOptions, ResultCallback,
+    PageReach, PageToken, PageVisibility, PopResult, PushOptions, ReplaceOptions, ResultCallback,
     RouteChangeCallback, VisibilityCallback, navigator, overlay_host,
 };
 pub use nav::path::{Location, PathPattern, RouteParams};
