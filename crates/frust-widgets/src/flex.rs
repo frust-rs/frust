@@ -119,6 +119,7 @@ pub struct FlexChild<State: 'static> {
     view: AnyView<State>,
     flex: u32,
     key: Option<ChildKey>,
+    loose: bool,
 }
 
 /// A flexible child taking `flex` proportional shares of the free main-axis space.
@@ -127,6 +128,7 @@ pub fn flexible<State: 'static, V: View<State>>(flex: u32, view: V) -> FlexChild
         view: any(view),
         flex,
         key: None,
+        loose: false,
     }
 }
 
@@ -136,6 +138,40 @@ pub fn inflexible<State: 'static, V: View<State>>(view: V) -> FlexChild<State> {
         view: any(view),
         flex: 0,
         key: None,
+        loose: false,
+    }
+}
+
+impl<State: 'static> FlexChild<State> {
+    /// Let this flexible child take at most its share of the free main-axis
+    /// space, not exactly that share (Flutter's `FlexFit.loose`).
+    ///
+    /// A tight flexible child (the default) is laid out with main constraint
+    /// `share..=share`, so it always fills its share. A loose one is laid out
+    /// with main constraint `0..=share`, so a child with a smaller natural size
+    /// keeps that size. This lets a row such as `[name][trailing words]` keep
+    /// the words beside a short name and ellipsize a long one:
+    ///
+    /// ```
+    /// use frust_widgets::{Axis, FlexView, flexible, inflexible, text};
+    /// # fn demo(name: &str, words: &str) -> FlexView<()> {
+    /// FlexView::new(
+    ///     Axis::Horizontal,
+    ///     vec![
+    ///         flexible(1, text(name.to_string()).max_lines(1)).loose(),
+    ///         inflexible(text(words.to_string())),
+    ///     ],
+    /// )
+    /// # }
+    /// ```
+    ///
+    /// Free space that a loose child leaves unused is not handed to the other
+    /// children; main-axis alignment then places the children as usual. The
+    /// container's own main size is unchanged. On an [`inflexible`] or
+    /// [`keyed`] child this is a no-op.
+    pub fn loose(mut self) -> Self {
+        self.loose = true;
+        self
     }
 }
 
@@ -180,6 +216,7 @@ pub fn keyed<State: 'static, V: View<State>>(
         view: any(view),
         flex: 0,
         key: Some(key.into()),
+        loose: false,
     }
 }
 
@@ -242,6 +279,7 @@ impl<State: 'static> FlexView<State> {
                 view,
                 flex: 0,
                 key: None,
+                loose: false,
             }));
         self
     }
@@ -366,8 +404,9 @@ pub fn Column<State: 'static, M>(children: impl ViewSeq<State, M>) -> FlexView<S
     FlexView::new(Axis::Vertical, Vec::new()).children(children)
 }
 
-/// The retained widget for a [`FlexView`]. Holds a parallel `children`/`flex`
-/// pair (same length) so layout can index both without a per-child wrapper.
+/// The retained widget for a [`FlexView`]. Holds parallel `flex`/`loose`
+/// sidecars (same length as `children`) so layout can index them without a
+/// per-child wrapper.
 pub struct FlexWidget {
     direction: Axis,
     cross: CrossAxisAlignment,
@@ -375,6 +414,13 @@ pub struct FlexWidget {
     gap: f64,
     children: Vec<ChildPod>,
     flex: Vec<u32>,
+    loose: Vec<bool>,
+}
+
+/// Whether a child lays out loosely: only a flexible child can be loose, so
+/// `.loose()` on an inflexible child is normalized away here.
+fn effective_loose<State: 'static>(child: &FlexChild<State>) -> bool {
+    child.loose && child.flex > 0
 }
 
 /// Build the box constraints for one flex child.
@@ -404,9 +450,11 @@ impl<State: 'static> View<State> for FlexView<State> {
     fn build(&self, ctx: &mut BuildCtx<'_>) -> FlexWidget {
         let mut children = Vec::with_capacity(self.children.len());
         let mut flex = Vec::with_capacity(self.children.len());
+        let mut loose = Vec::with_capacity(self.children.len());
         for child in &self.children {
             children.push(crate::authoring::build_child(&child.view, ctx));
             flex.push(child.flex);
+            loose.push(effective_loose(child));
         }
         FlexWidget {
             direction: self.direction,
@@ -415,6 +463,7 @@ impl<State: 'static> View<State> for FlexView<State> {
             gap: self.gap,
             children,
             flex,
+            loose,
         }
     }
 
@@ -458,6 +507,13 @@ impl<State: 'static> View<State> for FlexView<State> {
         let new_flex: Vec<u32> = self.children.iter().map(|child| child.flex).collect();
         if new_flex != element.flex {
             element.flex = new_flex;
+            flags |= ChangeFlags::LAYOUT;
+        }
+        // The same goes for the loose sidecar: switching a child between tight and
+        // loose changes its main constraint, so it must relayout.
+        let new_loose: Vec<bool> = self.children.iter().map(effective_loose).collect();
+        if new_loose != element.loose {
+            element.loose = new_loose;
             flags |= ChangeFlags::LAYOUT;
         }
 
@@ -516,8 +572,10 @@ impl Widget for FlexWidget {
             for (i, pod) in self.children.iter_mut().enumerate() {
                 if self.flex[i] > 0 {
                     let share = free * (self.flex[i] as f64) / (total_flex as f64);
+                    // A loose child may be smaller than its share; a tight one fills it.
+                    let main_min = if self.loose[i] { 0.0 } else { share };
                     let cbc =
-                        child_constraints(axis, share, share, cross_bound, stretch, max_cross);
+                        child_constraints(axis, main_min, share, cross_bound, stretch, max_cross);
                     let size = pod.layout_child(ctx, &cbc);
                     max_child_cross = max_child_cross.max(axis.cross_of(size));
                 }
