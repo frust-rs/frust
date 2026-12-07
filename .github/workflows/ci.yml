@@ -8,8 +8,21 @@
 #
 # A change that touches only Markdown files or docs/ does not run this workflow:
 # docs.yml runs the commit-hygiene guard for it and reports the same `ci-ok`
-# check, so a documentation pull request merges without a build. The two path
-# lists must stay identical.
+# check, so a documentation pull request merges without a build. The two
+# `pull_request` path lists must stay identical.
+#
+# Runners. Linux and Windows jobs run on Blacksmith; macOS jobs run on
+# GitHub-hosted runners (a Blacksmith macOS minute bills as twenty Linux ones).
+# Jobs that compile little (fmt, hygiene, advisories, ci-ok, the Kotlin compile,
+# the canary's Linux leg and the light standalone workspaces) use the 2 vCPU
+# size; the jobs that build the workspace keep 4 vCPU. release.yml stays on
+# GitHub-hosted runners.
+#
+# A merge to main does not run the suite again: the pull request already ran it
+# on the merged tree. main runs only when a lockfile, the toolchain pin or this
+# file changes, which is what refreshes the dependency caches every pull request
+# restores from. A pull request merged while behind main is therefore not
+# re-tested after the merge; bring it up to date first.
 
 name: CI
 
@@ -20,9 +33,10 @@ on:
       - 'docs/**'
   push:
     branches: [main]
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
+    paths:
+      - '**/Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/ci.yml'
   # Weekly run for the advisories job only: every other job is skipped on this
   # event (`if: github.event_name != 'schedule'`).
   schedule:
@@ -50,7 +64,7 @@ env:
 jobs:
   fmt:
     if: github.event_name != 'schedule'
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -151,30 +165,39 @@ jobs:
   standalone:
     if: github.event_name != 'schedule'
     name: standalone (${{ matrix.dir }})
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ${{ matrix.runner || 'blacksmith-2vcpu-ubuntu-2604' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
+        # `runner` names the 4 vCPU size for the workspaces with a real build;
+        # the rest take the job's 2 vCPU default.
         include:
           - dir: examples/huddle
+            runner: blacksmith-4vcpu-ubuntu-2604
             gate: cargo test --locked && cargo clippy --all-targets --locked -- -D warnings
           - dir: examples/shadertoy
             # No documented test gate; a full-target check proves the graph builds.
             gate: cargo check --locked --all-targets
           - dir: examples/glyph-catalog
+            runner: blacksmith-4vcpu-ubuntu-2604
             gate: cargo build --locked && cargo test --locked && cargo clippy --all-targets --locked -- -D warnings && cargo fmt --check
           - dir: examples/playground
+            runner: blacksmith-4vcpu-ubuntu-2604
             gate: cargo test --locked && cargo clippy --all-targets --locked -- -D warnings && cargo fmt --check
           - dir: examples/design-system-sample
             gate: cargo test --locked && cargo clippy --all-targets --locked -- -D warnings && cargo fmt --check
           - dir: examples/material3-demo
+            runner: blacksmith-4vcpu-ubuntu-2604
             gate: cargo test --locked && cargo clippy --all-targets --locked -- -D warnings && cargo fmt --check
           - dir: examples/beui-demo
+            runner: blacksmith-4vcpu-ubuntu-2604
             gate: cargo test --locked && cargo clippy --all-targets --locked -- -D warnings && cargo fmt --check
           - dir: examples/native-widgets-demo
+            runner: blacksmith-4vcpu-ubuntu-2604
             gate: cargo test --locked && cargo clippy --all-targets --locked -- -D warnings && cargo fmt --check
           - dir: examples/onnx-vision
+            runner: blacksmith-4vcpu-ubuntu-2604
             # The build fetches the ONNX Runtime archive (cached under the user cache
             # directory); `--offline` and ORT_SKIP_DOWNLOAD fail the link. The live
             # tests are `#[ignore]`d, so the gate runs offline-safe tests only.
@@ -315,7 +338,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [blacksmith-4vcpu-ubuntu-2604, blacksmith-6vcpu-macos-26]
+        os: [blacksmith-2vcpu-ubuntu-2604, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - name: Install the pinned toolchain
@@ -385,7 +408,7 @@ jobs:
     # tests, which no other job runs. GPU-dependent tests are #[ignore] and stay
     # ignored. Outside `ci-ok`'s needs: it is advisory, and it only builds when the
     # change touches the paths it covers (the scope step below).
-    runs-on: blacksmith-6vcpu-macos-26
+    runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -432,7 +455,7 @@ jobs:
     # builds: the clippy job lints the host target only. Outside `ci-ok`'s needs:
     # it is advisory, and it only runs when the change touches the paths it covers
     # (the scope step below).
-    runs-on: blacksmith-6vcpu-macos-26
+    runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -582,7 +605,7 @@ jobs:
     # embedding (scripts/ci/kotlin-compile.sh): no other job runs a Kotlin compiler.
     # Outside `ci-ok`'s needs: it is advisory, and it only builds when the change
     # touches the paths it covers (the scope step below).
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     timeout-minutes: 45
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -637,7 +660,7 @@ jobs:
 
   hygiene:
     if: github.event_name != 'schedule'
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -671,7 +694,7 @@ jobs:
     # advisory legs above: a new upstream advisory must not block an unrelated
     # merge. Each accepted advisory is recorded with its reason in deny.toml.
     if: github.event_name == 'pull_request' || github.event_name == 'schedule'
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -706,7 +729,7 @@ jobs:
     # The one required status check (.github/rulesets/main.json).
     if: always() && github.event_name != 'schedule'
     needs: [fmt, clippy, test, standalone, web-smoke, hotpatch-feature-gate, hotpatch-canary, hotpatch-windows, hygiene]
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     timeout-minutes: 5
     steps:
       - name: Require every needed job to have succeeded

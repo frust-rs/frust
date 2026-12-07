@@ -17,11 +17,6 @@ on:
     paths:
       - '**.md'
       - 'docs/**'
-  push:
-    branches: [main]
-    paths:
-      - '**.md'
-      - 'docs/**'
 
 permissions:
   contents: read
@@ -32,7 +27,7 @@ concurrency:
 
 jobs:
   hygiene:
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     timeout-minutes: 10
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -53,7 +48,7 @@ jobs:
     # a documentation-only change so the merge rule is satisfied without ci.yml.
     if: always()
     needs: [hygiene]
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     timeout-minutes: 5
     steps:
       - name: Require every needed job to have succeeded
