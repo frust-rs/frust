@@ -385,8 +385,9 @@ impl MenuSpec {
 
 impl MenuSpec {
     /// Every app item ([`MenuItemSpec::Item`]) in the menu, depth-first in
-    /// display order, submenus flattened. Role items, separators and submenu
-    /// headers are not listed.
+    /// display order, submenus flattened. Role items, edit items, separators
+    /// and submenu headers are not listed, and neither is an app item whose id
+    /// is reserved ([`is_reserved_menu_id`]): it is dropped with a warning.
     pub fn app_items(&self) -> Vec<MenuAppItem<'_>> {
         let mut out = Vec::new();
         self.collect_app_items(&mut out);
@@ -396,6 +397,9 @@ impl MenuSpec {
     fn collect_app_items<'a>(&'a self, out: &mut Vec<MenuAppItem<'a>>) {
         for item in &self.items {
             match item {
+                MenuItemSpec::Item { id, .. } if is_reserved_menu_id(id) => {
+                    warn_reserved_menu_id(id);
+                }
                 MenuItemSpec::Item {
                     id,
                     label,
@@ -408,10 +412,59 @@ impl MenuSpec {
                     enabled: *enabled,
                 }),
                 MenuItemSpec::Submenu { menu, .. } => menu.collect_app_items(out),
-                MenuItemSpec::Role { .. } | MenuItemSpec::Separator => {}
+                MenuItemSpec::Role { .. } | MenuItemSpec::Edit { .. } | MenuItemSpec::Separator => {
+                }
             }
         }
     }
+
+    /// Every edit item ([`MenuItemSpec::Edit`]) in the menu, depth-first in
+    /// display order, submenus flattened, each with its resolved label.
+    pub fn edit_items(&self) -> Vec<MenuEditItem<'_>> {
+        let mut out = Vec::new();
+        self.collect_edit_items(&mut out);
+        out
+    }
+
+    fn collect_edit_items<'a>(&'a self, out: &mut Vec<MenuEditItem<'a>>) {
+        for item in &self.items {
+            match item {
+                MenuItemSpec::Edit { command, label } => out.push(MenuEditItem {
+                    command: *command,
+                    label: label.as_deref().unwrap_or(command.default_label()),
+                }),
+                MenuItemSpec::Submenu { menu, .. } => menu.collect_edit_items(out),
+                MenuItemSpec::Item { .. } | MenuItemSpec::Role { .. } | MenuItemSpec::Separator => {
+                }
+            }
+        }
+    }
+}
+
+/// Whether `id` lies in the id space frust reserves for its own menu items
+/// (the [`MenuEditCommand`] ids, prefix [`MenuEditCommand::ID_PREFIX`]). An app
+/// item carrying one is dropped, with a warning, by every menu builder, so an
+/// app id can never be mistaken for a frust-owned item.
+pub fn is_reserved_menu_id(id: &str) -> bool {
+    id.starts_with(MenuEditCommand::ID_PREFIX)
+}
+
+/// Log that an app item with a reserved id was dropped.
+pub fn warn_reserved_menu_id(id: &str) {
+    log::warn!(
+        "frust-shell-desktop: menu item id {id:?} is in the reserved {:?} space; the item is \
+         dropped",
+        MenuEditCommand::ID_PREFIX
+    );
+}
+
+/// One edit item as listed by [`MenuSpec::edit_items`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MenuEditItem<'a> {
+    /// The edit command the item performs.
+    pub command: MenuEditCommand,
+    /// The text shown in the menu: the override, else the default label.
+    pub label: &'a str,
 }
 
 /// One app item as listed by [`MenuSpec::app_items`].
@@ -517,6 +570,37 @@ pub enum MenuItemSpec {
         /// normal case — a localized system label beats a hand-written one).
         label: Option<String>,
     },
+    /// A frust-owned Edit item — Cut, Copy, Paste or Select All — that acts on
+    /// the focused widget (a focused `text_input`).
+    ///
+    /// Not a [`MenuRole`]: a platform-performed edit item (AppKit's `copy:`
+    /// selector) goes to the OS first responder, which never reaches a text
+    /// field frust draws itself. This one is an ordinary native item under a
+    /// reserved id ([`MenuEditCommand::id`]) carrying the command's fixed chord
+    /// ([`MenuEditCommand::chord`], `Mod+X`/`C`/`V`/`A`). When it fires — a
+    /// click, or its chord once nothing took the key — the focused widget
+    /// receives the matching `InputEvent::EditCommand` (Paste reads the system
+    /// clipboard first). It reports no activation: `menu_events()` never sees
+    /// it, and an `on_menu` handler is never run for it.
+    ///
+    /// # The same chord bound elsewhere
+    ///
+    /// The chord keeps the shared key precedence: the focused widget first (a
+    /// focused text field takes `Mod+C` itself), then the app's shortcuts, then
+    /// a menu item. So an app that binds `Mod+C` to its own command keeps it
+    /// whenever no text field takes the key, and this item fires only on a
+    /// click or when nothing else took the key. Two *menu* items on one chord
+    /// follow the existing duplicate-chord rule: the root warns once and the
+    /// key fires the first in its table, where the desktop core lists app
+    /// items before edit items, so an app item wins; on a native menu holding
+    /// both chords the host's own choice of key equivalent decides.
+    Edit {
+        /// Which edit command this item performs.
+        command: MenuEditCommand,
+        /// An override for the default English label (for localisation), or
+        /// `None` for [`MenuEditCommand::default_label`].
+        label: Option<String>,
+    },
     /// A separator line.
     Separator,
     /// A nested menu.
@@ -544,6 +628,15 @@ impl MenuItemSpec {
         Self::Role { role, label: None }
     }
 
+    /// A frust-owned edit item at its default label and chord (see
+    /// [`MenuItemSpec::Edit`]); [`with_label`](Self::with_label) localises it.
+    pub fn edit(command: MenuEditCommand) -> Self {
+        Self::Edit {
+            command,
+            label: None,
+        }
+    }
+
     /// A separator line.
     pub fn separator() -> Self {
         Self::Separator
@@ -560,8 +653,8 @@ impl MenuItemSpec {
     /// Attach a keyboard shortcut parsed from the chord grammar (`"Mod+O"`).
     ///
     /// Returns the item unchanged for every other variant: a role item's
-    /// shortcut is the platform's own (Cmd+Q for Quit), and a separator/submenu
-    /// has nothing to activate.
+    /// shortcut is the platform's own (Cmd+Q for Quit), an edit item's is its
+    /// command's fixed chord, and a separator/submenu has nothing to activate.
     ///
     /// # Panics
     ///
@@ -593,23 +686,84 @@ impl MenuItemSpec {
         self
     }
 
-    /// Override the label of a [`MenuItemSpec::Role`] item. Returns the item
-    /// unchanged for every other variant (their labels are set at
-    /// construction).
+    /// Override the label of a [`MenuItemSpec::Role`] or [`MenuItemSpec::Edit`]
+    /// item. Returns the item unchanged for every other variant (their labels
+    /// are set at construction).
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
-        if let Self::Role { label: slot, .. } = &mut self {
+        if let Self::Role { label: slot, .. } | Self::Edit { label: slot, .. } = &mut self {
             *slot = Some(label.into());
         }
         self
     }
 
     /// The activation id this item reports, or `None` for an item that reports
-    /// none (a role item, a separator, a submenu).
+    /// none (a role item, an edit item, a separator, a submenu).
     pub fn id(&self) -> Option<&str> {
         match self {
             Self::Item { id, .. } => Some(id),
-            Self::Role { .. } | Self::Separator | Self::Submenu { .. } => None,
+            Self::Role { .. } | Self::Edit { .. } | Self::Separator | Self::Submenu { .. } => None,
         }
+    }
+}
+
+/// The edit command a frust-owned [`MenuItemSpec::Edit`] item performs on the
+/// focused widget. There is no Undo/Redo: no such edit command exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MenuEditCommand {
+    /// Cut the selection to the clipboard (`Mod+X`).
+    Cut,
+    /// Copy the selection to the clipboard (`Mod+C`).
+    Copy,
+    /// Paste the clipboard's text (`Mod+V`).
+    Paste,
+    /// Select all of the focused field's text (`Mod+A`).
+    SelectAll,
+}
+
+impl MenuEditCommand {
+    /// Every command, in conventional Edit-menu order.
+    pub const ALL: [Self; 4] = [Self::Cut, Self::Copy, Self::Paste, Self::SelectAll];
+
+    /// The prefix of the id space frust reserves for its own menu items
+    /// ([`is_reserved_menu_id`]).
+    pub const ID_PREFIX: &'static str = "frust.edit.";
+
+    /// The reserved menu id the native item and the root's menu table carry.
+    /// `frust-core` recognises exactly these ids when the item fires.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Cut => "frust.edit.cut",
+            Self::Copy => "frust.edit.copy",
+            Self::Paste => "frust.edit.paste",
+            Self::SelectAll => "frust.edit.select_all",
+        }
+    }
+
+    /// The command whose [`id`](Self::id) is `id`, if any.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|command| command.id() == id)
+    }
+
+    /// The label shown when the item sets none.
+    pub fn default_label(self) -> &'static str {
+        match self {
+            Self::Cut => "Cut",
+            Self::Copy => "Copy",
+            Self::Paste => "Paste",
+            Self::SelectAll => "Select All",
+        }
+    }
+
+    /// The command's fixed chord: `Mod` (Command on macOS, Ctrl elsewhere)
+    /// plus X, C, V or A.
+    pub fn chord(self) -> Chord {
+        let spec = match self {
+            Self::Cut => "Mod+X",
+            Self::Copy => "Mod+C",
+            Self::Paste => "Mod+V",
+            Self::SelectAll => "Mod+A",
+        };
+        Chord::parse(spec).expect("a fixed edit chord parses")
     }
 }
 
@@ -948,6 +1102,107 @@ mod tests {
         assert_eq!(items[0].shortcut, Some(&Chord::parse("Ctrl+A").unwrap()));
         assert!(items[0].enabled && !items[1].enabled);
         assert_eq!(items[2].shortcut, None);
+    }
+
+    // --- Edit items ---
+
+    #[test]
+    fn an_edit_item_takes_its_default_label_or_an_override() {
+        assert_eq!(
+            MenuItemSpec::edit(MenuEditCommand::Copy),
+            MenuItemSpec::Edit {
+                command: MenuEditCommand::Copy,
+                label: None,
+            }
+        );
+        assert_eq!(
+            MenuItemSpec::edit(MenuEditCommand::Copy).with_label("Kopieren"),
+            MenuItemSpec::Edit {
+                command: MenuEditCommand::Copy,
+                label: Some("Kopieren".to_string()),
+            }
+        );
+        let labels: Vec<&str> = MenuEditCommand::ALL
+            .iter()
+            .map(|c| c.default_label())
+            .collect();
+        assert_eq!(labels, ["Cut", "Copy", "Paste", "Select All"]);
+    }
+
+    #[test]
+    fn an_edit_item_reports_no_activation_and_ignores_the_item_builders() {
+        let edit = MenuItemSpec::edit(MenuEditCommand::Paste);
+        assert_eq!(edit.id(), None);
+        assert_eq!(edit.clone().with_shortcut("Ctrl+P"), edit);
+        assert_eq!(edit.clone().disabled(), edit);
+    }
+
+    #[test]
+    fn edit_commands_carry_distinct_reserved_ids_and_mod_chords() {
+        let mut ids = Vec::new();
+        for command in MenuEditCommand::ALL {
+            let id = command.id();
+            assert!(is_reserved_menu_id(id), "{id}");
+            assert_eq!(MenuEditCommand::from_id(id), Some(command));
+            assert!(!ids.contains(&id), "{id} repeats");
+            ids.push(id);
+        }
+        assert_eq!(MenuEditCommand::from_id("edit.copy"), None);
+        assert!(!is_reserved_menu_id("edit.copy"));
+        assert!(!is_reserved_menu_id("frust.app.quit"));
+
+        let chords: Vec<Chord> = MenuEditCommand::ALL.iter().map(|c| c.chord()).collect();
+        let expected: Vec<Chord> = ["Mod+X", "Mod+C", "Mod+V", "Mod+A"]
+            .iter()
+            .map(|spec| Chord::parse(spec).unwrap())
+            .collect();
+        assert_eq!(chords, expected);
+        // Every edit chord can be spelled for a native accelerator.
+        assert!(chords.iter().all(|c| accelerator_shorthand(c).is_some()));
+    }
+
+    #[test]
+    fn edit_items_lists_nested_edit_items_with_resolved_labels() {
+        let menu = MenuSpec::new()
+            .with_item(MenuItemSpec::submenu(
+                "Edit",
+                MenuSpec::new()
+                    .with_item(MenuItemSpec::edit(MenuEditCommand::Cut))
+                    .with_item(MenuItemSpec::edit(MenuEditCommand::Copy).with_label("Copier"))
+                    .with_item(MenuItemSpec::separator())
+                    .with_item(MenuItemSpec::item("edit.find", "Find")),
+            ))
+            .with_item(MenuItemSpec::edit(MenuEditCommand::SelectAll));
+        let items = menu.edit_items();
+        assert_eq!(
+            items,
+            [
+                MenuEditItem {
+                    command: MenuEditCommand::Cut,
+                    label: "Cut",
+                },
+                MenuEditItem {
+                    command: MenuEditCommand::Copy,
+                    label: "Copier",
+                },
+                MenuEditItem {
+                    command: MenuEditCommand::SelectAll,
+                    label: "Select All",
+                },
+            ]
+        );
+        let app: Vec<&str> = menu.app_items().iter().map(|i| i.id).collect();
+        assert_eq!(app, ["edit.find"], "edit items are not app items");
+    }
+
+    #[test]
+    fn app_items_drops_an_app_item_with_a_reserved_id() {
+        let menu = MenuSpec::new()
+            .with_item(MenuItemSpec::item("frust.edit.copy", "Fake Copy"))
+            .with_item(MenuItemSpec::item("frust.edit.anything", "Other"))
+            .with_item(MenuItemSpec::item("edit.copy", "Copy"));
+        let ids: Vec<&str> = menu.app_items().iter().map(|i| i.id).collect();
+        assert_eq!(ids, ["edit.copy"]);
     }
 
     #[test]

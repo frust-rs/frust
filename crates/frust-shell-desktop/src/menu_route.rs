@@ -10,9 +10,14 @@ use frust_core::{Chord, MenuCommand};
 
 use crate::config::MenuSpec;
 
-/// The root's menu table for `spec`: every app item in display order. `native` answers whether
-/// the host menu installed a chord as its own accelerator; an item without a chord is never
-/// native. No spec means an empty table.
+/// The root's menu table for `spec`: every app item in display order, then every edit item
+/// (`MenuItemSpec::Edit`) in display order under its reserved id (`MenuEditCommand::id`) and
+/// fixed chord. `native` answers whether the host menu installed a chord as its own accelerator;
+/// an item without a chord is never native. No spec means an empty table.
+///
+/// The edit items come last so an app item sharing an edit chord is first in the table, which is
+/// the one the root's duplicate-chord rule fires on the key path. The root turns a fired edit item
+/// into the focused widget's edit command and records no activation for it.
 pub(crate) fn menu_commands(
     spec: Option<&MenuSpec>,
     native: impl Fn(&Chord) -> bool,
@@ -20,16 +25,24 @@ pub(crate) fn menu_commands(
     let Some(spec) = spec else {
         return Vec::new();
     };
-    spec.app_items()
-        .into_iter()
-        .map(|item| MenuCommand {
-            id: Rc::from(item.id),
+    let app = spec.app_items().into_iter().map(|item| MenuCommand {
+        id: Rc::from(item.id),
+        label: item.label.to_string(),
+        chord: item.shortcut.cloned(),
+        enabled: item.enabled,
+        native: item.shortcut.is_some_and(&native),
+    });
+    let edit = spec.edit_items().into_iter().map(|item| {
+        let chord = item.command.chord();
+        MenuCommand {
+            id: Rc::from(item.command.id()),
             label: item.label.to_string(),
-            chord: item.shortcut.cloned(),
-            enabled: item.enabled,
-            native: item.shortcut.is_some_and(&native),
-        })
-        .collect()
+            native: native(&chord),
+            chord: Some(chord),
+            enabled: true,
+        }
+    });
+    app.chain(edit).collect()
 }
 
 /// How many fired ids [`MenuSignalQueue`] holds; a held non-native chord queues one per
@@ -70,7 +83,7 @@ impl MenuSignalQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{MenuItemSpec, MenuRole};
+    use crate::config::{MenuEditCommand, MenuItemSpec, MenuRole, is_reserved_menu_id};
 
     fn spec() -> MenuSpec {
         MenuSpec::new()
@@ -109,6 +122,80 @@ mod tests {
         let commands = menu_commands(Some(&spec()), |chord| *chord == copy);
         let native: Vec<(&str, bool)> = commands.iter().map(|c| (&*c.id, c.native)).collect();
         assert_eq!(native, [("open", false), ("copy", true), ("about", false)]);
+    }
+
+    fn edit_spec() -> MenuSpec {
+        MenuSpec::new()
+            .with_item(MenuItemSpec::submenu(
+                "Edit",
+                MenuSpec::new()
+                    .with_item(MenuItemSpec::edit(MenuEditCommand::Cut))
+                    .with_item(MenuItemSpec::edit(MenuEditCommand::Copy).with_label("Copier"))
+                    .with_item(MenuItemSpec::edit(MenuEditCommand::Paste))
+                    .with_item(MenuItemSpec::edit(MenuEditCommand::SelectAll)),
+            ))
+            .with_item(MenuItemSpec::submenu(
+                "File",
+                MenuSpec::new()
+                    .with_item(MenuItemSpec::item("app.copy", "Copy Link").with_shortcut("Mod+C")),
+            ))
+    }
+
+    #[test]
+    fn edit_items_follow_the_app_items_under_reserved_ids_and_mod_chords() {
+        let commands = menu_commands(Some(&edit_spec()), |_| false);
+        let ids: Vec<&str> = commands.iter().map(|c| &*c.id).collect();
+        assert_eq!(
+            ids,
+            [
+                "app.copy",
+                "frust.edit.cut",
+                "frust.edit.copy",
+                "frust.edit.paste",
+                "frust.edit.select_all",
+            ],
+            "app items first, so an app item on an edit chord is the one the key fires"
+        );
+        for (command, edit) in commands[1..].iter().zip(MenuEditCommand::ALL) {
+            assert_eq!(command.chord, Some(edit.chord()));
+            assert!(command.enabled);
+            assert!(!command.native);
+        }
+        let labels: Vec<&str> = commands[1..].iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["Cut", "Copier", "Paste", "Select All"]);
+    }
+
+    #[test]
+    fn edit_ids_cannot_collide_with_app_ids() {
+        // Every edit id is reserved, and an app item claiming one is dropped from the table.
+        let spec = MenuSpec::new()
+            .with_item(MenuItemSpec::item(MenuEditCommand::Copy.id(), "Imposter"))
+            .with_item(MenuItemSpec::edit(MenuEditCommand::Copy));
+        let commands = menu_commands(Some(&spec), |_| false);
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].label, "Copy");
+        assert!(
+            MenuEditCommand::ALL
+                .iter()
+                .all(|c| is_reserved_menu_id(c.id()))
+        );
+    }
+
+    #[test]
+    fn a_native_answer_marks_an_edit_chord() {
+        let copy = MenuEditCommand::Copy.chord();
+        let commands = menu_commands(Some(&edit_spec()), |chord| *chord == copy);
+        let native: Vec<(&str, bool)> = commands.iter().map(|c| (&*c.id, c.native)).collect();
+        assert_eq!(
+            native,
+            [
+                ("app.copy", true),
+                ("frust.edit.cut", false),
+                ("frust.edit.copy", true),
+                ("frust.edit.paste", false),
+                ("frust.edit.select_all", false),
+            ]
+        );
     }
 
     #[test]

@@ -2439,6 +2439,12 @@ where
     /// Route one native menu activation through the root (see
     /// [`activation_under_owner`]), then run the syncs [`dispatch`](Self::dispatch) runs. Called
     /// at the top of a frame, which renders what it changed, so it requests no redraw itself.
+    ///
+    /// An Edit item (`MenuItemSpec::Edit`) that fires reaches the focused widget as its edit
+    /// command inside the root and records no activation, so [`Self::menu_signals`] never queues
+    /// it and no menu event is pushed. Its Copy/Cut write and its Paste request land in the
+    /// root's clipboard slots, which `sync_clipboard` hands to the clipboard worker here; a
+    /// paste answer comes back as [`paste_input_event`], exactly as for a field's own paste key.
     fn activate_menu(&mut self, window: &Window, activation: &MenuActivation) {
         self.other_frame_cause = true;
         let outcome =

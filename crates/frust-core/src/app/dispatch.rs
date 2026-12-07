@@ -11,10 +11,10 @@ use kurbo::Point;
 use super::{FocusRun, OverlayRoute, RenderRoot, advance_focus_epoch_past};
 use crate::anim::FrameTime;
 use crate::event::{
-    ContactFrame, ContactPass, EventCtx, EventOutcome, EventResult, FileDropEvent, FileDropPhase,
-    ImeState, InputClockPass, InputEvent, Key, KeyEvent, Modifiers, ModifiersPass, NamedKey,
-    OverlayEvent, OverlayEventKind, PointerButton, PointerId, PointerPhase, PointerSource,
-    RequestPass,
+    ContactFrame, ContactPass, EditCommand, EventCtx, EventOutcome, EventResult, FileDropEvent,
+    FileDropPhase, ImeState, InputClockPass, InputEvent, Key, KeyEvent, Modifiers, ModifiersPass,
+    NamedKey, OverlayEvent, OverlayEventKind, PointerButton, PointerId, PointerPhase,
+    PointerSource, RequestPass,
 };
 use crate::focus_handle::{Deferral, Intent, PressPass};
 use crate::focus_scope::FocusTarget;
@@ -182,6 +182,28 @@ impl<'a, State: 'static, V: View<State>> MenuReplay<'a, State, V> {
 impl<State: 'static, V: View<State>> Drop for MenuReplay<'_, State, V> {
     fn drop(&mut self) {
         self.0.menu_replay = None;
+    }
+}
+
+/// What a frust-owned Edit menu item does when it fires: the focused widget's edit command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuEdit {
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+/// The Edit item a menu id names. These are the reserved ids the desktop shell gives its
+/// `MenuItemSpec::Edit` items (`MenuEditCommand::id` in `frust-shell-desktop`, which sits above
+/// this crate and so cannot be named here); an app item never carries one.
+fn menu_edit(id: &str) -> Option<MenuEdit> {
+    match id {
+        "frust.edit.cut" => Some(MenuEdit::Cut),
+        "frust.edit.copy" => Some(MenuEdit::Copy),
+        "frust.edit.paste" => Some(MenuEdit::Paste),
+        "frust.edit.select_all" => Some(MenuEdit::SelectAll),
+        _ => None,
     }
 }
 
@@ -986,7 +1008,9 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     }
 
     /// Fire menu `item`: record the activation, then offer it to the handlers declared for it
-    /// (`ShortcutTable::menu_handlers`) until one answers. Answered whether or not one does.
+    /// (`ShortcutTable::menu_handlers`) until one answers. An Edit item (`menu_edit`) instead
+    /// acts on the focused widget (`fire_menu_edit`) and records nothing. Answered whether or not
+    /// anything takes it.
     fn fire_menu_item(
         &mut self,
         state: &mut State,
@@ -995,6 +1019,10 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         masked: bool,
         carried: &mut EventOutcome,
     ) {
+        if let Some(edit) = menu_edit(&item) {
+            self.fire_menu_edit(state, edit, carried);
+            return;
+        }
         let handlers = self.shortcuts.menu_handlers(&item, top_overlay, masked);
         self.menu_activations.push(item);
         for (id, overlay) in handlers {
@@ -1004,6 +1032,29 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         }
         carried.handled = true;
         carried.needs_redraw = true;
+    }
+
+    /// Fire an Edit menu item: with a widget holding focus, Cut, Copy and Select All go to it as a
+    /// focus-routed [`InputEvent::EditCommand`] pass of their own, and Paste raises the paste
+    /// request ([`RenderRoot::take_paste_request`]) the shell answers with the clipboard's text
+    /// as an `EditCommand::Paste`, as for a field's own paste key. With nothing focused it does
+    /// nothing. No activation is recorded and no `on_menu` handler runs.
+    fn fire_menu_edit(&mut self, state: &mut State, edit: MenuEdit, carried: &mut EventOutcome) {
+        carried.handled = true;
+        carried.needs_redraw = true;
+        if !self.focus_active {
+            return;
+        }
+        let command = match edit {
+            MenuEdit::Cut => EditCommand::Cut,
+            MenuEdit::Copy => EditCommand::Copy,
+            MenuEdit::SelectAll => EditCommand::SelectAll,
+            MenuEdit::Paste => {
+                self.pending_paste_request = true;
+                return;
+            }
+        };
+        self.deliver_declined(state, &InputEvent::EditCommand(command), carried);
     }
 
     /// Replace the app menu table; its chords join the hints from the next paint. A chord shared
@@ -1027,7 +1078,8 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// Activate menu item `id`; an unknown or disabled id does nothing. An `Accelerator` of a
     /// native item replays the chord's press and release through [`RenderRoot::event`] (the host
     /// menu consumed that key), so the focus path and the shortcut tiers see the key first and the
-    /// item fires only if they decline it; otherwise the item fires directly.
+    /// item fires only if they decline it; otherwise the item fires directly. A fired Edit item
+    /// (reserved `frust.edit.*` id) acts on the focused widget and records no activation.
     pub fn activate_menu_item(
         &mut self,
         state: &mut State,
@@ -1446,5 +1498,24 @@ fn pass_modifiers(event: &InputEvent, held: Modifiers) -> Modifiers {
             ..
         }) => k.modifiers,
         _ => held,
+    }
+}
+
+#[cfg(test)]
+mod menu_edit_tests {
+    use super::{MenuEdit, menu_edit};
+
+    #[test]
+    fn only_the_reserved_edit_ids_name_an_edit_item() {
+        assert_eq!(menu_edit("frust.edit.cut"), Some(MenuEdit::Cut));
+        assert_eq!(menu_edit("frust.edit.copy"), Some(MenuEdit::Copy));
+        assert_eq!(menu_edit("frust.edit.paste"), Some(MenuEdit::Paste));
+        assert_eq!(
+            menu_edit("frust.edit.select_all"),
+            Some(MenuEdit::SelectAll)
+        );
+        for id in ["edit.copy", "copy", "frust.edit.", "frust.edit.undo", ""] {
+            assert_eq!(menu_edit(id), None, "{id}");
+        }
     }
 }
