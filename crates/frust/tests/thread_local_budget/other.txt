@@ -4,6 +4,7 @@ crates/frust-engine/src/text/hvgl/outline.rs READ_BACK_SKEW test
 crates/frust-engine/src/text/hvgl/outline.rs REFUSAL_WARNINGS test
 crates/frust-engine/src/text/hvgl/outline.rs UNVERIFIED_WARNINGS test
 crates/frust-hotpatch/src/hot_fn.rs LAST_FELL_THROUGH feature:hotpatch
+crates/frust-shell-desktop/src/menu_route.rs HOLDS_MENU_QUEUE test
 crates/frust-shell-ios/src/app/executor.rs BUF apple
 crates/frust-shell-ios/src/app/executor.rs PREV apple
 crates/frust-shell-ios/src/app/executor.rs SEQ apple

@@ -360,6 +360,12 @@ pub(crate) struct InstalledMenu {
     accelerators: AcceleratorTable,
     /// Every chord attached to an item as a native accelerator.
     chords: Vec<Chord>,
+    /// The native item behind each frust-owned item id (app items and the reserved edit ids),
+    /// so a runtime change can reach it (see [`apply_native_item_updates`]). muda's `MenuItem`
+    /// is a clonable handle onto the live item but not `Send`: it lives on the UI thread, where
+    /// the menu is built and where [`apply_native_item_updates`] runs. Predefined role items and
+    /// the Quit item are not here.
+    items: std::collections::HashMap<String, muda::MenuItem>,
 }
 
 #[cfg(target_os = "windows")]
@@ -381,7 +387,6 @@ impl Drop for InstalledMenu {
         // The `HACCEL` dies with `self.menu`; the message hook outlives both.
         // The quit target dies with the menued window's menu the same way.
         self.accelerators.clear();
-        ITEM_HANDLES.with_borrow_mut(|handles| handles.clear());
         QUIT_TARGET.store(0, std::sync::atomic::Ordering::Release);
     }
 }
@@ -416,7 +421,7 @@ pub(crate) fn install(
         return None;
     }
     let hwnd = crate::win32_glue::window_hwnd(window)?;
-    let (menu, chords) = match build_menu(plan) {
+    let (menu, chords, items) = match build_menu(plan) {
         Ok(built) => built,
         Err(err) => {
             log::warn!("frust-shell-windows: could not build the native menu bar: {err}");
@@ -430,6 +435,7 @@ pub(crate) fn install(
         menu,
         accelerators: accelerators.clone(),
         chords,
+        items,
     };
     // Only now, with the menu attached and retained, does the hook get a table
     // to translate against — and the quit intercept a window to close.
@@ -465,55 +471,50 @@ const QUIT_ID: &str = "frust-shell-windows::quit";
 #[cfg(target_os = "windows")]
 static QUIT_TARGET: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
+/// Apply the runtime changes the core forwarded to the native items of `installed`, in order.
+/// Called once per frame on the UI thread, which is where the native items may be touched. An id
+/// with no retained item (a role item, an unknown id, or no menu installed) is ignored with one
+/// debug line.
 #[cfg(target_os = "windows")]
-thread_local! {
-    /// The native item behind each frust-owned item id (app items and the reserved edit ids),
-    /// so a runtime change can reach it. muda's `MenuItem` is a clonable handle onto the live
-    /// item but not `Send`: it lives on the UI thread, where the menu is built and where
-    /// [`apply_native_item_updates`] runs. Predefined role items and the Quit item are not here.
-    static ITEM_HANDLES: std::cell::RefCell<std::collections::HashMap<String, muda::MenuItem>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
-}
-
-/// Apply the runtime changes the core forwarded to the native items, in order. An id with no
-/// retained item (a role item, an unknown id) is ignored with one debug line.
-#[cfg(target_os = "windows")]
-fn apply_native_item_updates() {
+pub(crate) fn apply_native_item_updates(installed: Option<&InstalledMenu>) {
     let updates: Vec<MenuItemUpdate> =
         frust_shell_desktop::extensions::take_native_menu_item_updates();
-    if updates.is_empty() {
-        return;
-    }
-    ITEM_HANDLES.with_borrow(|handles| {
-        for update in updates {
-            let Some(item) = handles.get(&update.id) else {
-                log::debug!(
-                    "frust-shell-windows: menu item {:?} has no native item to update; ignored",
-                    update.id
-                );
-                continue;
-            };
-            match update.change {
-                MenuItemChange::Enabled(enabled) => item.set_enabled(enabled),
-                MenuItemChange::Label(label) => item.set_text(label),
-            }
+    for update in updates {
+        let Some(item) = installed.and_then(|menu| menu.items.get(&update.id)) else {
+            log::debug!(
+                "frust-shell-windows: menu item {:?} has no native item to update; ignored",
+                update.id
+            );
+            continue;
+        };
+        match update.change {
+            MenuItemChange::Enabled(enabled) => item.set_enabled(enabled),
+            MenuItemChange::Label(label) => item.set_text(label),
         }
-    });
+    }
 }
 
 // Inert off Windows: there are no native items to update.
 #[cfg(not(target_os = "windows"))]
-fn apply_native_item_updates() {}
+pub(crate) fn apply_native_item_updates(installed: Option<&InstalledMenu>) {
+    let _ = installed;
+}
 
 /// Turn the plan into a real muda menu tree, with the chords it attached as
-/// native accelerators.
+/// native accelerators and the native items behind its frust-owned ids.
 #[cfg(target_os = "windows")]
-fn build_menu(plan: &MenuPlan) -> muda::Result<(muda::Menu, Vec<Chord>)> {
+fn build_menu(
+    plan: &MenuPlan,
+) -> muda::Result<(
+    muda::Menu,
+    Vec<Chord>,
+    std::collections::HashMap<String, muda::MenuItem>,
+)> {
     let menu = muda::Menu::new();
-    ITEM_HANDLES.with_borrow_mut(|handles| handles.clear());
     let mut chords = Vec::new();
-    append_items(&menu, plan.items(), &mut chords)?;
-    Ok((menu, chords))
+    let mut items = std::collections::HashMap::new();
+    append_items(&menu, plan.items(), &mut chords, &mut items)?;
+    Ok((menu, chords, items))
 }
 
 /// The two things a planned item can be appended to. muda gives `Menu` and
@@ -538,12 +539,13 @@ impl MenuContainer for muda::Submenu {
 }
 
 /// Append `items` to `target`, recording in `chords` each chord attached as a
-/// native accelerator.
+/// native accelerator and in `handles` each frust-owned native item.
 #[cfg(target_os = "windows")]
 fn append_items(
     target: &dyn MenuContainer,
     items: &[PlannedItem],
     chords: &mut Vec<Chord>,
+    handles: &mut std::collections::HashMap<String, muda::MenuItem>,
 ) -> muda::Result<()> {
     for item in items {
         match item {
@@ -552,7 +554,15 @@ fn append_items(
                 label,
                 shortcut,
                 enabled,
-            } => append_owned_item(target, id, label, *enabled, shortcut.as_ref(), chords)?,
+            } => append_owned_item(
+                target,
+                id,
+                label,
+                *enabled,
+                shortcut.as_ref(),
+                chords,
+                handles,
+            )?,
             PlannedItem::Edit { command, label } => append_owned_item(
                 target,
                 command.id(),
@@ -560,6 +570,7 @@ fn append_items(
                 true,
                 Some(&command.chord()),
                 chords,
+                handles,
             )?,
             PlannedItem::Role { role, label } => {
                 target.append_item(&predefined(*role, label.as_deref()))?;
@@ -589,7 +600,7 @@ fn append_items(
                 // silently dead (found live in the Windows runtime gate).
                 let submenu = muda::Submenu::new(label, true);
                 target.append_item(&submenu)?;
-                append_items(&submenu, items, chords)?;
+                append_items(&submenu, items, chords, handles)?;
             }
         }
     }
@@ -598,7 +609,7 @@ fn append_items(
 
 /// Append an item reported through the bridge under `id`, its `shortcut`
 /// attached as a native accelerator when [`native_chord`] accepts it (and
-/// recorded in `chords`).
+/// recorded in `chords`), and its native handle kept in `handles`.
 #[cfg(target_os = "windows")]
 fn append_owned_item(
     target: &dyn MenuContainer,
@@ -607,6 +618,7 @@ fn append_owned_item(
     enabled: bool,
     shortcut: Option<&Chord>,
     chords: &mut Vec<Chord>,
+    handles: &mut std::collections::HashMap<String, muda::MenuItem>,
 ) -> muda::Result<()> {
     let menu_item = muda::MenuItem::with_id(id, label, enabled, None);
     let native = shortcut
@@ -618,9 +630,7 @@ fn append_owned_item(
         menu_item.set_key_accelerator(Some(accelerator))?;
         chords.push(chord.clone());
     }
-    ITEM_HANDLES.with_borrow_mut(|handles| {
-        handles.insert(id.to_string(), menu_item.clone());
-    });
+    handles.insert(id.to_string(), menu_item.clone());
     target.append_item(&menu_item)
 }
 
@@ -756,11 +766,6 @@ impl MenuBridge {
     /// Take the oldest queued activation, if any, asking for another frame when
     /// the queue is not empty afterwards.
     ///
-    /// Side effect: every call first applies the runtime enabled/label changes the core
-    /// forwarded to the native items (`apply_native_item_updates`), whether or not an activation
-    /// is queued. The core calls this once per frame on the UI thread, which is where the native
-    /// items may be touched.
-    ///
     /// One per call on purpose — see the module docs' single-slot rationale.
     /// The rewake is what keeps the remaining activations moving: the core
     /// takes only from a redraw, so a queue left non-empty without one would
@@ -769,9 +774,6 @@ impl MenuBridge {
     /// Like [`submit`](Self::submit), the wake happens after the lock is
     /// released.
     pub(crate) fn take_next(&self) -> Option<MenuActivation> {
-        // The core calls this once per frame on the UI thread, which is also where the native
-        // items may be touched: apply the runtime enabled/label changes the core forwarded.
-        apply_native_item_updates();
         let (activation, waker) = {
             let mut inner = self.lock();
             let activation = inner.pending.pop_front()?;
