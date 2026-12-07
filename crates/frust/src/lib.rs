@@ -1594,6 +1594,13 @@ pub use peniko;
 #[cfg(feature = "test-support")]
 pub mod testing;
 
+/// Push a menu activation into the [`menu_events()`] source, **for tests only**: an app's own
+/// test drives its `menu_events()` listener headlessly with it, standing in for the desktop
+/// shell, which is the only production caller. Behind the opt-in `test-support` feature; call it
+/// on the thread that built the [`testing::Tester`] (the reactive runtime's UI thread).
+#[cfg(feature = "test-support")]
+pub use frust_reactive::push_menu_event;
+
 mod back_glue;
 mod effect_glue;
 mod repaint_glue;
@@ -2403,9 +2410,10 @@ pub use frust_reactive::{
 /// needs no `cfg` of its own.
 ///
 /// Unlike [`push_deep_link`], the *push* side is deliberately **not**
-/// re-exported: a menu activation has exactly one producer — the per-OS shell
-/// that owns the platform menu — and nothing in an app simulates one the way
-/// `examples/navdemo` simulates a warm deep link.
+/// re-exported for production: a menu activation has exactly one producer — the
+/// per-OS shell that owns the platform menu — and nothing in an app simulates one
+/// the way `examples/navdemo` simulates a warm deep link. A test may push one
+/// through `push_menu_event`, re-exported under the `test-support` feature only.
 pub use frust_reactive::{MenuEvent, MenuEvents, menu_events};
 pub use reactive_graph::computed::Memo;
 pub use reactive_graph::signal::{ReadSignal, WriteSignal, signal};
@@ -2742,6 +2750,12 @@ macro_rules! web_app {
 pub use frust_shell_desktop::{
     DEFAULT_APP_NAME, DesktopConfig, IconData as DesktopIconData, MenuItemSpec, MenuRole, MenuSpec,
 };
+
+/// The frust-owned Edit menu items' command ([`MenuItemSpec::edit`]): Cut, Copy,
+/// Paste and Select All, acting on the focused text field, at their `Mod` chords.
+/// Desktop-only, under the same cfg gate as the menu vocabulary above.
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+pub use frust_shell_desktop::config::MenuEditCommand;
 
 /// The window-frame vocabulary a [`DesktopConfig`] carries: [`Decorations`]
 /// (how much OS frame the window draws) and [`TitleButtons`] (macOS button
