@@ -422,3 +422,22 @@ fn a_down_not_handled_clears_its_consumed_marker() {
         "onKeyDown: a down not handled drops a stale marker before any fallback"
     );
 }
+
+#[test]
+fn soft_backspace_export_is_hand_written_and_routes_to_the_handle() {
+    let glue = code(GLUE);
+    assert_has(
+        &squash(&glue),
+        "pub extern \"system\" fn Java_dev_frust_FrustSurfaceView_nativeOnSoftBackspace<'local>( \
+         _env: EnvUnowned<'local>, _class: JClass<'local>, handle: jlong, ) -> jboolean",
+        "the export takes only the handle and answers a jboolean",
+    );
+    assert!(
+        !code(LIB).contains("nativeOnSoftBackspace"),
+        "lib.rs must not declare nativeOnSoftBackspace: it is hand-written in the glue"
+    );
+    let body = block(&glue, "fn native_on_soft_backspace(");
+    assert_has(body, "guard(\"nativeOnSoftBackspace\"", "panic guard");
+    assert_has(body, "frame_sync_latch().mark_ime_dirty()", "ime poll due");
+    assert_has(body, "app.soft_backspace()", "routes to the handle");
+}

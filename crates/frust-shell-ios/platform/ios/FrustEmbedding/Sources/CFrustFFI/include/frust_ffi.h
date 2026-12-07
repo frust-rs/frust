@@ -63,6 +63,10 @@ void  frust_dispatch_touch(void *handle, uint32_t phase, uint32_t pointer_id, fl
 // super). Typing, Backspace, Return, Cmd+C/X/V/A and the caret keys are never
 // delivered while a field is focused: they stay on the UIKit text routes.
 uint8_t frust_key(void *handle, uint8_t phase, uint32_t usage, uint32_t modifier_flags, const char *characters, const char *characters_ignoring_modifiers);
+// A soft-keyboard Backspace (deleteBackward) that had nothing to delete: delivers
+// a Backspace press and release to the focused widget. Returns the same verdict
+// codes as frust_key (0 = not delivered, 1 = delivered, 2 = handled).
+uint8_t frust_soft_backspace(void *handle);
 void  frust_pause(void *handle);
 void  frust_resume(void *handle);
 // App lifecycle pushes (Flutter iOS mapping): didEnterBackground -> Paused,
