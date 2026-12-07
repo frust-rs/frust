@@ -302,6 +302,19 @@ impl AndroidAppHandle {
         })
     }
 
+    /// Deliver a soft-keyboard Backspace that had nothing to delete
+    /// (`nativeOnSoftBackspace`) to the focused widget as a Backspace press and
+    /// release through [`HardwareKeys::soft_backspace`], which skips only the
+    /// platform-owned route a hardware Backspace takes. Runs under
+    /// [`under_root_owner`] and latches the frame gate like the other input entry
+    /// points. The verdict is [`KeyVerdict::NotDelivered`] with nothing focused.
+    pub(crate) fn soft_backspace(&mut self) -> KeyVerdict {
+        self.events_since_last_frame = true;
+        let keys = &mut self.hardware_keys;
+        let app = &mut self.app;
+        under_root_owner(|| keys.soft_backspace(&mut **app))
+    }
+
     /// Release every held hardware key and reset the modifiers to none: a
     /// [`KeyAction::Cancel`] through the same router and owner wrap as
     /// [`Self::hardware_key`]. The lifecycle edges call it (`onPause`,

@@ -183,6 +183,20 @@ impl IosAppHandle {
         })
     }
 
+    /// Deliver a soft-keyboard Backspace that had nothing to delete
+    /// (`frust_soft_backspace`) to the focused widget as a Backspace press and
+    /// release through
+    /// [`HardwareKeys::soft_backspace`](frust_shell_common::hardware_key::HardwareKeys::soft_backspace),
+    /// which skips only the platform-owned route a hardware Backspace takes.
+    /// Runs under [`under_root_owner`] and latches the frame gate like the other
+    /// input entry points.
+    pub(crate) fn soft_backspace(&mut self) -> KeyVerdict {
+        self.events_since_last_frame = true;
+        let keys = &mut self.hardware_keys;
+        let app = self.app.as_mut();
+        under_root_owner(|| keys.soft_backspace(app))
+    }
+
     /// Release every held hardware key and reset the modifiers to none: a
     /// [`KeyAction::Cancel`] through the same router and owner wrap as
     /// [`Self::hardware_key`]. The lifecycle edges call it (`willResignActive`,
