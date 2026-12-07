@@ -386,6 +386,13 @@ open class FrustViewController: UIViewController {
             }
         }
 
+        // Bridge a soft-keyboard backspace that had nothing to delete into
+        // `frust_soft_backspace`, which delivers Backspace to the focused widget.
+        forgeView.onSoftBackspace = { [weak self] in
+            guard let self, let handle = self.handle else { return }
+            _ = frust_soft_backspace(handle)
+        }
+
         // Bridge the modifiers held at a touch-down (a Shift- or Command-click
         // with a hardware keyboard attached) as a modifiers-only `frust_key`,
         // sent only when the chord differs from the last one sent.
@@ -1187,6 +1194,7 @@ open class FrustViewController: UIViewController {
             // nothing to retry meanwhile.
             imeFocusSatisfied = false
             imeFocusRetryCount = 0
+            forgeView.isTerminalInput = false
             if forgeView.isFirstResponder {
                 forgeView.resignFirstResponder()
                 lastAppliedContentType = nil
@@ -1404,6 +1412,7 @@ open class FrustViewController: UIViewController {
     /// leaking a secret field's keystrokes into QuickType and keyboard
     /// learning is a worse failure mode than a visible keyboard blink.
     private func applyImeContentType(_ wire: String?) {
+        forgeView.isTerminalInput = (wire == "terminal")
         switch wire {
         case "normal":
             forgeView.isSecureTextEntry = false

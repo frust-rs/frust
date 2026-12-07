@@ -196,7 +196,9 @@ extension FrustView {
 // MARK: - UIKeyInput
 
 extension FrustView {
-    var hasText: Bool { mirror.length > 0 }
+    // UIKit may skip `deleteBackward` while `hasText` is false, and a
+    // terminal's content is not the platform buffer, so it always has text.
+    var hasText: Bool { isTerminalInput || mirror.length > 0 }
 
     /// Send the Return key to Rust and reconcile the mirror with what it
     /// publishes. Shared by a lone Return from the keyboard and the Done bar
@@ -236,7 +238,12 @@ extension FrustView {
     }
 
     func deleteBackward() {
-        if selectedRange.length > 0 {
+        if selectedRange.length == 0, selectedRange.location == 0,
+            markedRange.location == NSNotFound
+        {
+            // Nothing to delete: report the backspace to Rust, once.
+            onSoftBackspace?()
+        } else if selectedRange.length > 0 {
             mirror.replaceCharacters(in: selectedRange, with: "")
             selectedRange = NSRange(location: selectedRange.location, length: 0)
         } else if selectedRange.location > 0 {

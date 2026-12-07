@@ -470,3 +470,67 @@ fn trait_change_pushes_the_bar_edge_only_with_a_loaded_view() {
         "{b}"
     );
 }
+
+#[test]
+fn view_declares_the_soft_backspace_closure_and_terminal_flag() {
+    let view = code(&read(VIEW));
+    assert!(
+        view.contains("var onSoftBackspace: (() -> Void)?"),
+        "closure property"
+    );
+    assert!(
+        view.contains("var isTerminalInput: Bool = false"),
+        "stored flag defaults to false"
+    );
+}
+
+#[test]
+fn controller_wires_soft_backspace_and_flags_only_terminal() {
+    let controller = code(&read(CONTROLLER));
+    let wire = body(&controller, "forgeView.onSoftBackspace =");
+    assert!(wire.contains("frust_soft_backspace(handle)"), "{wire}");
+    let apply = body(&controller, "func applyImeContentType(");
+    assert!(
+        apply.contains("forgeView.isTerminalInput = (wire == \"terminal\")"),
+        "{apply}"
+    );
+    assert_eq!(controller.matches("isTerminalInput = ").count(), 2);
+    assert!(
+        controller.contains("forgeView.isTerminalInput = false"),
+        "the flag clears when the IME goes inactive"
+    );
+}
+
+#[test]
+fn delete_backward_reports_only_when_nothing_is_deleted() {
+    let input = code(&read(INPUT));
+    let b = body(&input, "func deleteBackward()");
+    assert_eq!(b.matches("onSoftBackspace?()").count(), 1, "{b}");
+    let guard_at = b
+        .find("selectedRange.location == 0")
+        .expect("caret-0 guard");
+    let call_at = b.find("onSoftBackspace?()").unwrap();
+    let delete_at = b.find("mirror.replaceCharacters").unwrap();
+    assert!(guard_at < call_at && call_at < delete_at, "{b}");
+    assert!(b.contains("markedRange.location == NSNotFound"), "{b}");
+    assert!(b.contains("syncToRust()"), "the existing sync stays");
+}
+
+#[test]
+fn has_text_consults_the_terminal_flag() {
+    let input = code(&read(INPUT));
+    assert!(
+        input.contains("var hasText: Bool { isTerminalInput || mirror.length > 0 }"),
+        "hasText"
+    );
+}
+
+#[test]
+fn presses_began_makes_no_soft_backspace_call() {
+    let controller = code(&read(CONTROLLER));
+    let b = body(&controller, "func pressesBegan(");
+    assert!(
+        !b.contains("soft_backspace") && !b.contains("onSoftBackspace"),
+        "{b}"
+    );
+}
