@@ -9,10 +9,9 @@ use std::time::Duration;
 
 use frust::testing::{Tester, find};
 use frust::{
-    AnyView, BackPolicy, NavigatorController, PushOptions, View, any, button, column, handles_back,
-    navigator, push_back_press, text,
+    AnyView, BackPolicy, Color, NavigatorController, PushOptions, ReplaceOptions, View, any,
+    button, column, handles_back, navigator, push_back_press, text,
 };
-use frust_widgets::ReplaceOptions;
 use kurbo::Size;
 
 const FRAME: Duration = Duration::from_millis(16);
@@ -260,4 +259,39 @@ fn a_swipe_armed_at_down_is_refused_at_the_steal_after_a_flip() {
     tester.pump_and_settle();
     assert_eq!(tester.state().nav.depth(), 2, "the editor stays");
     assert_eq!(tester.state().back.get(), 0);
+}
+
+#[test]
+fn a_barrier_tap_follows_the_cell_like_a_back_press() {
+    let state = Editor::new(false);
+    let options = PushOptions::transparent()
+        .barrier(Color::new([0.0, 0.0, 1.0, 0.5]))
+        .barrier_dismissible(true)
+        .can_pop(Rc::clone(&state.can_pop))
+        .dismiss_signal(Rc::clone(&state.back));
+    state.nav.push_with_options(editor_page, options);
+    let mut tester = tester(state);
+    tester.pump(FRAME);
+    assert_eq!(tester.state().nav.depth(), 2, "the editor is pushed");
+
+    // Below the page's buttons: the page ignores the press, so it lands on the barrier.
+    let barrier = (150.0, SWIPE_Y);
+    tester.tap(barrier);
+    tester.pump_and_settle();
+    assert_eq!(
+        tester.state().nav.depth(),
+        2,
+        "a closed gate keeps the page"
+    );
+    assert_eq!(
+        tester.state().back.get(),
+        1,
+        "the tap bumped the signal once"
+    );
+
+    tester.state().can_pop.set(true);
+    tester.tap(barrier);
+    tester.pump_and_settle();
+    assert_eq!(tester.state().nav.depth(), 1, "an open gate pops");
+    assert_eq!(tester.state().back.get(), 1, "a pop bumps no signal");
 }

@@ -325,6 +325,10 @@ impl<State: 'static> PushOptions<State> {
     /// [`DismissAnimated`](BackPolicy::DismissAnimated) and
     /// [`Veto`](BackPolicy::Veto), which never pop on back anyway.
     ///
+    /// The gate covers Back and this navigator's own edge swipe. An enclosing
+    /// navigator's edge swipe can still pop the page that hosts this
+    /// navigator, as it can for an inner `Veto` or `DismissAnimated` page.
+    ///
     /// An editor page that closes its open tool on Back, and pops (and can be
     /// swiped away) when no tool is open:
     ///
@@ -500,7 +504,10 @@ impl ReplaceOptions {
     /// [`PushOptions::can_pop`] does for a pushed page. A replaced page always
     /// has the [`Pop`](BackPolicy::Pop) policy, so the gate always applies;
     /// at the root, a `false` cell makes the navigator claim Back instead of
-    /// letting it leave the app.
+    /// letting it leave the app. The gate covers Back and this navigator's own
+    /// edge swipe; an enclosing navigator's edge swipe can still pop the page
+    /// that hosts this navigator, as it can for an inner `Veto` or
+    /// `DismissAnimated` page.
     pub fn can_pop(mut self, cell: Rc<Cell<bool>>) -> Self {
         self.can_pop = Some(cell);
         self
