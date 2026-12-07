@@ -983,6 +983,10 @@ pub(crate) trait ScrollSurface {
         }
         if self.core().is_moving() {
             ctx.request_frame();
+        } else if dt > 0.0 {
+            // The frame the motion came to rest on: the published tree still holds the
+            // positions of the last frame it was pushed on.
+            frust_core::request_semantics_refresh();
         }
     }
 
@@ -1458,6 +1462,11 @@ pub(crate) trait ScrollSurface {
                     // Offset moves opposite the finger.
                     core.fling = Some(core.fling_start_velocity(-finger_v));
                 }
+            }
+            // A release that starts no motion is itself the rest edge; one that does is
+            // ended by the pump.
+            if !self.core().is_moving() {
+                frust_core::request_semantics_refresh();
             }
             self.notify_scroll(ctx);
         } else {
