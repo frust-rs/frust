@@ -4,7 +4,7 @@
 //!
 //! * [`anim`] — the frame clock and its time scale, curves, tweens, springs and controllers.
 //! * [`app`] — the [`RenderRoot`] a shell drives; [`repaint`] — any thread's repaint request.
-//! * [`mod@component`] — [`Component`], a subtree with retained local state and its own `Owner`.
+//! * [`mod@component`] — [`Component`]: retained local state, its own `Owner`, [`effects`].
 //! * [`event`] — input events and the [`EventCtx`] handlers mutate state through.
 //! * `hotpatch` (feature `hotpatch`) — the hot-patch seam every `Component::build` runs through.
 //! * [`feedback`] — the haptic-feedback vocabulary and its process-wide sink.
@@ -26,6 +26,7 @@
 pub mod anim;
 pub mod app;
 pub mod component;
+pub mod effects;
 pub mod event;
 pub mod feedback;
 pub mod finals;
