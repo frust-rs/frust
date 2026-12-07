@@ -8,8 +8,14 @@
 #
 # A change that touches only Markdown files or docs/ does not run this workflow:
 # docs.yml runs the commit-hygiene guard for it and reports the same `ci-ok`
-# check, so a documentation pull request merges without a build. The two path
-# lists must stay identical.
+# check, so a documentation pull request merges without a build. The two
+# `pull_request` path lists must stay identical.
+#
+# A merge to main does not run the suite again: the pull request already ran it
+# on the merged tree. main runs only when a lockfile, the toolchain pin or this
+# file changes, which is what refreshes the dependency caches every pull request
+# restores from. A pull request merged while behind main is therefore not
+# re-tested after the merge; bring it up to date first.
 
 name: CI
 
@@ -20,9 +26,10 @@ on:
       - 'docs/**'
   push:
     branches: [main]
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
+    paths:
+      - '**/Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/ci.yml'
   # Weekly run for the advisories job only: every other job is skipped on this
   # event (`if: github.event_name != 'schedule'`).
   schedule:
@@ -50,20 +57,20 @@ env:
 jobs:
   fmt:
     if: github.event_name != 'schedule'
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      - uses: actions/checkout@v4
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - run: cargo fmt --check
 
   clippy:
     if: github.event_name != 'schedule'
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      - uses: actions/checkout@v4
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - name: Install Linux build packages
@@ -98,12 +105,12 @@ jobs:
 
   test:
     if: github.event_name != 'schedule'
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     # A runner that runs out of disk stops responding instead of failing; the
     # default limit is six hours.
     timeout-minutes: 120
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      - uses: actions/checkout@v4
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - name: Install Linux build packages
@@ -151,7 +158,7 @@ jobs:
   standalone:
     if: github.event_name != 'schedule'
     name: standalone (${{ matrix.dir }})
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -195,7 +202,7 @@ jobs:
             # The hot-patch canary's fixture; the canary itself runs in its own job.
             gate: cargo test --locked && cargo clippy --all-targets --locked -- -D warnings && cargo fmt --check
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      - uses: actions/checkout@v4
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - name: Add the wasm32 target
@@ -226,10 +233,10 @@ jobs:
     # The browser tier (frust-rs/frust#127): the wasm32 clock tripwire, then a
     # headless-Chrome boot of the web gallery in strict mode (the render surface
     # must come online). No system packages: the wasm32 graph links nothing native.
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      - uses: actions/checkout@v4
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - name: Add the wasm32 target
@@ -281,10 +288,10 @@ jobs:
 
   hotpatch-feature-gate:
     if: github.event_name != 'schedule'
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      - uses: actions/checkout@v4
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - name: Install Linux build packages
@@ -315,7 +322,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [blacksmith-4vcpu-ubuntu-2604, blacksmith-6vcpu-macos-26]
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - name: Install the pinned toolchain
@@ -343,7 +350,7 @@ jobs:
     # no test or the devtools crate ran none. The runner's minutes are the owner's
     # call: drop this job from `ci-ok`'s needs, or give it a path filter, to stop
     # it gating every pull request.
-    runs-on: blacksmith-4vcpu-windows-2025
+    runs-on: windows-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -385,7 +392,7 @@ jobs:
     # tests, which no other job runs. GPU-dependent tests are #[ignore] and stay
     # ignored. Outside `ci-ok`'s needs: it is advisory, and it only builds when the
     # change touches the paths it covers (the scope step below).
-    runs-on: blacksmith-6vcpu-macos-26
+    runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -432,7 +439,7 @@ jobs:
     # builds: the clippy job lints the host target only. Outside `ci-ok`'s needs:
     # it is advisory, and it only runs when the change touches the paths it covers
     # (the scope step below).
-    runs-on: blacksmith-6vcpu-macos-26
+    runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -481,7 +488,7 @@ jobs:
     if: github.event_name != 'schedule'
     # The DirectWrite text-oracle backend (`oracle/dwrite.rs`), which no other job
     # runs. Outside `ci-ok`'s needs, and path-scoped like the macOS leg.
-    runs-on: blacksmith-4vcpu-windows-2025
+    runs-on: windows-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -529,10 +536,10 @@ jobs:
     # use the Android-private tags (DT_ANDROID_RELR, API 28+) and never the
     # standard DT_RELR/DT_RELRSZ/DT_RELRENT tags, which need API 30 (the app's
     # floor is 29). Outside `ci-ok`'s needs.
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      - uses: actions/checkout@v4
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - name: Add the Android target
@@ -582,10 +589,10 @@ jobs:
     # embedding (scripts/ci/kotlin-compile.sh): no other job runs a Kotlin compiler.
     # Outside `ci-ok`'s needs: it is advisory, and it only builds when the change
     # touches the paths it covers (the scope step below).
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - name: Does this change touch the Kotlin paths
@@ -637,10 +644,10 @@ jobs:
 
   hygiene:
     if: github.event_name != 'schedule'
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - name: Commit-hygiene guard self-test
@@ -671,10 +678,10 @@ jobs:
     # advisory legs above: a new upstream advisory must not block an unrelated
     # merge. Each accepted advisory is recorded with its reason in deny.toml.
     if: github.event_name == 'pull_request' || github.event_name == 'schedule'
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      - uses: actions/checkout@v4
       - name: Install the pinned toolchain
         # cargo-deny reads the workspace through cargo, which rustup resolves to
         # the pinned toolchain in rust-toolchain.toml.
@@ -706,7 +713,7 @@ jobs:
     # The one required status check (.github/rulesets/main.json).
     if: always() && github.event_name != 'schedule'
     needs: [fmt, clippy, test, standalone, web-smoke, hotpatch-feature-gate, hotpatch-canary, hotpatch-windows, hygiene]
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Require every needed job to have succeeded
