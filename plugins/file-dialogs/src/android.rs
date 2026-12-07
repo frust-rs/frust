@@ -20,6 +20,7 @@
 //! | `pickTree` | `(long requestId) -> int` | as above; answered through `nativeOnTree` or `nativeOnCode` |
 //! | `listTree` | `(long requestId, String uri, boolean recursive, int maxDepth, int maxEntries, String[] extensions, boolean includeHidden) -> int` | [`PENDING`] or [`NOT_INITIALIZED`]; answered through `nativeOnListing` or `nativeOnCode` |
 //! | `resolveEntry` | `(long requestId, String treeUri, String[] segments) -> int` | [`PENDING`] or [`NOT_INITIALIZED`]; answered through `nativeOnListing` with zero entries (not found) or one, or `nativeOnCode` |
+//! | `treeDisplayName` | `(long requestId, String treeUri) -> int` | [`PENDING`] or [`NOT_INITIALIZED`]; answered through `nativeOnTree` carrying the root's display name (null for none), or `nativeOnCode` |
 //! | `copyDocument` | `(long requestId, String uri, String destPath, long maxBytes) -> int` | [`PENDING`] or [`NOT_INITIALIZED`]; answered through `nativeOnCode`; a negative `maxBytes` means no limit |
 //! | `cancel` | `(long requestId) -> void` | nothing; an unknown or already-answered id is ignored |
 //! | `isTreeGranted` | `(String uri) -> boolean` | whether a persisted read grant covers `uri` |
@@ -405,6 +406,31 @@ pub(crate) fn resolve_entry(
             log::warn!("frust-file-dialogs: the host answered a lookup with another entry");
             Err(FileDialogError::Platform)
         }
+    }
+}
+
+/// The display name of the grant's tree root document, as its provider reports it.
+///
+/// The host answers through `nativeOnTree`, reused as a string answer: the name, or null when
+/// the provider has no row or a null name. A blank name is also `Ok(None)`. A revoked grant is
+/// the host's `ACCESS_LOST`, the same error [`list_folder`] gives.
+pub(crate) fn folder_display_name(grant: &FolderGrant) -> Result<Option<String>, FileDialogError> {
+    refuse_ui_thread()?;
+    let answer = run_request(None, None, |env, class, id| {
+        run_jni(env, "FrustFileDialogsHost.treeDisplayName", |env| {
+            let uri = env.new_string(&grant.token)?;
+            env.call_static_method(
+                class,
+                jni_str!("treeDisplayName"),
+                jni_sig!("(JLjava/lang/String;)I"),
+                &[JValue::Long(id), JValue::Object(&uri)],
+            )?
+            .i()
+        })
+    })?;
+    match answer {
+        Answer::Tree(name) => Ok(name.filter(|name| !name.trim().is_empty())),
+        other => Err(failure(other)),
     }
 }
 
