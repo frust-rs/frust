@@ -238,6 +238,9 @@ impl DesktopExtensions for WindowsExtensions {
     /// event. The queue's remainder rides further frames the bridge requests
     /// for itself (see the `menu` module).
     fn take_menu_activation(&mut self) -> Option<MenuActivation> {
+        // The core calls this once per frame on the UI thread, which is where the native items
+        // may be touched: apply the runtime enabled/label changes the core forwarded first.
+        menu::apply_native_item_updates(self.menu.as_ref());
         menu::bridge().take_next()
     }
 

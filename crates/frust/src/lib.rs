@@ -1594,6 +1594,13 @@ pub use peniko;
 #[cfg(feature = "test-support")]
 pub mod testing;
 
+/// Push a menu activation into the [`menu_events()`] source, **for tests only**: an app's own
+/// test drives its `menu_events()` listener headlessly with it, standing in for the desktop
+/// shell, which is the only production caller. Behind the opt-in `test-support` feature; call it
+/// on the thread that built the [`testing::Tester`] (the reactive runtime's UI thread).
+#[cfg(feature = "test-support")]
+pub use frust_reactive::push_menu_event;
+
 mod back_glue;
 mod effect_glue;
 mod repaint_glue;
@@ -2403,10 +2410,84 @@ pub use frust_reactive::{
 /// needs no `cfg` of its own.
 ///
 /// Unlike [`push_deep_link`], the *push* side is deliberately **not**
-/// re-exported: a menu activation has exactly one producer — the per-OS shell
-/// that owns the platform menu — and nothing in an app simulates one the way
-/// `examples/navdemo` simulates a warm deep link.
+/// re-exported for production: a menu activation has exactly one producer — the
+/// per-OS shell that owns the platform menu — and nothing in an app simulates one
+/// the way `examples/navdemo` simulates a warm deep link. A test may push one
+/// through `push_menu_event`, re-exported under the `test-support` feature only.
 pub use frust_reactive::{MenuEvent, MenuEvents, menu_events};
+
+/// Disable or enable a native menu item at runtime, by the `id` the app gave it in its
+/// [`MenuSpec`] (or a reserved edit item's `MenuEditCommand::id`). Queues the change and
+/// returns at once; the desktop shell applies it to the native item and to the table that gates
+/// activations and feeds [`shortcut_hints`]. Call it from an event handler or an effect on the UI
+/// thread.
+///
+/// Timing: a change queued before an input event is dispatched is in force when that event reads
+/// the table, so a chord sent right after an effect disabled its item does not fire it. A change
+/// queued while a frame rebuilds, which is when effects and `menu_events()` listeners run, is
+/// applied straight after that rebuild, before the frame paints its shortcut hints, and the shell
+/// asks for one more frame so the native item catches up. A change queued from a timer or task is
+/// applied at the top of the next frame.
+///
+/// A disabled item does not fire from a click, from its native accelerator, or from its chord:
+/// the key then falls through as if the item did not exist, exactly as for an item the spec
+/// declared with `MenuItemSpec::disabled`. It also leaves the shortcut hints. The state stays
+/// until changed again. A later call for the same id replaces an earlier one still queued.
+///
+/// An unknown id, or a role item such as Quit (not addressable by id), is ignored. Edit items
+/// are addressable: a disabled one no longer cuts, copies, pastes or selects all from a click or
+/// its key, while a focused field's own handling of that key is unaffected. With no native menu
+/// (Linux, mobile) only the table changes, or nothing at all off desktop. The desktop shell
+/// drives one window, so the state is the menu's, not a window's.
+///
+/// ```no_run
+/// use frust::{Component, View, button, column, set_menu_item_enabled, set_menu_item_label};
+///
+/// #[derive(Default)]
+/// struct Editor;
+///
+/// impl Component for Editor {
+///     type State = bool;
+///
+///     fn init(&self) -> Self::State {
+///         // No editor page is open yet, so "Copy edits" has nothing to act on.
+///         set_menu_item_enabled("edits.copy", false);
+///         false
+///     }
+///
+///     fn build(&self, open: &mut Self::State) -> impl View<Self::State> {
+///         let title = if *open { "Close editor" } else { "Open editor" };
+///         column().child(button(title, |open: &mut bool| {
+///             *open = !*open;
+///             set_menu_item_enabled("edits.copy", *open);
+///             set_menu_item_label(
+///                 "edits.copy",
+///                 if *open { "Copy edits" } else { "Copy edits (no editor)" },
+///             );
+///         }))
+///     }
+/// }
+///
+/// frust::app!(Editor);
+/// # fn main() {}
+/// ```
+pub fn set_menu_item_enabled(id: &str, enabled: bool) {
+    frust_core::push_menu_item_update(frust_core::MenuItemUpdate {
+        id: id.to_string(),
+        change: frust_core::MenuItemChange::Enabled(enabled),
+    });
+}
+
+/// Change a native menu item's label at runtime, by the `id` the app gave it (see
+/// [`set_menu_item_enabled`] for the id rules, which items answer and the timing, which is the
+/// same): a language change relabels the menu without rebuilding it. The new text also becomes the item's label in the
+/// shortcut hints. The label stays until changed again; role items keep their platform text.
+pub fn set_menu_item_label(id: &str, label: impl Into<String>) {
+    frust_core::push_menu_item_update(frust_core::MenuItemUpdate {
+        id: id.to_string(),
+        change: frust_core::MenuItemChange::Label(label.into()),
+    });
+}
 pub use reactive_graph::computed::Memo;
 pub use reactive_graph::signal::{ReadSignal, WriteSignal, signal};
 // The access traits the signal types' methods are defined through — without
@@ -2742,6 +2823,12 @@ macro_rules! web_app {
 pub use frust_shell_desktop::{
     DEFAULT_APP_NAME, DesktopConfig, IconData as DesktopIconData, MenuItemSpec, MenuRole, MenuSpec,
 };
+
+/// The frust-owned Edit menu items' command ([`MenuItemSpec::edit`]): Cut, Copy,
+/// Paste and Select All, acting on the focused text field, at their `Mod` chords.
+/// Desktop-only, under the same cfg gate as the menu vocabulary above.
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+pub use frust_shell_desktop::config::MenuEditCommand;
 
 /// The window-frame vocabulary a [`DesktopConfig`] carries: [`Decorations`]
 /// (how much OS frame the window draws) and [`TitleButtons`] (macOS button

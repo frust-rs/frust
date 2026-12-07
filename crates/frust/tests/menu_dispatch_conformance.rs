@@ -98,6 +98,36 @@ fn only_the_desktop_core_pushes_menu_events() {
 }
 
 #[test]
+fn the_facade_reexports_push_menu_event_only_for_tests() {
+    // A pure re-export (no call, so the producer scan above passes it), and only under the
+    // `test-support` feature: an app's tests drive their `menu_events()` listener with it.
+    let lib = workspace_root().join("crates/frust/src/lib.rs");
+    let contents = fs::read_to_string(&lib).expect("the facade's lib.rs");
+    let code = production_code(&contents);
+    let lines: Vec<&str> = code.lines().collect();
+    let mentions: Vec<usize> = (0..lines.len())
+        .filter(|&i| lines[i].contains("push_menu_event"))
+        .collect();
+    assert_eq!(
+        mentions.len(),
+        1,
+        "the facade names `push_menu_event` once, in its test-support re-export"
+    );
+    let at = mentions[0];
+    assert_eq!(lines[at].trim(), "pub use frust_reactive::push_menu_event;");
+    let gate = lines[..at]
+        .iter()
+        .rev()
+        .map(|line| line.trim())
+        .find(|line| !line.is_empty());
+    assert_eq!(
+        gate,
+        Some("#[cfg(feature = \"test-support\")]"),
+        "the re-export must sit directly under the test-support gate"
+    );
+}
+
+#[test]
 fn both_native_shells_hand_activations_to_the_core() {
     for shell in ["frust-shell-macos", "frust-shell-windows"] {
         let src = workspace_root().join("crates").join(shell).join("src");

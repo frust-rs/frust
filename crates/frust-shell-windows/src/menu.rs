@@ -13,6 +13,11 @@
 //! unit-testable on the Linux dev host, where the whole native half is
 //! compiled out.
 //!
+//! An edit item (`MenuItemSpec::Edit`) plans to [`PlannedItem::Edit`]: a
+//! frust-owned item under its reserved id with its `Ctrl` chord, not muda's
+//! predefined cut/copy/paste, so the focused frust widget gets the command. An
+//! app item whose id falls in the reserved space is dropped.
+//!
 //! # Which chords become native accelerators
 //!
 //! An item's shortcut stays the app's own [`Chord`] in the plan. At install
@@ -81,8 +86,13 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use frust_shell_desktop::config::{Chord, MenuItemSpec, MenuRole, MenuSpec, accelerator_shorthand};
+use frust_shell_desktop::config::{
+    Chord, MenuEditCommand, MenuItemSpec, MenuRole, MenuSpec, accelerator_shorthand,
+    is_reserved_menu_id, warn_reserved_menu_id,
+};
 use frust_shell_desktop::extensions::{MenuActivation, MenuTrigger};
+#[cfg(target_os = "windows")]
+use frust_shell_desktop::extensions::{MenuItemChange, MenuItemUpdate};
 use winit::window::Window;
 
 use crate::win32_glue::AcceleratorTable;
@@ -222,6 +232,16 @@ pub(crate) enum PlannedItem {
         /// An override for the platform's own label.
         label: Option<String>,
     },
+    /// A frust-owned edit item (`MenuItemSpec::Edit`), never muda's predefined
+    /// cut/copy/paste: realized as an ordinary item under the command's
+    /// reserved id with its `Ctrl` chord as a native accelerator, and reported
+    /// through [`MenuBridge`] like an app item. The core turns the activation
+    /// into the focused widget's edit command, never a menu event.
+    Edit {
+        command: MenuEditCommand,
+        /// The label shown: the override, else the command's default.
+        label: String,
+    },
     Separator,
     Submenu {
         label: String,
@@ -280,6 +300,10 @@ fn plan_items(items: &[MenuItemSpec]) -> Vec<PlannedItem> {
     items
         .iter()
         .filter_map(|item| match item {
+            MenuItemSpec::Item { id, .. } if is_reserved_menu_id(id) => {
+                warn_reserved_menu_id(id);
+                None
+            }
             MenuItemSpec::Item {
                 id,
                 label,
@@ -292,6 +316,12 @@ fn plan_items(items: &[MenuItemSpec]) -> Vec<PlannedItem> {
                 enabled: *enabled,
             }),
             MenuItemSpec::Role { role, label } => plan_role(*role, label.clone()),
+            MenuItemSpec::Edit { command, label } => Some(PlannedItem::Edit {
+                command: *command,
+                label: label
+                    .clone()
+                    .unwrap_or_else(|| command.default_label().to_string()),
+            }),
             MenuItemSpec::Separator => Some(PlannedItem::Separator),
             MenuItemSpec::Submenu { label, menu } => Some(PlannedItem::Submenu {
                 label: label.clone(),
@@ -301,12 +331,16 @@ fn plan_items(items: &[MenuItemSpec]) -> Vec<PlannedItem> {
         .collect()
 }
 
-/// Walk the planned tree, gathering every app item's id.
+/// Walk the planned tree, gathering every app item's id and every edit item's
+/// reserved id.
 fn collect_activation_ids(items: &[PlannedItem], ids: &mut HashSet<String>) {
     for item in items {
         match item {
             PlannedItem::Item { id, .. } => {
                 ids.insert(id.clone());
+            }
+            PlannedItem::Edit { command, .. } => {
+                ids.insert(command.id().to_string());
             }
             PlannedItem::Submenu { items, .. } => collect_activation_ids(items, ids),
             PlannedItem::Role { .. } | PlannedItem::Quit { .. } | PlannedItem::Separator => {}
@@ -326,6 +360,12 @@ pub(crate) struct InstalledMenu {
     accelerators: AcceleratorTable,
     /// Every chord attached to an item as a native accelerator.
     chords: Vec<Chord>,
+    /// The native item behind each frust-owned item id (app items and the reserved edit ids),
+    /// so a runtime change can reach it (see [`apply_native_item_updates`]). muda's `MenuItem`
+    /// is a clonable handle onto the live item but not `Send`: it lives on the UI thread, where
+    /// the menu is built and where [`apply_native_item_updates`] runs. Predefined role items and
+    /// the Quit item are not here.
+    items: std::collections::HashMap<String, muda::MenuItem>,
 }
 
 #[cfg(target_os = "windows")]
@@ -381,7 +421,7 @@ pub(crate) fn install(
         return None;
     }
     let hwnd = crate::win32_glue::window_hwnd(window)?;
-    let (menu, chords) = match build_menu(plan) {
+    let (menu, chords, items) = match build_menu(plan) {
         Ok(built) => built,
         Err(err) => {
             log::warn!("frust-shell-windows: could not build the native menu bar: {err}");
@@ -395,6 +435,7 @@ pub(crate) fn install(
         menu,
         accelerators: accelerators.clone(),
         chords,
+        items,
     };
     // Only now, with the menu attached and retained, does the hook get a table
     // to translate against — and the quit intercept a window to close.
@@ -430,14 +471,50 @@ const QUIT_ID: &str = "frust-shell-windows::quit";
 #[cfg(target_os = "windows")]
 static QUIT_TARGET: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
-/// Turn the plan into a real muda menu tree, with the chords it attached as
-/// native accelerators.
+/// Apply the runtime changes the core forwarded to the native items of `installed`, in order.
+/// Called once per frame on the UI thread, which is where the native items may be touched. An id
+/// with no retained item (a role item, an unknown id, or no menu installed) is ignored with one
+/// debug line.
 #[cfg(target_os = "windows")]
-fn build_menu(plan: &MenuPlan) -> muda::Result<(muda::Menu, Vec<Chord>)> {
+pub(crate) fn apply_native_item_updates(installed: Option<&InstalledMenu>) {
+    let updates: Vec<MenuItemUpdate> =
+        frust_shell_desktop::extensions::take_native_menu_item_updates();
+    for update in updates {
+        let Some(item) = installed.and_then(|menu| menu.items.get(&update.id)) else {
+            log::debug!(
+                "frust-shell-windows: menu item {:?} has no native item to update; ignored",
+                update.id
+            );
+            continue;
+        };
+        match update.change {
+            MenuItemChange::Enabled(enabled) => item.set_enabled(enabled),
+            MenuItemChange::Label(label) => item.set_text(label),
+        }
+    }
+}
+
+// Inert off Windows: there are no native items to update.
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn apply_native_item_updates(installed: Option<&InstalledMenu>) {
+    let _ = installed;
+}
+
+/// Turn the plan into a real muda menu tree, with the chords it attached as
+/// native accelerators and the native items behind its frust-owned ids.
+#[cfg(target_os = "windows")]
+fn build_menu(
+    plan: &MenuPlan,
+) -> muda::Result<(
+    muda::Menu,
+    Vec<Chord>,
+    std::collections::HashMap<String, muda::MenuItem>,
+)> {
     let menu = muda::Menu::new();
     let mut chords = Vec::new();
-    append_items(&menu, plan.items(), &mut chords)?;
-    Ok((menu, chords))
+    let mut items = std::collections::HashMap::new();
+    append_items(&menu, plan.items(), &mut chords, &mut items)?;
+    Ok((menu, chords, items))
 }
 
 /// The two things a planned item can be appended to. muda gives `Menu` and
@@ -462,12 +539,13 @@ impl MenuContainer for muda::Submenu {
 }
 
 /// Append `items` to `target`, recording in `chords` each chord attached as a
-/// native accelerator.
+/// native accelerator and in `handles` each frust-owned native item.
 #[cfg(target_os = "windows")]
 fn append_items(
     target: &dyn MenuContainer,
     items: &[PlannedItem],
     chords: &mut Vec<Chord>,
+    handles: &mut std::collections::HashMap<String, muda::MenuItem>,
 ) -> muda::Result<()> {
     for item in items {
         match item {
@@ -476,20 +554,24 @@ fn append_items(
                 label,
                 shortcut,
                 enabled,
-            } => {
-                let menu_item = muda::MenuItem::with_id(id.as_str(), label, *enabled, None);
-                let native = shortcut
-                    .as_ref()
-                    .filter(|chord| native_chord(chord))
-                    .and_then(|chord| Some((chord, key_accelerator(chord)?)));
-                if let Some((chord, accelerator)) = native {
-                    // Before the append: muda enters an item's accelerator into
-                    // the root `HACCEL` when the item is appended.
-                    menu_item.set_key_accelerator(Some(accelerator))?;
-                    chords.push(chord.clone());
-                }
-                target.append_item(&menu_item)?;
-            }
+            } => append_owned_item(
+                target,
+                id,
+                label,
+                *enabled,
+                shortcut.as_ref(),
+                chords,
+                handles,
+            )?,
+            PlannedItem::Edit { command, label } => append_owned_item(
+                target,
+                command.id(),
+                label,
+                true,
+                Some(&command.chord()),
+                chords,
+                handles,
+            )?,
             PlannedItem::Role { role, label } => {
                 target.append_item(&predefined(*role, label.as_deref()))?;
             }
@@ -518,11 +600,38 @@ fn append_items(
                 // silently dead (found live in the Windows runtime gate).
                 let submenu = muda::Submenu::new(label, true);
                 target.append_item(&submenu)?;
-                append_items(&submenu, items, chords)?;
+                append_items(&submenu, items, chords, handles)?;
             }
         }
     }
     Ok(())
+}
+
+/// Append an item reported through the bridge under `id`, its `shortcut`
+/// attached as a native accelerator when [`native_chord`] accepts it (and
+/// recorded in `chords`), and its native handle kept in `handles`.
+#[cfg(target_os = "windows")]
+fn append_owned_item(
+    target: &dyn MenuContainer,
+    id: &str,
+    label: &str,
+    enabled: bool,
+    shortcut: Option<&Chord>,
+    chords: &mut Vec<Chord>,
+    handles: &mut std::collections::HashMap<String, muda::MenuItem>,
+) -> muda::Result<()> {
+    let menu_item = muda::MenuItem::with_id(id, label, enabled, None);
+    let native = shortcut
+        .filter(|chord| native_chord(chord))
+        .and_then(|chord| Some((chord, key_accelerator(chord)?)));
+    if let Some((chord, accelerator)) = native {
+        // Before the append: muda enters an item's accelerator into the root
+        // `HACCEL` when the item is appended.
+        menu_item.set_key_accelerator(Some(accelerator))?;
+        chords.push(chord.clone());
+    }
+    handles.insert(id.to_string(), menu_item.clone());
+    target.append_item(&menu_item)
 }
 
 /// `chord` as muda's `KeyAccelerator`, parsed from its shorthand; `None`
@@ -948,6 +1057,52 @@ mod tests {
         assert!(!activates(&plan, "File"));
         assert!(!activates(&plan, "1000"));
         assert!(!activates(&plan, ""));
+    }
+
+    #[test]
+    fn edit_items_plan_to_owned_items_whose_ids_activate() {
+        let edit = MenuSpec::new()
+            .with_item(MenuItemSpec::edit(MenuEditCommand::Cut))
+            .with_item(MenuItemSpec::edit(MenuEditCommand::Copy).with_label("&Copy"))
+            .with_item(MenuItemSpec::edit(MenuEditCommand::Paste))
+            .with_item(MenuItemSpec::edit(MenuEditCommand::SelectAll))
+            .with_item(item("frust.edit.copy", "Imposter"));
+        let plan = MenuPlan::from_spec(Some(
+            &MenuSpec::new().with_item(MenuItemSpec::submenu("Edit", edit)),
+        ));
+
+        let [PlannedItem::Submenu { items, .. }] = plan.items() else {
+            panic!("expected one submenu, got {:?}", plan.items());
+        };
+        let planned = |command, label: &str| PlannedItem::Edit {
+            command,
+            label: label.to_string(),
+        };
+        assert_eq!(
+            items,
+            &[
+                planned(MenuEditCommand::Cut, "Cut"),
+                planned(MenuEditCommand::Copy, "&Copy"),
+                planned(MenuEditCommand::Paste, "Paste"),
+                planned(MenuEditCommand::SelectAll, "Select All"),
+            ],
+            "the app item on a reserved id was dropped"
+        );
+        for command in MenuEditCommand::ALL {
+            assert!(activates(&plan, command.id()), "{command:?}");
+        }
+        assert_eq!(plan.activation_ids().len(), 4);
+    }
+
+    #[test]
+    fn every_edit_chord_is_a_native_accelerator() {
+        // `Mod` is Ctrl off macOS/iOS (this crate's target), so these are Ctrl plus a letter;
+        // a macOS host running this crate's tests reads `Mod` as Command, which ACCEL refuses.
+        for command in MenuEditCommand::ALL {
+            let chord = command.chord();
+            let expected = !cfg!(any(target_os = "macos", target_os = "ios"));
+            assert_eq!(native_chord(&chord), expected, "{command:?}");
+        }
     }
 
     // --- the activation queue ---

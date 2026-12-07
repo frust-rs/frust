@@ -28,6 +28,14 @@
 //! window close button) is cancelable: Dock Quit, logout/shutdown and force quit
 //! arrive through the `NSApplicationDelegate` winit owns and are not asked.
 //!
+//! **Edit items** (`MenuItemSpec::Edit`: Cut, Copy, Paste, Select All) are
+//! frust-owned too, never `muda`'s predefined ones: those send AppKit selectors
+//! to the first responder, which is not a text field frust draws. Each is an
+//! ordinary item under its reserved id with its `Mod` chord as a key
+//! equivalent, queued like an app item; the core turns it into the focused
+//! widget's edit command and reports no menu event. An app item whose id falls
+//! in the reserved space is dropped.
+//!
 //! # Key equivalents
 //!
 //! An app item's chord becomes an `NSMenu` key equivalent only when
@@ -91,7 +99,9 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use frust_shell_desktop::config::{Chord, MenuItemSpec, MenuSpec, accelerator_shorthand};
+use frust_shell_desktop::config::{
+    Chord, MenuItemSpec, MenuSpec, accelerator_shorthand, is_reserved_menu_id,
+};
 use frust_shell_desktop::extensions::MenuTrigger;
 use winit::window::Window;
 
@@ -237,10 +247,14 @@ pub(crate) fn bridge() -> &'static MenuBridge {
     BRIDGE.get_or_init(MenuBridge::new)
 }
 
-/// Every app-item id in `spec`, including nested submenus.
+/// Every id in `spec` the bridge forwards to the core, including nested
+/// submenus: each app item's id and each edit item's reserved id
+/// (`MenuEditCommand::id`), which the core turns into the focused widget's
+/// edit command rather than a menu event.
 ///
 /// Role items and separators contribute nothing — they report no activation
-/// (`MenuItemSpec::id`).
+/// (`MenuItemSpec::id`) — and neither does an app item carrying a reserved id,
+/// which [`install_menu`] drops.
 pub(crate) fn collect_app_item_ids(spec: Option<&MenuSpec>) -> BTreeSet<String> {
     let mut ids = BTreeSet::new();
     if let Some(spec) = spec {
@@ -252,6 +266,10 @@ pub(crate) fn collect_app_item_ids(spec: Option<&MenuSpec>) -> BTreeSet<String> 
 fn collect_into(spec: &MenuSpec, ids: &mut BTreeSet<String>) {
     for item in &spec.items {
         match item {
+            MenuItemSpec::Item { id, .. } if is_reserved_menu_id(id) => {}
+            MenuItemSpec::Edit { command, .. } => {
+                ids.insert(command.id().to_string());
+            }
             MenuItemSpec::Item { id, .. } => {
                 if !ids.insert(id.clone()) {
                     log::warn!(
@@ -323,7 +341,7 @@ pub(crate) fn quit_label(app_name: &str) -> String {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use platform::{install_event_handler, install_menu};
+pub(crate) use platform::{apply_item_updates, install_event_handler, install_menu};
 
 #[cfg(target_os = "macos")]
 mod platform {
@@ -332,18 +350,48 @@ mod platform {
     //! only in a `cfg(target_os = "macos")` dependency table) and the shell's
     //! menu hooks are inert.
 
+    use std::collections::HashMap;
     use std::sync::Once;
 
     use frust_shell_desktop::config::{
-        Chord, MenuItemSpec, MenuRole, MenuSpec, accelerator_shorthand,
+        Chord, MenuItemSpec, MenuRole, MenuSpec, accelerator_shorthand, is_reserved_menu_id,
+        warn_reserved_menu_id,
     };
-    use frust_shell_desktop::extensions::MenuTrigger;
+    use frust_shell_desktop::extensions::{MenuItemChange, MenuItemUpdate, MenuTrigger};
     use muda::accelerator::{Accelerator, KeyAccelerator};
     use muda::{IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 
     use super::{
         QUIT_ID, about_label, bridge, hide_label, native_chord, quit_label, quit_proceeds,
     };
+
+    /// Apply the runtime changes the core forwarded to the native items, in order. `items` is the
+    /// map [`install_menu`] returned: the native item behind each frust-owned item id (app items
+    /// and the reserved edit ids). An id with no retained item (a role item, an unknown id) is
+    /// ignored with one debug line.
+    ///
+    /// `muda`'s `MenuItem` is a cheap clonable handle onto the live `NSMenuItem`, but not `Send`,
+    /// so the map lives on the extension that owns the menu and is touched only on the UI thread,
+    /// where the menu is built and where this runs. Predefined role items and the Quit item are
+    /// not in it.
+    pub(crate) fn apply_item_updates(
+        items: &HashMap<String, MenuItem>,
+        updates: Vec<MenuItemUpdate>,
+    ) {
+        for update in updates {
+            let Some(item) = items.get(&update.id) else {
+                log::debug!(
+                    "frust-shell-macos: menu item {:?} has no native item to update; ignored",
+                    update.id
+                );
+                continue;
+            };
+            match update.change {
+                MenuItemChange::Enabled(enabled) => item.set_enabled(enabled),
+                MenuItemChange::Label(label) => item.set_text(label),
+            }
+        }
+    }
 
     /// Route `muda`'s activations into this crate's queue, exactly once per
     /// process.
@@ -410,9 +458,14 @@ mod platform {
         MenuItem::with_id(QUIT_ID, label, true, parse_accelerator("CmdOrCtrl+Q"))
     }
 
+    /// The native items [`install_menu`] built, by frust-owned item id (see
+    /// [`apply_item_updates`]).
+    pub(crate) type ItemHandles = HashMap<String, MenuItem>;
+
     /// Build the menu bar and make it `NSApp`'s main menu, returning the menu
-    /// to retain (dropping it would tear the native menu down) and the chords
-    /// installed as key equivalents (see the module docs).
+    /// to retain (dropping it would tear the native menu down), the chords
+    /// installed as key equivalents (see the module docs), and the native items
+    /// behind the frust-owned ids (see [`apply_item_updates`]).
     ///
     /// This *replaces* the placeholder menu bar `winit` installs while
     /// launching (`EventLoopBuilderExtMacOS::with_default_menu`, on by
@@ -423,9 +476,10 @@ mod platform {
     pub(crate) fn install_menu(
         app_name: &str,
         spec: Option<&MenuSpec>,
-    ) -> Option<(Menu, Vec<Chord>)> {
+    ) -> Option<(Menu, Vec<Chord>, ItemHandles)> {
         let mut installed = Vec::new();
-        let menu = match build_menu(app_name, spec, &mut installed) {
+        let mut items = ItemHandles::new();
+        let menu = match build_menu(app_name, spec, &mut installed, &mut items) {
             Ok(menu) => menu,
             Err(err) => {
                 log::warn!("frust-shell-macos: failed to build the native menu bar: {err}");
@@ -433,7 +487,7 @@ mod platform {
             }
         };
         menu.init_for_nsapp();
-        Some((menu, installed))
+        Some((menu, installed, items))
     }
 
     /// The application menu, then the app's own items (see the module docs).
@@ -441,6 +495,7 @@ mod platform {
         app_name: &str,
         spec: Option<&MenuSpec>,
         installed: &mut Vec<Chord>,
+        items: &mut ItemHandles,
     ) -> muda::Result<Menu> {
         let menu = Menu::new();
         menu.append(&app_submenu(app_name)?)?;
@@ -452,7 +507,7 @@ mod platform {
                          level; the declared item is installed but may not be reachable"
                     );
                 }
-                append(&menu, item, installed)?;
+                append(&menu, item, installed, items)?;
             }
         }
         Ok(menu)
@@ -482,30 +537,47 @@ mod platform {
 
     /// Translate one spec item and append it to `container` (a `Menu` or a
     /// `Submenu` — both implement `append`), recording in `installed` each
-    /// chord that became a key equivalent.
+    /// chord that became a key equivalent and in `items` each frust-owned
+    /// native item.
     fn append(
         container: &dyn Container,
         item: &MenuItemSpec,
         installed: &mut Vec<Chord>,
+        items: &mut ItemHandles,
     ) -> muda::Result<()> {
         match item {
+            MenuItemSpec::Item { id, .. } if is_reserved_menu_id(id) => {
+                warn_reserved_menu_id(id);
+                Ok(())
+            }
             MenuItemSpec::Item {
                 id,
                 label,
                 shortcut,
                 enabled,
-            } => {
-                let menu_item = MenuItem::with_id(id.as_str(), label, *enabled, None);
-                // Before the append: the native item is created there, from
-                // whatever key accelerator the item holds by then.
-                if let Some(chord) = shortcut.as_ref()
-                    && install_key_equivalent(&menu_item, chord)
-                    && !installed.contains(chord)
-                {
-                    installed.push(chord.clone());
-                }
-                container.append_item(&menu_item)
-            }
+            } => owned_item(
+                container,
+                id,
+                label,
+                *enabled,
+                shortcut.as_ref(),
+                installed,
+                items,
+            ),
+            // A frust-owned item, not muda's predefined copy/paste: those send
+            // AppKit selectors to the first responder, which never reaches a
+            // text field frust draws itself. Reported through the bridge like
+            // an app item; the core turns it into the focused widget's edit
+            // command.
+            MenuItemSpec::Edit { command, label } => owned_item(
+                container,
+                command.id(),
+                label.as_deref().unwrap_or(command.default_label()),
+                true,
+                Some(&command.chord()),
+                installed,
+                items,
+            ),
             // An app-declared Quit role is cancelable too: same frust-owned item.
             MenuItemSpec::Role {
                 role: MenuRole::Quit,
@@ -518,11 +590,36 @@ mod platform {
             MenuItemSpec::Submenu { label, menu } => {
                 let submenu = Submenu::new(label, true);
                 for child in &menu.items {
-                    append(&submenu, child, installed)?;
+                    append(&submenu, child, installed, items)?;
                 }
                 container.append_item(&submenu)
             }
         }
+    }
+
+    /// Append a frust-owned item reported through the bridge under `id`, its
+    /// `shortcut` installed as a key equivalent when eligible (and recorded in
+    /// `installed`), and its native handle kept in `items`.
+    fn owned_item(
+        container: &dyn Container,
+        id: &str,
+        label: &str,
+        enabled: bool,
+        shortcut: Option<&Chord>,
+        installed: &mut Vec<Chord>,
+        items: &mut ItemHandles,
+    ) -> muda::Result<()> {
+        let menu_item = MenuItem::with_id(id, label, enabled, None);
+        // Before the append: the native item is created there, from whatever
+        // key accelerator the item holds by then.
+        if let Some(chord) = shortcut
+            && install_key_equivalent(&menu_item, chord)
+            && !installed.contains(chord)
+        {
+            installed.push(chord.clone());
+        }
+        items.insert(id.to_string(), menu_item.clone());
+        container.append_item(&menu_item)
     }
 
     /// One standard role as `muda`'s platform-performed item. Every label
@@ -619,7 +716,7 @@ mod platform {
 mod tests {
     use std::sync::Mutex;
 
-    use frust_shell_desktop::config::{MenuItemSpec, MenuRole};
+    use frust_shell_desktop::config::{MenuEditCommand, MenuItemSpec, MenuRole};
 
     use super::*;
 
@@ -684,6 +781,42 @@ mod tests {
             collect_app_item_ids(Some(&bar)),
             ids(&["file.open", "file.recent.clear", "edit.find"])
         );
+    }
+
+    #[test]
+    fn edit_items_contribute_their_reserved_ids_and_an_imposter_none() {
+        let edit = MenuSpec::new()
+            .with_item(MenuItemSpec::edit(MenuEditCommand::Cut))
+            .with_item(MenuItemSpec::edit(MenuEditCommand::Copy).with_label("Copier"))
+            .with_item(MenuItemSpec::edit(MenuEditCommand::Paste))
+            .with_item(MenuItemSpec::edit(MenuEditCommand::SelectAll))
+            .with_item(MenuItemSpec::item("frust.edit.imposter", "Imposter"))
+            .with_item(MenuItemSpec::item("edit.find", "Find"));
+        let bar = MenuSpec::new().with_item(MenuItemSpec::submenu("Edit", edit));
+
+        assert_eq!(
+            collect_app_item_ids(Some(&bar)),
+            ids(&[
+                "frust.edit.cut",
+                "frust.edit.copy",
+                "frust.edit.paste",
+                "frust.edit.select_all",
+                "edit.find",
+            ])
+        );
+    }
+
+    #[test]
+    fn every_edit_chord_is_a_native_key_equivalent() {
+        for command in MenuEditCommand::ALL {
+            let chord = command.chord();
+            assert!(native_chord(&chord), "{command:?}");
+            #[cfg(target_os = "macos")]
+            assert!(
+                platform::key_accelerator(&chord).is_some(),
+                "{command:?} parses as a key accelerator"
+            );
+        }
     }
 
     #[test]
