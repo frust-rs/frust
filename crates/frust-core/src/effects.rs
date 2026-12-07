@@ -4,7 +4,8 @@
 //! `Owner` it runs under: the component provides a private slot context on its own owner for the
 //! length of `init` only. The [`ComponentWidget`](crate::ComponentWidget) drains its dirty entries
 //! in the `Housekeeping` broadcast (never in `build`) and drops them all at teardown. A change owes
-//! that broadcast itself ([`crate::mark_effects_owed`], from any thread), so a diff never re-raises
+//! that broadcast itself (the writer raises its thread's flush, or [`crate::mark_effects_owed`]
+//! from another thread), so a diff never re-raises
 //! it; a component the broadcast never reaches costs nothing per frame.
 
 use std::any::Any;
@@ -39,7 +40,7 @@ pub(crate) struct InitSlot(StoredValue<Vec<Box<dyn Any>>, LocalStorage>);
 ///
 /// The facade's seam for its `use_effect`, not an app API. `run` executes in the component's
 /// `Housekeeping` drain, untracked and under its owner, each time it takes `dirty` set; a setter
-/// also calls [`crate::mark_effects_owed`]. Returns `false`, dropping both with a warning, outside
+/// also owes this thread its pass (see [`crate::mark_effects_owed`]). Returns `false`, dropping both with a warning, outside
 /// a hosted component's `init` (a root component, `build`, a handler).
 #[doc(hidden)]
 pub fn register_effect<S: 'static>(

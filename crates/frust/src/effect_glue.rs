@@ -3,10 +3,10 @@
 //! component's state), the same seam [`repaint_on`](crate::repaint_on) sits on.
 //!
 //! The scope's callback only posts work, from whichever thread wrote: it sets the effect's dirty
-//! flag, owes the frame thread a `Housekeeping` pass through `frust-core`'s process-wide
-//! [`mark_effects_owed`](frust_core::mark_effects_owed) (in which the component runs its dirty
-//! effects and the root re-diffs the state they changed), and asks for a frame, waking the frame
-//! loop when the write came from another thread.
+//! flag, owes the thread that registered the effect a `Housekeeping` pass (its own per-thread
+//! flush on that thread, [`mark_effects_owed`](frust_core::mark_effects_owed) naming it from any
+//! other), in which the component runs its dirty effects and the root re-diffs the state they
+//! changed, and asks for a frame, waking the frame loop when the write came from another thread.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,6 +31,9 @@ use frust_reactive::{OnChange, ReactiveRuntime, RepaintScope};
 /// A write from any thread runs the effect on the next frame: the write owes that frame the pass
 /// that runs it and asks for the frame, so it needs no rebuild of its own and no build that reads
 /// the `deps` signals.
+/// The pass is owed to the thread the component was initialised on, so tests that each drive
+/// their own [`Tester`](crate::testing::Tester) on their own thread do not disturb one another.
+/// Two roots sharing one thread share that thread's pass, as pending results already do.
 ///
 /// An effect that writes a signal its own `deps` read runs again until the value stops changing.
 /// Each frame bounds that to the root's deferred-callback pass cap, carrying the rest to the next
@@ -108,17 +111,20 @@ where
     let _registered = frust_core::effects::register_effect(dirty, run);
 }
 
-/// The scope callback, on any thread: mark the effect, owe the frame thread its pass, ask for a
-/// frame (waking the frame loop from another thread, where it may be asleep).
+/// The scope callback, on any thread: mark the effect and owe the thread that registered it its
+/// pass. On that thread the per-thread flush is raised directly; from another thread the mark
+/// names that thread, so no other thread's frame takes it, and the frame loop is woken.
 fn wake(dirty: Arc<AtomicBool>) -> OnChange {
     let ui_thread = std::thread::current().id();
     Arc::new(move || {
         dirty.store(true, Ordering::Release);
-        frust_core::mark_effects_owed();
-        if std::thread::current().id() != ui_thread
-            && let Some(runtime) = ReactiveRuntime::get()
-        {
-            runtime.wake();
+        if std::thread::current().id() == ui_thread {
+            frust_core::mark_pending_result_flush();
+        } else {
+            frust_core::mark_effects_owed(ui_thread);
+            if let Some(runtime) = ReactiveRuntime::get() {
+                runtime.wake();
+            }
         }
         frust_core::request_repaint();
     })
