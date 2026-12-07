@@ -1308,8 +1308,15 @@ impl<State: 'static> ListView<State> {
     /// finger-up drag at its end) is not taken for the rest of that gesture —
     /// no scrolling, no overscroll, no pull-to-refresh — while any other drag
     /// scrolls as usual and an enclosing `GestureDetector` with a vertical
-    /// drag callback stands down for it. A list with nothing to scroll counts
-    /// as resting at both edges. Taps and long presses on a row are untouched.
+    /// drag callback stands down for it. Exactly one of the two acts when no
+    /// nested claimant (a `pan_zoom`, a scrollable inside a row) registered
+    /// below this list on that `Down` and no multi-contact veto is live: a
+    /// nested claimant keeps today's behaviour, and under a live veto neither
+    /// starts. The flag is same-axis only: the list scrolls vertically and
+    /// the claim carries no axis, so a horizontal drag recogniser is not
+    /// stood down for. A list with nothing to scroll counts as resting at
+    /// both edges (it takes neither direction). Taps and long presses on a
+    /// row are untouched.
     ///
     /// ```
     /// use frust_widgets::{GestureDetector, ListView, list_view, text};

@@ -1110,6 +1110,10 @@ pub struct GestureDetectorWidget {
     /// docs](self#drag-recognition)); unregistered unless a vertical drag is
     /// wired and a surface reported. Replaced on every primary `Down`.
     scroll_claim: InnerScrollState,
+    /// The claim cell `scroll_claim` was read from, kept for the press: a
+    /// flagged scroll surface marks `took_drag` in it when its takeover runs,
+    /// after the `Down`-time report. Replaced on every primary `Down`.
+    scroll_claim_cell: Option<Rc<Cell<InnerScrollState>>>,
 }
 
 impl GestureDetectorWidget {
@@ -1154,27 +1158,39 @@ impl GestureDetectorWidget {
     /// the same report back afterwards, so nested-scroll arbitration is
     /// untouched), and otherwise provides a cell of its own around the
     /// forward, the way an outer scroll surface does for an inner one.
-    fn forward_down(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> InnerScrollState {
+    fn forward_down(
+        &mut self,
+        ctx: &mut EventCtx,
+        event: &InputEvent,
+    ) -> (InnerScrollState, Option<Rc<Cell<InnerScrollState>>>) {
         if !self.vertical_drag.is_wired() {
             self.child.event_child(ctx, event);
-            return InnerScrollState::default();
+            return (InnerScrollState::default(), None);
         }
         if let Some(host) = ambient_scroll_claim() {
             self.child.event_child(ctx, event);
-            return host.get();
+            return (host.get(), Some(host));
         }
         let claim = Rc::new(Cell::new(InnerScrollState::default()));
         with_scroll_claim(&claim, || self.child.event_child(ctx, event));
-        claim.get()
+        (claim.get(), Some(claim))
     }
 
     /// Whether the vertical recognizer must not start on a drag of `dy` finger
     /// px: a scroll surface below opted into yielding at its edge, registered
     /// on this press's `Down`, and will take a drag in this direction itself.
-    /// A surface without the opt-in never makes the detector stand down.
+    /// A surface without the opt-in never makes the detector stand down. Once
+    /// such a surface has taken the drag over (`took_drag`, written into the
+    /// press's claim cell at its takeover) the detector stays out for the
+    /// rest of the press, whatever direction the finger turns.
     fn vertical_defers_to_scroll(&self, dy: f64) -> bool {
         let claim = self.scroll_claim;
-        claim.registered && claim.yields_at_edge && claim.defers(dy)
+        if claim.registered && claim.yields_at_edge && claim.defers(dy) {
+            return true;
+        }
+        self.scroll_claim_cell
+            .as_ref()
+            .is_some_and(|cell| cell.get().took_drag)
     }
 
     /// Whether the press is one whose `Move`s feed the velocity trackers.
@@ -1493,6 +1509,7 @@ impl<State: 'static> View<State> for GestureDetectorView<State> {
             owed_cancel: None,
             drag_start_behavior: self.drag_start_behavior,
             scroll_claim: InnerScrollState::default(),
+            scroll_claim_cell: None,
         }
     }
 
@@ -1705,7 +1722,7 @@ impl Widget for GestureDetectorWidget {
                     ctx.capture_pointer();
                     // Prompt a paint so the long-press/progress timer starts promptly.
                     ctx.request_redraw();
-                    self.scroll_claim = self.forward_down(ctx, event);
+                    (self.scroll_claim, self.scroll_claim_cell) = self.forward_down(ctx, event);
                     return EventResult::Handled;
                 }
                 PointerPhase::Move => {

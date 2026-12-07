@@ -56,6 +56,8 @@ struct Log {
     row_taps: Vec<usize>,
     row_long_presses: Vec<usize>,
     refreshes: u32,
+    h_starts: u32,
+    h_updates: u32,
 }
 
 /// A row: a fixed-height block that paints nothing and is hit by any press
@@ -121,6 +123,8 @@ struct Fixture {
     feel: Feel,
     rows: usize,
     yields: bool,
+    /// Whether the detector also has a horizontal drag wired.
+    both: bool,
 }
 
 impl Fixture {
@@ -130,7 +134,12 @@ impl Fixture {
             feel,
             rows: LONG,
             yields: false,
+            both: false,
         }
+    }
+
+    fn both_axes(self) -> Self {
+        Self { both: true, ..self }
     }
 
     fn yielding(self) -> Self {
@@ -186,12 +195,19 @@ fn sheet(fixture: Fixture, controller: &ScrollController) -> GestureDetectorView
         Surface::Scroll => any(scroll_surface(fixture, controller)),
         Surface::List => any(list_surface(fixture, controller)),
     };
-    GestureDetector::<Log, _>(body)
+    let detector = GestureDetector::<Log, _>(body)
         .drag_start_behavior(DragStartBehavior::Down)
         .on_vertical_drag_start(|log: &mut Log, d| log.starts.push(d))
         .on_vertical_drag_update(|log: &mut Log, d| log.updates.push(d))
         .on_vertical_drag_end(|log: &mut Log, d| log.ends.push(d))
-        .on_vertical_drag_cancel(|log: &mut Log| log.cancels += 1)
+        .on_vertical_drag_cancel(|log: &mut Log| log.cancels += 1);
+    if fixture.both {
+        detector
+            .on_horizontal_drag_start(|log: &mut Log, _| log.h_starts += 1)
+            .on_horizontal_drag_update(|log: &mut Log, _| log.h_updates += 1)
+    } else {
+        detector
+    }
 }
 
 struct Harness {
@@ -246,9 +262,13 @@ impl Harness {
     }
 
     fn pointer(&mut self, phase: PointerPhase, y: f64) {
+        self.pointer_at(phase, 100.0, y);
+    }
+
+    fn pointer_at(&mut self, phase: PointerPhase, x: f64, y: f64) {
         self.event(InputEvent::Pointer(PointerEvent {
             phase,
-            position: Point::new(100.0, y),
+            position: Point::new(x, y),
             button: PointerButton::Primary,
         }));
     }
@@ -791,5 +811,259 @@ fn a_detector_between_two_surfaces_leaves_their_arbitration_alone() {
             "yields {yields}: the sheet never started"
         );
         assert_eq!(log.cancels, 0, "yields {yields}");
+    }
+}
+
+// --- One decision, taken at the Down ----------------------------------------
+
+/// Flick the finger by `dy` in 20 px steps a frame apart and release at speed,
+/// then run frames until the surface first reaches `edge_offset` — the fling
+/// has arrived while its motion (a clamped fling's recoil, a bouncing spring)
+/// is still live — and forget what the flick published.
+fn fling_into(h: &mut Harness, dy: f64, edge_offset: f64) {
+    h.pointer(PointerPhase::Down, PRESS_Y);
+    h.frame();
+    for step in 1..=8 {
+        h.pointer(PointerPhase::Move, PRESS_Y + dy * step as f64 / 8.0);
+        h.frame();
+    }
+    h.pointer(PointerPhase::Up, PRESS_Y + dy);
+    for _ in 0..200 {
+        if (h.controller.offset() - edge_offset).abs() < 1e-6 {
+            break;
+        }
+        h.frame();
+        h.event(InputEvent::Housekeeping);
+    }
+    assert_close(h.controller.offset(), edge_offset, "the fling arrived");
+    h.published.borrow_mut().clear();
+    h.log = Log::default();
+}
+
+/// A press during the recoil of a fling that reached an edge, dragged back
+/// the way it came: the surface was moving at the `Down`, so it takes the
+/// drag and the detector, which reads the same decision, never starts.
+#[test]
+fn a_press_during_the_recoil_of_a_fling_is_the_surfaces_alone() {
+    for fixture in flagged() {
+        // Flung down into the top (the finger moved down), then dragged down.
+        let what = format!("{fixture:?} at the top");
+        let mut h = Harness::new(fixture);
+        h.scroll_to(100.0);
+        fling_into(&mut h, 160.0, 0.0);
+        h.drag(TRAVEL);
+        assert!(
+            h.log.starts.is_empty(),
+            "{what}: the detector never started"
+        );
+        assert!(h.log.updates.is_empty(), "{what}: no update");
+        assert!(
+            h.surface_moved() || h.log.refreshes > 0,
+            "{what}: the surface acted (a pinned clamp publishes nothing)"
+        );
+
+        // Flung up into the end (the finger moved up), then dragged up.
+        let what = format!("{fixture:?} at the end");
+        let mut h = Harness::new(fixture);
+        let end = h.controller.max_offset();
+        h.scroll_to(end - 100.0);
+        fling_into(&mut h, -160.0, end);
+        h.drag(-TRAVEL);
+        assert!(
+            h.log.starts.is_empty(),
+            "{what}: the detector never started"
+        );
+        assert!(h.log.updates.is_empty(), "{what}: no update");
+        // A clamped surface pinned at its end publishes nothing, so only the
+        // bouncing one shows its takeover.
+        assert!(
+            fixture.feel == Feel::Clamping || h.surface_moved(),
+            "{what}: the surface acted"
+        );
+    }
+}
+
+/// The offset moves between the `Down` and the slop `Move` (a controller
+/// jump): the two decisions still agree, so exactly one party acts.
+#[test]
+fn an_offset_that_moves_between_the_down_and_the_slop_still_has_one_actor() {
+    for fixture in flagged() {
+        // Down at the top (a finger-down drag is the detector's), the page
+        // jumps to the middle before the slop: still the detector's alone.
+        let what = format!("{fixture:?} top, then mid");
+        let mut h = Harness::new(fixture);
+        h.pointer(PointerPhase::Down, PRESS_Y);
+        h.frame();
+        h.controller.jump_to(MIDDLE);
+        for _ in 0..3 {
+            h.frame();
+            h.event(InputEvent::Housekeeping);
+        }
+        h.published.borrow_mut().clear();
+        for step in 1..=12 {
+            h.pointer(PointerPhase::Move, PRESS_Y + 10.0 * step as f64);
+            h.frame();
+        }
+        h.pointer(PointerPhase::Up, PRESS_Y + TRAVEL);
+        assert!(h.detector_started(), "{what}: the detector acted");
+        assert!(!h.surface_moved(), "{what}: the surface stayed out");
+
+        // Down mid-list (the surface takes a finger-down drag), the page
+        // jumps to the top before the slop: still the surface's alone.
+        let what = format!("{fixture:?} mid, then top");
+        let mut h = Harness::new(fixture);
+        h.scroll_to(MIDDLE);
+        h.pointer(PointerPhase::Down, PRESS_Y);
+        h.frame();
+        h.controller.jump_to(0.0);
+        for _ in 0..3 {
+            h.frame();
+            h.event(InputEvent::Housekeeping);
+        }
+        h.published.borrow_mut().clear();
+        for step in 1..=12 {
+            h.pointer(PointerPhase::Move, PRESS_Y + 10.0 * step as f64);
+            h.frame();
+        }
+        h.pointer(PointerPhase::Up, PRESS_Y + TRAVEL);
+        assert!(!h.detector_started(), "{what}: the detector stood down");
+        assert!(
+            h.surface_moved() || h.log.refreshes > 0,
+            "{what}: the surface acted (a pinned clamp publishes nothing)"
+        );
+    }
+}
+
+/// At the top, a drag up past the slop is the surface's; turning back down
+/// past the `Down` by more than the detector's slop never starts the detector.
+#[test]
+fn a_reversal_after_the_surface_took_the_drag_never_starts_the_detector() {
+    for fixture in flagged() {
+        let what = format!("{fixture:?}");
+        let mut h = Harness::new(fixture);
+        h.pointer(PointerPhase::Down, PRESS_Y);
+        h.frame();
+        for y in [
+            PRESS_Y - 10.0,
+            PRESS_Y - 30.0,
+            PRESS_Y - 50.0,
+            PRESS_Y - 20.0,
+            PRESS_Y + 10.0,
+            PRESS_Y + 40.0,
+            PRESS_Y + 80.0,
+        ] {
+            h.pointer(PointerPhase::Move, y);
+            h.frame();
+        }
+        h.pointer(PointerPhase::Up, PRESS_Y + 80.0);
+        assert!(
+            h.log.starts.is_empty(),
+            "{what}: the detector never started"
+        );
+        assert!(h.log.updates.is_empty(), "{what}");
+        assert!(h.surface_moved(), "{what}: the surface kept the drag");
+    }
+}
+
+/// Pinned, unchanged behaviour. With a vertical and a horizontal drag wired
+/// over a flagged surface, a diagonal drag that the vertical recogniser wins
+/// and the surface takes is the scroll's: the vertical one stands down and the
+/// horizontal recogniser gets nothing for the rest of the press.
+#[test]
+fn a_diagonal_drag_over_a_flagged_surface_pins_what_the_horizontal_recogniser_gets() {
+    for feel in FEELS {
+        let fixture = Fixture::new(Surface::Scroll, feel).yielding().both_axes();
+        let what = format!("{feel:?}");
+        let mut h = Harness::new(fixture);
+        h.scroll_to(MIDDLE);
+        // Finger up 40 and right 30: vertical crosses its slop first.
+        h.pointer_at(PointerPhase::Down, 100.0, PRESS_Y);
+        h.frame();
+        for step in 1..=4 {
+            h.pointer_at(
+                PointerPhase::Move,
+                100.0 + 7.5 * step as f64,
+                PRESS_Y - 10.0 * step as f64,
+            );
+            h.frame();
+        }
+        h.pointer_at(PointerPhase::Up, 130.0, PRESS_Y - 40.0);
+        assert!(
+            h.log.starts.is_empty(),
+            "{what}: the vertical never started"
+        );
+        assert_eq!(h.log.h_starts, 0, "{what}: the horizontal gets nothing");
+        assert_eq!(h.log.h_updates, 0, "{what}");
+        assert!(h.surface_moved(), "{what}: the surface took it");
+    }
+}
+
+/// A flagged `outer` resting at its top, wrapping an un-flagged inner list
+/// scrolled mid-content, under the detector: pinned as today's behaviour. The
+/// outer defers to the inner it registered (so it does not yield), the inner
+/// scrolls, and the detector — which reads the outer's own claim, resting at
+/// the top — starts its drag beside it.
+#[test]
+fn a_flagged_surface_at_its_top_wrapping_an_unflagged_one_mid_content_is_pinned() {
+    for feel in FEELS {
+        let inner = ScrollController::new();
+        let outer = ScrollController::new();
+        let view = move |inner: &ScrollController, outer: &ScrollController| {
+            let list = list_view(LONG, ROW, |i| row(i, ROW))
+                .physics(Clamping::new())
+                .controller(inner.clone());
+            let content = column()
+                .child(SizedBox(None, Some(400.0)).child(list))
+                .child(Block { height: 1000.0 });
+            let scroll = scroll_view(content).controller(outer.clone());
+            let scroll = match feel {
+                Feel::Bouncing => scroll.physics(Bouncing::new()),
+                Feel::Clamping => scroll.physics(Clamping::new()),
+            };
+            GestureDetector::<Log, _>(scroll.yield_drag_at_edge())
+                .on_vertical_drag_start(|log: &mut Log, d| log.starts.push(d))
+                .on_vertical_drag_update(|log: &mut Log, d| log.updates.push(d))
+        };
+        let mut root: RenderRoot<Log, GestureDetectorView<Log>> = RenderRoot::new();
+        let mut log = Log::default();
+        let mut clock_ms = 0.0;
+        let mut frame = |root: &mut RenderRoot<Log, GestureDetectorView<Log>>, log: &mut Log| {
+            let (i, o) = (inner.clone(), outer.clone());
+            let mut logic = move |_: &mut Log| view(&i, &o);
+            root.rebuild(&mut logic, log);
+            root.layout(WINDOW);
+            root.paint(
+                &mut NullScene,
+                FrameTime::from_nanos((clock_ms * 1_000_000.0) as u64),
+            );
+            clock_ms += 16.0;
+        };
+        frame(&mut root, &mut log);
+        inner.jump_to(MIDDLE);
+        for _ in 0..3 {
+            frame(&mut root, &mut log);
+            root.event(&mut log, &InputEvent::Housekeeping);
+        }
+        let press = |phase, y: f64| {
+            InputEvent::Pointer(PointerEvent {
+                phase,
+                position: Point::new(100.0, y),
+                button: PointerButton::Primary,
+            })
+        };
+        root.event(&mut log, &press(PointerPhase::Down, PRESS_Y));
+        frame(&mut root, &mut log);
+        for step in 1..=12 {
+            root.event(
+                &mut log,
+                &press(PointerPhase::Move, PRESS_Y + 10.0 * step as f64),
+            );
+            frame(&mut root, &mut log);
+        }
+        root.event(&mut log, &press(PointerPhase::Up, PRESS_Y + TRAVEL));
+        let what = format!("{feel:?}");
+        assert!(inner.offset() < MIDDLE - 50.0, "{what}: the inner scrolled");
+        assert_eq!(outer.offset(), 0.0, "{what}: the outer deferred and stayed");
+        assert_eq!(log.starts.len(), 1, "{what}: the detector started too");
     }
 }
