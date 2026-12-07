@@ -845,16 +845,19 @@ impl DetentController {
         let release = self
             .detents
             .settle_with(target, policy, self.extent, self.rules.floor);
-        self.drag = None;
+        let was_dragging = self.drag.take().is_some();
         self.settle = None;
         self.anim.set_value(shown);
+        let mut requested = false;
         if let DetentRelease::SnapTo(target) = release {
-            self.release_snap(shown, target, velocity_px_s, close_sign, spring);
+            requested = self.release_snap(shown, target, velocity_px_s, close_sign, spring);
         }
+        self.drag_ended(was_dragging, requested);
         release
     }
 
-    /// Resolve the spring-or-place half of a release from `shown` to `target`.
+    /// Resolve the spring-or-place half of a release from `shown` to `target`;
+    /// `true` when it requested a semantics refresh.
     fn release_snap(
         &mut self,
         shown: f64,
@@ -862,10 +865,9 @@ impl DetentController {
         velocity_px_s: f64,
         close_sign: f64,
         spring: SpringDesc,
-    ) {
+    ) -> bool {
         if self.reduce_motion {
-            self.place(target);
-            return;
+            return self.place(target);
         }
         let (lo, hi) = self.detents.bounds(self.extent, self.drag_rules().floor);
         let velocity = -close_sign * velocity_px_s / self.extent;
@@ -875,6 +877,16 @@ impl DetentController {
             velocity *= OVERSCROLL_RESISTANCE;
         }
         self.start_settle(shown, target, velocity, spring);
+        false
+    }
+
+    /// A call that ended an open drag left the controller at rest without
+    /// having requested a refresh: publish the drag's final positions. A
+    /// started settle requests when it comes to rest instead.
+    fn drag_ended(&self, was_dragging: bool, requested: bool) {
+        if was_dragging && !requested && self.settle.is_none() {
+            request_semantics_refresh();
+        }
     }
 
     /// Spring from `shown` to `target` at `velocity`, held above a binding
@@ -895,14 +907,16 @@ impl DetentController {
         });
     }
 
-    /// Rest at `target` at once, ending any settle.
-    fn place(&mut self, target: f64) {
+    /// Rest at `target` at once, ending any settle; `true` when it moved
+    /// progress and so requested a semantics refresh.
+    fn place(&mut self, target: f64) -> bool {
         let moved = target != self.progress();
         self.settle = None;
         self.anim.set_value(target);
         if moved {
             request_semantics_refresh();
         }
+        moved
     }
 
     /// The progress `target` names, or `None` when it names nothing.
@@ -938,13 +952,15 @@ impl DetentController {
         let resolved = self.resolve(target)?;
         let velocity = self.velocity();
         let shown = self.progress();
-        self.drag = None;
+        let was_dragging = self.drag.take().is_some();
+        let mut requested = false;
         if self.reduce_motion {
-            self.place(resolved);
+            requested = self.place(resolved);
         } else {
             self.anim.set_value(shown);
             self.start_settle(shown, resolved, velocity, spring);
         }
+        self.drag_ended(was_dragging, requested);
         Some(resolved)
     }
 
@@ -963,10 +979,11 @@ impl DetentController {
     ) -> Option<f64> {
         let resolved = self.resolve(target)?;
         let shown = self.progress();
-        self.drag = None;
+        let was_dragging = self.drag.take().is_some();
         self.settle = None;
         self.anim.set_value(shown);
-        self.release_snap(shown, resolved, velocity_px_s, close_sign, spring);
+        let requested = self.release_snap(shown, resolved, velocity_px_s, close_sign, spring);
+        self.drag_ended(was_dragging, requested);
         Some(resolved)
     }
 
@@ -1002,11 +1019,6 @@ impl DetentController {
             return moving;
         };
         // One request per settle, on the frame it comes to rest.
-        let rested = |moving: bool| {
-            if !moving {
-                request_semantics_refresh();
-            }
-        };
         let value = self.anim.value();
         if value >= settle.floor {
             settle.min = settle.floor;
@@ -1014,11 +1026,13 @@ impl DetentController {
         if value < settle.min && settle.target <= settle.min + PROGRESS_EPSILON {
             self.anim.set_value(settle.target);
             self.settle = None;
-            rested(false);
+            request_semantics_refresh();
             return false;
         }
         self.settle = moving.then_some(settle);
-        rested(moving);
+        if !moving {
+            request_semantics_refresh();
+        }
         moving
     }
 }

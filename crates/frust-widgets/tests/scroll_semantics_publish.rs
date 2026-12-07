@@ -11,7 +11,7 @@ use frust_core::{
     RenderRoot, SemanticsUpdate, any, semantics_refresh_generation,
 };
 use frust_text::TextContext;
-use frust_widgets::{Column, SizedBox, scroll_view, semantics};
+use frust_widgets::{Column, ScrollController, SizedBox, scroll_view, semantics};
 use kurbo::{Point, Size};
 
 const WINDOW: Size = Size::new(300.0, 200.0);
@@ -19,10 +19,12 @@ const ROWS: usize = 20;
 const ROW: f64 = 50.0;
 const TARGET: &str = "row 3";
 
+type Logic = Box<dyn FnMut(&mut ()) -> AnyView<()>>;
+
 struct Rig {
     root: RenderRoot<(), AnyView<()>>,
     tcx: TextContext,
-    logic: fn(&mut ()) -> AnyView<()>,
+    logic: Logic,
     clock_ms: u64,
     seen: u64,
     published: Option<SemanticsUpdate>,
@@ -30,8 +32,12 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
-        let logic = |_: &mut ()| -> AnyView<()> {
-            any(scroll_view(Column(
+        Self::with_controller(None)
+    }
+
+    fn with_controller(controller: Option<ScrollController>) -> Self {
+        let logic = move |_: &mut ()| -> AnyView<()> {
+            let view = scroll_view(Column(
                 (0..ROWS)
                     .map(|i| {
                         any(semantics(SizedBox::<()>(None, Some(ROW)))
@@ -39,12 +45,16 @@ impl Rig {
                             .role(Role::Label))
                     })
                     .collect::<Vec<_>>(),
-            )))
+            ));
+            match controller.clone() {
+                Some(handle) => any(view.controller(handle)),
+                None => any(view),
+            }
         };
         Rig {
             root: RenderRoot::new(),
             tcx: TextContext::new(),
-            logic,
+            logic: Box::new(logic),
             clock_ms: 0,
             seen: u64::MAX,
             published: None,
@@ -165,4 +175,37 @@ fn a_scroll_coming_to_rest_republishes_the_tree() {
     assert_eq!(rig.published_y(), Some(live), "fling published at rest");
     let used = semantics_refresh_generation() - refreshes;
     assert!(used <= 2, "one drag-and-fling raised {used} refreshes");
+
+    // A press and release that never moves the offset requests no refresh.
+    let mut rig = Rig::new();
+    for _ in 0..3 {
+        rig.frame();
+    }
+    let start = rig.live_y().expect("live");
+    let refreshes = semantics_refresh_generation();
+    rig.pointer(PointerPhase::Down, Point::new(150.0, 150.0));
+    rig.frame();
+    rig.pointer(PointerPhase::Up, Point::new(150.0, 150.0));
+    rig.settle();
+    assert_eq!(rig.live_y(), Some(start), "a tap moves nothing");
+    assert_eq!(
+        semantics_refresh_generation(),
+        refreshes,
+        "a tap that moved nothing requested a refresh"
+    );
+
+    // A controller jump is republished too.
+    let controller = ScrollController::new();
+    let mut rig = Rig::with_controller(Some(controller.clone()));
+    for _ in 0..3 {
+        rig.frame();
+    }
+    assert!(controller.is_attached());
+    let start = rig.live_y().expect("live");
+    assert_eq!(rig.published_y(), Some(start));
+    controller.jump_to(100.0);
+    rig.settle();
+    let live = rig.live_y().expect("live");
+    assert_eq!(start - live, 100.0, "the jump moved the content");
+    assert_eq!(rig.published_y(), Some(live), "jump_to published");
 }

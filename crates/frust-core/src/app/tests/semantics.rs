@@ -1981,7 +1981,12 @@ fn a_refresh_request_moves_the_generation_and_leaves_the_paint_epoch() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut root = refresh_root(&Rc::new(Cell::new(false)));
     let (generation, epoch) = (root.semantics_generation(), root.paint_epoch);
-    assert!(!root.repaint_pending());
+    // Read the refresh counters, which `REFRESH_SERIAL` guards; `repaint_pending` also reads the
+    // repaint generation, which a parallel test's `request_repaint` can move.
+    assert_eq!(
+        crate::repaint::semantics_refresh_generation(),
+        root.painted_semantics_refresh
+    );
 
     crate::repaint::request_semantics_refresh();
     assert!(root.repaint_pending(), "a shell sees the debt");
@@ -1989,7 +1994,11 @@ fn a_refresh_request_moves_the_generation_and_leaves_the_paint_epoch() {
     assert_ne!(root.semantics_generation(), generation);
     assert!(root.semantics_if_changed(generation).is_some());
     assert_eq!(root.paint_epoch, epoch, "no retained page is re-recorded");
-    assert!(!root.repaint_pending(), "the paint honoured it");
+    assert_eq!(
+        crate::repaint::semantics_refresh_generation(),
+        root.painted_semantics_refresh,
+        "the paint honoured it"
+    );
 }
 
 #[test]
@@ -2009,7 +2018,11 @@ fn a_refresh_raised_inside_paint_lands_in_that_paint() {
         "the generation moved by the end of the paint that raised it"
     );
     assert_eq!(root.paint_epoch, epoch);
-    assert!(!root.repaint_pending());
+    assert_eq!(
+        crate::repaint::semantics_refresh_generation(),
+        root.painted_semantics_refresh,
+        "the paint honoured the request"
+    );
 }
 
 #[test]

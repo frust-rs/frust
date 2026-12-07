@@ -109,9 +109,9 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
 
     /// The semantics dirty gate: bumped by a rebuild that returned change flags,
     /// a theme swap, an inset change, a paint honouring a repaint request
-    /// or a semantics refresh request ([`crate::repaint`]), and a paint that drops a floated surface the
-    /// previous paint registered. A shell records the value it last
-    /// pushed and compares ([`RenderRoot::semantics_if_changed`]).
+    /// or a semantics refresh request ([`crate::repaint`]), and a paint that
+    /// drops a floated surface the previous paint registered. A shell records
+    /// the value it last pushed and compares ([`RenderRoot::semantics_if_changed`]).
     pub fn semantics_generation(&self) -> u64 {
         self.semantics_gen
     }

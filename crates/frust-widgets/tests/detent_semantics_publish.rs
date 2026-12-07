@@ -198,4 +198,36 @@ fn the_child_is_published_where_the_sheet_rests() {
     rig.frame();
     assert_eq!(rig.published, rig.live(), "published position after a jump");
     assert_ne!(rig.published, live, "the jump moved the sheet");
+
+    // A clamped drag to the top, released under reduce motion: the release moves
+    // nothing, yet it ends the drag, so the final positions are published.
+    rig.controller.borrow_mut().jump_to(0.1);
+    rig.frame();
+    assert_eq!(rig.published, rig.live(), "published before the drag");
+    let before = rig.published;
+    {
+        let mut controller = rig.controller.borrow_mut();
+        controller.set_reduce_motion(true);
+        controller.begin_drag();
+        controller.drag_by(-WINDOW.height, 1.0);
+    }
+    rig.frame();
+    assert_ne!(rig.live(), before, "the drag moved the sheet");
+    assert_eq!(rig.published, before, "nothing publishes while dragging");
+    let release = rig.controller.borrow_mut().release(
+        0.0,
+        1.0,
+        frust_widgets::motion::DismissPolicy::SpringBack,
+        SPRING,
+    );
+    assert!(matches!(
+        release,
+        frust_widgets::motion::DetentRelease::SnapTo(_)
+    ));
+    rig.frame();
+    assert_eq!(
+        rig.published,
+        rig.live(),
+        "published position after a clamped release"
+    );
 }
