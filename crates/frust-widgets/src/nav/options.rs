@@ -168,6 +168,7 @@ pub struct PushOptions<State: 'static> {
     pub(super) on_visibility: Option<VisibilityCallback>,
     pub(super) route: Option<Location>,
     pub(super) pop_swipe: Option<bool>,
+    pub(super) can_pop: Option<Rc<Cell<bool>>>,
     pub(super) barrier: Option<Color>,
     pub(super) barrier_dismissible: bool,
     pub(super) key: Option<PageKey>,
@@ -187,6 +188,7 @@ impl<State: 'static> PushOptions<State> {
             on_visibility: None,
             route: None,
             pop_swipe: None,
+            can_pop: None,
             barrier: None,
             barrier_dismissible: false,
             key: None,
@@ -225,8 +227,9 @@ impl<State: 'static> PushOptions<State> {
 
     /// Supply the shared generation cell the navigator increments when a
     /// [`DismissAnimated`](BackPolicy::DismissAnimated) back press routes to this
-    /// page (see [`BackPolicy`]'s observation seam). Ignored for the other
-    /// policies.
+    /// page (see [`BackPolicy`]'s observation seam), or a back press reaches a
+    /// [`Pop`](BackPolicy::Pop) page whose [`can_pop`](Self::can_pop) cell
+    /// reads `false`. Ignored otherwise.
     pub fn dismiss_signal(mut self, signal: Rc<Cell<u64>>) -> Self {
         self.dismiss_signal = Some(signal);
         self
@@ -297,6 +300,62 @@ impl<State: 'static> PushOptions<State> {
     /// this override (see [`NavigatorWidget::swipe_armable`]).
     pub fn pop_swipe(mut self, enabled: bool) -> Self {
         self.pop_swipe = Some(enabled);
+        self
+    }
+
+    /// Decide, per press, whether this page may be popped by the user — the
+    /// counterpart of Flutter's `PopScope(canPop: ..)`. The navigator reads
+    /// `cell` live at every decision, so flipping it from an event handler
+    /// takes effect on the very next press or swipe, with no rebuild.
+    ///
+    /// While `cell` reads `true` the page behaves exactly as a plain
+    /// [`Pop`](BackPolicy::Pop) page. While it reads `false`:
+    ///
+    /// - a back press (or a tap on a dismissible [`barrier`](Self::barrier))
+    ///   does not pop; it bumps this page's
+    ///   [`dismiss_signal`](Self::dismiss_signal) once, if one was supplied,
+    ///   which is how the page learns of the press;
+    /// - the interactive edge swipe does not arm, and a swipe armed before the
+    ///   flip is refused at its steal;
+    /// - the navigator claims back
+    ///   ([`back_interest`](NavigatorController::back_interest)) even at depth
+    ///   1, so the press is not handed to the platform.
+    ///
+    /// Applies only to a [`BackPolicy::Pop`] page: ignored for
+    /// [`DismissAnimated`](BackPolicy::DismissAnimated) and
+    /// [`Veto`](BackPolicy::Veto), which never pop on back anyway.
+    ///
+    /// An editor page that closes its open tool on Back, and pops (and can be
+    /// swiped away) when no tool is open:
+    ///
+    /// ```ignore
+    /// impl Editor {
+    ///     // `can_pop` (an `Rc<Cell<bool>>`, starting `true`) and `back` (an
+    ///     // `Rc<Cell<u64>>`) are created once in `Component::init`.
+    ///     fn open(state: &mut AppState) {
+    ///         state.nav.push_with_options(
+    ///             Self::page,
+    ///             PushOptions::opaque()
+    ///                 .can_pop(Rc::clone(&state.can_pop))
+    ///                 .dismiss_signal(Rc::clone(&state.back)),
+    ///         );
+    ///     }
+    ///
+    ///     // While a tool is open, Back closes it instead of leaving the
+    ///     // editor: the page sees `back` change and calls `close_tool`.
+    ///     fn open_tool(state: &mut AppState) {
+    ///         state.tool = Some(Tool::Brush);
+    ///         state.can_pop.set(false);
+    ///     }
+    ///
+    ///     fn close_tool(state: &mut AppState) {
+    ///         state.tool = None;
+    ///         state.can_pop.set(true);
+    ///     }
+    /// }
+    /// ```
+    pub fn can_pop(mut self, cell: Rc<Cell<bool>>) -> Self {
+        self.can_pop = Some(cell);
         self
     }
 
@@ -390,11 +449,15 @@ impl<State: 'static> PushOptions<State> {
 /// to the replacement page. A smaller sibling of [`PushOptions`]: a replaced
 /// page has no pusher-side use for a result callback, a `BackPolicy`, a
 /// dismiss signal, or a visibility observer, since it does not sit *under*
-/// anything it could be dismissed back to.
+/// anything it could be dismissed back to. The one back-press seam it keeps is
+/// [`can_pop`](Self::can_pop), for a page that replaces the root and must keep
+/// the system Back from leaving the app.
 pub struct ReplaceOptions {
     pub(super) opaque: bool,
     pub(super) transition: Option<TransitionSpec>,
     pub(super) route: Option<Location>,
+    pub(super) can_pop: Option<Rc<Cell<bool>>>,
+    pub(super) dismiss_signal: Option<Rc<Cell<u64>>>,
     pub(super) key: Option<PageKey>,
 }
 
@@ -406,6 +469,8 @@ impl ReplaceOptions {
             opaque: true,
             transition: None,
             route: None,
+            can_pop: None,
+            dismiss_signal: None,
             key: None,
         }
     }
@@ -428,6 +493,24 @@ impl ReplaceOptions {
     /// [`PushOptions::route`].
     pub fn route(mut self, location: Location) -> Self {
         self.route = Some(location);
+        self
+    }
+
+    /// Give the replacement page a live pop gate, exactly as
+    /// [`PushOptions::can_pop`] does for a pushed page. A replaced page always
+    /// has the [`Pop`](BackPolicy::Pop) policy, so the gate always applies;
+    /// at the root, a `false` cell makes the navigator claim Back instead of
+    /// letting it leave the app.
+    pub fn can_pop(mut self, cell: Rc<Cell<bool>>) -> Self {
+        self.can_pop = Some(cell);
+        self
+    }
+
+    /// The generation cell bumped once for each back press the replacement
+    /// page keeps while its [`can_pop`](Self::can_pop) cell reads `false` —
+    /// how that page learns of the press. Ignored without a `can_pop` cell.
+    pub fn dismiss_signal(mut self, signal: Rc<Cell<u64>>) -> Self {
+        self.dismiss_signal = Some(signal);
         self
     }
 
@@ -488,6 +571,10 @@ pub(super) enum NavOp<State: 'static> {
         /// `None` for every `push*` method other than
         /// [`push_with_options`](NavigatorController::push_with_options).
         pop_swipe: Option<bool>,
+        /// The live pop gate from [`PushOptions::can_pop`], `None` for every
+        /// `push*` method other than
+        /// [`push_with_options`](NavigatorController::push_with_options).
+        can_pop: Option<Rc<Cell<bool>>>,
         /// The route-owned barrier colour from [`PushOptions::barrier`],
         /// `None` for every `push*` method other than
         /// [`push_with_options`](NavigatorController::push_with_options).
@@ -516,6 +603,12 @@ pub(super) enum NavOp<State: 'static> {
         /// The route identity from [`ReplaceOptions::route`], `None` for
         /// a plain [`NavigatorController::replace`]/`replace_with`.
         route: Option<Location>,
+        /// The live pop gate from [`ReplaceOptions::can_pop`], `None` for a
+        /// plain `replace`/`replace_with`.
+        can_pop: Option<Rc<Cell<bool>>>,
+        /// The signal from [`ReplaceOptions::dismiss_signal`], bumped by a
+        /// back press the gate keeps.
+        dismiss_signal: Option<Rc<Cell<u64>>>,
         /// The [`PageKey`] a later [`SetPages`](Self::SetPages) retains this page
         /// by, `None` for every page not given one.
         key: Option<PageKey>,
