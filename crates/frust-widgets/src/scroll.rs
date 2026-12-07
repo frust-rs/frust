@@ -722,6 +722,9 @@ pub struct ScrollView<State: 'static> {
     /// Whether the drag a resting edge would pull away from is left to an
     /// enclosing recogniser. See [`ScrollView::yield_drag_at_edge`].
     yield_drag_at_edge: bool,
+    /// Whether the viewport is as tall as its content, up to the bound. See
+    /// [`ScrollView::shrink_wrap`].
+    shrink_wrap: bool,
 }
 
 impl<State: 'static> ScrollView<State> {
@@ -738,7 +741,32 @@ impl<State: 'static> ScrollView<State> {
             reveal_focused_caret: true,
             dismiss_keyboard_on_drag: false,
             yield_drag_at_edge: false,
+            shrink_wrap: false,
         }
+    }
+
+    /// Size the viewport to its content, up to the bound the parent gives it.
+    ///
+    /// Off (the default), a scroll view under a bounded parent fills the
+    /// bound. On, the viewport is `min(content, bound)` tall (never below the
+    /// parent's minimum), so a body shorter than the cap takes only the
+    /// room it needs and scrolls only once it outgrows the cap. A view that
+    /// fits has nothing to scroll: it claims no drags (an enclosing
+    /// scrollable or sheet drag receives them) and shows no scrollbar.
+    ///
+    /// ```
+    /// use frust_widgets::{ConstrainedBox, scroll_view, text};
+    /// // A dialog body at most 300 px tall: shorter content shrinks the
+    /// // dialog, longer content scrolls.
+    /// let body = scroll_view(text("a")).shrink_wrap(true);
+    /// let capped = ConstrainedBox::<()>().max_height(300.0).child(body);
+    /// # let _ = capped;
+    /// ```
+    ///
+    /// Plain view-owned data: toggling it on a live widget relayouts.
+    pub fn shrink_wrap(mut self, on: bool) -> Self {
+        self.shrink_wrap = on;
+        self
     }
 
     /// Observe scroll position changes. The callback receives a [`ScrollInfo`]
@@ -1010,6 +1038,9 @@ pub struct ScrollWidget {
     /// Whether a downward drag ends the focus session
     /// ([`ScrollView::dismiss_keyboard_on_drag`]).
     dismiss_keyboard_on_drag: bool,
+    /// Viewport as tall as the content, up to the bound
+    /// ([`ScrollView::shrink_wrap`]).
+    shrink_wrap: bool,
 }
 
 /// The in-file tests predate the core and name its state as this widget's own
@@ -1041,6 +1072,7 @@ impl ScrollWidget {
             content: Size::ZERO,
             core: ScrollSurfaceCore::default(),
             dismiss_keyboard_on_drag: false,
+            shrink_wrap: false,
             reveal: CaretReveal {
                 enabled: true,
                 ..CaretReveal::default()
@@ -1368,6 +1400,7 @@ impl<State: 'static> View<State> for ScrollView<State> {
         widget.set_reveal_focused_caret(self.reveal_focused_caret);
         widget.dismiss_keyboard_on_drag = self.dismiss_keyboard_on_drag;
         widget.core.yield_drag_at_edge = self.yield_drag_at_edge;
+        widget.shrink_wrap = self.shrink_wrap;
         widget
     }
 
@@ -1396,6 +1429,10 @@ impl<State: 'static> View<State> for ScrollView<State> {
         element.core.yield_drag_at_edge = self.yield_drag_at_edge;
         let mut flags =
             crate::authoring::rebuild_child(&prev.child, &self.child, &mut element.child, ctx);
+        if element.shrink_wrap != self.shrink_wrap {
+            element.shrink_wrap = self.shrink_wrap;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
         if element.reveal.enabled != self.reveal_focused_caret {
             element.set_reveal_focused_caret(self.reveal_focused_caret);
             flags |= ChangeFlags::PAINT;
@@ -1440,7 +1477,12 @@ impl Widget for ScrollWidget {
         // The child is laid out at the viewport width with unbounded height.
         let child_bc = BoxConstraints::new(Size::new(vw, 0.0), Size::new(vw, f64::INFINITY));
         self.content = self.child.layout_child(ctx, &child_bc);
-        let vh = if bc.max().height.is_finite() {
+        let vh = if self.shrink_wrap {
+            self.content
+                .height
+                .min(bc.max().height)
+                .max(bc.min().height)
+        } else if bc.max().height.is_finite() {
             bc.max().height
         } else {
             self.content.height
