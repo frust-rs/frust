@@ -2,11 +2,11 @@
 //! (what notices a change) to `frust-core`'s effect registry (what runs the effect with the
 //! component's state), the same seam [`repaint_on`](crate::repaint_on) sits on.
 //!
-//! The scope's callback only posts work: it sets the effect's dirty flag and asks for a frame.
-//! On the UI thread it also owes the frame a `Housekeeping` pass, in which the component runs its
-//! dirty effects and the root re-diffs the state they changed. Off the UI thread it cannot (that
-//! flag is per-thread), so it wakes the frame loop and the component picks the flag up on its
-//! next diff.
+//! The scope's callback only posts work, from whichever thread wrote: it sets the effect's dirty
+//! flag, owes the frame thread a `Housekeeping` pass through `frust-core`'s process-wide
+//! [`mark_effects_owed`](frust_core::mark_effects_owed) (in which the component runs its dirty
+//! effects and the root re-diffs the state they changed), and asks for a frame, waking the frame
+//! loop when the write came from another thread.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,16 +28,34 @@ use frust_reactive::{OnChange, ReactiveRuntime, RepaintScope};
 /// pass, untracked and under the component's owner, so a timer it arms stops with the component;
 /// what it changes in the state shows in the same frame.
 ///
-/// Effects react to signal writes made on the UI thread: such a write owes the next frame the
-/// pass that runs them. A write from another thread marks the effect and asks for a frame; it is
-/// picked up by the next frame that rebuilds, for whatever reason.
+/// A write from any thread runs the effect on the next frame: the write owes that frame the pass
+/// that runs it and asks for the frame, so it needs no rebuild of its own and no build that reads
+/// the `deps` signals.
 ///
 /// An effect that writes a signal its own `deps` read runs again until the value stops changing.
 /// Each frame bounds that to the root's deferred-callback pass cap, carrying the rest to the next
-/// frame (debug builds log it).
+/// frame (a warning is logged while it keeps going).
+///
+/// In the example `App` is the root and only hosts `Counter` with `component(..)`: called in a
+/// root component's `init`, `use_effect` registers nothing, because a root has no hosting widget.
 ///
 /// ```
-/// use frust::{Component, Get, RwSignal, Update, View, button, column, text, use_effect};
+/// use frust::{
+///     Component, Get, RwSignal, Update, View, button, column, component, text, use_effect,
+/// };
+///
+/// /// The root: it only hosts `Counter`, whose `init` is where the effect is registered.
+/// pub struct App;
+///
+/// impl Component for App {
+///     type State = ();
+///
+///     fn init(&self) {}
+///
+///     fn build(&self, _state: &mut ()) -> impl View<()> {
+///         component(Counter)
+///     }
+/// }
 ///
 /// pub struct Counter;
 ///
@@ -90,14 +108,16 @@ where
     let _registered = frust_core::effects::register_effect(dirty, run);
 }
 
-/// The scope callback: mark the effect, owe a flush when on the UI thread, ask for a frame.
+/// The scope callback, on any thread: mark the effect, owe the frame thread its pass, ask for a
+/// frame (waking the frame loop from another thread, where it may be asleep).
 fn wake(dirty: Arc<AtomicBool>) -> OnChange {
     let ui_thread = std::thread::current().id();
     Arc::new(move || {
         dirty.store(true, Ordering::Release);
-        if std::thread::current().id() == ui_thread {
-            frust_core::mark_pending_result_flush();
-        } else if let Some(runtime) = ReactiveRuntime::get() {
+        frust_core::mark_effects_owed();
+        if std::thread::current().id() != ui_thread
+            && let Some(runtime) = ReactiveRuntime::get()
+        {
             runtime.wake();
         }
         frust_core::request_repaint();

@@ -11,8 +11,8 @@ use frust_core::{AnyView, View};
 
 use super::ambient::host_reachable;
 use super::options::{
-    BackPolicy, NavOp, NavigatorId, PageBuilder, PageSpec, PopResult, PushOptions, ReplaceOptions,
-    ResultCallback,
+    BackPolicy, NavOp, NavigatorId, PageBuilder, PageSpec, PopResult, PushOptions, ReplaceExtras,
+    ReplaceOptions, ResultCallback, ResultSlot,
 };
 use super::route_state::RouteStack;
 use super::transition::{TransitionSpec, TransitionState};
@@ -577,13 +577,7 @@ impl<State: 'static> NavigatorController<State> {
             can_pop: None,
             dismiss_signal: None,
             key: None,
-            back: BackPolicy::Pop,
-            on_result: None,
-            carry_result: false,
-            on_visibility: None,
-            pop_swipe: None,
-            barrier: None,
-            barrier_dismissible: false,
+            extras: ReplaceExtras::default(),
         });
     }
 
@@ -602,13 +596,7 @@ impl<State: 'static> NavigatorController<State> {
             can_pop: None,
             dismiss_signal: None,
             key: None,
-            back: BackPolicy::Pop,
-            on_result: None,
-            carry_result: false,
-            on_visibility: None,
-            pop_swipe: None,
-            barrier: None,
-            barrier_dismissible: false,
+            extras: ReplaceExtras::default(),
         });
     }
 
@@ -621,6 +609,19 @@ impl<State: 'static> NavigatorController<State> {
         builder: impl Fn() -> V + 'static,
         options: ReplaceOptions,
     ) {
+        self.replace_with_options_carrying(builder, options, false);
+    }
+
+    /// [`replace_with_options`](Self::replace_with_options) that, with `carry`,
+    /// moves the outgoing page's pending result callback to the replacement
+    /// instead of dropping it. The page a `Router::replace_with` places in the
+    /// outgoing page's stead (a shell page, the error page) takes it this way.
+    pub(super) fn replace_with_options_carrying<V: View<State>>(
+        &self,
+        builder: impl Fn() -> V + 'static,
+        options: ReplaceOptions,
+        carry: bool,
+    ) {
         self.enqueue(NavOp::Replace {
             builder: erase_page(builder),
             opaque: options.opaque,
@@ -629,13 +630,33 @@ impl<State: 'static> NavigatorController<State> {
             can_pop: options.can_pop,
             dismiss_signal: options.dismiss_signal,
             key: options.key,
-            back: BackPolicy::Pop,
-            on_result: None,
-            carry_result: false,
-            on_visibility: None,
-            pop_swipe: None,
-            barrier: None,
-            barrier_dismissible: false,
+            extras: ReplaceExtras {
+                result: if carry {
+                    ResultSlot::Carry
+                } else {
+                    ResultSlot::Drop
+                },
+                ..ReplaceExtras::default()
+            },
+        });
+    }
+
+    /// [`replace`](Self::replace) that moves the outgoing page's pending result
+    /// callback to the replacement, as
+    /// [`replace_with_options_carrying`](Self::replace_with_options_carrying).
+    pub(super) fn replace_carrying<V: View<State>>(&self, builder: impl Fn() -> V + 'static) {
+        self.enqueue(NavOp::Replace {
+            builder: erase_page(builder),
+            opaque: true,
+            transition: None,
+            route: None,
+            can_pop: None,
+            dismiss_signal: None,
+            key: None,
+            extras: ReplaceExtras {
+                result: ResultSlot::Carry,
+                ..ReplaceExtras::default()
+            },
         });
     }
 
@@ -659,13 +680,17 @@ impl<State: 'static> NavigatorController<State> {
             can_pop: options.can_pop,
             dismiss_signal: options.dismiss_signal,
             key: options.key,
-            back: options.back,
-            carry_result: options.on_result.is_none(),
-            on_result: options.on_result,
-            on_visibility: options.on_visibility,
-            pop_swipe: options.pop_swipe,
-            barrier: options.barrier,
-            barrier_dismissible: options.barrier_dismissible,
+            extras: ReplaceExtras {
+                back: options.back,
+                result: match options.on_result {
+                    Some(callback) => ResultSlot::Set(callback),
+                    None => ResultSlot::Carry,
+                },
+                on_visibility: options.on_visibility,
+                pop_swipe: options.pop_swipe,
+                barrier: options.barrier,
+                barrier_dismissible: options.barrier_dismissible,
+            },
         });
     }
 

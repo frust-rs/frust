@@ -530,6 +530,7 @@ impl fmt::Debug for Thumbnail {
 impl Asset {
     /// An asset for tests: every field but `id` takes a neutral default (an image, unknown
     /// size, no timestamps, no details). Shape it with the `with_*` setters.
+    #[must_use]
     pub fn for_test(id: AssetId) -> Self {
         Self {
             id,
@@ -548,72 +549,84 @@ impl Asset {
     }
 
     /// Sets [`id`](Self::id).
+    #[must_use]
     pub fn with_id(mut self, id: AssetId) -> Self {
         self.id = id;
         self
     }
 
     /// Sets [`kind`](Self::kind).
+    #[must_use]
     pub fn with_kind(mut self, kind: MediaKind) -> Self {
         self.kind = kind;
         self
     }
 
     /// Sets [`width`](Self::width).
+    #[must_use]
     pub fn with_width(mut self, width: u32) -> Self {
         self.width = width;
         self
     }
 
     /// Sets [`height`](Self::height).
+    #[must_use]
     pub fn with_height(mut self, height: u32) -> Self {
         self.height = height;
         self
     }
 
     /// Sets [`created_unix_ms`](Self::created_unix_ms) to `Some(ms)`.
+    #[must_use]
     pub fn with_created_unix_ms(mut self, ms: i64) -> Self {
         self.created_unix_ms = Some(ms);
         self
     }
 
     /// Sets [`duration_ms`](Self::duration_ms) to `Some(ms)`.
+    #[must_use]
     pub fn with_duration_ms(mut self, ms: u64) -> Self {
         self.duration_ms = Some(ms);
         self
     }
 
     /// Sets [`modified_unix_ms`](Self::modified_unix_ms) to `Some(ms)`.
+    #[must_use]
     pub fn with_modified_unix_ms(mut self, ms: i64) -> Self {
         self.modified_unix_ms = Some(ms);
         self
     }
 
     /// Sets [`is_favorite`](Self::is_favorite) to `Some(favorite)`.
+    #[must_use]
     pub fn with_is_favorite(mut self, favorite: bool) -> Self {
         self.is_favorite = Some(favorite);
         self
     }
 
     /// Sets [`burst_id`](Self::burst_id) to `Some(burst_id)`.
+    #[must_use]
     pub fn with_burst_id(mut self, burst_id: impl Into<String>) -> Self {
         self.burst_id = Some(burst_id.into());
         self
     }
 
     /// Sets [`file_name`](Self::file_name) to `Some(name)`.
+    #[must_use]
     pub fn with_file_name(mut self, name: impl Into<String>) -> Self {
         self.file_name = Some(name.into());
         self
     }
 
     /// Sets [`content_type`](Self::content_type) to `Some(content_type)`.
+    #[must_use]
     pub fn with_content_type(mut self, content_type: impl Into<String>) -> Self {
         self.content_type = Some(content_type.into());
         self
     }
 
     /// Sets [`size_bytes`](Self::size_bytes) to `Some(bytes)`.
+    #[must_use]
     pub fn with_size_bytes(mut self, bytes: u64) -> Self {
         self.size_bytes = Some(bytes);
         self
@@ -624,6 +637,7 @@ impl Asset {
 #[cfg(any(test, feature = "test-support"))]
 impl Album {
     /// An album for tests: an empty title, a user album, no count.
+    #[must_use]
     pub fn for_test(id: AlbumId) -> Self {
         Self {
             id,
@@ -634,24 +648,28 @@ impl Album {
     }
 
     /// Sets [`id`](Self::id).
+    #[must_use]
     pub fn with_id(mut self, id: AlbumId) -> Self {
         self.id = id;
         self
     }
 
     /// Sets [`title`](Self::title).
+    #[must_use]
     pub fn with_title(mut self, title: impl Into<String>) -> Self {
         self.title = title.into();
         self
     }
 
     /// Sets [`kind`](Self::kind).
+    #[must_use]
     pub fn with_kind(mut self, kind: AlbumKind) -> Self {
         self.kind = kind;
         self
     }
 
     /// Sets [`count`](Self::count) to `Some(count)`.
+    #[must_use]
     pub fn with_count(mut self, count: u64) -> Self {
         self.count = Some(count);
         self
@@ -663,11 +681,13 @@ impl Album {
 #[cfg(any(test, feature = "test-support"))]
 impl AssetCursorPage {
     /// A last page holding `items`.
+    #[must_use]
     pub fn for_test(items: Vec<Asset>) -> Self {
         Self { items, next: None }
     }
 
     /// Sets [`items`](Self::items).
+    #[must_use]
     pub fn with_items(mut self, items: Vec<Asset>) -> Self {
         self.items = items;
         self

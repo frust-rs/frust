@@ -1,10 +1,11 @@
 //! Component-scoped effects: a dirty flag plus a closure over `&mut State`, built by the
-//! facade's `use_effect` (its subscriber lives in `frust-reactive`) and handed to
-//! [`register_effect`] during `Component::init`. `init` reaches its component through the
-//! reactive `Owner` it runs under: the component provides a private slot context on its own owner
-//! for the length of `init` only. The [`ComponentWidget`](crate::ComponentWidget) drains its dirty
-//! entries in the `Housekeeping` broadcast (never in `build`), raises the result flush when a diff
-//! finds one dirty, and drops them all at teardown.
+//! facade's `use_effect` (its subscriber lives in `frust-reactive`) and handed to the hidden seam
+//! `register_effect` during `Component::init`. `init` reaches its component through the reactive
+//! `Owner` it runs under: the component provides a private slot context on its own owner for the
+//! length of `init` only. The [`ComponentWidget`](crate::ComponentWidget) drains its dirty entries
+//! in the `Housekeeping` broadcast (never in `build`) and drops them all at teardown. A change owes
+//! that broadcast itself ([`crate::mark_effects_owed`], from any thread), so a diff never re-raises
+//! it; a component the broadcast never reaches costs nothing per frame.
 
 use std::any::Any;
 use std::sync::Arc;
@@ -16,14 +17,17 @@ use reactive_graph::owner::{
 };
 use reactive_graph::traits::{IntoInner, UpdateValue};
 
-/// The root's per-frame flush-pass cap, mirrored for the runaway-effect debug log.
-#[cfg_attr(not(debug_assertions), allow(dead_code))]
-const FLUSH_PASS_CAP: usize = 3;
+use crate::app::MAX_PENDING_RESULT_FLUSH_PASSES;
+
+/// Full capped cycles between two runaway warnings for one effect (about a second at 60 Hz).
+const WARN_EVERY_CYCLES: usize = 60;
 
 /// One registered effect: the flag a change sets and the closure the drain runs.
 struct Entry<S> {
     dirty: Arc<AtomicBool>,
     run: Box<dyn FnMut(&mut S)>,
+    /// Consecutive drains whose run left this entry dirty again, for the runaway warning.
+    redirty_streak: usize,
 }
 
 /// The slot a component under `init` provides; entries are type-erased until the component,
@@ -33,9 +37,11 @@ pub(crate) struct InitSlot(StoredValue<Vec<Box<dyn Any>>, LocalStorage>);
 
 /// Register an effect with the component whose `init` is running on this thread.
 ///
-/// `run` executes in the component's `Housekeeping` drain, untracked and under its owner, each
-/// time it takes `dirty` set; a setter should also owe a result flush. Returns `false`, dropping
-/// both with a warning, outside a hosted component's `init` (a root component, `build`, a handler).
+/// The facade's seam for its `use_effect`, not an app API. `run` executes in the component's
+/// `Housekeeping` drain, untracked and under its owner, each time it takes `dirty` set; a setter
+/// also calls [`crate::mark_effects_owed`]. Returns `false`, dropping both with a warning, outside
+/// a hosted component's `init` (a root component, `build`, a handler).
+#[doc(hidden)]
 pub fn register_effect<S: 'static>(
     dirty: Arc<AtomicBool>,
     run: impl FnMut(&mut S) + 'static,
@@ -50,6 +56,7 @@ pub fn register_effect<S: 'static>(
     let entry: Box<dyn Any> = Box::new(Entry::<S> {
         dirty,
         run: Box::new(run),
+        redirty_streak: 0,
     });
     slot.0
         .try_update_value(|entries| entries.push(entry))
@@ -59,8 +66,6 @@ pub fn register_effect<S: 'static>(
 /// The effects one component owns, in registration order.
 pub(crate) struct ComponentEffects<S> {
     entries: Vec<Entry<S>>,
-    /// Consecutive drains that left an entry dirty again, for the runaway debug log.
-    redirty_streak: usize,
 }
 
 impl<S: 'static> ComponentEffects<S> {
@@ -85,10 +90,7 @@ impl<S: 'static> ComponentEffects<S> {
                 ),
             }
         }
-        Self {
-            entries,
-            redirty_streak: 0,
-        }
+        Self { entries }
     }
 
     /// Whether any entry is owed a run.
@@ -101,25 +103,26 @@ impl<S: 'static> ComponentEffects<S> {
     /// Run every dirty entry once over `state`, clearing its flag first so a change made by the
     /// run itself re-owes it.
     pub(crate) fn drain(&mut self, state: &mut S) {
-        let mut redirtied = false;
         for entry in &mut self.entries {
-            if entry.dirty.swap(false, Ordering::AcqRel) {
-                untrack(|| (entry.run)(state));
-                redirtied |= entry.dirty.load(Ordering::Acquire);
+            if !entry.dirty.swap(false, Ordering::AcqRel) {
+                entry.redirty_streak = 0;
+                continue;
             }
-        }
-        self.redirty_streak = if redirtied {
-            self.redirty_streak + 1
-        } else {
-            0
-        };
-        #[cfg(debug_assertions)]
-        if self.redirty_streak == FLUSH_PASS_CAP {
-            log::debug!(
-                "frust-core: an effect on {} is still dirty after {FLUSH_PASS_CAP} flush passes \
-                 (it writes a signal its deps read); the rest waits for the next frame",
-                std::any::type_name::<S>()
-            );
+            untrack(|| (entry.run)(state));
+            if !entry.dirty.load(Ordering::Acquire) {
+                entry.redirty_streak = 0;
+                continue;
+            }
+            entry.redirty_streak += 1;
+            if runaway_warning_due(entry.redirty_streak) {
+                log::warn!(
+                    "frust-core: an effect on {} is still dirty after {} full cycles of \
+                     {MAX_PENDING_RESULT_FLUSH_PASSES} flush passes (it writes a signal its deps \
+                     read); the rest waits for the next frame",
+                    std::any::type_name::<S>(),
+                    entry.redirty_streak / MAX_PENDING_RESULT_FLUSH_PASSES
+                );
+            }
         }
     }
 
@@ -127,6 +130,22 @@ impl<S: 'static> ComponentEffects<S> {
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
     }
+}
+
+impl<S> Default for ComponentEffects<S> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+}
+
+/// Whether a re-dirty streak of `streak` drains warrants the runaway warning: at the end of the
+/// first full capped cycle, then once every [`WARN_EVERY_CYCLES`] cycles while it keeps going.
+fn runaway_warning_due(streak: usize) -> bool {
+    let cap = MAX_PENDING_RESULT_FLUSH_PASSES;
+    streak.is_multiple_of(cap)
+        && (streak == cap || (streak / cap).is_multiple_of(WARN_EVERY_CYCLES))
 }
 
 #[cfg(test)]
@@ -192,6 +211,42 @@ mod tests {
             ));
             ComponentEffects::<u32>::close(slot)
         });
+        assert!(!effects.any_dirty());
+    }
+
+    #[test]
+    fn the_runaway_warning_fires_per_full_capped_cycle_rate_limited() {
+        let cap = MAX_PENDING_RESULT_FLUSH_PASSES;
+        let due: Vec<usize> = (1..=cap * WARN_EVERY_CYCLES * 2)
+            .filter(|&streak| runaway_warning_due(streak))
+            .collect();
+        assert_eq!(
+            due,
+            [cap, cap * WARN_EVERY_CYCLES, cap * WARN_EVERY_CYCLES * 2]
+        );
+    }
+
+    #[test]
+    fn a_self_dirtying_entry_counts_its_streak_and_a_settled_one_resets_it() {
+        let owner = Owner::new();
+        let dirty = Arc::new(AtomicBool::new(true));
+        let again = Rc::new(Cell::new(true));
+        let mut effects = owner.with(|| {
+            let slot = ComponentEffects::<u32>::open();
+            let (flag, again) = (Arc::clone(&dirty), Rc::clone(&again));
+            assert!(register_effect::<u32>(Arc::clone(&dirty), move |_| {
+                flag.store(again.get(), Ordering::Release);
+            }));
+            ComponentEffects::<u32>::close(slot)
+        });
+        let mut state = 0;
+        for _ in 0..4 {
+            effects.drain(&mut state);
+        }
+        assert_eq!(effects.entries[0].redirty_streak, 4);
+        again.set(false);
+        effects.drain(&mut state);
+        assert_eq!(effects.entries[0].redirty_streak, 0);
         assert!(!effects.any_dirty());
     }
 }

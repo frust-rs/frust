@@ -185,8 +185,8 @@ pub use event::{
     CursorIcon, EditCommand, EditingState, EventCtx, EventOutcome, EventResult, ImeContentType,
     ImeEvent, ImeState, InputEvent, Key, KeyEvent, KeyboardType, Modifiers, NamedKey, OverlayEvent,
     OverlayEventKind, PointerButton, PointerEvent, PointerPhase, ScrollDelta,
-    has_pending_result_flush, mark_focus_orphaned, mark_pending_result_flush, take_focus_orphaned,
-    take_pending_result_flush,
+    has_pending_result_flush, mark_effects_owed, mark_focus_orphaned, mark_pending_result_flush,
+    take_focus_orphaned, take_pending_result_flush,
 };
 pub use feedback::{
     HapticFeedback, HapticSink, haptic_sink_installed, perform_haptic, set_haptic_sink,
