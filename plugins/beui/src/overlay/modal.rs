@@ -105,9 +105,10 @@
 //!   moment the user asks to close. A `Stack`-mounted app flips its own open
 //!   flag here, and the exit starts on the next rebuild.
 //! * [`ModalView::on_close`] — state-free, fired from the paint that settles the
-//!   exit. This is the navigator path: [`show_modal`] installs a guarded
-//!   `controller.pop()`, so the pop lands *after* the exit rather than
-//!   truncating it. A `Down` on a paint pass has no `&mut State` to reach, which
+//!   exit. This is the navigator path: [`show_modal`] installs a
+//!   `controller.pop_page(..)` of the modal's own page, so the pop lands
+//!   *after* the exit rather than truncating it, and on that page and no
+//!   other. A `Down` on a paint pass has no `&mut State` to reach, which
 //!   is why this half is state-free — and why the exit-completion latch is
 //!   drained here rather than one event later, the deferral
 //!   [`crate::motion::presence`] documents for the state-bearing case.
@@ -145,7 +146,8 @@ use frust::authoring::{
 };
 use frust::authoring::{Modifiers, ShortcutDecl, ShortcutId, ShortcutScope};
 use frust::{
-    BackPolicy, FrameTime, NavigatorController, PopResult, PushOptions, Theme, TransitionSpec,
+    BackPolicy, FrameTime, NavigatorController, PageToken, PopResult, PushOptions, Theme,
+    TransitionSpec,
 };
 
 use super::anchored::is_traversal_key;
@@ -529,72 +531,51 @@ fn panel_rect(config: ModalConfig, area: Size, panel: Size) -> Rect {
     Rect::from_origin_size(origin, panel)
 }
 
-/// A guarded, state-free close: the [`ModalView::on_close`] payload, fired from
-/// the paint that settles the exit.
+/// A state-free close: the [`ModalView::on_close`] payload, fired from the
+/// paint that settles the exit.
 ///
 /// Staging puts a whole exit ramp between the *decision* to dismiss and the
-/// [`NavigatorController::pop`] that carries it out, and a pop always takes the
-/// **top** page. Anything pushed inside that window (a deep link, an async
-/// completion landing) would otherwise be popped instead of this modal.
-/// Arming it snapshots the stack depth the exit was staged against, and firing
-/// it refuses the pop if that depth moved — reporting the refusal, so the widget
-/// does not latch itself closed over a page it never removed.
-///
-/// The snapshot is advisory: `depth` publishes at the last rebuild, so a push
-/// enqueued after the rebuild preceding the settling paint is still invisible.
-/// That narrows the exposure from the ramp's whole length to a single frame; it
-/// does not erase it.
+/// navigator op that carries it out. A plain [`NavigatorController::pop`] takes
+/// whichever page is on **top** when it is applied, so anything pushed inside
+/// that window (a deep link, an async completion landing) would be popped
+/// instead of this modal. The navigator close therefore names its page:
+/// [`show_modal`] pushes the page with a [`PageToken`], and the close is
+/// [`NavigatorController::pop_page`] on it. The page removed is always the
+/// modal's own, wherever it sits when the op is applied, and a page pushed
+/// meanwhile survives with its state.
 ///
 /// Public only because it names the payload; build one with
 /// [`ModalView::on_close`], or let [`show_modal`] install the navigator's.
 pub struct StagedPop {
-    /// Reads the navigator's live page-stack depth — `None` for a hook with no
-    /// navigator behind it, whose close is always authoritative.
-    depth: Option<Box<dyn Fn() -> usize>>,
     /// The close itself.
     close: Box<dyn Fn()>,
-    /// The depth [`arm`](Self::arm) last snapshotted; `None` until it runs.
-    staged_depth: Cell<Option<usize>>,
 }
 
 impl StagedPop {
-    /// A navigator pop, guarded by the stack identity above.
-    fn navigator_pop<State: 'static>(controller: &NavigatorController<State>) -> Self {
-        let depth_ctrl = controller.clone();
+    /// A navigator removal of the page `page` marks.
+    fn navigator_pop<State: 'static>(
+        controller: &NavigatorController<State>,
+        page: PageToken,
+    ) -> Self {
         let pop_ctrl = controller.clone();
         StagedPop {
-            depth: Some(Box::new(move || depth_ctrl.depth())),
-            close: Box::new(move || pop_ctrl.pop()),
-            staged_depth: Cell::new(None),
+            close: Box::new(move || pop_ctrl.pop_page(&page)),
         }
     }
 
-    /// A close with no navigator identity to check — an app's own hook on a
+    /// A close with no page identity behind it — an app's own hook on a
     /// `Stack` mount, which may be a signal write rather than a pop at all and
     /// is not this module's to second-guess.
     fn unguarded<F: Fn() + 'static>(close: F) -> Self {
         StagedPop {
-            depth: None,
             close: Box::new(close),
-            staged_depth: Cell::new(None),
         }
     }
 
-    /// Snapshot the stack this exit is being staged against.
-    fn arm(&self) {
-        self.staged_depth.set(self.depth.as_ref().map(|d| d()));
-    }
-
-    /// Fire the close, unless the stack moved under the staged exit. Returns
-    /// whether it fired.
-    fn fire(&self) -> bool {
-        if let (Some(depth), Some(staged)) = (&self.depth, self.staged_depth.get())
-            && depth() != staged
-        {
-            return false;
-        }
+    /// Fire the close. It always fires: on the navigator path the op names the
+    /// modal's own page, so there is no wrong page for it to land on.
+    fn fire(&self) {
         (self.close)();
-        true
     }
 }
 
@@ -702,7 +683,8 @@ impl<State: 'static> ModalView<State> {
     ///
     /// Installing one is what makes a dismissal *stage* its own exit rather than
     /// only reporting itself — the navigator path, where there is no app flag to
-    /// flip. [`show_modal`] installs a guarded `controller.pop()` here.
+    /// flip. [`show_modal`] installs a `controller.pop_page(..)` of the
+    /// modal's own page here.
     pub fn on_close<F: Fn() + 'static>(mut self, on_close: F) -> Self {
         self.on_close = Some(Rc::new(StagedPop::unguarded(on_close)));
         self
@@ -948,10 +930,9 @@ impl ModalWidget {
     /// Stage this host's own exit against the installed state-free close,
     /// returning whether one was staged (none is without a close to fire).
     fn stage_exit(&mut self) -> bool {
-        let Some(on_close) = &self.on_close else {
+        if self.on_close.is_none() {
             return false;
-        };
-        on_close.arm();
+        }
         self.staged = true;
         self.panel.set_open(false);
         self.scrim.set_open(false);
@@ -1071,10 +1052,10 @@ impl ModalWidget {
     ///
     /// The hook only *enqueues* a navigator pop (it writes no tracked signal),
     /// so this paint asks for the frame whose rebuild drains it — otherwise a
-    /// `ControlFlow::Wait` desktop shell idles and the modal never leaves. A
-    /// [`StagedPop`] that refuses (the stack moved under it) leaves `closed`
-    /// false, so the next settled paint tries again rather than latching the
-    /// host closed over a page it never removed.
+    /// `ControlFlow::Wait` desktop shell idles and the modal never leaves. On
+    /// the navigator path the close removes the modal's own page ([`StagedPop`]),
+    /// so a page pushed above it while the exit ran survives, and there is no
+    /// refusal to recover from.
     fn fire_staged_close(&mut self, ctx: &mut PaintCtx) {
         if !self.staged || self.closed {
             return;
@@ -1089,33 +1070,9 @@ impl ModalWidget {
         let Some(on_close) = &self.on_close else {
             return;
         };
-        if on_close.fire() {
-            self.closed = true;
-            ctx.request_frame();
-        } else {
-            // The stack moved under the staged pop, so it was refused (see
-            // [`StagedPop::fire`]). Left `staged` set, the host would latch
-            // itself un-dismissable — every later dismissal needs it clear —
-            // over a fully exited, input-transparent panel that no longer
-            // swallows anything and a page it never actually popped.
-            //
-            // Recoverable, not bricked, but only when the app still considers
-            // the host open: reopening the panel and the scrim unconditionally
-            // would resurrect a visible, input-swallowing, undismissable,
-            // unannounced barrier over a page whose own flag already says it
-            // should be gone (`ModalView::open(false)`, never resynced because
-            // the refusal short-circuited before `on_dismiss` fired). `open`
-            // reflects the app's own intent regardless of the refusal, so it
-            // is what decides whether there is anything to reopen — a closed
-            // app flag just clears the latch and leaves the panel to finish
-            // settling absent, the same as any other close.
-            self.staged = false;
-            if self.open {
-                self.panel.set_open(true);
-                self.scrim.set_open(true);
-                ctx.request_frame();
-            }
-        }
+        on_close.fire();
+        self.closed = true;
+        ctx.request_frame();
     }
 }
 
@@ -1547,9 +1504,11 @@ impl<State: 'static, V: ModalContent<State>> View<State> for StagedExit<V> {
 /// `on_result` for the value it pops with — the shared push behind every modal
 /// component's `show_*` wrapper.
 ///
-/// The modal's dismissal is wired to `controller.pop()` as the staged
-/// [`ModalView::on_close`] hook, so the panel animates out and pops only when
-/// the exit settles; an action inside the content pops with a value of its own
+/// The modal's dismissal is wired to `controller.pop_page(..)` of the modal's
+/// own page, marked with a [`PageToken`] per call, as the staged
+/// [`ModalView::on_close`] hook, so the panel animates out and its page leaves
+/// only when the exit settles — and a page pushed above the modal meanwhile is
+/// left in place (see [`StagedPop`]); an action inside the content pops with a value of its own
 /// through `controller.pop_with_result(..)`. The navigator transition is
 /// [`TransitionSpec::NONE`] on purpose: the modal stages its own entrance *and*
 /// exit, so a page transition on top of it would animate the same thing twice.
@@ -1569,10 +1528,12 @@ where
     B: Fn() -> V + 'static,
     R: Fn(&mut State, PopResult) + 'static,
 {
+    // This push's own page: the staged close removes exactly it, so a page
+    // pushed above the modal while its exit runs survives the close.
+    let page = PageToken::new();
     // Built **once**, outside the page builder, and only cloned into each build:
-    // the builder re-runs on every navigator rebuild, and a fresh hook per pass
-    // would throw away the depth an in-flight exit armed.
-    let staged: OnClose = Rc::new(StagedPop::navigator_pop(controller));
+    // the builder re-runs on every navigator rebuild.
+    let staged: OnClose = Rc::new(StagedPop::navigator_pop(controller, page.clone()));
     let dismissable = build().modal_dismissable();
     // A `Veto` page is pushed with no cell at all: the navigator consumes the
     // back press and fires nothing.
@@ -1585,7 +1546,8 @@ where
         } else {
             BackPolicy::Veto
         })
-        .on_result(on_result);
+        .on_result(on_result)
+        .token(page);
     if let Some(sig) = &signal {
         options = options.dismiss_signal(sig.clone());
     }
@@ -2857,13 +2819,13 @@ mod tests {
         assert!(h.state.results.is_empty());
     }
 
-    /// The staged pop waits out a whole exit ramp, and a navigator pop always
+    /// The staged pop waits out a whole exit ramp, and a plain navigator pop
     /// takes the *top* page: a page the app pushes inside that window must not
-    /// be popped in the modal's place, and the modal must stay dismissable
-    /// afterwards rather than latching itself closed over a page it never
-    /// removed.
+    /// be popped in the modal's place. The pop names the modal's own page, so
+    /// the newer page survives, the modal's page is removed, and the modal's
+    /// result is delivered exactly once.
     #[test]
-    fn a_page_pushed_during_the_exit_ramp_is_not_popped_in_the_modals_place() {
+    fn a_page_pushed_during_the_exit_ramp_survives_and_the_modal_page_leaves() {
         let mut h = NavHarness::new();
         show_modal(
             &h.controller,
@@ -2880,49 +2842,44 @@ mod tests {
         // deep link, an async completion landing). Transparent, so the modal
         // keeps painting underneath it and its ramp really does reach the
         // settle that fires the staged pop; an opaque page would cull the
-        // modal's paint and the pop would never fire at all.
+        // modal's paint, and the pop would wait until that page left.
         h.pass();
         h.paint(3_000);
-        h.controller
-            .push_transparent(|| any::<NavState, _>(Block(Size::new(400.0, 100.0))));
+        let pushed = PageToken::new();
+        h.controller.push_with_options(
+            || any::<NavState, _>(Block(Size::new(400.0, 100.0))),
+            PushOptions::transparent().token(pushed.clone()),
+        );
         h.drive(3_100);
 
-        assert_eq!(
-            h.controller.depth(),
-            3,
-            "the pushed page survives — the staged pop was refused, not aimed at it"
-        );
         assert!(
-            h.state.results.is_empty(),
-            "and nothing reported a dismissal"
+            h.controller.has_page(&pushed),
+            "the pushed page survives the modal's close"
         );
-
-        // Recoverable, not bricked: back out of the pushed page, then dismiss
-        // the modal again — the fresh exit is staged against the stack it
-        // actually pops.
-        h.controller.request_back();
-        h.drive(6_000);
         assert_eq!(
             h.controller.depth(),
             2,
-            "the pushed page backs out normally"
+            "the root and the pushed page: the modal's own page was removed"
         );
-        h.controller.request_back();
-        h.drive(9_000);
         assert_eq!(
             h.state.results,
             vec![None],
-            "the modal is still dismissible after the refused pop"
+            "the modal's result, delivered once"
         );
-        assert_eq!(h.controller.depth(), 1);
+
+        // The pushed page backs out normally, and nothing else is delivered.
+        h.controller.request_back();
+        h.drive(6_000);
+        assert_eq!(h.controller.depth(), 1, "only the root is left");
+        assert_eq!(h.state.results, vec![None], "still exactly once");
     }
 
-    /// A refused pop must not resurrect a barrier the app's own `open` flag
-    /// already says is gone — the state-bearing counterpart of the refusal
-    /// above, where the app never flips its own flag and the panel *should*
-    /// come back.
+    /// An app that closes its own `open` flag while the staged exit runs, with
+    /// a page pushed above the modal in the same window: the modal's page is
+    /// still the one removed, so no barrier is left behind under the pushed
+    /// page, and nothing but the root page and the pushed one paints.
     #[test]
-    fn a_refused_pop_does_not_resurrect_a_barrier_the_app_already_closed() {
+    fn a_page_pushed_while_the_app_closes_its_flag_leaves_no_barrier_behind() {
         let mut h = NavHarness::new();
         let open = Rc::new(Cell::new(true));
         let open_for_build = open.clone();
@@ -2944,24 +2901,25 @@ mod tests {
         h.pass();
         h.paint(3_000);
 
-        // The same push-during-the-ramp trick that forces the staged pop to
-        // be refused (see the test above).
-        h.controller
-            .push_transparent(|| any::<NavState, _>(Block(Size::new(400.0, 100.0))));
+        // The same push-during-the-ramp shape as the test above.
+        let pushed = PageToken::new();
+        h.controller.push_with_options(
+            || any::<NavState, _>(Block(Size::new(400.0, 100.0))),
+            PushOptions::transparent().token(pushed.clone()),
+        );
         h.drive(3_100);
-        assert_eq!(h.controller.depth(), 3, "the pushed page survives");
-        assert!(h.state.results.is_empty(), "nothing reported a dismissal");
+        assert!(h.controller.has_page(&pushed), "the pushed page survives");
+        assert_eq!(h.controller.depth(), 2, "the modal's page was removed");
+        assert_eq!(h.state.results, vec![None], "its result, delivered once");
 
         // Every layer paints (the pushed page is transparent), so the only
-        // rects left are the root page's and the pushed page's own — the
-        // modal must not repaint a scrim or a panel once `open` says it is
-        // gone, refusal or not.
+        // rects left are the root page's and the pushed page's own — no scrim
+        // or panel is left standing.
         let (_, rec) = h.paint_rec(9_000);
         assert_eq!(
             rec.rects.len(),
             2,
-            "the modal resurrected a barrier its own `open` flag already \
-             closed"
+            "a modal barrier was left behind under the pushed page"
         );
     }
 

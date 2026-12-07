@@ -17,8 +17,8 @@
 //! Mirrors `frust_material::dialog` end to end (see [`super`]'s mounting note):
 //! the scrim belongs to *this* widget rather than to the navigator, the panel is
 //! a modal barrier that swallows every pointer event its content did not take,
-//! dismissal is the app's `on_dismiss` (wired to `controller.pop()` by
-//! [`show_modal`]), and an action inside the content pops with a value through
+//! dismissal is the app's `on_dismiss` (wired by [`show_modal`] to a
+//! `controller.pop_page(..)` of the modal's own page), and an action inside the content pops with a value through
 //! the navigator's own pop-result machinery. Only the chrome is shadcn's.
 //!
 //! Three dismiss gestures, each independently disableable:
@@ -106,15 +106,19 @@
 //! offset, the scrim fades with either), the barrier keeps swallowing input
 //! the whole way, a second trigger mid-exit is a no-op, and only when the ramp
 //! settles is the dismissal fired — from `paint`, which is sound because
-//! [`NavigatorController::pop`] merely *enqueues* an op applied on the next
-//! rebuild (the `frust_material::sheet`/`frust_glyph::dialog` precedent; the
-//! same paint asks for one more frame so that rebuild is guaranteed to come).
+//! [`NavigatorController::pop_page`] merely *enqueues* an op applied on the
+//! next rebuild (the `frust_material::sheet`/`frust_glyph::dialog` precedent;
+//! the same paint asks for one more frame so that rebuild is guaranteed to
+//! come).
 //!
 //! Firing from paint is why the staged path's callback is
 //! [`ModalView::on_close`] — a plain `Fn()` — and not the `Fn(&mut State)`
 //! [`ModalView::on_dismiss`] takes: `PaintCtx` carries no app state.
-//! [`show_modal`] wires `on_close` to `controller.pop()` for every component,
-//! so the navigator path animates out with no app involvement, and app state
+//! [`show_modal`] wires `on_close` to `controller.pop_page(..)` for every
+//! component, naming the [`PageToken`] it pushed the modal's page with: the
+//! exit removes that page and no other, so a page pushed above the modal while
+//! its exit ran survives it. The navigator path animates out with no app
+//! involvement, and app state
 //! rides the navigator's own `on_result` (delivered with `&mut State` after the
 //! pop) exactly as before. **A modal with no `on_close` wired** — a `Stack`
 //! mount that only set `on_dismiss` — keeps the immediate, unstaged dismissal:
@@ -176,7 +180,7 @@ use frust::input::{TOUCH_SLOP, VelocityTracker};
 use frust::motion::detent::{self, DetentRelease, Detents, DismissPolicy};
 use frust::{
     AnimationController, BackPolicy, CrossAxisAlignment, Curve, EdgeInsets, FlexChild, FlexView,
-    FrameTime, NavigatorController, Padding, PopResult, PushOptions, SizedBox, Theme,
+    FrameTime, NavigatorController, Padding, PageToken, PopResult, PushOptions, SizedBox, Theme,
     TransitionSpec, flexible, inflexible, text,
 };
 use kurbo::RoundedRectRadii;
@@ -653,7 +657,8 @@ impl<State: 'static> ModalView<State> {
     }
 
     /// Set the state-free close hook fired when the exit ramp settles — the
-    /// staged-dismissal path. [`show_modal`] wires this to `controller.pop()`;
+    /// staged-dismissal path. [`show_modal`] wires this to a
+    /// `controller.pop_page(..)` of the modal's own page;
     /// a `Stack`-mounted modal wires its own (a signal write, a navigator pop).
     ///
     /// Pinned at `build`: a directly constructed (non-staged) `ModalView`'s
@@ -739,8 +744,11 @@ impl<State: 'static> ModalContent<State> for ModalView<State> {
 /// `on_result` for the value it pops with — the shared push behind every
 /// component's `show_*` wrapper.
 ///
-/// The modal's dismissal is wired to `controller.pop()` (an *empty*
-/// [`PopResult`], overriding any `on_dismiss` the builder set); an action inside
+/// The modal's dismissal is wired to `controller.pop_page(..)` of the modal's
+/// own page, marked with a [`PageToken`] per call (an *empty* [`PopResult`],
+/// overriding any `on_dismiss` the builder set): a page pushed above the modal
+/// while its exit runs is left in place, and the modal's page alone leaves. An
+/// action inside
 /// the content pops with a value via `controller.pop_with_result(..)`. The
 /// navigator transition is [`TransitionSpec::NONE`] on purpose: the modal stages
 /// its own entrance *and exit* ([`ModalEntrance`]), so a page transition on top
@@ -775,18 +783,27 @@ where
     let close_ctrl = controller.clone();
     let signal = Rc::new(Cell::new(0u64));
     let widget_signal = signal.clone();
+    // This push's own page: both close channels remove exactly it, so a page
+    // pushed above the modal while its exit runs survives the close.
+    let page = PageToken::new();
+    let builder_page = page.clone();
     let options = PushOptions::transparent()
         .transition(TransitionSpec::NONE)
         .back(BackPolicy::DismissAnimated)
         .dismiss_signal(signal)
-        .on_result(on_result);
+        .on_result(on_result)
+        .token(page);
     controller.push_with_options(
         move || {
             let ctrl = dismiss_ctrl.clone();
             let close = close_ctrl.clone();
+            let dismiss_page = builder_page.clone();
+            let close_page = builder_page.clone();
             any::<State, _>(StagedExit {
-                inner: build().on_modal_dismiss(Rc::new(move |_state: &mut State| ctrl.pop())),
-                on_close: Rc::new(move || close.pop()) as OnClose,
+                inner: build().on_modal_dismiss(Rc::new(move |_state: &mut State| {
+                    ctrl.pop_page(&dismiss_page)
+                })),
+                on_close: Rc::new(move || close.pop_page(&close_page)) as OnClose,
                 dismiss_signal: Some(widget_signal.clone()),
             })
         },
@@ -963,7 +980,7 @@ pub struct ModalWidget {
     /// `StagedExit` wraps) therefore has its `on_close` pinned at whatever
     /// `build` installed for the widget's whole mounted lifetime — a later
     /// rebuild neither updates nor clears it, since only the staged wrapper
-    /// needs a live reinstall (its own hook is a fixed `controller.pop()`
+    /// needs a live reinstall (its own hook is a fixed `controller.pop_page(..)`
     /// closure that never changes across rebuilds anyway).
     on_close: Option<OnClose>,
     /// The dismiss veto (see [`ModalView::on_dismiss_request`]).
@@ -2828,7 +2845,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_dismiss_trigger_after_settle_does_not_fire_on_close_again() {
-        // The bug this regresses: `on_close` only *enqueues* `controller.pop()`,
+        // The bug this regresses: `on_close` only *enqueues* its navigator pop,
         // so the widget stays mounted — and still a barrier — for at least one
         // frame after the exit ramp settles. A trigger landing in that window
         // used to re-enter `request_dismiss` with `progress` already at zero: a
@@ -3848,6 +3865,80 @@ pub(crate) mod tests {
         drive(&mut nav, 1100);
         assert_eq!(nav.controller.depth(), 1);
         assert_eq!(nav.state.results, vec![None], "popped once, empty");
+    }
+
+    /// Whether any published semantics node is the modal's: its dialog node or
+    /// its `"Draft"` field.
+    fn modal_up(nav: &Nav) -> bool {
+        nav.semantics()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == Role::Dialog || n.label() == Some("Draft"))
+    }
+
+    /// Show a plain modal, stage its exit with Escape, and run one frame of it.
+    fn exiting_modal() -> Nav {
+        let mut nav = Nav::new();
+        show(&mut nav, || {
+            modal(draft_panel(), ModalConfig::centered(MAX_WIDTH_LG))
+        });
+        nav.send(&escape());
+        nav.pass();
+        nav.paint_at(1000);
+        assert_eq!(nav.controller.depth(), 2, "the exit is running");
+        nav
+    }
+
+    /// A page pushed while the exit runs (a deep link, an async completion
+    /// landing) is not popped in the modal's place: the close names the
+    /// modal's own page, so the newer page survives, the modal's page is
+    /// removed, and the modal's result is delivered exactly once.
+    #[test]
+    fn a_page_pushed_during_the_exit_survives_and_the_modal_page_alone_leaves() {
+        let mut nav = exiting_modal();
+        // Transparent, so the modal keeps painting under it and its exit
+        // reaches the settle that fires the close.
+        let pushed = PageToken::new();
+        nav.controller.push_with_options(
+            || frust_widgets::column().child(field("Next")),
+            PushOptions::transparent().token(pushed.clone()),
+        );
+        drive(&mut nav, 1050);
+        assert!(nav.controller.has_page(&pushed), "the newer page survived");
+        assert_eq!(
+            nav.controller.depth(),
+            2,
+            "the root and the newer page: the modal's own page was removed"
+        );
+        assert!(!modal_up(&nav), "nothing of the modal is left");
+        assert_eq!(nav.state.results, vec![None], "its result, once");
+
+        nav.controller.pop();
+        drive(&mut nav, 3000);
+        assert_eq!(nav.controller.depth(), 1, "only the root is left");
+        assert_eq!(nav.state.results, vec![None], "still once");
+    }
+
+    /// An *opaque* page pushed during the exit culls the modal's paint, which
+    /// is what drives its exit, so the close waits for that page to leave —
+    /// and then removes the modal's page, not the root's.
+    #[test]
+    fn an_opaque_page_pushed_during_the_exit_defers_the_close_until_it_leaves() {
+        let mut nav = exiting_modal();
+        let pushed = PageToken::new();
+        nav.controller.push_with_options(
+            || frust_widgets::column().child(field("Next")),
+            PushOptions::opaque().token(pushed.clone()),
+        );
+        drive(&mut nav, 1050);
+        assert!(nav.controller.has_page(&pushed), "the newer page survived");
+        assert!(nav.state.results.is_empty(), "the covered exit is paused");
+
+        nav.controller.pop_page(&pushed);
+        drive(&mut nav, 3000);
+        assert_eq!(nav.controller.depth(), 1, "only the root is left");
+        assert!(!modal_up(&nav), "the modal finished its exit and left");
+        assert_eq!(nav.state.results, vec![None], "its result, once");
     }
 
     // ---- Focus return ------------------------------------------------------
