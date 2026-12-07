@@ -1019,6 +1019,41 @@ mod tests {
     }
 
     #[test]
+    fn list_without_selected_measures_as_before_the_mark_existed() {
+        let mut w = build(&glyph_list::<()>(vec![
+            glyph_list_item("$", "plain").chevron(true),
+            glyph_list_item("#", "bare"),
+        ]));
+        layout::<()>(&mut w, None);
+        // Width 320, text column starts at ROW_PAD_X + GLYPH_BOX + GLYPH_GAP
+        // = 14 + 32 + 12 = 58 and leaves ROW_PAD_X = 14 on the right.
+        // Chevron row also gives up CHEVRON_ARM + CHEVRON_GAP = 4.5 + 12:
+        // 320 - 58 - 14 - 16.5 = 231.5. Chevron-less row: 320 - 58 - 14 = 248.
+        assert_eq!(w.rows[0].text_max, 231.5);
+        assert_eq!(w.rows[1].text_max, 248.0);
+    }
+
+    #[test]
+    fn items_that_never_call_selected_reserve_no_mark_width() {
+        assert_eq!(marks_width(false, None), 0.0);
+        // Chevron only: 4.5 + 12 = 16.5, no CHECK_BOX (12) + gap (12) added.
+        assert_eq!(marks_width(true, None), 16.5);
+        // The mark adds exactly 12 + 12 = 24 once an item is selectable.
+        assert_eq!(marks_width(true, Some(false)), 40.5);
+
+        let mut w = build(&glyph_list::<()>(vec![
+            glyph_list_item("$", "a").meta("2m").chevron(true),
+            glyph_list_item("$", "a")
+                .meta("2m")
+                .chevron(true)
+                .selected(false),
+        ]));
+        layout::<()>(&mut w, None);
+        // Only the selectable row loses 24 px; the other keeps the full column.
+        assert_eq!(w.rows[0].text_max - w.rows[1].text_max, 24.0);
+    }
+
+    #[test]
     fn selected_mark_follows_a_non_baseline_accent() {
         let sentinel = Color::from_rgb8(0x12, 0x34, 0x56);
         let mut theme = crate::baseline();
