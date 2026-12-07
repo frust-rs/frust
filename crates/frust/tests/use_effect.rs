@@ -4,16 +4,11 @@
 //!
 //! Needs the facade's `test-support` feature (`cargo test -p frust-ui --features test-support`);
 //! without it the file compiles to nothing.
-//!
-//! Every test holds [`serial`]: an effect's write owes the frame thread its pass through one
-//! process-wide mark, which the first thread to read the flush takes, so a test running beside
-//! another could see its mark taken by the other's frame.
 
 #![cfg(feature = "test-support")]
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
-use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use frust::testing::{Tester, TesterOptions};
@@ -25,12 +20,6 @@ use kurbo::Size;
 
 const SIZE: Size = Size::new(300.0, 300.0);
 const FRAME: Duration = Duration::from_millis(16);
-
-/// One test at a time in this binary (see the module docs).
-fn serial() -> MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 /// What the components report: an ordered event log, an in-build flag, and a weak handle on a
 /// token only the effect closure holds.
@@ -144,7 +133,6 @@ fn identity(value: i32) -> i32 {
 
 #[test]
 fn a_runs_once_after_the_first_build_with_the_initial_value() {
-    let _serial = serial();
     let (_tester, _sig, probes) = mount(5, identity);
     assert_eq!(probes.effects(), ["effect 5"]);
     let log = probes.log.borrow();
@@ -153,7 +141,6 @@ fn a_runs_once_after_the_first_build_with_the_initial_value() {
 
 #[test]
 fn b_a_write_runs_it_once_and_two_writes_coalesce_to_the_latest() {
-    let _serial = serial();
     let (mut tester, sig, probes) = mount(5, identity);
     let generation = frust_core::repaint_generation();
     sig.set(7);
@@ -179,7 +166,6 @@ fn b_a_write_runs_it_once_and_two_writes_coalesce_to_the_latest() {
 
 #[test]
 fn c_a_write_that_leaves_the_deps_value_equal_runs_nothing() {
-    let _serial = serial();
     let (mut tester, sig, probes) = mount(5, |value| value / 10);
     assert_eq!(probes.effects(), ["effect 0"]);
     sig.set(7);
@@ -192,7 +178,6 @@ fn c_a_write_that_leaves_the_deps_value_equal_runs_nothing() {
 
 #[test]
 fn d_it_never_runs_inside_build_and_a_rebuild_follows_it() {
-    let _serial = serial();
     let (mut tester, sig, probes) = mount(1, identity);
     assert_eq!(probes.last(2), ["effect 1", "build"]);
     sig.set(2);
@@ -202,7 +187,6 @@ fn d_it_never_runs_inside_build_and_a_rebuild_follows_it() {
 
 #[test]
 fn e_the_state_it_mutates_shows_after_the_same_pump() {
-    let _serial = serial();
     let (mut tester, sig, _probes) = mount(3, identity);
     assert!(
         tester.texts().contains(&"seen 3".to_owned()),
@@ -271,7 +255,6 @@ fn mount_self_writer(
 
 #[test]
 fn f_an_effect_writing_its_own_deps_settles_and_is_capped_per_frame() {
-    let _serial = serial();
     let (mut tester, sig, runs) = mount_self_writer(0, |sig, value| {
         if value > 10 {
             sig.set(10);
@@ -311,7 +294,6 @@ fn f_an_effect_writing_its_own_deps_settles_and_is_capped_per_frame() {
 
 #[test]
 fn g_after_removal_a_write_runs_nothing_and_the_effect_is_dropped() {
-    let _serial = serial();
     let (mut tester, sig, probes) = mount(1, identity);
     assert!(
         probes.token.borrow().upgrade().is_some(),
@@ -394,7 +376,6 @@ impl Component for Inner {
 
 #[test]
 fn h_two_effects_and_nested_components_each_see_their_own_state() {
-    let _serial = serial();
     let mut signals = None;
     let mut tester = Tester::new_with(SIZE, &TesterOptions::default(), || {
         let (a, b) = (RwSignal::new(1), RwSignal::new(2));
@@ -445,7 +426,6 @@ impl Component for Switcher {
 
 #[test]
 fn i_deps_that_change_their_signal_set_resubscribe() {
-    let _serial = serial();
     let probes = Probes::default();
     let mut signals = None;
     let mut tester = Tester::new_with(SIZE, &TesterOptions::default(), || {
@@ -480,7 +460,6 @@ fn i_deps_that_change_their_signal_set_resubscribe() {
 
 #[test]
 fn a_write_from_another_thread_runs_on_the_next_frame() {
-    let _serial = serial();
     let (mut tester, sig, probes) = mount(1, identity);
     std::thread::spawn(move || sig.set(42))
         .join()
@@ -493,9 +472,50 @@ fn a_write_from_another_thread_runs_on_the_next_frame() {
     assert_eq!(probes.effects(), ["effect 1", "effect 42"]);
 }
 
+/// Mount a probe of its own on another thread and pump it, the way a test running beside this
+/// one does: its frames read that thread's flush and must leave this thread's alone.
+fn pump_a_tester_on_another_thread() {
+    std::thread::spawn(|| {
+        let (mut tester, sig, probes) = mount(100, identity);
+        tester.pump(FRAME);
+        sig.set(101);
+        tester.pump(FRAME);
+        tester.pump(FRAME);
+        assert_eq!(probes.effects(), ["effect 100", "effect 101"]);
+    })
+    .join()
+    .expect("the other tester's thread panicked");
+}
+
+#[test]
+fn another_threads_frames_never_take_this_threads_owed_pass() {
+    let (mut tester, sig, probes) = mount(1, identity);
+
+    // A write on this thread, then another thread's tester runs frames before ours.
+    sig.set(7);
+    pump_a_tester_on_another_thread();
+    assert!(
+        frust_core::has_pending_result_flush(),
+        "our own write still owes our frame its pass"
+    );
+    tester.pump(FRAME);
+    assert_eq!(probes.effects(), ["effect 1", "effect 7"]);
+
+    // The same with the write made from a third thread.
+    std::thread::spawn(move || sig.set(42))
+        .join()
+        .expect("writer thread panicked");
+    pump_a_tester_on_another_thread();
+    assert!(
+        frust_core::has_pending_result_flush(),
+        "a mark that names this thread waits for this thread"
+    );
+    tester.pump(FRAME);
+    assert_eq!(probes.effects(), ["effect 1", "effect 7", "effect 42"]);
+}
+
 #[test]
 fn a_call_outside_a_hosted_components_init_registers_nothing() {
-    let _serial = serial();
     let ran = Rc::new(Cell::new(false));
     let probe = Rc::clone(&ran);
     let mut tester = Tester::new_with(SIZE, &TesterOptions::default(), move || {
@@ -512,7 +532,6 @@ fn a_call_outside_a_hosted_components_init_registers_nothing() {
 
 #[test]
 fn j_an_effect_in_overlay_content_runs_and_then_owes_nothing() {
-    let _serial = serial();
     let probes = Probes::default();
     let mut sig = None;
     let mut tester = Tester::new_with(SIZE, &TesterOptions::default(), || {
@@ -570,7 +589,6 @@ impl Component for Unread {
 
 #[test]
 fn k_an_off_thread_write_to_an_effect_only_dep_owes_the_frame_gate_a_flush() {
-    let _serial = serial();
     let runs = Rc::new(Cell::new(0));
     let mut sig = None;
     let mut tester = Tester::new_with(SIZE, &TesterOptions::default(), || {
@@ -627,7 +645,6 @@ impl Component for Mismatched {
 
 #[test]
 fn an_effect_for_another_state_type_is_dropped_without_a_panic() {
-    let _serial = serial();
     let ran = Rc::new(Cell::new(false));
     let probe = Rc::clone(&ran);
     let mut tester = Tester::new_with(SIZE, &TesterOptions::default(), move || {

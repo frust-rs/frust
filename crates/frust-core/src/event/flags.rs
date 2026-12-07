@@ -1,15 +1,52 @@
 //! Per-thread rebuild flags a pass deep in a view diff raises for `RenderRoot::rebuild` to drain.
 //! Per-thread, not global `AtomicBool`s: the `!Send` callbacks they stand for run only on the
-//! queuing thread, so another thread's root must never drain them. [`mark_effects_owed`] is the
-//! process-wide exception: it stands for no callback, only an owed pass.
+//! queuing thread, so another thread's root must never drain them. [`mark_effects_owed`] reaches
+//! across threads but names the one it owes, so only that thread's readers take the mark.
 
 use std::cell::Cell;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::ThreadId;
 
 use crate::thread_state;
 
-/// Raised by [`mark_effects_owed`] from any thread; folded into the reader's per-thread flag.
-static EFFECTS_OWED: AtomicBool = AtomicBool::new(false);
+/// The threads owed a pass by [`mark_effects_owed`], and a lock-free "any at all" hint.
+struct Owed {
+    any: AtomicBool,
+    threads: Mutex<Vec<ThreadId>>,
+}
+
+impl Owed {
+    const fn new() -> Self {
+        Self {
+            any: AtomicBool::new(false),
+            threads: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn mark(&self, thread: ThreadId) {
+        let mut threads = self.threads.lock().unwrap_or_else(|e| e.into_inner());
+        if !threads.contains(&thread) {
+            threads.push(thread);
+        }
+        self.any.store(true, Ordering::Release);
+    }
+
+    /// Move a mark owed to `thread` into `flush`; another thread's mark is left standing.
+    fn fold(&self, thread: ThreadId, flush: &Cell<bool>) {
+        if !self.any.load(Ordering::Acquire) {
+            return;
+        }
+        let mut threads = self.threads.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = threads.iter().position(|owed| *owed == thread) {
+            threads.swap_remove(at);
+            flush.set(true);
+        }
+        self.any.store(!threads.is_empty(), Ordering::Release);
+    }
+}
+
+static EFFECTS_OWED: Owed = Owed::new();
 
 /// Owe one [`InputEvent::Housekeeping`](crate::event::InputEvent::Housekeeping) broadcast before
 /// the frame ends, for a callback queued needing `&mut State`. Idempotent; a no-op during the
@@ -18,23 +55,16 @@ pub fn mark_pending_result_flush() {
     let _ = thread_state::try_with(|t| t.pending_result_flush.set(true));
 }
 
-/// From any thread, owe the frame thread a `Housekeeping` pass for a dirtied component effect.
-pub fn mark_effects_owed() {
-    EFFECTS_OWED.store(true, Ordering::Release);
-}
-
-/// Move a raised `owed` into `flush`. Only the thread that runs frames reads the flag, so the
-/// process-wide mark lands on that thread's flush.
-fn fold_owed(owed: &AtomicBool, flush: &Cell<bool>) {
-    if owed.load(Ordering::Acquire) && owed.swap(false, Ordering::AcqRel) {
-        flush.set(true);
-    }
+/// From any thread, owe `frame_thread` a `Housekeeping` pass for a dirtied component effect:
+/// the thread whose root hosts the effect. Only that thread's flush readers take the mark.
+pub fn mark_effects_owed(frame_thread: ThreadId) {
+    EFFECTS_OWED.mark(frame_thread);
 }
 
 /// Take (and clear) the flag, [`mark_effects_owed`] folded in; drained by `RenderRoot::rebuild`.
 pub fn take_pending_result_flush() -> bool {
     thread_state::with(|t| {
-        fold_owed(&EFFECTS_OWED, &t.pending_result_flush);
+        EFFECTS_OWED.fold(std::thread::current().id(), &t.pending_result_flush);
         t.pending_result_flush.replace(false)
     })
 }
@@ -42,7 +72,7 @@ pub fn take_pending_result_flush() -> bool {
 /// Peek the flag, [`mark_effects_owed`] folded in, for a mobile shell's frame gate deciding to run.
 pub fn has_pending_result_flush() -> bool {
     thread_state::with(|t| {
-        fold_owed(&EFFECTS_OWED, &t.pending_result_flush);
+        EFFECTS_OWED.fold(std::thread::current().id(), &t.pending_result_flush);
         t.pending_result_flush.get()
     })
 }
@@ -91,20 +121,27 @@ pub(crate) fn live_hover_link_is(root: u64, epoch: u64) -> bool {
 mod tests {
     use super::*;
 
-    // A local flag, not `EFFECTS_OWED`: parallel tests read the process-wide one.
+    // A local `Owed`, not `EFFECTS_OWED`: parallel tests read the process-wide one.
     #[test]
-    fn a_raised_owed_mark_folds_into_the_flush_once() {
-        let (owed, flush) = (AtomicBool::new(false), Cell::new(false));
-        fold_owed(&owed, &flush);
+    fn a_mark_folds_once_into_the_thread_it_names_and_no_other() {
+        let (owed, flush) = (Owed::new(), Cell::new(false));
+        let here = std::thread::current().id();
+        let other = std::thread::spawn(|| std::thread::current().id())
+            .join()
+            .expect("the helper thread ran");
+        owed.fold(here, &flush);
         assert!(!flush.get(), "nothing owed, nothing raised");
-        owed.store(true, Ordering::Release);
-        fold_owed(&owed, &flush);
-        assert!(
-            flush.get() && !owed.load(Ordering::Acquire),
-            "moved, not copied"
-        );
+        owed.mark(other);
+        owed.fold(here, &flush);
+        assert!(!flush.get(), "a mark for another thread is not ours");
+        owed.mark(here);
+        owed.mark(here);
+        owed.fold(here, &flush);
+        assert!(flush.get(), "our mark is moved into the flush");
         flush.set(false);
-        fold_owed(&owed, &flush);
+        owed.fold(here, &flush);
         assert!(!flush.get(), "a fold consumes the mark");
+        owed.fold(other, &flush);
+        assert!(flush.get(), "the other thread's mark was left standing");
     }
 }
