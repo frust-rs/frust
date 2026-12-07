@@ -577,6 +577,13 @@ impl<State: 'static> NavigatorController<State> {
             can_pop: None,
             dismiss_signal: None,
             key: None,
+            back: BackPolicy::Pop,
+            on_result: None,
+            carry_result: false,
+            on_visibility: None,
+            pop_swipe: None,
+            barrier: None,
+            barrier_dismissible: false,
         });
     }
 
@@ -595,6 +602,13 @@ impl<State: 'static> NavigatorController<State> {
             can_pop: None,
             dismiss_signal: None,
             key: None,
+            back: BackPolicy::Pop,
+            on_result: None,
+            carry_result: false,
+            on_visibility: None,
+            pop_swipe: None,
+            barrier: None,
+            barrier_dismissible: false,
         });
     }
 
@@ -615,6 +629,43 @@ impl<State: 'static> NavigatorController<State> {
             can_pop: options.can_pop,
             dismiss_signal: options.dismiss_signal,
             key: options.key,
+            back: BackPolicy::Pop,
+            on_result: None,
+            carry_result: false,
+            on_visibility: None,
+            pop_swipe: None,
+            barrier: None,
+            barrier_dismissible: false,
+        });
+    }
+
+    /// Replace the top page with [`PushOptions`], so the replacement behaves as
+    /// a page pushed with them: its back policy, dismiss signal, `can_pop` gate,
+    /// barrier, edge-swipe override, visibility observer and transition. The
+    /// outgoing page's pending result callback is carried over to the
+    /// replacement unless `options` brings its own (then it is dropped).
+    ///
+    /// [`Router::replace_with`](super::router::Router::replace_with) goes through this.
+    pub(super) fn replace_with_push_options<V: View<State>>(
+        &self,
+        builder: impl Fn() -> V + 'static,
+        options: PushOptions<State>,
+    ) {
+        self.enqueue(NavOp::Replace {
+            builder: erase_page(builder),
+            opaque: options.opaque,
+            transition: options.transition,
+            route: options.route,
+            can_pop: options.can_pop,
+            dismiss_signal: options.dismiss_signal,
+            key: options.key,
+            back: options.back,
+            carry_result: options.on_result.is_none(),
+            on_result: options.on_result,
+            on_visibility: options.on_visibility,
+            pop_swipe: options.pop_swipe,
+            barrier: options.barrier,
+            barrier_dismissible: options.barrier_dismissible,
         });
     }
 

@@ -619,6 +619,22 @@ pub(super) enum NavOp<State: 'static> {
         /// The [`PageKey`] a later [`SetPages`](Self::SetPages) retains this page
         /// by, `None` for every page not given one.
         key: Option<PageKey>,
+        /// The back policy of the replacement ([`BackPolicy::Pop`] for every
+        /// replace but [`NavigatorController::replace_with_push_options`]).
+        back: BackPolicy,
+        /// The replacement's result callback; `None` leaves it without one.
+        on_result: Option<ResultCallback<State>>,
+        /// Move the outgoing page's pending `on_result` to the replacement when
+        /// `on_result` is `None`. `false` drops it, as every plain replace does.
+        carry_result: bool,
+        /// The visibility observer of the replacement, `None` for a plain replace.
+        on_visibility: Option<VisibilityCallback>,
+        /// The per-route edge-swipe override, `None` for a plain replace.
+        pop_swipe: Option<bool>,
+        /// The route-owned barrier colour, `None` for a plain replace.
+        barrier: Option<Color>,
+        /// Whether a tap on that barrier dismisses the page.
+        barrier_dismissible: bool,
     },
     /// Make the stack exactly this list, bottom to top, retaining every old page
     /// whose [`PageKey`] the list names. Never empty.

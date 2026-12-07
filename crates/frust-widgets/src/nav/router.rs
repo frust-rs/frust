@@ -851,8 +851,79 @@ impl<State: 'static> Router<State> {
     /// Stamps the leaf's [`ResolvedPage::location`] — see [`go`](Self::go)'s doc.
     /// Across a [`shell_route`] boundary the replaced top is the shell's inner
     /// one — see [`shell_route`]'s table.
+    ///
+    /// The outgoing page's `on_result` is dropped; use
+    /// [`replace_with`](Self::replace_with) to carry it.
     pub fn replace(&self, location: &str) {
         self.apply(self.resolved(location), Verb::Replace, None);
+    }
+
+    /// [`replace`](Self::replace) with caller-supplied [`PushOptions`] for the
+    /// replacement page: it takes its back policy, dismiss signal, `can_pop`
+    /// cell, barrier, transition and result callback from `options`, and
+    /// behaves as a page pushed with the same options. Resolution, redirects
+    /// and the navigator replaced are exactly `replace`'s, the depth is
+    /// unchanged, and no pop transition runs.
+    ///
+    /// The result callback moves with the page:
+    ///
+    /// - if `options` carries an [`on_result`](PushOptions::on_result), the
+    ///   replacement uses it and the outgoing page's pending callback is
+    ///   dropped, as `replace` drops it;
+    /// - if it carries none, the outgoing page's pending callback is moved to
+    ///   the replacement and fires once, with the result the replacement is
+    ///   finally popped with (empty where a pop delivers none). It never
+    ///   fires at the replace itself.
+    ///
+    /// Transition precedence, the stamped location and the shell rules follow
+    /// [`push_with`](Self::push_with), with these differences: a leaf that
+    /// lands on a shell whose page is already placed replaces that shell's
+    /// inner top, as `replace` does; and where the shell page has to be placed
+    /// first, the leaf is pushed over the root page the inner navigator names,
+    /// because a root page can only be replaced without these options. A
+    /// location that resolves to the error page replaces with it and ignores
+    /// `options`.
+    ///
+    /// A library page pushes an editor for a result; the editor swaps itself
+    /// for the neighbouring editor. Back from the second editor returns to the
+    /// library, and the library's callback runs once:
+    ///
+    /// ```ignore
+    /// struct Library {
+    ///     router: Router<AppState>,
+    /// }
+    ///
+    /// impl Component<AppState> for Library {
+    ///     fn build(&self, _state: &AppState) -> impl View<AppState> {
+    ///         button("Open first note", |state: &mut AppState| {
+    ///             state.router.push_with(
+    ///                 "/notes/1",
+    ///                 PushOptions::opaque().on_result(|state: &mut AppState, result| {
+    ///                     // Runs once, when the editor that is open at the end
+    ///                     // is left, whichever note that is.
+    ///                     state.library_refresh(result);
+    ///                 }),
+    ///             );
+    ///         })
+    ///     }
+    /// }
+    ///
+    /// struct Editor {
+    ///     next: String,
+    /// }
+    ///
+    /// impl Component<AppState> for Editor {
+    ///     fn build(&self, _state: &AppState) -> impl View<AppState> {
+    ///         let next = self.next.clone();
+    ///         button("Next note", move |state: &mut AppState| {
+    ///             // No `on_result`: the library's callback moves to the next editor.
+    ///             state.router.replace_with(&next, PushOptions::opaque());
+    ///         })
+    ///     }
+    /// }
+    /// ```
+    pub fn replace_with(&self, location: &str, options: PushOptions<State>) {
+        self.apply(self.resolved(location), Verb::Replace, Some(options));
     }
 
     /// Pop the top page of the router's **own** controller (a no-op on the root
@@ -1232,8 +1303,16 @@ impl<State: 'static> Router<State> {
             }
             Verb::Replace => {
                 if let Some(leaf) = pages.into_iter().next_back() {
-                    let options = leaf.replace_options();
-                    controller.replace_with_options(leaf.into_page_builder(), options);
+                    match leaf_options {
+                        Some(caller) => {
+                            let options = Self::leaf_push_options(&leaf, Some(caller));
+                            controller.replace_with_push_options(leaf.into_page_builder(), options);
+                        }
+                        None => {
+                            let options = leaf.replace_options();
+                            controller.replace_with_options(leaf.into_page_builder(), options);
+                        }
+                    }
                 }
             }
         }
@@ -1259,6 +1338,14 @@ impl<State: 'static> Router<State> {
             // this controller's root by the same push-over-root rule an
             // ordinary leaf gets.
             Verb::Replace | Verb::Place => match shell_options {
+                // A `replace_with` whose matched leaf is the shell itself: the
+                // options replace the top, they never push a page.
+                Some(options) if verb == Verb::Replace && pages.len() == 1 => {
+                    if let Some(page) = pages.into_iter().next() {
+                        let options = Self::leaf_push_options(&page, Some(options));
+                        controller.replace_with_push_options(page.into_page_builder(), options);
+                    }
+                }
                 Some(_) => Self::push_onto_shell_root(controller, pages, shell_options),
                 None => Self::apply_flat(controller, pages, Verb::Place, None),
             },
