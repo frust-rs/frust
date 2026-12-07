@@ -23,6 +23,10 @@ save = []
 # Full-resolution native decode (`PhotoLibrary::decode_file`, and `decode_asset` together with
 # `library`). A code gate only: with it off both calls return `PhotoError::FeatureDisabled`.
 decode = []
+# Test constructors for the listing types (`Asset::for_test`, `Album::for_test`,
+# `AssetCursorPage::for_test`) so an app can build them in its own tests. Off in shipped builds;
+# the types themselves are always compiled, so this needs no other feature.
+test-support = []
 
 [dependencies]
 thiserror = { workspace = true }
