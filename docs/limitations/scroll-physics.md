@@ -139,7 +139,7 @@ nested scrollable reports itself while its host forwards the gesture's `Down`, a
 defer decision (`deferring`) is sticky for the rest of that gesture. Content that becomes scrollable
 mid-drag (e.g. new rows load in) or an inner surface reaching an edge it wasn't at on `Down` never
 changes the arbitration outcome; a gesture the outer already took over can never hand it back to a
-newly-eligible inner, and vice versa.
+newly-eligible inner, and vice versa. `.yield_drag_at_edge()` on `ScrollView`/`ListView` narrows this for one case, an enclosing same-axis `GestureDetector`: it too is decided once at the `Down` (`takes_at_down`), so it hands nothing back mid-gesture either.
 
 **Applies to**: any nested-scrollable layout using the baseline `ScrollView`/`ListView`'s built-in
 arbitration; a single stationary `Down`-time state decides the whole gesture.
@@ -236,22 +236,15 @@ smaller version of the same tradeoff windowed virtualization already accepts els
 
 **Evidence**: `crates/frust-widgets/src/scroll_core.rs`'s `ballistic_is_pinned_outward` doc comment.
 
-### `detent-sheet-handle-only` — a resting sheet moves only by its handle and must sit outside a same-axis scroll view
+### `detent-sheet-handle-only` — a sheet drags by its content only through a flagged same-axis scroll, with no mid-gesture hand-off
 
-**Observed**: `DetentController` is a headless driver with no nested-scroll handoff. An authoring
-widget cannot veto an enclosing scroll surface's drag: the page `scroll_view` takes a vertical drag
-at touch slop before a child keeps it, so a sheet inside one never receives its drag. The playground
-sheet therefore lives on a full-screen pushed route and moves only by its grab handle, not by
-dragging its content.
+**Observed**: `DetentController` is a headless driver. A sheet whose content is a same-axis `ScrollView`/`ListView` built with `.yield_drag_at_edge()` and wrapped in a `GestureDetector` gets the drags that would only pull the content past its edge: a finger-down drag with the content at its top, or a finger-up drag at its end. What remains: once the scroll has taken a drag (mid-content, moving at the `Down`, or displaced) it keeps the whole gesture, so content scrolled to its top mid-drag does not hand over to the sheet until the next `Down`; the yield is same-axis only; a detector separated from the flagged scroll by another scroll surface is not covered; and an unflagged scroll still takes a same-axis drag before a sheet below or around it keeps it. The playground sheet therefore still lives on a full-screen pushed route and moves only by its grab handle.
 
-**Applies to**: any draggable sheet built on `DetentController` inside a same-axis `ScrollView` or
-`ListView`; content drags that should hand off to the sheet at its top edge.
+**Applies to**: draggable sheets built on `DetentController` whose content scrolls and should hand off to the sheet within one gesture, or that sit behind a second scroll surface.
 
-**Why accepted**: the arbitration is the `Down`-time snapshot recorded in
-`scroll-physics-claim-down-snapshot`; a sheet that scrolls its content and drags by it needs the
-larger live-claim seam, not a change to the controller.
+**Why accepted**: the arbitration is the `Down`-time snapshot recorded in `scroll-physics-claim-down-snapshot`; a mid-gesture hand-off needs the larger live-claim seam, not a change to the controller.
 
-**Evidence**: `examples/playground/src/pages/sheet.rs` module docs; `examples/playground/tests/resting_sheet.rs`.
+**Evidence**: `crates/frust-widgets/src/scroll.rs` module docs (*Yielding at an edge*); `examples/playground/src/pages/sheet.rs` module docs; `examples/playground/tests/resting_sheet.rs`.
 
 ### `scroll-detent-semantics-bounds-at-rest` — accessibility bounds of content inside a moving detent or scroll surface refresh when the motion comes to rest, not during it
 

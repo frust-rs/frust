@@ -16,19 +16,19 @@ Photo library behavior common to platforms or specific to iOS and desktop.
 
 **Evidence**: (2026-11-08) `plugins/photo-library/src/pick_cache.rs`; `plugins/photo-library/src/lib.rs` (`clear_pick_cache`); device gates on iPhone 13 mini (iOS 27.2) and Pixel 5 (Android 14).
 
-### `photo-library-picker-no-asset-id-without-library` — picks carry no asset identifier
+### `photo-library-picker-no-asset-id-without-library` — some picks carry no asset identifier
 
-**Observed**: `PickedItem::asset_id` is `None` on every platform except iOS built with the `library` feature. Without it the iOS picker is created without a photo library, which by design never returns asset identifiers; the Android Photo Picker and the desktop file dialog expose none either.
+**Observed**: `PickedItem::asset_id` is `None` on desktop and on iOS built without the `library` feature (the iOS picker is then created without a photo library, which by design never returns asset identifiers). On Android it is `Some` only for a local library item: the Kotlin host matches the picker URI's row id in `MediaStore` and confirms it by media type and byte size, because the picker masks the display name. It stays `None` for a cloud-only item, a document-provider fallback, a picker URI whose provider is not the local picker, a row that fails the size check, and a device where the app lacks media read access (the lookup requests no permission).
 
-**Applies to**: Android, desktop, and iOS without the `library` feature; apps that want to match a pick back to a library asset.
+**Applies to**: desktop, iOS without the `library` feature, and the Android cases above; apps that want to match a pick back to a library asset.
 
-**Workaround**: on iOS enable `library` (picks then carry the identifier; resolving it through browsing needs Photos access). None elsewhere.
+**Workaround**: on iOS enable `library` (picks then carry the identifier; resolving it through browsing needs Photos access). On Android request media read access through `permissions` before the pick, and treat `None` as "unknown", not "not in the library".
 
-**Why accepted**: returning identifiers needs photo-library authorization on iOS, which this crate deliberately avoids so a pick needs no permission or usage string.
+**Why accepted**: returning identifiers needs photo-library authorization on iOS, which this crate deliberately avoids so a pick needs no permission or usage string; on Android the picker exposes no identifier, so a match is recovered best-effort and never fails the pick.
 
-**Trigger for removal**: Android returns a library asset identifier for a pick.
+**Trigger for removal**: desktop and every Android and iOS pick path return a library asset identifier where the item has one.
 
-**Evidence**: (2026-11-08) `plugins/photo-library/src/apple.rs` (module docs, *No permission*); `plugins/photo-library/src/apple_picker.rs` (`initWithPhotoLibrary:` under `library`).
+**Evidence**: (2026-11-08) `plugins/photo-library/src/apple.rs` (module docs, *No permission*); `plugins/photo-library/src/apple_picker.rs` (`initWithPhotoLibrary:` under `library`); `plugins/photo-library/platform/android/src/main/kotlin/dev/frust/photolibrary/MediaStoreBrowser.kt` (`libraryIdOfPicked`); `PickedItem::asset_id` in `plugins/photo-library/src/types.rs`.
 
 ### `photo-library-ios-export-wait` — on iOS `pick` returns only after the Photos service exports each original
 

@@ -91,6 +91,9 @@ or `overlay_portal`.
   gets no synthesized tap. The beUI select, tooltip and popover contents and the shadcn tooltip and
   hover-card contents have no handler for a routed action, so only the synthesized tap activates
   them.
+- Overlay housekeeping: `OverlaySlot::route` forwards every `Housekeeping` pass into its pod
+  whether or not the surface is shown, so work queued inside it (an effect included) drains as it
+  does in the main tree; the owner's own tree still gets the pass.
 
 ## Key Types
 

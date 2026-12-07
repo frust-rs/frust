@@ -240,9 +240,9 @@ apps rely on to leave nothing below a finished flow.
 
 **Applies to**: every platform; the `frust-widgets` `GestureDetector`.
 
-**Why accepted**: the root drops non-claimant contacts unless a widget opts in. The detector cannot safely opt in itself, because an outer opt-in makes it the widget every other contact is delivered to, hiding them from a recogniser below it. `ComponentWidget` forwards `capture_pointer` but not `capture_contacts`, so a hidden recogniser below a component boundary cannot be detected.
+**Why accepted**: the root drops non-claimant contacts unless a widget opts in. The detector cannot safely opt in itself, because an outer opt-in makes it the captor every other contact is delivered to, hiding them from a recogniser below it unless it re-delivers them (the documented forwarding rule). `ComponentWidget` forwards `capture_pointer` but not `capture_contacts`, so a hidden recogniser below a component boundary cannot be detected.
 
-**Evidence**: `crates/frust-widgets/src/gesture.rs` tests `a_bare_detector_does_not_hear_a_second_finger`, `a_nested_pinch_keeps_its_second_finger_and_the_press_is_cancelled` and `a_pinch_behind_a_component_boundary_still_cancels_the_press_and_scales`; facade Tester test `a_bare_detector_never_hears_a_second_finger_so_the_press_runs_on` (`crates/frust/src/testing/gesture.rs`). A possible lift, not planned: mirror `contacts_requested` outward in `frust-core` `component.rs` the way `capture_pointer` is.
+**Evidence**: the forwarding rule is documented in `docs/core/pointer-contacts-and-gestures.md` (*Multi-contact pointer routing*) and pinned by `crates/frust-widgets/tests/contact_forwarding.rs` (the outermost opt-in is the captor and receives other contacts; a captor may re-deliver a secondary contact with its own pointer id). `crates/frust-widgets/src/gesture.rs` tests `a_bare_detector_does_not_hear_a_second_finger`, `a_nested_pinch_keeps_its_second_finger_and_the_press_is_cancelled` and `a_pinch_behind_a_component_boundary_still_cancels_the_press_and_scales`; facade Tester test `a_bare_detector_never_hears_a_second_finger_so_the_press_runs_on` (`crates/frust/src/testing/gesture.rs`). A possible lift, not planned: mirror `contacts_requested` outward in `frust-core` `component.rs` the way `capture_pointer` is.
 
 ### `testing-text-runs-engine-clips` — `Tester::text_runs` sees only clips a widget declares, and no text-input runs
 
@@ -323,3 +323,24 @@ apps rely on to leave nothing below a finished flow.
 **Trigger for removal**: the design-system labels and fields report their text baseline, or more baseline kinds are added.
 
 **Evidence**: `crates/frust/tests/baseline_row.rs` (`child_without_baseline_is_top_aligned`), `crates/frust-widgets/tests/baseline_forwarding.rs` (`NON_FORWARDERS`).
+
+### `use-effect-root-component-registers-nothing` — `use_effect` in the root component's `init` does nothing
+
+**Observed**: `use_effect` registers its effect with the component whose `init` is running, and the
+effect runs in that component's `Housekeeping` pass. The app's root component is not hosted by a
+`ComponentWidget`, so an effect registered in its `init` is dropped with a warning
+(`an effect registered outside a hosted component's init is dropped`) and never runs.
+
+**Applies to**: a `use_effect` call in the root component's `init`; so does one in `build` or an
+event handler, which is outside any `init`.
+
+**Workaround**: mount the component that needs the effect with `component(..)` and register the
+effect in its `init`.
+
+**Why accepted**: the effect needs a hosted component for its state, its owner and a drain point;
+the root has none of the three, and the warning names the fix.
+
+**Trigger for removal**: the root component is hosted like any other, or `use_effect` gains a
+root-level drain.
+
+**Evidence**: `crates/frust-core/src/effects.rs` (`register_effect`), `crates/frust/tests/use_effect.rs`.

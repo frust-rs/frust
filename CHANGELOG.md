@@ -24,6 +24,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   any swap that comes with a length change. Migration: code that relied on a later field losing
   focus when an earlier `Either` sibling flipped must blur it explicitly; give children a `keyed`
   identity where a list reorders.
+- `MenuItemSpec` gains the variant `Edit { command, label }`, a frust-owned Cut, Copy, Paste or
+  Select All item (see Added). An exhaustive `match` on `MenuItemSpec` no longer compiles.
+  Migration: add an arm. Ids under the `frust.edit.` prefix are reserved for these items, and an
+  app item that takes one is dropped with a logged warning.
 
 ### Added
 
@@ -45,6 +49,57 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   current at arming is cleaned up; its lifetime is the handle alone and its callback runs with no
   owner current. `Timer::cancel_handle()` returns a `TimerCancel`, a `Clone + Send + Sync` handle
   that cancels an owned or unowned timer from any thread. `frust::time` exports `TimerCancel`.
+- `Router::replace_with(location, PushOptions)` replaces the top page with a page pushed with those
+  options (back policy, barrier, `can_pop`, dismiss signal, transition and result callback). The
+  outgoing page's pending result callback moves to the page that takes its place (the leaf, a
+  shell page being placed, or the error page) and fires once when that page is popped. A leaf
+  given its own `on_result` keeps it, and the outgoing callback is dropped. Plain `replace` drops
+  the outgoing callback.
+- `FolderGrant::display_name()` returns `Result<Option<String>, FileDialogError>`: the granted
+  folder's label, `Ok(None)` when it has none. For a local path (desktop and iOS) it is the last
+  path component and does not block. On Android it asks the tree root document for its display name
+  in one blocking host query, which fails with `UiThread` on the UI thread and with `AccessLost`
+  when the grant is gone.
+- `frust-photo-library` gains a `test-support` feature (off by default) with the listing
+  constructors an app's tests need: `Asset::for_test(id)`, `Album::for_test(id)` and
+  `AssetCursorPage::for_test(items)`, which builds a last page. Every other field takes a neutral
+  default.
+- `.yield_drag_at_edge()` on `scroll_view` and `list_view` lets an enclosing same-axis
+  `GestureDetector` (a bottom sheet around a list) take the drags that would only pull the scroll
+  past its edge. One decision is made at the `Down`: resting at an edge the scroll leaves the
+  pull-away direction to the detector, and mid-content, moving or displaced it takes both; nothing
+  to scroll takes neither. There is no hand-off after the scroll took the drag, it is same-axis
+  only, and a detector separated from the flagged scroll by another scroll surface is not covered.
+- `use_effect(deps, effect)` runs `effect(&mut State, &D)` when the value `deps` returns changes.
+  Call it in `Component::init` of a component hosted with `component(..)`. In a root component's
+  `init`, in `build` or in a handler it registers nothing and logs a warning. The effect runs once
+  after the first build, then once per changed value, with the latest value when several writes
+  land before a frame. A write from any thread runs it on the next frame. An effect that keeps
+  writing its own `deps` is bounded per frame, with a rate-limited warning.
+- Desktop menu Cut, Copy, Paste and Select All items: `MenuItemSpec::edit(MenuEditCommand)` acts on
+  the focused widget at `Mod+X`, `Mod+C`, `Mod+V` and `Mod+A`. A focused text field takes the chord
+  first, then the app's shortcuts, then the menu item.
+- `set_menu_item_enabled(id, enabled)` and `set_menu_item_label(id, label)` change a native menu
+  item at runtime by its id, for example on a language change. A change is applied before the next
+  input reads the menu and after the frame's rebuild. Restating an item's current value owes no
+  frame. A role item keeps its platform text. `push_menu_event(id)` drives a menu activation in a
+  test under `test-support`.
+- Desktop exit-path logs in `frust-shell-desktop`, at info level: `exit: event loop returned`,
+  `exit: clipboard shutdown took N ms`, `exit: joining the render thread`, `exit: render thread
+  joined after N ms` and `exit: shell returned`. If the render thread is still running after 2 s,
+  one warning, `exit: still waiting for the render thread after 2000 ms`, is logged, and the wait
+  goes on unbounded.
+
+### Changed
+
+- Overlay content receives every `Housekeeping` pass, whether or not its surface is shown; before,
+  only while a focus notice was open. Deferred work inside floated content (`use_effect` effects,
+  pending results) now drains while the surface is hidden.
+- On macOS an Apple-family adapter that is not downlevel-clamped takes the engine's desktop tier, so
+  GPU memory use rises. The image atlas becomes 2048-square with eight layers (128 MiB; it was
+  1024-square with four layers, 16 MiB, or 2048-square with four layers, 64 MiB on the large tier),
+  and the retained-page budget becomes 256 MiB (it was 32 MiB or 64 MiB). iOS keeps the mobile
+  tiers.
 
 ### Fixed
 
@@ -54,6 +109,11 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   UI tests saw the bounds one resting state behind.
 - A long press that flips an earlier `Either` sibling (a header that changes when selection starts)
   keeps receiving its move updates and its end, where it used to be cancelled in the same pass.
+- On Android a picked item from the local library picker carries its library asset id in
+  `PickedItem.asset_id`, where it was always `None`. The host finds the picked URI's MediaStore row
+  and confirms it by size when the picker reports one, since the picker masks the display name;
+  with no size it requires the display name to match. Cloud-only and document-provider items, other
+  picker providers, a missing library permission, an unknown media type and a mismatch stay `None`.
 
 ## 0.6.8 — 2026-12-06
 

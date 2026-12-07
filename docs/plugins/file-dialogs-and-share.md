@@ -17,6 +17,14 @@ sheet, a clipboard copy of text and URLs on desktop, a macOS sharing picker for 
 `file-dialogs` shows native open, export and folder-choosing dialogs on desktop, Android and iOS,
 blocking its caller until the user dismisses them.
 
+`FolderGrant::display_name()` is `Result<Option<String>, FileDialogError>`: a label for the user,
+never a path to join or look the folder up by. Where the grant has a `local_path` (desktop and iOS)
+it is the path's last component, converted lossily, with no blocking; `Ok(None)` only for a path
+with no file name, such as a filesystem root. On Android it is one blocking host query for the tree
+root document's display name: it refuses the UI thread with `UiThread`, answers `Ok(None)` when the
+provider returns no row or no name, and fails with `AccessLost` once the grant is no longer
+honoured. It can be slow for a remote provider, so cache the result.
+
 ## Module Structure
 
 | Module | Responsibility |

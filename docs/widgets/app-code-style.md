@@ -21,4 +21,6 @@ strings. The canonical example is `crates/frust-drive/templates/app/src/lib.rs.t
 - No `+ use<>` unless required.
 - The app root derives `Default` (`frust::app!` default-constructs it, so root config is a literal,
   not a field) and `frust::app!(Root, setup = { .. })` comes last.
+- Start signal-driven work in an effect, never in `build` or paint: register it in a child
+  component's `init` with `use_effect(|| query.get(), |state: &mut S, q| state.search(q))`.
 - Event closures type their state (`|count: &mut u32| ..`); rustfmt 2024.
