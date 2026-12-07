@@ -457,6 +457,8 @@
 //! takeover site a registered inner that can consume the drag's direction makes
 //! this list defer instead of cancelling its rows. A list with no nested
 //! scrollable in the window behaves exactly as it always has.
+//! [`ListView::yield_drag_at_edge`] runs on the same seam: `scroll.rs`'s
+//! *Yielding at an edge* is the whole rule, shared through the core.
 //!
 //! # Programmatic scrolling
 //!
@@ -777,6 +779,9 @@ pub struct ListView<State: 'static> {
     stick_to_end: bool,
     /// Told each stuck/released transition. See [`ListView::on_stick_change`].
     on_stick_change: Option<OnStickChange<State>>,
+    /// Whether the drag a resting edge would pull away from is left to an
+    /// enclosing recogniser. See [`ListView::yield_drag_at_edge`].
+    yield_drag_at_edge: bool,
 }
 
 impl<State: 'static> ListView<State> {
@@ -836,6 +841,7 @@ impl<State: 'static> ListView<State> {
             scrollbar: None,
             stick_to_end: false,
             on_stick_change: None,
+            yield_drag_at_edge: false,
         }
     }
 
@@ -902,6 +908,7 @@ impl<State: 'static> ListView<State> {
             scrollbar: None,
             stick_to_end: false,
             on_stick_change: None,
+            yield_drag_at_edge: false,
         }
     }
 
@@ -1290,6 +1297,38 @@ impl<State: 'static> ListView<State> {
     /// `Cancel` never delivers it.
     pub fn on_stick_change<F: Fn(&mut State, bool) + 'static>(mut self, handler: F) -> Self {
         self.on_stick_change = Some(Rc::new(handler));
+        self
+    }
+
+    /// Leave a drag that would pull the rows away from the edge they rest
+    /// against to an enclosing drag recogniser — a bottom sheet whose body is
+    /// this list (off by default). Identical to
+    /// [`crate::ScrollView::yield_drag_at_edge`]: decided once, when the drag
+    /// passes the slop, a finger-down drag with the list at its top (or a
+    /// finger-up drag at its end) is not taken for the rest of that gesture —
+    /// no scrolling, no overscroll, no pull-to-refresh — while any other drag
+    /// scrolls as usual and an enclosing `GestureDetector` with a vertical
+    /// drag callback stands down for it. Exactly one of the two acts when no
+    /// nested claimant (a `pan_zoom`, a scrollable inside a row) registered
+    /// below this list on that `Down` and no multi-contact veto is live: a
+    /// nested claimant keeps today's behaviour, and under a live veto neither
+    /// starts. The flag is same-axis only: the list scrolls vertically and
+    /// the claim carries no axis, so a horizontal drag recogniser is not
+    /// stood down for. A list with nothing to scroll counts as resting at
+    /// both edges (it takes neither direction). Taps and long presses on a
+    /// row are untouched.
+    ///
+    /// ```
+    /// use frust_widgets::{GestureDetector, ListView, list_view, text};
+    /// let body: ListView<()> =
+    ///     list_view(100, 48.0, |i| text(format!("row {i}"))).yield_drag_at_edge();
+    /// let sheet = GestureDetector::<(), _>(body).on_vertical_drag_update(|_, _| {});
+    /// # let _ = sheet;
+    /// ```
+    ///
+    /// Plain view-owned data, carried down on every build and rebuild.
+    pub fn yield_drag_at_edge(mut self) -> Self {
+        self.yield_drag_at_edge = true;
         self
     }
 }
@@ -3311,6 +3350,7 @@ impl<State: 'static> View<State> for ListView<State> {
             .as_ref()
             .map(crate::authoring::erase_callback);
         widget.core.install(self.physics.as_ref(), self.effect);
+        widget.core.yield_drag_at_edge = self.yield_drag_at_edge;
         widget.core.install_scrollbar(self.scrollbar);
         widget.core.attach_controller(self.controller.as_ref());
         // The key function and the unmeasured-row estimate are widget state (the
@@ -3399,6 +3439,7 @@ impl<State: 'static> View<State> for ListView<State> {
         // doc for the full contract. The visual effect is plain data the view
         // owns and is always carried down unconditionally.
         element.core.install(self.physics.as_ref(), self.effect);
+        element.core.yield_drag_at_edge = self.yield_drag_at_edge;
         // Closures are not comparable either — reinstall the key function the
         // widget's own passes key indices with (never the builder; see the
         // module docs' *Variable extents* section).
