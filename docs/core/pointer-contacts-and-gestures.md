@@ -28,7 +28,16 @@ Read when: changing `PointerId`, `capture_contacts`, `ScaleEvent`, or `FileDropE
   A container that takes a gesture over from a captured child releases it through
   `EventCtx::release_captured_child`, not `ChildPod::set_active(false)` directly: the claimant keeps
   the capture until its own `Up`/`Cancel`, but the captor's contact opt-in ends (`capture_contacts`
-  clears) when the released subtree held it.
+  clears) when the released subtree held it. `crates/frust-widgets/tests/contact_forwarding.rs`
+  pins the contract, driven through a real `RenderRoot`: when several widgets on the active path
+  call `capture_contacts` in the same capturing `Down`, the outermost is the captor and receives
+  every other contact's real events with that contact's id, while an inner one hears nothing for
+  them unless the captor forwards; a captor that re-delivers a secondary contact with `event_child`
+  gives the child that contact's own `pointer_id`; `release_captured_child` called from the
+  captor's own handler cancels the child and keeps the captor's routing, so a later contact still
+  reaches it and the released child gets no claimant moves; and when a captor is removed mid-gesture
+  nothing stays captured once the claimant lifts and a fresh `Down` reaches its replacement (the
+  claimant latch itself lasts until the claimant lifts, which the tests do not assert).
 - **Scale gestures.** `InputEvent::Scale(ScaleEvent { phase, scale_delta, focal, velocity })`
   (`ScalePhase::Begin`/`Update`/`End`) is hit-tested and bubbles exactly like `Scroll`;
   `OverlayEventKind::Scale` is its floated-surface mirror, and `InputEvent::position`/`translated`/

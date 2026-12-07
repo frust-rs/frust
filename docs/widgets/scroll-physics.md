@@ -68,6 +68,24 @@ every `Move` takeover check, so a nested `pinch_detector`/`pan_zoom` reporting a
 still suppresses the takeover. Claims are axis-aware: a viewport registers only into a same-axis
 host.
 
+**Yielding at an edge.** `.yield_drag_at_edge()` on `ScrollView` and `ListView` (off by default)
+lets an enclosing same-axis `GestureDetector`, such as a bottom sheet around a list, have the drags
+the scroll would only pull past its edge. The decision is made once per gesture, at the primary
+`Down` (`takes_at_down`, from `resting_edges`), and stored: the scroll's takeover (`yields_drag`)
+and its ambient claim (`claim_report`, with `yields_at_edge` set and `can_consume_*` exactly the
+directions it will take) both read that answer, never live pixels, so a jump or appended rows
+before the slop cannot make them disagree. Resting at an edge (within `SETTLE_STOP_PX`, nothing
+moving at the `Down`) the scroll leaves the pull-away direction to the detector: no takeover, no
+overscroll, no pull-to-refresh, and the gesture forwards to the content. Mid-content, moving at the
+`Down`, or displaced past an edge it takes both directions; with nothing to scroll it takes neither,
+even while moving. It works under both physics. A scroll that took the drag marks the press's claim
+(`took_drag`) and the detector stays out of it whichever way the finger turns; an enclosing scroll
+reads the same claim and takes a yielded drag over. Limits: no hand-off after the scroll took the
+drag, same-axis only (the claim carries no axis), a detector separated from the flagged scroll by
+another scroll surface is not covered, and a flagged clamping scroll settling at its edge claims the
+pull-away direction to an enclosing scroll for that press. See `detent-sheet-handle-only` and
+`scroll-physics-claim-down-snapshot` in [LIMITATIONS.md](../LIMITATIONS.md).
+
 **Long-press follow-ups.** With any of `on_long_press_move_update`, `on_long_press_end` or
 `on_long_press_cancel` set, a fired long press reports its later moves (`LongPressMoveDetails`, any
 distance, no slop), its release (`LongPressEndDetails`) or its cancel, and no longer falls back to
