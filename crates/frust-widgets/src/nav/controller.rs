@@ -11,8 +11,8 @@ use frust_core::{AnyView, View};
 
 use super::ambient::host_reachable;
 use super::options::{
-    BackPolicy, NavOp, NavigatorId, PageBuilder, PageSpec, PopResult, PushOptions, ReplaceExtras,
-    ReplaceOptions, ResultCallback, ResultSlot,
+    BackPolicy, NavOp, NavigatorId, PageBuilder, PageSpec, PageToken, PopResult, PushOptions,
+    ReplaceExtras, ReplaceOptions, ResultCallback, ResultSlot, stack_id,
 };
 use super::route_state::RouteStack;
 use super::transition::{TransitionSpec, TransitionState};
@@ -478,6 +478,7 @@ impl<State: 'static> NavigatorController<State> {
             barrier: options.barrier,
             barrier_dismissible: options.barrier_dismissible,
             key: options.key,
+            token: options.token,
         });
     }
 
@@ -507,6 +508,7 @@ impl<State: 'static> NavigatorController<State> {
             barrier: None,
             barrier_dismissible: false,
             key: None,
+            token: None,
         });
     }
 
@@ -546,6 +548,45 @@ impl<State: 'static> NavigatorController<State> {
         }
         self.enqueue(NavOp::Pop { result });
         self.result_pop_is_tail.set(true);
+    }
+
+    /// Remove the page marked with `token` (see [`PushOptions::token`]) and no
+    /// other, with no result payload. Recorded like every other op and applied
+    /// in queue order at the next rebuild, against the stack as it is then:
+    ///
+    /// - the page is on top: exactly a [`pop`](Self::pop) (its transition
+    ///   reversed, its result callback, visibility, route and focus handling);
+    /// - the page is covered: only that page leaves, with no transition. The
+    ///   pages above keep their state, focus and any running transition; its
+    ///   result callback fires once, empty. If a push is animating it out at
+    ///   that moment, it finishes leaving with that push;
+    /// - no page carries the token (already popped, replaced, or never pushed),
+    ///   or it marks the root page: nothing happens.
+    ///
+    /// The page an interactive edge swipe is dragging is still on the stack, so
+    /// removing it completes the swipe.
+    pub fn pop_page(&self, token: &PageToken) {
+        self.pop_page_with_result(token, PopResult::empty());
+    }
+
+    /// [`pop_page`](Self::pop_page) that hands `result` to the removed page's
+    /// result callback. When no page is removed, `result` is dropped.
+    ///
+    /// Unlike [`pop_with_result`](Self::pop_with_result) there is no repeat
+    /// rule to need: a second request for a page already removed finds no page.
+    pub fn pop_page_with_result(&self, token: &PageToken, result: PopResult) {
+        self.enqueue(NavOp::PopPage {
+            token: token.clone(),
+            result,
+        });
+    }
+
+    /// Whether the page marked with `token` is on this navigator's stack, as of
+    /// the last op applied. A push still queued does not count until it lands,
+    /// and a page counts until a pop or removal is applied; a page an
+    /// interactive edge swipe is dragging counts until the swipe completes.
+    pub fn has_page(&self, token: &PageToken) -> bool {
+        token.is_held_by(stack_id(&self.depth))
     }
 
     /// Route a back press through the top page's [`BackPolicy`] (the
@@ -690,6 +731,7 @@ impl<State: 'static> NavigatorController<State> {
                 pop_swipe: options.pop_swipe,
                 barrier: options.barrier,
                 barrier_dismissible: options.barrier_dismissible,
+                token: options.token,
             },
         });
     }
@@ -729,6 +771,9 @@ impl<State: 'static> NavigatorController<State> {
                     queued_tops.push(false);
                     kept.push(op);
                 }
+                // Names its page, not the top: it pops no queued push, and one
+                // whose page this list drops finds no page and does nothing.
+                NavOp::PopPage { .. } => kept.push(op),
                 NavOp::Pop { .. } | NavOp::RequestBack => {
                     if queued_tops.pop() == Some(true) {
                         superseded.push(op);
