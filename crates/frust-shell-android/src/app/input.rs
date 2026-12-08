@@ -231,6 +231,16 @@ impl AndroidAppHandle {
         self.app.focus_epoch()
     }
 
+    /// The focus holder's generation, `nativeFocusHolderEpoch`'s whole payload:
+    /// `AppTree::focus_holder_epoch` moves when a different widget takes the
+    /// session or the session ends, but not when the focused field claims focus
+    /// again (a caret, double or long press inside it), which
+    /// [`Self::focus_epoch`] does count. Kotlin restarts input on this one.
+    /// Never `0` for a live root.
+    pub(crate) fn focus_holder_epoch(&self) -> u64 {
+        self.app.focus_holder_epoch()
+    }
+
     /// Forward a soft-keyboard editor action (`nativeImeAction`, e.g.
     /// `IME_ACTION_DONE`) as an [`NamedKey::Enter`] key press down the focus path,
     /// followed at once by its [`InputEvent::KeyUp`]: the platform reports no key-up

@@ -124,6 +124,28 @@ extension FrustView {
         applyReconciled(state)
     }
 
+    /// End any composition and replace the mirror with a Rust editing state,
+    /// for a **move of focus** to a different editable (the controller's
+    /// `focusEpoch`, the focus holder's generation, changed while the input
+    /// surface stayed active).
+    ///
+    /// The old field's composition belongs to the old field: its committed text
+    /// is whatever Rust already holds, so nothing is pushed back. Calling
+    /// `syncToRust` (or `unmarkText`, which does) here would apply the old
+    /// field's mirror to whichever widget is focused now. The mirror is
+    /// reseeded instead, so the text, selection and marked range all follow
+    /// the new field's published state (no marked range when it publishes no
+    /// composition), and UIKit is told the text and selection changed, so the
+    /// keyboard's own composition state resets, the way `applyReconciled`
+    /// notifies. The responder is not cycled; the keyboard stays up.
+    func discardCompositionAndReseed(from state: [String: Any]) {
+        inputDelegate?.textWillChange(self)
+        inputDelegate?.selectionWillChange(self)
+        seedMirror(from: state)
+        inputDelegate?.selectionDidChange(self)
+        inputDelegate?.textDidChange(self)
+    }
+
     /// Reconcile the mirror against a Rust editing state, notifying the input
     /// delegate only around the parts that actually changed (the common typing
     /// echo — Rust returning exactly what we pushed — is a no-op).

@@ -619,6 +619,17 @@ class FrustSurfaceView(
      */
     private external fun nativeFocusEpoch(handle: Long): Long
 
+    /**
+     * The focus holder's generation, which [pollImeAfterDispatch] restarts
+     * input on. It moves when a different widget takes focus or the session
+     * ends, and stands still when the focused field claims focus again (a
+     * caret, double or long press inside it), which [nativeFocusEpoch] counts.
+     * The clipboard resolver keeps binding to [nativeFocusEpoch].
+     *
+     * `0` means no live native handle: no live root ever reports `0`.
+     */
+    private external fun nativeFocusHolderEpoch(handle: Long): Long
+
     // Plugin platform initialization: deliver the
     // application Context to the native side so `frust-plugin`'s handles
     // can be initialized. Called once from [surfaceCreated] with the
@@ -748,6 +759,16 @@ class FrustSurfaceView(
      * Also answers [onCheckIsTextEditor]: the view is an editor only while this is set.
      */
     private var imeActive = false
+
+    /**
+     * The last [nativeFocusHolderEpoch] seen by [pollImeAfterDispatch]; null
+     * before the first poll and after the surface or handle is torn down. It
+     * moves on a field-to-field focus move (which the polled [ImeWireState]
+     * alone cannot show when both fields hold the same text, selection, content
+     * type and keyboard type) and on a session end, never on a tap inside the
+     * focused field.
+     */
+    private var lastImeFocusHolderEpoch: Long? = null
 
     /**
      * The live [FrustInputConnection] Gboard is bound to (set in
@@ -1312,6 +1333,7 @@ class FrustSurfaceView(
         // before anything else here: the render surface going away is one of
         // the points nothing should still land a late paste into.
         shutdownClipboardExecutor()
+        lastImeFocusHolderEpoch = null
         if (handle != 0L) {
             nativeOnSurfaceDestroyed(handle)
         }
@@ -1994,6 +2016,10 @@ class FrustSurfaceView(
         val keyboardTypeChanged = previous != null && previous.keyboardType != state.keyboardType
         val suppressSoftKeyboardChanged =
             previous != null && previous.suppressSoftKeyboard != state.suppressSoftKeyboard
+        val focusHolderEpoch = nativeFocusHolderEpoch(handle)
+        val focusMoved =
+            lastImeFocusHolderEpoch != null && lastImeFocusHolderEpoch != focusHolderEpoch
+        lastImeFocusHolderEpoch = focusHolderEpoch
         if (state.active && !imeActive) {
             // Order is load-bearing: onCheckIsTextEditor() reads this flag.
             imeActive = true
@@ -2012,6 +2038,23 @@ class FrustSurfaceView(
         } else if (!state.active && imeActive) {
             imeActive = false
             imm.hideSoftInputFromWindow(windowToken, 0)
+        } else if (state.active && imeActive && focusMoved) {
+            // Focus moved between two active fields (no show/hide edge). The
+            // text, selection and types may all match, so `reconcileTo` can
+            // see nothing to do while the composing region and the keyboard's
+            // composition still belong to the previous field. Drop the
+            // composition, forget the dedup snapshot, and start a fresh IME
+            // session; the restart also takes a changed content or keyboard
+            // type, since `onCreateInputConnection` builds a fresh `EditorInfo`.
+            // The holder generation stands still for a tap inside the focused
+            // field, so a caret tap never lands here. Never show here; a field
+            // that suppresses the soft keyboard still hides it, as the suppress
+            // branch below does for the same field.
+            activeConnection?.dropComposition()
+            imm.restartInput(this)
+            if (state.suppressSoftKeyboard) {
+                imm.hideSoftInputFromWindow(windowToken, 0)
+            }
         } else if (state.active && (contentTypeChanged || keyboardTypeChanged)) {
             // Same field, no show/hide edge, but the content-type hint
             // (or the keyboard-type hint) changed under it — force a fresh EditorInfo/InputType (see this
@@ -2747,6 +2790,7 @@ class FrustSurfaceView(
         // Same belt-and-suspenders reasoning: no clipboard-coercion thread may
         // outlive this view.
         shutdownClipboardExecutor()
+        lastImeFocusHolderEpoch = null
         if (handle != 0L) {
             nativeOnDestroy(handle)
             handle = 0
@@ -2795,6 +2839,16 @@ class FrustSurfaceView(
             if (state.selBase >= 0 && state.selExt >= 0) {
                 Selection.setSelection(editable, selStart, selEnd)
             }
+        }
+
+        /**
+         * Forget the composing region on the live editable and the push
+         * dedup snapshot, without a sync: the focused field changed under
+         * this connection and the composition belonged to the previous one.
+         */
+        fun dropComposition() {
+            removeComposingSpans(editable)
+            lastPushed = null
         }
 
         /**

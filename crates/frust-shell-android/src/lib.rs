@@ -676,6 +676,21 @@ macro_rules! android_app {
             $crate::jni_glue::native_focus_epoch(handle)
         }
 
+        /// JNI `nativeFocusHolderEpoch`: the focus holder's generation, which
+        /// the Kotlin IME poll restarts input on. It moves when a different
+        /// widget takes focus or the session ends, never when the focused field
+        /// claims focus again (see `jni_glue::native_focus_holder_epoch`). A
+        /// missing handle returns `0`, which no live root ever reports.
+        /// Additive: older generated Kotlin that never calls this is unaffected.
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeFocusHolderEpoch<'local>(
+            _env: $crate::__jni::EnvUnowned<'local>,
+            _class: $crate::__jni::JClass<'local>,
+            handle: $crate::__jni::jlong,
+        ) -> $crate::__jni::jlong {
+            $crate::jni_glue::native_focus_holder_epoch(handle)
+        }
+
         /// JNI `nativeSetSurfaceMode`: latch a translucent (alpha-channel) GPU
         /// surface before it is created. Takes no
         /// handle — a process-wide, pre-init-only opt-in the generated glue

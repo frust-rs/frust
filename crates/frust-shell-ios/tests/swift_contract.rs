@@ -590,3 +590,72 @@ fn presses_began_makes_no_soft_backspace_call() {
         "{b}"
     );
 }
+
+#[test]
+fn focus_epoch_compare_runs_in_the_steady_branch_before_reconcile() {
+    let controller = code(&read(CONTROLLER));
+    let sync = body(&controller, "func syncImeFocus(userInitiated: Bool)");
+    assert!(
+        sync.contains(r#"state["focusEpoch"]"#),
+        "the epoch is parsed"
+    );
+    // The steady-active branch is the last `else`, after the trait-change branch.
+    let steady = sync.rfind("} else {").expect("steady-active branch");
+    let steady = &sync[steady..];
+    let compare = steady
+        .find("focusEpoch != lastAppliedFocusEpoch")
+        .expect("the epoch compare is in the steady-active branch");
+    let discard = steady
+        .find("discardCompositionAndReseed(from: state)")
+        .expect("a focus move discards the composition and reseeds");
+    let reconcile = steady
+        .find("forgeView.reconcileMirror(to: state)")
+        .expect("the same-editable path still reconciles");
+    assert!(compare < discard && discard < reconcile);
+    assert!(
+        !steady[..discard].contains("reconcileMirror"),
+        "nothing reconciles before the epoch compare"
+    );
+    assert!(sync.contains("lastAppliedFocusEpoch = nil"));
+}
+
+#[test]
+fn focus_move_reseeds_the_marked_range_from_the_new_state_before_any_push() {
+    let input = code(&read(INPUT));
+    let discard = body(&input, "func discardCompositionAndReseed(from state");
+    assert!(
+        discard.contains("seedMirror(from: state)"),
+        "the mirror is reseeded"
+    );
+    assert!(
+        !discard.contains("markedRange ="),
+        "the marked range follows the new field's state through seedMirror"
+    );
+    let seed_mirror = body(&input, "func seedMirror(from state");
+    assert!(seed_mirror.contains("markedRange = marked(from: state)"));
+    assert!(!discard.contains("syncToRust"), "nothing is pushed to Rust");
+    assert!(!discard.contains("unmarkText"), "unmarkText pushes to Rust");
+    for call in [
+        "textWillChange(self)",
+        "textDidChange(self)",
+        "selectionWillChange(self)",
+        "selectionDidChange(self)",
+    ] {
+        assert!(discard.contains(call), "{call} notifies UIKit");
+    }
+}
+
+#[test]
+fn same_epoch_keeps_the_composition_early_return() {
+    let input = code(&read(INPUT));
+    let reconcile = body(&input, "func reconcileMirror(to state");
+    let guard = reconcile
+        .find("guard markedRange.location == NSNotFound else { return }")
+        .expect("composition early return");
+    assert!(
+        guard
+            < reconcile
+                .find("applyReconciled(state)")
+                .expect("reconciles")
+    );
+}

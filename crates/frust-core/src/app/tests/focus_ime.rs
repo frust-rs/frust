@@ -603,6 +603,9 @@ impl crate::widget::Widget for SessionField {
             _ => EventResult::Ignored,
         }
     }
+    fn is_focusable(&self) -> bool {
+        true
+    }
 }
 
 /// The fixture's root: two stacked fields, with a pointer event hit-tested
@@ -626,6 +629,11 @@ impl crate::widget::Widget for TwoFields {
         self.bottom.paint_child(ctx, scene);
     }
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if event.is_broadcast() {
+            self.top.event_child(ctx, event);
+            self.bottom.event_child(ctx, event);
+            return EventResult::Ignored;
+        }
         if matches!(event, InputEvent::Pointer(_)) {
             let pos = event.position();
             if self.top.contains(pos) {
@@ -647,6 +655,10 @@ impl crate::widget::Widget for TwoFields {
     fn semantics(&self, ctx: &mut SemanticsCtx) {
         self.top.semantics_child(ctx);
         self.bottom.semantics_child(ctx);
+    }
+    fn visit_children(&self, visitor: &mut dyn FnMut(&crate::widget::ChildPod)) {
+        visitor(&self.top);
+        visitor(&self.bottom);
     }
 }
 
@@ -801,6 +813,84 @@ fn focus_epoch_ignores_an_edit_inside_one_session() {
         session,
         "a release retires the session's identity"
     );
+}
+
+// --- The focus HOLDER's generation: `focus_epoch` moves on every honoured claim, a
+// caret tap in the focused field included; `focus_holder_epoch` moves only when the
+// widget holding the session changes or the session ends. ---
+
+#[test]
+fn focus_holder_epoch_moves_when_focus_crosses_two_fields_publishing_alike() {
+    let (mut root, mut state) = two_fields_focused(true);
+    let holder = root.focus_holder_epoch();
+    assert_ne!(holder, 0);
+    root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 60.0));
+    assert_eq!(
+        root.ime_state(),
+        Some(SessionField::surface(SHARED_FIELD_TEXT))
+    );
+    assert_ne!(root.focus_holder_epoch(), holder, "another field holds it");
+}
+
+#[test]
+fn focus_holder_epoch_ignores_a_press_inside_the_focused_field() {
+    let (mut root, mut state) = two_fields_focused(true);
+    let (session, holder) = (root.focus_epoch(), root.focus_holder_epoch());
+    for _ in 0..2 {
+        root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
+        root.event(&mut state, &pointer(PointerPhase::Up, 10.0, 10.0));
+    }
+    assert!(root.is_focus_active());
+    assert_ne!(
+        root.focus_epoch(),
+        session,
+        "each re-claim is a new session"
+    );
+    assert_eq!(root.focus_holder_epoch(), holder, "the same field holds it");
+    root.event(&mut state, &edit_event());
+    assert_eq!(root.ime_state(), Some(SessionField::surface("top")));
+}
+
+#[test]
+fn focus_holder_epoch_ignores_an_edit_and_moves_when_the_session_ends() {
+    let (mut root, mut state) = two_fields_focused(true);
+    let holder = root.focus_holder_epoch();
+    root.event(&mut state, &edit_event());
+    assert_eq!(root.focus_holder_epoch(), holder, "an edit moves nothing");
+    root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 90.0));
+    root.event(&mut state, &pointer(PointerPhase::Up, 10.0, 90.0));
+    assert!(!root.is_focus_active());
+    let ended = root.focus_holder_epoch();
+    assert_ne!(ended, holder, "the session ended");
+    root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 90.0));
+    root.event(&mut state, &pointer(PointerPhase::Up, 10.0, 90.0));
+    assert_eq!(
+        root.focus_holder_epoch(),
+        ended,
+        "a blurred tap moves nothing"
+    );
+}
+
+#[test]
+fn focus_holder_epoch_moves_when_tab_moves_focus_to_another_field() {
+    let (mut root, mut state) = two_fields_focused(true);
+    let mut scene = RecordingScene::default();
+    root.paint(&mut scene, FrameTime::ZERO);
+    let (session, holder) = (root.focus_epoch(), root.focus_holder_epoch());
+    let tab = InputEvent::Key(KeyEvent {
+        key: Key::Named(NamedKey::Tab),
+        modifiers: Modifiers::default(),
+        repeat: false,
+    });
+    assert!(root.event(&mut state, &tab).handled, "Tab landed");
+    assert_ne!(root.focus_epoch(), session);
+    assert_ne!(
+        root.focus_holder_epoch(),
+        holder,
+        "the bottom field took it"
+    );
+    root.event(&mut state, &edit_event());
+    assert_eq!(root.ime_state(), Some(SessionField::surface("bottom")));
 }
 
 #[test]
