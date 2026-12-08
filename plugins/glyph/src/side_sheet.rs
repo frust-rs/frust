@@ -14,10 +14,11 @@
 // depends on no sibling design-system crate (`docs/PLUGINS_ARCHITECTURE.md`'s
 // Design-System Plugins charter).
 
-//! Glyph modal **side sheet**: a full-area scrim plus a trailing-edge-pinned,
-//! full-height panel holding a sticky header, a body, and an optional sticky
-//! footer — the x-axis sibling of [`crate::sheet`]'s bottom sheet, over the
-//! same navigator transparent-push modal plumbing.
+//! Glyph modal **side sheet**: a full-area scrim plus an edge-pinned (trailing
+//! by default, leading as a drawer — [`GlyphSheetSide`]), full-height panel
+//! holding a sticky header, a body, and an optional sticky footer — the x-axis
+//! sibling of [`crate::sheet`]'s bottom sheet, over the same navigator
+//! transparent-push modal plumbing.
 //!
 //! # Navigator-modal architecture (reuse, don't fork)
 //!
@@ -43,8 +44,9 @@
 //! * the **scrim** is a plain full-area fill painted *before* any transform,
 //!   its alpha driven straight off the timeline — it never moves, only fades;
 //! * the **panel** is painted inside a single [`kurbo::Affine::translate`]
-//!   pushed after the scrim, sliding in from fully off-screen (`x` = panel
-//!   width to the right of rest) over the enter duration, reversing on exit.
+//!   pushed after the scrim, sliding in from fully off-screen (one panel width
+//!   past rest, toward its own edge) over the enter duration, reversing on
+//!   exit.
 //!
 //! Enter runs over `durations.base` (220ms, spatial easing), exit over the
 //! faster `durations.fast` (150ms, exit easing) — Glyph's own motion tokens,
@@ -78,16 +80,23 @@
 //! the same reason frames are requested only while a ramp is running plus the
 //! single frame the exit lands on, never for as long as the sheet is dismissed.
 //!
-//! # Geometry — trailing edge, full height, square corners
+//! # Geometry — one edge, full height, square corners
 //!
-//! The panel is `min(0.83 × viewport width, `[`GLYPH_SIDE_SHEET_MAX_WIDTH`]`)`
-//! wide and full height, flush with the trailing (right) edge. Its corners are **square**:
-//! the panel runs edge to edge, so there is no floating surface for a radius
-//! to describe (where [`crate::dialog`]/[`crate::sheet`] both round the
-//! corners that face into the screen). Its one edge treatment is a 1px
-//! `border-bright` hairline down the leading edge, and it carries **no drop
-//! shadow** — a full-height edge-pinned panel could only ever show one, and
-//! the hairline already reads there.
+//! The panel is `min(0.83 × viewport width, max width)` wide — the max width
+//! [`GLYPH_SIDE_SHEET_MAX_WIDTH`] unless
+//! [`max_width`](GlyphSideSheetView::max_width) overrides it — and full
+//! height, flush with its [`side`](GlyphSideSheetView::side): the trailing
+//! (right) edge by default, the leading (left) edge for a drawer. Its corners
+//! are **square**: the panel runs edge to edge, so there is no floating
+//! surface for a radius to describe (where [`crate::dialog`]/[`crate::sheet`]
+//! both round the corners that face into the screen). Its one edge treatment
+//! is a 1px `border-bright` hairline down the edge facing into the screen, and
+//! it carries **no drop shadow** — a full-height edge-pinned panel could only
+//! ever show one, and the hairline already reads there. A leading sheet
+//! mirrors everything edge-specific: its slide, its hairline, and the header
+//! row, whose close affordance sits at the panel's outer (left) edge with the
+//! title after it. The body and footer gutters are symmetric, and the window's
+//! left/right safe-area insets are consumed on neither side.
 //!
 //! # Header / body / footer
 //!
@@ -128,7 +137,7 @@
 //!
 //! # The close affordance is chrome this widget paints and handles
 //!
-//! The header's trailing edge carries a small circular press target this
+//! The header's outer edge carries a small circular press target this
 //! widget paints itself — a [`CLOSE_DIAMETER`] chip filled one step above the
 //! panel's own raised surface, holding a two-stroke `×` in dim ink that goes
 //! accent while pressed (a painted vector, never a font glyph, so it does not
@@ -140,13 +149,29 @@
 //! `HANDLE_TOUCH_TARGET` precedent); the inflated rect still sits entirely
 //! inside the header row.
 //!
-//! # No drag-to-close, no snap points (v1)
+//! # Drag-to-close (opt-in on the trailing side), no snap points
 //!
-//! Deliberate: the approved design has neither, and a side sheet is not the
-//! strongly drag-affording shape a bottom sheet is (there is no handle to
-//! grab, and a horizontal drag inside the panel competes with the body's own
-//! content). [`crate::sheet`]'s drag machinery is therefore **not** ported
-//! here — adding it later is additive, not a rework.
+//! [`drag_to_close`](GlyphSideSheetView::drag_to_close) (default off for a
+//! trailing sheet, on for a leading drawer) lets a horizontal drag that starts
+//! on the panel push it back toward its edge. There is no handle, so the drag
+//! competes with the body's own content, which is why it claims late: a
+//! primary `Down` on the panel of a `Shown` sheet only *arms* it, and every
+//! event keeps reaching the content until a `Move` has travelled past
+//! [`TOUCH_SLOP`] toward the edge and further along x than across. Then the
+//! sheet captures the pointer and sends the content one synthesized `Cancel`,
+//! so a pressed child does not also fire. A drag that first goes past the slop
+//! vertically or away from the edge is left to the content for the rest of
+//! the press, so a vertical scroll in the body is never claimed.
+//!
+//! Once claimed the panel follows the finger (never past its open position)
+//! under a scrim fading on the same progress. A release past
+//! [`DRAG_CLOSE_FRACTION`] of the panel width, or faster than
+//! [`FLICK_CLOSE_VELOCITY`] toward the edge, enters the staged exit from where
+//! the finger left the panel; any other release, or a `Cancel`, springs it
+//! back to rest. Under `reduce_motion` the release snaps instead. A drag never
+//! arms while the sheet enters or exits, and
+//! [`dismissable(false)`](GlyphSideSheetView::dismissable) disables it.
+//! Release velocity is timed by the input clock (`EventCtx::input_time`).
 //!
 //! # Focus on appear
 //!
@@ -161,7 +186,7 @@
 //! # `dismissable(bool)` + back-dismiss
 //!
 //! [`GlyphSideSheetView::dismissable`] (default `true`) is the single barrier
-//! flag gating the scrim tap, `Escape`, an Android back press — **and the
+//! flag gating the scrim tap, `Escape`, an Android back press, a drag — **and the
 //! close affordance, which a non-dismissable sheet does not paint at all**: an
 //! affordance that does nothing is a lie, so the header simply reclaims its
 //! trailing reserve for the title. The barrier still swallows presses (they
@@ -232,9 +257,10 @@ use frust::authoring::Role;
 use frust::authoring::text::{FontWeight, LineHeight, TextOverflow};
 use frust::authoring::{
     AnyView, AppearFocus, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult,
-    FocusScopeKey, InputEvent, Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerPhase,
-    SemanticsCtx, ThemeTextType, View, Widget, any,
+    FocusScopeKey, InputEvent, Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerEvent,
+    PointerPhase, SemanticsCtx, ThemeTextType, View, Widget, any,
 };
+use frust::input::{TOUCH_SLOP, VelocityTracker};
 use frust::text;
 use frust::{Curve, FrameTime};
 use kurbo::{Affine, BezPath, Point, Rect, Size};
@@ -271,6 +297,15 @@ const WIDTH_FRACTION: f64 = 0.83;
 /// Public so an app can size a companion layout against the panel, and named
 /// in full because this crate's root re-exports every module flat.
 pub const GLYPH_SIDE_SHEET_MAX_WIDTH: f64 = 284.0;
+
+/// Fraction of the panel's own width a drag must have pushed it past for a
+/// release to close the sheet. Mirrors `crate::sheet`'s private
+/// `DRAG_DISMISS_FRACTION` (0.5), the bottom sheet's half-panel rule.
+const DRAG_CLOSE_FRACTION: f64 = 0.5;
+/// Release speed toward the panel's edge, in logical px/s, past which a drag
+/// closes the sheet however short it was. Mirrors `crate::sheet`'s private
+/// `FLICK_DISMISS_VELOCITY` (700.0).
+const FLICK_CLOSE_VELOCITY: f64 = 700.0;
 
 /// The panel's leading-edge hairline width, in logical px (`--border` = 1px).
 const BORDER_WIDTH: f64 = 1.0;
@@ -391,6 +426,9 @@ const EXIT_CURVE: Curve = Curve::Cubic(0.4, 0.0, 1.0, 1.0);
 /// `reduce_motion`'s collapsed crossfade duration (mirrors
 /// `nav::transition::REDUCE_MOTION_DURATION`).
 const REDUCE_MOTION_DURATION: Duration = Duration::from_millis(120);
+/// Spring-back easing fallback (Glyph `effects` decelerate cubic), for a drag
+/// released short of closing — mirrors `crate::sheet`'s `SETTLE_CURVE`.
+const SETTLE_CURVE: Curve = Curve::Cubic(0.16, 1.0, 0.3, 1.0);
 
 /// Replace `color`'s alpha channel with `alpha`.
 fn with_alpha(color: Color, alpha: f32) -> Color {
@@ -421,6 +459,20 @@ fn resolve_timings(theme: Option<&Theme>) -> (Timing, Timing) {
             Timing::Duration(ENTER_DURATION, ENTER_CURVE),
             Timing::Duration(EXIT_DURATION, EXIT_CURVE),
         ),
+    }
+}
+
+/// The [`Timing`] a drag released short of closing springs the panel back on:
+/// `durations.fast` with the decelerating `effects` easing (`crate::sheet`'s
+/// `resolve_settle`). Under `reduce_motion` the release snaps instead, so this
+/// is never consulted there.
+fn resolve_settle(theme: Option<&Theme>) -> Timing {
+    match theme {
+        Some(t) => Timing::Duration(
+            Duration::from_secs_f64(t.motion.durations.fast / 1000.0),
+            t.motion.easing.effects,
+        ),
+        None => Timing::Duration(EXIT_DURATION, SETTLE_CURVE),
     }
 }
 
@@ -477,9 +529,33 @@ fn finite_or_zero(v: f64) -> f64 {
     if v.is_finite() { v } else { 0.0 }
 }
 
-/// The panel width for a viewport `width` logical px wide.
-fn panel_width(width: f64) -> f64 {
-    (WIDTH_FRACTION * width).clamp(0.0, GLYPH_SIDE_SHEET_MAX_WIDTH)
+/// The panel width for a viewport `width` logical px wide, capped at
+/// `max_width`.
+fn panel_width(width: f64, max_width: f64) -> f64 {
+    (WIDTH_FRACTION * width).clamp(0.0, max_width.max(0.0))
+}
+
+/// The edge a [`GlyphSideSheetView`] is pinned to — and slides in from, and
+/// returns to on close. `Leading` is the left edge and `Trailing` the right,
+/// whatever the text direction (the widget crates have no text-direction
+/// notion, as `frust::edge_pan`'s edges document).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum GlyphSheetSide {
+    /// The right edge — the default side sheet.
+    #[default]
+    Trailing,
+    /// The left edge — a navigation drawer.
+    Leading,
+}
+
+impl GlyphSheetSide {
+    /// `+1.0` when moving toward this edge increases x.
+    fn outward(self) -> f64 {
+        match self {
+            Self::Trailing => 1.0,
+            Self::Leading => -1.0,
+        }
+    }
 }
 
 /// The header title's child view: single-line, ellipsized — the header's
@@ -508,6 +584,10 @@ pub struct GlyphSideSheetView<State: 'static> {
     footer: Option<AnyView<State>>,
     on_close: Option<OnClose>,
     dismissable: bool,
+    side: GlyphSheetSide,
+    max_width: f64,
+    /// `None` = the side's default (on for `Leading`, off for `Trailing`).
+    drag_to_close: Option<bool>,
     /// The shared dismiss-signal cell (the `DismissAnimated` back-press seam,
     /// and [`GlyphSideSheetHandle`]'s programmatic close) — wired internally
     /// by [`show_glyph_side_sheet`], never part of the public builder surface.
@@ -529,6 +609,9 @@ pub fn glyph_side_sheet<State: 'static, V: View<State>>(
         footer: None,
         on_close: None,
         dismissable: true,
+        side: GlyphSheetSide::Trailing,
+        max_width: GLYPH_SIDE_SHEET_MAX_WIDTH,
+        drag_to_close: None,
         dismiss_signal: None,
     }
 }
@@ -557,9 +640,37 @@ impl<State: 'static> GlyphSideSheetView<State> {
         self
     }
 
+    /// Pin the panel to `side` (default [`GlyphSheetSide::Trailing`]): it
+    /// slides in from and back out to that edge, and its hairline and header
+    /// row mirror to match (see the [module docs](self)). `Leading` makes the
+    /// sheet a drawer, and turns [`drag_to_close`](Self::drag_to_close) on
+    /// unless it is set explicitly.
+    pub fn side(mut self, side: GlyphSheetSide) -> Self {
+        self.side = side;
+        self
+    }
+
+    /// Cap the panel width at `max_width` logical px instead of
+    /// [`GLYPH_SIDE_SHEET_MAX_WIDTH`]; the panel still takes at most 83% of
+    /// the viewport width. A negative value is treated as `0`.
+    pub fn max_width(mut self, max_width: f64) -> Self {
+        self.max_width = max_width;
+        self
+    }
+
+    /// Whether a horizontal drag on the panel toward its edge closes the
+    /// sheet (default `false` for a trailing sheet, `true` for a leading
+    /// one). See the [module docs](self)'s drag-to-close section for how the
+    /// drag is told apart from the body's own gestures.
+    /// [`dismissable(false)`](Self::dismissable) disables it either way.
+    pub fn drag_to_close(mut self, drag_to_close: bool) -> Self {
+        self.drag_to_close = Some(drag_to_close);
+        self
+    }
+
     /// Whether this sheet can be dismissed by the user at all — the scrim tap,
-    /// the close affordance, `Escape`, and an Android back press (default
-    /// `true`). `false` disables all four **and paints no close affordance**
+    /// the close affordance, `Escape`, an Android back press, and a drag
+    /// (default `true`). `false` disables all five **and paints no close affordance**
     /// (see the [module docs](self)); the app still closes it itself, through
     /// [`GlyphSideSheetHandle::close`] (staged) or a bare `controller.pop()`
     /// (immediate).
@@ -722,7 +833,7 @@ where
 /// The sheet's enter/exit lifecycle phase (mirrors [`crate::sheet`]'s).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
-    /// Animating in (panel sliding in from the trailing edge, scrim fading in).
+    /// Animating in (panel sliding in from its edge, scrim fading in).
     Enter,
     /// Fully shown, at rest.
     Shown,
@@ -751,13 +862,47 @@ pub struct GlyphSideSheetWidget {
     /// [`GlyphSideSheetHandle::close`]; see
     /// [`observe_dismiss_signal`](Self::observe_dismiss_signal).
     dismiss_signal: Option<Rc<Cell<u64>>>,
+    /// The edge the panel is pinned to (a layout input).
+    side: GlyphSheetSide,
+    /// The panel width cap, in logical px (a layout input).
+    max_width: f64,
+    /// Whether a drag toward the edge may close the sheet, before the
+    /// `dismissable` gate (see [`drag_enabled`](Self::drag_enabled)).
+    drag_to_close: bool,
+    /// A primary `Down` on the panel armed a drag that has not crossed the
+    /// slop yet; events still reach the content.
+    drag_armed: bool,
+    /// The drag claimed the pointer and the panel follows the finger.
+    drag_active: bool,
+    /// The armed press's `Down` position, which the slop is measured from.
+    drag_down: Point,
+    /// The finger's coordinate toward the edge (`x · outward`) that the
+    /// claimed drag's offset is measured from: the claim point, less however
+    /// far the panel was already offset (a grab mid-spring-back).
+    drag_origin: f64,
+    /// The finger's latest coordinate toward the edge.
+    drag_along: f64,
+    /// Release-velocity samples toward the edge, timed by the input clock.
+    tracker: VelocityTracker,
+    /// The offset fraction an in-flight spring-back started from; `None`
+    /// when the panel is not springing back (the sheet stays `Shown`).
+    settle_from: Option<f64>,
+    /// The spring-back [`Timing`], re-resolved every paint (the event pass
+    /// that starts one has no theme).
+    settle_timing: Timing,
+    /// The theme's `reduce_motion` as of the last paint: a drag release then
+    /// snaps rather than animating.
+    reduce_motion: bool,
+    /// The in-flight exit lands on its first advance (a reduce-motion drag
+    /// release).
+    exit_snaps: bool,
     /// The last generation observed from `dismiss_signal`. Starts at 0, never
     /// at the cell's build-time value: [`show_glyph_side_sheet`] mints the cell
     /// fresh per push, so a non-zero generation when this widget builds is a
     /// close requested before the page mounted — swallowing it would strand a
     /// sheet the app has already closed on screen.
     last_seen_dismiss: u64,
-    /// The trailing-edge panel rect **at rest** (fully shown), in the widget's
+    /// The edge-pinned panel rect **at rest** (fully shown), in the widget's
     /// own local coordinate space — used both to lay the panel out and,
     /// deliberately unanimated, as the hit-test region for the scrim/panel
     /// split (the offset is a paint-time transform, never a layout change).
@@ -826,6 +971,19 @@ impl<State: 'static> View<State> for GlyphSideSheetView<State> {
             on_close: self.on_close.clone(),
             dismissable: self.dismissable,
             dismiss_signal: self.dismiss_signal.clone(),
+            side: self.side,
+            max_width: self.max_width,
+            drag_to_close: self.drag_to_close_enabled(),
+            drag_armed: false,
+            drag_active: false,
+            drag_down: Point::ZERO,
+            drag_origin: 0.0,
+            drag_along: 0.0,
+            tracker: VelocityTracker::new(),
+            settle_from: None,
+            settle_timing: resolve_settle(None),
+            reduce_motion: false,
+            exit_snaps: false,
             last_seen_dismiss: 0,
             panel: Rect::ZERO,
             body_rect: Rect::ZERO,
@@ -838,8 +996,7 @@ impl<State: 'static> View<State> for GlyphSideSheetView<State> {
             driver: None,
             exit_from: 0.0,
             // A freshly built sheet has not painted yet: it sits fully
-            // off-screen past the trailing edge, exactly where its enter
-            // starts.
+            // off-screen past its edge, exactly where its enter starts.
             offset_frac: 1.0,
             close_pressed: false,
             close_captured: false,
@@ -884,6 +1041,15 @@ impl<State: 'static> View<State> for GlyphSideSheetView<State> {
         // `show_glyph_side_sheet`); reinstalling it here never disturbs
         // `last_seen_dismiss`.
         element.dismiss_signal = self.dismiss_signal.clone();
+        // Side and width cap are layout inputs: a change must signal LAYOUT,
+        // or a skipped layout keeps the old panel rect. The drag flag is read
+        // at the next press, so it owes nothing.
+        if element.side != self.side || element.max_width != self.max_width {
+            element.side = self.side;
+            element.max_width = self.max_width;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        element.drag_to_close = self.drag_to_close_enabled();
         flags
     }
 
@@ -897,6 +1063,14 @@ impl<State: 'static> View<State> for GlyphSideSheetView<State> {
         if let (Some(v), Some(p)) = (&self.footer, element.footer.as_mut()) {
             frust::authoring::teardown_child(v, p, ctx);
         }
+    }
+}
+
+impl<State: 'static> GlyphSideSheetView<State> {
+    /// The drag flag with the side's default applied.
+    fn drag_to_close_enabled(&self) -> bool {
+        self.drag_to_close
+            .unwrap_or(self.side == GlyphSheetSide::Leading)
     }
 }
 
@@ -920,11 +1094,169 @@ impl GlyphSideSheetWidget {
     /// path (scrim, close affordance, `Escape`, back, and
     /// [`GlyphSideSheetHandle::close`]) funnels through this one function.
     fn begin_exit(&mut self) {
+        self.begin_exit_from(self.current_offset_frac(), false);
+    }
+
+    /// [`begin_exit`](Self::begin_exit) from an explicit offset fraction — a
+    /// drag release has the finger's final position in hand a frame ahead of
+    /// paint — landing on the first advance when `snaps`. An in-flight drag
+    /// keeps swallowing its own pointer stream until its release, which can
+    /// then do nothing: only a `Shown` sheet springs back or exits.
+    fn begin_exit_from(&mut self, from: f64, snaps: bool) {
         if matches!(self.phase, Phase::Enter | Phase::Shown) {
             self.phase = Phase::Exit;
-            self.exit_from = self.offset_frac.clamp(0.0, 1.0);
+            self.exit_from = from.clamp(0.0, 1.0);
+            self.offset_frac = self.exit_from;
+            self.exit_snaps = snaps;
             self.driver = None;
+            self.settle_from = None;
+            self.drag_armed = false;
         }
+    }
+
+    /// Spring the panel back to rest from offset fraction `from` — a drag
+    /// released short of closing, or a `Cancel` — or snap it there under
+    /// `reduce_motion`. Only from `Shown`.
+    fn start_settle(&mut self, from: f64) {
+        if self.phase != Phase::Shown {
+            return;
+        }
+        self.driver = None;
+        if from <= 0.0 || self.reduce_motion {
+            self.settle_from = None;
+            self.offset_frac = 0.0;
+            return;
+        }
+        self.settle_from = Some(from.min(1.0));
+        self.offset_frac = from;
+    }
+
+    /// Whether a press on the panel may arm a drag at all: the flag, gated by
+    /// the push-time `dismissable` barrier.
+    fn drag_enabled(&self) -> bool {
+        self.drag_to_close && self.dismissable
+    }
+
+    /// The claimed drag's panel offset as a fraction of the panel width,
+    /// clamped to `[0, 1]`: the panel never moves past its open position.
+    fn drag_offset_frac(&self) -> f64 {
+        let panel_w = self.panel.width();
+        if panel_w <= 0.0 {
+            return 0.0;
+        }
+        ((self.drag_along - self.drag_origin) / panel_w).clamp(0.0, 1.0)
+    }
+
+    /// Where the panel is right now: the finger's offset while a drag holds
+    /// it on a `Shown` sheet, else the last value [`advance`](Self::advance)
+    /// recorded — what every dismissal starts its exit from.
+    fn current_offset_frac(&self) -> f64 {
+        if self.drag_active && self.phase == Phase::Shown {
+            self.drag_offset_frac()
+        } else {
+            self.offset_frac
+        }
+    }
+
+    /// `point`'s coordinate toward the panel's edge.
+    fn along(&self, point: Point) -> f64 {
+        point.x * self.side.outward()
+    }
+
+    /// Take the armed press over: cancel the content (so a pressed child does
+    /// not also fire), drop its capture and any barrier press, and own the
+    /// pointer from here (`frust::edge_pan`'s claim-on-slop-then-`Cancel`).
+    fn claim_drag(&mut self, ctx: &mut EventCtx, p: &PointerEvent) {
+        let cancel = InputEvent::Pointer(PointerEvent {
+            phase: PointerPhase::Cancel,
+            ..*p
+        });
+        for pod in std::iter::once(&mut self.body).chain(self.footer.as_mut()) {
+            pod.event_child(ctx, &cancel);
+            ctx.release_captured_child(pod);
+        }
+        self.scrim_captured = false;
+        self.drag_armed = false;
+        self.drag_active = true;
+        // Measured from the claim point, so the panel does not jump by the
+        // slop; a grab mid-spring-back starts from where the panel is.
+        self.drag_along = self.along(p.position);
+        self.drag_origin = self.drag_along - self.offset_frac * self.panel.width();
+        self.settle_from = None;
+        self.driver = None;
+        ctx.capture_pointer();
+        ctx.request_redraw();
+    }
+
+    /// The armed-but-unclaimed drag's look at a pointer event, ahead of every
+    /// other arm: claims on a `Move` past the slop toward the edge and
+    /// predominantly horizontal (returning `true`), stands down on one past
+    /// the slop vertically or away from the edge, and disarms on the release.
+    fn arbitrate_drag(&mut self, ctx: &mut EventCtx, p: &PointerEvent, t_ms: f64) -> bool {
+        if self.phase != Phase::Shown {
+            self.drag_armed = false;
+            return false;
+        }
+        match p.phase {
+            PointerPhase::Move => {
+                self.tracker.record(t_ms, self.along(p.position));
+                let along = self.along(p.position) - self.along(self.drag_down);
+                let across = (p.position.y - self.drag_down.y).abs();
+                if along > TOUCH_SLOP && along > across {
+                    self.claim_drag(ctx, p);
+                    return true;
+                }
+                if across > TOUCH_SLOP || along < -TOUCH_SLOP {
+                    self.drag_armed = false;
+                }
+                false
+            }
+            PointerPhase::Up | PointerPhase::Cancel => {
+                self.drag_armed = false;
+                false
+            }
+            PointerPhase::Down => false,
+        }
+    }
+
+    /// The claimed drag's pointer stream: the panel follows a `Move`; a
+    /// primary `Up` closes past [`DRAG_CLOSE_FRACTION`] or
+    /// [`FLICK_CLOSE_VELOCITY`] and otherwise springs back; a `Cancel` always
+    /// springs back (the platform took the gesture, the user did not let go).
+    fn drag_event(&mut self, ctx: &mut EventCtx, event: &InputEvent, t_ms: f64) -> EventResult {
+        let InputEvent::Pointer(p) = event else {
+            return EventResult::Handled;
+        };
+        match p.phase {
+            PointerPhase::Move => {
+                self.drag_along = self.along(p.position);
+                self.tracker.record(t_ms, self.drag_along);
+                ctx.request_redraw();
+            }
+            PointerPhase::Up if presses(p) => {
+                self.drag_along = self.along(p.position);
+                self.tracker.record(t_ms, self.drag_along);
+                let offset = self.drag_offset_frac();
+                let flicked = self.tracker.velocity() > FLICK_CLOSE_VELOCITY;
+                self.drag_active = false;
+                if offset > DRAG_CLOSE_FRACTION || flicked {
+                    let snaps = self.reduce_motion;
+                    self.begin_exit_from(if snaps { 1.0 } else { offset }, snaps);
+                } else {
+                    self.start_settle(offset);
+                }
+                ctx.request_redraw();
+            }
+            // A non-primary release ends the capture too, and closes nothing.
+            PointerPhase::Up | PointerPhase::Cancel => {
+                let offset = self.drag_offset_frac();
+                self.drag_active = false;
+                self.start_settle(offset);
+                ctx.request_redraw();
+            }
+            PointerPhase::Down => {}
+        }
+        EventResult::Handled
     }
 
     /// Whether a dismissal has begun (`Exit`) or landed (`Dismissed`): the
@@ -961,7 +1293,7 @@ impl GlyphSideSheetWidget {
 
     /// Advance the enter/exit phase machine to frame time `now`, returning
     /// `(offset_frac, scrim_frac, animating)`: `offset_frac` is how far the
-    /// panel sits past its rest position toward the trailing edge, as a
+    /// panel sits past its rest position toward its edge, as a
     /// fraction of its own width (`0.0` = at rest, `1.0` = fully off-screen);
     /// `scrim_frac` is the scrim's fade fraction, `1 − offset_frac`, so the
     /// barrier's weight always reads how far the panel has travelled. (The
@@ -981,14 +1313,18 @@ impl GlyphSideSheetWidget {
                 }
                 (1.0 - adv.value.clamp(0.0, 1.0), !adv.done)
             }
-            Phase::Shown => (0.0, false),
+            Phase::Shown => self.advance_shown(now),
             Phase::Exit => {
-                let adv = self
-                    .driver
-                    .get_or_insert_with(|| make_driver(exit).0)
-                    .advance(now);
-                let q = adv.value.clamp(0.0, 1.0);
-                if adv.done {
+                let (q, done) = if self.exit_snaps {
+                    (1.0, true)
+                } else {
+                    let adv = self
+                        .driver
+                        .get_or_insert_with(|| make_driver(exit).0)
+                        .advance(now);
+                    (adv.value.clamp(0.0, 1.0), adv.done)
+                };
+                if done {
                     self.phase = Phase::Dismissed;
                     self.driver = None;
                     if let Some(on_close) = &self.on_close {
@@ -996,13 +1332,37 @@ impl GlyphSideSheetWidget {
                     }
                 }
                 // The driver's `0 → 1` remapped onto `exit_from → 1`: a
-                // dismissal mid-enter resumes from where the panel had reached.
-                (self.exit_from + (1.0 - self.exit_from) * q, !adv.done)
+                // dismissal mid-enter or mid-drag resumes from where the panel
+                // had reached.
+                (self.exit_from + (1.0 - self.exit_from) * q, !done)
             }
             Phase::Dismissed => (1.0, false),
         };
         self.offset_frac = offset;
         (offset, (1.0 - offset) as f32, animating)
+    }
+
+    /// The `Shown`-phase offset: a claimed drag tracks the finger (keeping
+    /// frames coming while it is down, `crate::sheet`'s idiom), a spring-back
+    /// eases to rest, and an untouched sheet sits at rest.
+    fn advance_shown(&mut self, now: FrameTime) -> (f64, bool) {
+        if self.drag_active {
+            return (self.drag_offset_frac(), true);
+        }
+        let Some(from) = self.settle_from else {
+            return (0.0, false);
+        };
+        let timing = self.settle_timing;
+        let adv = self
+            .driver
+            .get_or_insert_with(|| make_driver(timing).0)
+            .advance(now);
+        if adv.done {
+            self.settle_from = None;
+            self.driver = None;
+            return (0.0, false);
+        }
+        (from * (1.0 - adv.value.clamp(0.0, 1.0)), true)
     }
 
     /// Whether the modal barrier is actually on screen, and so may swallow the
@@ -1096,37 +1456,46 @@ impl Widget for GlyphSideSheetWidget {
         let bottom_inset = insets.bottom;
         self.top_inset = top_inset;
 
-        let panel_w = panel_width(area_w);
-        let panel_x = area_w - panel_w;
-        self.panel = Rect::new(panel_x, 0.0, area_w, area_h);
+        let panel_w = panel_width(area_w, self.max_width);
+        let leading = self.side == GlyphSheetSide::Leading;
+        let panel_x = if leading { 0.0 } else { area_w - panel_w };
+        self.panel = Rect::new(panel_x, 0.0, panel_x + panel_w, area_h);
 
-        // Header: the title, leading-inset and vertically centered in the
-        // fixed HEADER_HEIGHT row — offset below `top_inset` — with the close
-        // affordance's own footprint kept clear on the trailing edge —
-        // reclaimed for the title when this sheet paints no affordance at
-        // all.
+        // Header: the title, inset from the panel's inner edge and vertically
+        // centered in the fixed HEADER_HEIGHT row — offset below `top_inset` —
+        // with the close affordance's own footprint kept clear at the outer
+        // edge (the trailing edge, or the leading one for a leading sheet,
+        // which mirrors the row) — reclaimed for the title when this sheet
+        // paints no affordance at all.
         let header_height = top_inset + HEADER_HEIGHT;
         self.header_height = header_height;
-        let trailing_reserve = if self.dismissable {
+        let outer_reserve = if self.dismissable {
             HEADER_PAD_TRAILING + CLOSE_DIAMETER + TITLE_CLOSE_GAP
         } else {
             HEADER_PAD_TRAILING
         };
-        let title_max_w = (panel_w - HEADER_PAD_LEADING - trailing_reserve).max(0.0);
+        let title_max_w = (panel_w - HEADER_PAD_LEADING - outer_reserve).max(0.0);
         let title_size = self.title.layout_child(
             ctx,
             &BoxConstraints::loose(Size::new(title_max_w, f64::INFINITY)),
         );
+        let title_x = if leading {
+            panel_x + outer_reserve
+        } else {
+            panel_x + HEADER_PAD_LEADING
+        };
         self.title.set_origin(Point::new(
-            panel_x + HEADER_PAD_LEADING,
+            title_x,
             top_inset + ((HEADER_HEIGHT - title_size.height) / 2.0).max(0.0),
         ));
 
         if self.dismissable {
-            self.close_center = Point::new(
-                area_w - HEADER_PAD_TRAILING - CLOSE_DIAMETER / 2.0,
-                top_inset + HEADER_HEIGHT / 2.0,
-            );
+            let close_x = if leading {
+                panel_x + HEADER_PAD_TRAILING + CLOSE_DIAMETER / 2.0
+            } else {
+                panel_x + panel_w - HEADER_PAD_TRAILING - CLOSE_DIAMETER / 2.0
+            };
+            self.close_center = Point::new(close_x, top_inset + HEADER_HEIGHT / 2.0);
             self.close_rect = Rect::from_center_size(
                 self.close_center,
                 Size::new(CLOSE_TOUCH_TARGET, CLOSE_TOUCH_TARGET),
@@ -1177,7 +1546,12 @@ impl Widget for GlyphSideSheetWidget {
         );
         self.body
             .set_origin(Point::new(panel_x + BODY_PAD_X, header_height));
-        self.body_rect = Rect::new(panel_x, header_height, area_w, header_height + body_h);
+        self.body_rect = Rect::new(
+            panel_x,
+            header_height,
+            panel_x + panel_w,
+            header_height + body_h,
+        );
 
         bc.constrain(Size::new(area_w, area_h))
     }
@@ -1196,6 +1570,10 @@ impl Widget for GlyphSideSheetWidget {
         self.appear.paint(ctx, appearing);
         let theme = Theme::from_paint_ctx(ctx);
         let (enter, exit) = resolve_timings(theme);
+        // Stashed for the event pass, which starts a drag release with no
+        // theme in reach.
+        self.settle_timing = resolve_settle(theme);
+        self.reduce_motion = theme.is_some_and(|t| t.motion.reduce_motion);
         let was_dismissed = self.phase == Phase::Dismissed;
         let (offset_frac, scrim_frac, animating) = self.advance(ctx.frame_time(), enter, exit);
         let just_dismissed = !was_dismissed && self.phase == Phase::Dismissed;
@@ -1205,19 +1583,25 @@ impl Widget for GlyphSideSheetWidget {
         let scrim = with_alpha(resolve_scrim(theme), SCRIM_ALPHA * scrim_frac);
         scene.fill_rect(ctx.origin(), ctx.size(), scrim);
 
-        // The panel translates by up to its own width, straight out toward the
-        // trailing edge — a pure slide, no scale, under one transform pushed
-        // after the scrim.
+        // The panel translates by up to its own width, straight out toward its
+        // edge — a pure slide, no scale, under one transform pushed after the
+        // scrim.
         let panel_w = self.panel.width();
-        scene.push_transform(Affine::translate((offset_frac * panel_w, 0.0)));
+        let outward = self.side.outward();
+        scene.push_transform(Affine::translate((outward * offset_frac * panel_w, 0.0)));
 
         let origin = ctx.origin();
         let panel_origin = Point::new(origin.x + self.panel.x0, origin.y + self.panel.y0);
         let panel_size = Size::new(panel_w, self.panel.height());
         // Square corners: the panel runs edge to edge (see the module docs).
         scene.fill_rect(panel_origin, panel_size, resolve_container(theme));
+        // The hairline runs down the edge facing into the screen.
+        let border_x = match self.side {
+            GlyphSheetSide::Trailing => panel_origin.x,
+            GlyphSheetSide::Leading => panel_origin.x + panel_w - BORDER_WIDTH,
+        };
         scene.fill_rect(
-            panel_origin,
+            Point::new(border_x, panel_origin.y),
             Size::new(BORDER_WIDTH, panel_size.height),
             resolve_border(theme),
         );
@@ -1282,6 +1666,42 @@ impl Widget for GlyphSideSheetWidget {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        let t_ms = ctx.input_time().as_secs_f64() * 1000.0;
+        self.event_at(ctx, event, t_ms)
+    }
+
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        let label = self.title_text.clone();
+        let dismissable = self.dismissable;
+        ctx.push_container(
+            Role::Dialog,
+            |node| {
+                node.set_modal();
+                node.set_label(label.as_str());
+            },
+            |ctx| {
+                self.title.semantics_child(ctx);
+                // The close affordance is this widget's own chrome, so it owns
+                // the node for it (mirrors `crate::appbar`'s selection close).
+                if dismissable {
+                    ctx.push_node(Role::Button, |node| node.set_label("Close"));
+                }
+                self.body.semantics_child(ctx);
+                if let Some(pod) = &self.footer {
+                    pod.semantics_child(ctx);
+                }
+            },
+        );
+    }
+
+    frust::authoring::visit_children!(title, body, footer);
+}
+
+impl GlyphSideSheetWidget {
+    /// The event body, parameterised on the input-clock timestamp (ms) the
+    /// drag's velocity samples are dated by, so a test can drive it
+    /// deterministically; [`Widget::event`] supplies `EventCtx::input_time`.
+    fn event_at(&mut self, ctx: &mut EventCtx, event: &InputEvent, t_ms: f64) -> EventResult {
         // 0. A broadcast is not user input, so it belongs to none of the arms
         //    below: forward it to the content unconditionally and consume
         //    nothing, so a deferred callback queued inside the sheet still
@@ -1317,12 +1737,22 @@ impl Widget for GlyphSideSheetWidget {
         //
         //    An in-flight press is *dropped* here, not swallowed: an invisible
         //    barrier holds no gesture, so the rest of that pointer stream falls
-        //    through to the page below.
-        if !self.barrier_is_live() {
+        //    through to the page below. A claimed drag on a sheet that is not
+        //    dismissed is the exception: the finger may push the panel all the
+        //    way to its edge, fading the scrim out under it, and still owns
+        //    the stream until its release.
+        let drag_holds = self.drag_active && self.phase != Phase::Dismissed;
+        if !self.barrier_is_live() && !drag_holds {
             self.close_pressed = false;
             self.close_captured = false;
             self.scrim_captured = false;
+            self.drag_armed = false;
+            self.drag_active = false;
             return EventResult::Ignored;
+        }
+        // 1b. A claimed drag owns the pointer stream.
+        if self.drag_active {
+            return self.drag_event(ctx, event, t_ms);
         }
         // 2. An in-flight close-affordance press owns the pointer stream.
         if self.close_captured {
@@ -1355,6 +1785,15 @@ impl Widget for GlyphSideSheetWidget {
                 }
                 PointerPhase::Down => EventResult::Handled,
             };
+        }
+        // 2b. An armed drag looks at each pointer event before the content or
+        //     the barrier press does (dispatch is parent-first), and claims the
+        //     stream once it is a drag toward the edge.
+        if self.drag_armed
+            && let InputEvent::Pointer(p) = event
+            && self.arbitrate_drag(ctx, p, t_ms)
+        {
+            return EventResult::Handled;
         }
         // 3. An in-flight scrim/panel-background press owns the stream. A
         //    dismissal that completes while the finger is still down never
@@ -1441,6 +1880,18 @@ impl Widget for GlyphSideSheetWidget {
                     ctx.request_redraw();
                     return EventResult::Handled;
                 }
+                // A primary press on a shown panel arms a drag-to-close; the
+                // press still reaches the content below until the drag claims
+                // (arm 2b). Never during Enter/Exit, whose ramps own the panel.
+                self.drag_armed = presses(p)
+                    && self.phase == Phase::Shown
+                    && self.drag_enabled()
+                    && self.panel.contains(p.position);
+                if self.drag_armed {
+                    self.drag_down = p.position;
+                    self.tracker.clear();
+                    self.tracker.record(t_ms, self.along(p.position));
+                }
                 if self.route_to_content(ctx, event) == EventResult::Handled {
                     return EventResult::Handled;
                 }
@@ -1457,44 +1908,18 @@ impl Widget for GlyphSideSheetWidget {
             _ => self.route_to_content(ctx, event),
         }
     }
-
-    fn semantics(&self, ctx: &mut SemanticsCtx) {
-        let label = self.title_text.clone();
-        let dismissable = self.dismissable;
-        ctx.push_container(
-            Role::Dialog,
-            |node| {
-                node.set_modal();
-                node.set_label(label.as_str());
-            },
-            |ctx| {
-                self.title.semantics_child(ctx);
-                // The close affordance is this widget's own chrome, so it owns
-                // the node for it (mirrors `crate::appbar`'s selection close).
-                if dismissable {
-                    ctx.push_node(Role::Button, |node| node.set_label("Close"));
-                }
-                self.body.semantics_child(ctx);
-                if let Some(pod) = &self.footer {
-                    pod.semantics_child(ctx);
-                }
-            },
-        );
-    }
-
-    frust::authoring::visit_children!(title, body, footer);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::{ProbeHits, probe, pump_frames};
-    use frust::NavigatorView;
     use frust::authoring::text::TextContext;
     use frust::authoring::{
         BuildCtx, KeyEvent, Modifiers, PointerButton, PointerEvent, ScrollDelta, WindowEdgeInsets,
         WindowInsets, any as core_any,
     };
+    use frust::{NavigatorView, ScrollController};
     use frust_core::RenderRoot;
     use frust_widgets::navigator;
     use frust_widgets::test_support::leaf_any;
@@ -3326,5 +3751,386 @@ mod tests {
         f.escape();
         assert_eq!(f.controller.depth(), 1);
         assert!(f.opener.is_focused(), "and handed it back as it left");
+    }
+
+    // -- Side, max width and drag-to-close -----------------------------------
+
+    fn drawer() -> GlyphSideSheetView<()> {
+        sheet().side(GlyphSheetSide::Leading)
+    }
+
+    fn dispatch_at(w: &mut GlyphSideSheetWidget, event: &InputEvent, t_ms: f64) -> EventResult {
+        let state_any: &mut dyn Any = &mut ();
+        let mut ctx = EventCtx::new(state_any, Point::ZERO, area());
+        w.event_at(&mut ctx, event, t_ms)
+    }
+
+    /// One horizontal press at y = 300 through `xs`: the first is the `Down`,
+    /// the last the `Up`, the rest `Move`s, `step_ms` apart from `t0`.
+    fn drag_through(w: &mut GlyphSideSheetWidget, xs: &[f64], t0: f64, step_ms: f64) {
+        let last = xs.len() - 1;
+        for (i, &x) in xs.iter().enumerate() {
+            let phase = match i {
+                0 => PointerPhase::Down,
+                i if i == last => PointerPhase::Up,
+                _ => PointerPhase::Move,
+            };
+            dispatch_at(w, &ev(phase, x, 300.0), t0 + step_ms * i as f64);
+        }
+    }
+
+    #[test]
+    fn the_trailing_default_keeps_its_position_and_width_and_has_no_drag() {
+        let mut w = shown(&sheet());
+        assert_eq!(w.side, GlyphSheetSide::Trailing);
+        assert_eq!(
+            w.panel,
+            Rect::new(400.0 - GLYPH_SIDE_SHEET_MAX_WIDTH, 0.0, 400.0, 600.0)
+        );
+        assert_eq!(
+            w.close_center.x,
+            400.0 - HEADER_PAD_TRAILING - CLOSE_DIAMETER / 2.0
+        );
+        assert_eq!(w.title.origin().x, w.panel.x0 + HEADER_PAD_LEADING);
+        let rec = paint_at(&mut w, ENTER_SETTLED_MS, None);
+        assert_eq!(rec.rects[2].0.x, w.panel.x0, "the hairline faces left");
+
+        assert!(!w.drag_to_close, "a trailing sheet has no drag by default");
+        drag_through(
+            &mut w,
+            &[300.0, 330.0, 390.0, 390.0],
+            ENTER_SETTLED_MS,
+            16.0,
+        );
+        assert!(!w.drag_active);
+        assert_eq!(w.phase, Phase::Shown);
+    }
+
+    #[test]
+    fn a_leading_sheet_lays_out_at_the_leading_edge_and_slides_from_it() {
+        let mut w = laid_out(&drawer(), area());
+        let max = GLYPH_SIDE_SHEET_MAX_WIDTH;
+        assert_eq!(w.panel, Rect::new(0.0, 0.0, max, 600.0));
+        assert_eq!(
+            w.close_center.x,
+            HEADER_PAD_TRAILING + CLOSE_DIAMETER / 2.0,
+            "the close chip mirrors to the outer edge"
+        );
+        assert_eq!(
+            w.title.origin().x,
+            HEADER_PAD_TRAILING + CLOSE_DIAMETER + TITLE_CLOSE_GAP
+        );
+        assert_eq!(w.body.origin().x, BODY_PAD_X);
+        assert_eq!(w.body_rect.x1, max);
+        assert!(w.drag_to_close, "a drawer drags to close by default");
+
+        let rec = paint_at(&mut w, 0.0, None);
+        assert!(
+            (panel_translate(&rec) + max).abs() < 1e-9,
+            "it starts one panel width past the leading edge"
+        );
+        assert_eq!(
+            rec.rects[2].0.x,
+            max - BORDER_WIDTH,
+            "the hairline faces into the screen"
+        );
+        let mid = panel_translate(&paint_at(&mut w, 60.0, None));
+        assert!(
+            mid < 0.0 && mid > -max,
+            "mid-slide from the left, got {mid}"
+        );
+        assert_eq!(
+            panel_translate(&paint_at(&mut w, ENTER_SETTLED_MS, None)),
+            0.0
+        );
+
+        w.begin_exit();
+        paint_at(&mut w, ENTER_SETTLED_MS, None);
+        let out = panel_translate(&paint_at(&mut w, ENTER_SETTLED_MS + 75.0, None));
+        assert!(out < 0.0, "the exit returns it to the leading edge");
+    }
+
+    #[test]
+    fn max_width_lifts_the_cap_and_keeps_the_fraction_rule() {
+        let wide = Size::new(800.0, 600.0);
+        let w = laid_out(&drawer().max_width(328.0), wide);
+        assert_eq!(w.panel, Rect::new(0.0, 0.0, 328.0, 600.0));
+        let w = laid_out(&sheet().max_width(328.0), wide);
+        assert_eq!(w.panel, Rect::new(800.0 - 328.0, 0.0, 800.0, 600.0));
+        let w = laid_out(&drawer().max_width(328.0), Size::new(300.0, 600.0));
+        assert!(
+            (w.panel.width() - 0.83 * 300.0).abs() < 1e-9,
+            "the fraction binds"
+        );
+    }
+
+    #[test]
+    fn a_side_or_width_change_on_rebuild_owes_a_relayout() {
+        let prev = sheet();
+        let mut w = build(&prev);
+        let mut counter = 0u64;
+        let next = sheet().max_width(328.0);
+        let flags = View::<()>::rebuild(&next, &prev, &mut w, &mut BuildCtx::new(&mut counter));
+        assert!(flags.contains(ChangeFlags::LAYOUT));
+        let flags = View::<()>::rebuild(&drawer(), &next, &mut w, &mut BuildCtx::new(&mut counter));
+        assert!(flags.contains(ChangeFlags::LAYOUT));
+        assert_eq!(w.side, GlyphSheetSide::Leading);
+    }
+
+    #[test]
+    fn a_claimed_drag_moves_the_panel_with_the_finger_and_fades_the_scrim() {
+        let mut w = shown(&drawer());
+        let t = ENTER_SETTLED_MS;
+        dispatch_at(&mut w, &ev(PointerPhase::Down, 200.0, 300.0), t);
+        assert!(w.drag_armed && !w.drag_active, "a press only arms");
+        dispatch_at(&mut w, &ev(PointerPhase::Move, 190.0, 300.0), t);
+        assert!(!w.drag_active, "inside the slop nothing is claimed");
+        dispatch_at(&mut w, &ev(PointerPhase::Move, 180.0, 300.0), t);
+        assert!(w.drag_active, "past the slop toward the edge, it claims");
+
+        dispatch_at(&mut w, &ev(PointerPhase::Move, 100.0, 300.0), t);
+        let rec = paint_at(&mut w, t, None);
+        assert!(
+            (panel_translate(&rec) + 80.0).abs() < 1e-9,
+            "follows the finger"
+        );
+        let expected = SCRIM_ALPHA * (1.0 - 80.0 / GLYPH_SIDE_SHEET_MAX_WIDTH) as f32;
+        assert!((rec.rects[0].2.components[3] - expected).abs() < 1e-4);
+
+        dispatch_at(&mut w, &ev(PointerPhase::Move, 260.0, 300.0), t);
+        let rec = paint_at(&mut w, t, None);
+        assert_eq!(panel_translate(&rec), 0.0, "never past its open position");
+    }
+
+    #[test]
+    fn a_fast_flick_closes_and_the_same_slow_drag_springs_back() {
+        let mut w = shown(&drawer());
+        drag_through(&mut w, &[200.0, 170.0, 140.0, 140.0], ENTER_SETTLED_MS, 8.0);
+        assert_eq!(w.phase, Phase::Exit, "2500 px/s toward the edge closes");
+        assert!(
+            (w.exit_from - 30.0 / GLYPH_SIDE_SHEET_MAX_WIDTH).abs() < 1e-9,
+            "the exit starts where the finger left the panel"
+        );
+
+        let mut w = shown(&drawer());
+        drag_through(
+            &mut w,
+            &[200.0, 170.0, 140.0, 140.0],
+            ENTER_SETTLED_MS,
+            200.0,
+        );
+        assert_eq!(w.phase, Phase::Shown, "short and slow: no close");
+        assert!(w.settle_from.is_some(), "…it springs back");
+        paint_at(&mut w, ENTER_SETTLED_MS + 1000.0, None);
+        let rec = paint_at(&mut w, ENTER_SETTLED_MS + 1400.0, None);
+        assert_eq!(panel_translate(&rec), 0.0, "and comes to rest");
+    }
+
+    #[test]
+    fn under_reduce_motion_a_release_snaps() {
+        let mut theme = crate::baseline();
+        theme.motion.reduce_motion = true;
+        let mut w = shown(&drawer());
+        paint_at(&mut w, ENTER_SETTLED_MS, Some(&theme));
+        drag_through(
+            &mut w,
+            &[200.0, 180.0, 150.0, 150.0],
+            ENTER_SETTLED_MS,
+            200.0,
+        );
+        assert_eq!(w.phase, Phase::Shown);
+        assert_eq!(w.settle_from, None, "a short release snaps back");
+        let rec = paint_at(&mut w, ENTER_SETTLED_MS + 1.0, Some(&theme));
+        assert_eq!(panel_translate(&rec), 0.0);
+
+        let closes = Rc::new(Cell::new(0u32));
+        let c = closes.clone();
+        let mut w = shown(&drawer().on_close(move || c.set(c.get() + 1)));
+        paint_at(&mut w, ENTER_SETTLED_MS, Some(&theme));
+        drag_through(&mut w, &[200.0, 180.0, 20.0, 20.0], ENTER_SETTLED_MS, 200.0);
+        assert_eq!(w.phase, Phase::Exit);
+        paint_at(&mut w, ENTER_SETTLED_MS + 1.0, Some(&theme));
+        assert_eq!(
+            w.phase,
+            Phase::Dismissed,
+            "the close lands on the next frame"
+        );
+        assert_eq!(closes.get(), 1);
+    }
+
+    #[test]
+    fn a_drag_is_ignored_when_not_dismissable_or_while_entering_or_exiting() {
+        let mut w = shown(&drawer().dismissable(false));
+        drag_through(&mut w, &[200.0, 180.0, 20.0, 20.0], ENTER_SETTLED_MS, 16.0);
+        assert!(!w.drag_active);
+        assert_eq!(
+            w.phase,
+            Phase::Shown,
+            "dismissable(false) disables the drag"
+        );
+
+        let (enter, exit) = resolve_timings(None);
+        let mut w = laid_out(&drawer(), area());
+        w.advance(ft_ms(0.0), enter, exit);
+        w.advance(ft_ms(60.0), enter, exit);
+        assert_eq!(w.phase, Phase::Enter);
+        dispatch_at(&mut w, &ev(PointerPhase::Down, 200.0, 300.0), 60.0);
+        dispatch_at(&mut w, &ev(PointerPhase::Move, 20.0, 300.0), 70.0);
+        assert!(!w.drag_armed && !w.drag_active, "no drag while entering");
+        dispatch_at(&mut w, &ev(PointerPhase::Up, 20.0, 300.0), 80.0);
+        let (offset, _, _) = w.advance(ft_ms(ENTER_SETTLED_MS), enter, exit);
+        assert_eq!((w.phase, offset), (Phase::Shown, 0.0));
+
+        let mut w = shown(&drawer());
+        w.begin_exit();
+        w.advance(ft_ms(ENTER_SETTLED_MS), enter, exit);
+        drag_through(&mut w, &[200.0, 180.0, 20.0, 20.0], ENTER_SETTLED_MS, 16.0);
+        assert!(!w.drag_active, "no drag while exiting");
+        assert_eq!(w.phase, Phase::Exit);
+        assert_eq!(w.exit_from, 0.0, "the exit is untouched");
+    }
+
+    /// Push a sheet on `side` with drag-to-close `drag`, whose body is a
+    /// [`probe`] into `body` and whose `on_close` counts into `closes`.
+    fn show_drag_sheet(
+        controller: &NavigatorController<NavState>,
+        body: &Rc<ProbeHits>,
+        closes: &Rc<Cell<u32>>,
+        side: GlyphSheetSide,
+    ) {
+        let body = body.clone();
+        let closes = closes.clone();
+        show_glyph_side_sheet(
+            controller,
+            move || {
+                let closes = closes.clone();
+                glyph_side_sheet("Menu", probe(300.0, 200.0, &body))
+                    .side(side)
+                    .drag_to_close(true)
+                    .on_close(move || closes.set(closes.get() + 1))
+            },
+            |state: &mut NavState, _result: PopResult| state.results += 1,
+        );
+    }
+
+    fn drag_events(h: &mut Harness, xs: &[f64]) {
+        let last = xs.len() - 1;
+        for (i, &x) in xs.iter().enumerate() {
+            let phase = match i {
+                0 => PointerPhase::Down,
+                i if i == last => PointerPhase::Up,
+                _ => PointerPhase::Move,
+            };
+            h.event(&ev(phase, x, 300.0));
+        }
+    }
+
+    #[test]
+    fn a_drag_past_half_closes_and_removes_the_page_once() {
+        let controller: NavigatorController<NavState> = NavigatorController::new();
+        let mut h = Harness::new(&controller);
+        let body = Rc::new(ProbeHits::default());
+        let closes = Rc::new(Cell::new(0u32));
+        show_drag_sheet(&controller, &body, &closes, GlyphSheetSide::Leading);
+        h.open();
+
+        h.event(&ev(PointerPhase::Down, 200.0, 300.0));
+        h.event(&ev(PointerPhase::Move, 180.0, 300.0));
+        h.event(&ev(PointerPhase::Move, 100.0, 300.0));
+        let rec = h.paint_recorded(ENTER_SETTLED_MS);
+        assert!(scrim_is_mid_fade(&rec), "the scrim fades with the drag");
+        assert!((panel_translate(&rec) + 80.0).abs() < 1e-9);
+        h.event(&ev(PointerPhase::Move, 20.0, 300.0));
+        h.event(&ev(PointerPhase::Up, 20.0, 300.0));
+        assert_eq!(body.downs.get(), 1, "the press reached the row");
+        assert_eq!(body.taps.get(), 0, "the claim cancelled it");
+
+        h.pump(ENTER_SETTLED_MS + 50.0, ENTER_SETTLED_MS + 600.0);
+        assert_eq!(closes.get(), 1, "on_close ran once");
+        assert_eq!(h.state.results, 1, "one page removal");
+        assert_eq!(controller.depth(), 1);
+    }
+
+    #[test]
+    fn a_short_drag_returns_and_the_sheet_stays_interactive() {
+        let controller: NavigatorController<NavState> = NavigatorController::new();
+        let mut h = Harness::new(&controller);
+        let body = Rc::new(ProbeHits::default());
+        let closes = Rc::new(Cell::new(0u32));
+        show_drag_sheet(&controller, &body, &closes, GlyphSheetSide::Leading);
+        h.open();
+
+        drag_events(&mut h, &[200.0, 180.0, 150.0, 150.0]);
+        let back = panel_translate(&h.paint_recorded(ENTER_SETTLED_MS + 10.0));
+        assert!(
+            (-30.0 - 1e-9..0.0).contains(&back),
+            "springing back, got {back}"
+        );
+        h.pump(ENTER_SETTLED_MS + 50.0, ENTER_SETTLED_MS + 600.0);
+        assert_eq!((controller.depth(), h.state.results), (2, 0), "still up");
+        let rec = h.paint_recorded(ENTER_SETTLED_MS + 700.0);
+        assert_eq!(panel_translate(&rec), 0.0, "back at rest");
+
+        h.event(&ev(PointerPhase::Down, 200.0, 300.0));
+        h.event(&ev(PointerPhase::Up, 200.0, 300.0));
+        assert_eq!(body.taps.get(), 1, "the row takes a tap again");
+        assert_eq!(closes.get(), 0);
+    }
+
+    #[test]
+    fn a_pressed_child_does_not_fire_when_a_trailing_drag_claims() {
+        let controller: NavigatorController<NavState> = NavigatorController::new();
+        let mut h = Harness::new(&controller);
+        let body = Rc::new(ProbeHits::default());
+        let closes = Rc::new(Cell::new(0u32));
+        show_drag_sheet(&controller, &body, &closes, GlyphSheetSide::Trailing);
+        h.open();
+
+        drag_events(&mut h, &[250.0, 270.0, 300.0, 300.0]);
+        assert_eq!(body.downs.get(), 1, "the row was pressed");
+        assert_eq!(body.taps.get(), 0, "and the claimed drag cancelled it");
+        assert_eq!(controller.depth(), 2, "a short drag closes nothing");
+    }
+
+    #[test]
+    fn a_vertical_drag_scrolls_the_body_and_never_moves_the_panel() {
+        let controller: NavigatorController<NavState> = NavigatorController::new();
+        let mut h = Harness::new(&controller);
+        let scroll = ScrollController::new();
+        let sc = scroll.clone();
+        show_glyph_side_sheet(
+            &controller,
+            move || {
+                glyph_side_sheet(
+                    "Menu",
+                    frust::scroll_view(fixed(200.0, 2000.0)).controller(sc.clone()),
+                )
+                .side(GlyphSheetSide::Leading)
+            },
+            |state: &mut NavState, _result: PopResult| state.results += 1,
+        );
+        h.open();
+
+        let mut y = 400.0;
+        h.event(&ev(PointerPhase::Down, 150.0, y));
+        for _ in 0..10 {
+            y -= 20.0;
+            // A little sideways drift toward the edge stays under the slop.
+            h.event(&ev(PointerPhase::Move, 140.0, y));
+            let rec = h.paint_recorded(ENTER_SETTLED_MS);
+            assert!(!scrim_is_mid_fade(&rec), "the scrim never fades");
+            assert!(
+                rec.transforms.iter().all(|t| t.as_coeffs()[4] == 0.0),
+                "the panel never moves on x"
+            );
+        }
+        // The press went vertical first, so it stays the body's even when it
+        // then swings hard toward the edge.
+        h.event(&ev(PointerPhase::Move, 40.0, y));
+        let rec = h.paint_recorded(ENTER_SETTLED_MS);
+        assert!(rec.transforms.iter().all(|t| t.as_coeffs()[4] == 0.0));
+        h.event(&ev(PointerPhase::Up, 40.0, y));
+        assert!(scroll.offset() > 0.0, "the body scrolled");
+        assert_eq!(controller.depth(), 2);
     }
 }
