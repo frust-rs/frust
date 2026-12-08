@@ -119,7 +119,13 @@ open class FrustViewController: UIViewController {
     /// comparison. Without this, the *previous* field's traits — in
     /// particular `isSecureTextEntry` — stay live for the rest of the
     /// session (FINDINGS #31, reintroduced on this exact edge).
-    private var lastAppliedContentType: String?
+    ///
+    /// The single record `forgeView.isTerminalInput` is derived from: the
+    /// observer below is that flag's only writer, so every path that applies
+    /// or clears a content type updates both together.
+    private var lastAppliedContentType: String? {
+        didSet { forgeView.isTerminalInput = (lastAppliedContentType == "terminal") }
+    }
 
     /// The `"suppressSoftKeyboard"` hint last applied to `forgeView`, or
     /// `nil` when none has been since the field last went inactive.
@@ -384,6 +390,16 @@ open class FrustViewController: UIViewController {
             } else {
                 frust_edit_command(handle, cmd, nil)
             }
+        }
+
+        // Bridge a soft-keyboard backspace that had nothing to delete into
+        // `frust_soft_backspace`, which delivers Backspace to the focused widget,
+        // then read back the editing state it ends up with, as `imeAction` does:
+        // the key may have moved focus or changed the text.
+        forgeView.onSoftBackspace = { [weak self] in
+            guard let self, let handle = self.handle else { return nil }
+            _ = frust_soft_backspace(handle)
+            return self.fetchImeState()
         }
 
         // Bridge the modifiers held at a touch-down (a Shift- or Command-click

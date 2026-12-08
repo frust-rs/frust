@@ -1841,6 +1841,29 @@ pub unsafe fn key(
     })
 }
 
+/// `frust_soft_backspace`: the soft keyboard's `deleteBackward` had nothing to
+/// delete, so the text buffer did not change; deliver a Backspace press and
+/// release to the focused widget through [`IosAppHandle::soft_backspace`].
+/// Returns the [`KeyVerdict`] code: `0` not delivered (nothing focused), `1`
+/// delivered, `2` handled. A null handle or a caught panic reports `0`.
+///
+/// # Safety
+///
+/// `handle` must be null (treated as no live handle and ignored) or a pointer
+/// returned by [`init`] that has not been passed to [`destroy`]. The call must be
+/// made on the main thread, with no other export active for the same `handle`,
+/// on the stack or concurrently (it is reborrowed as a `&mut IosAppHandle`).
+pub unsafe fn soft_backspace(handle: *mut c_void) -> u8 {
+    guard("frust_soft_backspace", 0, || {
+        pump_reactive();
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        let Some(app) = (unsafe { handle_mut(handle) }) else {
+            return KeyVerdict::NotDelivered.code();
+        };
+        app.soft_backspace().code()
+    })
+}
+
 /// `frust_take_clipboard_write`: take (and clear) the text a widget asked to
 /// put on the host pasteboard — the answer to a `Copy`/`Cut` that
 /// [`edit_command`] just delivered.

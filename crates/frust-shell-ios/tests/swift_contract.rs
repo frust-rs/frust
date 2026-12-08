@@ -470,3 +470,105 @@ fn trait_change_pushes_the_bar_edge_only_with_a_loaded_view() {
         "{b}"
     );
 }
+
+#[test]
+fn view_declares_the_soft_backspace_closure_and_terminal_flag() {
+    let view = code(&read(VIEW));
+    assert!(
+        view.contains("var onSoftBackspace: (() -> [String: Any]?)?"),
+        "closure property returns the post-key editing state"
+    );
+    assert!(
+        view.contains("var isTerminalInput: Bool = false"),
+        "stored flag defaults to false"
+    );
+}
+
+#[test]
+fn controller_wires_soft_backspace_and_reads_the_state_back() {
+    let controller = code(&read(CONTROLLER));
+    let wire = body(&controller, "forgeView.onSoftBackspace =");
+    let call_at = wire
+        .find("frust_soft_backspace(handle)")
+        .unwrap_or_else(|| panic!("{wire}"));
+    let read_at = wire
+        .find("return self.fetchImeState()")
+        .unwrap_or_else(|| panic!("the state is read back: {wire}"));
+    assert!(call_at < read_at, "{wire}");
+}
+
+#[test]
+fn terminal_flag_derives_from_the_last_applied_content_type() {
+    let controller = code(&read(CONTROLLER));
+    let record = body(&controller, "private var lastAppliedContentType: String?");
+    assert!(
+        record.contains("forgeView.isTerminalInput = (lastAppliedContentType == \"terminal\")"),
+        "{record}"
+    );
+    assert_eq!(
+        controller.matches("isTerminalInput = ").count(),
+        1,
+        "the record's observer is the flag's only writer"
+    );
+    let sync = body(&controller, "func syncImeFocus(userInitiated: Bool)");
+    assert!(sync.contains("lastAppliedContentType = nil"));
+    assert_eq!(
+        sync.matches("lastAppliedContentType = contentType").count(),
+        2
+    );
+}
+
+#[test]
+fn delete_backward_reports_only_when_nothing_is_deleted() {
+    let input = code(&read(INPUT));
+    let b = body(&input, "func deleteBackward()");
+    assert_eq!(b.matches("onSoftBackspace?()").count(), 1, "{b}");
+    let guard_at = b
+        .find("selectedRange.location == 0")
+        .expect("caret-0 guard");
+    let call_at = b.find("onSoftBackspace?()").unwrap();
+    let delete_at = b.find("} else if selectedRange.length > 0").unwrap();
+    assert!(guard_at < call_at && call_at < delete_at, "{b}");
+    assert!(b.contains("markedRange.location == NSNotFound"), "{b}");
+
+    // The nothing-to-delete branch adopts the state Rust publishes after the
+    // key and returns: the pre-key mirror never reaches `syncToRust()`.
+    let report = &b[call_at..delete_at];
+    let reconcile_at = report
+        .find("reconcileMirror(to: state)")
+        .unwrap_or_else(|| panic!("reconciles from the returned state: {report}"));
+    assert!(
+        report.contains(r#"(state["active"] as? Bool) == true"#),
+        "{report}"
+    );
+    assert!(report[reconcile_at..].contains("return"), "{report}");
+    assert!(!report.contains("syncToRust()"), "{report}");
+
+    // The branches that delete still push the edited mirror.
+    let deletes = &b[delete_at..];
+    assert_eq!(
+        deletes.matches("mirror.replaceCharacters").count(),
+        2,
+        "{b}"
+    );
+    assert!(deletes.contains("syncToRust()"), "the delete branches sync");
+}
+
+#[test]
+fn has_text_consults_the_terminal_flag() {
+    let input = code(&read(INPUT));
+    assert!(
+        input.contains("var hasText: Bool { isTerminalInput || mirror.length > 0 }"),
+        "hasText"
+    );
+}
+
+#[test]
+fn presses_began_makes_no_soft_backspace_call() {
+    let controller = code(&read(CONTROLLER));
+    let b = body(&controller, "func pressesBegan(");
+    assert!(
+        !b.contains("soft_backspace") && !b.contains("onSoftBackspace"),
+        "{b}"
+    );
+}
