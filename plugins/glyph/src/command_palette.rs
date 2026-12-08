@@ -65,40 +65,75 @@
 //! exit completes. The explicit close paths (`on_close`, a row's `on_select`)
 //! always work regardless of `dismissable`.
 //!
-//! # Only one floating layer
+//! # Rows and groups
 //!
-//! At most one palette/overlay at a time is the app's/navigator's concern, not
-//! this widget's (mirrors [`crate::dialog`]).
+//! A [`PaletteItem`] may carry a group, a leading glyph or icon, dim detail
+//! text, emphasised match ranges of its label, a text hint, key caps and an
+//! enabled flag. Ungrouped items list first, uncaptioned; each group follows
+//! under its caption in first-seen order. Display order can therefore differ
+//! from `items` order: every callback carries the index into `items`.
+//!
+//! # Highlight and keys
+//!
+//! One item is highlighted: kept by the widget (the first enabled item, reset
+//! whenever `items` changes) unless [`highlighted`](CommandPaletteView::highlighted)
+//! makes it controlled. Unmodified ArrowUp/ArrowDown (wrapping), Home/End and
+//! PageUp/PageDown move it across enabled items and scroll it into view; Enter
+//! activates it through `on_select`; hovering a row highlights it; each move is
+//! reported through [`on_highlight`](CommandPaletteView::on_highlight). The
+//! keys reach the palette while its field holds focus through the field's
+//! `on_key` hook, which declines exactly those keys (so Home/End move the
+//! highlight, not the caret) and is not consulted during an IME preedit.
+//!
+//! # Size, scrolling and panes
+//!
+//! The panel is as wide as the area allows up to [`max_width`](CommandPaletteView::max_width)
+//! (560 by default) unless [`width`](CommandPaletteView::width) fixes it, and
+//! at most [`max_height`](CommandPaletteView::max_height) tall (by default
+//! [`DEFAULT_MAX_HEIGHT_FRACTION`] of the area). Rows past that scroll in a
+//! clipped viewport, by wheel or drag; the input row, footer and preview stay
+//! put. The preview pane shows only while the list keeps at least
+//! [`PREVIEW_MIN_LIST_WIDTH`] beside it. The `empty` view replaces the list
+//! when `items` is empty.
+//!
+//! # Semantics
+//!
+//! A modal `Dialog` holding the field, then a `ListBox` of `ListBoxOption`
+//! rows (selected = highlighted, a click action, the visible row as bounds;
+//! a row scrolled out of view still answers a routed click but takes no
+//! synthesized tap) with `Heading` captions, then the footer and preview. The
+//! framework has no active-descendant facility, so focus stays on the field.
 //!
 //! # Typeface
 //!
 //! The palette's own runs read their family at layout from the live type
 //! scale: the prompt glyph from `headlineSmall` (Space Mono under Glyph's own
-//! scale), the row labels from `bodyLarge` and the hints from `bodySmall`
-//! (both IBM Plex Mono), so a theme swap reshapes them (see [`crate::badge`]'s
-//! Typeface section); unthemed, each falls back to the matching Glyph stack.
-//! The query field takes the theme's monospace family
+//! scale), the row labels and details from `bodyLarge` and the hints and
+//! captions from `bodySmall` (both IBM Plex Mono), so a theme swap reshapes
+//! them (see [`crate::badge`]'s Typeface section); unthemed, each falls back to
+//! the matching Glyph stack. The query field takes the theme's monospace family
 //! ([`frust::TextInput`]'s `themed_mono_family`, IBM Plex Mono under Glyph's
 //! baseline), so a theme that swaps its monospace family reshapes it; unthemed,
 //! it keeps the explicit IBM Plex Mono stack.
 
 use crate::badge::LayoutGuard;
 use std::cell::Cell;
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
 use frust::Theme;
-use frust::authoring::Role;
 use frust::authoring::text::{
-    FontFamily, FontWeight, GenericSlot, LineHeight, TextContext, TextLayout, TextStyle,
+    FontFamily, FontWeight, GenericSlot, LineHeight, TextContext, TextLayout, TextSpan, TextStyle,
 };
 use frust::authoring::{
-    AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent,
-    Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerButton, PointerEvent, PointerPhase,
-    SemanticsCtx, View, Widget, any,
+    Action, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, ErasedArgCallback, EventCtx,
+    EventResult, InputEvent, Key, KeyEvent, LayoutCtx, Modifiers, NamedKey, PaintCtx, PaintScene,
+    PointerButton, PointerEvent, PointerPhase, Role, ScrollDelta, SemanticsCtx, View, Widget, any,
 };
-use frust::{Curve, FrameTime};
-use kurbo::{Affine, Point, Rect, RoundedRect, Shape, Size, Vec2};
+use frust::input::{TOUCH_SLOP, WHEEL_LINE_PX};
+use frust::{Curve, FrameTime, IconData, KeyEventResult};
+use kurbo::{Affine, BezPath, Point, Rect, RoundedRect, Shape, Size, Vec2};
 use peniko::{Brush, Color};
 
 use frust::Timing;
@@ -106,7 +141,9 @@ use frust::text_input;
 use frust::{BackPolicy, NavigatorController, PopResult, PushOptions};
 use frust::{TransitionDriver, TransitionSpec, make_driver};
 
+use crate::kbd::{GlyphKbdSize, KbdCaps};
 use crate::press::presses;
+use crate::slot::reconcile_view_slot;
 
 /// Panel padding on all four edges, in logical px.
 const PANEL_PAD: f64 = 8.0;
@@ -114,17 +151,43 @@ const PANEL_PAD: f64 = 8.0;
 const INPUT_ROW_H: f64 = 40.0;
 /// A result row's height, in logical px.
 const ROW_H: f64 = 34.0;
+/// A group caption's height, in logical px.
+const CAPTION_H: f64 = 28.0;
 /// Horizontal padding inside the input row and result rows.
 const ROW_PAD_X: f64 = 12.0;
 /// Gap between the prompt glyph and the input field.
 const PROMPT_GAP: f64 = 8.0;
-/// Minimum panel width, in logical px.
-const MIN_WIDTH: f64 = 360.0;
-/// Maximum panel width, in logical px.
+/// The leading mark's box edge, in logical px.
+const MARK_W: f64 = 16.0;
+/// Gap between the leading mark and the label.
+const MARK_GAP: f64 = 10.0;
+/// Gap between the label and its detail text.
+const DETAIL_GAP: f64 = 8.0;
+/// Gap between the trailing hint text and the key caps.
+const TRAIL_GAP: f64 = 8.0;
+/// Default maximum panel width, in logical px.
 const MAX_WIDTH: f64 = 560.0;
+/// The default [`max_height`](CommandPaletteView::max_height): this fraction
+/// of the available height.
+pub const DEFAULT_MAX_HEIGHT_FRACTION: f64 = 0.72;
+/// The default [`preview_width`](CommandPaletteView::preview_width), in logical px.
+pub const DEFAULT_PREVIEW_WIDTH: f64 = 380.0;
+/// The narrowest result list the preview pane may leave beside it; a panel
+/// too narrow for both hides the pane and gives the list its full width.
+pub const PREVIEW_MIN_LIST_WIDTH: f64 = 320.0;
+/// Space between the result list and the preview pane (a hairline sits in it).
+const PREVIEW_GAP: f64 = 8.0;
+/// The footer row's minimum height and vertical padding, in logical px.
+const FOOTER_MIN_H: f64 = 32.0;
+const FOOTER_PAD_Y: f64 = 6.0;
+/// Hairline width of the footer and preview dividers.
+const DIVIDER_W: f64 = 1.0;
 /// Fraction of the available height the panel's top edge sits at (a palette
 /// floats near the top, not centered).
 const TOP_FRACTION: f64 = 0.14;
+/// The semantics slot of the first caption/option node: the dialog takes slot
+/// 0 and the list box slot 1.
+const FIRST_LINE_SLOT: usize = 2;
 
 /// Prompt marker glyph (a shell-style caret prefix).
 const PROMPT: &str = ">";
@@ -142,8 +205,10 @@ const RING: Color = Color::from_rgb8(0xff, 0xb6, 0x27);
 const LABEL_INK: Color = Color::from_rgb8(0xf2, 0xea, 0xd9);
 /// Unthemed-fallback hint/muted ink (Glyph dark `fg-muted` `#a39c88`).
 const MUTED_INK: Color = Color::from_rgb8(0xa3, 0x9c, 0x88);
-/// Unthemed-fallback selected-row hover wash (Glyph dark `bg-hover`).
+/// Unthemed-fallback highlighted-row wash (Glyph dark `bg-hover`).
 const HOVER: Color = Color::from_rgb8(0x22, 0x28, 0x35);
+/// Unthemed-fallback divider hairline (Glyph dark `border` `#2a2d33`).
+const DIVIDER: Color = Color::from_rgb8(0x2a, 0x2d, 0x33);
 /// Unthemed-fallback scrim base color.
 const SCRIM: Color = Color::from_rgb8(0x00, 0x00, 0x00);
 /// Unthemed-fallback corner radius (Glyph `--radius-lg` 14px).
@@ -156,6 +221,10 @@ const RING_WIDTH: f64 = 1.5;
 const PATH_TOLERANCE: f64 = 0.1;
 /// Scrim opacity at full enter.
 const SCRIM_ALPHA: f32 = 0.55;
+/// Alpha of the pressed-row wash over the label ink.
+const PRESS_WASH_ALPHA: f32 = 0.08;
+/// Alpha a disabled row paints at.
+const DISABLED_ALPHA: f32 = 0.38;
 
 /// Chrome-level shadow fallback.
 const SHADOW_Y: f64 = 12.0;
@@ -239,6 +308,13 @@ fn resolve_hover(theme: Option<&Theme>) -> Color {
     }
 }
 
+fn resolve_divider(theme: Option<&Theme>) -> Color {
+    match theme {
+        Some(t) => t.scheme().outline_variant,
+        None => DIVIDER,
+    }
+}
+
 fn resolve_scrim(theme: Option<&Theme>) -> Color {
     match theme {
         Some(t) => t.scheme().scrim,
@@ -291,22 +367,70 @@ fn palette_style(family: FontFamily, size: f32, weight: FontWeight, color: Color
         .with_line_height(LineHeight::FontSizeRelative(LINE_HEIGHT))
 }
 
-/// One row of the palette: a label plus an optional trailing hint (a kbd
-/// shortcut label). See the [module docs](self).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One row of the palette. See the [module docs](self).
+///
+/// The fields are public, so a struct literal must name every one of them;
+/// [`PaletteItem::new`] plus the builders is the stable way to make one.
+#[derive(Clone, Debug)]
 pub struct PaletteItem {
     /// The primary row label.
     pub label: String,
     /// An optional trailing hint (e.g. a keyboard shortcut), right-aligned.
     pub hint: Option<String>,
+    /// The group the row is listed under; `None` (or an empty name) lists it
+    /// first, without a caption.
+    pub group: Option<String>,
+    /// A leading glyph (a character run). [`icon`](Self::icon) wins when both
+    /// are set.
+    pub glyph: Option<String>,
+    /// A leading vector icon, filled in the muted ink.
+    pub icon: Option<IconData>,
+    /// Dim secondary text after the label.
+    pub detail: Option<String>,
+    /// Byte ranges of `label` drawn in the accent ink. A range is widened to
+    /// the enclosing char boundaries; an empty, reversed or out-of-range one
+    /// is ignored.
+    pub matches: Vec<Range<usize>>,
+    /// Key caps drawn at the trailing edge, one per part.
+    pub hint_keys: Vec<String>,
+    /// A disabled row dims, takes no press and is skipped by the highlight.
+    pub enabled: bool,
 }
 
+impl PartialEq for PaletteItem {
+    fn eq(&self, other: &Self) -> bool {
+        let same_icon = match (&self.icon, &other.icon) {
+            (Some(a), Some(b)) => a.same(b),
+            (None, None) => true,
+            _ => false,
+        };
+        same_icon
+            && self.label == other.label
+            && self.hint == other.hint
+            && self.group == other.group
+            && self.glyph == other.glyph
+            && self.detail == other.detail
+            && self.matches == other.matches
+            && self.hint_keys == other.hint_keys
+            && self.enabled == other.enabled
+    }
+}
+
+impl Eq for PaletteItem {}
+
 impl PaletteItem {
-    /// A row with just a label (no trailing hint).
+    /// An enabled row with just a label.
     pub fn new(label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
             hint: None,
+            group: None,
+            glyph: None,
+            icon: None,
+            detail: None,
+            matches: Vec::new(),
+            hint_keys: Vec::new(),
+            enabled: true,
         }
     }
 
@@ -315,12 +439,56 @@ impl PaletteItem {
         self.hint = Some(hint.into());
         self
     }
+
+    /// List the row under the caption `group`.
+    pub fn group(mut self, group: impl Into<String>) -> Self {
+        self.group = Some(group.into());
+        self
+    }
+
+    /// Lead the row with a glyph (replacing any icon).
+    pub fn glyph(mut self, glyph: impl Into<String>) -> Self {
+        self.glyph = Some(glyph.into());
+        self.icon = None;
+        self
+    }
+
+    /// Lead the row with a vector icon (replacing any glyph).
+    pub fn icon(mut self, icon: impl Into<IconData>) -> Self {
+        self.icon = Some(icon.into());
+        self.glyph = None;
+        self
+    }
+
+    /// Dim secondary text after the label.
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    /// Byte ranges of the label to emphasise (the query's matches).
+    pub fn matches(mut self, matches: Vec<Range<usize>>) -> Self {
+        self.matches = matches;
+        self
+    }
+
+    /// Key caps at the trailing edge, one per part (for example `["Ctrl", "K"]`).
+    pub fn hint_keys(mut self, keys: Vec<String>) -> Self {
+        self.hint_keys = keys;
+        self
+    }
+
+    /// Enable or disable the row (default `true`).
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
 }
 
 /// A view-held query-change callback.
 type OnQuery<State> = Rc<dyn Fn(&mut State, String)>;
-/// A view-held row-select callback (carrying the selected index).
-type OnSelect<State> = Rc<dyn Fn(&mut State, usize)>;
+/// A view-held row callback (carrying an index into `items`).
+type OnIndex<State> = Rc<dyn Fn(&mut State, usize)>;
 /// A state-free "close this palette" callback (see [`crate::dialog`]).
 type OnClose = Rc<dyn Fn()>;
 
@@ -330,13 +498,22 @@ pub struct CommandPaletteView<State: 'static> {
     placeholder: String,
     items: Vec<PaletteItem>,
     on_query: OnQuery<State>,
-    on_select: OnSelect<State>,
+    on_select: OnIndex<State>,
     dismissable: bool,
     on_close: Option<OnClose>,
     /// The shared back-press dismiss-signal cell (see the [module docs](self)'s
     /// Dismissable section). Wired by [`show_command_palette`]; `None` when the
     /// palette is built/tested standalone, outside a navigator push.
     dismiss_signal: Option<Rc<Cell<u64>>>,
+    highlighted: Option<usize>,
+    on_highlight: Option<OnIndex<State>>,
+    max_height: Option<f64>,
+    width: Option<f64>,
+    max_width: f64,
+    preview_width: f64,
+    footer: Option<AnyView<State>>,
+    empty: Option<AnyView<State>>,
+    preview: Option<AnyView<State>>,
 }
 
 /// Create a command palette over `items`, streaming query changes to `on_query`
@@ -363,7 +540,21 @@ where
         dismissable: true,
         on_close: None,
         dismiss_signal: None,
+        highlighted: None,
+        on_highlight: None,
+        max_height: None,
+        width: None,
+        max_width: MAX_WIDTH,
+        preview_width: DEFAULT_PREVIEW_WIDTH,
+        footer: None,
+        empty: None,
+        preview: None,
     }
+}
+
+/// `v` when it is finite, else `fallback`; never negative.
+fn sane(v: f64, fallback: f64) -> f64 {
+    if v.is_finite() { v.max(0.0) } else { fallback }
 }
 
 impl<State: 'static> CommandPaletteView<State> {
@@ -407,10 +598,90 @@ impl<State: 'static> CommandPaletteView<State> {
         self.dismiss_signal = Some(signal);
         self
     }
+
+    /// Control the highlighted row (an index into `items`): the palette shows
+    /// this index and reports moves through [`on_highlight`](Self::on_highlight)
+    /// without moving it itself. Without this call the highlight is internal.
+    pub fn highlighted(mut self, index: usize) -> Self {
+        self.highlighted = Some(index);
+        self
+    }
+
+    /// Fire `on_highlight(state, index)` when a key or a hover moves the
+    /// highlight. A reset after `items` changes is not reported.
+    pub fn on_highlight(mut self, on_highlight: impl Fn(&mut State, usize) + 'static) -> Self {
+        self.on_highlight = Some(Rc::new(on_highlight));
+        self
+    }
+
+    /// The tallest the panel grows, in logical px; longer lists scroll.
+    /// Default [`DEFAULT_MAX_HEIGHT_FRACTION`] of the available height.
+    pub fn max_height(mut self, max_height: f64) -> Self {
+        self.max_height = max_height.is_finite().then(|| max_height.max(0.0));
+        self
+    }
+
+    /// Fix the panel width, in logical px (never wider than the area). Takes
+    /// precedence over [`max_width`](Self::max_width).
+    pub fn width(mut self, width: f64) -> Self {
+        self.width = width.is_finite().then(|| width.max(0.0));
+        self
+    }
+
+    /// The widest the panel grows when no [`width`](Self::width) is set.
+    /// Default 560.
+    pub fn max_width(mut self, max_width: f64) -> Self {
+        self.max_width = sane(max_width, MAX_WIDTH);
+        self
+    }
+
+    /// The preview pane's width (default [`DEFAULT_PREVIEW_WIDTH`]).
+    pub fn preview_width(mut self, preview_width: f64) -> Self {
+        self.preview_width = sane(preview_width, DEFAULT_PREVIEW_WIDTH);
+        self
+    }
+
+    /// A fixed row under the list (hint text, key caps).
+    pub fn footer(mut self, view: impl View<State>) -> Self {
+        self.footer = Some(AnyView::new(view));
+        self
+    }
+
+    /// Shown instead of the list when `items` is empty.
+    pub fn empty(mut self, view: impl View<State>) -> Self {
+        self.empty = Some(AnyView::new(view));
+        self
+    }
+
+    /// A pane beside the results, typically rebuilt from the highlighted
+    /// index. Hidden while the panel is too narrow for it (see the
+    /// [module docs](self)).
+    pub fn preview(mut self, view: impl View<State>) -> Self {
+        self.preview = Some(AnyView::new(view));
+        self
+    }
+}
+
+/// Whether `key` is one the palette moves or activates its highlight with.
+fn is_nav_key(key: &KeyEvent) -> bool {
+    key.modifiers == Modifiers::default()
+        && matches!(
+            key.key,
+            Key::Named(
+                NamedKey::ArrowUp
+                    | NamedKey::ArrowDown
+                    | NamedKey::Home
+                    | NamedKey::End
+                    | NamedKey::PageUp
+                    | NamedKey::PageDown
+                    | NamedKey::Enter
+            )
+        )
 }
 
 /// Build the palette's [`TextInput`](frust::TextInput) child view — the query
-/// value plus an `on_change` adapter that streams into `on_query`.
+/// value plus an `on_change` adapter that streams into `on_query`, and an
+/// `on_key` hook declining the navigation keys so the palette handles them.
 fn input_view<State: 'static>(
     query: &str,
     placeholder: &str,
@@ -420,6 +691,13 @@ fn input_view<State: 'static>(
     any::<State, _>(
         text_input(query.to_string(), move |s: &mut State, t: String| oq(s, t))
             .placeholder(placeholder.to_string())
+            .on_key(|_: &mut State, key: &KeyEvent| {
+                if is_nav_key(key) {
+                    KeyEventResult::SkipRemainingHandlers
+                } else {
+                    KeyEventResult::Ignored
+                }
+            })
             // The theme's monospace family wins at layout; the explicit stack
             // is the unthemed fallback (and the family with no theme active).
             .themed_mono_family()
@@ -517,12 +795,152 @@ impl GlyphLabel {
     }
 }
 
-/// A shaped result row: its data plus lazily-shaped label/hint runs.
+/// `ranges` made safe for `text`: empty, reversed and out-of-range ranges are
+/// dropped, the rest widened to char boundaries, sorted and merged.
+fn sanitize_ranges(text: &str, ranges: &[Range<usize>]) -> Vec<Range<usize>> {
+    let len = text.len();
+    let mut out: Vec<Range<usize>> = ranges
+        .iter()
+        .filter(|r| r.start < r.end && r.start < len)
+        .map(|r| {
+            let mut start = r.start;
+            while !text.is_char_boundary(start) {
+                start -= 1;
+            }
+            let mut end = r.end.min(len);
+            while !text.is_char_boundary(end) {
+                end += 1;
+            }
+            start..end
+        })
+        .collect();
+    out.sort_by_key(|r| r.start);
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(out.len());
+    for r in out {
+        match merged.last_mut() {
+            Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+            _ => merged.push(r),
+        }
+    }
+    merged
+}
+
+/// A row label whose match ranges are shaped in the emphasis ink.
+struct RichLabel {
+    content: String,
+    emphasis: Vec<Range<usize>>,
+    layout: Option<TextLayout>,
+    guard: LayoutGuard,
+    emphasis_ink: Option<Color>,
+}
+
+impl RichLabel {
+    fn new(content: &str, matches: &[Range<usize>]) -> Self {
+        Self {
+            emphasis: sanitize_ranges(content, matches),
+            content: content.to_string(),
+            layout: None,
+            guard: LayoutGuard::default(),
+            emphasis_ink: None,
+        }
+    }
+
+    /// Shape the label in `style`, its match ranges in `emphasis`'s colour.
+    fn layout(&mut self, ctx: &mut LayoutCtx, style: &TextStyle, emphasis: Color) -> Size {
+        let ink = (!self.emphasis.is_empty()).then_some(emphasis);
+        if let Some(cached) = &self.layout
+            && self.guard.matches(style, None)
+            && self.emphasis_ink == ink
+        {
+            return cached.size();
+        }
+        let stamp = LayoutGuard::stamp(style);
+        let mut emph_style = style.clone();
+        emph_style.color = emphasis;
+        let mut spans = Vec::with_capacity(self.emphasis.len() * 2 + 1);
+        let mut at = 0;
+        for r in &self.emphasis {
+            if r.start > at {
+                spans.push(TextSpan::new(&self.content[at..r.start], style));
+            }
+            spans.push(TextSpan::new(&self.content[r.clone()], &emph_style));
+            at = r.end;
+        }
+        if at < self.content.len() || spans.is_empty() {
+            spans.push(TextSpan::new(&self.content[at..], style));
+        }
+        let laid = ctx.text_context::<TextContext>().layout_rich(&spans, None);
+        let size = laid.size();
+        self.layout = Some(laid);
+        self.guard.record(style, None, stamp);
+        self.emphasis_ink = ink;
+        size
+    }
+
+    fn paint(&self, origin: Point, scene: &mut dyn PaintScene) {
+        if let Some(layout) = &self.layout {
+            for run in layout.to_scene_runs(origin) {
+                scene.draw_glyph_run(run);
+            }
+        }
+    }
+}
+
+/// A row's leading mark.
+enum Mark {
+    None,
+    Glyph {
+        run: Box<GlyphLabel>,
+        size: Size,
+    },
+    /// The icon's path, already scaled into a [`MARK_W`] box.
+    Icon(BezPath),
+}
+
+/// A shaped result row: its data plus lazily-shaped runs.
 struct Row {
-    label: GlyphLabel,
+    label: RichLabel,
     label_size: Size,
+    detail: Option<GlyphLabel>,
+    detail_size: Size,
     hint: Option<GlyphLabel>,
     hint_size: Size,
+    keys: Option<KbdCaps>,
+    keys_size: Size,
+    mark: Mark,
+    enabled: bool,
+}
+
+/// One line of the result list, in display order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LineKind {
+    /// A group caption (an index into the captions).
+    Caption(usize),
+    /// A result row (an index into `items`).
+    Item(usize),
+}
+
+/// Ungrouped items first, then each group under its caption in first-seen
+/// order. Returns the lines and the caption names.
+fn plan_lines(items: &[PaletteItem]) -> (Vec<LineKind>, Vec<String>) {
+    let mut lines = Vec::with_capacity(items.len());
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        match item.group.as_deref().filter(|g| !g.is_empty()) {
+            None => lines.push(LineKind::Item(i)),
+            Some(g) => match groups.iter_mut().find(|(name, _)| name == g) {
+                Some((_, members)) => members.push(i),
+                None => groups.push((g.to_string(), vec![i])),
+            },
+        }
+    }
+    let mut names = Vec::with_capacity(groups.len());
+    for (c, (name, members)) in groups.into_iter().enumerate() {
+        lines.push(LineKind::Caption(c));
+        lines.extend(members.into_iter().map(LineKind::Item));
+        names.push(name);
+    }
+    (lines, names)
 }
 
 /// The palette's enter/exit lifecycle phase (see [`crate::dialog`]).
@@ -537,11 +955,34 @@ enum Phase {
 /// The retained widget for a [`CommandPaletteView`]. See the [module docs](self).
 pub struct CommandPaletteWidget {
     input: ChildPod,
+    footer: Option<ChildPod>,
+    empty: Option<ChildPod>,
+    preview: Option<ChildPod>,
     prompt: GlyphLabel,
     prompt_size: Size,
     items: Vec<PaletteItem>,
     rows: Vec<Row>,
-    on_select: frust::authoring::ErasedArgCallback<usize>,
+    captions: Vec<GlyphLabel>,
+    caption_sizes: Vec<Size>,
+    /// The result list in display order.
+    lines: Vec<LineKind>,
+    /// Item indices in display order (the highlight walks these).
+    display: Vec<usize>,
+    /// Whether any row has a leading mark (every label then leaves room).
+    has_marks: bool,
+    on_select: ErasedArgCallback<usize>,
+    on_highlight: Option<ErasedArgCallback<usize>>,
+    /// The caller's highlighted index, when the highlight is controlled.
+    controlled: Option<usize>,
+    /// The widget's own highlight, when it is not.
+    internal: Option<usize>,
+    /// The last index reported through `on_highlight`, and whether the move
+    /// asked to be scrolled into view (a hover does not).
+    reported: Option<(usize, bool)>,
+    max_height: Option<f64>,
+    width: Option<f64>,
+    max_width: f64,
+    preview_width: f64,
     dismissable: bool,
     on_close: Option<OnClose>,
     /// The shared back-press dismiss-signal cell (see the [module docs](self)'s
@@ -553,14 +994,39 @@ pub struct CommandPaletteWidget {
     /// Panel + input-row rects in the widget's own local coordinate space.
     panel: Rect,
     input_rect: Rect,
-    /// Each result row's rect (local space), parallel to `rows`/`items`.
+    /// Each result row's rect (local space, at scroll offset zero), parallel
+    /// to `rows`/`items`.
     row_rects: Vec<Rect>,
+    /// Each caption's rect (local space, at scroll offset zero).
+    caption_rects: Vec<Rect>,
+    /// The clipped result-list area (local space).
+    viewport: Rect,
+    /// The footer row (local space); empty without a footer.
+    footer_rect: Rect,
+    /// Whether the preview pane fits beside the list this layout.
+    preview_shown: bool,
+    /// The preview pane's area (local space) while shown.
+    preview_rect: Rect,
+    /// How far the rows exceed the viewport; `0` when they fit.
+    overflow: f64,
+    /// Retained scroll offset, clamped to `[0, overflow]`.
+    scroll_y: f64,
+    /// Set when the highlight should be scrolled into view at the next layout.
+    reveal_pending: bool,
     phase: Phase,
     driver: Option<TransitionDriver>,
     /// Whether the input has been auto-focused (once, on the first event pass).
     autofocused: bool,
     /// The result row a press is in flight on (fires on up-inside).
     pressed_row: Option<usize>,
+    /// A press in the result list is in flight (a row press and/or a pan).
+    list_down: bool,
+    /// The list press crossed the touch slop and became a pan.
+    panning: bool,
+    down_start: Point,
+    last_pan: Point,
+    /// The enabled row under a hovering pointer.
+    hover_row: Option<usize>,
     /// A scrim (outside-panel) press is in flight.
     scrim_captured: bool,
 }
@@ -569,12 +1035,53 @@ fn make_rows(items: &[PaletteItem]) -> Vec<Row> {
     items
         .iter()
         .map(|it| Row {
-            label: GlyphLabel::new(it.label.clone()),
+            label: RichLabel::new(&it.label, &it.matches),
             label_size: Size::ZERO,
+            detail: it.detail.as_ref().map(GlyphLabel::new),
+            detail_size: Size::ZERO,
             hint: it.hint.as_ref().map(GlyphLabel::new),
             hint_size: Size::ZERO,
+            keys: (!it.hint_keys.is_empty())
+                .then(|| KbdCaps::new(it.hint_keys.clone(), GlyphKbdSize::Small, true)),
+            keys_size: Size::ZERO,
+            mark: match (&it.icon, &it.glyph) {
+                (Some(icon), _) => {
+                    let (path, design) = icon.resolve();
+                    let scale = if design > 0.0 { MARK_W / design } else { 1.0 };
+                    Mark::Icon(Affine::scale(scale) * path)
+                }
+                (None, Some(glyph)) => Mark::Glyph {
+                    run: Box::new(GlyphLabel::new(glyph.clone())),
+                    size: Size::ZERO,
+                },
+                (None, None) => Mark::None,
+            },
+            enabled: it.enabled,
         })
         .collect()
+}
+
+impl CommandPaletteWidget {
+    /// Rebuild everything derived from `items`.
+    fn set_items(&mut self, items: &[PaletteItem]) {
+        self.items = items.to_vec();
+        self.rows = make_rows(items);
+        let (lines, captions) = plan_lines(items);
+        self.display = lines
+            .iter()
+            .filter_map(|l| match l {
+                LineKind::Item(i) => Some(*i),
+                LineKind::Caption(_) => None,
+            })
+            .collect();
+        self.lines = lines;
+        self.caption_sizes = vec![Size::ZERO; captions.len()];
+        self.captions = captions.into_iter().map(GlyphLabel::new).collect();
+        self.has_marks = items
+            .iter()
+            .any(|it| it.glyph.is_some() || it.icon.is_some());
+        self.internal = self.first_enabled();
+    }
 }
 
 impl<State: 'static> View<State> for CommandPaletteView<State> {
@@ -585,13 +1092,35 @@ impl<State: 'static> View<State> for CommandPaletteView<State> {
             &input_view::<State>(&self.query, &self.placeholder, self.on_query.clone()),
             ctx,
         );
-        CommandPaletteWidget {
+        let build = |v: &Option<AnyView<State>>, ctx: &mut BuildCtx<'_>| {
+            v.as_ref().map(|v| frust::authoring::build_child(v, ctx))
+        };
+        let mut widget = CommandPaletteWidget {
             input,
+            footer: build(&self.footer, ctx),
+            empty: build(&self.empty, ctx),
+            preview: build(&self.preview, ctx),
             prompt: GlyphLabel::new(PROMPT),
             prompt_size: Size::ZERO,
-            items: self.items.clone(),
-            rows: make_rows(&self.items),
+            items: Vec::new(),
+            rows: Vec::new(),
+            captions: Vec::new(),
+            caption_sizes: Vec::new(),
+            lines: Vec::new(),
+            display: Vec::new(),
+            has_marks: false,
             on_select: frust::authoring::erase_callback_arg(&self.on_select),
+            on_highlight: self
+                .on_highlight
+                .as_ref()
+                .map(frust::authoring::erase_callback_arg),
+            controlled: self.highlighted,
+            internal: None,
+            reported: None,
+            max_height: self.max_height,
+            width: self.width,
+            max_width: self.max_width,
+            preview_width: self.preview_width,
             dismissable: self.dismissable,
             on_close: self.on_close.clone(),
             last_seen_dismiss: self.dismiss_signal.as_ref().map(|s| s.get()).unwrap_or(0),
@@ -599,12 +1128,27 @@ impl<State: 'static> View<State> for CommandPaletteView<State> {
             panel: Rect::ZERO,
             input_rect: Rect::ZERO,
             row_rects: Vec::new(),
+            caption_rects: Vec::new(),
+            viewport: Rect::ZERO,
+            footer_rect: Rect::ZERO,
+            preview_shown: false,
+            preview_rect: Rect::ZERO,
+            overflow: 0.0,
+            scroll_y: 0.0,
+            reveal_pending: true,
             phase: Phase::Enter,
             driver: None,
             autofocused: false,
             pressed_row: None,
+            list_down: false,
+            panning: false,
+            down_start: Point::ZERO,
+            last_pan: Point::ZERO,
+            hover_row: None,
             scrim_captured: false,
-        }
+        };
+        widget.set_items(&self.items);
+        widget
     }
 
     fn rebuild(
@@ -617,14 +1161,66 @@ impl<State: 'static> View<State> for CommandPaletteView<State> {
         let prev_input = input_view::<State>(&prev.query, &prev.placeholder, prev.on_query.clone());
         let next_input = input_view::<State>(&self.query, &self.placeholder, self.on_query.clone());
         flags |= frust::authoring::rebuild_child(&prev_input, &next_input, &mut element.input, ctx);
+        flags |= reconcile_view_slot(
+            prev.footer.as_ref(),
+            self.footer.as_ref(),
+            &mut element.footer,
+            ctx,
+        );
+        flags |= reconcile_view_slot(
+            prev.empty.as_ref(),
+            self.empty.as_ref(),
+            &mut element.empty,
+            ctx,
+        );
+        flags |= reconcile_view_slot(
+            prev.preview.as_ref(),
+            self.preview.as_ref(),
+            &mut element.preview,
+            ctx,
+        );
 
         if prev.items != self.items {
-            element.items = self.items.clone();
-            element.rows = make_rows(&self.items);
+            element.set_items(&self.items);
+            // Rows reconcile by position, so an armed press or a hover may
+            // now name another row: both end here.
+            element.pressed_row = None;
+            element.hover_row = None;
+            element.scroll_y = 0.0;
+            element.reveal_pending = true;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        if prev.highlighted != self.highlighted {
+            element.controlled = self.highlighted;
+            // A highlight the palette reported from a hover is already on
+            // screen; scrolling to it would jump the list under the pointer.
+            let from_hover = matches!(
+                (element.reported, self.highlighted),
+                (Some((r, false)), Some(h)) if r == h
+            );
+            if self.highlighted.is_some() && !from_hover {
+                element.reveal_pending = true;
+                flags |= ChangeFlags::LAYOUT;
+            }
+            flags |= ChangeFlags::PAINT;
+        }
+        if prev.max_height != self.max_height
+            || prev.width != self.width
+            || prev.max_width != self.max_width
+            || prev.preview_width != self.preview_width
+        {
+            element.max_height = self.max_height;
+            element.width = self.width;
+            element.max_width = self.max_width;
+            element.preview_width = self.preview_width;
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
         element.dismissable = self.dismissable;
         element.on_select = frust::authoring::erase_callback_arg(&self.on_select);
+        element.on_highlight = self
+            .on_highlight
+            .as_ref()
+            .map(frust::authoring::erase_callback_arg);
         element.on_close = self.on_close.clone();
         // A new/changed dismiss-signal identity resets the last-seen generation
         // to its current value, so swapping in a fresh cell never misfires an
@@ -641,6 +1237,77 @@ impl<State: 'static> View<State> for CommandPaletteView<State> {
     fn teardown(&self, element: &mut CommandPaletteWidget, ctx: &mut BuildCtx<'_>) {
         let input = input_view::<State>(&self.query, &self.placeholder, self.on_query.clone());
         frust::authoring::teardown_child(&input, &mut element.input, ctx);
+        for (view, pod) in [
+            (&self.footer, &mut element.footer),
+            (&self.empty, &mut element.empty),
+            (&self.preview, &mut element.preview),
+        ] {
+            if let (Some(v), Some(p)) = (view, pod.as_mut()) {
+                frust::authoring::teardown_child(v, p, ctx);
+            }
+        }
+    }
+}
+
+/// The colours a paint pass resolves once.
+#[derive(Clone, Copy)]
+struct Inks {
+    label: Color,
+    muted: Color,
+    hover: Color,
+    divider: Color,
+}
+
+/// Paint one row's content inside `r` (absolute space).
+fn paint_row(
+    row: &Row,
+    r: Rect,
+    has_marks: bool,
+    inks: Inks,
+    theme: Option<&Theme>,
+    scene: &mut dyn PaintScene,
+) {
+    let mid = r.y0 + ROW_H / 2.0;
+    let mut x = r.x0 + ROW_PAD_X;
+    if has_marks {
+        match &row.mark {
+            Mark::None => {}
+            Mark::Glyph { run, size } => run.paint(
+                Point::new(x + (MARK_W - size.width) / 2.0, mid - size.height / 2.0),
+                scene,
+            ),
+            Mark::Icon(path) => scene.fill_path(
+                Point::new(x, mid - MARK_W / 2.0),
+                path,
+                &Brush::Solid(inks.muted),
+            ),
+        }
+        x += MARK_W + MARK_GAP;
+    }
+    row.label
+        .paint(Point::new(x, mid - row.label_size.height / 2.0), scene);
+    if let Some(detail) = &row.detail {
+        let dx = x + row.label_size.width + DETAIL_GAP;
+        detail.paint(Point::new(dx, mid - row.detail_size.height / 2.0), scene);
+    }
+    let mut right = r.x1 - ROW_PAD_X;
+    let keys_at = row.keys.as_ref().map(|_| {
+        right -= row.keys_size.width;
+        let at = Point::new(right, mid - row.keys_size.height / 2.0);
+        right -= TRAIL_GAP;
+        at
+    });
+    if let Some(hint) = &row.hint {
+        hint.paint(
+            Point::new(
+                right - row.hint_size.width,
+                mid - row.hint_size.height / 2.0,
+            ),
+            scene,
+        );
+    }
+    if let (Some(keys), Some(at)) = (&row.keys, keys_at) {
+        keys.paint(at, theme, scene);
     }
 }
 
@@ -691,9 +1358,194 @@ impl CommandPaletteWidget {
         }
     }
 
-    /// The result row index containing `pos` (local space), if any.
+    /// `r` (local space at scroll offset zero) where it sits on screen.
+    fn scrolled(&self, r: Rect) -> Rect {
+        Rect::new(r.x0, r.y0 - self.scroll_y, r.x1, r.y1 - self.scroll_y)
+    }
+
+    /// The result row containing `pos` (local space) inside the list
+    /// viewport, if any.
     fn row_at(&self, pos: Point) -> Option<usize> {
-        self.row_rects.iter().position(|r| r.contains(pos))
+        if !self.viewport.contains(pos) {
+            return None;
+        }
+        let content = Point::new(pos.x, pos.y + self.scroll_y);
+        self.row_rects.iter().position(|r| r.contains(content))
+    }
+
+    /// The enabled result row containing `pos`, if any.
+    fn enabled_row_at(&self, pos: Point) -> Option<usize> {
+        self.row_at(pos).filter(|&i| self.item_enabled(i))
+    }
+
+    fn item_enabled(&self, i: usize) -> bool {
+        self.rows.get(i).is_some_and(|r| r.enabled)
+    }
+
+    /// The first enabled item in display order.
+    fn first_enabled(&self) -> Option<usize> {
+        self.display.iter().copied().find(|&i| self.item_enabled(i))
+    }
+
+    /// The last enabled item in display order.
+    fn last_enabled(&self) -> Option<usize> {
+        self.display
+            .iter()
+            .rev()
+            .copied()
+            .find(|&i| self.item_enabled(i))
+    }
+
+    /// The highlighted item: the caller's index when controlled (if it names
+    /// an item), else the widget's own (if it names an enabled item).
+    fn highlight(&self) -> Option<usize> {
+        match self.controlled {
+            Some(i) => (i < self.items.len()).then_some(i),
+            None => self.internal.filter(|&i| self.item_enabled(i)),
+        }
+    }
+
+    fn display_pos(&self, item: usize) -> Option<usize> {
+        self.display.iter().position(|&i| i == item)
+    }
+
+    /// The next enabled item from `from` one step in `dir`, wrapping; with no
+    /// valid `from`, the first (or last) enabled item.
+    fn step(&self, from: Option<usize>, dir: isize) -> Option<usize> {
+        let n = self.display.len() as isize;
+        let Some(start) = from.and_then(|i| self.display_pos(i)) else {
+            return if dir > 0 {
+                self.first_enabled()
+            } else {
+                self.last_enabled()
+            };
+        };
+        (1..=n)
+            .map(|k| self.display[(start as isize + dir * k).rem_euclid(n) as usize])
+            .find(|&i| self.item_enabled(i))
+    }
+
+    /// The enabled item about one visible page from `from` in `dir`, without
+    /// wrapping: the nearest enabled item at or before the target, else past it.
+    fn page(&self, from: Option<usize>, dir: isize) -> Option<usize> {
+        let n = self.display.len() as isize;
+        if n == 0 {
+            return None;
+        }
+        let per_page = ((self.viewport.height() / ROW_H).floor() as isize).max(1);
+        let start = from
+            .and_then(|i| self.display_pos(i))
+            .map_or(if dir > 0 { 0 } else { n - 1 }, |p| p as isize);
+        let target = (start + dir * per_page).clamp(0, n - 1);
+        let enabled_at = |p: isize| {
+            let i = self.display[p as usize];
+            self.item_enabled(i).then_some(i)
+        };
+        let mut p = target;
+        loop {
+            if let Some(i) = enabled_at(p) {
+                return Some(i);
+            }
+            if p == start {
+                break;
+            }
+            p -= dir;
+        }
+        let mut p = target + dir;
+        while (0..n).contains(&p) {
+            if let Some(i) = enabled_at(p) {
+                return Some(i);
+            }
+            p += dir;
+        }
+        None
+    }
+
+    fn set_scroll_y(&mut self, value: f64) {
+        self.scroll_y = value.clamp(0.0, self.overflow);
+    }
+
+    /// Scroll the least amount that shows item `i`'s whole row (and its
+    /// caption, when it opens a group).
+    fn reveal(&mut self, i: usize) {
+        let Some(row) = self.row_rects.get(i).copied() else {
+            return;
+        };
+        if self.overflow <= 0.0 {
+            return;
+        }
+        let top_edge = self.viewport.y0;
+        let mut top = row.y0 - top_edge;
+        if let Some(pos) = self.lines.iter().position(|l| *l == LineKind::Item(i))
+            && pos > 0
+            && let LineKind::Caption(c) = self.lines[pos - 1]
+            && let Some(caption) = self.caption_rects.get(c)
+        {
+            top = caption.y0 - top_edge;
+        }
+        let bottom = row.y1 - top_edge;
+        let view_h = self.viewport.height();
+        if top < self.scroll_y {
+            self.set_scroll_y(top);
+        } else if bottom > self.scroll_y + view_h {
+            self.set_scroll_y(bottom - view_h);
+        }
+    }
+
+    /// Move the highlight to `i`: the widget's own highlight moves (and, for
+    /// a key, scrolls into view) unless controlled; `on_highlight` hears it.
+    fn move_highlight(&mut self, ctx: &mut EventCtx, i: usize, reveal: bool) {
+        if self.highlight() == Some(i) {
+            return;
+        }
+        if self.controlled.is_none() {
+            self.internal = Some(i);
+            if reveal {
+                self.reveal(i);
+            }
+        }
+        self.reported = Some((i, reveal));
+        if let Some(cb) = self.on_highlight.as_mut() {
+            cb(ctx, i);
+        }
+        ctx.request_redraw();
+    }
+
+    /// Activate item `i`: highlight it and fire `on_select`.
+    fn activate(&mut self, ctx: &mut EventCtx, i: usize) {
+        if self.controlled.is_none() {
+            self.internal = Some(i);
+        }
+        (self.on_select)(ctx, i);
+        ctx.request_redraw();
+    }
+
+    /// A navigation key (see [`is_nav_key`]) the field declined.
+    fn nav_key(&mut self, ctx: &mut EventCtx, key: &KeyEvent) -> EventResult {
+        let Key::Named(named) = &key.key else {
+            return EventResult::Ignored;
+        };
+        let current = self.highlight();
+        let next = match named {
+            NamedKey::ArrowDown => self.step(current, 1),
+            NamedKey::ArrowUp => self.step(current, -1),
+            NamedKey::Home => self.first_enabled(),
+            NamedKey::End => self.last_enabled(),
+            NamedKey::PageDown => self.page(current, 1),
+            NamedKey::PageUp => self.page(current, -1),
+            NamedKey::Enter => {
+                if let Some(i) = current.filter(|&i| self.item_enabled(i)) {
+                    self.activate(ctx, i);
+                }
+                return EventResult::Handled;
+            }
+            _ => return EventResult::Ignored,
+        };
+        if let Some(i) = next {
+            self.move_highlight(ctx, i, true);
+        }
+        // Answered even at an end, so the key never reaches the page below.
+        EventResult::Handled
     }
 
     /// Whether `event` is the `Down` half of a scrim-dismiss gesture (outside
@@ -734,6 +1586,162 @@ impl CommandPaletteWidget {
         frust::authoring::route_event_single(&mut self.input, ctx, &down);
         frust::authoring::route_event_single(&mut self.input, ctx, &up);
     }
+
+    /// The footer, empty and preview pods that are on screen, in paint order.
+    fn shown_slots_mut(&mut self) -> impl Iterator<Item = &mut ChildPod> {
+        let empty_shown = self.items.is_empty();
+        let preview_shown = self.preview_shown;
+        self.empty
+            .as_mut()
+            .filter(|_| empty_shown)
+            .into_iter()
+            .chain(self.preview.as_mut().filter(|_| preview_shown))
+            .chain(self.footer.as_mut())
+    }
+
+    /// Offer `event` to the shown slots; the first to handle it wins.
+    fn route_slots(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        for pod in self.shown_slots_mut() {
+            if frust::authoring::route_event_single(pod, ctx, event) == EventResult::Handled {
+                return EventResult::Handled;
+            }
+        }
+        EventResult::Ignored
+    }
+
+    fn end_list_gesture(&mut self) {
+        self.pressed_row = None;
+        self.list_down = false;
+        self.panning = false;
+    }
+
+    fn scroll(&mut self, ctx: &mut EventCtx, position: Point, delta: &ScrollDelta) -> EventResult {
+        if self.overflow <= 0.0 || !self.viewport.contains(position) {
+            return EventResult::Ignored;
+        }
+        let dy = match delta {
+            ScrollDelta::Lines(_, y) => y * WHEEL_LINE_PX,
+            ScrollDelta::Pixels(_, y) => *y,
+        };
+        if dy == 0.0 {
+            return EventResult::Ignored;
+        }
+        self.set_scroll_y(self.scroll_y + dy);
+        ctx.request_redraw();
+        EventResult::Handled
+    }
+
+    fn pointer(&mut self, ctx: &mut EventCtx, p: &PointerEvent, event: &InputEvent) -> EventResult {
+        match p.phase {
+            PointerPhase::Down => {
+                if self.input_rect.contains(p.position) {
+                    return frust::authoring::route_event_single(&mut self.input, ctx, event);
+                }
+                // The palette is modal: it swallows a secondary press like
+                // every other one, but arms neither a row press nor the scrim
+                // dismiss from it.
+                if !presses(p) {
+                    return EventResult::Handled;
+                }
+                if self.route_slots(ctx, event) == EventResult::Handled {
+                    return EventResult::Handled;
+                }
+                if self.viewport.contains(p.position) && !self.items.is_empty() {
+                    let hit = self.enabled_row_at(p.position);
+                    if hit.is_some() || self.overflow > 0.0 {
+                        self.list_down = true;
+                        self.panning = false;
+                        self.down_start = p.position;
+                        self.last_pan = p.position;
+                        self.pressed_row = hit;
+                        ctx.capture_pointer();
+                        ctx.request_redraw();
+                        return EventResult::Handled;
+                    }
+                }
+                // Outside the panel (or the panel background): the modal barrier.
+                self.scrim_captured = true;
+                ctx.capture_pointer();
+                EventResult::Handled
+            }
+            PointerPhase::Move => {
+                if self.list_down {
+                    if self.panning {
+                        // Finger down reveals earlier rows: the offset decreases.
+                        let dy = p.position.y - self.last_pan.y;
+                        self.last_pan = p.position;
+                        self.set_scroll_y(self.scroll_y - dy);
+                        ctx.request_redraw();
+                    } else if self.overflow > 0.0
+                        && (p.position.y - self.down_start.y).abs() > TOUCH_SLOP
+                    {
+                        // Crossed the slop: a pan, and the release selects nothing.
+                        self.panning = true;
+                        self.pressed_row = None;
+                        self.last_pan = p.position;
+                        ctx.request_redraw();
+                    }
+                    return EventResult::Handled;
+                }
+                if self.scrim_captured {
+                    return EventResult::Handled;
+                }
+                if self.route_slots(ctx, event) == EventResult::Handled {
+                    self.hover_row = None;
+                    return EventResult::Handled;
+                }
+                let hit = self.enabled_row_at(p.position);
+                if hit.is_some() {
+                    ctx.claim_hover();
+                }
+                if hit != self.hover_row {
+                    self.hover_row = hit;
+                    if let Some(i) = hit {
+                        self.move_highlight(ctx, i, false);
+                    }
+                }
+                EventResult::Ignored
+            }
+            PointerPhase::Up => {
+                if self.list_down {
+                    if !self.panning
+                        && let Some(i) = self.pressed_row
+                        && self.enabled_row_at(p.position) == Some(i)
+                    {
+                        self.activate(ctx, i);
+                    }
+                    self.end_list_gesture();
+                    ctx.request_redraw();
+                    return EventResult::Handled;
+                }
+                if self.scrim_captured {
+                    let outside = !self.panel.contains(p.position);
+                    if self.dismissable && outside {
+                        self.begin_exit();
+                    }
+                    self.scrim_captured = false;
+                    return EventResult::Handled;
+                }
+                EventResult::Ignored
+            }
+            PointerPhase::Cancel => {
+                // Cancel never touches state — just clear the in-flight flags.
+                self.end_list_gesture();
+                self.scrim_captured = false;
+                EventResult::Handled
+            }
+        }
+    }
+}
+
+/// `r` (local space) offset by `o` as an accesskit rect.
+fn access_rect(o: Point, r: Rect) -> frust::accesskit::Rect {
+    frust::accesskit::Rect {
+        x0: o.x + r.x0,
+        y0: o.y + r.y0,
+        x1: o.x + r.x1,
+        y1: o.y + r.y1,
+    }
 }
 
 impl Widget for CommandPaletteWidget {
@@ -741,7 +1749,7 @@ impl Widget for CommandPaletteWidget {
         // Resolve owned styles up front so the immutable theme borrow of `ctx`
         // ends before the mutable text-layout calls below. Each family is its
         // type-scale role's (see the module docs' Typeface section).
-        let (prompt_style, label_style, hint_style) = {
+        let (prompt_style, label_style, detail_style, hint_style, caption_style, accent) = {
             let theme = Theme::from_layout_ctx(ctx);
             let prompt_family =
                 theme.map_or_else(display_face, |t| t.type_scale.headline_small.family.clone());
@@ -749,6 +1757,7 @@ impl Widget for CommandPaletteWidget {
                 theme.map_or_else(ui_face, |t| t.type_scale.body_large.family.clone());
             let hint_family =
                 theme.map_or_else(ui_face, |t| t.type_scale.body_small.family.clone());
+            let muted = resolve_muted(theme);
             (
                 palette_style(
                     prompt_family,
@@ -757,23 +1766,26 @@ impl Widget for CommandPaletteWidget {
                     resolve_ring(theme),
                 ),
                 palette_style(
-                    label_family,
+                    label_family.clone(),
                     LABEL_SIZE,
                     FontWeight::REGULAR,
                     resolve_label(theme),
                 ),
-                palette_style(
-                    hint_family,
-                    HINT_SIZE,
-                    FontWeight::REGULAR,
-                    resolve_muted(theme),
-                ),
+                palette_style(label_family, LABEL_SIZE, FontWeight::REGULAR, muted),
+                palette_style(hint_family.clone(), HINT_SIZE, FontWeight::REGULAR, muted),
+                palette_style(hint_family, HINT_SIZE, FontWeight::MEDIUM, muted),
+                resolve_ring(theme),
             )
         };
         let area_w = finite_or_zero(bc.max().width);
         let area_h = finite_or_zero(bc.max().height);
+        let bounded_h = bc.max().height.is_finite();
 
-        let panel_w = area_w.clamp(0.0, MAX_WIDTH).max(MIN_WIDTH.min(area_w));
+        let panel_w = match self.width {
+            Some(w) => w.min(area_w),
+            None => area_w.min(self.max_width),
+        }
+        .max(0.0);
 
         // Prompt glyph.
         self.prompt_size = self.prompt.layout(ctx, &prompt_style);
@@ -784,19 +1796,88 @@ impl Widget for CommandPaletteWidget {
         self.input
             .layout_child(ctx, &BoxConstraints::tight(Size::new(input_w, INPUT_ROW_H)));
 
-        // Result rows.
+        // Result rows and captions.
         for row in &mut self.rows {
-            row.label_size = row.label.layout(ctx, &label_style);
+            row.label_size = row.label.layout(ctx, &label_style, accent);
+            row.detail_size = row
+                .detail
+                .as_mut()
+                .map_or(Size::ZERO, |d| d.layout(ctx, &detail_style));
             row.hint_size = row
                 .hint
                 .as_mut()
-                .map(|h| h.layout(ctx, &hint_style))
-                .unwrap_or(Size::ZERO);
+                .map_or(Size::ZERO, |h| h.layout(ctx, &hint_style));
+            row.keys_size = row.keys.as_mut().map_or(Size::ZERO, |k| k.measure(ctx));
+            if let Mark::Glyph { run, size } = &mut row.mark {
+                *size = run.layout(ctx, &detail_style);
+            }
+        }
+        for (caption, size) in self.captions.iter_mut().zip(&mut self.caption_sizes) {
+            *size = caption.layout(ctx, &caption_style);
         }
 
-        let rows_h = self.rows.len() as f64 * ROW_H;
-        let panel_h = PANEL_PAD * 2.0 + INPUT_ROW_H + rows_h;
+        // Horizontal split: the list, then the preview pane when it fits.
+        let inner_w = (panel_w - 2.0 * PANEL_PAD).max(0.0);
+        let preview_w = self.preview_width.min(inner_w);
+        self.preview_shown = self.preview.is_some()
+            && inner_w >= self.preview_width + PREVIEW_GAP + PREVIEW_MIN_LIST_WIDTH;
+        let list_w = if self.preview_shown {
+            (inner_w - preview_w - PREVIEW_GAP).max(0.0)
+        } else {
+            inner_w
+        };
 
+        // Vertical budget: the panel stops at `max_height`; the body scrolls.
+        let footer_size = self.footer.as_mut().map(|p| {
+            let w = (inner_w - 2.0 * ROW_PAD_X).max(0.0);
+            p.layout_child(ctx, &BoxConstraints::loose(Size::new(w, area_h)))
+        });
+        let footer_h =
+            footer_size.map_or(0.0, |s| (s.height + 2.0 * FOOTER_PAD_Y).max(FOOTER_MIN_H));
+        let default_cap = if bounded_h {
+            area_h * DEFAULT_MAX_HEIGHT_FRACTION
+        } else {
+            f64::INFINITY
+        };
+        let area_cap = if bounded_h { area_h } else { f64::INFINITY };
+        let max_panel_h = self.max_height.unwrap_or(default_cap).min(area_cap);
+        let max_body = (max_panel_h - 2.0 * PANEL_PAD - INPUT_ROW_H - footer_h).max(0.0);
+
+        let mut tops = Vec::with_capacity(self.lines.len());
+        let mut content_h = 0.0;
+        for line in &self.lines {
+            tops.push(content_h);
+            content_h += match line {
+                LineKind::Caption(_) => CAPTION_H,
+                LineKind::Item(_) => ROW_H,
+            };
+        }
+        let empty_size = if self.items.is_empty() {
+            self.empty
+                .as_mut()
+                .map(|p| p.layout_child(ctx, &BoxConstraints::loose(Size::new(list_w, max_body))))
+        } else {
+            None
+        };
+        let preview_size = if self.preview_shown {
+            self.preview.as_mut().map(|p| {
+                let bc =
+                    BoxConstraints::new(Size::new(preview_w, 0.0), Size::new(preview_w, max_body));
+                p.layout_child(ctx, &bc)
+            })
+        } else {
+            None
+        };
+        let body_content = if self.items.is_empty() {
+            empty_size.map_or(0.0, |s| s.height)
+        } else {
+            content_h
+        };
+        let body_h = body_content
+            .max(preview_size.map_or(0.0, |s| s.height))
+            .min(max_body);
+
+        let panel_h = PANEL_PAD * 2.0 + INPUT_ROW_H + body_h + footer_h;
         let panel_x = ((area_w - panel_w) / 2.0).max(0.0);
         let panel_y = ((area_h - panel_h) * TOP_FRACTION).max(0.0);
         self.panel = Rect::new(panel_x, panel_y, panel_x + panel_w, panel_y + panel_h);
@@ -809,17 +1890,59 @@ impl Widget for CommandPaletteWidget {
         self.input
             .set_origin(Point::new(self.input_rect.x0 + input_x, self.input_rect.y0));
 
-        self.row_rects.clear();
-        let mut ry = self.input_rect.y1;
-        for _ in &self.rows {
-            self.row_rects.push(Rect::new(
-                panel_x + PANEL_PAD,
-                ry,
-                panel_x + panel_w - PANEL_PAD,
-                ry + ROW_H,
-            ));
-            ry += ROW_H;
+        let body_top = self.input_rect.y1;
+        let list_x0 = panel_x + PANEL_PAD;
+        let list_x1 = list_x0 + list_w;
+        self.viewport = Rect::new(list_x0, body_top, list_x1, body_top + body_h);
+        self.row_rects = vec![Rect::ZERO; self.items.len()];
+        self.caption_rects = vec![Rect::ZERO; self.captions.len()];
+        for (line, top) in self.lines.iter().zip(tops) {
+            let (h, slot) = match *line {
+                LineKind::Caption(c) => (CAPTION_H, self.caption_rects.get_mut(c)),
+                LineKind::Item(i) => (ROW_H, self.row_rects.get_mut(i)),
+            };
+            if let Some(slot) = slot {
+                *slot = Rect::new(list_x0, body_top + top, list_x1, body_top + top + h);
+            }
         }
+        self.overflow = if self.items.is_empty() {
+            0.0
+        } else {
+            (content_h - body_h).max(0.0)
+        };
+        self.scroll_y = self.scroll_y.clamp(0.0, self.overflow);
+        if self.reveal_pending {
+            self.reveal_pending = false;
+            if let Some(i) = self.highlight() {
+                self.reveal(i);
+            }
+        }
+
+        if let (Some(p), Some(s)) = (self.empty.as_mut(), empty_size) {
+            p.set_origin(Point::new(list_x0 + (list_w - s.width) / 2.0, body_top));
+        }
+        self.preview_rect = if self.preview_shown {
+            let x = list_x1 + PREVIEW_GAP;
+            if let Some(p) = self.preview.as_mut() {
+                p.set_origin(Point::new(x, body_top));
+            }
+            Rect::new(x, body_top, x + preview_w, body_top + body_h)
+        } else {
+            Rect::ZERO
+        };
+        self.footer_rect = match footer_size {
+            Some(s) => {
+                let top = body_top + body_h;
+                if let Some(p) = self.footer.as_mut() {
+                    p.set_origin(Point::new(
+                        list_x0 + ROW_PAD_X,
+                        top + (footer_h - s.height) / 2.0,
+                    ));
+                }
+                Rect::new(list_x0, top, list_x0 + inner_w, top + footer_h)
+            }
+            None => Rect::ZERO,
+        };
 
         bc.constrain(Size::new(area_w, area_h))
     }
@@ -837,11 +1960,21 @@ impl Widget for CommandPaletteWidget {
             self.last_seen_dismiss = generation;
             self.begin_exit();
         }
+        // The widget the pointer left gets no event: self-correct.
+        if !ctx.is_hovered() {
+            self.hover_row = None;
+        }
 
         let theme = Theme::from_paint_ctx(ctx);
         let (enter, exit) = resolve_timings(theme);
         let (scale, scrim_frac, animating) = self.advance(ctx.frame_time(), enter, exit);
         let origin_v = ctx.origin().to_vec2();
+        let inks = Inks {
+            label: resolve_label(theme),
+            muted: resolve_muted(theme),
+            hover: resolve_hover(theme),
+            divider: resolve_divider(theme),
+        };
 
         // Scrim — its own fade, never scaled with the panel.
         let scrim = with_alpha(resolve_scrim(theme), SCRIM_ALPHA * scrim_frac);
@@ -867,17 +2000,6 @@ impl Widget for CommandPaletteWidget {
         );
         scene.fill_rounded_rect(panel_origin, panel_size, radius, resolve_container(theme));
 
-        // Selected-row hover wash (the pressed row), painted under the ring.
-        if let Some(i) = self.pressed_row
-            && let Some(r) = self.row_rects.get(i)
-        {
-            scene.fill_rect(
-                ctx.origin() + r.origin().to_vec2(),
-                r.size(),
-                resolve_hover(theme),
-            );
-        }
-
         // Amber ring.
         let rr = RoundedRect::from_rect(Rect::from_origin_size(Point::ORIGIN, panel_size), radius);
         let path = rr.to_path(PATH_TOLERANCE);
@@ -898,23 +2020,78 @@ impl Widget for CommandPaletteWidget {
         // The input field.
         self.input.paint_child(ctx, scene);
 
-        // Result rows: label left, hint right.
-        for (i, row) in self.rows.iter().enumerate() {
-            let Some(r) = self.row_rects.get(i) else {
-                continue;
-            };
-            let label_origin = Point::new(
-                r.x0 + ROW_PAD_X,
-                r.y0 + (ROW_H - row.label_size.height) / 2.0,
-            ) + origin_v;
-            row.label.paint(label_origin, scene);
-            if let Some(hint) = &row.hint {
-                let hint_origin = Point::new(
-                    r.x1 - ROW_PAD_X - row.hint_size.width,
-                    r.y0 + (ROW_H - row.hint_size.height) / 2.0,
-                ) + origin_v;
-                hint.paint(hint_origin, scene);
+        // The result list, clipped to its viewport and offset by the scroll.
+        let theme = Theme::from_paint_ctx(ctx);
+        let vp = self.viewport;
+        if !self.lines.is_empty() && vp.height() > 0.0 {
+            scene.push_clip(ctx.origin() + vp.origin().to_vec2(), vp.size());
+            let highlight = self.highlight();
+            for line in &self.lines {
+                let (local, h) = match *line {
+                    LineKind::Caption(c) => (self.caption_rects.get(c), CAPTION_H),
+                    LineKind::Item(i) => (self.row_rects.get(i), ROW_H),
+                };
+                let Some(local) = local.copied() else {
+                    continue;
+                };
+                let r = self.scrolled(local);
+                if r.y1 <= vp.y0 || r.y0 >= vp.y1 {
+                    continue;
+                }
+                let abs = r + origin_v;
+                match *line {
+                    LineKind::Caption(c) => {
+                        let size = self.caption_sizes[c];
+                        let at = Point::new(abs.x0 + ROW_PAD_X, abs.y0 + (h - size.height) / 2.0);
+                        self.captions[c].paint(at, scene);
+                    }
+                    LineKind::Item(i) => {
+                        if highlight == Some(i) {
+                            scene.fill_rect(abs.origin(), abs.size(), inks.hover);
+                        }
+                        if self.pressed_row == Some(i) {
+                            let wash = with_alpha(inks.label, PRESS_WASH_ALPHA);
+                            scene.fill_rect(abs.origin(), abs.size(), wash);
+                        }
+                        let row = &self.rows[i];
+                        if !row.enabled {
+                            scene.push_layer(abs.origin(), abs.size(), DISABLED_ALPHA);
+                        }
+                        paint_row(row, abs, self.has_marks, inks, theme, scene);
+                        if !row.enabled {
+                            scene.pop_layer();
+                        }
+                    }
+                }
             }
+            scene.pop_clip();
+        }
+
+        // Dividers above the footer and beside the preview.
+        if self.footer.is_some() {
+            let f = self.footer_rect + origin_v;
+            scene.fill_rect(f.origin(), Size::new(f.width(), DIVIDER_W), inks.divider);
+        }
+        if self.preview_shown {
+            let x = self.preview_rect.x0 - PREVIEW_GAP / 2.0;
+            scene.fill_rect(
+                Point::new(x, self.preview_rect.y0) + origin_v,
+                Size::new(DIVIDER_W, self.preview_rect.height()),
+                inks.divider,
+            );
+        }
+        if self.items.is_empty()
+            && let Some(p) = self.empty.as_mut()
+        {
+            p.paint_child(ctx, scene);
+        }
+        if self.preview_shown
+            && let Some(p) = self.preview.as_mut()
+        {
+            p.paint_child(ctx, scene);
+        }
+        if let Some(p) = self.footer.as_mut() {
+            p.paint_child(ctx, scene);
         }
 
         scene.pop_transform();
@@ -927,10 +2104,31 @@ impl Widget for CommandPaletteWidget {
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
         // A broadcast is not user input, so it must not count as the "first
         // event pass" the autofocus latch below arms on — it only carries
-        // deferred state-bearing callbacks down to whoever queued them. Forward
-        // it to the input and consume nothing.
+        // deferred state-bearing callbacks down to whoever queued them, and a
+        // routed accessibility action for one of this widget's own nodes.
         if event.is_broadcast() {
             frust::authoring::route_event_single(&mut self.input, ctx, event);
+            for pod in [
+                self.footer.as_mut(),
+                self.empty.as_mut(),
+                self.preview.as_mut(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                frust::authoring::route_event_single(pod, ctx, event);
+            }
+            if let InputEvent::Semantics(routed) = event
+                && routed.action == Action::Click
+                && let Some(slot) = ctx.semantics_slot()
+                && let Some(LineKind::Item(i)) = (slot as usize)
+                    .checked_sub(FIRST_LINE_SLOT)
+                    .and_then(|l| self.lines.get(l).copied())
+                && self.item_enabled(i)
+            {
+                self.activate(ctx, i);
+                return EventResult::Handled;
+            }
             return EventResult::Ignored;
         }
         // Auto-focus the input on the first event pass — unless that very
@@ -946,6 +2144,7 @@ impl Widget for CommandPaletteWidget {
 
         // Focus-routed events (Key/Ime) go to the input — except Escape, which
         // cancels the palette when dismissable (a no-op, consumed, otherwise).
+        // A navigation key the input declines moves the highlight.
         if event.is_focus_routed() {
             if let InputEvent::Key(k) = event
                 && k.key == Key::Named(NamedKey::Escape)
@@ -955,75 +2154,44 @@ impl Widget for CommandPaletteWidget {
                 }
                 return EventResult::Handled;
             }
-            return frust::authoring::route_event_single(&mut self.input, ctx, event);
+            let result = frust::authoring::route_event_single(&mut self.input, ctx, event);
+            if result == EventResult::Handled
+                || self.route_slots(ctx, event) == EventResult::Handled
+            {
+                return EventResult::Handled;
+            }
+            if let InputEvent::Key(k) = event
+                && is_nav_key(k)
+            {
+                return self.nav_key(ctx, k);
+            }
+            return result;
         }
 
-        let InputEvent::Pointer(p) = event else {
-            return EventResult::Ignored;
-        };
-
-        // A captured input drag stays with the input.
+        // A captured child gesture stays with that child.
         if self.input.is_active() {
             return frust::authoring::route_event_single(&mut self.input, ctx, event);
         }
+        if self.shown_slots_mut().any(|p| p.is_active()) {
+            return self.route_slots(ctx, event);
+        }
 
-        match p.phase {
-            PointerPhase::Down => {
-                if self.input_rect.contains(p.position) {
-                    return frust::authoring::route_event_single(&mut self.input, ctx, event);
-                }
-                // The palette is modal: it swallows a secondary press like
-                // every other one, but arms neither a row press nor the scrim
-                // dismiss from it.
-                if !presses(p) {
+        match event {
+            InputEvent::Scroll { position, delta } => {
+                if self.route_slots(ctx, event) == EventResult::Handled {
                     return EventResult::Handled;
                 }
-                if let Some(i) = self.row_at(p.position) {
-                    self.pressed_row = Some(i);
-                    ctx.capture_pointer();
-                    ctx.request_redraw();
-                    return EventResult::Handled;
-                }
-                // Outside the panel (or the panel background): the modal barrier.
-                self.scrim_captured = true;
-                ctx.capture_pointer();
-                EventResult::Handled
+                self.scroll(ctx, *position, delta)
             }
-            PointerPhase::Move => {
-                if self.pressed_row.is_some() || self.scrim_captured {
-                    EventResult::Handled
-                } else {
-                    EventResult::Ignored
-                }
-            }
-            PointerPhase::Up => {
-                if let Some(i) = self.pressed_row.take() {
-                    if self.row_at(p.position) == Some(i) {
-                        (self.on_select)(ctx, i);
-                    }
-                    ctx.request_redraw();
-                    return EventResult::Handled;
-                }
-                if self.scrim_captured {
-                    let outside = !self.panel.contains(p.position);
-                    if self.dismissable && outside {
-                        self.begin_exit();
-                    }
-                    self.scrim_captured = false;
-                    return EventResult::Handled;
-                }
-                EventResult::Ignored
-            }
-            PointerPhase::Cancel => {
-                // Cancel never touches state — just clear the in-flight flags.
-                self.pressed_row = None;
-                self.scrim_captured = false;
-                EventResult::Handled
-            }
+            InputEvent::Pointer(p) => self.pointer(ctx, p, event),
+            _ => EventResult::Ignored,
         }
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        let o = ctx.origin();
+        let vp = self.viewport;
+        let highlight = self.highlight();
         ctx.push_container(
             Role::Dialog,
             |node| {
@@ -1032,11 +2200,101 @@ impl Widget for CommandPaletteWidget {
             },
             |ctx| {
                 self.input.semantics_child(ctx);
+                if !self.items.is_empty() {
+                    ctx.push_container(
+                        Role::ListBox,
+                        |node| node.set_bounds(access_rect(o, vp)),
+                        |ctx| {
+                            for line in &self.lines {
+                                match *line {
+                                    LineKind::Caption(c) => {
+                                        let r = self.scrolled(self.caption_rects[c]);
+                                        ctx.push_node(Role::Heading, |node| {
+                                            node.set_label(self.captions[c].content.as_str());
+                                            node.set_bounds(access_rect(o, r));
+                                        });
+                                    }
+                                    LineKind::Item(i) => {
+                                        self.option_semantics(ctx, o, i, highlight == Some(i));
+                                    }
+                                }
+                            }
+                        },
+                    );
+                } else if let Some(p) = &self.empty {
+                    p.semantics_child(ctx);
+                }
+                if self.preview_shown
+                    && let Some(p) = &self.preview
+                {
+                    p.semantics_child(ctx);
+                }
+                if let Some(p) = &self.footer {
+                    p.semantics_child(ctx);
+                }
             },
         );
     }
 
-    frust::authoring::visit_children!(input);
+    fn visit_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
+        visitor(&self.input);
+        if self.items.is_empty()
+            && let Some(p) = &self.empty
+        {
+            visitor(p);
+        }
+        if self.preview_shown
+            && let Some(p) = &self.preview
+        {
+            visitor(p);
+        }
+        if let Some(p) = &self.footer {
+            visitor(p);
+        }
+    }
+}
+
+impl CommandPaletteWidget {
+    /// Publish item `i`'s option node. Its bounds are the visible part of its
+    /// row (the hit target); a row scrolled fully out of view keeps its own
+    /// rect and takes no synthesized tap, which would land on whatever lies
+    /// at that point, but still answers a routed click.
+    fn option_semantics(&self, ctx: &mut SemanticsCtx, o: Point, i: usize, selected: bool) {
+        let item = &self.items[i];
+        let row = self.scrolled(self.row_rects[i]);
+        let visible = row.intersect(self.viewport);
+        let reachable = visible.height() > 0.0 && visible.width() > 0.0;
+        let bounds = if reachable { visible } else { row };
+        let description = [
+            item.detail.clone(),
+            item.hint.clone(),
+            (!item.hint_keys.is_empty()).then(|| KbdCaps::spoken(&item.hint_keys)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", ");
+        let publish = |ctx: &mut SemanticsCtx| {
+            ctx.push_node(Role::ListBoxOption, |node| {
+                node.set_label(item.label.as_str());
+                if !description.is_empty() {
+                    node.set_description(description.as_str());
+                }
+                node.set_selected(selected);
+                if item.enabled {
+                    node.add_action(Action::Click);
+                } else {
+                    node.set_disabled();
+                }
+                node.set_bounds(access_rect(o, bounds));
+            });
+        };
+        if reachable {
+            publish(ctx);
+        } else {
+            ctx.without_tap_fallback(publish);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1079,6 +2337,7 @@ mod tests {
     struct AppState {
         queries: Vec<String>,
         selected: Vec<usize>,
+        highlights: Vec<usize>,
     }
 
     fn build_widget(view: &CommandPaletteView<AppState>) -> CommandPaletteWidget {
@@ -1830,5 +3089,688 @@ mod tests {
             ],
             "the query field shapes in the theme's monospace family"
         );
+    }
+
+    // -- Rows, groups, keys, scrolling, slots ---------------------------
+
+    /// `assert_eq!` for laid-out lengths, which carry float rounding.
+    macro_rules! assert_close {
+        ($a:expr, $b:expr $(,)?) => {
+            assert_close!($a, $b, "{} != {}", $a, $b)
+        };
+        ($a:expr, $b:expr, $($msg:tt)+) => {
+            assert!((($a) - ($b)).abs() < 1e-9, $($msg)+)
+        };
+    }
+
+    fn key(k: NamedKey) -> InputEvent {
+        InputEvent::Key(KeyEvent {
+            key: Key::Named(k),
+            modifiers: Modifiers::default(),
+            repeat: false,
+        })
+    }
+
+    fn palette(items: Vec<PaletteItem>) -> CommandPaletteView<AppState> {
+        command_palette(
+            items,
+            |s: &mut AppState, q| s.queries.push(q),
+            |s: &mut AppState, i: usize| s.selected.push(i),
+        )
+        .on_highlight(|s: &mut AppState, i: usize| s.highlights.push(i))
+    }
+
+    fn layout_in(w: &mut CommandPaletteWidget, area: Size) {
+        let mut tcx = TextContext::new();
+        let mut lctx = LayoutCtx::with_text_context(&mut tcx as &mut dyn Any);
+        w.layout(&mut lctx, &BoxConstraints::tight(area));
+    }
+
+    /// A fixed-size leaf view for the footer, empty and preview slots.
+    struct Fixed(Size);
+    struct FixedW(Size);
+    impl<S: 'static> View<S> for Fixed {
+        type Element = FixedW;
+        fn build(&self, _c: &mut BuildCtx<'_>) -> FixedW {
+            FixedW(self.0)
+        }
+        fn rebuild(&self, _p: &Self, e: &mut FixedW, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+            e.0 = self.0;
+            ChangeFlags::NONE
+        }
+    }
+    impl Widget for FixedW {
+        fn layout(&mut self, _c: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(self.0)
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    }
+
+    fn grouped_items() -> Vec<PaletteItem> {
+        vec![
+            PaletteItem::new("open file").group("Files"),
+            PaletteItem::new("reload"),
+            PaletteItem::new("run task").group("Commands"),
+            PaletteItem::new("save file").group("Files"),
+            PaletteItem::new("quit"),
+        ]
+    }
+
+    #[test]
+    fn groups_list_after_ungrouped_items_under_captions_in_first_seen_order() {
+        let mut w = build_widget(&palette(grouped_items()));
+        layout(&mut w);
+        assert_eq!(
+            w.lines,
+            [
+                LineKind::Item(1),
+                LineKind::Item(4),
+                LineKind::Caption(0),
+                LineKind::Item(0),
+                LineKind::Item(3),
+                LineKind::Caption(1),
+                LineKind::Item(2),
+            ]
+        );
+        let names: Vec<&str> = w.captions.iter().map(|c| c.content.as_str()).collect();
+        assert_eq!(names, ["Files", "Commands"]);
+        // Laid out top to bottom in that order, captions at their own height.
+        let ys = [
+            w.row_rects[1].y0,
+            w.row_rects[4].y0,
+            w.caption_rects[0].y0,
+            w.row_rects[0].y0,
+            w.row_rects[3].y0,
+            w.caption_rects[1].y0,
+            w.row_rects[2].y0,
+        ];
+        assert!(ys.windows(2).all(|p| p[0] < p[1]), "{ys:?}");
+        assert_close!(w.caption_rects[0].height(), CAPTION_H);
+        assert_eq!(w.row_rects[0].y0, w.caption_rects[0].y1);
+        assert_eq!(
+            w.panel.height(),
+            PANEL_PAD * 2.0 + INPUT_ROW_H + 5.0 * ROW_H + 2.0 * CAPTION_H
+        );
+        // The first enabled item in display order is highlighted, and an
+        // ArrowDown walks display order, reporting indices into `items`.
+        assert_eq!(w.highlight(), Some(1));
+        let mut state = AppState::default();
+        dispatch(&mut w, &mut state, &key(NamedKey::ArrowDown));
+        dispatch(&mut w, &mut state, &key(NamedKey::ArrowDown));
+        assert_eq!(state.highlights, vec![4, 0]);
+    }
+
+    #[test]
+    fn an_empty_group_name_is_no_group() {
+        let (lines, captions) = plan_lines(&[PaletteItem::new("a").group("")]);
+        assert_eq!(lines, [LineKind::Item(0)]);
+        assert!(captions.is_empty());
+    }
+
+    fn accent_runs(items: Vec<PaletteItem>, theme: &Theme) -> usize {
+        let mut w = build_widget(&palette(items));
+        let mut tcx = TextContext::new();
+        let area = Size::new(800.0, 600.0);
+        let mut lctx =
+            LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), Some(theme as &dyn Any));
+        w.layout(&mut lctx, &BoxConstraints::tight(area));
+        w.phase = Phase::Shown;
+        let mut rec = Recorder::default();
+        let mut pctx = PaintCtx::new(Point::ZERO, area).with_theme(theme);
+        w.paint(&mut pctx, &mut rec);
+        let accent = theme.scheme().primary;
+        rec.glyph_colors.iter().filter(|c| **c == accent).count()
+    }
+
+    #[test]
+    fn match_ranges_paint_in_the_accent_and_bad_ranges_are_ignored() {
+        let theme = crate::baseline();
+        // The prompt glyph is accent ink too: that is the baseline count.
+        let plain = accent_runs(vec![PaletteItem::new("deploy")], &theme);
+        let matched = accent_runs(
+            vec![PaletteItem::new("deploy").matches(vec![0..2, 4..5])],
+            &theme,
+        );
+        assert_eq!(matched, plain + 2, "two emphasised runs");
+        #[allow(clippy::reversed_empty_ranges)]
+        let bad = vec![50..60, 3..2, 4..4];
+        let ignored = accent_runs(vec![PaletteItem::new("deploy").matches(bad)], &theme);
+        assert_eq!(ignored, plain, "out-of-range and empty ranges draw nothing");
+        // A range splitting a multi-byte char widens to its boundaries.
+        let inside_e = std::iter::once(2..3).collect();
+        let wide = accent_runs(vec![PaletteItem::new("héllo").matches(inside_e)], &theme);
+        assert_eq!(wide, plain + 1);
+        assert_eq!(sanitize_ranges("héllo", &[2..3, 0..1, 9..20]), vec![0..3]);
+    }
+
+    fn with_disabled(n: usize, disabled: &[usize]) -> Vec<PaletteItem> {
+        (0..n)
+            .map(|i| PaletteItem::new(format!("Item {i}")).enabled(!disabled.contains(&i)))
+            .collect()
+    }
+
+    #[test]
+    fn arrows_wrap_and_skip_disabled_home_end_and_page_down_jump() {
+        let mut w = build_widget(&palette(with_disabled(12, &[0, 2, 11])).max_height(250.0));
+        layout(&mut w);
+        let mut state = AppState::default();
+        assert_eq!(w.highlight(), Some(1), "the first enabled item");
+
+        dispatch(&mut w, &mut state, &key(NamedKey::ArrowDown));
+        assert_eq!(w.highlight(), Some(3), "skips disabled 2");
+        dispatch(&mut w, &mut state, &key(NamedKey::ArrowUp));
+        dispatch(&mut w, &mut state, &key(NamedKey::ArrowUp));
+        assert_eq!(w.highlight(), Some(10), "wraps past disabled 0 and 11");
+        dispatch(&mut w, &mut state, &key(NamedKey::ArrowDown));
+        assert_eq!(w.highlight(), Some(1), "wraps forward to the first enabled");
+
+        dispatch(&mut w, &mut state, &key(NamedKey::End));
+        assert_eq!(w.highlight(), Some(10));
+        dispatch(&mut w, &mut state, &key(NamedKey::Home));
+        assert_eq!(w.highlight(), Some(1));
+
+        // A page is the rows that fit the viewport: 250 - 56 = 194 → 5 rows.
+        assert_close!(w.viewport.height(), 194.0);
+        dispatch(&mut w, &mut state, &key(NamedKey::PageDown));
+        assert_eq!(w.highlight(), Some(6));
+        dispatch(&mut w, &mut state, &key(NamedKey::PageDown));
+        assert_eq!(w.highlight(), Some(10), "stops at the last enabled item");
+        dispatch(&mut w, &mut state, &key(NamedKey::PageUp));
+        assert_eq!(w.highlight(), Some(5));
+        assert_eq!(state.highlights, vec![3, 1, 10, 1, 10, 1, 6, 10, 5]);
+        assert!(state.queries.is_empty(), "no key reached the query field");
+    }
+
+    #[test]
+    fn enter_activates_the_highlighted_item() {
+        let mut w = build_widget(&palette(items(4)));
+        layout(&mut w);
+        let mut state = AppState::default();
+        dispatch(&mut w, &mut state, &key(NamedKey::ArrowDown));
+        let result = dispatch(&mut w, &mut state, &key(NamedKey::Enter));
+        assert_eq!(result, EventResult::Handled);
+        assert_eq!(state.selected, vec![1]);
+    }
+
+    #[test]
+    fn a_modified_arrow_stays_with_the_query_field() {
+        let mut w = build_widget(&palette(items(4)));
+        layout(&mut w);
+        let mut state = AppState::default();
+        let shifted = InputEvent::Key(KeyEvent {
+            key: Key::Named(NamedKey::ArrowDown),
+            modifiers: Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+            repeat: false,
+        });
+        dispatch(&mut w, &mut state, &shifted);
+        assert_eq!(w.highlight(), Some(0));
+        assert!(state.highlights.is_empty());
+    }
+
+    #[test]
+    fn a_long_list_scrolls_inside_a_panel_capped_at_max_height() {
+        let mut w = build_widget(&palette(items(40)).max_height(300.0));
+        layout(&mut w);
+        let mut state = AppState::default();
+        assert_eq!(w.panel.height(), 300.0, "the panel stops at max_height");
+        assert_close!(w.viewport.height(), 300.0 - 2.0 * PANEL_PAD - INPUT_ROW_H);
+        assert_eq!(w.overflow, 40.0 * ROW_H - w.viewport.height());
+
+        let at = w.viewport.center();
+        let wheel = |dy: f64| InputEvent::Scroll {
+            position: at,
+            delta: ScrollDelta::Pixels(0.0, dy),
+        };
+        dispatch(&mut w, &mut state, &wheel(100.0));
+        assert_eq!(w.scroll_y, 100.0);
+        dispatch(&mut w, &mut state, &wheel(1.0e6));
+        assert_eq!(w.scroll_y, w.overflow, "clamped to the end");
+        dispatch(&mut w, &mut state, &wheel(-1.0e6));
+        assert_eq!(w.scroll_y, 0.0);
+
+        // A drag past the slop pans and selects nothing.
+        dispatch(&mut w, &mut state, &wheel(100.0));
+        let (x, y) = (at.x, w.viewport.y0 + 10.0);
+        dispatch(&mut w, &mut state, &ev(PointerPhase::Down, x, y + 60.0));
+        dispatch(&mut w, &mut state, &ev(PointerPhase::Move, x, y + 30.0));
+        dispatch(&mut w, &mut state, &ev(PointerPhase::Move, x, y));
+        dispatch(&mut w, &mut state, &ev(PointerPhase::Up, x, y));
+        assert!(state.selected.is_empty(), "a pan is no tap");
+        assert_eq!(w.scroll_y, 130.0, "panned by the post-slop travel");
+
+        // A tap lands on the scrolled row under the pointer.
+        dispatch(&mut w, &mut state, &ev(PointerPhase::Down, x, y));
+        dispatch(&mut w, &mut state, &ev(PointerPhase::Up, x, y));
+        let expected = ((w.scroll_y + 10.0) / ROW_H).floor() as usize;
+        assert_eq!(state.selected, vec![expected]);
+        // The input row and the area below the panel are not the list.
+        assert_eq!(w.row_at(Point::new(x, w.viewport.y1 + 1.0)), None);
+    }
+
+    #[test]
+    fn the_highlighted_row_is_scrolled_into_view() {
+        let mut w = build_widget(&palette(items(40)).max_height(300.0));
+        layout(&mut w);
+        let mut state = AppState::default();
+        dispatch(&mut w, &mut state, &key(NamedKey::End));
+        assert_eq!(w.highlight(), Some(39));
+        assert_eq!(w.scroll_y, w.overflow);
+        let visible = w.scrolled(w.row_rects[39]);
+        assert!(visible.y0 >= w.viewport.y0 && visible.y1 <= w.viewport.y1);
+        dispatch(&mut w, &mut state, &key(NamedKey::ArrowDown));
+        assert_eq!(w.highlight(), Some(0), "wraps to the top");
+        assert_eq!(w.scroll_y, 0.0);
+    }
+
+    #[test]
+    fn a_caption_opening_a_group_is_revealed_with_its_first_row() {
+        let mut items = items(12);
+        items.extend((0..9).map(|i| PaletteItem::new(format!("grouped {i}")).group("More")));
+        let mut w = build_widget(&palette(items).max_height(200.0));
+        layout(&mut w);
+        let mut state = AppState::default();
+        dispatch(&mut w, &mut state, &key(NamedKey::End));
+        assert_eq!(w.highlight(), Some(20));
+        // Walk up until the group's first row: scrolling up to it shows its
+        // caption too.
+        for _ in 0..8 {
+            dispatch(&mut w, &mut state, &key(NamedKey::ArrowUp));
+        }
+        assert_eq!(w.highlight(), Some(12));
+        let caption = w.scrolled(w.caption_rects[0]);
+        assert!((caption.y0 - w.viewport.y0).abs() < 1e-9, "{caption:?}");
+    }
+
+    #[test]
+    fn a_controlled_highlight_reports_moves_and_follows_the_caller() {
+        let view = palette(items(5)).highlighted(2);
+        let mut w = build_widget(&view);
+        layout(&mut w);
+        let mut state = AppState::default();
+        assert_eq!(w.highlight(), Some(2));
+        dispatch(&mut w, &mut state, &key(NamedKey::ArrowDown));
+        assert_eq!(state.highlights, vec![3], "the move is reported");
+        assert_eq!(w.highlight(), Some(2), "but not made by the palette");
+
+        let next = palette(items(5)).highlighted(3);
+        let mut counter = 0u64;
+        let flags =
+            View::<AppState>::rebuild(&next, &view, &mut w, &mut BuildCtx::new(&mut counter));
+        assert_eq!(w.highlight(), Some(3));
+        assert!(
+            flags.contains(ChangeFlags::LAYOUT),
+            "a key move reveals at layout"
+        );
+        dispatch(&mut w, &mut state, &key(NamedKey::Enter));
+        assert_eq!(state.selected, vec![3]);
+    }
+
+    #[test]
+    fn an_internal_highlight_moves_itself_and_resets_with_new_items() {
+        let view = palette(items(5));
+        let mut w = build_widget(&view);
+        layout(&mut w);
+        let mut state = AppState::default();
+        dispatch(&mut w, &mut state, &key(NamedKey::ArrowDown));
+        dispatch(&mut w, &mut state, &key(NamedKey::ArrowDown));
+        assert_eq!(w.highlight(), Some(2));
+        let next = palette(with_disabled(3, &[0]));
+        let mut counter = 0u64;
+        View::<AppState>::rebuild(&next, &view, &mut w, &mut BuildCtx::new(&mut counter));
+        assert_eq!(w.highlight(), Some(1), "back to the first enabled item");
+    }
+
+    #[test]
+    fn hovering_a_row_highlights_it_once() {
+        let mut w = build_widget(&palette(items(4)));
+        layout(&mut w);
+        let mut state = AppState::default();
+        let r = w.row_rects[2];
+        dispatch(
+            &mut w,
+            &mut state,
+            &ev(PointerPhase::Move, r.center().x, r.center().y),
+        );
+        assert_eq!(w.highlight(), Some(2));
+        dispatch(
+            &mut w,
+            &mut state,
+            &ev(PointerPhase::Move, r.x0 + 4.0, r.y0 + 2.0),
+        );
+        assert_eq!(state.highlights, vec![2], "reported once per row entered");
+        let r3 = w.row_rects[3];
+        dispatch(
+            &mut w,
+            &mut state,
+            &ev(PointerPhase::Move, r3.center().x, r3.center().y),
+        );
+        assert_eq!(state.highlights, vec![2, 3]);
+    }
+
+    #[test]
+    fn a_hover_on_a_controlled_palette_does_not_scroll_on_rebuild() {
+        let view = palette(items(40)).max_height(300.0).highlighted(0);
+        let mut w = build_widget(&view);
+        layout(&mut w);
+        let mut state = AppState::default();
+        // The last, partly clipped visible row (244 px of viewport, 34 px rows).
+        let r = w.scrolled(w.row_rects[7]);
+        assert!(r.y1 > w.viewport.y1 && r.y0 < w.viewport.y1);
+        dispatch(
+            &mut w,
+            &mut state,
+            &ev(PointerPhase::Move, r.center().x, r.y0 + 2.0),
+        );
+        assert_eq!(state.highlights, vec![7]);
+        let next = palette(items(40)).max_height(300.0).highlighted(7);
+        let mut counter = 0u64;
+        View::<AppState>::rebuild(&next, &view, &mut w, &mut BuildCtx::new(&mut counter));
+        layout(&mut w);
+        assert_eq!(w.scroll_y, 0.0, "the list stays put under the pointer");
+    }
+
+    #[test]
+    fn a_rebuild_with_new_items_drops_a_held_press_and_the_hover() {
+        let view = palette(items(4));
+        let mut w = build_widget(&view);
+        layout(&mut w);
+        let mut state = AppState::default();
+        let r = w.row_rects[1];
+        dispatch(
+            &mut w,
+            &mut state,
+            &ev(PointerPhase::Move, r.center().x, r.center().y),
+        );
+        dispatch(
+            &mut w,
+            &mut state,
+            &ev(PointerPhase::Down, r.center().x, r.center().y),
+        );
+        assert_eq!(w.pressed_row, Some(1));
+
+        let next = palette(items(3));
+        let mut counter = 0u64;
+        View::<AppState>::rebuild(&next, &view, &mut w, &mut BuildCtx::new(&mut counter));
+        layout(&mut w);
+        assert_eq!(w.pressed_row, None);
+        assert_eq!(w.hover_row, None);
+        dispatch(
+            &mut w,
+            &mut state,
+            &ev(PointerPhase::Up, r.center().x, r.center().y),
+        );
+        assert!(state.selected.is_empty(), "the release selects nothing");
+    }
+
+    #[test]
+    fn a_disabled_row_takes_no_press() {
+        let mut w = build_widget(&palette(with_disabled(3, &[1])));
+        layout(&mut w);
+        let mut state = AppState::default();
+        let r = w.row_rects[1];
+        dispatch(
+            &mut w,
+            &mut state,
+            &ev(PointerPhase::Down, r.center().x, r.center().y),
+        );
+        dispatch(
+            &mut w,
+            &mut state,
+            &ev(PointerPhase::Up, r.center().x, r.center().y),
+        );
+        assert!(state.selected.is_empty());
+    }
+
+    #[test]
+    fn a_footer_sits_under_the_list_and_the_empty_view_replaces_it() {
+        let mut w = build_widget(&palette(items(3)).footer(Fixed(Size::new(100.0, 14.0))));
+        layout(&mut w);
+        assert_close!(w.footer_rect.height(), FOOTER_MIN_H);
+        assert_eq!(w.footer_rect.y0, w.viewport.y1);
+        assert_eq!(
+            w.panel.height(),
+            PANEL_PAD * 2.0 + INPUT_ROW_H + 3.0 * ROW_H + FOOTER_MIN_H
+        );
+        let footer = w.footer.as_ref().expect("a footer pod");
+        assert!(footer.origin().y > w.viewport.y1);
+
+        let empty = palette(Vec::new()).empty(Fixed(Size::new(200.0, 50.0)));
+        let mut w = build_widget(&empty);
+        layout(&mut w);
+        assert_close!(w.viewport.height(), 50.0, "the body is the empty view");
+        let pod = w.empty.as_ref().expect("an empty pod");
+        assert_eq!(pod.origin().y, w.viewport.y0);
+        let mut visited = 0;
+        w.visit_children(&mut |_| visited += 1);
+        assert_eq!(visited, 2, "the input and the empty view");
+
+        // With items the empty view is neither laid out nor visited.
+        let mut w = build_widget(&palette(items(1)).empty(Fixed(Size::new(200.0, 50.0))));
+        layout(&mut w);
+        let mut visited = 0;
+        w.visit_children(&mut |_| visited += 1);
+        assert_eq!(visited, 1);
+    }
+
+    #[test]
+    fn the_preview_pane_shows_only_on_a_wide_enough_panel() {
+        let area = Size::new(1200.0, 800.0);
+        let wide = palette(items(3))
+            .width(980.0)
+            .max_height(660.0)
+            .preview(Fixed(Size::new(380.0, 300.0)));
+        let mut w = build_widget(&wide);
+        layout_in(&mut w, area);
+        assert!(w.preview_shown);
+        assert_eq!(w.panel.width(), 980.0);
+        assert_eq!(
+            w.viewport.width(),
+            980.0 - 2.0 * PANEL_PAD - DEFAULT_PREVIEW_WIDTH - PREVIEW_GAP
+        );
+        assert_eq!(w.preview_rect.x0, w.viewport.x1 + PREVIEW_GAP);
+        assert_close!(
+            w.viewport.height(),
+            300.0,
+            "the body fits the taller preview"
+        );
+
+        // One px under the threshold: hidden, and the list takes the width.
+        let threshold =
+            2.0 * PANEL_PAD + DEFAULT_PREVIEW_WIDTH + PREVIEW_GAP + PREVIEW_MIN_LIST_WIDTH;
+        let narrow = palette(items(3))
+            .width(threshold - 1.0)
+            .preview(Fixed(Size::new(380.0, 300.0)));
+        let mut w = build_widget(&narrow);
+        layout_in(&mut w, area);
+        assert!(!w.preview_shown);
+        assert_eq!(w.viewport.width(), threshold - 1.0 - 2.0 * PANEL_PAD);
+        assert_close!(w.viewport.height(), 3.0 * ROW_H);
+
+        let at = palette(items(3))
+            .width(threshold)
+            .preview(Fixed(Size::new(380.0, 300.0)));
+        let mut w = build_widget(&at);
+        layout_in(&mut w, area);
+        assert!(w.preview_shown, "shown at the threshold");
+    }
+
+    #[test]
+    fn a_flat_palette_keeps_its_layout_while_its_rows_fit() {
+        let mut w = build_widget(&palette(items(3)));
+        layout(&mut w);
+        // 800 x 600: a 560-wide panel centred, 14% down the spare height.
+        let panel_h = 2.0 * PANEL_PAD + INPUT_ROW_H + 3.0 * ROW_H;
+        assert_eq!(panel_h, 158.0);
+        let y = (600.0 - 158.0) * TOP_FRACTION;
+        let near = |a: Rect, b: Rect| {
+            let d = [a.x0 - b.x0, a.y0 - b.y0, a.x1 - b.x1, a.y1 - b.y1];
+            assert!(d.iter().all(|v| v.abs() < 1e-9), "{a:?} != {b:?}");
+        };
+        near(w.panel, Rect::new(120.0, y, 680.0, y + 158.0));
+        near(w.input_rect, Rect::new(128.0, y + 8.0, 672.0, y + 48.0));
+        assert_eq!(w.row_rects.len(), 3);
+        for (i, row) in w.row_rects.iter().enumerate() {
+            let top = y + 48.0 + i as f64 * 34.0;
+            near(*row, Rect::new(128.0, top, 672.0, top + 34.0));
+        }
+        assert_eq!(w.overflow, 0.0);
+        assert!(!w.preview_shown);
+    }
+
+    fn semantics_root(
+        build: fn(&mut AppState) -> CommandPaletteView<AppState>,
+    ) -> (RenderRoot<AppState, CommandPaletteView<AppState>>, AppState) {
+        let mut root: RenderRoot<AppState, CommandPaletteView<AppState>> = RenderRoot::new();
+        let mut state = AppState::default();
+        let mut logic = build;
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(800.0, 600.0), &mut tcx as &mut dyn Any);
+        (root, state)
+    }
+
+    #[test]
+    fn semantics_is_a_list_box_of_options_with_heading_captions() {
+        fn logic(_s: &mut AppState) -> CommandPaletteView<AppState> {
+            let mut items = grouped_items();
+            items[4] = PaletteItem::new("quit")
+                .detail("exit the app")
+                .hint_keys(vec!["Ctrl".into(), "Q".into()])
+                .enabled(false);
+            palette(items)
+        }
+        let (mut root, mut state) = semantics_root(logic);
+        let update = root.semantics();
+        let of = |role: Role| -> Vec<(frust::accesskit::NodeId, frust::accesskit::Node)> {
+            update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == role)
+                .map(|(id, n)| (*id, n.clone()))
+                .collect()
+        };
+        assert_eq!(of(Role::ListBox).len(), 1);
+        let headings: Vec<_> = of(Role::Heading)
+            .into_iter()
+            .map(|(_, n)| n.label().map(str::to_owned))
+            .collect();
+        assert_eq!(headings, [Some("Files".into()), Some("Commands".into())]);
+        let options = of(Role::ListBoxOption);
+        assert_eq!(options.len(), 5);
+        let find = |label: &str| {
+            options
+                .iter()
+                .find(|(_, n)| n.label() == Some(label))
+                .cloned()
+                .expect("an option")
+        };
+        let (_, reload) = find("reload");
+        assert_eq!(reload.is_selected(), Some(true), "the highlighted option");
+        assert_eq!(find("open file").1.is_selected(), Some(false));
+        let (_, quit) = find("quit");
+        assert!(quit.is_disabled());
+        assert!(!quit.supports_action(Action::Click));
+        assert_eq!(quit.description(), Some("exit the app, Ctrl Q"));
+
+        // An option's bounds are its row (the hit target); Click selects it.
+        let (save_id, save) = find("save file");
+        assert!(save.supports_action(Action::Click));
+        let b = save.bounds().expect("bounds");
+        let mut w = build_widget(&logic(&mut AppState::default()));
+        layout(&mut w);
+        let r = w.row_rects[3];
+        assert_eq!((b.x0, b.y0, b.x1, b.y1), (r.x0, r.y0, r.x1, r.y1));
+        root.perform_accessibility_action(&mut state, save_id, Action::Click);
+        assert_eq!(state.selected, vec![3], "the Click selects once");
+    }
+
+    #[test]
+    fn a_scrolled_out_option_still_answers_an_accessibility_click() {
+        fn logic(_s: &mut AppState) -> CommandPaletteView<AppState> {
+            palette(items(40)).max_height(300.0)
+        }
+        let (mut root, mut state) = semantics_root(logic);
+        let update = root.semantics();
+        let (id, node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::ListBoxOption && n.label() == Some("Item 30"))
+            .map(|(id, n)| (*id, n.clone()))
+            .expect("the option is published while scrolled out");
+        assert!(node.supports_action(Action::Click));
+        root.perform_accessibility_action(&mut state, id, Action::Click);
+        assert_eq!(state.selected, vec![30]);
+    }
+
+    #[test]
+    fn a_non_baseline_theme_colours_the_highlight_captions_and_matches() {
+        let theme = Theme::neutral().with_brightness(frust::Brightness::Light);
+        let items = vec![
+            PaletteItem::new("alpha").matches(std::iter::once(0..1).collect()),
+            PaletteItem::new("beta").group("Group"),
+        ];
+        let mut w = build_widget(&palette(items).footer(Fixed(Size::new(10.0, 10.0))));
+        let mut tcx = TextContext::new();
+        let area = Size::new(800.0, 600.0);
+        let mut lctx =
+            LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), Some(&theme as &dyn Any));
+        w.layout(&mut lctx, &BoxConstraints::tight(area));
+        w.phase = Phase::Shown;
+        let mut rec = Recorder::default();
+        let mut pctx = PaintCtx::new(Point::ZERO, area).with_theme(&theme);
+        w.paint(&mut pctx, &mut rec);
+        let s = theme.scheme();
+        let fills: Vec<Color> = rec.rects.iter().map(|r| r.2).collect();
+        assert!(fills.contains(&s.surface_container_high), "highlight wash");
+        assert!(fills.contains(&s.outline_variant), "footer divider");
+        assert_eq!(rec.rrects[0].3, s.surface_container_highest);
+        assert!(
+            rec.glyph_colors.contains(&s.on_surface_variant),
+            "caption ink"
+        );
+        // Prompt plus the one emphasised range.
+        assert_eq!(
+            rec.glyph_colors.iter().filter(|c| **c == s.primary).count(),
+            2
+        );
+        assert_ne!(
+            s.surface_container_high,
+            crate::baseline().scheme().surface_container_high
+        );
+    }
+
+    #[test]
+    fn leading_marks_detail_and_key_caps_paint_in_row_order() {
+        let theme = crate::baseline();
+        let items = vec![
+            PaletteItem::new("open")
+                .glyph("◆")
+                .detail("a file")
+                .hint("recent")
+                .hint_keys(vec!["Ctrl".into(), "O".into()]),
+            PaletteItem::new("plain"),
+        ];
+        let mut w = build_widget(&palette(items));
+        let mut tcx = TextContext::new();
+        let area = Size::new(800.0, 600.0);
+        let mut lctx =
+            LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), Some(&theme as &dyn Any));
+        w.layout(&mut lctx, &BoxConstraints::tight(area));
+        assert!(w.has_marks);
+        assert!(w.rows[0].keys_size.width > 0.0 && w.rows[0].detail_size.width > 0.0);
+        assert_close!(
+            w.row_rects[0].height(),
+            ROW_H,
+            "marks and caps keep the row height"
+        );
+        w.phase = Phase::Shown;
+        let mut rec = Recorder::default();
+        let mut pctx = PaintCtx::new(Point::ZERO, area).with_theme(&theme);
+        w.paint(&mut pctx, &mut rec);
+        // One outline per key cap, on top of the panel ring.
+        assert_eq!(rec.strokes.len(), 3);
     }
 }
