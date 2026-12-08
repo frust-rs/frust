@@ -167,32 +167,25 @@ pub use docked_panel::*;
 pub use dots::*;
 pub use empty_state::*;
 pub use fab::*;
-#[allow(unused_imports)] // placeholder modules: drop once they hold items
 pub use kbd::*;
 pub use list::*;
 pub use list_row::*;
 pub use menu::*;
 pub use navbar::*;
 pub use page_dots::*;
-#[allow(unused_imports)] // placeholder modules: drop once they hold items
 pub use pill::*;
 pub use progress::*;
 pub use radio::*;
-#[allow(unused_imports)] // placeholder modules: drop once they hold items
 pub use rail::*;
 pub use reveal::*;
-#[allow(unused_imports)] // placeholder modules: drop once they hold items
 pub use search_field::*;
-#[allow(unused_imports)] // placeholder modules: drop once they hold items
 pub use section_header::*;
 pub use segmented::*;
 pub use sheet::*;
 pub use side_sheet::*;
 pub use skeleton::*;
 pub use stat_card::*;
-#[allow(unused_imports)] // placeholder modules: drop once they hold items
 pub use status_bar::*;
-#[allow(unused_imports)] // placeholder modules: drop once they hold items
 pub use tab_chips::*;
 pub use tabs::*;
 pub use tag::*;
