@@ -9,7 +9,7 @@
 //! the page below stays visible under the scrim, and the navigator's modal
 //! contract — input routed only to the top page, pointer capture / focus / IME
 //! threaded through the page pod — is what makes it modal. [`show_glyph_dialog`]
-//! wraps the push, wiring dismissal to `controller.pop()`; nav is consumed
+//! wraps the push, wiring dismissal to removing its own page; nav is consumed
 //! read-only. Enforcing "at most one dialog/overlay at a time" stays the app's
 //! (or the navigator's) concern — a second transparent page just stacks.
 //!
@@ -29,9 +29,15 @@
 //! **not** pop immediately: it flips the widget into its exit phase, and only on
 //! completion is the app-supplied close callback
 //! ([`on_close`](GlyphDialogView::on_close) / [`show_glyph_dialog`]'s auto-wired
-//! `controller.pop()`) fired from [`GlyphDialogWidget::advance`] — during paint,
-//! which is sound because `NavigatorController::pop` merely enqueues an op
-//! applied on the next rebuild.
+//! removal of its own page) fired from [`GlyphDialogWidget::advance`] — during
+//! paint, which is sound because the navigator merely enqueues the op, applied
+//! on the next rebuild. [`show_glyph_dialog`] marks the page with a
+//! [`PageToken`] and removes it with [`NavigatorController::pop_page`], never a
+//! bare `pop()`, so a page the app pushed above the dialog while it was exiting
+//! stays. Once the exit has begun the dialog is no longer interactive: it stays
+//! modal, swallowing every press and key until its page is removed, but routes
+//! nothing to its actions or its body/content slot, and a scrim tap starts no
+//! second exit.
 //!
 //! # Actions, and the dismiss callback is state-free
 //!
@@ -163,7 +169,7 @@ use peniko::{Brush, Color};
 use frust::Timing;
 use frust::authoring::{ThemeTextColor, ThemeTextType};
 use frust::text;
-use frust::{BackPolicy, NavigatorController, PopResult, PushOptions};
+use frust::{BackPolicy, NavigatorController, PageToken, PopResult, PushOptions};
 use frust::{TransitionDriver, TransitionSpec, make_driver};
 
 use crate::press::presses;
@@ -423,8 +429,10 @@ impl<State: 'static> GlyphDialogView<State> {
 
 /// Create an empty Glyph dialog. Chain [`title`](GlyphDialogView::title)/
 /// [`body`](GlyphDialogView::body)/[`action`](GlyphDialogView::action) to fill
-/// it, and [`on_close`](GlyphDialogView::on_close) to wire dismissal (usually
-/// `controller.pop()` — [`show_glyph_dialog`] does this for you).
+/// it. Shown through [`show_glyph_dialog`], the dialog's own page is removed
+/// for you when it closes; [`on_close`](GlyphDialogView::on_close) is then only
+/// an after-the-fact hook and must not pop. Hosted by the app itself, `on_close`
+/// is where the app removes the dialog view.
 pub fn glyph_dialog<State: 'static>() -> GlyphDialogView<State> {
     GlyphDialogView {
         title: None,
@@ -512,8 +520,13 @@ impl<State: 'static> GlyphDialogView<State> {
     }
 
     /// Set the state-free close callback — invoked once, from paint, when the
-    /// exit animation completes after a scrim/Escape cancel. [`show_glyph_dialog`]
-    /// wires this to `controller.pop()` automatically.
+    /// exit animation completes after a scrim/Escape cancel.
+    ///
+    /// When the dialog is shown through [`show_glyph_dialog`], its own page is
+    /// removed for you (`pop_page`, enqueued first) and this callback runs
+    /// afterwards, so it must NOT pop: doing so would remove the page beneath
+    /// the dialog as well. When the app hosts the dialog view itself, this is
+    /// where it removes the dialog (for example `controller.pop()`).
     pub fn on_close<F: Fn() + 'static>(mut self, on_close: F) -> Self {
         self.on_close = Some(Rc::new(on_close));
         self
@@ -522,9 +535,12 @@ impl<State: 'static> GlyphDialogView<State> {
 
 /// Push `build`'s dialog as a transparent navigator page (the page below stays
 /// visible under the scrim), and register `on_result` for the value the dialog
-/// pops with. The scrim/Escape cancel is wired to `controller.pop()` (an empty
-/// [`PopResult`]); an action pops with a value via
-/// `controller.pop_with_result(..)`.
+/// pops with. The scrim/Escape cancel is wired to removing the dialog's own
+/// page (an empty [`PopResult`]) **composed** with any
+/// [`on_close`](GlyphDialogView::on_close) `build`'s view already carries: the
+/// removal is enqueued first, then the caller's callback runs, each exactly
+/// once. A page pushed above the dialog while it exits is left alone. An action
+/// pops with a value via `controller.pop_with_result(..)`.
 ///
 /// The dialog is pushed with [`TransitionSpec::NONE`] — the navigator supplies
 /// the modal contract, the widget supplies its own enter/exit staging (see the
@@ -556,6 +572,10 @@ pub fn show_glyph_dialog<State, B, R>(
     let dismissable = build().dismissable;
     let signal = dismissable.then(|| Rc::new(Cell::new(0u64)));
     let widget_signal = signal.clone();
+    // Marks this page, so the exit removes exactly it: by the time the exit
+    // lands, the app may have pushed another page on top, which a bare
+    // `pop()` would take instead.
+    let token = PageToken::new();
     let mut options = PushOptions::transparent()
         .transition(TransitionSpec::NONE)
         .back(if dismissable {
@@ -563,14 +583,25 @@ pub fn show_glyph_dialog<State, B, R>(
         } else {
             BackPolicy::Veto
         })
-        .on_result(on_result);
+        .on_result(on_result)
+        .token(token.clone());
     if let Some(sig) = &signal {
         options = options.dismiss_signal(sig.clone());
     }
     controller.push_with_options(
         move || {
             let ctrl = close_ctrl.clone();
-            let mut view = build().on_close(move || ctrl.pop());
+            let token = token.clone();
+            let mut view = build();
+            // Compose, never clobber: the caller's own `on_close` survives the
+            // wiring, and runs after the removal it is composed with.
+            let caller_close = view.on_close.take();
+            let mut view = view.on_close(move || {
+                ctrl.pop_page(&token);
+                if let Some(on_close) = &caller_close {
+                    on_close();
+                }
+            });
             view.dismiss_signal = widget_signal.clone();
             any::<State, _>(view)
         },
@@ -860,6 +891,12 @@ impl GlyphDialogWidget {
         }
     }
 
+    /// Whether a dismissal has begun (`Exit`) or landed (`Dismissed`): the
+    /// dialog takes no more input into its actions or its body/content slot.
+    fn is_exiting(&self) -> bool {
+        matches!(self.phase, Phase::Exit | Phase::Dismissed)
+    }
+
     /// Observe the shared back-press dismiss-signal cell (see the
     /// `dismiss_signal` field docs) and begin the exit staging exactly once
     /// per bump — the `BackPolicy::DismissAnimated` seam's widget-side half
@@ -1125,6 +1162,27 @@ impl Widget for GlyphDialogWidget {
         let content_held_session = pointer_down
             && ctx.has_focus()
             && self.body.as_ref().is_some_and(ChildPod::holds_live_focus);
+        // An exiting dialog stays modal until its page is removed, but is no
+        // longer interactive: user input is swallowed here, before any action
+        // or the body/content slot sees it, and never passed to the page below;
+        // no scrim press is armed, so no second exit can start. A broadcast is
+        // not user input and still reaches the children. A Cancel reaches them
+        // too, so a gesture in flight when the exit began can release (a
+        // Cancel activates nothing), and an Up or Cancel ends a scrim press.
+        if self.is_exiting() && !event.is_broadcast() {
+            if let InputEvent::Pointer(p) = event {
+                if matches!(p.phase, PointerPhase::Up | PointerPhase::Cancel) {
+                    self.scrim_captured = false;
+                }
+                if p.phase == PointerPhase::Cancel {
+                    frust::authoring::route_event(&mut self.actions, ctx, event);
+                    if let Some(pod) = self.body.as_mut() {
+                        frust::authoring::route_event_single(pod, ctx, event);
+                    }
+                }
+            }
+            return EventResult::Handled;
+        }
         // An action already capturing (or freshly hit) consumes the event first.
         if frust::authoring::route_event(&mut self.actions, ctx, event) == EventResult::Handled {
             return EventResult::Handled;
@@ -1262,6 +1320,7 @@ impl Widget for GlyphDialogWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{ProbeHits, probe, pump_frames};
     use frust::NavigatorView;
     use frust::authoring::text::TextContext;
     use frust::authoring::{
@@ -1499,6 +1558,8 @@ mod tests {
     #[derive(Default)]
     struct NavState {
         results: Vec<Option<bool>>,
+        /// Pop results delivered to a second dialog pushed over the first.
+        covering_results: usize,
     }
 
     fn app_page(
@@ -3032,6 +3093,196 @@ mod tests {
             size: Size::new(w, h),
             _state: std::marker::PhantomData,
         })
+    }
+
+    // -- The exit removes its own page and takes no input --------------------
+
+    /// The rig's app logic: the one navigator, rebuilt each pass.
+    type NavApp = Box<dyn FnMut(&mut NavState) -> NavigatorView<NavState>>;
+
+    /// A navigator over one 400x600 root page, driven frame by frame.
+    struct NavRig {
+        root: RenderRoot<NavState, NavigatorView<NavState>>,
+        app: NavApp,
+        state: NavState,
+        tcx: TextContext,
+    }
+
+    impl NavRig {
+        fn new(controller: &NavigatorController<NavState>) -> Self {
+            let mut rig = NavRig {
+                root: RenderRoot::new(),
+                app: Box::new({
+                    let ctrl = controller.clone();
+                    move |_: &mut NavState| {
+                        navigator(&ctrl, || core_any::<NavState, _>(sized(400.0, 600.0)))
+                    }
+                }),
+                state: NavState::default(),
+                tcx: TextContext::new(),
+            };
+            rig.rebuild();
+            rig
+        }
+
+        fn rebuild(&mut self) {
+            self.root.rebuild(&mut self.app, &mut self.state);
+            self.root
+                .layout_with_text(Size::new(400.0, 600.0), &mut self.tcx as &mut dyn Any);
+        }
+
+        fn paint(&mut self, ms: f64) {
+            self.root.paint(&mut Recorder::default(), ft_ms(ms));
+        }
+
+        fn event(&mut self, event: &InputEvent) {
+            self.root.event(&mut self.state, event);
+        }
+
+        /// A tap on the scrim, outside every centered panel.
+        fn tap_scrim(&mut self) {
+            self.event(&ev(PointerPhase::Down, 5.0, 5.0));
+            self.event(&ev(PointerPhase::Up, 5.0, 5.0));
+        }
+
+        /// A frame every 50ms from `from_ms` through `to_ms`, each followed by
+        /// a rebuild and the navigator's result drain.
+        fn pump(&mut self, from_ms: f64, to_ms: f64) {
+            pump_frames(from_ms, to_ms, |t| {
+                self.paint(t);
+                self.rebuild();
+                self.event(&ev(PointerPhase::Move, 5.0, 5.0));
+            });
+        }
+    }
+
+    /// Push a dialog whose content is a 200x40 [`probe`] into `content` and
+    /// whose caller-set `on_close` counts into `closes`. In the 400x600 area
+    /// the panel is `MIN_WIDTH` wide and 80px tall, centered, so the content
+    /// spans `(70, 280)..(270, 320)`.
+    fn show_probed_dialog(
+        controller: &NavigatorController<NavState>,
+        content: &Rc<ProbeHits>,
+        closes: &Rc<Cell<u32>>,
+    ) {
+        let content = content.clone();
+        let closes = closes.clone();
+        show_glyph_dialog(
+            controller,
+            move || {
+                let closes = closes.clone();
+                glyph_dialog()
+                    .content(probe(200.0, 40.0, &content))
+                    .on_close(move || closes.set(closes.get() + 1))
+            },
+            |state: &mut NavState, result: PopResult| state.results.push(result.take::<bool>()),
+        );
+    }
+
+    /// Tap one: the scrim starts the dialog's exit. Tap two: the app pushes a
+    /// second transparent dialog on the same navigator while that exit runs.
+    /// When the exit lands it removes the first dialog's own page — not the
+    /// one now on top of it. Tap three dismisses the second dialog.
+    #[test]
+    fn an_exit_under_a_newly_pushed_dialog_removes_the_dialogs_own_page() {
+        let controller: NavigatorController<NavState> = NavigatorController::new();
+        let mut rig = NavRig::new(&controller);
+        let first = Rc::new(ProbeHits::default());
+        let second = Rc::new(ProbeHits::default());
+        let closes = Rc::new(Cell::new(0u32));
+        show_probed_dialog(&controller, &first, &closes);
+        rig.rebuild();
+        rig.paint(0.0);
+        rig.paint(400.0);
+        assert_eq!(controller.depth(), 2, "the dialog is up");
+
+        rig.tap_scrim();
+        rig.paint(400.0); // seeds the exit
+        let body = second.clone();
+        show_glyph_dialog(
+            &controller,
+            move || glyph_dialog().content(probe(200.0, 40.0, &body)),
+            |state: &mut NavState, _result: PopResult| state.covering_results += 1,
+        );
+        rig.rebuild();
+        assert_eq!(
+            controller.depth(),
+            3,
+            "the second dialog landed over the exit"
+        );
+
+        rig.pump(450.0, 1400.0);
+        assert_eq!(
+            rig.state.results,
+            vec![None],
+            "the first left with its result"
+        );
+        assert_eq!(
+            rig.state.covering_results, 0,
+            "the second was not popped for it"
+        );
+        assert_eq!(controller.depth(), 2, "root + the second dialog");
+        assert_eq!(closes.get(), 1, "the caller's on_close ran once");
+        first.paints.set(0);
+        second.paints.set(0);
+        rig.paint(1500.0);
+        assert!(
+            second.paints.get() > 0,
+            "the second dialog is built and painting"
+        );
+        assert_eq!(first.paints.get(), 0, "the first dialog's page is gone");
+
+        rig.tap_scrim();
+        rig.pump(1550.0, 2000.0);
+        assert_eq!(
+            controller.depth(),
+            1,
+            "its own exit removed the second dialog"
+        );
+        assert_eq!(rig.state.covering_results, 1);
+        assert_eq!(
+            closes.get(),
+            1,
+            "the first dialog's on_close never ran again"
+        );
+    }
+
+    /// An exiting dialog is still modal but no longer interactive: a tap on
+    /// its content reaches no handler, and a scrim tap starts no second exit.
+    #[test]
+    fn a_tap_on_the_content_during_the_exit_reaches_no_handler() {
+        let controller: NavigatorController<NavState> = NavigatorController::new();
+        let mut rig = NavRig::new(&controller);
+        let content = Rc::new(ProbeHits::default());
+        let closes = Rc::new(Cell::new(0u32));
+        show_probed_dialog(&controller, &content, &closes);
+        rig.rebuild();
+        rig.paint(0.0);
+        rig.paint(400.0);
+
+        // At rest the content row takes the tap: the probe sits where it lands.
+        let (x, y) = (170.0, 300.0);
+        rig.event(&ev(PointerPhase::Down, x, y));
+        rig.event(&ev(PointerPhase::Up, x, y));
+        assert_eq!(content.taps.get(), 1, "the content row is under the tap");
+
+        rig.tap_scrim();
+        rig.paint(500.0); // the exit begins, scrim still up
+        rig.event(&ev(PointerPhase::Down, x, y));
+        rig.event(&ev(PointerPhase::Up, x, y));
+        rig.event(&escape_event());
+        assert_eq!(
+            content.downs.get(),
+            1,
+            "no Down reached the content mid-exit"
+        );
+        assert_eq!(content.taps.get(), 1, "and no tap completed");
+
+        rig.tap_scrim();
+        rig.pump(550.0, 1000.0);
+        assert_eq!(closes.get(), 1, "one exit");
+        assert_eq!(rig.state.results, vec![None], "one page removal");
+        assert_eq!(controller.depth(), 1);
     }
 
     // -- Typeface: title and body follow their type-scale roles -----------

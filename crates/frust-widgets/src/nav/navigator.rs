@@ -166,7 +166,7 @@ use crate::repaint_boundary::{RetainedBoundary, within};
 
 use super::ambient::{ambient_swipe_claim, host_reachable, with_page_reach, with_swipe_claim};
 use super::edge_swipe::{EDGE_SWIPE_ZONE_DP, EdgeSwipe};
-use super::options::{NavOp, PageKey, PageSpec, ReplaceExtras, ResultSlot};
+use super::options::{HeldToken, NavOp, PageKey, PageSpec, ReplaceExtras, ResultSlot, stack_id};
 use super::path::Location;
 use super::route_state::RouteStack;
 use super::transition::{
@@ -177,8 +177,8 @@ use super::transition::{
 pub use super::ambient::PageReach;
 pub use super::controller::NavigatorController;
 pub use super::options::{
-    BackPolicy, NavigatorId, PageBuilder, PageVisibility, PopResult, PushOptions, ReplaceOptions,
-    ResultCallback, RouteChangeCallback, VisibilityCallback,
+    BackPolicy, NavigatorId, PageBuilder, PageToken, PageVisibility, PopResult, PushOptions,
+    ReplaceOptions, ResultCallback, RouteChangeCallback, VisibilityCallback,
 };
 pub use super::view::{NavigatorView, navigator, overlay_host};
 
@@ -291,9 +291,18 @@ pub(super) struct PageEntry<State: 'static> {
     /// What a [`NavOp::SetPages`] retains this page by. `None` for the root page,
     /// a bare push or replace: such a page is never retained.
     key: Option<PageKey>,
+    /// The [`PageToken`] marking this page ([`PushOptions::token`]). Taken the
+    /// moment the page leaves the stack, even while a transition still paints
+    /// it, so [`NavigatorController::has_page`] follows the stack.
+    token: Option<HeldToken>,
 }
 
 impl<State: 'static> PageEntry<State> {
+    /// Whether `token` marks this page.
+    fn holds(&self, token: &PageToken) -> bool {
+        self.token.as_ref().is_some_and(|held| held.is(token))
+    }
+
     /// Whether this page refuses to be popped by the user right now: a
     /// [`Pop`](BackPolicy::Pop) page whose [`can_pop`](Self::can_pop) cell
     /// reads `false`. Always `false` for the other policies, which ignore the
@@ -1525,6 +1534,7 @@ impl<State: 'static> NavigatorWidget<State> {
             self.edge.armed = false;
             self.edge.inner_claimed = false;
             let mut popped = self.pages.pop().expect("len checked > 1");
+            popped.token = None;
             let spec = popped.transition;
             if let Some(callback) = popped.on_result.take() {
                 self.pending_results.push((callback, result));
@@ -1553,6 +1563,122 @@ impl<State: 'static> NavigatorWidget<State> {
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
         flags
+    }
+
+    /// The identity [`PageToken`]s held on this stack report, matched by
+    /// [`NavigatorController::has_page`].
+    fn stack_id(&self) -> usize {
+        stack_id(&self.depth)
+    }
+
+    /// Point every token this navigator holds at its current stack identity,
+    /// after a controller swap rebound [`depth`](Self::depth).
+    fn rebind_tokens(&self) {
+        let stack = self.stack_id();
+        let stashed = self.transition.as_ref().and_then(|t| t.stashed.as_ref());
+        for page in self.pages.iter().chain(stashed) {
+            if let Some(token) = &page.token {
+                token.rebind(stack);
+            }
+        }
+    }
+
+    /// Remove the page `token` marks (the [`NavOp::PopPage`] arm), delivering
+    /// `result` to its result callback. See
+    /// [`NavigatorController::pop_page`] for the contract:
+    ///
+    /// - the page an interactive edge swipe is dragging (stashed, but still on
+    ///   the stack until the swipe commits): the swipe completes now, its
+    ///   callback taking `result`;
+    /// - the top of `pages`, with no swipe above it: [`apply_pop`](Self::apply_pop);
+    /// - the root, or no page at all: nothing, `result` dropped;
+    /// - any other page: [`remove_covered`](Self::remove_covered).
+    fn apply_pop_page(
+        &mut self,
+        token: &PageToken,
+        result: PopResult,
+        ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        let swiping = self.transition.as_ref().is_some_and(|t| t.interactive);
+        if swiping
+            && let Some(t) = self.transition.as_mut()
+            && let Some(dragged) = t.stashed.as_mut().filter(|page| page.holds(token))
+        {
+            dragged.token = None;
+            if let Some(callback) = dragged.on_result.take() {
+                self.pending_results.push((callback, result));
+                frust_core::mark_pending_result_flush();
+            }
+            // Completing, not cancelling: finalize tears the page down.
+            t.restore_on_finalize = false;
+            self.finalize_transition(ctx);
+            return ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        let Some(index) = self.pages.iter().position(|page| page.holds(token)) else {
+            return ChangeFlags::NONE;
+        };
+        if index == 0 {
+            return ChangeFlags::NONE;
+        }
+        if index + 1 == self.pages.len() && !swiping {
+            return self.apply_pop(result, ctx);
+        }
+        self.remove_covered(index, result, ctx)
+    }
+
+    /// Remove the page at `index`, which is not the top of the stack, with no
+    /// transition of its own; the pages above keep their state and focus.
+    ///
+    /// Its result callback takes `result`. A page a running push is animating
+    /// out (its in-stack leaving page) moves into that transition's stash, so
+    /// the push finishes as it started and the page is torn down at settle;
+    /// any other page is torn down now. Hero rects captured from the page an
+    /// interactive swipe is revealing are dropped with it.
+    fn remove_covered(
+        &mut self,
+        index: usize,
+        result: PopResult,
+        ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        let leaving_of_push = self.transition.as_ref().is_some_and(|t| {
+            !t.interactive && !t.is_pop && t.stashed.is_none() && index + 2 == self.pages.len()
+        });
+        let reveal_target = self
+            .transition
+            .as_ref()
+            .is_some_and(|t| t.interactive && index + 1 == self.pages.len());
+        let mut removed = self.pages.remove(index);
+        removed.token = None;
+        removed.reach.set(false);
+        removed.revealing.set(false);
+        if let Some(callback) = removed.on_result.take() {
+            self.pending_results.push((callback, result));
+            frust_core::mark_pending_result_flush();
+        }
+        // A covered page is routed no input, but a float of its own may hold
+        // a gesture (see `covered_captor`) or, defensively, focus.
+        if removed.pod.is_active() {
+            crate::authoring::cancel_pod(&mut removed.pod);
+            removed.pod.set_active(false);
+        }
+        if removed.pod.is_focused() {
+            removed.pod.set_focused(false);
+            if ctx.has_focus() {
+                self.needs_ime_clear = true;
+            }
+        }
+        if reveal_target {
+            // The swipe now reveals the page below the removed one.
+            self.reveal_top();
+            if let Some(t) = self.transition.as_mut() {
+                t.hero_entering.clear();
+            }
+        }
+        match self.transition.as_mut() {
+            Some(t) if leaving_of_push => t.stashed = Some(removed),
+            _ => crate::authoring::teardown_child(&removed.view, &mut removed.pod, ctx),
+        }
+        ChangeFlags::LAYOUT | ChangeFlags::PAINT
     }
 
     /// Route a back press through the top page's [`BackPolicy`]:
@@ -1692,6 +1818,7 @@ impl<State: 'static> NavigatorWidget<State> {
                         barrier: None,
                         barrier_dismissible: false,
                         key: spec.key,
+                        token: None,
                     }
                 }
             });
@@ -1704,6 +1831,7 @@ impl<State: 'static> NavigatorWidget<State> {
         for (old_index, slot) in old.into_iter().enumerate().rev() {
             let Some(mut entry) = slot else { continue };
             entry.reach.set(false);
+            entry.token = None;
             if let Some(callback) = entry.on_result.take() {
                 self.pending_results.push((callback, PopResult::empty()));
                 frust_core::mark_pending_result_flush();
@@ -1792,7 +1920,9 @@ impl<State: 'static> NavigatorWidget<State> {
                     barrier,
                     barrier_dismissible,
                     key,
+                    token,
                 } => {
+                    let token = token.and_then(|t| HeldToken::attach(t, self.stack_id()));
                     let spec = self.effective_spec(transition);
                     // A push severs nothing, but it does *cover* the current top
                     // — and a covered page's session must go down with the
@@ -1843,6 +1973,7 @@ impl<State: 'static> NavigatorWidget<State> {
                         barrier,
                         barrier_dismissible,
                         key,
+                        token,
                     });
                     // Full gate (`top_pod_focused`): the covered page's own link
                     // ANDed with the rebuild-pass chain down to this navigator.
@@ -1860,6 +1991,9 @@ impl<State: 'static> NavigatorWidget<State> {
                 }
                 NavOp::Pop { result } => {
                     flags |= self.apply_pop(result, ctx);
+                }
+                NavOp::PopPage { token, result } => {
+                    flags |= self.apply_pop_page(&token, result, ctx);
                 }
                 NavOp::RequestBack => {
                     flags |= self.apply_request_back(ctx);
@@ -1881,7 +2015,14 @@ impl<State: 'static> NavigatorWidget<State> {
                         pop_swipe,
                         barrier,
                         barrier_dismissible,
+                        token,
                     } = extras;
+                    // The outgoing page's token leaves with it; the replacement
+                    // carries only one of its own.
+                    if let Some(top) = self.pages.last_mut() {
+                        top.token = None;
+                    }
+                    let token = token.and_then(|t| HeldToken::attach(t, self.stack_id()));
                     let spec = self.effective_spec(transition);
                     // The outgoing page's pending callback moves to the
                     // replacement when asked and the replacement has none of its
@@ -1943,6 +2084,7 @@ impl<State: 'static> NavigatorWidget<State> {
                             barrier,
                             barrier_dismissible,
                             key,
+                            token,
                         };
                         if spec.is_animated() {
                             // Stash the old top and animate the new one in over it
@@ -1977,6 +2119,7 @@ impl<State: 'static> NavigatorWidget<State> {
                             barrier,
                             barrier_dismissible,
                             key,
+                            token,
                         });
                     }
                     // Full gate (`top_pod_focused`): the replaced page's own link
@@ -2571,6 +2714,7 @@ impl<State: 'static> View<State> for NavigatorView<State> {
                 barrier_dismissible: false,
                 // Unkeyed: a `SetPages` always replaces the root page.
                 key: None,
+                token: None,
             }],
             pending_results: Vec::new(),
             needs_ime_clear: false,
@@ -2662,6 +2806,7 @@ impl<State: 'static> View<State> for NavigatorView<State> {
             element.transition_state = Rc::clone(&self.controller.transition);
             element.mounted = Rc::clone(&self.controller.mounted);
             element.route_stack = Rc::clone(&self.controller.route_stack);
+            element.rebind_tokens();
             self.controller.mount();
         }
         // Keep the widget's default transition in sync with the view so an app can
@@ -2790,6 +2935,7 @@ impl<State: 'static> View<State> for NavigatorView<State> {
             });
         }
         for entry in &mut element.pages {
+            entry.token = None;
             crate::authoring::teardown_child(&entry.view, &mut entry.pod, ctx);
         }
         // This navigator has left the tree: drop the liveness `mount()` count

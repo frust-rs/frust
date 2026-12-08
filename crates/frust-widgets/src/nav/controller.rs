@@ -11,8 +11,8 @@ use frust_core::{AnyView, View};
 
 use super::ambient::host_reachable;
 use super::options::{
-    BackPolicy, NavOp, NavigatorId, PageBuilder, PageSpec, PopResult, PushOptions, ReplaceExtras,
-    ReplaceOptions, ResultCallback, ResultSlot,
+    BackPolicy, NavOp, NavigatorId, PageBuilder, PageSpec, PageToken, PopResult, PushOptions,
+    ReplaceExtras, ReplaceOptions, ResultCallback, ResultSlot, stack_id,
 };
 use super::route_state::RouteStack;
 use super::transition::{TransitionSpec, TransitionState};
@@ -478,6 +478,7 @@ impl<State: 'static> NavigatorController<State> {
             barrier: options.barrier,
             barrier_dismissible: options.barrier_dismissible,
             key: options.key,
+            token: options.token,
         });
     }
 
@@ -507,6 +508,7 @@ impl<State: 'static> NavigatorController<State> {
             barrier: None,
             barrier_dismissible: false,
             key: None,
+            token: None,
         });
     }
 
@@ -546,6 +548,45 @@ impl<State: 'static> NavigatorController<State> {
         }
         self.enqueue(NavOp::Pop { result });
         self.result_pop_is_tail.set(true);
+    }
+
+    /// Remove the page marked with `token` (see [`PushOptions::token`]) and no
+    /// other, with no result payload. Recorded like every other op and applied
+    /// in queue order at the next rebuild, against the stack as it is then:
+    ///
+    /// - the page is on top: exactly a [`pop`](Self::pop) (its transition
+    ///   reversed, its result callback, visibility, route and focus handling);
+    /// - the page is covered: only that page leaves, with no transition. The
+    ///   pages above keep their state, focus and any running transition; its
+    ///   result callback fires once, empty. If a push is animating it out at
+    ///   that moment, it finishes leaving with that push;
+    /// - no page carries the token (already popped, replaced, or never pushed),
+    ///   or it marks the root page: nothing happens.
+    ///
+    /// The page an interactive edge swipe is dragging is still on the stack, so
+    /// removing it completes the swipe.
+    pub fn pop_page(&self, token: &PageToken) {
+        self.pop_page_with_result(token, PopResult::empty());
+    }
+
+    /// [`pop_page`](Self::pop_page) that hands `result` to the removed page's
+    /// result callback. When no page is removed, `result` is dropped.
+    ///
+    /// Unlike [`pop_with_result`](Self::pop_with_result) there is no repeat
+    /// rule to need: a second request for a page already removed finds no page.
+    pub fn pop_page_with_result(&self, token: &PageToken, result: PopResult) {
+        self.enqueue(NavOp::PopPage {
+            token: token.clone(),
+            result,
+        });
+    }
+
+    /// Whether the page marked with `token` is on this navigator's stack, as of
+    /// the last op applied. A push still queued does not count until it lands,
+    /// and a page counts until a pop or removal is applied; a page an
+    /// interactive edge swipe is dragging counts until the swipe completes.
+    pub fn has_page(&self, token: &PageToken) -> bool {
+        token.is_held_by(stack_id(&self.depth))
     }
 
     /// Route a back press through the top page's [`BackPolicy`] (the
@@ -690,6 +731,7 @@ impl<State: 'static> NavigatorController<State> {
                 pop_swipe: options.pop_swipe,
                 barrier: options.barrier,
                 barrier_dismissible: options.barrier_dismissible,
+                token: options.token,
             },
         });
     }
@@ -705,32 +747,65 @@ impl<State: 'static> NavigatorController<State> {
     /// callback fires. A pop queued is resolved against the push it would pop: it is
     /// dropped with a dropped push or list, so it cannot reach the keyed page beneath;
     /// any other pop stays, so its result is still delivered.
+    ///
+    /// A [`pop_page`](Self::pop_page) naming a page a queued push will mark takes
+    /// that push out of the reckoning, wherever it sits among the queued pushes, so
+    /// a later pop is resolved against the push it would actually pop. With a kept
+    /// push it stays, so the page lands, leaves, and its callback takes the result;
+    /// with a dropped push it is dropped too, as it would find no page (and a
+    /// dropped push owes no callback, so no result goes undelivered). A `pop_page`
+    /// naming no queued push stays: it removes its page if that is still there.
     pub(super) fn set_pages(&self, pages: Vec<PageSpec<State>>) {
         if pages.is_empty() {
             return;
         }
+        let stack = stack_id(&self.depth);
         // Through `drain`, so a dropped op's closures run with the queue unborrowed.
         let mut superseded = Vec::new();
         let mut kept = Vec::new();
-        // What each queued op put on top that no later pop has taken off yet:
-        // `true` for one this list drops.
-        let mut queued_tops = Vec::new();
+        // What each queued op put on top that no later pop has taken off yet.
+        let mut queued_tops: Vec<QueuedTop> = Vec::new();
+        // Every token a queued push carried, in queue order.
+        let mut claimed = Vec::new();
         for op in self.drain() {
             match op {
-                NavOp::SetPages { .. }
-                | NavOp::Push {
-                    on_result: None, ..
-                } => {
-                    queued_tops.push(true);
+                NavOp::SetPages { .. } => {
+                    queued_tops.push(QueuedTop {
+                        dropped: true,
+                        token: None,
+                    });
                     superseded.push(op);
                 }
                 NavOp::Replace { .. } => superseded.push(op),
-                NavOp::Push { .. } => {
-                    queued_tops.push(false);
-                    kept.push(op);
+                NavOp::Push {
+                    ref on_result,
+                    ref token,
+                    ..
+                } => {
+                    let dropped = on_result.is_none();
+                    queued_tops.push(QueuedTop {
+                        dropped,
+                        token: claim_token(token.as_ref(), &mut claimed, stack),
+                    });
+                    if dropped {
+                        superseded.push(op);
+                    } else {
+                        kept.push(op);
+                    }
+                }
+                // Names its page, not the top: it takes off the queued push that
+                // will carry its token, which need not be the latest one.
+                NavOp::PopPage { ref token, .. } => {
+                    let target = queued_tops
+                        .iter()
+                        .position(|top| top.token.as_ref() == Some(token));
+                    match target.map(|index| queued_tops.remove(index)) {
+                        Some(QueuedTop { dropped: true, .. }) => superseded.push(op),
+                        _ => kept.push(op),
+                    }
                 }
                 NavOp::Pop { .. } | NavOp::RequestBack => {
-                    if queued_tops.pop() == Some(true) {
+                    if queued_tops.pop().is_some_and(|top| top.dropped) {
                         superseded.push(op);
                     } else {
                         kept.push(op);
@@ -789,6 +864,36 @@ impl<State: 'static> NavigatorController<State> {
         self.result_pop_is_tail.set(false);
         std::mem::take(&mut *self.ops.borrow_mut())
     }
+}
+
+/// A page a queued op put on top, as [`NavigatorController::set_pages`] tracks
+/// it while resolving queued pops.
+struct QueuedTop {
+    /// Whether the list being set drops the op that put it there.
+    dropped: bool,
+    /// The token the page will carry when it lands (see [`claim_token`]).
+    token: Option<PageToken>,
+}
+
+/// The token a queued push carrying `token` will mark when it lands: none when
+/// it carries none, when an earlier queued push carried the same token, or when
+/// the token is spent (it already marked a page, on this stack and still there,
+/// since gone, or on another navigator); a refused token keeps naming its first
+/// page. `claimed` collects every token seen, in queue order.
+///
+/// This mirrors the refusal `HeldToken::attach` makes when the push lands, so
+/// a `pop_page` naming a refused token is kept as naming no queued push.
+fn claim_token(
+    token: Option<&PageToken>,
+    claimed: &mut Vec<PageToken>,
+    stack: usize,
+) -> Option<PageToken> {
+    let token = token?;
+    if claimed.contains(token) {
+        return None;
+    }
+    claimed.push(token.clone());
+    (!token.is_spent() && !token.is_held_by(stack)).then(|| token.clone())
 }
 
 /// Erase a page builder at the API boundary: the public `push*`/`replace*`
