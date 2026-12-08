@@ -2890,14 +2890,20 @@ class FrustSurfaceView(
 
         /**
          * Whether the mirror has no selection, its caret is at 0 and it holds
-         * no composing span. A delete with a composing region at the caret
-         * edits that composition, so it is never reported as a Backspace with
-         * nothing to delete (the iOS rule: no marked text).
+         * no non-empty composing span. A delete with a composing region at the
+         * caret edits that composition, so it is never reported as a Backspace
+         * with nothing to delete (the iOS rule: no marked text). A zero-length
+         * or stale span (start set, end not past it) holds nothing to edit and
+         * does not suppress the report.
          */
-        private fun caretAtStart(): Boolean =
-            Selection.getSelectionStart(editable) == 0 &&
+        private fun caretAtStart(): Boolean {
+            val compStart = getComposingSpanStart(editable)
+            val compEnd = getComposingSpanEnd(editable)
+            val composing = compStart >= 0 && compEnd > compStart
+            return Selection.getSelectionStart(editable) == 0 &&
                 Selection.getSelectionEnd(editable) == 0 &&
-                getComposingSpanStart(editable) < 0
+                !composing
+        }
 
         /**
          * Tell Rust a soft Backspace had nothing to delete; it delivers the
@@ -2906,18 +2912,28 @@ class FrustSurfaceView(
          */
         private fun reportSoftBackspace() {
             if (handle != 0L) {
+                // Order: the IME's earlier edits, then the key, then the
+                // reconcile. Inside an IME batch edit (LatinIME and Gboard wrap
+                // KEYCODE_DEL in one) `sync()` has held back whatever the IME
+                // did earlier in the batch, such as the `finishComposingText()`
+                // LatinIME sends before the key. Push that pending mirror now,
+                // bypassing the batch gate, so the key reaches a field that
+                // already knows its composition ended. `pushMirror` dedups
+                // against `lastPushed`, so an already-synced mirror sends nothing.
+                pushMirror()
                 nativeOnSoftBackspace(handle)
                 // The key ran to completion inside that call, and its handler
                 // may have moved focus or changed the field. Reconcile the
                 // mirror to what Rust now publishes, as every other dispatch
                 // does, then record the reconciled mirror as already pushed.
-                // Inside an IME batch edit (Gboard wraps KEYCODE_DEL in one)
-                // the `sync()` in `endBatchEdit` runs after this report, and
+                // The `sync()` in `endBatchEdit` runs after this report, and
                 // `lastPushed` is null on a fresh connection and after a
                 // selection-only reconcile: without the record that sync would
                 // push the pre-key mirror through the focus-routed
                 // `nativeImeApply` and overwrite the field that now has focus.
-                // A later edit by the IME changes the snapshot and still pushes.
+                // No pre-key mirror is ever pushed after the key: the only push
+                // here precedes it. A later edit by the IME changes the
+                // snapshot and still pushes.
                 pollImeAfterDispatch()
                 lastPushed = mirrorSnapshot()
             }
@@ -3075,13 +3091,26 @@ class FrustSurfaceView(
          * Push the whole mirror editing state to Rust, then reconcile the state
          * Rust returns back into the mirror and the `IMM`.
          *
-         * No-op inside a batch edit (synced once at depth 0) or when the state is
-         * unchanged since the last push (loop guard). Otherwise it always calls
-         * `imm.updateSelection` — skipping it breaks composition/prediction — and
-         * `imm.restartInput` when Rust replaced the text wholesale.
+         * No-op inside a batch edit (synced once at depth 0); otherwise
+         * [pushMirror] does the push.
          */
         private fun sync() {
             if (batchDepth > 0 || handle == 0L) return
+            pushMirror()
+        }
+
+        /**
+         * [sync]'s push without its batch-depth gate. [sync] is the normal
+         * caller; [reportSoftBackspace] alone calls it inside an open batch, to
+         * deliver the IME's pending edits before the key.
+         *
+         * No-op when the state is unchanged since the last push (loop guard).
+         * Otherwise it always calls `imm.updateSelection` — skipping it breaks
+         * composition/prediction — and `imm.restartInput` when Rust replaced the
+         * text wholesale.
+         */
+        private fun pushMirror() {
+            if (handle == 0L) return
             // A superseded connection must never push. `restartInput` (a field
             // switch, a content-type change, a wholesale reseed) makes this
             // instance stale the moment `onCreateInputConnection` installs its
