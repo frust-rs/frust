@@ -1,1 +1,1999 @@
-//! Glyph vertical navigation rail of icon buttons.
+//! [`glyph_rail`]/[`GlyphRailView`]: the Glyph vertical navigation rail, a
+//! column of square tiles between an optional leading slot (a logo) and an
+//! optional trailing slot pinned to the bottom (settings, an avatar).
+//! [`crate::navbar`] is the horizontal counterpart.
+//!
+//! Selection is controlled, like [`crate::tabs`]: a tap, Enter or Space
+//! reports the item through `on_select`, and the app feeds the confirmed index
+//! back through `selected`. The selected tile draws an accent fill at
+//! [`SELECTED_FILL_ALPHA`] with accent ink, the rest muted ink, with hover and
+//! press washes on top; a badge is an accent pill (an empty string, a dot) that
+//! overhangs the tile's top-trailing corner. Labels are not drawn: they are
+//! the semantics labels.
+//!
+//! Each item owns a full-width row at least 44 px tall, its hit target. When
+//! the rows exceed the space between the slots, the item area scrolls through
+//! a hand-rolled, clipped offset (as [`crate::tabs`] pans its strip) driven by
+//! the wheel and by a drag past the touch slop; the slots stay fixed.
+//!
+//! The rail is one focus stop: Up/Down (Home/End) move a cursor over enabled
+//! items and Enter/Space activate it, unless a slot's focused child takes the
+//! key. Semantics: a `TabList` of `Tab`s, each labelled with its badge text
+//! appended, carrying the selected state and a click action.
+
+use std::rc::Rc;
+
+use frust::authoring::text::{
+    FontFamily, FontWeight, GenericSlot, TextContext, TextLayout, TextStyle,
+};
+use frust::authoring::{
+    Action, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, ErasedArgCallback, EventCtx,
+    EventResult, InputEvent, Key, KeyEvent, LayoutCtx, Modifiers, NamedKey, PaintCtx, PaintScene,
+    PointerEvent, PointerPhase, PointerSource, Role, ScrollDelta, SemanticsCtx, View, Widget,
+};
+use frust::input::{TOUCH_SLOP, WHEEL_LINE_PX};
+use frust::{IconData, Theme};
+use kurbo::{Point, Rect, RoundedRect, Shape, Size, Vec2};
+use peniko::{Brush, Color};
+
+use crate::badge::LayoutGuard;
+use crate::press::presses;
+use crate::slot::reconcile_view_slot;
+
+/// Default rail width, logical px.
+const DEFAULT_WIDTH: f64 = 56.0;
+/// Default tile edge, logical px.
+const DEFAULT_ITEM_SIZE: f64 = 40.0;
+/// Default tile corner radius, logical px.
+const DEFAULT_ITEM_RADIUS: f64 = 10.0;
+/// Default minimum space between two tiles, logical px.
+const DEFAULT_GAP: f64 = 8.0;
+/// The smallest hit target an item row (and the rail width) ever gets.
+const MIN_TARGET: f64 = 44.0;
+/// Space above the first and below the last thing in the rail, logical px.
+const RAIL_PAD_Y: f64 = 8.0;
+/// Space between a slot and the item area, logical px.
+const SECTION_GAP: f64 = 8.0;
+/// The trailing-edge hairline width, logical px.
+const BORDER_W: f64 = 1.0;
+/// A glyph character's font size as a fraction of the tile edge.
+const GLYPH_FRACTION: f64 = 0.45;
+/// A vector icon's box edge as a fraction of the tile edge.
+const ICON_FRACTION: f64 = 0.5;
+/// Alpha of the selected tile's accent fill.
+const SELECTED_FILL_ALPHA: f32 = 0.14;
+/// Alpha of the hover wash.
+const HOVER_WASH_ALPHA: f32 = 0.06;
+/// Alpha of the press wash.
+const PRESS_WASH_ALPHA: f32 = 0.12;
+/// Alpha a disabled item's ink (or tile view) paints at.
+const DISABLED_ALPHA: f32 = 0.38;
+/// Count-badge pill height, logical px.
+const BADGE_H: f64 = 16.0;
+/// Count-badge text size, logical px.
+const BADGE_FONT_SIZE: f32 = 10.0;
+/// Count-badge horizontal padding, logical px.
+const BADGE_PAD_X: f64 = 4.0;
+/// The plain dot's diameter, logical px.
+const BADGE_DOT: f64 = 8.0;
+/// The ring around a badge, in the rail's own fill, logical px.
+const BADGE_RING: f64 = 1.5;
+/// How far a count pill overhangs the tile's top and trailing edges.
+const BADGE_OVERHANG: f64 = 4.0;
+/// How far the plain dot overhangs the tile's top and trailing edges.
+const DOT_OVERHANG: f64 = 2.0;
+/// The focus ring's stroke width, logical px.
+const FOCUS_RING_W: f64 = 2.0;
+/// Corner-rounding tolerance for stroked outlines.
+const PATH_TOLERANCE: f64 = 0.1;
+
+// ---- Unthemed fallback constants (Glyph **dark** values) -------------------
+
+/// Rail fill — themed `surface`.
+const RAIL_BG: Color = Color::from_rgb8(0x12, 0x14, 0x1a);
+/// Trailing hairline — themed `outline_variant`.
+const RAIL_BORDER: Color = Color::from_rgb8(0x2a, 0x2d, 0x33);
+/// Selected ink, selected fill, badge and focus ring — themed `primary`.
+const RAIL_ACCENT: Color = Color::from_rgb8(0xff, 0xb6, 0x27);
+/// Unselected ink — themed `on_surface_variant`.
+const RAIL_MUTED: Color = Color::from_rgb8(0x6b, 0x65, 0x56);
+/// Hover and press wash base — themed `on_surface`.
+const RAIL_WASH: Color = Color::from_rgb8(0xf2, 0xea, 0xd9);
+/// Badge text — themed `on_primary`.
+const RAIL_ON_ACCENT: Color = Color::from_rgb8(0x1a, 0x14, 0x05);
+
+/// The rail's resolved colours.
+#[derive(Clone, Copy)]
+struct RailColors {
+    bg: Color,
+    border: Color,
+    accent: Color,
+    muted: Color,
+    wash: Color,
+    on_accent: Color,
+}
+
+/// Resolve the rail's colours from the theme, falling back to the Glyph
+/// **dark** constants with no theme threaded.
+fn resolve_colors(theme: Option<&Theme>) -> RailColors {
+    match theme {
+        Some(theme) => {
+            let s = theme.scheme();
+            RailColors {
+                bg: s.surface,
+                border: s.outline_variant,
+                accent: s.primary,
+                muted: s.on_surface_variant,
+                wash: s.on_surface,
+                on_accent: s.on_primary,
+            }
+        }
+        None => RailColors {
+            bg: RAIL_BG,
+            border: RAIL_BORDER,
+            accent: RAIL_ACCENT,
+            muted: RAIL_MUTED,
+            wash: RAIL_WASH,
+            on_accent: RAIL_ON_ACCENT,
+        },
+    }
+}
+
+/// `color` with its alpha channel replaced by `alpha`.
+fn with_alpha(color: Color, alpha: f32) -> Color {
+    let c = color.components;
+    Color::new([c[0], c[1], c[2], alpha])
+}
+
+/// Glyph's UI face stack (IBM Plex Mono): the runs' unthemed family.
+fn ui_face() -> FontFamily {
+    FontFamily::stack_with_generic(["IBM Plex Mono"], GenericSlot::Monospace)
+}
+
+/// A view-held, typed selection callback.
+type OnSelect<State> = Rc<dyn Fn(&mut State, usize)>;
+
+/// What an item's tile shows.
+enum ItemFace<State: 'static> {
+    Blank,
+    Glyph(String),
+    Icon(IconData),
+    View(AnyView<State>),
+}
+
+/// One rail destination. See [`rail_item`].
+pub struct RailItem<State: 'static> {
+    label: String,
+    face: ItemFace<State>,
+    badge: Option<String>,
+    enabled: bool,
+}
+
+/// Create a rail item whose semantics label is `label` (the label is never
+/// drawn). Give it a face with [`RailItem::glyph`], [`RailItem::icon`] or
+/// [`RailItem::view`]; the last one set wins.
+pub fn rail_item<State: 'static>(label: impl Into<String>) -> RailItem<State> {
+    RailItem {
+        label: label.into(),
+        face: ItemFace::Blank,
+        badge: None,
+        enabled: true,
+    }
+}
+
+impl<State: 'static> RailItem<State> {
+    /// Show a character run on the tile, as `glyph_nav_item` takes. A
+    /// character outside the bundled fonts falls back to the platform's
+    /// faces; prefer [`RailItem::icon`] for chrome that must match everywhere.
+    pub fn glyph(mut self, glyph: impl Into<String>) -> Self {
+        self.face = ItemFace::Glyph(glyph.into());
+        self
+    }
+
+    /// Show a vector icon on the tile, as `glyph_nav_item_icon` takes, filled
+    /// in the item's ink.
+    pub fn icon(mut self, icon: impl Into<IconData>) -> Self {
+        self.face = ItemFace::Icon(icon.into());
+        self
+    }
+
+    /// Show an arbitrary view (an avatar, say) on the tile instead of an
+    /// icon, centred and given at most the tile's edge. The tile view takes
+    /// no pointer input: the rail owns the tap.
+    pub fn view(mut self, view: impl View<State>) -> Self {
+        self.face = ItemFace::View(AnyView::new(view));
+        self
+    }
+
+    /// Show a small count at the tile's top-trailing corner; an empty string
+    /// draws a plain dot. The text is appended to the semantics label.
+    pub fn badge(mut self, badge: impl Into<String>) -> Self {
+        self.badge = Some(badge.into());
+        self
+    }
+
+    /// Enable or disable the item. A disabled item dims, takes no press, and
+    /// is skipped by the keyboard cursor. Default `true`.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+}
+
+/// A declarative Glyph navigation rail. See the [module docs](self).
+pub struct GlyphRailView<State: 'static> {
+    items: Vec<RailItem<State>>,
+    selected: Option<usize>,
+    on_select: Option<OnSelect<State>>,
+    width: f64,
+    item_size: f64,
+    item_radius: f64,
+    gap: f64,
+    leading: Option<AnyView<State>>,
+    trailing: Option<AnyView<State>>,
+}
+
+/// Create a navigation rail over `items`, with nothing selected and no
+/// callback; chain [`GlyphRailView::selected`] and
+/// [`GlyphRailView::on_select`].
+pub fn glyph_rail<State: 'static>(items: Vec<RailItem<State>>) -> GlyphRailView<State> {
+    GlyphRailView {
+        items,
+        selected: None,
+        on_select: None,
+        width: DEFAULT_WIDTH,
+        item_size: DEFAULT_ITEM_SIZE,
+        item_radius: DEFAULT_ITEM_RADIUS,
+        gap: DEFAULT_GAP,
+        leading: None,
+        trailing: None,
+    }
+}
+
+impl<State: 'static> GlyphRailView<State> {
+    /// The app-confirmed selected index, or `None` for no selection.
+    pub fn selected(mut self, selected: Option<usize>) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// Fire `on_select(state, index)` when an enabled item is tapped or
+    /// activated from the keyboard. The rail never changes its own selection.
+    pub fn on_select(mut self, on_select: impl Fn(&mut State, usize) + 'static) -> Self {
+        self.on_select = Some(Rc::new(on_select));
+        self
+    }
+
+    /// The rail width, logical px. Default 56; never under 44 or the tile
+    /// edge.
+    pub fn width(mut self, width: f64) -> Self {
+        self.width = width.max(0.0);
+        self
+    }
+
+    /// The tile edge, logical px. Default 40.
+    pub fn item_size(mut self, item_size: f64) -> Self {
+        self.item_size = item_size.max(0.0);
+        self
+    }
+
+    /// The tile corner radius, logical px. Default 10; clamped to half the
+    /// tile edge.
+    pub fn item_radius(mut self, item_radius: f64) -> Self {
+        self.item_radius = item_radius.max(0.0);
+        self
+    }
+
+    /// The minimum space between two tiles, logical px. Default 8; an item
+    /// row is never shorter than 44.
+    pub fn gap(mut self, gap: f64) -> Self {
+        self.gap = gap.max(0.0);
+        self
+    }
+
+    /// Put `view` above the items (a logo), centred in the rail width.
+    pub fn leading(mut self, view: impl View<State>) -> Self {
+        self.leading = Some(AnyView::new(view));
+        self
+    }
+
+    /// Pin `view` to the bottom of the rail (settings, an avatar), centred in
+    /// the rail width.
+    pub fn trailing(mut self, view: impl View<State>) -> Self {
+        self.trailing = Some(AnyView::new(view));
+        self
+    }
+}
+
+/// A minimal retained text run — see [`crate::badge`]'s `GlyphLabel`
+/// (duplicated per file, matching this crate's small-helper convention).
+struct GlyphLabel {
+    content: String,
+    layout: Option<TextLayout>,
+    guard: LayoutGuard,
+}
+
+impl GlyphLabel {
+    fn new(content: impl Into<String>) -> Self {
+        Self {
+            content: content.into(),
+            layout: None,
+            guard: LayoutGuard::default(),
+        }
+    }
+
+    fn set_content(&mut self, content: impl Into<String>) {
+        let content = content.into();
+        if self.content != content {
+            self.content = content;
+            self.layout = None;
+        }
+    }
+
+    fn layout(&mut self, ctx: &mut LayoutCtx, style: &TextStyle) -> Size {
+        if let Some(cached) = &self.layout
+            && self.guard.matches(style, None)
+        {
+            return cached.size();
+        }
+        let stamp = LayoutGuard::stamp(style);
+        let text_ctx = ctx.text_context::<TextContext>();
+        let laid = text_ctx.layout(&self.content, style, None);
+        let size = laid.size();
+        self.layout = Some(laid);
+        self.guard.record(style, None, stamp);
+        size
+    }
+
+    fn paint(&self, origin: Point, scene: &mut dyn PaintScene) {
+        if let Some(layout) = &self.layout {
+            for run in layout.to_scene_runs(origin) {
+                scene.draw_glyph_run(run);
+            }
+        }
+    }
+}
+
+/// A retained tile face. The view's pod is boxed: it dwarfs the others.
+enum FaceSlot {
+    Blank,
+    Glyph { run: Box<GlyphLabel>, size: Size },
+    Icon(IconData),
+    View(Box<Option<ChildPod>>),
+}
+
+impl FaceSlot {
+    fn build<State: 'static>(face: &ItemFace<State>, ctx: &mut BuildCtx<'_>) -> FaceSlot {
+        match face {
+            ItemFace::Blank => FaceSlot::Blank,
+            ItemFace::Glyph(s) => FaceSlot::Glyph {
+                run: Box::new(GlyphLabel::new(s.clone())),
+                size: Size::ZERO,
+            },
+            ItemFace::Icon(icon) => FaceSlot::Icon(icon.clone()),
+            ItemFace::View(v) => {
+                FaceSlot::View(Box::new(Some(frust::authoring::build_child(v, ctx))))
+            }
+        }
+    }
+
+    /// Diff `prev` against `next` in place: a view stays a view and is diffed,
+    /// an unchanged glyph or icon is kept, anything else is replaced.
+    fn reconcile<State: 'static>(
+        &mut self,
+        prev: &ItemFace<State>,
+        next: &ItemFace<State>,
+        ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        match (prev, next) {
+            (ItemFace::View(a), ItemFace::View(b)) => {
+                if let FaceSlot::View(pod) = self {
+                    return reconcile_view_slot(Some(a), Some(b), pod, ctx);
+                }
+            }
+            (ItemFace::Glyph(a), ItemFace::Glyph(b)) if a == b => return ChangeFlags::NONE,
+            (ItemFace::Icon(a), ItemFace::Icon(b)) if a.same(b) => return ChangeFlags::NONE,
+            (ItemFace::Blank, ItemFace::Blank) => return ChangeFlags::NONE,
+            _ => {}
+        }
+        if let (ItemFace::View(old), Some(pod)) = (prev, self.pod_mut()) {
+            frust::authoring::teardown_child(old, pod, ctx);
+        }
+        *self = FaceSlot::build(next, ctx);
+        ChangeFlags::LAYOUT | ChangeFlags::PAINT
+    }
+
+    fn pod(&self) -> Option<&ChildPod> {
+        match self {
+            FaceSlot::View(pod) => Option::as_ref(pod),
+            _ => None,
+        }
+    }
+
+    fn pod_mut(&mut self) -> Option<&mut ChildPod> {
+        match self {
+            FaceSlot::View(pod) => Option::as_mut(pod),
+            _ => None,
+        }
+    }
+}
+
+/// One retained item.
+struct RailEntry {
+    face: FaceSlot,
+    label: String,
+    badge: Option<String>,
+    badge_run: GlyphLabel,
+    badge_size: Size,
+    enabled: bool,
+}
+
+impl RailEntry {
+    fn build<State: 'static>(item: &RailItem<State>, ctx: &mut BuildCtx<'_>) -> RailEntry {
+        RailEntry {
+            face: FaceSlot::build(&item.face, ctx),
+            label: item.label.clone(),
+            badge: item.badge.clone(),
+            badge_run: GlyphLabel::new(item.badge.clone().unwrap_or_default()),
+            badge_size: Size::ZERO,
+            enabled: item.enabled,
+        }
+    }
+
+    fn update<State: 'static>(
+        &mut self,
+        prev: &RailItem<State>,
+        next: &RailItem<State>,
+        ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        let mut flags = ChangeFlags::NONE;
+        if prev.label != next.label {
+            self.label = next.label.clone();
+            // Semantics only; `PAINT` is what re-runs the semantics pass.
+            flags |= ChangeFlags::PAINT;
+        }
+        if prev.badge != next.badge {
+            self.badge = next.badge.clone();
+            self.badge_run
+                .set_content(next.badge.clone().unwrap_or_default());
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        if prev.enabled != next.enabled {
+            self.enabled = next.enabled;
+            // The glyph run's ink is baked at layout.
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        flags | self.face.reconcile(&prev.face, &next.face, ctx)
+    }
+
+    /// The semantics label: the item label, then any badge text.
+    fn semantics_label(&self) -> String {
+        match self.badge.as_deref() {
+            Some(badge) if !badge.is_empty() => format!("{}, {badge}", self.label),
+            _ => self.label.clone(),
+        }
+    }
+}
+
+/// Tear down an item's tile view, when it has one.
+fn teardown_item<State: 'static>(
+    item: &RailItem<State>,
+    entry: &mut RailEntry,
+    ctx: &mut BuildCtx<'_>,
+) {
+    if let (ItemFace::View(v), Some(pod)) = (&item.face, entry.face.pod_mut()) {
+        frust::authoring::teardown_child(v, pod, ctx);
+    }
+}
+
+/// Reconcile the item list positionally: shared indices diff in place,
+/// surplus entries are torn down, new ones are built.
+fn reconcile_items<State: 'static>(
+    prev: &[RailItem<State>],
+    next: &[RailItem<State>],
+    entries: &mut Vec<RailEntry>,
+    ctx: &mut BuildCtx<'_>,
+) -> ChangeFlags {
+    let mut flags = ChangeFlags::NONE;
+    while entries.len() > next.len() {
+        let i = entries.len() - 1;
+        if let (Some(mut entry), Some(item)) = (entries.pop(), prev.get(i)) {
+            teardown_item(item, &mut entry, ctx);
+        }
+        flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+    }
+    for (i, item) in next.iter().enumerate() {
+        match (entries.get_mut(i), prev.get(i)) {
+            (Some(entry), Some(old)) => flags |= entry.update(old, item, ctx),
+            (Some(entry), None) => {
+                *entry = RailEntry::build(item, ctx);
+                flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+            }
+            (None, _) => {
+                entries.push(RailEntry::build(item, ctx));
+                flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+            }
+        }
+    }
+    flags
+}
+
+/// The item-area geometry from the last layout, copied out so tile rects can
+/// be computed while entries are borrowed mutably.
+#[derive(Clone, Copy)]
+struct Geom {
+    width: f64,
+    item_size: f64,
+    pitch: f64,
+    view_top: f64,
+    view_h: f64,
+    scroll_y: f64,
+}
+
+impl Geom {
+    /// Item `i`'s full-width row (its hit target), widget-local.
+    fn row(&self, i: usize) -> Rect {
+        let y = self.view_top + i as f64 * self.pitch - self.scroll_y;
+        Rect::new(0.0, y, self.width, y + self.pitch)
+    }
+
+    /// Item `i`'s tile, centred in its row, widget-local.
+    fn tile(&self, i: usize) -> Rect {
+        let row = self.row(i);
+        let x = (self.width - self.item_size) / 2.0;
+        let y = row.y0 + (self.pitch - self.item_size) / 2.0;
+        Rect::new(x, y, x + self.item_size, y + self.item_size)
+    }
+
+    /// The clipped item area, widget-local.
+    fn viewport(&self) -> Rect {
+        Rect::new(0.0, self.view_top, self.width, self.view_top + self.view_h)
+    }
+}
+
+/// The count pill (or the plain dot, for an empty badge) of a tile, widget-local.
+fn badge_rect(tile: Rect, text_width: f64, dot: bool) -> Rect {
+    if dot {
+        let right = tile.x1 + DOT_OVERHANG;
+        let top = tile.y0 - DOT_OVERHANG;
+        return Rect::new(right - BADGE_DOT, top, right, top + BADGE_DOT);
+    }
+    let w = (text_width + 2.0 * BADGE_PAD_X).max(BADGE_H);
+    let right = tile.x1 + BADGE_OVERHANG;
+    let top = tile.y0 - BADGE_OVERHANG;
+    Rect::new(right - w, top, right, top + BADGE_H)
+}
+
+/// The retained widget for a [`GlyphRailView`].
+pub struct GlyphRailWidget {
+    entries: Vec<RailEntry>,
+    selected: Option<usize>,
+    on_select: Option<ErasedArgCallback<usize>>,
+    width: f64,
+    item_size: f64,
+    item_radius: f64,
+    gap: f64,
+    leading: Option<ChildPod>,
+    trailing: Option<ChildPod>,
+
+    /// The rail's size from the last layout.
+    size: Size,
+    /// The item row height from the last layout.
+    pitch: f64,
+    /// The item area's top and height from the last layout.
+    view_top: f64,
+    view_h: f64,
+    /// How far the rows exceed the item area; `0` when they fit.
+    overflow: f64,
+    /// Retained scroll offset, clamped to `[0, overflow]`.
+    scroll_y: f64,
+    /// Set when the confirmed selection changed; the next layout scrolls it
+    /// into view.
+    reveal_selected: bool,
+
+    /// The hovered item, self-corrected from `PaintCtx::is_hovered`.
+    hovered: Option<usize>,
+    /// The pressed item's wash; follows the pointer in and out while armed.
+    pressed: Option<usize>,
+    /// The item a `Down` armed, cleared on `Up`/`Cancel`.
+    captured: Option<usize>,
+    /// Whether a `Down` armed a gesture (an item press and/or a pan).
+    down_active: bool,
+    /// Whether the armed gesture crossed the slop and became a pan.
+    panning: bool,
+    down_start: Point,
+    last_pan: Point,
+    /// The keyboard focus cursor.
+    cursor: Option<usize>,
+}
+
+impl<State: 'static> View<State> for GlyphRailView<State> {
+    type Element = GlyphRailWidget;
+
+    fn build(&self, ctx: &mut BuildCtx<'_>) -> GlyphRailWidget {
+        GlyphRailWidget {
+            entries: self
+                .items
+                .iter()
+                .map(|item| RailEntry::build(item, ctx))
+                .collect(),
+            selected: self.selected,
+            on_select: self
+                .on_select
+                .as_ref()
+                .map(frust::authoring::erase_callback_arg),
+            width: self.width,
+            item_size: self.item_size,
+            item_radius: self.item_radius,
+            gap: self.gap,
+            leading: self
+                .leading
+                .as_ref()
+                .map(|v| frust::authoring::build_child(v, ctx)),
+            trailing: self
+                .trailing
+                .as_ref()
+                .map(|v| frust::authoring::build_child(v, ctx)),
+            size: Size::ZERO,
+            pitch: 0.0,
+            view_top: 0.0,
+            view_h: 0.0,
+            overflow: 0.0,
+            scroll_y: 0.0,
+            reveal_selected: true,
+            hovered: None,
+            pressed: None,
+            captured: None,
+            down_active: false,
+            panning: false,
+            down_start: Point::ZERO,
+            last_pan: Point::ZERO,
+            cursor: None,
+        }
+    }
+
+    fn rebuild(
+        &self,
+        prev: &Self,
+        element: &mut GlyphRailWidget,
+        ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        // Closures aren't comparable: always reinstall the adapter.
+        element.on_select = self
+            .on_select
+            .as_ref()
+            .map(frust::authoring::erase_callback_arg);
+        let mut flags = ChangeFlags::NONE;
+        if prev.width != self.width
+            || prev.item_size != self.item_size
+            || prev.item_radius != self.item_radius
+            || prev.gap != self.gap
+        {
+            element.width = self.width;
+            element.item_size = self.item_size;
+            element.item_radius = self.item_radius;
+            element.gap = self.gap;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        if prev.selected != self.selected {
+            element.selected = self.selected;
+            element.reveal_selected = true;
+            // Glyph-run ink is baked at layout.
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        flags |= reconcile_items(&prev.items, &self.items, &mut element.entries, ctx);
+        flags |= reconcile_view_slot(
+            prev.leading.as_ref(),
+            self.leading.as_ref(),
+            &mut element.leading,
+            ctx,
+        );
+        flags |= reconcile_view_slot(
+            prev.trailing.as_ref(),
+            self.trailing.as_ref(),
+            &mut element.trailing,
+            ctx,
+        );
+        // An armed press on an item that vanished or was disabled ends here.
+        if let Some(c) = element.captured
+            && !element.enabled(c)
+        {
+            element.captured = None;
+            element.pressed = None;
+            flags |= ChangeFlags::PAINT;
+        }
+        if element.hovered.is_some_and(|h| !element.enabled(h)) {
+            element.hovered = None;
+            flags |= ChangeFlags::PAINT;
+        }
+        flags
+    }
+
+    fn teardown(&self, element: &mut GlyphRailWidget, ctx: &mut BuildCtx<'_>) {
+        for (item, entry) in self.items.iter().zip(element.entries.iter_mut()) {
+            teardown_item(item, entry, ctx);
+        }
+        if let (Some(v), Some(p)) = (&self.leading, element.leading.as_mut()) {
+            frust::authoring::teardown_child(v, p, ctx);
+        }
+        if let (Some(v), Some(p)) = (&self.trailing, element.trailing.as_mut()) {
+            frust::authoring::teardown_child(v, p, ctx);
+        }
+    }
+}
+
+impl GlyphRailWidget {
+    fn geom(&self) -> Geom {
+        Geom {
+            width: self.size.width,
+            item_size: self.item_size,
+            pitch: self.pitch,
+            view_top: self.view_top,
+            view_h: self.view_h,
+            scroll_y: self.scroll_y,
+        }
+    }
+
+    /// Whether item `i` exists and is enabled.
+    fn enabled(&self, i: usize) -> bool {
+        self.entries.get(i).is_some_and(|e| e.enabled)
+    }
+
+    /// The item whose row contains widget-local `pos` inside the item area.
+    fn hit_index(&self, pos: Point) -> Option<usize> {
+        let geom = self.geom();
+        if !geom.viewport().contains(pos) || self.pitch <= 0.0 {
+            return None;
+        }
+        let i = ((pos.y - self.view_top + self.scroll_y) / self.pitch).floor();
+        if i < 0.0 {
+            return None;
+        }
+        let i = i as usize;
+        (i < self.entries.len()).then_some(i)
+    }
+
+    /// The enabled item under `pos`, if any.
+    fn enabled_hit(&self, pos: Point) -> Option<usize> {
+        self.hit_index(pos).filter(|&i| self.enabled(i))
+    }
+
+    fn set_scroll_y(&mut self, value: f64) {
+        self.scroll_y = value.clamp(0.0, self.overflow);
+        self.place_tile_views();
+    }
+
+    /// Scroll the least amount that shows item `i`'s whole row.
+    fn reveal(&mut self, i: usize) {
+        if self.overflow <= 0.0 || i >= self.entries.len() {
+            return;
+        }
+        let top = i as f64 * self.pitch;
+        let bottom = top + self.pitch;
+        if top < self.scroll_y {
+            self.set_scroll_y(top);
+        } else if bottom > self.scroll_y + self.view_h {
+            self.set_scroll_y(bottom - self.view_h);
+        }
+    }
+
+    /// Centre every laid-out tile view in its tile at the current offset.
+    fn place_tile_views(&mut self) {
+        let geom = self.geom();
+        for (i, entry) in self.entries.iter_mut().enumerate() {
+            if let Some(pod) = entry.face.pod_mut() {
+                let tile = geom.tile(i);
+                let s = pod.size();
+                pod.set_origin(Point::new(
+                    tile.x0 + (tile.width() - s.width) / 2.0,
+                    tile.y0 + (tile.height() - s.height) / 2.0,
+                ));
+            }
+        }
+    }
+
+    /// The first enabled item at or past `from` stepping by `dir`.
+    fn next_enabled(&self, from: isize, dir: isize) -> Option<usize> {
+        let mut i = from;
+        while i >= 0 && (i as usize) < self.entries.len() {
+            if self.enabled(i as usize) {
+                return Some(i as usize);
+            }
+            i += dir;
+        }
+        None
+    }
+
+    /// The keyboard cursor: the last one set, else the selection, else the
+    /// first enabled item — always an enabled item, or `None`.
+    fn current_cursor(&self) -> Option<usize> {
+        self.cursor
+            .filter(|&i| self.enabled(i))
+            .or_else(|| self.selected.filter(|&i| self.enabled(i)))
+            .or_else(|| self.next_enabled(0, 1))
+    }
+
+    /// Whether a slot (or a tile view) holds the live focus session.
+    fn slot_holds_focus(&self) -> bool {
+        self.pods().any(ChildPod::holds_live_focus)
+    }
+
+    /// Every owned pod, in paint order.
+    fn pods(&self) -> impl Iterator<Item = &ChildPod> {
+        self.leading
+            .iter()
+            .chain(self.entries.iter().filter_map(|e| e.face.pod()))
+            .chain(self.trailing.iter())
+    }
+
+    /// Every owned pod, mutably, in paint order.
+    fn pods_mut(&mut self) -> impl Iterator<Item = &mut ChildPod> {
+        self.leading
+            .iter_mut()
+            .chain(self.entries.iter_mut().filter_map(|e| e.face.pod_mut()))
+            .chain(self.trailing.iter_mut())
+    }
+
+    fn activate(&mut self, ctx: &mut EventCtx, i: usize) {
+        if let Some(cb) = self.on_select.as_mut() {
+            cb(ctx, i);
+        }
+        ctx.request_redraw();
+    }
+
+    /// A key while the rail itself holds focus.
+    fn key(&mut self, ctx: &mut EventCtx, key: &KeyEvent) -> EventResult {
+        if key.is_activation() {
+            return match self.current_cursor() {
+                Some(i) => {
+                    self.cursor = Some(i);
+                    self.activate(ctx, i);
+                    EventResult::Handled
+                }
+                None => EventResult::Ignored,
+            };
+        }
+        if key.modifiers != Modifiers::default() {
+            return EventResult::Ignored;
+        }
+        let Key::Named(named) = &key.key else {
+            return EventResult::Ignored;
+        };
+        let last = self.entries.len() as isize - 1;
+        let current = self.current_cursor();
+        let next = match named {
+            NamedKey::ArrowDown => current.and_then(|c| self.next_enabled(c as isize + 1, 1)),
+            NamedKey::ArrowUp => current.and_then(|c| self.next_enabled(c as isize - 1, -1)),
+            NamedKey::Home => self.next_enabled(0, 1),
+            NamedKey::End => self.next_enabled(last, -1),
+            _ => return EventResult::Ignored,
+        };
+        // An arrow at either end is still answered, so it never scrolls an
+        // ancestor.
+        if let Some(n) = next.or(current)
+            && self.cursor != Some(n)
+        {
+            self.cursor = Some(n);
+            self.reveal(n);
+            ctx.request_redraw();
+        }
+        EventResult::Handled
+    }
+
+    /// A pointer event no slot took.
+    fn pointer(&mut self, ctx: &mut EventCtx, p: &PointerEvent) -> EventResult {
+        match p.phase {
+            PointerPhase::Down => {
+                if !presses(p) {
+                    return EventResult::Ignored;
+                }
+                let hit = self.enabled_hit(p.position);
+                if hit.is_none() && !(self.overflow > 0.0 && self.hit_index(p.position).is_some()) {
+                    return EventResult::Ignored;
+                }
+                // Only a mouse press claims focus; a touch tap leaves a focused
+                // field its session.
+                if hit.is_some() && ctx.pointer_id().source == PointerSource::Mouse {
+                    ctx.request_focus();
+                }
+                self.down_start = p.position;
+                self.panning = false;
+                self.down_active = true;
+                self.pressed = hit;
+                self.captured = hit;
+                if hit.is_some() {
+                    self.cursor = hit;
+                }
+                ctx.capture_pointer();
+                ctx.request_redraw();
+                EventResult::Handled
+            }
+            PointerPhase::Move => {
+                if !self.down_active {
+                    // Hover: claim on every move the hit test passes.
+                    let hit = self.enabled_hit(p.position);
+                    if hit.is_some() {
+                        ctx.claim_hover();
+                    }
+                    if hit != self.hovered {
+                        self.hovered = hit;
+                        ctx.request_redraw();
+                    }
+                    return EventResult::Ignored;
+                }
+                if self.panning {
+                    // Finger down reveals earlier items: the offset decreases.
+                    let dy = p.position.y - self.last_pan.y;
+                    self.last_pan = p.position;
+                    self.set_scroll_y(self.scroll_y - dy);
+                    ctx.request_redraw();
+                } else if self.overflow > 0.0
+                    && (p.position.y - self.down_start.y).abs() > TOUCH_SLOP
+                {
+                    // Crossed the slop: the gesture is a pan, and the release
+                    // selects nothing.
+                    self.panning = true;
+                    self.pressed = None;
+                    self.last_pan = p.position;
+                    ctx.request_redraw();
+                } else if let Some(cap) = self.captured {
+                    let inside = self.hit_index(p.position) == Some(cap);
+                    let pressed = inside.then_some(cap);
+                    if pressed != self.pressed {
+                        self.pressed = pressed;
+                        ctx.request_redraw();
+                    }
+                }
+                EventResult::Handled
+            }
+            PointerPhase::Up => {
+                if !self.down_active {
+                    return EventResult::Ignored;
+                }
+                if !self.panning
+                    && let Some(cap) = self.captured
+                    && self.hit_index(p.position) == Some(cap)
+                {
+                    self.activate(ctx, cap);
+                }
+                self.end_gesture();
+                ctx.request_redraw();
+                EventResult::Handled
+            }
+            PointerPhase::Cancel => {
+                if !self.down_active {
+                    return EventResult::Ignored;
+                }
+                self.end_gesture();
+                ctx.request_redraw();
+                EventResult::Handled
+            }
+        }
+    }
+
+    fn end_gesture(&mut self) {
+        self.pressed = None;
+        self.captured = None;
+        self.down_active = false;
+        self.panning = false;
+    }
+}
+
+impl Widget for GlyphRailWidget {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        // Resolve every style up front so the theme borrow ends before the
+        // `&mut ctx` shaping calls below.
+        let theme = Theme::from_layout_ctx(ctx);
+        let colors = resolve_colors(theme);
+        let glyph_family = theme.map_or_else(ui_face, |t| t.type_scale.title_medium.family.clone());
+        let badge_style = TextStyle::new(BADGE_FONT_SIZE, colors.on_accent)
+            .with_family(theme.map_or_else(ui_face, |t| t.type_scale.label_small.family.clone()))
+            .with_weight(FontWeight::MEDIUM);
+        let glyph_px = (self.item_size * GLYPH_FRACTION) as f32;
+        let glyph_style = |ink: Color| {
+            TextStyle::new(glyph_px, ink)
+                .with_family(glyph_family.clone())
+                .with_weight(FontWeight::REGULAR)
+        };
+
+        let width = self.width.max(self.item_size).max(MIN_TARGET);
+        let max_h = bc.max().height;
+        let slot_bc = BoxConstraints::loose(Size::new(width, max_h));
+        let lead = self.leading.as_mut().map(|p| p.layout_child(ctx, &slot_bc));
+        let trail = self
+            .trailing
+            .as_mut()
+            .map(|p| p.layout_child(ctx, &slot_bc));
+
+        let pitch = (self.item_size + self.gap).max(MIN_TARGET);
+        let content_h = self.entries.len() as f64 * pitch;
+        let top = RAIL_PAD_Y + lead.map_or(0.0, |s| s.height + SECTION_GAP);
+        let bottom = RAIL_PAD_Y + trail.map_or(0.0, |s| s.height + SECTION_GAP);
+        let height = if max_h.is_finite() {
+            max_h
+        } else {
+            top + content_h + bottom
+        };
+        let size = bc.constrain(Size::new(width, height));
+        self.size = size;
+        self.pitch = pitch;
+        self.view_top = top;
+        self.view_h = (size.height - top - bottom).max(0.0);
+        self.overflow = (content_h - self.view_h).max(0.0);
+        self.scroll_y = self.scroll_y.clamp(0.0, self.overflow);
+        if self.reveal_selected {
+            self.reveal_selected = false;
+            if let Some(i) = self.selected {
+                self.reveal(i);
+            }
+        }
+
+        if let (Some(p), Some(s)) = (self.leading.as_mut(), lead) {
+            p.set_origin(Point::new((size.width - s.width) / 2.0, RAIL_PAD_Y));
+        }
+        if let (Some(p), Some(s)) = (self.trailing.as_mut(), trail) {
+            p.set_origin(Point::new(
+                (size.width - s.width) / 2.0,
+                size.height - RAIL_PAD_Y - s.height,
+            ));
+        }
+
+        let tile_bc = BoxConstraints::loose(Size::new(self.item_size, self.item_size));
+        for (i, entry) in self.entries.iter_mut().enumerate() {
+            let base = if self.selected == Some(i) {
+                colors.accent
+            } else {
+                colors.muted
+            };
+            let ink = if entry.enabled {
+                base
+            } else {
+                with_alpha(base, DISABLED_ALPHA)
+            };
+            match &mut entry.face {
+                FaceSlot::Glyph { run, size } => *size = run.layout(ctx, &glyph_style(ink)),
+                FaceSlot::View(pod) => {
+                    if let Some(pod) = Option::as_mut(pod) {
+                        pod.layout_child(ctx, &tile_bc);
+                    }
+                }
+                FaceSlot::Blank | FaceSlot::Icon(_) => {}
+            }
+            entry.badge_size = match entry.badge.as_deref() {
+                Some(b) if !b.is_empty() => entry.badge_run.layout(ctx, &badge_style),
+                _ => Size::ZERO,
+            };
+        }
+        self.place_tile_views();
+        size
+    }
+
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        let theme = Theme::from_paint_ctx(ctx);
+        let colors = resolve_colors(theme);
+        // The widget the pointer left gets no event: self-correct.
+        if !ctx.is_hovered() {
+            self.hovered = None;
+        }
+        let ring = ctx.is_focused_for_ring() && !self.slot_holds_focus();
+        let o = ctx.origin();
+        let size = ctx.size();
+        let geom = self.geom();
+        let radius = self.item_radius.min(self.item_size / 2.0);
+
+        scene.fill_rect(o, size, colors.bg);
+        scene.fill_rect(
+            o + Vec2::new(size.width - BORDER_W, 0.0),
+            Size::new(BORDER_W, size.height),
+            colors.border,
+        );
+        if let Some(p) = self.leading.as_mut() {
+            p.paint_child(ctx, scene);
+        }
+
+        let viewport = geom.viewport();
+        scene.push_clip(o + viewport.origin().to_vec2(), viewport.size());
+        let cursor = self.current_cursor();
+        for (i, entry) in self.entries.iter_mut().enumerate() {
+            let row = geom.row(i);
+            if row.y1 < viewport.y0 || row.y0 > viewport.y1 {
+                continue;
+            }
+            let tile = geom.tile(i);
+            let tile_o = o + tile.origin().to_vec2();
+            let selected = self.selected == Some(i);
+            let base = if selected {
+                colors.accent
+            } else {
+                colors.muted
+            };
+            let ink = if entry.enabled {
+                base
+            } else {
+                with_alpha(base, DISABLED_ALPHA)
+            };
+            if selected {
+                scene.fill_rounded_rect(
+                    tile_o,
+                    tile.size(),
+                    radius,
+                    with_alpha(colors.accent, SELECTED_FILL_ALPHA),
+                );
+            }
+            if entry.enabled {
+                let wash = if self.pressed == Some(i) {
+                    Some(PRESS_WASH_ALPHA)
+                } else if self.hovered == Some(i) {
+                    Some(HOVER_WASH_ALPHA)
+                } else {
+                    None
+                };
+                if let Some(alpha) = wash {
+                    scene.fill_rounded_rect(
+                        tile_o,
+                        tile.size(),
+                        radius,
+                        with_alpha(colors.wash, alpha),
+                    );
+                }
+            }
+            match &mut entry.face {
+                FaceSlot::Blank => {}
+                FaceSlot::Glyph { run, size } => {
+                    let at = tile_o
+                        + Vec2::new(
+                            (tile.width() - size.width) / 2.0,
+                            (tile.height() - size.height) / 2.0,
+                        );
+                    run.paint(at, scene);
+                }
+                FaceSlot::Icon(icon) => {
+                    let (path, design) = icon.resolve();
+                    let edge = self.item_size * ICON_FRACTION;
+                    let scale = if design > 0.0 { edge / design } else { 1.0 };
+                    let scaled = kurbo::Affine::scale(scale) * path;
+                    let inset = (self.item_size - edge) / 2.0;
+                    let at = tile_o + Vec2::new(inset, inset);
+                    scene.fill_path(at, &scaled, &Brush::Solid(ink));
+                }
+                FaceSlot::View(pod) => {
+                    if let Some(pod) = Option::as_mut(pod) {
+                        if !entry.enabled {
+                            scene.push_layer(tile_o, tile.size(), DISABLED_ALPHA);
+                        }
+                        pod.paint_child(ctx, scene);
+                        if !entry.enabled {
+                            scene.pop_layer();
+                        }
+                    }
+                }
+            }
+            if let Some(badge) = entry.badge.as_deref() {
+                let pill = badge_rect(tile, entry.badge_size.width, badge.is_empty());
+                let outer = pill.inflate(BADGE_RING, BADGE_RING);
+                scene.fill_rounded_rect(
+                    o + outer.origin().to_vec2(),
+                    outer.size(),
+                    outer.height() / 2.0,
+                    colors.bg,
+                );
+                scene.fill_rounded_rect(
+                    o + pill.origin().to_vec2(),
+                    pill.size(),
+                    pill.height() / 2.0,
+                    colors.accent,
+                );
+                if !badge.is_empty() {
+                    let at = o
+                        + pill.origin().to_vec2()
+                        + Vec2::new(
+                            (pill.width() - entry.badge_size.width) / 2.0,
+                            (pill.height() - entry.badge_size.height) / 2.0,
+                        );
+                    entry.badge_run.paint(at, scene);
+                }
+            }
+            if ring && cursor == Some(i) {
+                let outline = RoundedRect::from_rect(
+                    Rect::from_origin_size(Point::ORIGIN, tile.size())
+                        .inflate(FOCUS_RING_W / 2.0, FOCUS_RING_W / 2.0),
+                    radius + FOCUS_RING_W / 2.0,
+                );
+                scene.stroke_path(
+                    tile_o,
+                    &outline.to_path(PATH_TOLERANCE),
+                    FOCUS_RING_W,
+                    &Brush::Solid(colors.accent),
+                );
+            }
+        }
+        scene.pop_clip();
+
+        if let Some(p) = self.trailing.as_mut() {
+            p.paint_child(ctx, scene);
+        }
+    }
+
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        // Broadcasts (a routed semantics action among them) reach every pod.
+        if event.is_broadcast() {
+            for pod in self.pods_mut() {
+                frust::authoring::route_event_single(pod, ctx, event);
+            }
+            if let InputEvent::Semantics(routed) = event
+                && routed.action == Action::Click
+                && let Some(slot) = ctx.semantics_slot()
+                && slot >= 1
+                && self.enabled(slot as usize - 1)
+            {
+                // Slot 0 is the TabList; item `i` is slot `i + 1`.
+                self.activate(ctx, slot as usize - 1);
+                return EventResult::Handled;
+            }
+            return EventResult::Ignored;
+        }
+        // Keys: a focused slot child first, then the rail's own cursor.
+        if event.is_focus_routed() {
+            let child_focused = self.slot_holds_focus();
+            for pod in self.pods_mut() {
+                if frust::authoring::route_event_single(pod, ctx, event) == EventResult::Handled {
+                    return EventResult::Handled;
+                }
+            }
+            return match event {
+                InputEvent::Key(key) if ctx.has_focus() && !child_focused => self.key(ctx, key),
+                _ => EventResult::Ignored,
+            };
+        }
+        // Pointer and scroll: the fixed slots see them first, unless the rail
+        // holds the gesture. Tile views take no pointer input.
+        if !self.down_active {
+            for pod in [self.trailing.as_mut(), self.leading.as_mut()]
+                .into_iter()
+                .flatten()
+            {
+                if frust::authoring::route_event_single(pod, ctx, event) == EventResult::Handled {
+                    if self.hovered.take().is_some() {
+                        ctx.request_redraw();
+                    }
+                    return EventResult::Handled;
+                }
+            }
+        }
+        match event {
+            InputEvent::Scroll { position, delta } => {
+                if self.overflow <= 0.0 || !self.geom().viewport().contains(*position) {
+                    return EventResult::Ignored;
+                }
+                let dy = match delta {
+                    ScrollDelta::Lines(_, y) => y * WHEEL_LINE_PX,
+                    ScrollDelta::Pixels(_, y) => *y,
+                };
+                if dy == 0.0 {
+                    return EventResult::Ignored;
+                }
+                self.set_scroll_y(self.scroll_y + dy);
+                ctx.request_redraw();
+                EventResult::Handled
+            }
+            InputEvent::Pointer(p) => self.pointer(ctx, p),
+            _ => EventResult::Ignored,
+        }
+    }
+
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        let focus_on_rail = ctx.has_focus() && !self.slot_holds_focus();
+        let cursor = self.current_cursor();
+        let geom = self.geom();
+        if let Some(p) = &self.leading {
+            p.semantics_child(ctx);
+        }
+        let mut focused = None;
+        let list = ctx.push_container(
+            Role::TabList,
+            |_| {},
+            |ctx| {
+                for (i, entry) in self.entries.iter().enumerate() {
+                    let id = ctx.push_node(Role::Tab, |node| {
+                        node.set_label(entry.semantics_label());
+                        node.set_selected(self.selected == Some(i));
+                        if entry.enabled {
+                            node.add_action(Action::Click);
+                        } else {
+                            node.set_disabled();
+                        }
+                        // The row is the item's hit target: publish it as the
+                        // tab's bounds.
+                        if let Some(mut b) = node.bounds() {
+                            let (x, y) = (b.x0, b.y0);
+                            let row = geom.row(i);
+                            b.x0 = x + row.x0;
+                            b.y0 = y + row.y0;
+                            b.x1 = x + row.x1;
+                            b.y1 = y + row.y1;
+                            node.set_bounds(b);
+                        }
+                    });
+                    if cursor == Some(i) {
+                        focused = Some(id);
+                    }
+                }
+            },
+        );
+        if let Some(p) = &self.trailing {
+            p.semantics_child(ctx);
+        }
+        if focus_on_rail {
+            ctx.set_focused(focused.unwrap_or(list));
+        }
+    }
+
+    /// One Tab stop while any item is enabled; a primary mouse press on an
+    /// item also takes focus.
+    fn is_focusable(&self) -> bool {
+        self.entries.iter().any(|e| e.enabled)
+    }
+
+    fn visit_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
+        for pod in self.pods() {
+            visitor(pod);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use frust::SizedBox;
+    use frust::authoring::PointerButton;
+    use frust_core::{DiscardScene, FrameTime, RenderRoot};
+    use std::any::Any;
+
+    #[derive(Default)]
+    struct Recorder {
+        rrects: Vec<(Point, Size, f64, Color)>,
+        glyph_colors: Vec<Color>,
+        path_fills: Vec<(Point, Color)>,
+        clips: Vec<(Point, Size)>,
+    }
+
+    impl PaintScene for Recorder {
+        fn fill_rect(&mut self, _o: Point, _s: Size, _c: Color) {}
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+        fn fill_rounded_rect(&mut self, o: Point, s: Size, radius: f64, color: Color) {
+            self.rrects.push((o, s, radius, color));
+        }
+        fn fill_path(&mut self, o: Point, _p: &kurbo::BezPath, brush: &Brush) {
+            if let Brush::Solid(c) = brush {
+                self.path_fills.push((o, *c));
+            }
+        }
+        fn push_clip(&mut self, o: Point, s: Size) {
+            self.clips.push((o, s));
+        }
+        fn draw_glyph_run(&mut self, run: frust::authoring::scene::GlyphRun) {
+            if let Brush::Solid(c) = run.brush {
+                self.glyph_colors.push(c);
+            }
+        }
+    }
+
+    type Log = Vec<usize>;
+
+    fn items() -> Vec<RailItem<Log>> {
+        vec![
+            rail_item("panes").glyph("▣"),
+            rail_item("tabs").glyph("◧"),
+            rail_item("logs").glyph("#"),
+        ]
+    }
+
+    fn rail(selected: Option<usize>) -> GlyphRailView<Log> {
+        glyph_rail(items())
+            .selected(selected)
+            .on_select(|s: &mut Log, i| s.push(i))
+    }
+
+    fn build(view: &GlyphRailView<Log>) -> GlyphRailWidget {
+        let mut counter = 0u64;
+        View::<Log>::build(view, &mut BuildCtx::new(&mut counter))
+    }
+
+    fn rebuild(
+        next: &GlyphRailView<Log>,
+        prev: &GlyphRailView<Log>,
+        w: &mut GlyphRailWidget,
+    ) -> ChangeFlags {
+        let mut counter = 0u64;
+        View::<Log>::rebuild(next, prev, w, &mut BuildCtx::new(&mut counter))
+    }
+
+    fn layout_in(w: &mut GlyphRailWidget, max: Size, theme: Option<&Theme>) -> Size {
+        let mut tcx = TextContext::new();
+        let mut lctx = match theme {
+            Some(t) => {
+                LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), Some(t as &dyn Any))
+            }
+            None => LayoutCtx::with_text_context(&mut tcx as &mut dyn Any),
+        };
+        w.layout(&mut lctx, &BoxConstraints::loose(max))
+    }
+
+    fn layout(w: &mut GlyphRailWidget) -> Size {
+        layout_in(w, Size::new(400.0, 600.0), None)
+    }
+
+    fn paint(w: &mut GlyphRailWidget, size: Size, theme: Option<&Theme>) -> Recorder {
+        let mut rec = Recorder::default();
+        let mut pctx = match theme {
+            Some(t) => PaintCtx::new(Point::ZERO, size).with_theme(t),
+            None => PaintCtx::new(Point::ZERO, size),
+        };
+        w.paint(&mut pctx, &mut rec);
+        rec
+    }
+
+    fn ev(phase: PointerPhase, p: Point) -> InputEvent {
+        InputEvent::Pointer(frust_core::PointerEvent {
+            phase,
+            position: p,
+            button: PointerButton::Primary,
+        })
+    }
+
+    fn dispatch(w: &mut GlyphRailWidget, events: &[InputEvent]) -> Log {
+        let mut log = Log::new();
+        let size = w.size;
+        let sa: &mut dyn Any = &mut log;
+        let mut ctx = EventCtx::new(sa, Point::ZERO, size);
+        for e in events {
+            w.event(&mut ctx, e);
+        }
+        log
+    }
+
+    fn tap(w: &mut GlyphRailWidget, at: Point) -> Log {
+        dispatch(w, &[ev(PointerPhase::Down, at), ev(PointerPhase::Up, at)])
+    }
+
+    fn centre(r: Rect) -> Point {
+        r.center()
+    }
+
+    #[test]
+    fn layout_fills_the_height_and_orders_slots_and_tiles() {
+        let view = rail(None)
+            .leading(SizedBox::<Log>(Some(32.0), Some(32.0)))
+            .trailing(SizedBox::<Log>(Some(36.0), Some(36.0)));
+        let mut w = build(&view);
+        let size = layout(&mut w);
+        assert_eq!(size, Size::new(DEFAULT_WIDTH, 600.0));
+
+        let lead = w.leading.as_ref().unwrap();
+        assert_eq!(
+            lead.origin(),
+            Point::new((DEFAULT_WIDTH - 32.0) / 2.0, RAIL_PAD_Y)
+        );
+        let trail = w.trailing.as_ref().unwrap();
+        assert_eq!(
+            trail.origin(),
+            Point::new((DEFAULT_WIDTH - 36.0) / 2.0, 600.0 - RAIL_PAD_Y - 36.0)
+        );
+
+        let geom = w.geom();
+        let pitch = DEFAULT_ITEM_SIZE + DEFAULT_GAP;
+        assert_eq!(w.pitch, pitch);
+        assert_eq!(w.view_top, RAIL_PAD_Y + 32.0 + SECTION_GAP);
+        for i in 0..3 {
+            let tile = geom.tile(i);
+            assert_eq!(tile.size(), Size::new(DEFAULT_ITEM_SIZE, DEFAULT_ITEM_SIZE));
+            assert_eq!(
+                tile.x0,
+                (DEFAULT_WIDTH - DEFAULT_ITEM_SIZE) / 2.0,
+                "centred"
+            );
+            assert_eq!(
+                tile.y0,
+                w.view_top + i as f64 * pitch + DEFAULT_GAP / 2.0,
+                "in order, one pitch apart"
+            );
+            assert!(geom.row(i).height() >= MIN_TARGET, "a 44px hit target");
+        }
+        assert!(
+            geom.tile(0).y0 > lead.origin().y + 32.0,
+            "items below the leading slot"
+        );
+        assert_eq!(w.overflow, 0.0);
+    }
+
+    #[test]
+    fn an_unbounded_height_takes_the_natural_height() {
+        let mut w = build(&rail(None));
+        let size = layout_in(&mut w, Size::new(400.0, f64::INFINITY), None);
+        let pitch = DEFAULT_ITEM_SIZE + DEFAULT_GAP;
+        assert_eq!(size.height, RAIL_PAD_Y * 2.0 + 3.0 * pitch);
+    }
+
+    #[test]
+    fn a_small_tile_still_gets_a_44px_row_and_width() {
+        let view = rail(None).width(30.0).item_size(24.0).gap(2.0);
+        let mut w = build(&view);
+        let size = layout(&mut w);
+        assert_eq!(size.width, MIN_TARGET);
+        assert_eq!(w.pitch, MIN_TARGET);
+    }
+
+    #[test]
+    fn the_selected_tile_draws_the_accent_fill_and_ink() {
+        let mut w = build(&rail(Some(1)));
+        let size = layout(&mut w);
+        let rec = paint(&mut w, size, None);
+        let tile = w.geom().tile(1);
+        let fill = with_alpha(RAIL_ACCENT, SELECTED_FILL_ALPHA);
+        let fills: Vec<_> = rec.rrects.iter().filter(|r| r.3 == fill).collect();
+        assert_eq!(fills.len(), 1, "only the selected tile is filled");
+        assert_eq!(fills[0].0, tile.origin());
+        assert_eq!(fills[0].1, tile.size());
+        assert_eq!(fills[0].2, DEFAULT_ITEM_RADIUS);
+        assert_eq!(rec.glyph_colors, vec![RAIL_MUTED, RAIL_ACCENT, RAIL_MUTED]);
+    }
+
+    #[test]
+    fn icon_items_fill_in_their_ink() {
+        let mut p = kurbo::BezPath::new();
+        p.move_to((0.0, 0.0));
+        p.line_to((10.0, 10.0));
+        p.line_to((0.0, 10.0));
+        p.close_path();
+        let icon = IconData::from_path(p, 10.0);
+        let view: GlyphRailView<Log> = glyph_rail(vec![
+            rail_item("home").icon(icon.clone()),
+            rail_item("you").icon(icon),
+        ])
+        .selected(Some(0));
+        let mut w = build(&view);
+        let size = layout(&mut w);
+        let rec = paint(&mut w, size, None);
+        let colors: Vec<Color> = rec.path_fills.iter().map(|f| f.1).collect();
+        assert_eq!(colors, vec![RAIL_ACCENT, RAIL_MUTED]);
+    }
+
+    #[test]
+    fn a_tap_reports_the_item_without_self_mutating() {
+        let mut w = build(&rail(Some(0)));
+        layout(&mut w);
+        let at = centre(w.geom().tile(2));
+        let log = tap(&mut w, at);
+        assert_eq!(log, vec![2]);
+        assert_eq!(w.selected, Some(0), "controlled");
+        // The row edge, outside the tile but inside the row, still hits.
+        let row = w.geom().row(1);
+        assert_eq!(tap(&mut w, Point::new(1.0, row.y0 + 1.0)), vec![1]);
+    }
+
+    #[test]
+    fn a_disabled_item_takes_no_tap_and_a_release_outside_fires_nothing() {
+        let view: GlyphRailView<Log> = glyph_rail(vec![
+            rail_item("a").glyph("a"),
+            rail_item("b").glyph("b").enabled(false),
+        ])
+        .on_select(|s: &mut Log, i| s.push(i));
+        let mut w = build(&view);
+        layout(&mut w);
+        let at = centre(w.geom().tile(1));
+        assert!(tap(&mut w, at).is_empty());
+        let start = centre(w.geom().tile(0));
+        let away = Point::new(start.x, w.geom().row(0).y1 + 2.0);
+        let log = dispatch(
+            &mut w,
+            &[
+                ev(PointerPhase::Down, start),
+                ev(PointerPhase::Move, away),
+                ev(PointerPhase::Up, away),
+            ],
+        );
+        assert!(log.is_empty());
+        assert!(!w.down_active && w.pressed.is_none());
+    }
+
+    #[test]
+    fn a_secondary_press_arms_nothing() {
+        let mut w = build(&rail(None));
+        layout(&mut w);
+        let at = centre(w.geom().tile(0));
+        let secondary = InputEvent::Pointer(frust_core::PointerEvent {
+            phase: PointerPhase::Down,
+            position: at,
+            button: PointerButton::Secondary,
+        });
+        let mut log = Log::new();
+        let sa: &mut dyn Any = &mut log;
+        let mut ctx = EventCtx::new(sa, Point::ZERO, w.size);
+        assert_eq!(w.event(&mut ctx, &secondary), EventResult::Ignored);
+        assert!(w.captured.is_none());
+    }
+
+    #[test]
+    fn hover_tracks_enabled_items_and_draws_a_wash() {
+        let mut w = build(&rail(None));
+        let size = layout(&mut w);
+        let at = centre(w.geom().tile(1));
+        dispatch(&mut w, &[ev(PointerPhase::Move, at)]);
+        assert_eq!(w.hovered, Some(1));
+        dispatch(&mut w, &[ev(PointerPhase::Move, Point::new(1.0, 1.0))]);
+        assert_eq!(w.hovered, None, "off the item area");
+        // Paint without the hover link self-corrects the flag.
+        dispatch(&mut w, &[ev(PointerPhase::Move, at)]);
+        let rec = paint(&mut w, size, None);
+        assert_eq!(w.hovered, None);
+        let wash = with_alpha(RAIL_WASH, HOVER_WASH_ALPHA);
+        assert!(rec.rrects.iter().all(|r| r.3 != wash));
+    }
+
+    #[test]
+    fn the_press_wash_shows_while_armed() {
+        let mut w = build(&rail(None));
+        let size = layout(&mut w);
+        let at = centre(w.geom().tile(0));
+        dispatch(&mut w, &[ev(PointerPhase::Down, at)]);
+        let rec = paint(&mut w, size, None);
+        let wash = with_alpha(RAIL_WASH, PRESS_WASH_ALPHA);
+        let washed: Vec<_> = rec.rrects.iter().filter(|r| r.3 == wash).collect();
+        assert_eq!(washed.len(), 1);
+        assert_eq!(washed[0].0, w.geom().tile(0).origin());
+    }
+
+    #[test]
+    fn badges_sit_at_the_top_trailing_corner() {
+        let view: GlyphRailView<Log> = glyph_rail(vec![
+            rail_item("inbox").glyph("@").badge("12"),
+            rail_item("alerts").glyph("!").badge(""),
+            rail_item("logs").glyph("#"),
+        ]);
+        let mut w = build(&view);
+        let size = layout(&mut w);
+        assert!(w.entries[0].badge_size.width > 0.0, "the count is shaped");
+        assert_eq!(w.entries[1].badge_size, Size::ZERO, "a dot shapes nothing");
+        let rec = paint(&mut w, size, None);
+        let pills: Vec<_> = rec.rrects.iter().filter(|r| r.3 == RAIL_ACCENT).collect();
+        assert_eq!(pills.len(), 2, "one pill and one dot");
+
+        let tile = w.geom().tile(0);
+        let (o, s) = (pills[0].0, pills[0].1);
+        assert_eq!(s.height, BADGE_H);
+        assert!(
+            (o.x + s.width - (tile.x1 + BADGE_OVERHANG)).abs() < 1e-9,
+            "overhangs trailing"
+        );
+        assert!(
+            (o.y - (tile.y0 - BADGE_OVERHANG)).abs() < 1e-9,
+            "overhangs top"
+        );
+        assert!(o.x > tile.center().x, "in the trailing half");
+
+        let tile = w.geom().tile(1);
+        let (o, s) = (pills[1].0, pills[1].1);
+        assert_eq!(s, Size::new(BADGE_DOT, BADGE_DOT));
+        assert!((o.x + s.width - (tile.x1 + DOT_OVERHANG)).abs() < 1e-9);
+        assert!((o.y - (tile.y0 - DOT_OVERHANG)).abs() < 1e-9);
+        // The count's text paints after the pill, in on-accent ink.
+        assert!(rec.glyph_colors.contains(&RAIL_ON_ACCENT));
+    }
+
+    fn many(n: usize) -> GlyphRailView<Log> {
+        glyph_rail(
+            (0..n)
+                .map(|i| rail_item(format!("item {i}")).glyph("*"))
+                .collect(),
+        )
+        .on_select(|s: &mut Log, i| s.push(i))
+        .leading(SizedBox::<Log>(Some(32.0), Some(32.0)))
+        .trailing(SizedBox::<Log>(Some(32.0), Some(32.0)))
+    }
+
+    #[test]
+    fn overflowing_items_scroll_under_fixed_slots() {
+        let mut w = build(&many(10));
+        let size = layout_in(&mut w, Size::new(400.0, 300.0), None);
+        assert!(w.overflow > 0.0);
+        let lead = w.leading.as_ref().unwrap().origin();
+        let trail = w.trailing.as_ref().unwrap().origin();
+
+        let wheel = InputEvent::Scroll {
+            position: centre(w.geom().viewport()),
+            delta: ScrollDelta::Pixels(0.0, 10_000.0),
+        };
+        dispatch(&mut w, &[wheel]);
+        assert_eq!(w.scroll_y, w.overflow, "clamped to the end");
+        assert!(
+            w.geom().row(9).y1 <= w.view_top + w.view_h + 1e-9,
+            "last row shown"
+        );
+        layout_in(&mut w, Size::new(400.0, 300.0), None);
+        assert_eq!(w.scroll_y, w.overflow, "a relayout keeps the offset");
+        assert_eq!(w.leading.as_ref().unwrap().origin(), lead, "leading fixed");
+        assert_eq!(
+            w.trailing.as_ref().unwrap().origin(),
+            trail,
+            "trailing fixed"
+        );
+
+        // The item area is clipped, and a tap lands on the scrolled row.
+        let rec = paint(&mut w, size, None);
+        let viewport = w.geom().viewport();
+        assert_eq!(rec.clips, vec![(viewport.origin(), viewport.size())]);
+        let at = centre(w.geom().tile(9));
+        assert_eq!(tap(&mut w, at), vec![9]);
+
+        // Scrolling over a slot does nothing.
+        let over_slot = InputEvent::Scroll {
+            position: Point::new(10.0, 10.0),
+            delta: ScrollDelta::Pixels(0.0, -10_000.0),
+        };
+        dispatch(&mut w, &[over_slot]);
+        assert_eq!(w.scroll_y, w.overflow);
+    }
+
+    #[test]
+    fn a_drag_past_the_slop_pans_and_selects_nothing() {
+        let mut w = build(&many(10));
+        layout_in(&mut w, Size::new(400.0, 300.0), None);
+        let start = centre(w.geom().tile(1));
+        let log = dispatch(
+            &mut w,
+            &[
+                ev(PointerPhase::Down, start),
+                ev(PointerPhase::Move, Point::new(start.x, start.y - 20.0)),
+                ev(PointerPhase::Move, Point::new(start.x, start.y - 60.0)),
+                ev(PointerPhase::Up, Point::new(start.x, start.y - 60.0)),
+            ],
+        );
+        assert!(log.is_empty());
+        assert_eq!(w.scroll_y, 40.0, "panned by the post-slop travel");
+    }
+
+    #[test]
+    fn a_confirmed_selection_scrolls_into_view() {
+        let prev = many(10);
+        let mut w = build(&prev);
+        layout_in(&mut w, Size::new(400.0, 300.0), None);
+        assert_eq!(w.scroll_y, 0.0);
+        let next = many(10).selected(Some(9));
+        rebuild(&next, &prev, &mut w);
+        layout_in(&mut w, Size::new(400.0, 300.0), None);
+        assert_eq!(w.scroll_y, w.overflow);
+    }
+
+    #[test]
+    fn a_tile_view_is_laid_out_in_its_tile_and_follows_the_scroll() {
+        let view: GlyphRailView<Log> = glyph_rail(vec![
+            rail_item("a").glyph("a"),
+            rail_item("me").view(SizedBox::<Log>(Some(30.0), Some(30.0))),
+        ]);
+        let mut w = build(&view);
+        layout(&mut w);
+        let tile = w.geom().tile(1);
+        let pod = w.entries[1].face.pod().unwrap();
+        assert_eq!(pod.size(), Size::new(30.0, 30.0));
+        assert_eq!(pod.origin(), Point::new(tile.x0 + 5.0, tile.y0 + 5.0));
+    }
+
+    fn key(named: NamedKey) -> InputEvent {
+        InputEvent::Key(KeyEvent {
+            key: Key::Named(named),
+            modifiers: Modifiers::default(),
+            repeat: false,
+        })
+    }
+
+    fn keyboard_root(
+        logic: fn(&mut Log) -> GlyphRailView<Log>,
+    ) -> (RenderRoot<Log, GlyphRailView<Log>>, Log) {
+        let mut root: RenderRoot<Log, GlyphRailView<Log>> = RenderRoot::new();
+        let mut state = Log::new();
+        let mut logic = logic;
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(56.0, 400.0), &mut tcx as &mut dyn Any);
+        root.paint(&mut DiscardScene, FrameTime::ZERO);
+        (root, state)
+    }
+
+    #[test]
+    fn enter_activates_the_cursor_and_arrows_skip_disabled_items() {
+        fn logic(_: &mut Log) -> GlyphRailView<Log> {
+            glyph_rail(vec![
+                rail_item("a").glyph("a"),
+                rail_item("b").glyph("b").enabled(false),
+                rail_item("c").glyph("c"),
+                rail_item("d").glyph("d").enabled(false),
+            ])
+            .selected(Some(0))
+            .on_select(|s: &mut Log, i| s.push(i))
+        }
+        let (mut root, mut state) = keyboard_root(logic);
+        root.event(&mut state, &key(NamedKey::Tab));
+        assert!(root.is_focus_active(), "the rail is a Tab stop");
+        root.event(&mut state, &key(NamedKey::Enter));
+        assert_eq!(state, vec![0], "the cursor starts on the selection");
+
+        root.event(&mut state, &key(NamedKey::ArrowDown));
+        root.event(&mut state, &key(NamedKey::Enter));
+        assert_eq!(state, vec![0, 2], "Down skipped the disabled item");
+
+        // At the last enabled item, Down stays put (and is still answered).
+        root.event(&mut state, &key(NamedKey::ArrowDown));
+        root.event(
+            &mut state,
+            &InputEvent::Key(KeyEvent {
+                key: Key::Character(" ".into()),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            }),
+        );
+        assert_eq!(state, vec![0, 2, 2], "Space activates too");
+
+        root.event(&mut state, &key(NamedKey::ArrowUp));
+        root.event(&mut state, &key(NamedKey::Enter));
+        assert_eq!(state, vec![0, 2, 2, 0], "Up skipped back");
+    }
+
+    #[test]
+    fn keys_do_nothing_without_focus() {
+        let mut w = build(&rail(Some(0)));
+        layout(&mut w);
+        let log = dispatch(&mut w, &[key(NamedKey::ArrowDown), key(NamedKey::Enter)]);
+        assert!(log.is_empty());
+        assert_eq!(w.cursor, None);
+    }
+
+    #[test]
+    fn a_rail_with_no_enabled_item_is_not_focusable() {
+        let view: GlyphRailView<Log> = glyph_rail(vec![rail_item("a").glyph("a").enabled(false)]);
+        assert!(!build(&view).is_focusable());
+        assert!(build(&rail(None)).is_focusable());
+    }
+
+    #[test]
+    fn semantics_is_a_tablist_of_tabs_with_selection_and_badges() {
+        fn logic(_: &mut Log) -> GlyphRailView<Log> {
+            glyph_rail(vec![
+                rail_item("panes").glyph("▣"),
+                rail_item("inbox").glyph("@").badge("3"),
+                rail_item("off").glyph("x").enabled(false),
+            ])
+            .selected(Some(1))
+        }
+        let mut root: RenderRoot<Log, GlyphRailView<Log>> = RenderRoot::new();
+        let mut state = Log::new();
+        let mut logic = logic;
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(56.0, 400.0), &mut tcx as &mut dyn Any);
+        let update = root.semantics();
+        let (_, list) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::TabList)
+            .expect("a TabList");
+        assert_eq!(list.children().len(), 3);
+        let tab = |label: &str| {
+            update
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == Role::Tab && n.label() == Some(label))
+                .map(|(_, n)| n.clone())
+                .unwrap_or_else(|| panic!("a tab labelled {label:?}"))
+        };
+        let inbox = tab("inbox, 3");
+        assert_eq!(inbox.is_selected(), Some(true));
+        assert!(inbox.supports_action(Action::Click));
+        let panes = tab("panes");
+        assert_eq!(panes.is_selected(), Some(false));
+        let b = panes.bounds().expect("bounds");
+        assert_eq!(
+            b.y1 - b.y0,
+            DEFAULT_ITEM_SIZE + DEFAULT_GAP,
+            "the row's bounds"
+        );
+        assert!(tab("off").is_disabled());
+    }
+
+    #[test]
+    fn a_routed_click_on_a_tab_activates_it() {
+        let mut w = build(&rail(None));
+        layout(&mut w);
+        let click = InputEvent::Semantics(frust_core::SemanticsAction {
+            target: frust_core::accesskit::NodeId(0),
+            action: Action::Click,
+            data: None,
+        });
+        let mut log = Log::new();
+        let sa: &mut dyn Any = &mut log;
+        let mut ctx = EventCtx::new(sa, Point::ZERO, w.size).with_semantics_slot(3);
+        assert_eq!(w.event(&mut ctx, &click), EventResult::Handled);
+        assert_eq!(log, vec![2], "slot 0 is the list, slot 3 the third tab");
+    }
+
+    #[test]
+    fn a_non_baseline_theme_changes_the_colours() {
+        let sentinel = Color::from_rgb8(0x12, 0x34, 0x56);
+        let mut theme = crate::baseline();
+        theme.light.primary = sentinel;
+        theme.dark.primary = sentinel;
+        let mut w = build(&rail(Some(0)));
+        let size = layout_in(&mut w, Size::new(400.0, 600.0), Some(&theme));
+        let rec = paint(&mut w, size, Some(&theme));
+        let fill = with_alpha(sentinel, SELECTED_FILL_ALPHA);
+        assert!(rec.rrects.iter().any(|r| r.3 == fill));
+        assert_eq!(rec.glyph_colors[0], sentinel);
+        let baseline = with_alpha(RAIL_ACCENT, SELECTED_FILL_ALPHA);
+        assert!(rec.rrects.iter().all(|r| r.3 != baseline));
+        assert_eq!(rec.glyph_colors[1], theme.scheme().on_surface_variant);
+    }
+
+    #[test]
+    fn rebuild_with_changed_items_reconciles_in_place() {
+        let a = rail(Some(0));
+        let mut w = build(&a);
+        layout(&mut w);
+
+        // A label change is semantics only.
+        let b: GlyphRailView<Log> = glyph_rail(vec![
+            rail_item("PANES").glyph("▣"),
+            rail_item("tabs").glyph("◧"),
+            rail_item("logs").glyph("#"),
+        ])
+        .selected(Some(0));
+        let flags = rebuild(&b, &a, &mut w);
+        assert_eq!(flags, ChangeFlags::PAINT);
+        assert_eq!(w.entries[0].label, "PANES");
+
+        // A new item with a tile view, and a badge on an old one.
+        let c: GlyphRailView<Log> = glyph_rail(vec![
+            rail_item("PANES").glyph("▣"),
+            rail_item("tabs").glyph("◧").badge("2"),
+            rail_item("logs").glyph("#"),
+            rail_item("me").view(SizedBox::<Log>(Some(20.0), Some(20.0))),
+        ])
+        .selected(Some(0));
+        let flags = rebuild(&c, &b, &mut w);
+        assert!(flags.contains(ChangeFlags::LAYOUT));
+        assert_eq!(w.entries.len(), 4);
+        assert_eq!(w.entries[1].badge.as_deref(), Some("2"));
+        assert!(w.entries[3].face.pod().is_some());
+        layout(&mut w);
+        assert_eq!(
+            w.entries[3].face.pod().unwrap().size(),
+            Size::new(20.0, 20.0)
+        );
+
+        // The view diffs in place; then the list shrinks back.
+        let d: GlyphRailView<Log> = glyph_rail(vec![
+            rail_item("PANES").glyph("▣"),
+            rail_item("tabs").glyph("◧").badge("2"),
+            rail_item("logs").glyph("#"),
+            rail_item("me").view(SizedBox::<Log>(Some(24.0), Some(24.0))),
+        ])
+        .selected(Some(0));
+        rebuild(&d, &c, &mut w);
+        layout(&mut w);
+        assert_eq!(
+            w.entries[3].face.pod().unwrap().size(),
+            Size::new(24.0, 24.0)
+        );
+        let flags = rebuild(&b, &d, &mut w);
+        assert!(flags.contains(ChangeFlags::LAYOUT));
+        assert_eq!(w.entries.len(), 3);
+        assert!(w.entries.iter().all(|e| e.face.pod().is_none()));
+        assert_eq!(w.entries[1].badge, None);
+    }
+
+    #[test]
+    fn an_unchanged_rebuild_reports_nothing() {
+        let a = rail(Some(1));
+        let mut w = build(&a);
+        layout(&mut w);
+        assert_eq!(rebuild(&rail(Some(1)), &a, &mut w), ChangeFlags::NONE);
+    }
+}
