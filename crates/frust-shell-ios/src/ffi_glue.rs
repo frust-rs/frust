@@ -1719,8 +1719,8 @@ pub unsafe fn ime_state_json(handle: *mut c_void) -> *mut c_char {
         pump_reactive();
         // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
         let json = match unsafe { handle_mut(handle) } {
-            Some(app) => ime_state_to_json(app.ime_state()),
-            None => ime_state_to_json(None),
+            Some(app) => ime_state_to_json(app.ime_state(), app.focus_epoch()),
+            None => ime_state_to_json(None, 0),
         };
         match CString::new(json) {
             // Hand the caller ownership of the C string; reclaimed in `string_free`.
@@ -2131,7 +2131,10 @@ fn keyboard_type_wire(keyboard_type: KeyboardType) -> &'static str {
 /// [`ImeState::suppress_soft_keyboard`] rides across as
 /// `"suppressSoftKeyboard"`; the absent-state sentinel publishes `false`,
 /// since an inactive surface has no keyboard to suppress.
-fn ime_state_to_json(state: Option<ImeState>) -> String {
+///
+/// `focus_epoch` rides across as `"focusEpoch"` (iOS-only); the absent-state
+/// sentinel publishes the fixed value `0`, which a live session never has.
+fn ime_state_to_json(state: Option<ImeState>, focus_epoch: u64) -> String {
     match state {
         Some(s) => {
             let caret = s.caret.map(|r| CaretRect {
@@ -2151,6 +2154,7 @@ fn ime_state_to_json(state: Option<ImeState>) -> String {
                 content_type_wire(s.content_type),
                 s.suppress_soft_keyboard,
                 keyboard_type_wire(s.keyboard_type),
+                focus_epoch,
             )
         }
         // No focused field / no published surface: the inactive sentinel.
@@ -2165,6 +2169,7 @@ fn ime_state_to_json(state: Option<ImeState>) -> String {
             content_type_wire(ImeContentType::Normal),
             false,
             keyboard_type_wire(KeyboardType::Text),
+            0,
         ),
     }
 }
@@ -3479,7 +3484,7 @@ mod ime_content_type_wire {
         // No focused field: the inactive sentinel must not default to a
         // secret classification (that would be over-restrictive, not a leak,
         // but it's still the wrong default — "normal" is what "no field" is).
-        assert!(ime_state_to_json(None).contains(r#""contentType":"normal""#));
+        assert!(ime_state_to_json(None, 0).contains(r#""contentType":"normal""#));
     }
 
     #[test]
@@ -3499,7 +3504,7 @@ mod ime_content_type_wire {
             keyboard_type: frust_core::event::KeyboardType::Text,
             alt_is_meta: false,
         };
-        let json = ime_state_to_json(Some(state));
+        let json = ime_state_to_json(Some(state), 5);
         assert!(json.contains(r#""contentType":"password""#));
         // The leak this finding closes is the suggestion strip, not the
         // published text — the core deliberately still carries the real
@@ -3525,7 +3530,7 @@ mod ime_content_type_wire {
             keyboard_type: frust_core::event::KeyboardType::Text,
             alt_is_meta: false,
         };
-        let json = ime_state_to_json(Some(state));
+        let json = ime_state_to_json(Some(state), 5);
         assert!(json.contains(r#""contentType":"noSuggestions""#));
     }
 
@@ -3549,7 +3554,7 @@ mod ime_content_type_wire {
             keyboard_type: frust_core::event::KeyboardType::Text,
             alt_is_meta: false,
         };
-        let json = ime_state_to_json(Some(state));
+        let json = ime_state_to_json(Some(state), 5);
         assert!(json.contains(r#""suppressSoftKeyboard":true"#));
         // The hint is orthogonal to the classification: a suppressed field is
         // still whatever content type it published.
@@ -3597,22 +3602,25 @@ mod ime_content_type_wire {
         ];
         for (kind, wire) in all {
             assert_eq!(super::keyboard_type_wire(kind), wire);
-            let json = ime_state_to_json(Some(state_with(ImeContentType::Normal, kind)));
+            let json = ime_state_to_json(Some(state_with(ImeContentType::Normal, kind)), 5);
             assert!(json.contains(&format!(r#""keyboardType":"{wire}""#)));
         }
     }
 
     #[test]
     fn absent_state_reports_the_text_keyboard() {
-        assert!(ime_state_to_json(None).contains(r#""keyboardType":"text""#));
+        assert!(ime_state_to_json(None, 0).contains(r#""keyboardType":"text""#));
     }
 
     #[test]
     fn a_numeric_password_keeps_both_hints() {
-        let json = ime_state_to_json(Some(state_with(
-            ImeContentType::Password,
-            frust_core::event::KeyboardType::Number,
-        )));
+        let json = ime_state_to_json(
+            Some(state_with(
+                ImeContentType::Password,
+                frust_core::event::KeyboardType::Number,
+            )),
+            5,
+        );
         assert!(json.contains(r#""contentType":"password""#));
         assert!(json.contains(r#""keyboardType":"number""#));
     }
@@ -3621,7 +3629,7 @@ mod ime_content_type_wire {
     fn absent_state_suppresses_nothing() {
         // No focused field: there is no keyboard up to suppress, and the flag
         // must not read as `true` by accident of the sentinel's construction.
-        assert!(ime_state_to_json(None).contains(r#""suppressSoftKeyboard":false"#));
+        assert!(ime_state_to_json(None, 0).contains(r#""suppressSoftKeyboard":false"#));
     }
 
     #[test]
@@ -3641,7 +3649,7 @@ mod ime_content_type_wire {
             keyboard_type: frust_core::event::KeyboardType::Text,
             alt_is_meta: false,
         };
-        let json = ime_state_to_json(Some(state));
+        let json = ime_state_to_json(Some(state), 5);
         assert!(json.contains(r#""contentType":"terminal""#));
     }
 }
