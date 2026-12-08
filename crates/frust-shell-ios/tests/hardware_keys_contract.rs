@@ -2,7 +2,7 @@
 //! compiles Swift or the C header. Pins the `frust_key` signature, that only
 //! the view controller handles presses, that every override still reaches
 //! `super`, the places that release held keys, and that the Rust caller hands
-//! the router a focused Terminal editable's flag.
+//! the router the focused editable's kind.
 
 use std::fs;
 use std::path::Path;

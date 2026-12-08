@@ -5,7 +5,7 @@
 //! host build cannot reach: the export's home and signature, the numeric ABI
 //! shared with `frust_shell_common::hardware_key`, the order and gating of the
 //! offers in `FrustSurfaceView`, the places that release held keys, and that
-//! the Rust caller hands the router a focused Terminal editable's flag.
+//! the Rust caller hands the router the focused editable's kind.
 
 const LIB: &str = include_str!("../src/lib.rs");
 const GLUE: &str = include_str!("../src/jni_glue.rs");
