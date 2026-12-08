@@ -552,6 +552,95 @@ fn a_pop_page_of_a_dropped_push_goes_with_it_and_a_later_pop_finds_the_push_belo
     assert!(!ctrl.has_queued());
 }
 
+#[test]
+fn a_pop_page_of_a_spent_token_names_no_queued_push() {
+    let observed = Rc::new(Cell::new(0u32));
+    let (ctrl, mut root, mut app) = rig_with_tapped_k(&observed);
+    let t = PageToken::new();
+
+    // T marks a page that then leaves, so it is spent.
+    ctrl.push_with_options(
+        || sized_page(100.0, 90.0),
+        PushOptions::opaque().route(route("/s")).token(t.clone()),
+    );
+    run_until_settled(&mut root, &mut app, &mut (), 2000);
+    ctrl.pop_page(&t);
+    run_until_settled(&mut root, &mut app, &mut (), 2000);
+    assert_eq!(routes(&ctrl), at(&["/", "/k"]));
+
+    // A lands without T, so the pop_page is kept and does nothing; the pop is
+    // A's and is superseded with it, leaving K untouched.
+    ctrl.push_with_options(
+        || sized_page(100.0, 80.0),
+        PushOptions::opaque().route(route("/a")).token(t.clone()),
+    );
+    ctrl.pop_page(&t);
+    ctrl.pop();
+    ctrl.set_pages(root_and_k(&observed));
+    run_until_settled(&mut root, &mut app, &mut (), 2000);
+
+    assert_eq!(routes(&ctrl), at(&["/", "/k"]));
+    assert_eq!(observed.get(), 1, "K kept its widget state");
+    assert!(!ctrl.has_page(&t));
+    assert!(!ctrl.has_queued());
+}
+
+#[test]
+fn a_duplicate_token_in_the_queue_resolves_as_applying_the_ops_would() {
+    let observed = Rc::new(Cell::new(0u32));
+    let (ctrl, mut root, mut app) = rig_with_tapped_k(&observed);
+    let log: Log = Rc::default();
+    let t = PageToken::new();
+
+    // A takes T; B's copy is refused, so B carries none. Applied one by one,
+    // the pop_page removes A and the pop removes B.
+    ctrl.push_with_options(
+        || sized_page(100.0, 90.0),
+        PushOptions::opaque().route(route("/a")).token(t.clone()),
+    );
+    push(&ctrl, "b", 80.0, &log, Some(&t));
+    ctrl.pop_page(&t);
+    ctrl.pop();
+    ctrl.set_pages(root_and_k(&observed));
+    run_until_settled(&mut root, &mut app, &mut (), 2000);
+
+    assert_eq!(routes(&ctrl), at(&["/", "/k"]));
+    assert_eq!(observed.get(), 1, "K kept its widget state");
+    assert_eq!(*log.borrow(), vec![("b", None)], "B's callback fires once");
+    assert!(!ctrl.has_page(&t));
+    assert!(!ctrl.has_queued());
+}
+
+#[test]
+fn a_push_carrying_a_token_held_on_the_stack_is_not_what_a_pop_page_names() {
+    let observed = Rc::new(Cell::new(0u32));
+    let (ctrl, mut root, mut app) = rig_with_tapped_k(&observed);
+    let log: Log = Rc::default();
+    let t = PageToken::new();
+
+    // X holds T on the stack. The queued push carries T too, so it is refused;
+    // the pop_page is kept and removes X, and the pop is the push's.
+    push(&ctrl, "x", 90.0, &log, Some(&t));
+    run_until_settled(&mut root, &mut app, &mut (), 2000);
+    assert_eq!(routes(&ctrl), at(&["/", "/k", "/x"]));
+    assert!(ctrl.has_page(&t));
+
+    ctrl.push_with_options(
+        || sized_page(100.0, 80.0),
+        PushOptions::opaque().route(route("/a")).token(t.clone()),
+    );
+    ctrl.pop_page(&t);
+    ctrl.pop();
+    ctrl.set_pages(root_and_k(&observed));
+    run_until_settled(&mut root, &mut app, &mut (), 2000);
+
+    assert_eq!(routes(&ctrl), at(&["/", "/k"]));
+    assert_eq!(observed.get(), 1, "K kept its widget state");
+    assert_eq!(*log.borrow(), vec![("x", None)], "X was removed once");
+    assert!(!ctrl.has_page(&t));
+    assert!(!ctrl.has_queued());
+}
+
 // --- The page an edge swipe is dragging, and a controller swap. ---
 
 #[test]

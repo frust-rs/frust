@@ -508,6 +508,12 @@ impl PageToken {
     pub(super) fn is_held_by(&self, stack: usize) -> bool {
         self.0.holder.get() == Some(stack)
     }
+
+    /// Whether the token has already marked a page (one since gone, or one on
+    /// another navigator); such a token marks no further page.
+    pub(super) fn is_spent(&self) -> bool {
+        self.0.spent.get()
+    }
 }
 
 impl Default for PageToken {
