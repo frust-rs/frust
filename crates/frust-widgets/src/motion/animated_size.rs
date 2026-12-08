@@ -27,12 +27,12 @@ use std::rc::Rc;
 
 use frust_core::{
     BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent,
-    InspectDetail, LayoutCtx, PaintCtx, PaintScene, SemanticsCtx, View, Widget,
+    InspectDetail, LayoutCtx, PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View, Widget,
 };
 use frust_theme::Theme;
 use kurbo::{Point, Rect, Size};
 
-use super::animated::{ImplicitAnim, alignment_fraction, reduce_motion, resolve_scale_timing};
+use super::animated::{ImplicitAnim, alignment_fraction, reduce_motion, resolve_spatial_timing};
 use crate::authoring::ErasedCallback;
 use crate::{Alignment, Timing};
 
@@ -117,6 +117,23 @@ impl<State: 'static, V: View<State>> AnimatedSizeView<State, V> {
     /// Run `f` once each time a transition lands (a `reduce_motion` snap
     /// included). Delivered on the event pass after the landing paint, as
     /// `presence`'s `on_exited` is.
+    ///
+    /// A landed transition owes exactly one `on_end`, paid to the callback
+    /// present when it is paid, and only from a pass that carries application
+    /// state (the `Housekeeping` flush or a non-`Cancel` pointer event): a
+    /// structural `Cancel` leaves it owed for a later pass.
+    ///
+    /// - A retarget before it is paid does not cancel it; the new transition
+    ///   owes its own on landing.
+    /// - A rebuild with a different `on_end` hands the owed one to the new
+    ///   callback.
+    /// - A rebuild with no `on_end` drops what is owed (there is no callback
+    ///   to pay it to, and a later one must not receive a stale landing).
+    /// - Removal delivers what is owed through a final callback.
+    ///
+    /// An axis that stops being animated mid-flight ends silently: no
+    /// `on_end` for it, and the box takes the child's size there from the next
+    /// layout. The other axis's `on_end` is unaffected.
     pub fn on_end(mut self, f: impl Fn(&mut State) + 'static) -> Self {
         self.on_end = Some(Rc::new(f));
         self
@@ -190,8 +207,8 @@ pub struct AnimatedSizeWidget {
     on_end: Option<ErasedCallback>,
     /// A transition has started and not yet landed.
     in_flight: bool,
-    /// A landed transition owes `on_end` to the next event pass.
-    end_owed: bool,
+    /// Landed transitions owing `on_end` to the next pass that carries state.
+    end_owed: u32,
     /// The box size the last layout reported.
     size: Size,
 }
@@ -225,7 +242,7 @@ impl<State: 'static, V: View<State>> View<State> for AnimatedSizeView<State, V> 
             alignment: self.alignment,
             on_end: self.on_end.as_ref().map(crate::authoring::erase_callback),
             in_flight: false,
-            end_owed: false,
+            end_owed: 0,
             size: Size::ZERO,
         }
     }
@@ -253,13 +270,30 @@ impl<State: 'static, V: View<State>> View<State> for AnimatedSizeView<State, V> 
         }
         element.on_end = self.on_end.as_ref().map(crate::authoring::erase_callback);
         if element.on_end.is_none() {
-            element.end_owed = false;
+            element.end_owed = 0;
+        }
+        // An axis dropped mid-flight ends silently: nothing landed.
+        if element.in_flight && element.axes_mut().all(|axis| axis.anim.settled()) {
+            element.in_flight = false;
         }
         flags |= crate::authoring::rebuild_child(&prev.child, &self.child, &mut element.child, ctx);
         flags
     }
 
     fn teardown(&self, element: &mut AnimatedSizeWidget, ctx: &mut BuildCtx<'_>) {
+        // Removal while `on_end` is owed: no application state is in scope
+        // here, so it rides a final callback run after the diff.
+        let owed = std::mem::take(&mut element.end_owed);
+        if owed > 0
+            && let Some(mut on_end) = element.on_end.take()
+        {
+            ctx.defer_final::<State>(move |e| {
+                for _ in 0..owed {
+                    on_end(e);
+                }
+                e.request_redraw();
+            });
+        }
         crate::authoring::teardown_child(&self.child, &mut element.child, ctx);
     }
 }
@@ -305,7 +339,7 @@ impl Widget for AnimatedSizeWidget {
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let theme = Theme::from_paint_ctx(ctx);
         let reduced = reduce_motion(theme);
-        let timing = resolve_scale_timing(theme, self.explicit_timing);
+        let timing = resolve_spatial_timing(theme, self.explicit_timing);
         let now = ctx.frame_time();
         let (mut animating, mut moved, mut started) = (false, false, false);
         for axis in self.axes_mut() {
@@ -329,7 +363,7 @@ impl Widget for AnimatedSizeWidget {
             if self.on_end.is_some() {
                 // Paint has no `&mut State`: owe `on_end` to the next frame's
                 // Housekeeping flush, whose event pass delivers it.
-                self.end_owed = true;
+                self.end_owed += 1;
                 frust_core::mark_pending_result_flush();
                 ctx.request_frame();
             }
@@ -350,13 +384,31 @@ impl Widget for AnimatedSizeWidget {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-        if std::mem::take(&mut self.end_owed)
-            && let Some(on_end) = &mut self.on_end
-        {
-            on_end(ctx);
-            // The Housekeeping flush re-diffs right after its broadcast; any
-            // other event needs the redraw to rebuild what `on_end` changed.
-            if !matches!(event, InputEvent::Housekeeping) {
+        if self.end_owed > 0 {
+            // `on_end` recovers the application state, which a structural
+            // `Cancel` (delivered over `()` by `cancel_pod`) does not carry:
+            // pay only from `Housekeeping` or a non-`Cancel` pointer event.
+            let carries_state = match event {
+                InputEvent::Housekeeping => true,
+                InputEvent::Pointer(p) => p.phase != PointerPhase::Cancel,
+                _ => false,
+            };
+            if carries_state {
+                let owed = std::mem::take(&mut self.end_owed);
+                if let Some(on_end) = &mut self.on_end {
+                    for _ in 0..owed {
+                        on_end(ctx);
+                    }
+                    // The Housekeeping flush re-diffs right after its
+                    // broadcast; any other event needs the redraw to rebuild
+                    // what `on_end` changed.
+                    if !matches!(event, InputEvent::Housekeeping) {
+                        ctx.request_redraw();
+                    }
+                }
+            } else {
+                // Still owed: make sure a later pass comes to pay it.
+                frust_core::mark_pending_result_flush();
                 ctx.request_redraw();
             }
         }

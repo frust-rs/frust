@@ -157,6 +157,7 @@ impl Widget for PanelWidget {
             && p.phase == PointerPhase::Down
         {
             self.taps += 1;
+            ctx.capture_pointer();
             ctx.request_redraw();
             return EventResult::Handled;
         }
@@ -175,6 +176,11 @@ impl Widget for PanelWidget {
 struct App {
     target: f64,
     ends: u32,
+    /// Whether the width is animated (`Axis::Both` and `Axis::Width`); a
+    /// rebuild with it cleared drops that axis.
+    animated: bool,
+    /// The outer box's target in the nested fixture.
+    outer: f64,
 }
 
 /// Which axis the fixture animates.
@@ -182,6 +188,8 @@ struct App {
 enum Axis {
     Width,
     Height,
+    /// Both axes animate to the same target; only the width can be dropped.
+    Both,
 }
 
 type Logic = Box<dyn FnMut(&mut App) -> FlexView<App>>;
@@ -212,8 +220,13 @@ impl Harness {
                 log: c.clone(),
             };
             let sized: AnimatedSizeView<App, Panel> = match axis {
-                Axis::Width => animated_size(panel).width(app.target),
+                Axis::Width if app.animated => animated_size(panel).width(app.target),
+                Axis::Width => animated_size(panel),
                 Axis::Height => animated_size(panel).height(app.target),
+                Axis::Both if app.animated => {
+                    animated_size(panel).width(app.target).height(app.target)
+                }
+                Axis::Both => animated_size(panel).height(app.target),
             };
             let sized = match timing {
                 Some(timing) => sized.timing(timing),
@@ -225,7 +238,7 @@ impl Harness {
                 log: s.clone(),
             };
             let flex = match axis {
-                Axis::Width => row(),
+                Axis::Width | Axis::Both => row(),
                 Axis::Height => column(),
             };
             flex.child(sized).flex(1, rest)
@@ -240,6 +253,8 @@ impl Harness {
             app: App {
                 target: OPEN,
                 ends: 0,
+                animated: true,
+                outer: OPEN,
             },
             content,
             sibling,
@@ -268,7 +283,7 @@ impl Harness {
 
     fn main(&self, size: Size) -> f64 {
         match self.axis {
-            Axis::Width => size.width,
+            Axis::Width | Axis::Both => size.width,
             Axis::Height => size.height,
         }
     }
@@ -640,4 +655,153 @@ fn a_zero_area_box_routes_no_pointer_even_to_an_overflowing_child() {
     focus_children = 0;
     shut.visit_focus_children(&mut |_| focus_children += 1);
     assert_eq!(focus_children, 0, "and offers no focus traversal");
+}
+
+/// A pointer event at `at` (a bare root event, as a shell delivers it).
+fn pointer(phase: PointerPhase, at: Point) -> InputEvent {
+    InputEvent::Pointer(PointerEvent {
+        phase,
+        position: at,
+        button: PointerButton::Primary,
+    })
+}
+
+/// Frames until `on_end` has been paid once, returning how many ran: the
+/// transition landed on the paint of the frame before the last.
+fn frames_until_paid(h: &mut Harness) -> usize {
+    for n in 1..400 {
+        h.frame();
+        if h.app.ends > 0 {
+            return n;
+        }
+    }
+    panic!("on_end never fired");
+}
+
+/// The nested fixture: an outer box over the animated one, both at `OPEN`,
+/// then both collapsing (the inner to the rail, the outer to nothing) with a
+/// contact held on the inner box's panel.
+fn nested_collapse() -> Harness {
+    let mut h = Harness::new(Axis::Width, Some(linear()));
+    let content = PanelLog::default();
+    let c = content.clone();
+    h.logic = Box::new(move |app: &mut App| {
+        let inner: AnimatedSizeView<App, Panel> = animated_size(Panel {
+            name: "content",
+            log: c.clone(),
+        })
+        .width(app.target)
+        .timing(linear())
+        .on_end(|app: &mut App| app.ends += 1);
+        let outer = animated_size(inner).width(app.outer).timing(linear());
+        row().child(outer)
+    });
+    h.content = content;
+    h.root = RenderRoot::new();
+    h.frame();
+    assert_eq!(h.app.ends, 0);
+    let down = pointer(PointerPhase::Down, Point::new(10.0, 10.0));
+    assert!(
+        h.root.event(&mut h.app, &down).handled,
+        "the contact lands on the panel"
+    );
+    h.app.target = RAIL;
+    h.app.outer = 0.0;
+    h
+}
+
+/// A structural `Cancel` over `()` state (what `cancel_pod` delivers) must not
+/// reach `on_end`: the owed callback waits for a pass that carries state.
+#[test]
+fn an_owed_on_end_survives_a_structural_cancel_and_fires_once_later() {
+    // Both boxes land on the same paint: find which frame it is.
+    let mut control = nested_collapse();
+    let landing = frames_until_paid(&mut control) - 1;
+
+    let mut h = nested_collapse();
+    for _ in 0..landing {
+        h.frame();
+    }
+    assert_eq!(h.app.ends, 0, "the landing paint only owes on_end");
+    // Lay out the collapsed outer without a rebuild (no Housekeeping flush has
+    // run), then move the contact: the collapsed outer cancels its captured
+    // child over `()` state.
+    h.root.layout(WINDOW);
+    h.root.event(
+        &mut h.app,
+        &pointer(PointerPhase::Move, Point::new(12.0, 12.0)),
+    );
+    assert_eq!(h.app.ends, 0, "the Cancel pass paid nothing");
+
+    // A later pass carries state: it fires exactly once.
+    for _ in 0..5 {
+        h.frame();
+    }
+    assert_eq!(h.app.ends, 1, "paid once, later");
+}
+
+/// The ordinary landing case pays exactly one `on_end`.
+#[test]
+fn on_end_fires_exactly_once_for_an_ordinary_landing() {
+    let mut h = Harness::new(Axis::Width, Some(linear()));
+    h.app.target = RAIL;
+    h.run_to_rest();
+    for _ in 0..10 {
+        h.frame();
+    }
+    assert_eq!(h.app.ends, 1);
+}
+
+/// Removing an animated axis mid-flight ends it silently.
+#[test]
+fn dropping_an_axis_mid_flight_reports_no_landing() {
+    let mut h = Harness::new(Axis::Width, Some(linear()));
+    h.app.target = RAIL;
+    for _ in 0..3 {
+        h.frame();
+    }
+    h.app.animated = false;
+    for _ in 0..30 {
+        h.frame();
+    }
+    assert_eq!(h.app.ends, 0, "the abandoned transition did not land");
+    assert!(!h.last.needs_frame, "and nothing is left animating");
+}
+
+/// With the other axis still animating, its `on_end` is unaffected.
+#[test]
+fn dropping_one_axis_leaves_the_other_axes_on_end_alone() {
+    let mut h = Harness::new(Axis::Both, Some(linear()));
+    h.app.target = RAIL;
+    for _ in 0..3 {
+        h.frame();
+    }
+    h.app.animated = false;
+    for _ in 0..40 {
+        h.frame();
+    }
+    assert_eq!(h.app.ends, 1, "the height landed once");
+    assert_eq!(h.content.last().height, RAIL);
+}
+
+/// A retarget before an owed `on_end` is paid does not cancel it.
+#[test]
+fn a_retarget_while_on_end_is_owed_keeps_the_owed_one() {
+    let mut control = Harness::new(Axis::Width, Some(linear()));
+    control.app.target = RAIL;
+    let paid_at = frames_until_paid(&mut control);
+    let landing = paid_at - 1;
+
+    let mut h = Harness::new(Axis::Width, Some(linear()));
+    h.app.target = RAIL;
+    for _ in 0..landing {
+        h.frame();
+    }
+    assert_eq!(h.app.ends, 0, "the landing paint only owes it");
+    h.app.target = OPEN;
+    h.run_to_rest();
+    for _ in 0..10 {
+        h.frame();
+    }
+    assert_eq!(h.app.ends, 2, "one for each landed transition");
 }
