@@ -146,7 +146,19 @@ pub(crate) fn with_page_reach<R>(reach: PageReach, f: impl FnOnce() -> R) -> R {
 // --- R-B3-inner: the ambient "did anything below me arm an edge-swipe on this
 // Down?" seam ------------------------------------------------------------
 
-/// Pops `swipe_claim` on drop, mirroring [`PageReachGuard`].
+/// One entry of the `swipe_claim` stack: either a navigator's claim cell or a
+/// whole [`EdgePanClaims`] group, so the two kinds cannot be confused.
+#[derive(Clone)]
+pub(crate) enum SwipeClaimEntry {
+    /// The cell a navigator (or the navigator cell an edge pan installs around
+    /// its child's `Down`) collects an inner arm into.
+    Navigator(Rc<Cell<bool>>),
+    /// The per-edge claims of an edge pan forwarding a `Down`.
+    EdgePan(EdgePanClaims),
+}
+
+/// Pops one `swipe_claim` entry on drop, mirroring [`PageReachGuard`]. One
+/// guard per pushed entry, whatever its kind.
 struct SwipeClaimGuard;
 
 impl Drop for SwipeClaimGuard {
@@ -169,16 +181,29 @@ impl Drop for SwipeClaimGuard {
 /// ORs that cell into the one ambient around itself, so an outer navigator
 /// still hears an inner navigator's arm through it.
 pub(crate) fn with_swipe_claim<R>(claim: &Rc<Cell<bool>>, f: impl FnOnce() -> R) -> R {
-    thread_state::with(|locals| locals.swipe_claim.borrow_mut().push(Rc::clone(claim)));
+    thread_state::with(|locals| {
+        locals
+            .swipe_claim
+            .borrow_mut()
+            .push(SwipeClaimEntry::Navigator(Rc::clone(claim)));
+    });
     let _guard = SwipeClaimGuard;
     f()
 }
 
-/// The swipe-claim cell of the navigator (or `crate::edge_pan`) currently
-/// forwarding a `Down` to its child, or `None` if none is (a top-level
-/// navigator's `Down` handling, or any non-`Down` event).
+/// The swipe-claim cell of the navigator (or `crate::edge_pan`'s navigator
+/// cell) currently forwarding a `Down` to its child, or `None` if none is (a
+/// top-level navigator's `Down` handling, or any non-`Down` event).
+///
+/// Only the top entry counts: when it is an edge-pan group (a `Down` forwarded
+/// under [`with_edge_pan_claims`] without a [`with_swipe_claim`] inside it) the
+/// answer is `None`, never a pan's cell, because an edge pan's claims are not a
+/// navigator's to write.
 pub(crate) fn ambient_swipe_claim() -> Option<Rc<Cell<bool>>> {
-    thread_state::with(|locals| locals.swipe_claim.borrow().last().cloned())
+    thread_state::with(|locals| match locals.swipe_claim.borrow().last() {
+        Some(SwipeClaimEntry::Navigator(cell)) => Some(Rc::clone(cell)),
+        _ => None,
+    })
 }
 
 // --- Edge-pan claims: "did an edge pan below me take this Down's edge?" ------
@@ -216,36 +241,21 @@ impl EdgePanClaims {
     }
 }
 
-/// Pops an [`EdgePanClaims`] group (four cells plus the marker) on drop.
-struct EdgePanClaimsGuard;
-
-impl Drop for EdgePanClaimsGuard {
-    fn drop(&mut self) {
-        let _ = thread_state::try_with(|locals| {
-            let mut stack = locals.swipe_claim.borrow_mut();
-            let len = stack.len().saturating_sub(5);
-            stack.truncate(len);
-        });
-    }
-}
-
 /// Run `f` with `claims` installed for every edge pan reached underneath (see
 /// [`enclosing_edge_pan_claims`]).
 ///
-/// The group rides the swipe-claim stack, which keeps frust-widgets at one
-/// thread-local: its four cells are pushed in edge order and the last one is
-/// pushed a second time as a marker. Navigators push a fresh cell per `Down`,
-/// so two adjacent entries that are the same cell occur only here. `f` must
-/// install the pan's own navigator cell with [`with_swipe_claim`] before it
-/// forwards the `Down`, so a navigator beneath reports into that cell and not
-/// into the marker.
+/// The group is one typed [`SwipeClaimEntry::EdgePan`] entry on the swipe-claim
+/// stack, which keeps frust-widgets at one thread-local. `f` must install the
+/// pan's own navigator cell with [`with_swipe_claim`] before it forwards the
+/// `Down`, so a navigator beneath reports into that cell.
 pub(crate) fn with_edge_pan_claims<R>(claims: &EdgePanClaims, f: impl FnOnce() -> R) -> R {
     thread_state::with(|locals| {
-        let mut stack = locals.swipe_claim.borrow_mut();
-        stack.extend(claims.0.iter().cloned());
-        stack.push(Rc::clone(&claims.0[3]));
+        locals
+            .swipe_claim
+            .borrow_mut()
+            .push(SwipeClaimEntry::EdgePan(claims.clone()));
     });
-    let _guard = EdgePanClaimsGuard;
+    let _guard = SwipeClaimGuard;
     f()
 }
 
@@ -254,11 +264,15 @@ pub(crate) fn with_edge_pan_claims<R>(claims: &EdgePanClaims, f: impl FnOnce() -
 /// before installing your own group, or it finds that one.
 pub(crate) fn enclosing_edge_pan_claims() -> Option<EdgePanClaims> {
     thread_state::with(|locals| {
-        let stack = locals.swipe_claim.borrow();
-        (4..stack.len()).rev().find_map(|i| {
-            Rc::ptr_eq(&stack[i], &stack[i - 1])
-                .then(|| EdgePanClaims(std::array::from_fn(|edge| Rc::clone(&stack[i - 4 + edge]))))
-        })
+        locals
+            .swipe_claim
+            .borrow()
+            .iter()
+            .rev()
+            .find_map(|entry| match entry {
+                SwipeClaimEntry::EdgePan(claims) => Some(claims.clone()),
+                SwipeClaimEntry::Navigator(_) => None,
+            })
     })
 }
 
@@ -267,4 +281,70 @@ pub(crate) fn enclosing_edge_pan_claims() -> Option<EdgePanClaims> {
 /// currently says.
 pub(super) fn host_reachable(host_reach: Option<&Rc<Cell<bool>>>) -> bool {
     host_reach.is_none_or(|cell| cell.get())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn depth() -> usize {
+        thread_state::with(|l| l.swipe_claim.borrow().len())
+    }
+
+    #[test]
+    fn push_pop_is_balanced_through_nesting() {
+        let nav = Rc::new(Cell::new(false));
+        let pans = EdgePanClaims::new();
+        with_swipe_claim(&nav, || {
+            with_edge_pan_claims(&pans, || {
+                with_swipe_claim(&Rc::new(Cell::new(false)), || assert_eq!(depth(), 3));
+                assert_eq!(depth(), 2);
+            });
+            assert_eq!(depth(), 1);
+        });
+        assert_eq!(depth(), 0);
+    }
+
+    #[test]
+    fn early_return_still_pops() {
+        fn run(pans: &EdgePanClaims) -> Option<()> {
+            with_edge_pan_claims(pans, || {
+                with_swipe_claim(&Rc::new(Cell::new(false)), || None::<()>)?;
+                Some(())
+            })
+        }
+        assert!(run(&EdgePanClaims::new()).is_none());
+        assert_eq!(depth(), 0);
+    }
+
+    #[test]
+    fn enclosing_group_is_found_through_a_navigator_entry() {
+        let pans = EdgePanClaims::new();
+        assert!(enclosing_edge_pan_claims().is_none());
+        with_edge_pan_claims(&pans, || {
+            with_swipe_claim(&Rc::new(Cell::new(false)), || {
+                let found = enclosing_edge_pan_claims().expect("group");
+                for edge in 0..4 {
+                    assert!(Rc::ptr_eq(found.edge(edge), pans.edge(edge)));
+                }
+            });
+        });
+    }
+
+    #[test]
+    fn ambient_claim_is_the_navigator_cell_and_never_a_pans() {
+        let outer = Rc::new(Cell::new(false));
+        let inner = Rc::new(Cell::new(false));
+        let pans = EdgePanClaims::new();
+        with_swipe_claim(&outer, || {
+            assert!(Rc::ptr_eq(&ambient_swipe_claim().unwrap(), &outer));
+            with_edge_pan_claims(&pans, || {
+                assert!(ambient_swipe_claim().is_none());
+                with_swipe_claim(&inner, || {
+                    assert!(Rc::ptr_eq(&ambient_swipe_claim().unwrap(), &inner));
+                });
+            });
+            assert!(Rc::ptr_eq(&ambient_swipe_claim().unwrap(), &outer));
+        });
+    }
 }

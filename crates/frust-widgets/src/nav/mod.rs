@@ -61,6 +61,6 @@ pub(crate) use ambient::{PageReach, with_page_reach};
 // its own cell around its child's `Down` so a navigator beneath it reports its
 // arm there, plus a per-edge claim group for nested edge pans.
 pub(crate) use ambient::{
-    EdgePanClaims, ambient_swipe_claim, enclosing_edge_pan_claims, with_edge_pan_claims,
-    with_swipe_claim,
+    EdgePanClaims, SwipeClaimEntry, ambient_swipe_claim, enclosing_edge_pan_claims,
+    with_edge_pan_claims, with_swipe_claim,
 };
