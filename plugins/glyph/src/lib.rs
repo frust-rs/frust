@@ -140,6 +140,9 @@ pub mod toggle;
 pub mod tokens;
 pub mod tooltip;
 
+#[cfg(test)]
+mod test_support;
+
 pub use accordion::*;
 pub use alert::*;
 pub use appbar::*;

@@ -747,35 +747,65 @@ impl<State: 'static> NavigatorController<State> {
     /// callback fires. A pop queued is resolved against the push it would pop: it is
     /// dropped with a dropped push or list, so it cannot reach the keyed page beneath;
     /// any other pop stays, so its result is still delivered.
+    ///
+    /// A [`pop_page`](Self::pop_page) naming a page a queued push will mark takes
+    /// that push out of the reckoning, wherever it sits among the queued pushes, so
+    /// a later pop is resolved against the push it would actually pop. With a kept
+    /// push it stays, so the page lands, leaves, and its callback takes the result;
+    /// with a dropped push it is dropped too, as it would find no page (and a
+    /// dropped push owes no callback, so no result goes undelivered). A `pop_page`
+    /// naming no queued push stays: it removes its page if that is still there.
     pub(super) fn set_pages(&self, pages: Vec<PageSpec<State>>) {
         if pages.is_empty() {
             return;
         }
+        let stack = stack_id(&self.depth);
         // Through `drain`, so a dropped op's closures run with the queue unborrowed.
         let mut superseded = Vec::new();
         let mut kept = Vec::new();
-        // What each queued op put on top that no later pop has taken off yet:
-        // `true` for one this list drops.
-        let mut queued_tops = Vec::new();
+        // What each queued op put on top that no later pop has taken off yet.
+        let mut queued_tops: Vec<QueuedTop> = Vec::new();
+        // Every token a queued push carried, in queue order.
+        let mut claimed = Vec::new();
         for op in self.drain() {
             match op {
-                NavOp::SetPages { .. }
-                | NavOp::Push {
-                    on_result: None, ..
-                } => {
-                    queued_tops.push(true);
+                NavOp::SetPages { .. } => {
+                    queued_tops.push(QueuedTop {
+                        dropped: true,
+                        token: None,
+                    });
                     superseded.push(op);
                 }
                 NavOp::Replace { .. } => superseded.push(op),
-                NavOp::Push { .. } => {
-                    queued_tops.push(false);
-                    kept.push(op);
+                NavOp::Push {
+                    ref on_result,
+                    ref token,
+                    ..
+                } => {
+                    let dropped = on_result.is_none();
+                    queued_tops.push(QueuedTop {
+                        dropped,
+                        token: claim_token(token.as_ref(), &mut claimed, stack),
+                    });
+                    if dropped {
+                        superseded.push(op);
+                    } else {
+                        kept.push(op);
+                    }
                 }
-                // Names its page, not the top: it pops no queued push, and one
-                // whose page this list drops finds no page and does nothing.
-                NavOp::PopPage { .. } => kept.push(op),
+                // Names its page, not the top: it takes off the queued push that
+                // will carry its token, which need not be the latest one.
+                NavOp::PopPage { ref token, .. } => {
+                    let target = queued_tops
+                        .iter()
+                        .position(|top| top.token.as_ref() == Some(token));
+                    match target.map(|index| queued_tops.remove(index)) {
+                        Some(QueuedTop { dropped: true, .. }) => superseded.push(op),
+                        _ => kept.push(op),
+                    }
+                }
                 NavOp::Pop { .. } | NavOp::RequestBack => {
-                    if queued_tops.pop() == Some(true) {
+                    if queued_tops.pop().is_some_and(|top| top.dropped) {
                         superseded.push(op);
                     } else {
                         kept.push(op);
@@ -834,6 +864,38 @@ impl<State: 'static> NavigatorController<State> {
         self.result_pop_is_tail.set(false);
         std::mem::take(&mut *self.ops.borrow_mut())
     }
+}
+
+/// A page a queued op put on top, as [`NavigatorController::set_pages`] tracks
+/// it while resolving queued pops.
+struct QueuedTop {
+    /// Whether the list being set drops the op that put it there.
+    dropped: bool,
+    /// The token the page will carry when it lands (see [`claim_token`]).
+    token: Option<PageToken>,
+}
+
+/// The token a queued push carrying `token` will mark when it lands: none when
+/// it carries none, when an earlier queued push carried the same token, or when
+/// the token already marks a page on `stack`; a refused token keeps naming its
+/// first page. `claimed` collects every token seen, in queue order.
+///
+/// A token that marked a page since gone, or one on another navigator, cannot
+/// be told from a fresh one here, so a `pop_page` naming it is resolved against
+/// the push as if that push would carry it. Such reuse is refused (with a debug
+/// warning) when the push lands; the `pop_page` itself removes nothing from
+/// this stack either way.
+fn claim_token(
+    token: Option<&PageToken>,
+    claimed: &mut Vec<PageToken>,
+    stack: usize,
+) -> Option<PageToken> {
+    let token = token?;
+    if claimed.contains(token) {
+        return None;
+    }
+    claimed.push(token.clone());
+    (!token.is_held_by(stack)).then(|| token.clone())
 }
 
 /// Erase a page builder at the API boundary: the public `push*`/`replace*`

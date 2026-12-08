@@ -460,6 +460,98 @@ fn a_reused_token_is_refused_and_keeps_naming_its_first_page() {
     assert_eq!(routes(&ctrl), at(&["/", "/b", "/c"]));
 }
 
+// --- A page list set over a queued `pop_page`. ---
+
+/// A keyed page spec routed `path`.
+fn keyed(path: &str, builder: PageBuilder<()>) -> PageSpec<()> {
+    PageSpec {
+        key: Some(PageKey::Path(path.to_string())),
+        builder,
+        opaque: true,
+        transition: None,
+        route: Some(route(path)),
+    }
+}
+
+/// The list `[/, /k]`, with `/k` a counter page reporting into `observed`.
+fn root_and_k(observed: &Rc<Cell<u32>>) -> Vec<PageSpec<()>> {
+    let observed = Rc::clone(observed);
+    vec![
+        keyed("/", Rc::new(|| any(sized_page(100.0, 100.0)))),
+        keyed("/k", Rc::new(move || counter_page(&observed))),
+    ]
+}
+
+/// A navigator settled on `[/, /k]`, its keyed page `/k` tapped once.
+fn rig_with_tapped_k(
+    observed: &Rc<Cell<u32>>,
+) -> (
+    NavigatorController<()>,
+    Root,
+    impl FnMut(&mut ()) -> NavigatorView<()>,
+) {
+    let (ctrl, mut root, mut app) = rig();
+    ctrl.set_pages(root_and_k(observed));
+    run_until_settled(&mut root, &mut app, &mut (), 0);
+    root.event(&mut (), &down(5.0, 5.0));
+    run_until_settled(&mut root, &mut app, &mut (), 1000);
+    assert_eq!(observed.get(), 1, "K's counter counted the tap");
+    (ctrl, root, app)
+}
+
+#[test]
+fn a_pop_after_a_pop_page_of_a_kept_push_is_resolved_against_the_push_below() {
+    let observed = Rc::new(Cell::new(0u32));
+    let (ctrl, mut root, mut app) = rig_with_tapped_k(&observed);
+    let log: Log = Rc::default();
+    let b = PageToken::new();
+
+    // A owes no callback, so the list drops it; B owes one, so it lands. The
+    // pop_page takes B off, so the pop is A's and goes with it.
+    ctrl.push(|| sized_page(100.0, 90.0));
+    push(&ctrl, "b", 80.0, &log, Some(&b));
+    ctrl.pop_page(&b);
+    ctrl.pop();
+    ctrl.set_pages(root_and_k(&observed));
+    run_until_settled(&mut root, &mut app, &mut (), 2000);
+
+    assert_eq!(routes(&ctrl), at(&["/", "/k"]));
+    assert_eq!(observed.get(), 1, "K kept its widget state");
+    assert_eq!(*log.borrow(), vec![("b", None)], "B's callback fires once");
+    assert!(!ctrl.has_page(&b));
+    assert!(!ctrl.has_queued());
+}
+
+#[test]
+fn a_pop_page_of_a_dropped_push_goes_with_it_and_a_later_pop_finds_the_push_below() {
+    let observed = Rc::new(Cell::new(0u32));
+    let (ctrl, mut root, mut app) = rig_with_tapped_k(&observed);
+    let log: Log = Rc::default();
+    let a = PageToken::new();
+
+    // B owes a callback and lands; A owes none, so the list drops it and the
+    // pop_page naming it with it. The pop is then B's, and B takes its payload.
+    push(&ctrl, "b", 80.0, &log, None);
+    ctrl.push_with_options(
+        || sized_page(100.0, 90.0),
+        PushOptions::opaque().route(route("/a")).token(a.clone()),
+    );
+    ctrl.pop_page(&a);
+    ctrl.pop_with_result(PopResult::of(3));
+    ctrl.set_pages(root_and_k(&observed));
+    run_until_settled(&mut root, &mut app, &mut (), 2000);
+
+    assert_eq!(routes(&ctrl), at(&["/", "/k"]));
+    assert_eq!(observed.get(), 1, "K kept its widget state");
+    assert_eq!(
+        *log.borrow(),
+        vec![("b", Some(3))],
+        "the pop reached B with its payload"
+    );
+    assert!(!ctrl.has_page(&a), "A never landed");
+    assert!(!ctrl.has_queued());
+}
+
 // --- The page an edge swipe is dragging, and a controller swap. ---
 
 #[test]

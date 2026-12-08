@@ -1271,6 +1271,7 @@ impl GlyphSheetWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{ProbeHits, probe, pump_frames};
     use frust::NavigatorView;
     use frust::authoring::text::TextContext;
     use frust::authoring::{
@@ -2007,12 +2008,10 @@ mod tests {
         /// a [`flush`](Self::flush): the app's frame loop, run until every
         /// ramp in it has settled and every op it enqueued has applied.
         fn pump(&mut self, from_ms: f64, to_ms: f64) {
-            let mut t = from_ms;
-            while t <= to_ms {
+            pump_frames(from_ms, to_ms, |t| {
                 self.paint(t);
                 self.flush();
-                t += 50.0;
-            }
+            });
         }
     }
 
@@ -2568,81 +2567,6 @@ mod tests {
     }
 
     // -- The exit removes its own page; a close wakes a frame; no input mid-exit
-
-    /// What a [`Probe`] saw: its paints, the `Down`s routed to it, and the
-    /// taps it completed (an `Up` after one of those `Down`s).
-    #[derive(Default)]
-    struct ProbeHits {
-        paints: Cell<u32>,
-        downs: Cell<u32>,
-        taps: Cell<u32>,
-    }
-
-    /// A fixed-size leaf recording into shared [`ProbeHits`]: the "this page
-    /// is built" probe, and a content row with a tap handler.
-    struct Probe {
-        size: Size,
-        hits: Rc<ProbeHits>,
-    }
-    struct ProbeWidget {
-        size: Size,
-        hits: Rc<ProbeHits>,
-        pressed: bool,
-    }
-    fn probe(width: f64, height: f64, hits: &Rc<ProbeHits>) -> Probe {
-        Probe {
-            size: Size::new(width, height),
-            hits: hits.clone(),
-        }
-    }
-    impl View<NavState> for Probe {
-        type Element = ProbeWidget;
-        fn build(&self, _ctx: &mut BuildCtx<'_>) -> ProbeWidget {
-            ProbeWidget {
-                size: self.size,
-                hits: self.hits.clone(),
-                pressed: false,
-            }
-        }
-        fn rebuild(
-            &self,
-            _prev: &Self,
-            element: &mut ProbeWidget,
-            _ctx: &mut BuildCtx<'_>,
-        ) -> ChangeFlags {
-            element.hits = self.hits.clone();
-            ChangeFlags::NONE
-        }
-    }
-    impl Widget for ProbeWidget {
-        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
-            bc.constrain(self.size)
-        }
-        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
-            self.hits.paints.set(self.hits.paints.get() + 1);
-        }
-        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-            let InputEvent::Pointer(p) = event else {
-                return EventResult::Ignored;
-            };
-            match p.phase {
-                PointerPhase::Down => {
-                    self.hits.downs.set(self.hits.downs.get() + 1);
-                    self.pressed = true;
-                    ctx.capture_pointer();
-                }
-                PointerPhase::Up => {
-                    if self.pressed {
-                        self.hits.taps.set(self.hits.taps.get() + 1);
-                    }
-                    self.pressed = false;
-                }
-                PointerPhase::Cancel => self.pressed = false,
-                PointerPhase::Move => {}
-            }
-            EventResult::Handled
-        }
-    }
 
     /// Push a sheet whose content is a 300x200 [`probe`] into `content` and
     /// whose caller-set `on_close` counts into `closes`. In the 400x600

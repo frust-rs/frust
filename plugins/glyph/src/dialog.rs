@@ -443,8 +443,10 @@ impl<State: 'static> GlyphDialogView<State> {
 
 /// Create an empty Glyph dialog. Chain [`title`](GlyphDialogView::title)/
 /// [`body`](GlyphDialogView::body)/[`action`](GlyphDialogView::action) to fill
-/// it, and [`on_close`](GlyphDialogView::on_close) to wire dismissal (usually
-/// `controller.pop()` — [`show_glyph_dialog`] does this for you).
+/// it. Shown through [`show_glyph_dialog`], the dialog's own page is removed
+/// for you when it closes; [`on_close`](GlyphDialogView::on_close) is then only
+/// an after-the-fact hook and must not pop. Hosted by the app itself, `on_close`
+/// is where the app removes the dialog view.
 pub fn glyph_dialog<State: 'static>() -> GlyphDialogView<State> {
     GlyphDialogView {
         title: None,
@@ -552,9 +554,13 @@ impl<State: 'static> GlyphDialogView<State> {
     }
 
     /// Set the state-free close callback — invoked once, from paint, when the
-    /// exit animation completes after a scrim/Escape cancel. [`show_glyph_dialog`]
-    /// *composes* the removal of the dialog's own page with this rather than
-    /// replacing it: the removal is enqueued first, then this callback runs.
+    /// exit animation completes after a scrim/Escape cancel.
+    ///
+    /// When the dialog is shown through [`show_glyph_dialog`], its own page is
+    /// removed for you (`pop_page`, enqueued first) and this callback runs
+    /// afterwards, so it must NOT pop: doing so would remove the page beneath
+    /// the dialog as well. When the app hosts the dialog view itself, this is
+    /// where it removes the dialog (for example `controller.pop()`).
     pub fn on_close<F: Fn() + 'static>(mut self, on_close: F) -> Self {
         self.on_close = Some(Rc::new(on_close));
         self
@@ -1461,6 +1467,7 @@ impl Widget for GlyphDialogWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{ProbeHits, probe, pump_frames};
     use frust::NavigatorView;
     use frust::authoring::text::TextContext;
     use frust::authoring::{
@@ -3237,81 +3244,6 @@ mod tests {
 
     // -- The exit removes its own page and takes no input --------------------
 
-    /// What a [`Probe`] saw: its paints, the `Down`s routed to it, and the
-    /// taps it completed (an `Up` after one of those `Down`s).
-    #[derive(Default)]
-    struct ProbeHits {
-        paints: Cell<u32>,
-        downs: Cell<u32>,
-        taps: Cell<u32>,
-    }
-
-    /// A fixed-size leaf recording into shared [`ProbeHits`]: the "this page
-    /// is built" probe, and a content row with a tap handler.
-    struct Probe {
-        size: Size,
-        hits: Rc<ProbeHits>,
-    }
-    struct ProbeWidget {
-        size: Size,
-        hits: Rc<ProbeHits>,
-        pressed: bool,
-    }
-    fn probe(width: f64, height: f64, hits: &Rc<ProbeHits>) -> Probe {
-        Probe {
-            size: Size::new(width, height),
-            hits: hits.clone(),
-        }
-    }
-    impl View<NavState> for Probe {
-        type Element = ProbeWidget;
-        fn build(&self, _ctx: &mut BuildCtx<'_>) -> ProbeWidget {
-            ProbeWidget {
-                size: self.size,
-                hits: self.hits.clone(),
-                pressed: false,
-            }
-        }
-        fn rebuild(
-            &self,
-            _prev: &Self,
-            element: &mut ProbeWidget,
-            _ctx: &mut BuildCtx<'_>,
-        ) -> ChangeFlags {
-            element.hits = self.hits.clone();
-            ChangeFlags::NONE
-        }
-    }
-    impl Widget for ProbeWidget {
-        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
-            bc.constrain(self.size)
-        }
-        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
-            self.hits.paints.set(self.hits.paints.get() + 1);
-        }
-        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-            let InputEvent::Pointer(p) = event else {
-                return EventResult::Ignored;
-            };
-            match p.phase {
-                PointerPhase::Down => {
-                    self.hits.downs.set(self.hits.downs.get() + 1);
-                    self.pressed = true;
-                    ctx.capture_pointer();
-                }
-                PointerPhase::Up => {
-                    if self.pressed {
-                        self.hits.taps.set(self.hits.taps.get() + 1);
-                    }
-                    self.pressed = false;
-                }
-                PointerPhase::Cancel => self.pressed = false,
-                PointerPhase::Move => {}
-            }
-            EventResult::Handled
-        }
-    }
-
     /// The rig's app logic: the one navigator, rebuilt each pass.
     type NavApp = Box<dyn FnMut(&mut NavState) -> NavigatorView<NavState>>;
 
@@ -3363,13 +3295,11 @@ mod tests {
         /// A frame every 50ms from `from_ms` through `to_ms`, each followed by
         /// a rebuild and the navigator's result drain.
         fn pump(&mut self, from_ms: f64, to_ms: f64) {
-            let mut t = from_ms;
-            while t <= to_ms {
+            pump_frames(from_ms, to_ms, |t| {
                 self.paint(t);
                 self.rebuild();
                 self.event(&ev(PointerPhase::Move, 5.0, 5.0));
-                t += 50.0;
-            }
+            });
         }
     }
 
