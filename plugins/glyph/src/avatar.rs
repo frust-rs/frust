@@ -30,8 +30,27 @@
 //! true circle rather than a rounded square; [`AvatarView::decorative`] marks a
 //! purely visual instance so it contributes no semantics node instead of the
 //! default `Role::Image` initials label.
+//!
+//! # Status dot and corner badge
+//!
+//! [`AvatarView::status`] draws a filled dot at the bottom-trailing corner,
+//! toned by a [`BadgeVariant`] (or [`AvatarView::status_color`]) and ringed in
+//! the surface colour so it reads over the tile; [`AvatarView::corner_badge`]
+//! draws a tiny label pill at the top-trailing corner (an empty string draws
+//! nothing). Both scale with the avatar edge `s`: the dot is `s * 0.2` across
+//! (8 px at the default 40 px) with a ring of `max(1, s * 0.05)`; the badge
+//! pill is `s * 0.4` tall (16 px at 40 px), its text `0.65` of that, widening
+//! with its text but never narrower than it is tall. Each overhangs the tile
+//! by a quarter of its own size.
+//!
+//! The marks are **paint overflow only**: the avatar's layout size is always
+//! the plain `s x s` box, so a mark never shifts its neighbours. A plain
+//! widget is not clipped to its bounds (only the explicit `clip(child)` widget
+//! clips), so the overhang shows unless an ancestor clips. Status changes
+//! repaint without relayout; a badge text change reshapes its run, so it
+//! relayouts (to the same size).
 
-use crate::badge::LayoutGuard;
+use crate::badge::{BadgeVariant, LayoutGuard};
 use frust::authoring::Role;
 use frust::authoring::text::{
     FontFamily, FontWeight, GenericSlot, TextContext, TextLayout, TextStyle,
@@ -40,7 +59,7 @@ use frust::authoring::{
     BoxConstraints, BuildCtx, ChangeFlags, LayoutCtx, PaintCtx, PaintScene, SemanticsCtx, View,
     Widget,
 };
-use frust::{ShapeScale, Theme};
+use frust::{ShapeScale, StatusPalette, Theme};
 use kurbo::{Point, Rect, RoundedRect, Shape, Size, Vec2};
 use peniko::{Brush, Color};
 
@@ -66,6 +85,30 @@ const AVATAR_RADIUS_FALLBACK: f64 = 6.0;
 /// Unthemed accent (Glyph dark `--amber` `#ffb627`).
 const AVATAR_ACCENT: Color = Color::from_rgb8(0xff, 0xb6, 0x27);
 
+/// Unthemed ring colour around the marks (a Glyph dark surface).
+const AVATAR_SURFACE: Color = Color::from_rgb8(0x12, 0x14, 0x1a);
+/// Unthemed corner-badge text colour (dark, on the accent pill).
+const AVATAR_BADGE_TEXT: Color = Color::from_rgb8(0x1a, 0x14, 0x05);
+/// Unthemed status tones (Glyph dark; the badge variants' foregrounds).
+const AVATAR_SUCCESS: Color = Color::from_rgb8(0x5f, 0xd8, 0x8f);
+const AVATAR_WARNING: Color = Color::from_rgb8(0xf5, 0xc8, 0x60);
+const AVATAR_ERROR: Color = Color::from_rgb8(0xff, 0x6b, 0x6b);
+const AVATAR_INFO: Color = Color::from_rgb8(0x5e, 0xc8, 0xd8);
+const AVATAR_NEUTRAL: Color = Color::from_rgb8(0xa3, 0x9c, 0x88);
+
+/// Status dot diameter as a fraction of the avatar edge (8 px at 40 px).
+const DOT_FRACTION: f64 = 0.2;
+/// Ring width as a fraction of the avatar edge, floored at 1 px.
+const RING_FRACTION: f64 = 0.05;
+/// Corner-badge pill height as a fraction of the avatar edge.
+const BADGE_FRACTION: f64 = 0.4;
+/// Corner-badge text size as a fraction of the pill height.
+const BADGE_TEXT_FRACTION: f64 = 0.65;
+/// Corner-badge horizontal padding as a fraction of the pill height.
+const BADGE_PAD_FRACTION: f64 = 0.3;
+/// How far a mark overhangs the tile, as a fraction of its own size.
+const OVERHANG_FRACTION: f64 = 0.25;
+
 /// Return `color` with its alpha channel replaced by `alpha` (mirrors
 /// [`super::badge`]'s helper of the same shape).
 fn with_alpha(color: Color, alpha: f32) -> Color {
@@ -83,6 +126,9 @@ pub struct AvatarView {
     border_color: Option<Color>,
     full_circle: bool,
     decorative: bool,
+    status: Option<BadgeVariant>,
+    status_color: Option<Color>,
+    badge_text: String,
 }
 
 /// Create an avatar showing `initials` (rendered uppercase, per the source's
@@ -97,6 +143,9 @@ pub fn avatar(initials: impl Into<String>) -> AvatarView {
         border_color: None,
         full_circle: false,
         decorative: false,
+        status: None,
+        status_color: None,
+        badge_text: String::new(),
     }
 }
 
@@ -154,6 +203,33 @@ impl AvatarView {
     /// callers keep reporting `Role::Image` with their initials unchanged.
     pub fn decorative(mut self) -> Self {
         self.decorative = true;
+        self
+    }
+
+    /// Show a status dot at the bottom-trailing corner, toned by `variant`
+    /// (the same tones as [`crate::badge`]) and ringed in the surface colour.
+    /// Paint overflow only: the layout size is unchanged. See the module docs
+    /// for the size ratio. Unless [`AvatarView::decorative`], the tone's name
+    /// (`success`, `warning`, `error`, `info`, `neutral`, `accent`) is
+    /// appended to the semantics label.
+    pub fn status(mut self, variant: BadgeVariant) -> Self {
+        self.status = Some(variant);
+        self
+    }
+
+    /// Override the status dot's colour. Has no effect without
+    /// [`AvatarView::status`], which still names the tone in semantics.
+    pub fn status_color(mut self, color: Color) -> Self {
+        self.status_color = Some(color);
+        self
+    }
+
+    /// Show a tiny count/label pill at the top-trailing corner; an empty
+    /// string draws nothing. Paint overflow only: the layout size is
+    /// unchanged. Unless [`AvatarView::decorative`], the text is appended to
+    /// the semantics label.
+    pub fn corner_badge(mut self, text: impl Into<String>) -> Self {
+        self.badge_text = text.into();
         self
     }
 }
@@ -219,6 +295,11 @@ pub struct AvatarWidget {
     border_color: Option<Color>,
     full_circle: bool,
     decorative: bool,
+    status: Option<BadgeVariant>,
+    status_color: Option<Color>,
+    badge: GlyphLabel,
+    badge_text: String,
+    badge_size: Size,
 }
 
 impl<State: 'static> View<State> for AvatarView {
@@ -236,6 +317,11 @@ impl<State: 'static> View<State> for AvatarView {
             border_color: self.border_color,
             full_circle: self.full_circle,
             decorative: self.decorative,
+            status: self.status,
+            status_color: self.status_color,
+            badge: GlyphLabel::new(self.badge_text.clone()),
+            badge_text: self.badge_text.clone(),
+            badge_size: Size::ZERO,
         }
     }
 
@@ -274,6 +360,19 @@ impl<State: 'static> View<State> for AvatarView {
             // dirty gate, and there is no narrower flag.
             flags |= ChangeFlags::PAINT;
         }
+        // The dot is paint-only; the label rides `PAINT` for semantics too.
+        if prev.status != self.status || prev.status_color != self.status_color {
+            element.status = self.status;
+            element.status_color = self.status_color;
+            flags |= ChangeFlags::PAINT;
+        }
+        // The badge run is shaped at layout, so a text change reshapes (the
+        // layout size stays the same).
+        if prev.badge_text != self.badge_text {
+            element.badge.set_content(self.badge_text.clone());
+            element.badge_text = self.badge_text.clone();
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
         flags
     }
 }
@@ -289,6 +388,75 @@ fn initials_style(theme: Option<&Theme>, size: f64, color: Color) -> TextStyle {
     TextStyle::new((size as f32 * AVATAR_FONT_FRACTION).max(1.0), color)
         .with_family(theme.map_or_else(ui_face, |t| t.type_scale.label_large.family.clone()))
         .with_weight(FontWeight::MEDIUM)
+}
+
+/// The corner-badge text style for a `size`-px avatar.
+fn badge_style(theme: Option<&Theme>, size: f64, color: Color) -> TextStyle {
+    TextStyle::new(
+        ((size * BADGE_FRACTION * BADGE_TEXT_FRACTION) as f32).max(1.0),
+        color,
+    )
+    .with_family(theme.map_or_else(ui_face, |t| t.type_scale.label_small.family.clone()))
+    .with_weight(FontWeight::MEDIUM)
+}
+
+/// The tone of a status `variant`: the badge variants' foreground colours.
+fn status_tone(theme: Option<&Theme>, variant: BadgeVariant) -> Color {
+    let Some(theme) = theme else {
+        return match variant {
+            BadgeVariant::Success => AVATAR_SUCCESS,
+            BadgeVariant::Warning => AVATAR_WARNING,
+            BadgeVariant::Error => AVATAR_ERROR,
+            BadgeVariant::Info => AVATAR_INFO,
+            BadgeVariant::Neutral => AVATAR_NEUTRAL,
+            BadgeVariant::Accent => AVATAR_ACCENT,
+        };
+    };
+    let scheme = theme.scheme();
+    let palette = theme
+        .extension::<StatusPalette>()
+        .map(|s| s.colors(theme.brightness));
+    match variant {
+        BadgeVariant::Success => palette.map_or(scheme.primary, |c| c.success),
+        BadgeVariant::Warning => palette.map_or(scheme.primary, |c| c.warning),
+        BadgeVariant::Info => palette.map_or(scheme.primary, |c| c.info),
+        BadgeVariant::Error => scheme.error,
+        BadgeVariant::Neutral => scheme.on_surface_variant,
+        BadgeVariant::Accent => scheme.primary,
+    }
+}
+
+fn variant_name(variant: BadgeVariant) -> &'static str {
+    match variant {
+        BadgeVariant::Success => "success",
+        BadgeVariant::Warning => "warning",
+        BadgeVariant::Error => "error",
+        BadgeVariant::Info => "info",
+        BadgeVariant::Neutral => "neutral",
+        BadgeVariant::Accent => "accent",
+    }
+}
+
+/// The ring width around a mark on a `size`-px avatar.
+fn ring_width(size: f64) -> f64 {
+    (size * RING_FRACTION).max(1.0)
+}
+
+/// The status dot's rect, in tile-local coordinates (bottom-trailing).
+fn dot_rect(size: f64) -> Rect {
+    let d = size * DOT_FRACTION;
+    let x = size - d + d * OVERHANG_FRACTION;
+    Rect::new(x, x, x + d, x + d)
+}
+
+/// The corner badge's pill rect for a text of `text_width`, in tile-local
+/// coordinates (top-trailing; widens leftward).
+fn badge_rect(size: f64, text_width: f64) -> Rect {
+    let h = size * BADGE_FRACTION;
+    let w = (text_width + 2.0 * h * BADGE_PAD_FRACTION).max(h);
+    let right = size + h * OVERHANG_FRACTION;
+    let top = -h * OVERHANG_FRACTION;
+    Rect::new(right - w, top, right, top + h)
 }
 
 impl AvatarWidget {
@@ -328,7 +496,14 @@ impl Widget for AvatarWidget {
         let theme = Theme::from_layout_ctx(ctx);
         let (_, fg, _) = self.resolve_colors(theme);
         let style = initials_style(theme, self.size, fg);
+        let badge_fg = theme.map_or(AVATAR_BADGE_TEXT, |t| t.scheme().on_primary);
+        let badge_style = badge_style(theme, self.size, badge_fg);
         self.initials_size = self.initials.layout(ctx, &style, None);
+        self.badge_size = if self.badge_text.is_empty() {
+            Size::ZERO
+        } else {
+            self.badge.layout(ctx, &badge_style, None)
+        };
         bc.constrain(Size::new(self.size, self.size))
     }
 
@@ -350,6 +525,58 @@ impl Widget for AvatarWidget {
             (size.height - self.initials_size.height) / 2.0,
         );
         self.initials.paint(text_origin, scene);
+
+        // Marks: paint overflow past the tile, never part of layout.
+        let ring_color = theme.map_or(AVATAR_SURFACE, |t| t.scheme().surface);
+        if let Some(variant) = self.status {
+            let dot = dot_rect(self.size);
+            if dot.width() > 0.0 {
+                let ring = ring_width(self.size);
+                let tone = self
+                    .status_color
+                    .unwrap_or_else(|| status_tone(theme, variant));
+                let outer = dot.inflate(ring, ring);
+                scene.fill_rounded_rect(
+                    o + outer.origin().to_vec2(),
+                    outer.size(),
+                    outer.width() / 2.0,
+                    ring_color,
+                );
+                scene.fill_rounded_rect(
+                    o + dot.origin().to_vec2(),
+                    dot.size(),
+                    dot.width() / 2.0,
+                    tone,
+                );
+            }
+        }
+        if !self.badge_text.is_empty() && self.size > 0.0 {
+            let pill = badge_rect(self.size, self.badge_size.width);
+            let ring = ring_width(self.size);
+            let (pill_bg, _) = theme.map_or((AVATAR_ACCENT, AVATAR_BADGE_TEXT), |t| {
+                (t.scheme().primary, t.scheme().on_primary)
+            });
+            let outer = pill.inflate(ring, ring);
+            scene.fill_rounded_rect(
+                o + outer.origin().to_vec2(),
+                outer.size(),
+                outer.height() / 2.0,
+                ring_color,
+            );
+            scene.fill_rounded_rect(
+                o + pill.origin().to_vec2(),
+                pill.size(),
+                pill.height() / 2.0,
+                pill_bg,
+            );
+            let text_origin = o
+                + pill.origin().to_vec2()
+                + Vec2::new(
+                    (pill.width() - self.badge_size.width) / 2.0,
+                    (pill.height() - self.badge_size.height) / 2.0,
+                );
+            self.badge.paint(text_origin, scene);
+        }
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
@@ -360,8 +587,20 @@ impl Widget for AvatarWidget {
             return;
         }
         // An image-like decorative label carrying the (natural-cased) initials.
+        let mut label = self.initials_text.clone();
+        let extras = self
+            .status
+            .map(variant_name)
+            .into_iter()
+            .chain((!self.badge_text.is_empty()).then_some(self.badge_text.as_str()));
+        for extra in extras {
+            if !label.is_empty() {
+                label.push_str(", ");
+            }
+            label.push_str(extra);
+        }
         ctx.push_node(Role::Image, |node| {
-            node.set_label(self.initials_text.as_str());
+            node.set_label(label.as_str());
         });
     }
 }
@@ -567,6 +806,180 @@ mod tests {
                 .map(|(_, n)| n.role())
                 .collect::<Vec<_>>()
         );
+    }
+
+    // ---- Status dot and corner badge --------------------------------------
+
+    fn layout_size(widget: &mut AvatarWidget) -> Size {
+        let mut tcx = TextContext::new();
+        let mut lctx = LayoutCtx::with_text_context(&mut tcx as &mut dyn Any);
+        widget.layout(&mut lctx, &BoxConstraints::loose(Size::new(200.0, 200.0)))
+    }
+
+    fn rect_of(r: &(Point, Size, f64, Color)) -> Rect {
+        Rect::from_origin_size(r.0, r.1)
+    }
+
+    #[test]
+    fn marks_do_not_change_the_layout_size() {
+        let mut plain = build(&avatar("ed").size(40.0));
+        let mut marked = build(
+            &avatar("ed")
+                .size(40.0)
+                .status(BadgeVariant::Success)
+                .corner_badge("12"),
+        );
+        assert_eq!(layout_size(&mut plain), Size::new(40.0, 40.0));
+        assert_eq!(layout_size(&mut marked), layout_size(&mut plain));
+    }
+
+    #[test]
+    fn dot_sits_bottom_trailing_scaled_with_the_avatar() {
+        for size in [40.0, 80.0] {
+            let mut w = build(&avatar("ed").size(size).status(BadgeVariant::Success));
+            let rec = layout_and_paint(&mut w, None);
+            // tile, ring, dot
+            assert_eq!(rec.rrects.len(), 3);
+            let dot = rect_of(&rec.rrects[2]);
+            assert_eq!(dot.width(), size * 0.2);
+            assert_eq!(dot.height(), size * 0.2);
+            assert_eq!(dot.x1, size + dot.width() * 0.25);
+            assert_eq!(dot.y1, size + dot.height() * 0.25);
+            assert_eq!(rec.rrects[1].3, AVATAR_SURFACE);
+        }
+        let mut w = build(&avatar("ed").status(BadgeVariant::Info));
+        let rec = layout_and_paint(&mut w, None);
+        assert_eq!(rect_of(&rec.rrects[2]).width(), 8.0);
+    }
+
+    #[test]
+    fn badge_sits_top_trailing_scaled_with_the_avatar() {
+        for size in [40.0, 80.0] {
+            let mut w = build(&avatar("ed").size(size).corner_badge("3"));
+            let rec = layout_and_paint(&mut w, None);
+            assert_eq!(rec.rrects.len(), 3);
+            let pill = rect_of(&rec.rrects[2]);
+            let h = size * 0.4;
+            assert_eq!(pill.height(), h);
+            assert!(pill.width() >= h);
+            assert_eq!(pill.x1, size + h * 0.25);
+            assert_eq!(pill.y0, -h * 0.25);
+            assert_eq!(rec.rrects[2].3, AVATAR_ACCENT);
+        }
+    }
+
+    #[test]
+    fn marks_paint_outside_the_tile_and_are_not_clipped() {
+        let mut w = build(
+            &avatar("ed")
+                .size(40.0)
+                .status(BadgeVariant::Error)
+                .corner_badge("9"),
+        );
+        let rec = layout_and_paint(&mut w, None);
+        let tile = Rect::new(0.0, 0.0, 40.0, 40.0);
+        // tile, dot ring, dot, badge ring, badge pill: all recorded.
+        assert_eq!(rec.rrects.len(), 5);
+        for mark in &rec.rrects[1..] {
+            let r = rect_of(mark);
+            assert!(r.x1 > tile.x1 || r.y0 < tile.y0, "overflows the tile");
+            assert!(tile.union(r).area() > tile.area());
+        }
+        // The badge text is painted too (initials + badge).
+        assert_eq!(rec.glyph_colors.len(), 2);
+    }
+
+    #[test]
+    fn empty_corner_badge_draws_nothing() {
+        let mut w = build(&avatar("ed").corner_badge(""));
+        let rec = layout_and_paint(&mut w, None);
+        assert_eq!(rec.rrects.len(), 1);
+        assert_eq!(rec.glyph_colors.len(), 1);
+    }
+
+    #[test]
+    fn status_color_overrides_the_tone() {
+        let custom = Color::from_rgb8(1, 2, 3);
+        let mut w = build(
+            &avatar("ed")
+                .status(BadgeVariant::Success)
+                .status_color(custom),
+        );
+        let rec = layout_and_paint(&mut w, None);
+        assert_eq!(rec.rrects[2].3, custom);
+        let mut w = build(&avatar("ed").status(BadgeVariant::Success));
+        let rec = layout_and_paint(&mut w, None);
+        assert_eq!(rec.rrects[2].3, AVATAR_SUCCESS);
+    }
+
+    #[test]
+    fn semantics_label_appends_status_and_badge() {
+        fn logic(_s: &mut ()) -> AvatarView {
+            avatar("ed").status(BadgeVariant::Warning).corner_badge("7")
+        }
+        let mut root: frust_core::RenderRoot<(), AvatarView> = frust_core::RenderRoot::new();
+        let mut state = ();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(100.0, 100.0), &mut tcx as &mut dyn Any);
+        let update = root.semantics();
+        let (_, node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Image)
+            .expect("image node");
+        assert_eq!(node.label(), Some("ed, warning, 7"));
+    }
+
+    #[test]
+    fn decorative_avatar_with_marks_has_no_semantics_node() {
+        fn logic(_s: &mut ()) -> AvatarView {
+            avatar("ed").decorative().status(BadgeVariant::Error)
+        }
+        let mut root: frust_core::RenderRoot<(), AvatarView> = frust_core::RenderRoot::new();
+        let mut state = ();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(100.0, 100.0), &mut tcx as &mut dyn Any);
+        assert!(
+            root.semantics()
+                .nodes
+                .iter()
+                .all(|(_, n)| n.role() != Role::Image)
+        );
+    }
+
+    #[test]
+    fn a_non_baseline_theme_changes_the_mark_colours() {
+        let dark = crate::baseline();
+        let light = dark.clone().with_brightness(Brightness::Light);
+        let paint = |theme: &Theme| {
+            let mut w = build(&avatar("ed").status(BadgeVariant::Neutral).corner_badge("2"));
+            layout_and_paint(&mut w, Some(theme))
+        };
+        let (d, l) = (paint(&dark), paint(&light));
+        assert_eq!(d.rrects[1].3, dark.scheme().surface);
+        assert_eq!(d.rrects[4].3, dark.scheme().primary);
+        assert_ne!(d.rrects[1].3, l.rrects[1].3, "ring follows the surface");
+        assert_ne!(d.rrects[2].3, l.rrects[2].3, "tone follows the palette");
+        assert_eq!(d.rrects[2].3, dark.scheme().on_surface_variant);
+        assert_eq!(l.rrects[2].3, light.scheme().on_surface_variant);
+        assert_ne!(d.rrects[4].3, l.rrects[4].3, "badge follows primary");
+    }
+
+    #[test]
+    fn changing_a_status_is_paint_only() {
+        let prev = avatar("ed").status(BadgeVariant::Success);
+        let mut w = build(&prev);
+        let next = avatar("ed").status(BadgeVariant::Error);
+        let mut counter = 0u64;
+        let flags = View::<()>::rebuild(&next, &prev, &mut w, &mut BuildCtx::new(&mut counter));
+        assert_eq!(flags, ChangeFlags::PAINT);
+        let next2 = avatar("ed")
+            .status(BadgeVariant::Error)
+            .status_color(Color::from_rgb8(9, 9, 9));
+        let flags = View::<()>::rebuild(&next2, &next, &mut w, &mut BuildCtx::new(&mut counter));
+        assert_eq!(flags, ChangeFlags::PAINT);
     }
 
     // ---- Typeface: the initials' family follows its type-scale role -------
