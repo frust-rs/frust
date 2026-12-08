@@ -102,13 +102,13 @@ fn resolve_opacity_timing(theme: Option<&Theme>, explicit: Option<Timing>) -> Ti
     })
 }
 
-/// Resolve the effective [`Timing`] for scale: an explicit builder value
+/// Resolve the effective [`Timing`] for a spatial change (scale, size): an explicit builder value
 /// always wins; otherwise the theme's `default_spatial` spring
 /// (`MotionScheme`'s "spatial slot" — see `frust-theme::motion`'s module
 /// docs: "'spatial' springs (position/size) are `0.9`, allowing a small
 /// overshoot"), falling back to [`FALLBACK_SPATIAL_SPRING`] when no theme is
 /// threaded.
-fn resolve_scale_timing(theme: Option<&Theme>, explicit: Option<Timing>) -> Timing {
+pub(crate) fn resolve_spatial_timing(theme: Option<&Theme>, explicit: Option<Timing>) -> Timing {
     explicit.unwrap_or_else(|| {
         let spring = match theme {
             Some(theme) => theme.motion.default_spatial,
@@ -118,18 +118,19 @@ fn resolve_scale_timing(theme: Option<&Theme>, explicit: Option<Timing>) -> Timi
     })
 }
 
-/// Whether the threaded theme asks for reduced motion — the collapse rule the
-/// navigator and `PatternSwitcher` follow, read at paint so a flip lands on the
+/// Whether the threaded theme asks for reduced motion — shared by the implicit
+/// wrappers in this module tree, and the collapse rule the navigator and
+/// `PatternSwitcher` follow, read at paint so a flip lands on the
 /// next paint. `false` unthemed, so an unthemed paint animates as before.
-fn reduce_motion(theme: Option<&Theme>) -> bool {
+pub(crate) fn reduce_motion(theme: Option<&Theme>) -> bool {
     theme.is_some_and(|theme| theme.motion.reduce_motion)
 }
 
 /// Map an [`Alignment`] component in `-1.0..=1.0` to a `0.0..=1.0` fraction —
-/// duplicated from `align.rs`'s private `Alignment::fraction` (same math,
-/// kept local since that helper isn't `pub`) so [`AnimatedScaleWidget`] can
-/// locate its scale pivot the same way `Align` locates a child.
-fn alignment_fraction(component: f64) -> f64 {
+/// the same math as `align.rs`'s private `Alignment::fraction`, shared by the
+/// implicit wrappers in this module tree ([`AnimatedScaleWidget`]'s pivot,
+/// `AnimatedSize`'s child placement) to locate a point the way `Align` does.
+pub(crate) fn alignment_fraction(component: f64) -> f64 {
     (component + 1.0) / 2.0
 }
 
@@ -149,10 +150,11 @@ const SETTLED_EPS: f64 = 1e-9;
 
 // --- Shared retarget driver --------------------------------------------------
 
-/// Shared implicit-animation driver for [`AnimatedOpacityWidget`]/
-/// [`AnimatedScaleWidget`] — see the [module docs](self)'s Retargeting
-/// section for the full value-continuity contract.
-struct ImplicitAnim {
+/// Shared implicit-animation driver for the implicit wrappers in this module
+/// tree: [`AnimatedOpacityWidget`], [`AnimatedScaleWidget`] and, one per axis,
+/// [`AnimatedSizeWidget`](super::animated_size::AnimatedSizeWidget). See the
+/// [module docs](self)'s Retargeting section for the value-continuity contract.
+pub(crate) struct ImplicitAnim {
     /// The app-confirmed value, updated by `rebuild` (a `BuildCtx` pass has
     /// no theme to resolve a default [`Timing`] from, so retargeting itself
     /// is deferred to the next `paint` — mirrors `SwitchWidget`'s
@@ -178,7 +180,7 @@ impl ImplicitAnim {
     /// A fresh driver settled at `initial` — no animate-in on first mount
     /// (Flutter's implicit-animation convention: only a *later* value change
     /// animates, never the initial one).
-    fn new(initial: f64) -> Self {
+    pub(crate) fn new(initial: f64) -> Self {
         // A degenerate zero-duration Timing settles a driver immediately, but
         // it's moot here regardless: `tween`'s begin/end are both `initial`,
         // so `value()` reads `initial` no matter what progress the
@@ -194,7 +196,7 @@ impl ImplicitAnim {
     }
 
     /// The current interpolated value.
-    fn value(&self) -> f64 {
+    pub(crate) fn value(&self) -> f64 {
         self.tween.lerp(self.driver.value())
     }
 
@@ -202,7 +204,7 @@ impl ImplicitAnim {
     /// retarget (capturing `value()` as the new tween's `begin`, launching a
     /// fresh driver) happens lazily in [`Self::advance`], the next time a
     /// theme is in scope to resolve a default `timing` from.
-    fn set_target(&mut self, target: f64) {
+    pub(crate) fn set_target(&mut self, target: f64) {
         self.target = target;
     }
 
@@ -211,14 +213,14 @@ impl ImplicitAnim {
     /// as the new tween's `begin` and launches a fresh driver under
     /// `timing`. Returns whether still animating (the caller should
     /// [`PaintCtx::request_frame`]).
-    fn advance(&mut self, now: FrameTime, timing: Timing) -> bool {
+    pub(crate) fn advance(&mut self, now: FrameTime, timing: Timing) -> bool {
         self.drive(now, timing, false)
     }
 
     /// Advance one frame under the reduced-motion collapse: a linear ramp of
     /// `fade` (the theme's reduced fade; 120 ms by default), regardless of any
     /// explicit timing. A zero `fade` lands on the target this paint.
-    fn advance_collapsed(&mut self, now: FrameTime, fade: Duration) -> bool {
+    pub(crate) fn advance_collapsed(&mut self, now: FrameTime, fade: Duration) -> bool {
         self.drive(now, Timing::Duration(fade, Curve::Linear), true)
     }
 
@@ -228,7 +230,7 @@ impl ImplicitAnim {
     /// driver reports `1.0`, `begin + (end − begin)` need not return `end`
     /// (`0.03 + (0.3 − 0.03)` is `0.30000000000000004`), and an exact test would
     /// re-drive a settled fade on a `reduce_motion` flip for 120 ms of no-ops.
-    fn settled(&self) -> bool {
+    pub(crate) fn settled(&self) -> bool {
         if self.driving_target != self.target {
             return false;
         }
@@ -244,7 +246,7 @@ impl ImplicitAnim {
     /// `reduce_motion`, which never runs a spatial ramp. Returns whether it
     /// rebuilt the driver: `false` when the value already sits on the target
     /// under the reduced collapse, so a settled reduced paint builds nothing.
-    fn snap(&mut self) -> bool {
+    pub(crate) fn snap(&mut self) -> bool {
         if self.driving_reduced && self.settled() {
             return false;
         }
@@ -592,7 +594,7 @@ impl Widget for AnimatedScaleWidget {
             // Reduced motion snaps: no spatial ramp, no frame request.
             self.anim.snap();
         } else {
-            let timing = resolve_scale_timing(theme, self.explicit_timing);
+            let timing = resolve_spatial_timing(theme, self.explicit_timing);
             if self.anim.advance(ctx.frame_time(), timing) {
                 ctx.request_frame();
             }

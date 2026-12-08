@@ -16,6 +16,9 @@
 //!   retargets smoothly (no jump), timed from the theme's
 //!   [`frust_theme::MotionScheme`] by default, or an explicit
 //!   [`crate::Timing`] override.
+//! * [`animated_size`](mod@animated_size) — [`AnimatedSize`]: a box that
+//!   animates its own width and/or height, its child kept mounted and laid
+//!   out tight to the interpolated extent.
 //! * [`card_switcher`] — [`CardSwitcherView`], an app-switcher stage: the live
 //!   page shrinks into a rounded card over a scrim, with peer cards and slots.
 //! * [`detent`] — [`Detents`], snap-point math for draggable sheets and
@@ -39,6 +42,7 @@
 //! edits required.
 
 pub mod animated;
+pub mod animated_size;
 pub mod card_switcher;
 pub mod detent;
 pub mod patterns;
@@ -49,6 +53,7 @@ pub use animated::{
     AnimatedOpacity, AnimatedOpacityView, AnimatedOpacityWidget, AnimatedScale, AnimatedScaleView,
     AnimatedScaleWidget, animated_opacity, animated_scale,
 };
+pub use animated_size::{AnimatedSize, AnimatedSizeView, AnimatedSizeWidget, animated_size};
 pub use card_switcher::{
     CardSwitcher, CardSwitcherView, CardSwitcherWidget, PeerCard, card_switcher, peer_card,
 };

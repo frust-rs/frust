@@ -611,6 +611,19 @@ pub use frust_widgets::{
     PanZoomController, PanZoomTransform, PanZoomView, PanZoomWidget, pan_zoom,
 };
 
+/// A screen-edge pan over one child: [`edge_pan`] reports a drag that starts in
+/// a thin zone along one [`EdgePanEdge`] of the child and travels into it, such
+/// as a swipe in from the leading (left) edge that reveals a rail or drawer.
+/// Taps, long presses and cross-axis scrolls that begin in the zone still reach
+/// the child, and a navigator's pop swipe wins over a leading-edge pan on the
+/// same press. Flat-re-exported from `frust-widgets` so app code never names
+/// that crate directly; see [`edge_pan`] and [`EdgePanView`] for the full
+/// contract (`.zone`, `.extent`, the [`EdgePanUpdate`]/[`EdgePanEnd`]
+/// callbacks, arbitration, platform limits).
+pub use frust_widgets::{
+    EdgePanEdge, EdgePanEnd, EdgePanUpdate, EdgePanView, EdgePanWidget, edge_pan,
+};
+
 /// A transparent two-contact pinch wrapper over one child. [`pinch_detector`]
 /// hands the child the gesture's first contact unchanged, so a single-finger
 /// drag or scroll inside it behaves as if the wrapper were absent; once a pinch

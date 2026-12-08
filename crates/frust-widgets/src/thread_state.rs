@@ -5,7 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::nav::PageReach;
+use crate::nav::{PageReach, SwipeClaimEntry};
 use crate::scroll::InnerScrollState;
 use crate::slivers::keep_alive::Requests;
 use crate::viewport::AxisFrame;
@@ -67,7 +67,13 @@ pub(crate) struct WidgetLocals {
     /// A stack (not a single slot) for the same reason `page_reach` is one:
     /// navigators nest, and each level must see its own immediate host's cell,
     /// not some ancestor's.
-    pub(crate) swipe_claim: RefCell<Vec<Rc<Cell<bool>>>>,
+    ///
+    /// Each entry is a `SwipeClaimEntry`: `Navigator` (a navigator's cell, or
+    /// the one an edge pan installs around its child's `Down`) or `EdgePan`
+    /// (the four per-edge claim cells of an edge pan forwarding a `Down`, read
+    /// by nested edge pans through `enclosing_edge_pan_claims` and never by
+    /// `ambient_swipe_claim`). One entry per push, popped by one guard.
+    pub(crate) swipe_claim: RefCell<Vec<SwipeClaimEntry>>,
 
     /// The rows currently being built or rebuilt, innermost last — the scopes
     /// a `KeepAliveHandle` binds to. UI-thread-affine like the build pass.
@@ -163,7 +169,7 @@ mod tests {
     use frust_core::ScrollAxis;
 
     use super::with;
-    use crate::nav::PageReach;
+    use crate::nav::{PageReach, SwipeClaimEntry};
     use crate::scroll::InnerScrollState;
     use crate::viewport::AxisFrame;
 
@@ -174,7 +180,9 @@ mod tests {
                 l.page_reach
                     .borrow_mut()
                     .push(PageReach::new(Rc::new(Cell::new(true)), None));
-                l.swipe_claim.borrow_mut().push(Rc::new(Cell::new(true)));
+                l.swipe_claim
+                    .borrow_mut()
+                    .push(SwipeClaimEntry::Navigator(Rc::new(Cell::new(true))));
                 l.row_scopes.borrow_mut().push(Rc::new(Cell::new(1)));
                 let claim = Rc::new(Cell::new(InnerScrollState::default()));
                 l.scroll_claim.borrow_mut().push(Rc::clone(&claim));
