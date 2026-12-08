@@ -55,7 +55,7 @@
 //!   action grows it).
 //! - **Semantics:** a `Role::Alert` container (title label, body
 //!   description) holding the action's own node and a `Role::Button` labelled
-//!   "Dismiss".
+//!   "Dismiss", with a click action and the close target's bounds.
 //!
 //! # Typeface
 //!
@@ -75,7 +75,7 @@ use frust::authoring::text::{
     FontFamily, FontWeight, GenericSlot, LineHeight, TextContext, TextLayout, TextStyle,
 };
 use frust::authoring::{
-    AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, ErasedCallback, EventCtx,
+    Action, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, ErasedCallback, EventCtx,
     EventResult, InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View,
     Widget, erase_callback,
 };
@@ -887,7 +887,19 @@ impl Widget for AlertActionWidget {
                     pod.semantics_child(ctx);
                 }
                 if has_dismiss {
-                    ctx.push_node(Role::Button, |node| node.set_label("Dismiss"));
+                    // Bounds on the hit box, so an accessibility Click taps
+                    // the close target and not the alert's centre.
+                    let (o, r) = (ctx.origin(), self.dismiss_rect);
+                    ctx.push_node(Role::Button, |node| {
+                        node.set_label("Dismiss");
+                        node.add_action(Action::Click);
+                        node.set_bounds(frust::accesskit::Rect {
+                            x0: o.x + r.x0,
+                            y0: o.y + r.y0,
+                            x1: o.x + r.x1,
+                            y1: o.y + r.y1,
+                        });
+                    });
                 }
             },
         );
@@ -1290,6 +1302,46 @@ mod tests {
                 .any(|(_, n)| n.role() == Role::Button && n.label() == Some("Dismiss")),
             "the close affordance is a Dismiss button"
         );
+    }
+
+    #[derive(Default)]
+    struct Presses {
+        dismissed: u32,
+        action: u32,
+    }
+
+    #[test]
+    fn an_accessibility_click_on_dismiss_fires_it_once_and_presses_nothing_else() {
+        // Narrow, so the action wraps beneath the text.
+        fn logic(_s: &mut Presses) -> AlertActionView<Presses> {
+            alert_with(AlertVariant::Info, "Title", "Body text")
+                .action(frust::button("Retry", |s: &mut Presses| s.action += 1))
+                .on_dismiss(|s: &mut Presses| s.dismissed += 1)
+        }
+        let mut root: frust_core::RenderRoot<Presses, AlertActionView<Presses>> =
+            frust_core::RenderRoot::new();
+        let mut state = Presses::default();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(300.0, 300.0), &mut tcx as &mut dyn Any);
+        let update = root.semantics();
+        let (id, node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Dismiss"))
+            .map(|(id, n)| (*id, n.clone()))
+            .expect("a Dismiss node");
+        assert!(node.supports_action(Action::Click));
+        let b = node.bounds().expect("the node has bounds");
+        assert_eq!(
+            (b.x1 - b.x0, b.y1 - b.y0),
+            (ALERT_DISMISS_SIZE, ALERT_DISMISS_SIZE),
+            "bounded by the close target, not the whole alert"
+        );
+
+        root.perform_accessibility_action(&mut state, id, Action::Click);
+        assert_eq!(state.dismissed, 1, "the Click dismisses once");
+        assert_eq!(state.action, 0, "and presses no action");
     }
 
     #[test]

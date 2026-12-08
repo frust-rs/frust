@@ -114,7 +114,6 @@ pub mod card_switcher;
 pub mod chat;
 pub mod command_palette;
 pub mod dialog;
-pub mod docked_panel;
 pub mod dots;
 pub mod empty_state;
 pub mod fab;
@@ -162,8 +161,6 @@ pub use card::*;
 pub use card_switcher::*;
 pub use command_palette::*;
 pub use dialog::*;
-#[allow(unused_imports)] // placeholder modules: drop once they hold items
-pub use docked_panel::*;
 pub use dots::*;
 pub use empty_state::*;
 pub use fab::*;
