@@ -279,6 +279,12 @@ impl<State: 'static> View<State> for TagView<State> {
         }
         flags
     }
+
+    fn teardown(&self, element: &mut TagWidget, ctx: &mut BuildCtx<'_>) {
+        if let (Some(v), Some(pod)) = (&self.leading, element.leading.as_mut()) {
+            frust::authoring::teardown_child(v, pod, ctx);
+        }
+    }
 }
 
 /// Glyph's UI face stack (IBM Plex Mono): both runs' unthemed family.
@@ -414,6 +420,8 @@ impl Widget for TagWidget {
         size
     }
 
+    frust::authoring::visit_children!(leading);
+
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let theme = Theme::from_paint_ctx(ctx);
         let (bg, _, border, _) = resolve_tag_colors(theme);
@@ -526,6 +534,7 @@ impl Widget for TagWidget {
 mod tests {
     use super::*;
     use std::any::Any;
+    use std::cell::Cell;
 
     #[derive(Default)]
     struct RemoveState {
@@ -865,6 +874,58 @@ mod tests {
     }
 
     // ---- Typeface: both runs follow their type-scale role -----------------
+
+    /// A leading leaf that counts its own teardowns.
+    struct Torn {
+        torn: Rc<Cell<u32>>,
+    }
+    struct TornW;
+    impl<S: 'static> View<S> for Torn {
+        type Element = TornW;
+        fn build(&self, _c: &mut BuildCtx<'_>) -> TornW {
+            TornW
+        }
+        fn rebuild(&self, _p: &Self, _e: &mut TornW, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+        fn teardown(&self, _e: &mut TornW, _c: &mut BuildCtx<'_>) {
+            self.torn.set(self.torn.get() + 1);
+        }
+    }
+    impl Widget for TornW {
+        fn layout(&mut self, _c: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(Size::new(16.0, 16.0))
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    }
+
+    #[test]
+    fn removing_a_tag_tears_its_leading_view_down_once() {
+        let torn = Rc::new(Cell::new(0));
+        let view = tag::<()>("rust").leading(Torn {
+            torn: Rc::clone(&torn),
+        });
+        let mut counter = 0u64;
+        let mut w = View::<()>::build(&view, &mut BuildCtx::new(&mut counter));
+        View::<()>::teardown(&view, &mut w, &mut BuildCtx::new(&mut counter));
+        assert_eq!(
+            torn.get(),
+            1,
+            "the leading view's teardown runs exactly once"
+        );
+    }
+
+    #[test]
+    fn the_leading_pod_is_visited_by_children_traversal() {
+        let w = build_rich(16.0, true);
+        let mut visited = 0u32;
+        w.visit_children(&mut |_: &ChildPod| visited += 1);
+        assert_eq!(visited, 1);
+        let plain = build_plain();
+        let mut plain_visited = 0u32;
+        plain.visit_children(&mut |_: &ChildPod| plain_visited += 1);
+        assert_eq!(plain_visited, 0);
+    }
 
     #[cfg(feature = "bundled-fonts")]
     fn removable(_: &mut ()) -> TagView<()> {
