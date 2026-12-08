@@ -500,6 +500,12 @@ class FrustSurfaceView(
         repeatCount: Int,
     ): Int
 
+    // The soft keyboard's Backspace had nothing to delete (caret at 0, no
+    // selection), so the platform buffer did not change and Rust was told
+    // nothing. Delivers a Backspace press and release to the focused widget.
+    // Returns whether the tree took it.
+    private external fun nativeOnSoftBackspace(handle: Long): Boolean
+
     // Appearance: flip the app's theme brightness between
     // light and dark. `dark` mirrors Configuration.UI_MODE_NIGHT_YES — see
     // [isDarkMode]. Called once right after `nativeInit` returns a handle and
@@ -2771,8 +2777,12 @@ class FrustSurfaceView(
         }
 
         override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+            val nothingToDelete = beforeLength > 0 && afterLength == 0 && caretAtStart()
             val handled = super.deleteSurroundingText(beforeLength, afterLength)
             sync()
+            if (nothingToDelete) {
+                reportSoftBackspace()
+            }
             return handled
         }
 
@@ -2780,8 +2790,12 @@ class FrustSurfaceView(
             beforeLength: Int,
             afterLength: Int,
         ): Boolean {
+            val nothingToDelete = beforeLength > 0 && afterLength == 0 && caretAtStart()
             val handled = super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
             sync()
+            if (nothingToDelete) {
+                reportSoftBackspace()
+            }
             return handled
         }
 
@@ -2801,7 +2815,19 @@ class FrustSurfaceView(
                 (event.keyCode == KeyEvent.KEYCODE_DEL ||
                     event.keyCode == KeyEvent.KEYCODE_FORWARD_DEL)
             ) {
+                val nothingToDelete = event.keyCode == KeyEvent.KEYCODE_DEL && caretAtStart()
                 deleteAtSelection(event.keyCode == KeyEvent.KEYCODE_FORWARD_DEL)
+                if (nothingToDelete) {
+                    reportSoftBackspace()
+                }
+                return true
+            }
+            // The release of a soft delete: its down was consumed above, so the
+            // up must not reach the view as a lone hardware release.
+            if (event.action == KeyEvent.ACTION_UP &&
+                (event.keyCode == KeyEvent.KEYCODE_DEL ||
+                    event.keyCode == KeyEvent.KEYCODE_FORWARD_DEL)
+            ) {
                 return true
             }
             if (commitImeKey(event)) {
@@ -2860,6 +2886,57 @@ class FrustSurfaceView(
             sync()
             traceKey("ime", "ime-key-commit", event, KEY_VERDICT_NOT_OFFERED)
             return true
+        }
+
+        /**
+         * Whether the mirror has no selection, its caret is at 0 and it holds
+         * no non-empty composing span. A delete with a composing region at the
+         * caret edits that composition, so it is never reported as a Backspace
+         * with nothing to delete (the iOS rule: no marked text). A zero-length
+         * or stale span (start set, end not past it) holds nothing to edit and
+         * does not suppress the report.
+         */
+        private fun caretAtStart(): Boolean {
+            val compStart = getComposingSpanStart(editable)
+            val compEnd = getComposingSpanEnd(editable)
+            val composing = compStart >= 0 && compEnd > compStart
+            return Selection.getSelectionStart(editable) == 0 &&
+                Selection.getSelectionEnd(editable) == 0 &&
+                !composing
+        }
+
+        /**
+         * Tell Rust a soft Backspace had nothing to delete; it delivers the
+         * press and release itself. Called once per soft backspace, never for
+         * forward delete or a physical keyboard.
+         */
+        private fun reportSoftBackspace() {
+            if (handle != 0L) {
+                // Order: the IME's earlier edits, then the key, then the
+                // reconcile. Inside an IME batch edit (LatinIME and Gboard wrap
+                // KEYCODE_DEL in one) `sync()` has held back whatever the IME
+                // did earlier in the batch, such as the `finishComposingText()`
+                // LatinIME sends before the key. Push that pending mirror now,
+                // bypassing the batch gate, so the key reaches a field that
+                // already knows its composition ended. `pushMirror` dedups
+                // against `lastPushed`, so an already-synced mirror sends nothing.
+                pushMirror()
+                nativeOnSoftBackspace(handle)
+                // The key ran to completion inside that call, and its handler
+                // may have moved focus or changed the field. Reconcile the
+                // mirror to what Rust now publishes, as every other dispatch
+                // does, then record the reconciled mirror as already pushed.
+                // The `sync()` in `endBatchEdit` runs after this report, and
+                // `lastPushed` is null on a fresh connection and after a
+                // selection-only reconcile: without the record that sync would
+                // push the pre-key mirror through the focus-routed
+                // `nativeImeApply` and overwrite the field that now has focus.
+                // No pre-key mirror is ever pushed after the key: the only push
+                // here precedes it. A later edit by the IME changes the
+                // snapshot and still pushes.
+                pollImeAfterDispatch()
+                lastPushed = mirrorSnapshot()
+            }
         }
 
         /**
@@ -2990,16 +3067,50 @@ class FrustSurfaceView(
         }
 
         /**
+         * The mirror's whole editing state, as [sync]'s dedup snapshot (and the
+         * value [reportSoftBackspace] records as already pushed).
+         *
+         * `contentType`/`suppressSoftKeyboard`/`keyboardType` are irrelevant to
+         * this snapshot — it never compares against `lastKnownState`, only
+         * against a prior snapshot — so fixed placeholders are correct here.
+         */
+        private fun mirrorSnapshot(): ImeWireState =
+            ImeWireState(
+                true,
+                editable.toString(),
+                Selection.getSelectionStart(editable),
+                Selection.getSelectionEnd(editable),
+                getComposingSpanStart(editable),
+                getComposingSpanEnd(editable),
+                CONTENT_TYPE_NORMAL,
+                false,
+                KEYBOARD_TYPE_TEXT,
+            )
+
+        /**
          * Push the whole mirror editing state to Rust, then reconcile the state
          * Rust returns back into the mirror and the `IMM`.
          *
-         * No-op inside a batch edit (synced once at depth 0) or when the state is
-         * unchanged since the last push (loop guard). Otherwise it always calls
-         * `imm.updateSelection` — skipping it breaks composition/prediction — and
-         * `imm.restartInput` when Rust replaced the text wholesale.
+         * No-op inside a batch edit (synced once at depth 0); otherwise
+         * [pushMirror] does the push.
          */
         private fun sync() {
             if (batchDepth > 0 || handle == 0L) return
+            pushMirror()
+        }
+
+        /**
+         * [sync]'s push without its batch-depth gate. [sync] is the normal
+         * caller; [reportSoftBackspace] alone calls it inside an open batch, to
+         * deliver the IME's pending edits before the key.
+         *
+         * No-op when the state is unchanged since the last push (loop guard).
+         * Otherwise it always calls `imm.updateSelection` — skipping it breaks
+         * composition/prediction — and `imm.restartInput` when Rust replaced the
+         * text wholesale.
+         */
+        private fun pushMirror() {
+            if (handle == 0L) return
             // A superseded connection must never push. `restartInput` (a field
             // switch, a content-type change, a wholesale reseed) makes this
             // instance stale the moment `onCreateInputConnection` installs its
@@ -3017,31 +3128,19 @@ class FrustSurfaceView(
             // withheld. The live connection's own `sync()` is unaffected.
             if (activeConnection !== this) return
 
-            val text = editable.toString()
-            val selStart = Selection.getSelectionStart(editable)
-            val selEnd = Selection.getSelectionEnd(editable)
-            val compStart = getComposingSpanStart(editable)
-            val compEnd = getComposingSpanEnd(editable)
-            // `contentType`/`suppressSoftKeyboard`/`keyboardType` are irrelevant to this dedup
-            // snapshot — it never compares against `lastKnownState`, only
-            // against a prior call's own `snapshot` — so fixed placeholders
-            // are correct here.
-            val snapshot =
-                ImeWireState(
-                    true,
-                    text,
-                    selStart,
-                    selEnd,
-                    compStart,
-                    compEnd,
-                    CONTENT_TYPE_NORMAL,
-                    false,
-                    KEYBOARD_TYPE_TEXT,
-                )
+            val snapshot = mirrorSnapshot()
             if (snapshot == lastPushed) return
             lastPushed = snapshot
 
-            nativeImeApply(handle, text, selStart, selEnd, compStart, compEnd)
+            val text = snapshot.text
+            nativeImeApply(
+                handle,
+                text,
+                snapshot.selBase,
+                snapshot.selExt,
+                snapshot.compBase,
+                snapshot.compExt,
+            )
 
             val state = parseImeState(nativeImeState(handle)) ?: return
             lastKnownState = state

@@ -300,6 +300,36 @@ impl HardwareKeys {
         }
     }
 
+    /// Deliver a soft-keyboard Backspace that had nothing to delete: a press then
+    /// a release of [`NamedKey::Backspace`] (no modifiers, not a repeat) down the
+    /// focus path. The platform text buffer did not change, so the host reports
+    /// the key itself; this skips only the [`route_press`] platform-owned check
+    /// that keeps a hardware Backspace with the platform while an editable is
+    /// focused. The press is never recorded as held, so no Backspace outlives the
+    /// release. With nothing focused it delivers nothing and reports
+    /// [`KeyVerdict::NotDelivered`]; otherwise [`KeyVerdict::Handled`] when the
+    /// tree took the press and [`KeyVerdict::Delivered`] when it did not.
+    pub fn soft_backspace(&mut self, app: &mut dyn AppTree) -> KeyVerdict {
+        if !app.is_focus_active() {
+            log::debug!("frust-keys SoftBackspace {:?}", KeyVerdict::NotDelivered);
+            return KeyVerdict::NotDelivered;
+        }
+        let key = KeyEvent {
+            key: Key::Named(NamedKey::Backspace),
+            modifiers: Modifiers::NONE,
+            repeat: false,
+        };
+        let outcome = app.event(&InputEvent::Key(key.clone()));
+        app.event(&InputEvent::KeyUp(key));
+        let verdict = if outcome.handled {
+            KeyVerdict::Handled
+        } else {
+            KeyVerdict::Delivered
+        };
+        log::debug!("frust-keys SoftBackspace {verdict:?}");
+        verdict
+    }
+
     fn release(&mut self, app: &mut dyn AppTree, code: u32, mods: Modifiers) -> KeyVerdict {
         let Some(key) = self.held.release(&code) else {
             log::debug!("frust-keys Up {:?}", KeyVerdict::NotDelivered);
@@ -399,7 +429,7 @@ mod tests {
             unimplemented!()
         }
         fn is_focus_active(&self) -> bool {
-            unimplemented!()
+            self.editable
         }
         fn focus_ime_generation(&self) -> u64 {
             unimplemented!()
@@ -1066,6 +1096,52 @@ mod tests {
                 KeyVerdict::Handled
             );
         }
+    }
+
+    #[test]
+    fn soft_backspace_delivers_press_and_release_beside_a_platform_owned_hardware_backspace() {
+        let backspace = named(NamedKey::Backspace);
+        for platform in [MobilePlatform::Android, MobilePlatform::Ios] {
+            let mut app = FakeAppTree::editing();
+            let mut keys = HardwareKeys::new();
+            assert_eq!(
+                down(
+                    &mut keys,
+                    &mut app,
+                    67,
+                    backspace.clone(),
+                    Modifiers::NONE,
+                    platform
+                ),
+                KeyVerdict::NotDelivered,
+                "a hardware Backspace stays with the platform"
+            );
+            assert!(app.events.is_empty());
+            assert_eq!(keys.soft_backspace(&mut app), KeyVerdict::Delivered);
+            assert_eq!(
+                app.events,
+                vec![
+                    InputEvent::Key(KeyEvent {
+                        key: backspace.clone(),
+                        modifiers: Modifiers::NONE,
+                        repeat: false,
+                    }),
+                    key_up(backspace.clone(), Modifiers::NONE),
+                ]
+            );
+            assert!(keys.held.is_empty(), "no Backspace is left held");
+            app.handled = true;
+            assert_eq!(keys.soft_backspace(&mut app), KeyVerdict::Handled);
+            assert_eq!(app.events.len(), 4);
+        }
+    }
+
+    #[test]
+    fn soft_backspace_with_nothing_focused_is_not_delivered() {
+        let mut app = FakeAppTree::default();
+        let mut keys = HardwareKeys::new();
+        assert_eq!(keys.soft_backspace(&mut app), KeyVerdict::NotDelivered);
+        assert!(app.events.is_empty());
     }
 
     #[test]

@@ -455,6 +455,24 @@ macro_rules! ios_app {
             }
         }
 
+        /// `frust_soft_backspace`: the soft keyboard's Backspace had nothing to
+        /// delete; deliver a Backspace press and release to the focused widget.
+        /// Returns `0` not delivered, `1` delivered, `2` handled — see
+        /// `ffi_glue::soft_backspace`.
+        ///
+        /// # Safety
+        ///
+        /// `handle` must be null (treated as no live handle and ignored) or a pointer
+        /// returned by `frust_init` that has not been passed to `frust_destroy`. The call must be
+        /// made on the main thread, with no other export active for the same `handle`,
+        /// on the stack or concurrently (it is reborrowed as a `&mut IosAppHandle`).
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn frust_soft_backspace(handle: *mut ::core::ffi::c_void) -> u8 {
+            // SAFETY: forwarded unchanged under this fn's documented contract.
+            unsafe { $crate::ffi_glue::soft_backspace(handle) }
+        }
+
         /// `frust_take_clipboard_write`: take (and clear) the text a widget
         /// asked to put on the host pasteboard — a heap-allocated C string the
         /// caller must release with `frust_string_free`, or null when nothing

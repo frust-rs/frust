@@ -281,3 +281,37 @@ fn the_claim_keeps_its_guards() {
         "the claim takes the responder only from a chain root or nobody",
     );
 }
+
+#[test]
+fn header_declares_frust_soft_backspace() {
+    let header = squash(&code(&read(&format!(
+        "{SOURCES}/CFrustFFI/include/frust_ffi.h"
+    ))));
+    assert_has(
+        &header,
+        "uint8_t frust_soft_backspace(void *handle);",
+        "frust_ffi.h",
+    );
+}
+
+#[test]
+fn the_macro_exports_frust_soft_backspace() {
+    let lib = code(&read("src/lib.rs"));
+    assert_has(
+        &squash(&lib),
+        "pub unsafe extern \"C\" fn frust_soft_backspace(handle: *mut ::core::ffi::c_void) -> u8",
+        "lib.rs macro",
+    );
+    let at = lib.find("fn frust_soft_backspace(").unwrap();
+    let before = &lib[..at];
+    assert_has(
+        &before[before.len().saturating_sub(120)..],
+        "#[unsafe(no_mangle)]",
+        "frust_soft_backspace is exported unmangled",
+    );
+    assert_has(
+        &code(&read("src/ffi_glue.rs")),
+        "pub unsafe fn soft_backspace(",
+        "glue body",
+    );
+}

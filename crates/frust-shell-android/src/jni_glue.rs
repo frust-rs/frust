@@ -68,7 +68,7 @@ use frust_reactive::thread_policy::{
 };
 use frust_reactive::{ReactiveRuntime, handles_back, push_back_press, push_deep_link};
 use frust_scene::Scene;
-use frust_shell_common::hardware_key::KeyAction;
+use frust_shell_common::hardware_key::{KeyAction, KeyVerdict};
 use frust_shell_common::perf::{self, FrameStats, StartupSpans};
 use frust_shell_common::{
     AppTree, RenderCommand, RenderPhase, RenderReceiver, SceneReturnSender, SurfaceMode,
@@ -2655,6 +2655,34 @@ pub fn native_ime_state(mut env: EnvUnowned, handle: jlong) -> jstring {
         env.with_env(|env| Ok::<JObject, jni::errors::Error>(JString::new(env, &json)?.into()))
             .resolve::<LogErrorAndDefault>()
             .into_raw()
+    })
+}
+
+/// `nativeOnSoftBackspace`: the soft keyboard's Backspace had nothing to delete
+/// (caret at 0, no selection), so the platform buffer did not change and Rust
+/// was told nothing. Delivers a Backspace press and release to the focused
+/// widget through `app.soft_backspace()`. Returns `true` when the tree took the
+/// press; a missing handle, nothing focused or a caught panic answers `false`.
+/// Hand-written like `nativeOnKey`: it takes only the opaque handle.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeOnSoftBackspace<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jboolean {
+    native_on_soft_backspace(handle)
+}
+
+/// Body of [`Java_dev_frust_FrustSurfaceView_nativeOnSoftBackspace`].
+fn native_on_soft_backspace(handle: jlong) -> jboolean {
+    guard("nativeOnSoftBackspace", false, || {
+        pump_reactive_runtime();
+        frame_sync_latch().mark_ime_dirty();
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        let Some(app) = (unsafe { handle_mut(handle) }) else {
+            return false;
+        };
+        app.soft_backspace() == KeyVerdict::Handled
     })
 }
 
