@@ -1367,8 +1367,22 @@ mod tests {
     }
 
     fn layout_at(w: &mut AccordionWidget, width: f64) -> Size {
-        let mut tcx = TextContext::new();
-        let mut lctx = LayoutCtx::with_text_context(&mut tcx as &mut dyn Any);
+        layout_in(w, &mut TextContext::new(), width)
+    }
+
+    /// Lay `w` out at `width` against `tcx`, unthemed.
+    ///
+    /// A test comparing one widget's measurements with another's lays both
+    /// out against **one** context. Registering a face is process-wide (the
+    /// app-font record every `TextContext` built afterwards is seeded from),
+    /// and other tests in this binary register Glyph's bundled faces at an
+    /// arbitrary moment. A context built before that resolves the title's
+    /// "IBM Plex Mono" stack to the system monospace face, one built after it
+    /// to the bundled Plex Mono, whose line is taller, so two fresh contexts
+    /// can measure the same title at two heights. One context keeps the face
+    /// it was seeded with, so the comparison sees only the widget.
+    fn layout_in(w: &mut AccordionWidget, tcx: &mut TextContext, width: f64) -> Size {
+        let mut lctx = LayoutCtx::with_text_context(tcx as &mut dyn Any);
         w.layout(
             &mut lctx,
             &BoxConstraints::new(Size::new(width, 0.0), Size::new(width, f64::INFINITY)),
@@ -1611,15 +1625,17 @@ mod tests {
     #[test]
     fn the_header_grows_for_a_taller_slot_and_never_shrinks() {
         let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        // One text context for all three: see `layout_in`.
+        let mut tcx = TextContext::new();
         let plain: AccordionView<SlotState> = accordion("Details", slot_body());
         let mut p = build(&plain);
-        layout_at(&mut p, 320.0);
+        layout_in(&mut p, &mut tcx, 320.0);
         let base = p.header_height;
 
         let short: AccordionView<SlotState> = accordion("Details", slot_body())
             .trailing(frust::SizedBox::<SlotState>(Some(20.0), Some(4.0)));
         let mut s = build(&short);
-        layout_at(&mut s, 320.0);
+        layout_in(&mut s, &mut tcx, 320.0);
         assert_eq!(
             s.header_height, base,
             "a short slot never shrinks the header"
@@ -1628,22 +1644,85 @@ mod tests {
         let tall: AccordionView<SlotState> = accordion("Details", slot_body())
             .leading(frust::SizedBox::<SlotState>(Some(20.0), Some(80.0)));
         let mut t = build(&tall);
-        layout_at(&mut t, 320.0);
+        layout_in(&mut t, &mut tcx, 320.0);
         assert!(t.header_height >= 80.0 && t.header_height > base);
+    }
+
+    /// The slotless accordion and its variants with header pieces no taller
+    /// than the title line, all titled "Details".
+    fn fitting_title_variants() -> Vec<(&'static str, AccordionView<SlotState>)> {
+        let title = || accordion("Details", slot_body());
+        let small = || frust::SizedBox::<SlotState>(Some(20.0), Some(4.0));
+        vec![
+            ("leading", title().leading(small())),
+            ("count", title().count("12")),
+            ("trailing", title().trailing(small())),
+            (
+                "all three",
+                title().leading(small()).count("12").trailing(small()),
+            ),
+        ]
+    }
+
+    /// Asserts every [`fitting_title_variants`] entry measures its title and
+    /// header exactly as the slotless accordion does, laid out against `tcx`.
+    fn assert_fitting_title_matches_slotless(tcx: &mut TextContext) {
+        let mut plain = build(&accordion("Details", slot_body()));
+        layout_in(&mut plain, tcx, 320.0);
+        assert!(!plain.title.single_line, "precondition: the plain path");
+        for (name, view) in fitting_title_variants() {
+            let mut w = build(&view);
+            layout_in(&mut w, tcx, 320.0);
+            assert!(w.title.single_line, "{name}: the one-line ellipsis path");
+            assert_eq!(w.title_size.height, plain.title_size.height, "{name}");
+            assert_eq!(w.title_size.width, plain.title_size.width, "{name}");
+            assert_eq!(w.header_height, plain.header_height, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_fitting_title_measures_the_same_with_and_without_a_slot() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        assert_fitting_title_matches_slotless(&mut TextContext::new());
+    }
+
+    /// The interleaving that made the slot test fail: the bundled faces are
+    /// registered process-wide between the slotless layout and the slotted
+    /// one. A context built before the registration keeps its face, so the
+    /// two still measure alike, and a context built after it (the bundled
+    /// Plex Mono face) measures alike too.
+    #[cfg(feature = "bundled-fonts")]
+    #[test]
+    fn a_registration_between_the_layouts_leaves_a_shared_context_alike() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let mut early = TextContext::new();
+        let mut plain = build(&accordion("Details", slot_body()));
+        layout_in(&mut plain, &mut early, 320.0);
+        // Registers every bundled Glyph face process-wide.
+        let mut late = crate::badge::typeface_probe::text_context();
+        let mut short = build(
+            &accordion("Details", slot_body())
+                .trailing(frust::SizedBox::<SlotState>(Some(20.0), Some(4.0))),
+        );
+        layout_in(&mut short, &mut early, 320.0);
+        assert_eq!(short.header_height, plain.header_height);
+        assert_fitting_title_matches_slotless(&mut late);
     }
 
     #[test]
     fn a_long_title_ellipsizes_on_one_line_before_the_trailing_slot() {
         let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        // One text context for both: see `layout_in`.
+        let mut tcx = TextContext::new();
         let mut short = build(&slotted());
-        layout_at(&mut short, 320.0);
+        layout_in(&mut short, &mut tcx, 320.0);
         let long_title = "An extremely long accordion title that cannot possibly fit in one line";
         let view: AccordionView<SlotState> = accordion(long_title, slot_body())
             .leading(frust::SizedBox::<SlotState>(Some(24.0), Some(24.0)))
             .count("12")
             .trailing(tap(40.0, 24.0));
         let mut w = build(&view);
-        layout_at(&mut w, 320.0);
+        layout_in(&mut w, &mut tcx, 320.0);
         let trailing_x = w.trailing.as_ref().unwrap().origin().x;
         assert!(w.title_x + w.title_size.width <= w.count_x);
         assert!(w.count_x + w.count_size.width <= trailing_x);
@@ -1734,14 +1813,16 @@ mod tests {
     #[test]
     fn a_slotless_long_title_keeps_its_unbounded_wrapping_layout() {
         let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        // One text context for both: see `layout_in`.
+        let mut tcx = TextContext::new();
         let view: AccordionView<()> = accordion(LONG, body());
         let mut w = build(&view);
-        layout(&mut w, None);
+        layout_in(&mut w, &mut tcx, 320.0);
         // Pre-card behaviour: the title wraps in the width left by the
         // chevron, so it is taller than one line and the header follows it.
         let one_line: AccordionView<()> = accordion("Details", body());
         let mut o = build(&one_line);
-        layout(&mut o, None);
+        layout_in(&mut o, &mut tcx, 320.0);
         assert!(w.title_size.height > o.title_size.height);
         assert_eq!(w.header_height, w.title_size.height + HEADER_PAD_Y * 2.0);
         assert!(!w.title.single_line);
@@ -1750,12 +1831,14 @@ mod tests {
     #[test]
     fn a_slotted_long_title_ellipsizes_on_one_line() {
         let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        // One text context for both: see `layout_in`.
+        let mut tcx = TextContext::new();
         let view: AccordionView<()> = accordion(LONG, body()).count("3");
         let mut w = build(&view);
-        layout(&mut w, None);
+        layout_in(&mut w, &mut tcx, 320.0);
         let one_line: AccordionView<()> = accordion("Details", body());
         let mut o = build(&one_line);
-        layout(&mut o, None);
+        layout_in(&mut o, &mut tcx, 320.0);
         assert!(w.title.single_line);
         assert_eq!(w.title_size.height, o.title_size.height);
     }
