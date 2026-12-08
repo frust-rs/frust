@@ -95,6 +95,18 @@ or `overlay_portal`.
   whether or not the surface is shown, so work queued inside it (an effect included) drains as it
   does in the main tree; the owner's own tree still gets the pass.
 
+- Flex and fill setters: `FlexChild::loose()` lays a flexible child out with main constraint
+  `0..=share`, so one with a smaller natural size keeps it. A row of a name and its trailing words
+  keeps the words beside a short name and ellipsizes a long one:
+  `FlexView::new(Axis::Horizontal, vec![flexible(1, text(name).max_lines(1)).loose(),
+  inflexible(text(words))])`. Main-axis alignment does nothing while any child is flexible, loose
+  or tight, so a loose child's unused space trails the last child.
+  `ContainerView::fill_brush(brush)` fills the box with any brush, such as a gradient:
+  `colored_box().fill_brush(Gradient::new_linear((0.0, 0.0), (0.0, 100.0)).with_stops([Color::WHITE,
+  Color::BLACK])).expand()` runs top to bottom over a 100 px box. Gradient coordinates are
+  box-local (the container translates them to scene space); an image brush is passed through
+  unchanged, in scene space. A brush paints with the largest corner radius as one uniform radius.
+
 ## Key Types
 
 | Type | Purpose |

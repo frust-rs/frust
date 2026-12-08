@@ -6,7 +6,8 @@ dark-first, monospace-led design language. The crate holds the Glyph tokens
 theme, two motion patterns, and the widget catalog (badges, alerts, loaders,
 toast, navigation chrome, page dots (`page_dots`), cards, terminal block, command palette, a floating
 action button (`fab`), a card-switcher skin with its action bar and chips (`card_switcher`,
-`switcher_bar`, `switcher_chip`), and its own `toggle` switch). The bundled monospace fonts are behind
+`switcher_bar`, `switcher_chip`), its own `toggle` switch, and a list row that holds views
+(`glyph_list_row`: leading and trailing slots, selected mark, divider; pointer-activated only)). The bundled monospace fonts are behind
 the default-on `bundled-fonts` feature.
 
 It is built on the `frust` facade's public `authoring` surface only. Applications

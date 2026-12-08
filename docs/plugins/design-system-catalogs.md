@@ -25,6 +25,18 @@ extension seams.
   `&self` and cannot move it. A future wrapper component in this position should reach for this
   shape rather than re-inventing it.
 
+- **Glyph list, accordion, tag, dialog and stat-card slots.** `glyph_list_row(title)` is the
+  list row that holds views: `leading` and `trailing` view slots, `sub`, `meta`, `chevron`,
+  `selected(bool)` (the accent check mark) and `divider(bool)`, with `on_press` the only activation
+  (a pointer release inside the row; no keyboard or focus activation, like the other Glyph rows).
+  The data-only `glyph_list` takes `GlyphListItem::selected(bool)` for the same mark. The accordion
+  takes `leading(view)` and `count(text)` inside the toggle area, and `trailing(view)` outside it,
+  so a press on the trailing view never toggles the group. The tag takes `leading(view)` (a
+  decoration that receives no events) and `secondary(text)`. The dialog takes
+  `title_trailing(view)` (the title then ellipsizes on one line) and `semantics_label(text)`. The
+  `stat_card` builders are `delta`, `value_size`, `padding`, `label_color`, `value_color` and
+  `background`.
+
 ## Key Types
 
 | Type | Purpose |

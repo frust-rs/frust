@@ -50,6 +50,18 @@ observation.
     moves to the page that takes its place in that navigator (the leaf; the shell page when a shell
     has to be placed; the error page) and fires once, when that page is popped, never at the
     replace. A leaf with its own `on_result` uses that one; plain `replace` drops the callback.
+  - **Page tokens:** `PushOptions::token(PageToken)` marks the pushed page, and
+    `NavigatorController::pop_page(&token)` / `pop_page_with_result(&token, result)` later remove
+    exactly that page, whatever was pushed above it since; `has_page(&token)` reports whether it is
+    still on the stack. One token marks one page: a token that already marked a page is refused on
+    reuse, so the push lands without a token (a debug-build warning only) and `pop_page` then does
+    nothing; create a fresh `PageToken::new()` per push. Removal is queued like every op and
+    applied at the next rebuild. A top page pops exactly as `pop()` does. A covered page leaves
+    with no transition, its result callback fires once with the given result, and the pages above
+    keep their state and focus. No page carrying the token, or the root page, is a no-op, and a
+    result given for a page already removed is dropped. `has_page` does not see a push still queued.
+    A host that removes its page later than it decided to (a staged exit) must pop by token,
+    never with a bare `pop()`, which would remove whatever is on top by then.
   - **RouteNavigator:** an `Arc<Mutex<Vec<NavRequest>>>` handle with no closures or reactive types
     (`Send + Sync`, any thread); its requests wake the shell and apply in the next rebuild.
   - **Route params:** Query parameters merge **under** path captures (a capture wins);
@@ -75,5 +87,6 @@ observation.
 |------|---------|
 | `Navigator` / `Router` / `hero()` | Page-stack and declarative routing plus shared-element transitions; a custom transition is authored through the facade's `Layer` + `resolve_layers` |
 | `NavigatorController::transition()` / `TransitionState` / `PageVisibility`; `route_stack()` / `RouteStack` / `NavChange` | Navigation state observation seams; the route-state observable is the page stack as route identities with a diffed change label (see Data Flow) |
+| `PageToken` / `PushOptions::token` / `pop_page` / `pop_page_with_result` / `has_page` | Remove one specific page by identity (see Data Flow) |
 | `RouteNavigator` / `NavRequest` | Off-thread-safe navigation handle (Arc-backed plain data, no reactive types) |
 | `shell_route()` | Pathless route binding a subtree to a second, app-owned `NavigatorController` — nested-navigator ("shell") composition |
