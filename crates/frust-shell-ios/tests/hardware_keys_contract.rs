@@ -112,6 +112,22 @@ fn only_the_controller_overrides_presses() {
 }
 
 #[test]
+fn text_responders_declare_no_key_commands() {
+    // A UIKeyCommand on a text responder would let UIKit dispatch a Terminal
+    // chord before `pressesBegan` could offer it to Rust. Scoped to the two
+    // text responders: the controller may add key commands for discoverability.
+    for file in ["FrustView.swift", "FrustTextInput.swift"] {
+        let src = swift(file);
+        for token in ["keyCommands", "UIKeyCommand"] {
+            assert!(
+                !src.contains(token),
+                "{file} must not declare `{token}`: key routes go through the controller's pressesBegan"
+            );
+        }
+    }
+}
+
+#[test]
 fn each_presses_override_calls_super() {
     let ctl = swift("FrustViewController.swift");
     for (sig, call) in [
