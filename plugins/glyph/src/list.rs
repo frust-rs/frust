@@ -146,7 +146,8 @@ impl GlyphListItem {
 
     /// Make the row selectable and set whether it is selected: a selected row
     /// paints the accent check mark before the chevron. Either value reserves
-    /// the mark's width — see the [module docs](self)'s *Selected mark*.
+    /// the mark's width, so a selection change never re-wraps the title (see
+    /// the [module docs](self)).
     pub fn selected(mut self, on: bool) -> Self {
         self.selected = Some(on);
         self

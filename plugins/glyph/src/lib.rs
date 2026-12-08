@@ -131,6 +131,7 @@ pub mod segmented;
 pub mod sheet;
 pub mod side_sheet;
 pub mod skeleton;
+mod slot;
 pub mod stat_card;
 pub mod tabs;
 pub mod tag;

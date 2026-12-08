@@ -77,9 +77,10 @@
 //! only a key it declines (Escape, which a text field doesn't handle) falls
 //! through to the dismiss check.
 //!
-//! **Blur without dismiss:** a `Down` that reaches neither an action nor the
-//! slot — dead panel space: the padding, the title, the gaps — while the slot
-//! *did* hold the live session ends that session: the dialog publishes an
+//! **Blur without dismiss:** a `Down` that reaches neither an action nor a
+//! slot — dead panel space: the padding, the title, the gaps — while the
+//! content slot or the title's trailing slot *did* hold the live session ends
+//! that session: the dialog publishes an
 //! inactive IME surface, which the root reads as a full `release_focus_session`,
 //! and drops the slot's focus link itself, so the field blurs and the platform
 //! keyboard retracts. The dialog has to do both: it claims focus on every
@@ -173,6 +174,7 @@ use frust::{BackPolicy, NavigatorController, PageToken, PopResult, PushOptions};
 use frust::{TransitionDriver, TransitionSpec, make_driver};
 
 use crate::press::presses;
+use crate::slot::reconcile_view_slot;
 
 /// Scrim opacity behind the panel at full enter (an original, hand-picked
 /// value — a terminal-dark modal barrier, heavier than M3's 32% so the amber
@@ -704,79 +706,29 @@ pub struct GlyphDialogWidget {
     focus_scope: FocusScopeKey,
 }
 
-/// Reconcile the title child in place. `prev_ell`/`next_ell` say whether a
-/// trailing slot was present, which switches the title to one ellipsized line.
+/// Reconcile the title child in place. The `bool` says whether a trailing slot
+/// is present, which switches the title to one ellipsized line.
 fn reconcile_title<State: 'static>(
     prev: Option<(&String, bool)>,
     next: Option<(&String, bool)>,
     pod: &mut Option<ChildPod>,
     ctx: &mut BuildCtx<'_>,
 ) -> ChangeFlags {
-    match (prev, next) {
-        (None, Some((s, e))) => {
-            *pod = Some(frust::authoring::build_child(
-                &title_view::<State>(s.as_str(), e),
-                ctx,
-            ));
-            ChangeFlags::LAYOUT | ChangeFlags::PAINT
-        }
-        (Some((s, e)), None) => {
-            if let Some(p) = pod.as_mut() {
-                frust::authoring::teardown_child(&title_view::<State>(s.as_str(), e), p, ctx);
-            }
-            *pod = None;
-            ChangeFlags::LAYOUT | ChangeFlags::PAINT
-        }
-        (Some((a, ea)), Some((b, eb))) => match pod.as_mut() {
-            Some(p) => {
-                let mut flags = frust::authoring::rebuild_child(
-                    &title_view::<State>(a.as_str(), ea),
-                    &title_view::<State>(b.as_str(), eb),
-                    p,
-                    ctx,
-                );
-                if ea != eb {
-                    flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
-                }
-                flags
-            }
-            None => ChangeFlags::NONE,
-        },
-        (None, None) => ChangeFlags::NONE,
+    let prev_view = prev.map(|(s, e)| title_view::<State>(s.as_str(), e));
+    let next_view = next.map(|(s, e)| title_view::<State>(s.as_str(), e));
+    let mut flags = reconcile_view_slot(prev_view.as_ref(), next_view.as_ref(), pod, ctx);
+    if let (Some((_, ea)), Some((_, eb))) = (prev, next)
+        && ea != eb
+    {
+        flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
     }
-}
-
-/// Reconcile the optional trailing slot in place.
-fn reconcile_trailing<State: 'static>(
-    prev: Option<&AnyView<State>>,
-    next: Option<&AnyView<State>>,
-    pod: &mut Option<ChildPod>,
-    ctx: &mut BuildCtx<'_>,
-) -> ChangeFlags {
-    match (prev, next) {
-        (None, Some(v)) => {
-            *pod = Some(frust::authoring::build_child(v, ctx));
-            ChangeFlags::LAYOUT | ChangeFlags::PAINT
-        }
-        (Some(v), None) => {
-            if let Some(p) = pod.as_mut() {
-                frust::authoring::teardown_child(v, p, ctx);
-            }
-            *pod = None;
-            ChangeFlags::LAYOUT | ChangeFlags::PAINT
-        }
-        (Some(a), Some(b)) => match pod.as_mut() {
-            Some(p) => frust::authoring::rebuild_child(a, b, p, ctx),
-            None => ChangeFlags::NONE,
-        },
-        (None, None) => ChangeFlags::NONE,
-    }
+    flags
 }
 
 /// Reconcile the body/content slot in place, applying the content-wins
 /// precedence documented on [`GlyphDialogView::content`].
 ///
-/// Unlike [`reconcile_optional`] (a plain optional string, e.g. `title`),
+/// Unlike [`reconcile_title`] (a plain optional string),
 /// this slot's `Some` case can be either `body` text or an app-provided
 /// [`AnyView`] — a transition between any two of the three states (none,
 /// text, content) is handled the same way `Some(a) -> Some(b)` handles a
@@ -921,7 +873,7 @@ impl<State: 'static> View<State> for GlyphDialogView<State> {
             ctx,
         );
         element.title_text = self.title.clone();
-        flags |= reconcile_trailing(
+        flags |= reconcile_view_slot(
             prev.title_trailing.as_ref(),
             self.title_trailing.as_ref(),
             &mut element.title_trailing,
@@ -1284,16 +1236,19 @@ impl Widget for GlyphDialogWidget {
         if pointer_down {
             ctx.request_focus();
         }
-        // Whether the body/content slot owned the live focus/IME session on the
-        // way *into* this Down. Snapshotted before any routing, so the answer
-        // describes the session this press found. The live link, composed with
-        // `ctx.has_focus()`, never the raw slot flag, per CODE_STANDARDS' focus
-        // rule: a flag the session already stranded, or one under an
-        // already-blurred ancestor, must not let this dialog release somebody
-        // else's session.
-        let content_held_session = pointer_down
-            && ctx.has_focus()
-            && self.body.as_ref().is_some_and(ChildPod::holds_live_focus);
+        // Whether the body/content slot or the title's trailing slot owned the
+        // live focus/IME session on the way *into* this Down. Snapshotted
+        // before any routing, so the answer describes the session this press
+        // found. The live link, composed with `ctx.has_focus()`, never the raw
+        // slot flag, per CODE_STANDARDS' focus rule: a flag the session already
+        // stranded, or one under an already-blurred ancestor, must not let this
+        // dialog release somebody else's session.
+        let slot_held = |pod: &Option<ChildPod>| {
+            pointer_down && ctx.has_focus() && pod.as_ref().is_some_and(ChildPod::holds_live_focus)
+        };
+        let body_held_session = slot_held(&self.body);
+        let trailing_held_session = slot_held(&self.title_trailing);
+        let content_held_session = body_held_session || trailing_held_session;
         // An exiting dialog stays modal until its page is removed, but is no
         // longer interactive: user input is swallowed here, before any action
         // or the body/content slot sees it, and never passed to the page below;
@@ -1357,9 +1312,9 @@ impl Widget for GlyphDialogWidget {
             PointerPhase::Down => {
                 let down_outside = !self.panel.contains(p.position);
                 // Dead panel space (padding, the title, the gaps): this Down
-                // reached neither an action nor the body/content slot, yet the
-                // slot held the live session — so it is a blur *inside* the
-                // dialog. End that session explicitly with an inactive publish
+                // reached neither an action nor a slot, yet the content or the
+                // title-trailing slot held the live session — so it is a blur
+                // *inside* the dialog. End that session with an inactive publish
                 // (the same primitive the navigator's post-pop
                 // `cleared_ime_state` and `PatternSwitcher` use; the root reads
                 // an inactive surface as a full `release_focus_session`, and
@@ -1383,7 +1338,10 @@ impl Widget for GlyphDialogWidget {
                 // otherwise carry until then.
                 if content_held_session && !down_outside {
                     ctx.publish_ime_state(cleared_ime_state());
-                    if let Some(pod) = self.body.as_mut() {
+                    if body_held_session && let Some(pod) = self.body.as_mut() {
+                        pod.set_focused(false);
+                    }
+                    if trailing_held_session && let Some(pod) = self.title_trailing.as_mut() {
                         pod.set_focused(false);
                     }
                 }
@@ -2751,20 +2709,38 @@ mod tests {
         /// The content is a plain text run instead of the field: flipping it
         /// tears the field down on the next rebuild.
         field_gone: bool,
+        /// The field sits in the title's trailing slot instead of the content.
+        in_title: bool,
     }
 
     fn field_dialog(s: &mut FieldState) -> GlyphDialogView<FieldState> {
-        let content = if s.field_gone {
+        let field = if s.field_gone {
             core_any::<FieldState, _>(text("Saved"))
         } else {
             core_any::<FieldState, _>(text_input(s.text.clone(), |s: &mut FieldState, v| {
                 s.text = v
             }))
         };
-        glyph_dialog()
-            .title("New token")
-            .content(content)
-            .action(tap_action(80.0, 36.0, |_s: &mut FieldState| {}))
+        let base = glyph_dialog().title("New token").action(tap_action(
+            80.0,
+            36.0,
+            |_s: &mut FieldState| {},
+        ));
+        if s.in_title {
+            base.title_trailing(field)
+        } else {
+            base.content(field)
+        }
+    }
+
+    /// The pod holding the field: the content, or the title's trailing slot.
+    fn field_pod(w: &GlyphDialogWidget, in_title: bool) -> &ChildPod {
+        let pod = if in_title {
+            w.title_trailing.as_ref()
+        } else {
+            w.body.as_ref()
+        };
+        pod.expect("the field is built")
     }
 
     /// A mounted dialog whose content field holds the live focus/IME session,
@@ -2779,8 +2755,17 @@ mod tests {
     }
 
     fn focused_field_dialog(area: Size) -> FieldFixture {
+        focused_field_dialog_in(area, false)
+    }
+
+    /// [`focused_field_dialog`] with the field in the title's trailing slot
+    /// when `in_title`.
+    fn focused_field_dialog_in(area: Size, in_title: bool) -> FieldFixture {
         let mut root: RenderRoot<FieldState, GlyphDialogView<FieldState>> = RenderRoot::new();
-        let mut state = FieldState::default();
+        let mut state = FieldState {
+            in_title,
+            ..FieldState::default()
+        };
         let mut tcx = TextContext::new();
         root.rebuild(&mut field_dialog, &mut state);
         root.layout_with_text(area, &mut tcx as &mut dyn Any);
@@ -2795,7 +2780,7 @@ mod tests {
 
         let (field, dead, action) = {
             let w = dialog_widget(&root);
-            let f = w.body.as_ref().expect("the content field is built");
+            let f = field_pod(w, in_title);
             let a = w.actions.first().expect("one action");
             (
                 Point::new(
@@ -2861,6 +2846,43 @@ mod tests {
             dialog_widget(&f.root).phase,
             Phase::Shown,
             "the dialog is still open after the blur"
+        );
+    }
+
+    #[test]
+    fn dead_space_down_ends_a_title_trailing_field_session_the_same_way() {
+        let area = Size::new(375.0, 667.0);
+        let mut f = focused_field_dialog_in(area, true);
+        assert!(
+            field_pod(dialog_widget(&f.root), true).holds_live_focus(),
+            "precondition: the title-trailing field holds the session"
+        );
+
+        f.root
+            .event(&mut f.state, &ev(PointerPhase::Down, f.dead.x, f.dead.y));
+
+        assert!(
+            f.root.ime_state().is_none(),
+            "a Down on dead panel space ends the title field's IME session too"
+        );
+        let w = dialog_widget(&f.root);
+        assert!(
+            !field_pod(w, true).is_focused(),
+            "the title-trailing field lost the recorded focus path (it blurred)"
+        );
+        assert_ne!(w.phase, Phase::Exit, "the dialog is not dismissing");
+
+        f.root
+            .event(&mut f.state, &ev(PointerPhase::Up, f.dead.x, f.dead.y));
+        f.root.paint(&mut Recorder::default(), ft_ms(500.0));
+        assert!(
+            f.root.ime_state().is_none(),
+            "no resurrection on the next paint"
+        );
+        assert_eq!(dialog_widget(&f.root).phase, Phase::Shown);
+        assert!(
+            f.root.is_focus_active(),
+            "the dialog keeps its own focus link"
         );
     }
 

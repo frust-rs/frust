@@ -78,6 +78,7 @@ use kurbo::{Point, Rect, RoundedRect, Shape, Size};
 use peniko::{Brush, Color};
 
 use crate::press::presses;
+use crate::slot::reconcile_view_slot;
 
 /// Corner-rounding tolerance for the container border stroke.
 const PATH_TOLERANCE: f64 = 0.1;
@@ -238,33 +239,6 @@ impl<State: 'static> AccordionView<State> {
     }
 }
 
-/// Reconcile one optional header slot in place (born, torn down, or rebuilt).
-fn reconcile_slot<State: 'static>(
-    prev: Option<&AnyView<State>>,
-    next: Option<&AnyView<State>>,
-    pod: &mut Option<ChildPod>,
-    ctx: &mut BuildCtx<'_>,
-) -> ChangeFlags {
-    match (prev, next) {
-        (None, Some(v)) => {
-            *pod = Some(frust::authoring::build_child(v, ctx));
-            ChangeFlags::LAYOUT | ChangeFlags::PAINT
-        }
-        (Some(v), None) => {
-            if let Some(p) = pod.as_mut() {
-                frust::authoring::teardown_child(v, p, ctx);
-            }
-            *pod = None;
-            ChangeFlags::LAYOUT | ChangeFlags::PAINT
-        }
-        (Some(a), Some(b)) => match pod.as_mut() {
-            Some(p) => frust::authoring::rebuild_child(a, b, p, ctx),
-            None => ChangeFlags::NONE,
-        },
-        (None, None) => ChangeFlags::NONE,
-    }
-}
-
 /// A minimal retained text run, optionally one ellipsized line — see
 /// [`super::badge`]'s `GlyphLabel`.
 struct GlyphLabel {
@@ -421,13 +395,13 @@ impl<State: 'static> View<State> for AccordionView<State> {
             element.count = self.count.clone().map(GlyphLabel::new);
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
-        flags |= reconcile_slot(
+        flags |= reconcile_view_slot(
             prev.leading.as_ref(),
             self.leading.as_ref(),
             &mut element.leading,
             ctx,
         );
-        flags |= reconcile_slot(
+        flags |= reconcile_view_slot(
             prev.trailing.as_ref(),
             self.trailing.as_ref(),
             &mut element.trailing,
@@ -494,9 +468,29 @@ fn resolve_radius(theme: Option<&Theme>, size: Size) -> f64 {
 }
 
 impl AccordionWidget {
+    /// The child pod (leading, trailing or body) holding the active gesture.
+    fn active_pod(&mut self) -> Option<&mut ChildPod> {
+        [
+            self.leading.as_mut(),
+            self.trailing.as_mut(),
+            Some(&mut self.body),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|pod| pod.is_active())
+    }
+
     /// Route a non-toggle event to the leading slot, the trailing slot and the
-    /// body in turn; the first to handle it wins. Broadcasts reach all three.
+    /// body in turn; the first to handle it wins. Broadcasts reach all three. A
+    /// gesture a child captured goes to that child alone, wherever the pointer
+    /// is (the rule `route_event` documents).
     fn route_to_children(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if !event.is_broadcast()
+            && !event.is_focus_routed()
+            && let Some(pod) = self.active_pod()
+        {
+            return frust::authoring::route_event_single(pod, ctx, event);
+        }
         if let Some(pod) = self.leading.as_mut()
             && frust::authoring::route_event_single(pod, ctx, event) == EventResult::Handled
         {
@@ -705,12 +699,21 @@ impl Widget for AccordionWidget {
             .as_ref()
             .is_some_and(|pod| pod.contains(p.position));
         let in_header = p.position.y < self.header_height && !in_trailing;
-        // The trailing slot owns every pointer event inside its bounds (and a
-        // gesture it captured): the press never toggles, and an inert spot in
-        // it simply does nothing.
+        // A gesture a child (leading, trailing or body) captured keeps every
+        // event until it ends, wherever the pointer is, ahead of any hit test.
+        // The header's own toggle press is the accordion's capture, not a
+        // child's, and is handled below.
+        if !self.captured
+            && let Some(pod) = self.active_pod()
+        {
+            return frust::authoring::route_event_single(pod, ctx, event);
+        }
+        // With no capture held, the trailing slot owns every pointer event
+        // inside its bounds: the press never toggles, and an inert spot in it
+        // simply does nothing.
         if let Some(pod) = self.trailing.as_mut()
             && !self.captured
-            && (in_trailing || pod.is_active())
+            && in_trailing
         {
             return frust::authoring::route_event_single(pod, ctx, event);
         }
@@ -1470,6 +1473,127 @@ mod tests {
         let mut s = SlotState::default();
         click(&mut w, &mut s, at);
         assert_eq!((s.taps, s.toggles), (1, 0));
+    }
+
+    // ---- A captured gesture keeps its events -------------------------------
+
+    use crate::test_support::{ProbeHits, probe};
+
+    fn send(w: &mut AccordionWidget, s: &mut SlotState, phase: PointerPhase, at: Point) {
+        let sa: &mut dyn Any = s;
+        let mut ctx = EventCtx::new(sa, Point::ZERO, Size::new(320.0, 400.0));
+        w.event(
+            &mut ctx,
+            &InputEvent::Pointer(frust_core::PointerEvent {
+                phase,
+                position: at,
+                button: frust_core::PointerButton::Primary,
+            }),
+        );
+    }
+
+    /// An open accordion whose body is a column of two 200x30 probes, with an
+    /// interactive trailing slot and `leading` in the leading slot.
+    fn captor_rig(
+        first: &Rc<ProbeHits>,
+        second: &Rc<ProbeHits>,
+        leading: &Rc<ProbeHits>,
+    ) -> AccordionWidget {
+        let body = frust::column()
+            .child(probe(200.0, 30.0, first))
+            .child(probe(200.0, 30.0, second));
+        let view: AccordionView<SlotState> = accordion("Details", body)
+            .open(true)
+            .on_toggle(|s: &mut SlotState| s.toggles += 1)
+            .leading(probe(24.0, 24.0, leading))
+            .trailing(tap(40.0, 24.0));
+        let mut w = build(&view);
+        layout_at(&mut w, 320.0);
+        w
+    }
+
+    /// The centres of the first and second body probes, and of the trailing slot.
+    fn captor_points(w: &AccordionWidget) -> (Point, Point, Point) {
+        let body = w.body.origin();
+        let t = w.trailing.as_ref().unwrap();
+        (
+            Point::new(body.x + 10.0, body.y + 15.0),
+            Point::new(body.x + 10.0, body.y + 45.0),
+            centre(t.origin(), t.size()),
+        )
+    }
+
+    #[test]
+    fn a_body_press_released_inside_the_trailing_slot_ends_at_the_body_captor() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let (first, second, lead) = (Rc::default(), Rc::default(), Rc::default());
+        let mut w = captor_rig(&first, &second, &lead);
+        let (on_first, on_second, on_trailing) = captor_points(&w);
+        let mut s = SlotState::default();
+
+        send(&mut w, &mut s, PointerPhase::Down, on_first);
+        assert_eq!(first.downs.get(), 1, "precondition: the press hit the body");
+        send(&mut w, &mut s, PointerPhase::Move, on_trailing);
+        send(&mut w, &mut s, PointerPhase::Up, on_trailing);
+        assert_eq!(first.taps.get(), 1, "the body captor saw the Up");
+        assert!(!w.body.is_active(), "the body's capture ended with the Up");
+        assert_eq!(s.taps, 0, "the trailing slot saw none of it");
+
+        // The next tap on a different body child reaches that child.
+        send(&mut w, &mut s, PointerPhase::Down, on_second);
+        send(&mut w, &mut s, PointerPhase::Up, on_second);
+        assert_eq!((second.downs.get(), second.taps.get()), (1, 1));
+        assert_eq!(first.downs.get(), 1, "the first child took no second press");
+        assert_eq!(s.toggles, 0);
+    }
+
+    #[test]
+    fn a_leading_press_released_inside_the_trailing_slot_ends_at_the_leading_captor() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let (first, second, lead) = (Rc::default(), Rc::default(), Rc::default());
+        let mut w = captor_rig(&first, &second, &lead);
+        let (_, _, on_trailing) = captor_points(&w);
+        let l = w.leading.as_ref().unwrap();
+        let on_leading = centre(l.origin(), l.size());
+        let mut s = SlotState::default();
+
+        send(&mut w, &mut s, PointerPhase::Down, on_leading);
+        assert_eq!(
+            lead.downs.get(),
+            1,
+            "precondition: the press hit the leading"
+        );
+        send(&mut w, &mut s, PointerPhase::Up, on_trailing);
+        assert_eq!(lead.taps.get(), 1, "the leading captor saw the Up");
+        assert!(!w.leading.as_ref().unwrap().is_active());
+        assert_eq!((s.taps, s.toggles), (0, 0));
+
+        // The next tap on the trailing slot is the trailing slot's.
+        send(&mut w, &mut s, PointerPhase::Down, on_trailing);
+        send(&mut w, &mut s, PointerPhase::Up, on_trailing);
+        assert_eq!((s.taps, s.toggles), (1, 0));
+        assert_eq!(lead.downs.get(), 1);
+    }
+
+    #[test]
+    fn a_cancel_inside_the_trailing_slot_reaches_the_body_captor() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let (first, second, lead) = (Rc::default(), Rc::default(), Rc::default());
+        let mut w = captor_rig(&first, &second, &lead);
+        let (on_first, on_second, on_trailing) = captor_points(&w);
+        let mut s = SlotState::default();
+
+        send(&mut w, &mut s, PointerPhase::Down, on_first);
+        send(&mut w, &mut s, PointerPhase::Cancel, on_trailing);
+        assert!(!w.body.is_active(), "the Cancel ended the body's capture");
+        // The captor was cancelled, so a stray Up completes no tap.
+        send(&mut w, &mut s, PointerPhase::Up, on_first);
+        assert_eq!(first.taps.get(), 0, "the Cancel reached the captor");
+
+        send(&mut w, &mut s, PointerPhase::Down, on_second);
+        send(&mut w, &mut s, PointerPhase::Up, on_second);
+        assert_eq!((second.downs.get(), second.taps.get()), (1, 1));
+        assert_eq!(s.taps, 0);
     }
 
     #[test]
