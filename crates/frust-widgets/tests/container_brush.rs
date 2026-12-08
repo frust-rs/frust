@@ -11,7 +11,9 @@ use frust_core::{
 };
 use frust_widgets::{colored_box, container};
 use kurbo::{Point, Size};
-use peniko::{Brush, Color, Gradient, GradientKind};
+use peniko::{
+    Blob, Brush, Color, Gradient, GradientKind, ImageAlphaType, ImageBrush, ImageData, ImageFormat,
+};
 
 #[derive(Debug, PartialEq)]
 enum Fill {
@@ -232,4 +234,91 @@ fn unchanged_brush_marks_nothing() {
         "an unchanged brush does not repaint"
     );
     assert!(!flags.contains(ChangeFlags::LAYOUT));
+}
+
+#[test]
+fn fill_brush_translates_radial_gradient_centers_into_scene_space() {
+    let radial = Gradient::new_radial((50.0, 50.0), 40.0).with_stops([Color::WHITE, Color::BLACK]);
+    let view: frust_widgets::ContainerView<()> = colored_box().fill_brush(radial).expand();
+    let mut w = build(&view);
+    let size = layout_at(&mut w, Size::new(200.0, 100.0));
+    let rec = paint_at(&mut w, Point::new(10.0, 20.0), size);
+
+    let Fill::Brush { brush, .. } = &rec.fills[0] else {
+        panic!("expected a brush fill, got {:?}", rec.fills[0]);
+    };
+    let Brush::Gradient(g) = brush else {
+        panic!("expected a gradient brush, got {brush:?}");
+    };
+    let GradientKind::Radial(pos) = &g.kind else {
+        panic!("expected a radial gradient, got {:?}", g.kind);
+    };
+    assert_eq!(
+        pos.start_center,
+        Point::new(60.0, 70.0),
+        "local (50,50) maps to origin + (50,50)"
+    );
+    assert_eq!(
+        pos.end_center,
+        Point::new(60.0, 70.0),
+        "both centers move by the same offset"
+    );
+}
+
+#[test]
+fn fill_brush_translates_sweep_gradient_center_into_scene_space() {
+    let sweep = Gradient::new_sweep((30.0, 40.0), 0.0, std::f32::consts::PI)
+        .with_stops([Color::WHITE, Color::BLACK]);
+    let view: frust_widgets::ContainerView<()> = colored_box().fill_brush(sweep).expand();
+    let mut w = build(&view);
+    let size = layout_at(&mut w, Size::new(200.0, 100.0));
+    let rec = paint_at(&mut w, Point::new(10.0, 20.0), size);
+
+    let Fill::Brush { brush, .. } = &rec.fills[0] else {
+        panic!("expected a brush fill, got {:?}", rec.fills[0]);
+    };
+    let Brush::Gradient(g) = brush else {
+        panic!("expected a gradient brush, got {brush:?}");
+    };
+    let GradientKind::Sweep(pos) = &g.kind else {
+        panic!("expected a sweep gradient, got {:?}", g.kind);
+    };
+    assert_eq!(
+        pos.center,
+        Point::new(40.0, 60.0),
+        "local (30,40) maps to origin + (30,40)"
+    );
+}
+
+#[test]
+fn fill_brush_passes_an_image_brush_through_unchanged() {
+    let image = ImageData {
+        data: Blob::from(vec![0u8, 0, 0, 255]),
+        format: ImageFormat::Rgba8,
+        alpha_type: ImageAlphaType::Alpha,
+        width: 1,
+        height: 1,
+    };
+    let view: frust_widgets::ContainerView<()> = colored_box()
+        .fill_brush(Brush::Image(ImageBrush::new(image)))
+        .expand();
+    let mut w = build(&view);
+    let size = layout_at(&mut w, Size::new(200.0, 100.0));
+    let rec = paint_at(&mut w, Point::new(10.0, 20.0), size);
+
+    assert_eq!(rec.fills.len(), 1, "one brush fill, nothing else");
+    let Fill::Brush { brush, .. } = &rec.fills[0] else {
+        panic!(
+            "an image brush must take the brush path, got {:?}",
+            rec.fills[0]
+        );
+    };
+    let Brush::Image(img) = brush else {
+        panic!("expected an image brush, got {brush:?}");
+    };
+    assert_eq!(
+        (img.image.width, img.image.height),
+        (1, 1),
+        "the image brush is passed through, not rebuilt"
+    );
 }

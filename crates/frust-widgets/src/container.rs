@@ -221,9 +221,10 @@ impl<State: 'static> ContainerView<State> {
     ///
     /// Gradient coordinates are in the box's **local** space: the origin is
     /// the box's top-left corner, so `(0, 0)` is the top-left and
-    /// `(width, height)` the bottom-right. The paint pass translates them to
-    /// scene space itself. A top-to-bottom linear gradient over a 100 px tall
-    /// box:
+    /// `(width, height)` the bottom-right. The paint pass translates gradient
+    /// positions to scene space itself. Any other non-solid brush (an image
+    /// brush) is passed through unchanged, so its coordinates are in scene
+    /// space. A top-to-bottom linear gradient over a 100 px tall box:
     ///
     /// ```
     /// use frust_widgets::colored_box;

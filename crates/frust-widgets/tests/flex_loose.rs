@@ -10,7 +10,7 @@
 use frust_core::{
     BoxConstraints, BuildCtx, ChangeFlags, LayoutCtx, PaintCtx, PaintScene, View, Widget,
 };
-use frust_widgets::{FlexView, column, flexible, inflexible, row};
+use frust_widgets::{FlexView, MainAxisAlignment, column, flexible, inflexible, row};
 use kurbo::{Point, Size};
 use peniko::Color;
 
@@ -108,6 +108,19 @@ fn loose_child_keeps_natural_width_and_neighbour_sits_after_it() {
     assert_eq!(rects[0], (Point::new(0.0, 0.0), Size::new(30.0, 10.0)));
     assert_eq!(rects[1], (Point::new(30.0, 0.0), Size::new(50.0, 10.0)));
     // Flexible children present on a bounded axis: the container still fills it.
+    assert_eq!(size.width, 200.0);
+}
+
+#[test]
+fn main_axis_end_does_not_move_a_loose_child() {
+    // Main-axis `End` is a no-op once any child is flexible, loose or tight.
+    // The loose 30px child stays at the start and the unused space trails it;
+    // the row still fills its 200px bound.
+    let view: FlexView<()> = row()
+        .main_axis(MainAxisAlignment::End)
+        .push(flexible(1, leaf(30.0, 10.0)).loose());
+    let (size, rects) = lay_out(&view, Size::new(200.0, 100.0));
+    assert_eq!(rects[0], (Point::new(0.0, 0.0), Size::new(30.0, 10.0)));
     assert_eq!(size.width, 200.0);
 }
 
