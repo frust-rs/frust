@@ -137,6 +137,38 @@ fn caption_view(caption: &str) -> impl View<CatalogState> {
     text(caption.to_string()).size(12.5).color(caption_ink())
 }
 
+/// Wire the "Dialog with title slot" button: a dialog whose title row carries a
+/// trailing small button (`title_trailing`) and an explicit `semantics_label`.
+fn open_titled_dialog_button(nav: NavigatorController<CatalogState>) -> FlexChild<CatalogState> {
+    inflexible(button(
+        "Dialog with title slot",
+        move |_: &mut CatalogState| {
+            let close_nav = nav.clone();
+            let action_nav = nav.clone();
+            show_glyph_dialog(
+                &nav,
+                move || {
+                    let close_nav = close_nav.clone();
+                    let action_nav = action_nav.clone();
+                    glyph_dialog()
+                        .title("Session details")
+                        .semantics_label("Session details dialog")
+                        .title_trailing(
+                            button("Close", move |_: &mut CatalogState| close_nav.pop())
+                                .style(ButtonStyle::Ghost)
+                                .small(),
+                        )
+                        .body("The title row hosts any view at its trailing edge.")
+                        .action(
+                            button("Done", move |_: &mut CatalogState| action_nav.pop()).small(),
+                        )
+                },
+                |_: &mut CatalogState, _result: PopResult| {},
+            );
+        },
+    ))
+}
+
 /// Wire the "Open dialog" button: `show_glyph_dialog` with the reference
 /// build's own confirmation copy (§07's "Revoke observer-token?"), a ghost
 /// Cancel + a danger Revoke action. Both actions pop immediately (bypassing
@@ -313,6 +345,8 @@ pub fn page(state: &CatalogState) -> impl View<CatalogState> {
         inflexible(subhead("confirmation modal")),
         inflexible(SizedBox(None, Some(8.0))),
         open_dialog_button(demo, nav.clone()),
+        inflexible(SizedBox(None, Some(8.0))),
+        open_titled_dialog_button(nav.clone()),
         inflexible(SizedBox(None, Some(24.0))),
         inflexible(subhead("command palette")),
         inflexible(SizedBox(None, Some(8.0))),

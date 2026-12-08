@@ -84,6 +84,8 @@ impl Component for FeedbackPage {
             .child(section_title("Tags"))
             .child(v_gap(10.0))
             .child(tags_row(state))
+            .child(v_gap(10.0))
+            .child(slot_tags_row())
             .child(v_gap(28.0))
             .child(section_title("Alerts"))
             .child(v_gap(10.0))
@@ -169,6 +171,20 @@ fn tags_row(state: &FeedbackState) -> impl View<FeedbackState> {
         .collect();
 
     FlexView::new(Axis::Horizontal, children)
+}
+
+/// Tags with the newer slots: a leading 16 px box, and a secondary dim label.
+fn slot_tags_row<State: 'static>() -> impl View<State> {
+    row()
+        .child(glyph::tag("pixel-5").leading(SizedBox(Some(16.0), Some(16.0))))
+        .child(h_gap(8.0))
+        .child(glyph::tag("build").secondary("2m ago"))
+        .child(h_gap(8.0))
+        .child(
+            glyph::tag("deploy")
+                .leading(SizedBox(Some(16.0), Some(16.0)))
+                .secondary("prod"),
+        )
 }
 
 // ---------------------------------------------------------------------

@@ -13,12 +13,12 @@
 //! lives in the retained `Component` element" rule.
 
 use frust::{
-    ButtonStyle, Color, Component, SizedBox, Theme, View, button, column, component, row, text,
-    use_context,
+    ButtonStyle, Color, Component, SizedBox, Theme, View, button, colored_box, column, component,
+    row, text, use_context,
 };
 use frust_glyph::{
     BadgeVariant, StatDelta, TermLine, accordion, badge, empty_state, glyph_card, glyph_list,
-    glyph_list_item, stat_card, term_block, tooltip,
+    glyph_list_item, glyph_list_row, stat_card, tag, term_block, tooltip,
 };
 
 use crate::CatalogState;
@@ -73,6 +73,12 @@ struct ContentDemoState {
     /// value forces a fresh widget (and thus a fresh stagger controller) —
     /// the "re-key/rebuild to restart the stagger" semantics API.md notes.
     replay_epoch: u64,
+    /// The picker row marked selected in the `glyph_list_row` demo.
+    picked_device: usize,
+    /// Whether the slotted accordion is open.
+    slotted_open: bool,
+    /// How many times the slotted accordion's trailing button was pressed.
+    slot_presses: u32,
 }
 
 /// The content page's own [`Component`] (see the [module docs](self)).
@@ -86,6 +92,9 @@ impl Component for ContentDemo {
             open_accordion: 1,
             pressed_row: None,
             replay_epoch: 0,
+            picked_device: 0,
+            slotted_open: true,
+            slot_presses: 0,
         }
     }
 
@@ -93,11 +102,17 @@ impl Component for ContentDemo {
         column()
             .child(section("Card", card_demo()))
             .child(section("Stat cards", stat_card_grid()))
+            .child(section("Compact stat cards", compact_stat_cards()))
             .child(section(
                 "List (also the data-table stand-in)",
                 list_demo(state),
             ))
+            .child(section("List rows (picker)", picker_demo(state)))
             .child(section("Accordion", accordion_demo(state)))
+            .child(section(
+                "Accordion header slots",
+                slotted_accordion_demo(state),
+            ))
             .child(section("Empty state", empty_state_demo()))
             .child(section("Terminal", term_demo(state)))
             .child(section("Tooltip", tooltip_demo()))
@@ -140,6 +155,23 @@ fn stat_card_grid() -> impl View<ContentDemoState> {
         .flex(1, stat_card("Latency", "42ms"))
 }
 
+/// Compact stat cards: `value_size(18.0)` and `padding(8.0)` shrink the
+/// readout and the card's inset for a dense strip.
+fn compact_stat_cards() -> impl View<ContentDemoState> {
+    row()
+        .flex(1, stat_card("Queue", "7").value_size(18.0).padding(8.0))
+        .child(SizedBox(Some(STAT_GAP), None))
+        .flex(1, stat_card("Workers", "4").value_size(18.0).padding(8.0))
+        .child(SizedBox(Some(STAT_GAP), None))
+        .flex(
+            1,
+            stat_card("Retries", "2")
+                .value_size(18.0)
+                .padding(8.0)
+                .delta(StatDelta::Down, "1"),
+        )
+}
+
 /// A `glyph_list` of 4 rows (glyph box, title, sub, meta, chevron) that also
 /// stands in for the reference build's data table, plus a caption echoing the
 /// last-pressed row index.
@@ -177,6 +209,71 @@ fn list_demo(state: &ContentDemoState) -> impl View<ContentDemoState> {
         )
         .child(SizedBox(None, Some(6.0)))
         .child(text(caption).size(11.0))
+}
+
+/// Picker-style `glyph_list_row`s: a colour-swatch leading view, a `tag` in the
+/// trailing slot of the first row, and the selected mark on the picked row.
+fn picker_demo(state: &ContentDemoState) -> impl View<ContentDemoState> {
+    let picked = state.picked_device;
+    let devices = [
+        ("Pixel 5", "Android 14", Color::from_rgb8(0x3d, 0xdc, 0x84)),
+        (
+            "iPhone 13 mini",
+            "iOS 18",
+            Color::from_rgb8(0x5a, 0xa9, 0xff),
+        ),
+        ("Desktop", "macOS", Color::from_rgb8(0xff, 0xb6, 0x27)),
+    ];
+    let mut list = column();
+    for (i, (title, sub, swatch)) in devices.into_iter().enumerate() {
+        let mut item = glyph_list_row::<ContentDemoState>(title)
+            .sub(sub)
+            .leading(colored_box().fill(swatch).radius(4.0).size(20.0, 20.0))
+            .selected(picked == i)
+            .on_press(move |state: &mut ContentDemoState| state.picked_device = i);
+        if i == 0 {
+            item = item.trailing(tag::<ContentDemoState>("default"));
+        }
+        list = list.child(item);
+    }
+    list
+}
+
+/// An accordion whose header carries a leading box, a count and a trailing
+/// button. The button sits outside the toggle area: pressing it bumps the
+/// counter and never opens or closes the group.
+fn slotted_accordion_demo(state: &ContentDemoState) -> impl View<ContentDemoState> {
+    column()
+        .child(
+            accordion(
+                "Build queue",
+                text("Three builds are waiting for a free runner."),
+            )
+            .open(state.slotted_open)
+            .on_toggle(|state: &mut ContentDemoState| state.slotted_open = !state.slotted_open)
+            .leading(
+                colored_box()
+                    .fill(Color::from_rgb8(0xff, 0xb6, 0x27))
+                    .radius(3.0)
+                    .size(14.0, 14.0),
+            )
+            .count("3")
+            .trailing(
+                button("Bump", |state: &mut ContentDemoState| {
+                    state.slot_presses += 1
+                })
+                .style(ButtonStyle::Secondary)
+                .small(),
+            ),
+        )
+        .child(SizedBox(None, Some(6.0)))
+        .child(
+            text(format!(
+                "Bump pressed {} times; the trailing button never toggles the group.",
+                state.slot_presses
+            ))
+            .size(11.0),
+        )
 }
 
 /// An accordion trio, one panel open at a time — the built-in height
