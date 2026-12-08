@@ -694,15 +694,22 @@ impl<State: 'static> View<State> for GlyphRailView<State> {
             &mut element.trailing,
             ctx,
         );
-        // An armed press on an item that vanished or was disabled ends here.
+        // Items reconcile by position: a count change can put another item at
+        // an armed or hovered index.
+        let shifted = prev.items.len() != self.items.len();
+        // An armed press on an item that vanished, was disabled or may now
+        // name another item ends here.
         if let Some(c) = element.captured
-            && !element.enabled(c)
+            && (shifted || !element.enabled(c))
         {
             element.captured = None;
             element.pressed = None;
             flags |= ChangeFlags::PAINT;
         }
-        if element.hovered.is_some_and(|h| !element.enabled(h)) {
+        if element
+            .hovered
+            .is_some_and(|h| shifted || !element.enabled(h))
+        {
             element.hovered = None;
             flags |= ChangeFlags::PAINT;
         }
@@ -1594,6 +1601,26 @@ mod tests {
         );
         assert!(log.is_empty());
         assert!(!w.down_active && w.pressed.is_none());
+    }
+
+    #[test]
+    fn an_item_inserted_before_an_armed_press_drops_it() {
+        let before = rail(None);
+        let mut grown = items();
+        grown.insert(0, rail_item("home").glyph("~"));
+        let after = glyph_rail(grown).on_select(|s: &mut Log, i| s.push(i));
+        let mut w = build(&before);
+        layout(&mut w);
+        let at = centre(w.geom().tile(1));
+        assert!(dispatch(&mut w, &[ev(PointerPhase::Down, at)]).is_empty());
+        assert_eq!(w.captured, Some(1), "the press armed item 1");
+
+        rebuild(&after, &before, &mut w);
+        layout(&mut w);
+        assert!(w.captured.is_none() && w.pressed.is_none());
+        let log = dispatch(&mut w, &[ev(PointerPhase::Up, at)]);
+        assert!(log.is_empty(), "the release selects nothing, got {log:?}");
+        assert!(!w.down_active, "the gesture still ends on the release");
     }
 
     #[test]

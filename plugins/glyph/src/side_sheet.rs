@@ -168,7 +168,9 @@
 //! [`DRAG_CLOSE_FRACTION`] of the panel width, or faster than
 //! [`FLICK_CLOSE_VELOCITY`] toward the edge, enters the staged exit from where
 //! the finger left the panel; any other release, or a `Cancel`, springs it
-//! back to rest. Under `reduce_motion` the release snaps instead. A drag never
+//! back to rest. Under `reduce_motion` the release snaps instead. The drag
+//! owns only the pointer: a key, an `Escape` or a scroll during it takes the
+//! sheet's normal route (the content, then the Escape arm). A drag never
 //! arms while the sheet enters or exits, and
 //! [`dismissable(false)`](GlyphSideSheetView::dismissable) disables it.
 //! Release velocity is timed by the input clock (`EventCtx::input_time`).
@@ -1223,10 +1225,7 @@ impl GlyphSideSheetWidget {
     /// primary `Up` closes past [`DRAG_CLOSE_FRACTION`] or
     /// [`FLICK_CLOSE_VELOCITY`] and otherwise springs back; a `Cancel` always
     /// springs back (the platform took the gesture, the user did not let go).
-    fn drag_event(&mut self, ctx: &mut EventCtx, event: &InputEvent, t_ms: f64) -> EventResult {
-        let InputEvent::Pointer(p) = event else {
-            return EventResult::Handled;
-        };
+    fn drag_event(&mut self, ctx: &mut EventCtx, p: &PointerEvent, t_ms: f64) -> EventResult {
         match p.phase {
             PointerPhase::Move => {
                 self.drag_along = self.along(p.position);
@@ -1750,9 +1749,16 @@ impl GlyphSideSheetWidget {
             self.drag_active = false;
             return EventResult::Ignored;
         }
-        // 1b. A claimed drag owns the pointer stream.
+        // 1b. A claimed drag owns the pointer stream, and only that: a key,
+        //     an Escape or a scroll takes the normal route below, unless the
+        //     drag has pushed the barrier off screen (the gate's rule).
         if self.drag_active {
-            return self.drag_event(ctx, event, t_ms);
+            if let InputEvent::Pointer(p) = event {
+                return self.drag_event(ctx, p, t_ms);
+            }
+            if !self.barrier_is_live() {
+                return EventResult::Ignored;
+            }
         }
         // 2. An in-flight close-affordance press owns the pointer stream.
         if self.close_captured {
@@ -3900,6 +3906,76 @@ mod tests {
         dispatch_at(&mut w, &ev(PointerPhase::Move, 260.0, 300.0), t);
         let rec = paint_at(&mut w, t, None);
         assert_eq!(panel_translate(&rec), 0.0, "never past its open position");
+    }
+
+    #[test]
+    fn escape_during_a_claimed_drag_still_begins_the_exit() {
+        let mut w = shown(&drawer());
+        let t = ENTER_SETTLED_MS;
+        dispatch_at(&mut w, &ev(PointerPhase::Down, 200.0, 300.0), t);
+        dispatch_at(&mut w, &ev(PointerPhase::Move, 170.0, 300.0), t);
+        dispatch_at(&mut w, &ev(PointerPhase::Move, 140.0, 300.0), t);
+        assert!(w.drag_active, "the drag claimed");
+
+        assert_eq!(
+            dispatch_at(&mut w, &escape_event(), t),
+            EventResult::Handled
+        );
+        assert_eq!(w.phase, Phase::Exit, "Escape exits, as it does undragged");
+        assert!(
+            (w.exit_from - 30.0 / GLYPH_SIDE_SHEET_MAX_WIDTH).abs() < 1e-9,
+            "from where the finger holds the panel"
+        );
+        dispatch_at(&mut w, &ev(PointerPhase::Up, 140.0, 300.0), t + 200.0);
+        assert!(!w.drag_active, "the release still ends the drag");
+        assert_eq!(w.phase, Phase::Exit);
+    }
+
+    fn drawer_field(s: &mut Fields) -> GlyphSideSheetView<Fields> {
+        glyph_side_sheet(
+            "Filters",
+            frust::text_input(s.body.clone(), |s: &mut Fields, v: String| s.body = v),
+        )
+        .side(GlyphSheetSide::Leading)
+    }
+
+    #[test]
+    fn a_key_during_a_claimed_drag_reaches_the_focused_field() {
+        let mut root: RenderRoot<Fields, GlyphSideSheetView<Fields>> = RenderRoot::new();
+        let mut state = Fields::default();
+        let mut tcx = TextContext::new();
+        root.rebuild(&mut drawer_field, &mut state);
+        root.layout_with_text(area(), &mut tcx as &mut dyn Any);
+        root.paint(&mut Recorder::default(), ft_ms(0.0));
+        root.paint(&mut Recorder::default(), ft_ms(ENTER_SETTLED_MS));
+        root.rebuild(&mut drawer_field, &mut state);
+        root.layout_with_text(area(), &mut tcx as &mut dyn Any);
+
+        let body = fields_widget(&root).body.origin();
+        let y = body.y + 10.0;
+        root.event(&mut state, &ev(PointerPhase::Down, 200.0, y));
+        root.event(&mut state, &ev(PointerPhase::Up, 200.0, y));
+        assert!(
+            fields_widget(&root).body.holds_live_focus(),
+            "the body field is focused"
+        );
+
+        root.event(&mut state, &ev(PointerPhase::Down, 200.0, y));
+        root.event(&mut state, &ev(PointerPhase::Move, 170.0, y));
+        root.event(&mut state, &ev(PointerPhase::Move, 140.0, y));
+        assert!(fields_widget(&root).drag_active, "the drag claimed");
+
+        root.event(
+            &mut state,
+            &InputEvent::Key(KeyEvent {
+                key: Key::Character("x".into()),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            }),
+        );
+        assert_eq!(state.body, "x", "the key reached the field");
+        root.event(&mut state, &ev(PointerPhase::Up, 140.0, y));
+        assert!(!fields_widget(&root).drag_active, "the release ends it");
     }
 
     #[test]

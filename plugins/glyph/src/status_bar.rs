@@ -38,7 +38,8 @@
 //! A segment with [`StatusSegment::on_press`] is a button: hover and press
 //! washes, fire-on-up-inside on the primary button. Leading and view
 //! segments' own controls see the pointer first, so a press such as a toggle
-//! handles never reaches the segment around it.
+//! handles never reaches the segment around it. A rebuild that changes how
+//! many segments either group holds drops a press in flight.
 //!
 //! # Colours, type and shape
 //!
@@ -435,6 +436,10 @@ impl<State: 'static> View<State> for GlyphStatusBarView<State> {
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
         let mut flags = ChangeFlags::NONE;
+        // Segments reconcile by position: a count change can put another
+        // segment at an armed or hovered index.
+        let shifted =
+            prev.leading.len() != self.leading.len() || prev.trailing.len() != self.trailing.len();
         if prev.height != self.height
             || prev.divider != self.divider
             || element.lead_count != self.leading.len()
@@ -460,12 +465,14 @@ impl<State: 'static> View<State> for GlyphStatusBarView<State> {
             }
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
-        // Losing the armed segment, or its `on_press`, drops the gesture.
+        // Losing the armed segment, or its `on_press`, or a shift of the
+        // indices drops the gesture.
         let armed_gone = element.armed.is_some_and(|i| {
-            element
-                .segs
-                .get(i)
-                .is_none_or(|s| s.on_press.is_none() || !s.visible)
+            shifted
+                || element
+                    .segs
+                    .get(i)
+                    .is_none_or(|s| s.on_press.is_none() || !s.visible)
         });
         if armed_gone {
             element.armed = None;
@@ -473,7 +480,10 @@ impl<State: 'static> View<State> for GlyphStatusBarView<State> {
             element.captured = false;
             flags |= ChangeFlags::PAINT;
         }
-        if element.hovered.is_some_and(|i| i >= element.segs.len()) {
+        if element
+            .hovered
+            .is_some_and(|i| shifted || i >= element.segs.len())
+        {
             element.hovered = None;
             flags |= ChangeFlags::PAINT;
         }
@@ -1234,6 +1244,39 @@ mod tests {
         dispatch_with(&mut state, &mut w, &ptr(PointerPhase::Cancel, on_mode));
         assert!(!w.captured);
         assert_eq!((state.mode, state.pos), (1, 1));
+    }
+
+    #[test]
+    fn a_rebuild_that_shifts_the_segments_drops_an_armed_press() {
+        let before = tap_view();
+        // One more (pressable) leading segment: index 2 now names it.
+        let after = glyph_status_bar(vec![
+            status_segment("NORMAL").on_press(|s: &mut Taps| s.mode += 1),
+            status_segment("plain"),
+            status_segment("new").on_press(|s: &mut Taps| s.mode += 1),
+        ])
+        .trailing(vec![
+            status_segment("Ln 1").on_press(|s: &mut Taps| s.pos += 1),
+        ]);
+        let mut w = build(&before);
+        layout_at(&mut w, 400.0, None);
+        let on_pos = centre(w.segs[2].rect);
+        let mut state = Taps::default();
+        let size = Size::new(400.0, 28.0);
+        let dispatch_with = |state: &mut Taps, w: &mut GlyphStatusBarWidget, e: &InputEvent| {
+            let sa: &mut dyn Any = state;
+            let mut ctx = EventCtx::new(sa, Point::ZERO, size);
+            w.event(&mut ctx, e)
+        };
+
+        dispatch_with(&mut state, &mut w, &ptr(PointerPhase::Down, on_pos));
+        assert_eq!(w.armed, Some(2), "the press armed the trailing segment");
+        let mut counter = 0u64;
+        View::<Taps>::rebuild(&after, &before, &mut w, &mut BuildCtx::new(&mut counter));
+        layout_at(&mut w, 400.0, None);
+        assert!(w.armed.is_none() && !w.pressed && !w.captured);
+        dispatch_with(&mut state, &mut w, &ptr(PointerPhase::Up, on_pos));
+        assert_eq!((state.mode, state.pos), (0, 0), "the release fires nothing");
     }
 
     #[test]

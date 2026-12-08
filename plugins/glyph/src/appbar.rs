@@ -124,7 +124,7 @@ use frust::authoring::text::{
     FontFamily, FontWeight, GenericSlot, TextContext, TextLayout, TextOverflow, TextStyle,
 };
 use frust::authoring::{
-    AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, ErasedCallback, EventCtx,
+    Action, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, ErasedCallback, EventCtx,
     EventResult, InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View,
     ViewSeq, Widget, erase_callback,
 };
@@ -1993,6 +1993,7 @@ impl AppBarWidget {
             .as_ref()
             .and(self.banner_action_run.as_ref())
             .map(|r| r.content.clone());
+        let banner_action_rect = self.banner_action_rect;
         ctx.push_container(
             Role::TitleBar,
             |node| node.set_label(label.as_str()),
@@ -2020,7 +2021,19 @@ impl AppBarWidget {
                 if banner_present && let Some(text) = &banner_text {
                     ctx.push_node(Role::Label, |node| node.set_label(text.as_str()));
                     if let Some(label) = &banner_action {
-                        ctx.push_node(Role::Button, |node| node.set_label(label.as_str()));
+                        // Bounds on the hit box, so an accessibility Click
+                        // taps the action and not the bar's centre.
+                        let (o, r) = (ctx.origin(), banner_action_rect);
+                        ctx.push_node(Role::Button, |node| {
+                            node.set_label(label.as_str());
+                            node.add_action(Action::Click);
+                            node.set_bounds(frust::accesskit::Rect {
+                                x0: o.x + r.x0,
+                                y0: o.y + r.y0,
+                                x1: o.x + r.x1,
+                                y1: o.y + r.y1,
+                            });
+                        });
                     }
                 }
             },
@@ -3567,6 +3580,44 @@ mod tests {
                 .any(|(_, n)| n.role() == Role::Label && n.label() == Some("connection lost")),
             "the banner text is still a label"
         );
+    }
+
+    #[derive(Default)]
+    struct BannerPresses {
+        retry: u32,
+        other: u32,
+    }
+
+    #[test]
+    fn an_accessibility_click_on_the_banner_action_fires_it_once() {
+        fn logic(_: &mut BannerPresses) -> AppBarView<BannerPresses> {
+            app_bar("terminal")
+                .actions(frust::button("Menu", |s: &mut BannerPresses| s.other += 1))
+                .banner(Some(banner_spec("connection lost", BannerVariant::Warning)))
+                .banner_action("Retry", |s: &mut BannerPresses| s.retry += 1)
+        }
+        let mut root: RenderRoot<BannerPresses, AppBarView<BannerPresses>> = RenderRoot::new();
+        let mut state = BannerPresses::default();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(360.0, 200.0), &mut tcx as &mut dyn Any);
+        let update = root.semantics();
+        let (id, node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Retry"))
+            .map(|(id, n)| (*id, n.clone()))
+            .expect("the banner action node");
+        assert!(node.supports_action(Action::Click));
+        let b = node.bounds().expect("the node has bounds");
+        assert!(
+            b.y0 >= BAR_HEIGHT && b.y1 - b.y0 <= BANNER_HEIGHT,
+            "bounded by the banner action's hit box, not the whole bar"
+        );
+
+        root.perform_accessibility_action(&mut state, id, Action::Click);
+        assert_eq!(state.retry, 1, "the Click fires the action once");
+        assert_eq!(state.other, 0, "and presses nothing else");
     }
 
     #[test]
