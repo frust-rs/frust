@@ -19,9 +19,9 @@ Read when: changing `frust-beui` components, its motion layer, `gpu_fx` or its o
   rather than `frust::motion::presence`, with the same *which-component-mounts-through-which-host*
   table discipline (`overlay/mod.rs`) and bounded-constraints/no-scroll-view mounting contract as
   shadcn/material's. Its `anchored` host takes the kept-mounted `.open(bool)` shape (a third
-  `shadcn-anchored-exit-needs-kept-mounted` consumer), and its `modal` host's `StagedPop` is the
-  same advisory one-frame depth guard `frust-material`'s staged pop carries under that name: it
-  refuses to fire the pop if the navigator's page-stack depth moved while the exit ramp ran. A
+  `shadcn-anchored-exit-needs-kept-mounted` consumer), and its `modal` host's staged close
+  removes the modal's own page by `PageToken` (`pop_page`), as `frust-material`'s does, so a
+  page pushed while the exit ramp ran is left in place. A
   `select`/`multi_select` built with `.floating(true)` (default `false`, the inline host) floats its
   option panel into the root overlay layer, so it works inside a modal or a clipping container at
   the costs listed in `overlay/anchored.rs` (*What floating still costs*).
