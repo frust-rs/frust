@@ -2,6 +2,8 @@
 //! **back-reach** cell a nested navigator learns its hosting page's input
 //! reachability through (rule **R23**), and the per-navigator **swipe-claim**
 //! cell an inner navigator reports an edge-swipe arm into (**R-B3-inner**).
+//! `crate::edge_pan` shares the swipe-claim stack: it installs a navigator
+//! cell of its own plus an [`EdgePanClaims`] group for nested edge pans.
 //!
 //! Both seams and their composition rules are documented in
 //! [`navigator`](super::navigator)'s module docs; this file holds the
@@ -161,17 +163,103 @@ impl Drop for SwipeClaimGuard {
 ///
 /// The borrow is released before `f` runs, so `f` may itself nest another
 /// `with_swipe_claim` call (a third level of navigator nesting).
-pub(super) fn with_swipe_claim<R>(claim: &Rc<Cell<bool>>, f: impl FnOnce() -> R) -> R {
+///
+/// `crate::edge_pan` installs a cell here too, around its child's in-zone
+/// `Down`, so a navigator beneath it reports its arm to the pan; the pan then
+/// ORs that cell into the one ambient around itself, so an outer navigator
+/// still hears an inner navigator's arm through it.
+pub(crate) fn with_swipe_claim<R>(claim: &Rc<Cell<bool>>, f: impl FnOnce() -> R) -> R {
     thread_state::with(|locals| locals.swipe_claim.borrow_mut().push(Rc::clone(claim)));
     let _guard = SwipeClaimGuard;
     f()
 }
 
-/// The swipe-claim cell of the navigator currently forwarding a `Down` through
-/// [`route_top`](NavigatorWidget::route_top), or `None` if no navigator is (a
-/// top-level navigator's `Down` handling, or any non-`Down` event).
-pub(super) fn ambient_swipe_claim() -> Option<Rc<Cell<bool>>> {
+/// The swipe-claim cell of the navigator (or `crate::edge_pan`) currently
+/// forwarding a `Down` to its child, or `None` if none is (a top-level
+/// navigator's `Down` handling, or any non-`Down` event).
+pub(crate) fn ambient_swipe_claim() -> Option<Rc<Cell<bool>>> {
     thread_state::with(|locals| locals.swipe_claim.borrow().last().cloned())
+}
+
+// --- Edge-pan claims: "did an edge pan below me take this Down's edge?" ------
+
+/// The four per-edge claim cells one `crate::edge_pan` installs around its
+/// child's in-zone `Down`, indexed by the pan's edge (`EdgePanEdge`'s
+/// discriminant order). A nested edge pan that tracks the `Down` sets the cell
+/// of its own edge, and an enclosing pan on that edge then stands down, so
+/// the innermost pan on an edge wins.
+///
+/// These claims are kept apart from the navigator's swipe claim on purpose: a
+/// navigator defers to anything that set its cell, while a navigator's pop
+/// swipe must win over an edge pan on its page. So an edge pan never writes
+/// its own arm into a navigator's cell, and a navigator never reads these.
+#[derive(Clone)]
+pub(crate) struct EdgePanClaims([Rc<Cell<bool>>; 4]);
+
+impl EdgePanClaims {
+    /// Four fresh cells, none claimed.
+    pub(crate) fn new() -> Self {
+        Self(std::array::from_fn(|_| Rc::new(Cell::new(false))))
+    }
+
+    /// The claim cell of edge `index` (`0..4`).
+    pub(crate) fn edge(&self, index: usize) -> &Rc<Cell<bool>> {
+        &self.0[index]
+    }
+
+    /// OR every edge of `other` into the same edge here, so a claim made
+    /// below a pan reaches the pan's own enclosing one.
+    pub(crate) fn absorb(&self, other: &EdgePanClaims) {
+        for (mine, theirs) in self.0.iter().zip(&other.0) {
+            mine.set(mine.get() || theirs.get());
+        }
+    }
+}
+
+/// Pops an [`EdgePanClaims`] group (four cells plus the marker) on drop.
+struct EdgePanClaimsGuard;
+
+impl Drop for EdgePanClaimsGuard {
+    fn drop(&mut self) {
+        let _ = thread_state::try_with(|locals| {
+            let mut stack = locals.swipe_claim.borrow_mut();
+            let len = stack.len().saturating_sub(5);
+            stack.truncate(len);
+        });
+    }
+}
+
+/// Run `f` with `claims` installed for every edge pan reached underneath (see
+/// [`enclosing_edge_pan_claims`]).
+///
+/// The group rides the swipe-claim stack, which keeps frust-widgets at one
+/// thread-local: its four cells are pushed in edge order and the last one is
+/// pushed a second time as a marker. Navigators push a fresh cell per `Down`,
+/// so two adjacent entries that are the same cell occur only here. `f` must
+/// install the pan's own navigator cell with [`with_swipe_claim`] before it
+/// forwards the `Down`, so a navigator beneath reports into that cell and not
+/// into the marker.
+pub(crate) fn with_edge_pan_claims<R>(claims: &EdgePanClaims, f: impl FnOnce() -> R) -> R {
+    thread_state::with(|locals| {
+        let mut stack = locals.swipe_claim.borrow_mut();
+        stack.extend(claims.0.iter().cloned());
+        stack.push(Rc::clone(&claims.0[3]));
+    });
+    let _guard = EdgePanClaimsGuard;
+    f()
+}
+
+/// The claim group of the nearest edge pan currently forwarding a `Down` to its
+/// child, past any navigator in between, or `None` when no edge pan is. Read it
+/// before installing your own group, or it finds that one.
+pub(crate) fn enclosing_edge_pan_claims() -> Option<EdgePanClaims> {
+    thread_state::with(|locals| {
+        let stack = locals.swipe_claim.borrow();
+        (4..stack.len()).rev().find_map(|i| {
+            Rc::ptr_eq(&stack[i], &stack[i - 1])
+                .then(|| EdgePanClaims(std::array::from_fn(|edge| Rc::clone(&stack[i - 4 + edge]))))
+        })
+    })
 }
 
 /// Whether a navigator hosted under `host_reach` is itself reachable: `true` at
