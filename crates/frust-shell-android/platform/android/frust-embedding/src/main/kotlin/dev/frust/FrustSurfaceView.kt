@@ -750,6 +750,14 @@ class FrustSurfaceView(
     private var imeActive = false
 
     /**
+     * The last [nativeFocusEpoch] seen by [pollImeAfterDispatch]; null before
+     * the first poll. The epoch moves on a field-to-field focus move, which
+     * the polled [ImeWireState] alone cannot show when both fields hold the
+     * same text, selection, content type and keyboard type.
+     */
+    private var lastImeFocusEpoch: Long? = null
+
+    /**
      * The live [FrustInputConnection] Gboard is bound to (set in
      * [onCreateInputConnection]). Held so a framework-side edit (a submit
      * clearing the field) can reseed its mirror [Editable] directly, instead of
@@ -1994,6 +2002,9 @@ class FrustSurfaceView(
         val keyboardTypeChanged = previous != null && previous.keyboardType != state.keyboardType
         val suppressSoftKeyboardChanged =
             previous != null && previous.suppressSoftKeyboard != state.suppressSoftKeyboard
+        val focusEpoch = nativeFocusEpoch(handle)
+        val focusMoved = lastImeFocusEpoch != null && lastImeFocusEpoch != focusEpoch
+        lastImeFocusEpoch = focusEpoch
         if (state.active && !imeActive) {
             // Order is load-bearing: onCheckIsTextEditor() reads this flag.
             imeActive = true
@@ -2012,6 +2023,17 @@ class FrustSurfaceView(
         } else if (!state.active && imeActive) {
             imeActive = false
             imm.hideSoftInputFromWindow(windowToken, 0)
+        } else if (state.active && imeActive && focusMoved) {
+            // Focus moved between two active fields (no show/hide edge). The
+            // text, selection and types may all match, so `reconcileTo` can
+            // see nothing to do while the composing region and the keyboard's
+            // composition still belong to the previous field. Drop the
+            // composition, forget the dedup snapshot, and start a fresh IME
+            // session. Never hide or show here: the keyboard stays up. The
+            // epoch also moves on a session release and on Tab; the restart
+            // is harmless there.
+            activeConnection?.dropComposition()
+            imm.restartInput(this)
         } else if (state.active && (contentTypeChanged || keyboardTypeChanged)) {
             // Same field, no show/hide edge, but the content-type hint
             // (or the keyboard-type hint) changed under it — force a fresh EditorInfo/InputType (see this
@@ -2795,6 +2817,16 @@ class FrustSurfaceView(
             if (state.selBase >= 0 && state.selExt >= 0) {
                 Selection.setSelection(editable, selStart, selEnd)
             }
+        }
+
+        /**
+         * Forget the composing region on the live editable and the push
+         * dedup snapshot, without a sync: the focused field changed under
+         * this connection and the composition belonged to the previous one.
+         */
+        fun dropComposition() {
+            removeComposingSpans(editable)
+            lastPushed = null
         }
 
         /**

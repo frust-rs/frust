@@ -237,3 +237,79 @@ fn soft_backspace_reconciles_the_mirror_before_any_later_push() {
         "closing a batch may push only through sync()'s dedup"
     );
 }
+
+#[test]
+fn reconcile_restarts_input_when_the_text_differs() {
+    let src = view();
+    let reconcile = block(&src, "fun reconcileTo(state: ImeWireState)");
+    let text = at(reconcile, "if (curText != state.text)");
+    let restart = at(reconcile, "imm.restartInput(this@FrustSurfaceView)");
+    let selection = at(reconcile, "else if (curStart != state.selBase");
+    assert!(
+        text < restart && restart < selection,
+        "a text difference must restart input, and the selection-only branch must not"
+    );
+    assert!(
+        !reconcile[selection..].contains("restartInput"),
+        "a selection-only difference must not restart input and drop a composition"
+    );
+}
+
+#[test]
+fn type_change_restarts_input_without_hiding() {
+    let src = view();
+    let poll = block(&src, "private fun pollImeAfterDispatch");
+    let branch = at(
+        poll,
+        "state.active && (contentTypeChanged || keyboardTypeChanged)",
+    );
+    let body = &poll[branch..];
+    let end = at(body, "} else if");
+    let body = &body[..end];
+    assert!(
+        body.contains("imm.restartInput(this)"),
+        "a type change restarts input"
+    );
+    assert!(!body.contains("hideSoftInput") && !body.contains("showSoftInput"));
+}
+
+#[test]
+fn focus_move_between_active_fields_restarts_without_hide_or_show() {
+    let src = view();
+    let poll = block(&src, "private fun pollImeAfterDispatch");
+    assert!(
+        poll.contains("nativeFocusEpoch(handle)"),
+        "the poll must read the focus epoch to see a move between identical fields"
+    );
+    let branch = at(poll, "state.active && imeActive && focusMoved");
+    let body = &poll[branch..];
+    let end = at(body, "} else if (state.active && (contentTypeChanged");
+    let body = &body[..end];
+    assert!(
+        body.contains("dropComposition()"),
+        "the composition must be dropped"
+    );
+    assert!(
+        body.contains("imm.restartInput(this)"),
+        "a fresh IME session is required"
+    );
+    assert!(
+        !body.contains("hideSoftInput") && !body.contains("showSoftInput"),
+        "a move between two active fields must neither hide nor show the keyboard"
+    );
+    // The edge branches come first, so the move branch is never an edge.
+    assert!(at(poll, "state.active && !imeActive") < branch);
+    assert!(at(poll, "!state.active && imeActive") < branch);
+}
+
+#[test]
+fn drop_composition_clears_spans_and_the_dedup_snapshot() {
+    let src = view();
+    let drop = block(&src, "fun dropComposition()");
+    assert!(drop.contains("removeComposingSpans(editable)"));
+    assert!(drop.contains("lastPushed = null"));
+    assert!(
+        !drop.contains("sync()"),
+        "dropping must not push the stale mirror"
+    );
+}
