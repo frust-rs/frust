@@ -102,13 +102,13 @@ fn resolve_opacity_timing(theme: Option<&Theme>, explicit: Option<Timing>) -> Ti
     })
 }
 
-/// Resolve the effective [`Timing`] for scale: an explicit builder value
+/// Resolve the effective [`Timing`] for a spatial change (scale, size): an explicit builder value
 /// always wins; otherwise the theme's `default_spatial` spring
 /// (`MotionScheme`'s "spatial slot" — see `frust-theme::motion`'s module
 /// docs: "'spatial' springs (position/size) are `0.9`, allowing a small
 /// overshoot"), falling back to [`FALLBACK_SPATIAL_SPRING`] when no theme is
 /// threaded.
-pub(crate) fn resolve_scale_timing(theme: Option<&Theme>, explicit: Option<Timing>) -> Timing {
+pub(crate) fn resolve_spatial_timing(theme: Option<&Theme>, explicit: Option<Timing>) -> Timing {
     explicit.unwrap_or_else(|| {
         let spring = match theme {
             Some(theme) => theme.motion.default_spatial,
@@ -118,17 +118,18 @@ pub(crate) fn resolve_scale_timing(theme: Option<&Theme>, explicit: Option<Timin
     })
 }
 
-/// Whether the threaded theme asks for reduced motion — the collapse rule the
-/// navigator and `PatternSwitcher` follow, read at paint so a flip lands on the
+/// Whether the threaded theme asks for reduced motion — shared by the implicit
+/// wrappers in this module tree, and the collapse rule the navigator and
+/// `PatternSwitcher` follow, read at paint so a flip lands on the
 /// next paint. `false` unthemed, so an unthemed paint animates as before.
 pub(crate) fn reduce_motion(theme: Option<&Theme>) -> bool {
     theme.is_some_and(|theme| theme.motion.reduce_motion)
 }
 
 /// Map an [`Alignment`] component in `-1.0..=1.0` to a `0.0..=1.0` fraction —
-/// duplicated from `align.rs`'s private `Alignment::fraction` (same math,
-/// kept local since that helper isn't `pub`) so [`AnimatedScaleWidget`] can
-/// locate its scale pivot the same way `Align` locates a child.
+/// the same math as `align.rs`'s private `Alignment::fraction`, shared by the
+/// implicit wrappers in this module tree ([`AnimatedScaleWidget`]'s pivot,
+/// `AnimatedSize`'s child placement) to locate a point the way `Align` does.
 pub(crate) fn alignment_fraction(component: f64) -> f64 {
     (component + 1.0) / 2.0
 }
@@ -149,10 +150,10 @@ const SETTLED_EPS: f64 = 1e-9;
 
 // --- Shared retarget driver --------------------------------------------------
 
-/// Shared implicit-animation driver for [`AnimatedOpacityWidget`]/
-/// [`AnimatedScaleWidget`] and, one per axis,
-/// [`AnimatedSizeWidget`](super::animated_size::AnimatedSizeWidget) — see the [module docs](self)'s Retargeting
-/// section for the full value-continuity contract.
+/// Shared implicit-animation driver for the implicit wrappers in this module
+/// tree: [`AnimatedOpacityWidget`], [`AnimatedScaleWidget`] and, one per axis,
+/// [`AnimatedSizeWidget`](super::animated_size::AnimatedSizeWidget). See the
+/// [module docs](self)'s Retargeting section for the value-continuity contract.
 pub(crate) struct ImplicitAnim {
     /// The app-confirmed value, updated by `rebuild` (a `BuildCtx` pass has
     /// no theme to resolve a default [`Timing`] from, so retargeting itself
@@ -593,7 +594,7 @@ impl Widget for AnimatedScaleWidget {
             // Reduced motion snaps: no spatial ramp, no frame request.
             self.anim.snap();
         } else {
-            let timing = resolve_scale_timing(theme, self.explicit_timing);
+            let timing = resolve_spatial_timing(theme, self.explicit_timing);
             if self.anim.advance(ctx.frame_time(), timing) {
                 ctx.request_frame();
             }
