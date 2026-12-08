@@ -114,25 +114,33 @@ pub mod card_switcher;
 pub mod chat;
 pub mod command_palette;
 pub mod dialog;
+pub mod docked_panel;
 pub mod dots;
 pub mod empty_state;
 pub mod fab;
+pub mod kbd;
 pub mod list;
 pub mod list_row;
 pub mod menu;
 pub mod motion;
 pub mod navbar;
 pub mod page_dots;
+pub mod pill;
 mod press;
 pub mod progress;
 pub mod radio;
+pub mod rail;
 pub mod reveal;
+pub mod search_field;
+pub mod section_header;
 pub mod segmented;
 pub mod sheet;
 pub mod side_sheet;
 pub mod skeleton;
 mod slot;
 pub mod stat_card;
+pub mod status_bar;
+pub mod tab_chips;
 pub mod tabs;
 pub mod tag;
 pub mod term_block;
@@ -154,22 +162,38 @@ pub use card::*;
 pub use card_switcher::*;
 pub use command_palette::*;
 pub use dialog::*;
+#[allow(unused_imports)] // placeholder modules: drop once they hold items
+pub use docked_panel::*;
 pub use dots::*;
 pub use empty_state::*;
 pub use fab::*;
+#[allow(unused_imports)] // placeholder modules: drop once they hold items
+pub use kbd::*;
 pub use list::*;
 pub use list_row::*;
 pub use menu::*;
 pub use navbar::*;
 pub use page_dots::*;
+#[allow(unused_imports)] // placeholder modules: drop once they hold items
+pub use pill::*;
 pub use progress::*;
 pub use radio::*;
+#[allow(unused_imports)] // placeholder modules: drop once they hold items
+pub use rail::*;
 pub use reveal::*;
+#[allow(unused_imports)] // placeholder modules: drop once they hold items
+pub use search_field::*;
+#[allow(unused_imports)] // placeholder modules: drop once they hold items
+pub use section_header::*;
 pub use segmented::*;
 pub use sheet::*;
 pub use side_sheet::*;
 pub use skeleton::*;
 pub use stat_card::*;
+#[allow(unused_imports)] // placeholder modules: drop once they hold items
+pub use status_bar::*;
+#[allow(unused_imports)] // placeholder modules: drop once they hold items
+pub use tab_chips::*;
 pub use tabs::*;
 pub use tag::*;
 pub use term_block::*;
