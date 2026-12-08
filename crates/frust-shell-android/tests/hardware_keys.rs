@@ -196,6 +196,54 @@ fn existing_enter_and_edit_chords_run_before_the_offer() {
 }
 
 #[test]
+fn terminal_chords_are_offered_before_the_editor_action_and_edit_command() {
+    let kotlin = code(KOTLIN);
+    let body = block(&kotlin, "override fun onKeyDown(");
+    let terminal = at(body, "offerTerminalChordFirst(keyCode, event)");
+    let enter = at(body, "nativeImeAction(handle, EditorInfo.IME_ACTION_DONE)");
+    let chord = at(body, "dispatchEditCommand(command)");
+    assert!(
+        terminal < enter && terminal < chord,
+        "the Terminal offer must run before the editor action and the edit command"
+    );
+}
+
+#[test]
+fn terminal_offer_is_gated_and_an_unhandled_offer_is_not_consumed() {
+    let kotlin = code(KOTLIN);
+    let body = squash(block(&kotlin, "private fun offerTerminalChordFirst("));
+    assert_has(
+        &body,
+        "lastKnownState?.contentType != CONTENT_TYPE_TERMINAL",
+        "the Terminal branch is gated on the active content type",
+    );
+    let offer = at(&body, "offerKey(event)");
+    let add = at(&body, "consumedDownKeys.add(keyCode)");
+    let remove = at(&body, "consumedDownKeys.remove(keyCode)");
+    assert!(
+        offer < add && add < remove,
+        "a handled offer is consumed and an unhandled one is removed again"
+    );
+}
+
+#[test]
+fn non_terminal_order_is_unchanged_by_the_terminal_branch() {
+    let kotlin = code(KOTLIN);
+    let body = block(&kotlin, "override fun onKeyDown(");
+    assert_eq!(
+        body.matches("offerKey(event)").count(),
+        1,
+        "onKeyDown offers a key once; the Terminal helper owns its own offer"
+    );
+    let general = at(body, "offerKey(event)");
+    assert!(
+        at(body, "nativeImeAction(handle, EditorInfo.IME_ACTION_DONE)") < general
+            && at(body, "dispatchEditCommand(command)") < general,
+        "non-Terminal Enter and edit chords still run before the general offer"
+    );
+}
+
+#[test]
 fn edit_command_codes_are_unchanged() {
     let kotlin = code(KOTLIN);
     for (name, value) in [

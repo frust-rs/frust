@@ -1464,6 +1464,9 @@ class FrustSurfaceView(
      * double-insert. Anything else falls through to the default handling.
      */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (offerTerminalChordFirst(keyCode, event)) {
+            return true
+        }
         if (handle != 0L && imeActive &&
             (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
         ) {
@@ -1503,6 +1506,42 @@ class FrustSurfaceView(
             traceKey("post-ime", "super", event, verdict)
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    /**
+     * Terminal editables only: offer a modified Enter or a Ctrl+C/X/V/A chord
+     * to the framework key path before [onKeyDown] turns it into an editor
+     * action or an edit command. Returns true when the framework handled it
+     * (the down is then recorded in [consumedDownKeys] so its up is consumed
+     * too). When it did not, the key is removed from [consumedDownKeys] and
+     * the caller falls back to the editor action or edit command, so the
+     * press is never offered twice. Every other content type, bare Enter and
+     * every other key return false without offering anything.
+     */
+    private fun offerTerminalChordFirst(keyCode: Int, event: KeyEvent): Boolean {
+        if (handle == 0L || !imeActive ||
+            lastKnownState?.contentType != CONTENT_TYPE_TERMINAL
+        ) {
+            return false
+        }
+        val isEnter = keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+        val modified = event.isCtrlPressed || event.isAltPressed ||
+            event.isMetaPressed || event.isShiftPressed
+        val editChord = event.isCtrlPressed && (
+            keyCode == KeyEvent.KEYCODE_C || keyCode == KeyEvent.KEYCODE_X ||
+                keyCode == KeyEvent.KEYCODE_V || keyCode == KeyEvent.KEYCODE_A
+            )
+        if (!((isEnter && modified) || editChord) || !offerable(event) || offeredPreIme(event)) {
+            return false
+        }
+        val verdict = offerKey(event)
+        if (verdict == KEY_VERDICT_HANDLED) {
+            consumedDownKeys.add(keyCode)
+            traceKey("post-ime", "core", event, verdict)
+            return true
+        }
+        consumedDownKeys.remove(keyCode)
+        return false
     }
 
     /**
