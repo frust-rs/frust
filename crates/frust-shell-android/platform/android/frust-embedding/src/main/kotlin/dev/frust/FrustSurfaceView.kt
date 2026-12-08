@@ -20,6 +20,7 @@ import android.text.SpannableStringBuilder
 import android.util.Log
 import android.util.TypedValue
 import android.view.Choreographer
+import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -240,6 +241,33 @@ class FrustSurfaceView(
         private const val KEY_ACTION_CANCEL = 3
 
         /**
+         * `nativeOnMouseButton`'s `phase` and `button` ABI, decoded on the Rust
+         * side by `frust_shell_common::mouse_pointer::mouse_phase_from_code` and
+         * `mouse_button_from_code` — DO NOT renumber without changing both
+         * sides. An unknown code is dropped there.
+         */
+        private const val MOUSE_PHASE_DOWN = 0
+        private const val MOUSE_PHASE_UP = 1
+        private const val MOUSE_BUTTON_PRIMARY = 0
+        private const val MOUSE_BUTTON_SECONDARY = 1
+        private const val MOUSE_BUTTON_MIDDLE = 2
+
+        /**
+         * The platform buttons forwarded through `nativeOnMouseButton`; back,
+         * forward and stylus buttons are left to the platform.
+         */
+        private const val MOUSE_BUTTON_MASK =
+            MotionEvent.BUTTON_PRIMARY or MotionEvent.BUTTON_SECONDARY or MotionEvent.BUTTON_TERTIARY
+
+        /** The `nativeOnMouseButton` code of one platform button in [MOUSE_BUTTON_MASK]. */
+        private fun mouseButtonCode(platformButton: Int): Int =
+            when (platformButton) {
+                MotionEvent.BUTTON_SECONDARY -> MOUSE_BUTTON_SECONDARY
+                MotionEvent.BUTTON_TERTIARY -> MOUSE_BUTTON_MIDDLE
+                else -> MOUSE_BUTTON_PRIMARY
+            }
+
+        /**
          * `nativeOnKey`'s answer (`frust_shell_common::hardware_key::KeyVerdict`):
          * nothing reached the tree, so the platform handles the key as usual.
          */
@@ -421,6 +449,27 @@ class FrustSurfaceView(
     // (`MotionEvent.getX/getY(index)`); the Rust side divides by the display
     // density to get logical coordinates.
     private external fun nativeOnTouch(handle: Long, action: Int, pointerId: Int, x: Float, y: Float)
+
+    // Mouse and trackpad delivery, hand-written in `jni_glue.rs`; see
+    // [dispatchGenericMotionEvent], [onGenericMotionEvent] and
+    // [dispatchMouseContact] for which platform events feed each entry. Every
+    // call is a mouse-identity pointer on the Rust side, never a touch contact.
+    // `x`/`y` are physical, view-local px like [nativeOnTouch]'s; the Rust side
+    // divides by the display density.
+    //  - [nativeOnMouseHover]: the pointer moved, with or without a button held
+    //    (a move with a button held is a drag on the Rust side).
+    //  - [nativeOnMouseButton]: `phase` is [MOUSE_PHASE_DOWN]/[MOUSE_PHASE_UP],
+    //    `button` the [MOUSE_BUTTON_PRIMARY] family; an unknown code is dropped.
+    //  - [nativeOnMouseScroll]: `dx`/`dy` are physical px in frust's sense, a
+    //    positive `dy` growing the scroll offset (the content moves up).
+    //  - [nativeOnMouseLeft]: the pointer left the view; ends any standing hover.
+    private external fun nativeOnMouseHover(handle: Long, x: Float, y: Float)
+
+    private external fun nativeOnMouseButton(handle: Long, phase: Int, button: Int, x: Float, y: Float)
+
+    private external fun nativeOnMouseScroll(handle: Long, x: Float, y: Float, dx: Float, dy: Float)
+
+    private external fun nativeOnMouseLeft(handle: Long)
 
     private external fun nativeOnStart(handle: Long)
 
@@ -858,6 +907,24 @@ class FrustSurfaceView(
      * (null = frust owns it). Cleared on UP/CANCEL.
      */
     private var platformViewForwardTarget: View? = null
+
+    /**
+     * The platform mouse buttons ([MOUSE_BUTTON_MASK]) whose press went out
+     * through [nativeOnMouseButton] and whose release has not yet: the ledger
+     * [syncMouseButtons] diffs every button-bearing event against, so each
+     * press and release is forwarded exactly once whichever event carries it.
+     */
+    private var mouseButtonsSent = 0
+
+    /** A mouse-tool contact (`ACTION_DOWN` until `ACTION_UP`/`ACTION_CANCEL`) is in flight. */
+    private var mouseContactDown = false
+
+    /**
+     * The in-flight mouse contact has reported a button state at least once,
+     * so a later button-less event inside it is a real release rather than an
+     * injected contact (`adb shell input mouse tap`) that never carries one.
+     */
+    private var mouseContactHadButtons = false
 
     /**
      * The latest `expectedPresentationTimeNanos - frameTimeNanos` read off the
@@ -1398,6 +1465,14 @@ class FrustSurfaceView(
             }
             return true
         }
+        // A mouse is not a finger: its contact goes to the mouse entries, never
+        // down the touch path below. It honours the platform-view bypass above
+        // (a mouse click over an interactive native slot still reaches the
+        // native sibling, as a finger tap does) and shares the tap tracking
+        // above, which [dispatchMouseContact] reads for the keyboard re-show.
+        if (isMouseContact(event)) {
+            return dispatchMouseContact(event)
+        }
         // Map Android's masked action to our fixed 0..3 ABI (see `nativeOnTouch`)
         // and forward every active contact, not just the primary one:
         // ACTION_DOWN/ACTION_POINTER_DOWN and ACTION_UP/ACTION_POINTER_UP each
@@ -1449,6 +1524,245 @@ class FrustSurfaceView(
         if (event.actionMasked == MotionEvent.ACTION_UP) gestureIsTap = false
         pollImeAfterDispatch(touchUp = isTap)
         return true
+    }
+
+    /**
+     * Mouse and trackpad hover, routed here rather than in `onHoverEvent`.
+     *
+     * The accessibility adapter installs a `View.OnHoverListener` on this view
+     * (`dev.accesskit.android.Delegate`, see [nativeInitAccessibility]), and
+     * `View.dispatchHoverEvent` offers every hover to that listener before
+     * `onHoverEvent`: had the listener consumed a mouse hover while
+     * accessibility is on, an `onHoverEvent` override would never see it.
+     * `dispatchGenericMotionEvent` runs before both (the parent hands hover
+     * events to a child through it), so a mouse hover always reaches frust
+     * here, accessibility on or off.
+     *
+     * Only a mouse or trackpad pointer ([isMousePointer]) is taken. Touch
+     * exploration's hovers come from the touchscreen with a finger tool type,
+     * and a stylus hovers with its own tool type; both fall through to `super`
+     * untouched and reach the accessibility listener exactly as before. A
+     * mouse hover is forwarded and then still dispatched through `super`, so
+     * the listener and the view's own hover state see it as they did before
+     * this override existed; it is reported handled either way.
+     *
+     * A hover exit while a button is down is the platform ending the hover
+     * stream because a press began (the contact itself follows as
+     * `ACTION_DOWN` in [onTouchEvent]), not the pointer leaving: it does not
+     * end the frust hover.
+     */
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (handle != 0L && isMousePointer(event)) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
+                    nativeOnMouseHover(handle, event.x, event.y)
+                    super.dispatchGenericMotionEvent(event)
+                    return true
+                }
+                MotionEvent.ACTION_HOVER_EXIT -> {
+                    if (event.buttonState and MOUSE_BUTTON_MASK == 0) {
+                        nativeOnMouseLeft(handle)
+                    }
+                    super.dispatchGenericMotionEvent(event)
+                    return true
+                }
+            }
+        }
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    /**
+     * Mouse wheel and trackpad scroll (`ACTION_SCROLL`), and the button
+     * press/release actions a mouse sends beside its contact.
+     *
+     * A scroll is converted to physical px with the platform's scaled scroll
+     * factors, the same ones a native `ScrollView`/`HorizontalScrollView`
+     * applies, and to frust's sign: `AXIS_VSCROLL` is positive for a wheel
+     * moved up (toward the content's start), so it is negated, and a
+     * wheel-down grows the scroll offset as it does in a native list;
+     * `AXIS_HSCROLL` is positive toward the right, already frust's sense. A
+     * scroll over an interactive native slot goes to that slot, like a click.
+     *
+     * `ACTION_BUTTON_PRESS`/`ACTION_BUTTON_RELEASE` carry a press or release
+     * that changes no contact (a second button pressed while one is held, or
+     * any button released before the last): [syncMouseButtons] forwards the
+     * change unless the contact's own event already did.
+     */
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (handle == 0L) {
+            return super.onGenericMotionEvent(event)
+        }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_SCROLL -> if (isMousePointer(event)) {
+                dispatchMouseScroll(event)
+                return true
+            }
+            MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> if (isMouseContact(event)) {
+                val target = platformViewForwardTarget
+                if (target != null) {
+                    forwardGenericToPlatformView(target, event)
+                    return true
+                }
+                if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS) {
+                    forwardMouseModifiers(event)
+                }
+                val released = syncMouseButtons(event)
+                pollImeAfterDispatch(touchUp = isMouseClick(event, released))
+                return true
+            }
+        }
+        return super.onGenericMotionEvent(event)
+    }
+
+    /**
+     * Whether a generic [event] comes from a mouse or a trackpad driving the
+     * pointer: a mouse tool type, or the mouse source (a trackpad reports
+     * itself as the mouse source, possibly with a finger tool type). Never a
+     * stylus, and never the touchscreen, which is where touch exploration's
+     * finger hovers come from.
+     */
+    private fun isMousePointer(event: MotionEvent): Boolean {
+        val tool = event.getToolType(0)
+        if (tool == MotionEvent.TOOL_TYPE_MOUSE) return true
+        if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) return false
+        return event.isFromSource(InputDevice.SOURCE_MOUSE)
+    }
+
+    /**
+     * Whether a contact [event] (or a button press/release) is a mouse's: the
+     * mouse tool type only. A trackpad's finger-tool contacts (a tap-to-click,
+     * a two-finger swipe delivered as touches) keep the touch path, where they
+     * tap and scroll as a finger does, and their button actions are left to the
+     * platform so nothing is forwarded twice.
+     */
+    private fun isMouseContact(event: MotionEvent): Boolean =
+        event.getToolType(event.actionIndex) == MotionEvent.TOOL_TYPE_MOUSE
+
+    /**
+     * One mouse-tool event from [onTouchEvent]'s stream: a move with a button
+     * held goes to [nativeOnMouseHover] (a drag on the Rust side), and every
+     * event's button change goes to [nativeOnMouseButton] via
+     * [syncMouseButtons].
+     *
+     * A press keeps the work the touch path does for a contact: `ACTION_DOWN`
+     * gives this view key focus ([ensureViewFocus]) and pushes a changed
+     * modifier state first ([forwardMouseModifiers]) so a Shift- or Ctrl-click
+     * reads it, and every dispatch ends with [pollImeAfterDispatch], so a
+     * click that focuses or leaves a text field shows or hides the keyboard. A
+     * primary click (released within the touch slop and before the long-press
+     * timeout) re-shows a dismissed keyboard as a finger tap does.
+     *
+     * `ACTION_CANCEL` releases every button still held: the mouse entries have
+     * no cancel phase, and a release is the only way to end the tree's capture.
+     */
+    private fun dispatchMouseContact(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                mouseContactDown = true
+                mouseContactHadButtons = false
+                ensureViewFocus()
+                forwardMouseModifiers(event)
+            }
+            MotionEvent.ACTION_MOVE -> nativeOnMouseHover(handle, event.x, event.y)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {}
+            else -> return false
+        }
+        val released = syncMouseButtons(event)
+        val click = isMouseClick(event, released)
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            mouseContactDown = false
+            gestureIsTap = false
+        }
+        pollImeAfterDispatch(touchUp = click)
+        return true
+    }
+
+    /**
+     * Forward the difference between the buttons [event] reports held and
+     * [mouseButtonsSent]: each newly released button as an up, then each newly
+     * pressed one as a down, at the event position. Returns the platform
+     * buttons released.
+     *
+     * `ACTION_UP` and `ACTION_CANCEL` hold nothing. An injected contact that
+     * never reports a button state holds the primary button from its down to
+     * its up. Outside a contact nothing new is pressed, only releases go out.
+     */
+    private fun syncMouseButtons(event: MotionEvent): Int {
+        val reported = event.buttonState and MOUSE_BUTTON_MASK
+        if (reported != 0) mouseContactHadButtons = true
+        var held = when {
+            event.actionMasked == MotionEvent.ACTION_UP ||
+                event.actionMasked == MotionEvent.ACTION_CANCEL -> 0
+            reported == 0 && mouseContactDown && !mouseContactHadButtons -> MotionEvent.BUTTON_PRIMARY
+            else -> reported
+        }
+        if (!mouseContactDown) held = held and mouseButtonsSent
+        val released = mouseButtonsSent and held.inv()
+        val pressed = held and mouseButtonsSent.inv()
+        val buttons = intArrayOf(MotionEvent.BUTTON_PRIMARY, MotionEvent.BUTTON_SECONDARY, MotionEvent.BUTTON_TERTIARY)
+        for (button in buttons) {
+            if (released and button != 0) {
+                nativeOnMouseButton(handle, MOUSE_PHASE_UP, mouseButtonCode(button), event.x, event.y)
+            }
+        }
+        for (button in buttons) {
+            if (pressed and button != 0) {
+                nativeOnMouseButton(handle, MOUSE_PHASE_DOWN, mouseButtonCode(button), event.x, event.y)
+            }
+        }
+        mouseButtonsSent = held
+        return released
+    }
+
+    /**
+     * Whether [released] ends a primary click: the primary button came up
+     * inside a contact that stayed within the touch slop and lasted less than
+     * the long-press timeout (the tap tracking [onTouchEvent] keeps), and the
+     * contact was not cancelled.
+     */
+    private fun isMouseClick(event: MotionEvent, released: Int): Boolean =
+        event.actionMasked != MotionEvent.ACTION_CANCEL &&
+            released and MotionEvent.BUTTON_PRIMARY != 0 &&
+            gestureIsTap &&
+            event.eventTime - tapDownTime < ViewConfiguration.getLongPressTimeout()
+
+    /**
+     * Push [event]'s modifier state ahead of a mouse press or scroll when it
+     * changed, the same `KEY_ACTION_MODIFIERS` push the touch path makes ahead
+     * of a contact.
+     */
+    private fun forwardMouseModifiers(event: MotionEvent) {
+        if (event.metaState != lastSentMetaState) {
+            lastSentMetaState = event.metaState
+            nativeOnKey(handle, KEY_ACTION_MODIFIERS, 0, 0, 0, event.metaState, 0)
+        }
+    }
+
+    /** One `ACTION_SCROLL` from a mouse or trackpad; see [onGenericMotionEvent]. */
+    private fun dispatchMouseScroll(event: MotionEvent) {
+        val target = platformViewHost?.interactiveTargetAt(event.x, event.y)
+        if (target != null) {
+            forwardGenericToPlatformView(target, event)
+            return
+        }
+        val config = ViewConfiguration.get(context)
+        val dx = event.getAxisValue(MotionEvent.AXIS_HSCROLL) * config.scaledHorizontalScrollFactor
+        val dy = -event.getAxisValue(MotionEvent.AXIS_VSCROLL) * config.scaledVerticalScrollFactor
+        if (dx == 0f && dy == 0f) return
+        forwardMouseModifiers(event)
+        nativeOnMouseScroll(handle, event.x, event.y, dx, dy)
+    }
+
+    /**
+     * Hand a generic pointer event to an interactive native slot, in the
+     * slot's local space (the same pure translation [onTouchEvent]'s bypass
+     * applies).
+     */
+    private fun forwardGenericToPlatformView(target: View, event: MotionEvent) {
+        val copy = MotionEvent.obtain(event)
+        copy.offsetLocation(-target.translationX, -target.translationY)
+        target.dispatchGenericMotionEvent(copy)
+        copy.recycle()
     }
 
     /**
