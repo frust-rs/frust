@@ -733,33 +733,6 @@ enum Phase {
     Dismissed,
 }
 
-/// Reconcile the optional footer slot in place — born, dying, or diffed.
-fn reconcile_footer<State: 'static>(
-    prev: Option<&AnyView<State>>,
-    next: Option<&AnyView<State>>,
-    pod: &mut Option<ChildPod>,
-    ctx: &mut BuildCtx<'_>,
-) -> ChangeFlags {
-    match (prev, next) {
-        (None, Some(v)) => {
-            *pod = Some(frust::authoring::build_child(v, ctx));
-            ChangeFlags::LAYOUT | ChangeFlags::PAINT
-        }
-        (Some(v), None) => {
-            if let Some(p) = pod.as_mut() {
-                frust::authoring::teardown_child(v, p, ctx);
-            }
-            *pod = None;
-            ChangeFlags::LAYOUT | ChangeFlags::PAINT
-        }
-        (Some(a), Some(b)) => match pod.as_mut() {
-            Some(p) => frust::authoring::rebuild_child(a, b, p, ctx),
-            None => ChangeFlags::NONE,
-        },
-        (None, None) => ChangeFlags::NONE,
-    }
-}
-
 /// The retained widget for a [`GlyphSideSheetView`]. See the
 /// [module docs](self).
 pub struct GlyphSideSheetWidget {
@@ -891,7 +864,7 @@ impl<State: 'static> View<State> for GlyphSideSheetView<State> {
         );
         element.title_text = self.title.clone();
         flags |= frust::authoring::rebuild_child(&prev.body, &self.body, &mut element.body, ctx);
-        flags |= reconcile_footer(
+        flags |= crate::slot::reconcile_view_slot(
             prev.footer.as_ref(),
             self.footer.as_ref(),
             &mut element.footer,

@@ -35,6 +35,19 @@
 //! pass and the `reduce_motion` snap (which otherwise requests neither) with
 //! the same rule.
 //!
+//! # Header slots
+//!
+//! The header can carry a [`.leading(..)`](AccordionView::leading) view (before
+//! the title), a [`.count(..)`](AccordionView::count) label (directly after the
+//! title, in the muted `on_surface_variant` colour) and a
+//! [`.trailing(..)`](AccordionView::trailing) view (at the trailing edge,
+//! before the chevron). The leading view and the count sit inside the toggle
+//! area (a press on them toggles unless the leading child handles it itself).
+//! The trailing slot is **outside** the toggle area: a press inside its bounds
+//! goes to its children only and never toggles. The title is a single ellipsized
+//! line that takes the width the slots and the chevron leave; the header grows
+//! to fit a taller slot but never drops below the no-slot height.
+//!
 //! # Token resolution
 //!
 //! - **container** = `surface_container` fill + `outline` border,
@@ -52,7 +65,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use frust::authoring::text::{
-    FontFamily, FontWeight, GenericSlot, TextContext, TextLayout, TextStyle,
+    FontFamily, FontWeight, GenericSlot, TextContext, TextLayout, TextOverflow, TextStyle,
 };
 use frust::authoring::{Action, Role};
 use frust::authoring::{
@@ -65,6 +78,7 @@ use kurbo::{Point, Rect, RoundedRect, Shape, Size};
 use peniko::{Brush, Color};
 
 use crate::press::presses;
+use crate::slot::reconcile_view_slot;
 
 /// Corner-rounding tolerance for the container border stroke.
 const PATH_TOLERANCE: f64 = 0.1;
@@ -84,6 +98,13 @@ const CHEVRON_ARM: f64 = 4.5;
 const CHEVRON_WIDTH: f64 = 1.5;
 /// Title font size, in logical px.
 const TITLE_SIZE: f32 = 13.5;
+/// Gap between adjacent header pieces (leading, title, count, trailing), in
+/// logical px.
+const SLOT_GAP: f64 = 8.0;
+/// Vertical padding around a taller header slot, in logical px.
+const SLOT_PAD_Y: f64 = 8.0;
+/// Space kept between the header content and the chevron, in logical px.
+const CHEVRON_GAP: f64 = 12.0;
 /// Reveal-animation fallback duration when no theme is threaded.
 const FALLBACK_DURATION: Duration = Duration::from_millis(220);
 
@@ -157,6 +178,9 @@ pub struct AccordionView<State: 'static> {
     open: bool,
     body: AnyView<State>,
     on_toggle: Option<OnToggle<State>>,
+    leading: Option<AnyView<State>>,
+    count: Option<String>,
+    trailing: Option<AnyView<State>>,
 }
 
 /// Create an accordion with a header `title` over `body`. Controlled: pass the
@@ -171,6 +195,9 @@ pub fn accordion<State: 'static, V: View<State>>(
         open: false,
         body: any(body),
         on_toggle: None,
+        leading: None,
+        count: None,
+        trailing: None,
     }
 }
 
@@ -187,13 +214,39 @@ impl<State: 'static> AccordionView<State> {
         self.on_toggle = Some(Rc::new(on_toggle));
         self
     }
+
+    /// A view laid out before the title, vertically centred in the header.
+    /// Inside the toggle area: a press on it toggles unless the view itself
+    /// handles the press.
+    pub fn leading(mut self, leading: impl View<State>) -> Self {
+        self.leading = Some(any(leading));
+        self
+    }
+
+    /// A dim count label directly after the title, in the muted text colour.
+    /// Inside the toggle area; appended to the header's accessible label.
+    pub fn count(mut self, count: impl Into<String>) -> Self {
+        self.count = Some(count.into());
+        self
+    }
+
+    /// A view at the header's trailing edge, before the chevron. **Outside**
+    /// the toggle area: a press inside its bounds goes to its children and
+    /// never toggles the group.
+    pub fn trailing(mut self, trailing: impl View<State>) -> Self {
+        self.trailing = Some(any(trailing));
+        self
+    }
 }
 
-/// A minimal retained text run — see [`super::badge`]'s `GlyphLabel`.
+/// A minimal retained text run, optionally one ellipsized line — see
+/// [`super::badge`]'s `GlyphLabel`.
 struct GlyphLabel {
     content: String,
     layout: Option<TextLayout>,
     guard: LayoutGuard,
+    /// Whether the cached layout was the one-line ellipsized form.
+    single_line: bool,
 }
 
 impl GlyphLabel {
@@ -202,6 +255,7 @@ impl GlyphLabel {
             content: content.into(),
             layout: None,
             guard: LayoutGuard::default(),
+            single_line: false,
         }
     }
 
@@ -213,16 +267,36 @@ impl GlyphLabel {
         }
     }
 
-    fn layout(&mut self, ctx: &mut LayoutCtx, style: &TextStyle, max_width: Option<f32>) -> Size {
+    /// Lay the run out. `single_line` caps it at one ellipsized line; otherwise
+    /// it wraps in `max_width` exactly as an unbounded run does.
+    fn layout(
+        &mut self,
+        ctx: &mut LayoutCtx,
+        style: &TextStyle,
+        max_width: Option<f32>,
+        single_line: bool,
+    ) -> Size {
         if let Some(cached) = &self.layout
+            && self.single_line == single_line
             && self.guard.matches(style, max_width)
         {
             return cached.size();
         }
         let stamp = LayoutGuard::stamp(style);
         let text_ctx = ctx.text_context::<TextContext>();
-        let laid = text_ctx.layout(&self.content, style, max_width);
+        let laid = if single_line {
+            text_ctx.layout_bounded(
+                &self.content,
+                style,
+                max_width,
+                Some(1),
+                TextOverflow::Ellipsis,
+            )
+        } else {
+            text_ctx.layout(&self.content, style, max_width)
+        };
         let size = laid.size();
+        self.single_line = single_line;
         self.layout = Some(laid);
         self.guard.record(style, max_width, stamp);
         size
@@ -242,6 +316,14 @@ pub struct AccordionWidget {
     title: GlyphLabel,
     title_text: String,
     title_size: Size,
+    /// The muted count label after the title, when set.
+    count: Option<GlyphLabel>,
+    count_size: Size,
+    /// Header x of the title and of the count label (set in layout).
+    title_x: f64,
+    count_x: f64,
+    leading: Option<ChildPod>,
+    trailing: Option<ChildPod>,
     body: ChildPod,
     open: bool,
     on_toggle: Option<frust::authoring::ErasedCallback>,
@@ -265,6 +347,18 @@ impl<State: 'static> View<State> for AccordionView<State> {
             title: GlyphLabel::new(self.title.clone()),
             title_text: self.title.clone(),
             title_size: Size::ZERO,
+            count: self.count.clone().map(GlyphLabel::new),
+            count_size: Size::ZERO,
+            title_x: HEADER_PAD_X,
+            count_x: HEADER_PAD_X,
+            leading: self
+                .leading
+                .as_ref()
+                .map(|v| frust::authoring::build_child(v, ctx)),
+            trailing: self
+                .trailing
+                .as_ref()
+                .map(|v| frust::authoring::build_child(v, ctx)),
             body: frust::authoring::build_child(&self.body, ctx),
             open: self.open,
             on_toggle: self
@@ -297,6 +391,22 @@ impl<State: 'static> View<State> for AccordionView<State> {
             element.reveal.set_target(if self.open { 1.0 } else { 0.0 });
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
+        if prev.count != self.count {
+            element.count = self.count.clone().map(GlyphLabel::new);
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        flags |= reconcile_view_slot(
+            prev.leading.as_ref(),
+            self.leading.as_ref(),
+            &mut element.leading,
+            ctx,
+        );
+        flags |= reconcile_view_slot(
+            prev.trailing.as_ref(),
+            self.trailing.as_ref(),
+            &mut element.trailing,
+            ctx,
+        );
         element.on_toggle = self
             .on_toggle
             .as_ref()
@@ -306,6 +416,12 @@ impl<State: 'static> View<State> for AccordionView<State> {
     }
 
     fn teardown(&self, element: &mut AccordionWidget, ctx: &mut BuildCtx<'_>) {
+        if let (Some(v), Some(p)) = (&self.leading, element.leading.as_mut()) {
+            frust::authoring::teardown_child(v, p, ctx);
+        }
+        if let (Some(v), Some(p)) = (&self.trailing, element.trailing.as_mut()) {
+            frust::authoring::teardown_child(v, p, ctx);
+        }
         frust::authoring::teardown_child(&self.body, &mut element.body, ctx);
     }
 }
@@ -320,6 +436,11 @@ fn title_style(theme: Option<&Theme>, color: Color) -> TextStyle {
     TextStyle::new(TITLE_SIZE, color)
         .with_family(theme.map_or_else(ui_face, |t| t.type_scale.title_small.family.clone()))
         .with_weight(FontWeight::MEDIUM)
+}
+
+/// The count label's style: the title's face, regular weight, muted colour.
+fn count_style(theme: Option<&Theme>, color: Color) -> TextStyle {
+    title_style(theme, color).with_weight(FontWeight::REGULAR)
 }
 
 /// Resolve `(bg, border, divider, title, chevron)`.
@@ -346,11 +467,50 @@ fn resolve_radius(theme: Option<&Theme>, size: Size) -> f64 {
     }
 }
 
+impl AccordionWidget {
+    /// The child pod (leading, trailing or body) holding the active gesture.
+    fn active_pod(&mut self) -> Option<&mut ChildPod> {
+        [
+            self.leading.as_mut(),
+            self.trailing.as_mut(),
+            Some(&mut self.body),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|pod| pod.is_active())
+    }
+
+    /// Route a non-toggle event to the leading slot, the trailing slot and the
+    /// body in turn; the first to handle it wins. Broadcasts reach all three. A
+    /// gesture a child captured goes to that child alone, wherever the pointer
+    /// is (the rule `route_event` documents).
+    fn route_to_children(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if !event.is_broadcast()
+            && !event.is_focus_routed()
+            && let Some(pod) = self.active_pod()
+        {
+            return frust::authoring::route_event_single(pod, ctx, event);
+        }
+        if let Some(pod) = self.leading.as_mut()
+            && frust::authoring::route_event_single(pod, ctx, event) == EventResult::Handled
+        {
+            return EventResult::Handled;
+        }
+        if let Some(pod) = self.trailing.as_mut()
+            && frust::authoring::route_event_single(pod, ctx, event) == EventResult::Handled
+        {
+            return EventResult::Handled;
+        }
+        frust::authoring::route_event_single(&mut self.body, ctx, event)
+    }
+}
+
 impl Widget for AccordionWidget {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         let theme = Theme::from_layout_ctx(ctx);
-        let (_, _, _, title_c, _) = resolve_colors(theme);
+        let (_, _, _, title_c, muted_c) = resolve_colors(theme);
         let title_style = title_style(theme, title_c);
+        let count_style = count_style(theme, muted_c);
 
         let width = if bc.max().width.is_finite() {
             bc.max().width
@@ -358,10 +518,69 @@ impl Widget for AccordionWidget {
             320.0
         };
 
-        // Header height from the title run.
-        let title_max = (width - HEADER_PAD_X * 2.0 - CHEVRON_ARM * 2.0 - 12.0).max(20.0) as f32;
-        self.title_size = self.title.layout(ctx, &title_style, Some(title_max));
-        self.header_height = self.title_size.height + HEADER_PAD_Y * 2.0;
+        // Header pieces, left to right: leading | title | count | trailing |
+        // chevron. The slots are measured first; the title takes what is left.
+        let mut cursor = HEADER_PAD_X;
+        let mut right = width - HEADER_PAD_X - CHEVRON_ARM * 2.0 - CHEVRON_GAP;
+        let mut leading_h = 0.0;
+        let mut trailing_h = 0.0;
+        if let Some(pod) = self.leading.as_mut() {
+            let max_w = (right - cursor).max(0.0);
+            let size = pod.layout_child(
+                ctx,
+                &BoxConstraints::new(Size::ZERO, Size::new(max_w, f64::INFINITY)),
+            );
+            leading_h = size.height;
+            pod.set_origin(Point::new(cursor, 0.0));
+            cursor += size.width + SLOT_GAP;
+        }
+        if let Some(pod) = self.trailing.as_mut() {
+            let max_w = (right - cursor).max(0.0);
+            let size = pod.layout_child(
+                ctx,
+                &BoxConstraints::new(Size::ZERO, Size::new(max_w, f64::INFINITY)),
+            );
+            trailing_h = size.height;
+            pod.set_origin(Point::new(right - size.width, 0.0));
+            right -= size.width + SLOT_GAP;
+        }
+        if let Some(count) = self.count.as_mut() {
+            let max_w = ((right - cursor) / 2.0).max(20.0) as f32;
+            self.count_size = count.layout(ctx, &count_style, Some(max_w), true);
+            right -= f64::from(self.count_size.width as f32) + SLOT_GAP;
+        } else {
+            self.count_size = Size::ZERO;
+        }
+
+        // With any header slot or count, the title is one ellipsized line in the
+        // width that remains; with none it lays out as it always did.
+        let slotted = self.leading.is_some() || self.trailing.is_some() || self.count.is_some();
+        let title_max = (right - cursor).max(20.0) as f32;
+        self.title_size = self
+            .title
+            .layout(ctx, &title_style, Some(title_max), slotted);
+        self.title_x = cursor;
+        self.count_x = cursor + self.title_size.width + SLOT_GAP;
+
+        // Header height: today's height, grown to fit a taller slot.
+        let text_h = self.title_size.height.max(self.count_size.height);
+        self.header_height = (text_h + HEADER_PAD_Y * 2.0)
+            .max(leading_h + SLOT_PAD_Y * 2.0)
+            .max(trailing_h + SLOT_PAD_Y * 2.0);
+        if let Some(pod) = self.leading.as_mut() {
+            let x = pod.origin().x;
+            pod.set_origin(Point::new(
+                x,
+                (self.header_height - pod.size().height) / 2.0,
+            ));
+        }
+        if let Some(pod) = self.trailing.as_mut() {
+            let x = pod.origin().x;
+            pod.set_origin(Point::new(
+                x,
+                (self.header_height - pod.size().height) / 2.0,
+            ));
+        }
 
         // The body is always laid out at its full natural height.
         let body_max_w = (width - BODY_PAD * 2.0).max(0.0);
@@ -442,7 +661,17 @@ impl Widget for AccordionWidget {
         // Header title.
         let title_y = o.y + (self.header_height - self.title_size.height) / 2.0;
         self.title
-            .paint(Point::new(o.x + HEADER_PAD_X, title_y), scene);
+            .paint(Point::new(o.x + self.title_x, title_y), scene);
+        if let Some(count) = &self.count {
+            let count_y = o.y + (self.header_height - self.count_size.height) / 2.0;
+            count.paint(Point::new(o.x + self.count_x, count_y), scene);
+        }
+        if let Some(pod) = self.leading.as_mut() {
+            pod.paint_child(ctx, scene);
+        }
+        if let Some(pod) = self.trailing.as_mut() {
+            pod.paint_child(ctx, scene);
+        }
 
         // Chevron, rotated by reveal · 90° (points right when closed, down when
         // open).
@@ -458,15 +687,45 @@ impl Widget for AccordionWidget {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-        // Only the header row is the toggle target; a pointer below it (in the
-        // revealed body) routes to the body child instead.
+        // Only the header row (minus the trailing slot) is the toggle target; a
+        // pointer below it (in the revealed body) routes to the body child.
         let InputEvent::Pointer(p) = event else {
-            // Focus-routed events go to the body if it holds focus.
-            return frust::authoring::route_event_single(&mut self.body, ctx, event);
+            // Focus-routed events and broadcasts reach the slots and the body;
+            // a focus-routed one goes only to the child holding the focus.
+            return self.route_to_children(ctx, event);
         };
-        let in_header = p.position.y < self.header_height;
+        let in_trailing = self
+            .trailing
+            .as_ref()
+            .is_some_and(|pod| pod.contains(p.position));
+        let in_header = p.position.y < self.header_height && !in_trailing;
+        // A gesture a child (leading, trailing or body) captured keeps every
+        // event until it ends, wherever the pointer is, ahead of any hit test.
+        // The header's own toggle press is the accordion's capture, not a
+        // child's, and is handled below.
+        if !self.captured
+            && let Some(pod) = self.active_pod()
+        {
+            return frust::authoring::route_event_single(pod, ctx, event);
+        }
+        // With no capture held, the trailing slot owns every pointer event
+        // inside its bounds: the press never toggles, and an inert spot in it
+        // simply does nothing.
+        if let Some(pod) = self.trailing.as_mut()
+            && !self.captured
+            && in_trailing
+        {
+            return frust::authoring::route_event_single(pod, ctx, event);
+        }
         match p.phase {
             PointerPhase::Down => {
+                // The leading view gets the press first: a tap on it toggles
+                // unless the child itself handles the press.
+                if let Some(pod) = self.leading.as_mut()
+                    && frust::authoring::route_event_single(pod, ctx, event) == EventResult::Handled
+                {
+                    return EventResult::Handled;
+                }
                 // Only a primary press works the header toggle; a secondary
                 // press falls through to the body like an out-of-header one.
                 if presses(p) && in_header && self.on_toggle.is_some() {
@@ -480,7 +739,7 @@ impl Widget for AccordionWidget {
             }
             PointerPhase::Move => {
                 if !self.captured {
-                    return frust::authoring::route_event_single(&mut self.body, ctx, event);
+                    return self.route_to_children(ctx, event);
                 }
                 let inside = in_header;
                 if inside != self.pressed {
@@ -491,7 +750,7 @@ impl Widget for AccordionWidget {
             }
             PointerPhase::Up => {
                 if !self.captured {
-                    return frust::authoring::route_event_single(&mut self.body, ctx, event);
+                    return self.route_to_children(ctx, event);
                 }
                 self.captured = false;
                 let fired = in_header;
@@ -509,16 +768,24 @@ impl Widget for AccordionWidget {
                     ctx.request_redraw();
                     return EventResult::Handled;
                 }
-                frust::authoring::route_event_single(&mut self.body, ctx, event)
+                self.route_to_children(ctx, event)
             }
         }
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        // Slot children keep their own nodes, in reading order: leading, the
+        // header button (with the body), trailing.
+        if let Some(pod) = &self.leading {
+            pod.semantics_child(ctx);
+        }
         ctx.push_container(
             Role::Button,
             |node| {
-                node.set_label(self.title_text.as_str());
+                match &self.count {
+                    Some(count) => node.set_label(format!("{} {}", self.title_text, count.content)),
+                    None => node.set_label(self.title_text.as_str()),
+                }
                 node.set_expanded(self.open);
                 node.add_action(Action::Click);
             },
@@ -529,9 +796,12 @@ impl Widget for AccordionWidget {
                 self.body.semantics_child(ctx);
             },
         );
+        if let Some(pod) = &self.trailing {
+            pod.semantics_child(ctx);
+        }
     }
 
-    frust::authoring::visit_children!(body);
+    frust::authoring::visit_children!(leading, trailing, body);
 }
 
 /// Draw a chevron centered at `center`, rotated `angle` radians clockwise (0 =
@@ -1011,6 +1281,536 @@ mod tests {
             .expect("accordion contributes a Role::Button node");
         assert_eq!(node.label(), Some("Details"));
         assert!(!node.children().is_empty(), "the body is a semantics child");
+    }
+
+    // ---- Header slots -------------------------------------------------------
+
+    #[derive(Default)]
+    struct SlotState {
+        toggles: u32,
+        taps: u32,
+    }
+
+    /// A fixed-size interactive leaf firing `on_tap` on up-inside.
+    struct TapView {
+        size: Size,
+        on_tap: Rc<dyn Fn(&mut SlotState)>,
+    }
+    struct TapWidget {
+        size: Size,
+        on_tap: frust::authoring::ErasedCallback,
+        captured: bool,
+    }
+    impl View<SlotState> for TapView {
+        type Element = TapWidget;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> TapWidget {
+            TapWidget {
+                size: self.size,
+                on_tap: frust::authoring::erase_callback(&self.on_tap),
+                captured: false,
+            }
+        }
+        fn rebuild(&self, _p: &Self, e: &mut TapWidget, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+            e.size = self.size;
+            e.on_tap = frust::authoring::erase_callback(&self.on_tap);
+            ChangeFlags::LAYOUT
+        }
+    }
+    impl Widget for TapWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(self.size)
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            let InputEvent::Pointer(p) = event else {
+                return EventResult::Ignored;
+            };
+            match p.phase {
+                PointerPhase::Down => {
+                    self.captured = true;
+                    ctx.capture_pointer();
+                    EventResult::Handled
+                }
+                PointerPhase::Up => {
+                    if self.captured {
+                        (self.on_tap)(ctx);
+                    }
+                    self.captured = false;
+                    EventResult::Handled
+                }
+                PointerPhase::Move => EventResult::Handled,
+                PointerPhase::Cancel => {
+                    self.captured = false;
+                    EventResult::Handled
+                }
+            }
+        }
+    }
+
+    fn tap(w: f64, h: f64) -> TapView {
+        TapView {
+            size: Size::new(w, h),
+            on_tap: Rc::new(|s: &mut SlotState| s.taps += 1),
+        }
+    }
+
+    fn slot_body() -> frust::SizedBoxView<SlotState> {
+        frust::SizedBox::<SlotState>(Some(200.0), Some(40.0))
+    }
+
+    fn slotted() -> AccordionView<SlotState> {
+        accordion("Details", slot_body())
+            .on_toggle(|s: &mut SlotState| s.toggles += 1)
+            .leading(frust::SizedBox::<SlotState>(Some(24.0), Some(24.0)))
+            .count("12")
+            .trailing(tap(40.0, 24.0))
+    }
+
+    fn layout_at(w: &mut AccordionWidget, width: f64) -> Size {
+        let mut tcx = TextContext::new();
+        let mut lctx = LayoutCtx::with_text_context(&mut tcx as &mut dyn Any);
+        w.layout(
+            &mut lctx,
+            &BoxConstraints::new(Size::new(width, 0.0), Size::new(width, f64::INFINITY)),
+        )
+    }
+
+    fn click(w: &mut AccordionWidget, s: &mut SlotState, at: Point) {
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            let sa: &mut dyn Any = s;
+            let mut ctx = EventCtx::new(sa, Point::ZERO, Size::new(320.0, 400.0));
+            w.event(
+                &mut ctx,
+                &InputEvent::Pointer(frust_core::PointerEvent {
+                    phase,
+                    position: at,
+                    button: frust_core::PointerButton::Primary,
+                }),
+            );
+        }
+    }
+
+    fn centre(origin: Point, size: Size) -> Point {
+        Point::new(origin.x + size.width / 2.0, origin.y + size.height / 2.0)
+    }
+
+    #[test]
+    fn slots_lay_out_leading_title_count_trailing_chevron_in_order() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let mut w = build(&slotted());
+        let size = layout_at(&mut w, 320.0);
+        let leading = w.leading.as_ref().unwrap();
+        let trailing = w.trailing.as_ref().unwrap();
+        let chevron_left = 320.0 - HEADER_PAD_X - CHEVRON_ARM * 2.0;
+        assert!(leading.origin().x >= HEADER_PAD_X);
+        assert!(leading.origin().x + leading.size().width <= w.title_x);
+        assert!(w.title_x + w.title_size.width <= w.count_x);
+        assert!(w.count_x + w.count_size.width <= trailing.origin().x);
+        assert!(trailing.origin().x + trailing.size().width <= chevron_left);
+        assert!(chevron_left <= size.width);
+        // Slots are vertically centred in the header.
+        let mid = w.header_height / 2.0;
+        let lc = leading.origin().y + leading.size().height / 2.0;
+        assert!((lc - mid).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_tap_in_the_trailing_slot_fires_its_handler_and_not_on_toggle() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let mut w = build(&slotted());
+        layout_at(&mut w, 320.0);
+        let t = w.trailing.as_ref().unwrap();
+        let at = centre(t.origin(), t.size());
+        let mut s = SlotState::default();
+        click(&mut w, &mut s, at);
+        assert_eq!((s.taps, s.toggles), (1, 0));
+    }
+
+    #[test]
+    fn an_inert_trailing_slot_swallows_the_press_without_toggling() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let view: AccordionView<SlotState> = accordion("Details", slot_body())
+            .on_toggle(|s: &mut SlotState| s.toggles += 1)
+            .trailing(frust::SizedBox::<SlotState>(Some(40.0), Some(24.0)));
+        let mut w = build(&view);
+        layout_at(&mut w, 320.0);
+        let t = w.trailing.as_ref().unwrap();
+        let at = centre(t.origin(), t.size());
+        let mut s = SlotState::default();
+        click(&mut w, &mut s, at);
+        assert_eq!((s.taps, s.toggles), (0, 0));
+    }
+
+    #[test]
+    fn a_tap_on_the_title_the_count_or_the_leading_view_toggles() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let mut w = build(&slotted());
+        layout_at(&mut w, 320.0);
+        let hy = w.header_height / 2.0;
+        let leading = w.leading.as_ref().unwrap();
+        let spots = [
+            Point::new(w.title_x + w.title_size.width / 2.0, hy),
+            Point::new(w.count_x + w.count_size.width / 2.0, hy),
+            centre(leading.origin(), leading.size()),
+        ];
+        let mut s = SlotState::default();
+        for at in spots {
+            click(&mut w, &mut s, at);
+        }
+        assert_eq!((s.toggles, s.taps), (3, 0));
+    }
+
+    #[test]
+    fn a_leading_view_that_handles_the_press_does_not_toggle() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let view: AccordionView<SlotState> = accordion("Details", slot_body())
+            .on_toggle(|s: &mut SlotState| s.toggles += 1)
+            .leading(tap(24.0, 24.0));
+        let mut w = build(&view);
+        layout_at(&mut w, 320.0);
+        let l = w.leading.as_ref().unwrap();
+        let at = centre(l.origin(), l.size());
+        let mut s = SlotState::default();
+        click(&mut w, &mut s, at);
+        assert_eq!((s.taps, s.toggles), (1, 0));
+    }
+
+    // ---- A captured gesture keeps its events -------------------------------
+
+    use crate::test_support::{ProbeHits, probe};
+
+    fn send(w: &mut AccordionWidget, s: &mut SlotState, phase: PointerPhase, at: Point) {
+        let sa: &mut dyn Any = s;
+        let mut ctx = EventCtx::new(sa, Point::ZERO, Size::new(320.0, 400.0));
+        w.event(
+            &mut ctx,
+            &InputEvent::Pointer(frust_core::PointerEvent {
+                phase,
+                position: at,
+                button: frust_core::PointerButton::Primary,
+            }),
+        );
+    }
+
+    /// An open accordion whose body is a column of two 200x30 probes, with an
+    /// interactive trailing slot and `leading` in the leading slot.
+    fn captor_rig(
+        first: &Rc<ProbeHits>,
+        second: &Rc<ProbeHits>,
+        leading: &Rc<ProbeHits>,
+    ) -> AccordionWidget {
+        let body = frust::column()
+            .child(probe(200.0, 30.0, first))
+            .child(probe(200.0, 30.0, second));
+        let view: AccordionView<SlotState> = accordion("Details", body)
+            .open(true)
+            .on_toggle(|s: &mut SlotState| s.toggles += 1)
+            .leading(probe(24.0, 24.0, leading))
+            .trailing(tap(40.0, 24.0));
+        let mut w = build(&view);
+        layout_at(&mut w, 320.0);
+        w
+    }
+
+    /// The centres of the first and second body probes, and of the trailing slot.
+    fn captor_points(w: &AccordionWidget) -> (Point, Point, Point) {
+        let body = w.body.origin();
+        let t = w.trailing.as_ref().unwrap();
+        (
+            Point::new(body.x + 10.0, body.y + 15.0),
+            Point::new(body.x + 10.0, body.y + 45.0),
+            centre(t.origin(), t.size()),
+        )
+    }
+
+    #[test]
+    fn a_body_press_released_inside_the_trailing_slot_ends_at_the_body_captor() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let (first, second, lead) = (Rc::default(), Rc::default(), Rc::default());
+        let mut w = captor_rig(&first, &second, &lead);
+        let (on_first, on_second, on_trailing) = captor_points(&w);
+        let mut s = SlotState::default();
+
+        send(&mut w, &mut s, PointerPhase::Down, on_first);
+        assert_eq!(first.downs.get(), 1, "precondition: the press hit the body");
+        send(&mut w, &mut s, PointerPhase::Move, on_trailing);
+        send(&mut w, &mut s, PointerPhase::Up, on_trailing);
+        assert_eq!(first.taps.get(), 1, "the body captor saw the Up");
+        assert!(!w.body.is_active(), "the body's capture ended with the Up");
+        assert_eq!(s.taps, 0, "the trailing slot saw none of it");
+
+        // The next tap on a different body child reaches that child.
+        send(&mut w, &mut s, PointerPhase::Down, on_second);
+        send(&mut w, &mut s, PointerPhase::Up, on_second);
+        assert_eq!((second.downs.get(), second.taps.get()), (1, 1));
+        assert_eq!(first.downs.get(), 1, "the first child took no second press");
+        assert_eq!(s.toggles, 0);
+    }
+
+    #[test]
+    fn a_leading_press_released_inside_the_trailing_slot_ends_at_the_leading_captor() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let (first, second, lead) = (Rc::default(), Rc::default(), Rc::default());
+        let mut w = captor_rig(&first, &second, &lead);
+        let (_, _, on_trailing) = captor_points(&w);
+        let l = w.leading.as_ref().unwrap();
+        let on_leading = centre(l.origin(), l.size());
+        let mut s = SlotState::default();
+
+        send(&mut w, &mut s, PointerPhase::Down, on_leading);
+        assert_eq!(
+            lead.downs.get(),
+            1,
+            "precondition: the press hit the leading"
+        );
+        send(&mut w, &mut s, PointerPhase::Up, on_trailing);
+        assert_eq!(lead.taps.get(), 1, "the leading captor saw the Up");
+        assert!(!w.leading.as_ref().unwrap().is_active());
+        assert_eq!((s.taps, s.toggles), (0, 0));
+
+        // The next tap on the trailing slot is the trailing slot's.
+        send(&mut w, &mut s, PointerPhase::Down, on_trailing);
+        send(&mut w, &mut s, PointerPhase::Up, on_trailing);
+        assert_eq!((s.taps, s.toggles), (1, 0));
+        assert_eq!(lead.downs.get(), 1);
+    }
+
+    #[test]
+    fn a_cancel_inside_the_trailing_slot_reaches_the_body_captor() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let (first, second, lead) = (Rc::default(), Rc::default(), Rc::default());
+        let mut w = captor_rig(&first, &second, &lead);
+        let (on_first, on_second, on_trailing) = captor_points(&w);
+        let mut s = SlotState::default();
+
+        send(&mut w, &mut s, PointerPhase::Down, on_first);
+        send(&mut w, &mut s, PointerPhase::Cancel, on_trailing);
+        assert!(!w.body.is_active(), "the Cancel ended the body's capture");
+        // The captor was cancelled, so a stray Up completes no tap.
+        send(&mut w, &mut s, PointerPhase::Up, on_first);
+        assert_eq!(first.taps.get(), 0, "the Cancel reached the captor");
+
+        send(&mut w, &mut s, PointerPhase::Down, on_second);
+        send(&mut w, &mut s, PointerPhase::Up, on_second);
+        assert_eq!((second.downs.get(), second.taps.get()), (1, 1));
+        assert_eq!(s.taps, 0);
+    }
+
+    #[test]
+    fn a_slotless_accordion_keeps_its_exact_header_geometry() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let view: AccordionView<()> = accordion("Details", body());
+        let mut w = build(&view);
+        let size = layout(&mut w, None);
+        assert_eq!(size.width, 320.0);
+        assert_eq!(size.height, w.title_size.height + HEADER_PAD_Y * 2.0);
+        assert_eq!(w.title_x, HEADER_PAD_X);
+        assert!(w.leading.is_none() && w.trailing.is_none() && w.count.is_none());
+    }
+
+    #[test]
+    fn the_header_grows_for_a_taller_slot_and_never_shrinks() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let plain: AccordionView<SlotState> = accordion("Details", slot_body());
+        let mut p = build(&plain);
+        layout_at(&mut p, 320.0);
+        let base = p.header_height;
+
+        let short: AccordionView<SlotState> = accordion("Details", slot_body())
+            .trailing(frust::SizedBox::<SlotState>(Some(20.0), Some(4.0)));
+        let mut s = build(&short);
+        layout_at(&mut s, 320.0);
+        assert_eq!(
+            s.header_height, base,
+            "a short slot never shrinks the header"
+        );
+
+        let tall: AccordionView<SlotState> = accordion("Details", slot_body())
+            .leading(frust::SizedBox::<SlotState>(Some(20.0), Some(80.0)));
+        let mut t = build(&tall);
+        layout_at(&mut t, 320.0);
+        assert!(t.header_height >= 80.0 && t.header_height > base);
+    }
+
+    #[test]
+    fn a_long_title_ellipsizes_on_one_line_before_the_trailing_slot() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let mut short = build(&slotted());
+        layout_at(&mut short, 320.0);
+        let long_title = "An extremely long accordion title that cannot possibly fit in one line";
+        let view: AccordionView<SlotState> = accordion(long_title, slot_body())
+            .leading(frust::SizedBox::<SlotState>(Some(24.0), Some(24.0)))
+            .count("12")
+            .trailing(tap(40.0, 24.0));
+        let mut w = build(&view);
+        layout_at(&mut w, 320.0);
+        let trailing_x = w.trailing.as_ref().unwrap().origin().x;
+        assert!(w.title_x + w.title_size.width <= w.count_x);
+        assert!(w.count_x + w.count_size.width <= trailing_x);
+        assert_eq!(
+            w.title_size.height, short.title_size.height,
+            "the title stays on one line"
+        );
+    }
+
+    #[test]
+    fn rebuild_swaps_a_slots_view_and_removes_it() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let first = slotted();
+        let mut w = build(&first);
+        layout_at(&mut w, 320.0);
+        assert_eq!(w.trailing.as_ref().unwrap().size(), Size::new(40.0, 24.0));
+
+        // A different view type in the slot is swapped in place.
+        let second: AccordionView<SlotState> = accordion("Details", slot_body())
+            .on_toggle(|s: &mut SlotState| s.toggles += 1)
+            .leading(frust::SizedBox::<SlotState>(Some(24.0), Some(24.0)))
+            .count("12")
+            .trailing(frust::SizedBox::<SlotState>(Some(60.0), Some(30.0)));
+        let mut counter = 0u64;
+        <AccordionView<SlotState> as View<SlotState>>::rebuild(
+            &second,
+            &first,
+            &mut w,
+            &mut BuildCtx::new(&mut counter),
+        );
+        layout_at(&mut w, 320.0);
+        assert_eq!(w.trailing.as_ref().unwrap().size(), Size::new(60.0, 30.0));
+
+        // Removing the slot and the count returns the header to its plain shape.
+        let third: AccordionView<SlotState> =
+            accordion("Details", slot_body()).on_toggle(|s: &mut SlotState| s.toggles += 1);
+        <AccordionView<SlotState> as View<SlotState>>::rebuild(
+            &third,
+            &second,
+            &mut w,
+            &mut BuildCtx::new(&mut counter),
+        );
+        layout_at(&mut w, 320.0);
+        assert!(w.leading.is_none() && w.trailing.is_none() && w.count.is_none());
+        assert_eq!(w.title_x, HEADER_PAD_X);
+    }
+
+    #[test]
+    fn semantics_labels_the_button_with_the_count_and_orders_the_slots() {
+        fn logic(_s: &mut ()) -> AccordionView<()> {
+            accordion("Details", frust::text("body content"))
+                .count("12")
+                .leading(frust::text("lead-slot"))
+                .trailing(frust::text("trail-slot"))
+        }
+        let mut root: frust_core::RenderRoot<(), AccordionView<()>> = frust_core::RenderRoot::new();
+        let mut state = ();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(320.0, 400.0), &mut tcx as &mut dyn Any);
+        let update = root.semantics();
+        let lead = update
+            .nodes
+            .iter()
+            .position(|(_, n)| n.value() == Some("lead-slot"))
+            .expect("leading node");
+        let header = update
+            .nodes
+            .iter()
+            .position(|(_, n)| n.role() == Role::Button)
+            .expect("header node");
+        let trail = update
+            .nodes
+            .iter()
+            .position(|(_, n)| n.value() == Some("trail-slot"))
+            .expect("trailing node");
+        assert_eq!(update.nodes[header].1.label(), Some("Details 12"));
+        assert!(
+            lead < header && header < trail,
+            "order: {lead} {header} {trail}"
+        );
+    }
+
+    // ---- Rework: slotless geometry, theming, keyboard ----------------------
+
+    const LONG: &str = "An extremely long accordion title that cannot possibly fit in one line";
+
+    #[test]
+    fn a_slotless_long_title_keeps_its_unbounded_wrapping_layout() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let view: AccordionView<()> = accordion(LONG, body());
+        let mut w = build(&view);
+        layout(&mut w, None);
+        // Pre-card behaviour: the title wraps in the width left by the
+        // chevron, so it is taller than one line and the header follows it.
+        let one_line: AccordionView<()> = accordion("Details", body());
+        let mut o = build(&one_line);
+        layout(&mut o, None);
+        assert!(w.title_size.height > o.title_size.height);
+        assert_eq!(w.header_height, w.title_size.height + HEADER_PAD_Y * 2.0);
+        assert!(!w.title.single_line);
+    }
+
+    #[test]
+    fn a_slotted_long_title_ellipsizes_on_one_line() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let view: AccordionView<()> = accordion(LONG, body()).count("3");
+        let mut w = build(&view);
+        layout(&mut w, None);
+        let one_line: AccordionView<()> = accordion("Details", body());
+        let mut o = build(&one_line);
+        layout(&mut o, None);
+        assert!(w.title.single_line);
+        assert_eq!(w.title_size.height, o.title_size.height);
+    }
+
+    #[test]
+    fn a_slotless_header_has_the_literal_size() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let view: AccordionView<()> = accordion("Details", body());
+        let mut w = build(&view);
+        let size = layout(&mut w, None);
+        // Closed, 320 wide: the width is the constraint max (320). The height
+        // is one title line plus HEADER_PAD_Y (14) above and below, so
+        // line + 14 + 14 = line + 28; the line itself is pinned to a band.
+        assert_eq!(size.width, 320.0);
+        assert_eq!(HEADER_PAD_Y, 14.0);
+        assert_eq!(size.height, w.title_size.height + 28.0);
+        assert!(w.title_size.height > 13.0 && w.title_size.height < 25.0);
+        assert_eq!(w.title_x, 16.0);
+    }
+
+    #[test]
+    fn the_count_label_paints_in_the_muted_colour_of_a_non_baseline_theme() {
+        let _slot = frust_widgets::test_support::LocaleSlotGuard::hold();
+        let theme = crate::baseline();
+        let muted = theme.scheme().on_surface_variant;
+        let title = theme.scheme().on_surface;
+        assert_ne!(muted, title);
+        let view: AccordionView<()> = accordion("", body()).count("12");
+        let mut w = build(&view);
+        let size = layout(&mut w, Some(&theme));
+        let mut ctx = PaintCtx::new(Point::ZERO, size).with_theme(&theme);
+        let mut rec = RunRecorder::default();
+        w.paint(&mut ctx, &mut rec);
+        assert!(!rec.brushes.is_empty(), "the count paints a glyph run");
+        assert!(
+            rec.brushes.iter().all(|b| *b == Brush::Solid(muted)),
+            "count run uses the theme's muted colour"
+        );
+    }
+
+    #[derive(Default)]
+    struct RunRecorder {
+        brushes: Vec<Brush>,
+    }
+    impl PaintScene for RunRecorder {
+        fn fill_rect(&mut self, _o: Point, _s: Size, _c: Color) {}
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+        fn fill_rounded_rect(&mut self, _o: Point, _s: Size, _r: f64, _c: Color) {}
+        fn push_clip(&mut self, _o: Point, _s: Size) {}
+        fn pop_clip(&mut self) {}
+        fn stroke_line(&mut self, _a: Point, _b: Point, _w: f64, _c: Color) {}
+        fn stroke_path(&mut self, _o: Point, _p: &kurbo::BezPath, _w: f64, _b: &Brush) {}
+        fn draw_glyph_run(&mut self, run: frust::authoring::scene::GlyphRun) {
+            self.brushes.push(run.brush);
+        }
     }
 
     // ---- Typeface: the title's family follows its type-scale role ---------

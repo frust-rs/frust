@@ -886,3 +886,177 @@ fn edge_zone_vertical_drag_still_scrolls_pushed_page() {
         "the vertical edge-zone drag must NOT trigger a back-pop (depth stays 2)",
     );
 }
+
+// ---------------------------------------------------------------------------
+// The newer Glyph slots: list rows, accordion header slots, tag slots, dialog
+// title slot, compact stat cards.
+// ---------------------------------------------------------------------------
+
+/// A viewport tall enough that a whole page is laid out with every demo on
+/// screen (the pages scroll in the shell, so a normal-size window clips them).
+const TALL: Size = Size::new(W, 4000.0);
+
+type Nodes = Vec<(frust_core::accesskit::NodeId, frust_core::accesskit::Node)>;
+
+/// The first node whose label or value (static text keeps its content in the
+/// value) contains `needle`.
+fn find_node<'a>(nodes: &'a Nodes, needle: &str) -> Option<&'a frust_core::accesskit::Node> {
+    nodes.iter().map(|(_, n)| n).find(|n| {
+        n.label().is_some_and(|l| l.contains(needle))
+            || n.value().is_some_and(|v| v.contains(needle))
+    })
+}
+
+/// The window-space centre of the node labelled `needle`.
+fn centre_of(nodes: &Nodes, needle: &str) -> Point {
+    let b = find_node(nodes, needle)
+        .unwrap_or_else(|| panic!("no node labelled {needle:?}"))
+        .bounds()
+        .unwrap_or_else(|| panic!("{needle:?} has no bounds"));
+    Point::new((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0)
+}
+
+/// A primary press and release at `at`.
+fn tap<S: 'static, V: View<S>>(root: &mut RenderRoot<S, V>, state: &mut S, at: Point) {
+    root.event(state, &pointer(PointerPhase::Down, at.x, at.y));
+    root.event(state, &pointer(PointerPhase::Up, at.x, at.y));
+}
+
+/// Every new slot demo is built on its page, at both brightnesses.
+#[test]
+fn slot_demos_are_built() {
+    for brightness in BRIGHTNESSES {
+        let (_owner, theme) = setup_with_theme(brightness);
+        let mut tcx = TextContext::new();
+        for (section, expected) in [
+            (
+                4,
+                &[
+                    "Pixel 5",
+                    "iPhone 13 mini",
+                    "Build queue",
+                    "Bump",
+                    "Queue",
+                    "Workers",
+                ][..],
+            ),
+            (2, &["pixel-5", "build", "deploy"][..]),
+            (5, &["Dialog with title slot"][..]),
+        ] {
+            let mut root: RenderRoot<CatalogState, AnyView<CatalogState>> = RenderRoot::new();
+            root.set_theme(Box::new(theme.clone()));
+            let mut state = CatalogState::new();
+            let mut logic = |s: &mut CatalogState| pages::current(section, s);
+            frame_at_size(&mut root, &mut logic, &mut state, &mut tcx, TALL, 0);
+            let nodes = root.semantics().nodes;
+            for label in expected {
+                assert!(
+                    find_node(&nodes, label).is_some(),
+                    "section {section} under {brightness:?} must build a node for {label:?}",
+                );
+            }
+        }
+    }
+}
+
+/// The accordion's trailing button counts presses without toggling the group,
+/// and a picker row press moves the selected mark.
+#[test]
+fn accordion_trailing_button_does_not_toggle_and_picker_row_selects() {
+    let (_owner, theme) = setup_with_theme(Brightness::Dark);
+    let mut tcx = TextContext::new();
+    let mut root: RenderRoot<CatalogState, AnyView<CatalogState>> = RenderRoot::new();
+    root.set_theme(Box::new(theme));
+    let mut state = CatalogState::new();
+    let mut logic = |s: &mut CatalogState| pages::current(4, s);
+    let mut t_ms = 0;
+    let mut settle = |root: &mut RenderRoot<CatalogState, AnyView<CatalogState>>,
+                      state: &mut CatalogState| {
+        for _ in 0..4 {
+            t_ms += 1_000;
+            frame_at_size(root, &mut logic, state, &mut tcx, TALL, t_ms);
+        }
+        root.semantics().nodes
+    };
+
+    let nodes = settle(&mut root, &mut state);
+    let header = |nodes: &Nodes| {
+        find_node(nodes, "Build queue")
+            .expect("accordion header")
+            .is_expanded()
+    };
+    assert_eq!(header(&nodes), Some(true), "the group starts open");
+    assert!(find_node(&nodes, "Bump pressed 0 times").is_some());
+
+    for presses in 1..=2 {
+        let at = centre_of(&nodes_now(&mut root), "Bump");
+        tap(&mut root, &mut state, at);
+        let nodes = settle(&mut root, &mut state);
+        assert!(
+            find_node(&nodes, &format!("Bump pressed {presses} times")).is_some(),
+            "the trailing button must count press {presses}",
+        );
+        assert_eq!(
+            header(&nodes),
+            Some(true),
+            "a press in the trailing slot must not toggle the group",
+        );
+    }
+
+    let at = centre_of(&nodes_now(&mut root), "iPhone 13 mini");
+    tap(&mut root, &mut state, at);
+    let nodes = settle(&mut root, &mut state);
+    assert_eq!(
+        find_node(&nodes, "iPhone 13 mini").and_then(|n| n.is_selected()),
+        Some(true),
+        "the pressed picker row is marked selected",
+    );
+    assert_eq!(
+        find_node(&nodes, "Pixel 5").and_then(|n| n.is_selected()),
+        Some(false),
+        "the previously selected row is cleared",
+    );
+}
+
+/// The current semantic nodes of `root` (valid after a layout).
+fn nodes_now<S: 'static, V: View<S>>(root: &mut RenderRoot<S, V>) -> Nodes {
+    root.semantics().nodes
+}
+
+/// The overlays page's "Dialog with title slot" button opens a dialog whose
+/// title row carries a trailing button, under the explicit semantics label.
+#[test]
+fn dialog_title_slot_demo_opens() {
+    let (_owner, theme) = setup_with_theme(Brightness::Dark);
+    let mut tcx = TextContext::new();
+    let (mut root, controller, mut state) = mount_appbar_launcher();
+    root.set_theme(Box::new(theme));
+    let ctrl = controller.clone();
+    let page_nav = controller.clone();
+    let mut logic = move |_s: &mut CatalogState| {
+        let page_nav = page_nav.clone();
+        navigator(&ctrl, move || {
+            let mut page_state = CatalogState::new();
+            page_state.nav = page_nav.clone();
+            pages::current(5, &page_state)
+        })
+    };
+    let size = Size::new(W, 1600.0);
+    frame_at_size(&mut root, &mut logic, &mut state, &mut tcx, size, 0);
+    let at = centre_of(&nodes_now(&mut root), "Dialog with title slot");
+    tap(&mut root, &mut state, at);
+    for step in 1..=6 {
+        frame_at_size(
+            &mut root,
+            &mut logic,
+            &mut state,
+            &mut tcx,
+            size,
+            step * 1_000,
+        );
+    }
+    assert_eq!(controller.depth(), 2, "the dialog is pushed");
+    let nodes = nodes_now(&mut root);
+    assert!(find_node(&nodes, "Session details dialog").is_some());
+    assert!(find_node(&nodes, "Session details").is_some());
+}

@@ -108,6 +108,11 @@ pub struct StatCardView {
     label: String,
     value: String,
     delta: Option<(StatDelta, String)>,
+    value_size: Option<f32>,
+    padding: Option<f32>,
+    label_color: Option<Color>,
+    value_color: Option<Color>,
+    background: Option<Color>,
 }
 
 /// Create a stat card with an uppercase `label` and a display `value`. Chain
@@ -117,7 +122,18 @@ pub fn stat_card(label: impl Into<String>, value: impl Into<String>) -> StatCard
         label: label.into(),
         value: value.into(),
         delta: None,
+        value_size: None,
+        padding: None,
+        label_color: None,
+        value_color: None,
+        background: None,
     }
+}
+
+/// Keep a non-negative finite logical-px input; anything else (NaN, infinite,
+/// negative) yields `None`, so the card keeps its default.
+fn valid_px(px: f32) -> Option<f32> {
+    (px.is_finite() && px >= 0.0).then_some(px)
 }
 
 impl StatCardView {
@@ -126,6 +142,40 @@ impl StatCardView {
     /// → "↑ 12%").
     pub fn delta(mut self, direction: StatDelta, text: impl Into<String>) -> Self {
         self.delta = Some((direction, text.into()));
+        self
+    }
+
+    /// Override the value's font size, in logical px. The rest of the value
+    /// style (family, weight) still comes from the theme. A non-finite or
+    /// negative size falls back to the default (24 px).
+    pub fn value_size(mut self, px: f32) -> Self {
+        self.value_size = valid_px(px);
+        self
+    }
+
+    /// Override the uniform inner padding, in logical px. A non-finite or
+    /// negative value falls back to the default (16 px). Height follows
+    /// content and padding, so a changed padding relayouts.
+    pub fn padding(mut self, px: f32) -> Self {
+        self.padding = valid_px(px);
+        self
+    }
+
+    /// Override the label's color. Unset, it follows the theme.
+    pub fn label_color(mut self, color: Color) -> Self {
+        self.label_color = Some(color);
+        self
+    }
+
+    /// Override the value's color. Unset, it follows the theme.
+    pub fn value_color(mut self, color: Color) -> Self {
+        self.value_color = Some(color);
+        self
+    }
+
+    /// Override the card's background fill. Unset, it follows the theme.
+    pub fn background(mut self, color: Color) -> Self {
+        self.background = Some(color);
         self
     }
 }
@@ -169,9 +219,14 @@ impl GlyphLabel {
         size
     }
 
-    fn paint(&self, origin: Point, scene: &mut dyn PaintScene) {
+    /// Paint the run; `color`, when set, replaces the layout-baked brush so a
+    /// colour override changes without reshaping.
+    fn paint(&self, origin: Point, scene: &mut dyn PaintScene, color: Option<Color>) {
         if let Some(layout) = &self.layout {
-            for run in layout.to_scene_runs(origin) {
+            for mut run in layout.to_scene_runs(origin) {
+                if let Some(color) = color {
+                    run.brush = Brush::Solid(color);
+                }
                 scene.draw_glyph_run(run);
             }
         }
@@ -189,6 +244,13 @@ pub struct StatCardWidget {
     delta_dir: Option<StatDelta>,
     delta: Option<GlyphLabel>,
     delta_size: Size,
+    /// Value font size in logical px (default [`STAT_VALUE_SIZE`]).
+    value_px: f32,
+    /// Uniform inner padding in logical px (default [`STAT_PADDING`]).
+    padding: f64,
+    label_color: Option<Color>,
+    value_color: Option<Color>,
+    background: Option<Color>,
 }
 
 impl<State: 'static> View<State> for StatCardView {
@@ -212,6 +274,11 @@ impl<State: 'static> View<State> for StatCardView {
             delta_dir,
             delta,
             delta_size: Size::ZERO,
+            value_px: self.value_size.unwrap_or(STAT_VALUE_SIZE),
+            padding: self.padding.map_or(STAT_PADDING, f64::from),
+            label_color: self.label_color,
+            value_color: self.value_color,
+            background: self.background,
         }
     }
 
@@ -231,6 +298,31 @@ impl<State: 'static> View<State> for StatCardView {
             element.value.set_content(self.value.clone());
             element.value_text = self.value.clone();
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        let value_px = self.value_size.unwrap_or(STAT_VALUE_SIZE);
+        if element.value_px != value_px {
+            element.value_px = value_px;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        let padding = self.padding.map_or(STAT_PADDING, f64::from);
+        if element.padding != padding {
+            element.padding = padding;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        // Colour overrides are paint-only: layout always shapes with the
+        // theme colour, and paint substitutes the override when one is set,
+        // so unsetting one also needs no reshape.
+        if element.label_color != self.label_color {
+            element.label_color = self.label_color;
+            flags |= ChangeFlags::PAINT;
+        }
+        if element.value_color != self.value_color {
+            element.value_color = self.value_color;
+            flags |= ChangeFlags::PAINT;
+        }
+        if element.background != self.background {
+            element.background = self.background;
+            flags |= ChangeFlags::PAINT;
         }
         if prev.delta != self.delta {
             match &self.delta {
@@ -273,8 +365,8 @@ fn label_style(theme: Option<&Theme>, color: Color) -> TextStyle {
 }
 
 /// The value's style; family from the theme's `headlineLarge` role.
-fn value_style(theme: Option<&Theme>, color: Color) -> TextStyle {
-    TextStyle::new(STAT_VALUE_SIZE, color)
+fn value_style(theme: Option<&Theme>, color: Color, size: f32) -> TextStyle {
+    TextStyle::new(size, color)
         .with_family(
             theme.map_or_else(display_face, |t| t.type_scale.headline_large.family.clone()),
         )
@@ -331,11 +423,12 @@ fn resolve_radius(theme: Option<&Theme>, size: Size) -> f64 {
 impl Widget for StatCardWidget {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         // Resolve every style up front (copying out of the borrowed theme)
-        // before any `.layout` call needs `ctx` mutably.
+        // before any `.layout` call needs `ctx` mutably. Text is shaped with
+        // the theme colour; a colour override is applied at paint time.
         let theme = Theme::from_layout_ctx(ctx);
         let (_, _, label_fg, value_fg) = resolve_chrome(theme);
         let label_style = label_style(theme, label_fg);
-        let value_style = value_style(theme, value_fg);
+        let value_style = value_style(theme, value_fg, self.value_px);
         let delta_style = self
             .delta_dir
             .map(|dir| delta_style(theme, resolve_delta_color(theme, dir)));
@@ -354,30 +447,34 @@ impl Widget for StatCardWidget {
             self.delta_size = Size::ZERO;
         }
 
-        let width = content_width + STAT_PADDING * 2.0;
-        let height = content_height + STAT_PADDING * 2.0;
+        let width = content_width + self.padding * 2.0;
+        let height = content_height + self.padding * 2.0;
         bc.constrain(Size::new(width, height))
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let theme = Theme::from_paint_ctx(ctx);
-        let (bg, border, _, _) = resolve_chrome(theme);
+        let (theme_bg, border, _, _) = resolve_chrome(theme);
+        let bg = self.background.unwrap_or(theme_bg);
         let radius = resolve_radius(theme, ctx.size());
         let o = ctx.origin();
         let size = ctx.size();
+        let pad = self.padding;
 
         scene.fill_rounded_rect(o, size, radius, bg);
         let rr = RoundedRect::from_rect(Rect::from_origin_size(Point::ORIGIN, size), radius);
         let path = rr.to_path(PATH_TOLERANCE);
         scene.stroke_path(o, &path, STAT_BORDER_WIDTH, &Brush::Solid(border));
 
-        let mut y = STAT_PADDING;
-        self.label.paint(o + Vec2::new(STAT_PADDING, y), scene);
+        let mut y = pad;
+        self.label
+            .paint(o + Vec2::new(pad, y), scene, self.label_color);
         y += self.label_size.height + STAT_LABEL_GAP;
-        self.value.paint(o + Vec2::new(STAT_PADDING, y), scene);
+        self.value
+            .paint(o + Vec2::new(pad, y), scene, self.value_color);
         y += self.value_size.height + STAT_DELTA_GAP;
         if let Some(delta) = &self.delta {
-            delta.paint(o + Vec2::new(STAT_PADDING, y), scene);
+            delta.paint(o + Vec2::new(pad, y), scene, None);
         }
     }
 
@@ -578,6 +675,180 @@ mod tests {
             .expect("stat card contributes a Role::Label node");
         assert_eq!(node.label(), Some("Sessions"));
         assert_eq!(node.description(), Some("1,284, up"));
+    }
+
+    fn layout_only(
+        tcx: &mut TextContext,
+        widget: &mut StatCardWidget,
+        theme: Option<&Theme>,
+    ) -> Size {
+        let mut lctx = match theme {
+            Some(t) => {
+                LayoutCtx::with_resources(Some(&mut *tcx as &mut dyn Any), Some(t as &dyn Any))
+            }
+            None => LayoutCtx::with_text_context(&mut *tcx as &mut dyn Any),
+        };
+        widget.layout(&mut lctx, &BoxConstraints::loose(Size::new(400.0, 400.0)))
+    }
+
+    fn paint_only(widget: &mut StatCardWidget, theme: Option<&Theme>, size: Size) -> Recorder {
+        let mut rec = Recorder::default();
+        let mut pctx = match theme {
+            Some(t) => PaintCtx::new(Point::ZERO, size).with_theme(t),
+            None => PaintCtx::new(Point::ZERO, size),
+        };
+        widget.paint(&mut pctx, &mut rec);
+        rec
+    }
+
+    fn rebuild_flags(
+        prev: &StatCardView,
+        next: &StatCardView,
+        w: &mut StatCardWidget,
+    ) -> ChangeFlags {
+        let mut counter = 0u64;
+        <StatCardView as View<()>>::rebuild(next, prev, w, &mut BuildCtx::new(&mut counter))
+    }
+
+    #[test]
+    fn default_size_and_colours_match_explicit_defaults() {
+        let theme = crate::baseline();
+        let mut tcx = TextContext::new();
+        let mut plain = build(&stat_card("Sessions", "1,284"));
+        let plain_size = layout_only(&mut tcx, &mut plain, Some(&theme));
+        assert_eq!(plain.value_px, 24.0);
+        assert_eq!(plain.padding, 16.0);
+
+        let mut explicit = build(
+            &stat_card("Sessions", "1,284")
+                .value_size(24.0)
+                .padding(16.0),
+        );
+        assert_eq!(
+            layout_only(&mut tcx, &mut explicit, Some(&theme)),
+            plain_size
+        );
+
+        let rec = layout_and_paint(&mut plain, Some(&theme));
+        assert_eq!(rec.rrects[0].3, theme.scheme().surface_container);
+        assert_eq!(rec.glyph_colors[0], theme.scheme().on_surface_variant);
+        assert_eq!(rec.glyph_colors[1], theme.scheme().on_surface);
+    }
+
+    #[test]
+    fn value_size_and_padding_shrink_the_card() {
+        let theme = crate::baseline();
+        let mut tcx = TextContext::new();
+        let mut default = build(&stat_card("Sessions", "1,284"));
+        let default_size = layout_only(&mut tcx, &mut default, Some(&theme));
+
+        let mut small = build(&stat_card("Sessions", "1,284").value_size(18.0).padding(8.0));
+        let small_size = layout_only(&mut tcx, &mut small, Some(&theme));
+        assert_eq!(small.value_px, 18.0);
+        assert_eq!(small.padding, 8.0);
+        assert!(small.value_size.height < default.value_size.height);
+        assert_eq!(
+            small_size.height,
+            small.label_size.height + STAT_LABEL_GAP + small.value_size.height + 16.0
+        );
+        assert!(small_size.height < default_size.height);
+        assert!(small_size.width < default_size.width);
+    }
+
+    #[test]
+    fn invalid_size_and_padding_fall_back_to_defaults() {
+        let theme = crate::baseline();
+        let mut tcx = TextContext::new();
+        let mut w = build(
+            &stat_card("Sessions", "1,284")
+                .value_size(f32::NAN)
+                .padding(-1.0),
+        );
+        layout_only(&mut tcx, &mut w, Some(&theme));
+        assert_eq!(w.value_px, STAT_VALUE_SIZE);
+        assert_eq!(w.padding, STAT_PADDING);
+
+        let mut inf = build(&stat_card("Sessions", "1,284").value_size(f32::INFINITY));
+        layout_only(&mut tcx, &mut inf, Some(&theme));
+        assert_eq!(inf.value_px, STAT_VALUE_SIZE);
+    }
+
+    #[test]
+    fn each_colour_setter_changes_only_its_part() {
+        let theme = crate::baseline();
+        let red = Color::from_rgb8(0xff, 0x00, 0x00);
+        let mut base = build(&stat_card("Sessions", "1,284"));
+        let base_rec = layout_and_paint(&mut base, Some(&theme));
+
+        let mut label = build(&stat_card("Sessions", "1,284").label_color(red));
+        let rec = layout_and_paint(&mut label, Some(&theme));
+        assert_eq!(rec.glyph_colors[0], red);
+        assert_eq!(rec.glyph_colors[1], base_rec.glyph_colors[1]);
+        assert_eq!(rec.rrects[0].3, base_rec.rrects[0].3);
+        assert_eq!(rec.strokes, base_rec.strokes);
+
+        let mut value = build(&stat_card("Sessions", "1,284").value_color(red));
+        let rec = layout_and_paint(&mut value, Some(&theme));
+        assert_eq!(rec.glyph_colors[0], base_rec.glyph_colors[0]);
+        assert_eq!(rec.glyph_colors[1], red);
+        assert_eq!(rec.rrects[0].3, base_rec.rrects[0].3);
+
+        let mut bg = build(&stat_card("Sessions", "1,284").background(red));
+        let rec = layout_and_paint(&mut bg, Some(&theme));
+        assert_eq!(rec.rrects[0].3, red);
+        assert_eq!(rec.glyph_colors, base_rec.glyph_colors);
+        assert_eq!(rec.strokes, base_rec.strokes);
+    }
+
+    #[test]
+    fn theme_change_updates_parts_without_overrides() {
+        let dark = crate::baseline();
+        let light = dark.clone().with_brightness(Brightness::Light);
+        let red = Color::from_rgb8(0xff, 0x00, 0x00);
+        let mut w = build(&stat_card("Sessions", "1,284").value_color(red));
+        layout_and_paint(&mut w, Some(&dark));
+        let rec = layout_and_paint(&mut w, Some(&light));
+        assert_eq!(rec.glyph_colors[0], light.scheme().on_surface_variant);
+        assert_eq!(rec.glyph_colors[1], red);
+        assert_eq!(rec.rrects[0].3, light.scheme().surface_container);
+    }
+
+    #[test]
+    fn colour_change_is_paint_only() {
+        let theme = crate::baseline();
+        let mut tcx = TextContext::new();
+        let red = Color::from_rgb8(0xff, 0x00, 0x00);
+        let blue = Color::from_rgb8(0x00, 0x00, 0xff);
+        let prev = stat_card("Sessions", "1,284").value_color(red);
+        let next = stat_card("Sessions", "1,284").value_color(blue);
+        let mut w = build(&prev);
+        let size = layout_only(&mut tcx, &mut w, Some(&theme));
+
+        let flags = rebuild_flags(&prev, &next, &mut w);
+        assert_eq!(flags, ChangeFlags::PAINT);
+        let rec = paint_only(&mut w, Some(&theme), size);
+        assert_eq!(rec.glyph_colors[1], blue);
+    }
+
+    #[test]
+    fn size_and_padding_change_relayouts() {
+        let prev = stat_card("Sessions", "1,284");
+        let mut w = build(&prev);
+        let flags = rebuild_flags(
+            &prev,
+            &stat_card("Sessions", "1,284").value_size(18.0),
+            &mut w,
+        );
+        assert_eq!(flags, ChangeFlags::LAYOUT | ChangeFlags::PAINT);
+        assert_eq!(w.value_px, 18.0);
+
+        let flags = rebuild_flags(
+            &stat_card("Sessions", "1,284").value_size(18.0),
+            &stat_card("Sessions", "1,284").value_size(18.0).padding(8.0),
+            &mut w,
+        );
+        assert_eq!(flags, ChangeFlags::LAYOUT | ChangeFlags::PAINT);
+        assert_eq!(w.padding, 8.0);
     }
 
     // ---- Typeface: every run's family follows its type-scale role ---------

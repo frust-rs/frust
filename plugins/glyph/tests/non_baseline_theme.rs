@@ -3,9 +3,9 @@
 //! literal.
 //!
 //! A "probe" theme is the glyph baseline with every colour this phase reads
-//! replaced by a distinct sentinel: the six `ColorScheme` roles `primary`,
-//! `primary_container`, `on_primary_container`, `on_surface`, `shadow` and
-//! `error` (and `scrim`, so the stage's black scrim cannot be mistaken for its shadow) in both schemes, every field of a `StatusPalette`, and every field of
+//! replaced by a distinct sentinel: the `ColorScheme` roles `primary`,
+//! `primary_container`, `on_primary_container`, `on_surface`,
+//! `on_surface_variant`, `shadow` and `error` (and `scrim`, so the stage's black scrim cannot be mistaken for its shadow) in both schemes, every field of a `StatusPalette`, and every field of
 //! `GlyphInk`. Each case builds one component under the probe, drives it through
 //! the public API (a `RenderRoot`, real pointer events and paint clocks), records
 //! every solid colour the scene is handed, and asserts that
@@ -41,8 +41,9 @@ use frust::{
 };
 use frust_core::{FrameTime, RenderRoot};
 use frust_glyph::{
-    AlertVariant, BadgeVariant, BannerVariant, GlyphInk, StatDelta, TermLine, alert, app_bar,
-    badge, banner_spec, card_switcher, peer_card, stat_card, term_block, tooltip,
+    AlertVariant, BadgeVariant, BannerVariant, GlyphInk, StatDelta, TermLine, accordion, alert,
+    app_bar, badge, banner_spec, card_switcher, glyph_list, glyph_list_item, glyph_list_row,
+    peer_card, stat_card, term_block, tooltip,
 };
 use kurbo::{Point, Size};
 use peniko::Brush;
@@ -197,6 +198,8 @@ impl Sentinels {
         scheme.primary_container = self.next();
         scheme.on_primary_container = self.next();
         scheme.on_surface = self.next();
+        // The muted text role: the list row's chevron and the accordion count.
+        scheme.on_surface_variant = self.next();
         scheme.shadow = self.next();
         // The stage's backdrop scrim is black at the same 0.55 as its shadow.
         scheme.scrim = self.next();
@@ -444,6 +447,23 @@ fn banner_success(_: &mut ()) -> AnyView<()> {
         app_bar::<()>("Inbox").banner(Some(banner_spec("Reconnected", BannerVariant::Success))),
     ))
 }
+fn list_row_view(_: &mut ()) -> AnyView<()> {
+    any(column().child(
+        glyph_list_row::<()>("Pixel 5")
+            .sub("Android 14")
+            .selected(true)
+            .chevron(true),
+    ))
+}
+fn list_selected_view(_: &mut ()) -> AnyView<()> {
+    // An empty glyph, so the accent is painted by the check alone.
+    any(glyph_list::<()>(vec![
+        glyph_list_item("", "Pixel 5").selected(true),
+    ]))
+}
+fn accordion_count_view(_: &mut ()) -> AnyView<()> {
+    any(column().child(accordion::<(), _>("Devices", SizedBox(Some(40.0), Some(20.0))).count("12")))
+}
 fn stage_view(_: &mut ()) -> AnyView<()> {
     any(card_switcher(true, SizedBox(Some(1.0), Some(1.0)))
         .peers((0..3).map(|_| peer_card(SizedBox(Some(1.0), Some(1.0)))))
@@ -589,6 +609,24 @@ fn cases() -> Vec<Case> {
                 Some(c) => vec![c.success],
                 None => vec![scheme(t).primary],
             },
+        },
+        Case {
+            name: "list row (selected, chevron)",
+            view: list_row_view,
+            script: just_paint,
+            expect: |t| vec![scheme(t).primary, scheme(t).on_surface_variant],
+        },
+        Case {
+            name: "list item (selected)",
+            view: list_selected_view,
+            script: just_paint,
+            expect: |t| vec![scheme(t).primary, scheme(t).on_surface],
+        },
+        Case {
+            name: "accordion count",
+            view: accordion_count_view,
+            script: just_paint,
+            expect: |t| vec![scheme(t).on_surface_variant, scheme(t).on_surface],
         },
         Case {
             name: "card switcher stage",

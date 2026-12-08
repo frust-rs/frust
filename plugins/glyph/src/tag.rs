@@ -41,8 +41,8 @@ use frust::authoring::text::{
     FontFamily, FontWeight, GenericSlot, TextContext, TextLayout, TextStyle,
 };
 use frust::authoring::{
-    BoxConstraints, BuildCtx, ChangeFlags, EventCtx, EventResult, InputEvent, LayoutCtx, PaintCtx,
-    PaintScene, PointerPhase, SemanticsCtx, View, Widget,
+    AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent,
+    LayoutCtx, PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View, Widget, any,
 };
 use frust::{ShapeScale, Theme};
 use kurbo::{Point, Rect, RoundedRect, Shape, Size, Vec2};
@@ -79,6 +79,10 @@ const TAG_FG: Color = Color::from_rgb8(0xa3, 0x9c, 0x88); // fg-muted
 const TAG_BORDER: Color = Color::from_rgb8(0x3e, 0x3f, 0x44); // border-bright
 const TAG_REMOVE_FG: Color = Color::from_rgb8(0x6b, 0x62, 0x52); // fg-dim (exact; see module docs)
 
+/// Alpha applied to the themed label colour for the secondary run: the scheme
+/// has no `fg-dim` role, so the themed path dims `on_surface_variant`.
+const SECONDARY_THEMED_ALPHA: f32 = 0.7;
+
 /// A view-held, typed remove callback (erased on build).
 type OnRemove<State> = Rc<dyn Fn(&mut State)>;
 
@@ -86,6 +90,8 @@ type OnRemove<State> = Rc<dyn Fn(&mut State)>;
 pub struct TagView<State: 'static> {
     label: String,
     on_remove: Option<OnRemove<State>>,
+    leading: Option<AnyView<State>>,
+    secondary: Option<String>,
 }
 
 /// Create a tag labelled `label` with no remove affordance; chain
@@ -94,6 +100,8 @@ pub fn tag<State: 'static>(label: impl Into<String>) -> TagView<State> {
     TagView {
         label: label.into(),
         on_remove: None,
+        leading: None,
+        secondary: None,
     }
 }
 
@@ -104,6 +112,22 @@ impl<State: 'static> TagView<State> {
     /// `docs/CODE_STANDARDS.md`'s Interaction Semantics).
     pub fn on_remove<F: Fn(&mut State) + 'static>(mut self, on_remove: F) -> Self {
         self.on_remove = Some(Rc::new(on_remove));
+        self
+    }
+
+    /// Show a small view (a logo or icon, typically 16 px) before the label,
+    /// vertically centred. The tag grows to fit it; it never shrinks below the
+    /// height a plain tag has. The view is decoration: it receives no events.
+    pub fn leading(mut self, view: impl View<State> + 'static) -> Self {
+        self.leading = Some(any::<State, _>(view));
+        self
+    }
+
+    /// Add a second, dimmer label after the main one (a version, say), in the
+    /// same size and separated by the inner gap. The semantics label becomes
+    /// `"label secondary"`.
+    pub fn secondary(mut self, secondary: impl Into<String>) -> Self {
+        self.secondary = Some(secondary.into());
         self
     }
 }
@@ -167,6 +191,13 @@ pub struct TagWidget {
     remove_glyph: GlyphLabel,
     removable: bool,
     remove_size: Size,
+    leading: Option<ChildPod>,
+    secondary: Option<GlyphLabel>,
+    secondary_text: Option<String>,
+    secondary_size: Size,
+    /// The label's and the secondary run's local x, computed at layout.
+    label_x: f64,
+    secondary_x: f64,
     /// The remove glyph's local (pod-relative) origin, computed at layout.
     remove_origin: Point,
     /// The pressed *visual* state; follows the cursor in/out while captured.
@@ -179,7 +210,7 @@ pub struct TagWidget {
 impl<State: 'static> View<State> for TagView<State> {
     type Element = TagWidget;
 
-    fn build(&self, _ctx: &mut BuildCtx<'_>) -> TagWidget {
+    fn build(&self, ctx: &mut BuildCtx<'_>) -> TagWidget {
         TagWidget {
             label: GlyphLabel::new(self.label.clone()),
             label_text: self.label.clone(),
@@ -187,6 +218,15 @@ impl<State: 'static> View<State> for TagView<State> {
             remove_glyph: GlyphLabel::new("\u{d7}"), // ×
             removable: self.on_remove.is_some(),
             remove_size: Size::ZERO,
+            leading: self
+                .leading
+                .as_ref()
+                .map(|v| frust::authoring::build_child(v, ctx)),
+            secondary: self.secondary.as_ref().map(GlyphLabel::new),
+            secondary_text: self.secondary.clone(),
+            secondary_size: Size::ZERO,
+            label_x: TAG_PAD_X,
+            secondary_x: 0.0,
             remove_origin: Point::ZERO,
             pressed: false,
             captured: false,
@@ -197,12 +237,7 @@ impl<State: 'static> View<State> for TagView<State> {
         }
     }
 
-    fn rebuild(
-        &self,
-        prev: &Self,
-        element: &mut TagWidget,
-        _ctx: &mut BuildCtx<'_>,
-    ) -> ChangeFlags {
+    fn rebuild(&self, prev: &Self, element: &mut TagWidget, ctx: &mut BuildCtx<'_>) -> ChangeFlags {
         element.on_remove = self
             .on_remove
             .as_ref()
@@ -218,7 +253,37 @@ impl<State: 'static> View<State> for TagView<State> {
             element.removable = removable_now;
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
+        match (&prev.leading, &self.leading, element.leading.as_mut()) {
+            (None, Some(v), _) => {
+                element.leading = Some(frust::authoring::build_child(v, ctx));
+                flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+            }
+            (Some(v), None, Some(pod)) => {
+                frust::authoring::teardown_child(v, pod, ctx);
+                element.leading = None;
+                flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+            }
+            (Some(a), Some(b), Some(pod)) => {
+                flags |= frust::authoring::rebuild_child(a, b, pod, ctx);
+            }
+            _ => {}
+        }
+        if prev.secondary != self.secondary {
+            match (&self.secondary, element.secondary.as_mut()) {
+                (Some(text), Some(label)) => label.set_content(text.clone()),
+                (Some(text), None) => element.secondary = Some(GlyphLabel::new(text.clone())),
+                (None, _) => element.secondary = None,
+            }
+            element.secondary_text = self.secondary.clone();
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
         flags
+    }
+
+    fn teardown(&self, element: &mut TagWidget, ctx: &mut BuildCtx<'_>) {
+        if let (Some(v), Some(pod)) = (&self.leading, element.leading.as_mut()) {
+            frust::authoring::teardown_child(v, pod, ctx);
+        }
     }
 }
 
@@ -241,6 +306,18 @@ fn remove_glyph_style(theme: Option<&Theme>, color: Color) -> TextStyle {
     TextStyle::new(TAG_FONT_SIZE, color)
         .with_family(theme.map_or_else(ui_face, |t| t.type_scale.label_medium.family.clone()))
         .with_weight(FontWeight::REGULAR)
+}
+
+/// The secondary run's colour: the unthemed `fg-dim` constant, or the themed
+/// label colour dimmed (see [`SECONDARY_THEMED_ALPHA`]).
+fn resolve_secondary_color(theme: Option<&Theme>) -> Color {
+    match theme {
+        Some(theme) => {
+            let c = theme.scheme().on_surface_variant.components;
+            Color::new([c[0], c[1], c[2], c[3] * SECONDARY_THEMED_ALPHA])
+        }
+        None => TAG_REMOVE_FG,
+    }
 }
 
 /// Resolve `(background, label fg, border, remove-glyph fg)` — see the
@@ -284,11 +361,38 @@ impl Widget for TagWidget {
         let label_style = tag_label_style(theme, label_fg);
         let remove_style = remove_glyph_style(theme, remove_fg);
 
+        let secondary_style = tag_label_style(theme, resolve_secondary_color(theme));
+        let child_bc = bc.loosen();
+
         let label_size = self.label.layout(ctx, &label_style, None);
         self.label_size = label_size;
 
         let mut width = TAG_PAD_X * 2.0 + label_size.width;
         let mut content_height = label_size.height;
+
+        let leading_size = match self.leading.as_mut() {
+            Some(pod) => {
+                let s = pod.layout_child(ctx, &child_bc);
+                width += s.width + TAG_GAP;
+                content_height = content_height.max(s.height);
+                self.label_x = TAG_PAD_X + s.width + TAG_GAP;
+                Some(s)
+            }
+            None => {
+                self.label_x = TAG_PAD_X;
+                None
+            }
+        };
+
+        if let Some(label) = self.secondary.as_mut() {
+            let s = label.layout(ctx, &secondary_style, None);
+            self.secondary_size = s;
+            self.secondary_x = self.label_x + label_size.width + TAG_GAP;
+            width += TAG_GAP + s.width;
+            content_height = content_height.max(s.height);
+        } else {
+            self.secondary_size = Size::ZERO;
+        }
 
         if self.removable {
             let remove_size = self.remove_glyph.layout(ctx, &remove_style, None);
@@ -302,6 +406,10 @@ impl Widget for TagWidget {
         let height = content_height + TAG_PAD_Y * 2.0;
         let size = bc.constrain(Size::new(width, height));
 
+        if let (Some(pod), Some(s)) = (self.leading.as_mut(), leading_size) {
+            pod.set_origin(Point::new(TAG_PAD_X, (size.height - s.height) / 2.0));
+        }
+
         if self.removable {
             let x = size.width - TAG_PAD_X - self.remove_size.width;
             let y = (size.height - self.remove_size.height) / 2.0;
@@ -312,6 +420,8 @@ impl Widget for TagWidget {
         size
     }
 
+    frust::authoring::visit_children!(leading);
+
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let theme = Theme::from_paint_ctx(ctx);
         let (bg, _, border, _) = resolve_tag_colors(theme);
@@ -321,9 +431,18 @@ impl Widget for TagWidget {
         let path = rr.to_path(PATH_TOLERANCE);
         scene.stroke_path(ctx.origin(), &path, TAG_BORDER_WIDTH, &Brush::Solid(border));
 
+        if let Some(pod) = self.leading.as_mut() {
+            pod.paint_child(ctx, scene);
+        }
+
         let label_y = (ctx.size().height - self.label_size.height) / 2.0;
         self.label
-            .paint(ctx.origin() + Vec2::new(TAG_PAD_X, label_y), scene);
+            .paint(ctx.origin() + Vec2::new(self.label_x, label_y), scene);
+
+        if let Some(secondary) = &self.secondary {
+            let y = (ctx.size().height - self.secondary_size.height) / 2.0;
+            secondary.paint(ctx.origin() + Vec2::new(self.secondary_x, y), scene);
+        }
 
         if self.removable {
             self.remove_glyph
@@ -390,9 +509,24 @@ impl Widget for TagWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
-        ctx.push_node(Role::Label, |node| {
-            node.set_label(self.label_text.as_str());
-        });
+        let label = match &self.secondary_text {
+            Some(secondary) => format!("{} {secondary}", self.label_text),
+            None => self.label_text.clone(),
+        };
+        match &self.leading {
+            None => {
+                ctx.push_node(Role::Label, |node| {
+                    node.set_label(label.as_str());
+                });
+            }
+            Some(pod) => {
+                ctx.push_container(
+                    Role::Label,
+                    |node| node.set_label(label.as_str()),
+                    |ctx| pod.semantics_child(ctx),
+                );
+            }
+        }
     }
 }
 
@@ -400,6 +534,7 @@ impl Widget for TagWidget {
 mod tests {
     use super::*;
     use std::any::Any;
+    use std::cell::Cell;
 
     #[derive(Default)]
     struct RemoveState {
@@ -578,7 +713,219 @@ mod tests {
         assert_eq!(node.label(), Some("rust"));
     }
 
+    // ---- Leading view and secondary label ---------------------------------
+
+    struct Block {
+        size: Size,
+    }
+    struct BlockW {
+        size: Size,
+    }
+    impl<S: 'static> View<S> for Block {
+        type Element = BlockW;
+        fn build(&self, _c: &mut BuildCtx<'_>) -> BlockW {
+            BlockW { size: self.size }
+        }
+        fn rebuild(&self, _p: &Self, e: &mut BlockW, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+            if e.size == self.size {
+                return ChangeFlags::NONE;
+            }
+            e.size = self.size;
+            ChangeFlags::LAYOUT | ChangeFlags::PAINT
+        }
+    }
+    impl Widget for BlockW {
+        fn layout(&mut self, _c: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(self.size)
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+            scene.fill_rect(ctx.origin(), ctx.size(), Color::BLACK);
+        }
+    }
+    fn block(side: f64) -> Block {
+        Block {
+            size: Size::new(side, side),
+        }
+    }
+
+    fn build_rich(side: f64, removable: bool) -> TagWidget {
+        let mut view = tag::<RemoveState>("rust")
+            .leading(block(side))
+            .secondary("1.80");
+        if removable {
+            view = view.on_remove(|s: &mut RemoveState| s.removed += 1);
+        }
+        let mut counter = 0u64;
+        View::<RemoveState>::build(&view, &mut BuildCtx::new(&mut counter))
+    }
+
+    #[test]
+    fn plain_tag_size_is_unchanged() {
+        let mut w = build_plain();
+        let size = layout(&mut w, None);
+        // Today's formula: label + 2 * pad_x wide, label + 2 * pad_y tall.
+        assert_eq!(size.width, 20.0 + w.label_size.width);
+        assert_eq!(size.height, 10.0 + w.label_size.height);
+        assert_eq!(w.label_x, TAG_PAD_X);
+    }
+
+    #[test]
+    fn leading_label_secondary_lay_out_in_order() {
+        let mut w = build_rich(16.0, false);
+        let size = layout(&mut w, None);
+        let plain = layout(&mut build_plain(), None);
+        let (label_w, sec_w) = (w.label_size.width, w.secondary_size.width);
+        assert!(sec_w > 0.0);
+        assert_eq!(size.width, 20.0 + 16.0 + 6.0 + label_w + 6.0 + sec_w);
+        // The 16 px view plus the vertical padding, never below today's height.
+        assert_eq!(size.height, plain.height.max(16.0 + 10.0));
+        assert_eq!(w.label_x, 10.0 + 16.0 + 6.0);
+        assert_eq!(w.secondary_x, w.label_x + label_w + 6.0);
+        let pod = w.leading.as_ref().unwrap();
+        assert_eq!(pod.origin().x, 10.0);
+        assert_eq!(pod.origin().y, (size.height - 16.0) / 2.0);
+        // Paint order: label run, then the secondary run.
+        let rec = paint(&mut w, size, None);
+        assert_eq!(rec.glyph_colors, [TAG_FG, TAG_REMOVE_FG]);
+    }
+
+    #[test]
+    fn taller_leading_view_grows_the_height() {
+        let plain = layout(&mut build_plain(), None);
+        let mut w = build_rich(20.0, false);
+        let size = layout(&mut w, None);
+        assert_eq!(size.height, 20.0 + 10.0);
+        assert!(size.height > plain.height);
+        assert_eq!(w.leading.as_ref().unwrap().origin().y, 5.0);
+    }
+
+    #[test]
+    fn remove_fires_on_the_glyph_and_not_on_the_leading_view() {
+        let mut w = build_rich(16.0, true);
+        layout(&mut w, None);
+        let mut state = RemoveState::default();
+        let lead = w.leading.as_ref().unwrap();
+        let (lx, ly) = (lead.origin().x + 8.0, lead.origin().y + 8.0);
+        dispatch(&mut w, &mut state, &ev(PointerPhase::Down, lx, ly));
+        assert!(!w.captured);
+        dispatch(&mut w, &mut state, &ev(PointerPhase::Up, lx, ly));
+        assert_eq!(state.removed, 0);
+        let hit =
+            w.remove_origin + Vec2::new(w.remove_size.width / 2.0, w.remove_size.height / 2.0);
+        dispatch(&mut w, &mut state, &ev(PointerPhase::Down, hit.x, hit.y));
+        dispatch(&mut w, &mut state, &ev(PointerPhase::Up, hit.x, hit.y));
+        assert_eq!(state.removed, 1);
+    }
+
+    #[test]
+    fn non_baseline_theme_dims_the_secondary_with_the_theme_colour() {
+        let theme = crate::baseline().with_brightness(frust::Brightness::Light);
+        let mut w = build_rich(16.0, false);
+        let size = layout(&mut w, Some(&theme));
+        let rec = paint(&mut w, size, Some(&theme));
+        let base = theme.scheme().on_surface_variant;
+        assert_eq!(rec.glyph_colors[0], base);
+        let dim = rec.glyph_colors[1];
+        assert_eq!(dim, resolve_secondary_color(Some(&theme)));
+        assert_eq!(dim.components[..3], base.components[..3]);
+        assert!(dim.components[3] < base.components[3]);
+    }
+
+    #[test]
+    fn rebuild_swaps_the_leading_view() {
+        let mut counter = 0u64;
+        let v1 = tag::<()>("rust").leading(block(16.0));
+        let mut w = View::<()>::build(&v1, &mut BuildCtx::new(&mut counter));
+        let plain_h = layout(&mut build_plain(), None).height;
+        assert_eq!(layout(&mut w, None).height, plain_h.max(26.0));
+
+        let v2 = tag::<()>("rust").leading(block(20.0));
+        let flags = View::<()>::rebuild(&v2, &v1, &mut w, &mut BuildCtx::new(&mut counter));
+        assert!(flags.contains(ChangeFlags::LAYOUT));
+        assert_eq!(layout(&mut w, None).height, 30.0);
+
+        let v3 = tag::<()>("rust");
+        let flags = View::<()>::rebuild(&v3, &v2, &mut w, &mut BuildCtx::new(&mut counter));
+        assert!(flags.contains(ChangeFlags::LAYOUT));
+        assert!(w.leading.is_none());
+        assert_eq!(
+            layout(&mut w, None).height,
+            layout(&mut build_plain(), None).height
+        );
+    }
+
+    #[test]
+    fn semantics_label_joins_secondary() {
+        fn logic(_s: &mut ()) -> TagView<()> {
+            tag("rust").leading(block(16.0)).secondary("1.80")
+        }
+        let mut root: frust_core::RenderRoot<(), TagView<()>> = frust_core::RenderRoot::new();
+        let mut state = ();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(200.0, 200.0), &mut tcx as &mut dyn Any);
+        let update = root.semantics();
+        let (_, node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Label)
+            .expect("tag contributes a Role::Label node");
+        assert_eq!(node.label(), Some("rust 1.80"));
+    }
+
     // ---- Typeface: both runs follow their type-scale role -----------------
+
+    /// A leading leaf that counts its own teardowns.
+    struct Torn {
+        torn: Rc<Cell<u32>>,
+    }
+    struct TornW;
+    impl<S: 'static> View<S> for Torn {
+        type Element = TornW;
+        fn build(&self, _c: &mut BuildCtx<'_>) -> TornW {
+            TornW
+        }
+        fn rebuild(&self, _p: &Self, _e: &mut TornW, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+        fn teardown(&self, _e: &mut TornW, _c: &mut BuildCtx<'_>) {
+            self.torn.set(self.torn.get() + 1);
+        }
+    }
+    impl Widget for TornW {
+        fn layout(&mut self, _c: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(Size::new(16.0, 16.0))
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    }
+
+    #[test]
+    fn removing_a_tag_tears_its_leading_view_down_once() {
+        let torn = Rc::new(Cell::new(0));
+        let view = tag::<()>("rust").leading(Torn {
+            torn: Rc::clone(&torn),
+        });
+        let mut counter = 0u64;
+        let mut w = View::<()>::build(&view, &mut BuildCtx::new(&mut counter));
+        View::<()>::teardown(&view, &mut w, &mut BuildCtx::new(&mut counter));
+        assert_eq!(
+            torn.get(),
+            1,
+            "the leading view's teardown runs exactly once"
+        );
+    }
+
+    #[test]
+    fn the_leading_pod_is_visited_by_children_traversal() {
+        let w = build_rich(16.0, true);
+        let mut visited = 0u32;
+        w.visit_children(&mut |_: &ChildPod| visited += 1);
+        assert_eq!(visited, 1);
+        let plain = build_plain();
+        let mut plain_visited = 0u32;
+        plain.visit_children(&mut |_: &ChildPod| plain_visited += 1);
+        assert_eq!(plain_visited, 0);
+    }
 
     #[cfg(feature = "bundled-fonts")]
     fn removable(_: &mut ()) -> TagView<()> {
