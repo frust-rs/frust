@@ -2170,6 +2170,7 @@ impl TextInputWidget {
             // having nothing to type into.
             suppress_soft_keyboard: !self.editable(),
             keyboard_type: self.keyboard_type,
+            alt_is_meta: false,
         }
     }
 

@@ -244,6 +244,7 @@ fn absorb_child_folds_focus_and_ime_upward() {
         content_type: ImeContentType::Normal,
         suppress_soft_keyboard: false,
         keyboard_type: KeyboardType::Text,
+        alt_is_meta: false,
     };
     {
         let mut child = ctx.child_ctx(Point::ZERO, Size::ZERO, false, false, false);
@@ -371,6 +372,7 @@ fn publish_ime_state_round_trips_the_content_type() {
         content_type: ImeContentType::Password,
         suppress_soft_keyboard: false,
         keyboard_type: KeyboardType::Text,
+        alt_is_meta: false,
     };
     ctx.publish_ime_state(published.clone());
     let taken = ctx.take_ime_state().expect("published state");
@@ -436,6 +438,7 @@ fn debug_redacts_a_secret_field_but_not_a_normal_one() {
         content_type: ImeContentType::Password,
         suppress_soft_keyboard: false,
         keyboard_type: KeyboardType::Text,
+        alt_is_meta: false,
     };
     let rendered = format!("{secret:?}");
     assert!(
@@ -450,6 +453,18 @@ fn debug_redacts_a_secret_field_but_not_a_normal_one() {
         ..secret
     };
     assert!(format!("{plain:?}").contains("hunter2"));
+}
+
+#[test]
+fn alt_is_meta_defaults_to_false_and_shows_in_debug() {
+    let state = ImeState::default();
+    assert!(!state.alt_is_meta);
+    assert!(format!("{state:?}").contains("alt_is_meta: false"));
+    let meta = ImeState {
+        alt_is_meta: true,
+        ..state
+    };
+    assert!(format!("{meta:?}").contains("alt_is_meta: true"));
 }
 
 #[test]

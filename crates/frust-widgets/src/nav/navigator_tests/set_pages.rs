@@ -1136,6 +1136,7 @@ fn field_surface() -> ImeState {
         content_type: Default::default(),
         suppress_soft_keyboard: false,
         keyboard_type: KeyboardType::Text,
+        alt_is_meta: false,
     }
 }
 

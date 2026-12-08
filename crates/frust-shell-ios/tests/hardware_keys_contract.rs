@@ -334,7 +334,7 @@ fn the_macro_exports_frust_soft_backspace() {
 }
 
 #[test]
-fn hardware_key_passes_the_terminal_flag_to_resolve_key() {
+fn hardware_key_passes_the_focus_kind_to_resolve_key() {
     let input = code(&read("src/app/input.rs"));
     let hardware_key = squash(body(&input, "pub(crate) fn hardware_key("));
     assert_has(
