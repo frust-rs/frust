@@ -102,6 +102,8 @@ pub struct RenderRoot<State: 'static, V: View<State>> {
     focus_surface: Option<OverlayKey>,
     /// The live focus session's identity, stamped beside each pod's focus link; never `0`.
     focus_epoch: u64,
+    /// Moves when another widget takes the session or it ends, never on a holder's re-claim.
+    focus_holder_epoch: u64,
     /// The pod declined keys are forwarded to, with the `focus_epoch` it was recorded under.
     key_forward: Option<(OverlayKey, u64)>,
     /// The carrier id of this root's traversal grants (`widget::FocusGrant`); declared by no one.
@@ -223,6 +225,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             focus_active: false,
             focus_surface: None,
             focus_epoch: 1,
+            focus_holder_epoch: 1,
             key_forward: None,
             focus_grant: ShortcutId::next(),
             keyboard_focus: false,

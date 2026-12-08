@@ -3085,6 +3085,29 @@ pub fn native_focus_epoch(handle: jlong) -> jlong {
     })
 }
 
+/// `nativeFocusHolderEpoch`: return the focus holder's generation, for Kotlin's
+/// IME poll to tell a move of focus to a different editable from the focused
+/// one claiming focus again.
+///
+/// `AppTree::focus_holder_epoch` moves when a different widget takes the
+/// session or the session ends, and stands still through an edit and through a
+/// re-claim by the holder (a caret, double or long press in the focused field),
+/// which [`native_focus_epoch`] counts as a new session. The clipboard resolver
+/// keeps binding to [`native_focus_epoch`].
+///
+/// A missing handle returns `0`, which no live root ever reports (the counter
+/// is built at `1` and steps past `0` on wrap). Does NOT `pump_reactive`, for
+/// the same reason as [`native_focus_epoch`].
+pub fn native_focus_holder_epoch(handle: jlong) -> jlong {
+    guard("nativeFocusHolderEpoch", 0, || {
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        let Some(app) = (unsafe { handle_mut(handle) }) else {
+            return 0;
+        };
+        app.focus_holder_epoch() as jlong
+    })
+}
+
 /// `nativeSystemUiState`: return the process-wide system-UI override slot's
 /// packed `(generation, mode)` state for Kotlin's `doFrame` to poll,
 /// mirroring the proven `nativeImeState`-in-`doFrame` per-frame-poll idiom.

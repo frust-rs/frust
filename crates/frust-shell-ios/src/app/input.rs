@@ -268,11 +268,11 @@ impl IosAppHandle {
         self.app.ime_state()
     }
 
-    /// The focus session identity (`AppTree::focus_epoch`, never `0`), published
-    /// beside [`Self::ime_state`] so the Swift side can tell a move of focus to
-    /// another editable from a change in the same editable's state.
-    pub(crate) fn focus_epoch(&self) -> u64 {
-        self.app.focus_epoch()
+    /// The focus holder's generation (`AppTree::focus_holder_epoch`, never `0`),
+    /// published beside [`Self::ime_state`] so the Swift side can tell a move of
+    /// focus to another editable from a change in, or a re-claim by, the same one.
+    pub(crate) fn focus_holder_epoch(&self) -> u64 {
+        self.app.focus_holder_epoch()
     }
 
     /// Deliver one clipboard/selection verb the host's edit menu (or a

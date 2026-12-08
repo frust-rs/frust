@@ -5,7 +5,7 @@ use std::rc::Weak;
 
 use kurbo::Rect;
 
-use super::{RenderRoot, advance_focus_epoch_past};
+use super::{RenderRoot, advance_focus_epoch, advance_focus_epoch_past};
 use crate::event::{CursorIcon, ImeState, PointerId};
 use crate::overlay::{OverlayHit, OverlayInput, OverlayKey, OverlayKeys};
 use crate::view::View;
@@ -114,6 +114,12 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         self.focus_epoch
     }
 
+    /// The focus holder's generation: it moves when a different widget takes the session or the
+    /// session ends, never on an edit or the holder's own re-claim. Never `0`.
+    pub fn focus_holder_epoch(&self) -> u64 {
+        self.focus_holder_epoch
+    }
+
     /// The stored surface's caret with the generation it stands at, lent to a paint pass as
     /// [`PaintCtx::focused_caret`](crate::widget::PaintCtx::focused_caret); no session reads `None`.
     pub(super) fn stored_caret(&self) -> (Option<Rect>, u64) {
@@ -138,6 +144,9 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// surface, key forward, selection toolbar and keyboard-focus flag. Idempotent.
     pub(super) fn release_focus_session(&mut self) {
         self.set_keyboard_focus(false);
+        if self.focus_active || self.ime_state.is_some() {
+            self.focus_holder_epoch = advance_focus_epoch(self.focus_holder_epoch);
+        }
         release_focus_session_in(
             &mut self.focus_active,
             &mut self.ime_state,

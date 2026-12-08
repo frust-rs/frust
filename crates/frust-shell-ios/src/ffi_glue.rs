@@ -1719,7 +1719,7 @@ pub unsafe fn ime_state_json(handle: *mut c_void) -> *mut c_char {
         pump_reactive();
         // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
         let json = match unsafe { handle_mut(handle) } {
-            Some(app) => ime_state_to_json(app.ime_state(), app.focus_epoch()),
+            Some(app) => ime_state_to_json(app.ime_state(), app.focus_holder_epoch()),
             None => ime_state_to_json(None, 0),
         };
         match CString::new(json) {
@@ -2132,9 +2132,10 @@ fn keyboard_type_wire(keyboard_type: KeyboardType) -> &'static str {
 /// `"suppressSoftKeyboard"`; the absent-state sentinel publishes `false`,
 /// since an inactive surface has no keyboard to suppress.
 ///
-/// `focus_epoch` rides across as `"focusEpoch"` (iOS-only); the absent-state
-/// sentinel publishes the fixed value `0`, which a live session never has.
-fn ime_state_to_json(state: Option<ImeState>, focus_epoch: u64) -> String {
+/// `focus_holder_epoch` rides across as `"focusEpoch"` (iOS-only); the
+/// absent-state sentinel publishes the fixed value `0`, which a live session
+/// never has.
+fn ime_state_to_json(state: Option<ImeState>, focus_holder_epoch: u64) -> String {
     match state {
         Some(s) => {
             let caret = s.caret.map(|r| CaretRect {
@@ -2154,7 +2155,7 @@ fn ime_state_to_json(state: Option<ImeState>, focus_epoch: u64) -> String {
                 content_type_wire(s.content_type),
                 s.suppress_soft_keyboard,
                 keyboard_type_wire(s.keyboard_type),
-                focus_epoch,
+                focus_holder_epoch,
             )
         }
         // No focused field / no published surface: the inactive sentinel.

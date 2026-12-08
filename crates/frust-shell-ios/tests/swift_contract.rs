@@ -620,16 +620,19 @@ fn focus_epoch_compare_runs_in_the_steady_branch_before_reconcile() {
 }
 
 #[test]
-fn focus_move_clears_the_marked_range_and_reseeds_before_any_push() {
+fn focus_move_reseeds_the_marked_range_from_the_new_state_before_any_push() {
     let input = code(&read(INPUT));
     let discard = body(&input, "func discardCompositionAndReseed(from state");
-    let clear = discard
-        .find("markedRange = NSRange(location: NSNotFound, length: 0)")
-        .expect("the marked range is cleared");
-    let seed = discard
-        .find("seedMirror(from: state)")
-        .expect("the mirror is reseeded");
-    assert!(clear < seed);
+    assert!(
+        discard.contains("seedMirror(from: state)"),
+        "the mirror is reseeded"
+    );
+    assert!(
+        !discard.contains("markedRange ="),
+        "the marked range follows the new field's state through seedMirror"
+    );
+    let seed_mirror = body(&input, "func seedMirror(from state");
+    assert!(seed_mirror.contains("markedRange = marked(from: state)"));
     assert!(!discard.contains("syncToRust"), "nothing is pushed to Rust");
     assert!(!discard.contains("unmarkText"), "unmarkText pushes to Rust");
     for call in [

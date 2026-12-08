@@ -258,11 +258,12 @@ pub(crate) struct CaretRect {
 /// as the Android bridge spells it. The Swift side reads an unknown or absent
 /// value as `"text"`.
 ///
-/// `focus_epoch` is appended after `keyboardType`, last of all, and is
-/// **iOS-only**: the Android bridge has no such key, so this one field is not
-/// mirrored there. It is `AppTree::focus_epoch`, the focus-session identity the
-/// core changes whenever focus moves to another editable (it is never `0`), and
-/// it lets the Swift side tell "the focused editable changed" from "the same
+/// `focus_holder_epoch` is appended after `keyboardType`, last of all, as
+/// `"focusEpoch"`, and is **iOS-only**: the Android bridge has no such key (it
+/// reads the same counter over JNI). It is `AppTree::focus_holder_epoch`, which
+/// the core moves whenever focus moves to another editable or the session ends,
+/// but not when the focused editable claims focus again (it is never `0`); it
+/// lets the Swift side tell "the focused editable changed" from "the same
 /// editable's state changed". The inactive sentinel carries `0`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ime_state_json(
@@ -276,7 +277,7 @@ pub(crate) fn ime_state_json(
     content_type: &str,
     suppress_soft_keyboard: bool,
     keyboard_type: &str,
-    focus_epoch: u64,
+    focus_holder_epoch: u64,
 ) -> String {
     let mut out = String::with_capacity(text.len() + 128);
     out.push_str("{\"active\":");
@@ -314,7 +315,7 @@ pub(crate) fn ime_state_json(
     out.push_str(",\"keyboardType\":\"");
     json_escape_into(keyboard_type, &mut out);
     out.push_str("\",\"focusEpoch\":");
-    let _ = write!(out, "{focus_epoch}");
+    let _ = write!(out, "{focus_holder_epoch}");
     out.push('}');
     out
 }
@@ -1488,7 +1489,7 @@ mod tests {
     }
 
     #[test]
-    fn ime_json_carries_the_focus_epoch_last() {
+    fn ime_json_carries_the_focus_holder_epoch_last() {
         let live = ime_state_json(true, "", 0, 0, -1, -1, None, "normal", false, "text", 42);
         assert!(live.ends_with(r#""keyboardType":"text","focusEpoch":42}"#));
         // The inactive sentinel carries the fixed value `0`, which a live
