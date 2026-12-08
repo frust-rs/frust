@@ -418,6 +418,8 @@ pub struct IosAppHandle {
     /// the tree, keyed by HID usage so a release names the key that went down,
     /// and the modifier chord last pushed (see [`Self::hardware_key`]).
     hardware_keys: HardwareKeys,
+    /// Mouse state behind the `frust_mouse_*` entries; see [`Self::mouse_button`].
+    mouse: frust_shell_common::MousePointer,
     /// The previous `CADisplayLink` tick timestamp (ns), for the deadline-aware
     /// pacing estimate: the tick-to-tick delta is this
     /// frame's deadline budget (see `resample::frame_interval_nanos`). `None`
@@ -675,6 +677,7 @@ impl IosAppHandle {
             resample_clock: Instant::now(),
             pointer_scratch: Vec::new(),
             hardware_keys: HardwareKeys::new(),
+            mouse: frust_shell_common::MousePointer::new(),
             last_frame_time_nanos: None,
             deadline_overruns: 0,
             surface_alpha,

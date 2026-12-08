@@ -388,6 +388,8 @@ pub struct AndroidAppHandle {
     /// went down, and the modifier chord last pushed. All mapping and routing is
     /// `frust_shell_common::hardware_key`'s; see [`Self::hardware_key`].
     hardware_keys: HardwareKeys,
+    /// Mouse state behind the `nativeOnMouse*` entries; see [`Self::mouse_button`].
+    mouse: frust_shell_common::MousePointer,
     /// The monotonic epoch every resampler timestamp is measured from — the raw
     /// samples ([`Self::dispatch_touch`]) and the per-frame sample query
     /// ([`Self::frame`]) are both stamped from this one `Instant`, so they share
@@ -772,6 +774,7 @@ impl AndroidAppHandle {
             resampler: PointerResampler::new(),
             touch_slots: TouchSlotMap::new(),
             hardware_keys: HardwareKeys::new(),
+            mouse: frust_shell_common::MousePointer::new(),
             resample_clock: Instant::now(),
             pointer_scratch: Vec::new(),
             last_frame_time_nanos: None,

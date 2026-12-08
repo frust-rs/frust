@@ -193,6 +193,14 @@ pub trait AppTree {
     /// default is a no-op, so a tree without an input clock keeps compiling.
     fn advance_input_time(&mut self, _now: FrameTime) {}
 
+    /// The mouse left the view: end the standing hover link and drop the cursor
+    /// shape (delegates to [`RenderRoot::pointer_left`]). Not an event, so no
+    /// widget code runs. Returns whether a hover ended, which is when the shell
+    /// should request a frame. The default reports no hover.
+    fn pointer_left(&mut self) -> bool {
+        false
+    }
+
     /// Apply a whole editing state pushed by the platform IME (the mobile
     /// state-sync path), routed to the focused widget as an
     /// [`InputEvent::Ime`]`(`[`ImeEvent::ApplyEditingState`]`)`.
@@ -537,6 +545,10 @@ where
 
     fn advance_input_time(&mut self, now: FrameTime) {
         self.root.advance_input_time(now);
+    }
+
+    fn pointer_left(&mut self) -> bool {
+        self.root.pointer_left()
     }
 
     fn ime_apply(&mut self, state: EditingState) -> EventOutcome {
@@ -964,6 +976,67 @@ mod tests {
             button: frust_core::event::PointerButton::Primary,
         }));
         assert_eq!(seen.get(), Some(five_seconds));
+    }
+
+    /// Claims hover on every uncaptured `Move`, the way hover chrome does.
+    struct HoverProbe;
+    impl Widget for HoverProbe {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(Size::new(10.0, 10.0))
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+        fn event(
+            &mut self,
+            ctx: &mut frust_core::EventCtx,
+            event: &InputEvent,
+        ) -> frust_core::EventResult {
+            if let InputEvent::Pointer(p) = event
+                && p.phase == frust_core::event::PointerPhase::Move
+            {
+                ctx.claim_hover();
+            }
+            frust_core::EventResult::Ignored
+        }
+    }
+
+    struct HoverProbeView;
+    impl View<()> for HoverProbeView {
+        type Element = HoverProbe;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> HoverProbe {
+            HoverProbe
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _element: &mut HoverProbe,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+
+    #[test]
+    fn app_tree_pointer_left_defaults_to_no_hover() {
+        assert!(!MinimalTree.pointer_left());
+    }
+
+    #[test]
+    fn erased_app_pointer_left_ends_the_roots_hover() {
+        let mut app: Box<dyn AppTree> = new_boxed_app_with(|| (), |_s: &mut ()| HoverProbeView);
+        app.rebuild();
+        app.layout(Size::new(100.0, 100.0), &mut () as &mut dyn Any);
+        let mut scene = frust_scene::Scene::new();
+        let mut builder = frust_scene::SceneBuilder::new(&mut scene);
+        app.paint(&mut builder, FrameTime::ZERO);
+        assert!(!app.pointer_left(), "no hover yet");
+
+        app.event(&InputEvent::Pointer(frust_core::event::PointerEvent {
+            phase: frust_core::event::PointerPhase::Move,
+            position: kurbo::Point::new(5.0, 5.0),
+            button: frust_core::event::PointerButton::Primary,
+        }));
+        assert!(app.pointer_left(), "the hover the move claimed ends");
+        assert!(!app.pointer_left(), "idempotent");
     }
 
     #[test]
