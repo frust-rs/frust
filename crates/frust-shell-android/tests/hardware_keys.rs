@@ -4,11 +4,13 @@
 //! so this file pins on the source (precedent: `tests/frame_sync.rs`) what a
 //! host build cannot reach: the export's home and signature, the numeric ABI
 //! shared with `frust_shell_common::hardware_key`, the order and gating of the
-//! offers in `FrustSurfaceView`, and the places that release held keys.
+//! offers in `FrustSurfaceView`, the places that release held keys, and that
+//! the Rust caller hands the router a focused Terminal editable's flag.
 
 const LIB: &str = include_str!("../src/lib.rs");
 const GLUE: &str = include_str!("../src/jni_glue.rs");
 const COMMON: &str = include_str!("../../frust-shell-common/src/hardware_key.rs");
+const INPUT: &str = include_str!("../src/app/input.rs");
 const KOTLIN: &str = include_str!(
     "../platform/android/frust-embedding/src/main/kotlin/dev/frust/FrustSurfaceView.kt"
 );
@@ -440,4 +442,26 @@ fn soft_backspace_export_is_hand_written_and_routes_to_the_handle() {
     assert_has(body, "guard(\"nativeOnSoftBackspace\"", "panic guard");
     assert_has(body, "frame_sync_latch().mark_ime_dirty()", "ime poll due");
     assert_has(body, "app.soft_backspace()", "routes to the handle");
+}
+
+#[test]
+fn hardware_key_passes_the_terminal_flag_to_resolve_key() {
+    let body = squash(block(&code(INPUT), "pub(crate) fn hardware_key("));
+    assert_has(
+        &body,
+        "Some(ime) if ime.active => (true, ime.content_type == ImeContentType::Terminal),",
+        "the caller reads the focused editable's content type",
+    );
+    assert_has(
+        &body,
+        "resolve_key( named_from_android_keycode(key_code), &code_point_text(unicode_char), \
+         &code_point_text(base_char), mods, editable_focused, terminal, )",
+        "the caller hands resolve_key the Terminal flag",
+    );
+    let press = squash(block(&code(COMMON), "fn press("));
+    assert_has(
+        &press,
+        "route_press(&key, mods, editable_focused, terminal, platform)",
+        "the router reads the Terminal flag itself on press",
+    );
 }

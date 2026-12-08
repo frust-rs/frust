@@ -1,7 +1,8 @@
 //! Source-scan contract for the iOS hardware-key path, because no cargo gate
 //! compiles Swift or the C header. Pins the `frust_key` signature, that only
 //! the view controller handles presses, that every override still reaches
-//! `super`, and the places that release held keys.
+//! `super`, the places that release held keys, and that the Rust caller hands
+//! the router a focused Terminal editable's flag.
 
 use std::fs;
 use std::path::Path;
@@ -313,5 +314,27 @@ fn the_macro_exports_frust_soft_backspace() {
         &code(&read("src/ffi_glue.rs")),
         "pub unsafe fn soft_backspace(",
         "glue body",
+    );
+}
+
+#[test]
+fn hardware_key_passes_the_terminal_flag_to_resolve_key() {
+    let input = code(&read("src/app/input.rs"));
+    let hardware_key = squash(body(&input, "pub(crate) fn hardware_key("));
+    assert_has(
+        &hardware_key,
+        "ime.content_type == ImeContentType::Terminal",
+        "the caller reads the focused editable's content type",
+    );
+    assert_has(
+        &hardware_key,
+        "resolve_key( named_from_hid_usage(usage), typed, base, mods, editable_focused, terminal, )",
+        "the caller hands resolve_key the Terminal flag",
+    );
+    let common = code(&read("../frust-shell-common/src/hardware_key.rs"));
+    assert_has(
+        &squash(body(&common, "fn press(")),
+        "route_press(&key, mods, editable_focused, terminal, platform)",
+        "the router reads the Terminal flag itself on press",
     );
 }
