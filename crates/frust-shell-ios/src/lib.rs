@@ -320,9 +320,10 @@ macro_rules! ios_app {
             unsafe { $crate::ffi_glue::mouse_hover(handle, x, y) }
         }
 
-        /// `frust_mouse_button`: a mouse button went down or up at logical
-        /// `(x, y)`. `phase` is `0` down, `1` up; `button` is `0` primary, `1`
-        /// secondary, `2` middle (see `ffi_glue::mouse_button`).
+        /// `frust_mouse_button`: a mouse button went down, up or was cancelled
+        /// at logical `(x, y)`. `phase` is `0` down, `1` up, `2` cancel;
+        /// `button` is `0` primary, `1` secondary, `2` middle (see
+        /// `ffi_glue::mouse_button`).
         ///
         /// # Safety
         ///

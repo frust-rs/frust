@@ -57,7 +57,8 @@ void  frust_dispatch_touch(void *handle, uint32_t phase, uint32_t pointer_id, fl
 // frust_dispatch_touch's. frust_mouse_hover is every pointer move, with or
 // without a button held. frust_mouse_button's codes are a fixed numeric ABI
 // shared with the Rust glue — DO NOT renumber without changing both sides:
-//   phase 0 = down, 1 = up; button 0 = primary, 1 = secondary, 2 = middle.
+//   phase 0 = down, 1 = up, 2 = cancel (the press ends without a click);
+//   button 0 = primary, 1 = secondary, 2 = middle.
 // frust_mouse_scroll's dx/dy are in frust's sense: a positive dy moves the
 // content up (the scroll offset grows). frust_mouse_left ends any hover.
 void  frust_mouse_hover(void *handle, float x, float y);

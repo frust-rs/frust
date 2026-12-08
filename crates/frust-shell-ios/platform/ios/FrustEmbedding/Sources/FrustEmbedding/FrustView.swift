@@ -55,6 +55,8 @@ enum FrustEditCommand {
 enum FrustMouseCode {
     static let down: UInt32 = 0
     static let up: UInt32 = 1
+    /// UIKit cancelled the pointer touch: the press ends without a click.
+    static let cancel: UInt32 = 2
 
     static let primary: UInt32 = 0
     static let secondary: UInt32 = 1
@@ -645,19 +647,23 @@ final class FrustView: UIView {
     // as a touch contact:
     //
     // - a move with no button held: `UIHoverGestureRecognizer` ->
-    //   `onMouseHover`, and `onMouseLeft` when the pointer leaves the view;
+    //   `onMouseHover`, and `onMouseLeft` when the pointer leaves the view
+    //   (an Apple Pencil hover, which the same recogniser reports, is not
+    //   the mouse and is skipped; see `isPencilHover`);
     // - a wheel or two-finger trackpad scroll: a `UIPanGestureRecognizer`
     //   limited to scroll input -> `onMouseScroll`;
     // - a button press: a `UITouch` of type `.indirectPointer` that lasts from
     //   the first button press to the last release, through the touch
     //   callbacks above -> `onMouseButton`, with its moves (a drag) ->
     //   `onMouseHover`. Which buttons it holds is `UIEvent.buttonMask`, so a
-    //   secondary click is one touch whose mask holds `.secondary`.
+    //   secondary click is one touch whose mask holds `.secondary`. A touch
+    //   UIKit cancels sends a cancel, not an up, for each button it held.
     //
     // UIKit delivers a click as an `.indirectPointer` touch only when the
     // app's Info.plist sets `UIApplicationSupportsIndirectInputEvents`;
-    // without it the click arrives as a `.direct` touch and goes down the
-    // touch path as it always has. Hover and scroll do not depend on the key.
+    // without the key, clicks arrive as direct touches: a `.direct` touch
+    // that goes down the finger touch path as a tap, never the mouse
+    // buttons. Hover and scroll do not depend on the key.
     //
     // Coordinates are this view's points, the space `frust_dispatch_touch`
     // uses. The controller binds the four closures to the FFI, as it does
@@ -694,6 +700,10 @@ final class FrustView: UIView {
     /// the touch into exactly one down and one up per button.
     private var pointerButtons: [ObjectIdentifier: Set<UInt32>] = [:]
 
+    /// The hover recogniser reported a mouse hover that has not ended yet:
+    /// what `pointerHovered` ends with `onMouseLeft`, never a pencil's hover.
+    private var mouseHovering = false
+
     /// Adds the hover and scroll recognisers. Neither may change what the
     /// touch callbacks see: `cancelsTouchesInView`, `delaysTouchesBegan` and
     /// `delaysTouchesEnded` are all off, and the scroll recogniser accepts no
@@ -716,17 +726,41 @@ final class FrustView: UIView {
     }
 
     /// Hover began or moved: report the position. Ended or cancelled (the
-    /// pointer left the view): end the hover. UIKit pauses hover while a
-    /// button is held; those moves arrive as the pointer touch's moves.
+    /// pointer left the view): end the hover, unless a pointer button is
+    /// held. UIKit pauses hover while a button is held; those moves arrive as
+    /// the pointer touch's moves, and the hover end the press may bring is
+    /// not the pointer leaving (Android guards its hover exit the same way).
+    /// A press that ends outside the view sends the leave instead (see
+    /// `forwardPointer`). An Apple Pencil hover is never forwarded.
     @objc private func pointerHovered(_ recognizer: UIHoverGestureRecognizer) {
         switch recognizer.state {
         case .began, .changed:
+            guard !Self.isPencilHover(recognizer) else { return }
+            mouseHovering = true
             onMouseHover?(recognizer.location(in: self))
         case .ended, .cancelled:
+            guard mouseHovering, pointerButtons.isEmpty else { return }
+            mouseHovering = false
             onMouseLeft?()
         default:
             break
         }
+    }
+
+    /// Whether `recognizer` is tracking an Apple Pencil hover rather than the
+    /// pointer. `UIHoverGestureRecognizer` reports both, with no touch type
+    /// to tell them apart; its header documents `zOffset` (iOS 16.1) and
+    /// `altitudeAngle` (iOS 16.4) as always `0` for a device without them, a
+    /// mouse or trackpad among them, while a hovering pencil reports a
+    /// distance above the screen and a tilt. Before iOS 16.1 no pencil hovers.
+    private static func isPencilHover(_ recognizer: UIHoverGestureRecognizer) -> Bool {
+        if #available(iOS 16.4, *), recognizer.altitudeAngle > 0 {
+            return true
+        }
+        if #available(iOS 16.1, *) {
+            return recognizer.zOffset > 0
+        }
+        return false
     }
 
     /// One scroll step: the translation since the last callback (read, then
@@ -773,9 +807,12 @@ final class FrustView: UIView {
     ///
     /// Began: one down per button the mask holds (primary if UIKit reported
     /// an empty mask). Moved: the move, then an up for each button released
-    /// and a down for each button pressed since the last callback. Ended or
-    /// cancelled: an up for every button still held. Each button therefore
-    /// produces exactly one down and one up, a lone secondary click included.
+    /// and a down for each button pressed since the last callback. Ended: an
+    /// up for every button still held; cancelled: a cancel for each instead,
+    /// so the press ends without a click. Each button therefore produces
+    /// exactly one down and one up or cancel, a lone secondary click included.
+    /// When the last press ends outside the view, the hover the press paused
+    /// will not resume here, so the pointer leaves (`onMouseLeft`).
     private func forwardPointer(_ touch: UITouch, phase: UInt32, event: UIEvent?) {
         let id = ObjectIdentifier(touch)
         let location = touch.location(in: self)
@@ -805,8 +842,13 @@ final class FrustView: UIView {
             pointerButtons[id] = pressed
         default:
             pointerButtons.removeValue(forKey: id)
+            let release = phase == 3 ? FrustMouseCode.cancel : FrustMouseCode.up
             for button in held.sorted() {
-                onMouseButton?(FrustMouseCode.up, button, location)
+                onMouseButton?(release, button, location)
+            }
+            if pointerButtons.isEmpty, !bounds.contains(location) {
+                mouseHovering = false
+                onMouseLeft?()
             }
         }
     }

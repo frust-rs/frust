@@ -2712,10 +2712,11 @@ fn native_mouse_hover(handle: jlong, x: jfloat, y: jfloat) {
     });
 }
 
-/// `nativeOnMouseButton`: a mouse button went down or up at physical `(x, y)`.
-/// `phase` is `0` down, `1` up; `button` is `0` primary, `1` secondary, `2`
-/// middle (the codes `frust_shell_common::mouse_pointer` decodes). An unknown
-/// code drops the call.
+/// `nativeOnMouseButton`: a mouse button went down, up or was cancelled at
+/// physical `(x, y)`. `phase` is `0` down, `1` up, `2` cancel (the platform
+/// cancelled the mouse contact: the press ends without a click); `button` is
+/// `0` primary, `1` secondary, `2` middle (the codes
+/// `frust_shell_common::mouse_pointer` decodes). An unknown code drops the call.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeOnMouseButton<'local>(
     _env: EnvUnowned<'local>,

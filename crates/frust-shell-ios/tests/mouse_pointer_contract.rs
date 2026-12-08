@@ -3,8 +3,10 @@
 //! module. Pins each `frust_mouse_*` export in the `ios_app!` macro, its
 //! matching declaration in `frust_ffi.h`, the glue body behind it, the FFI
 //! codes the header documents, and the Swift side that feeds them: the hover
-//! and scroll recognisers on `FrustView`, the diversion of pointer touches
-//! away from `onTouch`, and the controller's bindings to the exports.
+//! and scroll recognisers on `FrustView` (the hover-left guard and the pencil
+//! filter included), the diversion of pointer touches away from `onTouch`, a
+//! cancelled pointer touch's cancel phase, and the controller's bindings to
+//! the exports.
 
 use std::fs;
 use std::path::Path;
@@ -147,17 +149,19 @@ fn every_glue_body_is_guarded_and_reaches_the_live_handle() {
 #[test]
 fn the_documented_codes_match_the_shared_decoders() {
     let header = squash(&read(HEADER));
-    assert_has(
-        &header,
-        "phase 0 = down, 1 = up; button 0 = primary, 1 = secondary, 2 = middle.",
-        "frust_ffi.h documents the codes",
-    );
+    for table in [
+        "phase 0 = down, 1 = up, 2 = cancel (the press ends without a click);",
+        "button 0 = primary, 1 = secondary, 2 = middle.",
+    ] {
+        assert_has(&header, table, "frust_ffi.h documents the codes");
+    }
     // `frust-core` is not a host dependency of this crate, so compare by name.
     let phase = |code| format!("{:?}", mouse_phase_from_code(code));
     let button = |code| format!("{:?}", mouse_button_from_code(code));
     assert_eq!(phase(0), "Some(Down)");
     assert_eq!(phase(1), "Some(Up)");
-    assert_eq!(phase(2), "None");
+    assert_eq!(phase(2), "Some(Cancel)");
+    assert_eq!(phase(3), "None");
     assert_eq!(button(0), "Some(Primary)");
     assert_eq!(button(1), "Some(Secondary)");
     assert_eq!(button(2), "Some(Middle)");
@@ -286,13 +290,53 @@ fn hover_moves_report_the_position_and_hover_end_calls_mouse_left() {
     let hovered = squash(body(&view, "@objc private func pointerHovered("));
     assert_has(
         &hovered,
-        "case .began, .changed: onMouseHover?(recognizer.location(in: self))",
-        "hover began and changed",
+        "case .began, .changed: guard !Self.isPencilHover(recognizer) else { return } mouseHovering = true onMouseHover?(recognizer.location(in: self))",
+        "hover began and changed, a pencil's hover skipped",
     );
     assert_has(
         &hovered,
-        "case .ended, .cancelled: onMouseLeft?()",
-        "hover end calls the mouse-left closure",
+        "case .ended, .cancelled: guard mouseHovering, pointerButtons.isEmpty else { return } mouseHovering = false onMouseLeft?()",
+        "hover end calls the mouse-left closure, never while a button is held",
+    );
+}
+
+#[test]
+fn pencil_hover_is_told_apart_by_the_header_documented_axes() {
+    let view = code(&read(VIEW));
+    let pencil = squash(body(&view, "private static func isPencilHover("));
+    for needle in [
+        "if #available(iOS 16.4, *), recognizer.altitudeAngle > 0 { return true }",
+        "if #available(iOS 16.1, *) { return recognizer.zOffset > 0 }",
+        "return false",
+    ] {
+        assert_has(&pencil, needle, "isPencilHover");
+    }
+}
+
+#[test]
+fn a_press_ending_outside_the_view_leaves() {
+    let view = code(&read(VIEW));
+    let pointer = squash(body(&view, "private func forwardPointer("));
+    assert_has(
+        &pointer,
+        "if pointerButtons.isEmpty, !bounds.contains(location) { mouseHovering = false onMouseLeft?() }",
+        "the hover the press paused will not resume here",
+    );
+}
+
+#[test]
+fn a_cancelled_pointer_touch_sends_cancel_not_up() {
+    let view = code(&read(VIEW));
+    let pointer = squash(body(&view, "private func forwardPointer("));
+    assert_has(
+        &pointer,
+        "let release = phase == 3 ? FrustMouseCode.cancel : FrustMouseCode.up",
+        "touchesCancelled is phase 3",
+    );
+    assert_has(
+        &pointer,
+        "for button in held.sorted() { onMouseButton?(release, button, location) }",
+        "each held button ends once",
     );
 }
 
@@ -349,7 +393,7 @@ fn pointer_buttons_become_one_down_and_one_up() {
         "onMouseButton?(FrustMouseCode.down, button, location)",
         "onMouseHover?(location)",
         "pointerButtons.removeValue(forKey: id)",
-        "for button in held.sorted() { onMouseButton?(FrustMouseCode.up, button, location) }",
+        "for button in held.sorted() { onMouseButton?(release, button, location) }",
     ] {
         assert_has(&pointer, needle, "forwardPointer");
     }
@@ -366,6 +410,7 @@ fn pointer_buttons_become_one_down_and_one_up() {
     for needle in [
         "static let down: UInt32 = 0",
         "static let up: UInt32 = 1",
+        "static let cancel: UInt32 = 2",
         "static let primary: UInt32 = 0",
         "static let secondary: UInt32 = 1",
         "static let middle: UInt32 = 2",
@@ -407,4 +452,23 @@ fn the_controller_binds_the_mouse_closures_to_the_exports() {
         .find("self.syncImeFocus(userInitiated: true)")
         .expect("a click runs the IME and keyboard reconcile a touch runs");
     assert!(send < reconcile, "the reconcile follows the click");
+}
+
+#[test]
+fn the_shipped_plists_opt_in_to_indirect_input() {
+    assert_has(
+        &squash(&read(VIEW)),
+        "without the key, clicks arrive as direct touches",
+        "FrustView documents what the key changes",
+    );
+    for plist in [
+        "../frust-drive/templates/app/ios.tmpl/Runner/Info.plist.tmpl",
+        "../../examples/playground/ios/Runner/Info.plist",
+    ] {
+        assert_has(
+            &squash(&read(plist)),
+            "<key>UIApplicationSupportsIndirectInputEvents</key> <true/>",
+            plist,
+        );
+    }
 }

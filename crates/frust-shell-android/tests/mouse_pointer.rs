@@ -8,7 +8,8 @@
 //! path untouched. No cargo gate compiles the Kotlin view either, so the
 //! second half pins `FrustSurfaceView`'s side: the external declarations, the
 //! mouse-tool diversion ahead of the touch path, the work a mouse press keeps,
-//! and the hover routing that leaves touch exploration to accessibility.
+//! a cancelled contact's cancel phase, the teardown reset, and the hover
+//! routing that leaves touch exploration to accessibility.
 
 const LIB: &str = include_str!("../src/lib.rs");
 const GLUE: &str = include_str!("../src/jni_glue.rs");
@@ -149,6 +150,7 @@ fn button_codes_decode_through_the_shared_tables() {
     for arm in [
         "0 => Some(PointerPhase::Down)",
         "1 => Some(PointerPhase::Up)",
+        "2 => Some(PointerPhase::Cancel)",
         "0 => Some(PointerButton::Primary)",
         "1 => Some(PointerButton::Secondary)",
         "2 => Some(PointerButton::Middle)",
@@ -246,6 +248,7 @@ fn the_view_button_codes_match_the_shared_tables() {
     for constant in [
         "private const val MOUSE_PHASE_DOWN = 0",
         "private const val MOUSE_PHASE_UP = 1",
+        "private const val MOUSE_PHASE_CANCEL = 2",
         "private const val MOUSE_BUTTON_PRIMARY = 0",
         "private const val MOUSE_BUTTON_SECONDARY = 1",
         "private const val MOUSE_BUTTON_MIDDLE = 2",
@@ -370,8 +373,20 @@ fn each_button_change_is_forwarded_once() {
     assert_has(&sync, "mouseButtonsSent = held", "the ledger advances");
     assert_has(
         &sync,
-        "nativeOnMouseButton(handle, MOUSE_PHASE_UP, mouseButtonCode(button), event.x, event.y)",
+        "nativeOnMouseButton(handle, releasePhase, mouseButtonCode(button), event.x, event.y)",
         "release",
+    );
+    assert_has(
+        &sync,
+        "for (button in MOUSE_BUTTONS) {",
+        "the buttons are the companion constant",
+    );
+    assert!(!sync.contains("intArrayOf("), "no per-call button array");
+    let view = view();
+    assert_has(
+        &view,
+        "private val MOUSE_BUTTONS = intArrayOf(MotionEvent.BUTTON_PRIMARY, MotionEvent.BUTTON_SECONDARY, MotionEvent.BUTTON_TERTIARY)",
+        "hoisted to the companion",
     );
     assert_has(
         &sync,
@@ -422,8 +437,8 @@ fn hover_routes_ahead_of_the_accessibility_listener() {
     let exit = &dispatch[at(&dispatch, "MotionEvent.ACTION_HOVER_EXIT -> {")..];
     assert_has(
         exit,
-        "nativeOnMouseLeft(handle)",
-        "hover exit ends the hover",
+        "if (event.buttonState and MOUSE_BUTTON_MASK == 0) { nativeOnMouseLeft(handle) }",
+        "hover exit ends the hover unless a button is held",
     );
     assert_has(
         exit,
@@ -487,4 +502,49 @@ fn a_wheel_down_grows_the_scroll_offset() {
         "MotionEvent.ACTION_SCROLL -> if (isMousePointer(event)) { dispatchMouseScroll(event) return true }",
         "a mouse or trackpad scroll",
     );
+}
+
+#[test]
+fn a_cancelled_contact_sends_cancel_and_never_clicks() {
+    let source = code(KOTLIN);
+    let sync = squash(block(&source, "private fun syncMouseButtons("));
+    assert_has(
+        &sync,
+        "val releasePhase = if (event.actionMasked == MotionEvent.ACTION_CANCEL) MOUSE_PHASE_CANCEL else MOUSE_PHASE_UP",
+        "ACTION_CANCEL releases as cancel, never up",
+    );
+    let click = squash(block(&source, "private fun isMouseClick("));
+    assert_has(
+        &click,
+        "event.actionMasked != MotionEvent.ACTION_CANCEL &&",
+        "a cancelled press is never a click",
+    );
+    let dispatch = squash(block(&source, "private fun dispatchMouseContact("));
+    assert_has(
+        &dispatch,
+        "MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {}",
+        "the contact's cancel reaches the button sync",
+    );
+    assert!(
+        !KOTLIN.contains("a release is the only way to end the tree's capture"),
+        "the capture ends on Up or Cancel alike"
+    );
+}
+
+#[test]
+fn teardown_forgets_the_mouse_button_ledger() {
+    let source = code(KOTLIN);
+    let forget = squash(block(&source, "private fun forgetMouseButtons("));
+    for reset in [
+        "mouseButtonsSent = 0",
+        "mouseContactDown = false",
+        "mouseContactHadButtons = false",
+    ] {
+        assert_has(&forget, reset, "the whole ledger");
+    }
+    for teardown in ["override fun surfaceDestroyed(", "fun onDestroy()"] {
+        let body = squash(block(&source, teardown));
+        assert_has(&body, "lastImeFocusHolderEpoch = null", teardown);
+        assert_has(&body, "forgetMouseButtons()", teardown);
+    }
 }
