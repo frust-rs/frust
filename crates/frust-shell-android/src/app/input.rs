@@ -169,6 +169,71 @@ impl AndroidAppHandle {
         }
     }
 
+    /// The mouse moved to physical view-local `(x, y)` (`nativeOnMouseHover`),
+    /// with or without a button held: a mouse-identity `Move` through the shared
+    /// [`MousePointer`](frust_shell_common::MousePointer), delivered directly
+    /// (never through the touch resampler), so it both hovers and drags.
+    pub(crate) fn mouse_hover(&mut self, x: f32, y: f32) {
+        let (x, y) = self.mouse_logical(x, y);
+        let event = self.mouse.hover(x, y);
+        self.dispatch_mouse(Some(event));
+    }
+
+    /// A mouse button went down or up at physical `(x, y)`
+    /// (`nativeOnMouseButton`). Primary and middle always reach the tree; a
+    /// secondary press passes the delivery latch in
+    /// [`MousePointer::button`](frust_shell_common::MousePointer::button).
+    pub(crate) fn mouse_button(
+        &mut self,
+        phase: PointerPhase,
+        button: PointerButton,
+        x: f32,
+        y: f32,
+    ) {
+        let (x, y) = self.mouse_logical(x, y);
+        let captured = self.app.is_pointer_captured();
+        let event = self.mouse.button(phase, button, x, y, captured);
+        self.dispatch_mouse(event);
+    }
+
+    /// A wheel or trackpad scroll at physical `(x, y)` (`nativeOnMouseScroll`).
+    /// `dx`/`dy` are physical px in frust's sense (a positive `dy` grows the
+    /// scroll offset); both are divided by the density like the position.
+    pub(crate) fn mouse_scroll(&mut self, x: f32, y: f32, dx: f32, dy: f32) {
+        let (x, y) = self.mouse_logical(x, y);
+        let (dx, dy) = self.mouse_logical(dx, dy);
+        let event = self.mouse.scroll(x, y, dx, dy);
+        self.dispatch_mouse(event);
+    }
+
+    /// The mouse left the view (`nativeOnMouseLeft`): end any standing hover
+    /// through `AppTree::pointer_left`, forcing a frame only when one ended.
+    /// No event pass runs, so no owner wrap is needed.
+    pub(crate) fn mouse_left(&mut self) {
+        self.mouse.left();
+        if self.app.pointer_left() {
+            self.events_since_last_frame = true;
+        }
+    }
+
+    /// Physical px to the logical space the tree lays out in, by the same
+    /// `sanitize_scale` value [`Self::dispatch_touch`] uses.
+    fn mouse_logical(&self, x: f32, y: f32) -> (f64, f64) {
+        let scale = sanitize_scale(self.scale);
+        (x as f64 / scale, y as f64 / scale)
+    }
+
+    /// Deliver one mouse event under [`under_root_owner`], latching the frame
+    /// gate like every other input entry point (set even for a dropped event, as
+    /// [`Self::dispatch_touch`] does).
+    fn dispatch_mouse(&mut self, event: Option<InputEvent>) {
+        self.events_since_last_frame = true;
+        if let Some(event) = event {
+            let app = &mut self.app;
+            let _ = under_root_owner(|| app.event(&event));
+        }
+    }
+
     /// Apply a whole editing state pushed by the platform IME (`nativeImeApply`),
     /// routing it to the focused widget as an
     /// [`InputEvent::Ime`]`(`[`ImeEvent::ApplyEditingState`]`)` via

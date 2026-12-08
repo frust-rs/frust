@@ -82,6 +82,8 @@ pub mod gpu;
 /// Maps mobile hardware-key data to key events and routes each press.
 pub mod hardware_key;
 mod locale_default;
+/// Maps a mobile mouse or trackpad to mouse-identity pointer, scroll and leave input.
+pub mod mouse_pointer;
 pub mod overlay;
 pub mod perf;
 pub mod platform_view;
@@ -108,6 +110,7 @@ pub use frame_gate::{
 pub use locale_default::{
     BackgroundFlush, BackgroundFlushOutcome, FontCacheFlush, LocaleDefaultWatcher,
 };
+pub use mouse_pointer::MousePointer;
 pub use platform_view::{PlatformViewState, ViewCommand};
 pub use render_split::{
     Ack, AckWaiter, FrameMeta, NO_RENDER_THREAD_VAR, RenderBatch, RenderCommand, RenderEvent,

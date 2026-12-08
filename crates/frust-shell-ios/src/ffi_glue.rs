@@ -80,6 +80,7 @@ use frust_reactive::{
 use frust_render::{RenderContext, SurfaceAlphaRequest, SurfacePhase, SurfaceRenderer};
 use frust_scene::Scene;
 use frust_shell_common::hardware_key::{KeyAction, KeyVerdict};
+use frust_shell_common::mouse_pointer::{mouse_button_from_code, mouse_phase_from_code};
 use frust_shell_common::perf::{self, FrameStats, StartupSpans};
 use frust_shell_common::{
     AppTree, RenderCommand, RenderPhase, RenderReceiver, SceneReturnSender, SurfaceMode,
@@ -1621,6 +1622,85 @@ pub unsafe fn dispatch_touch(handle: *mut c_void, phase: u32, pointer_id: u32, x
         if let Some(app) = unsafe { handle_mut(handle) } {
             let touch_phase = crate::ffi_support::touch_phase_from_code(phase);
             app.dispatch_touch(touch_phase, pointer_id, x, y);
+        }
+    });
+}
+
+/// `frust_mouse_hover`: the mouse or trackpad pointer moved to logical `(x, y)`,
+/// with or without a button held. Delivered as a mouse-identity pointer `Move`
+/// through [`IosAppHandle::mouse_hover`], never as a touch contact.
+///
+/// **ABI note:** like [`dispatch_touch`], this helper, its `ios_app!` export and
+/// its `frust_ffi.h` declaration must change together (as must the three below).
+///
+/// # Safety
+///
+/// `handle` must be null (treated as no live handle and ignored) or a pointer
+/// returned by [`init`] that has not been passed to [`destroy`]. The call must be
+/// made on the main thread, with no other export active for the same `handle`,
+/// on the stack or concurrently (it is reborrowed as a `&mut IosAppHandle`).
+pub unsafe fn mouse_hover(handle: *mut c_void, x: f32, y: f32) {
+    guard("frust_mouse_hover", (), || {
+        pump_reactive();
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        if let Some(app) = unsafe { handle_mut(handle) } {
+            app.mouse_hover(x, y);
+        }
+    });
+}
+
+/// `frust_mouse_button`: a mouse button went down or up at logical `(x, y)`.
+/// `phase` is `0` down, `1` up; `button` is `0` primary, `1` secondary, `2`
+/// middle (decoded by `frust_shell_common::mouse_pointer`). An unknown code
+/// drops the call.
+///
+/// # Safety
+///
+/// As [`mouse_hover`].
+pub unsafe fn mouse_button(handle: *mut c_void, phase: u32, button: u32, x: f32, y: f32) {
+    guard("frust_mouse_button", (), || {
+        pump_reactive();
+        let (Some(phase), Some(button)) =
+            (mouse_phase_from_code(phase), mouse_button_from_code(button))
+        else {
+            return;
+        };
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        if let Some(app) = unsafe { handle_mut(handle) } {
+            app.mouse_button(phase, button, x, y);
+        }
+    });
+}
+
+/// `frust_mouse_scroll`: a wheel or trackpad scroll at logical `(x, y)`.
+/// `dx`/`dy` are logical points in frust's sense: a positive `dy` moves the
+/// content up (the scroll offset grows). The Swift caller converts UIKit's
+/// values to that sense.
+///
+/// # Safety
+///
+/// As [`mouse_hover`].
+pub unsafe fn mouse_scroll(handle: *mut c_void, x: f32, y: f32, dx: f32, dy: f32) {
+    guard("frust_mouse_scroll", (), || {
+        pump_reactive();
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        if let Some(app) = unsafe { handle_mut(handle) } {
+            app.mouse_scroll(x, y, dx, dy);
+        }
+    });
+}
+
+/// `frust_mouse_left`: the pointer left the view; ends any standing hover.
+///
+/// # Safety
+///
+/// As [`mouse_hover`].
+pub unsafe fn mouse_left(handle: *mut c_void) {
+    guard("frust_mouse_left", (), || {
+        pump_reactive();
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        if let Some(app) = unsafe { handle_mut(handle) } {
+            app.mouse_left();
         }
     });
 }

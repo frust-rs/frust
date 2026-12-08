@@ -69,6 +69,7 @@ use frust_reactive::thread_policy::{
 use frust_reactive::{ReactiveRuntime, handles_back, push_back_press, push_deep_link};
 use frust_scene::Scene;
 use frust_shell_common::hardware_key::{KeyAction, KeyVerdict};
+use frust_shell_common::mouse_pointer::{mouse_button_from_code, mouse_phase_from_code};
 use frust_shell_common::perf::{self, FrameStats, StartupSpans};
 use frust_shell_common::{
     AppTree, RenderCommand, RenderPhase, RenderReceiver, SceneReturnSender, SurfaceMode,
@@ -2684,6 +2685,114 @@ fn native_on_soft_backspace(handle: jlong) -> jboolean {
         };
         app.soft_backspace() == KeyVerdict::Handled
     })
+}
+
+/// `nativeOnMouseHover`: the mouse moved to physical view-local `(x, y)`, with
+/// or without a button held. Delivered as a mouse-identity pointer `Move`, never
+/// a touch contact. Hand-written like `nativeOnSoftBackspace`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeOnMouseHover<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    x: jfloat,
+    y: jfloat,
+) {
+    native_mouse_hover(handle, x, y);
+}
+
+/// Body of [`Java_dev_frust_FrustSurfaceView_nativeOnMouseHover`].
+fn native_mouse_hover(handle: jlong, x: jfloat, y: jfloat) {
+    guard("nativeOnMouseHover", (), || {
+        pump_reactive_runtime();
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        if let Some(app) = unsafe { handle_mut(handle) } {
+            app.mouse_hover(x, y);
+        }
+    });
+}
+
+/// `nativeOnMouseButton`: a mouse button went down or up at physical `(x, y)`.
+/// `phase` is `0` down, `1` up; `button` is `0` primary, `1` secondary, `2`
+/// middle (the codes `frust_shell_common::mouse_pointer` decodes). An unknown
+/// code drops the call.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeOnMouseButton<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    phase: jint,
+    button: jint,
+    x: jfloat,
+    y: jfloat,
+) {
+    native_mouse_button(handle, phase, button, x, y);
+}
+
+/// Body of [`Java_dev_frust_FrustSurfaceView_nativeOnMouseButton`].
+fn native_mouse_button(handle: jlong, phase: jint, button: jint, x: jfloat, y: jfloat) {
+    guard("nativeOnMouseButton", (), || {
+        pump_reactive_runtime();
+        let (Some(phase), Some(button)) = (
+            u32::try_from(phase).ok().and_then(mouse_phase_from_code),
+            u32::try_from(button).ok().and_then(mouse_button_from_code),
+        ) else {
+            return;
+        };
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        if let Some(app) = unsafe { handle_mut(handle) } {
+            app.mouse_button(phase, button, x, y);
+        }
+    });
+}
+
+/// `nativeOnMouseScroll`: a wheel or trackpad scroll at physical `(x, y)`.
+/// `dx`/`dy` are physical px in frust's sense: a positive `dy` moves the
+/// content up (the scroll offset grows). The Kotlin caller converts the
+/// platform's axis values to that sense.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeOnMouseScroll<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    x: jfloat,
+    y: jfloat,
+    dx: jfloat,
+    dy: jfloat,
+) {
+    native_mouse_scroll(handle, x, y, dx, dy);
+}
+
+/// Body of [`Java_dev_frust_FrustSurfaceView_nativeOnMouseScroll`].
+fn native_mouse_scroll(handle: jlong, x: jfloat, y: jfloat, dx: jfloat, dy: jfloat) {
+    guard("nativeOnMouseScroll", (), || {
+        pump_reactive_runtime();
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        if let Some(app) = unsafe { handle_mut(handle) } {
+            app.mouse_scroll(x, y, dx, dy);
+        }
+    });
+}
+
+/// `nativeOnMouseLeft`: the mouse left the view; ends any standing hover.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeOnMouseLeft<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) {
+    native_mouse_left(handle);
+}
+
+/// Body of [`Java_dev_frust_FrustSurfaceView_nativeOnMouseLeft`].
+fn native_mouse_left(handle: jlong) {
+    guard("nativeOnMouseLeft", (), || {
+        pump_reactive_runtime();
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        if let Some(app) = unsafe { handle_mut(handle) } {
+            app.mouse_left();
+        }
+    });
 }
 
 /// `nativeImeAction`: forward a soft-keyboard editor action

@@ -52,6 +52,18 @@ uint8_t frust_render_frame(void *handle, uint64_t timestamp_ns);
 // `x`/`y` are logical points (`touch.location(in:)`) — already density-scaled,
 // so the Rust side passes them through without dividing by the display scale.
 void  frust_dispatch_touch(void *handle, uint32_t phase, uint32_t pointer_id, float x, float y);
+// Mouse and trackpad pointer, delivered as the mouse (never a touch contact)
+// and never resampled. Coordinates and deltas are logical points, like
+// frust_dispatch_touch's. frust_mouse_hover is every pointer move, with or
+// without a button held. frust_mouse_button's codes are a fixed numeric ABI
+// shared with the Rust glue — DO NOT renumber without changing both sides:
+//   phase 0 = down, 1 = up; button 0 = primary, 1 = secondary, 2 = middle.
+// frust_mouse_scroll's dx/dy are in frust's sense: a positive dy moves the
+// content up (the scroll offset grows). frust_mouse_left ends any hover.
+void  frust_mouse_hover(void *handle, float x, float y);
+void  frust_mouse_button(void *handle, uint32_t phase, uint32_t button, float x, float y);
+void  frust_mouse_scroll(void *handle, float x, float y, float dx, float dy);
+void  frust_mouse_left(void *handle);
 // Hardware keyboard, from FrustViewController's pressesBegan/pressesEnded/
 // pressesCancelled. `phase` is a fixed numeric ABI shared with the Rust
 // key router — DO NOT renumber without changing both sides:
