@@ -5,12 +5,18 @@
 //! reach: each export's home and signature, the FFI codes shared with
 //! `frust_shell_common::mouse_pointer`, and that the mouse entries deliver a
 //! mouse-identity event directly, latch the frame gate, and leave the touch
-//! path untouched.
+//! path untouched. No cargo gate compiles the Kotlin view either, so the
+//! second half pins `FrustSurfaceView`'s side: the external declarations, the
+//! mouse-tool diversion ahead of the touch path, the work a mouse press keeps,
+//! and the hover routing that leaves touch exploration to accessibility.
 
 const LIB: &str = include_str!("../src/lib.rs");
 const GLUE: &str = include_str!("../src/jni_glue.rs");
 const INPUT: &str = include_str!("../src/app/input.rs");
 const COMMON: &str = include_str!("../../frust-shell-common/src/mouse_pointer.rs");
+const KOTLIN: &str = include_str!(
+    "../platform/android/frust-embedding/src/main/kotlin/dev/frust/FrustSurfaceView.kt"
+);
 
 /// `source` with every comment-only line dropped (`//`, `/*` and `*` lines).
 fn code(source: &str) -> String {
@@ -54,6 +60,18 @@ fn block<'a>(source: &'a str, signature: &str) -> &'a str {
 
 fn assert_has(haystack: &str, needle: &str, why: &str) {
     assert!(haystack.contains(needle), "{why}: missing `{needle}`");
+}
+
+/// The offset of `needle` in `haystack`, or a panic naming it.
+fn at(haystack: &str, needle: &str) -> usize {
+    haystack
+        .find(needle)
+        .unwrap_or_else(|| panic!("`{needle}` not found"))
+}
+
+/// The Kotlin view without comment lines, whitespace collapsed.
+fn view() -> String {
+    squash(&code(KOTLIN))
 }
 
 /// Each export: its Java method name, the Rust parameters after the handle, and
@@ -207,4 +225,266 @@ fn the_touch_path_still_feeds_the_resampler() {
     let touch = block(&input, "fn dispatch_touch(");
     assert_has(touch, "self.resampler.push(", "touch is resampled");
     assert_has(touch, "InputEvent::PointerContact", "touch is a contact");
+}
+
+#[test]
+fn the_view_declares_each_mouse_external() {
+    let view = view();
+    for declaration in [
+        "private external fun nativeOnMouseHover(handle: Long, x: Float, y: Float)",
+        "private external fun nativeOnMouseButton(handle: Long, phase: Int, button: Int, x: Float, y: Float)",
+        "private external fun nativeOnMouseScroll(handle: Long, x: Float, y: Float, dx: Float, dy: Float)",
+        "private external fun nativeOnMouseLeft(handle: Long)",
+    ] {
+        assert_has(&view, declaration, "the JNI export's Kotlin twin");
+    }
+}
+
+#[test]
+fn the_view_button_codes_match_the_shared_tables() {
+    let view = view();
+    for constant in [
+        "private const val MOUSE_PHASE_DOWN = 0",
+        "private const val MOUSE_PHASE_UP = 1",
+        "private const val MOUSE_BUTTON_PRIMARY = 0",
+        "private const val MOUSE_BUTTON_SECONDARY = 1",
+        "private const val MOUSE_BUTTON_MIDDLE = 2",
+    ] {
+        assert_has(&view, constant, "the FFI codes `mouse_pointer` decodes");
+    }
+    let codes = squash(block(&code(KOTLIN), "private fun mouseButtonCode("));
+    assert_has(
+        &codes,
+        "MotionEvent.BUTTON_SECONDARY -> MOUSE_BUTTON_SECONDARY",
+        "secondary",
+    );
+    assert_has(
+        &codes,
+        "MotionEvent.BUTTON_TERTIARY -> MOUSE_BUTTON_MIDDLE",
+        "tertiary is middle",
+    );
+    assert_has(&codes, "else -> MOUSE_BUTTON_PRIMARY", "primary");
+}
+
+#[test]
+fn mouse_tool_contacts_are_diverted_before_the_touch_path() {
+    let touch = squash(block(&code(KOTLIN), "override fun onTouchEvent("));
+    let bypass = at(&touch, "forwardTarget.dispatchTouchEvent(copy)");
+    let divert = at(
+        &touch,
+        "if (isMouseContact(event)) { return dispatchMouseContact(event) }",
+    );
+    let first_touch = at(&touch, "nativeOnTouch(handle, ");
+    assert!(
+        bypass < divert,
+        "a mouse click still honours the platform-view bypass"
+    );
+    assert!(
+        divert < first_touch,
+        "a mouse contact never reaches nativeOnTouch"
+    );
+    let contact = squash(block(&code(KOTLIN), "private fun isMouseContact("));
+    assert_has(
+        &contact,
+        "event.getToolType(event.actionIndex) == MotionEvent.TOOL_TYPE_MOUSE",
+        "mouse tool type only",
+    );
+    let dispatch = squash(block(&code(KOTLIN), "private fun dispatchMouseContact("));
+    assert!(
+        !dispatch.contains("nativeOnTouch"),
+        "the mouse contact never forwards a touch"
+    );
+    assert_has(
+        &dispatch,
+        "MotionEvent.ACTION_MOVE -> nativeOnMouseHover(handle, event.x, event.y)",
+        "a held-button move is a hover (a drag on the Rust side)",
+    );
+}
+
+#[test]
+fn the_finger_touch_path_and_its_bypass_are_unchanged() {
+    let touch = squash(block(&code(KOTLIN), "override fun onTouchEvent("));
+    for line in [
+        "platformViewForwardTarget = platformViewHost?.interactiveTargetAt(event.x, event.y)",
+        "platformViewForwardTarget = null",
+        "nativeOnTouch(handle, 0, event.getPointerId(index), event.getX(index), event.getY(index))",
+        "nativeOnTouch(handle, 1, event.getPointerId(i), event.getX(i), event.getY(i))",
+        "nativeOnTouch(handle, 2, event.getPointerId(index), event.getX(index), event.getY(index))",
+        "nativeOnTouch(handle, 3, event.getPointerId(i), event.getX(i), event.getY(i))",
+        "pollImeAfterDispatch(touchUp = isTap)",
+    ] {
+        assert_has(&touch, line, "touch path");
+    }
+}
+
+#[test]
+fn a_mouse_press_keeps_the_focus_modifier_and_ime_work() {
+    let source = code(KOTLIN);
+    let dispatch = squash(block(&source, "private fun dispatchMouseContact("));
+    let down = at(&dispatch, "MotionEvent.ACTION_DOWN -> {");
+    let focus = at(&dispatch, "ensureViewFocus()");
+    let modifiers = at(&dispatch, "forwardMouseModifiers(event)");
+    let buttons = at(&dispatch, "val released = syncMouseButtons(event)");
+    let poll = at(&dispatch, "pollImeAfterDispatch(touchUp = click)");
+    assert!(
+        down < focus && focus < buttons,
+        "the press focuses the view first"
+    );
+    assert!(
+        down < modifiers && modifiers < buttons,
+        "the modifiers reach the tree before the press"
+    );
+    assert!(buttons < poll, "the IME is polled after the dispatch");
+    let forward = squash(block(&source, "private fun forwardMouseModifiers("));
+    assert_has(
+        &forward,
+        "nativeOnKey(handle, KEY_ACTION_MODIFIERS, 0, 0, 0, event.metaState, 0)",
+        "the touch path's modifier push",
+    );
+    assert_has(
+        &forward,
+        "lastSentMetaState = event.metaState",
+        "deduplicated",
+    );
+    let generic = squash(block(&source, "override fun onGenericMotionEvent("));
+    assert_has(
+        &generic,
+        "pollImeAfterDispatch(touchUp = isMouseClick(event, released))",
+        "a press/release action polls the IME too",
+    );
+}
+
+#[test]
+fn each_button_change_is_forwarded_once() {
+    let sync = squash(block(&code(KOTLIN), "private fun syncMouseButtons("));
+    assert_has(
+        &sync,
+        "val released = mouseButtonsSent and held.inv()",
+        "release diff",
+    );
+    assert_has(
+        &sync,
+        "val pressed = held and mouseButtonsSent.inv()",
+        "press diff",
+    );
+    assert_has(&sync, "mouseButtonsSent = held", "the ledger advances");
+    assert_has(
+        &sync,
+        "nativeOnMouseButton(handle, MOUSE_PHASE_UP, mouseButtonCode(button), event.x, event.y)",
+        "release",
+    );
+    assert_has(
+        &sync,
+        "nativeOnMouseButton(handle, MOUSE_PHASE_DOWN, mouseButtonCode(button), event.x, event.y)",
+        "press",
+    );
+    assert_has(
+        &sync,
+        "if (!mouseContactDown) held = held and mouseButtonsSent",
+        "no press outside a contact",
+    );
+    let generic = squash(block(&code(KOTLIN), "override fun onGenericMotionEvent("));
+    assert_has(
+        &generic,
+        "MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> if (isMouseContact(event)) {",
+        "button actions use the contact's own predicate",
+    );
+    assert_has(
+        &generic,
+        "val released = syncMouseButtons(event)",
+        "the shared ledger",
+    );
+}
+
+#[test]
+fn hover_routes_ahead_of_the_accessibility_listener() {
+    let source = code(KOTLIN);
+    let view = squash(&source);
+    assert!(
+        !view.contains("override fun onHoverEvent("),
+        "an onHoverEvent override sits behind the accessibility listener"
+    );
+    assert!(
+        !view.contains("setOnHoverListener("),
+        "the accessibility adapter's hover listener must not be replaced"
+    );
+    let dispatch = squash(block(&source, "override fun dispatchGenericMotionEvent("));
+    assert_has(
+        &dispatch,
+        "if (handle != 0L && isMousePointer(event)) {",
+        "only a mouse pointer is taken",
+    );
+    assert_has(
+        &dispatch,
+        "MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> { nativeOnMouseHover(handle, event.x, event.y) super.dispatchGenericMotionEvent(event) return true }",
+        "enter and move hover, still offered to the listener",
+    );
+    let exit = &dispatch[at(&dispatch, "MotionEvent.ACTION_HOVER_EXIT -> {")..];
+    assert_has(
+        exit,
+        "nativeOnMouseLeft(handle)",
+        "hover exit ends the hover",
+    );
+    assert_has(
+        exit,
+        "super.dispatchGenericMotionEvent(event)",
+        "exit still offered to the listener",
+    );
+    assert!(
+        dispatch
+            .trim_end_matches('}')
+            .trim_end()
+            .ends_with("return super.dispatchGenericMotionEvent(event)"),
+        "anything else falls through untouched"
+    );
+}
+
+#[test]
+fn finger_tool_hover_is_not_consumed() {
+    let pointer = squash(block(&code(KOTLIN), "private fun isMousePointer("));
+    assert_has(
+        &pointer,
+        "if (tool == MotionEvent.TOOL_TYPE_MOUSE) return true",
+        "mouse tool",
+    );
+    assert_has(
+        &pointer,
+        "if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) return false",
+        "a stylus hover stays the platform's",
+    );
+    assert_has(
+        &pointer,
+        "return event.isFromSource(InputDevice.SOURCE_MOUSE)",
+        "a finger tool counts only from the mouse source (a trackpad), never the touchscreen",
+    );
+    assert!(
+        !pointer.contains("TOOL_TYPE_FINGER"),
+        "a finger tool type alone never makes a mouse pointer"
+    );
+}
+
+#[test]
+fn a_wheel_down_grows_the_scroll_offset() {
+    let scroll = squash(block(&code(KOTLIN), "private fun dispatchMouseScroll("));
+    assert_has(
+        &scroll,
+        "val dy = -event.getAxisValue(MotionEvent.AXIS_VSCROLL) * config.scaledVerticalScrollFactor",
+        "AXIS_VSCROLL is positive for wheel-up, so it is negated",
+    );
+    assert_has(
+        &scroll,
+        "val dx = event.getAxisValue(MotionEvent.AXIS_HSCROLL) * config.scaledHorizontalScrollFactor",
+        "AXIS_HSCROLL is positive toward the right",
+    );
+    assert_has(
+        &scroll,
+        "nativeOnMouseScroll(handle, event.x, event.y, dx, dy)",
+        "at the event position",
+    );
+    let generic = squash(block(&code(KOTLIN), "override fun onGenericMotionEvent("));
+    assert_has(
+        &generic,
+        "MotionEvent.ACTION_SCROLL -> if (isMousePointer(event)) { dispatchMouseScroll(event) return true }",
+        "a mouse or trackpad scroll",
+    );
 }
