@@ -22,7 +22,8 @@
 //!     (the `View` impl itself lives with the widget core).
 //!   - `ambient` — the two thread-local ambient scopes (page back-reach **R23**,
 //!     swipe claim **R-B3-inner**) and `PageReach`, the public read-only handle
-//!     onto a page's reach.
+//!     onto a page's reach. The swipe-claim helpers are crate-visible because
+//!     `edge_pan` joins that seam.
 //!   - `edge_swipe` — the interactive edge-swipe back gesture: tuning constants,
 //!     gesture state, and the arm/begin/drive/settle driver methods.
 //! * [`transition`] — page-transition animations.
@@ -56,3 +57,10 @@ mod view;
 // of reach cells. Crate-visible only: nothing outside this crate may install a
 // reach scope (see `WidgetLocals::page_reach` docs).
 pub(crate) use ambient::{PageReach, with_page_reach};
+// The swipe-claim seam (R-B3-inner) is shared with `edge_pan`, which installs
+// its own cell around its child's `Down` so a navigator beneath it reports its
+// arm there, plus a per-edge claim group for nested edge pans.
+pub(crate) use ambient::{
+    EdgePanClaims, ambient_swipe_claim, enclosing_edge_pan_claims, with_edge_pan_claims,
+    with_swipe_claim,
+};
