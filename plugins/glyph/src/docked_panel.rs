@@ -7,21 +7,32 @@
 //! [`GlyphDockMode::Overlay`] it lies over the content's edge (an inner-side
 //! hairline plus a soft shadow) and the content keeps its full width. A Push
 //! row too narrow to leave [`min_content_width`](GlyphDockedView::min_content_width)
-//! beside the panel falls back to Overlay with a scrim, so it stays usable on
-//! a phone.
+//! beside the panel falls back to Overlay, behind a scrim when
+//! [`on_request_close`](GlyphDockedView::on_request_close) is set, so it stays
+//! usable on a phone.
 //!
 //! Both children stay mounted, open or closed. The panel's extent is an
 //! `animated_size` box (the theme's spatial spring, a snap under
 //! `reduce_motion`) read in `layout`; the panel itself is laid out at its full
 //! width, aligned to its docking edge and revealed by a clip to that extent, so
-//! it never reflows mid-animation. At extent 0 it takes no input and is left
-//! out of focus traversal and semantics.
+//! it never reflows mid-animation. A width change glides the extent either
+//! way; while it shrinks, the strip past the narrower panel is bare surface.
+//! At extent 0 the panel takes no input and is left out of focus traversal and
+//! semantics.
 //!
 //! Push, and Overlay without a scrim, are non-modal: the content stays
-//! interactive and Escape does nothing. With a scrim, a scrim tap and Escape
-//! call [`on_request_close`](GlyphDockedView::on_request_close); the scrim gates
-//! its input on its own visibility, never on `open` alone. The panel publishes
-//! a `Role::Region` landmark labelled by [`semantics_label`](GlyphDockedView::semantics_label).
+//! interactive and Escape does nothing. A scrim (an explicit
+//! [`scrim`](GlyphDockedView::scrim) or the narrow fallback's) is a barrier
+//! only when a close request can be delivered, so it exists only while
+//! [`on_request_close`](GlyphDockedView::on_request_close) is set: without one
+//! the panel overlays the content's edge with no scrim, the content outside it
+//! stays interactive, in focus traversal and in semantics, and Escape does
+//! nothing. With a scrim, a scrim tap and Escape call `on_request_close`, and
+//! the content takes no pointer or focus-routed input (keys, text, edit
+//! commands; even a content control that still holds focus gets none) and is
+//! left out of traversal and semantics. The scrim gates its input on its own
+//! visibility, never on `open` alone. The panel publishes a `Role::Region`
+//! landmark labelled by [`semantics_label`](GlyphDockedView::semantics_label).
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -240,7 +251,8 @@ impl<State: 'static> GlyphDockedView<State> {
     }
 
     /// The panel's width in logical px (default [`GLYPH_DOCKED_PANEL_WIDTH`]),
-    /// capped at the row's width. A change animates like opening does.
+    /// capped at the row's width. A change, wider or narrower, animates like
+    /// opening does.
     pub fn width(mut self, width: f64) -> Self {
         self.config.width = sanitize(width);
         self
@@ -252,9 +264,12 @@ impl<State: 'static> GlyphDockedView<State> {
         self
     }
 
-    /// Dim the content under an Overlay panel; a tap on the dimmed content
-    /// and Escape call [`on_request_close`](Self::on_request_close) (default
-    /// `false`; ignored in Push mode, whose narrow fallback always has one).
+    /// Dim the content under an Overlay panel behind a modal barrier; a tap on
+    /// the dimmed content and Escape call
+    /// [`on_request_close`](Self::on_request_close) (default `false`; ignored
+    /// in Push mode, whose narrow fallback decides for itself). Without
+    /// `on_request_close` no scrim shows, since nothing could close it, and the
+    /// content stays interactive.
     pub fn scrim(mut self, scrim: bool) -> Self {
         self.config.scrim = scrim;
         self
@@ -262,14 +277,19 @@ impl<State: 'static> GlyphDockedView<State> {
 
     /// The width a Push row must leave the content beside the panel (default
     /// [`GLYPH_DOCKED_MIN_CONTENT_WIDTH`]); a narrower row lays the panel over
-    /// the content behind a scrim instead.
+    /// the content's edge instead, behind a scrim only when
+    /// [`on_request_close`](Self::on_request_close) is set. Without it the
+    /// content outside the panel stays interactive and Escape does nothing.
     pub fn min_content_width(mut self, width: f64) -> Self {
         self.config.min_content_width = sanitize(width);
         self
     }
 
     /// Called when the user asks to close the panel: a scrim tap or Escape
-    /// while a scrim shows. Set `open(false)` in it to close.
+    /// while a scrim shows. Set `open(false)` in it to close. It is also what
+    /// turns a scrim on: without it neither [`scrim`](Self::scrim) nor the
+    /// narrow Push fallback raises one, so the content is never locked behind
+    /// a barrier with no way out.
     pub fn on_request_close(mut self, f: impl Fn(&mut State) + 'static) -> Self {
         self.on_request_close = Some(Rc::new(f));
         self
@@ -410,8 +430,9 @@ impl<State: 'static> View<State> for GlyphDockedView<State> {
             .on_request_close
             .as_ref()
             .map(frust::authoring::erase_callback);
+        // Whether a scrim may show is decided in `layout`.
         if had_close != element.on_request_close.is_some() {
-            flags |= ChangeFlags::PAINT;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
         flags
     }
@@ -518,15 +539,15 @@ impl GlyphDockedWidget {
     }
 
     fn key_event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        // Only a reachable part is a target: behind a live scrim the content
+        // gets no focus-routed input even while a control in it still holds
+        // focus. The barrier rises without a press, and a focus-host request
+        // yields to a session already inside this widget, so focus cannot be
+        // moved off that control when the scrim comes up; it is withheld
+        // instead, and reaches it again once the scrim is gone.
         let target = [Part::Header, Part::Panel, Part::Content]
             .into_iter()
-            .find(|p| {
-                let pod = match p {
-                    Part::Content => Some(&self.content),
-                    other => self.reachable(*other),
-                };
-                pod.is_some_and(ChildPod::holds_live_focus)
-            });
+            .find(|p| self.reachable(*p).is_some_and(ChildPod::holds_live_focus));
         let escape = self.config.open
             && self.barrier_live()
             && matches!(event, InputEvent::Key(k) if k.key == Key::Named(NamedKey::Escape));
@@ -565,19 +586,38 @@ impl Widget for GlyphDockedWidget {
         let row_w = sanitize(bc.max().width);
         let narrow = c.mode == GlyphDockMode::Push && row_w - c.width < c.min_content_width;
         self.overlaid = c.mode == GlyphDockMode::Overlay || narrow;
-        self.scrim_on = narrow || (c.mode == GlyphDockMode::Overlay && c.scrim);
+        // A scrim is a barrier, so it needs a way out: no callback, no scrim.
+        self.scrim_on = self.on_request_close.is_some()
+            && (narrow || (c.mode == GlyphDockMode::Overlay && c.scrim));
 
+        // Unbounded, so a narrower width glides down from the old extent
+        // instead of being clamped to the new one.
         let laid = self.extent.layout_child(
             ctx,
-            &BoxConstraints::new(Size::ZERO, Size::new(c.width, 0.0)),
+            &BoxConstraints::new(Size::ZERO, Size::new(f64::INFINITY, 0.0)),
         );
+        let laid_w = sanitize(laid.width);
         self.progress = match (c.animate, c.width > 0.0) {
             (false, _) => f64::from(u8::from(c.open)),
-            (true, true) => (laid.width / c.width).clamp(0.0, 1.0),
+            (true, true) => (laid_w / c.width).clamp(0.0, 1.0),
             (true, false) => 0.0,
         };
         let full_w = c.width.min(row_w);
-        let extent = self.progress * full_w;
+        let extent = if c.animate {
+            // Past the panel's width only while shrinking from a wider shown
+            // extent, and an open panel at or past its width never dips
+            // below it: a spring's overshoot moves no edge past the panel's.
+            let shown = self.panel_rect.width();
+            let cap = full_w.max(shown).min(row_w);
+            let floor = if c.open && shown >= full_w {
+                full_w
+            } else {
+                0.0
+            };
+            laid_w.clamp(floor, cap)
+        } else {
+            self.progress * full_w
+        };
 
         let content_w = if self.overlaid {
             row_w
@@ -760,7 +800,8 @@ impl Widget for GlyphDockedWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
-        if self.barrier_live() && self.config.open && self.on_request_close.is_some() {
+        // A live barrier always has a close request to deliver (`layout`).
+        if self.barrier_live() && self.config.open {
             // Bounds on the scrim's hit rect, so a Click taps the scrim.
             let (o, r) = (ctx.origin(), self.scrim_rect());
             ctx.push_node(Role::Button, |node| {
@@ -774,32 +815,29 @@ impl Widget for GlyphDockedWidget {
                 });
             });
         }
-        for part in self.ordered() {
-            match part {
-                Part::Content => {
-                    if let Some(pod) = self.reachable(Part::Content) {
-                        pod.semantics_child(ctx);
-                    }
+        // Two groups: the content, and the panel region holding the header
+        // and the panel body; the region comes first when leading.
+        let region_first = self.config.side == GlyphDockSide::Leading;
+        for region in [region_first, !region_first] {
+            if !region {
+                if let Some(pod) = self.reachable(Part::Content) {
+                    pod.semantics_child(ctx);
                 }
-                Part::Header => {}
-                Part::Panel => {
-                    if self.panel_shown() {
-                        ctx.push_container(
-                            Role::Region,
-                            |node| {
-                                if let Some(label) = &self.label {
-                                    node.set_label(label.as_str());
-                                }
-                            },
-                            |ctx| {
-                                if let Some(pod) = &self.header {
-                                    pod.semantics_child(ctx);
-                                }
-                                self.panel.semantics_child(ctx);
-                            },
-                        );
-                    }
-                }
+            } else if self.panel_shown() {
+                ctx.push_container(
+                    Role::Region,
+                    |node| {
+                        if let Some(label) = &self.label {
+                            node.set_label(label.as_str());
+                        }
+                    },
+                    |ctx| {
+                        if let Some(pod) = &self.header {
+                            pod.semantics_child(ctx);
+                        }
+                        self.panel.semantics_child(ctx);
+                    },
+                );
             }
         }
     }
@@ -1412,5 +1450,196 @@ mod tests {
         });
         let rec = rig.frame();
         assert_eq!(rec.fill_at(Rect::new(680.0, 0.0, 681.0, 600.0)), None);
+    }
+
+    #[test]
+    fn without_a_close_callback_no_scrim_locks_the_content() {
+        // The narrow Push fallback and an explicit Overlay scrim alike.
+        let narrow = Size::new(375.0, 600.0);
+        let cases: [(Size, GlyphDockMode, bool); 2] = [
+            (narrow, GlyphDockMode::Push, false),
+            (ROW, GlyphDockMode::Overlay, true),
+        ];
+        for (size, mode, scrim) in cases {
+            for with_close in [false, true] {
+                let (content, panel) = (TallyCells::default(), TallyCells::default());
+                let mut rig = Rig::new(size, true, None, |s: &mut Dock| {
+                    let view = glyph_docked(content.view("content"), panel.view("in-panel"))
+                        .open(s.open)
+                        .mode(mode)
+                        .scrim(scrim);
+                    if with_close {
+                        view.on_request_close(close)
+                    } else {
+                        view
+                    }
+                });
+                let rec = rig.settle();
+                let w = rig.widget();
+                assert!(w.overlaid, "{mode:?}: the panel lies over the content");
+                assert_eq!(w.scrim_on, with_close, "{mode:?}: a scrim needs a way out");
+                let scrim_fill = rec
+                    .rects
+                    .iter()
+                    .any(|r| r.0 == Point::ZERO && r.1 == size && r.2 != CONTAINER);
+                assert_eq!(scrim_fill, with_close, "{mode:?}: the scrim paints");
+                if with_close {
+                    // As before: the content is behind a barrier.
+                    assert_eq!(focus_count(w), 1, "{mode:?}: only the panel");
+                    assert!(!rig.has_node("content"));
+                    rig.tap(20.0, 300.0);
+                    assert_eq!(content.seen.get(), 0, "{mode:?}: the scrim took it");
+                    assert_eq!(rig.state.closes, 1);
+                    continue;
+                }
+                assert_eq!(focus_count(w), 2, "{mode:?}: content and panel");
+                assert!(rig.has_node("content"), "{mode:?}: content in semantics");
+                assert!(rig.has_node("in-panel"));
+                assert!(!rig.has_node(CLOSE_LABEL), "{mode:?}: no scrim button");
+                rig.tap(20.0, 300.0);
+                assert_eq!(content.seen.get(), 1, "{mode:?}: the content is live");
+                rig.tap(size.width - 20.0, 300.0);
+                assert_eq!(panel.seen.get(), 1, "{mode:?}: the panel too");
+                assert_eq!(content.seen.get(), 1, "{mode:?}: over the content");
+                rig.root.event(&mut rig.state, &escape());
+                assert!(rig.state.open, "{mode:?}: Escape does nothing");
+                assert_eq!(rig.state.closes, 0);
+            }
+        }
+    }
+
+    /// What a [`KeyLeaf`] received while it held focus.
+    #[derive(Default)]
+    struct KeyHits {
+        enters: Cell<u32>,
+        text: std::cell::RefCell<String>,
+    }
+
+    /// A full-size focusable leaf that takes focus on a press, counts Enter
+    /// (a button's activation) and collects committed text (a field's typing).
+    struct KeyLeaf(Rc<KeyHits>);
+
+    struct KeyLeafWidget(Rc<KeyHits>);
+
+    impl View<Dock> for KeyLeaf {
+        type Element = KeyLeafWidget;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> KeyLeafWidget {
+            KeyLeafWidget(self.0.clone())
+        }
+        fn rebuild(&self, _p: &Self, _e: &mut KeyLeafWidget, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+
+    impl Widget for KeyLeafWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.max()
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+        fn is_focusable(&self) -> bool {
+            true
+        }
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            match event {
+                InputEvent::Pointer(p) if p.phase == PointerPhase::Down => {
+                    ctx.request_focus();
+                    EventResult::Handled
+                }
+                InputEvent::Key(k) if k.key == Key::Named(NamedKey::Enter) => {
+                    self.0.enters.set(self.0.enters.get() + 1);
+                    EventResult::Handled
+                }
+                InputEvent::Ime(frust_core::ImeEvent::Commit(t)) => {
+                    self.0.text.borrow_mut().push_str(t);
+                    EventResult::Handled
+                }
+                _ => EventResult::Ignored,
+            }
+        }
+    }
+
+    fn enter() -> InputEvent {
+        InputEvent::Key(KeyEvent {
+            key: Key::Named(NamedKey::Enter),
+            modifiers: Modifiers::default(),
+            repeat: false,
+        })
+    }
+
+    fn typed(text: &str) -> InputEvent {
+        InputEvent::Ime(frust_core::ImeEvent::Commit(text.into()))
+    }
+
+    #[test]
+    fn a_live_scrim_withholds_keys_and_text_from_a_focused_content_control() {
+        let hits = Rc::new(KeyHits::default());
+        let mut rig = Rig::new(ROW, false, None, |s: &mut Dock| {
+            glyph_docked(KeyLeaf(hits.clone()), SizedBox(None, None))
+                .open(s.open)
+                .mode(GlyphDockMode::Overlay)
+                .scrim(true)
+                .on_request_close(close)
+        });
+        rig.tap(100.0, 300.0);
+        assert!(rig.root.is_focus_active(), "the content control took focus");
+        rig.root.event(&mut rig.state, &enter());
+        rig.root.event(&mut rig.state, &typed("a"));
+        assert_eq!(hits.enters.get(), 1, "keys reach it while closed");
+        assert_eq!(*hits.text.borrow(), "a");
+
+        // Opened from the content (its own button, say): it keeps focus.
+        rig.state.open = true;
+        rig.settle();
+        assert!(rig.widget().barrier_live());
+        rig.root.event(&mut rig.state, &enter());
+        rig.root.event(&mut rig.state, &typed("b"));
+        assert_eq!(
+            hits.enters.get(),
+            1,
+            "Enter does not fire it behind the scrim"
+        );
+        assert_eq!(*hits.text.borrow(), "a", "nor does typing reach it");
+
+        rig.root.event(&mut rig.state, &escape());
+        assert_eq!(rig.state.closes, 1, "Escape still asks to close");
+        rig.settle();
+        assert!(!rig.widget().barrier_live());
+        rig.root.event(&mut rig.state, &enter());
+        rig.root.event(&mut rig.state, &typed("c"));
+        assert_eq!(hits.enters.get(), 2, "keys reach it again once closed");
+        assert_eq!(*hits.text.borrow(), "ac");
+    }
+
+    #[test]
+    fn a_narrower_width_glides_down_like_a_wider_one_glides_up() {
+        let width = Rc::new(Cell::new(400.0));
+        let w = width.clone();
+        let mut rig = Rig::new(ROW, true, None, move |s: &mut Dock| {
+            glyph_docked(SizedBox(None, None), SizedBox(None, None))
+                .open(s.open)
+                .width(w.get())
+        });
+        rig.settle();
+        assert_eq!(rig.content_width(), 600.0);
+        for (to, start, end) in [(320.0, 600.0, 680.0), (400.0, 680.0, 600.0)] {
+            width.set(to);
+            let mut widths = Vec::new();
+            for _ in 0..120 {
+                rig.frame();
+                widths.push(rig.content_width());
+            }
+            assert_eq!(widths[0], start, "the retarget starts from the old extent");
+            assert!(
+                widths.iter().any(|w| *w > 600.0 && *w < 680.0),
+                "an intermediate width going to {to}: {widths:?}"
+            );
+            assert!(
+                widths.iter().all(|w| (600.0..=680.0).contains(w)),
+                "never past either end: {widths:?}"
+            );
+            rig.frame();
+            assert_eq!(rig.content_width(), end, "landed exactly at {to}");
+            assert_eq!(rig.widget().panel_rect.width(), to);
+        }
     }
 }
