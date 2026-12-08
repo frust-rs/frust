@@ -1461,9 +1461,17 @@ class FrustSurfaceView(
      * field is focused got past the IME, so when the framework declined it
      * ([KEY_VERDICT_NOT_DELIVERED]: typed text is never a key event to a
      * field) [hardwareTextFallback] types or deletes it, which cannot
-     * double-insert. Anything else falls through to the default handling.
+     * double-insert. On both platforms a Terminal press that the app does not
+     * handle falls back to the platform's text handling: while the field is a
+     * Terminal ([CONTENT_TYPE_TERMINAL]) a press the tree received but nothing
+     * handled ([KEY_VERDICT_DELIVERED]) also takes that fallback, for exactly
+     * the presses [terminalDeliveredFallsBack] names. A handled press never
+     * falls back. Anything else falls through to the default handling.
      */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (offerTerminalChordFirst(keyCode, event)) {
+            return true
+        }
         if (handle != 0L && imeActive &&
             (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
         ) {
@@ -1493,7 +1501,11 @@ class FrustSurfaceView(
             }
             // The platform sees this down, so it must see its up too.
             consumedDownKeys.remove(keyCode)
-            if (verdict == KEY_VERDICT_NOT_DELIVERED && imeActive) {
+            if (imeActive && (
+                    verdict == KEY_VERDICT_NOT_DELIVERED ||
+                        (verdict == KEY_VERDICT_DELIVERED && terminalDeliveredFallsBack(keyCode, event))
+                    )
+            ) {
                 val route = hardwareTextFallback(keyCode, event)
                 if (route != null) {
                     traceKey("post-ime", route, event, verdict)
@@ -1503,6 +1515,66 @@ class FrustSurfaceView(
             traceKey("post-ime", "super", event, verdict)
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    /**
+     * Whether a Terminal press that was delivered but not handled still gets
+     * the platform's text handling: a character key with Alt held and neither
+     * Ctrl nor Meta (the layout's composed character, such as AltGr+Q typing
+     * '@'), and Backspace or forward Delete under any modifiers. False unless
+     * the focused field is a Terminal.
+     */
+    private fun terminalDeliveredFallsBack(keyCode: Int, event: KeyEvent): Boolean {
+        if (lastKnownState?.contentType != CONTENT_TYPE_TERMINAL) {
+            return false
+        }
+        if (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL) {
+            return true
+        }
+        return event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed &&
+            event.unicodeChar != 0
+    }
+
+    /**
+     * Terminal editables only: offer a modified Enter or a Ctrl+C/X/V/A chord
+     * to the framework key path before [onKeyDown] turns it into an editor
+     * action or an edit command. Returns true when the framework handled it
+     * (the down is then recorded in [consumedDownKeys] so its up is consumed
+     * too). When it did not, the key is removed from [consumedDownKeys] and
+     * the caller falls back to the editor action or edit command, so the
+     * press is never offered twice. Every other content type, bare Enter and
+     * every other key return false without offering anything.
+     *
+     * The source of truth for which presses a Terminal receives is
+     * `terminal_platform_owned` in
+     * `crates/frust-shell-common/src/hardware_key.rs`; this list covers only
+     * the presses Kotlin would otherwise turn into an editor action or an
+     * edit command.
+     */
+    private fun offerTerminalChordFirst(keyCode: Int, event: KeyEvent): Boolean {
+        if (handle == 0L || !imeActive ||
+            lastKnownState?.contentType != CONTENT_TYPE_TERMINAL
+        ) {
+            return false
+        }
+        val isEnter = keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+        val modified = event.isCtrlPressed || event.isAltPressed ||
+            event.isMetaPressed || event.isShiftPressed
+        val editChord = event.isCtrlPressed && (
+            keyCode == KeyEvent.KEYCODE_C || keyCode == KeyEvent.KEYCODE_X ||
+                keyCode == KeyEvent.KEYCODE_V || keyCode == KeyEvent.KEYCODE_A
+            )
+        if (!((isEnter && modified) || editChord) || !offerable(event) || offeredPreIme(event)) {
+            return false
+        }
+        val verdict = offerKey(event)
+        if (verdict == KEY_VERDICT_HANDLED) {
+            consumedDownKeys.add(keyCode)
+            traceKey("post-ime", "core", event, verdict)
+            return true
+        }
+        consumedDownKeys.remove(keyCode)
+        return false
     }
 
     /**

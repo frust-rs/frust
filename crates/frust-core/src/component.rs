@@ -1366,6 +1366,7 @@ mod tests {
                             content_type: Default::default(),
                             suppress_soft_keyboard: false,
                             keyboard_type: crate::event::KeyboardType::Text,
+                            alt_is_meta: false,
                         });
                     }
                     EventResult::Handled

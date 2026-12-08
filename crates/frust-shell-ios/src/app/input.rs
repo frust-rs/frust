@@ -10,8 +10,8 @@ use frust_core::event::{
 use frust_core::selection_toolbar::SelectionToolbarRequest;
 use frust_reactive::ReactiveRuntime;
 use frust_shell_common::hardware_key::{
-    KeyAction, KeyVerdict, MobilePlatform, modifiers_from_uikit_flags, named_from_hid_usage,
-    resolve_key,
+    KeyAction, KeyVerdict, MobilePlatform, editable_focus, modifiers_from_uikit_flags,
+    named_from_hid_usage, resolve_key,
 };
 use frust_shell_common::resample::RawPointerSample;
 use kurbo::Point;
@@ -146,7 +146,11 @@ impl IosAppHandle {
     /// [`HardwareKeys`](frust_shell_common::hardware_key::HardwareKeys) router,
     /// which owns the mapping and the rule that typing, Backspace, Return, the
     /// edit chords and the caret keys stay on UIKit's text routes while an
-    /// editable is focused.
+    /// editable is focused. A focused Terminal editable (`ImeContentType::Terminal`)
+    /// keeps only typed text, a bare Return and Backspace and the bare Command
+    /// edit chords on those routes; it reads an Option chord's base character
+    /// only when it sets `ImeState::alt_is_meta`, and otherwise Option types
+    /// the layout's character.
     ///
     /// `usage` is `UIKey.keyCode` (a USB HID usage), `flags` the raw
     /// `UIKeyModifierFlags`, `typed`/`base` `characters` and
@@ -164,14 +168,8 @@ impl IosAppHandle {
         let mods = modifiers_from_uikit_flags(flags);
         let key = match action {
             KeyAction::Down => {
-                let editable_focused = self.app.ime_state().is_some_and(|ime| ime.active);
-                resolve_key(
-                    named_from_hid_usage(usage),
-                    typed,
-                    base,
-                    mods,
-                    editable_focused,
-                )
+                let focus = editable_focus(&*self.app);
+                resolve_key(named_from_hid_usage(usage), typed, base, mods, focus)
             }
             _ => None,
         };

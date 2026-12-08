@@ -1,7 +1,8 @@
 //! Source-scan contract for the iOS hardware-key path, because no cargo gate
 //! compiles Swift or the C header. Pins the `frust_key` signature, that only
 //! the view controller handles presses, that every override still reaches
-//! `super`, and the places that release held keys.
+//! `super`, the places that release held keys, and that the Rust caller hands
+//! the router the focused editable's kind.
 
 use std::fs;
 use std::path::Path;
@@ -108,6 +109,22 @@ fn only_the_controller_overrides_presses() {
         "override func pressesBegan(",
         "controller",
     );
+}
+
+#[test]
+fn text_responders_declare_no_key_commands() {
+    // A UIKeyCommand on a text responder would let UIKit dispatch a Terminal
+    // chord before `pressesBegan` could offer it to Rust. Scoped to the two
+    // text responders: the controller may add key commands for discoverability.
+    for file in ["FrustView.swift", "FrustTextInput.swift"] {
+        let src = swift(file);
+        for token in ["keyCommands", "UIKeyCommand"] {
+            assert!(
+                !src.contains(token),
+                "{file} must not declare `{token}`: key routes go through the controller's pressesBegan"
+            );
+        }
+    }
 }
 
 #[test]
@@ -313,5 +330,27 @@ fn the_macro_exports_frust_soft_backspace() {
         &code(&read("src/ffi_glue.rs")),
         "pub unsafe fn soft_backspace(",
         "glue body",
+    );
+}
+
+#[test]
+fn hardware_key_passes_the_focus_kind_to_resolve_key() {
+    let input = code(&read("src/app/input.rs"));
+    let hardware_key = squash(body(&input, "pub(crate) fn hardware_key("));
+    assert_has(
+        &hardware_key,
+        "let focus = editable_focus(&*self.app);",
+        "the caller derives the focus kind through the shared helper",
+    );
+    assert_has(
+        &hardware_key,
+        "resolve_key(named_from_hid_usage(usage), typed, base, mods, focus)",
+        "the caller hands resolve_key the focus kind",
+    );
+    let common = code(&read("../frust-shell-common/src/hardware_key.rs"));
+    assert_has(
+        &squash(body(&common, "fn press(")),
+        "route_press(&key, mods, focus, platform)",
+        "the router reads the focus kind itself on press",
     );
 }

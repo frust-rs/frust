@@ -4,11 +4,13 @@
 //! so this file pins on the source (precedent: `tests/frame_sync.rs`) what a
 //! host build cannot reach: the export's home and signature, the numeric ABI
 //! shared with `frust_shell_common::hardware_key`, the order and gating of the
-//! offers in `FrustSurfaceView`, and the places that release held keys.
+//! offers in `FrustSurfaceView`, the places that release held keys, and that
+//! the Rust caller hands the router the focused editable's kind.
 
 const LIB: &str = include_str!("../src/lib.rs");
 const GLUE: &str = include_str!("../src/jni_glue.rs");
 const COMMON: &str = include_str!("../../frust-shell-common/src/hardware_key.rs");
+const INPUT: &str = include_str!("../src/app/input.rs");
 const KOTLIN: &str = include_str!(
     "../platform/android/frust-embedding/src/main/kotlin/dev/frust/FrustSurfaceView.kt"
 );
@@ -190,6 +192,54 @@ fn existing_enter_and_edit_chords_run_before_the_offer() {
     assert!(
         enter < chord && chord < offer,
         "Enter and the Ctrl edit chords must run before the key is offered"
+    );
+}
+
+#[test]
+fn terminal_chords_are_offered_before_the_editor_action_and_edit_command() {
+    let kotlin = code(KOTLIN);
+    let body = block(&kotlin, "override fun onKeyDown(");
+    let terminal = at(body, "offerTerminalChordFirst(keyCode, event)");
+    let enter = at(body, "nativeImeAction(handle, EditorInfo.IME_ACTION_DONE)");
+    let chord = at(body, "dispatchEditCommand(command)");
+    assert!(
+        terminal < enter && terminal < chord,
+        "the Terminal offer must run before the editor action and the edit command"
+    );
+}
+
+#[test]
+fn terminal_offer_is_gated_and_an_unhandled_offer_is_not_consumed() {
+    let kotlin = code(KOTLIN);
+    let body = squash(block(&kotlin, "private fun offerTerminalChordFirst("));
+    assert_has(
+        &body,
+        "lastKnownState?.contentType != CONTENT_TYPE_TERMINAL",
+        "the Terminal branch is gated on the active content type",
+    );
+    let offer = at(&body, "offerKey(event)");
+    let add = at(&body, "consumedDownKeys.add(keyCode)");
+    let remove = at(&body, "consumedDownKeys.remove(keyCode)");
+    assert!(
+        offer < add && add < remove,
+        "a handled offer is consumed and an unhandled one is removed again"
+    );
+}
+
+#[test]
+fn non_terminal_order_is_unchanged_by_the_terminal_branch() {
+    let kotlin = code(KOTLIN);
+    let body = block(&kotlin, "override fun onKeyDown(");
+    assert_eq!(
+        body.matches("offerKey(event)").count(),
+        1,
+        "onKeyDown offers a key once; the Terminal helper owns its own offer"
+    );
+    let general = at(body, "offerKey(event)");
+    assert!(
+        at(body, "nativeImeAction(handle, EditorInfo.IME_ACTION_DONE)") < general
+            && at(body, "dispatchEditCommand(command)") < general,
+        "non-Terminal Enter and edit chords still run before the general offer"
     );
 }
 
@@ -440,4 +490,67 @@ fn soft_backspace_export_is_hand_written_and_routes_to_the_handle() {
     assert_has(body, "guard(\"nativeOnSoftBackspace\"", "panic guard");
     assert_has(body, "frame_sync_latch().mark_ime_dirty()", "ime poll due");
     assert_has(body, "app.soft_backspace()", "routes to the handle");
+}
+
+#[test]
+fn hardware_key_passes_the_focus_kind_to_resolve_key() {
+    let body = squash(block(&code(INPUT), "pub(crate) fn hardware_key("));
+    assert_has(
+        &body,
+        "let focus = editable_focus(&*self.app);",
+        "the caller derives the focus kind through the shared helper",
+    );
+    assert_has(
+        &body,
+        "&code_point_text(base_char), mods, focus,",
+        "the caller hands resolve_key the focus kind",
+    );
+    let press = squash(block(&code(COMMON), "fn press("));
+    assert_has(
+        &press,
+        "route_press(&key, mods, focus, platform)",
+        "the router reads the focus kind itself on press",
+    );
+}
+
+#[test]
+fn terminal_delivered_press_falls_back_to_platform_text() {
+    let kotlin = code(KOTLIN);
+    let body = squash(block(&kotlin, "override fun onKeyDown("));
+    assert_has(
+        &body,
+        "verdict == KEY_VERDICT_DELIVERED && terminalDeliveredFallsBack(keyCode, event)",
+        "a delivered Terminal press takes the text fallback",
+    );
+    assert_has(
+        &body,
+        "verdict == KEY_VERDICT_NOT_DELIVERED ||",
+        "the NOT_DELIVERED fallback for other content types is unchanged",
+    );
+    let helper = squash(block(&kotlin, "private fun terminalDeliveredFallsBack("));
+    assert_has(
+        &helper,
+        "lastKnownState?.contentType != CONTENT_TYPE_TERMINAL",
+        "the delivered fallback is gated on a Terminal field",
+    );
+    assert_has(
+        &helper,
+        "event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed",
+        "Alt characters without Ctrl or Meta",
+    );
+    assert_has(&helper, "KEYCODE_FORWARD_DEL", "forward Delete falls back");
+}
+
+#[test]
+fn terminal_chord_list_names_its_source_of_truth() {
+    let start = KOTLIN
+        .find("private fun offerTerminalChordFirst(")
+        .expect("offerTerminalChordFirst exists");
+    let preceding = &KOTLIN[..start];
+    let comment = &preceding[preceding.rfind("/**").expect("doc comment")..];
+    assert!(
+        comment.contains("terminal_platform_owned")
+            && comment.contains("crates/frust-shell-common/src/hardware_key.rs"),
+        "the Kotlin chord list names the Rust source of truth"
+    );
 }

@@ -8,8 +8,8 @@ use frust_core::event::{
 };
 use frust_reactive::ReactiveRuntime;
 use frust_shell_common::hardware_key::{
-    KeyAction, KeyVerdict, MobilePlatform, modifiers_from_android_meta, named_from_android_keycode,
-    resolve_key,
+    KeyAction, KeyVerdict, MobilePlatform, editable_focus, modifiers_from_android_meta,
+    named_from_android_keycode, resolve_key,
 };
 use frust_shell_common::perf;
 use frust_shell_common::resample::RawPointerSample;
@@ -264,8 +264,10 @@ impl AndroidAppHandle {
     /// router, which owns every mapping table and the rule that a plain
     /// character never reaches a focused editable as a key (typed text arrives
     /// through IME state sync). `unicode_char`/`base_char` are code points, `0`
-    /// for none. The verdict tells the view whether the platform may still act
-    /// on the event.
+    /// for none. A focused Terminal editable that sets `ImeState::alt_is_meta`
+    /// reads an Alt chord's base character; otherwise Alt types the layout's
+    /// character. The verdict tells the view whether the platform may still
+    /// act on the event.
     pub(crate) fn hardware_key(
         &mut self,
         action: KeyAction,
@@ -276,13 +278,13 @@ impl AndroidAppHandle {
         repeat_count: i32,
     ) -> KeyVerdict {
         let mods = modifiers_from_android_meta(meta_state);
-        let editable_focused = self.app.ime_state().is_some_and(|ime| ime.active);
+        let focus = editable_focus(&*self.app);
         let key = resolve_key(
             named_from_android_keycode(key_code),
             &code_point_text(unicode_char),
             &code_point_text(base_char),
             mods,
-            editable_focused,
+            focus,
         );
         // Frame-gate latch: a key between frames forces the next frame to run
         // (see `dispatch_touch`).

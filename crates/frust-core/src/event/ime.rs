@@ -116,6 +116,8 @@ pub struct ImeState {
     pub suppress_soft_keyboard: bool,
     /// The soft-keyboard layout the field asks for.
     pub keyboard_type: KeyboardType,
+    /// Mobile `Terminal` fields: hardware Alt + character arrives as a base-character chord.
+    pub alt_is_meta: bool,
 }
 
 impl Default for ImeState {
@@ -127,6 +129,7 @@ impl Default for ImeState {
             content_type: ImeContentType::Normal,
             suppress_soft_keyboard: false,
             keyboard_type: KeyboardType::Text,
+            alt_is_meta: false,
         }
     }
 }
@@ -157,6 +160,7 @@ impl fmt::Debug for ImeState {
             .field("content_type", &self.content_type)
             .field("suppress_soft_keyboard", &self.suppress_soft_keyboard)
             .field("keyboard_type", &self.keyboard_type)
+            .field("alt_is_meta", &self.alt_is_meta)
             .finish()
     }
 }

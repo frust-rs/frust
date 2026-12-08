@@ -31,6 +31,7 @@ impl crate::widget::Widget for ImeWidget {
                     content_type: Default::default(),
                     suppress_soft_keyboard: false,
                     keyboard_type: crate::event::KeyboardType::Text,
+                    alt_is_meta: false,
                 });
                 return EventResult::Handled;
             }
@@ -120,6 +121,7 @@ fn cleared_surface() -> ImeState {
         content_type: Default::default(),
         suppress_soft_keyboard: false,
         keyboard_type: crate::event::KeyboardType::Text,
+        alt_is_meta: false,
     }
 }
 
@@ -335,6 +337,7 @@ impl PaintImeWidget {
             content_type: Default::default(),
             suppress_soft_keyboard: false,
             keyboard_type: crate::event::KeyboardType::Text,
+            alt_is_meta: false,
         }
     }
 }
@@ -574,6 +577,7 @@ impl SessionField {
             content_type: Default::default(),
             suppress_soft_keyboard: false,
             keyboard_type: crate::event::KeyboardType::Text,
+            alt_is_meta: false,
         }
     }
 }
