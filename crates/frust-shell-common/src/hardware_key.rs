@@ -161,25 +161,49 @@ pub fn named_from_hid_usage(usage: u32) -> Option<NamedKey> {
 /// The longest character text a key may carry, in bytes.
 const MAX_KEY_TEXT_BYTES: usize = 16;
 
+/// What the tree has focused for hardware-key purposes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditableFocus {
+    /// No active editable.
+    None,
+    /// An active editable of any content type but Terminal.
+    Text,
+    /// An active editable whose content type is [`ImeContentType::Terminal`].
+    Terminal,
+}
+
+/// Derive the [`EditableFocus`] of `app` from its IME state (active + content type).
+pub fn editable_focus(app: &(impl AppTree + ?Sized)) -> EditableFocus {
+    match app.ime_state() {
+        Some(ime) if ime.active => {
+            if ime.content_type == ImeContentType::Terminal {
+                EditableFocus::Terminal
+            } else {
+                EditableFocus::Text
+            }
+        }
+        _ => EditableFocus::None,
+    }
+}
+
 /// Resolve a press into a frust [`Key`]. A named key wins. Otherwise a chord
-/// (Ctrl or Meta held, or Alt held with no editable or a `terminal` one
+/// (Ctrl or Meta held, or Alt held with no editable or a Terminal one
 /// focused, where Option has no text to type) uses the `base` text, so
 /// `Ctrl+C` reads as `c` and a Terminal `Alt+B` as `b`; plain typing uses
-/// `typed`. `terminal` is whether the focused editable's content type is
-/// [`ImeContentType::Terminal`]. Empty text, control characters, UIKit's
-/// `UIKeyInput*` special strings and text over 16 bytes give `None`.
+/// `typed`. `focus` says whether an editable, and a Terminal one
+/// ([`ImeContentType::Terminal`]), is focused. Empty text, control characters,
+/// UIKit's `UIKeyInput*` special strings and text over 16 bytes give `None`.
 pub fn resolve_key(
     named: Option<NamedKey>,
     typed: &str,
     base: &str,
     mods: Modifiers,
-    editable_focused: bool,
-    terminal: bool,
+    focus: EditableFocus,
 ) -> Option<Key> {
     if let Some(named) = named {
         return Some(Key::Named(named));
     }
-    let alt_chord = mods.alt && (!editable_focused || terminal);
+    let alt_chord = mods.alt && matches!(focus, EditableFocus::None | EditableFocus::Terminal);
     let chord = mods.ctrl || mods.meta || alt_chord;
     let text = if chord { base } else { typed };
     let rejected = text.is_empty()
@@ -200,28 +224,27 @@ fn is_edit_letter(text: &str) -> bool {
 /// clipboard and select-all chords (Ctrl on Android; bare Command on iOS),
 /// Enter, Backspace and Delete, and on iOS the caret keys under any modifiers.
 ///
-/// A `terminal` editable (content type [`ImeContentType::Terminal`]) keeps far
+/// A Terminal editable (content type [`ImeContentType::Terminal`]) keeps far
 /// less with the platform, on both platforms: a character without Ctrl, Alt or
 /// Meta (Shift allowed), a bare Enter, a bare Backspace and, on iOS only, a
 /// bare Command+C/X/V/A. Every other press is delivered: every named key
 /// (arrows, Home, End, PageUp, PageDown, Delete, Insert, Tab, Escape, function
 /// keys) under any modifiers, Enter and Backspace with any modifier held, and
 /// any character with Ctrl, Alt or Meta held, Android's Ctrl+C/X/V/A included.
-/// `terminal` is ignored when `editable_focused` is false.
+///
+/// A Terminal press the app does not handle still falls back to the platform's
+/// text handling on both platforms (iOS forwards it to `super`, Android runs
+/// its text fallback on the Delivered verdict).
 pub fn route_press(
     key: &Key,
     mods: Modifiers,
-    editable_focused: bool,
-    terminal: bool,
+    focus: EditableFocus,
     platform: MobilePlatform,
 ) -> KeyRoute {
-    if !editable_focused {
-        return KeyRoute::Deliver;
-    }
-    let platform_owned = if terminal {
-        terminal_platform_owned(key, mods, platform)
-    } else {
-        text_platform_owned(key, mods, platform)
+    let platform_owned = match focus {
+        EditableFocus::None => return KeyRoute::Deliver,
+        EditableFocus::Terminal => terminal_platform_owned(key, mods, platform),
+        EditableFocus::Text => text_platform_owned(key, mods, platform),
     };
     if platform_owned {
         KeyRoute::Platform
@@ -400,11 +423,8 @@ impl HardwareKeys {
             log::debug!("frust-keys Down {:?} unmapped", KeyVerdict::NotDelivered);
             return KeyVerdict::NotDelivered;
         };
-        let (editable_focused, terminal) = match app.ime_state() {
-            Some(ime) if ime.active => (true, ime.content_type == ImeContentType::Terminal),
-            _ => (false, false),
-        };
-        let route = route_press(&key, mods, editable_focused, terminal, platform);
+        let focus = editable_focus(&*app);
+        let route = route_press(&key, mods, focus, platform);
         if route == KeyRoute::Platform {
             log::debug!("frust-keys Down {:?} {route:?}", KeyVerdict::NotDelivered);
             return KeyVerdict::NotDelivered;
@@ -416,7 +436,7 @@ impl HardwareKeys {
             modifiers: mods,
             repeat,
         }));
-        let verdict = if outcome.handled || (bare_escape && editable_focused) {
+        let verdict = if outcome.handled || (bare_escape && focus != EditableFocus::None) {
             KeyVerdict::Handled
         } else {
             KeyVerdict::Delivered
@@ -732,14 +752,14 @@ mod tests {
     fn space_resolves_to_a_character() {
         assert_eq!(named_from_android_keycode(62), None);
         assert_eq!(named_from_hid_usage(0x2C), None);
-        for editable in [false, true] {
+        for focus in [EditableFocus::None, EditableFocus::Text] {
             assert_eq!(
-                resolve_key(None, " ", " ", Modifiers::NONE, editable, false),
+                resolve_key(None, " ", " ", Modifiers::NONE, focus),
                 Some(ch(" "))
             );
         }
         assert_eq!(
-            resolve_key(None, " ", " ", Modifiers::SHIFT, false, false),
+            resolve_key(None, " ", " ", Modifiers::SHIFT, EditableFocus::None),
             Some(ch(" "))
         );
     }
@@ -748,27 +768,30 @@ mod tests {
     fn chord_uses_the_base_character() {
         // Android Ctrl+C types U+0003; the base is the plain letter.
         assert_eq!(
-            resolve_key(None, "\u{3}", "c", CTRL, true, false),
+            resolve_key(None, "\u{3}", "c", CTRL, EditableFocus::Text),
             Some(ch("c"))
         );
         assert_eq!(
-            resolve_key(None, "ç", "c", META, true, false),
+            resolve_key(None, "ç", "c", META, EditableFocus::Text),
             Some(ch("c"))
         );
         // Option with no editable is a chord; with an editable it types text.
         assert_eq!(
-            resolve_key(None, "å", "a", ALT, false, false),
+            resolve_key(None, "å", "a", ALT, EditableFocus::None),
             Some(ch("a"))
         );
-        assert_eq!(resolve_key(None, "å", "a", ALT, true, false), Some(ch("å")));
+        assert_eq!(
+            resolve_key(None, "å", "a", ALT, EditableFocus::Text),
+            Some(ch("å"))
+        );
         // Shift alone types the shifted text.
         assert_eq!(
-            resolve_key(None, "A", "a", Modifiers::SHIFT, true, false),
+            resolve_key(None, "A", "a", Modifiers::SHIFT, EditableFocus::Text),
             Some(ch("A"))
         );
         // A named key wins over any text.
         assert_eq!(
-            resolve_key(Some(NamedKey::Tab), "\t", "\t", CTRL, true, false),
+            resolve_key(Some(NamedKey::Tab), "\t", "\t", CTRL, EditableFocus::Text),
             Some(named(NamedKey::Tab))
         );
     }
@@ -787,17 +810,29 @@ mod tests {
             "a\u{0}",
         ] {
             assert_eq!(
-                resolve_key(None, text, text, Modifiers::NONE, false, false),
+                resolve_key(None, text, text, Modifiers::NONE, EditableFocus::None),
                 None,
                 "{text:?}"
             );
         }
         assert_eq!(
-            resolve_key(None, "abcdefghijklmnopq", "", Modifiers::NONE, false, false),
+            resolve_key(
+                None,
+                "abcdefghijklmnopq",
+                "",
+                Modifiers::NONE,
+                EditableFocus::None
+            ),
             None
         );
         assert_eq!(
-            resolve_key(None, "abcdefghijklmnop", "", Modifiers::NONE, false, false),
+            resolve_key(
+                None,
+                "abcdefghijklmnop",
+                "",
+                Modifiers::NONE,
+                EditableFocus::None
+            ),
             Some(ch("abcdefghijklmnop"))
         );
         assert_eq!(
@@ -806,8 +841,7 @@ mod tests {
                 "UIKeyInputUpArrow",
                 "UIKeyInputUpArrow",
                 Modifiers::NONE,
-                false,
-                false
+                EditableFocus::None
             ),
             Some(named(NamedKey::ArrowUp))
         );
@@ -861,7 +895,7 @@ mod tests {
             for key in every_key() {
                 for m in every_chord() {
                     assert_eq!(
-                        route_press(&key, m, false, false, platform),
+                        route_press(&key, m, EditableFocus::None, platform),
                         KeyRoute::Deliver,
                         "{key:?} {m:?} {platform:?}"
                     );
@@ -872,8 +906,9 @@ mod tests {
 
     #[test]
     fn route_table_editable_android() {
-        let android =
-            |key: Key, m: Modifiers| route_press(&key, m, true, false, MobilePlatform::Android);
+        let android = |key: Key, m: Modifiers| {
+            route_press(&key, m, EditableFocus::Text, MobilePlatform::Android)
+        };
         for m in [
             Modifiers::NONE,
             Modifiers::SHIFT,
@@ -922,7 +957,8 @@ mod tests {
 
     #[test]
     fn route_table_editable_ios() {
-        let ios = |key: Key, m: Modifiers| route_press(&key, m, true, false, MobilePlatform::Ios);
+        let ios =
+            |key: Key, m: Modifiers| route_press(&key, m, EditableFocus::Text, MobilePlatform::Ios);
         for m in [Modifiers::NONE, Modifiers::SHIFT, ALT] {
             assert_eq!(ios(ch("a"), m), KeyRoute::Platform, "{m:?}");
         }
@@ -1297,13 +1333,13 @@ mod tests {
             for key in every_key() {
                 for m in every_chord() {
                     assert_eq!(
-                        route_press(&key, m, true, true, platform),
+                        route_press(&key, m, EditableFocus::Terminal, platform),
                         terminal_rule(&key, m, platform),
                         "Terminal {key:?} {m:?} {platform:?}"
                     );
                     // The flag means nothing with no editable focused.
                     assert_eq!(
-                        route_press(&key, m, false, true, platform),
+                        route_press(&key, m, EditableFocus::None, platform),
                         KeyRoute::Deliver,
                         "no editable {key:?} {m:?} {platform:?}"
                     );
@@ -1349,7 +1385,6 @@ mod tests {
             (&both, named(NamedKey::Insert), Modifiers::NONE, D, D),
             (&both, named(NamedKey::F1), CTRL, D, D),
             (&both, named(NamedKey::F24), Modifiers::NONE, D, D),
-            // Android: the Ctrl edit chords are delivered to a Terminal.
             (
                 &[Android],
                 named(NamedKey::ArrowLeft),
@@ -1358,6 +1393,7 @@ mod tests {
                 D,
             ),
             (&[Android], named(NamedKey::Home), Modifiers::SHIFT, D, D),
+            // Android: the Ctrl edit chords are delivered to a Terminal.
             (&[Android], ch("c"), CTRL, P, D),
             (&[Android], ch("x"), CTRL, P, D),
             (&[Android], ch("v"), CTRL, P, D),
@@ -1381,12 +1417,12 @@ mod tests {
         for (platforms, key, m, text, terminal) in rows {
             for &platform in platforms {
                 assert_eq!(
-                    route_press(&key, m, true, false, platform),
+                    route_press(&key, m, EditableFocus::Text, platform),
                     text,
                     "text editable {key:?} {m:?} {platform:?}"
                 );
                 assert_eq!(
-                    route_press(&key, m, true, true, platform),
+                    route_press(&key, m, EditableFocus::Terminal, platform),
                     terminal,
                     "Terminal {key:?} {m:?} {platform:?}"
                 );
@@ -1398,36 +1434,66 @@ mod tests {
     fn terminal_chord_reads_the_base_character() {
         // Option+B types U+222B on a text field; a Terminal gets the chord.
         assert_eq!(
-            resolve_key(None, "\u{222b}", "b", ALT, true, false),
+            resolve_key(None, "\u{222b}", "b", ALT, EditableFocus::Text),
             Some(ch("\u{222b}"))
         );
         assert_eq!(
-            resolve_key(None, "\u{222b}", "b", ALT, true, true),
+            resolve_key(None, "\u{222b}", "b", ALT, EditableFocus::Terminal),
             Some(ch("b"))
         );
         let shift_alt = mods(true, false, true, false);
         assert_eq!(
-            resolve_key(None, "\u{131}", "B", shift_alt, true, true),
+            resolve_key(None, "\u{131}", "B", shift_alt, EditableFocus::Terminal),
             Some(ch("B"))
         );
         assert_eq!(
-            resolve_key(None, "\u{3}", "c", CTRL, true, true),
+            resolve_key(None, "\u{3}", "c", CTRL, EditableFocus::Terminal),
             Some(ch("c"))
         );
         // Shift alone and plain typing still read the typed text.
         assert_eq!(
-            resolve_key(None, "A", "a", Modifiers::SHIFT, true, true),
+            resolve_key(None, "A", "a", Modifiers::SHIFT, EditableFocus::Terminal),
             Some(ch("A"))
         );
         assert_eq!(
-            resolve_key(None, "a", "a", Modifiers::NONE, true, true),
+            resolve_key(None, "a", "a", Modifiers::NONE, EditableFocus::Terminal),
             Some(ch("a"))
         );
         // The flag means nothing with no editable focused.
         assert_eq!(
-            resolve_key(None, "\u{222b}", "b", ALT, false, true),
+            resolve_key(None, "\u{222b}", "b", ALT, EditableFocus::None),
             Some(ch("b"))
         );
+    }
+
+    #[test]
+    fn unhandled_terminal_alt_press_is_delivered_with_the_base_character() {
+        // AltGr+Q on a German layout types '@'; the key event's base is 'q'.
+        let key = resolve_key(None, "@", "q", ALT, EditableFocus::Terminal).unwrap();
+        assert_eq!(key, ch("q"));
+        for platform in [MobilePlatform::Android, MobilePlatform::Ios] {
+            assert_eq!(
+                route_press(&key, ALT, EditableFocus::Terminal, platform),
+                KeyRoute::Deliver,
+                "{platform:?}"
+            );
+            let mut app = FakeAppTree::terminal();
+            let mut keys = HardwareKeys::new();
+            // Nothing handles it: the verdict the native fallback keys on.
+            assert_eq!(
+                down(&mut keys, &mut app, 50, key.clone(), ALT, platform),
+                KeyVerdict::Delivered,
+                "{platform:?}"
+            );
+            assert_eq!(
+                app.events.last(),
+                Some(&InputEvent::Key(KeyEvent {
+                    key: key.clone(),
+                    modifiers: ALT,
+                    repeat: false,
+                }))
+            );
+        }
     }
 
     #[test]
@@ -1442,7 +1508,7 @@ mod tests {
         for platform in [MobilePlatform::Android, MobilePlatform::Ios] {
             let mut app = FakeAppTree::terminal();
             let mut keys = HardwareKeys::new();
-            let alt_b = resolve_key(None, "\u{222b}", "b", ALT, true, true).unwrap();
+            let alt_b = resolve_key(None, "\u{222b}", "b", ALT, EditableFocus::Terminal).unwrap();
             assert_eq!(
                 down(&mut keys, &mut app, 30, alt_b, ALT, platform),
                 KeyVerdict::Delivered

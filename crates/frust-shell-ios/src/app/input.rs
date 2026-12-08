@@ -4,14 +4,14 @@
 //! shell runs under.
 
 use frust_core::event::{
-    EditCommand, EditingState, ImeContentType, ImeState, InputEvent, Key, KeyEvent, Modifiers,
-    NamedKey, PointerButton, PointerEvent, PointerId, PointerPhase,
+    EditCommand, EditingState, ImeState, InputEvent, Key, KeyEvent, Modifiers, NamedKey,
+    PointerButton, PointerEvent, PointerId, PointerPhase,
 };
 use frust_core::selection_toolbar::SelectionToolbarRequest;
 use frust_reactive::ReactiveRuntime;
 use frust_shell_common::hardware_key::{
-    KeyAction, KeyVerdict, MobilePlatform, modifiers_from_uikit_flags, named_from_hid_usage,
-    resolve_key,
+    KeyAction, KeyVerdict, MobilePlatform, editable_focus, modifiers_from_uikit_flags,
+    named_from_hid_usage, resolve_key,
 };
 use frust_shell_common::resample::RawPointerSample;
 use kurbo::Point;
@@ -166,18 +166,8 @@ impl IosAppHandle {
         let mods = modifiers_from_uikit_flags(flags);
         let key = match action {
             KeyAction::Down => {
-                let (editable_focused, terminal) = match self.app.ime_state() {
-                    Some(ime) if ime.active => (true, ime.content_type == ImeContentType::Terminal),
-                    _ => (false, false),
-                };
-                resolve_key(
-                    named_from_hid_usage(usage),
-                    typed,
-                    base,
-                    mods,
-                    editable_focused,
-                    terminal,
-                )
+                let focus = editable_focus(&*self.app);
+                resolve_key(named_from_hid_usage(usage), typed, base, mods, focus)
             }
             _ => None,
         };
