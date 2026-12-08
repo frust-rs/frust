@@ -29,9 +29,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   Migration: add an arm. Ids under the `frust.edit.` prefix are reserved for these items, and an
   app item that takes one is dropped with a logged warning.
 - `show_glyph_dialog` now runs a caller-set `on_close` after it removes the dialog's own page;
-  before, it replaced the caller's hook. Migration: an app that set `on_close` to `controller.pop()` on a
-  dialog shown through `show_glyph_dialog` must drop that pop, or it removes the page beneath as
-  well.
+  before, it replaced the caller's hook. Migration: an app that set `on_close` to
+  `controller.pop()` on a dialog shown through `show_glyph_dialog` must drop that pop, or it
+  removes the page beneath as well.
 
 ### Added
 
