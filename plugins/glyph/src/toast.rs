@@ -103,8 +103,15 @@
 //! app owns the list, every entry reports exactly one [`ToastDismiss`] through
 //! its `on_dismiss`, and the app removes the entry then. The exit starts at the
 //! dismissal; removing a still-shown entry plays its exit too. Entries are
-//! keyed by `.id(..)` (else by title and message), so a rebuild never restarts
-//! a timer. The newest [`GlyphToastHostView::max_visible`] stay up; an older
+//! keyed by `.id(..)`, else by their text (title and message), so a rebuild
+//! never restarts a timer; without an id a toast whose text changes (a
+//! progress message) is new on each change and restarts. Entries of one key
+//! keep their order; when the list holds fewer of a key, the dismissed or
+//! exiting ones go first (oldest first), then the oldest shown: a dismissed
+//! entry only finishes its exit and is dropped, never taking a live
+//! duplicate's place. Equal toasts are otherwise indistinguishable (removing
+//! one and pushing its twin in one update reads as no change); give repeated
+//! toasts an id. The newest [`GlyphToastHostView::max_visible`] stay up; an older
 //! one past that count is dismissed with [`ToastDismiss::Replaced`]. Unlike the
 //! string host it takes input, but only inside its cards: action and close
 //! buttons press, hover, take Tab focus and answer Enter/Space; Escape inside a
@@ -1175,13 +1182,21 @@ impl<State: 'static> ToastSpec<State> {
 
     /// Whether the title row carries a 28 px close affordance (and Escape
     /// dismisses). Defaults to [`sticky`](Self::sticky).
+    ///
+    /// A sticky toast with `dismissible(false)` and no actions has no way to
+    /// leave on its own: it stays until the app removes it from its list.
     pub fn dismissible(mut self, dismissible: bool) -> Self {
         self.dismissible = Some(dismissible);
         self
     }
 
     /// A stable identity: a rebuild with the same id keeps the toast's
-    /// timer and pod. Without one a toast is keyed by its title and message.
+    /// timer and pod.
+    ///
+    /// Without an id a toast is identified by its text (title and message),
+    /// so a toast whose text changes, such as a progress message, is a new
+    /// toast on every change and restarts its enter and timer. Give it an id
+    /// to keep it in place while the text updates.
     pub fn id(mut self, id: impl Into<String>) -> Self {
         self.id = Some(id.into());
         self
@@ -1334,13 +1349,20 @@ impl<State: 'static> View<State> for ToastSpec<State> {
 
         let hits = element.hits.clone();
         let (before, after) = (prev.button_views(&hits), self.button_views(&hits));
-        if before.len() == after.len() && element.buttons.len() == before.len() {
+        let same_actions = before.len() == after.len()
+            && element.buttons.len() == before.len()
+            && before
+                .iter()
+                .zip(&after)
+                .all(|(p, n)| p.label == n.label && p.kind == n.kind);
+        if same_actions {
             for ((p, n), pod) in before.iter().zip(&after).zip(&mut element.buttons) {
                 flags |= rebuild_child(p, n, pod, ctx);
             }
         } else {
-            // A changed count rebuilds every button, so no held press or
-            // hover survives onto a different action.
+            // A changed count, label or primary flag rebuilds every button,
+            // so no held press, hover or recorded activation survives onto a
+            // different action.
             for (p, pod) in before.iter().zip(&mut element.buttons) {
                 teardown_child(p, pod, ctx);
             }
@@ -1957,32 +1979,66 @@ impl Widget for ToastButtonWidget {
     frust::authoring::visit_children!(label);
 }
 
-/// A [`ToastSpec`]'s identity: its id, or else its title and message, plus
-/// which occurrence of that identity it is in the list.
+/// A [`ToastSpec`]'s identity: its id, or else its title and message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ToastKey {
     named: bool,
     text: String,
-    nth: usize,
 }
 
 fn keys_of<State: 'static>(specs: &[ToastSpec<State>]) -> Vec<ToastKey> {
-    let mut keys: Vec<ToastKey> = Vec::with_capacity(specs.len());
-    for spec in specs {
-        let (named, text) = match &spec.id {
-            Some(id) => (true, id.clone()),
-            None => {
-                let title = spec.title.as_deref().unwrap_or_default();
-                (false, format!("{title}\u{1f}{}", spec.message))
+    let key = |spec: &ToastSpec<State>| match &spec.id {
+        Some(id) => ToastKey {
+            named: true,
+            text: id.clone(),
+        },
+        None => {
+            let title = spec.title.as_deref().unwrap_or_default();
+            ToastKey {
+                named: false,
+                text: format!("{title}\u{1f}{}", spec.message),
             }
-        };
-        let nth = keys
-            .iter()
-            .filter(|k| k.named == named && k.text == text)
-            .count();
-        keys.push(ToastKey { named, text, nth });
+        }
+    };
+    specs.iter().map(key).collect()
+}
+
+/// Where each previous list position went in the next list (`None`:
+/// removed). `spent[i]` marks a previous entry that is dismissed or exiting.
+///
+/// Within one identity the entries keep their order. When the next list
+/// holds fewer of an identity, the spent entries go first (oldest first),
+/// then the oldest live ones; so a spent entry never takes over a live
+/// duplicate's spec, and a live duplicate keeps its own entry.
+fn match_positions(prev: &[ToastKey], spent: &[bool], next: &[ToastKey]) -> Vec<Option<usize>> {
+    let mut out = vec![None; prev.len()];
+    let mut seen = vec![false; prev.len()];
+    for first in 0..prev.len() {
+        if seen[first] {
+            continue;
+        }
+        let key = &prev[first];
+        let group: Vec<usize> = (first..prev.len()).filter(|&i| prev[i] == *key).collect();
+        let targets: Vec<usize> = (0..next.len()).filter(|&n| next[n] == *key).collect();
+        let mut drop = group.len().saturating_sub(targets.len());
+        let mut keep = vec![true; group.len()];
+        for pass_spent in [true, false] {
+            for (k, &i) in group.iter().enumerate() {
+                if drop > 0 && keep[k] && spent[i] == pass_spent {
+                    keep[k] = false;
+                    drop -= 1;
+                }
+            }
+        }
+        let kept = group.iter().zip(&keep).filter(|(_, k)| **k);
+        for ((&i, _), n) in kept.zip(targets) {
+            out[i] = Some(n);
+        }
+        for &i in &group {
+            seen[i] = true;
+        }
     }
-    keys
+    out
 }
 
 /// A declarative typed toast list. See [`toast_host_with`].
@@ -2046,9 +2102,9 @@ impl<State: 'static> GlyphToastHostView<State> {
     }
 }
 
-/// One host entry: a card pod with its timeline.
+/// One host entry: a card pod with its timeline. The entries that are not
+/// `frozen` stand, in order, for the current list's specs one to one.
 struct HostEntry {
-    key: ToastKey,
     pod: ChildPod,
     timeline: Timeline,
     /// The hold limit; `None` for a sticky toast.
@@ -2064,6 +2120,22 @@ impl HostEntry {
     /// Shown and taking input: entering or holding.
     fn live(&self) -> bool {
         !self.frozen && matches!(self.timeline.phase, ToastPhase::Enter | ToastPhase::Hold)
+    }
+
+    /// Dismissed or past its hold: the first removed when its key thins out
+    /// (see [`match_positions`]).
+    fn spent(&self) -> bool {
+        self.dismissed || !self.live()
+    }
+
+    fn new<State: 'static>(spec: &ToastSpec<State>, ctx: &mut BuildCtx<'_>) -> Self {
+        HostEntry {
+            pod: build_child(spec, ctx),
+            timeline: Timeline::new(),
+            hold: spec.hold(),
+            dismissed: false,
+            frozen: false,
+        }
     }
 }
 
@@ -2139,19 +2211,10 @@ impl<State: 'static> View<State> for GlyphToastHostView<State> {
     type Element = GlyphToastHostWidget;
 
     fn build(&self, ctx: &mut BuildCtx<'_>) -> GlyphToastHostWidget {
-        let keys = keys_of(&self.toasts);
         let entries = self
             .toasts
             .iter()
-            .zip(keys)
-            .map(|(spec, key)| HostEntry {
-                key,
-                pod: build_child(spec, ctx),
-                timeline: Timeline::new(),
-                hold: spec.hold(),
-                dismissed: false,
-                frozen: false,
-            })
+            .map(|spec| HostEntry::new(spec, ctx))
             .collect();
         let mut host = GlyphToastHostWidget {
             entries,
@@ -2180,31 +2243,36 @@ impl<State: 'static> View<State> for GlyphToastHostView<State> {
         element.max_visible = self.max_visible;
         element.width = self.width;
 
-        let (prev_keys, next_keys) = (keys_of(&prev.toasts), keys_of(&self.toasts));
-        let mut kept: Vec<Option<HostEntry>> = self.toasts.iter().map(|_| None).collect();
+        // The entries not frozen are the previous list, in order.
+        let mut listed: Vec<(usize, HostEntry)> = Vec::new();
         let mut frozen: Vec<(usize, HostEntry)> = Vec::new();
-        for (at, mut entry) in std::mem::take(&mut element.entries).into_iter().enumerate() {
-            if entry.frozen {
-                if entry.timeline.phase == ToastPhase::Done {
-                    flags |= structural;
-                } else {
-                    frozen.push((at, entry));
-                }
-                continue;
+        for (at, entry) in std::mem::take(&mut element.entries).into_iter().enumerate() {
+            if !entry.frozen {
+                listed.push((at, entry));
+            } else if entry.timeline.phase == ToastPhase::Done {
+                flags |= structural;
+            } else {
+                frozen.push((at, entry));
             }
-            let Some(p) = prev_keys.iter().position(|k| *k == entry.key) else {
+        }
+        debug_assert_eq!(listed.len(), prev.toasts.len());
+        let spent: Vec<bool> = listed.iter().map(|(_, e)| e.spent()).collect();
+        let to = match_positions(&keys_of(&prev.toasts), &spent, &keys_of(&self.toasts));
+        let mut kept: Vec<Option<HostEntry>> = self.toasts.iter().map(|_| None).collect();
+        for ((p, (at, mut entry)), n) in listed.into_iter().enumerate().zip(to) {
+            let Some(prev_spec) = prev.toasts.get(p) else {
                 flags |= structural;
                 continue;
             };
-            if let Some(n) = next_keys.iter().position(|k| *k == entry.key) {
-                flags |= rebuild_child(&prev.toasts[p], &self.toasts[n], &mut entry.pod, ctx);
+            if let Some(n) = n {
+                flags |= rebuild_child(prev_spec, &self.toasts[n], &mut entry.pod, ctx);
                 entry.hold = self.toasts[n].hold();
                 kept[n] = Some(entry);
                 continue;
             }
             // Removed: tear it down now, while its view is in hand, and keep
             // the pod only to paint its exit.
-            teardown_child(&prev.toasts[p], &mut entry.pod, ctx);
+            teardown_child(prev_spec, &mut entry.pod, ctx);
             entry.pod.set_focused(false);
             entry.frozen = true;
             entry.timeline.begin_exit();
@@ -2213,18 +2281,12 @@ impl<State: 'static> View<State> for GlyphToastHostView<State> {
                 frozen.push((at, entry));
             }
         }
+        frozen.sort_by_key(|(at, _)| *at);
         let mut entries: Vec<HostEntry> = Vec::with_capacity(kept.len() + frozen.len());
         for (n, slot) in kept.into_iter().enumerate() {
             entries.push(slot.unwrap_or_else(|| {
                 flags |= structural;
-                HostEntry {
-                    key: next_keys[n].clone(),
-                    pod: build_child(&self.toasts[n], ctx),
-                    timeline: Timeline::new(),
-                    hold: self.toasts[n].hold(),
-                    dismissed: false,
-                    frozen: false,
-                }
+                HostEntry::new(&self.toasts[n], ctx)
             }));
         }
         for (at, entry) in frozen {
@@ -2238,11 +2300,9 @@ impl<State: 'static> View<State> for GlyphToastHostView<State> {
     }
 
     fn teardown(&self, element: &mut GlyphToastHostWidget, ctx: &mut BuildCtx<'_>) {
-        let keys = keys_of(&self.toasts);
-        for entry in element.entries.iter_mut().filter(|e| !e.frozen) {
-            if let Some(i) = keys.iter().position(|k| *k == entry.key) {
-                teardown_child(&self.toasts[i], &mut entry.pod, ctx);
-            }
+        let listed = element.entries.iter_mut().filter(|e| !e.frozen);
+        for (spec, entry) in self.toasts.iter().zip(listed) {
+            teardown_child(spec, &mut entry.pod, ctx);
         }
         element.entries.clear();
     }
@@ -3692,6 +3752,131 @@ mod tests {
                 rig.app.presses.is_empty(),
                 "no action fires from a stale press"
             );
+        }
+
+        #[test]
+        fn a_held_press_is_dropped_when_its_action_is_swapped_in_place() {
+            let mut rig = host_rig(&["a"], |app, _| {
+                let label = if app.message == "swap" {
+                    "Logs"
+                } else {
+                    "Open"
+                };
+                toast_spec("Deploy?").sticky().action(label, press(label))
+            });
+            rig.settle();
+            let open = rig.centre(Role::Button, "Open");
+            rig.send(pointer(PointerPhase::Down, open));
+            rig.app.message = "swap".to_string();
+            rig.frame(400.0);
+            rig.node(Role::Button, "Logs");
+            rig.send(pointer(PointerPhase::Up, open));
+            assert!(
+                rig.app.presses.is_empty(),
+                "no action fires from a press on the replaced one"
+            );
+            assert!(rig.app.dismissed.is_empty());
+        }
+
+        /// An unkeyed `Saved` toast held 1 s, logged as `tag` and removed
+        /// from the list on dismissal.
+        fn unkeyed(tag: &str) -> ToastSpec<App> {
+            let tag = tag.to_string();
+            toast_spec("Saved")
+                .duration(Duration::from_secs(1))
+                .on_dismiss(move |app: &mut App, why| {
+                    app.dismissed.push((tag.clone(), why));
+                    app.live.retain(|l| *l != tag);
+                })
+        }
+
+        /// Push `b` over a held `a` (same text), then play B out: B keeps
+        /// its own entry and timer while A's replaced entry exits.
+        fn replace_a_duplicate(mut rig: HostRig) {
+            rig.settle();
+            rig.app.live.push("b".to_string());
+            rig.frame(400.0);
+            assert_eq!(
+                rig.app.dismissed,
+                [("a".to_string(), ToastDismiss::Replaced)]
+            );
+            assert_eq!(rig.app.live, ["b"]);
+            for t in [500.0, 700.0, 1000.0, 1500.0, 1699.0] {
+                rig.frame(t);
+                let live: Vec<_> = rig.host().entries.iter().filter(|e| e.live()).collect();
+                assert_eq!(live.len(), 1, "B stays visible at {t}");
+                assert!(!live[0].dismissed);
+            }
+            rig.node(Role::Status, "Saved");
+            assert_eq!(rig.host().entries.len(), 1, "A's exit has ended");
+            assert_eq!(rig.phase(0), ToastPhase::Hold, "B's timer kept");
+            rig.frame(1700.0);
+            assert_eq!(rig.phase(0), ToastPhase::Exit, "1 s after B's enter");
+            for t in [1800.0, 1900.0, 2000.0, 2100.0] {
+                rig.frame(t);
+            }
+            assert_eq!(
+                rig.app.dismissed,
+                [
+                    ("a".to_string(), ToastDismiss::Replaced),
+                    ("b".to_string(), ToastDismiss::Timeout),
+                ]
+            );
+            assert!(rig.host().entries.is_empty(), "no entry outlives its exit");
+        }
+
+        #[test]
+        fn a_replaced_unkeyed_duplicate_never_takes_over_the_live_one() {
+            let rig = Rig::new(&["a"], SIZE, |app: &mut App| {
+                toast_host_with(app.live.iter().map(|tag| unkeyed(tag)).collect())
+            });
+            replace_a_duplicate(rig);
+        }
+
+        #[test]
+        fn a_replaced_keyed_toast_hands_over_as_before() {
+            let rig = host_rig(&["a"], |_, _| {
+                toast_spec("Saved").duration(Duration::from_secs(1))
+            });
+            replace_a_duplicate(rig);
+        }
+
+        #[test]
+        fn an_unkeyed_toast_left_in_the_list_is_not_replayed() {
+            let mut rig = Rig::new(&["a"], SIZE, |app: &mut App| {
+                let specs = app
+                    .live
+                    .iter()
+                    .map(|_| toast_spec("Saved").duration(Duration::from_secs(1)));
+                toast_host_with(specs.collect())
+            });
+            rig.settle();
+            for t in [1000.0, 1300.0, 1400.0, 1500.0, 2000.0] {
+                rig.frame(t);
+            }
+            assert_eq!(rig.host().entries.len(), 1);
+            assert_eq!(rig.phase(0), ToastPhase::Done, "spent, not restarted");
+        }
+
+        #[test]
+        fn fewer_duplicates_drop_the_spent_then_the_oldest() {
+            let k = |text: &str| ToastKey {
+                named: false,
+                text: text.to_string(),
+            };
+            let (s, x) = (k("s"), k("x"));
+            let prev = [s.clone(), x.clone(), s.clone(), s.clone()];
+            let next = [x.clone(), s.clone()];
+            let spent = [false, false, true, false];
+            assert_eq!(
+                match_positions(&prev, &spent, &next),
+                [None, Some(0), None, Some(1)]
+            );
+            let unchanged = match_positions(&prev, &spent, &prev);
+            assert_eq!(unchanged, [Some(0), Some(1), Some(2), Some(3)]);
+            let grown = [s.clone(), x, s.clone()];
+            let grown = match_positions(std::slice::from_ref(&s), &[true], &grown);
+            assert_eq!(grown, [Some(0)], "a new duplicate gets a new entry");
         }
 
         #[test]
