@@ -2888,9 +2888,16 @@ class FrustSurfaceView(
             return true
         }
 
-        /** Whether the mirror has no selection and its caret is at 0. */
+        /**
+         * Whether the mirror has no selection, its caret is at 0 and it holds
+         * no composing span. A delete with a composing region at the caret
+         * edits that composition, so it is never reported as a Backspace with
+         * nothing to delete (the iOS rule: no marked text).
+         */
         private fun caretAtStart(): Boolean =
-            Selection.getSelectionStart(editable) == 0 && Selection.getSelectionEnd(editable) == 0
+            Selection.getSelectionStart(editable) == 0 &&
+                Selection.getSelectionEnd(editable) == 0 &&
+                getComposingSpanStart(editable) < 0
 
         /**
          * Tell Rust a soft Backspace had nothing to delete; it delivers the
@@ -2900,6 +2907,19 @@ class FrustSurfaceView(
         private fun reportSoftBackspace() {
             if (handle != 0L) {
                 nativeOnSoftBackspace(handle)
+                // The key ran to completion inside that call, and its handler
+                // may have moved focus or changed the field. Reconcile the
+                // mirror to what Rust now publishes, as every other dispatch
+                // does, then record the reconciled mirror as already pushed.
+                // Inside an IME batch edit (Gboard wraps KEYCODE_DEL in one)
+                // the `sync()` in `endBatchEdit` runs after this report, and
+                // `lastPushed` is null on a fresh connection and after a
+                // selection-only reconcile: without the record that sync would
+                // push the pre-key mirror through the focus-routed
+                // `nativeImeApply` and overwrite the field that now has focus.
+                // A later edit by the IME changes the snapshot and still pushes.
+                pollImeAfterDispatch()
+                lastPushed = mirrorSnapshot()
             }
         }
 
@@ -3031,6 +3051,27 @@ class FrustSurfaceView(
         }
 
         /**
+         * The mirror's whole editing state, as [sync]'s dedup snapshot (and the
+         * value [reportSoftBackspace] records as already pushed).
+         *
+         * `contentType`/`suppressSoftKeyboard`/`keyboardType` are irrelevant to
+         * this snapshot — it never compares against `lastKnownState`, only
+         * against a prior snapshot — so fixed placeholders are correct here.
+         */
+        private fun mirrorSnapshot(): ImeWireState =
+            ImeWireState(
+                true,
+                editable.toString(),
+                Selection.getSelectionStart(editable),
+                Selection.getSelectionEnd(editable),
+                getComposingSpanStart(editable),
+                getComposingSpanEnd(editable),
+                CONTENT_TYPE_NORMAL,
+                false,
+                KEYBOARD_TYPE_TEXT,
+            )
+
+        /**
          * Push the whole mirror editing state to Rust, then reconcile the state
          * Rust returns back into the mirror and the `IMM`.
          *
@@ -3058,31 +3099,19 @@ class FrustSurfaceView(
             // withheld. The live connection's own `sync()` is unaffected.
             if (activeConnection !== this) return
 
-            val text = editable.toString()
-            val selStart = Selection.getSelectionStart(editable)
-            val selEnd = Selection.getSelectionEnd(editable)
-            val compStart = getComposingSpanStart(editable)
-            val compEnd = getComposingSpanEnd(editable)
-            // `contentType`/`suppressSoftKeyboard`/`keyboardType` are irrelevant to this dedup
-            // snapshot — it never compares against `lastKnownState`, only
-            // against a prior call's own `snapshot` — so fixed placeholders
-            // are correct here.
-            val snapshot =
-                ImeWireState(
-                    true,
-                    text,
-                    selStart,
-                    selEnd,
-                    compStart,
-                    compEnd,
-                    CONTENT_TYPE_NORMAL,
-                    false,
-                    KEYBOARD_TYPE_TEXT,
-                )
+            val snapshot = mirrorSnapshot()
             if (snapshot == lastPushed) return
             lastPushed = snapshot
 
-            nativeImeApply(handle, text, selStart, selEnd, compStart, compEnd)
+            val text = snapshot.text
+            nativeImeApply(
+                handle,
+                text,
+                snapshot.selBase,
+                snapshot.selExt,
+                snapshot.compBase,
+                snapshot.compExt,
+            )
 
             val state = parseImeState(nativeImeState(handle)) ?: return
             lastKnownState = state

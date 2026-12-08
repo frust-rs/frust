@@ -148,3 +148,49 @@ fn soft_backspace_is_reported_only_when_a_backward_delete_has_nothing_to_delete(
         !fallback.contains("reportSoftBackspace") && !fallback.contains("nativeOnSoftBackspace")
     );
 }
+
+#[test]
+fn soft_backspace_needs_no_composing_span_at_the_caret() {
+    let src = view();
+    assert!(
+        src.contains(
+            "private fun caretAtStart(): Boolean = Selection.getSelectionStart(editable) == 0 \
+             && Selection.getSelectionEnd(editable) == 0 \
+             && getComposingSpanStart(editable) < 0"
+        ),
+        "a delete with a composing region at the caret edits the composition and must \
+         not be reported as a Backspace with nothing to delete"
+    );
+}
+
+#[test]
+fn soft_backspace_reconciles_the_mirror_before_any_later_push() {
+    let src = view();
+    let report = block(&src, "private fun reportSoftBackspace");
+    let key = at(report, "nativeOnSoftBackspace(handle)");
+    let poll = at(report, "pollImeAfterDispatch()");
+    let record = at(report, "lastPushed = mirrorSnapshot()");
+    assert!(
+        key < poll && poll < record,
+        "the report must reconcile the mirror to Rust's post-key state and then record \
+         it as pushed, in that order: a batch edit still open when the key ran would \
+         otherwise push its pre-key mirror into whichever field now has focus"
+    );
+    assert!(
+        !report.contains("sync()") && !report.contains("nativeImeApply"),
+        "the report itself must push nothing to Rust"
+    );
+
+    // The pending batch sync dedups against the very snapshot the report records,
+    // before it can push.
+    let sync = block(&src, "private fun sync()");
+    assert!(sync.contains(
+        "val snapshot = mirrorSnapshot() if (snapshot == lastPushed) return lastPushed = snapshot"
+    ));
+    assert!(at(sync, "if (snapshot == lastPushed) return") < at(sync, "nativeImeApply("));
+    let end = block(&src, "override fun endBatchEdit");
+    assert!(
+        end.contains("sync()") && !end.contains("nativeImeApply"),
+        "closing a batch may push only through sync()'s dedup"
+    );
+}
