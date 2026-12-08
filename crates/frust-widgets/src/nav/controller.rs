@@ -877,14 +877,12 @@ struct QueuedTop {
 
 /// The token a queued push carrying `token` will mark when it lands: none when
 /// it carries none, when an earlier queued push carried the same token, or when
-/// the token already marks a page on `stack`; a refused token keeps naming its
-/// first page. `claimed` collects every token seen, in queue order.
+/// the token is spent (it already marked a page, on this stack and still there,
+/// since gone, or on another navigator); a refused token keeps naming its first
+/// page. `claimed` collects every token seen, in queue order.
 ///
-/// A token that marked a page since gone, or one on another navigator, cannot
-/// be told from a fresh one here, so a `pop_page` naming it is resolved against
-/// the push as if that push would carry it. Such reuse is refused (with a debug
-/// warning) when the push lands; the `pop_page` itself removes nothing from
-/// this stack either way.
+/// This mirrors the refusal `HeldToken::attach` makes when the push lands, so
+/// a `pop_page` naming a refused token is kept as naming no queued push.
 fn claim_token(
     token: Option<&PageToken>,
     claimed: &mut Vec<PageToken>,
@@ -895,7 +893,7 @@ fn claim_token(
         return None;
     }
     claimed.push(token.clone());
-    (!token.is_held_by(stack)).then(|| token.clone())
+    (!token.is_spent() && !token.is_held_by(stack)).then(|| token.clone())
 }
 
 /// Erase a page builder at the API boundary: the public `push*`/`replace*`
