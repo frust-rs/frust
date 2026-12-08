@@ -116,10 +116,7 @@ pub struct ImeState {
     pub suppress_soft_keyboard: bool,
     /// The soft-keyboard layout the field asks for.
     pub keyboard_type: KeyboardType,
-    /// Meaningful only when `content_type` is [`ImeContentType::Terminal`]. When true, a hardware
-    /// Alt (Option) press with a character is delivered to the app as a chord carrying the base
-    /// character and Alt, and the layout's Alt-composed character is not typed. When false (the
-    /// default), Alt plus a character types the layout's character as in any other field.
+    /// Mobile `Terminal` fields: hardware Alt + character arrives as a base-character chord.
     pub alt_is_meta: bool,
 }
 

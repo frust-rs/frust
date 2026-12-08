@@ -148,7 +148,9 @@ impl IosAppHandle {
     /// edit chords and the caret keys stay on UIKit's text routes while an
     /// editable is focused. A focused Terminal editable (`ImeContentType::Terminal`)
     /// keeps only typed text, a bare Return and Backspace and the bare Command
-    /// edit chords on those routes, and reads an Option chord's base character.
+    /// edit chords on those routes; it reads an Option chord's base character
+    /// only when it sets `ImeState::alt_is_meta`, and otherwise Option types
+    /// the layout's character.
     ///
     /// `usage` is `UIKey.keyCode` (a USB HID usage), `flags` the raw
     /// `UIKeyModifierFlags`, `typed`/`base` `characters` and

@@ -264,9 +264,10 @@ impl AndroidAppHandle {
     /// router, which owns every mapping table and the rule that a plain
     /// character never reaches a focused editable as a key (typed text arrives
     /// through IME state sync). `unicode_char`/`base_char` are code points, `0`
-    /// for none. A focused Terminal editable (`ImeContentType::Terminal`) reads
-    /// an Alt chord's base character, not Alt's typed text. The verdict tells
-    /// the view whether the platform may still act on the event.
+    /// for none. A focused Terminal editable that sets `ImeState::alt_is_meta`
+    /// reads an Alt chord's base character; otherwise Alt types the layout's
+    /// character. The verdict tells the view whether the platform may still
+    /// act on the event.
     pub(crate) fn hardware_key(
         &mut self,
         action: KeyAction,
