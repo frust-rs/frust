@@ -11,7 +11,9 @@
 //!
 //! Covered: the animated-height widgets `docs/REVIEW_FOCUS.md` names for this
 //! crate — the accordion's reveal and the app bar's connection banner — plus
-//! the staggered reveal and the tab strip, each under both motion settings and
+//! the staggered reveal and the tab strip (and an accordion whose header
+//! carries leading, count and trailing slots; the `glyph_list_row` height does
+//! not animate, so it has no entry), each under both motion settings and
 //! through every open/close flip, the landing frames included. With the `chat`
 //! feature, every chat component whose height follows its state too.
 
@@ -181,6 +183,14 @@ fn screen(state: &mut Screen) -> AnyView<Screen> {
         .child(
             accordion("Details", SizedBox(Some(240.0), Some(120.0)))
                 .open(state.open)
+                .on_toggle(|state: &mut Screen| state.open = !state.open),
+        )
+        .child(
+            accordion("Devices", SizedBox(Some(240.0), Some(80.0)))
+                .open(state.open)
+                .leading(SizedBox(Some(20.0), Some(20.0)))
+                .count("12")
+                .trailing(SizedBox(Some(40.0), Some(28.0)))
                 .on_toggle(|state: &mut Screen| state.open = !state.open),
         )
         .child(
