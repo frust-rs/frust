@@ -12,7 +12,8 @@
 //! [`GlyphListRowView::divider`] is off.
 //!
 //! Input: the slots see a pointer first (trailing, then leading), so a press
-//! that a slot's interactive child handles never arms the row. Otherwise
+//! that a slot's interactive child handles never arms the row, and a gesture a
+//! slot captured keeps its events wherever the pointer goes. Otherwise
 //! [`GlyphListRowView::on_press`] fires on a release inside the row, and
 //! `Cancel` clears the wash. A row without `on_press` takes no presses.
 //!
@@ -37,6 +38,7 @@ use crate::list::{
     paint_marks, resolve_colors, resolve_press_base, sub_style, title_style, with_alpha,
 };
 use crate::press::presses;
+use crate::slot::reconcile_view_slot;
 
 /// A view-held, typed row-press callback (erased on build).
 type OnPress<State> = Rc<dyn Fn(&mut State)>;
@@ -153,33 +155,6 @@ pub struct GlyphListRowWidget {
     meta_x: f64,
 }
 
-/// Reconcile one optional view slot in place.
-fn reconcile_slot<State: 'static>(
-    prev: Option<&AnyView<State>>,
-    next: Option<&AnyView<State>>,
-    pod: &mut Option<ChildPod>,
-    ctx: &mut BuildCtx<'_>,
-) -> ChangeFlags {
-    match (prev, next) {
-        (None, None) => ChangeFlags::NONE,
-        (Some(p), Some(n)) if pod.is_some() => {
-            let pod = pod.as_mut().expect("guarded by is_some");
-            frust::authoring::rebuild_child(p, n, pod, ctx)
-        }
-        (_, Some(n)) => {
-            *pod = Some(frust::authoring::build_child(n, ctx));
-            ChangeFlags::LAYOUT | ChangeFlags::PAINT
-        }
-        (Some(p), None) => {
-            if let Some(c) = pod.as_mut() {
-                frust::authoring::teardown_child(p, c, ctx);
-            }
-            *pod = None;
-            ChangeFlags::LAYOUT | ChangeFlags::PAINT
-        }
-    }
-}
-
 impl<State: 'static> View<State> for GlyphListRowView<State> {
     type Element = GlyphListRowWidget;
 
@@ -244,13 +219,13 @@ impl<State: 'static> View<State> for GlyphListRowView<State> {
             element.divider = self.divider;
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
-        flags |= reconcile_slot(
+        flags |= reconcile_view_slot(
             prev.leading.as_ref(),
             self.leading.as_ref(),
             &mut element.leading,
             ctx,
         );
-        flags |= reconcile_slot(
+        flags |= reconcile_view_slot(
             prev.trailing.as_ref(),
             self.trailing.as_ref(),
             &mut element.trailing,
@@ -284,8 +259,19 @@ impl GlyphListRowWidget {
     }
 
     /// Offer `event` to the slot views, trailing first (it sits on top of the
-    /// row's own press target), then leading.
+    /// row's own press target), then leading. A gesture a slot captured goes
+    /// to that slot alone, wherever the pointer is (the rule `route_event`
+    /// documents).
     fn route_to_slots(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if !event.is_broadcast()
+            && !event.is_focus_routed()
+            && let Some(pod) = [self.trailing.as_mut(), self.leading.as_mut()]
+                .into_iter()
+                .flatten()
+                .find(|pod| pod.is_active())
+        {
+            return frust::authoring::route_event_single(pod, ctx, event);
+        }
         for pod in [self.trailing.as_mut(), self.leading.as_mut()]
             .into_iter()
             .flatten()
@@ -788,6 +774,51 @@ mod tests {
         assert!(!w.pressed && !w.captured);
         dispatch(&mut w, &ptr(PointerPhase::Up, inside));
         assert_eq!(state.row, 0);
+    }
+
+    #[test]
+    fn a_leading_press_released_over_the_trailing_slot_ends_at_the_leading_captor() {
+        use crate::test_support::{ProbeHits, probe};
+        let lead = Rc::new(ProbeHits::default());
+        let trail = Rc::new(ProbeHits::default());
+        let view: GlyphListRowView<Taps> = glyph_list_row("deploy")
+            .leading(probe(24.0, 24.0, &lead))
+            .trailing(probe(40.0, 20.0, &trail))
+            .on_press(|s: &mut Taps| s.row += 1);
+        let mut w = build(&view);
+        layout(&mut w, None);
+        let centre = |p: &ChildPod| {
+            Point::new(
+                p.origin().x + p.size().width / 2.0,
+                p.origin().y + p.size().height / 2.0,
+            )
+        };
+        let on_leading = centre(w.leading.as_ref().unwrap());
+        let on_trailing = centre(w.trailing.as_ref().unwrap());
+        let mut state = Taps::default();
+        let mut dispatch = |w: &mut GlyphListRowWidget, e: &InputEvent| {
+            let sa: &mut dyn Any = &mut state;
+            let mut ctx = EventCtx::new(sa, Point::ZERO, Size::new(WIDTH, 400.0));
+            w.event(&mut ctx, e)
+        };
+
+        dispatch(&mut w, &ptr(PointerPhase::Down, on_leading));
+        assert_eq!(
+            lead.downs.get(),
+            1,
+            "precondition: the leading slot captured"
+        );
+        dispatch(&mut w, &ptr(PointerPhase::Move, on_trailing));
+        dispatch(&mut w, &ptr(PointerPhase::Up, on_trailing));
+        assert_eq!(lead.taps.get(), 1, "the leading captor saw the Up");
+        assert!(!w.leading.as_ref().unwrap().is_active());
+        assert_eq!(
+            (trail.downs.get(), trail.taps.get()),
+            (0, 0),
+            "the trailing slot saw none of it"
+        );
+        assert!(!w.captured);
+        assert_eq!(state.row, 0, "the row's own press never fired");
     }
 
     #[test]
