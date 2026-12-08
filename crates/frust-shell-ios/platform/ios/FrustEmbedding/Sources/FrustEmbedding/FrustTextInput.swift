@@ -239,7 +239,7 @@ extension FrustView {
 
     func deleteBackward() {
         if selectedRange.length == 0, selectedRange.location == 0,
-            markedRange.location == NSNotFound
+            markedRange.location == NSNotFound || markedRange.length == 0
         {
             // Nothing to delete: report the backspace to Rust, once, then adopt
             // the state Rust publishes after the key, as the Return path does.
@@ -316,7 +316,13 @@ extension FrustView: UITextInput {
         let text = markedText ?? ""
         let target = markedRange.location != NSNotFound ? markedRange : self.selectedRange
         mirror.replaceCharacters(in: target, with: text)
-        markedRange = NSRange(location: target.location, length: (text as NSString).length)
+        // An empty marked string clears the composition: it must not leave a
+        // zero-length range behind, which would read as live marked text.
+        let markedLength = (text as NSString).length
+        markedRange =
+            markedLength == 0
+            ? NSRange(location: NSNotFound, length: 0)
+            : NSRange(location: target.location, length: markedLength)
         // `selectedRange` is relative to the freshly-inserted marked text.
         self.selectedRange = clamp(
             NSRange(location: target.location + selectedRange.location, length: selectedRange.length))

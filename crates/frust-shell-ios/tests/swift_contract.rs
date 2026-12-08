@@ -530,6 +530,10 @@ fn delete_backward_reports_only_when_nothing_is_deleted() {
     let delete_at = b.find("} else if selectedRange.length > 0").unwrap();
     assert!(guard_at < call_at && call_at < delete_at, "{b}");
     assert!(b.contains("markedRange.location == NSNotFound"), "{b}");
+    assert!(
+        b[..call_at].contains("markedRange.length == 0"),
+        "a zero-length marked range counts as no marked text: {b}"
+    );
 
     // The nothing-to-delete branch adopts the state Rust publishes after the
     // key and returns: the pre-key mirror never reaches `syncToRust()`.
@@ -552,6 +556,20 @@ fn delete_backward_reports_only_when_nothing_is_deleted() {
         "{b}"
     );
     assert!(deletes.contains("syncToRust()"), "the delete branches sync");
+}
+
+#[test]
+fn empty_marked_text_leaves_no_marked_range() {
+    let input = code(&read(INPUT));
+    let b = body(&input, "func setMarkedText(");
+    let write_at = b
+        .find("markedRange =")
+        .expect("setMarkedText writes markedRange");
+    let write = &b[write_at..];
+    assert!(
+        write.contains("markedLength == 0") && write.contains("NSRange(location: NSNotFound"),
+        "an empty marked string must reset markedRange to NSNotFound: {b}"
+    );
 }
 
 #[test]
