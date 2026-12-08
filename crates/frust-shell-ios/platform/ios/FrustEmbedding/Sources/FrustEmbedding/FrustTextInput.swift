@@ -241,8 +241,17 @@ extension FrustView {
         if selectedRange.length == 0, selectedRange.location == 0,
             markedRange.location == NSNotFound
         {
-            // Nothing to delete: report the backspace to Rust, once.
-            onSoftBackspace?()
+            // Nothing to delete: report the backspace to Rust, once, then adopt
+            // the state Rust publishes after the key, as the Return path does.
+            // The mirror must NOT be pushed back here: the key's handler may
+            // have moved focus or changed the text, and `frust_ime_apply`
+            // would write this pre-key mirror over whatever is focused now.
+            // No state, or an inactive one, means focus left the field:
+            // nothing to reconcile, and the per-frame focus sync resigns.
+            if let state = onSoftBackspace?() ?? nil, (state["active"] as? Bool) == true {
+                reconcileMirror(to: state)
+            }
+            return
         } else if selectedRange.length > 0 {
             mirror.replaceCharacters(in: selectedRange, with: "")
             selectedRange = NSRange(location: selectedRange.location, length: 0)

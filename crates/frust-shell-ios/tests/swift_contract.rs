@@ -475,8 +475,8 @@ fn trait_change_pushes_the_bar_edge_only_with_a_loaded_view() {
 fn view_declares_the_soft_backspace_closure_and_terminal_flag() {
     let view = code(&read(VIEW));
     assert!(
-        view.contains("var onSoftBackspace: (() -> Void)?"),
-        "closure property"
+        view.contains("var onSoftBackspace: (() -> [String: Any]?)?"),
+        "closure property returns the post-key editing state"
     );
     assert!(
         view.contains("var isTerminalInput: Bool = false"),
@@ -485,19 +485,36 @@ fn view_declares_the_soft_backspace_closure_and_terminal_flag() {
 }
 
 #[test]
-fn controller_wires_soft_backspace_and_flags_only_terminal() {
+fn controller_wires_soft_backspace_and_reads_the_state_back() {
     let controller = code(&read(CONTROLLER));
     let wire = body(&controller, "forgeView.onSoftBackspace =");
-    assert!(wire.contains("frust_soft_backspace(handle)"), "{wire}");
-    let apply = body(&controller, "func applyImeContentType(");
+    let call_at = wire
+        .find("frust_soft_backspace(handle)")
+        .unwrap_or_else(|| panic!("{wire}"));
+    let read_at = wire
+        .find("return self.fetchImeState()")
+        .unwrap_or_else(|| panic!("the state is read back: {wire}"));
+    assert!(call_at < read_at, "{wire}");
+}
+
+#[test]
+fn terminal_flag_derives_from_the_last_applied_content_type() {
+    let controller = code(&read(CONTROLLER));
+    let record = body(&controller, "private var lastAppliedContentType: String?");
     assert!(
-        apply.contains("forgeView.isTerminalInput = (wire == \"terminal\")"),
-        "{apply}"
+        record.contains("forgeView.isTerminalInput = (lastAppliedContentType == \"terminal\")"),
+        "{record}"
     );
-    assert_eq!(controller.matches("isTerminalInput = ").count(), 2);
-    assert!(
-        controller.contains("forgeView.isTerminalInput = false"),
-        "the flag clears when the IME goes inactive"
+    assert_eq!(
+        controller.matches("isTerminalInput = ").count(),
+        1,
+        "the record's observer is the flag's only writer"
+    );
+    let sync = body(&controller, "func syncImeFocus(userInitiated: Bool)");
+    assert!(sync.contains("lastAppliedContentType = nil"));
+    assert_eq!(
+        sync.matches("lastAppliedContentType = contentType").count(),
+        2
     );
 }
 
@@ -510,10 +527,31 @@ fn delete_backward_reports_only_when_nothing_is_deleted() {
         .find("selectedRange.location == 0")
         .expect("caret-0 guard");
     let call_at = b.find("onSoftBackspace?()").unwrap();
-    let delete_at = b.find("mirror.replaceCharacters").unwrap();
+    let delete_at = b.find("} else if selectedRange.length > 0").unwrap();
     assert!(guard_at < call_at && call_at < delete_at, "{b}");
     assert!(b.contains("markedRange.location == NSNotFound"), "{b}");
-    assert!(b.contains("syncToRust()"), "the existing sync stays");
+
+    // The nothing-to-delete branch adopts the state Rust publishes after the
+    // key and returns: the pre-key mirror never reaches `syncToRust()`.
+    let report = &b[call_at..delete_at];
+    let reconcile_at = report
+        .find("reconcileMirror(to: state)")
+        .unwrap_or_else(|| panic!("reconciles from the returned state: {report}"));
+    assert!(
+        report.contains(r#"(state["active"] as? Bool) == true"#),
+        "{report}"
+    );
+    assert!(report[reconcile_at..].contains("return"), "{report}");
+    assert!(!report.contains("syncToRust()"), "{report}");
+
+    // The branches that delete still push the edited mirror.
+    let deletes = &b[delete_at..];
+    assert_eq!(
+        deletes.matches("mirror.replaceCharacters").count(),
+        2,
+        "{b}"
+    );
+    assert!(deletes.contains("syncToRust()"), "the delete branches sync");
 }
 
 #[test]
