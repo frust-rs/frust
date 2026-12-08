@@ -42,8 +42,8 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/photo-library-android.md](limitations/photo-library-android.md) | 11 | Photo library behavior specific to Android. |
 | [limitations/rich-text-chat.md](limitations/rich-text-chat.md) | 15 | Rich text links and selection, and the Glyph chat components. |
 | [limitations/scroll-physics.md](limitations/scroll-physics.md) | 15 | Scroll views, physics, overscroll, paging and nested scroll arbitration. |
-| [limitations/scrolling-views-layers.md](limitations/scrolling-views-layers.md) | 14 | Keyed lists, slivers, card switcher, retained pages and backdrop blur. |
-| [limitations/shadcn-material.md](limitations/shadcn-material.md) | 17 | Limits of the shadcn and Material plugin crates. |
+| [limitations/scrolling-views-layers.md](limitations/scrolling-views-layers.md) | 15 | Keyed lists, slivers, card switcher, retained pages and backdrop blur. |
+| [limitations/shadcn-material.md](limitations/shadcn-material.md) | 16 | Limits of the shadcn and Material plugin crates. |
 | [limitations/system-services.md](limitations/system-services.md) | 21 | Connectivity, device info, app lifecycle, permissions, background tasks, timers and accessibility wrappers. |
 | [limitations/text-input.md](limitations/text-input.md) | 15 | IME, keyboard avoidance, text fields, selection toolbar, shortcuts and text scale. |
 | [limitations/tui-mcp.md](limitations/tui-mcp.md) | 11 | The terminal workbench and the MCP server. |

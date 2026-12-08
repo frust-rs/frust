@@ -28,6 +28,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   Select All item (see Added). An exhaustive `match` on `MenuItemSpec` no longer compiles.
   Migration: add an arm. Ids under the `frust.edit.` prefix are reserved for these items, and an
   app item that takes one is dropped with a logged warning.
+- `show_glyph_dialog` now runs a caller-set `on_close` after it removes the dialog's own page;
+  before, it replaced the caller's hook. Migration: an app that set `on_close` to `controller.pop()` on a
+  dialog shown through `show_glyph_dialog` must drop that pop, or it removes the page beneath as
+  well.
 
 ### Added
 
@@ -89,6 +93,16 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   joined after N ms` and `exit: shell returned`. If the render thread is still running after 2 s,
   one warning, `exit: still waiting for the render thread after 2000 ms`, is logged, and the wait
   goes on unbounded.
+- Navigator `PageToken`, `PushOptions::token` and `NavigatorController::pop_page`,
+  `pop_page_with_result` and `has_page`: a page marked with a token is removed by identity, wherever
+  it sits in the stack when the pop is applied.
+- A soft-keyboard backspace with nothing to delete (no selection, no composing or marked text, caret
+  at 0) is delivered to the focused widget as a Backspace key press and release on iOS and Android,
+  and `hasText` stays true for a Terminal field on iOS.
+- `ScrollView::shrink_wrap`, `FlexChild::loose` and `ContainerView::fill_brush`.
+- Glyph `glyph_list_row` and `GlyphListItem::selected`; accordion `leading`, `count` and `trailing`;
+  tag `leading` and `secondary`; dialog `title_trailing` and `semantics_label`; stat_card
+  `value_size`, `padding`, `value_color`, `label_color` and `background`.
 
 ### Changed
 
@@ -100,6 +114,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   1024-square with four layers, 16 MiB, or 2048-square with four layers, 64 MiB on the large tier),
   and the retained-page budget becomes 256 MiB (it was 32 MiB or 64 MiB). iOS keeps the mobile
   tiers.
+- The Material and beUI staged pop no longer refuses on a depth change: the depth guard and its
+  spring-back are gone, and the host removes its own page by token.
 
 ### Fixed
 
@@ -114,6 +130,11 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   and confirms it by size when the picker reports one, since the picker masks the display name;
   with no size it requires the display name to match. Cloud-only and document-provider items, other
   picker providers, a missing library permission, an unknown media type and a mismatch stay `None`.
+- A Glyph sheet, side sheet or dialog (and the shadcn, Material and beUI modal hosts) whose exit
+  completed after another page was pushed removed that newer page and left itself as an invisible
+  modal page. A Glyph sheet or side-sheet handle close and a Material `ModalDismiss` request made on
+  a still screen did nothing until the next unrelated frame. An exiting Glyph sheet, side sheet or
+  dialog no longer delivers input to its content.
 
 ## 0.6.8 — 2026-12-06
 
