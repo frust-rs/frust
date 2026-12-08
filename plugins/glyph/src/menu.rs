@@ -132,7 +132,8 @@ use std::time::Duration;
 
 use frust::Theme;
 use frust::authoring::text::{
-    FontFamily, FontWeight, GenericSlot, LineHeight, TextContext, TextLayout, TextStyle,
+    FontFamily, FontWeight, GenericSlot, LineHeight, TextContext, TextLayout, TextOverflow,
+    TextStyle,
 };
 use frust::authoring::{Action, Role};
 use frust::authoring::{
@@ -150,6 +151,7 @@ use frust::Timing;
 use frust::{BackPolicy, NavigatorController, PopResult, PushOptions};
 use frust::{TransitionDriver, TransitionSpec, make_driver};
 
+use crate::kbd::{GlyphKbdSize, KbdCaps};
 use crate::press::presses;
 
 /// The window-edge clamp margin, in logical px (an original, hand-picked value, kept
@@ -186,6 +188,8 @@ const MIN_WIDTH: f64 = 170.0;
 /// Maximum panel width (an original, hand-picked value — the design system leaves it
 /// unbounded, but an anchored popup needs a cap to stay a "small chooser").
 const MAX_WIDTH: f64 = 280.0;
+/// Gap between an item's label and its trailing shortcut caps, in logical px.
+const SHORTCUT_GAP: f64 = 12.0;
 
 /// Item label font size (the design system: `.dd-item{font-size:11.5px}`).
 const ITEM_FONT_SIZE: f32 = 11.5;
@@ -422,12 +426,15 @@ pub struct MenuItem {
     pub label: String,
     pub variant: MenuItemVariant,
     pub icon: Option<IconData>,
+    /// Trailing shortcut caps, one per part (see [`MenuItem::shortcut`]).
+    pub shortcut: Option<Vec<String>>,
 }
 
 impl PartialEq for MenuItem {
     fn eq(&self, other: &Self) -> bool {
         self.label == other.label
             && self.variant == other.variant
+            && self.shortcut == other.shortcut
             && match (&self.icon, &other.icon) {
                 (Some(a), Some(b)) => a.same(b),
                 (None, None) => true,
@@ -445,6 +452,7 @@ impl MenuItem {
             label: label.into(),
             variant: MenuItemVariant::Normal,
             icon: None,
+            shortcut: None,
         }
     }
 
@@ -454,6 +462,7 @@ impl MenuItem {
             label: label.into(),
             variant: MenuItemVariant::Danger,
             icon: None,
+            shortcut: None,
         }
     }
 
@@ -461,6 +470,20 @@ impl MenuItem {
     /// Leading icon slot section).
     pub fn icon(mut self, icon: impl Into<IconData>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    /// Show `keys` as one key cap, right-aligned in the row (for example
+    /// `"⌘K"`).
+    pub fn shortcut(mut self, keys: impl Into<String>) -> Self {
+        self.shortcut = Some(vec![keys.into()]);
+        self
+    }
+
+    /// Show one key cap per part, right-aligned in the row (for example
+    /// `["Cmd", "K"]`).
+    pub fn shortcut_parts(mut self, parts: Vec<String>) -> Self {
+        self.shortcut = Some(parts);
         self
     }
 }
@@ -481,6 +504,25 @@ impl MenuEntry {
     pub fn icon(mut self, icon: impl Into<IconData>) -> Self {
         if let MenuEntry::Item(item) = &mut self {
             item.icon = Some(icon.into());
+        }
+        self
+    }
+}
+
+impl MenuEntry {
+    /// Attach one trailing key cap — a no-op on [`MenuEntry::Separator`].
+    pub fn shortcut(mut self, keys: impl Into<String>) -> Self {
+        if let MenuEntry::Item(item) = &mut self {
+            item.shortcut = Some(vec![keys.into()]);
+        }
+        self
+    }
+
+    /// Attach one trailing key cap per part — a no-op on
+    /// [`MenuEntry::Separator`].
+    pub fn shortcut_parts(mut self, parts: Vec<String>) -> Self {
+        if let MenuEntry::Item(item) = &mut self {
+            item.shortcut = Some(parts);
         }
         self
     }
@@ -523,6 +565,7 @@ pub struct GlyphMenuView {
     /// The shared back-press dismiss-signal cell (the `DismissAnimated`
     /// seam) — wired internally by [`show_glyph_menu`].
     dismiss_signal: Option<Rc<Cell<u64>>>,
+    max_width: f64,
 }
 
 /// Create a menu anchored to `anchor` (a window-coordinate rect — see the
@@ -535,6 +578,7 @@ pub fn glyph_menu(anchor: Rect, entries: Vec<MenuEntry>) -> GlyphMenuView {
         entries,
         on_dismiss: None,
         dismiss_signal: None,
+        max_width: MAX_WIDTH,
     }
 }
 
@@ -551,6 +595,13 @@ impl GlyphMenuView {
     /// `controller.pop_with_result(..)` automatically.
     pub fn on_dismiss<F: Fn(Option<usize>) + 'static>(mut self, on_dismiss: F) -> Self {
         self.on_dismiss = Some(Rc::new(on_dismiss));
+        self
+    }
+
+    /// Cap the panel width (default 280 logical px); raise it for a wide
+    /// command menu.
+    pub fn max_width(mut self, max_width: f64) -> Self {
+        self.max_width = max_width;
         self
     }
 }
@@ -622,18 +673,29 @@ impl GlyphLabel {
         }
     }
 
-    fn layout(&mut self, ctx: &mut LayoutCtx, style: &TextStyle) -> Size {
+    /// Shape the label; with `max_width` it keeps to one line and ends in `…`
+    /// when it overflows.
+    fn layout(&mut self, ctx: &mut LayoutCtx, style: &TextStyle, max_width: Option<f32>) -> Size {
         if let Some(cached) = &self.layout
-            && self.guard.matches(style, None)
+            && self.guard.matches(style, max_width)
         {
             return cached.size();
         }
         let stamp = LayoutGuard::stamp(style);
         let text_ctx = ctx.text_context::<TextContext>();
-        let laid = text_ctx.layout(&self.content, style, None);
+        let laid = match max_width {
+            None => text_ctx.layout(&self.content, style, None),
+            Some(_) => text_ctx.layout_bounded(
+                &self.content,
+                style,
+                max_width,
+                Some(1),
+                TextOverflow::Ellipsis,
+            ),
+        };
         let size = laid.size();
         self.layout = Some(laid);
-        self.guard.record(style, None, stamp);
+        self.guard.record(style, max_width, stamp);
         size
     }
 
@@ -652,6 +714,8 @@ struct Row {
     entry: MenuEntry,
     label: Option<GlyphLabel>,
     label_size: Size,
+    /// The trailing shortcut caps, when the item has a shortcut.
+    kbd: Option<KbdCaps>,
 }
 
 fn make_rows(entries: &[MenuEntry]) -> Vec<Row> {
@@ -664,6 +728,15 @@ fn make_rows(entries: &[MenuEntry]) -> Vec<Row> {
                 MenuEntry::Separator => None,
             },
             label_size: Size::ZERO,
+            kbd: match e {
+                MenuEntry::Item(MenuItem {
+                    shortcut: Some(parts),
+                    ..
+                }) if !parts.is_empty() => {
+                    Some(KbdCaps::new(parts.clone(), GlyphKbdSize::Small, true))
+                }
+                _ => None,
+            },
         })
         .collect()
 }
@@ -692,6 +765,7 @@ enum Phase {
 /// The retained widget for a [`GlyphMenuView`]. See the [module docs](self).
 pub struct GlyphMenuWidget {
     anchor: Rect,
+    max_width: f64,
     rows: Vec<Row>,
     on_dismiss: Option<OnDismiss>,
     dismiss_signal: Option<Rc<Cell<u64>>>,
@@ -805,6 +879,7 @@ impl<State: 'static> View<State> for GlyphMenuView {
             .count();
         GlyphMenuWidget {
             anchor: self.anchor,
+            max_width: self.max_width,
             rows,
             on_dismiss: self.on_dismiss.clone(),
             dismiss_signal: self.dismiss_signal.clone(),
@@ -830,6 +905,10 @@ impl<State: 'static> View<State> for GlyphMenuView {
     ) -> ChangeFlags {
         let mut flags = ChangeFlags::NONE;
         element.anchor = self.anchor;
+        if prev.max_width != self.max_width {
+            element.max_width = self.max_width;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
         if prev.anchor != self.anchor {
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
@@ -877,14 +956,41 @@ impl Widget for GlyphMenuWidget {
                     MenuItemVariant::Normal => &label_style,
                     MenuItemVariant::Danger => &danger_style,
                 };
-                row.label_size = label.layout(ctx, style);
-                content_w = content_w.max(icon_reserve(item) + row.label_size.width);
+                row.label_size = label.layout(ctx, style, None);
+                let mut need = icon_reserve(item) + row.label_size.width;
+                if let Some(kbd) = &mut row.kbd {
+                    // The caps sit inside the row (panel padding on both
+                    // sides), so a shortcut row also needs that padding.
+                    need += SHORTCUT_GAP + kbd.measure(ctx).width + 2.0 * PANEL_PAD;
+                }
+                content_w = content_w.max(need);
             }
         }
 
-        let panel_max_w = area_w.min(MAX_WIDTH);
+        let panel_max_w = area_w.min(self.max_width);
         let lower = MIN_WIDTH.min(area_w);
         let panel_w = (content_w + 2.0 * ITEM_PAD_X).clamp(lower, panel_max_w.max(lower));
+
+        // A row with a shortcut gives the label what the caps leave; a
+        // longer label ends in an ellipsis.
+        for row in &mut self.rows {
+            if let (Some(label), MenuEntry::Item(item), Some(kbd)) =
+                (&mut row.label, &row.entry, &row.kbd)
+            {
+                let style = match item.variant {
+                    MenuItemVariant::Normal => &label_style,
+                    MenuItemVariant::Danger => &danger_style,
+                };
+                let avail = panel_w
+                    - 2.0 * PANEL_PAD
+                    - 2.0 * ITEM_PAD_X
+                    - icon_reserve(item)
+                    - SHORTCUT_GAP
+                    - kbd.size_measured().width;
+                let max_w = (row.label_size.width > avail).then(|| avail.max(0.0) as f32);
+                row.label_size = label.layout(ctx, style, max_w);
+            }
+        }
 
         let mut rows_h = 0.0;
         for row in &self.rows {
@@ -1055,6 +1161,17 @@ impl Widget for GlyphMenuWidget {
                         );
                         label.paint(label_origin, scene);
                     }
+                    if let Some(kbd) = &row.kbd {
+                        let kbd_size = kbd.size_measured();
+                        kbd.paint(
+                            Point::new(
+                                row_origin.x + r.size().width - ITEM_PAD_X - kbd_size.width,
+                                row_origin.y + (r.size().height - kbd_size.height) / 2.0,
+                            ),
+                            theme,
+                            scene,
+                        );
+                    }
                     scene.pop_layer();
                 }
             }
@@ -1156,7 +1273,13 @@ impl Widget for GlyphMenuWidget {
                 for row in rows.iter() {
                     if let MenuEntry::Item(item) = &row.entry {
                         ctx.push_node(Role::Button, |node| {
-                            node.set_label(item.label.as_str());
+                            match &item.shortcut {
+                                Some(parts) if !parts.is_empty() => {
+                                    let text = format!("{}, {}", item.label, parts.join(" "));
+                                    node.set_label(text.as_str());
+                                }
+                                _ => node.set_label(item.label.as_str()),
+                            }
                             node.add_action(Action::Click);
                         });
                     }
@@ -1222,6 +1345,7 @@ mod tests {
         rrects: Vec<(Point, Size, f64, Color)>,
         shadows: usize,
         strokes: Vec<Color>,
+        stroke_origins: Vec<Point>,
         path_fills: Vec<(Point, Rect, Color)>,
         transforms: Vec<Affine>,
         transform_pops: u32,
@@ -1239,9 +1363,10 @@ mod tests {
         fn draw_shadow(&mut self, _o: Point, _s: Size, _r: f64, _b: f64, _c: Color) {
             self.shadows += 1;
         }
-        fn stroke_path(&mut self, _o: Point, _p: &kurbo::BezPath, _w: f64, brush: &Brush) {
+        fn stroke_path(&mut self, o: Point, _p: &kurbo::BezPath, _w: f64, brush: &Brush) {
             if let Brush::Solid(c) = brush {
                 self.strokes.push(*c);
+                self.stroke_origins.push(o);
             }
         }
         fn fill_path(&mut self, origin: Point, path: &kurbo::BezPath, brush: &Brush) {
@@ -1963,6 +2088,189 @@ mod tests {
             .filter(|(_, n)| n.role() == Role::Button)
             .count();
         assert_eq!(button_count, 3, "one Button node per MenuEntry::Item");
+    }
+
+    // -- Trailing shortcut --------------------------------------------------
+
+    fn shortcut_items() -> Vec<MenuEntry> {
+        vec![
+            menu_item("Open").shortcut("K"),
+            menu_item("Save as a longer label").shortcut_parts(vec![
+                "Ctrl".into(),
+                "Shift".into(),
+                "S".into(),
+            ]),
+            menu_separator(),
+            menu_item("Plain"),
+        ]
+    }
+
+    fn panel_width(entries: Vec<MenuEntry>, max_width: Option<f64>, area: Size) -> f64 {
+        let mut view = glyph_menu(Rect::new(700.0, 40.0, 740.0, 80.0), entries);
+        if let Some(m) = max_width {
+            view = view.max_width(m);
+        }
+        let mut w = build(&view);
+        layout(&mut w, area);
+        w.panel.width()
+    }
+
+    #[test]
+    fn shortcuts_align_on_one_trailing_edge() {
+        let view = glyph_menu(Rect::new(1100.0, 40.0, 1140.0, 80.0), shortcut_items());
+        let mut w = build(&view);
+        let area = Size::new(1200.0, 600.0);
+        layout(&mut w, area);
+        w.phase = Phase::Shown;
+        w.stagger = build_stagger(3);
+        w.stagger.advance(ft_ms(0.0));
+        w.stagger.advance(ft_ms(10_000.0));
+
+        let mut rec = Recorder::default();
+        w.paint(&mut PaintCtx::new(Point::ZERO, area), &mut rec);
+
+        // Stroke 0 is the panel border; then one outline per cap in row order
+        // (1 cap, then 3 caps for the second row).
+        assert_eq!(rec.stroke_origins.len(), 1 + 1 + 3);
+        let edge = |i: usize| w.row_rects[i].x1 - ITEM_PAD_X;
+        let first_cap_right =
+            rec.stroke_origins[1].x + w.rows[0].kbd.as_ref().unwrap().size_measured().width;
+        assert!((first_cap_right - edge(0)).abs() < 1e-6);
+        let k1 = w.rows[1].kbd.as_ref().unwrap().size_measured();
+        let last_cap = rec.stroke_origins[4];
+        let last_cap_w = k1.width - (last_cap.x - rec.stroke_origins[2].x);
+        assert!((last_cap.x + last_cap_w - edge(1)).abs() < 1e-6);
+        assert!((edge(0) - edge(1)).abs() < 1e-9, "one shared trailing edge");
+    }
+
+    #[test]
+    fn a_shortcut_row_widens_the_panel() {
+        let area = Size::new(1200.0, 600.0);
+        let plain = panel_width(vec![menu_item("A fairly long label for width")], None, area);
+        let with = panel_width(
+            vec![menu_item("A fairly long label for width").shortcut("Ctrl+Shift+P")],
+            None,
+            area,
+        );
+        assert!(with > plain, "{with} > {plain}");
+    }
+
+    #[test]
+    fn width_grows_up_to_the_max_and_the_setter_raises_it() {
+        let area = Size::new(1200.0, 600.0);
+        let long =
+            "An extremely long menu label that keeps going and going well past the default cap";
+        let entries = || vec![menu_item(long).shortcut("Ctrl+Shift+P")];
+        let default = panel_width(entries(), None, area);
+        assert!((default - MAX_WIDTH).abs() < 1e-9, "default cap: {default}");
+        let wide = panel_width(entries(), Some(600.0), area);
+        assert!(wide > MAX_WIDTH && wide <= 600.0, "{wide}");
+        let narrow = panel_width(entries(), Some(200.0), area);
+        assert!((narrow - 200.0).abs() < 1e-9, "{narrow}");
+    }
+
+    #[test]
+    fn an_overlong_label_ellipsizes_beside_its_shortcut() {
+        let long =
+            "An extremely long menu label that keeps going and going well past the default cap";
+        let view = glyph_menu(
+            Rect::new(700.0, 40.0, 740.0, 80.0),
+            vec![menu_item(long).shortcut("K")],
+        );
+        let mut w = build(&view);
+        layout(&mut w, Size::new(1200.0, 600.0));
+        let kbd_w = w.rows[0].kbd.as_ref().unwrap().size_measured().width;
+        let label_w = w.rows[0].label_size.width;
+        let room = w.panel.width() - 2.0 * (PANEL_PAD + ITEM_PAD_X) - SHORTCUT_GAP - kbd_w;
+        assert!(label_w <= room + 1e-6, "{label_w} fits in {room}");
+    }
+
+    #[test]
+    fn an_item_without_a_shortcut_keeps_todays_size() {
+        let area = Size::new(1200.0, 600.0);
+        let view = glyph_menu(Rect::new(700.0, 40.0, 740.0, 80.0), three_items());
+        let mut w = build(&view);
+        layout(&mut w, area);
+        assert!(w.rows.iter().all(|r| r.kbd.is_none()));
+        let content = w
+            .rows
+            .iter()
+            .map(|r| r.label_size.width)
+            .fold(0.0, f64::max);
+        let expect = (content + 2.0 * ITEM_PAD_X).clamp(MIN_WIDTH, MAX_WIDTH);
+        assert!((w.panel.width() - expect).abs() < 1e-9);
+        // Items 34 + 34 + separator 11 + item 34, plus padding.
+        assert!(
+            (w.panel.height() - (3.0 * ITEM_ROW_H + SEP_TOTAL_H + 2.0 * PANEL_PAD)).abs() < 1e-9
+        );
+    }
+
+    #[test]
+    fn equality_sees_the_shortcut() {
+        assert_ne!(MenuItem::new("Open"), MenuItem::new("Open").shortcut("K"));
+        assert_eq!(
+            MenuItem::new("Open").shortcut("K"),
+            MenuItem::new("Open").shortcut_parts(vec!["K".into()])
+        );
+        assert_ne!(
+            MenuItem::danger("Open").shortcut("K"),
+            MenuItem::danger("Open").shortcut("J")
+        );
+        assert_eq!(
+            menu_item("Open").shortcut("K"),
+            MenuEntry::Item(MenuItem::new("Open").shortcut("K"))
+        );
+    }
+
+    #[test]
+    fn semantics_label_gains_the_shortcut_text() {
+        fn logic(_s: &mut ()) -> GlyphMenuView {
+            glyph_menu(Rect::new(360.0, 10.0, 392.0, 42.0), shortcut_items())
+        }
+        let mut root: RenderRoot<(), GlyphMenuView> = RenderRoot::new();
+        let mut state = ();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(400.0, 600.0), &mut tcx as &mut dyn Any);
+        let labels: Vec<String> = root
+            .semantics()
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Button)
+            .filter_map(|(_, n)| n.label().map(str::to_owned))
+            .collect();
+        assert!(labels.contains(&"Open, K".to_string()), "{labels:?}");
+        assert!(
+            labels.contains(&"Save as a longer label, Ctrl Shift S".to_string()),
+            "{labels:?}"
+        );
+        assert!(labels.contains(&"Plain".to_string()), "{labels:?}");
+    }
+
+    #[test]
+    fn shortcut_caps_use_the_muted_ink_under_a_theme() {
+        let theme = Theme::neutral();
+        let view = glyph_menu(
+            Rect::new(700.0, 40.0, 740.0, 80.0),
+            vec![menu_item("Open").shortcut("K")],
+        );
+        let mut w = build(&view);
+        let area = Size::new(800.0, 600.0);
+        let mut tcx = TextContext::new();
+        let mut lctx =
+            LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), Some(&theme as &dyn Any));
+        w.layout(&mut lctx, &BoxConstraints::tight(area));
+        w.phase = Phase::Shown;
+        w.stagger = build_stagger(1);
+        w.stagger.advance(ft_ms(0.0));
+        w.stagger.advance(ft_ms(10_000.0));
+        let mut rec = Recorder::default();
+        let mut pctx = PaintCtx::new(Point::ZERO, area).with_theme(&theme);
+        w.paint(&mut pctx, &mut rec);
+        assert_eq!(
+            *rec.strokes.last().unwrap(),
+            with_alpha(theme.scheme().on_surface_variant, 0.18)
+        );
     }
 
     // -- Typeface: item labels follow their type-scale role ---------------
