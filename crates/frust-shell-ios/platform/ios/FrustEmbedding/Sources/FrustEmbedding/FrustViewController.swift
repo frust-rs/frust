@@ -149,6 +149,13 @@ open class FrustViewController: UIViewController {
     /// needs to stand up the new keyboard.
     private var lastAppliedKeyboardType: String?
 
+    /// The wire `"focusEpoch"` last applied, or `nil` when none has been since
+    /// the field last went inactive. It is the focus-session identity of the
+    /// focused editable: a change while the surface stays active means focus
+    /// moved to another editable, which the traits alone cannot reveal when
+    /// both are classified alike. Reset wherever `lastAppliedContentType` is.
+    private var lastAppliedFocusEpoch: UInt64?
+
     /// Whether `syncImeFocus`'s `becomeFirstResponder()` retry has already
     /// been satisfied for the CURRENT Rust-reported activation — either it
     /// landed once (`forgeView.isFirstResponder` went true), or it exhausted
@@ -1167,6 +1174,9 @@ open class FrustViewController: UIViewController {
         // Which keyboard layout the field asks for. Absent or malformed reads as
         // "text", the behaviour that predates the hint.
         let keyboardType = (state["keyboardType"] as? String) ?? "text"
+        // Which focus session the state belongs to. Absent or malformed reads
+        // as `nil`, which never counts as a move.
+        let focusEpoch = (state["focusEpoch"] as? NSNumber)?.uint64Value
 
         if userInitiated && !forgeView.isFirstResponder {
             // An explicit user touch on the Frust surface is a legitimate
@@ -1208,6 +1218,7 @@ open class FrustViewController: UIViewController {
                 lastAppliedContentType = nil
                 lastAppliedSuppressSoftKeyboard = nil
                 lastAppliedKeyboardType = nil
+                lastAppliedFocusEpoch = nil
                 claimKeyResponderIfIdle()
             }
             return
@@ -1245,6 +1256,7 @@ open class FrustViewController: UIViewController {
             applyImeKeyboardType(keyboardType, contentType: contentType)
             lastAppliedContentType = contentType
             lastAppliedKeyboardType = keyboardType
+            lastAppliedFocusEpoch = focusEpoch
             // Same ordering rule, same reason: UIKit reads the responder's
             // `inputView` when it stands the keyboard up, not afterward. A
             // focused read-only field must still BE first responder — that is
@@ -1296,6 +1308,7 @@ open class FrustViewController: UIViewController {
             applyImeKeyboardType(keyboardType, contentType: contentType)
             lastAppliedContentType = contentType
             lastAppliedKeyboardType = keyboardType
+            lastAppliedFocusEpoch = focusEpoch
             forgeView.suppressSoftKeyboard = suppressSoftKeyboard
             lastAppliedSuppressSoftKeyboard = suppressSoftKeyboard
             forgeView.resignFirstResponder()
@@ -1311,6 +1324,18 @@ open class FrustViewController: UIViewController {
             // composition-safe (see `reconcileMirror(to:)`), so the common
             // case — mirror already agrees with Rust — costs one string and
             // two range compares and notifies nothing.
+            //
+            // A change of `focusEpoch` is a move to a different editable. The
+            // mirror may still hold the old field's text and a live marked
+            // range, which `reconcileMirror` would leave alone, so the next
+            // edit would push the old text into the new field. End the
+            // composition without pushing and reseed first; the same epoch
+            // falls through to the composition-safe reconcile.
+            if let focusEpoch, focusEpoch != lastAppliedFocusEpoch {
+                lastAppliedFocusEpoch = focusEpoch
+                forgeView.discardCompositionAndReseed(from: state)
+                return
+            }
             forgeView.reconcileMirror(to: state)
         }
     }

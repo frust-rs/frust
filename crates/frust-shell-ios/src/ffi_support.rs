@@ -257,6 +257,13 @@ pub(crate) struct CaretRect {
 /// `"decimal"` / `"signedDecimal"` / `"phone"` / `"email"` / `"url"`, spelled
 /// as the Android bridge spells it. The Swift side reads an unknown or absent
 /// value as `"text"`.
+///
+/// `focus_epoch` is appended after `keyboardType`, last of all, and is
+/// **iOS-only**: the Android bridge has no such key, so this one field is not
+/// mirrored there. It is `AppTree::focus_epoch`, the focus-session identity the
+/// core changes whenever focus moves to another editable (it is never `0`), and
+/// it lets the Swift side tell "the focused editable changed" from "the same
+/// editable's state changed". The inactive sentinel carries `0`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ime_state_json(
     active: bool,
@@ -269,6 +276,7 @@ pub(crate) fn ime_state_json(
     content_type: &str,
     suppress_soft_keyboard: bool,
     keyboard_type: &str,
+    focus_epoch: u64,
 ) -> String {
     let mut out = String::with_capacity(text.len() + 128);
     out.push_str("{\"active\":");
@@ -305,7 +313,9 @@ pub(crate) fn ime_state_json(
     });
     out.push_str(",\"keyboardType\":\"");
     json_escape_into(keyboard_type, &mut out);
-    out.push_str("\"}");
+    out.push_str("\",\"focusEpoch\":");
+    let _ = write!(out, "{focus_epoch}");
+    out.push('}');
     out
 }
 
@@ -1286,26 +1296,27 @@ mod tests {
             "normal",
             false,
             "text",
+            7,
         );
         assert_eq!(
             json,
-            r#"{"active":true,"text":"hi","selBase":0,"selExt":2,"compBase":-1,"compExt":-1,"caretX":4,"caretY":8,"caretW":2,"caretH":16,"contentType":"normal","suppressSoftKeyboard":false,"keyboardType":"text"}"#
+            r#"{"active":true,"text":"hi","selBase":0,"selExt":2,"compBase":-1,"compExt":-1,"caretX":4,"caretY":8,"caretW":2,"caretH":16,"contentType":"normal","suppressSoftKeyboard":false,"keyboardType":"text","focusEpoch":7}"#
         );
     }
 
     #[test]
     fn ime_json_without_caret_emits_nulls() {
-        let json = ime_state_json(false, "", -1, -1, -1, -1, None, "normal", false, "text");
+        let json = ime_state_json(false, "", -1, -1, -1, -1, None, "normal", false, "text", 7);
         assert_eq!(
             json,
-            r#"{"active":false,"text":"","selBase":-1,"selExt":-1,"compBase":-1,"compExt":-1,"caretX":null,"caretY":null,"caretW":null,"caretH":null,"contentType":"normal","suppressSoftKeyboard":false,"keyboardType":"text"}"#
+            r#"{"active":false,"text":"","selBase":-1,"selExt":-1,"compBase":-1,"compExt":-1,"caretX":null,"caretY":null,"caretW":null,"caretH":null,"contentType":"normal","suppressSoftKeyboard":false,"keyboardType":"text","focusEpoch":7}"#
         );
     }
 
     #[test]
     fn ime_json_escapes_text_and_keeps_utf16_indices() {
         // Text with a quote is escaped; composing indices survive verbatim.
-        let json = ime_state_json(true, "a\"b", 1, 1, 0, 3, None, "normal", false, "text");
+        let json = ime_state_json(true, "a\"b", 1, 1, 0, 3, None, "normal", false, "text", 7);
         assert!(json.contains(r#""text":"a\"b""#));
         assert!(json.contains(r#""compBase":0,"compExt":3"#));
     }
@@ -1407,6 +1418,7 @@ mod tests {
             "normal",
             false,
             "text",
+            7,
         );
         // Non-finite components degrade to null rather than emitting `NaN`/`inf`
         // (which are not valid JSON); finite ones still serialize.
@@ -1416,7 +1428,7 @@ mod tests {
     #[test]
     fn ime_json_encodes_content_type_password() {
         let json = ime_state_json(
-            true, "hunter2", 7, 7, -1, -1, None, "password", false, "text",
+            true, "hunter2", 7, 7, -1, -1, None, "password", false, "text", 7,
         );
         assert!(json.contains(r#""contentType":"password""#));
     }
@@ -1434,6 +1446,7 @@ mod tests {
             "noSuggestions",
             false,
             "text",
+            7,
         );
         assert!(json.contains(r#""contentType":"noSuggestions""#));
     }
@@ -1456,17 +1469,32 @@ mod tests {
             "normal",
             true,
             "text",
+            7,
         );
         assert_eq!(
             json,
-            r#"{"active":true,"text":"read-only","selBase":0,"selExt":9,"compBase":-1,"compExt":-1,"caretX":null,"caretY":null,"caretW":null,"caretH":null,"contentType":"normal","suppressSoftKeyboard":true,"keyboardType":"text"}"#
+            r#"{"active":true,"text":"read-only","selBase":0,"selExt":9,"compBase":-1,"compExt":-1,"caretX":null,"caretY":null,"caretW":null,"caretH":null,"contentType":"normal","suppressSoftKeyboard":true,"keyboardType":"text","focusEpoch":7}"#
         );
     }
 
     #[test]
     fn ime_json_appends_keyboard_type_last() {
-        let json = ime_state_json(true, "", 0, 0, -1, -1, None, "normal", false, "phone");
-        assert!(json.ends_with(r#""suppressSoftKeyboard":false,"keyboardType":"phone"}"#));
+        let json = ime_state_json(true, "", 0, 0, -1, -1, None, "normal", false, "phone", 7);
+        assert!(
+            json.ends_with(
+                r#""suppressSoftKeyboard":false,"keyboardType":"phone","focusEpoch":7}"#
+            )
+        );
+    }
+
+    #[test]
+    fn ime_json_carries_the_focus_epoch_last() {
+        let live = ime_state_json(true, "", 0, 0, -1, -1, None, "normal", false, "text", 42);
+        assert!(live.ends_with(r#""keyboardType":"text","focusEpoch":42}"#));
+        // The inactive sentinel carries the fixed value `0`, which a live
+        // session never has.
+        let inactive = ime_state_json(false, "", -1, -1, -1, -1, None, "normal", false, "text", 0);
+        assert!(inactive.ends_with(r#""focusEpoch":0}"#));
     }
 
     #[test]
@@ -1481,7 +1509,7 @@ mod tests {
             "email",
             "url",
         ] {
-            let json = ime_state_json(true, "", 0, 0, -1, -1, None, "normal", false, wire);
+            let json = ime_state_json(true, "", 0, 0, -1, -1, None, "normal", false, wire, 7);
             assert!(json.contains(&format!(r#""keyboardType":"{wire}""#)));
         }
     }

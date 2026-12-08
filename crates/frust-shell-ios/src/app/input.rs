@@ -268,6 +268,13 @@ impl IosAppHandle {
         self.app.ime_state()
     }
 
+    /// The focus session identity (`AppTree::focus_epoch`, never `0`), published
+    /// beside [`Self::ime_state`] so the Swift side can tell a move of focus to
+    /// another editable from a change in the same editable's state.
+    pub(crate) fn focus_epoch(&self) -> u64 {
+        self.app.focus_epoch()
+    }
+
     /// Deliver one clipboard/selection verb the host's edit menu (or a
     /// hardware-keyboard chord UIKit resolved through its responder chain)
     /// asked for, as an `InputEvent::EditCommand` — focus-routed, so it reaches
