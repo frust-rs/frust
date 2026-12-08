@@ -339,18 +339,18 @@ fn hardware_key_passes_the_terminal_flag_to_resolve_key() {
     let hardware_key = squash(body(&input, "pub(crate) fn hardware_key("));
     assert_has(
         &hardware_key,
-        "ime.content_type == ImeContentType::Terminal",
-        "the caller reads the focused editable's content type",
+        "let focus = editable_focus(&*self.app);",
+        "the caller derives the focus kind through the shared helper",
     );
     assert_has(
         &hardware_key,
-        "resolve_key( named_from_hid_usage(usage), typed, base, mods, editable_focused, terminal, )",
-        "the caller hands resolve_key the Terminal flag",
+        "resolve_key(named_from_hid_usage(usage), typed, base, mods, focus)",
+        "the caller hands resolve_key the focus kind",
     );
     let common = code(&read("../frust-shell-common/src/hardware_key.rs"));
     assert_has(
         &squash(body(&common, "fn press(")),
-        "route_press(&key, mods, editable_focused, terminal, platform)",
-        "the router reads the Terminal flag itself on press",
+        "route_press(&key, mods, focus, platform)",
+        "the router reads the focus kind itself on press",
     );
 }

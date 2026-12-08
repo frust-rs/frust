@@ -497,19 +497,60 @@ fn hardware_key_passes_the_terminal_flag_to_resolve_key() {
     let body = squash(block(&code(INPUT), "pub(crate) fn hardware_key("));
     assert_has(
         &body,
-        "Some(ime) if ime.active => (true, ime.content_type == ImeContentType::Terminal),",
-        "the caller reads the focused editable's content type",
+        "let focus = editable_focus(&*self.app);",
+        "the caller derives the focus kind through the shared helper",
     );
     assert_has(
         &body,
-        "resolve_key( named_from_android_keycode(key_code), &code_point_text(unicode_char), \
-         &code_point_text(base_char), mods, editable_focused, terminal, )",
-        "the caller hands resolve_key the Terminal flag",
+        "mods, focus",
+        "the caller hands resolve_key the focus kind",
     );
     let press = squash(block(&code(COMMON), "fn press("));
     assert_has(
         &press,
-        "route_press(&key, mods, editable_focused, terminal, platform)",
-        "the router reads the Terminal flag itself on press",
+        "route_press(&key, mods, focus, platform)",
+        "the router reads the focus kind itself on press",
+    );
+}
+
+#[test]
+fn terminal_delivered_press_falls_back_to_platform_text() {
+    let kotlin = code(KOTLIN);
+    let body = squash(block(&kotlin, "override fun onKeyDown("));
+    assert_has(
+        &body,
+        "verdict == KEY_VERDICT_DELIVERED && terminalDeliveredFallsBack(keyCode, event)",
+        "a delivered Terminal press takes the text fallback",
+    );
+    assert_has(
+        &body,
+        "verdict == KEY_VERDICT_NOT_DELIVERED ||",
+        "the NOT_DELIVERED fallback for other content types is unchanged",
+    );
+    let helper = squash(block(&kotlin, "private fun terminalDeliveredFallsBack("));
+    assert_has(
+        &helper,
+        "lastKnownState?.contentType != CONTENT_TYPE_TERMINAL",
+        "the delivered fallback is gated on a Terminal field",
+    );
+    assert_has(
+        &helper,
+        "event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed",
+        "Alt characters without Ctrl or Meta",
+    );
+    assert_has(&helper, "KEYCODE_FORWARD_DEL", "forward Delete falls back");
+}
+
+#[test]
+fn terminal_chord_list_names_its_source_of_truth() {
+    let start = KOTLIN
+        .find("private fun offerTerminalChordFirst(")
+        .expect("offerTerminalChordFirst exists");
+    let preceding = &KOTLIN[..start];
+    let comment = &preceding[preceding.rfind("/**").expect("doc comment")..];
+    assert!(
+        comment.contains("terminal_platform_owned")
+            && comment.contains("crates/frust-shell-common/src/hardware_key.rs"),
+        "the Kotlin chord list names the Rust source of truth"
     );
 }

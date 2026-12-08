@@ -3,13 +3,13 @@
 //! loop's resampled drain — runs under.
 
 use frust_core::event::{
-    EditingState, ImeContentType, ImeState, InputEvent, Key, KeyEvent, Modifiers, NamedKey,
-    PointerButton, PointerEvent, PointerId, PointerPhase,
+    EditingState, ImeState, InputEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton,
+    PointerEvent, PointerId, PointerPhase,
 };
 use frust_reactive::ReactiveRuntime;
 use frust_shell_common::hardware_key::{
-    KeyAction, KeyVerdict, MobilePlatform, modifiers_from_android_meta, named_from_android_keycode,
-    resolve_key,
+    KeyAction, KeyVerdict, MobilePlatform, editable_focus, modifiers_from_android_meta,
+    named_from_android_keycode, resolve_key,
 };
 use frust_shell_common::perf;
 use frust_shell_common::resample::RawPointerSample;
@@ -277,17 +277,13 @@ impl AndroidAppHandle {
         repeat_count: i32,
     ) -> KeyVerdict {
         let mods = modifiers_from_android_meta(meta_state);
-        let (editable_focused, terminal) = match self.app.ime_state() {
-            Some(ime) if ime.active => (true, ime.content_type == ImeContentType::Terminal),
-            _ => (false, false),
-        };
+        let focus = editable_focus(&*self.app);
         let key = resolve_key(
             named_from_android_keycode(key_code),
             &code_point_text(unicode_char),
             &code_point_text(base_char),
             mods,
-            editable_focused,
-            terminal,
+            focus,
         );
         // Frame-gate latch: a key between frames forces the next frame to run
         // (see `dispatch_touch`).
