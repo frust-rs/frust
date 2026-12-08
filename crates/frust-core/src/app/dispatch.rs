@@ -8,7 +8,7 @@ use std::rc::{Rc, Weak};
 
 use kurbo::Point;
 
-use super::{FocusRun, OverlayRoute, RenderRoot, advance_focus_epoch_past};
+use super::{FocusRun, OverlayRoute, RenderRoot, advance_focus_epoch, advance_focus_epoch_past};
 use crate::anim::FrameTime;
 use crate::event::{
     ContactFrame, ContactPass, EditCommand, EventCtx, EventOutcome, EventResult, FileDropEvent,
@@ -38,6 +38,7 @@ struct DispatchFrame {
     secondary: bool,
     live_focus_epoch: u64,
     candidate_focus_epoch: u64,
+    live_holder_epoch: u64,
     focus_active_before: bool,
     /// Only an uncaptured `Move` may claim hover.
     hover_pass: bool,
@@ -384,7 +385,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             self.release_focus_session();
             self.focus_returns.forget();
         }
-        self.resolve_focus_session(&frame, focus_claim_honoured);
+        self.resolve_focus_session(&frame, focus_claim_honoured, root.focus_req_from_live);
         if focus_claim_honoured {
             self.commit_focus_target(event);
         }
@@ -451,6 +452,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             secondary,
             live_focus_epoch,
             candidate_focus_epoch,
+            live_holder_epoch: self.focus_holder_epoch,
             focus_active_before: self.focus_active,
             hover_pass: is_move && self.capture_claimant.is_none(),
             hover_ends,
@@ -857,12 +859,27 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
 
     /// Session resolution: an ended session strands everything (past the candidate); an honoured
     /// claim commits the candidate (outside a grant, clearing the keyboard flag); else the live
-    /// epoch stays. Writes `focus_epoch`, publishes it.
-    fn resolve_focus_session(&mut self, frame: &DispatchFrame, focus_claim_honoured: bool) {
+    /// epoch stays. A claim by the live holder keeps the holder generation, any other moves it
+    /// once. Writes `focus_epoch` and `focus_holder_epoch`, publishes the session.
+    fn resolve_focus_session(
+        &mut self,
+        frame: &DispatchFrame,
+        focus_claim_honoured: bool,
+        from_live: bool,
+    ) {
         if focus_claim_honoured && !frame.grant {
             self.set_keyboard_focus(false);
         }
         let session_ended = frame.focus_active_before && !self.focus_active;
+        if focus_claim_honoured && !session_ended {
+            let live = frame.live_holder_epoch;
+            if from_live {
+                // The pass's own release (a grant's) does not move a holder that claims again.
+                self.focus_holder_epoch = live;
+            } else if self.focus_holder_epoch == live {
+                self.focus_holder_epoch = advance_focus_epoch(live);
+            }
+        }
         self.focus_epoch = if session_ended {
             advance_focus_epoch_past(frame.candidate_focus_epoch, self.burned_epoch)
         } else if focus_claim_honoured {
@@ -1338,7 +1355,13 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         let _grant = FocusGrant::enter(carrier, stop.id);
         let _probe = DeliveryProbe::enter();
         let root_is_target = stop.id == ROOT_STOP;
-        self.dispatch_pass(state, &delivery, Some(root_is_target)).1
+        let holder_epoch = self.focus_holder_epoch;
+        let honoured = self.dispatch_pass(state, &delivery, Some(root_is_target)).1;
+        // An ancestor of the holder claims from the live chain, yet takes the session from it.
+        if honoured && !stop.holder && self.focus_holder_epoch == holder_epoch {
+            self.focus_holder_epoch = advance_focus_epoch(holder_epoch);
+        }
+        honoured
     }
 
     /// The traversal walk: focusable and host-bound pods in pre-order over

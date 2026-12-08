@@ -126,20 +126,21 @@ extension FrustView {
 
     /// End any composition and replace the mirror with a Rust editing state,
     /// for a **move of focus** to a different editable (the controller's
-    /// `focusEpoch` changed while the input surface stayed active).
+    /// `focusEpoch`, the focus holder's generation, changed while the input
+    /// surface stayed active).
     ///
     /// The old field's composition belongs to the old field: its committed text
     /// is whatever Rust already holds, so nothing is pushed back. Calling
     /// `syncToRust` (or `unmarkText`, which does) here would apply the old
-    /// field's mirror to whichever widget is focused now. The marked range is
-    /// therefore cleared locally first, then the mirror is reseeded and UIKit
-    /// is told the text and selection changed, so the keyboard's own
-    /// composition state resets, the way `applyReconciled` notifies. The
-    /// responder is not cycled; the keyboard stays up.
+    /// field's mirror to whichever widget is focused now. The mirror is
+    /// reseeded instead, so the text, selection and marked range all follow
+    /// the new field's published state (no marked range when it publishes no
+    /// composition), and UIKit is told the text and selection changed, so the
+    /// keyboard's own composition state resets, the way `applyReconciled`
+    /// notifies. The responder is not cycled; the keyboard stays up.
     func discardCompositionAndReseed(from state: [String: Any]) {
         inputDelegate?.textWillChange(self)
         inputDelegate?.selectionWillChange(self)
-        markedRange = NSRange(location: NSNotFound, length: 0)
         seedMirror(from: state)
         inputDelegate?.selectionDidChange(self)
         inputDelegate?.textDidChange(self)

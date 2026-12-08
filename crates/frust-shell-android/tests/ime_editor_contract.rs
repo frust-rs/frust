@@ -273,18 +273,23 @@ fn type_change_restarts_input_without_hiding() {
     assert!(!body.contains("hideSoftInput") && !body.contains("showSoftInput"));
 }
 
-#[test]
-fn focus_move_between_active_fields_restarts_without_hide_or_show() {
-    let src = view();
-    let poll = block(&src, "private fun pollImeAfterDispatch");
-    assert!(
-        poll.contains("nativeFocusEpoch(handle)"),
-        "the poll must read the focus epoch to see a move between identical fields"
-    );
+/// The focus-move branch of `pollImeAfterDispatch`, up to the type-change branch after it.
+fn focus_move_branch(poll: &str) -> &str {
     let branch = at(poll, "state.active && imeActive && focusMoved");
     let body = &poll[branch..];
     let end = at(body, "} else if (state.active && (contentTypeChanged");
-    let body = &body[..end];
+    &body[..end]
+}
+
+#[test]
+fn focus_move_between_active_fields_restarts_without_showing() {
+    let src = view();
+    let poll = block(&src, "private fun pollImeAfterDispatch");
+    assert!(
+        poll.contains("val focusHolderEpoch = nativeFocusHolderEpoch(handle)"),
+        "the poll must read the holder generation to see a move between identical fields"
+    );
+    let body = focus_move_branch(poll);
     assert!(
         body.contains("dropComposition()"),
         "the composition must be dropped"
@@ -294,12 +299,53 @@ fn focus_move_between_active_fields_restarts_without_hide_or_show() {
         "a fresh IME session is required"
     );
     assert!(
-        !body.contains("hideSoftInput") && !body.contains("showSoftInput"),
-        "a move between two active fields must neither hide nor show the keyboard"
+        !body.contains("showSoftInput"),
+        "a move between two active fields must not show the keyboard"
     );
     // The edge branches come first, so the move branch is never an edge.
+    let branch = at(poll, "state.active && imeActive && focusMoved");
     assert!(at(poll, "state.active && !imeActive") < branch);
     assert!(at(poll, "!state.active && imeActive") < branch);
+}
+
+#[test]
+fn focus_move_onto_a_suppressed_field_still_hides_the_keyboard() {
+    let src = view();
+    let poll = block(&src, "private fun pollImeAfterDispatch");
+    let body = focus_move_branch(poll);
+    let restart = at(body, "imm.restartInput(this)");
+    let hide = at(
+        body,
+        "if (state.suppressSoftKeyboard) { imm.hideSoftInputFromWindow(windowToken, 0) }",
+    );
+    assert!(
+        restart < hide,
+        "the hide follows the restart, not instead of it"
+    );
+}
+
+#[test]
+fn focus_move_decision_reads_the_holder_generation_not_the_session_epoch() {
+    let src = view();
+    let poll = block(&src, "private fun pollImeAfterDispatch");
+    assert!(
+        !poll.contains("nativeFocusEpoch"),
+        "a re-claim by the focused field moves `nativeFocusEpoch` and must not restart input"
+    );
+    assert!(src.contains("private external fun nativeFocusHolderEpoch(handle: Long): Long"));
+    assert!(
+        src.contains("private external fun nativeFocusEpoch(handle: Long): Long"),
+        "the clipboard resolver still binds to the session epoch"
+    );
+    for teardown in [
+        "override fun surfaceDestroyed(holder: SurfaceHolder)",
+        "fun onDestroy()",
+    ] {
+        assert!(
+            block(&src, teardown).contains("lastImeFocusHolderEpoch = null"),
+            "{teardown} resets the stored holder generation"
+        );
+    }
 }
 
 #[test]

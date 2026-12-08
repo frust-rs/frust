@@ -145,6 +145,17 @@ pub trait AppTree {
     /// text into the wrong field rather than costing a frame.
     fn focus_epoch(&self) -> u64;
 
+    /// The focus **holder's** generation (delegates to [`RenderRoot::focus_holder_epoch`]): it
+    /// moves when a different widget takes the session or the session ends, but not when the
+    /// focused field claims focus again (a caret tap), which [`AppTree::focus_epoch`] counts. A
+    /// mobile shell restarts its platform input on this one. Never `0`.
+    ///
+    /// Defaults to [`AppTree::focus_epoch`], which moves at least as often: a tree without the
+    /// finer counter restarts input on every re-claim, never misses a move.
+    fn focus_holder_epoch(&self) -> u64 {
+        self.focus_epoch()
+    }
+
     /// Lay the tree out against a logical (density-independent) size, threading
     /// the shell-owned `TextContext` down type-erased.
     fn layout(&mut self, logical: Size, text_ctx: &mut dyn Any);
@@ -506,6 +517,10 @@ where
 
     fn focus_epoch(&self) -> u64 {
         self.root.focus_epoch()
+    }
+
+    fn focus_holder_epoch(&self) -> u64 {
+        self.root.focus_holder_epoch()
     }
 
     fn layout(&mut self, logical: Size, text_ctx: &mut dyn Any) {

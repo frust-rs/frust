@@ -150,10 +150,11 @@ open class FrustViewController: UIViewController {
     private var lastAppliedKeyboardType: String?
 
     /// The wire `"focusEpoch"` last applied, or `nil` when none has been since
-    /// the field last went inactive. It is the focus-session identity of the
-    /// focused editable: a change while the surface stays active means focus
-    /// moved to another editable, which the traits alone cannot reveal when
-    /// both are classified alike. Reset wherever `lastAppliedContentType` is.
+    /// the field last went inactive. It is the focus holder's generation: a
+    /// change while the surface stays active means focus moved to another
+    /// editable, which the traits alone cannot reveal when both are classified
+    /// alike; a caret tap in the focused field leaves it still. Reset wherever
+    /// `lastAppliedContentType` is.
     private var lastAppliedFocusEpoch: UInt64?
 
     /// Whether `syncImeFocus`'s `becomeFirstResponder()` retry has already
@@ -1174,7 +1175,7 @@ open class FrustViewController: UIViewController {
         // Which keyboard layout the field asks for. Absent or malformed reads as
         // "text", the behaviour that predates the hint.
         let keyboardType = (state["keyboardType"] as? String) ?? "text"
-        // Which focus session the state belongs to. Absent or malformed reads
+        // Which focus holder the state belongs to. Absent or malformed reads
         // as `nil`, which never counts as a move.
         let focusEpoch = (state["focusEpoch"] as? NSNumber)?.uint64Value
 
@@ -1325,7 +1326,9 @@ open class FrustViewController: UIViewController {
             // case — mirror already agrees with Rust — costs one string and
             // two range compares and notifies nothing.
             //
-            // A change of `focusEpoch` is a move to a different editable. The
+            // A change of `focusEpoch` (the holder generation, which a re-claim
+            // by the focused field leaves still) is a move to a different
+            // editable. The
             // mirror may still hold the old field's text and a live marked
             // range, which `reconcileMirror` would leave alone, so the next
             // edit would push the old text into the new field. End the
