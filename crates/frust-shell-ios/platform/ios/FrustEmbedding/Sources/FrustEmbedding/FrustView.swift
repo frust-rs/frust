@@ -376,13 +376,15 @@ final class FrustView: UIView {
 
     /// Called when the soft keyboard's backspace arrives with nothing to
     /// delete (empty selection at caret 0, no marked text). The controller
-    /// forwards it to `frust_soft_backspace`; a closure for the same reason
-    /// as `onEditCommand`.
-    var onSoftBackspace: (() -> Void)?
+    /// forwards it to `frust_soft_backspace` and returns the editing state
+    /// Rust publishes after the key (as `imeAction` does), or `nil` with no
+    /// live handle; a closure for the same reason as `onEditCommand`.
+    var onSoftBackspace: (() -> [String: Any]?)?
 
-    /// Whether the focused field is a Terminal content type, whose content is
-    /// not the platform text buffer. Set by the controller's
-    /// `applyImeContentType`; read by `hasText`.
+    /// Whether the content type applied to this view is Terminal, whose
+    /// content is not the platform text buffer. Read by `hasText`. Written
+    /// only by the controller's `lastAppliedContentType` observer, so it can
+    /// never disagree with the content type the controller last applied.
     var isTerminalInput: Bool = false
 
     /// The iOS 16+ `UIEditMenuInteraction`, stored type-erased.
