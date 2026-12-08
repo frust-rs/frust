@@ -166,9 +166,12 @@ impl<State: 'static> FlexChild<State> {
     /// ```
     ///
     /// Free space that a loose child leaves unused is not handed to the other
-    /// children; main-axis alignment then places the children as usual. The
-    /// container's own main size is unchanged. On an [`inflexible`] or
-    /// [`keyed`] child this is a no-op.
+    /// children, and main-axis alignment does not reposition them: whenever any
+    /// child is flexible, loose or tight, [`MainAxisAlignment`] other than
+    /// `Start` has no effect. The unused space trails the last child. The
+    /// container's own main size is unchanged, so a bounded row or column still
+    /// fills its bound. On an [`inflexible`] or [`keyed`] child this is a
+    /// no-op.
     pub fn loose(mut self) -> Self {
         self.loose = true;
         self
@@ -426,7 +429,8 @@ fn effective_loose<State: 'static>(child: &FlexChild<State>) -> bool {
 /// Build the box constraints for one flex child.
 ///
 /// `main_min..main_max` bound the main axis (inflexible children get
-/// `0..∞`; flexible children a tight `share..share`). Under `stretch` the cross
+/// `0..∞`; a flexible child is `share..=share` when tight and `0..=share` when
+/// loose). Under `stretch` the cross
 /// axis is tight at `cross_bound`; otherwise it is loose up to `cross_max`.
 fn child_constraints(
     axis: Axis,
@@ -561,8 +565,8 @@ impl Widget for FlexWidget {
         }
 
         // Pass 2: divide the remaining main-axis space among flexible children in
-        // proportion to their flex factor, laying each out under a tight main
-        // constraint equal to its share.
+        // proportion to their flex factor. Each is laid out under a main
+        // constraint of `share..=share` when tight, or `0..=share` when loose.
         let free = if max_main.is_finite() {
             (max_main - allocated_main).max(0.0)
         } else {

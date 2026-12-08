@@ -754,6 +754,9 @@ impl<State: 'static> ScrollView<State> {
     /// fits has nothing to scroll: it claims no drags (an enclosing
     /// scrollable or sheet drag receives them) and shows no scrollbar.
     ///
+    /// This only has an effect under a bounded max height. Under an unbounded
+    /// bound the viewport equals the content, so the view never scrolls.
+    ///
     /// ```
     /// use frust_widgets::{ConstrainedBox, scroll_view, text};
     /// // A dialog body at most 300 px tall: shorter content shrinks the
