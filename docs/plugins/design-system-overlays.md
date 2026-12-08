@@ -57,11 +57,21 @@ in a catalog.
 
 - **Both plugins' overlay hosts animate their exit, not just their entrance.** Each `modal` host
   stages every dismiss (scrim tap, Escape, close button, drag, back) as a reverse ramp and fires the
-  app's dismissal only once it settles — material's staged pop is identity-guarded against the
-  navigator stack and ramps back open instead if the stack moved during the ramp; `frust-shadcn`'s
-  drawer adds drag-to-close on all four pinned edges with a velocity-flick threshold and Base
-  UI-style snap points. Each `anchored` host takes the same shape through a builder-level
-  `.open(bool)`: an app wanting an exit ramp keeps the host mounted and toggles `open` rather than
-  unmounting it, since the framework cannot keep a conditionally-mounted view alive past the rebuild
-  that drops it (the *kept-mounted pattern*, in each plugin's `overlay/anchored.rs`; see
+  app's dismissal only once it settles. `frust-shadcn`'s drawer adds drag-to-close on all four
+  pinned edges with a velocity-flick threshold and Base UI-style snap points.
+  Each `anchored` host takes the same shape through a builder-level `.open(bool)`: an app wanting
+  an exit ramp keeps the host mounted and toggles `open` rather than unmounting it, since the
+  framework cannot keep a conditionally-mounted view alive past the rebuild that drops it (the
+  *kept-mounted pattern*, in each plugin's `overlay/anchored.rs`; see
   `shadcn-anchored-exit-needs-kept-mounted` in [LIMITATIONS.md](../LIMITATIONS.md)).
+
+- **Every staged-exit host removes its own page by token.** The Glyph sheet, side sheet and dialog
+  and the shadcn, Material and beUI modal hosts mark their page with a `PageToken` at push and
+  remove it with `NavigatorController::pop_page` when the exit settles, never a bare `pop()`, so a
+  page pushed above an exiting overlay stays and the overlay's page leaves from under it. A
+  programmatic close or dismiss (a Glyph sheet handle's `close`, say) requests a repaint itself,
+  since the exit only advances while painted. An exiting Glyph overlay stays modal but routes no
+  input to its content. `show_glyph_dialog` removes the dialog's page itself and then runs a
+  caller's `on_close`, which therefore must not pop. **Known behaviour:** an opaque page pushed
+  during an exit hides the overlay, whose exit only advances while it is painted, so its page is
+  removed once that page leaves.

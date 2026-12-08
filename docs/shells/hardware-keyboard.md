@@ -13,7 +13,7 @@ or an offer stage on either mobile view.
 | Module | Responsibility |
 |--------|-----------------|
 | `frust-shell-common::pressed_keys` | `PressedKeys<P>`, the winit-free pairing of each held physical key with the logical key reported at its press (64 at most, the oldest dropped past that), so a release names the key that went down; it also hands back the keys pressed under Meta for a host that sends them no release. Desktop and web use it directly, the mobile shells through `hardware_key` (see Cross-cutting host signals) |
-| `frust-shell-common::hardware_key` | The hardware-keyboard router both mobile shells call from their FFI glue, which holds no mapping of its own: Android key codes and USB HID usages to `NamedKey` (`named_from_android_keycode`/`named_from_hid_usage`), meta state and `UIKeyModifierFlags` to `Modifiers`, `resolve_key` (a named key wins; a Ctrl or Meta chord reads the unmodified character, so `Ctrl+C` is `c`; control characters, `UIKeyInput*` strings and text over 16 bytes give no key), `route_press` (the table under Cross-cutting host signals) and `HardwareKeys::dispatch`, which pushes the chord (`AppTree::set_modifiers`), pairs each release with its delivered press, releases everything on a cancel (`AppTree::cancel_held_keys`) and answers a `KeyVerdict`. `KeyAction` (0 down, 1 up, 2 modifiers only, 3 cancel) and `KeyVerdict` (0 not delivered, 1 delivered, 2 handled) are a numeric ABI shared with the Kotlin view and `frust_ffi.h` |
+| `frust-shell-common::hardware_key` | The hardware-keyboard router both mobile shells call from their FFI glue, which holds no mapping of its own: Android key codes and USB HID usages to `NamedKey` (`named_from_android_keycode`/`named_from_hid_usage`), meta state and `UIKeyModifierFlags` to `Modifiers`, `resolve_key` (a named key wins; a Ctrl or Meta chord reads the unmodified character, so `Ctrl+C` is `c`; control characters, `UIKeyInput*` strings and text over 16 bytes give no key), `route_press` (the table under Cross-cutting host signals) and `HardwareKeys::dispatch`, which pushes the chord (`AppTree::set_modifiers`), pairs each release with its delivered press, releases everything on a cancel (`AppTree::cancel_held_keys`) and answers a `KeyVerdict`; `HardwareKeys::soft_backspace` delivers the soft keyboard's empty backward delete (Cross-cutting host signals). `KeyAction` (0 down, 1 up, 2 modifiers only, 3 cancel) and `KeyVerdict` (0 not delivered, 1 delivered, 2 handled) are a numeric ABI shared with the Kotlin view and `frust_ffi.h` |
 
 ## Data Flow
 
@@ -34,7 +34,8 @@ or an offer stage on either mobile view.
   | Arrows, Home/End, PageUp/PageDown | key event | platform |
   | Tab, Escape, function keys, Insert, every other chord | key event | key event |
 
-  So a modified Enter, Backspace or Delete never reaches the app from a focused field. A bare Escape
+  So a modified Enter, Backspace or Delete never reaches the app from a focused field, with one
+  exception below (soft Backspace). A bare Escape
   with a field focused answers handled even when declined, so the platform never also acts on it
   (Android would read Back); a handled press's release is kept from the platform too. **Android**
   (`FrustSurfaceView`): with no field focused a key is offered before the IME (`onKeyPreIme`), so an
@@ -56,6 +57,19 @@ or an offer stage on either mobile view.
   keys at `onPause`/`onStop` and on view or window focus loss; iOS at resign-active, background and
   key-window loss (its own window only). The mapping tables and UIKit flag bits are unverified on
   hardware (Verification State).
+- **Soft Backspace:** the exception to "Backspace stays with the platform". A backward delete with
+  no selection, no composing (Android) or marked (iOS) text and the caret at 0 has nothing for the
+  platform to delete, so the shell reports it (`nativeOnSoftBackspace` on Android,
+  `frust_soft_backspace` on iOS) and `HardwareKeys::soft_backspace` delivers one bare Backspace
+  press and release to the focused widget. It is never recorded as a held key and carries no
+  modifiers. It exists for a widget whose content is not the platform buffer, such as a terminal,
+  which would otherwise never see the key. After the key the host reads Rust's editing state back
+  instead of re-applying its own mirror. On iOS `hasText` stays true while the focused field's
+  content type is Terminal, so UIKit keeps calling `deleteBackward`. **Intentional platform
+  difference:** on iOS a hardware Backspace at caret 0 is also reported, because UIKit routes it
+  through `deleteBackward`; on Android only the soft keyboard's delete is reported and the hardware
+  path is unchanged. An empty non-Terminal field on iOS may not report if UIKit skips
+  `deleteBackward` while `hasText` is false.
 
 ## Verification State
 

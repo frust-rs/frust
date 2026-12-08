@@ -66,6 +66,14 @@ Read when: changing back arbitration, `BackPolicy`, `overlay_host()`, edge-swipe
     before the routed page's nodes. Back arbitration's reach check reads `input_routed_pages()`,
     the set input routing uses.
 
+  - **Staged-exit hosts pop by token:** an overlay host that animates its exit removes its page
+    later than it decided to, and a page may have been pushed above it meanwhile. It marks its
+    page with `PushOptions::token(PageToken)` and removes it with `pop_page` /
+    `pop_page_with_result`, never a bare `pop()`: a covered page leaves with no transition, the
+    page above stays, and a close result is dropped when the page was already removed. A token
+    marks one page, so a host creates a fresh one per push; see [navigation.md](navigation.md)
+    for the full contract.
+
 - IndexedStack flow: `IndexedStack(index, children)` builds every child (each keeps its state, e.g.
   a tab's navigator stack) but paints, routes input to and exposes semantics for the selected one
   only; broadcasts reach all. Hidden tabs keep their cached layout through the per-pod skip rule;
