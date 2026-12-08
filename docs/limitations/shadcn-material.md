@@ -260,29 +260,6 @@ dismiss" module-doc section; `plugins/material/src/dialog.rs` (module doc, "The 
 header's close button dismisses unstaged"; `FullScreenDialogView::dismiss_handle`, whose doc says
 the close affordance is not routed through it; `close_view` built from `on_dismiss`).
 
-### `material-staged-pop-one-frame-race` — a staged modal/sheet pop's identity guard still has a one-frame race window
-
-**Observed**: `StagedPop` (`plugins/material/src/overlay/modal.rs`, shared by `sheet.rs`'s bottom
-sheet) arms itself against `NavigatorController::depth()` when an exit stages and refuses the
-deferred pop if depth moved by the time the ramp settles, which narrows a
-wrong-page-pop from the whole ~300ms exit ramp down to a single frame. Depth is still read as
-published at the *last rebuild*, though: a push enqueued after the rebuild immediately preceding
-the settling paint, and before that paint runs, is invisible to the guard. The same wrong-page-pop
-the guard exists to prevent can still happen in that narrowed window.
-
-**Applies to**: any `frust_material` app dismissing a dialog/alert dialog/bottom/side sheet/
-full-screen search/picker while racing an app-driven push (deep link, async completion) against
-that dismissal's settle.
-
-**Why accepted / fix direction**: `NavigatorController` publishes no signal a widget can observe
-between rebuild and paint — `depth()` and `route_generation()` share the same publish-at-last-
-rebuild timing, so neither closes the gap from inside `StagedPop`. A real fix is a navigator-level
-seam for identity-checked pops (e.g. `pop_if`/`pop_route(id)`) in `frust-widgets` that resolves
-identity at the pop itself rather than off a paint-time snapshot.
-
-**Evidence**: `plugins/material/src/overlay/modal.rs`'s `StagedPop` doc comment ("Both share the
-same advisory staleness … narrows the exposure … does not erase it").
-
 ### `material-refresh-no-hold-offset-during-refresh` — `ScrollView` has no seam to pin scroll position while a pull-to-refresh is in flight
 
 **Observed**: `frust_material::refresh_indicator` overlays the pull indicator at its resting offset

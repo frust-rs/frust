@@ -285,3 +285,15 @@ viewport-top row, so the gap does not apply while it is stuck.
 **Why accepted**: it predates the exact-extent mode, the anchor probe only confirms rows by the first surviving window row (it cannot see a row it never materialized), and changing the probe affects all three extent modes. A removal is bounded to one row's extent, but a batch insert just above the screen moves the content by the whole batch.
 
 **Evidence**: originates from a phase review finding of the exact-extent `ListView` work (2026-11-11); established from the code path and headless tests, not from a device observation: `crates/frust-widgets/src/list_view.rs` (`apply_exact_anchor_shift`, `anchor_shift_items`) and `crates/frust-widgets/tests/list_item_extent.rs` (`a_single_row_edit_inside_the_leading_buffer_is_not_corrected`, `two_rows_inserted_in_the_leading_gap_move_the_content_by_their_sum`, `removing_the_row_holding_the_top_edge_falls_back_to_a_row_above`, `editing_the_windows_first_row_is_corrected`).
+
+### `container-fill-brush-uniform-radius` — a non-solid `ContainerView::fill_brush` rounds every corner to the largest radius
+
+**Observed**: with unequal corner radii, a non-solid `fill_brush` (a gradient or an image brush) paints all four corners at the largest of the four radii, because the scene's brush fill takes one uniform radius. The border and a solid fill keep their per-corner radii, so a gradient fill can poke past a border that is rounded less at some corner. Brush coordinates are also only partly box-local: a gradient is placed in the box's own coordinates (the origin is its top-left), but an image brush stays in scene space.
+
+**Applies to**: apps that set `.fill_brush(..)` together with a per-corner `.radius(CornerRadii::new(..))` whose corners differ, or that give `fill_brush` an image brush.
+
+**Workaround**: use equal corner radii with a gradient or image brush, or a solid fill where per-corner radii are needed. Position an image brush in scene coordinates.
+
+**Why accepted**: the scene's brush fill takes a single uniform radius. A per-corner brush fill needs a new scene call, and the uniform case is the common one for a header or card gradient.
+
+**Evidence**: (2026-12-08) `crates/frust-widgets/src/container.rs` (`ContainerView::fill_brush` doc; the non-solid arm of the paint fill uses `resolved.largest()` and `localize_brush`), read from the code, not a device observation.
