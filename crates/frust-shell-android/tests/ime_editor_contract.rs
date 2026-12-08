@@ -152,14 +152,28 @@ fn soft_backspace_is_reported_only_when_a_backward_delete_has_nothing_to_delete(
 #[test]
 fn soft_backspace_needs_no_composing_span_at_the_caret() {
     let src = view();
+    let caret = block(&src, "private fun caretAtStart(): Boolean");
     assert!(
-        src.contains(
-            "private fun caretAtStart(): Boolean = Selection.getSelectionStart(editable) == 0 \
+        caret.contains(
+            "val compStart = getComposingSpanStart(editable) \
+             val compEnd = getComposingSpanEnd(editable) \
+             val composing = compStart >= 0 && compEnd > compStart"
+        ),
+        "only a NON-EMPTY composing span suppresses the report: a zero-length or stale \
+         span at 0 holds nothing for the delete to edit"
+    );
+    assert!(
+        caret.contains(
+            "return Selection.getSelectionStart(editable) == 0 \
              && Selection.getSelectionEnd(editable) == 0 \
-             && getComposingSpanStart(editable) < 0"
+             && !composing"
         ),
         "a delete with a composing region at the caret edits the composition and must \
          not be reported as a Backspace with nothing to delete"
+    );
+    assert!(
+        !caret.contains("getComposingSpanStart(editable) < 0"),
+        "a bare span-start check suppresses the report for an empty span"
     );
 }
 
@@ -167,30 +181,59 @@ fn soft_backspace_needs_no_composing_span_at_the_caret() {
 fn soft_backspace_reconciles_the_mirror_before_any_later_push() {
     let src = view();
     let report = block(&src, "private fun reportSoftBackspace");
+    let pending = at(report, "pushMirror()");
     let key = at(report, "nativeOnSoftBackspace(handle)");
     let poll = at(report, "pollImeAfterDispatch()");
     let record = at(report, "lastPushed = mirrorSnapshot()");
+    assert!(
+        pending < key,
+        "edits the IME made earlier in the batch (LatinIME's finishComposingText before \
+         KEYCODE_DEL) must reach Rust before the key, or the key meets a field that still \
+         holds the ended composition"
+    );
     assert!(
         key < poll && poll < record,
         "the report must reconcile the mirror to Rust's post-key state and then record \
          it as pushed, in that order: a batch edit still open when the key ran would \
          otherwise push its pre-key mirror into whichever field now has focus"
     );
+    assert_eq!(
+        report.matches("pushMirror()").count(),
+        1,
+        "the report pushes once, before the key: no pre-key mirror may be pushed after it"
+    );
     assert!(
         !report.contains("sync()") && !report.contains("nativeImeApply"),
-        "the report itself must push nothing to Rust"
+        "the report pushes only through pushMirror's dedup, never sync() (a no-op inside \
+         the batch) or its own marshalling"
+    );
+
+    // The batch gate lives in sync() alone; the push it guards is shared, so the
+    // report reuses the same marshalling and dedup instead of a copy.
+    let sync = block(&src, "private fun sync()");
+    assert!(sync.contains("if (batchDepth > 0 || handle == 0L) return pushMirror()"));
+    assert!(!sync.contains("nativeImeApply"));
+    let push = block(&src, "private fun pushMirror()");
+    assert!(
+        !push.contains("batchDepth"),
+        "the shared push must not carry the batch gate"
+    );
+    assert!(push.contains("if (activeConnection !== this) return"));
+    assert_eq!(
+        src.matches("nativeImeApply(").count(),
+        2,
+        "one declaration and one call: the push marshalling is not duplicated"
     );
 
     // The pending batch sync dedups against the very snapshot the report records,
     // before it can push.
-    let sync = block(&src, "private fun sync()");
-    assert!(sync.contains(
+    assert!(push.contains(
         "val snapshot = mirrorSnapshot() if (snapshot == lastPushed) return lastPushed = snapshot"
     ));
-    assert!(at(sync, "if (snapshot == lastPushed) return") < at(sync, "nativeImeApply("));
+    assert!(at(push, "if (snapshot == lastPushed) return") < at(push, "nativeImeApply("));
     let end = block(&src, "override fun endBatchEdit");
     assert!(
-        end.contains("sync()") && !end.contains("nativeImeApply"),
+        end.contains("sync()") && !end.contains("nativeImeApply") && !end.contains("pushMirror"),
         "closing a batch may push only through sync()'s dedup"
     );
 }
