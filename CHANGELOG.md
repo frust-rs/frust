@@ -119,6 +119,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Fixed
 
+- On iOS, the first soft-keyboard backspace on an empty field after its composing text was
+  deleted was not delivered.
 - Accessibility bounds of content inside a `DetentController`-driven surface are published at the
   painted position once the surface settles, jumps, is placed or changes extent, and those of
   content inside a scroll surface once the scroll comes to rest. Before, assistive technology and
