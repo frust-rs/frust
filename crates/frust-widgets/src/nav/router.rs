@@ -4131,6 +4131,7 @@ mod tests {
             content_type: Default::default(),
             suppress_soft_keyboard: false,
             keyboard_type: frust_core::KeyboardType::Text,
+            alt_is_meta: false,
         }
     }
     impl View<()> for FieldLeaf {

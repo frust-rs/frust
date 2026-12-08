@@ -12,8 +12,12 @@
 //! content type is [`ImeContentType::Terminal`] has no local caret, clipboard
 //! chord or word delete for the platform to own, so the platform keeps only its
 //! typed text, a bare Enter and Backspace and (iOS) the bare Command clipboard
-//! and select-all chords; every named key and every Ctrl, Alt or Meta chord
-//! reaches the tree. Neither shell holds mapping
+//! and select-all chords; every named key and every Ctrl or Meta chord reaches
+//! the tree. Whether Alt (Option) is a Meta key there is the field's choice,
+//! `ImeState::alt_is_meta`: when true an Alt character press is a chord
+//! delivered with its base character; when false (the default) it types the
+//! layout's character (AltGr+Q gives `@`) and stays with the platform. Neither
+//! shell holds mapping
 //! logic; both call this module through their FFI glue, with [`KeyAction`] and
 //! [`KeyVerdict`] as the shared numeric ABI.
 
@@ -169,15 +173,20 @@ pub enum EditableFocus {
     /// An active editable of any content type but Terminal.
     Text,
     /// An active editable whose content type is [`ImeContentType::Terminal`].
-    Terminal,
+    /// `alt_is_meta` is the field's `ImeState::alt_is_meta` choice: whether an Alt
+    /// (Option) character press is a Meta chord (true) or typed text (false).
+    Terminal { alt_is_meta: bool },
 }
 
-/// Derive the [`EditableFocus`] of `app` from its IME state (active + content type).
+/// Derive the [`EditableFocus`] of `app` from its IME state (active, content
+/// type and, for a Terminal, `alt_is_meta`).
 pub fn editable_focus(app: &(impl AppTree + ?Sized)) -> EditableFocus {
     match app.ime_state() {
         Some(ime) if ime.active => {
             if ime.content_type == ImeContentType::Terminal {
-                EditableFocus::Terminal
+                EditableFocus::Terminal {
+                    alt_is_meta: ime.alt_is_meta,
+                }
             } else {
                 EditableFocus::Text
             }
@@ -187,10 +196,11 @@ pub fn editable_focus(app: &(impl AppTree + ?Sized)) -> EditableFocus {
 }
 
 /// Resolve a press into a frust [`Key`]. A named key wins. Otherwise a chord
-/// (Ctrl or Meta held, or Alt held with no editable or a Terminal one
-/// focused, where Option has no text to type) uses the `base` text, so
-/// `Ctrl+C` reads as `c` and a Terminal `Alt+B` as `b`; plain typing uses
-/// `typed`. `focus` says whether an editable, and a Terminal one
+/// (Ctrl or Meta held, or Alt held with no editable focused or with a Terminal
+/// one whose `alt_is_meta` is true) uses the `base` text, so `Ctrl+C` reads as
+/// `c` and such an `Alt+B` as `b`; plain typing, and Alt on a text editable or
+/// on a Terminal with `alt_is_meta` false (AltGr+Q gives `@`), uses `typed`.
+/// `focus` says whether an editable, and a Terminal one
 /// ([`ImeContentType::Terminal`]), is focused. Empty text, control characters,
 /// UIKit's `UIKeyInput*` special strings and text over 16 bytes give `None`.
 pub fn resolve_key(
@@ -203,7 +213,12 @@ pub fn resolve_key(
     if let Some(named) = named {
         return Some(Key::Named(named));
     }
-    let alt_chord = mods.alt && matches!(focus, EditableFocus::None | EditableFocus::Terminal);
+    let alt_chord = mods.alt
+        && match focus {
+            EditableFocus::None => true,
+            EditableFocus::Text => false,
+            EditableFocus::Terminal { alt_is_meta } => alt_is_meta,
+        };
     let chord = mods.ctrl || mods.meta || alt_chord;
     let text = if chord { base } else { typed };
     let rejected = text.is_empty()
@@ -225,16 +240,19 @@ fn is_edit_letter(text: &str) -> bool {
 /// Enter, Backspace and Delete, and on iOS the caret keys under any modifiers.
 ///
 /// A Terminal editable (content type [`ImeContentType::Terminal`]) keeps far
-/// less with the platform, on both platforms: a character without Ctrl, Alt or
-/// Meta (Shift allowed), a bare Enter, a bare Backspace and, on iOS only, a
-/// bare Command+C/X/V/A. Every other press is delivered: every named key
-/// (arrows, Home, End, PageUp, PageDown, Delete, Insert, Tab, Escape, function
-/// keys) under any modifiers, Enter and Backspace with any modifier held, and
-/// any character with Ctrl, Alt or Meta held, Android's Ctrl+C/X/V/A included.
+/// less with the platform, on both platforms: a character without Ctrl or Meta
+/// (Shift allowed; Alt too unless the field set `alt_is_meta`), a bare Enter, a
+/// bare Backspace and, on iOS only, a bare Command+C/X/V/A. Every other press
+/// is delivered: every named key (arrows, Home, End, PageUp, PageDown, Delete,
+/// Insert, Tab, Escape, function keys) under any modifiers, Enter and
+/// Backspace with any modifier held (Alt included), any character with Ctrl or
+/// Meta held (Alt alongside or not), Android's Ctrl+C/X/V/A included, and, only
+/// with `alt_is_meta` true, a character with Alt held.
 ///
-/// A Terminal press the app does not handle still falls back to the platform's
-/// text handling on both platforms (iOS forwards it to `super`, Android runs
-/// its text fallback on the Delivered verdict).
+/// A press delivered but not handled by the app still falls back to the
+/// platform's text handling: iOS forwards it to `super`; Android runs its text
+/// fallback on the Delivered verdict for an Alt character without Ctrl or Meta,
+/// Backspace and forward Delete.
 pub fn route_press(
     key: &Key,
     mods: Modifiers,
@@ -243,7 +261,9 @@ pub fn route_press(
 ) -> KeyRoute {
     let platform_owned = match focus {
         EditableFocus::None => return KeyRoute::Deliver,
-        EditableFocus::Terminal => terminal_platform_owned(key, mods, platform),
+        EditableFocus::Terminal { alt_is_meta } => {
+            terminal_platform_owned(key, mods, platform, alt_is_meta)
+        }
         EditableFocus::Text => text_platform_owned(key, mods, platform),
     };
     if platform_owned {
@@ -258,10 +278,16 @@ fn command_alone(mods: Modifiers) -> bool {
     mods.meta && !mods.ctrl && !mods.shift && !mods.alt
 }
 
-/// Whether a focused Terminal editable leaves `key` to the platform.
-fn terminal_platform_owned(key: &Key, mods: Modifiers, platform: MobilePlatform) -> bool {
+/// Whether a focused Terminal editable leaves `key` to the platform; Alt makes a
+/// character a chord only when `alt_is_meta`.
+fn terminal_platform_owned(
+    key: &Key,
+    mods: Modifiers,
+    platform: MobilePlatform,
+    alt_is_meta: bool,
+) -> bool {
     match key {
-        Key::Character(_) if !mods.ctrl && !mods.alt && !mods.meta => true,
+        Key::Character(_) if !mods.ctrl && !mods.meta && !(mods.alt && alt_is_meta) => true,
         Key::Character(text) => {
             platform == MobilePlatform::Ios && command_alone(mods) && is_edit_letter(text)
         }
@@ -460,11 +486,13 @@ mod tests {
     use super::*;
 
     /// Records every event and modifier push; `editable` drives `ime_state`,
-    /// and `terminal` makes the focused editable a Terminal one.
+    /// `terminal` makes the focused editable a Terminal one, and `alt_is_meta`
+    /// is the Terminal's Alt choice.
     #[derive(Default)]
     struct FakeAppTree {
         editable: bool,
         terminal: bool,
+        alt_is_meta: bool,
         handled: bool,
         events: Vec<InputEvent>,
         modifiers: Vec<Modifiers>,
@@ -484,6 +512,13 @@ mod tests {
                 editable: true,
                 terminal: true,
                 ..Self::default()
+            }
+        }
+
+        fn terminal_alt_meta(alt_is_meta: bool) -> Self {
+            Self {
+                alt_is_meta,
+                ..Self::terminal()
             }
         }
     }
@@ -537,6 +572,7 @@ mod tests {
                 } else {
                     ImeContentType::Normal
                 },
+                alt_is_meta: self.alt_is_meta,
                 ..ImeState::default()
             })
         }
@@ -1305,11 +1341,16 @@ mod tests {
     }
 
     /// The Terminal routing rule, restated from its specification: the
-    /// platform keeps typed text, a bare Enter and Backspace, and on iOS the
-    /// bare Command clipboard and select-all chords; everything else is
-    /// delivered.
-    fn terminal_rule(key: &Key, m: Modifiers, platform: MobilePlatform) -> KeyRoute {
-        let chord = m.ctrl || m.alt || m.meta;
+    /// platform keeps typed text (an Alt character only when the field did not
+    /// choose Alt as Meta), a bare Enter and Backspace, and on iOS the bare
+    /// Command clipboard and select-all chords; everything else is delivered.
+    fn terminal_rule(
+        key: &Key,
+        m: Modifiers,
+        platform: MobilePlatform,
+        alt_is_meta: bool,
+    ) -> KeyRoute {
+        let chord = m.ctrl || m.meta || (m.alt && alt_is_meta);
         let platform_owned = match key {
             Key::Named(NamedKey::Enter | NamedKey::Backspace) => m == Modifiers::NONE,
             Key::Named(_) => false,
@@ -1330,14 +1371,20 @@ mod tests {
     #[test]
     fn route_table_terminal_sweeps_every_key_and_chord() {
         for platform in [MobilePlatform::Android, MobilePlatform::Ios] {
+            for alt_is_meta in [false, true] {
+                for key in every_key() {
+                    for m in every_chord() {
+                        assert_eq!(
+                            route_press(&key, m, EditableFocus::Terminal { alt_is_meta }, platform),
+                            terminal_rule(&key, m, platform, alt_is_meta),
+                            "Terminal alt_is_meta={alt_is_meta} {key:?} {m:?} {platform:?}"
+                        );
+                    }
+                }
+            }
             for key in every_key() {
                 for m in every_chord() {
-                    assert_eq!(
-                        route_press(&key, m, EditableFocus::Terminal, platform),
-                        terminal_rule(&key, m, platform),
-                        "Terminal {key:?} {m:?} {platform:?}"
-                    );
-                    // The flag means nothing with no editable focused.
+                    // The Alt choice means nothing with no editable focused.
                     assert_eq!(
                         route_press(&key, m, EditableFocus::None, platform),
                         KeyRoute::Deliver,
@@ -1348,73 +1395,84 @@ mod tests {
         }
     }
 
+    /// (platforms, key, chord, text editable, Terminal with `alt_is_meta`
+    /// true, Terminal with `alt_is_meta` false).
+    type Row<'a> = (
+        &'a [MobilePlatform],
+        Key,
+        Modifiers,
+        KeyRoute,
+        KeyRoute,
+        KeyRoute,
+    );
+
     #[test]
     fn route_table_terminal_versus_text_editable() {
         use KeyRoute::{Deliver as D, Platform as P};
         use MobilePlatform::{Android, Ios};
         let shift_alt = mods(true, false, true, false);
         let cmd_shift = mods(true, false, false, true);
-        // (platforms, key, chord, text editable, Terminal editable)
         let both = [Android, Ios];
-        let rows: Vec<(&[MobilePlatform], Key, Modifiers, KeyRoute, KeyRoute)> = vec![
+        let rows: Vec<Row<'_>> = vec![
             // Typed text stays with the platform; Ctrl, Alt or Meta make a chord.
-            (&both, ch("a"), Modifiers::NONE, P, P),
-            (&both, ch("A"), Modifiers::SHIFT, P, P),
-            (&both, ch(" "), Modifiers::NONE, P, P),
-            (&both, ch("b"), ALT, P, D),
-            (&both, ch("b"), shift_alt, P, D),
-            (&both, ch("b"), CTRL, D, D),
-            (&both, ch("1"), ALT, P, D),
+            (&both, ch("a"), Modifiers::NONE, P, P, P),
+            (&both, ch("A"), Modifiers::SHIFT, P, P, P),
+            (&both, ch(" "), Modifiers::NONE, P, P, P),
+            (&both, ch("b"), ALT, P, D, P),
+            (&both, ch("b"), shift_alt, P, D, P),
+            (&both, ch("b"), CTRL, D, D, D),
+            (&both, ch("1"), ALT, P, D, P),
             // Bare Enter and Backspace stay; with any modifier they are delivered.
-            (&both, named(NamedKey::Enter), Modifiers::NONE, P, P),
-            (&both, named(NamedKey::Backspace), Modifiers::NONE, P, P),
-            (&both, named(NamedKey::Enter), Modifiers::SHIFT, P, D),
-            (&both, named(NamedKey::Enter), CTRL, P, D),
-            (&both, named(NamedKey::Enter), ALT, P, D),
-            (&both, named(NamedKey::Enter), META, P, D),
-            (&both, named(NamedKey::Backspace), Modifiers::SHIFT, P, D),
-            (&both, named(NamedKey::Backspace), CTRL, P, D),
-            (&both, named(NamedKey::Backspace), ALT, P, D),
-            (&both, named(NamedKey::Backspace), META, P, D),
+            (&both, named(NamedKey::Enter), Modifiers::NONE, P, P, P),
+            (&both, named(NamedKey::Backspace), Modifiers::NONE, P, P, P),
+            (&both, named(NamedKey::Enter), Modifiers::SHIFT, P, D, D),
+            (&both, named(NamedKey::Enter), CTRL, P, D, D),
+            (&both, named(NamedKey::Enter), ALT, P, D, D),
+            (&both, named(NamedKey::Enter), META, P, D, D),
+            (&both, named(NamedKey::Backspace), Modifiers::SHIFT, P, D, D),
+            (&both, named(NamedKey::Backspace), CTRL, P, D, D),
+            (&both, named(NamedKey::Backspace), ALT, P, D, D),
+            (&both, named(NamedKey::Backspace), META, P, D, D),
             // Every other named key is delivered under any modifiers.
-            (&both, named(NamedKey::Delete), Modifiers::NONE, P, D),
-            (&both, named(NamedKey::Delete), CTRL, P, D),
-            (&both, named(NamedKey::Tab), Modifiers::NONE, D, D),
-            (&both, named(NamedKey::Tab), Modifiers::SHIFT, D, D),
-            (&both, named(NamedKey::Escape), Modifiers::NONE, D, D),
-            (&both, named(NamedKey::Insert), Modifiers::NONE, D, D),
-            (&both, named(NamedKey::F1), CTRL, D, D),
-            (&both, named(NamedKey::F24), Modifiers::NONE, D, D),
+            (&both, named(NamedKey::Delete), Modifiers::NONE, P, D, D),
+            (&both, named(NamedKey::Delete), CTRL, P, D, D),
+            (&both, named(NamedKey::Tab), Modifiers::NONE, D, D, D),
+            (&both, named(NamedKey::Tab), Modifiers::SHIFT, D, D, D),
+            (&both, named(NamedKey::Escape), Modifiers::NONE, D, D, D),
+            (&both, named(NamedKey::Insert), Modifiers::NONE, D, D, D),
+            (&both, named(NamedKey::F1), CTRL, D, D, D),
+            (&both, named(NamedKey::F24), Modifiers::NONE, D, D, D),
             (
                 &[Android],
                 named(NamedKey::ArrowLeft),
                 Modifiers::NONE,
                 D,
                 D,
+                D,
             ),
-            (&[Android], named(NamedKey::Home), Modifiers::SHIFT, D, D),
+            (&[Android], named(NamedKey::Home), Modifiers::SHIFT, D, D, D),
             // Android: the Ctrl edit chords are delivered to a Terminal.
-            (&[Android], ch("c"), CTRL, P, D),
-            (&[Android], ch("x"), CTRL, P, D),
-            (&[Android], ch("v"), CTRL, P, D),
-            (&[Android], ch("a"), CTRL, P, D),
-            (&[Android], ch("c"), META, D, D),
+            (&[Android], ch("c"), CTRL, P, D, D),
+            (&[Android], ch("x"), CTRL, P, D, D),
+            (&[Android], ch("v"), CTRL, P, D, D),
+            (&[Android], ch("a"), CTRL, P, D, D),
+            (&[Android], ch("c"), META, D, D, D),
             // iOS: caret keys are delivered; bare Cmd+C/X/V/A stay.
-            (&[Ios], named(NamedKey::ArrowLeft), Modifiers::NONE, P, D),
-            (&[Ios], named(NamedKey::ArrowUp), META, P, D),
-            (&[Ios], named(NamedKey::Home), Modifiers::SHIFT, P, D),
-            (&[Ios], named(NamedKey::End), ALT, P, D),
-            (&[Ios], named(NamedKey::PageUp), Modifiers::NONE, P, D),
-            (&[Ios], named(NamedKey::PageDown), CTRL, P, D),
-            (&[Ios], ch("c"), META, P, P),
-            (&[Ios], ch("x"), META, P, P),
-            (&[Ios], ch("v"), META, P, P),
-            (&[Ios], ch("a"), META, P, P),
-            (&[Ios], ch("c"), cmd_shift, D, D),
-            (&[Ios], ch("c"), CTRL, D, D),
-            (&[Ios], ch("b"), META, D, D),
+            (&[Ios], named(NamedKey::ArrowLeft), Modifiers::NONE, P, D, D),
+            (&[Ios], named(NamedKey::ArrowUp), META, P, D, D),
+            (&[Ios], named(NamedKey::Home), Modifiers::SHIFT, P, D, D),
+            (&[Ios], named(NamedKey::End), ALT, P, D, D),
+            (&[Ios], named(NamedKey::PageUp), Modifiers::NONE, P, D, D),
+            (&[Ios], named(NamedKey::PageDown), CTRL, P, D, D),
+            (&[Ios], ch("c"), META, P, P, P),
+            (&[Ios], ch("x"), META, P, P, P),
+            (&[Ios], ch("v"), META, P, P, P),
+            (&[Ios], ch("a"), META, P, P, P),
+            (&[Ios], ch("c"), cmd_shift, D, D, D),
+            (&[Ios], ch("c"), CTRL, D, D, D),
+            (&[Ios], ch("b"), META, D, D, D),
         ];
-        for (platforms, key, m, text, terminal) in rows {
+        for (platforms, key, m, text, terminal_meta, terminal_plain) in rows {
             for &platform in platforms {
                 assert_eq!(
                     route_press(&key, m, EditableFocus::Text, platform),
@@ -1422,44 +1480,76 @@ mod tests {
                     "text editable {key:?} {m:?} {platform:?}"
                 );
                 assert_eq!(
-                    route_press(&key, m, EditableFocus::Terminal, platform),
-                    terminal,
-                    "Terminal {key:?} {m:?} {platform:?}"
+                    route_press(
+                        &key,
+                        m,
+                        EditableFocus::Terminal { alt_is_meta: true },
+                        platform
+                    ),
+                    terminal_meta,
+                    "Terminal alt_is_meta=true {key:?} {m:?} {platform:?}"
+                );
+                assert_eq!(
+                    route_press(
+                        &key,
+                        m,
+                        EditableFocus::Terminal { alt_is_meta: false },
+                        platform
+                    ),
+                    terminal_plain,
+                    "Terminal alt_is_meta=false {key:?} {m:?} {platform:?}"
                 );
             }
         }
     }
 
+    const TERM_META: EditableFocus = EditableFocus::Terminal { alt_is_meta: true };
+    const TERM_TEXT: EditableFocus = EditableFocus::Terminal { alt_is_meta: false };
+
     #[test]
     fn terminal_chord_reads_the_base_character() {
-        // Option+B types U+222B on a text field; a Terminal gets the chord.
+        // Option+B types U+222B on a text field; an Alt-is-Meta Terminal gets the chord.
         assert_eq!(
             resolve_key(None, "\u{222b}", "b", ALT, EditableFocus::Text),
             Some(ch("\u{222b}"))
         );
         assert_eq!(
-            resolve_key(None, "\u{222b}", "b", ALT, EditableFocus::Terminal),
+            resolve_key(None, "\u{222b}", "b", ALT, TERM_META),
             Some(ch("b"))
+        );
+        // Without the choice the Terminal types the layout's character.
+        assert_eq!(
+            resolve_key(None, "\u{222b}", "b", ALT, TERM_TEXT),
+            Some(ch("\u{222b}"))
         );
         let shift_alt = mods(true, false, true, false);
         assert_eq!(
-            resolve_key(None, "\u{131}", "B", shift_alt, EditableFocus::Terminal),
+            resolve_key(None, "\u{131}", "B", shift_alt, TERM_META),
             Some(ch("B"))
         );
         assert_eq!(
-            resolve_key(None, "\u{3}", "c", CTRL, EditableFocus::Terminal),
-            Some(ch("c"))
+            resolve_key(None, "\u{131}", "B", shift_alt, TERM_TEXT),
+            Some(ch("\u{131}"))
         );
-        // Shift alone and plain typing still read the typed text.
-        assert_eq!(
-            resolve_key(None, "A", "a", Modifiers::SHIFT, EditableFocus::Terminal),
-            Some(ch("A"))
-        );
-        assert_eq!(
-            resolve_key(None, "a", "a", Modifiers::NONE, EditableFocus::Terminal),
-            Some(ch("a"))
-        );
-        // The flag means nothing with no editable focused.
+        // Ctrl and Meta chords read the base character under either choice.
+        for focus in [TERM_META, TERM_TEXT] {
+            assert_eq!(resolve_key(None, "\u{3}", "c", CTRL, focus), Some(ch("c")));
+            assert_eq!(
+                resolve_key(None, "\u{3}", "c", mods(false, true, true, false), focus),
+                Some(ch("c")),
+                "Ctrl+Alt is a chord even without the Alt choice"
+            );
+            // Shift alone and plain typing still read the typed text.
+            assert_eq!(
+                resolve_key(None, "A", "a", Modifiers::SHIFT, focus),
+                Some(ch("A"))
+            );
+            assert_eq!(
+                resolve_key(None, "a", "a", Modifiers::NONE, focus),
+                Some(ch("a"))
+            );
+        }
+        // The Alt choice means nothing with no editable focused.
         assert_eq!(
             resolve_key(None, "\u{222b}", "b", ALT, EditableFocus::None),
             Some(ch("b"))
@@ -1467,17 +1557,35 @@ mod tests {
     }
 
     #[test]
-    fn unhandled_terminal_alt_press_is_delivered_with_the_base_character() {
+    fn altgr_character_on_a_terminal_follows_the_alt_choice() {
         // AltGr+Q on a German layout types '@'; the key event's base is 'q'.
-        let key = resolve_key(None, "@", "q", ALT, EditableFocus::Terminal).unwrap();
-        assert_eq!(key, ch("q"));
         for platform in [MobilePlatform::Android, MobilePlatform::Ios] {
+            // alt_is_meta false: typed text, left to the platform.
+            let key = resolve_key(None, "@", "q", ALT, TERM_TEXT).unwrap();
+            assert_eq!(key, ch("@"));
             assert_eq!(
-                route_press(&key, ALT, EditableFocus::Terminal, platform),
+                route_press(&key, ALT, TERM_TEXT, platform),
+                KeyRoute::Platform,
+                "{platform:?}"
+            );
+            let mut app = FakeAppTree::terminal_alt_meta(false);
+            let mut keys = HardwareKeys::new();
+            assert_eq!(
+                down(&mut keys, &mut app, 50, key.clone(), ALT, platform),
+                KeyVerdict::NotDelivered,
+                "{platform:?}"
+            );
+            assert!(app.events.is_empty(), "{:?}", app.events);
+
+            // alt_is_meta true: the Meta chord with the base character.
+            let key = resolve_key(None, "@", "q", ALT, TERM_META).unwrap();
+            assert_eq!(key, ch("q"));
+            assert_eq!(
+                route_press(&key, ALT, TERM_META, platform),
                 KeyRoute::Deliver,
                 "{platform:?}"
             );
-            let mut app = FakeAppTree::terminal();
+            let mut app = FakeAppTree::terminal_alt_meta(true);
             let mut keys = HardwareKeys::new();
             // Nothing handles it: the verdict the native fallback keys on.
             assert_eq!(
@@ -1497,6 +1605,40 @@ mod tests {
     }
 
     #[test]
+    fn alt_choice_flip_between_press_and_release_pairs_correctly() {
+        let platform = MobilePlatform::Android;
+        // Delivered as a chord, released after the field dropped the Alt choice.
+        let mut app = FakeAppTree::terminal_alt_meta(true);
+        let mut keys = HardwareKeys::new();
+        assert_eq!(
+            down(&mut keys, &mut app, 51, ch("q"), ALT, platform),
+            KeyVerdict::Delivered
+        );
+        app.alt_is_meta = false;
+        assert_eq!(
+            up(&mut keys, &mut app, 51, ALT, platform),
+            KeyVerdict::Delivered
+        );
+        assert_eq!(app.events.last(), Some(&key_up(ch("q"), ALT)));
+        assert!(keys.held.is_empty());
+
+        // Left to the platform as typed text, released after the field took the choice.
+        let mut app = FakeAppTree::terminal_alt_meta(false);
+        let mut keys = HardwareKeys::new();
+        assert_eq!(
+            down(&mut keys, &mut app, 52, ch("@"), ALT, platform),
+            KeyVerdict::NotDelivered
+        );
+        app.alt_is_meta = true;
+        assert_eq!(
+            up(&mut keys, &mut app, 52, ALT, platform),
+            KeyVerdict::NotDelivered
+        );
+        assert!(app.events.is_empty(), "{:?}", app.events);
+        assert!(keys.held.is_empty());
+    }
+
+    #[test]
     fn terminal_editable_receives_named_keys_and_chords() {
         let press = |key: Key, m: Modifiers| {
             InputEvent::Key(KeyEvent {
@@ -1506,9 +1648,9 @@ mod tests {
             })
         };
         for platform in [MobilePlatform::Android, MobilePlatform::Ios] {
-            let mut app = FakeAppTree::terminal();
+            let mut app = FakeAppTree::terminal_alt_meta(true);
             let mut keys = HardwareKeys::new();
-            let alt_b = resolve_key(None, "\u{222b}", "b", ALT, EditableFocus::Terminal).unwrap();
+            let alt_b = resolve_key(None, "\u{222b}", "b", ALT, TERM_META).unwrap();
             assert_eq!(
                 down(&mut keys, &mut app, 30, alt_b, ALT, platform),
                 KeyVerdict::Delivered

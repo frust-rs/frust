@@ -493,7 +493,7 @@ fn soft_backspace_export_is_hand_written_and_routes_to_the_handle() {
 }
 
 #[test]
-fn hardware_key_passes_the_terminal_flag_to_resolve_key() {
+fn hardware_key_passes_the_focus_kind_to_resolve_key() {
     let body = squash(block(&code(INPUT), "pub(crate) fn hardware_key("));
     assert_has(
         &body,
@@ -502,7 +502,7 @@ fn hardware_key_passes_the_terminal_flag_to_resolve_key() {
     );
     assert_has(
         &body,
-        "mods, focus",
+        "&code_point_text(base_char), mods, focus,",
         "the caller hands resolve_key the focus kind",
     );
     let press = squash(block(&code(COMMON), "fn press("));

@@ -646,6 +646,7 @@ pub fn sentinel_ime_state(active: bool, caret: Option<Rect>) -> ImeState {
         content_type: ImeContentType::NoSuggestions,
         suppress_soft_keyboard: false,
         keyboard_type: KeyboardType::Text,
+        alt_is_meta: false,
     }
 }
 
