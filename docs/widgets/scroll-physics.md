@@ -56,6 +56,12 @@ pull-to-refresh and `Stretch` fire under a clamping physics too. Stretch is a pa
 scale about the held edge (`stretch_transform`); no layout pass reads the pull. A ballistic
 simulation that ends fully pinned outward stops early, handing the residual pull to the settle path.
 
+**`ScrollView::shrink_wrap(bool)`** (default off, vertical): the viewport follows the content extent
+up to the max instead of filling the bound, so a short body takes only the room it needs and
+scrolls once it outgrows the cap; a view that fits claims no drags and shows no scrollbar. It only
+has an effect under a bounded max height (an unbounded one gives a viewport equal to the content),
+and it is not offered by `list_view` or the sliver viewport.
+
 **Nested-scroll arbitration** runs the ambient-claim shape of the navigator's edge-swipe arming
 (`nav::ambient`'s `with_swipe_claim`/`ambient_swipe_claim`, see *Data Flow*): a surface pushes a
 fresh claim cell around the `Down` it forwards, the nearest scrollable underneath reports what it
