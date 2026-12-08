@@ -1,8 +1,10 @@
 //! Source-scan contract for the iOS mouse-pointer entries, because no cargo
-//! gate compiles the C header and the `app` module is iOS-only. Pins each
-//! `frust_mouse_*` export in the `ios_app!` macro, its matching declaration in
-//! `frust_ffi.h`, the glue body behind it, and the FFI codes the header
-//! documents.
+//! gate compiles the C header, the Swift package or the iOS-only `app`
+//! module. Pins each `frust_mouse_*` export in the `ios_app!` macro, its
+//! matching declaration in `frust_ffi.h`, the glue body behind it, the FFI
+//! codes the header documents, and the Swift side that feeds them: the hover
+//! and scroll recognisers on `FrustView`, the diversion of pointer touches
+//! away from `onTouch`, and the controller's bindings to the exports.
 
 use std::fs;
 use std::path::Path;
@@ -10,6 +12,9 @@ use std::path::Path;
 use frust_shell_common::mouse_pointer::{mouse_button_from_code, mouse_phase_from_code};
 
 const HEADER: &str = "platform/ios/FrustEmbedding/Sources/CFrustFFI/include/frust_ffi.h";
+const VIEW: &str = "platform/ios/FrustEmbedding/Sources/FrustEmbedding/FrustView.swift";
+const CONTROLLER: &str =
+    "platform/ios/FrustEmbedding/Sources/FrustEmbedding/FrustViewController.swift";
 
 fn read(rel: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
@@ -193,4 +198,213 @@ fn mouse_entries_bypass_the_touch_resampler() {
         "self.resampler.push(",
         "touch is still resampled",
     );
+}
+
+#[test]
+fn the_view_installs_the_hover_and_scroll_recognizers() {
+    let view = code(&read(VIEW));
+    for init in [
+        "override init(frame: CGRect)",
+        "required init?(coder: NSCoder)",
+    ] {
+        assert_has(
+            body(&view, init),
+            "installPointerRecognizers()",
+            "every initializer installs the recognizers",
+        );
+    }
+    let install = squash(body(&view, "private func installPointerRecognizers("));
+    for needle in [
+        "let hover = UIHoverGestureRecognizer( target: self, action: #selector(pointerHovered(_:)))",
+        "let scroll = UIPanGestureRecognizer( target: self, action: #selector(pointerScrolled(_:)))",
+        "scroll.allowedScrollTypesMask = .all",
+        "for recognizer in [hover, scroll] as [UIGestureRecognizer] {",
+        "addGestureRecognizer(recognizer)",
+        "pointerRecognizers = [hover, scroll]",
+    ] {
+        assert_has(&install, needle, "installPointerRecognizers");
+    }
+}
+
+#[test]
+fn the_recognizers_never_delay_or_cancel_a_touch_and_run_together() {
+    let view = code(&read(VIEW));
+    let install = squash(body(&view, "private func installPointerRecognizers("));
+    for needle in [
+        "recognizer.cancelsTouchesInView = false",
+        "recognizer.delaysTouchesBegan = false",
+        "recognizer.delaysTouchesEnded = false",
+        "recognizer.delegate = self",
+    ] {
+        assert_has(
+            &install,
+            needle,
+            "each pointer recognizer leaves touches alone",
+        );
+    }
+    let simultaneous = squash(body(
+        &view,
+        "shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer",
+    ));
+    assert_has(
+        &simultaneous,
+        "pointerRecognizers.contains(gestureRecognizer) && pointerRecognizers.contains(otherGestureRecognizer)",
+        "the pointer recognizers recognize simultaneously with each other",
+    );
+}
+
+#[test]
+fn the_scroll_recognizer_cannot_be_started_by_direct_touches() {
+    let view = code(&read(VIEW));
+    let install = squash(body(&view, "private func installPointerRecognizers("));
+    assert_has(
+        &install,
+        "scroll.allowedTouchTypes = []",
+        "no touch type, finger or pencil, starts the scroll recognizer",
+    );
+    assert_eq!(
+        view.matches("allowedTouchTypes").count(),
+        1,
+        "nothing widens the scroll recognizer's touch types afterwards"
+    );
+    let scrolled = squash(body(&view, "@objc private func pointerScrolled("));
+    for needle in [
+        "let delta = recognizer.translation(in: self) recognizer.setTranslation(.zero, in: self)",
+        "onMouseScroll?(recognizer.location(in: self), -delta.x, -delta.y)",
+    ] {
+        assert_has(
+            &scrolled,
+            needle,
+            "scroll sends the per-callback delta, negated into frust's sense",
+        );
+    }
+}
+
+#[test]
+fn hover_moves_report_the_position_and_hover_end_calls_mouse_left() {
+    let view = code(&read(VIEW));
+    let hovered = squash(body(&view, "@objc private func pointerHovered("));
+    assert_has(
+        &hovered,
+        "case .began, .changed: onMouseHover?(recognizer.location(in: self))",
+        "hover began and changed",
+    );
+    assert_has(
+        &hovered,
+        "case .ended, .cancelled: onMouseLeft?()",
+        "hover end calls the mouse-left closure",
+    );
+}
+
+#[test]
+fn indirect_pointer_touches_are_diverted_before_on_touch() {
+    let view = code(&read(VIEW));
+    for (callback, phase) in [
+        ("override func touchesBegan(", 0),
+        ("override func touchesMoved(", 1),
+        ("override func touchesEnded(", 2),
+        ("override func touchesCancelled(", 3),
+    ] {
+        let src = squash(body(&view, callback));
+        let divert =
+            format!("let touches = divertPointerTouches(touches, phase: {phase}, event: event)");
+        let forward = format!("forward(touches, phase: {phase})");
+        let at_divert = src
+            .find(&divert)
+            .unwrap_or_else(|| panic!("{callback} diverts pointer touches"));
+        let at_forward = src
+            .find(&forward)
+            .unwrap_or_else(|| panic!("{callback} forwards the remaining contacts"));
+        assert!(
+            at_divert < at_forward,
+            "{callback}: the diversion runs before the touch path"
+        );
+        assert!(
+            !src.contains("onTouch?("),
+            "{callback} reaches onTouch only through forward"
+        );
+    }
+    let divert = squash(body(&view, "private func divertPointerTouches("));
+    for needle in [
+        "for touch in touches where touch.type == .indirectPointer {",
+        "contacts.remove(touch)",
+        "forwardPointer(touch, phase: phase, event: event)",
+        "return contacts",
+    ] {
+        assert_has(&divert, needle, "divertPointerTouches");
+    }
+    let pointer = body(&view, "private func forwardPointer(");
+    assert!(
+        !pointer.contains("onTouch") && !pointer.contains("slot(for:"),
+        "a pointer touch never reaches the touch closure or takes a contact slot"
+    );
+}
+
+#[test]
+fn pointer_buttons_become_one_down_and_one_up() {
+    let view = code(&read(VIEW));
+    let pointer = squash(body(&view, "private func forwardPointer("));
+    for needle in [
+        "var pressed = Self.mouseButtons(in: event?.buttonMask)",
+        "onMouseButton?(FrustMouseCode.down, button, location)",
+        "onMouseHover?(location)",
+        "pointerButtons.removeValue(forKey: id)",
+        "for button in held.sorted() { onMouseButton?(FrustMouseCode.up, button, location) }",
+    ] {
+        assert_has(&pointer, needle, "forwardPointer");
+    }
+    let buttons = squash(body(&view, "private static func mouseButtons("));
+    for needle in [
+        "if mask.contains(.primary) { buttons.insert(FrustMouseCode.primary) }",
+        "if mask.contains(.secondary) { buttons.insert(FrustMouseCode.secondary) }",
+        "if mask.contains(.button(3)) { buttons.insert(FrustMouseCode.middle) }",
+    ] {
+        assert_has(&buttons, needle, "UIEvent.buttonMask decode");
+    }
+    // The Swift codes are the ABI the header documents and the Rust glue decodes.
+    let codes = squash(body(&view, "enum FrustMouseCode"));
+    for needle in [
+        "static let down: UInt32 = 0",
+        "static let up: UInt32 = 1",
+        "static let primary: UInt32 = 0",
+        "static let secondary: UInt32 = 1",
+        "static let middle: UInt32 = 2",
+    ] {
+        assert_has(&codes, needle, "FrustMouseCode");
+    }
+}
+
+#[test]
+fn the_controller_binds_the_mouse_closures_to_the_exports() {
+    let ctl = code(&read(CONTROLLER));
+    for (closure, call) in [
+        (
+            "forgeView.onMouseHover = {",
+            "frust_mouse_hover(handle, Float(location.x), Float(location.y))",
+        ),
+        (
+            "forgeView.onMouseButton = {",
+            "frust_mouse_button(handle, phase, button, Float(location.x), Float(location.y))",
+        ),
+        (
+            "forgeView.onMouseScroll = {",
+            "frust_mouse_scroll( handle, Float(location.x), Float(location.y), Float(dx), Float(dy))",
+        ),
+        ("forgeView.onMouseLeft = {", "frust_mouse_left(handle)"),
+    ] {
+        let src = squash(body(&ctl, closure));
+        assert_has(&src, "[weak self]", closure);
+        assert_has(
+            &src,
+            "guard let self, let handle = self.handle else { return }",
+            closure,
+        );
+        assert_has(&src, call, closure);
+    }
+    let click = squash(body(&ctl, "forgeView.onMouseButton = {"));
+    let send = click.find("frust_mouse_button(").expect("click is sent");
+    let reconcile = click
+        .find("self.syncImeFocus(userInitiated: true)")
+        .expect("a click runs the IME and keyboard reconcile a touch runs");
+    assert!(send < reconcile, "the reconcile follows the click");
 }
