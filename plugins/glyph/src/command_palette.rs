@@ -1426,28 +1426,33 @@ impl CommandPaletteWidget {
     }
 
     /// The enabled item about one visible page from `from` in `dir`, without
-    /// wrapping: the nearest enabled item at or before the target, else past it.
+    /// wrapping: the nearest enabled item at or before the target (never
+    /// `from` itself), else the nearest one past it. `None` when no enabled
+    /// item lies that way, so the highlight stays put.
     fn page(&self, from: Option<usize>, dir: isize) -> Option<usize> {
         let n = self.display.len() as isize;
         if n == 0 {
             return None;
         }
         let per_page = ((self.viewport.height() / ROW_H).floor() as isize).max(1);
-        let start = from
-            .and_then(|i| self.display_pos(i))
-            .map_or(if dir > 0 { 0 } else { n - 1 }, |p| p as isize);
+        let current = from.and_then(|i| self.display_pos(i)).map(|p| p as isize);
+        let start = current.unwrap_or(if dir > 0 { 0 } else { n - 1 });
         let target = (start + dir * per_page).clamp(0, n - 1);
         let enabled_at = |p: isize| {
             let i = self.display[p as usize];
             self.item_enabled(i).then_some(i)
         };
+        // Back from the target toward the start; the start row is a candidate
+        // only when nothing is highlighted yet.
+        let stop = if current.is_some() {
+            start
+        } else {
+            start - dir
+        };
         let mut p = target;
-        loop {
+        while p != stop {
             if let Some(i) = enabled_at(p) {
                 return Some(i);
-            }
-            if p == start {
-                break;
             }
             p -= dir;
         }
@@ -3279,6 +3284,27 @@ mod tests {
         assert_eq!(w.highlight(), Some(5));
         assert_eq!(state.highlights, vec![3, 1, 10, 1, 10, 1, 6, 10, 5]);
         assert!(state.queries.is_empty(), "no key reached the query field");
+    }
+
+    #[test]
+    fn page_keys_cross_more_than_a_page_of_disabled_rows() {
+        // Five rows a page; seven disabled rows between the two enabled ones.
+        let disabled: Vec<usize> = (1..=7).collect();
+        let mut w = build_widget(&palette(with_disabled(9, &disabled)).max_height(250.0));
+        layout(&mut w);
+        let mut state = AppState::default();
+        assert_close!(w.viewport.height(), 194.0);
+        assert_eq!(w.highlight(), Some(0));
+
+        dispatch(&mut w, &mut state, &key(NamedKey::PageDown));
+        assert_eq!(w.highlight(), Some(8), "past the target to the enabled row");
+        dispatch(&mut w, &mut state, &key(NamedKey::PageDown));
+        assert_eq!(w.highlight(), Some(8), "nothing enabled further down");
+        dispatch(&mut w, &mut state, &key(NamedKey::PageUp));
+        assert_eq!(w.highlight(), Some(0), "the mirror case");
+        dispatch(&mut w, &mut state, &key(NamedKey::PageUp));
+        assert_eq!(w.highlight(), Some(0), "nothing enabled further up");
+        assert_eq!(state.highlights, vec![8, 0]);
     }
 
     #[test]
