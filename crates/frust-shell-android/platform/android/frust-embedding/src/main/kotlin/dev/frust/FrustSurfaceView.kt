@@ -248,6 +248,7 @@ class FrustSurfaceView(
          */
         private const val MOUSE_PHASE_DOWN = 0
         private const val MOUSE_PHASE_UP = 1
+        private const val MOUSE_PHASE_CANCEL = 2
         private const val MOUSE_BUTTON_PRIMARY = 0
         private const val MOUSE_BUTTON_SECONDARY = 1
         private const val MOUSE_BUTTON_MIDDLE = 2
@@ -258,6 +259,10 @@ class FrustSurfaceView(
          */
         private const val MOUSE_BUTTON_MASK =
             MotionEvent.BUTTON_PRIMARY or MotionEvent.BUTTON_SECONDARY or MotionEvent.BUTTON_TERTIARY
+
+        /** [MOUSE_BUTTON_MASK]'s buttons one by one, in the order their edges go out. */
+        private val MOUSE_BUTTONS =
+            intArrayOf(MotionEvent.BUTTON_PRIMARY, MotionEvent.BUTTON_SECONDARY, MotionEvent.BUTTON_TERTIARY)
 
         /** The `nativeOnMouseButton` code of one platform button in [MOUSE_BUTTON_MASK]. */
         private fun mouseButtonCode(platformButton: Int): Int =
@@ -458,8 +463,9 @@ class FrustSurfaceView(
     // divides by the display density.
     //  - [nativeOnMouseHover]: the pointer moved, with or without a button held
     //    (a move with a button held is a drag on the Rust side).
-    //  - [nativeOnMouseButton]: `phase` is [MOUSE_PHASE_DOWN]/[MOUSE_PHASE_UP],
-    //    `button` the [MOUSE_BUTTON_PRIMARY] family; an unknown code is dropped.
+    //  - [nativeOnMouseButton]: `phase` is [MOUSE_PHASE_DOWN]/[MOUSE_PHASE_UP]/
+    //    [MOUSE_PHASE_CANCEL], `button` the [MOUSE_BUTTON_PRIMARY] family; an
+    //    unknown code is dropped.
     //  - [nativeOnMouseScroll]: `dx`/`dy` are physical px in frust's sense, a
     //    positive `dy` growing the scroll offset (the content moves up).
     //  - [nativeOnMouseLeft]: the pointer left the view; ends any standing hover.
@@ -1401,6 +1407,7 @@ class FrustSurfaceView(
         // the points nothing should still land a late paste into.
         shutdownClipboardExecutor()
         lastImeFocusHolderEpoch = null
+        forgetMouseButtons()
         if (handle != 0L) {
             nativeOnSurfaceDestroyed(handle)
         }
@@ -1652,8 +1659,10 @@ class FrustSurfaceView(
      * primary click (released within the touch slop and before the long-press
      * timeout) re-shows a dismissed keyboard as a finger tap does.
      *
-     * `ACTION_CANCEL` releases every button still held: the mouse entries have
-     * no cancel phase, and a release is the only way to end the tree's capture.
+     * `ACTION_CANCEL` sends [MOUSE_PHASE_CANCEL] for every button still held,
+     * never an up: the tree's capture ends on either (`RenderRoot` releases it
+     * on `Up` or `Cancel`), but only a cancel keeps the press from clicking,
+     * and [isMouseClick] never counts it for the keyboard re-show.
      */
     private fun dispatchMouseContact(event: MotionEvent): Boolean {
         when (event.actionMasked) {
@@ -1679,9 +1688,9 @@ class FrustSurfaceView(
 
     /**
      * Forward the difference between the buttons [event] reports held and
-     * [mouseButtonsSent]: each newly released button as an up, then each newly
-     * pressed one as a down, at the event position. Returns the platform
-     * buttons released.
+     * [mouseButtonsSent]: each newly released button as an up (a cancel when
+     * [event] is `ACTION_CANCEL`), then each newly pressed one as a down, at
+     * the event position. Returns the platform buttons released.
      *
      * `ACTION_UP` and `ACTION_CANCEL` hold nothing. An injected contact that
      * never reports a button state holds the primary button from its down to
@@ -1699,19 +1708,33 @@ class FrustSurfaceView(
         if (!mouseContactDown) held = held and mouseButtonsSent
         val released = mouseButtonsSent and held.inv()
         val pressed = held and mouseButtonsSent.inv()
-        val buttons = intArrayOf(MotionEvent.BUTTON_PRIMARY, MotionEvent.BUTTON_SECONDARY, MotionEvent.BUTTON_TERTIARY)
-        for (button in buttons) {
+        val releasePhase =
+            if (event.actionMasked == MotionEvent.ACTION_CANCEL) MOUSE_PHASE_CANCEL else MOUSE_PHASE_UP
+        for (button in MOUSE_BUTTONS) {
             if (released and button != 0) {
-                nativeOnMouseButton(handle, MOUSE_PHASE_UP, mouseButtonCode(button), event.x, event.y)
+                nativeOnMouseButton(handle, releasePhase, mouseButtonCode(button), event.x, event.y)
             }
         }
-        for (button in buttons) {
+        for (button in MOUSE_BUTTONS) {
             if (pressed and button != 0) {
                 nativeOnMouseButton(handle, MOUSE_PHASE_DOWN, mouseButtonCode(button), event.x, event.y)
             }
         }
         mouseButtonsSent = held
         return released
+    }
+
+    /**
+     * Forget the mouse-button ledger ([mouseButtonsSent], [mouseContactDown],
+     * [mouseContactHadButtons]) where the surface or the handle goes away, as
+     * [lastImeFocusHolderEpoch] is: a contact the platform never ended must
+     * not leave the next contact's first diff releasing a button it never
+     * pressed.
+     */
+    private fun forgetMouseButtons() {
+        mouseButtonsSent = 0
+        mouseContactDown = false
+        mouseContactHadButtons = false
     }
 
     /**
@@ -3105,6 +3128,7 @@ class FrustSurfaceView(
         // outlive this view.
         shutdownClipboardExecutor()
         lastImeFocusHolderEpoch = null
+        forgetMouseButtons()
         if (handle != 0L) {
             nativeOnDestroy(handle)
             handle = 0

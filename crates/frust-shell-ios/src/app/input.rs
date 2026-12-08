@@ -152,9 +152,9 @@ impl IosAppHandle {
         self.dispatch_mouse(Some(event));
     }
 
-    /// A mouse button went down or up at logical `(x, y)` (`frust_mouse_button`).
-    /// Primary and middle always reach the tree; a secondary press passes the
-    /// delivery latch in
+    /// A mouse button went down, up or was cancelled at logical `(x, y)`
+    /// (`frust_mouse_button`). Primary always reaches the tree, a cancel
+    /// included; a secondary or middle press passes its delivery latch in
     /// [`MousePointer::button`](frust_shell_common::MousePointer::button).
     pub(crate) fn mouse_button(
         &mut self,

@@ -1649,10 +1649,11 @@ pub unsafe fn mouse_hover(handle: *mut c_void, x: f32, y: f32) {
     });
 }
 
-/// `frust_mouse_button`: a mouse button went down or up at logical `(x, y)`.
-/// `phase` is `0` down, `1` up; `button` is `0` primary, `1` secondary, `2`
-/// middle (decoded by `frust_shell_common::mouse_pointer`). An unknown code
-/// drops the call.
+/// `frust_mouse_button`: a mouse button went down, up or was cancelled at
+/// logical `(x, y)`. `phase` is `0` down, `1` up, `2` cancel (UIKit cancelled
+/// the pointer touch: the press ends without a click); `button` is `0`
+/// primary, `1` secondary, `2` middle (decoded by
+/// `frust_shell_common::mouse_pointer`). An unknown code drops the call.
 ///
 /// # Safety
 ///
