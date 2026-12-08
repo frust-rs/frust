@@ -69,7 +69,9 @@ or an offer stage on either mobile view.
   difference:** on iOS a hardware Backspace at caret 0 is also reported, because UIKit routes it
   through `deleteBackward`; on Android only the soft keyboard's delete is reported and the hardware
   path is unchanged. An empty non-Terminal field on iOS may not report if UIKit skips
-  `deleteBackward` while `hasText` is false.
+  `deleteBackward` while `hasText` is false. On Android a delete the keyboard app itself
+  sends through the input connection counts as soft, whatever produced it, and a held key
+  arrives as a burst of separate presses, none marked as a repeat.
 
 ## Verification State
 
