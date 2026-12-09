@@ -8,6 +8,10 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.view.KeyEvent
+import android.view.KeyboardShortcutGroup
+import android.view.KeyboardShortcutInfo
+import android.view.Menu
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -351,6 +355,63 @@ open class FrustActivity : ComponentActivity() {
     override fun onDestroy() {
         surfaceView.onDestroy()
         super.onDestroy()
+    }
+
+    /**
+     * Lists the app's registered shortcuts in the system keyboard-shortcut
+     * helper (Meta+/), one group per published group name in first-seen order;
+     * ungrouped entries go under the app label. Asked on demand, nothing is
+     * pushed. Adds nothing beyond `super` while [surfaceView] is not yet
+     * created or no native side exists.
+     */
+    override fun onProvideKeyboardShortcuts(
+        data: MutableList<KeyboardShortcutGroup>,
+        menu: Menu?,
+        deviceId: Int,
+    ) {
+        super.onProvideKeyboardShortcuts(data, menu, deviceId)
+        if (!::surfaceView.isInitialized) return
+        val appLabel = applicationInfo.loadLabel(packageManager).toString()
+        val groups = LinkedHashMap<String, MutableList<KeyboardShortcutInfo>>()
+        for (entry in surfaceView.registeredShortcuts()) {
+            val info = if (entry.isNamed) {
+                val keyCode = namedKeyCode(entry.key) ?: continue
+                KeyboardShortcutInfo(entry.label, keyCode, entry.metaState)
+            } else {
+                KeyboardShortcutInfo(entry.label, entry.key[0], entry.metaState)
+            }
+            val name = entry.group.ifEmpty { appLabel }
+            groups.getOrPut(name) { ArrayList() }.add(info)
+        }
+        for ((name, items) in groups) {
+            data.add(KeyboardShortcutGroup(name, items))
+        }
+    }
+
+    /** The `KeyEvent` keycode of a published named-key token, `null` when none. */
+    private fun namedKeyCode(token: String): Int? {
+        if (token.length in 2..3 && token[0] == 'F') {
+            val n = token.substring(1).toIntOrNull()
+            if (n != null && n in 1..12) return KeyEvent.KEYCODE_F1 + (n - 1)
+            return null
+        }
+        return when (token) {
+            "Enter" -> KeyEvent.KEYCODE_ENTER
+            "Backspace" -> KeyEvent.KEYCODE_DEL
+            "Delete" -> KeyEvent.KEYCODE_FORWARD_DEL
+            "ArrowLeft" -> KeyEvent.KEYCODE_DPAD_LEFT
+            "ArrowRight" -> KeyEvent.KEYCODE_DPAD_RIGHT
+            "ArrowUp" -> KeyEvent.KEYCODE_DPAD_UP
+            "ArrowDown" -> KeyEvent.KEYCODE_DPAD_DOWN
+            "Home" -> KeyEvent.KEYCODE_MOVE_HOME
+            "End" -> KeyEvent.KEYCODE_MOVE_END
+            "PageUp" -> KeyEvent.KEYCODE_PAGE_UP
+            "PageDown" -> KeyEvent.KEYCODE_PAGE_DOWN
+            "Escape" -> KeyEvent.KEYCODE_ESCAPE
+            "Tab" -> KeyEvent.KEYCODE_TAB
+            "Insert" -> KeyEvent.KEYCODE_INSERT
+            else -> null
+        }
     }
 
     companion object {
