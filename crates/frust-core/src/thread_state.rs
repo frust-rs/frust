@@ -140,8 +140,8 @@ pub(crate) struct CoreLocals {
     /// The inspect id of the pod that recorded this dispatch's hover claim.
     pub(crate) hover_claimant: Cell<Option<u64>>,
 
-    /// Whether the first pod to record this dispatch's focus claim already held a live link.
-    pub(crate) focus_req_from_live: Cell<Option<bool>>,
+    /// The first claiming pod as `(held a live link, is the deepest holder)`.
+    pub(crate) focus_req_from_live: Cell<Option<(bool, bool)>>,
 
     /// The focus session as `(root, live epoch, claim epoch)`; the claim epoch is a dispatch's
     /// candidate session. `(0, 0, 0)` until a root publishes, which a real root never does.

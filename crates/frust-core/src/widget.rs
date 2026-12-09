@@ -1800,8 +1800,8 @@ pub(crate) fn clear_focus_req_from_live() {
     thread_state::with(|t| t.focus_req_from_live.set(None));
 }
 
-/// Take whether the claim's first pod already held a live link (`None`: no pod claimed).
-pub(crate) fn take_focus_req_from_live() -> Option<bool> {
+/// Take `(held a live link, is the deepest holder)` of the claim's first pod (`None`: no pod).
+pub(crate) fn take_focus_req_from_live() -> Option<(bool, bool)> {
     thread_state::with(|t| t.focus_req_from_live.take())
 }
 
@@ -2463,7 +2463,10 @@ impl ChildPod {
             // Bottom-up: the first pod here is the claimant's own.
             if thread_state::with(|t| t.focus_req_from_live.get()).is_none() {
                 let live = self.holds_live_focus();
-                thread_state::with(|t| t.focus_req_from_live.set(Some(live)));
+                let mut below = false;
+                self.widget
+                    .visit_focus_children(&mut |pod| below |= pod.holds_live_focus());
+                thread_state::with(|t| t.focus_req_from_live.set(Some((live, live && !below))));
             }
             self.set_focused(true);
         }
