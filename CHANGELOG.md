@@ -32,6 +32,12 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   before, it replaced the caller's hook. Migration: an app that set `on_close` to
   `controller.pop()` on a dialog shown through `show_glyph_dialog` must drop that pop, or it
   removes the page beneath as well.
+- `frust_glyph::MenuItem` gains the public field `shortcut`, and `frust_glyph::PaletteItem` gains
+  the public fields `glyph`, `icon`, `detail`, `matches`, `hint_keys` and `enabled`. A struct
+  literal of either no longer compiles. Migration: build items with `MenuItem::new` and
+  `PaletteItem::new` plus the builders, which are unchanged.
+- `frust_glyph::BannerVariant` gains the variant `Info`. An exhaustive `match` on it no longer
+  compiles. Migration: add an arm.
 
 ### Added
 
@@ -103,6 +109,25 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - Glyph `glyph_list_row` and `GlyphListItem::selected`; accordion `leading`, `count` and `trailing`;
   tag `leading` and `secondary`; dialog `title_trailing` and `semantics_label`; stat_card
   `value_size`, `padding`, `value_color`, `label_color` and `background`.
+- Glyph workbench components: `glyph_rail` and `rail_item`, a vertical navigation rail with badges;
+  `tab_chips` and `tab_chip`, a chip tab strip with index, status, close and actions;
+  `glyph_status_bar`, `status_segment` and `status_view`; `section_header`; `glyph_search_field`;
+  `glyph_table`, a sortable data table with a fixed header, a virtualized body and selection;
+  `glyph_stepper`, a numeric stepper with press-and-hold repeat; and `glyph_two_pane` and
+  `pane_section`, a two-pane settings layout that collapses to one pane on a narrow width.
+- Glyph marks and key caps: `count_pill`, `count_pill_n` and `status_dot`; `glyph_kbd`,
+  `glyph_kbd_chord` and `glyph_kbd_for`, with `MenuItem::shortcut` and `shortcut_parts` drawing
+  trailing key caps on a menu row and `max_width` on the menu view; `AvatarView::status`,
+  `status_color` and `corner_badge`.
+- Glyph feedback: `alert_with`, an alert with an action slot; `AppBarView::banner_action` and
+  `BannerVariant::Info`; `toast_spec`, `toast_host_with` and `ToastDismiss`, a typed toast host with
+  actions, a per-toast duration, sticky toasts and ids.
+- Glyph overlays: `GlyphSheetSide`, with side sheet `side`, `max_width` and `drag_to_close`, so a
+  side sheet can be a leading drawer; `glyph_docked`, a docked panel that shares a row with its
+  content and overlays it on a narrow row; command palette `group`, `glyph`, `icon`, `detail`,
+  `matches`, `hint_keys`, `enabled`, `highlighted` and `on_highlight`, `max_height`, `width`,
+  `footer`, `empty` and `preview`; tooltip `hover`, `hover_delay` and `HOVER_DELAY`.
+- The Glyph catalog example gains a Workbench section with a demo of each of these.
 
 ### Changed
 
@@ -116,6 +141,11 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   tiers.
 - The Material and beUI staged pop no longer refuses on a depth change: the depth guard and its
   spring-back are gone, and the host removes its own page by token.
+- The Glyph command palette takes ArrowUp and ArrowDown (wrapping), Home and End, PageUp and
+  PageDown and Enter while its field has focus, and a hovered row is highlighted. Home and End move
+  the highlight, not the caret. The panel now stops at 72% of the area's height and its rows scroll.
+- Glyph tooltips also open when a mouse pointer rests on the target (600 ms by default); a long
+  press still opens them. `.hover(false)` turns the hover trigger off.
 
 ### Fixed
 
