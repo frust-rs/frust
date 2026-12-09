@@ -21,7 +21,9 @@
 //! logic; both call this module through their FFI glue, with [`KeyAction`] and
 //! [`KeyVerdict`] as the shared numeric ABI.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use frust_core::{ImeContentType, InputEvent, Key, KeyEvent, Modifiers, NamedKey};
 
