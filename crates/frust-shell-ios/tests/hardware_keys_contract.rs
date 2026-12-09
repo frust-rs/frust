@@ -1,8 +1,9 @@
 //! Source-scan contract for the iOS hardware-key path, because no cargo gate
 //! compiles Swift or the C header. Pins the `frust_key` signature, that only
 //! the view controller handles presses, that every override still reaches
-//! `super`, the places that release held keys, and that the Rust caller hands
-//! the router the focused editable's kind.
+//! `super`, the places that release held keys, that the Rust caller hands the
+//! router the focused editable's kind, and that a text-input echo of a
+//! delivered press is dropped.
 
 use std::fs;
 use std::path::Path;
@@ -206,6 +207,35 @@ fn the_lone_return_branch_is_unchanged() {
         &helper,
         "if let state = imeAction?(0) ?? nil, (state[\"active\"] as? Bool) == true { reconcileMirror(to: state) }",
         "the shared helper reconciles from Rust",
+    );
+}
+
+#[test]
+fn a_return_echoing_a_delivered_enter_is_dropped_before_the_key() {
+    let ctl = swift("FrustViewController.swift");
+    let began = squash(body(&ctl, "override func pressesBegan("));
+    assert_has(
+        &began,
+        "} else { unhandled.insert(press) }",
+        "a delivered but unhandled press still goes on to UIKit",
+    );
+    let input = code(&read("src/app/input.rs"));
+    let action = squash(body(&input, "pub(crate) fn ime_action("));
+    let echo = action
+        .find("let keys = &mut self.hardware_keys; if keys.take_text_echo(&*self.app, NamedKey::Enter) { return; }")
+        .expect("ime_action drops the echo of a delivered Enter");
+    let deliver = action.find("app.event(&press);").expect("the Enter press");
+    assert!(echo < deliver, "the echo check runs before any delivery");
+    let common = code(&read("../frust-shell-common/src/hardware_key.rs"));
+    assert_has(
+        &squash(body(&common, "pub fn soft_backspace(")),
+        "if self.take_text_echo(&*app, NamedKey::Backspace) {",
+        "the soft Backspace path drops the echo of a delivered Backspace",
+    );
+    assert_has(
+        &squash(body(&common, "fn press(")),
+        "platform == MobilePlatform::Ios && focus != EditableFocus::None && verdict == KeyVerdict::Delivered",
+        "only an iOS press delivered to a focused field and declined is echoed",
     );
 }
 

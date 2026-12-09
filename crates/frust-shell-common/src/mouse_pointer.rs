@@ -32,13 +32,14 @@ pub fn mouse_button_from_code(code: u32) -> Option<PointerButton> {
     }
 }
 
-/// One shell's mouse state: the last position it reported and the secondary
-/// and middle buttons' delivery latches, one each. Each method returns the
-/// event to dispatch through `AppTree::event`, or `None` when nothing should
-/// reach the tree.
+/// One shell's mouse state: the last position it reported, whether the primary
+/// button is down in the tree, and the secondary and middle buttons' delivery
+/// latches, one each. Each method returns the event to dispatch through
+/// `AppTree::event`, or `None` when nothing should reach the tree.
 #[derive(Clone, Debug, Default)]
 pub struct MousePointer {
     position: Option<Point>,
+    primary_down_delivered: bool,
     secondary_down_delivered: bool,
     middle_down_delivered: bool,
 }
@@ -76,7 +77,14 @@ impl MousePointer {
     ) -> Option<InputEvent> {
         let position = self.place(x, y);
         let deliver = match button {
-            PointerButton::Primary => true,
+            PointerButton::Primary => {
+                self.primary_down_delivered = match phase {
+                    PointerPhase::Down => true,
+                    PointerPhase::Up | PointerPhase::Cancel => false,
+                    PointerPhase::Move => self.primary_down_delivered,
+                };
+                true
+            }
             PointerButton::Secondary => {
                 latch(&mut self.secondary_down_delivered, phase, pointer_captured)
             }
@@ -100,6 +108,25 @@ impl MousePointer {
             position,
             delta: ScrollDelta::Pixels(dx, dy),
         })
+    }
+
+    /// The host is losing the surface with buttons still down (Android's `surfaceDestroyed`),
+    /// and no release for them will reach the tree: a `Cancel` for each button whose `Down` the
+    /// tree saw, primary first, at the last known position (the origin if none is known), so the
+    /// capture and pressed state they opened end without a click. Clears every button's state, so
+    /// a release the platform still sends afterwards pairs with nothing; empty when none is held.
+    pub fn cancel_held(&mut self) -> Vec<InputEvent> {
+        let position = self.position.unwrap_or(Point::ORIGIN);
+        [
+            (&mut self.primary_down_delivered, PointerButton::Primary),
+            (&mut self.secondary_down_delivered, PointerButton::Secondary),
+            (&mut self.middle_down_delivered, PointerButton::Middle),
+        ]
+        .into_iter()
+        .filter_map(|(held, button)| {
+            std::mem::take(held).then(|| pointer(PointerPhase::Cancel, position, button))
+        })
+        .collect()
     }
 
     /// The pointer left: forget the position (the shell then calls `AppTree::pointer_left`).
@@ -362,6 +389,83 @@ mod tests {
         );
     }
 
+    #[test]
+    fn cancel_held_is_empty_when_nothing_is_held() {
+        let mut mouse = MousePointer::new();
+        assert!(mouse.cancel_held().is_empty(), "nothing ever pressed");
+        mouse.hover(1.0, 1.0);
+        let primary = PointerButton::Primary;
+        mouse.button(PointerPhase::Down, primary, 1.0, 1.0, false);
+        mouse.button(PointerPhase::Up, primary, 1.0, 1.0, true);
+        let secondary = PointerButton::Secondary;
+        mouse.button(PointerPhase::Down, secondary, 1.0, 1.0, false);
+        mouse.button(PointerPhase::Cancel, secondary, 1.0, 1.0, false);
+        // A secondary Down dropped under a capture was never seen by the tree.
+        mouse.button(PointerPhase::Down, secondary, 1.0, 1.0, true);
+        assert!(mouse.cancel_held().is_empty(), "every press already ended");
+    }
+
+    #[test]
+    fn cancel_held_cancels_each_held_button_once_and_clears_the_state() {
+        let mut mouse = MousePointer::new();
+        let (primary, middle) = (PointerButton::Primary, PointerButton::Middle);
+        assert!(
+            mouse
+                .button(PointerPhase::Down, primary, 2.0, 3.0, false)
+                .is_some()
+        );
+        assert!(
+            mouse
+                .button(PointerPhase::Down, middle, 4.0, 5.0, false)
+                .is_some()
+        );
+        mouse.hover(6.0, 7.0);
+        assert_eq!(
+            mouse.cancel_held(),
+            vec![
+                pointer(PointerPhase::Cancel, Point::new(6.0, 7.0), primary),
+                pointer(PointerPhase::Cancel, Point::new(6.0, 7.0), middle),
+            ],
+            "primary first, at the last known position"
+        );
+        assert!(
+            mouse.cancel_held().is_empty(),
+            "each button is cancelled once"
+        );
+        // The platform's own late cancel finds the latch spent; the primary still dispatches
+        // (it always does) but the root holds no capture for it to end.
+        assert_eq!(
+            mouse.button(PointerPhase::Cancel, middle, 6.0, 7.0, false),
+            None
+        );
+        // A fresh press after the surface returns starts from a clear state.
+        assert!(
+            mouse
+                .button(PointerPhase::Down, middle, 1.0, 1.0, false)
+                .is_some()
+        );
+        assert_eq!(
+            mouse.cancel_held(),
+            vec![pointer(PointerPhase::Cancel, Point::new(1.0, 1.0), middle)]
+        );
+    }
+
+    #[test]
+    fn cancel_held_after_left_cancels_at_the_origin() {
+        let mut mouse = MousePointer::new();
+        let secondary = PointerButton::Secondary;
+        assert!(
+            mouse
+                .button(PointerPhase::Down, secondary, 2.0, 2.0, false)
+                .is_some()
+        );
+        mouse.left();
+        assert_eq!(
+            mouse.cancel_held(),
+            vec![pointer(PointerPhase::Cancel, Point::ORIGIN, secondary)]
+        );
+    }
+
     /// A pressable leaf: captures on `Down`, clicks on an `Up` of its own press, and forgets
     /// the press on `Cancel`, the way a button's press tracking does.
     struct PressProbe(Rc<Cell<u32>>, bool);
@@ -425,6 +529,38 @@ mod tests {
         let end = mouse.button(end, primary, 10.0, 10.0, app.is_pointer_captured());
         app.event(&end.expect("primary always dispatches"));
         (clicks.get(), app.is_pointer_captured())
+    }
+
+    #[test]
+    fn cancel_held_ends_a_live_press_capture_without_a_click() {
+        let clicks = Rc::new(Cell::new(0));
+        let seen = clicks.clone();
+        let mut app = new_boxed_app_with(|| (), move |_: &mut ()| PressProbeView(seen.clone()));
+        app.rebuild();
+        app.layout(Size::new(100.0, 100.0), &mut () as &mut dyn std::any::Any);
+        let mut scene = frust_scene::Scene::new();
+        app.paint(
+            &mut frust_scene::SceneBuilder::new(&mut scene),
+            FrameTime::ZERO,
+        );
+        let mut mouse = MousePointer::new();
+        let down = mouse.button(
+            PointerPhase::Down,
+            PointerButton::Primary,
+            10.0,
+            10.0,
+            false,
+        );
+        app.event(&down.expect("primary always dispatches"));
+        assert!(app.is_pointer_captured());
+        for event in mouse.cancel_held() {
+            app.event(&event);
+        }
+        assert!(
+            !app.is_pointer_captured(),
+            "the surface loss ended the capture"
+        );
+        assert_eq!(clicks.get(), 0, "and never clicked");
     }
 
     #[test]

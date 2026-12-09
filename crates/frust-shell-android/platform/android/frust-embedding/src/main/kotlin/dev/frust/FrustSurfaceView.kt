@@ -1407,6 +1407,9 @@ class FrustSurfaceView(
         // the points nothing should still land a late paste into.
         shutdownClipboardExecutor()
         lastImeFocusHolderEpoch = null
+        // The ledger is forgotten here, so a later ACTION_CANCEL for a held
+        // contact releases nothing: Rust ends the buttons the tree saw go
+        // down itself, inside nativeOnSurfaceDestroyed, before the surface goes.
         forgetMouseButtons()
         if (handle != 0L) {
             nativeOnSurfaceDestroyed(handle)

@@ -5,7 +5,7 @@
 //! reach: each export's home and signature, the FFI codes shared with
 //! `frust_shell_common::mouse_pointer`, and that the mouse entries deliver a
 //! mouse-identity event directly, latch the frame gate, and leave the touch
-//! path untouched. No cargo gate compiles the Kotlin view either, so the
+//! path untouched, and that a surface loss ends held buttons. No cargo gate compiles the Kotlin view either, so the
 //! second half pins `FrustSurfaceView`'s side: the external declarations, the
 //! mouse-tool diversion ahead of the touch path, the work a mouse press keeps,
 //! a cancelled contact's cancel phase, the teardown reset, and the hover
@@ -14,6 +14,7 @@
 const LIB: &str = include_str!("../src/lib.rs");
 const GLUE: &str = include_str!("../src/jni_glue.rs");
 const INPUT: &str = include_str!("../src/app/input.rs");
+const SURFACE: &str = include_str!("../src/app/surface.rs");
 const COMMON: &str = include_str!("../../frust-shell-common/src/mouse_pointer.rs");
 const KOTLIN: &str = include_str!(
     "../platform/android/frust-embedding/src/main/kotlin/dev/frust/FrustSurfaceView.kt"
@@ -528,6 +529,47 @@ fn a_cancelled_contact_sends_cancel_and_never_clicks() {
     assert!(
         !KOTLIN.contains("a release is the only way to end the tree's capture"),
         "the capture ends on Up or Cancel alike"
+    );
+}
+
+#[test]
+fn the_surface_destroyed_path_ends_held_mouse_buttons_before_the_surface_goes() {
+    let glue = squash(block(&code(GLUE), "fn native_on_surface_destroyed("));
+    assert_has(
+        &glue,
+        "if let Some(app) = unsafe { handle_mut(handle) } { app.destroy_surface(); }",
+        "only a live handle reaches the Rust body",
+    );
+    let surface = squash(block(&code(SURFACE), "pub(crate) fn destroy_surface("));
+    let cancel = at(&surface, "self.cancel_held_mouse_buttons();");
+    for teardown in ["match &mut self.executor {", "self.window = None;"] {
+        assert!(
+            cancel < at(&surface, teardown),
+            "the held buttons end before `{teardown}`"
+        );
+    }
+    let input = code(INPUT);
+    let entry = squash(block(&input, "pub(crate) fn cancel_held_mouse_buttons("));
+    assert_has(
+        &entry,
+        "for event in self.mouse.cancel_held() { self.dispatch_mouse(Some(event)); }",
+        "each cancel goes through the path `mouse_button` uses",
+    );
+    assert_has(
+        &squash(block(&input, "fn mouse_button(")),
+        "self.dispatch_mouse(event);",
+        "`mouse_button` dispatches through the same helper",
+    );
+    let common = squash(&code(COMMON));
+    assert_has(
+        &common,
+        "pub fn cancel_held(&mut self) -> Vec<InputEvent> {",
+        "the shared adapter owns the held-button state",
+    );
+    assert_has(
+        &common,
+        "(&mut self.primary_down_delivered, PointerButton::Primary),",
+        "the primary press is cancelled too",
     );
 }
 

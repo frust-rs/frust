@@ -239,7 +239,10 @@ extension FrustView {
         // focused widget (submit on a single-line field, a new line on a
         // multi-line one), so Swift never writes that newline into the mirror
         // itself. Marked text keeps its path: the confirm key arrives as
-        // `unmarkText`.
+        // `unmarkText`. A Return UIKit inserts for a hardware Enter chord the
+        // tree already received as a key (a declined Shift+Enter the
+        // controller passed on to `super`) is dropped by Rust's `ime_action`,
+        // so that press never arrives twice.
         if text == "\n" || text == "\r" || text == "\r\n",
             markedRange.location == NSNotFound
         {
