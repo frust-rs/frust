@@ -203,3 +203,69 @@ fn tap_counter_resolves_through_the_facade() {
     taps.release(at, frust::FrameTime::from_nanos(0));
     assert_eq!(taps.press(at, frust::FrameTime::from_nanos(50_000_000)), 2);
 }
+
+/// `TransitionSpec` is `#[non_exhaustive]`, so an app builds it through the
+/// constructors. Every constructor resolves from outside the crate, and each
+/// public field can be read and assigned.
+#[test]
+fn transition_spec_constructors_resolve_through_the_facade() {
+    use frust::{Curve, MotionSpring, PageTransition, Timing, TransitionSpec};
+    use std::time::Duration;
+
+    let timed = Timing::Duration(Duration::from_millis(300), Curve::Linear);
+    let new = TransitionSpec::new(PageTransition::SlideUp, timed);
+    assert_eq!(new.preset, PageTransition::SlideUp);
+    assert_eq!(new.timing, timed);
+    assert_eq!(new.pop_timing, None);
+
+    let popped = new.with_pop_timing(Timing::ThemeDefault);
+    assert_eq!(popped.pop_timing, Some(Timing::ThemeDefault));
+
+    let duration = TransitionSpec::duration(PageTransition::IosPush);
+    assert_eq!(duration.preset, PageTransition::IosPush);
+    assert_eq!(duration.pop_timing, None);
+
+    let spring = TransitionSpec::spring(
+        PageTransition::SlideUp,
+        MotionSpring {
+            damping_ratio: 0.8,
+            stiffness: 400.0,
+        },
+    );
+    assert!(matches!(spring.timing, Timing::Spring(_)));
+
+    let themed = TransitionSpec::themed(PageTransition::SlideUp);
+    assert_eq!(themed.timing, Timing::ThemeDefault);
+
+    let glyph = TransitionSpec::glyph();
+    assert_eq!(glyph.preset, PageTransition::Glyph);
+
+    assert_eq!(TransitionSpec::NONE.preset, PageTransition::None);
+
+    let mut assigned = TransitionSpec::NONE;
+    assigned.preset = PageTransition::SlideUp;
+    assigned.pop_timing = Some(Timing::ThemeDefault);
+    assert_eq!(assigned.preset, PageTransition::SlideUp);
+    assert_eq!(assigned.pop_timing, Some(Timing::ThemeDefault));
+}
+
+/// `HeroDirective::Morph` is `#[non_exhaustive]`: it is built with
+/// `HeroDirective::morph` and matched with a `..` rest pattern from outside
+/// `frust-core`.
+#[test]
+fn hero_morph_constructor_resolves_through_the_facade() {
+    use frust::authoring::{HeroDirective, Rect};
+
+    let dest = Rect::new(0.0, 0.0, 100.0, 50.0);
+    let directive = HeroDirective::morph(dest, 8.0);
+    let HeroDirective::Morph {
+        dest: matched,
+        radius,
+        ..
+    } = directive
+    else {
+        panic!("HeroDirective::morph must build the Morph variant");
+    };
+    assert_eq!(matched, dest);
+    assert_eq!(radius, 8.0);
+}

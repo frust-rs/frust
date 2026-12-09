@@ -292,7 +292,16 @@ impl Default for Timing {
 /// A transition selection: which [`PageTransition`] shape, driven by which
 /// [`Timing`]. Attached per-push/replace (or defaulted at the navigator level);
 /// a pop reverses the popped page's stored spec, on its `pop_timing` if set.
+///
+/// Build a spec with the constructors ([`TransitionSpec::new`],
+/// [`TransitionSpec::with_pop_timing`], [`TransitionSpec::duration`],
+/// [`TransitionSpec::spring`], [`TransitionSpec::themed`],
+/// [`TransitionSpec::glyph`], [`TransitionSpec::NONE`]) rather than a struct
+/// literal: the type is `#[non_exhaustive]`, so a struct literal or
+/// struct-update expression does not compile outside this crate. The fields
+/// stay public for reading and assignment.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct TransitionSpec {
     /// The visual preset.
     pub preset: PageTransition,
