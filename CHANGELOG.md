@@ -52,7 +52,6 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   unchanged. `HeroDirective::Morph` gains the field `radius`. Migration: a pattern `Morph { dest }`
   adds `..` or binds the field.
 
-
 ### Added
 
 - Hardware keys in an editable of content type `Terminal` on iOS and Android. Every named key
@@ -175,7 +174,6 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   side before the two interpolate, and an endpoint with no radius counts as 0.
   `PaintCtx::report_hero_rounded` reports a hero's rect with its radius for a custom hero widget.
 
-
 ### Changed
 
 - Overlay content receives every `Housekeeping` pass, whether or not its surface is shown; before,
@@ -196,7 +194,6 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - Under `PageTransition::ReducedCrossfade`, heroes shared by two pages no longer fly: each
   crossfades with its page. The navigator keeps only the resolved preset, so this also holds when
   an app picks `ReducedCrossfade` itself with reduce motion off.
-
 
 ### Fixed
 
@@ -240,7 +237,6 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   dialog no longer delivers input to its content.
 - During a pop, a hero's destination is no longer empty once the leaving page has faded out: a hero
   paints in place on any frame where the page that would paint its morph is fully transparent.
-
 
 ## 0.6.8 — 2026-12-06
 
