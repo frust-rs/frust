@@ -183,20 +183,14 @@ pub use reveal::*;
 pub use search_field::*;
 pub use section_header::*;
 pub use segmented::*;
-// Empty until the component lands; the conductor removes this allow.
-#[allow(unused_imports)]
 pub use settings_scaffold::*;
 pub use sheet::*;
 pub use side_sheet::*;
 pub use skeleton::*;
 pub use stat_card::*;
 pub use status_bar::*;
-// Empty until the component lands; the conductor removes this allow.
-#[allow(unused_imports)]
 pub use stepper::*;
 pub use tab_chips::*;
-// Empty until the component lands; the conductor removes this allow.
-#[allow(unused_imports)]
 pub use table::*;
 pub use tabs::*;
 pub use tag::*;
