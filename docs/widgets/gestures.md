@@ -11,13 +11,53 @@ Custom raw-pointer widgets take their thresholds from `frust::input` and count m
 `TapCounter`; `GestureDetector` keeps its own recogniser.
 
 A `GestureDetector` with a vertical drag callback above a same-axis `ScrollView`/`ListView` reads
-the scroll's nested-scroll claim at its own slop. Only a scroll built with `.yield_drag_at_edge()`
-makes it stand down: when that surface will take the drag's direction the press is the scroll's and
-no drag starts, once the scroll took the drag the detector stays out whichever way the finger
-turns, and a direction the surface yields (resting at its edge, or nothing to scroll) starts the
-detector's drag as usual. Without the flag both act, as before. The rule, its limits and the
-detector's horizontal exemption are in [scroll-physics.md](scroll-physics.md) (*Yielding at an
-edge*).
+the scroll's nested-scroll claim at its own slop. A scroll built with `.yield_drag_at_edge()` makes
+it stand down: when that surface will take the drag's direction the press is the scroll's and no
+drag starts, once the scroll took the drag the detector stays out whichever way the finger turns,
+and a direction the surface yields (resting at its edge, or nothing to scroll) starts the
+detector's drag as usual. Otherwise both act, as before, unless the detector opts in (next
+section). The scroll rule, its limits and the detector's horizontal exemption are in
+[scroll-physics.md](scroll-physics.md) (*Yielding at an edge*).
+
+## Detectors Around Draggable Content
+
+A detector around content with its own drags lets both act by default. `.defer_to_nested_drags()`
+on the `GestureDetectorView` (off by default) makes it stand down instead, for the whole press: a
+nested detector, `pan_zoom`, any slider or any widget that called `claim_drag` on the winning
+drag's axis (a pan stands down for any claimed axis) takes the press, and the detector's moves
+keep reaching the child. A cross-axis claim does not block: a horizontal slider under a vertical
+drag leaves it to the detector. A vertical or pan winner also stands down for a scroll below that
+can take its vertical direction, flagged or not.
+
+The claim is a per-press cell. A detector with a drag wired hosts one around its child's primary
+`Down` and claims what it collected, plus its own wired axes, from the host above; `pan_zoom`
+claims both axes for a press its child ignores, and the sliders claim their own axis while
+enabled. A custom widget declares its drag while handling the primary `Down`, in `Widget::event`,
+before it captures the pointer, and only when it will really drag:
+
+```rust
+use frust::authoring::{EventCtx, EventResult, InputEvent, PointerPhase};
+use frust::{DragAxes, claim_drag};
+
+fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+    if let InputEvent::Pointer(p) = event {
+        if p.phase == PointerPhase::Down && self.enabled {
+            claim_drag(DragAxes::HORIZONTAL); // `NONE`, `VERTICAL` and `BOTH` also exist
+            ctx.capture_pointer();
+            return EventResult::Handled;
+        }
+    }
+    EventResult::Ignored
+}
+```
+
+Limits: the claim is a snapshot at the press, so a claimant that claims and then long-presses, or
+never drags, still keeps the opted-in detector out for that press, and second contacts take no
+part; the scroll rule covers vertical drags only, so a horizontal detector does not defer to a
+horizontal pager or scroll; `edge_pan` and `draggable` take drags without writing a claim. The
+other limits are in [limitations/scroll-physics.md](../limitations/scroll-physics.md).
+`tests/nested_drag_stand_down.rs` and `tests/nested_cross_axis_scroll.rs` count drag callbacks to
+pin all of this.
 
 ## Module Structure
 
