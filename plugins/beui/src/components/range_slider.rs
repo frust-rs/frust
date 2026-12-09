@@ -75,9 +75,10 @@ use std::time::Duration;
 
 use frust::authoring::text::{FontWeight, TextStyle};
 use frust::authoring::{
-    Action, Affine, BoxConstraints, Brush, BuildCtx, ChangeFlags, Color, CursorIcon, EventCtx,
-    EventResult, InputEvent, Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, Point, PointerPhase,
-    Rect, Role, RoundedRect, SemanticsCtx, Shape, Size, View, Widget, erase_callback_arg,
+    Action, Affine, BoxConstraints, Brush, BuildCtx, ChangeFlags, Color, CursorIcon, DragAxes,
+    EventCtx, EventResult, InputEvent, Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, Point,
+    PointerPhase, Rect, Role, RoundedRect, SemanticsCtx, Shape, Size, View, Widget, claim_drag,
+    erase_callback_arg,
 };
 use frust::{FrameTime, SpringDescription, Theme};
 
@@ -1355,6 +1356,7 @@ impl Widget for RangeSliderWidget {
                     self.dragging = true;
                     self.grab.retarget(1.0);
                     self.bubble.retarget(1.0);
+                    claim_drag(DragAxes::HORIZONTAL);
                     ctx.capture_pointer();
                     ctx.request_focus();
                     ctx.request_redraw();
@@ -3035,5 +3037,87 @@ mod tests {
     #[test]
     fn the_grabbed_bubble_follows_a_live_theme_family_swap() {
         assert_follows_a_live_family_swap_on("the bubble readout", &mut grabbed_bubble());
+    }
+
+    /// A slider inside an outer horizontal-drag detector, driven through a real
+    /// `RenderRoot`: what the outer saw and what the slider reported.
+    mod nested_drag {
+        use std::any::Any;
+
+        use frust::FrameTime;
+        use frust::authoring::text::TextContext;
+        use frust::authoring::{
+            DiscardScene, InputEvent, Point, PointerButton, PointerEvent, PointerPhase, Size,
+        };
+        use frust_core::RenderRoot;
+        use frust_widgets::{GestureDetector, GestureDetectorView};
+
+        use super::*;
+
+        #[derive(Default)]
+        struct Log {
+            outer_starts: u32,
+            changes: u32,
+        }
+
+        fn outer(defer: bool, disabled: bool) -> GestureDetectorView<Log> {
+            let slider = range_slider::<Log, _>(0.5, |log: &mut Log, _: f64| log.changes += 1)
+                .disabled(disabled);
+            let detector = GestureDetector::<Log, _>(slider)
+                .on_horizontal_drag_start(|log: &mut Log, _| log.outer_starts += 1);
+            if defer {
+                detector.defer_to_nested_drags()
+            } else {
+                detector
+            }
+        }
+
+        /// A horizontal drag across the slider; returns the log.
+        fn drag(defer: bool, disabled: bool) -> Log {
+            let mut root: RenderRoot<Log, GestureDetectorView<Log>> = RenderRoot::new();
+            let mut log = Log::default();
+            let mut tcx = TextContext::new();
+            let mut logic = move |_: &mut Log| outer(defer, disabled);
+            root.rebuild(&mut logic, &mut log);
+            root.layout_with_text(Size::new(200.0, 100.0), &mut tcx as &mut dyn Any);
+            root.paint(&mut DiscardScene, FrameTime::from_nanos(0));
+            let at = |x: f64| PointerEvent {
+                phase: PointerPhase::Move,
+                position: Point::new(x, 6.0),
+                button: PointerButton::Primary,
+            };
+            let mut send = |phase: PointerPhase, x: f64, log: &mut Log| {
+                let mut e = at(x);
+                e.phase = phase;
+                root.event(log, &InputEvent::Pointer(e));
+            };
+            send(PointerPhase::Down, 30.0, &mut log);
+            for step in 1..=12 {
+                send(PointerPhase::Move, 30.0 + 10.0 * f64::from(step), &mut log);
+            }
+            send(PointerPhase::Up, 150.0, &mut log);
+            log
+        }
+
+        #[test]
+        fn the_outer_starts_its_drag_without_the_opt_in() {
+            let log = drag(false, false);
+            assert_eq!(log.outer_starts, 1);
+            assert!(log.changes > 0);
+        }
+
+        #[test]
+        fn an_opted_in_outer_stands_down_and_the_value_changes() {
+            let log = drag(true, false);
+            assert_eq!(log.outer_starts, 0);
+            assert!(log.changes > 0);
+        }
+
+        #[test]
+        fn a_disabled_slider_writes_no_claim() {
+            let log = drag(true, true);
+            assert_eq!(log.outer_starts, 1);
+            assert_eq!(log.changes, 0);
+        }
     }
 }

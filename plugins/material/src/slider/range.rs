@@ -52,8 +52,9 @@ use std::rc::Rc;
 
 use frust::Theme;
 use frust::authoring::{
-    Action, BoxConstraints, BuildCtx, ChangeFlags, EventCtx, EventResult, InputEvent, LayoutCtx,
-    Node, PaintCtx, PaintScene, PointerPhase, Role, SemanticsAction, SemanticsCtx, View, Widget,
+    Action, BoxConstraints, BuildCtx, ChangeFlags, DragAxes, EventCtx, EventResult, InputEvent,
+    LayoutCtx, Node, PaintCtx, PaintScene, PointerPhase, Role, SemanticsAction, SemanticsCtx, View,
+    Widget, claim_drag,
 };
 use kurbo::Size;
 
@@ -802,6 +803,7 @@ impl Widget for RangeSliderWidget {
                 self.sync_indicator();
                 let out = self.drag.down(primary, &self.drag_ctx(extent));
                 debug_assert!(out.capture, "a press always opens a capture");
+                claim_drag(DragAxes::HORIZONTAL);
                 ctx.capture_pointer();
                 self.update(primary, extent, ctx);
                 self.settle(ctx, false)
