@@ -196,8 +196,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   opted-in detector around a short `Bouncing` or `RubberBand` scroll that holds a slider or drag
   control, which no longer rubber-bands for that press. Without an opted-in detector above, a
   fitting scroll still takes the press as before.
-- A scroll surface with nothing of its own to report (its content fits) now hands up the report of
-  a same-axis scroll nested inside it. An outer scroll therefore defers to that nested scroll for a
+- A scroll surface with nothing of its own to report (its content fits, or its physics refuses
+  drags) now hands up the report of a same-axis scroll nested inside it. An outer scroll therefore defers to that nested scroll for a
   direction it can take, where before the outer scroll took the drag over and cancelled it, and a
   detector opted in with `defer_to_nested_drags()` stands down for it. No detector is needed for
   the first effect, so it changes default scroll-in-scroll behaviour.
