@@ -1022,6 +1022,27 @@ fn focus_holder_epoch_ignores_a_press_on_the_field_inside_a_focusable_container(
 }
 
 #[test]
+fn an_ancestor_press_drops_the_field_surface_and_moves_the_holder() {
+    let (mut root, mut state) = panel_field_focused();
+    assert!(root.ime_state().is_some(), "the field's surface stands");
+    let holder = root.focus_holder_epoch();
+    root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 100.0));
+    assert!(root.is_focus_active());
+    assert_ne!(root.focus_holder_epoch(), holder, "the container holds it");
+    assert!(root.ime_state().is_none(), "no stale surface");
+}
+
+#[test]
+fn a_press_on_the_field_keeps_its_surface_and_the_holder() {
+    let (mut root, mut state) = panel_field_focused();
+    let (surface, holder) = (root.ime_state(), root.focus_holder_epoch());
+    assert!(surface.is_some());
+    root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
+    assert_eq!(root.ime_state(), surface, "the holder's surface is kept");
+    assert_eq!(root.focus_holder_epoch(), holder);
+}
+
+#[test]
 fn focus_holder_epoch_moves_when_shift_tab_moves_focus_from_the_field_to_its_container() {
     let (mut root, mut state) = panel_field_focused();
     let mut scene = RecordingScene::default();
