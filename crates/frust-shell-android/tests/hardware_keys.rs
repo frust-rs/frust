@@ -227,6 +227,22 @@ fn terminal_offer_is_gated_and_an_unhandled_offer_is_not_consumed() {
 }
 
 #[test]
+fn a_declined_terminal_enter_is_consumed_without_the_editor_action() {
+    let kotlin = code(KOTLIN);
+    let body = squash(block(&kotlin, "private fun offerTerminalChordFirst("));
+    assert_has(
+        &body,
+        "val enterDelivered = isEnter && verdict == KEY_VERDICT_DELIVERED",
+        "only a delivered Enter is kept from the editor action, never an edit chord",
+    );
+    assert_has(
+        &body,
+        "if (verdict == KEY_VERDICT_HANDLED || enterDelivered) { consumedDownKeys.add(keyCode)",
+        "a declined Enter the tree received is consumed like a handled one",
+    );
+}
+
+#[test]
 fn non_terminal_order_is_unchanged_by_the_terminal_branch() {
     let kotlin = code(KOTLIN);
     let body = block(&kotlin, "override fun onKeyDown(");
