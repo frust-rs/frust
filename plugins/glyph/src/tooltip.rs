@@ -27,6 +27,25 @@
 //! subsequent event the way a callback-firing gesture does. Move-past-slop
 //! detection reuses the shared [`frust::input::TOUCH_SLOP`] constant.
 //!
+//! # Hover mechanics
+//!
+//! A mouse or trackpad pointer resting over the target opens the bubble too
+//! (on by default; [`TooltipView::hover`] turns it off). The pointer must stay
+//! over the target, with no button down, for [`TooltipView::hover_delay`]
+//! (default [`HOVER_DELAY`], 600ms) on the raw input clock. Hover is claimed
+//! from an in-bounds uncaptured `Move` and read back, authoritatively, from
+//! `PaintCtx::is_hovered`; the trigger is armed **only** by a
+//! [`frust::authoring::PointerSource::Mouse`] event, so a finger resting on
+//! the target never opens the hover bubble on top of the long-press path.
+//! The bubble closes when the pointer leaves the target, on any press, on a
+//! scroll and on Escape (Escape reaches the wrapper only while a descendant
+//! holds focus, since key events are focus-routed). Frames are requested only
+//! while the delay is pending or the bubble is animating, never at rest.
+//!
+//! No grace period is built for moving between adjacent tooltips without the
+//! delay: it needs a crate-level last-closed timestamp, which is global state
+//! the workspace's thread-local budget forbids in this crate.
+//!
 //! # Show / dismiss timeline
 //!
 //! `Down` arms the press timer. Once it elapses **while still held**, the
@@ -79,14 +98,14 @@ use std::time::Duration;
 
 use crate::GlyphInk;
 use frust::Theme;
-use frust::authoring::Role;
 use frust::authoring::text::{
     FontFamily, FontWeight, GenericSlot, LineHeight, TextContext, TextLayout, TextStyle,
 };
 use frust::authoring::{
     AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent,
-    LayoutCtx, PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View, Widget, any,
+    LayoutCtx, PaintCtx, PaintScene, PointerPhase, PointerSource, SemanticsCtx, View, Widget, any,
 };
+use frust::authoring::{Key, NamedKey, Role};
 use frust::input::TOUCH_SLOP;
 use frust::{Curve, FrameTime};
 use kurbo::{Point, Rect, RoundedRect, Shape, Size};
@@ -105,6 +124,10 @@ use crate::press::presses;
 /// identical 500ms value and rationale (that module's doc comment has the
 /// full citation) — duplicated here since that constant is private.
 const LONG_PRESS_MS: f64 = 500.0;
+
+/// The default rest time over the target after which a hovering mouse pointer
+/// reveals the tooltip (the same value shadcn's tooltip trigger ships).
+pub const HOVER_DELAY: Duration = Duration::from_millis(600);
 
 // ---- Bubble geometry (`.tooltip-bubble` design-system values) -------------
 
@@ -248,6 +271,24 @@ impl GlyphLabel {
 pub struct TooltipView<State: 'static> {
     child: AnyView<State>,
     text: String,
+    hover: bool,
+    hover_delay: Duration,
+}
+
+impl<State: 'static> TooltipView<State> {
+    /// Whether a mouse pointer resting on the target opens the bubble (default
+    /// `true`). `false` leaves long-press as the only trigger.
+    pub fn hover(mut self, enabled: bool) -> Self {
+        self.hover = enabled;
+        self
+    }
+
+    /// How long a mouse pointer must rest on the target before the bubble
+    /// opens (default [`HOVER_DELAY`]).
+    pub fn hover_delay(mut self, delay: Duration) -> Self {
+        self.hover_delay = delay;
+        self
+    }
 }
 
 /// Wrap `child` in a long-press-to-peek tooltip showing `text`.
@@ -258,6 +299,8 @@ pub fn tooltip<State: 'static, V: View<State>>(
     TooltipView {
         child: any(child),
         text: text.into(),
+        hover: true,
+        hover_delay: HOVER_DELAY,
     }
 }
 
@@ -283,6 +326,11 @@ impl<State: 'static> View<State> for TooltipView<State> {
             press: PressState::Idle,
             phase: TooltipPhase::Hidden,
             driver: None,
+            hover_enabled: self.hover,
+            hover_delay: self.hover_delay,
+            hover_armed: false,
+            hover_phase: HoverPhase::Idle,
+            hover_open: false,
         }
     }
 
@@ -298,6 +346,14 @@ impl<State: 'static> View<State> for TooltipView<State> {
             element.text = self.text.clone();
             element.bubble.set_content(self.text.clone());
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        element.hover_delay = self.hover_delay;
+        if element.hover_enabled != self.hover {
+            element.hover_enabled = self.hover;
+            if !self.hover {
+                element.reset_hover();
+                flags |= ChangeFlags::PAINT;
+            }
         }
         flags
     }
@@ -322,6 +378,16 @@ enum PressState {
     Dragged,
 }
 
+/// The hover trigger's delay machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HoverPhase {
+    Idle,
+    /// Hovered since this input-clock time; the bubble opens once the delay passes.
+    Pending(FrameTime),
+    /// The hover opened the bubble; leaving closes it.
+    Open,
+}
+
 /// [`TooltipWidget`]'s show/dismiss lifecycle phase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TooltipPhase {
@@ -343,9 +409,55 @@ pub struct TooltipWidget {
     /// (no motion in flight) and lazily (re)built the first time
     /// [`TooltipWidget::advance`] sees a fresh `Entering`/`Exiting` phase.
     driver: Option<TransitionDriver>,
+    hover_enabled: bool,
+    hover_delay: Duration,
+    /// A mouse `Move` landed on the target with no button down; cleared by a
+    /// press, a scroll, Escape, a touch move, or paint seeing the link gone.
+    hover_armed: bool,
+    hover_phase: HoverPhase,
+    /// The hover (not a long-press) is what opened the current bubble.
+    hover_open: bool,
 }
 
 impl TooltipWidget {
+    /// Drop the hover trigger back to rest, dismissing a hover-opened bubble.
+    ///
+    /// Reports whether anything was armed, pending, open, or closing, so a
+    /// caller redraws only when something changed.
+    fn reset_hover(&mut self) -> bool {
+        let changed =
+            self.hover_armed || !matches!(self.hover_phase, HoverPhase::Idle) || self.hover_open;
+        self.hover_armed = false;
+        self.hover_phase = HoverPhase::Idle;
+        if self.hover_open {
+            self.hover_open = false;
+            self.begin_exit();
+        }
+        changed
+    }
+
+    /// Step the hover delay machine with this paint's `hovering` reading.
+    fn step_hover(&mut self, hovering: bool, input_now: FrameTime) {
+        match (self.hover_phase, hovering) {
+            (HoverPhase::Idle, true) => self.hover_phase = HoverPhase::Pending(input_now),
+            (HoverPhase::Pending(_), false) => self.hover_phase = HoverPhase::Idle,
+            (HoverPhase::Open, false) => {
+                self.reset_hover();
+            }
+            _ => {}
+        }
+        if let HoverPhase::Pending(since) = self.hover_phase
+            && input_now.saturating_sub(since) >= self.hover_delay
+        {
+            self.hover_phase = HoverPhase::Open;
+            self.hover_open = true;
+            if matches!(self.phase, TooltipPhase::Hidden | TooltipPhase::Exiting) {
+                self.phase = TooltipPhase::Entering;
+                self.driver = None;
+            }
+        }
+    }
+
     /// Begin dismissing (`Entering`/`Shown` -> `Exiting`) if not already
     /// `Hidden`/`Exiting` — shared by the `Up` and drag-past-slop paths.
     fn begin_exit(&mut self) {
@@ -483,20 +595,41 @@ impl Widget for TooltipWidget {
         let radius = theme.map(|t| t.shape.small).unwrap_or(FALLBACK_RADIUS);
         let now = ctx.frame_time();
 
+        // Hover: the paint-time link is authoritative, so a pointer that left
+        // (which no event reports) disarms here.
+        if !ctx.is_hovered() {
+            self.hover_armed = false;
+        }
+        let hovering =
+            self.hover_enabled && self.hover_armed && matches!(self.press, PressState::Idle);
+        self.step_hover(hovering, ctx.input_time());
+
         let alpha = self.advance_at(ctx.input_time(), now, enter, exit);
         self.paint_bubble(ctx, scene, alpha as f32, &ink, radius);
 
         let waiting_on_timer = matches!(self.press, PressState::Pressed { elapsed: false, .. });
-        if waiting_on_timer || matches!(self.phase, TooltipPhase::Entering | TooltipPhase::Exiting)
+        let hover_pending = matches!(self.hover_phase, HoverPhase::Pending(_));
+        if waiting_on_timer
+            || hover_pending
+            || matches!(self.phase, TooltipPhase::Entering | TooltipPhase::Exiting)
         {
             ctx.request_frame();
         }
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        match event {
+            InputEvent::Scroll { .. } if self.reset_hover() => ctx.request_redraw(),
+            InputEvent::Key(k) if k.key == Key::Named(NamedKey::Escape) && self.reset_hover() => {
+                ctx.request_redraw();
+            }
+            _ => {}
+        }
         if let InputEvent::Pointer(p) = event {
             match p.phase {
                 PointerPhase::Down => {
+                    // Any press ends the hover trigger and closes its bubble.
+                    self.reset_hover();
                     // Only a primary press arms the long-press bubble. A
                     // secondary press still reaches the child (whose own
                     // context handling, if any, owns it) but opens no capture.
@@ -521,6 +654,22 @@ impl Widget for TooltipWidget {
                         self.begin_exit();
                     }
                     self.child.event_child(ctx, event);
+                    if matches!(self.press, PressState::Idle) && self.hover_enabled {
+                        let over =
+                            Rect::from_origin_size(Point::ZERO, ctx.size()).contains(p.position);
+                        if over && ctx.pointer_id().source == PointerSource::Mouse {
+                            // Claimed after routing, so a hovered control inside
+                            // still wins and this wrapper reads hovered via the path.
+                            ctx.claim_hover();
+                            if !self.hover_armed {
+                                self.hover_armed = true;
+                                ctx.request_redraw();
+                            }
+                        } else if self.hover_armed {
+                            self.hover_armed = false;
+                            ctx.request_redraw();
+                        }
+                    }
                     return EventResult::Handled;
                 }
                 PointerPhase::Up => {
@@ -538,6 +687,9 @@ impl Widget for TooltipWidget {
                     self.press = PressState::Idle;
                     self.phase = TooltipPhase::Hidden;
                     self.driver = None;
+                    self.hover_armed = false;
+                    self.hover_phase = HoverPhase::Idle;
+                    self.hover_open = false;
                     self.child.event_child(ctx, event);
                     self.child.set_active(false);
                     return EventResult::Handled;
@@ -855,6 +1007,219 @@ mod tests {
             .find(|(_, n)| n.role() == Role::Group)
             .expect("tooltip contributes a Role::Group node");
         assert_eq!(node.description(), Some("Server settings"));
+    }
+
+    // ---- Hover trigger -----------------------------------------------------
+
+    type BuildFn = Box<dyn FnMut(&mut ()) -> TooltipView<()>>;
+
+    /// A real root driven frame by frame on a virtual clock.
+    struct Rig {
+        root: RenderRoot<(), TooltipView<()>>,
+        state: (),
+        tcx: TextContext,
+        build: BuildFn,
+        clock_ms: u64,
+    }
+
+    struct Frame {
+        visible: bool,
+        needs_frame: bool,
+    }
+
+    impl Rig {
+        fn new(build: impl FnMut(&mut ()) -> TooltipView<()> + 'static) -> Self {
+            let mut rig = Rig {
+                root: RenderRoot::new(),
+                state: (),
+                tcx: TextContext::new(),
+                build: Box::new(build),
+                clock_ms: 0,
+            };
+            rig.pump(0);
+            rig
+        }
+
+        fn default() -> Self {
+            Rig::new(|_| tooltip(Blank, "Server settings"))
+        }
+
+        fn pump(&mut self, dt_ms: u64) -> Frame {
+            self.root.rebuild(&mut self.build, &mut self.state);
+            self.root
+                .layout_with_text(Size::new(200.0, 60.0), &mut self.tcx as &mut dyn Any);
+            self.clock_ms += dt_ms;
+            let mut rec = Recorder::default();
+            let out = self
+                .root
+                .paint(&mut rec, FrameTime::from_nanos(self.clock_ms * 1_000_000));
+            Frame {
+                visible: rec.layers.iter().any(|l| l.2 > 0.0),
+                needs_frame: out.needs_frame,
+            }
+        }
+
+        fn mouse(&mut self, phase: PointerPhase, x: f64, y: f64) {
+            self.root.event(&mut self.state, &ev(phase, x, y));
+        }
+
+        fn touch(&mut self, phase: PointerPhase, x: f64, y: f64) {
+            let event = InputEvent::PointerContact {
+                pointer_id: frust::authoring::PointerId::touch(0),
+                event: PointerEvent {
+                    phase,
+                    position: Point::new(x, y),
+                    button: PointerButton::Primary,
+                },
+            };
+            self.root.event(&mut self.state, &event);
+        }
+
+        /// Pump 16ms frames for `ms`, returning the last frame.
+        fn run(&mut self, ms: u64) -> Frame {
+            let mut last = self.pump(0);
+            for _ in 0..(ms / 16) {
+                last = self.pump(16);
+            }
+            last
+        }
+    }
+
+    #[test]
+    fn hover_shorter_than_the_delay_shows_nothing() {
+        let mut rig = Rig::default();
+        rig.mouse(PointerPhase::Move, 10.0, 10.0);
+        assert!(!rig.run(400).visible);
+    }
+
+    #[test]
+    fn hover_past_the_delay_shows_the_bubble_and_leaving_hides_it() {
+        let mut rig = Rig::default();
+        rig.mouse(PointerPhase::Move, 10.0, 10.0);
+        assert!(rig.run(HOVER_DELAY.as_millis() as u64 + 400).visible);
+        assert!(rig.root.pointer_left());
+        assert!(!rig.run(400).visible);
+    }
+
+    #[test]
+    fn a_press_hides_a_hover_bubble_and_long_press_still_works() {
+        let mut rig = Rig::default();
+        rig.mouse(PointerPhase::Move, 10.0, 10.0);
+        assert!(rig.run(1000).visible);
+        rig.mouse(PointerPhase::Down, 10.0, 10.0);
+        assert!(!rig.run(300).visible, "the press closes the hover bubble");
+        assert!(
+            rig.run(400).visible,
+            "held past 500ms the long-press opens it"
+        );
+        rig.mouse(PointerPhase::Up, 10.0, 10.0);
+        assert!(!rig.run(400).visible);
+    }
+
+    #[test]
+    fn hover_false_disables_the_trigger() {
+        let mut rig = Rig::new(|_| tooltip(Blank, "Server settings").hover(false));
+        rig.mouse(PointerPhase::Move, 10.0, 10.0);
+        assert!(!rig.run(2000).visible);
+    }
+
+    #[test]
+    fn hover_delay_is_configurable() {
+        let mut rig =
+            Rig::new(|_| tooltip(Blank, "Server settings").hover_delay(Duration::from_millis(100)));
+        rig.mouse(PointerPhase::Move, 10.0, 10.0);
+        assert!(rig.run(400).visible);
+    }
+
+    #[test]
+    fn a_touch_source_move_never_opens_the_hover_bubble() {
+        let mut rig = Rig::default();
+        rig.touch(PointerPhase::Move, 10.0, 10.0);
+        assert!(!rig.run(2000).visible);
+    }
+
+    #[test]
+    fn requests_no_frames_at_rest() {
+        let mut rig = Rig::default();
+        assert!(!rig.run(200).needs_frame, "idle");
+        rig.mouse(PointerPhase::Move, 10.0, 10.0);
+        assert!(rig.pump(16).needs_frame, "a pending hover needs frames");
+        rig.run(HOVER_DELAY.as_millis() as u64 + 400);
+        assert!(!rig.pump(16).needs_frame, "an open bubble at rest is idle");
+    }
+
+    #[test]
+    fn scroll_and_escape_close_a_hover_bubble() {
+        let mut rig = Rig::default();
+        rig.mouse(PointerPhase::Move, 10.0, 10.0);
+        assert!(rig.run(1000).visible);
+        rig.root.event(
+            &mut rig.state,
+            &InputEvent::Scroll {
+                position: Point::new(10.0, 10.0),
+                delta: frust::authoring::ScrollDelta::Lines(0.0, 1.0),
+            },
+        );
+        assert!(!rig.run(400).visible, "scroll closes it");
+
+        // Escape is focus-routed, so drive the widget directly.
+        let mut w = build_tooltip("Server settings");
+        w.phase = TooltipPhase::Shown;
+        w.hover_phase = HoverPhase::Open;
+        w.hover_open = true;
+        dispatch(
+            &mut w,
+            &InputEvent::Key(frust::authoring::KeyEvent {
+                key: Key::Named(NamedKey::Escape),
+                modifiers: frust::authoring::Modifiers::default(),
+                repeat: false,
+            }),
+        );
+        assert_eq!(w.phase, TooltipPhase::Exiting);
+        assert!(!w.hover_open);
+    }
+
+    #[test]
+    fn scroll_and_escape_over_an_idle_tooltip_request_no_redraw() {
+        let scroll = InputEvent::Scroll {
+            position: Point::new(10.0, 10.0),
+            delta: frust::authoring::ScrollDelta::Lines(0.0, 1.0),
+        };
+        let escape = InputEvent::Key(frust::authoring::KeyEvent {
+            key: Key::Named(NamedKey::Escape),
+            modifiers: frust::authoring::Modifiers::default(),
+            repeat: false,
+        });
+        for event in [&scroll, &escape] {
+            let mut w = build_tooltip("Server settings");
+            let mut state = ();
+            let state_any: &mut dyn Any = &mut state;
+            let mut ctx = EventCtx::new(state_any, Point::ZERO, Size::new(100.0, 40.0));
+            w.event(&mut ctx, event);
+            assert!(!ctx.needs_redraw(), "idle: no redraw for {event:?}");
+
+            // A pending hover still closes and redraws.
+            let mut w = build_tooltip("Server settings");
+            w.hover_armed = true;
+            w.hover_phase = HoverPhase::Pending(FrameTime::ZERO);
+            let state_any: &mut dyn Any = &mut state;
+            let mut ctx = EventCtx::new(state_any, Point::ZERO, Size::new(100.0, 40.0));
+            w.event(&mut ctx, event);
+            assert!(ctx.needs_redraw(), "pending hover redraws for {event:?}");
+            assert!(matches!(w.hover_phase, HoverPhase::Idle));
+            assert!(!w.hover_armed);
+
+            // An open hover closes and redraws.
+            let mut w = build_tooltip("Server settings");
+            w.phase = TooltipPhase::Shown;
+            w.hover_phase = HoverPhase::Open;
+            w.hover_open = true;
+            let state_any: &mut dyn Any = &mut state;
+            let mut ctx = EventCtx::new(state_any, Point::ZERO, Size::new(100.0, 40.0));
+            w.event(&mut ctx, event);
+            assert!(ctx.needs_redraw(), "open hover redraws for {event:?}");
+            assert_eq!(w.phase, TooltipPhase::Exiting);
+        }
     }
 
     // ---- Typeface: the bubble's family follows its type-scale role --------
