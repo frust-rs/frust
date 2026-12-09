@@ -129,15 +129,34 @@
 //! and no drag starts for the rest of it. A drag the surface yields (finger
 //! down with its content at the top, finger up at the end, or either way with
 //! nothing to scroll) starts here as usual, with the scroll staying out. A
-//! surface without the opt-in never makes the detector stand down.
+//! surface without the opt-in makes the detector stand down only under
+//! [`defer_to_nested_drags`](GestureDetectorView::defer_to_nested_drags),
+//! below.
 //!
 //! **Nested drag claim.** A detector with any drag wired hosts a fresh
 //! drag-claim cell around its child's `Down` (`crate::drag_claim`), keeps it
 //! for the press, and claims what the widgets below collected in it, plus its
 //! own wired axes (vertical, horizontal, or both for a pan), from the drag
 //! host enclosing it. A detector with only tap or long-press handlers hosts
-//! and claims nothing. The detector's own slop decision does not read the
-//! claim.
+//! and claims nothing.
+//!
+//! **Deferring to nested drags.** By default the slop decision reads neither
+//! that claim nor an unflagged scroll. A detector built with
+//! [`defer_to_nested_drags`](GestureDetectorView::defer_to_nested_drags)
+//! stands its winning recognizer down (the press ends as a non-drag here and
+//! its moves keep reaching the child) when the claim collected below on this
+//! press shares an axis with it (a pan shares both, a both-axes claimant such
+//! as `pan_zoom` contests every recognizer), or when the vertical recognizer
+//! or a pan wins and a scroll surface below can take the drag's vertical
+//! direction, with or without `.yield_drag_at_edge()` (an opted-in pan also
+//! listens to the scroll claim for this). Both inputs are snapshots of the
+//! press's `Down`, so a claimant that later fires a long press instead of
+//! dragging keeps this detector out for that press. Claims are per axis: a
+//! horizontal claimant leaves a vertical drag to this detector. A scroll
+//! surface with something to scroll hides its content's claims and its own
+//! rule decides; one with nothing to scroll passes them up. A scroll pinned
+//! at the edge the drag pulls away from, or with nothing to scroll, cannot
+//! take that direction, so the detector drags.
 //!
 //! # Press state
 //!
@@ -568,6 +587,16 @@ impl DragAxis {
             DragAxis::Pan => travel.hypot() / PAN_SLOP,
         }
     }
+
+    /// Whether a nested claim on `claimed` contests this recognizer: it
+    /// shares an axis with it (a pan shares both).
+    fn contested_by(self, claimed: DragAxes) -> bool {
+        match self {
+            DragAxis::Vertical => claimed.vertical(),
+            DragAxis::Horizontal => claimed.horizontal(),
+            DragAxis::Pan => !claimed.is_empty(),
+        }
+    }
 }
 
 /// One drag recognizer's view-held, typed callbacks (erased on build).
@@ -701,6 +730,7 @@ pub struct GestureDetectorView<State: 'static> {
     horizontal_drag: DragCallbacks<State>,
     pan: DragCallbacks<State>,
     drag_start_behavior: DragStartBehavior,
+    defer_to_nested_drags: bool,
 }
 
 /// Wrap `child` in a gesture detector (no recognisers until one is attached,
@@ -725,6 +755,7 @@ pub fn GestureDetector<State: 'static, V: View<State>>(child: V) -> GestureDetec
         horizontal_drag: DragCallbacks::new(),
         pan: DragCallbacks::new(),
         drag_start_behavior: DragStartBehavior::Start,
+        defer_to_nested_drags: false,
     }
 }
 
@@ -977,6 +1008,35 @@ impl<State: 'static> GestureDetectorView<State> {
         self.drag_start_behavior = behavior;
         self
     }
+
+    /// Stand this detector's drags down for a press that something inside it
+    /// will drag on the same axis; off by default.
+    ///
+    /// At its own slop the detector starts no drag (the press ends as a
+    /// non-drag here, and its moves keep reaching the child) when either:
+    ///
+    /// - a widget below claimed the winning recognizer's axis on this press's
+    ///   `Down` (a nested drag detector, a `pan_zoom` panning a press its
+    ///   child ignored, or a custom widget calling
+    ///   [`claim_drag`](crate::claim_drag)); a pan stands down for any claimed
+    ///   axis, and a claim on both axes stands down every recognizer;
+    /// - the vertical recognizer wins and a same-axis scroll surface below
+    ///   can take the drag's direction, with or without
+    ///   `.yield_drag_at_edge()`. A winning pan stands down the same way for
+    ///   the direction of its vertical travel.
+    ///
+    /// The decision reads a snapshot taken at the press's `Down`. Claims are
+    /// per axis: a horizontal claimant below a vertical drag leaves a
+    /// vertical drag to this detector. A scroll surface with something to
+    /// scroll hides the claims of its content (its own rule above decides),
+    /// one with nothing to scroll passes them up. A scroll that cannot take
+    /// the drag's direction (pinned at that edge, or nothing to scroll)
+    /// leaves the drag to this detector. See the [module
+    /// docs](self#drag-recognition).
+    pub fn defer_to_nested_drags(mut self) -> Self {
+        self.defer_to_nested_drags = true;
+        self
+    }
 }
 
 /// The gesture recogniser's state machine. `Copy` so an event arm can inspect it
@@ -1116,8 +1176,9 @@ pub struct GestureDetectorWidget {
     drag_start_behavior: DragStartBehavior,
     /// What a scroll surface below reported about this press at its `Down`,
     /// read through the ambient claim cell (see the [module
-    /// docs](self#drag-recognition)); unregistered unless a vertical drag is
-    /// wired and a surface reported. Replaced on every primary `Down`.
+    /// docs](self#drag-recognition)); unregistered unless the detector
+    /// listens ([`Self::forward_down_scroll`]) and a surface reported.
+    /// Replaced on every primary `Down`.
     scroll_claim: InnerScrollState,
     /// The claim cell `scroll_claim` was read from, kept for the press: a
     /// flagged scroll surface marks `took_drag` in it when its takeover runs,
@@ -1128,6 +1189,9 @@ pub struct GestureDetectorWidget {
     /// docs](self#drag-recognition)); `None` unless a drag is wired.
     /// Replaced on every primary `Down`.
     drag_claim_cell: Option<Rc<Cell<DragClaim>>>,
+    /// [`GestureDetectorView::defer_to_nested_drags`]: the slop decision
+    /// stands down for a nested claimant or a scroll that can take the drag.
+    defer_to_nested_drags: bool,
 }
 
 impl GestureDetectorWidget {
@@ -1206,17 +1270,21 @@ impl GestureDetectorWidget {
     }
 
     /// The scroll-claim half of [`Self::forward_down`]. Only a detector with
-    /// a vertical drag wired listens: it reads the cell of an enclosing
-    /// scroll surface when one is forwarding this `Down` (that surface reads
-    /// the same report back afterwards, so nested-scroll arbitration is
-    /// untouched), and otherwise provides a cell of its own around the
-    /// forward, the way an outer scroll surface does for an inner one.
+    /// a vertical drag wired, or a pan wired under
+    /// [`GestureDetectorView::defer_to_nested_drags`], listens: it reads the
+    /// cell of an enclosing scroll surface when one is forwarding this `Down`
+    /// (that surface reads the same report back afterwards, so nested-scroll
+    /// arbitration is untouched), and otherwise provides a cell of its own
+    /// around the forward, the way an outer scroll surface does for an inner
+    /// one.
     fn forward_down_scroll(
         &mut self,
         ctx: &mut EventCtx,
         event: &InputEvent,
     ) -> (InnerScrollState, Option<Rc<Cell<InnerScrollState>>>) {
-        if !self.vertical_drag.is_wired() {
+        let listens =
+            self.vertical_drag.is_wired() || (self.defer_to_nested_drags && self.pan.is_wired());
+        if !listens {
             self.child.event_child(ctx, event);
             return (InnerScrollState::default(), None);
         }
@@ -1244,6 +1312,30 @@ impl GestureDetectorWidget {
         self.scroll_claim_cell
             .as_ref()
             .is_some_and(|cell| cell.get().took_drag)
+    }
+
+    /// Whether `winner` must not start on a drag of `travel` (from the
+    /// `Down`) under [`GestureDetectorView::defer_to_nested_drags`]: a widget
+    /// below claimed one of its axes on this press, or a scroll surface below
+    /// can take the drag's vertical direction, flagged or not. The vertical
+    /// recognizer and a pan read the scroll (a pan by the sign of its vertical
+    /// travel, and not at all with none); the horizontal one never does.
+    fn defers_to_nested_drag(&self, winner: DragAxis, travel: Vec2) -> bool {
+        if !self.defer_to_nested_drags {
+            return false;
+        }
+        let claimed = self
+            .drag_claim_cell
+            .as_ref()
+            .map_or(DragAxes::NONE, |cell| cell.get().axes);
+        if winner.contested_by(claimed) {
+            return true;
+        }
+        match winner {
+            DragAxis::Vertical => self.scroll_claim.defers(travel.y),
+            DragAxis::Pan => travel.y != 0.0 && self.scroll_claim.defers(travel.y),
+            DragAxis::Horizontal => false,
+        }
     }
 
     /// Whether the press is one whose `Move`s feed the velocity trackers.
@@ -1564,6 +1656,7 @@ impl<State: 'static> View<State> for GestureDetectorView<State> {
             scroll_claim: InnerScrollState::default(),
             scroll_claim_cell: None,
             drag_claim_cell: None,
+            defer_to_nested_drags: self.defer_to_nested_drags,
         }
     }
 
@@ -1596,6 +1689,7 @@ impl<State: 'static> View<State> for GestureDetectorView<State> {
         element.horizontal_drag = self.horizontal_drag.erase();
         element.pan = self.pan.erase();
         element.drag_start_behavior = self.drag_start_behavior;
+        element.defer_to_nested_drags = self.defer_to_nested_drags;
         crate::authoring::rebuild_child(&prev.child, &self.child, &mut element.child, ctx)
     }
 
@@ -1887,12 +1981,16 @@ impl Widget for GestureDetectorWidget {
                     }
                     match self.state {
                         Recognizer::DragArmed { down_pos } => {
-                            let winner = self.drag_winner(p.position - down_pos);
-                            if winner == Some(DragAxis::Vertical)
-                                && self.vertical_defers_to_scroll(p.position.y - down_pos.y)
-                            {
-                                // The opted-in scroll surface below takes this
-                                // drag: the press is the scroll's, and no
+                            let travel = p.position - down_pos;
+                            let winner = self.drag_winner(travel);
+                            let stands_down = winner.is_some_and(|axis| {
+                                (axis == DragAxis::Vertical
+                                    && self.vertical_defers_to_scroll(travel.y))
+                                    || self.defers_to_nested_drag(axis, travel)
+                            });
+                            if stands_down {
+                                // A scroll surface or a claimant below takes
+                                // this drag: the press is theirs, and no
                                 // recognizer starts for the rest of it.
                                 self.state = Recognizer::Dragged;
                             } else if let Some(axis) = winner {
@@ -3297,6 +3395,13 @@ mod tests {
         assert_eq!(DragStartBehavior::default(), DragStartBehavior::Start);
         let view = pan_logic(&mut DragLog::default());
         assert_eq!(view.drag_start_behavior, DragStartBehavior::Start);
+    }
+
+    #[test]
+    fn deferring_to_nested_drags_is_opt_in() {
+        let view = pan_logic(&mut DragLog::default());
+        assert!(!view.defer_to_nested_drags);
+        assert!(view.defer_to_nested_drags().defer_to_nested_drags);
     }
 
     #[test]

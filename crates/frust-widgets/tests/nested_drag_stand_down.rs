@@ -1,44 +1,71 @@
 //! An outer `GestureDetector` with a vertical drag wired around a widget that
-//! takes vertical drags of its own: another detector, a `pan_zoom`, a scroll
-//! view, or a custom widget that claims the drag through `claim_drag`.
+//! takes drags of its own: another detector, a `pan_zoom`, a scroll view, or
+//! a custom widget that claims the drag through `claim_drag`.
 //!
-//! These pin what one vertical drag past the slop does today: the outer
-//! detector starts its drag once, whatever sits below it and whatever that
-//! widget claims. Every frame is a full rebuild, layout and paint on a
-//! `RenderRoot`.
+//! By default the outer detector starts its drag once, whatever sits below
+//! it and whatever that widget claims. Built with `defer_to_nested_drags()`
+//! it stands down for a claimant on its axis and for a scroll that can take
+//! the drag's direction, and drags when neither holds. Every frame is a full
+//! rebuild, layout and paint on a `RenderRoot`.
 
+use frust_core::event::PointerId;
 use frust_core::{
     AnyView, BoxConstraints, BuildCtx, ChangeFlags, EventCtx, EventResult, FrameTime, InputEvent,
-    LayoutCtx, PaintCtx, PaintScene, PointerButton, PointerEvent, PointerPhase, RenderRoot, View,
-    Widget, any,
+    LONG_PRESS_MS, LayoutCtx, PaintCtx, PaintScene, PointerButton, PointerEvent, PointerPhase,
+    RenderRoot, View, Widget, any,
 };
 use frust_widgets::{
-    Clamping, DragAxes, GestureDetector, GestureDetectorView, claim_drag, pan_zoom, scroll_view,
+    Clamping, DragAxes, GestureDetector, GestureDetectorView, ScrollController, ScrollView,
+    claim_drag, column, pan_zoom, scroll_view,
 };
 use kurbo::{Point, Size};
 
 const WINDOW: Size = Size::new(200.0, 400.0);
-/// Where the drag's `Down` lands.
+/// Where a drag's `Down` lands.
 const PRESS_Y: f64 = 200.0;
-/// The finger travel of the drag, well past every slop.
+/// The finger travel of a drag, well past every slop.
 const TRAVEL: f64 = 120.0;
+/// Content taller than the window: a scroll over it can scroll.
+const LONG: f64 = 2000.0;
+/// Content shorter than the window: a scroll over it has nothing to scroll.
+const SHORT: f64 = 200.0;
 
 /// What sits under the outer detector.
 #[derive(Clone, Copy, Debug)]
 enum Inner {
     VerticalDetector,
+    HorizontalDetector,
     PanDetector,
     PanZoom,
+    /// An unflagged scroll over [`LONG`] content.
     ScrollView,
+    /// A `.yield_drag_at_edge()` scroll over [`LONG`] content.
+    YieldingScroll,
+    /// An unflagged scroll over [`SHORT`] content.
+    FittingScroll,
     Claimant,
+    /// A tap-only detector around a vertical drag detector.
+    Middle,
+    /// A vertical drag row inside an unflagged scroll over `height` px.
+    VerticalRowIn {
+        height: f64,
+    },
+    /// A horizontal drag row inside an unflagged scroll over `height` px.
+    HorizontalRowIn {
+        height: f64,
+    },
+    /// A vertical drag detector that also fires a long press.
+    LongPressDetector,
+    /// A claimant in the top 100 px, blank content below.
+    ClaimantOnTop,
 }
 
-const INNERS: [Inner; 5] = [
+/// The four drag takers of the opt-in's headline promise.
+const PROBES: [Inner; 4] = [
     Inner::VerticalDetector,
     Inner::PanDetector,
     Inner::PanZoom,
     Inner::ScrollView,
-    Inner::Claimant,
 ];
 
 /// What the app saw.
@@ -46,6 +73,8 @@ const INNERS: [Inner; 5] = [
 struct Log {
     outer_starts: u32,
     inner_starts: u32,
+    pans: u32,
+    long_presses: u32,
 }
 
 /// A fixed-height leaf that paints nothing. With `claims` set it claims a
@@ -62,6 +91,13 @@ impl Block {
         Self {
             height,
             claims: false,
+        }
+    }
+
+    fn claimant(height: f64) -> Self {
+        Self {
+            height,
+            claims: true,
         }
     }
 }
@@ -104,34 +140,83 @@ impl PaintScene for NullScene {
     fn draw_text(&mut self, _origin: Point, _text: &str) {}
 }
 
-/// The outer detector, counting its drag starts, around `inner`.
-fn outer(inner: Inner) -> GestureDetectorView<Log> {
-    let body: AnyView<Log> = match inner {
-        Inner::VerticalDetector => any(GestureDetector::<Log, _>(Block::plain(WINDOW.height))
-            .on_vertical_drag_start(|log: &mut Log, _| log.inner_starts += 1)),
+fn vertical_detector(height: f64) -> GestureDetectorView<Log> {
+    GestureDetector::<Log, _>(Block::plain(height))
+        .on_vertical_drag_start(|log: &mut Log, _| log.inner_starts += 1)
+}
+
+fn horizontal_detector(height: f64) -> GestureDetectorView<Log> {
+    GestureDetector::<Log, _>(Block::plain(height))
+        .on_horizontal_drag_start(|log: &mut Log, _| log.inner_starts += 1)
+}
+
+/// An unflagged clamping scroll over `content`, driven by `controller`.
+fn scroll(content: impl View<Log>, controller: &ScrollController) -> ScrollView<Log> {
+    scroll_view(content)
+        .physics(Clamping::new())
+        .controller(controller.clone())
+}
+
+/// The view under the outer detector.
+fn body(inner: Inner, controller: &ScrollController) -> AnyView<Log> {
+    match inner {
+        Inner::VerticalDetector => any(vertical_detector(WINDOW.height)),
+        Inner::HorizontalDetector => any(horizontal_detector(WINDOW.height)),
         Inner::PanDetector => any(GestureDetector::<Log, _>(Block::plain(WINDOW.height))
             .on_pan_start(|log: &mut Log, _| log.inner_starts += 1)),
-        Inner::PanZoom => any(pan_zoom(Block::plain(WINDOW.height))),
-        Inner::ScrollView => any(scroll_view(Block::plain(2000.0)).physics(Clamping::new())),
-        Inner::Claimant => any(Block {
-            height: WINDOW.height,
-            claims: true,
-        }),
-    };
-    GestureDetector::<Log, _>(body).on_vertical_drag_start(|log: &mut Log, _| log.outer_starts += 1)
+        Inner::PanZoom => {
+            any(pan_zoom(Block::plain(WINDOW.height))
+                .on_transform(|log: &mut Log, _| log.pans += 1))
+        }
+        Inner::ScrollView => any(scroll(Block::plain(LONG), controller)),
+        Inner::YieldingScroll => any(scroll_view(Block::plain(LONG))
+            .physics(Clamping::new())
+            .controller(controller.clone())
+            .yield_drag_at_edge()),
+        Inner::FittingScroll => any(scroll(Block::plain(SHORT), controller)),
+        Inner::Claimant => any(Block::claimant(WINDOW.height)),
+        Inner::Middle => {
+            any(GestureDetector::<Log, _>(vertical_detector(WINDOW.height))
+                .on_tap(|_: &mut Log| {}))
+        }
+        Inner::VerticalRowIn { height } => any(scroll(vertical_detector(height), controller)),
+        Inner::HorizontalRowIn { height } => any(scroll(horizontal_detector(height), controller)),
+        Inner::LongPressDetector => {
+            any(vertical_detector(WINDOW.height)
+                .on_long_press(|log: &mut Log| log.long_presses += 1))
+        }
+        Inner::ClaimantOnTop => any(column()
+            .child(Block::claimant(100.0))
+            .child(Block::plain(WINDOW.height - 100.0))),
+    }
+}
+
+/// The outer detector, counting its vertical drag starts, around `inner`.
+fn outer(inner: Inner, defer: bool, controller: &ScrollController) -> GestureDetectorView<Log> {
+    let detector = GestureDetector::<Log, _>(body(inner, controller))
+        .on_vertical_drag_start(|log: &mut Log, _| log.outer_starts += 1);
+    if defer {
+        detector.defer_to_nested_drags()
+    } else {
+        detector
+    }
 }
 
 struct Harness {
     inner: Inner,
+    defer: bool,
+    controller: ScrollController,
     root: RenderRoot<Log, GestureDetectorView<Log>>,
     log: Log,
     clock_ms: f64,
 }
 
 impl Harness {
-    fn new(inner: Inner) -> Self {
+    fn new(inner: Inner, defer: bool) -> Self {
         let mut harness = Self {
             inner,
+            defer,
+            controller: ScrollController::new(),
             root: RenderRoot::new(),
             log: Log::default(),
             clock_ms: 0.0,
@@ -141,9 +226,15 @@ impl Harness {
         harness
     }
 
+    /// A harness whose outer detector defers to nested drags.
+    fn deferring(inner: Inner) -> Self {
+        Self::new(inner, true)
+    }
+
     fn frame(&mut self) {
-        let inner = self.inner;
-        let mut logic = move |_: &mut Log| outer(inner);
+        let (inner, defer) = (self.inner, self.defer);
+        let controller = self.controller.clone();
+        let mut logic = move |_: &mut Log| outer(inner, defer, &controller);
         self.root.rebuild(&mut logic, &mut self.log);
         self.root.layout(WINDOW);
         self.root.paint(
@@ -153,34 +244,68 @@ impl Harness {
         self.clock_ms += 16.0;
     }
 
-    fn pointer(&mut self, phase: PointerPhase, y: f64) {
-        let event = InputEvent::Pointer(PointerEvent {
-            phase,
-            position: Point::new(100.0, y),
-            button: PointerButton::Primary,
-        });
+    fn send(&mut self, event: InputEvent) {
         self.root.event(&mut self.log, &event);
     }
 
-    /// A steady finger-up drag of [`TRAVEL`] px in 10 px steps, a frame
-    /// between each.
-    fn drag_up(&mut self) {
-        self.pointer(PointerPhase::Down, PRESS_Y);
+    fn pointer(&mut self, phase: PointerPhase, at: Point) {
+        self.send(InputEvent::Pointer(PointerEvent {
+            phase,
+            position: at,
+            button: PointerButton::Primary,
+        }));
+    }
+
+    /// A steady drag from `from` by `by` in 10 px steps, a frame between
+    /// each.
+    fn drag(&mut self, from: Point, by: kurbo::Vec2) {
+        self.pointer(PointerPhase::Down, from);
         self.frame();
-        let steps = (TRAVEL / 10.0) as usize;
+        let steps = (by.hypot() / 10.0).round() as usize;
         for step in 1..=steps {
-            self.pointer(PointerPhase::Move, PRESS_Y - 10.0 * step as f64);
+            self.pointer(PointerPhase::Move, from + by * (step as f64 / steps as f64));
             self.frame();
         }
-        self.pointer(PointerPhase::Up, PRESS_Y - TRAVEL);
+        self.pointer(PointerPhase::Up, from + by);
         self.frame();
+    }
+
+    /// A finger-up drag of [`TRAVEL`] pressed at `y`.
+    fn drag_up_from(&mut self, y: f64) {
+        self.drag(Point::new(100.0, y), kurbo::Vec2::new(0.0, -TRAVEL));
+    }
+
+    /// A finger-up drag of [`TRAVEL`] pressed mid-window.
+    fn drag_up(&mut self) {
+        self.drag_up_from(PRESS_Y);
+    }
+
+    /// A finger-down drag of [`TRAVEL`], pressed high enough to stay inside.
+    fn drag_down(&mut self) {
+        self.drag(Point::new(100.0, 100.0), kurbo::Vec2::new(0.0, TRAVEL));
+    }
+
+    /// A finger-right drag of [`TRAVEL`] pressed mid-window.
+    fn drag_right(&mut self) {
+        self.drag(Point::new(40.0, PRESS_Y), kurbo::Vec2::new(TRAVEL, 0.0));
+    }
+
+    fn touch(&mut self, slot: u32, phase: PointerPhase, x: f64, y: f64) {
+        self.send(InputEvent::PointerContact {
+            pointer_id: PointerId::touch(slot),
+            event: PointerEvent {
+                phase,
+                position: Point::new(x, y),
+                button: PointerButton::Primary,
+            },
+        });
     }
 }
 
 #[test]
 fn the_outer_detector_starts_once_over_every_nested_drag_taker() {
-    for inner in INNERS {
-        let mut harness = Harness::new(inner);
+    for inner in PROBES.into_iter().chain([Inner::Claimant]) {
+        let mut harness = Harness::new(inner, false);
         harness.drag_up();
         assert_eq!(
             harness.log.outer_starts, 1,
@@ -192,7 +317,7 @@ fn the_outer_detector_starts_once_over_every_nested_drag_taker() {
 #[test]
 fn a_nested_detector_still_starts_its_own_drag_too() {
     for inner in [Inner::VerticalDetector, Inner::PanDetector] {
-        let mut harness = Harness::new(inner);
+        let mut harness = Harness::new(inner, false);
         harness.drag_up();
         assert_eq!(harness.log.inner_starts, 1, "{inner:?}");
     }
@@ -201,7 +326,175 @@ fn a_nested_detector_still_starts_its_own_drag_too() {
 #[test]
 fn a_claim_outside_any_down_forward_changes_nothing() {
     claim_drag(DragAxes::BOTH);
-    let mut harness = Harness::new(Inner::Claimant);
+    let mut harness = Harness::new(Inner::Claimant, false);
     harness.drag_up();
     assert_eq!(harness.log.outer_starts, 1);
+}
+
+#[test]
+fn an_opted_in_outer_stands_down_and_the_inner_control_drags() {
+    for inner in PROBES {
+        let mut harness = Harness::deferring(inner);
+        harness.drag_up();
+        assert_eq!(
+            harness.log.outer_starts, 0,
+            "{inner:?}: the outer stands down"
+        );
+        match inner {
+            Inner::VerticalDetector | Inner::PanDetector => {
+                assert_eq!(harness.log.inner_starts, 1, "{inner:?}: the inner drags");
+            }
+            Inner::PanZoom => assert!(harness.log.pans > 0, "pan_zoom pans"),
+            _ => assert!(harness.controller.offset() > 0.0, "the scroll scrolls"),
+        }
+    }
+}
+
+#[test]
+fn a_custom_claimant_stands_the_opted_in_outer_down() {
+    let mut harness = Harness::deferring(Inner::Claimant);
+    harness.drag_up();
+    assert_eq!(harness.log.outer_starts, 0);
+}
+
+#[test]
+fn a_cross_axis_claimant_leaves_the_outer_its_own_axis() {
+    let mut harness = Harness::deferring(Inner::HorizontalDetector);
+    harness.drag_up();
+    assert_eq!(
+        harness.log.outer_starts, 1,
+        "a vertical drag is the outer's"
+    );
+    assert_eq!(harness.log.inner_starts, 0);
+
+    let mut harness = Harness::deferring(Inner::HorizontalDetector);
+    harness.drag_right();
+    assert_eq!(
+        harness.log.inner_starts, 1,
+        "a horizontal drag is the inner's"
+    );
+    assert_eq!(harness.log.outer_starts, 0);
+}
+
+#[test]
+fn a_flagged_scroll_pinned_at_its_edge_hands_the_drag_up() {
+    let mut harness = Harness::deferring(Inner::YieldingScroll);
+    harness.drag_down();
+    assert_eq!(harness.log.outer_starts, 1, "the scroll yields at its top");
+    assert_eq!(harness.controller.offset(), 0.0);
+}
+
+#[test]
+fn a_scroll_with_nothing_to_scroll_leaves_the_drag_to_the_outer() {
+    let mut harness = Harness::deferring(Inner::FittingScroll);
+    harness.drag_up_from(150.0);
+    assert_eq!(harness.log.outer_starts, 1);
+}
+
+#[test]
+fn a_claim_passes_through_a_detector_with_no_drag() {
+    let mut harness = Harness::deferring(Inner::Middle);
+    harness.drag_up();
+    assert_eq!(
+        harness.log.outer_starts, 0,
+        "depth three: the outer stands down"
+    );
+    assert_eq!(harness.log.inner_starts, 1);
+}
+
+// A scroll with nothing to scroll passes the drag claims of its content up;
+// one that can scroll hides them, and only its own scroll rule decides.
+
+#[test]
+fn a_vertical_row_in_a_fitting_scroll_stands_the_outer_down() {
+    let mut harness = Harness::deferring(Inner::VerticalRowIn { height: SHORT });
+    harness.drag_up_from(150.0);
+    assert_eq!(harness.log.outer_starts, 0);
+    assert_eq!(harness.log.inner_starts, 1, "the row drags");
+}
+
+#[test]
+fn a_horizontal_row_in_a_fitting_scroll_leaves_a_vertical_drag_to_the_outer() {
+    let mut harness = Harness::deferring(Inner::HorizontalRowIn { height: SHORT });
+    harness.drag_up_from(150.0);
+    assert_eq!(harness.log.outer_starts, 1);
+}
+
+#[test]
+fn a_scroll_that_can_scroll_hides_its_rows_claim() {
+    let row = Inner::VerticalRowIn { height: LONG };
+    let mut harness = Harness::deferring(row);
+    harness.drag_up();
+    assert_eq!(
+        harness.log.outer_starts, 0,
+        "the scroll can take a finger-up drag"
+    );
+
+    // Pinned at its top, the scroll cannot take a finger-down drag; the
+    // row's vertical claim would stand the outer down, so the outer
+    // starting shows the claim never reached it.
+    let mut harness = Harness::deferring(row);
+    harness.drag_down();
+    assert_eq!(harness.log.outer_starts, 1);
+}
+
+#[test]
+fn a_claim_lasts_one_press() {
+    let mut harness = Harness::deferring(Inner::ClaimantOnTop);
+    let on_claimant = Point::new(100.0, 50.0);
+    harness.pointer(PointerPhase::Down, on_claimant);
+    harness.frame();
+    harness.pointer(PointerPhase::Up, on_claimant);
+    harness.frame();
+    harness.drag_up_from(300.0);
+    assert_eq!(
+        harness.log.outer_starts, 1,
+        "blank content: the outer drags"
+    );
+}
+
+/// The claim is a `Down` snapshot: an inner detector that claimed the
+/// vertical axis keeps the outer out even when its press resolves as a long
+/// press rather than a drag, so neither drags.
+#[test]
+fn a_claimant_that_long_presses_keeps_the_outer_stood_down() {
+    let mut harness = Harness::deferring(Inner::LongPressDetector);
+    let from = Point::new(100.0, PRESS_Y);
+    harness.pointer(PointerPhase::Down, from);
+    let frames = (LONG_PRESS_MS / 16.0) as usize + 4;
+    for _ in 0..frames {
+        harness.frame();
+    }
+    for step in 1..=12 {
+        harness.pointer(
+            PointerPhase::Move,
+            Point::new(100.0, PRESS_Y - 10.0 * step as f64),
+        );
+        harness.frame();
+    }
+    harness.pointer(PointerPhase::Up, Point::new(100.0, PRESS_Y - TRAVEL));
+    harness.frame();
+    assert_eq!(harness.log.long_presses, 1);
+    assert_eq!(harness.log.inner_starts, 0);
+    assert_eq!(harness.log.outer_starts, 0);
+}
+
+#[test]
+fn a_second_finger_on_a_nested_pan_zoom_does_not_start_the_outer() {
+    use PointerPhase::{Down, Move, Up};
+    let mut harness = Harness::deferring(Inner::PanZoom);
+    harness.touch(0, Down, 80.0, PRESS_Y);
+    harness.frame();
+    harness.touch(1, Down, 120.0, PRESS_Y);
+    harness.frame();
+    for step in 1..=12 {
+        let dy = 10.0 * step as f64;
+        harness.touch(0, Move, 80.0, PRESS_Y - dy);
+        harness.touch(1, Move, 120.0, PRESS_Y - dy);
+        harness.frame();
+    }
+    harness.touch(1, Up, 120.0, PRESS_Y - TRAVEL);
+    harness.touch(0, Up, 80.0, PRESS_Y - TRAVEL);
+    harness.frame();
+    assert_eq!(harness.log.outer_starts, 0);
 }
