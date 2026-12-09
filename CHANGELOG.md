@@ -33,8 +33,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `controller.pop()` on a dialog shown through `show_glyph_dialog` must drop that pop, or it
   removes the page beneath as well.
 - `frust_glyph::MenuItem` gains the public field `shortcut`, and `frust_glyph::PaletteItem` gains
-  the public fields `glyph`, `icon`, `detail`, `matches`, `hint_keys` and `enabled`. A struct
-  literal of either no longer compiles. Migration: build items with `MenuItem::new` and
+  the public fields `group`, `glyph`, `icon`, `detail`, `matches`, `hint_keys` and `enabled`. A
+  struct literal of either no longer compiles. Migration: build items with `MenuItem::new` and
   `PaletteItem::new` plus the builders, which are unchanged.
 - `frust_glyph::BannerVariant` gains the variant `Info`. An exhaustive `match` on it no longer
   compiles. Migration: add an arm.

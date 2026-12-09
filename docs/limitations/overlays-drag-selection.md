@@ -355,11 +355,9 @@ reports nothing"); `plugins/beui/src/agents/agent_activity.rs` (`collapse_on_com
 
 ### `glyph-docked-scrim-keeps-focus` — behind a docked panel's live scrim a focused control keeps its focus while its input is withheld
 
-**Observed**: when a `glyph_docked` scrim rises (an `on_request_close` is set, explicit or the narrow fallback), a focus request cannot move focus off a content control that already holds it, so that control keeps its focus, and any soft keyboard it raised, while keys, text and edit commands are withheld from it. Typing does nothing until the scrim is gone, when input reaches it again.
+**Observed**: when a `glyph_docked` scrim rises (an `on_request_close` is set, explicit or the narrow fallback), a focus request cannot move focus off a content control that already holds it, so that control keeps its focus while keys, text and edit commands are withheld from it. Typing does nothing until the scrim is gone, when input reaches it again.
 
 **Applies to**: apps that open a docked panel with `on_request_close` over a focused text field.
-
-**Workaround**: blur the field before opening the panel.
 
 **Why accepted**: the framework's focus-host request yields to a session already inside the widget; withholding input is the safe half of that rule.
 
