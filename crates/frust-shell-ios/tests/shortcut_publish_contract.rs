@@ -32,6 +32,37 @@ fn exports_exist_in_the_macro_and_header() {
 }
 
 #[test]
+fn a_live_handle_always_gets_a_snapshot_string() {
+    let glue = squash(GLUE);
+    let start = glue
+        .find("pub unsafe fn shortcut_snapshot(")
+        .expect("glue body");
+    // Up to the next glue function.
+    let end = glue[start + 1..]
+        .find("pub unsafe fn ")
+        .map_or(glue.len(), |at| start + 1 + at);
+    let body = &glue[start..end];
+    assert!(body.contains(
+        "let Some(app) = (unsafe { handle_mut(handle) }) else { return std::ptr::null_mut(); };"
+    ));
+    assert!(
+        body.contains("CString::new(app.shortcut_snapshot()).unwrap_or_else(|_| {"),
+        "a failed conversion falls back instead of returning null"
+    );
+    assert!(body.contains("WARNED.call_once(|| {"), "warned once");
+    assert!(body.contains("log::warn!("));
+    assert!(
+        body.contains("CString::default()"),
+        "the fallback is the empty string"
+    );
+    assert_eq!(
+        body.matches("std::ptr::null_mut()").count(),
+        2,
+        "null only as the guard default and for a dead handle"
+    );
+}
+
+#[test]
 fn string_free_doc_lists_the_snapshot() {
     let lib = squash(LIB);
     let at = lib.find("/// `frust_string_free`: release").expect("doc");
@@ -215,10 +246,11 @@ fn the_action_checks_the_delivered_guard_before_the_key_path() {
     );
     let guard = position(
         action,
-        "if pressAlreadyDelivered(input: input, modifiers: modifiers, now: now) {",
+        "if pressAlreadyDelivered(input: input, modifiers: modifiers) {",
     );
     let skip = position(&action[guard..], "return") + guard;
-    let down = position(action, "frust_key(handle, 0, code, flags, chars, chars)");
+    // Phase 4 is the glue's key-command press: a began that records no text echo.
+    let down = position(action, "frust_key(handle, 4, code, flags, chars, chars)");
     let up = position(action, "frust_key(handle, 1, code, flags, chars, chars)");
     let record = position(action, "commandDeliveries.append(");
     assert!(
@@ -230,6 +262,60 @@ fn the_action_checks_the_delivered_guard_before_the_key_path() {
         "a press then a release, then recorded"
     );
     assert_eq!(action.matches("frust_key(").count(), 2);
+}
+
+#[test]
+fn the_glue_reads_phase_4_as_a_key_command_press() {
+    let glue = squash(GLUE);
+    assert!(glue.contains("pub const KEY_COMMAND_PRESS_PHASE: u8 = 4;"));
+    assert!(glue.contains("let key_command = phase == KEY_COMMAND_PRESS_PHASE;"));
+    assert!(glue.contains("let code = if key_command { 0 } else { u32::from(phase) };"));
+    assert!(
+        glue.contains(
+            "app.hardware_key(action, key_command, usage, modifier_flags, &typed, &base)"
+        )
+    );
+}
+
+#[test]
+fn a_delivery_record_matches_only_a_command_for_the_same_physical_key() {
+    let ctl = code(CONTROLLER);
+    assert!(
+        !ctl.contains("sameEventWindow"),
+        "no 'any recent press' fallback: a record of another key never matches"
+    );
+    let matcher = squash(body(&ctl, "private static func command(input: String,"));
+    // A named key is compared by HID usage.
+    assert!(
+        matcher.contains("if let named = shortcutUsageByInput[input] { return usage == named }")
+    );
+    // A character never matches a named key's press, and otherwise matches the
+    // press's characters or charactersIgnoringModifiers, case-insensitively.
+    assert!(matcher.contains("if shortcutInputByUsage[usage] != nil { return false }"));
+    assert!(matcher.contains("let wanted = input.lowercased()"));
+    assert!(matcher.contains("return !wanted.isEmpty && (typed == wanted || base == wanted)"));
+
+    let record = squash(body(&ctl, "private func recordPressDelivery("));
+    assert!(record.contains("typed: key.characters.lowercased(),"));
+    assert!(record.contains("base: key.charactersIgnoringModifiers.lowercased(),"));
+    assert!(record.contains("usage: usage,"));
+
+    // Action after pressesBegan: a held press of the same key, by modifiers too.
+    let delivered = squash(body(&ctl, "private func pressAlreadyDelivered("));
+    assert!(delivered.contains("record.modifiers == modifiers && Self.command("));
+    assert!(delivered.contains(
+        "input: input, matchesUsage: record.usage, typed: record.typed, base: record.base)"
+    ));
+    assert!(!delivered.contains("time"), "no time-window match");
+
+    // pressesBegan after the action: the same key, never just a recent one.
+    let taken = squash(body(&ctl, "private func takeCommandDelivery("));
+    assert!(taken.contains("let typed = key.characters.lowercased()"));
+    assert!(taken.contains("let base = key.charactersIgnoringModifiers.lowercased()"));
+    assert!(taken.contains(
+        "record.modifiers == modifiers && record.time >= time && Self.command(input: record.input, matchesUsage: usage, typed: typed, base: base)"
+    ));
+    assert!(taken.contains("commandDeliveries.remove(at: index)"));
 }
 
 #[test]

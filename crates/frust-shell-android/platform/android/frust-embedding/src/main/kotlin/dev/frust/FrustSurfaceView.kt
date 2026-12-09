@@ -777,19 +777,37 @@ class FrustSurfaceView(
     )
 
     /**
+     * The generation [shortcutCache] was parsed at; `-1` when nothing is
+     * cached (no read yet, or the handle went away: [resetShortcutCache]).
+     */
+    private var shortcutCacheGeneration: Long = -1L
+
+    /** The set [registeredShortcuts] last parsed, valid for [shortcutCacheGeneration]. */
+    private var shortcutCache: List<RegisteredShortcut> = emptyList()
+
+    /**
      * The shell's published shortcut set, parsed. Empty when [handle] is `0`
      * (no native side yet) or the snapshot is null/empty; a malformed line is
-     * skipped, never thrown.
+     * skipped, never thrown. The parsed list is cached by
+     * `nativeShortcutGeneration`: the snapshot is re-read and re-parsed only
+     * when the generation moved since the last read.
      */
     internal fun registeredShortcuts(): List<RegisteredShortcut> {
         if (handle == 0L) return emptyList()
+        val generation = nativeShortcutGeneration(handle)
+        if (generation == shortcutCacheGeneration) return shortcutCache
         val snapshot = nativeShortcutSnapshot(handle) ?: return emptyList()
-        return parseShortcutSnapshot(snapshot)
+        val parsed = parseShortcutSnapshot(snapshot)
+        shortcutCache = parsed
+        shortcutCacheGeneration = generation
+        return parsed
     }
 
-    /** The generation of the published shortcut set; `0` when [handle] is `0`. */
-    internal fun shortcutGeneration(): Long =
-        if (handle == 0L) 0L else nativeShortcutGeneration(handle)
+    /** Forget the parsed shortcut set; a new handle starts its own generations. */
+    private fun resetShortcutCache() {
+        shortcutCacheGeneration = -1L
+        shortcutCache = emptyList()
+    }
 
     private fun parseShortcutSnapshot(snapshot: String): List<RegisteredShortcut> {
         val out = ArrayList<RegisteredShortcut>()
@@ -1392,6 +1410,7 @@ class FrustSurfaceView(
             // The application context is stable across activity recreation and is the
             // only context-like parameter plugins need.
             nativeInitPlatform(context.applicationContext)
+            resetShortcutCache()
             handle = nativeInit(holder.surface, scaleFactor, context.cacheDir.absolutePath)
             if (handle != 0L) {
                 nativeSetAppearance(handle, isDarkMode)
@@ -3225,6 +3244,7 @@ class FrustSurfaceView(
             nativeOnDestroy(handle)
             handle = 0
         }
+        resetShortcutCache()
     }
 
     /**

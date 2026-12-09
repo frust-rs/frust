@@ -513,6 +513,7 @@ impl IosAppHandle {
     pub fn shortcut_snapshot(&self) -> String {
         self.shortcuts.snapshot().to_string()
     }
+
     /// Once-per-frame poll of the app's default locale. A change re-faces untagged text, and
     /// widgets key their layout caches on its generation, so re-pushing the theme (LAYOUT | PAINT,
     /// as for a late font registration) forces the pass. Returns whether it did, for the frame gate.

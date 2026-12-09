@@ -28,11 +28,18 @@
 //!
 //! Every field is escaped so a field never contains a raw TAB, LF or CR:
 //! `\` becomes `\\`, TAB `\t`, LF `\n`, CR `\r`. Quotes and non-ASCII text are
-//! written as-is (UTF-8). A decoder splits on `\n`, then on `\t`, then
-//! unescapes each field. An empty set is the empty string. Hints whose key has
-//! no native token (an empty character key, and the clipboard keys `Copy`,
-//! `Cut`, `Paste`) are skipped. Hold bindings are published like press
+//! written as-is (UTF-8). U+0000 is dropped from every field (key, label and
+//! group), so the snapshot never contains a NUL and always crosses as a C
+//! string. A decoder splits on `\n`, then on `\t`, then unescapes each field.
+//! An empty set is the empty string. Hints whose key has no native token (a
+//! character key that is empty once NULs are dropped, and the clipboard keys
+//! `Copy`, `Cut`, `Paste`) are skipped. Hold bindings are published like press
 //! bindings.
+//!
+//! Every entry is published; a native side lists only what its platform can
+//! show. Android's `KeyboardShortcutInfo` takes a key code or a single `char`,
+//! so `F13`..`F24` and a character key that is not exactly one UTF-16 code
+//! unit (a surrogate pair, a multi-character cluster) have no Android entry.
 
 use frust_core::{Key, Modifiers, NamedKey, ShortcutHint};
 
@@ -86,9 +93,11 @@ fn named_token(key: NamedKey) -> Option<String> {
     Some(token.to_string())
 }
 
+/// Append `field` escaped (see the module docs); U+0000 is dropped.
 fn push_escaped(out: &mut String, field: &str) {
     for ch in field.chars() {
         match ch {
+            '\0' => {}
             '\\' => out.push_str("\\\\"),
             '\t' => out.push_str("\\t"),
             '\n' => out.push_str("\\n"),
@@ -107,7 +116,7 @@ pub fn encode_snapshot(hints: &[ShortcutHint]) -> String {
                 Some(token) => ('n', token),
                 None => continue,
             },
-            Key::Character(text) if text.is_empty() => continue,
+            Key::Character(text) if text.chars().all(|ch| ch == '\0') => continue,
             Key::Character(text) => ('c', text.clone()),
         };
         out.push(kind);
@@ -283,6 +292,31 @@ mod tests {
         let mut p = ShortcutPublisher::new();
         assert!(p.publish(vec![hint("Shift+Space", "Hold to talk", Some("Voice"))]));
         assert_eq!(p.snapshot(), "c\t \t4\tHold to talk\tVoice\n");
+    }
+
+    #[test]
+    fn nul_is_dropped_from_every_field() {
+        let h = ShortcutHint {
+            chord: Chord {
+                key: Key::Character("k\0".into()),
+                mods: Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                },
+            },
+            label: "Pa\0lette".into(),
+            scope: ShortcutScope::AppGlobal,
+            group: Some("\0Nav\0".into()),
+        };
+        let snapshot = encode_snapshot(&[h]);
+        assert_eq!(snapshot, "c\tk\t1\tPalette\tNav\n");
+        assert!(!snapshot.contains('\0'));
+        // A key that is nothing but NULs has no native token.
+        let nul_key = raw(Key::Character("\0\0".into()), Modifiers::default());
+        assert_eq!(encode_snapshot(&[nul_key]), "");
+        let mut p = ShortcutPublisher::new();
+        assert!(p.publish(vec![hint("Ctrl+K", "a\0b", Some("\0"))]));
+        assert_eq!(p.snapshot(), "c\tk\t1\tab\t\n");
     }
 
     #[test]

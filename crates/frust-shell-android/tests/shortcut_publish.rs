@@ -71,6 +71,52 @@ fn surface_view_declares_externals_and_guards_handle() {
 }
 
 #[test]
+fn surface_view_caches_the_parsed_set_by_generation() {
+    let surface = squash(SURFACE);
+    let accessor = surface
+        .find("internal fun registeredShortcuts(): List<RegisteredShortcut> {")
+        .expect("registeredShortcuts accessor");
+    let body = &surface[accessor..];
+    let generation = body
+        .find("val generation = nativeShortcutGeneration(handle)")
+        .expect("reads the generation");
+    let hit = body
+        .find("if (generation == shortcutCacheGeneration) return shortcutCache")
+        .expect("returns the cache on an unchanged generation");
+    let snapshot = body
+        .find("nativeShortcutSnapshot(handle)")
+        .expect("snapshot call");
+    let store = body
+        .find("shortcutCacheGeneration = generation")
+        .expect("stores the generation");
+    assert!(generation < hit && hit < snapshot && snapshot < store);
+    assert!(surface.contains("private var shortcutCacheGeneration: Long = -1L"));
+    assert!(
+        !surface.contains("fun shortcutGeneration()"),
+        "no unused generation accessor"
+    );
+    let reset = surface
+        .find("private fun resetShortcutCache() {")
+        .expect("reset helper");
+    assert!(surface[reset..].contains("shortcutCacheGeneration = -1L shortcutCache = emptyList()"));
+    let destroy = surface.find("fun onDestroy() {").expect("onDestroy");
+    let destroyed = surface[destroy..]
+        .find("handle = 0")
+        .expect("onDestroy drops the handle");
+    let after = &surface[destroy + destroyed..];
+    assert!(
+        after[..after.find("private inner class").unwrap_or(after.len())]
+            .contains("resetShortcutCache()"),
+        "the cache is reset where the handle goes away"
+    );
+    let init = surface.find("handle = nativeInit(").expect("nativeInit");
+    assert!(
+        surface[..init].ends_with("resetShortcutCache() "),
+        "a new handle starts from an empty cache"
+    );
+}
+
+#[test]
 fn parser_skips_malformed_lines() {
     let surface = squash(SURFACE);
     for needle in [
@@ -109,5 +155,12 @@ fn activity_override_calls_super_and_tolerates_missing_surface() {
     assert!(body.contains("KeyboardShortcutGroup(name, items)"));
     assert!(body.contains("KeyboardShortcutInfo(entry.label, keyCode, entry.metaState)"));
     assert!(body.contains("namedKeyCode(entry.key) ?: continue"));
+    let single = body
+        .find("if (entry.key.length != 1 || entry.key[0].isSurrogate()) continue")
+        .expect("a character entry needs exactly one non-surrogate UTF-16 unit");
+    let info = body
+        .find("KeyboardShortcutInfo(entry.label, entry.key[0], entry.metaState)")
+        .expect("character entry");
+    assert!(single < info, "the length check guards the char entry");
     assert!(body.contains("entry.group.ifEmpty { appLabel }"));
 }

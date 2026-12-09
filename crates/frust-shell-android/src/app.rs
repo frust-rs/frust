@@ -636,6 +636,7 @@ impl AndroidAppHandle {
     pub fn shortcut_snapshot(&self) -> String {
         self.shortcuts.snapshot().to_string()
     }
+
     /// Assemble a handle with an already-created, `SurfaceReady` renderer.
     ///
     /// Called from [`crate::jni_glue`] after the surface has been built from the
