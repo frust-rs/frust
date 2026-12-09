@@ -233,3 +233,53 @@ selection's rows alive; autoscroll needs the same scope to know the surface to m
 **Trigger for removal**: both filters cover the remaining default-ignorable code points (the body filter still passing emoji joiners and CRLF).
 
 **Evidence**: (2026-11-22, revised 2026-11-27) `plugins/glyph/src/chat/style.rs` (`is_hidden_char`, `display_text` for body text, `display_url_text` and `is_hidden_url_char` for link labels and shown URLs). Code and headless tests.
+
+### `glyph-palette-fixed-query-ink` — the Glyph command palette draws its typed query in a fixed light ink under every theme
+
+**Observed**: the query field's text style is built with the constant `LABEL_INK` (a warm off-white) rather than the theme's `on_surface`, so under a light scheme the typed text is pale on a light panel. The row labels follow the theme.
+
+**Applies to**: `command_palette` under a light Glyph theme.
+
+**Why accepted**: the palette was authored dark-first; the field's colour is set through an all-or-nothing text style.
+
+**Trigger for removal**: the query style takes the themed ink.
+
+**Evidence**: (2026-12-09) `plugins/glyph/src/command_palette.rs` (`LABEL_INK` in the input's `text_style`; `resolve_label` for rows).
+
+### `glyph-table-scope` — the Glyph data table has no horizontal scrolling, column resizing, multi-select or built-in editing
+
+**Observed**: `glyph_table` fits its columns to the width (flex and minimum columns shrink proportionally), so a wide table truncates cells rather than scrolling sideways. Columns cannot be resized or reordered, selection is a single row, and cells are display only: a cell view may hold its own control, but the table has no edit mode.
+
+**Applies to**: apps with many or wide columns, or that need multi-row selection.
+
+**Workaround**: fewer or fixed-width columns; keep a set of selected rows in app state and mark them in the cell views.
+
+**Why accepted**: v1 covers sortable, selectable, virtualized lists such as a process table.
+
+**Evidence**: (2026-12-09) `plugins/glyph/src/table.rs` module docs ("Not built: horizontal scrolling, resizing or reordering"); `GlyphTableView::selected` takes one index.
+
+### `glyph-stepper-setvalue-and-fine-steps` — a stepper accessibility `SetValue` to a value already on the grid can report an unrounded change, and steps finer than 1e-12 are untidy
+
+**Observed**: `SetValue` snaps the requested value to the step grid, and a tidy-up that would round the result back onto the requested value is skipped. A fractional value already on the grid (0.3 on a 0.1 step) therefore returns the unrounded grid float (0.30000000000000004), which differs from the current value, so `on_change` fires for a no-op. A step finer than `1e-12` still moves the value but its results are not rounded.
+
+**Applies to**: `glyph_stepper` with fractional steps driven by assistive technology, and apps using sub-picounit steps.
+
+**Workaround**: compare with a tolerance in `on_change`; use steps of `1e-12` or coarser.
+
+**Why accepted**: the tidy-up exists so a fine step still moves; the edge costs one redundant callback.
+
+**Evidence**: (2026-12-09) `plugins/glyph/src/stepper.rs` (`snap_to_grid`, `grid_point`, `request_snap`; `step` docs).
+
+### `glyph-search-field-text-size-fixed` — the Glyph search field's text size cannot be set independently of its style
+
+**Observed**: the typed text and placeholder use the theme's monospace family at `text_input`'s default size. `text_input` offers no size setter that keeps the themed ink (`text_style` is all-or-nothing), so the field has no size builder.
+
+**Applies to**: `glyph_search_field` in dense layouts that want smaller text.
+
+**Workaround**: none; `height` and `corner_radius` change the box only.
+
+**Why accepted**: setting a size would fix the text colour, losing the theme.
+
+**Trigger for removal**: a size-only setter on the framework text input.
+
+**Evidence**: (2026-12-09) `plugins/glyph/src/search_field.rs` module docs ("Text").

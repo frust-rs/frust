@@ -36,6 +36,27 @@ extension seams.
   `title_trailing(view)` (the title then ellipsizes on one line) and `semantics_label(text)`. The
   `stat_card` builders are `delta`, `value_size`, `padding`, `label_color`, `value_color` and
   `background`.
+- **Glyph workbench components** (an editor- or console-style shell; the catalog example's
+  Workbench section, its eleventh, demos each). Navigation and chrome: `glyph_rail` over
+  `rail_item` tiles (badges, a scrolling item area between fixed leading and trailing slots);
+  `tab_chips` over `tab_chip` (index, leading and status views, close, pinned actions);
+  `glyph_status_bar` over `status_segment` and `status_view` (priority-ordered dropping when
+  narrow); `section_header` (count and trailing action); `glyph_search_field`. Data and input:
+  `glyph_table` (sortable header over a virtualized body, controlled sort and selection);
+  `glyph_stepper` (controlled, press-and-hold repeat at `STEPPER_REPEAT_DELAY` then
+  `STEPPER_REPEAT_INTERVAL`); `glyph_two_pane` over `pane_section` (list and detail, one pane under
+  its breakpoint). Marks: `count_pill`, `count_pill_n`, `status_dot`; `glyph_kbd`,
+  `glyph_kbd_chord` and `glyph_kbd_for(&Chord)` key caps, which also trail a `MenuItem` through
+  `shortcut` / `shortcut_parts`; `AvatarView::status`, `status_color` and `corner_badge`. Banners:
+  `alert_with` (an action slot) and `AppBarView::banner_action`, with `BannerVariant::Info`.
+  Overlays are in [design-system-overlays.md](design-system-overlays.md).
+
+- **Which Glyph toast API.** For a simple message use the string queue (`toast_host` with
+  `show`): one toast at a time, a fixed 2.4 s hold, no input, an append-only list. For a duration,
+  a sticky toast, actions or a close affordance use `toast_host_with` over `toast_spec`: the app
+  owns the list and removes each entry on its `on_dismiss` (`ToastDismiss`). Give a toast that can
+  repeat an `.id(..)`; without one, equal toasts are indistinguishable and a text change restarts
+  the toast.
 
 ## Key Types
 

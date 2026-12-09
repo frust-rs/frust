@@ -8,7 +8,14 @@ toast, navigation chrome, page dots (`page_dots`), cards, terminal block, comman
 action button (`fab`), a card-switcher skin with its action bar and chips (`card_switcher`,
 `switcher_bar`, `switcher_chip`), its own `toggle` switch, and `glyph_list_row`, a list row
 with leading and trailing view slots, a selected mark and a divider, activated by pointer
-only). The bundled monospace fonts are behind the default-on `bundled-fonts` feature.
+only). The workbench set for editor- and console-style shells adds a navigation rail
+(`glyph_rail`), chip tabs (`tab_chips`), a status bar (`glyph_status_bar`), `section_header`,
+`glyph_search_field`, a sortable data table (`glyph_table`), a numeric stepper (`glyph_stepper`),
+a two-pane settings layout (`glyph_two_pane`), key caps (`glyph_kbd`) and menu shortcuts, count
+pills and status dots, an avatar status and corner badge, action alerts (`alert_with`), typed
+toasts (`toast_host_with`), a docked panel (`glyph_docked`), a side sheet that can be a leading
+drawer, a keyboard-first command palette and tooltips that open on hover. The bundled monospace
+fonts are behind the default-on `bundled-fonts` feature.
 
 It is built on the `frust` facade's public `authoring` surface only. Applications
 depend on `frust-glyph` directly, next to `frust`; the facade does not re-export it.
