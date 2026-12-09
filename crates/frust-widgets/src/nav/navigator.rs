@@ -2450,7 +2450,7 @@ impl<State: 'static> NavigatorWidget<State> {
             if painter_alpha <= 0.0 {
                 continue;
             }
-            painter.insert(tag.clone(), HeroDirective::Morph { dest, radius });
+            painter.insert(tag.clone(), HeroDirective::morph(dest, radius));
             suppressed.insert(tag.clone(), HeroDirective::Suppress);
         }
         (enter_dirs, leave_dirs)
