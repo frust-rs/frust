@@ -51,6 +51,7 @@ enum Target {
         chord: Chord,
         label: String,
         scope: ShortcutScope,
+        group: Option<String>,
     },
     Menu(String),
 }
@@ -65,6 +66,8 @@ enum Handler<State> {
 pub struct ShortcutsView<State: 'static, V> {
     child: V,
     bindings: Vec<Binding<State>>,
+    /// The group [`Self::group`] last set; stamped onto each chord binding added after it.
+    group: Option<String>,
 }
 
 /// Wrap `child` so it can bind keyboard shortcuts with [`ShortcutsView::on`] (local) and
@@ -85,10 +88,19 @@ pub fn shortcuts<State: 'static, V: View<State>>(child: V) -> ShortcutsView<Stat
     ShortcutsView {
         child,
         bindings: Vec::new(),
+        group: None,
     }
 }
 
 impl<State: 'static, V> ShortcutsView<State, V> {
+    /// Name the group of every chord binding added AFTER this call on this builder, until the
+    /// next `group` call; bindings added before any `group` have none. Hint lists carry it as
+    /// [`ShortcutHint::group`](frust_core::ShortcutHint::group). Menu items are not grouped.
+    pub fn group(mut self, name: impl Into<String>) -> Self {
+        self.group = Some(name.into());
+        self
+    }
+
     /// Bind `chord` ([`Chord::parse`] syntax, e.g. `"Mod+K"`) in the
     /// [`ShortcutScope::Local`] tier, listed under `label` in shortcut hints.
     ///
@@ -210,6 +222,7 @@ impl<State: 'static, V> ShortcutsView<State, V> {
                 chord,
                 label: label.into(),
                 scope,
+                group: self.group.clone(),
             },
             handler,
         });
@@ -414,11 +427,13 @@ impl<W: Widget> Widget for ShortcutsWidget<W> {
                     chord,
                     label,
                     scope,
+                    group,
                 } => ctx.register_shortcut(ShortcutDecl {
                     id: entry.id,
                     chord: chord.clone(),
                     label: label.clone(),
                     scope: *scope,
+                    group: group.clone(),
                 }),
                 Target::Menu(item) => ctx.register_menu_handler(entry.id, item),
             }
@@ -632,6 +647,7 @@ mod tests {
                 chord: Chord::parse("Ctrl+K").unwrap(),
                 label: "Open".to_string(),
                 scope: ShortcutScope::Local,
+                group: None,
             }
         );
         assert_eq!(hints[1].scope, ShortcutScope::AppGlobal);
@@ -648,6 +664,56 @@ mod tests {
             "an unbound chord"
         );
         assert_eq!((app.opened, app.closed), (1, 1));
+    }
+
+    fn groups(root: &RenderRoot<App, impl View<App>>) -> Vec<Option<String>> {
+        root.shortcut_hints(|_| true)
+            .into_iter()
+            .map(|hint| hint.group)
+            .collect()
+    }
+
+    #[test]
+    fn group_applies_to_later_bindings_and_a_second_group_switches() {
+        let mut root: RenderRoot<App, FlexView<App>> = RenderRoot::new();
+        let mut logic = |_: &mut App| {
+            column().child(
+                shortcuts(text("body"))
+                    .on("Ctrl+A", "Before", |_: &mut App| {})
+                    .group("Panes")
+                    .on("Ctrl+B", "One", |_: &mut App| {})
+                    .global("Ctrl+C", "Two", |_: &mut App| {})
+                    .group("Tabs")
+                    .on("Ctrl+D", "Three", |_: &mut App| {}),
+            )
+        };
+        frame(&mut root, &mut logic);
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            groups(&root),
+            [None, some("Panes"), some("Panes"), some("Tabs")]
+        );
+    }
+
+    #[test]
+    fn changing_only_a_group_changes_the_hint_set() {
+        let mut root: RenderRoot<App, FlexView<App>> = RenderRoot::new();
+        let name = Cell::new("Panes");
+        let mut logic = |_: &mut App| {
+            column().child(shortcuts(text("body")).group(name.get()).on(
+                "Ctrl+A",
+                "One",
+                |_: &mut App| {},
+            ))
+        };
+        frame(&mut root, &mut logic);
+        let before = root.shortcut_hints(|_| true);
+        name.set("Tabs");
+        frame(&mut root, &mut logic);
+        let after = root.shortcut_hints(|_| true);
+        assert_eq!(before.len(), 1);
+        assert_ne!(before, after, "the group alone differs");
+        assert_eq!(after[0].group.as_deref(), Some("Tabs"));
     }
 
     #[test]

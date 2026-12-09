@@ -778,6 +778,7 @@ impl crate::widget::Widget for KeyLeaf {
                 chord: Chord::parse(chord).unwrap(),
                 label: self.name.to_string(),
                 scope,
+                group: None,
             });
         }
     }

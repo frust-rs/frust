@@ -104,6 +104,7 @@ impl crate::widget::Widget for Declarer {
                 chord: Chord::parse(slot.chord).unwrap(),
                 label: slot.name.to_string(),
                 scope: slot.scope,
+                group: None,
             });
         }
         if let Some(item) = slot.menu {
