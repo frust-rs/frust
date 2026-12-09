@@ -135,7 +135,7 @@ use frust_shell_common::hardware_key::HardwareKeys;
 use frust_shell_common::platform_view::FramePairing;
 use frust_shell_common::resample::{PointerResampler, ResampledPointer};
 use frust_shell_common::{
-    AppTree, FrameGate, LocaleDefaultWatcher, OverridePoll, PlatformViewState,
+    AppTree, FrameGate, LocaleDefaultWatcher, MousePointer, OverridePoll, PlatformViewState,
     ThemeOverrideWatcher, WindowMetricsPublisher, default_theme,
     effective_brightness_for_platform_change, sanitize_scale,
 };
@@ -388,6 +388,8 @@ pub struct AndroidAppHandle {
     /// went down, and the modifier chord last pushed. All mapping and routing is
     /// `frust_shell_common::hardware_key`'s; see [`Self::hardware_key`].
     hardware_keys: HardwareKeys,
+    /// Mouse state behind the `nativeOnMouse*` entries; see [`Self::mouse_button`].
+    mouse: MousePointer,
     /// The monotonic epoch every resampler timestamp is measured from — the raw
     /// samples ([`Self::dispatch_touch`]) and the per-frame sample query
     /// ([`Self::frame`]) are both stamped from this one `Instant`, so they share
@@ -772,6 +774,7 @@ impl AndroidAppHandle {
             resampler: PointerResampler::new(),
             touch_slots: TouchSlotMap::new(),
             hardware_keys: HardwareKeys::new(),
+            mouse: MousePointer::new(),
             resample_clock: Instant::now(),
             pointer_scratch: Vec::new(),
             last_frame_time_nanos: None,

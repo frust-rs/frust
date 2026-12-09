@@ -161,8 +161,8 @@ use frust_shell_common::hardware_key::HardwareKeys;
 use frust_shell_common::platform_view::FramePairing;
 use frust_shell_common::resample::{PointerResampler, ResampledPointer};
 use frust_shell_common::{
-    AppTree, FrameGate, LocaleDefaultWatcher, PlatformViewState, ThemeOverrideWatcher,
-    WindowMetricsPublisher, sanitize_scale,
+    AppTree, FrameGate, LocaleDefaultWatcher, MousePointer, PlatformViewState,
+    ThemeOverrideWatcher, WindowMetricsPublisher, sanitize_scale,
 };
 use frust_text::TextContext;
 use frust_theme::{Brightness, Theme, TypeScale};
@@ -418,6 +418,8 @@ pub struct IosAppHandle {
     /// the tree, keyed by HID usage so a release names the key that went down,
     /// and the modifier chord last pushed (see [`Self::hardware_key`]).
     hardware_keys: HardwareKeys,
+    /// Mouse state behind the `frust_mouse_*` entries; see [`Self::mouse_button`].
+    mouse: MousePointer,
     /// The previous `CADisplayLink` tick timestamp (ns), for the deadline-aware
     /// pacing estimate: the tick-to-tick delta is this
     /// frame's deadline budget (see `resample::frame_interval_nanos`). `None`
@@ -675,6 +677,7 @@ impl IosAppHandle {
             resample_clock: Instant::now(),
             pointer_scratch: Vec::new(),
             hardware_keys: HardwareKeys::new(),
+            mouse: MousePointer::new(),
             last_frame_time_nanos: None,
             deadline_overruns: 0,
             surface_alpha,

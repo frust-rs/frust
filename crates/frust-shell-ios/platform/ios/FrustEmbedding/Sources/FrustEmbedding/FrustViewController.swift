@@ -173,7 +173,8 @@ open class FrustViewController: UIViewController {
     /// offers for "a different field is now the target"; there is no
     /// dedicated focus-identity field to key off instead) — **or** on a
     /// user touch of the Frust surface (`syncImeFocus(userInitiated: true)`,
-    /// called from `onTouch`). The touch re-arm is what lets a user bring
+    /// called from `onTouch`, and from `onMouseButton` for a pointer click,
+    /// which counts as a touch here). The touch re-arm is what lets a user bring
     /// the keyboard back for a field Rust still reports as active but whose
     /// keyboard the user dismissed: without it, re-tapping the very field
     /// that was already "satisfied" changes neither `active` nor
@@ -363,6 +364,31 @@ open class FrustViewController: UIViewController {
             // `imeFocusSatisfied`/`imeFocusRetryCount` — see that flag's doc
             // for why a touch, and only a touch, is allowed to do that.
             self.syncImeFocus(userInitiated: true)
+        }
+
+        // Bridge the view's mouse and trackpad input (hover, button, scroll,
+        // pointer left) into the native tree as the mouse, never as a touch
+        // contact. Points pass through unscaled, as for `onTouch`.
+        forgeView.onMouseHover = { [weak self] location in
+            guard let self, let handle = self.handle else { return }
+            frust_mouse_hover(handle, Float(location.x), Float(location.y))
+        }
+        forgeView.onMouseButton = { [weak self] phase, button, location in
+            guard let self, let handle = self.handle else { return }
+            frust_mouse_button(handle, phase, button, Float(location.x), Float(location.y))
+            // A click may focus or blur an editable widget exactly as a touch
+            // does, and it is a user action on the Frust surface itself, so
+            // it runs the same reconcile with the same re-arm as `onTouch`.
+            self.syncImeFocus(userInitiated: true)
+        }
+        forgeView.onMouseScroll = { [weak self] location, dx, dy in
+            guard let self, let handle = self.handle else { return }
+            frust_mouse_scroll(
+                handle, Float(location.x), Float(location.y), Float(dx), Float(dy))
+        }
+        forgeView.onMouseLeft = { [weak self] in
+            guard let self, let handle = self.handle else { return }
+            frust_mouse_left(handle)
         }
 
         // Bridge the view's UITextInput mirror into the native IME: push
@@ -1113,8 +1139,9 @@ open class FrustViewController: UIViewController {
     /// `seedMirror` + `applyImeContentType` reproduces); otherwise steady
     /// active → `reconcileTo`, the divergence-guarded mirror reconcile.
     ///
-    /// **Call sites** (also mirroring Android's): the `onTouch` bridge
-    /// (`userInitiated: true`), and every `renderFrame` tick
+    /// **Call sites** (also mirroring Android's): the `onTouch` bridge and
+    /// the `onMouseButton` bridge, a pointer click being the same user action
+    /// on the surface (`userInitiated: true`), and every `renderFrame` tick
     /// (`userInitiated: false`) — see the call in `renderFrame` for the
     /// per-frame cost and why the frame tick, not `imeRoundTrip`, is the
     /// second site.
@@ -1151,8 +1178,9 @@ open class FrustViewController: UIViewController {
     /// resigned on purpose. `seedMirror`/`applyImeContentType` stay
     /// idempotent writes of the same published state either way.
     ///
-    /// - Parameter userInitiated: `true` only from the `onTouch` bridge — a
-    ///   touch that reached `FrustView` (a touch inside an interactive hosted
+    /// - Parameter userInitiated: `true` only from the `onTouch` and
+    ///   `onMouseButton` bridges — a touch or click that reached `FrustView`
+    ///   (a touch or click inside an interactive hosted
     ///   slot never does; see `FrustView.hitTest`), so it is an explicit,
     ///   user-driven request for the keyboard and is allowed to re-arm
     ///   `imeFocusSatisfied`/`imeFocusRetryCount` before the rest of this

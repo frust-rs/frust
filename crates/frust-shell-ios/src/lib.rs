@@ -299,6 +299,80 @@ macro_rules! ios_app {
             }
         }
 
+        /// `frust_mouse_hover`: the mouse or trackpad pointer moved to logical
+        /// `(x, y)`, with or without a button held; delivered as a mouse-identity
+        /// pointer move, never a touch contact (see `ffi_glue::mouse_hover`).
+        ///
+        /// # Safety
+        ///
+        /// `handle` must be null (treated as no live handle and ignored) or a pointer
+        /// returned by `frust_init` that has not been passed to `frust_destroy`. The call must be
+        /// made on the main thread, with no other export active for the same `handle`,
+        /// on the stack or concurrently (it is reborrowed as a `&mut IosAppHandle`).
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn frust_mouse_hover(
+            handle: *mut ::core::ffi::c_void,
+            x: f32,
+            y: f32,
+        ) {
+            // SAFETY: forwarded unchanged under this fn's documented contract.
+            unsafe { $crate::ffi_glue::mouse_hover(handle, x, y) }
+        }
+
+        /// `frust_mouse_button`: a mouse button went down, up or was cancelled
+        /// at logical `(x, y)`. `phase` is `0` down, `1` up, `2` cancel;
+        /// `button` is `0` primary, `1` secondary, `2` middle (see
+        /// `ffi_glue::mouse_button`).
+        ///
+        /// # Safety
+        ///
+        /// As `frust_mouse_hover`.
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn frust_mouse_button(
+            handle: *mut ::core::ffi::c_void,
+            phase: u32,
+            button: u32,
+            x: f32,
+            y: f32,
+        ) {
+            // SAFETY: forwarded unchanged under this fn's documented contract.
+            unsafe { $crate::ffi_glue::mouse_button(handle, phase, button, x, y) }
+        }
+
+        /// `frust_mouse_scroll`: a wheel or trackpad scroll at logical `(x, y)`;
+        /// a positive `dy` moves the content up (see `ffi_glue::mouse_scroll`).
+        ///
+        /// # Safety
+        ///
+        /// As `frust_mouse_hover`.
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn frust_mouse_scroll(
+            handle: *mut ::core::ffi::c_void,
+            x: f32,
+            y: f32,
+            dx: f32,
+            dy: f32,
+        ) {
+            // SAFETY: forwarded unchanged under this fn's documented contract.
+            unsafe { $crate::ffi_glue::mouse_scroll(handle, x, y, dx, dy) }
+        }
+
+        /// `frust_mouse_left`: the pointer left the view; ends any standing hover
+        /// (see `ffi_glue::mouse_left`).
+        ///
+        /// # Safety
+        ///
+        /// As `frust_mouse_hover`.
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn frust_mouse_left(handle: *mut ::core::ffi::c_void) {
+            // SAFETY: forwarded unchanged under this fn's documented contract.
+            unsafe { $crate::ffi_glue::mouse_left(handle) }
+        }
+
         /// `frust_ime_apply`: push a whole editing state from the Swift
         /// `UITextInput` mirror into the focused widget (the state-sync path).
         ///

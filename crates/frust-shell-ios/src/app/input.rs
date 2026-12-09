@@ -141,6 +141,64 @@ impl IosAppHandle {
         }
     }
 
+    /// The mouse or trackpad pointer moved to logical `(x, y)`
+    /// (`frust_mouse_hover`), with or without a button held: a mouse-identity
+    /// `Move` through the shared [`MousePointer`](frust_shell_common::MousePointer),
+    /// delivered directly (never through the touch resampler), so it both
+    /// hovers and drags. Points pass through with no scale division, as in
+    /// [`Self::dispatch_touch`].
+    pub(crate) fn mouse_hover(&mut self, x: f32, y: f32) {
+        let event = self.mouse.hover(x as f64, y as f64);
+        self.dispatch_mouse(Some(event));
+    }
+
+    /// A mouse button went down, up or was cancelled at logical `(x, y)`
+    /// (`frust_mouse_button`). Primary always reaches the tree, a cancel
+    /// included; a secondary or middle press passes its delivery latch in
+    /// [`MousePointer::button`](frust_shell_common::MousePointer::button).
+    pub(crate) fn mouse_button(
+        &mut self,
+        phase: PointerPhase,
+        button: PointerButton,
+        x: f32,
+        y: f32,
+    ) {
+        let captured = self.app.is_pointer_captured();
+        let event = self
+            .mouse
+            .button(phase, button, x as f64, y as f64, captured);
+        self.dispatch_mouse(event);
+    }
+
+    /// A wheel or trackpad scroll at logical `(x, y)` (`frust_mouse_scroll`).
+    /// `dx`/`dy` are logical points in frust's sense: a positive `dy` grows the
+    /// scroll offset.
+    pub(crate) fn mouse_scroll(&mut self, x: f32, y: f32, dx: f32, dy: f32) {
+        let event = self.mouse.scroll(x as f64, y as f64, dx as f64, dy as f64);
+        self.dispatch_mouse(event);
+    }
+
+    /// The pointer left the view (`frust_mouse_left`): end any standing hover
+    /// through `AppTree::pointer_left`, forcing a frame only when one ended.
+    /// No event pass runs, so no owner wrap is needed.
+    pub(crate) fn mouse_left(&mut self) {
+        self.mouse.left();
+        if self.app.pointer_left() {
+            self.events_since_last_frame = true;
+        }
+    }
+
+    /// Deliver one mouse event under [`under_root_owner`], latching the frame
+    /// gate like every other input entry point (set even for a dropped event, as
+    /// [`Self::dispatch_touch`] does).
+    fn dispatch_mouse(&mut self, event: Option<InputEvent>) {
+        self.events_since_last_frame = true;
+        if let Some(event) = event {
+            let app = &mut self.app;
+            let _ = under_root_owner(|| app.event(&event));
+        }
+    }
+
     /// Feed one hardware-key callback from the Swift `FrustViewController`
     /// (`frust_key`) to the tree through the shared
     /// [`HardwareKeys`](frust_shell_common::hardware_key::HardwareKeys) router,
