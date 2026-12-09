@@ -30,7 +30,9 @@
 //! The behavioral contract is unchanged and documented where it always was:
 //! `scroll.rs`'s module docs (*Physics seam*, *Gesture takeover*, *Nested
 //! scrolling*, *Multi-contact veto*, *Fling driver*, *Programmatic
-//! scrolling*) and `docs/WIDGETS_ARCHITECTURE.md`'s *Scroll Physics*.
+//! scrolling*) and `docs/WIDGETS_ARCHITECTURE.md`'s *Scroll Physics*. The
+//! nested drag claim a surface hosts around its `Down` forward, and passes up
+//! only while it has nothing to scroll, is `crate::drag_claim`'s.
 //!
 //! # Programmatic notifications
 //!
@@ -58,6 +60,7 @@ use frust_theme::{MotionScheme, Theme};
 use kurbo::{Affine, Point, Size};
 
 use crate::authoring::{ErasedArgCallback, ErasedCallback, presses};
+use crate::drag_claim::{DragClaim, claim_drag, with_drag_claim};
 use crate::physics::effect::OverscrollEffect;
 use crate::physics::simulation::TweenSimulation;
 use crate::physics::{
@@ -1478,10 +1481,21 @@ pub(crate) trait ScrollSurface {
         }
         let claim = Rc::new(Cell::new(InnerScrollState::default()));
         let veto = Rc::clone(&self.core().live_veto);
-        with_scroll_claim(&claim, || {
-            with_scroll_veto(&veto, || self.forward_pointer(ctx, event))
+        // The nested drag claim (`crate::drag_claim`): a surface that can
+        // scroll speaks for its content through its scroll claim, since its
+        // takeover cancels that content; one with nothing to scroll never
+        // takes the drag, so its content's claims pass up to the host above.
+        let can_scroll = self.claim_report().registered;
+        let drag_claim = Rc::new(Cell::new(DragClaim::default()));
+        with_drag_claim(&drag_claim, || {
+            with_scroll_claim(&claim, || {
+                with_scroll_veto(&veto, || self.forward_pointer(ctx, event))
+            })
         });
         self.core_mut().inner_at_down = claim.get();
+        if !can_scroll {
+            claim_drag(drag_claim.get().axes);
+        }
         EventResult::Handled
     }
 

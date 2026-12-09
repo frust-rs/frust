@@ -20,7 +20,9 @@
 //!   nested-scroll claim seam (the same one `ListView` uses), reporting itself
 //!   into an enclosing `ScrollView`/`ListView`'s ambient claim cell so that
 //!   surface defers to the pan past touch-slop instead of taking the gesture
-//!   over — see [`PanZoomWidget::begin_gesture`].
+//!   over — see [`PanZoomWidget::begin_gesture`]. It also claims both drag
+//!   axes from the nearest drag host above (`crate::drag_claim`); a press the
+//!   child owns claims nothing.
 //! - **Zoom.** An [`InputEvent::Scale`] — the desktop ctrl/⌘+wheel and
 //!   trackpad-pinch mapping — is offered to the child first and applied here
 //!   when the child ignores it. A touch pinch is recognised in-widget by a
@@ -85,6 +87,7 @@ use frust_core::{
 use kurbo::{Affine, Point, Rect, Size, Vec2};
 
 use crate::authoring::{presses, route_event_single};
+use crate::drag_claim::{DragAxes, claim_drag};
 use crate::physics::simulation::FrictionSimulation;
 use crate::physics::{MAX_FLING_VELOCITY, MIN_FLING_VELOCITY, Simulation, Tolerance};
 use crate::pinch::PinchRecognizer;
@@ -740,6 +743,8 @@ impl PanZoomWidget {
                     took_drag: false,
                 });
             }
+            // The same pan, told to the nearest drag host above.
+            claim_drag(DragAxes::BOTH);
         }
         ctx.capture_pointer();
         ctx.capture_contacts();
