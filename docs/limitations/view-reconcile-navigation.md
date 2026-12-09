@@ -344,3 +344,17 @@ the root has none of the three, and the warning names the fix.
 root-level drain.
 
 **Evidence**: `crates/frust-core/src/effects.rs` (`register_effect`), `crates/frust/tests/use_effect.rs`.
+
+### `edge-pan-os-takes-edge-swipes` — the operating system may take an edge swipe before `edge_pan`
+
+**Observed**: Android's gesture navigation claims swipes from the left and right screen edges, and
+iOS reserves the screen edges for its own system gestures. An `edge_pan` whose zone touches a screen
+edge gets a `Cancel`, or nothing at all, for those swipes. Frust has no API to exclude a region from
+the system gestures.
+
+**Applies to**: `edge_pan` on Android and iOS with its zone at a screen edge.
+
+**Why accepted**: the exclusion is a per-platform window API no caller has needed yet; a zone inset
+from the screen edge, or a second route to the same action, is the workaround.
+
+**Evidence**: `crates/frust-widgets/src/edge_pan.rs` module docs (*Platform limits*).

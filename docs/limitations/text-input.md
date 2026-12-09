@@ -6,7 +6,7 @@ IME, keyboard avoidance, text fields, selection toolbar, shortcuts and text scal
 
 **Observed**: `FrustViewController.swift`'s IME reconcile path is Swift-only,
 so no workspace gate compiles or runs it: the content-type traits for a
-`"password"` field, the mirror re-seed across a focus move, the per-frame
+`"password"` field, the per-frame
 `syncImeFocus()` call from `renderFrame`, and the bounded
 `becomeFirstResponder()` retry (`imeFocusSatisfied`). A device run covers
 most of it (2026-11-28, iPhone 13 mini, iOS 27.2, the playground Forms page
@@ -25,6 +25,10 @@ built from `7b299d189`, XCUITest-driven, a third-party keyboard active):
   brings it back, also after a tap on plain text in between.
 - A tap inside the focused field followed by a drag dismissal leaves the
   keyboard down.
+
+The mirror re-seed across a focus move between editables (the composition ends and the
+mirror is reseeded, so the first field's text cannot reach the second) is implemented and pinned by
+contract tests; its device check is owed.
 
 Not run: a focus move made by the keyboard's Return or Next key with no touch
 on the surface (the page's fields have no focus wiring; Return on a
@@ -379,3 +383,33 @@ added for the stock keyboards that merge pads.
 **Evidence**: the Android run recorded in
 [gate records](../shells/gate-records-text-and-modal.md); `crates/frust-shell-web/src/ime.rs`
 (`keyboard_inputmode`).
+
+### `shortcut-overlay-group-prefix-and-android-gaps` — the iPadOS overlay shows a group as a title prefix, and Android's helper skips some keys
+
+**Observed**: UIKit lists a responder's key commands flat, so a hint's group reaches the iPadOS
+hold-Command overlay as a `Group: Label` title prefix, not as an overlay section. Android's
+`KeyboardShortcutInfo` takes a key code or one `char`, so `F13` to `F24` and a character key that is
+not exactly one UTF-16 code unit (a surrogate pair, a multi-character cluster) have no entry in the
+Android shortcut helper. `Insert` and `F13` to `F24` have no UIKit input and are skipped on iOS.
+
+**Applies to**: registered shortcuts on iPadOS and Android.
+
+**Why accepted**: both are limits of the platform's list API; the shortcuts themselves still fire.
+
+**Evidence**: `crates/frust-shell-common/src/shortcut_publish.rs` module docs;
+`FrustViewController.swift` (key-command grouping comment).
+
+### `focus-holder-epoch-ancestor-claim-blind` — a focusable parent that is itself an editor taking focus from a child field does not restart input
+
+**Observed**: `focus_holder_epoch` moves when a different widget takes the session through a
+pointer claim, Tab traversal, a focus handle or a focus return. An enclosing widget that is itself
+an editor and claims focus from a child field does not advance it, so the shells do not restart
+the IME input or reseed the iOS mirror on that move.
+
+**Applies to**: a focusable ancestor that publishes its own IME state, on iOS and Android.
+
+**Why accepted**: counting an ancestor's claim as a holder change was built and reverted; no app
+nests editors that way today.
+
+**Evidence**: `crates/frust-core/src/app/session.rs` (`focus_holder_epoch`) and the
+`focus_holder_epoch_*` tests in `crates/frust-core/src/app/tests/focus_ime.rs`.

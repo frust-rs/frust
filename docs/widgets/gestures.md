@@ -4,7 +4,8 @@ The drag-and-drop session model, the pinch recognizer and the pan-zoom view.
 
 Owning crates: `frust-widgets`
 
-Read when: changing `draggable`, `drag_target`, `reorderable_list`, `pinch_detector`, or `pan_zoom`.
+Read when: changing `draggable`, `drag_target`, `reorderable_list`, `pinch_detector`, `pan_zoom` or
+`edge_pan`.
 
 Custom raw-pointer widgets take their thresholds from `frust::input` and count multi-taps with
 `TapCounter`; `GestureDetector` keeps its own recogniser.
@@ -24,6 +25,7 @@ edge*).
 |--------|-----------------|
 | `frust-widgets::pinch` | `PinchRecognizer` (a pure two-contact state machine) and `pinch_detector`, the wrapper feeding it from a gesture's contacts |
 | `frust-widgets::pan_zoom` | `PanZoomView`/`PanZoomWidget` — one child under a pan/pinch-or-wheel-zoom transform, with inertia and a `PanZoomController` handle |
+| `frust-widgets::edge_pan` | `edge_pan(child)` / `EdgePanView`: a detector for a drag that starts in a thin zone along one `EdgePanEdge` of the child and travels into it, reporting `EdgePanUpdate` / `EdgePanEnd` |
 | `frust-widgets::drag` | Drag-and-drop session model: `DragCoordinator`, `draggable()` source, `drag_target()` target, `auto_scroll_zone()`, `reorderable_list()` — single public path `drag`, re-exported flat from the crate root and the `frust` facade |
 
 ## Data Flow
@@ -79,3 +81,33 @@ edge*).
   `.controller(PanZoomController)` attaches a cloneable handle
   (`jump_to`/`fit_to_bounds`/`fit_rect`/`transform`/`viewport_size`/`content_size`) whose commands
   apply at the next layout or paint. Panning is unbounded; only panning glides.
+
+- Edge-pan flow: `edge_pan(child)` arms on a primary `Down` inside a zone `.zone(px)` deep (20
+  by default) along `.edge(EdgePanEdge)` (`Leading` the left edge, `Trailing` the right, then `Top`
+  and `Bottom`; text direction is not consulted, so Leading/Trailing never swap in right-to-left),
+  measured from the widget's own bounds, not the window's; a mouse drag works like a touch. Until
+  decided every event passes to the child, so a tap, a long press or a cross-axis scroll that
+  starts in the zone still reaches it. It **claims** on the first `Move` past `TOUCH_SLOP` along
+  the pan axis, into the child and further along the axis than across it: it captures the pointer
+  and sends the child one synthesized `Cancel`. A drag that first goes across the axis or out
+  toward the edge is the child's for the rest of the press; a second contact during a claimed pan
+  is ignored. On the claim `on_start` fires, then `on_update(EdgePanUpdate { progress, delta,
+  velocity })` with the travel since the `Down` (so updates sum to the whole travel); `progress` is
+  that travel over `.extent(px)` (the widget's size along the axis by default), clamped to `0..=1`.
+  A primary `Up` fires `on_end(EdgePanEnd)` with the last progress and release velocity; a
+  `Cancel`, a non-primary release or removal mid-pan fires `on_cancel` (a `Cancel` is paid from the
+  next pass that carries application state). `.enabled(false)` is read at each press.
+  **Arbitration** follows parent-first dispatch, so the higher recogniser sees each `Move` first.
+  Against *in-content drags*: the detector claims on its own slop, before its child sees the
+  `Move`, so a horizontal scroll or a text selection that starts in a horizontal zone loses to it
+  once the drag runs along the axis, while a vertical scroll that starts in a Leading zone is
+  unaffected. Against the *navigator's pop swipe* (left edge only), the swipe wins a `Leading`
+  detector on the same press in both nestings: inside a navigator page the navigator steals first
+  whenever its swipe can arm and the detector gets the `Cancel`; when it cannot (a root page, a
+  vetoed pop, `pop_swipe` off) the detector claims. Wrapped around a navigator, the detector reads
+  the navigator's arm through the nested-claim seam, stays out of that press and passes the arm on
+  to an enclosing navigator. Detectors on the other three edges ignore the pop swipe, and with
+  nested detectors on one edge the inner one wins. **OS-gesture caveat:** Android gesture
+  navigation takes swipes from the left and right screen edges and iOS reserves the screen edges
+  for its own gestures, so a zone touching a screen edge gets a `Cancel` or nothing for those;
+  frust has no API to exclude a region from the system gestures.

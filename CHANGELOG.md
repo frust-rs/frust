@@ -38,9 +38,43 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `PaletteItem::new` plus the builders, which are unchanged.
 - `frust_glyph::BannerVariant` gains the variant `Info`. An exhaustive `match` on it no longer
   compiles. Migration: add an arm.
+- `ShortcutDecl` and `ShortcutHint` gain the public field `group: Option<String>`. A struct literal
+  of either no longer compiles. Migration: add `group: None`, or name the group (see
+  `ShortcutsView::group` under Added).
+- `ImeState` gains the public field `alt_is_meta: bool` (default `false`), which matters only for a
+  field of content type `Terminal`. A struct literal of `ImeState` no longer compiles. Migration:
+  add `alt_is_meta: false`, or `..Default::default()`. With it false, an Alt (Option) character
+  press in a Terminal field types the layout's character (AltGr+Q gives `@`) and stays with the
+  platform; with it true the press is delivered as a chord carrying the base character, so Alt+B
+  reads as `b`.
 
 ### Added
 
+- Hardware keys in an editable of content type `Terminal` on iOS and Android. Every named key
+  (arrows, Home, End, PageUp, PageDown, Tab, Escape, Insert, forward Delete, function keys) under
+  any modifiers, Enter and Backspace with a modifier held, and every Ctrl or Meta chord reach the
+  app as key events; a character chord with Alt does too when the field sets `alt_is_meta`. The
+  platform keeps typed text (Shift allowed), a bare Enter, a bare Backspace (apart from the
+  soft-Backspace case below, which is delivered as a key) and, on iOS, the bare Command clipboard
+  and select-all chords. A delivered press the app does not handle still falls back to the
+  platform's text handling.
+- Mouse and trackpad input from the iOS and Android shells: hover, secondary and middle click and
+  scroll reach the app as mouse input, where before a pointer was read as a finger. Finger and
+  stylus touches keep their path. An existing iOS app must add the Info.plist key
+  `UIApplicationSupportsIndirectInputEvents` (`true`) for iPadOS clicks to arrive; the app
+  template and the playground set it.
+- `ShortcutsView::group(name)` names the group of every chord binding added after it on that
+  builder, and hint lists carry it as `ShortcutHint::group`. Menu items are not grouped.
+- Registered shortcuts are published to the iPadOS hold-Command overlay and to Android's
+  keyboard-shortcut helper. iPadOS shows a group as a `Group: ` prefix on the title.
+- `RenderRoot::focus_holder_epoch()` and `AppTree::focus_holder_epoch()`: a generation that moves
+  when a different widget takes the focus session or the session ends, and stands still for an edit
+  or a re-claim by the live holder. `focus_epoch` keeps its meaning. The mobile shells key their
+  input restart on it.
+- `edge_pan(child)`, a screen-edge pan detector: a drag that starts in a thin zone along one edge
+  of the child and travels inward reports start, update, end and cancel, with `.edge`, `.zone`,
+  `.extent` and `.enabled`. It exports `EdgePanEdge`, `EdgePanUpdate` and `EdgePanEnd`.
+- `animated_size(child)`, a box that animates its own extent when its child's size changes.
 - `request_semantics_refresh()`, flat and under `frust::authoring`: asks every live root to
   republish its accessibility tree on the next frame without a rebuild and without re-recording
   retained paint. Call it when published geometry moved outside a rebuild, once the motion is at
@@ -153,6 +187,15 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   field, and draws its typed query in the theme's ink rather than a fixed light one.
 - On iOS, the first soft-keyboard backspace on an empty field after its composing text was
   deleted was not delivered.
+- On iOS, moving focus from one editable to another during a composition could push the first
+  field's text into the second; the composition now ends and the input mirror is reseeded on the
+  move.
+- On Android, moving focus between two active fields holding identical text left the first field's
+  composing region live on the second; input now restarts on the move.
+- On iOS, a hardware modified Enter or Backspace on a Terminal field that the app did not handle
+  could be delivered twice, once as a key event and once as the text input's Return or delete.
+- Android cancels mouse buttons still held when the surface is destroyed, so the tree no longer
+  keeps a pointer capture from them.
 - Accessibility bounds of content inside a `DetentController`-driven surface are published at the
   painted position once the surface settles, jumps, is placed or changes extent, and those of
   content inside a scroll surface once the scroll comes to rest. Before, assistive technology and

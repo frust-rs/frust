@@ -214,6 +214,19 @@ momentum it should cancel); the stall guard is a refinement on top, not ported.
 **Evidence**: `crates/frust-widgets/src/scroll_core.rs`'s `fling_start_velocity` doc comment
 (*Accepted gap*).
 
+### `scroll-ios-trackpad-no-momentum` — a trackpad scroll on iPadOS stops where the fingers lift
+
+**Observed**: the iOS shell turns a wheel or two-finger trackpad scroll into per-callback deltas
+and its recogniser ends at lift-off. The core scroll event has no phase that could carry a fling, so
+the momentum a native `UIScrollView` adds after the fingers lift is not delivered.
+
+**Applies to**: iPadOS (and iOS) with a trackpad or Magic Mouse; Android wheel scroll is unaffected.
+
+**Why accepted**: carrying UIKit's momentum needs a scroll phase in the core event, a separate
+decision; the scroll itself, its direction and its deltas are correct.
+
+**Evidence**: `FrustView.swift`'s `pointerScrolled` doc comment.
+
 ### `scroll-physics-ballistic-early-stop-conservatism` — a partial boundary rejection or inward velocity still pumps to `is_done`
 
 **Observed**: `ballistic_is_pinned_outward` (both widgets) only ends a simulation early when the
