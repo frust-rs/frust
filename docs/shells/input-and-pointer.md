@@ -6,8 +6,14 @@ plus desktop file drop and the cursor.
 Owning crates: `frust-shell-common`, `frust-shell-desktop`, `frust-shell-android`,
 `frust-shell-ios`, `frust-shell-web`
 
-Read when: changing the reactive-owner event wrap, touch slot numbering, wheel-to-scale mapping,
-`set_modifiers`, `KeyUp` pairing, `FileDrop` or `sync_cursor`.
+Read when: changing the reactive-owner event wrap, touch slot numbering, mobile mouse and trackpad
+routing, wheel-to-scale mapping, `set_modifiers`, `KeyUp` pairing, `FileDrop` or `sync_cursor`.
+
+## Module Structure
+
+| Module | Responsibility |
+|--------|-----------------|
+| `frust-shell-common::mouse_pointer` | `MousePointer`, the Android and iOS mouse and trackpad adapter: each method returns the `InputEvent` to dispatch (or `None`), holding the last position and the per-button delivery latches; `mouse_phase_from_code` / `mouse_button_from_code` decode the FFI codes (see Mouse and trackpad on mobile) |
 
 ## Data Flow
 
@@ -34,8 +40,43 @@ Read when: changing the reactive-owner event wrap, touch slot numbering, wheel-t
   uses the same **lowest-currently-free-slot** rule — taken on `Down`, freed on `Up`/`Cancel`, never
   renumbering a live slot — implemented independently by Android's `TouchSlotMap`
   (`frust-shell-android::ffi_support`), iOS `FrustView`'s `freeSlots` and the web `TouchTracker`'s
-  `free_slots`. Entries: `nativeOnTouch` (Android), `frust_dispatch_touch` (iOS); web has no
-  resampler.
+  `free_slots`. Entries: `nativeOnTouch`, `nativeOnMouseHover` / `nativeOnMouseButton` /
+  `nativeOnMouseScroll` / `nativeOnMouseLeft` (Android); `frust_dispatch_touch`,
+  `frust_mouse_hover` / `frust_mouse_button` / `frust_mouse_scroll` / `frust_mouse_left` (iOS);
+  web has no resampler. A mouse is not a touch contact: see Mouse and trackpad on mobile.
+- **Mouse and trackpad on mobile (Android, iOS):** every event is a bare `InputEvent::Pointer` with
+  the mouse identity (never a `PointerContact`), delivered directly, never resampled, through
+  `mouse_pointer::MousePointer`; finger touches are unchanged. Coordinates are logical px.
+  - **Hover** (`nativeOnMouseHover` / `frust_mouse_hover`) is a primary-button `Move`, with or
+    without a button held: it makes the hover claim, and with the button down it is the drag.
+    `nativeOnMouseLeft` / `frust_mouse_left` clear the remembered position and the shell calls
+    `AppTree::pointer_left`, which ends the standing hover and drops the cursor shape without
+    running widget code; the shell requests a frame when it returns `true`.
+  - **Buttons** (`nativeOnMouseButton` / `frust_mouse_button`): phase code 0 down, 1 up, 2 cancel
+    (the platform took the press back; it ends without a click, never as `Up`); button code 0
+    primary, 1 secondary, 2 middle. Any other code drops the call. Primary always dispatches.
+    Secondary and middle each pass a latch like desktop's Secondary gate (desktop drops middle):
+    a `Down` under a live pointer capture is dropped, and its `Up` or `Cancel` dispatches iff its
+    `Down` did.
+  - **Scroll** (`nativeOnMouseScroll` / `frust_mouse_scroll`): `InputEvent::Scroll` with
+    `ScrollDelta::Pixels` at the pointer, in frust's sense (a positive `dy` grows the scroll
+    offset, so content moves up); the host converts, and a non-finite delta is dropped. Android
+    negates `AXIS_VSCROLL` and scales by the platform scroll factors; iOS negates a pan
+    recogniser's translation. Not delivered: momentum after the fingers lift (the recogniser
+    ends at lift-off and the scroll event has no fling phase).
+  - **Android accessibility:** `dispatchGenericMotionEvent` forwards a mouse hover to Rust and
+    still passes it to `super`, so the accessibility hover listener and the view's hover state see
+    it as before; finger and stylus hovers (touch exploration) are not forwarded. A hover exit
+    while a button is down does not end the hover. On surface destroy Android calls
+    `MousePointer::cancel_held`, a `Cancel` for each button the tree saw go down (primary first),
+    since no release will follow.
+  - **iOS:** hover and scroll come from gesture recognisers; a click arrives as an
+    `.indirectPointer` touch only when the app's Info.plist sets
+    `UIApplicationSupportsIndirectInputEvents` (the playground and the app template set it);
+    without it a click is a direct touch and takes the finger path as a tap, never the mouse
+    buttons. A Pencil hover is not the mouse and is skipped.
+  - The statement that mobile never reads the cursor (see Cursor) still holds.
+
 - **Desktop scale gestures:** ctrl+wheel (Linux/Windows) or ⌘+wheel (macOS) maps to
   `InputEvent::Scale` at the cursor, `scale_delta = exp(WHEEL_SCALE_RATE_PER_LINE × lines)` (0.1,
   ~10% per notch), so a widget never sees that chord as `Scroll`; a plain, Alt or Shift wheel stays

@@ -4,8 +4,8 @@ Implicit-animation vocabulary, reduce-motion handling, `presence` and the card s
 
 Owning crates: `frust-widgets`, `frust-theme`
 
-Read when: changing animated widgets, `presence`, `detent`, `card_switcher`, or reduce-motion
-behaviour.
+Read when: changing animated widgets, `animated_size`, `presence`, `detent`, `card_switcher`, or
+reduce-motion behaviour.
 
 ## Module Structure
 
@@ -32,6 +32,28 @@ behaviour.
   input clock (`EventCtx::input_time`). Under rubber band `progress()` can exceed `1.0`. The
   playground Sheet section is the in-tree consumer; the feel constants are untuned on devices
   (`detent-feel-constants-untuned`, `detent-sheet-handle-only`).
+
+## Animated Size
+
+`animated_size(child)` (`AnimatedSize` is the PascalCase alias; `motion/animated_size.rs`): a
+single-child box that animates its own width and/or height between fixed extents while the child
+stays mounted. `.width(px)` / `.height(px)` name a target per axis (a negative or non-finite value
+reads as `0`); an axis with none takes the child's size, and with neither set it is a transparent
+wrapper. The first mount sits at the target; a later change animates from the current extent,
+value-continuous mid-flight, on the theme's `default_spatial` timing unless `.timing(..)` is set.
+`.clip(bool)` (default `true`), `.alignment(..)` (default top-left) and `.on_end(..)` (once per
+landed transition, a `reduce_motion` snap included, from the pass after the landing paint) are the
+other knobs.
+
+- **Cost:** paint advances the extent and layout reads it, so paint requests a relayout every frame
+  an axis moves; the child is laid out tight to the extent on animated axes and the parent
+  relayouts its siblings. The `animated_size` test records the child laid out at most once per
+  frame, exactly once per frame whose extent moved, and never at rest; it records no timing.
+- **Zero size:** at extent 0 the child stays mounted with its state, laid out at 0 and clipped; the
+  box takes no pointer input and is left out of semantics and focus traversal while its area is
+  zero, even for a child that overflows.
+- **`reduce_motion`:** the box snaps to the target in one relayout and requests no further frames;
+  `.timing(..)` is ignored.
 
 ## Card Switcher
 

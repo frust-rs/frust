@@ -84,6 +84,39 @@ device:
 - **Platform keys:** volume, media and back (Android) keep their system behaviour; a hosted native
   text field (iOS) keeps its keys; with the keyboard detached, on-screen typing is unchanged.
 
+## Terminal keys, shortcut overlay and Android helper manual test (Android and iOS)
+
+A device gate for the Terminal key routing, the focus-move reset and the published shortcuts
+([hardware-keyboard.md](hardware-keyboard.md)). Needs a hardware keyboard, a `text_input` whose
+content type is Terminal (with `alt_is_meta` on, then off) and a page registering a few
+`shortcuts(..)` chords, some under `.group(..)`. **Results:** the iPad simulator covered part of
+the Terminal key matrix; everything else here is not yet run, on every platform.
+
+- **Terminal field, named keys:** arrows, Home/End, PageUp/PageDown, Delete, Tab, Escape and
+  function keys each reach the field as a key event, bare and under Shift, Ctrl, Alt and Command.
+- **Terminal field, Enter and Backspace:** bare Enter and bare Backspace act as the platform's own
+  text input (one newline or delete); Shift, Ctrl, Alt or Command with either arrives once as that
+  chord, and on iOS no bare Enter or Backspace follows it and the field text is unchanged.
+- **Terminal field, characters:** plain and Shift letters type once. Ctrl+C and Ctrl+D arrive as
+  chords carrying `c`/`d` (Android's Ctrl+C does not copy). Alt+B arrives as `b` with `alt_is_meta`
+  on and types the layout's character with it off. On iOS bare Command+C/X/V/A still act as the
+  clipboard and select-all, other Command chords arrive as key events.
+- **Focus move during composition:** compose text (marked text on iOS, a composing span on
+  Android), then focus a second field by tap or Tab. The composition ends without being pushed into
+  the second field, the second field's text is intact, and the next edit lands in it only.
+  Repeat between two fields holding identical text, selection and content type. A caret tap in
+  the focused field leaves the keyboard and composition alone.
+- **iOS hold-Command overlay:** the registered shortcuts are listed, titled `Group: Label` for a
+  grouped one; none for a chord iPadOS keeps for itself. Pressing a listed chord runs its handler
+  once (not twice), in either focus state; with a text field focused only Command or Control
+  chords remain listed and the bare Command edit chords are absent; with a hosted native input
+  focused none are. Hold a registered chord down and record whether the handler repeats. Keypad
+  Enter fires an Enter binding. Changing the registered set while the overlay is closed updates it
+  on the next open.
+- **Android shortcut helper:** Meta+/ lists the shortcuts, one section per group and the rest
+  under the app label; F13 and above and multi-code-unit keys are absent; a binding added at
+  runtime appears the next time the helper opens.
+
 ## Keyboard type and field alignment manual test (Android and iOS)
 
 A device gate for `text_input().keyboard_type(..)` and `.text_align(..)` on `examples/playground`'s

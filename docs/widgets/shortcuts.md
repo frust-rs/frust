@@ -26,6 +26,14 @@ Semantics.
   `Chord::display`. A press binding fires on the press and on every auto-repeat of it; a repeat of a
   key the root no longer holds (a focus-loss cancel released it) reaches no binding.
 
+- **A chord binding can be filed under a group.** `.group("Panes")` names the group of every chord
+  binding added after it on that builder, until the next `.group(..)`; bindings added before any
+  `.group(..)` have none, and menu items are never grouped. The name reaches hint lists as
+  `ShortcutHint::group` and the mobile shortcut overlays as a title prefix (see
+  [hardware-keyboard.md](../shells/hardware-keyboard.md)); changing only a group changes the hint
+  set. Order matters: `shortcuts(x).on("Mod+A", ..).group("Panes").on("Mod+B", ..)` groups `Mod+B`
+  alone.
+
 - **A menu item is answered with `.on_menu(item_id, handler)`, not a second chord binding.** The id
   is the `MenuItemSpec` id; the handler runs once per activation, whether the item was clicked or
   its chord pressed (natively or on the key path), and a nested wrapper binding the same id wins.
