@@ -1,6 +1,7 @@
 //! AppBar section: six demo blocks — anatomy, scroll collapse, back-nav
-//! title crossfade, the overflow menu, selection mode, and the connection
-//! banner. The catalog's own root [`AppBar`](frust_glyph::app_bar)
+//! title crossfade, the overflow menu (its items carry key-cap shortcuts),
+//! selection mode, and the connection banner (with a trailing banner action,
+//! and an info notice beside the warning and success tints). The catalog's own root [`AppBar`](frust_glyph::app_bar)
 //! is the real integration; this section is the reference showcase, kept
 //! visually consistent with it.
 //!
@@ -597,13 +598,19 @@ pub fn open_backnav(state: &mut CatalogState) {
 local_sig!(overflow_caption_sig, String, String::new());
 
 /// The kebab's overflow entries: a Danger "Kill session" + a separator.
+/// Shortcuts ride on the items: one string drawn as a single key cap, or the
+/// parts of a chord drawn as one cap each.
 fn overflow_menu_entries() -> Vec<MenuEntry> {
     vec![
-        menu_item("Rename session"),
-        menu_item("Duplicate session"),
-        menu_item("Export layout\u{2026}"),
+        menu_item("Rename session").shortcut("F2"),
+        menu_item("Duplicate session").shortcut_parts(vec!["⌘".to_string(), "D".to_string()]),
+        menu_item("Export layout\u{2026}").shortcut_parts(vec![
+            "⌘".to_string(),
+            "⇧".to_string(),
+            "E".to_string(),
+        ]),
         menu_separator(),
-        menu_item_danger("Kill session"),
+        menu_item_danger("Kill session").shortcut_parts(vec!["⌘".to_string(), "W".to_string()]),
     ]
 }
 
@@ -754,8 +761,13 @@ pub fn open_selection(state: &mut CatalogState) {
 #[derive(Clone, Copy, PartialEq)]
 enum BannerPhase {
     Idle,
-    Disconnected { remaining: u32 },
+    Disconnected {
+        remaining: u32,
+    },
     Reconnected,
+    /// The neutral info notice (`BannerVariant::Info`), dismissed by its
+    /// banner action.
+    Notice,
 }
 
 local_sig!(banner_phase_sig, BannerPhase, BannerPhase::Idle);
@@ -807,10 +819,36 @@ fn start_disconnect_sequence() {
     });
 }
 
+/// Skip the countdown: the banner action's "Retry now". Bumps the generation
+/// (so the running countdown's ticks no-op), flashes "Reconnected", then
+/// auto-hides.
+fn reconnect_now() {
+    let phase_sig = banner_phase_sig();
+    let gen_sig = banner_gen_sig();
+    let my_gen = gen_sig.get_untracked() + 1;
+    gen_sig.set(my_gen);
+    phase_sig.set(BannerPhase::Reconnected);
+    spawn_local(async move {
+        Delay::new(BANNER_AUTO_HIDE).await;
+        if gen_sig.get_untracked() == my_gen {
+            phase_sig.set(BannerPhase::Idle);
+        }
+    });
+}
+
+/// Show (or replace whatever is showing with) the info notice; a running
+/// countdown stops.
+fn show_notice() {
+    let gen_sig = banner_gen_sig();
+    gen_sig.set(gen_sig.get_untracked() + 1);
+    banner_phase_sig().set(BannerPhase::Notice);
+}
+
 /// 06 connection banner: the real pushed page. "Simulate disconnect" opens a
-/// warning banner with a countdown, flips to a success "reconnected" flash,
-/// then auto-hides — the inline demo's exact wiring, plus a leading
-/// [`back_button`] and scrollable filler content underneath.
+/// warning banner with a countdown and a "Retry now" banner action, flips to
+/// a success "reconnected" flash, then auto-hides — the inline demo's exact
+/// wiring, plus a leading [`back_button`] and scrollable filler content
+/// underneath. "Show notice" raises the info tint with a "Dismiss" action.
 fn variation_banner(nav: NavigatorController<CatalogState>) -> impl View<CatalogState> {
     let phase = banner_phase_sig().get();
 
@@ -821,11 +859,26 @@ fn variation_banner(nav: NavigatorController<CatalogState>) -> impl View<Catalog
             BannerVariant::Warning,
         )),
         BannerPhase::Reconnected => Some(banner_spec("Reconnected", BannerVariant::Success)),
+        BannerPhase::Notice => Some(banner_spec(
+            "A newer layout is available for this session",
+            BannerVariant::Info,
+        )),
     };
 
-    let bar = app_bar::<CatalogState>("dev · session")
+    let mut bar = app_bar::<CatalogState>("dev · session")
         .leading(back_button(nav))
         .banner(banner);
+    match phase {
+        BannerPhase::Disconnected { .. } => {
+            bar = bar.banner_action("Retry now", |_: &mut CatalogState| reconnect_now());
+        }
+        BannerPhase::Notice => {
+            bar = bar.banner_action("Dismiss", |_: &mut CatalogState| {
+                banner_phase_sig().set(BannerPhase::Idle)
+            });
+        }
+        BannerPhase::Idle | BannerPhase::Reconnected => {}
+    }
 
     let body = scroll_view(
         column()
@@ -834,11 +887,24 @@ fn variation_banner(nav: NavigatorController<CatalogState>) -> impl View<Catalog
             ))
             .push(gap(6.0))
             .child(
-                button("Simulate disconnect", |_: &mut CatalogState| {
-                    start_disconnect_sequence();
-                })
-                .small(),
+                row()
+                    .child(
+                        button("Simulate disconnect", |_: &mut CatalogState| {
+                            start_disconnect_sequence();
+                        })
+                        .small(),
+                    )
+                    .child(SizedBox(Some(8.0), None))
+                    .child(
+                        button("Show notice", |_: &mut CatalogState| show_notice())
+                            .style(ButtonStyle::Secondary)
+                            .small(),
+                    ),
             )
+            .push(gap(6.0))
+            .child(caption(
+                "the warning carries a Retry now action; the info notice a Dismiss action",
+            ))
             .push(gap(12.0))
             .child(filler_rows()),
     );

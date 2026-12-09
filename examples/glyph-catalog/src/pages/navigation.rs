@@ -1,8 +1,9 @@
 //! Navigation section — **filled by `c05`**: a standalone tabs demo with a
 //! sliding indicator, a controlled segmented control, a breadcrumb whose taps
 //! update a caption, a page-dots row, two `glyph_nav_bar` strips (CHAR items vs VECTOR items —
-//! the box-drawing/tofu coverage story), and three avatar size/accent
-//! variants.
+//! the box-drawing/tofu coverage story), a vertical `glyph_rail`, a chip tab
+//! strip (`tab_chips`) whose chips close and reopen, and avatar size/accent
+//! variants plus status dots and corner badges.
 //!
 //! # Local demo state (deliberately not `CatalogState`)
 //!
@@ -54,9 +55,11 @@
 use std::cell::Cell;
 
 use frust::{
-    Color, EdgeInsets, Get, IconSource, Padding, RwSignal, Set, SizedBox, Theme, View,
-    WithUntracked, column, row, text, use_context,
+    ButtonStyle, Color, CrossAxisAlignment, EdgeInsets, Get, GetUntracked, IconSource, Padding,
+    RwSignal, Set, SizedBox, Theme, View, WithUntracked, button, column, icons, row, text,
+    use_context,
 };
+use frust_glyph::{BadgeVariant, glyph_rail, rail_item, status_dot, tab_chip, tab_chips};
 
 use crate::CatalogState;
 
@@ -94,6 +97,10 @@ thread_local! {
     static PAGE_DOTS_SEL: Cell<Option<RwSignal<usize>>> = const { Cell::new(None) };
     static CHAR_NAV_SEL: Cell<Option<RwSignal<usize>>> = const { Cell::new(None) };
     static ICON_NAV_SEL: Cell<Option<RwSignal<usize>>> = const { Cell::new(None) };
+    static RAIL_SEL: Cell<Option<RwSignal<usize>>> = const { Cell::new(None) };
+    static CHIP_TABS: Cell<Option<RwSignal<Vec<String>>>> = const { Cell::new(None) };
+    static CHIP_SEL: Cell<Option<RwSignal<Option<usize>>>> = const { Cell::new(None) };
+    static CHIP_NEXT: Cell<Option<RwSignal<u32>>> = const { Cell::new(None) };
 }
 
 /// Fetch (or lazily create) a page-local demo signal cached in a
@@ -136,6 +143,23 @@ fn char_nav_selected() -> RwSignal<usize> {
 }
 fn icon_nav_selected() -> RwSignal<usize> {
     demo_signal(&ICON_NAV_SEL, || 0)
+}
+fn rail_selected() -> RwSignal<usize> {
+    demo_signal(&RAIL_SEL, || 0)
+}
+fn chip_tabs() -> RwSignal<Vec<String>> {
+    demo_signal(&CHIP_TABS, || {
+        ["main.rs", "lib.rs", "Cargo.toml"]
+            .iter()
+            .map(|t| t.to_string())
+            .collect()
+    })
+}
+fn chip_selected() -> RwSignal<Option<usize>> {
+    demo_signal(&CHIP_SEL, || Some(0))
+}
+fn chip_next() -> RwSignal<u32> {
+    demo_signal(&CHIP_NEXT, || 1)
 }
 
 // ---- App-local vector icons (square / diamond / ringed dot) -----------
@@ -277,18 +301,156 @@ fn icon_nav_bar_demo() -> impl View<CatalogState> {
 }
 
 /// Three avatars: default size/accent, a larger custom accent, and a small
-/// override-everything variant.
+/// override-everything variant; then three with a status dot (one with a
+/// custom dot colour) and one with a corner badge.
 fn avatars_demo() -> impl View<CatalogState> {
-    row()
-        .child(frust_glyph::avatar("ed").size(28.0))
-        .child(SizedBox(Some(12.0), None))
-        .child(frust_glyph::avatar("mk").size(40.0))
-        .child(SizedBox(Some(12.0), None))
+    column()
         .child(
-            frust_glyph::avatar("ai")
-                .size(52.0)
-                .accent(Color::from_rgb8(0x39, 0x49, 0xAB)),
+            row()
+                .child(frust_glyph::avatar("ed").size(28.0))
+                .child(SizedBox(Some(12.0), None))
+                .child(frust_glyph::avatar("mk").size(40.0))
+                .child(SizedBox(Some(12.0), None))
+                .child(
+                    frust_glyph::avatar("ai")
+                        .size(52.0)
+                        .accent(Color::from_rgb8(0x39, 0x49, 0xAB)),
+                ),
         )
+        .child(gap(12.0))
+        .child(
+            row()
+                .child(
+                    frust_glyph::avatar("on")
+                        .size(40.0)
+                        .status(BadgeVariant::Success),
+                )
+                .child(SizedBox(Some(16.0), None))
+                .child(
+                    frust_glyph::avatar("aw")
+                        .size(40.0)
+                        .status(BadgeVariant::Warning)
+                        .corner_badge("3"),
+                )
+                .child(SizedBox(Some(16.0), None))
+                .child(
+                    frust_glyph::avatar("cu")
+                        .size(40.0)
+                        .status(BadgeVariant::Info)
+                        .status_color(Color::from_rgb8(0x9b, 0x6b, 0xff)),
+                ),
+        )
+        .child(gap(6.0))
+        .child(
+            text("Status dots ring the bottom corner; a corner badge counts at the top.")
+                .size(11.0),
+        )
+}
+
+/// The rail's destinations: `(label, icon, badge)`; an empty badge draws a
+/// dot, and the last item is disabled.
+const RAIL_ITEMS: [(&str, IconSource, &str); 4] = [
+    ("Inbox", icons::NOTIFICATIONS, "4"),
+    ("Search", icons::SEARCH, ""),
+    ("Starred", icons::STAR, ""),
+    ("Locked", icons::LOCK, ""),
+];
+
+/// A vertical navigation rail beside a caption naming the selection: an
+/// avatar in the leading slot, a settings mark in the trailing slot.
+fn rail_demo() -> impl View<CatalogState> {
+    let sig = rail_selected();
+    let selected = sig.get();
+    let items = RAIL_ITEMS
+        .iter()
+        .enumerate()
+        .map(|(i, (label, icon, badge))| {
+            let item = rail_item::<CatalogState>(*label).icon(*icon);
+            let item = if i < 2 { item.badge(*badge) } else { item };
+            item.enabled(i + 1 < RAIL_ITEMS.len())
+        })
+        .collect();
+    let rail = glyph_rail(items)
+        .selected(Some(selected))
+        .on_select(move |_state: &mut CatalogState, i| sig.set(i))
+        .leading(frust_glyph::avatar("ws").size(32.0))
+        .trailing(text("⚙").size(16.0));
+    row()
+        .child(SizedBox(None, Some(300.0)).child(rail))
+        .child(SizedBox(Some(16.0), None))
+        .child(
+            column()
+                .child(text(format!("selected: {}", RAIL_ITEMS[selected].0)).size(12.0))
+                .child(gap(6.0))
+                .child(
+                    text("Up/Down move between items with focus; Locked is disabled.").size(11.0),
+                ),
+        )
+        .cross_axis(CrossAxisAlignment::Start)
+}
+
+/// A chip tab strip: numbered chips, a leading mark and a status dot on the
+/// first, every chip closable, and a trailing "+" that opens a new one.
+fn tab_chips_demo() -> impl View<CatalogState> {
+    let tabs_sig = chip_tabs();
+    let sel_sig = chip_selected();
+    let next_sig = chip_next();
+    let tabs = tabs_sig.get();
+    let selected = sel_sig.get();
+    let chips = tabs
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let chip = tab_chip::<CatalogState>(name.clone()).closable(true);
+            if i == 0 {
+                chip.leading(text("$").size(12.0))
+                    .status(status_dot(BadgeVariant::Warning).size(6.0))
+            } else {
+                chip
+            }
+        })
+        .collect();
+    let caption = match selected.and_then(|i| tabs.get(i)) {
+        Some(tab) => format!("open: {tab} ({} tabs)", tabs.len()),
+        None => "every tab is closed; + opens one".to_string(),
+    };
+    column()
+        .child(
+            tab_chips(chips)
+                .selected(selected)
+                .on_select(move |_state: &mut CatalogState, i| sel_sig.set(Some(i)))
+                .on_close(move |_state: &mut CatalogState, i| {
+                    let mut tabs = tabs_sig.get_untracked();
+                    if i >= tabs.len() {
+                        return;
+                    }
+                    tabs.remove(i);
+                    let next = match sel_sig.get_untracked() {
+                        _ if tabs.is_empty() => None,
+                        Some(s) if s > i => Some(s - 1),
+                        Some(s) => Some(s.min(tabs.len() - 1)),
+                        None => None,
+                    };
+                    tabs_sig.set(tabs);
+                    sel_sig.set(next);
+                })
+                .trailing_action(
+                    button("+", move |_state: &mut CatalogState| {
+                        let n = next_sig.get_untracked();
+                        next_sig.set(n + 1);
+                        let mut tabs = tabs_sig.get_untracked();
+                        tabs.push(format!("untitled-{n}"));
+                        let last = tabs.len() - 1;
+                        tabs_sig.set(tabs);
+                        sel_sig.set(Some(last));
+                    })
+                    .style(ButtonStyle::Ghost)
+                    .small(),
+                )
+                .show_index(true),
+        )
+        .child(gap(6.0))
+        .child(text(caption).size(11.0))
 }
 
 /// See the page-fn contract in [`crate::pages`].
@@ -321,6 +483,12 @@ pub fn page(_state: &CatalogState) -> impl View<CatalogState> {
             .child(char_nav_bar_demo())
             .child(gap(8.0))
             .child(icon_nav_bar_demo())
+            .child(gap(20.0))
+            .child(heading("Navigation rail"))
+            .child(rail_demo())
+            .child(gap(20.0))
+            .child(heading("Tab chips"))
+            .child(tab_chips_demo())
             .child(gap(20.0))
             .child(heading("Avatars"))
             .child(avatars_demo()),

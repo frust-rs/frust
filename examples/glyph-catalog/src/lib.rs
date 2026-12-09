@@ -1,5 +1,5 @@
 //! Glyph Catalog — a standalone example app showcasing the entire Glyph
-//! design system: every token scale, all 21 `frust_glyph` widgets, the
+//! design system: every token scale, every `frust_glyph` widget, the
 //! `Button` styles and baseline form controls under the Glyph theme, and all
 //! of `frust::motion`'s transition patterns, faithful to the three vendored
 //! reference builds (dark, light, motion).
@@ -9,10 +9,12 @@
 //! brand mark, "glyph catalog" title, and the brightness/reduce-motion/
 //! animations toggles folded into its trailing actions (superseding the old
 //! header-row `Row`) — over a [`safe_area`]'d body: the
-//! 10-section tab strip plus a [`pattern_switcher`](frust::motion::switcher::pattern_switcher)
-//! hosting one of ten section pages in a [`scroll_view`], under a bare
+//! 11-section tab strip plus a [`pattern_switcher`](frust::motion::switcher::pattern_switcher)
+//! hosting one of eleven section pages in a [`scroll_view`], under a bare
 //! [`toast_host`](frust_glyph::toast_host) overlay (default bottom-center
-//! anchoring, no app-side positioning)), and the
+//! anchoring, no app-side positioning) and the typed
+//! [`toast_host_with`](frust_glyph::toast_host_with) overlay fed by
+//! [`CatalogState::typed_toasts`] (bottom-right)), and the
 //! [`frust::app!`] entry binding all three platforms. The AppBar consumes the
 //! top window inset itself, so the body's [`safe_area`] disables its own top
 //! edge (`.top(false)`) to avoid double-padding it. The section pages
@@ -39,11 +41,14 @@ use frust::authoring::{
 use frust::motion::switcher::pattern_switcher;
 use frust::{
     BackFallback, Brightness, Color, Component, Get, GetUntracked, MotionScheme,
-    NavigatorController, RwSignal, ScrollInfo, Set, Theme, TransitionSpec, View, back_fallback,
-    button, column, either, flexible, icon, icons, inflexible, navigator, safe_area, scroll_view,
-    set_app_theme, stack,
+    NavigatorController, RwSignal, ScrollInfo, Set, Theme, TransitionSpec, Update, View,
+    back_fallback, button, column, either, flexible, icon, icons, inflexible, navigator, safe_area,
+    scroll_view, set_app_theme, stack,
 };
 use frust_glyph::motion::{GlyphSlide, SlideDirection};
+use frust_glyph::{
+    GlyphToastHostView, ToastAnchor, ToastDismiss, ToastVariant, toast_host_with, toast_spec,
+};
 
 use pages::SECTION_LABELS;
 
@@ -140,6 +145,46 @@ impl Widget for WindowWidthProbeWidget {
     fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
 }
 
+/// One entry of the typed toast list ([`CatalogState::typed_toasts`]), as
+/// plain data: the shell turns each into a
+/// [`ToastSpec`](frust_glyph::ToastSpec) on every build (a spec holds
+/// closures, so it cannot live in a signal). Every entry carries an `id`, so a
+/// rebuild never restarts its timer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypedToast {
+    /// The stable identity (`ToastSpec::id`), also the key the dismissal
+    /// removes the entry by.
+    pub id: String,
+    /// An optional title above the message.
+    pub title: Option<String>,
+    /// The message line.
+    pub message: String,
+    /// The status dot's tone.
+    pub variant: ToastVariant,
+    /// Whether the toast waits for an action or the close mark instead of
+    /// timing out.
+    pub sticky: bool,
+    /// Outlined action labels, in order.
+    pub actions: Vec<String>,
+    /// The filled accent action's label, drawn after the outlined ones.
+    pub primary: Option<String>,
+}
+
+impl TypedToast {
+    /// A timed, plain toast `id` showing `message`, with no actions.
+    pub fn new(id: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: None,
+            message: message.into(),
+            variant: ToastVariant::Plain,
+            sticky: false,
+            actions: Vec::new(),
+            primary: None,
+        }
+    }
+}
+
 /// The catalog's whole reactive surface, bundled so it can be cloned into the
 /// navigator's home-page builder (which takes no state argument) and passed by
 /// reference to every section page. Every field is `Copy`/`Clone` and
@@ -158,7 +203,7 @@ pub struct CatalogState {
     /// mapped into `MotionScheme::reduce_motion` by [`apply_theme`] so every
     /// transition pattern collapses to a short linear crossfade.
     pub reduce_motion: RwSignal<bool>,
-    /// The selected section index (0..7); written by the tab strip.
+    /// The selected section index (0..11); written by the tab strip.
     pub section: RwSignal<usize>,
     /// The slide direction the section [`pattern_switcher`] plays on the next
     /// section change, computed from the tab-tap index delta (forward =
@@ -220,6 +265,16 @@ pub struct CatalogState {
     /// the demo is full screen: back closes an open stage, else it returns to
     /// the tabbed shell instead of falling through to an app exit.
     pub switcher_exit_back: BackFallback,
+    /// The typed toast list the shell's
+    /// [`toast_host_with`](frust_glyph::toast_host_with) overlay renders
+    /// (oldest first). A page appends an entry from an event handler; the
+    /// host's `on_dismiss` removes it again.
+    pub typed_toasts: RwSignal<Vec<TypedToast>>,
+    /// What the last typed-toast action or dismissal was, as
+    /// `"<id>: <label>"`; pages echo it in a caption.
+    pub toast_note: RwSignal<String>,
+    /// The Workbench page's state (`pages::workbench`).
+    pub workbench: pages::workbench::WorkbenchState,
 }
 
 /// Withdraw a pending selection and close the stage: bump the generation (so
@@ -285,8 +340,68 @@ impl CatalogState {
                     }
                 },
             ),
+            typed_toasts: RwSignal::new(Vec::new()),
+            toast_note: RwSignal::new(String::new()),
+            workbench: pages::workbench::WorkbenchState::new(),
         }
     }
+
+    /// Append `toast` to the typed toast list, replacing an entry with the
+    /// same id. Call from an event handler.
+    pub fn raise_toast(&self, toast: TypedToast) {
+        self.typed_toasts.update(|list| {
+            list.retain(|t| t.id != toast.id);
+            list.push(toast);
+        });
+    }
+}
+
+/// The typed toast overlay: one [`ToastSpec`](frust_glyph::ToastSpec) per
+/// [`CatalogState::typed_toasts`] entry. An action press records
+/// `"<id>: <label>"` in [`CatalogState::toast_note`]; every dismissal removes
+/// the entry by id (the controlled host's contract).
+fn typed_toast_host(state: &CatalogState) -> GlyphToastHostView<CatalogState> {
+    let specs = state
+        .typed_toasts
+        .get()
+        .into_iter()
+        .map(|toast| {
+            let mut spec = toast_spec::<CatalogState>(toast.message)
+                .id(toast.id.clone())
+                .variant(toast.variant);
+            if let Some(title) = toast.title {
+                spec = spec.title(title);
+            }
+            if toast.sticky {
+                spec = spec.sticky();
+            }
+            for label in toast.actions {
+                let note = format!("{}: {label}", toast.id);
+                spec = spec.action(label, move |state: &mut CatalogState| {
+                    state.toast_note.set(note.clone());
+                });
+            }
+            if let Some(label) = toast.primary {
+                let note = format!("{}: {label}", toast.id);
+                spec = spec.primary_action(label, move |state: &mut CatalogState| {
+                    state.toast_note.set(note.clone());
+                });
+            }
+            let id = toast.id;
+            spec.on_dismiss(move |state: &mut CatalogState, why: ToastDismiss| {
+                if why == ToastDismiss::User {
+                    state.toast_note.set(format!("{id}: closed"));
+                }
+                state
+                    .typed_toasts
+                    .update(|list| list.retain(|t| t.id != id));
+            })
+        })
+        .collect();
+    toast_host_with(specs)
+        .anchor(ToastAnchor::BottomRight)
+        .max_visible(2)
+        .width(340.0)
 }
 
 impl Default for CatalogState {
@@ -397,7 +512,7 @@ fn catalog_app_bar(state: &CatalogState) -> impl View<CatalogState> + use<> {
 }
 
 /// The navigator's home page: the root AppBar over a safe-area'd body (the
-/// 10-section tab strip plus the pattern-switched section body in a scroll
+/// 11-section tab strip plus the pattern-switched section body in a scroll
 /// view), all under a bare toast overlay, over an [`AppBackground`] base
 /// layer (see the module docs' "Mode B background" section). Re-run on every
 /// rebuild (the navigator re-invokes its page builder), so the signal reads
@@ -433,18 +548,20 @@ fn home_page(state: &CatalogState) -> impl View<CatalogState> + use<> {
     // never engage (found on-device 2026-07-23). `on_scroll` feeds the root
     // AppBar's `elevated` flag off the body's own offset.
     //
-    // The Agent chat page is the exception: its transcript scrolls itself, so
-    // it takes the bounded body directly, and the safe area holds it above
-    // the soft keyboard so the composer stays visible while typing.
+    // The Agent chat and Workbench pages are the exceptions: each lays out
+    // (and scrolls) inside the bounded body itself, so it takes the body
+    // directly. The safe area holds the chat above the soft keyboard so the
+    // composer stays visible while typing.
     let handles = state.clone();
     let chat = section == pages::AGENT_CHAT;
+    let bounded = pages::owns_its_bounds(section);
     let body = flexible(
         1,
         pattern_switcher(
             section,
             GlyphSlide::new(slide),
             either(
-                chat,
+                bounded,
                 || pages::current(section, &handles),
                 || {
                     scroll_view(pages::current(section, &handles)).on_scroll(
@@ -481,6 +598,7 @@ fn home_page(state: &CatalogState) -> impl View<CatalogState> + use<> {
         .child(AppBackground(background_color))
         .child(column)
         .child(frust_glyph::toast_host(pending))
+        .child(typed_toast_host(state))
 }
 
 /// The full-screen card-switcher demo: the stage fills the whole window
@@ -512,6 +630,20 @@ fn shell_page(state: &CatalogState) -> impl View<CatalogState> + use<> {
     )
 }
 
+/// The whole app tree over `state`: the root navigator (Glyph page
+/// transitions) whose home page is [`shell_page`]. [`CatalogApp::build`]
+/// returns exactly this; it is `pub` so a headless test can mount the shell
+/// over a state it keeps a handle to (the toast overlays, the tab strip and a
+/// pushed palette included).
+pub fn catalog_root(state: &CatalogState) -> impl View<CatalogState> + use<> {
+    // `frust::navigator` (not `frust_widgets::navigator`) — the facade
+    // wrapper auto-wires Android/gesture back handling for `state.nav`,
+    // so back-dismiss (overlay → pop → app
+    // exit at the root) works with zero catalog-side back code.
+    let handles = state.clone();
+    navigator(&state.nav, move || shell_page(&handles)).transition(TransitionSpec::glyph())
+}
+
 /// The root [`Component`]. This example's `frust::app!` call below installs
 /// Glyph as the seeded default theme via its `setup = { .. }` block
 /// (`frust_glyph::install()`, run before any shell construction) — a
@@ -530,16 +662,10 @@ impl Component for CatalogApp {
     }
 
     fn build(&self, state: &mut CatalogState) -> impl View<CatalogState> {
-        // Clone the reactive handle into the navigator's stateless home-page
-        // builder; the controller is shared so overlay pages push onto this
-        // same stack. Glyph page transitions for any pushed overlay.
-        //
-        // `frust::navigator` (not `frust_widgets::navigator`) — the facade
-        // wrapper auto-wires Android/gesture back handling for `state.nav`,
-        // so back-dismiss (overlay → pop → app
-        // exit at the root) works with zero catalog-side back code.
-        let handles = state.clone();
-        navigator(&state.nav, move || shell_page(&handles)).transition(TransitionSpec::glyph())
+        // The reactive handle is cloned into the navigator's stateless
+        // home-page builder; the controller is shared so overlay pages push
+        // onto this same stack. Glyph page transitions for any pushed overlay.
+        catalog_root(state)
     }
 }
 
