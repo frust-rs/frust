@@ -360,11 +360,12 @@ pub(super) struct ActiveTransition<State: 'static> {
     /// paint, keyed by tag. `layout`/`paint` capture these each frame; the next
     /// frame reads them to place the morph overlay. Empty until the first paint
     /// discovers any (so the morph starts a frame into the flight — the rects
-    /// are static page layout, so the delay is invisible).
-    pub(super) hero_leaving: HashMap<String, Rect>,
+    /// are static page layout, so the delay is invisible). Each rect carries
+    /// the corner radius its hero reported with it.
+    pub(super) hero_leaving: HashMap<String, (Rect, f64)>,
     /// Page-local hero rects discovered on the **entering** page — the morph
     /// target endpoint. See [`hero_leaving`](ActiveTransition::hero_leaving).
-    pub(super) hero_entering: HashMap<String, Rect>,
+    pub(super) hero_entering: HashMap<String, (Rect, f64)>,
     /// The unresolved [`TransitionSpec`] awaiting theme resolution on the first
     /// paint — the LAZY driver seam mirroring [`motion::switcher`](crate::motion).
     /// A programmatic transition is staged in a `BuildCtx`
@@ -2400,7 +2401,8 @@ impl<State: 'static> NavigatorWidget<State> {
     /// previous paint captured. A tag present on **both** pages is a matched
     /// shared element: the hero on the page painted last (on top — entering for
     /// a push, leaving for a pop) paints the morph at the interpolated absolute
-    /// rect; its counterpart is suppressed. Returns `(entering, leaving)`
+    /// rect, clipped to the endpoints' corner radii interpolated with the same
+    /// progress; its counterpart is suppressed. Returns `(entering, leaving)`
     /// directive maps.
     ///
     /// `alphas` are the `(entering, leaving)` layer alphas this frame. A page
@@ -2428,11 +2430,16 @@ impl<State: 'static> NavigatorWidget<State> {
         if preset == PageTransition::ReducedCrossfade {
             return (enter_dirs, leave_dirs);
         }
-        for (tag, leaving_rect) in &t.hero_leaving {
-            let Some(entering_rect) = t.hero_entering.get(tag) else {
+        for (tag, &(leaving_rect, leaving_radius)) in &t.hero_leaving {
+            let Some(&(entering_rect, entering_radius)) = t.hero_entering.get(tag) else {
                 continue;
             };
-            let interp = lerp_rect(*leaving_rect, *entering_rect, p);
+            let interp = lerp_rect(leaving_rect, entering_rect, p);
+            // Cap each endpoint at its own rect first; the lerp of two capped
+            // radii never exceeds half the shorter side of the lerped rect.
+            let leaving_radius = super::hero::effective_radius(leaving_radius, leaving_rect);
+            let entering_radius = super::hero::effective_radius(entering_radius, entering_rect);
+            let radius = leaving_radius + (entering_radius - leaving_radius) * p;
             let dest =
                 Rect::from_origin_size(nav_origin + interp.origin().to_vec2(), interp.size());
             let (painter, suppressed, painter_alpha) = if is_pop {
@@ -2443,14 +2450,15 @@ impl<State: 'static> NavigatorWidget<State> {
             if painter_alpha <= 0.0 {
                 continue;
             }
-            painter.insert(tag.clone(), HeroDirective::Morph { dest });
+            painter.insert(tag.clone(), HeroDirective::Morph { dest, radius });
             suppressed.insert(tag.clone(), HeroDirective::Suppress);
         }
         (enter_dirs, leave_dirs)
     }
 
     /// Paint the entering page (always the stack top) with `layer`, a hero
-    /// reporter installed, returning its captured page-local hero rects.
+    /// reporter installed, returning its captured page-local hero rects and
+    /// radii.
     ///
     /// Also decides whether this page may paint through its retained-page
     /// boundary in [`paint_page_layer`]: a *programmatic* transition (never an
@@ -2468,7 +2476,7 @@ impl<State: 'static> NavigatorWidget<State> {
         area: Size,
         nav_origin: Point,
         directives: HashMap<String, HeroDirective>,
-    ) -> HashMap<String, Rect> {
+    ) -> HashMap<String, (Rect, f64)> {
         let eligible = self.retained_eligible(&directives);
         if let Some(entry) = self.pages.last_mut() {
             let reference = nav_origin + Vec2::new(layer.dx, layer.dy);
@@ -2490,7 +2498,7 @@ impl<State: 'static> NavigatorWidget<State> {
 
     /// Paint the leaving page — the retained page (pop/replace) or the page below
     /// the new top (push) — with `layer`, a hero reporter installed, returning
-    /// its captured page-local hero rects.
+    /// its captured page-local hero rects and radii.
     ///
     /// See [`paint_entering_heroes`](Self::paint_entering_heroes) for the
     /// boundary eligibility rule this applies identically, including to the
@@ -2505,7 +2513,7 @@ impl<State: 'static> NavigatorWidget<State> {
         nav_origin: Point,
         has_stashed: bool,
         directives: HashMap<String, HeroDirective>,
-    ) -> HashMap<String, Rect> {
+    ) -> HashMap<String, (Rect, f64)> {
         let reference = nav_origin + Vec2::new(layer.dx, layer.dy);
         let eligible = self.retained_eligible(&directives);
         if has_stashed {
@@ -2576,9 +2584,9 @@ fn paint_barrier(ctx: &PaintCtx, scene: &mut dyn PaintScene, barrier: PageBarrie
 }
 
 /// Paint one transition page with a hero reporter installed over its subtree,
-/// returning the page-local rects its tagged descendants captured. `reference`
-/// is the page's absolute top-left this frame (nav origin + the layer's
-/// animated offset), subtracted from each reported rect so captures are stable
+/// returning the page-local rects (with radii) its tagged descendants
+/// captured. `reference` is the page's absolute top-left this frame (nav
+/// origin + the layer's animated offset), subtracted from each reported rect so captures are stable
 /// across the slide. `eligible` is whether the page may paint through its
 /// retained-page boundary this frame — see
 /// [`paint_entering_heroes`](NavigatorWidget::paint_entering_heroes).
@@ -2593,12 +2601,12 @@ fn paint_page_heroes(
     reference: Point,
     directives: HashMap<String, HeroDirective>,
     eligible: bool,
-) -> HashMap<String, Rect> {
+) -> HashMap<String, (Rect, f64)> {
     let registry = RefCell::new(HeroFrames::new(reference, directives));
     ctx.with_hero_registry(&registry, |page_ctx| {
         paint_page_layer(pod, boundary, page_ctx, scene, layer, area, eligible);
     });
-    registry.into_inner().into_captured()
+    registry.into_inner().into_captured_with_radii()
 }
 
 /// Build the affine that scales uniformly by `scale` about the absolute point
