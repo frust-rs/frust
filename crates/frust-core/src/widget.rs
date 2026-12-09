@@ -1151,6 +1151,11 @@ impl<'a> PaintCtx<'a> {
     /// Report a hero's absolute `bounds` and read back its directive; a no-op
     /// returning [`HeroDirective::Normal`] with no reporter installed.
     pub fn report_hero(&mut self, tag: &str, bounds: Rect) -> HeroDirective {
+        self.report_hero_rounded(tag, bounds, 0.0)
+    }
+
+    /// [`report_hero`](Self::report_hero) with the hero's corner `radius`.
+    pub fn report_hero_rounded(&mut self, tag: &str, bounds: Rect, radius: f64) -> HeroDirective {
         self.note_publication();
         match self.hero {
             Some(cell) => {
@@ -1160,6 +1165,7 @@ impl<'a> PaintCtx<'a> {
                     bounds.size(),
                 );
                 frames.captured.insert(tag.to_string(), local);
+                frames.radii.insert(tag.to_string(), radius);
                 frames
                     .directives
                     .get(tag)
@@ -1361,6 +1367,8 @@ pub struct HeroFrames {
     reference: Point,
     /// Surface-local rects reported by tagged descendants this paint.
     captured: HashMap<String, Rect>,
+    /// Corner radius reported beside each captured rect.
+    radii: HashMap<String, f64>,
     /// Per-tag paint directive the installer set for this paint.
     directives: HashMap<String, HeroDirective>,
 }
@@ -1371,6 +1379,7 @@ impl HeroFrames {
         Self {
             reference,
             captured: HashMap::new(),
+            radii: HashMap::new(),
             directives,
         }
     }
@@ -1383,6 +1392,23 @@ impl HeroFrames {
     /// Consume the reporter, returning the captured surface-local rects.
     pub fn into_captured(self) -> HashMap<String, Rect> {
         self.captured
+    }
+
+    /// The corner radii reported with the captured rects, keyed by tag.
+    pub fn captured_radii(&self) -> &HashMap<String, f64> {
+        &self.radii
+    }
+
+    /// Consume the reporter, returning each captured rect with its radius.
+    pub fn into_captured_with_radii(self) -> HashMap<String, (Rect, f64)> {
+        let radii = self.radii;
+        self.captured
+            .into_iter()
+            .map(|(tag, rect)| {
+                let radius = radii.get(&tag).copied().unwrap_or(0.0);
+                (tag, (rect, radius))
+            })
+            .collect()
     }
 }
 
@@ -1397,6 +1423,8 @@ pub enum HeroDirective {
     Morph {
         /// The absolute destination rect the hero's bounds morph onto.
         dest: Rect,
+        /// Corner radius of the clip around `dest`, unscaled; 0.0 means no clip.
+        radius: f64,
     },
 }
 
