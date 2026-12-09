@@ -10,7 +10,7 @@
 //! # Behaviour
 //!
 //! - A primary press on a button requests one step at once. Holding it for
-//!   [`REPEAT_DELAY`] then requests a further step every [`REPEAT_INTERVAL`],
+//!   [`STEPPER_REPEAT_DELAY`] then requests a further step every [`STEPPER_REPEAT_INTERVAL`],
 //!   timed on the raw input clock (the one the auto-scroll repeat reads, so an
 //!   animation time scale never slows it). The repeat is driven from paint:
 //!   while a button is held the widget asks for frames, queues each step, and
@@ -31,7 +31,7 @@
 //! # Look
 //!
 //! Each button is a square of `button_size` on a raised fill with a hairline
-//! outline. Its hit target is at least [`MIN_TARGET`] square, centred on the
+//! outline. Its hit target is at least [`STEPPER_MIN_TARGET`] square, centred on the
 //! drawn square, so a small button still meets the touch minimum. The value is
 //! centred in the value area at [`VALUE_FONT_SIZE`], and an optional unit
 //! follows it dimmed at [`UNIT_FONT_SIZE`].
@@ -68,11 +68,11 @@ const DEFAULT_WIDTH: f64 = 56.0;
 /// The drawn button's edge when none is given, logical px.
 const DEFAULT_BUTTON_SIZE: f64 = 40.0;
 /// The smallest hit target a button ever gets, logical px.
-pub const MIN_TARGET: f64 = 44.0;
+pub const STEPPER_MIN_TARGET: f64 = 44.0;
 /// How long a held button waits before its first auto-repeat step.
-pub const REPEAT_DELAY: Duration = Duration::from_millis(400);
+pub const STEPPER_REPEAT_DELAY: Duration = Duration::from_millis(400);
 /// The steady interval between auto-repeat steps once repeating.
-pub const REPEAT_INTERVAL: Duration = Duration::from_millis(80);
+pub const STEPPER_REPEAT_INTERVAL: Duration = Duration::from_millis(80);
 /// Button corner radius fallback: the Glyph `--radius-md` token (10 px).
 /// Themed sites read `shape.medium` instead.
 const BUTTON_RADIUS: f64 = 10.0;
@@ -180,29 +180,53 @@ enum Hit {
     Button(Dir),
 }
 
-/// The decimal places a step needs to show, the fewest that are exact (up to
-/// six).
-fn decimals_of(step: f64) -> u32 {
-    for d in 0..=6u32 {
-        let scaled = step * 10f64.powi(d as i32);
-        if (scaled - scaled.round()).abs() < 1e-9 {
+/// The most decimal places the grid tidy-up works at. A step finer than
+/// `10^-MAX_DECIMALS` still moves the value, but its results are not tidied.
+const MAX_DECIMALS: u32 = 12;
+
+/// The decimal places `x` needs to be exact, the fewest up to
+/// [`MAX_DECIMALS`]. Zero needs none.
+fn decimals_of(x: f64) -> u32 {
+    if x == 0.0 || !x.is_finite() {
+        return 0;
+    }
+    for d in 0..=MAX_DECIMALS {
+        let scaled = x.abs() * 10f64.powi(d as i32);
+        let whole = scaled.round();
+        if whole >= 1.0 && (scaled - whole).abs() <= 1e-9 * whole {
             return d;
         }
     }
-    6
+    MAX_DECIMALS
 }
 
-/// `value` rounded to the decimal places `step` needs, so a grid sum such as
-/// `3 * 0.1` reads back as `0.3`.
-fn round_to_step(value: f64, step: f64) -> f64 {
-    let scale = 10f64.powi(decimals_of(step) as i32);
-    (value * scale).round() / scale
+/// The decimals the grid `min + n * step` needs: enough for both `min` and
+/// `step`.
+fn grid_decimals(min: Option<f64>, step: f64) -> u32 {
+    decimals_of(step).max(min.map_or(0, decimals_of))
 }
 
-/// The default text for a value: integer when the step is whole, otherwise the
-/// fewest decimals that show the step.
+/// `value` rounded to `decimals` places, so a grid sum such as `3 * 0.1` reads
+/// back as `0.3`. A value too large to scale exactly is returned as is.
+fn round_to_decimals(value: f64, decimals: u32) -> f64 {
+    let scale = 10f64.powi(decimals as i32);
+    let scaled = value * scale;
+    if !scaled.is_finite() || scaled.abs() >= 9e15 {
+        return value;
+    }
+    scaled.round() / scale
+}
+
+/// The default text for a value on a range-less grid: integer when the step is
+/// whole, otherwise the fewest decimals that show the step.
+#[cfg(test)]
 fn default_format(value: f64, step: f64) -> String {
-    format!("{:.*}", decimals_of(step) as usize, value)
+    format_decimals(value, decimals_of(step))
+}
+
+/// `value` with exactly `decimals` places.
+fn format_decimals(value: f64, decimals: u32) -> String {
+    format!("{:.*}", decimals as usize, value)
 }
 
 /// Clamp `value` into `[min, max]`, whichever bounds are set.
@@ -217,25 +241,66 @@ fn clamp_to_range(value: f64, min: Option<f64>, max: Option<f64>) -> f64 {
     v
 }
 
+/// The grid point at `index`, tidied to the grid's decimals. `current` is the
+/// value being stepped from: a tidy-up that would round the result back onto it
+/// is skipped, so a step finer than the tidy precision still moves.
+fn grid_point(origin: f64, index: f64, step: f64, min: Option<f64>, current: f64) -> f64 {
+    let raw = origin + index * step;
+    let tidy = round_to_decimals(raw, grid_decimals(min, step));
+    if tidy == current { raw } else { tidy }
+}
+
 /// The value one step from `value` in `dir`: the nearest grid line in that
-/// direction, rounded, then clamped to the range. Returns `value` unchanged at
-/// a bound.
+/// direction, tidied, then clamped to the range. Returns `value` unchanged at
+/// a bound. A non-finite `value` starts from `min` (else `max`); with neither
+/// bound it is returned as is.
 fn step_value(value: f64, dir: Dir, min: Option<f64>, max: Option<f64>, step: f64) -> f64 {
+    if !value.is_finite() {
+        return match min.or(max) {
+            Some(start) => start,
+            None => value,
+        };
+    }
     let origin = min.unwrap_or(0.0);
     let grid = (value - origin) / step;
     let index = match dir {
         Dir::Plus => (grid + GRID_EPS).floor() + 1.0,
         Dir::Minus => (grid - GRID_EPS).ceil() - 1.0,
     };
-    clamp_to_range(round_to_step(origin + index * step, step), min, max)
+    clamp_to_range(grid_point(origin, index, step, min, value), min, max)
 }
 
 /// The nearest grid value to `value` (used for `SetValue`), clamped to the
-/// range.
+/// range. `NaN` is returned as is.
 fn snap_to_grid(value: f64, min: Option<f64>, max: Option<f64>, step: f64) -> f64 {
+    if value.is_nan() {
+        return value;
+    }
     let origin = min.unwrap_or(0.0);
     let index = ((value - origin) / step).round();
-    clamp_to_range(round_to_step(origin + index * step, step), min, max)
+    if !index.is_finite() {
+        return clamp_to_range(value, min, max);
+    }
+    clamp_to_range(grid_point(origin, index, step, min, value), min, max)
+}
+
+/// The value a step asks for, or `None` when it would not be a finite value
+/// different from `value`. Everything sent to `on_change` goes through here.
+fn request_step(
+    value: f64,
+    dir: Dir,
+    min: Option<f64>,
+    max: Option<f64>,
+    step: f64,
+) -> Option<f64> {
+    let next = step_value(value, dir, min, max, step);
+    (next.is_finite() && next != value).then_some(next)
+}
+
+/// The value a `SetValue` asks for, under the same rule as [`request_step`].
+fn request_snap(value: f64, min: Option<f64>, max: Option<f64>, step: f64, to: f64) -> Option<f64> {
+    let next = snap_to_grid(to, min, max, step);
+    (next.is_finite() && next != value).then_some(next)
 }
 
 /// A view-held, typed change callback (erased on build/rebuild).
@@ -259,6 +324,11 @@ pub struct GlyphStepperView<State: 'static> {
 
 /// Create a stepper reflecting `value`. It reports requested values through
 /// [`GlyphStepperView::on_change`] and never changes its own value.
+///
+/// A non-finite `value` is shown as given, and `on_change` is never sent a
+/// non-finite number. A press, key or action from a non-finite value requests
+/// the range's `min` (else its `max`) as the starting point, and requests
+/// nothing when no bound is set.
 pub fn glyph_stepper<State: 'static>(value: f64) -> GlyphStepperView<State> {
     GlyphStepperView {
         value,
@@ -284,14 +354,25 @@ impl<State: 'static> GlyphStepperView<State> {
 
     /// Bound the value to `[min, max]`. Minus is disabled at `min` and plus at
     /// `max`, and Home/End jump to the bounds.
+    ///
+    /// A non-finite bound is ignored (that side stays unbounded), and
+    /// `min > max` is normalised by swapping the two.
     pub fn range(mut self, min: f64, max: f64) -> Self {
-        self.min = Some(min);
-        self.max = Some(max);
+        let (min, max) = match (min.is_finite(), max.is_finite()) {
+            (true, true) if min > max => (Some(max), Some(min)),
+            (true, true) => (Some(min), Some(max)),
+            (true, false) => (Some(min), None),
+            (false, true) => (None, Some(max)),
+            (false, false) => (None, None),
+        };
+        self.min = min;
+        self.max = max;
         self
     }
 
     /// The step a press moves by. A non-finite or non-positive step falls back
-    /// to `1.0`.
+    /// to `1.0`. Steps down to `1e-12` land tidily on the grid; a finer step
+    /// still moves the value but its results are not rounded.
     pub fn step(mut self, step: f64) -> Self {
         self.step = if step.is_finite() && step > 0.0 {
             step
@@ -301,8 +382,8 @@ impl<State: 'static> GlyphStepperView<State> {
         self
     }
 
-    /// Format the value's text. The default is [`default_format`]: integer when
-    /// the step is whole, otherwise the fewest decimals that show the step.
+    /// Format the value's text. The default shows the fewest decimals that
+    /// show the grid: enough for the step and for both range bounds.
     pub fn format(mut self, format: impl Fn(f64) -> String + 'static) -> Self {
         self.format = Some(Rc::new(format));
         self
@@ -328,7 +409,7 @@ impl<State: 'static> GlyphStepperView<State> {
         self
     }
 
-    /// The drawn button's edge. A hit target stays at least [`MIN_TARGET`].
+    /// The drawn button's edge. A hit target stays at least [`STEPPER_MIN_TARGET`].
     /// A non-finite or non-positive size falls back to the default of 40.
     pub fn button_size(mut self, button_size: f64) -> Self {
         self.button_size = if button_size.is_finite() && button_size > 0.0 {
@@ -343,7 +424,11 @@ impl<State: 'static> GlyphStepperView<State> {
     fn text_for(&self, value: f64) -> String {
         match &self.format {
             Some(format) => format(value),
-            None => default_format(value, self.step),
+            None => {
+                let decimals =
+                    grid_decimals(self.min, self.step).max(self.max.map_or(0, decimals_of));
+                format_decimals(value, decimals)
+            }
         }
     }
 
@@ -484,9 +569,9 @@ impl<State: 'static> View<State> for GlyphStepperView<State> {
 }
 
 impl GlyphStepperWidget {
-    /// The hit target edge: the drawn button, but never under [`MIN_TARGET`].
+    /// The hit target edge: the drawn button, but never under [`STEPPER_MIN_TARGET`].
     fn target(&self) -> f64 {
-        self.button_size.max(MIN_TARGET)
+        self.button_size.max(STEPPER_MIN_TARGET)
     }
 
     /// The whole control's local bounds.
@@ -518,9 +603,14 @@ impl GlyphStepperWidget {
         }
     }
 
+    /// The value a step in `dir` asks for, if it is a finite, different one.
+    fn request(&self, dir: Dir) -> Option<f64> {
+        request_step(self.value, dir, self.min, self.max, self.step)
+    }
+
     /// Whether a press on `dir` would change the value.
     fn live(&self, dir: Dir) -> bool {
-        self.enabled && !self.at_bound(dir)
+        self.enabled && !self.at_bound(dir) && self.request(dir).is_some()
     }
 
     fn hit(&self, p: Point) -> Hit {
@@ -544,8 +634,7 @@ impl GlyphStepperWidget {
 
     /// Request one step in `dir` from the confirmed value.
     fn step_by(&mut self, ctx: &mut EventCtx, dir: Dir) {
-        let next = step_value(self.value, dir, self.min, self.max, self.step);
-        if next != self.value {
+        if let Some(next) = self.request(dir) {
             self.report(ctx, next);
         }
     }
@@ -568,11 +657,9 @@ impl GlyphStepperWidget {
         }
         ctx.request_frame();
         let elapsed = ctx.input_time().saturating_sub(hold.started);
-        let due = REPEAT_DELAY + REPEAT_INTERVAL * hold.repeats;
+        let due = STEPPER_REPEAT_DELAY + STEPPER_REPEAT_INTERVAL * hold.repeats;
         if elapsed >= due && self.pending.is_none() {
-            self.pending = Some(step_value(
-                self.value, hold.dir, self.min, self.max, self.step,
-            ));
+            self.pending = self.request(hold.dir);
             hold.repeats += 1;
             self.hold = Some(hold);
             mark_pending_result_flush();
@@ -662,24 +749,20 @@ impl GlyphStepperWidget {
             return EventResult::Ignored;
         };
         let next = match named {
-            NamedKey::ArrowUp | NamedKey::ArrowRight => {
-                step_value(self.value, Dir::Plus, self.min, self.max, self.step)
-            }
-            NamedKey::ArrowDown | NamedKey::ArrowLeft => {
-                step_value(self.value, Dir::Minus, self.min, self.max, self.step)
-            }
+            NamedKey::ArrowUp | NamedKey::ArrowRight => self.request(Dir::Plus),
+            NamedKey::ArrowDown | NamedKey::ArrowLeft => self.request(Dir::Minus),
             NamedKey::Home => match self.min {
-                Some(lo) => lo,
+                Some(lo) => Some(lo).filter(|lo| *lo != self.value),
                 None => return EventResult::Ignored,
             },
             NamedKey::End => match self.max {
-                Some(hi) => hi,
+                Some(hi) => Some(hi).filter(|hi| *hi != self.value),
                 None => return EventResult::Ignored,
             },
             _ => return EventResult::Ignored,
         };
         // An arrow at a bound is still answered, so it never scrolls an ancestor.
-        if next != self.value {
+        if let Some(next) = next {
             self.report(ctx, next);
             ctx.request_redraw();
         }
@@ -696,15 +779,15 @@ impl GlyphStepperWidget {
             return EventResult::Ignored;
         }
         let next = match action.action {
-            Action::Increment => step_value(self.value, Dir::Plus, self.min, self.max, self.step),
-            Action::Decrement => step_value(self.value, Dir::Minus, self.min, self.max, self.step),
+            Action::Increment => self.request(Dir::Plus),
+            Action::Decrement => self.request(Dir::Minus),
             Action::SetValue => match action.numeric_value() {
-                Some(v) => snap_to_grid(v, self.min, self.max, self.step),
+                Some(v) => request_snap(self.value, self.min, self.max, self.step, v),
                 None => return EventResult::Ignored,
             },
             _ => return EventResult::Ignored,
         };
-        if next != self.value {
+        if let Some(next) = next {
             self.report(ctx, next);
             ctx.request_redraw();
         }
@@ -915,7 +998,9 @@ impl Widget for GlyphStepperWidget {
     fn semantics(&self, ctx: &mut SemanticsCtx) {
         let text = self.accessible_value();
         let id = ctx.push_node(Role::SpinButton, |node| {
-            node.set_numeric_value(self.value);
+            if self.value.is_finite() {
+                node.set_numeric_value(self.value);
+            }
             if let Some(min) = self.min {
                 node.set_min_numeric_value(min);
             }
@@ -1409,5 +1494,184 @@ mod tests {
             Some(ActionData::NumericValue(7.0)),
         );
         assert_eq!(state, vec![6.0, 4.0, 7.0]);
+    }
+
+    fn frac_min(_: &mut Log) -> GlyphStepperView<Log> {
+        stepper(2.0).range(0.5, 10.5).step(1.0)
+    }
+
+    fn frac_min_off(_: &mut Log) -> GlyphStepperView<Log> {
+        stepper(0.5).range(0.5, 10.5).step(1.0)
+    }
+
+    #[test]
+    fn a_fractional_min_with_a_coarser_step_stays_on_the_grid() {
+        let (min, max) = (Some(0.5), Some(10.5));
+        assert_eq!(step_value(0.5, Dir::Plus, min, max, 1.0), 1.5);
+        assert_eq!(step_value(2.0, Dir::Minus, min, max, 1.0), 1.5);
+        assert_eq!(step_value(2.0, Dir::Plus, min, max, 1.0), 2.5);
+        assert_eq!(snap_to_grid(2.2, min, max, 1.0), 2.5);
+        assert_eq!(default_format(0.5, 1.0), "0");
+        let view = stepper(0.5).range(0.5, 10.5).step(1.0);
+        assert_eq!(view.text_for(0.5), "0.5");
+        assert_eq!(view.text_for(1.5), "1.5");
+    }
+
+    #[test]
+    fn fractional_min_presses_request_a_different_grid_value() {
+        let view = stepper(2.0).range(0.5, 10.5).step(1.0);
+        let mut w = build(&view);
+        layout(&mut w);
+        let mut log = Log::new();
+        tap(&mut w, &mut log, MINUS);
+        assert_eq!(log, vec![1.5], "minus from 2.0 is not stuck");
+        let from_min = stepper(0.5).range(0.5, 10.5).step(1.0);
+        rebuild(&from_min, &view, &mut w);
+        tap(&mut w, &mut log, PLUS);
+        assert_eq!(log, vec![1.5, 1.5]);
+    }
+
+    #[test]
+    fn fractional_min_keys_and_actions_request_a_different_grid_value() {
+        let (mut root, mut state) = root_with(frac_min);
+        root.event(&mut state, &key(NamedKey::Tab));
+        root.event(&mut state, &key(NamedKey::ArrowDown));
+        root.event(&mut state, &key(NamedKey::ArrowUp));
+        assert_eq!(state, vec![1.5, 2.5]);
+        let (id, _) = spin_node(&mut root);
+        root.perform_accessibility_action(&mut state, id, Action::Decrement);
+        root.perform_accessibility_action(&mut state, id, Action::Increment);
+        assert_eq!(state, vec![1.5, 2.5, 1.5, 2.5]);
+        let (mut root, mut state) = root_with(frac_min_off);
+        let (id, _) = spin_node(&mut root);
+        root.perform_accessibility_action(&mut state, id, Action::Increment);
+        assert_eq!(state, vec![1.5]);
+    }
+
+    #[test]
+    fn a_held_fractional_min_decrement_does_not_stick() {
+        let view = stepper(2.0).range(0.5, 10.5).step(1.0);
+        let mut w = build(&view);
+        layout(&mut w);
+        let mut log = Log::new();
+        send(&mut w, &mut log, &ev(PointerPhase::Down, MINUS));
+        assert_eq!(log, vec![1.5]);
+        paint_at(&mut w, None, 400.0);
+        send(&mut w, &mut log, &InputEvent::Housekeeping);
+        assert_eq!(log, vec![1.5, 1.5], "a repeat steps again, from 2.0");
+    }
+
+    #[test]
+    fn a_step_finer_than_the_min_still_lands_on_the_grid() {
+        let (min, max) = (Some(0.05), Some(1.0));
+        assert_eq!(step_value(0.05, Dir::Plus, min, max, 0.1), 0.15);
+        assert_eq!(step_value(0.15, Dir::Plus, min, max, 0.1), 0.25);
+        assert_eq!(step_value(0.25, Dir::Minus, min, max, 0.1), 0.15);
+        assert_eq!(step_value(0.95, Dir::Plus, min, max, 0.1), 1.0, "clamped");
+        assert_eq!(step_value(0.15, Dir::Minus, min, max, 0.1), 0.05);
+        let view = stepper(0.15).range(0.05, 1.0).step(0.1);
+        assert_eq!(view.text_for(0.15), "0.15");
+        assert_eq!(view.text_for(0.05), "0.05");
+    }
+
+    #[test]
+    fn a_bound_with_more_decimals_widens_the_default_text() {
+        let view = stepper(1.0).range(0.0, 10.25).step(1.0);
+        assert_eq!(view.text_for(10.25), "10.25");
+        assert_eq!(view.text_for(3.0), "3.00");
+    }
+
+    #[test]
+    fn range_ignores_a_non_finite_bound_and_swaps_a_reversed_one() {
+        let v = stepper(5.0).range(f64::NAN, 10.0);
+        assert_eq!((v.min, v.max), (None, Some(10.0)));
+        let v = stepper(5.0).range(2.0, f64::INFINITY);
+        assert_eq!((v.min, v.max), (Some(2.0), None));
+        let v = stepper(5.0).range(f64::NEG_INFINITY, f64::NAN);
+        assert_eq!((v.min, v.max), (None, None));
+        let v = stepper(5.0).range(10.0, 2.0);
+        assert_eq!((v.min, v.max), (Some(2.0), Some(10.0)));
+        let mut w = build(&v);
+        layout(&mut w);
+        let mut log = Log::new();
+        tap(&mut w, &mut log, PLUS);
+        tap(&mut w, &mut log, MINUS);
+        assert_eq!(log, vec![6.0, 4.0]);
+    }
+
+    #[test]
+    fn a_non_finite_value_never_reaches_on_change() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut w = build(&stepper(bad));
+            layout(&mut w);
+            let mut log = Log::new();
+            tap(&mut w, &mut log, PLUS);
+            tap(&mut w, &mut log, MINUS);
+            send(&mut w, &mut log, &ev(PointerPhase::Down, PLUS));
+            paint_at(&mut w, None, 400.0);
+            send(&mut w, &mut log, &InputEvent::Housekeeping);
+            let (_, again) = paint_at(&mut w, None, 500.0);
+            assert!(log.is_empty(), "{bad}: {log:?}");
+            assert!(!again, "{bad}: no held frames");
+        }
+        assert!(step_value(f64::NAN, Dir::Plus, None, None, 1.0).is_nan());
+        assert!(snap_to_grid(f64::NAN, Some(0.0), Some(1.0), 1.0).is_nan());
+        assert_eq!(request_snap(5.0, None, None, 1.0, f64::NAN), None);
+        assert_eq!(request_snap(5.0, None, None, 1.0, f64::INFINITY), None);
+    }
+
+    #[test]
+    fn a_non_finite_value_starts_from_a_finite_bound() {
+        let mut w = build(&stepper(f64::NAN).range(2.0, 8.0));
+        layout(&mut w);
+        let mut log = Log::new();
+        tap(&mut w, &mut log, PLUS);
+        tap(&mut w, &mut log, MINUS);
+        assert_eq!(log, vec![2.0, 2.0], "the lower bound is the start");
+        let only_max = step_value(f64::NAN, Dir::Minus, None, Some(8.0), 1.0);
+        assert_eq!(only_max, 8.0);
+        let view = stepper(f64::NAN);
+        assert_eq!(view.text_for(f64::NAN), "NaN", "shown as given");
+    }
+
+    #[test]
+    fn a_non_finite_value_publishes_no_numeric_value() {
+        fn nan(_: &mut Log) -> GlyphStepperView<Log> {
+            stepper(f64::NAN)
+        }
+        let (mut root, mut state) = root_with(nan);
+        let (id, node) = spin_node(&mut root);
+        assert_eq!(node.numeric_value(), None);
+        root.perform_accessibility_action(&mut state, id, Action::Increment);
+        root.perform_accessibility_action_with_data(
+            &mut state,
+            id,
+            Action::SetValue,
+            Some(ActionData::NumericValue(f64::NAN)),
+        );
+        assert!(state.is_empty());
+    }
+
+    #[test]
+    fn a_very_fine_step_still_moves_the_value() {
+        assert_eq!(decimals_of(1e-12), 12);
+        assert_eq!(step_value(0.0, Dir::Plus, None, None, 1e-12), 1e-12);
+        let tiny = 1e-15;
+        let next = step_value(1.0, Dir::Plus, None, None, 1e-3);
+        assert_eq!(next, 1.001);
+        let moved = step_value(0.0, Dir::Plus, None, None, tiny);
+        assert!(moved > 0.0, "an untidied step still moves: {moved}");
+        let down = step_value(0.0, Dir::Minus, None, None, tiny);
+        assert!(down < 0.0);
+        assert_eq!(step_value(0.0, Dir::Plus, None, None, 1e-7), 1e-7);
+        assert_eq!(step_value(1e-7, Dir::Plus, None, None, 1e-7), 2e-7);
+    }
+
+    #[test]
+    fn a_step_lost_to_float_precision_is_not_offered() {
+        assert_eq!(request_step(1e16, Dir::Plus, None, None, 1.0), None);
+        let mut w = build(&stepper(1e16));
+        layout(&mut w);
+        assert!(!w.live(Dir::Plus));
     }
 }
