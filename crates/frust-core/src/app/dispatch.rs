@@ -71,8 +71,6 @@ struct RootDispatch {
     focus_req: bool,
     /// The claim came from a pod already on the live focus chain.
     focus_req_from_live: bool,
-    /// The claim came from the pod holding the session itself, not an ancestor on its chain.
-    focus_req_from_holder: bool,
     focus_rel: bool,
     /// A pointer `Down` that kept the live session (`EventCtx::keep_focus`).
     kept_focus: bool,
@@ -387,7 +385,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             self.release_focus_session();
             self.focus_returns.forget();
         }
-        self.resolve_focus_session(&frame, focus_claim_honoured, root.focus_req_from_holder);
+        self.resolve_focus_session(&frame, focus_claim_honoured, root.focus_req_from_live);
         if focus_claim_honoured {
             self.commit_focus_target(event);
         }
@@ -527,9 +525,6 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         let root_opted_in = contact_frame.close().0;
         let kept_focus = press.kept();
         drop(press);
-        // A root-widget claim (no pod) re-claims whenever a session stands.
-        let claim_liveness = crate::widget::take_focus_req_from_live()
-            .unwrap_or((frame.focus_active_before, frame.focus_active_before));
         let handled = matches!(result, EventResult::Handled);
         if handled && owned_slot.is_some() {
             note_action_handled();
@@ -546,8 +541,8 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             hover_claimed: ctx.is_hover_claimed(),
             focus_req: ctx.is_focus_requested() && !kept_focus,
             // A root-widget claim (no pod) re-claims whenever a session stands.
-            focus_req_from_live: claim_liveness.0,
-            focus_req_from_holder: claim_liveness.1,
+            focus_req_from_live: crate::widget::take_focus_req_from_live()
+                .unwrap_or(frame.focus_active_before),
             focus_rel: ctx.is_focus_released(),
             kept_focus,
             // A kept press leaves the holder's surface exactly as it was.
@@ -864,7 +859,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
 
     /// Session resolution: an ended session strands everything (past the candidate); an honoured
     /// claim commits the candidate (outside a grant, clearing the keyboard flag); else the live
-    /// epoch stays. A claim by the session's holder itself keeps the holder generation, any other moves it
+    /// epoch stays. A claim by the live holder keeps the holder generation, any other moves it
     /// once. Writes `focus_epoch` and `focus_holder_epoch`, publishes the session.
     fn resolve_focus_session(
         &mut self,
