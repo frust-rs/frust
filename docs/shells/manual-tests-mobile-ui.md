@@ -72,3 +72,29 @@ contacts and resampling / Desktop scale gestures), using `examples/playground`'s
   `PinchGesture`); Linux/Windows have no trackpad-pinch source yet
   (`desktop-pinch-linux-windows-unavailable` in [LIMITATIONS.md](../LIMITATIONS.md)) — ctrl/⌘+wheel
   is the only route there.
+
+## Mouse and trackpad manual test (Android and iOS)
+
+A device gate for the mobile mouse routing ([input-and-pointer.md](input-and-pointer.md)), with a
+Bluetooth mouse or trackpad on an Android device and an iPad (the iOS app's Info.plist must set
+`UIApplicationSupportsIndirectInputEvents`), on a page with a hover-reactive widget, a list and a
+context-menu target. **Not yet run** on any device or simulator.
+
+- **Hover:** moving the pointer over a hover-reactive widget shows its hover state and leaving the
+  window or view clears it; finger touches show none.
+- **Scroll:** a wheel turn or two-finger trackpad scroll moves a list in the direction a native
+  list moves, under the system's scroll-direction setting; there is no momentum after the fingers
+  lift on iOS; a horizontal scroll moves a horizontal list.
+- **Buttons:** a primary click taps; a secondary (right) click opens the context menu once and no
+  tap fires; a middle click reaches a middle-button handler. Press, drag out and release does not
+  click. A press taken back (a system gesture, rotating the device) ends with no click.
+- **Drag:** primary press and drag over a draggable item or a scroll surface drags it as a finger
+  drag does.
+- **Fingers unchanged:** taps, scrolls, long presses and pinch on the same page behave as before,
+  with the mouse attached.
+- **iOS without the key:** remove the Info.plist key; a click arrives as a tap, not a mouse button,
+  while hover and scroll still work.
+- **Android accessibility:** with TalkBack on, mouse hover still reaches the widgets, and
+  touch exploration still announces what the finger passes over.
+- **Android surface loss:** hold a button, send the app to the background and return: nothing
+  reads pressed and no click fired.

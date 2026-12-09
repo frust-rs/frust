@@ -12,7 +12,7 @@ Read when: changing `ShortcutDecl`, `Chord`, the declined-key chain, `MenuComman
 
 | Module | Responsibility |
 |--------|-----------------|
-| `frust-core::shortcuts` | `Chord` (spec parsing and display), `ShortcutDecl`/`ShortcutId`/`ShortcutScope`/`ShortcutHint`, the app menu vocabulary (`MenuCommand`/`MenuTrigger`), the per-paint table of shortcut and menu-handler declarations the root matches declined keys and menu activations against, and the ambient `shortcut_hints()` reader — see Keyboard Shortcuts and Traversal |
+| `frust-core::shortcuts` | `Chord` (spec parsing and display), `ShortcutDecl`/`ShortcutId`/`ShortcutScope`/`ShortcutHint` (the last two carry `group: Option<String>`), the app menu vocabulary (`MenuCommand`/`MenuTrigger`), the per-paint table of shortcut and menu-handler declarations the root matches declined keys and menu activations against, and the ambient `shortcut_hints()` reader — see Keyboard Shortcuts and Traversal |
 
 ## Keyboard Shortcuts and Traversal
 
@@ -30,7 +30,10 @@ and `matches` ignores it, so `"Shift+?"` is `"?"`; letters, digits, Space and na
 exactly. `RenderRoot::shortcut_hints(filter)`, `BuildCtx`/`PaintCtx::shortcut_hints()` and the
 ambient `shortcut_hints()` (flat in the facade, for `Component::build` and handlers) return
 the *previous* paint's declarations in paint order, masked and unreachable ones included, then each
-enabled menu command's chord as `AppGlobal`, for a palette or help surface. The snapshot is per
+enabled menu command's chord as `AppGlobal`, for a palette or help surface. A declaration's
+optional `group` (`ShortcutDecl::group`, set by the widget crate's `ShortcutsView::group`, which
+applies to the bindings added after it) rides on its `ShortcutHint` for the list to section by;
+menu-derived hints have none, and a group change alone counts as a changed set. The snapshot is per
 root: `RenderRoot` seeds its contexts with it and holds it as the ambient one during its rebuild,
 event pass or menu activation (empty outside any). Reading the ambient one subscribes a tracked
 build, which re-runs once a paint publishes a set that differs by value.
