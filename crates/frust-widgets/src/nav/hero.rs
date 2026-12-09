@@ -29,6 +29,11 @@
 //! corners keep their logical size instead of stretching with the flight. A
 //! radius of 0 paints exactly as an unrounded hero.
 //!
+//! `f64::INFINITY` is a capsule. Every radius is first resolved to its
+//! *effective* radius for its own rect (capped at half the shorter side; 0 for
+//! a non-positive or NaN value), so the scene only ever sees finite radii and a
+//! flight interpolates what each endpoint actually renders.
+//!
 //! # Contract
 //!
 //! A hero is a *transparent* layout wrapper: it takes its child's size and
@@ -54,11 +59,23 @@ pub struct HeroView<State: 'static> {
 }
 
 impl<State: 'static> HeroView<State> {
-    /// Round the hero's corners by `radius` logical px (uniform; negative
-    /// clamps to 0): clipped at rest and interpolated across a flight.
+    /// Round the hero's corners by `radius` logical px (uniform; negative or
+    /// NaN is 0; `f64::INFINITY` is a capsule): clipped at rest and
+    /// interpolated across a flight.
     pub fn corner_radius(mut self, radius: f64) -> Self {
-        self.radius = radius.max(0.0);
+        self.radius = if radius > 0.0 { radius } else { 0.0 };
         self
+    }
+}
+
+/// The radius `radius` renders with on `rect`: capped at half the shorter
+/// side, 0 when non-positive, NaN or the rect is degenerate. Always finite.
+pub(super) fn effective_radius(radius: f64, rect: Rect) -> f64 {
+    let cap = rect.width().min(rect.height()) * 0.5;
+    if radius > 0.0 && cap > 0.0 {
+        radius.min(cap)
+    } else {
+        0.0
     }
 }
 
@@ -133,11 +150,12 @@ impl Widget for HeroWidget {
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let bounds = Rect::from_origin_size(ctx.origin(), ctx.size());
-        match ctx.report_hero_rounded(&self.tag, bounds, self.radius) {
+        let radius = effective_radius(self.radius, bounds);
+        match ctx.report_hero_rounded(&self.tag, bounds, radius) {
             // Common case (no flight, or a tag on one side only): paint normally,
             // clipped to the hero's own rounded bounds when it has a radius.
-            HeroDirective::Normal if self.radius > 0.0 => {
-                scene.push_clip_rounded(bounds.origin(), bounds.size(), self.radius);
+            HeroDirective::Normal if radius > 0.0 => {
+                scene.push_clip_rounded(bounds.origin(), bounds.size(), radius);
                 self.child.paint_child(ctx, scene);
                 scene.pop_clip();
             }

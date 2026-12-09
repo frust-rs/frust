@@ -2435,6 +2435,10 @@ impl<State: 'static> NavigatorWidget<State> {
                 continue;
             };
             let interp = lerp_rect(leaving_rect, entering_rect, p);
+            // Cap each endpoint at its own rect first; the lerp of two capped
+            // radii never exceeds half the shorter side of the lerped rect.
+            let leaving_radius = super::hero::effective_radius(leaving_radius, leaving_rect);
+            let entering_radius = super::hero::effective_radius(entering_radius, entering_rect);
             let radius = leaving_radius + (entering_radius - leaving_radius) * p;
             let dest =
                 Rect::from_origin_size(nav_origin + interp.origin().to_vec2(), interp.size());
