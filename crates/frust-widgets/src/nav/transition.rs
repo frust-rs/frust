@@ -291,13 +291,17 @@ impl Default for Timing {
 
 /// A transition selection: which [`PageTransition`] shape, driven by which
 /// [`Timing`]. Attached per-push/replace (or defaulted at the navigator level);
-/// a pop reverses the popped page's stored spec.
+/// a pop reverses the popped page's stored spec, on its `pop_timing` if set.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TransitionSpec {
     /// The visual preset.
     pub preset: PageTransition,
     /// How its progress is driven.
     pub timing: Timing,
+    /// The timing a pop of this page runs on; `None` uses `timing`. Ignored
+    /// under reduce motion and by the interactive edge-swipe settle, which
+    /// keeps the spring derived from `timing`.
+    pub pop_timing: Option<Timing>,
 }
 
 impl Default for TransitionSpec {
@@ -311,11 +315,24 @@ impl TransitionSpec {
     pub const NONE: Self = TransitionSpec {
         preset: PageTransition::None,
         timing: Timing::Duration(M3_DEFAULT_DURATION, Curve::EaseInOut),
+        pop_timing: None,
     };
 
     /// A transition with an explicit preset and timing.
     pub const fn new(preset: PageTransition, timing: Timing) -> Self {
-        TransitionSpec { preset, timing }
+        TransitionSpec {
+            preset,
+            timing,
+            pop_timing: None,
+        }
+    }
+
+    /// This spec with its pop running on `timing` instead of the push timing.
+    pub const fn with_pop_timing(self, timing: Timing) -> Self {
+        TransitionSpec {
+            pop_timing: Some(timing),
+            ..self
+        }
     }
 
     /// A duration-driven transition with the preset's natural default duration
@@ -335,6 +352,7 @@ impl TransitionSpec {
         TransitionSpec {
             preset,
             timing: Timing::Duration(d, Curve::EaseInOut),
+            pop_timing: None,
         }
     }
 
@@ -344,6 +362,7 @@ impl TransitionSpec {
         TransitionSpec {
             preset,
             timing: Timing::Spring(spring),
+            pop_timing: None,
         }
     }
 
@@ -355,6 +374,7 @@ impl TransitionSpec {
         TransitionSpec {
             preset,
             timing: Timing::ThemeDefault,
+            pop_timing: None,
         }
     }
 
@@ -683,11 +703,13 @@ pub fn resolve_spec_with(
         return TransitionSpec {
             preset: PageTransition::ReducedCrossfade,
             timing: Timing::Duration(reduced_fade, Curve::Linear),
+            pop_timing: None,
         };
     }
     TransitionSpec {
         preset: spec.preset,
         timing: resolve_timing(spec.timing, spec.preset, scheme),
+        pop_timing: None,
     }
 }
 
