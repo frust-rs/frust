@@ -153,10 +153,13 @@
 //! press's `Down`, so a claimant that later fires a long press instead of
 //! dragging keeps this detector out for that press. Claims are per axis: a
 //! horizontal claimant leaves a vertical drag to this detector. A scroll
-//! surface with something to scroll hides its content's claims and its own
-//! rule decides; one with nothing to scroll passes them up. A scroll pinned
-//! at the edge the drag pulls away from, or with nothing to scroll, cannot
-//! take that direction, so the detector drags.
+//! surface always passes its content's cross-axis claims up; its own-axis
+//! claims pass up only when its takeover cannot fire on this press (its
+//! physics refuses the drag, or every direction is deferred or yielded),
+//! and otherwise its own rule decides. A surface yielding only one direction
+//! at its edge still hides them: the claim is a direction-free snapshot. A
+//! scroll pinned at the edge the drag pulls away from, or with nothing to
+//! scroll, cannot take that direction, so the detector drags.
 //!
 //! # Press state
 //!
@@ -1027,9 +1030,10 @@ impl<State: 'static> GestureDetectorView<State> {
     ///
     /// The decision reads a snapshot taken at the press's `Down`. Claims are
     /// per axis: a horizontal claimant below a vertical drag leaves a
-    /// vertical drag to this detector. A scroll surface with something to
-    /// scroll hides the claims of its content (its own rule above decides),
-    /// one with nothing to scroll passes them up. A scroll that cannot take
+    /// vertical drag to this detector. A scroll surface passes its content's
+    /// cross-axis claims up, and its own-axis claims only when it cannot take
+    /// the drag on this press (its own rule above decides otherwise; a
+    /// one-direction edge yield still hides them). A scroll that cannot take
     /// the drag's direction (pinned at that edge, or nothing to scroll)
     /// leaves the drag to this detector. See the [module
     /// docs](self#drag-recognition).

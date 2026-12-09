@@ -31,8 +31,11 @@
 //! `scroll.rs`'s module docs (*Physics seam*, *Gesture takeover*, *Nested
 //! scrolling*, *Multi-contact veto*, *Fling driver*, *Programmatic
 //! scrolling*) and `docs/WIDGETS_ARCHITECTURE.md`'s *Scroll Physics*. The
-//! nested drag claim a surface hosts around its `Down` forward, and passes up
-//! only while it has nothing to scroll, is `crate::drag_claim`'s.
+//! nested drag claim a surface hosts around its `Down` forward is
+//! `crate::drag_claim`'s: the cross-axis part always passes up, the part on
+//! the surface's own axis only when its takeover cannot fire on this press.
+//! That is a direction-free `Down` snapshot, so a surface that yields only
+//! one direction at its edge still hides its own-axis claims.
 //!
 //! # Programmatic notifications
 //!
@@ -60,7 +63,7 @@ use frust_theme::{MotionScheme, Theme};
 use kurbo::{Affine, Point, Size};
 
 use crate::authoring::{ErasedArgCallback, ErasedCallback, presses};
-use crate::drag_claim::{DragClaim, claim_drag, with_drag_claim};
+use crate::drag_claim::{DragAxes, DragClaim, claim_drag, with_drag_claim};
 use crate::physics::effect::OverscrollEffect;
 use crate::physics::simulation::TweenSimulation;
 use crate::physics::{
@@ -106,6 +109,14 @@ fn axis_along(axis: ScrollAxis, point: Point) -> f64 {
     match axis {
         ScrollAxis::Vertical => point.y,
         ScrollAxis::Horizontal => point.x,
+    }
+}
+
+/// The drag axis a surface scrolling along `axis` takes.
+fn drag_axes_along(axis: ScrollAxis) -> DragAxes {
+    match axis {
+        ScrollAxis::Vertical => DragAxes::VERTICAL,
+        ScrollAxis::Horizontal => DragAxes::HORIZONTAL,
     }
 }
 
@@ -863,6 +874,21 @@ pub(crate) trait ScrollSurface {
         state
     }
 
+    /// Whether this press's takeover cannot fire whichever way the finger
+    /// goes, judged at the `Down` with the same gates `pointer_move` applies:
+    /// the physics refuses a user offset, or each direction is deferred to a
+    /// nested scroll (`inner_at_down`) or yielded at an edge.
+    fn takes_no_drag_this_press(&self) -> bool {
+        let metrics = self.metrics();
+        if !self.core().physics.should_accept_user_offset(&metrics) {
+            return true;
+        }
+        let inner = self.core().inner_at_down;
+        [1.0, -1.0]
+            .into_iter()
+            .all(|travel| inner.defers(travel) || self.yields_drag(travel))
+    }
+
     /// Ask the installed physics for post-release motion at the release
     /// velocity its own bounds allow: under
     /// [`ScrollPhysics::min_fling_velocity`] the release is not a fling at all
@@ -1481,11 +1507,6 @@ pub(crate) trait ScrollSurface {
         }
         let claim = Rc::new(Cell::new(InnerScrollState::default()));
         let veto = Rc::clone(&self.core().live_veto);
-        // The nested drag claim (`crate::drag_claim`): a surface that can
-        // scroll speaks for its content through its scroll claim, since its
-        // takeover cancels that content; one with nothing to scroll never
-        // takes the drag, so its content's claims pass up to the host above.
-        let can_scroll = self.claim_report().registered;
         let drag_claim = Rc::new(Cell::new(DragClaim::default()));
         with_drag_claim(&drag_claim, || {
             with_scroll_claim(&claim, || {
@@ -1493,8 +1514,15 @@ pub(crate) trait ScrollSurface {
             })
         });
         self.core_mut().inner_at_down = claim.get();
-        if !can_scroll {
-            claim_drag(drag_claim.get().axes);
+        // The nested drag claim (`crate::drag_claim`): cross-axis claims
+        // always pass up. Own-axis ones pass up only when the takeover cannot
+        // fire on this press; otherwise it would cancel that content, and the
+        // scroll claim speaks for it. A one-direction yield still hides them.
+        let collected = drag_claim.get().axes;
+        if self.takes_no_drag_this_press() {
+            claim_drag(collected);
+        } else {
+            claim_drag(collected.without(drag_axes_along(self.core().axis)));
         }
         EventResult::Handled
     }
