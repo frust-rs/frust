@@ -52,6 +52,7 @@ pub fn page(state: &CatalogState) -> impl View<CatalogState> {
         toasts: state.toasts,
         typed_toasts: state.typed_toasts,
         toast_note: state.toast_note,
+        toast_seq: state.toast_seq,
     })
 }
 
@@ -65,6 +66,9 @@ struct FeedbackPage {
     typed_toasts: RwSignal<Vec<TypedToast>>,
     /// The last typed-toast action ([`CatalogState::toast_note`]).
     toast_note: RwSignal<String>,
+    /// The shell's typed toast id counter ([`CatalogState::toast_seq`]), so
+    /// ids stay unique when this page is remounted.
+    toast_seq: RwSignal<u32>,
 }
 
 /// Retained local state: the captured toast handles plus the page-local
@@ -73,13 +77,13 @@ struct FeedbackState {
     toasts: RwSignal<Vec<String>>,
     typed_toasts: RwSignal<Vec<TypedToast>>,
     toast_note: RwSignal<String>,
+    /// Numbers each typed toast ([`CatalogState::toast_seq`]).
+    toast_seq: RwSignal<u32>,
     tags: RwSignal<Vec<String>>,
     /// Whether the action alert is showing (its close mark hides it).
     alert_shown: RwSignal<bool>,
     /// What the action alert's Renew button last did.
     alert_note: RwSignal<String>,
-    /// Numbers each typed toast, so every press raises a new one.
-    toast_seq: RwSignal<u32>,
 }
 
 impl Component for FeedbackPage {
@@ -92,7 +96,7 @@ impl Component for FeedbackPage {
             toast_note: self.toast_note,
             alert_shown: RwSignal::new(true),
             alert_note: RwSignal::new(String::new()),
-            toast_seq: RwSignal::new(0),
+            toast_seq: self.toast_seq,
             tags: RwSignal::new(vec![
                 "rust".to_string(),
                 "gpu".to_string(),

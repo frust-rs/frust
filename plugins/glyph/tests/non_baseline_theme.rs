@@ -42,10 +42,13 @@
 //! info banner with its action, the menu's shortcut caps, the grouped command
 //! palette, a typed toast card with actions, and a leading side sheet. The
 //! tooltip's hover trigger paints exactly what its long press does, so the
-//! tooltip case above covers it. The palette case leaves its query empty: the
-//! query text is drawn in a fixed literal ink under every theme (its
-//! `text_input` takes an explicit text style), a known gap this file does not
-//! cover yet.
+//! tooltip case above covers it. The palette case carries a typed query: the
+//! query ink resolves from the theme at layout and is applied at the next
+//! rebuild, so the first frame after a theme change can still paint the old
+//! ink once. The case therefore lays out, rebuilds, discards what was
+//! recorded so far and records fresh frames, where the fallback ink
+//! ([`WORKBENCH_FALLBACKS`]) must be absent and the probe's `on_surface` must
+//! be present.
 
 use std::any::Any;
 
@@ -413,6 +416,17 @@ fn open_stage(rig: &mut Rig) {
     for ms in [0.0, 16.0, 200.0, 300.0, 500.0, 500.0] {
         rig.paint_after(ms);
     }
+}
+
+/// Open the palette stage, let the query ink resolved at layout reach the field
+/// through one rebuild, then record only the frames painted after that.
+fn open_palette_stage(rig: &mut Rig) {
+    open_stage(rig);
+    rig.root.rebuild(&mut rig.view, &mut ());
+    rig.paint_after(16.0);
+    rig.recorded.colors.clear();
+    rig.paint_after(16.0);
+    rig.paint_after(16.0);
 }
 
 #[cfg(feature = "chat")]
@@ -882,6 +896,7 @@ fn palette_view(_: &mut ()) -> AnyView<()> {
         |_, _| {},
         |_, _| {},
     )
+    .query("api")
     .highlighted(1)
     .footer(glyph_kbd("esc")))
 }
@@ -1054,9 +1069,9 @@ fn workbench_cases() -> Vec<Case> {
             expect: |t| vec![scheme(t).on_surface, scheme(t).on_surface_variant],
         },
         Case {
-            name: "command palette (grouped, highlighted)",
+            name: "command palette (grouped, highlighted, typed query)",
             view: palette_view,
-            script: open_stage,
+            script: open_palette_stage,
             expect: |t| {
                 let s = scheme(t);
                 vec![
