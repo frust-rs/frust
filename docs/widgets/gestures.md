@@ -27,7 +27,8 @@ nested detector, `pan_zoom`, any slider or any widget that called `claim_drag` o
 drag's axis (a pan stands down for any claimed axis) takes the press, and the detector's moves
 keep reaching the child. A cross-axis claim does not block: a horizontal slider under a vertical
 drag leaves it to the detector. A vertical or pan winner also stands down for a scroll below that
-can take its vertical direction, flagged or not.
+can take its vertical direction, flagged or not. A scroll whose content fits leaves the press to a
+control inside it that claimed the scroll's own axis, on any physics, and the detector stands down.
 
 The claim is a per-press cell. A detector with a drag wired hosts one around its child's primary
 `Down` and claims what it collected, plus its own wired axes, from the host above; `pan_zoom`
