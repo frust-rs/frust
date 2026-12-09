@@ -183,6 +183,15 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Fixed
 
+- On Android, a hardware Shift, Ctrl or Alt+Enter that a `Terminal` field declined was followed by
+  a second, bare Enter to the same field. The press now reaches it once.
+- On Android, a hardware forward Delete, or a Backspace with Shift, Ctrl, Alt or Meta held, in a
+  `Terminal` field reached the keyboard app first and never arrived as a key event. They are now
+  offered to the app before the keyboard; one the app declines still deletes once.
+- On Android, connecting or removing a hardware keyboard relaunched the activity and lost the
+  app's state. New apps declare `keyboard` and `navigation` in `android:configChanges`; an existing
+  app needs the same edit in its `AndroidManifest.xml`:
+  `orientation|screenSize|keyboard|keyboardHidden|navigation|uiMode|fontScale`.
 - The Glyph command palette takes the keyboard when it is opened from code, even over a focused
   field, and draws its typed query in the theme's ink rather than a fixed light one.
 - On iOS, the first soft-keyboard backspace on an empty field after its composing text was
