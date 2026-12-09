@@ -14,7 +14,7 @@ code comments can cite. When a limitation is fixed, delete its entry rather
 than marking it resolved-in-place — this file describes current-state gaps
 only.
 
-Entries: 403
+Entries: 402
 
 Entries live in one file per area under `docs/limitations/`, in their original order.
 
@@ -40,7 +40,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/overlays-drag-selection.md](limitations/overlays-drag-selection.md) | 15 | Hover, overlay portal, modal dismiss, drag and file drop, selection and its toolbar, and Glyph docked-panel, toast, palette, menu and tooltip limits. |
 | [limitations/photo-library.md](limitations/photo-library.md) | 19 | Photo library behavior common to platforms or specific to iOS and desktop. |
 | [limitations/photo-library-android.md](limitations/photo-library-android.md) | 11 | Photo library behavior specific to Android. |
-| [limitations/rich-text-chat.md](limitations/rich-text-chat.md) | 18 | Rich text links and selection, the Glyph chat components, and the Glyph table, stepper and search field. |
+| [limitations/rich-text-chat.md](limitations/rich-text-chat.md) | 17 | Rich text links and selection, the Glyph chat components, and the Glyph table and search field. |
 | [limitations/scroll-physics.md](limitations/scroll-physics.md) | 15 | Scroll views, physics, overscroll, paging and nested scroll arbitration. |
 | [limitations/scrolling-views-layers.md](limitations/scrolling-views-layers.md) | 15 | Keyed lists, slivers, card switcher, retained pages and backdrop blur. |
 | [limitations/shadcn-material.md](limitations/shadcn-material.md) | 16 | Limits of the shadcn and Material plugin crates. |
