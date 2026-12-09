@@ -262,6 +262,34 @@ open class FrustViewController: UIViewController {
     /// so a touch sends a modifiers-only update only when the chord changed.
     private var lastSentModifierFlags: UInt32 = 0
 
+    /// The `frust_shortcut_generation` the cached key commands were built
+    /// from. Starts at `0`, the generation of the empty set, so an app that
+    /// registers no shortcut never reads a snapshot.
+    private var lastShortcutGeneration: UInt64 = 0
+
+    /// One `UIKeyCommand` per registered shortcut, rebuilt only when the
+    /// generation moves (`pollShortcuts`) and returned from `keyCommands`.
+    private var shortcutCommands: [UIKeyCommand] = []
+
+    /// The subset of `shortcutCommands` that may stand while a text field is
+    /// focused: no chord without Command or Control (it would shadow typing)
+    /// and none of the system editing chords.
+    private var shortcutCommandsWhileTyping: [UIKeyCommand] = []
+
+    /// Presses `pressesBegan` offered to `frust_key`, still down. The key
+    /// command action skips a chord found here: that press already reached
+    /// the tree. Removed as each press ends; cleared on `pressesCancelled`.
+    private var pressDeliveries: [ChordDelivery] = []
+
+    /// Chords a key command action delivered to `frust_key`. `pressesBegan`
+    /// skips a press that one of these already delivered, for when UIKit runs
+    /// the action before it offers the press. Consumed on match.
+    private var commandDeliveries: [ChordDelivery] = []
+
+    /// HID usages whose press a key command action delivered (down and up)
+    /// before `pressesBegan` saw it: their `pressesEnded` sends no release.
+    private var commandDeliveredUsages: Set<Int> = []
+
     /// UIKit's designated initializer, re-declared `public` so an app module can
     /// construct (or subclass) this controller across the package boundary — a
     /// type's members are `internal` by default and would otherwise be invisible
@@ -631,6 +659,16 @@ open class FrustViewController: UIViewController {
             // A new press of a usage retires any swallow left from an earlier
             // one: UIKit may send no `pressesEnded` for a key held under Command.
             swallowedUsages.remove(key.keyCode.rawValue)
+            commandDeliveredUsages.remove(key.keyCode.rawValue)
+            // A key command's action already delivered this very press (UIKit
+            // ran it first): the tree saw the chord once, so it is kept from
+            // `super` like a handled press and its release is not sent again.
+            if takeCommandDelivery(for: key, pressedAt: press.timestamp) {
+                swallowedUsages.insert(key.keyCode.rawValue)
+                commandDeliveredUsages.insert(key.keyCode.rawValue)
+                continue
+            }
+            recordPressDelivery(key, pressedAt: press.timestamp)
             if sendKey(handle, phase: 0, key: key) == 2 {
                 swallowedUsages.insert(key.keyCode.rawValue)
             } else {
@@ -646,7 +684,8 @@ open class FrustViewController: UIViewController {
         var unhandled = Set<UIPress>()
         for press in presses {
             if let key = press.key {
-                if let handle {
+                forgetPressDelivery(key)
+                if commandDeliveredUsages.remove(key.keyCode.rawValue) == nil, let handle {
                     _ = sendKey(handle, phase: 1, key: key)
                 }
                 if swallowedUsages.remove(key.keyCode.rawValue) != nil {
@@ -675,6 +714,346 @@ open class FrustViewController: UIViewController {
     private func clearKeyBookkeeping() {
         swallowedUsages.removeAll()
         lastSentModifierFlags = 0
+        pressDeliveries.removeAll()
+        commandDeliveries.removeAll()
+        commandDeliveredUsages.removeAll()
+    }
+
+    // MARK: - Registered shortcuts as key commands
+    //
+    // The registered shortcuts are listed in the iPadOS hold-Command overlay
+    // by publishing one `UIKeyCommand` per entry from `keyCommands`. Delivery
+    // does not change: `pressesBegan` still offers every press to the tree.
+    // Whether UIKit still calls `pressesBegan` for a press that matches a key
+    // command is not something this code relies on, so the action delivers
+    // the chord only when `pressesBegan` did not, and `pressesBegan` skips a
+    // press the action already delivered. Either order reaches the tree once.
+    //
+    // The override sits on this controller because it is in the responder
+    // chain whatever holds the keys: it is first responder itself while no
+    // field is focused, and `FrustView` (its root view, whose next responder
+    // it is) or a hosted input is below it while one is. UIKit collects
+    // `keyCommands` from every responder in that chain for the overlay.
+    //
+    // Grouping: the overlay groups commands by main-menu menu, and the main
+    // menu is built in `buildMenu(with:)` on the application's delegate and
+    // rebuilt through `UIMenuSystem.main.setNeedsRebuild()`. Responder key
+    // commands are listed flat, so a hint's group is a `Group: ` prefix on
+    // its title instead.
+    //
+    // `wantsPriorityOverSystemBehavior` stays at its default `false`: per
+    // UIKit it decides whether the command *executes* when it conflicts with
+    // focus or text-editing system behavior, not whether it is listed, and
+    // `true` would take arrow keys and editing chords from the system.
+
+    /// One chord offered to the tree, in a form a press and a key command can
+    /// both be compared by.
+    private struct ChordDelivery {
+        /// HID usage of the key; `0` for a character a key command delivered.
+        let usage: Int
+        /// The key as a `UIKeyCommand` input: a named key's input constant,
+        /// otherwise the lowercased character.
+        let input: String
+        /// `UIKeyModifierFlags` raw value, masked to `chordModifierMask`.
+        let modifiers: Int
+        /// When it happened, in seconds of system uptime (the clock
+        /// `UIPress.timestamp` and `UIEvent.timestamp` use).
+        let time: TimeInterval
+    }
+
+    /// The modifiers a chord is told apart by: Command, Control, Option and
+    /// Shift. Caps Lock and the numeric-pad flag are not part of a chord.
+    private static let chordModifierMask: Int =
+        UIKeyModifierFlags([.command, .control, .alternate, .shift]).rawValue
+
+    /// How far apart a press and a key command action may run and still be the
+    /// same key event when their keys cannot be compared directly (a shifted
+    /// symbol can report a different character than the command's input).
+    private static let sameEventWindow: TimeInterval = 0.25
+
+    /// The snapshot's named-key tokens UIKit has a key-command input for, with
+    /// the key's HID usage (the codes `named_from_hid_usage` decodes on the
+    /// Rust side). `Insert` and `F13`-`F24` have no UIKit input and are skipped.
+    private static let shortcutNamedKeys: [String: (input: String, usage: Int)] = [
+        "Enter": ("\r", 0x28),
+        "Escape": (UIKeyCommand.inputEscape, 0x29),
+        "Backspace": ("\u{8}", 0x2A),
+        "Tab": ("\t", 0x2B),
+        "F1": (UIKeyCommand.f1, 0x3A),
+        "F2": (UIKeyCommand.f2, 0x3B),
+        "F3": (UIKeyCommand.f3, 0x3C),
+        "F4": (UIKeyCommand.f4, 0x3D),
+        "F5": (UIKeyCommand.f5, 0x3E),
+        "F6": (UIKeyCommand.f6, 0x3F),
+        "F7": (UIKeyCommand.f7, 0x40),
+        "F8": (UIKeyCommand.f8, 0x41),
+        "F9": (UIKeyCommand.f9, 0x42),
+        "F10": (UIKeyCommand.f10, 0x43),
+        "F11": (UIKeyCommand.f11, 0x44),
+        "F12": (UIKeyCommand.f12, 0x45),
+        "Home": (UIKeyCommand.inputHome, 0x4A),
+        "PageUp": (UIKeyCommand.inputPageUp, 0x4B),
+        "Delete": (UIKeyCommand.inputDelete, 0x4C),
+        "End": (UIKeyCommand.inputEnd, 0x4D),
+        "PageDown": (UIKeyCommand.inputPageDown, 0x4E),
+        "ArrowRight": (UIKeyCommand.inputRightArrow, 0x4F),
+        "ArrowLeft": (UIKeyCommand.inputLeftArrow, 0x50),
+        "ArrowDown": (UIKeyCommand.inputDownArrow, 0x51),
+        "ArrowUp": (UIKeyCommand.inputUpArrow, 0x52),
+    ]
+
+    /// `shortcutNamedKeys` the other way round: a named key's HID usage by its
+    /// key-command input.
+    private static let shortcutUsageByInput: [String: Int] = Dictionary(
+        uniqueKeysWithValues: shortcutNamedKeys.values.map { ($0.input, $0.usage) })
+
+    /// `shortcutNamedKeys` keyed by HID usage: a press's key-command input.
+    private static let shortcutInputByUsage: [Int: String] = Dictionary(
+        uniqueKeysWithValues: shortcutNamedKeys.values.map { ($0.usage, $0.input) })
+
+    /// Chords iPadOS keeps for itself (app switcher, Spotlight, Home, Dock,
+    /// screenshots): a command for one would be listed but never run.
+    private static let systemReservedChords: [(input: String, modifiers: UIKeyModifierFlags)] = [
+        ("\t", [.command]),
+        ("\t", [.command, .shift]),
+        (" ", [.command]),
+        ("h", [.command]),
+        ("h", [.command, .shift]),
+        ("d", [.command, .alternate]),
+        ("3", [.command, .shift]),
+        ("4", [.command, .shift]),
+    ]
+
+    /// The registered shortcuts as key commands, for the hold-Command overlay.
+    /// While a frust text field is focused (`forgeView` holds the keys) only
+    /// the commands that cannot shadow typing or system editing are returned.
+    /// While a hosted native input holds the keys none are: `pressesBegan`
+    /// leaves every press to that input, so no shortcut reaches the tree. The
+    /// arrays are cached; see `pollShortcuts`.
+    public override var keyCommands: [UIKeyCommand]? {
+        let inherited = super.keyCommands
+        guard isViewLoaded, !shortcutCommands.isEmpty, !hostedTextInputHoldsKeys() else {
+            return inherited
+        }
+        let typing = forgeView.isFirstResponder
+        let commands = typing ? shortcutCommandsWhileTyping : shortcutCommands
+        if commands.isEmpty { return inherited }
+        return (inherited ?? []) + commands
+    }
+
+    /// Rebuild the cached key commands when `frust_shortcut_generation` moved
+    /// since the last build. Called from `renderFrame`, the main-thread tick
+    /// right after the paint that publishes the set; the snapshot is read only
+    /// on a change.
+    private func pollShortcuts() {
+        guard let handle else { return }
+        let generation = frust_shortcut_generation(handle)
+        guard generation != lastShortcutGeneration else { return }
+        lastShortcutGeneration = generation
+        guard let raw = frust_shortcut_snapshot(handle) else {
+            // No snapshot for this generation (a label that cannot cross as a
+            // C string): list nothing rather than a stale set.
+            shortcutCommands = []
+            shortcutCommandsWhileTyping = []
+            return
+        }
+        let snapshot = String(cString: raw)
+        frust_string_free(raw)
+        rebuildShortcutCommands(from: snapshot)
+    }
+
+    /// Build the key commands from a snapshot in the
+    /// `frust_shell_common::shortcut_publish` line format: per line, five
+    /// TAB-separated escaped fields `kind key mods label group`.
+    private func rebuildShortcutCommands(from snapshot: String) {
+        var all: [UIKeyCommand] = []
+        var whileTyping: [UIKeyCommand] = []
+        var seen = Set<String>()
+        for line in snapshot.split(separator: "\n") {
+            let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
+                .map(Self.unescapeShortcutField)
+            guard fields.count == 5, let bits = Int(fields[2]) else { continue }
+            let input: String
+            switch fields[0] {
+            case "c":
+                input = fields[1]
+            case "n":
+                // A named key UIKit has no input constant for is skipped.
+                guard let named = Self.shortcutNamedKeys[fields[1]] else { continue }
+                input = named.input
+            default:
+                continue
+            }
+            var modifiers: UIKeyModifierFlags = []
+            if bits & 1 != 0 { modifiers.insert(.control) }
+            if bits & 2 != 0 { modifiers.insert(.alternate) }
+            if bits & 4 != 0 { modifiers.insert(.shift) }
+            if bits & 8 != 0 { modifiers.insert(.command) }
+            let label = fields[3]
+            let group = fields[4]
+            // A command without a title is not listed, so it adds nothing.
+            guard !input.isEmpty, !label.isEmpty else { continue }
+            if Self.systemReservedChords.contains(where: {
+                $0.input == input && $0.modifiers == modifiers
+            }) {
+                continue
+            }
+            // One command per chord: the first registration wins, as UIKit
+            // would run only one of two commands for the same chord anyway.
+            guard seen.insert("\(modifiers.rawValue)\t\(input)").inserted else { continue }
+            let title = group.isEmpty ? label : "\(group): \(label)"
+            let command = UIKeyCommand(
+                title: title,
+                action: #selector(performShortcutCommand(_:)),
+                input: input,
+                modifierFlags: modifiers,
+                discoverabilityTitle: title
+            )
+            all.append(command)
+            if Self.shortcutSafeWhileTyping(input: input, modifiers: modifiers) {
+                whileTyping.append(command)
+            }
+        }
+        shortcutCommands = all
+        shortcutCommandsWhileTyping = whileTyping
+    }
+
+    /// Whether a key command for this chord may stand while a text field is
+    /// focused: it needs Command or Control (a chord without either types or
+    /// moves the caret), and it is none of the bare Command edit chords
+    /// (Cut, Copy, Paste, Select All, Undo) nor Redo.
+    private static func shortcutSafeWhileTyping(input: String, modifiers: UIKeyModifierFlags) -> Bool {
+        guard modifiers.contains(.command) || modifiers.contains(.control) else { return false }
+        if modifiers == [.command], ["c", "x", "v", "a", "z"].contains(input) { return false }
+        if modifiers == [.command, .shift], input == "z" { return false }
+        return true
+    }
+
+    /// Undo the snapshot's field escaping: `\\`, `\t`, `\n`, `\r`. Walks
+    /// Unicode scalars so an escape before a combining mark still decodes.
+    private static func unescapeShortcutField(_ field: Substring) -> String {
+        var out = String.UnicodeScalarView()
+        var escaping = false
+        for scalar in field.unicodeScalars {
+            if escaping {
+                switch scalar {
+                case "t": out.append("\t")
+                case "n": out.append("\n")
+                case "r": out.append("\r")
+                default: out.append(scalar)
+                }
+                escaping = false
+            } else if scalar == "\\" {
+                escaping = true
+            } else {
+                out.append(scalar)
+            }
+        }
+        if escaping { out.append("\\") }
+        return String(out)
+    }
+
+    /// Whether `usage` is a modifier key (Control, Shift, Option, Command, left
+    /// or right): a modifier press is no chord's key.
+    private static func isModifierUsage(_ usage: Int) -> Bool {
+        (0xE0...0xE7).contains(usage)
+    }
+
+    /// A press's key as a key-command input: a named key's input constant,
+    /// otherwise the lowercased character it types without modifiers.
+    private func chordInput(of key: UIKey) -> String {
+        Self.shortcutInputByUsage[key.keyCode.rawValue] ?? key.charactersIgnoringModifiers.lowercased()
+    }
+
+    /// Note a press `pressesBegan` is about to offer to the tree, so a key
+    /// command matching it does not deliver it again.
+    private func recordPressDelivery(_ key: UIKey, pressedAt time: TimeInterval) {
+        let usage = key.keyCode.rawValue
+        guard !Self.isModifierUsage(usage) else { return }
+        pressDeliveries.removeAll { $0.usage == usage }
+        pressDeliveries.append(
+            ChordDelivery(
+                usage: usage,
+                input: chordInput(of: key),
+                modifiers: key.modifierFlags.rawValue & Self.chordModifierMask,
+                time: time
+            ))
+        // UIKit may send no `pressesEnded` for a key held under Command; keep
+        // the record list bounded regardless.
+        if pressDeliveries.count > 16 { pressDeliveries.removeFirst() }
+    }
+
+    /// Forget the record of a press that ended. A Command key lifting also
+    /// forgets every press made under Command, which UIKit may never end.
+    private func forgetPressDelivery(_ key: UIKey) {
+        let usage = key.keyCode.rawValue
+        pressDeliveries.removeAll { $0.usage == usage }
+        if usage == 0xE3 || usage == 0xE7 {
+            let command = UIKeyModifierFlags.command.rawValue
+            pressDeliveries.removeAll { $0.modifiers & command != 0 }
+        }
+    }
+
+    /// Whether `pressesBegan` already offered the press behind a key command
+    /// for `input` + `modifiers`: a held press of the same key, or the latest
+    /// press with the same modifiers within `sameEventWindow` (a shifted
+    /// symbol may report a character other than the command's input).
+    private func pressAlreadyDelivered(input: String, modifiers: Int, now: TimeInterval) -> Bool {
+        let latest = pressDeliveries.indices.last
+        return pressDeliveries.indices.contains { index in
+            let record = pressDeliveries[index]
+            guard record.modifiers == modifiers else { return false }
+            return record.input == input
+                || (index == latest && now - record.time < Self.sameEventWindow)
+        }
+    }
+
+    /// Whether a key command action already delivered the press `key` began
+    /// at `time` (UIKit ran the action before offering the press). The action
+    /// ran after the press happened, so its time is not earlier; a match is
+    /// consumed so it answers for one press only.
+    private func takeCommandDelivery(for key: UIKey, pressedAt time: TimeInterval) -> Bool {
+        guard !Self.isModifierUsage(key.keyCode.rawValue), !commandDeliveries.isEmpty else {
+            return false
+        }
+        let input = chordInput(of: key)
+        let modifiers = key.modifierFlags.rawValue & Self.chordModifierMask
+        guard
+            let index = commandDeliveries.firstIndex(where: { record in
+                record.modifiers == modifiers && record.time >= time
+                    && (record.input == input || record.time - time < Self.sameEventWindow)
+            })
+        else { return false }
+        commandDeliveries.remove(at: index)
+        return true
+    }
+
+    /// The shared action of every shortcut key command. Delivers the chord to
+    /// the tree through `frust_key`, as a press then a release, only when
+    /// `pressesBegan` has not already offered that physical press: whichever
+    /// of the two UIKit runs first delivers, the other skips.
+    @objc private func performShortcutCommand(_ sender: UIKeyCommand) {
+        // The same gate as `pressesBegan`: a hosted native input keeps its keys.
+        guard let handle, !hostedTextInputHoldsKeys(), let input = sender.input else { return }
+        let modifiers = sender.modifierFlags.rawValue & Self.chordModifierMask
+        let now = ProcessInfo.processInfo.systemUptime
+        if pressAlreadyDelivered(input: input, modifiers: modifiers, now: now) {
+            return
+        }
+        // A named key travels as its HID usage (the router decodes it from
+        // the usage); a character as its text, with no usage.
+        let usage = Self.shortcutUsageByInput[input]
+        let text = usage == nil ? input : ""
+        let flags = UInt32(truncatingIfNeeded: sender.modifierFlags.rawValue)
+        let code = UInt32(usage ?? 0)
+        lastSentModifierFlags = flags
+        text.withCString { chars in
+            _ = frust_key(handle, 0, code, flags, chars, chars)
+            _ = frust_key(handle, 1, code, flags, chars, chars)
+        }
+        commandDeliveries.removeAll { now - $0.time > 1 }
+        commandDeliveries.append(
+            ChordDelivery(usage: usage ?? 0, input: input, modifiers: modifiers, time: now))
     }
 
     /// This controller's window stopped being the key window (an iPad scene
@@ -1894,6 +2273,11 @@ open class FrustViewController: UIViewController {
         // while nothing is selected and nothing was copied.
         syncClipboard()
         syncSelectionToolbar()
+        // Registered shortcuts: the paint `frust_render_frame` just ran
+        // published the set, so its generation is current here. One FFI call
+        // per tick; the snapshot is read and the key commands rebuilt only
+        // when the generation moved.
+        pollShortcuts()
         // Platform views: apply this frame's compositor command
         // batch (create/reposition/dispose native sibling views) right after
         // the Frust surface has painted, so native views and Frust content
