@@ -16,6 +16,20 @@
 //! not animate, so it has no entry), each under both motion settings and
 //! through every open/close flip, the landing frames included. With the `chat`
 //! feature, every chat component whose height follows its state too.
+//!
+//! The workbench components are covered the same way, each driven through the
+//! state its layout reads: the rail (selection, badge, item count), tab chips
+//! (chips closing, selection), key caps (chord parts), the count pill and
+//! status dot (count, size), the section header (count, trailing slot), the
+//! search field (value, clear button), the action alert (body, action), the
+//! app bar's info banner with its action, the status bar (segments), the
+//! docked panel (open and closed, Push and Overlay behind a scrim), the table
+//! (rows, sort, selection), the stepper (value), the two-pane scaffold (list
+//! and detail panes), the hover tooltip and the avatar's status and corner
+//! badge. The modal-shaped ones are mounted bare, one at a time: the command
+//! palette (items, highlight, preview, footer), the side sheet (body,
+//! footer, side), the menu (shortcut items) and the typed toast host (cards
+//! arriving and leaving).
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -25,7 +39,7 @@ use frust::authoring::{AnyView, DiscardScene, PaintOutcome, PaintScene, WidgetId
 use frust::{SizedBox, Theme, column};
 use frust_core::{FrameTime, RenderRoot};
 use frust_glyph::{BannerVariant, accordion, app_bar, banner_spec, glyph_reveal, tabs};
-use kurbo::{Point, Size};
+use kurbo::{Point, Rect, Size};
 
 // ---------------------------------------------------------------------------
 // The audit harness.
@@ -256,6 +270,328 @@ fn a_flip_mid_flight_stays_laid_out() {
         }
         audit.settle();
         audit.assert_clean("mid-flight reversals");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The workbench components.
+// ---------------------------------------------------------------------------
+
+mod workbench {
+    use frust::authoring::{AnyView, any};
+    use frust::{SizedBox, column, icons, row, text};
+    use frust_glyph::{
+        AlertVariant, BadgeVariant, BannerVariant, GlyphDockMode, GlyphSheetSide, PaletteItem,
+        TableSort, ToastVariant, alert_with, app_bar, avatar, banner_spec, command_palette,
+        count_pill_n, glyph_docked, glyph_kbd_chord, glyph_menu, glyph_rail, glyph_search_field,
+        glyph_side_sheet, glyph_status_bar, glyph_stepper, glyph_table, glyph_two_pane, menu_item,
+        menu_separator, pane_section, rail_item, section_header, status_dot, status_segment,
+        tab_chip, tab_chips, table_column, table_text, toast_host_with, toast_spec, tooltip,
+    };
+
+    use super::{Audit, Rect, Size, both_motions};
+
+    /// Every state below derives from one step counter.
+    #[derive(Default)]
+    struct Bench {
+        step: usize,
+    }
+
+    fn on(step: usize) -> bool {
+        step % 2 == 1
+    }
+
+    fn screen(state: &mut Bench) -> AnyView<Bench> {
+        let step = state.step;
+        let rail = glyph_rail(
+            (0..3 + step % 2)
+                .map(|i| {
+                    let item = rail_item::<Bench>(format!("item {i}")).icon(icons::HOME);
+                    if i == 0 {
+                        item.badge((step * 7).to_string())
+                    } else {
+                        item
+                    }
+                })
+                .collect(),
+        )
+        .selected(Some(step % 3))
+        .on_select(|_: &mut Bench, _| {});
+        let chips = tab_chips(
+            (0..4 - step % 3)
+                .map(|i| {
+                    let chip = tab_chip::<Bench>(format!("tab {i}")).closable(true);
+                    if i == 0 && on(step) {
+                        chip.status(status_dot(BadgeVariant::Success))
+                    } else {
+                        chip
+                    }
+                })
+                .collect(),
+        )
+        .selected((!on(step)).then_some(0))
+        .show_index(on(step))
+        .on_select(|_: &mut Bench, _| {})
+        .on_close(|_: &mut Bench, _| {});
+        let parts: Vec<String> = if on(step) {
+            vec!["Ctrl".into(), "Shift".into(), "K".into()]
+        } else {
+            vec!["K".into()]
+        };
+        let mut header = section_header::<Bench>("Sessions").count(step.to_string());
+        if on(step) {
+            header = header.trailing(SizedBox(Some(40.0), Some(28.0)));
+        }
+        let mut alert = alert_with::<Bench>(
+            AlertVariant::Warning,
+            "Certificate",
+            "expires soon ".repeat(1 + step),
+        )
+        .on_dismiss(|_: &mut Bench| {});
+        if on(step) {
+            alert = alert.action(SizedBox(Some(60.0), Some(28.0)));
+        }
+        let mut bar = app_bar::<Bench>("Inbox").banner(
+            on(step).then(|| banner_spec("A newer layout is available", BannerVariant::Info)),
+        );
+        if on(step) {
+            bar = bar.banner_action("Dismiss", |_: &mut Bench| {});
+        }
+        let segments = (0..2 + step % 3)
+            .map(|i| {
+                status_segment::<Bench>(format!("segment {i} {}", "x".repeat(step)))
+                    .priority(i as u8)
+            })
+            .collect();
+        let docked_push = glyph_docked(
+            SizedBox(Some(120.0), Some(60.0)),
+            SizedBox(Some(80.0), Some(60.0)),
+        )
+        .open(on(step))
+        .width(160.0)
+        .min_content_width(120.0)
+        .on_request_close(|_: &mut Bench| {});
+        let docked_overlay = glyph_docked(
+            SizedBox(Some(120.0), Some(60.0)),
+            SizedBox(Some(80.0), Some(60.0)),
+        )
+        .open(on(step))
+        .width(160.0)
+        .mode(GlyphDockMode::Overlay)
+        .scrim(true)
+        .on_request_close(|_: &mut Bench| {});
+        let rows = 3 + step;
+        let table = glyph_table(
+            vec![
+                table_column("Name").sortable(true),
+                table_column("CPU").numeric().sortable(true),
+            ],
+            rows,
+            |row, column| table_text::<Bench>(format!("{row}:{column}")),
+        )
+        .sort(on(step).then_some((1, TableSort::Descending)))
+        .selected(Some(step % rows))
+        .on_select(|_: &mut Bench, _| {});
+        let pane = glyph_two_pane(
+            vec![
+                pane_section("General").group("App").detail("on"),
+                pane_section("Keys")
+                    .group("Security")
+                    .badge(step.to_string()),
+                pane_section("Sessions").group("Security"),
+            ],
+            SizedBox(Some(100.0), Some(40.0 + step as f64 * 10.0)),
+        )
+        .selected(on(step).then_some(step % 3))
+        .on_select(|_: &mut Bench, _| {})
+        .on_back(|_: &mut Bench| {});
+        any(column()
+            .child(SizedBox(None, Some(200.0)).child(row().child(rail)))
+            .child(chips)
+            .child(glyph_kbd_chord(parts))
+            .child(
+                row()
+                    .child(count_pill_n(step as u32 * 40).max(99))
+                    .child(status_dot(BadgeVariant::Warning).size(6.0 + (step % 3) as f64 * 2.0))
+                    .child(
+                        avatar("ed")
+                            .status(BadgeVariant::Success)
+                            .corner_badge(if on(step) {
+                                step.to_string()
+                            } else {
+                                String::new()
+                            }),
+                    ),
+            )
+            .child(header)
+            .child(
+                glyph_search_field("x".repeat(step), |_: &mut Bench, _| {})
+                    .clearable(true)
+                    .trailing(SizedBox(Some(24.0), Some(20.0))),
+            )
+            .child(alert)
+            .child(bar)
+            .child(glyph_status_bar(segments).trailing(vec![status_segment("Ln 1")]))
+            .child(SizedBox(None, Some(80.0)).child(docked_push))
+            .child(SizedBox(None, Some(80.0)).child(docked_overlay))
+            .child(SizedBox(None, Some(140.0)).child(table))
+            .child(
+                glyph_stepper::<Bench>(step as f64 * 11.0)
+                    .range(0.0, 1000.0)
+                    .unit("pt")
+                    .on_change(|_: &mut Bench, _| {}),
+            )
+            .child(SizedBox(None, Some(220.0)).child(pane))
+            .child(tooltip(SizedBox(Some(80.0), Some(30.0)), "Settings").hover(true))
+            .child(SizedBox(Some(100.0), Some(20.0))))
+    }
+
+    #[test]
+    fn the_workbench_components_stay_laid_out() {
+        for theme in both_motions() {
+            let mut audit = Audit::new(Bench::default(), theme, screen);
+            audit.window = Size::new(400.0, 2400.0);
+            audit.frame();
+            audit.settle();
+            for step in [1, 2, 3, 4, 5, 0] {
+                audit.state.step = step;
+                audit.frame();
+                audit.settle();
+            }
+            audit.assert_clean("workbench components");
+        }
+    }
+
+    #[test]
+    fn a_workbench_flip_mid_flight_stays_laid_out() {
+        for theme in both_motions() {
+            let mut audit = Audit::new(Bench::default(), theme, screen);
+            audit.window = Size::new(400.0, 2400.0);
+            audit.frame();
+            audit.settle();
+            for step in [1, 0, 1, 2, 3] {
+                audit.state.step = step;
+                audit.frame();
+                audit.tick();
+                audit.tick();
+            }
+            audit.settle();
+            audit.assert_clean("workbench mid-flight reversals");
+        }
+    }
+
+    /// Which bare modal-shaped component a [`Modal`] screen mounts.
+    #[derive(Clone, Copy)]
+    enum Kind {
+        Palette,
+        SideSheet,
+        Menu,
+        Toasts,
+    }
+
+    struct Modal {
+        kind: Kind,
+        step: usize,
+    }
+
+    fn modal(state: &mut Modal) -> AnyView<Modal> {
+        let step = state.step;
+        match state.kind {
+            Kind::Palette => {
+                let items: Vec<PaletteItem> = (0..2 + step)
+                    .map(|i| {
+                        PaletteItem::new(format!("row {i}"))
+                            .group(if i % 2 == 0 { "Even" } else { "Odd" })
+                            .glyph("$")
+                            .detail("detail")
+                            .hint_keys(vec!["⌘".into(), i.to_string()])
+                            .enabled(i != 1)
+                    })
+                    .collect();
+                let mut palette =
+                    command_palette(items, |_: &mut Modal, _| {}, |_: &mut Modal, _| {})
+                        .query("r".repeat(step))
+                        .highlighted(step % 2)
+                        .on_highlight(|_: &mut Modal, _| {})
+                        .max_height(300.0 + step as f64 * 20.0)
+                        .width(380.0)
+                        .footer(SizedBox(Some(100.0), Some(16.0 + step as f64)))
+                        .empty(text("none"));
+                if on(step) {
+                    palette = palette
+                        .preview(SizedBox(Some(100.0), Some(60.0)))
+                        .preview_width(120.0);
+                }
+                any(palette)
+            }
+            Kind::SideSheet => {
+                let mut sheet = glyph_side_sheet(
+                    "Settings",
+                    SizedBox(Some(100.0), Some(40.0 + step as f64 * 30.0)),
+                )
+                .max_width(240.0 + step as f64 * 10.0)
+                .side(if on(step) {
+                    GlyphSheetSide::Leading
+                } else {
+                    GlyphSheetSide::Trailing
+                })
+                .drag_to_close(true);
+                if on(step) {
+                    sheet = sheet.footer(SizedBox(Some(80.0), Some(28.0)));
+                }
+                any(sheet)
+            }
+            Kind::Menu => {
+                let mut entries = vec![menu_item("Rename").shortcut("F2"), menu_separator()];
+                for i in 0..1 + step {
+                    entries.push(
+                        menu_item(format!("Item {i}"))
+                            .shortcut_parts(vec!["⌘".into(), i.to_string()]),
+                    );
+                }
+                any(glyph_menu(Rect::new(20.0, 20.0, 60.0, 40.0), entries)
+                    .max_width(200.0 + step as f64 * 20.0))
+            }
+            Kind::Toasts => any(column().child(
+                SizedBox(Some(380.0), Some(400.0)).child(
+                    toast_host_with(
+                        (0..step % 3)
+                            .map(|i| {
+                                let spec = toast_spec::<Modal>(format!("message {i}"))
+                                    .id(i.to_string())
+                                    .variant(ToastVariant::Success)
+                                    .sticky();
+                                if i == 0 {
+                                    spec.title("Build finished")
+                                        .action("Logs", |_: &mut Modal| {})
+                                        .primary_action("Deploy", |_: &mut Modal| {})
+                                } else {
+                                    spec
+                                }
+                            })
+                            .collect(),
+                    )
+                    .max_visible(2),
+                ),
+            )),
+        }
+    }
+
+    #[test]
+    fn the_bare_modal_components_stay_laid_out() {
+        for kind in [Kind::Palette, Kind::SideSheet, Kind::Menu, Kind::Toasts] {
+            for theme in both_motions() {
+                let mut audit = Audit::new(Modal { kind, step: 0 }, theme, modal);
+                audit.frame();
+                audit.settle();
+                for step in [1, 2, 3, 0] {
+                    audit.state.step = step;
+                    audit.frame();
+                    audit.settle();
+                }
+                audit.assert_clean("bare modal components");
+            }
+        }
     }
 }
 

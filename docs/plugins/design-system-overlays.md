@@ -3,7 +3,7 @@
 The overlay seams of the Material, shadcn and beUI catalogs: anchored and modal hosts, exit
 animation and focus.
 
-Owning crates: `frust-material`, `frust-shadcn`, `frust-beui`
+Owning crates: `frust-material`, `frust-shadcn`, `frust-beui`, `frust-glyph`
 
 Read when: changing an anchored or modal overlay host, a dismiss veto, exit staging or appear-focus
 in a catalog.
@@ -75,3 +75,28 @@ in a catalog.
   caller's `on_close`, which therefore must not pop. **Known behaviour:** an opaque page pushed
   during an exit hides the overlay, whose exit only advances while it is painted, so its page is
   removed once that page leaves.
+
+- **Glyph side sheet side and drag.** `GlyphSideSheetView::side(GlyphSheetSide)` pins the panel to
+  the trailing edge (default) or the leading edge, which makes it a drawer. `drag_to_close` lets a
+  horizontal drag on the panel toward its edge close it: off by default for a trailing sheet, on
+  for a leading one unless set, and off whatever it says under `dismissable(false)`. A claimed drag
+  owns only the pointer stream; a key, Escape or a scroll mid-drag takes the sheet's normal route.
+  `max_width` replaces the 284 px cap (the panel still takes at most 83% of the width).
+
+- **The Glyph docked panel (`glyph_docked`) is non-modal and part of the layout.** It shares a row
+  with its content: in `Push` mode the content narrows, in `Overlay` mode the panel lies over the
+  content's edge. A Push row too narrow to leave `min_content_width` beside the panel falls back to
+  Overlay, so it stays usable on a phone. Both children stay mounted open or closed, and a closed
+  panel takes no input and leaves focus traversal and semantics. Its scrim (explicit, or the
+  narrow fallback's) is a barrier only when `on_request_close` is set: then a scrim tap and Escape
+  call it and the content gets no pointer or focus-routed input, even a control that still holds
+  focus (see `glyph-docked-scrim-keeps-focus` in [LIMITATIONS.md](../LIMITATIONS.md)). Without
+  `on_request_close` there is no scrim, the content stays interactive and Escape does nothing.
+
+- **Glyph toasts differ in input model.** The string host is event-transparent: every pointer event
+  passes through. The typed host (`toast_host_with`) takes input only inside its cards: action
+  and close buttons press, hover, take Tab focus and answer Enter and Space, and Escape inside a
+  dismissible card dismisses it; the rest of the host stays transparent. A timed hold pauses while
+  its card is hovered or focused. A sticky toast (no duration) stays until the app removes the
+  entry or the user dismisses it, and requests no frames at rest. Each entry reports one
+  `ToastDismiss` through its `on_dismiss`, and the app removes it then.

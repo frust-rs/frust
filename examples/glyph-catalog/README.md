@@ -1,8 +1,8 @@
 # glyph-catalog
 
 A standalone Frust example app showcasing the **entire Glyph design system**,
-and *only* the Glyph design system — every token scale, all 21 `frust_glyph`
-widgets, the `Button` styles and baseline form controls under the Glyph
+and *only* the Glyph design system — every token scale, every `frust_glyph`
+widget, the `Button` styles and baseline form controls under the Glyph
 theme, and all of `frust::motion`'s transition patterns — faithful to the
 three vendored reference builds (dark, light, motion).
 
@@ -16,7 +16,7 @@ demos are **not** part of this catalog's charter — those live in
 ## What it shows
 
 A header (app title + a brightness toggle + a reduce-motion toggle) sits above
-a 10-tab section strip, each tab hosting one catalog section in a
+an 11-tab section strip, each tab hosting one catalog section in a
 `pattern_switcher` (`GlyphSlide`) so switching tabs plays a themed slide
 transition:
 
@@ -26,16 +26,23 @@ transition:
    `frust_glyph::fab` floating action button (regular, mini, disabled), plus
    the baseline form controls (`text_input`, `checkbox`, `radio`, `slider`)
    rendered under the Glyph theme, alongside the Glyph catalog's own
-   `frust_glyph::toggle`.
-3. **Feedback** — badges, dismissible tags, alerts, toast triggers, and the
-   progress/skeleton/dots loaders.
+   `frust_glyph::toggle`; then Glyph key caps (`glyph_kbd`), a search field
+   (`glyph_search_field`) and a stepper (`glyph_stepper`).
+3. **Feedback** — badges, count pills and status dots, dismissible tags,
+   alerts (one with an action and a close mark), a status bar, toast triggers
+   (string and typed), and the progress/skeleton/dots loaders.
 4. **Navigation** — a standalone tabs demo, segmented control, breadcrumb, two
-   `glyph_nav_bar` strips (character glyphs vs. vector icons), and avatars.
-5. **Content** — cards, a stat-card grid, a list (doubling as the data-table
-   stand-in), an accordion, an empty state, a staggered terminal block, and a
-   tooltip.
-6. **Overlays** — a confirmation dialog, a live-filtered command palette, and
-   a `SlideUp` bottom sheet, each pushed through the shared navigator.
+   `glyph_nav_bar` strips (character glyphs vs. vector icons), a vertical
+   `glyph_rail`, a chip tab strip (`tab_chips`), and avatars (with status dots
+   and corner badges).
+5. **Content** — cards, a stat-card grid, a list, section headers over list
+   rows, a sortable data table (`glyph_table`), a two-pane settings scaffold
+   (`glyph_two_pane`), an accordion, an empty state, a staggered terminal
+   block, and a tooltip that also opens on a mouse hover.
+6. **Overlays** — a confirmation dialog, a live-filtered command palette, a
+   grouped keyboard-first palette, a `SlideUp` bottom sheet, and a side sheet
+   and a drawer, each pushed through the shared navigator; plus an inline
+   docked panel.
 7. **Motion** — all 11 reference motion demos (press feedback, toggle spring,
    tab indicator, accordion height, modal, bottom sheet, command palette,
    toast, staggered log reveal, a composable screen-transition picker, and a
@@ -48,8 +55,9 @@ transition:
    burst.
 9. **AppBar** — an inline anatomy diagram plus six pushed full-screen
    variations of the catalog's own root `frust_glyph::app_bar`: scroll collapse,
-   back-nav title crossfade, an overflow menu, selection mode, and a
-   connection banner.
+   back-nav title crossfade, an overflow menu (items with key-cap shortcuts),
+   selection mode, and a connection banner (a Retry now banner action, and an
+   info notice with a Dismiss action).
 10. **Agent chat** — a scripted agent turn played through every
     `frust_glyph::chat` component (the opt-in `chat` feature, enabled by this app): the
     message scroller with user, assistant and thought rows, a plan, four tool calls (text
@@ -62,9 +70,20 @@ transition:
     toast. Unlike the other sections the page owns its scrolling (the shell gives it the
     bounded body rather than wrapping it in a `scroll_view`) and sits above the soft
     keyboard so the composer stays visible. Leaving the section restarts the transcript.
+11. **Workbench** — the workbench components composed into one tablet-style shell:
+    a rail, a search field (with a key-cap hint) that opens a grouped command
+    palette, a sidebar of section headers over rows with status dots and count
+    pills, a stage of tab chips over a sortable table and a font-size stepper, a
+    docked inspector, and a status bar. **Run build** raises a sticky toast with
+    two actions; Mod+K, Mod+I and Mod+B open the palette, toggle the inspector
+    and run a build. On a wide window the inspector pushes the content aside;
+    on a phone it falls back to an overlay behind a scrim. Like Agent chat, the
+    page fills the bounded body itself.
 
-A toast host overlays every section (Feedback's and Motion's toast triggers
-both queue into the same shared FIFO).
+Two toast hosts overlay every section: the string FIFO (Feedback's and Motion's
+toast triggers queue into it) and, at the bottom right, the typed
+`toast_host_with` host that Feedback's typed toasts and the Workbench's build
+toast go through.
 
 ## Running
 
@@ -95,11 +114,11 @@ person at a desk, not something a sandboxed, display-less CI
 run could produce:
 
 1. `cargo run` from this directory (desktop preview).
-2. Click each of the 10 tabs; toggle brightness (◐/◑) and reduce-motion
+2. Click each of the 11 tabs; toggle brightness (◐/◑) and reduce-motion
    (▶/⏸) at each tab, confirming every specimen/demo repaints live (no stale
    hardcoded color, no residual animation once reduced-motion is on).
 3. A screenshot tool of the reviewer's choice (`cmd+shift+4` on macOS, or an
-   OS screenshot utility) captures each of the 10 states for a visual diff
+   OS screenshot utility) captures each of the 11 states for a visual diff
    against the vendored reference builds.
 
 The automated gate this repo *does* ship — `tests/smoke.rs`'s
@@ -164,6 +183,9 @@ with reason (see each page's own module docs for the full rationale).
 | Toggle switch (spring) | ✓ — `frust_glyph::toggle`, the Glyph catalog's own authored toggle-spring switch (`plugins/glyph/src/toggle.rs`), not a `frust`/`frust-widgets` baseline item |
 | Select dropdown | N/A — no `frust` widget exists for it |
 | Slider with live readout | ✓ |
+| Key caps (`glyph_kbd`, chord, platform `Chord`, small, muted) | ✓ |
+| Search field (clearable, key-cap trailing hint, Enter) | ✓ — `glyph_search_field` |
+| Numeric stepper | ✓ — `glyph_stepper`, whole-number steps 0–10, plus a disabled one |
 
 ### §04 Status + Feedback (`pages/feedback.rs`)
 
@@ -174,7 +196,10 @@ with reason (see each page's own module docs for the full rationale).
 | Tags (dismissible) | ✓ |
 | Alerts (Info/Success/Warning/Error) | ✓ |
 | Toast triggers + 2.4s auto-dismiss caption | ✓ |
-| Toast per-variant coloring | N/A — framework gap: `frust_glyph::toast_host`'s queue is `Vec<String>` with no variant field, so every toast paints as `ToastVariant::Plain` regardless of trigger; a future `frust-glyph` change, flagged in-page |
+| Toast per-variant coloring | ✓ via the typed host (`toast_host_with`): a timed info toast and a sticky warning toast with two actions; the string host's queue still has no variant, so its toasts stay `Plain` |
+| Count pills, status dots (halo, ring, pulse) | ✓ |
+| Alert with an action and a close mark (`alert_with`) | ✓ |
+| Status bar (filled mode segment, priorities) | ✓ — `glyph_status_bar` |
 | Progress bar | ✓ (fixed 65%, the documented fallback option) |
 | Skeleton, dots loader | ✓ |
 
@@ -188,6 +213,9 @@ with reason (see each page's own module docs for the full rationale).
 | Page dots (decorative + tappable) | ✓ — `page_dots`, the tappable row bound to a page-local signal |
 | Bottom nav | ✓ — mapped to `glyph_nav_bar` (no dedicated bottom-nav widget; captioned char-vs-icon item faces, the iOS tofu-risk story) |
 | Avatar (3 sizes/accents) | ✓ |
+| Avatar status dot, custom dot colour, corner badge | ✓ |
+| Navigation rail (badges, disabled item, slots) | ✓ — `glyph_rail` |
+| Chip tab strip (index, status, close, + action) | ✓ — `tab_chips` |
 
 ### §06 Content + Data (`pages/content.rs`)
 
@@ -196,11 +224,13 @@ with reason (see each page's own module docs for the full rationale).
 | Standard card (title/desc/footer) | ✓ |
 | Stat card grid (4-up, up/down deltas) | ✓ |
 | List item (glyph/title/sub/meta/chevron) | ✓ |
-| Data table | N/A — no dedicated Frust widget; `glyph_list` stands in, captioned as such |
+| Data table | ✓ — `glyph_table`: sortable columns, a status-dot column, row selection |
+| Section header (count, trailing action, divider) | ✓ — `section_header` |
+| Two-pane settings scaffold | ✓ — `glyph_two_pane` |
 | Terminal/code block (staggered) | ✓ |
 | Accordion (3 items, 1 open) | ✓ |
 | Empty state | ✓ |
-| Tooltip (+ brightness-invariant ink caption) | ✓ |
+| Tooltip (+ brightness-invariant ink caption) | ✓ — opens on a mouse hover as well as a long press |
 
 ### §07 Overlays (`pages/overlays.rs`)
 
@@ -208,8 +238,15 @@ with reason (see each page's own module docs for the full rationale).
 |---|---|
 | Confirmation modal | ✓ |
 | Command palette (live filter) | ✓ |
+| Grouped palette (icons, detail, matches, key caps, disabled row, controlled highlight, preview, footer, empty state) | ✓ |
 | Bottom sheet (`SlideUp` push) | ✓ |
+| Side sheet and leading drawer | ✓ — `glyph_side_sheet` (360 px cap, footer; drawer with drag-to-close) |
+| Docked panel (Push / Overlay, either edge) | ✓ — `glyph_docked` |
 | Empty state | N/A here — owned by the Content section, not duplicated |
+
+Menu shortcuts (`MenuItem::shortcut`/`shortcut_parts`) are on the AppBar section's
+overflow menu. The menu's `max_width` is not demoed: `show_glyph_menu` builds the
+menu itself and offers no way to set it.
 
 ### Motion build — 11 demos (`pages/motion.rs`)
 
@@ -310,6 +347,22 @@ the composer on this phone, where it did on the Pixel 5.
 
 Not run on either phone: a screen reader, frame times, a table wider than the viewport, diff
 collapse, the composer's line cap and IME composition. No iPhone or macOS run is recorded.
+
+### §11 Workbench (`pages/workbench.rs`)
+
+No reference-build precedent: the workbench components composed. Its headless
+tests are in `tests/smoke.rs` (`workbench_*`): the page is driven through the
+whole shell at 1024 px (a rail item selects, a tab chip closes, the inspector
+pushes in and out, a toast action reports, a header press sorts, the stepper
+steps, typing opens the palette and keeps typing into its query, ArrowDown moves
+its highlight, Enter runs the row, Mod+W closes a tab) and at 390 px (the
+inspector overlays behind a scrim; a scrim tap closes it). Not run on a device.
+
+A palette opened from code (typing in the search field, or Mod+K) takes the
+keyboard when it appears, so the keys typed after the opening one land in its
+query. Any text that still reaches the search field while the palette is open
+is appended to the query rather than dropped. Mod+W closes the selected tab, as
+the palette's Close tab row shows.
 
 ### Components the reference inventory listed as "no direct Frust widget"
 

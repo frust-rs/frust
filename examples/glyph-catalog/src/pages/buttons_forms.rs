@@ -71,14 +71,26 @@
 //! the baseline `TextInput`'s themed token resolution gets a design-language
 //! look; Material/Cupertino disabled appearance is **not** covered here (see
 //! `examples/huddle`'s four-way appearance toggle for that check).
+//!
+//! # Glyph key caps, search field and stepper
+//!
+//! Three Glyph catalog controls close the page: [`glyph_kbd`] key caps (one
+//! cap, a chord of caps, a [`Chord`] formatted for this platform, both sizes
+//! and the muted ink), a [`glyph_search_field`] (clearable, with a key-cap
+//! hint in its trailing slot, Enter echoed below it) and a [`glyph_stepper`]
+//! (whole-number steps over a bounded range, beside a disabled one).
 
 use frust::{
-    Alignment, ButtonStyle, Component, CrossAxisAlignment, EdgeInsets, Get, Padding, RwSignal, Set,
-    SizedBox, View, button, checkbox, column, component, radio, row, slider, text, text_input,
+    Alignment, ButtonStyle, Chord, Component, CrossAxisAlignment, EdgeInsets, Get, Padding,
+    RwSignal, Set, SizedBox, View, button, checkbox, column, component, radio, row, slider, text,
+    text_input,
 };
 // The Glyph catalog's own authored toggle — not a baseline `frust`/
 // `frust-widgets` item, and not a themed stand-in for one either.
-use frust_glyph::{fab, toggle};
+use frust_glyph::{
+    GlyphKbdSize, fab, glyph_kbd, glyph_kbd_chord, glyph_kbd_for, glyph_search_field,
+    glyph_stepper, toggle,
+};
 
 use crate::CatalogState;
 
@@ -122,6 +134,12 @@ struct ButtonsFormsState {
     /// The `.obscured(true)` demo's value, pre-filled so the bullet masking
     /// is visible without typing (see the [module docs](self)).
     obscured_value: RwSignal<String>,
+    /// The Glyph search field's controlled value.
+    search_value: RwSignal<String>,
+    /// The text the search field last submitted with Enter.
+    search_submitted: RwSignal<String>,
+    /// The Glyph stepper's value (whole numbers, 0..=10).
+    stepper_value: RwSignal<f64>,
 }
 
 impl Component for ButtonsFormsScreen {
@@ -139,6 +157,9 @@ impl Component for ButtonsFormsScreen {
             disabled_input_value: RwSignal::new("Locked value".to_string()),
             enabled_compare_value: RwSignal::new("Editable value".to_string()),
             obscured_value: RwSignal::new("hunter2".to_string()),
+            search_value: RwSignal::new(String::new()),
+            search_submitted: RwSignal::new(String::new()),
+            stepper_value: RwSignal::new(4.0),
         }
     }
 
@@ -155,6 +176,9 @@ impl Component for ButtonsFormsScreen {
         let disabled_input_value = state.disabled_input_value.get();
         let enabled_compare_value = state.enabled_compare_value.get();
         let obscured_value = state.obscured_value.get();
+        let search_value = state.search_value.get();
+        let search_submitted = state.search_submitted.get();
+        let stepper_value = state.stepper_value.get();
 
         let content = column()
             .child(heading("Buttons"))
@@ -253,10 +277,79 @@ impl Component for ButtonsFormsScreen {
             .child(spacer(16.0))
             .child(caption("Slider with live value readout:"))
             .child(spacer(4.0))
-            .child(slider_row(slider_value));
+            .child(slider_row(slider_value))
+            .child(spacer(24.0))
+            .child(heading("Key caps"))
+            .child(caption(
+                "frust_glyph::glyph_kbd: one cap, a chord of caps, a Chord shown the way this platform writes it, the small size and the muted ink.",
+            ))
+            .child(spacer(8.0))
+            .child(key_caps_row())
+            .child(spacer(16.0))
+            .child(caption(
+                "Search field (frust_glyph::glyph_search_field): clearable, a key-cap hint in the trailing slot; Enter is echoed below.",
+            ))
+            .child(spacer(4.0))
+            .child(
+                glyph_search_field(search_value, |s: &mut ButtonsFormsState, v: String| {
+                    s.search_value.set(v)
+                })
+                .placeholder("Filter devices")
+                .clearable(true)
+                .trailing(glyph_kbd("/").size(GlyphKbdSize::Small).muted(true))
+                .on_submit(|s: &mut ButtonsFormsState, v: String| s.search_submitted.set(v)),
+            )
+            .child(spacer(4.0))
+            .child(caption(&if search_submitted.is_empty() {
+                "Press Enter to submit.".to_string()
+            } else {
+                format!("Submitted \u{201c}{search_submitted}\u{201d}.")
+            }))
+            .child(spacer(16.0))
+            .child(caption(
+                "Stepper (frust_glyph::glyph_stepper): whole-number steps from 0 to 10, minus disabled at 0 and plus at 10; hold a button to repeat. A disabled stepper beside it.",
+            ))
+            .child(spacer(4.0))
+            .child(stepper_row(stepper_value));
 
         Padding(EdgeInsets::all(16.0), content)
     }
+}
+
+/// Key caps: a single cap, a chord, a platform-formatted [`Chord`], the small
+/// size and the muted ink.
+fn key_caps_row() -> impl View<ButtonsFormsState> {
+    let palette = Chord::parse("Mod+Shift+P").expect("Mod+Shift+P is a valid chord");
+    row()
+        .child(glyph_kbd("Esc"))
+        .child(hspacer(10.0))
+        .child(glyph_kbd_chord(vec!["⌘".to_string(), "K".to_string()]))
+        .child(hspacer(10.0))
+        .child(glyph_kbd_for(&palette))
+        .child(hspacer(10.0))
+        .child(glyph_kbd("Tab").size(GlyphKbdSize::Small))
+        .child(hspacer(10.0))
+        .child(glyph_kbd("F5").muted(true))
+        .cross_axis(CrossAxisAlignment::Center)
+}
+
+/// A live stepper over 0..=10 in whole steps, and a disabled one.
+fn stepper_row(value: f64) -> impl View<ButtonsFormsState> {
+    row()
+        .child(
+            glyph_stepper(value)
+                .range(0.0, 10.0)
+                .step(1.0)
+                .unit("x")
+                .on_change(|s: &mut ButtonsFormsState, v: f64| s.stepper_value.set(v)),
+        )
+        .child(hspacer(16.0))
+        .child(
+            glyph_stepper::<ButtonsFormsState>(12.0)
+                .unit("pt")
+                .enabled(false),
+        )
+        .cross_axis(CrossAxisAlignment::Center)
 }
 
 /// A section heading.

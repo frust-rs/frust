@@ -352,3 +352,59 @@ covers its callers; moving them onto the re-exported flush is follow-up work.
 re-export); `plugins/shadcn/src/components/tooltip.rs` module docs (`on_open_change` "best-effort
 and one pass late"); `plugins/beui/src/agents/todo_list.rs` module docs ("The automatic collapse
 reports nothing"); `plugins/beui/src/agents/agent_activity.rs` (`collapse_on_complete`).
+
+### `glyph-docked-scrim-keeps-focus` — behind a docked panel's live scrim a focused control keeps its focus while its input is withheld
+
+**Observed**: when a `glyph_docked` scrim rises (an `on_request_close` is set, explicit or the narrow fallback), a focus request cannot move focus off a content control that already holds it, so that control keeps its focus while keys, text and edit commands are withheld from it. Typing does nothing until the scrim is gone, when input reaches it again.
+
+**Applies to**: apps that open a docked panel with `on_request_close` over a focused text field.
+
+**Why accepted**: the framework's focus-host request yields to a session already inside the widget; withholding input is the safe half of that rule.
+
+**Evidence**: (2026-12-09) `plugins/glyph/src/docked_panel.rs` module docs and `key_event`.
+
+### `glyph-toast-twin-absorbed` — an id-less toast pushed in the update that removes an identical one is not shown separately
+
+**Observed**: `toast_host_with` keys an entry without `.id(..)` by its text, so removing one entry and pushing its twin in one update reads as no change: the old toast keeps its card and timer, and the new one is never shown or reported on its own.
+
+**Applies to**: apps replacing a toast with an equal one in a single update.
+
+**Workaround**: give each repeatable toast an `.id(..)`.
+
+**Why accepted**: equal toasts are otherwise indistinguishable to the host, and a text-keyed identity is what keeps a rebuild from restarting a timer.
+
+**Evidence**: (2026-12-09) `plugins/glyph/src/toast.rs` module docs ("Typed host").
+
+### `glyph-palette-no-highlight-announcement` — the Glyph command palette does not announce highlight moves to a screen reader
+
+**Observed**: focus stays in the query field and the framework has no active-descendant facility, so moving the highlight with the arrow keys publishes a changed selected state on the rows but no announcement.
+
+**Applies to**: screen-reader users of `command_palette`.
+
+**Why accepted**: needs a framework seam that names a focused descendant for a field.
+
+**Trigger for removal**: an active-descendant (or live-region) facility the palette can use.
+
+**Evidence**: (2026-12-09) `plugins/glyph/src/command_palette.rs` module docs ("Semantics").
+
+### `glyph-menu-max-width-unreachable` — `max_width` on the Glyph menu cannot be set through `show_glyph_menu`
+
+**Observed**: `GlyphMenuView::max_width` raises the 280 px panel cap, but `show_glyph_menu` builds the view from an entries closure and exposes no hook for it, so a menu shown that way keeps the default cap and long labels ellipsize.
+
+**Applies to**: wide command menus shown with `show_glyph_menu`.
+
+**Workaround**: push `glyph_menu(..).max_width(..)` as a page yourself.
+
+**Why accepted**: the show helper's signature is the stable surface; an options argument is follow-up work.
+
+**Evidence**: (2026-12-09) `plugins/glyph/src/menu.rs` (`show_glyph_menu`, `GlyphMenuView::max_width`).
+
+### `glyph-tooltip-no-regrace` — Glyph tooltips have no re-open grace between targets, and Escape closes one only while a descendant has focus
+
+**Observed**: moving the pointer from one tooltip target to the next waits the full hover delay again, and Escape reaches the tooltip wrapper only while a descendant holds focus, since key events are focus-routed.
+
+**Applies to**: mouse and keyboard users of `tooltip` on desktop.
+
+**Why accepted**: a grace period needs a crate-level last-closed timestamp, which is global state the workspace's thread-local budget forbids in this crate.
+
+**Evidence**: (2026-12-09) `plugins/glyph/src/tooltip.rs` module docs ("Hover mechanics").

@@ -27,6 +27,28 @@
 //! - Components the phase did not touch.
 //!
 //! Gradients and images are ignored by the recorder.
+//!
+//! The workbench components ([`workbench_cases`]) run the same way, against a
+//! wider probe: it also replaces `on_primary`, `on_error`, `tertiary`,
+//! `outline`, `outline_variant` and the `surface` roles those components read
+//! (`surface`, `surface_dim`, `surface_container`, `surface_container_high`,
+//! `surface_container_highest`). Besides the removed literals, each of those
+//! cases must paint none of the components' own unthemed fallback colours
+//! ([`WORKBENCH_FALLBACKS`]). Covered: the rail, tab chips, key caps, the
+//! count pill and status dot, the section header, the search field, the
+//! status bar, the docked panel (open, overlaid, behind its scrim), the table
+//! (sorted, a row selected), the stepper, the two-pane scaffold (detail pane),
+//! the avatar's status dot and corner badge, the action alert, the app bar's
+//! info banner with its action, the menu's shortcut caps, the grouped command
+//! palette, a typed toast card with actions, and a leading side sheet. The
+//! tooltip's hover trigger paints exactly what its long press does, so the
+//! tooltip case above covers it. The palette case carries a typed query: the
+//! query ink resolves from the theme at layout and is applied at the next
+//! rebuild, so the first frame after a theme change can still paint the old
+//! ink once. The case therefore lays out, rebuilds, discards what was
+//! recorded so far and records fresh frames, where the fallback ink
+//! ([`WORKBENCH_FALLBACKS`]) must be absent and the probe's `on_surface` must
+//! be present.
 
 use std::any::Any;
 
@@ -35,17 +57,23 @@ use frust::authoring::text::TextContext;
 use frust::authoring::{
     AnyView, BezPath, InputEvent, PaintScene, PointerButton, PointerEvent, PointerPhase, any,
 };
+use frust::icons;
 use frust::{
     Brightness, Color, ColorScheme, SizedBox, StatusColors, StatusPalette, Theme, ThemeExtensions,
     column,
 };
 use frust_core::{FrameTime, RenderRoot};
 use frust_glyph::{
-    AlertVariant, BadgeVariant, BannerVariant, GlyphInk, StatDelta, TermLine, accordion, alert,
-    app_bar, badge, banner_spec, card_switcher, glyph_list, glyph_list_item, glyph_list_row,
-    peer_card, stat_card, term_block, tooltip,
+    AlertVariant, BadgeVariant, BannerVariant, GlyphDockMode, GlyphInk, GlyphSheetSide,
+    PaletteItem, StatDelta, TableSort, TermLine, ToastVariant, accordion, alert, alert_with,
+    app_bar, avatar, badge, banner_spec, card_switcher, command_palette, count_pill_n,
+    glyph_docked, glyph_kbd, glyph_kbd_chord, glyph_list, glyph_list_item, glyph_list_row,
+    glyph_menu, glyph_rail, glyph_search_field, glyph_side_sheet, glyph_status_bar, glyph_stepper,
+    glyph_table, glyph_two_pane, menu_item, pane_section, peer_card, rail_item, section_header,
+    stat_card, status_dot, status_segment, tab_chip, tab_chips, table_column, table_text,
+    term_block, toast_spec, tooltip,
 };
-use kurbo::{Point, Size};
+use kurbo::{Point, Rect, Size};
 use peniko::Brush;
 
 // ---------------------------------------------------------------------------
@@ -206,6 +234,20 @@ impl Sentinels {
         scheme.error = self.next();
     }
 
+    /// The further roles the workbench components read.
+    fn workbench_scheme(&mut self, scheme: &mut ColorScheme) {
+        scheme.on_primary = self.next();
+        scheme.on_error = self.next();
+        scheme.tertiary = self.next();
+        scheme.outline = self.next();
+        scheme.outline_variant = self.next();
+        scheme.surface = self.next();
+        scheme.surface_dim = self.next();
+        scheme.surface_container = self.next();
+        scheme.surface_container_high = self.next();
+        scheme.surface_container_highest = self.next();
+    }
+
     fn status(&mut self) -> StatusColors {
         StatusColors {
             success: self.next(),
@@ -261,6 +303,16 @@ fn probe(brightness: Brightness, palette: bool) -> Theme {
     if palette {
         theme.extensions.insert(status);
     }
+    theme
+}
+
+/// [`probe`] with the workbench roles replaced too (see the module docs).
+fn workbench_probe(brightness: Brightness, palette: bool) -> Theme {
+    let mut theme = probe(brightness, palette);
+    // Start past every sentinel `probe` handed out, so none repeats.
+    let mut sentinels = Sentinels(0x80);
+    sentinels.workbench_scheme(&mut theme.light);
+    sentinels.workbench_scheme(&mut theme.dark);
     theme
 }
 
@@ -364,6 +416,17 @@ fn open_stage(rig: &mut Rig) {
     for ms in [0.0, 16.0, 200.0, 300.0, 500.0, 500.0] {
         rig.paint_after(ms);
     }
+}
+
+/// Open the palette stage, let the query ink resolved at layout reach the field
+/// through one rebuild, then record only the frames painted after that.
+fn open_palette_stage(rig: &mut Rig) {
+    open_stage(rig);
+    rig.root.rebuild(&mut rig.view, &mut ());
+    rig.paint_after(16.0);
+    rig.recorded.colors.clear();
+    rig.paint_after(16.0);
+    rig.paint_after(16.0);
 }
 
 #[cfg(feature = "chat")]
@@ -672,10 +735,389 @@ fn banner_script(rig: &mut Rig) {
     }
 }
 
+// ---- the workbench components --------------------------------------------------
+
+/// The workbench components' own unthemed fallback colours. Under the
+/// workbench probe every role they stand in for is a sentinel, so painting
+/// one of these means a fallback reached themed paint.
+const WORKBENCH_FALLBACKS: &[Literal] = &[
+    lit([0xf2, 0xea, 0xd9], None, "fallback ink (on_surface)"),
+    lit(
+        [0xa3, 0x9c, 0x88],
+        None,
+        "fallback muted ink (on_surface_variant)",
+    ),
+    lit([0x9a, 0x9c, 0xa6], None, "key cap fallback muted ink"),
+    lit([0xff, 0xb6, 0x27], None, "fallback accent (primary)"),
+    lit([0x3e, 0x3f, 0x44], None, "fallback outline"),
+    lit(
+        [0x2a, 0x2d, 0x33],
+        None,
+        "fallback hairline (outline_variant)",
+    ),
+    lit([0x6b, 0x65, 0x56], None, "rail fallback muted ink"),
+    lit(
+        [0x12, 0x14, 0x1a],
+        None,
+        "fallback surface (rail, avatar ring)",
+    ),
+    lit([0x0a, 0x0c, 0x11], None, "tab chips fallback selected fill"),
+    lit([0x16, 0x1a, 0x23], None, "search field fallback surface"),
+    lit([0x1e, 0x24, 0x30], None, "docked panel fallback container"),
+    lit([0x1e, 0x23, 0x30], None, "stepper fallback fill"),
+    lit([0x27, 0x2d, 0x3d], None, "palette fallback panel surface"),
+    lit([0x1a, 0x14, 0x05], None, "fallback on-accent ink"),
+    lit([0x10, 0x15, 0x1e], None, "status bar fallback tone ink"),
+    lit([0x14, 0x16, 0x1c], None, "count pill fallback on-tone ink"),
+];
+
+fn rail_view(_: &mut ()) -> AnyView<()> {
+    any(glyph_rail(vec![
+        rail_item::<()>("Inbox").icon(icons::HOME).badge("3"),
+        rail_item::<()>("Search").icon(icons::SEARCH),
+    ])
+    .selected(Some(0)))
+}
+fn tab_chips_view(_: &mut ()) -> AnyView<()> {
+    any(tab_chips(vec![
+        tab_chip::<()>("main.rs").closable(true),
+        tab_chip::<()>("lib.rs"),
+    ])
+    .selected(Some(0))
+    .show_index(true))
+}
+fn kbd_view(_: &mut ()) -> AnyView<()> {
+    any(column()
+        .child(glyph_kbd_chord(vec!["⌘".to_string(), "K".to_string()]))
+        .child(glyph_kbd("Esc").muted(true)))
+}
+fn pill_dot_view(_: &mut ()) -> AnyView<()> {
+    any(column()
+        .child(count_pill_n(3).variant(BadgeVariant::Success))
+        .child(count_pill_n(7).variant(BadgeVariant::Error))
+        .child(status_dot(BadgeVariant::Warning).halo(true)))
+}
+fn section_header_view(_: &mut ()) -> AnyView<()> {
+    any(column().child(section_header::<()>("Sessions").count("3").divider(true)))
+}
+fn search_field_view(_: &mut ()) -> AnyView<()> {
+    any(column().child(glyph_search_field::<()>("abc", |_, _| {}).clearable(true)))
+}
+fn status_bar_view(_: &mut ()) -> AnyView<()> {
+    any(column().child(glyph_status_bar(vec![
+        status_segment::<()>("NORMAL").filled(BadgeVariant::Accent),
+        status_segment::<()>("main").filled(BadgeVariant::Success),
+        status_segment::<()>("lib.rs").muted(true),
+    ])))
+}
+fn docked_view(_: &mut ()) -> AnyView<()> {
+    any(glyph_docked(
+        SizedBox(Some(300.0), Some(200.0)),
+        SizedBox(Some(200.0), Some(200.0)),
+    )
+    .open(true)
+    .width(200.0)
+    .mode(GlyphDockMode::Overlay)
+    .scrim(true)
+    .on_request_close(|_: &mut ()| {}))
+}
+fn table_view(_: &mut ()) -> AnyView<()> {
+    any(glyph_table(
+        vec![
+            table_column("Name").sortable(true),
+            table_column("CPU").numeric().sortable(true),
+        ],
+        3,
+        |row, column| table_text::<()>(format!("{row}:{column}")).muted(row == 2),
+    )
+    .sort(Some((0, TableSort::Ascending)))
+    .selected(Some(1)))
+}
+fn stepper_view(_: &mut ()) -> AnyView<()> {
+    any(column().child(glyph_stepper::<()>(5.0).range(0.0, 10.0).unit("pt")))
+}
+fn two_pane_view(_: &mut ()) -> AnyView<()> {
+    any(glyph_two_pane(
+        vec![
+            pane_section("General").group("App"),
+            pane_section("Keys").group("Security"),
+        ],
+        SizedBox(Some(100.0), Some(40.0)),
+    )
+    .selected(Some(0))
+    .on_back(|_: &mut ()| {}))
+}
+fn avatar_view(_: &mut ()) -> AnyView<()> {
+    any(column().child(
+        avatar("ed")
+            .size(40.0)
+            .status(BadgeVariant::Success)
+            .corner_badge("3"),
+    ))
+}
+fn action_alert_view(_: &mut ()) -> AnyView<()> {
+    any(column().child(
+        alert_with::<()>(AlertVariant::Warning, "Careful", "Disk is almost full.")
+            .action(SizedBox(Some(60.0), Some(28.0)))
+            .on_dismiss(|_: &mut ()| {}),
+    ))
+}
+fn banner_info_view(_: &mut ()) -> AnyView<()> {
+    any(column().child(
+        app_bar::<()>("Inbox")
+            .banner(Some(banner_spec("A newer layout", BannerVariant::Info)))
+            .banner_action("Dismiss", |_: &mut ()| {}),
+    ))
+}
+fn menu_view(_: &mut ()) -> AnyView<()> {
+    any(glyph_menu(
+        Rect::new(20.0, 20.0, 60.0, 40.0),
+        vec![
+            menu_item("Rename").shortcut("F2"),
+            menu_item("Duplicate").shortcut_parts(vec!["⌘".to_string(), "D".to_string()]),
+        ],
+    ))
+}
+fn palette_view(_: &mut ()) -> AnyView<()> {
+    let emphasised = 0..3;
+    any(command_palette::<(), _, _>(
+        vec![
+            PaletteItem::new("Reopen").icon(icons::REFRESH),
+            PaletteItem::new("api-gateway")
+                .group("Sessions")
+                .glyph("$")
+                .detail("main")
+                .matches(vec![emphasised]),
+            PaletteItem::new("Split pane")
+                .group("Panes")
+                .hint_keys(vec!["⌘".to_string(), "D".to_string()]),
+            PaletteItem::new("Close pane").group("Panes").enabled(false),
+        ],
+        |_, _| {},
+        |_, _| {},
+    )
+    .query("api")
+    .highlighted(1)
+    .footer(glyph_kbd("esc")))
+}
+fn toast_card_view(_: &mut ()) -> AnyView<()> {
+    any(column().child(
+        toast_spec::<()>("all checks passed")
+            .title("Build finished")
+            .variant(ToastVariant::Success)
+            .sticky()
+            .action("Logs", |_: &mut ()| {})
+            .primary_action("Deploy", |_: &mut ()| {}),
+    ))
+}
+fn side_sheet_view(_: &mut ()) -> AnyView<()> {
+    any(
+        glyph_side_sheet::<(), _>("Workspaces", SizedBox(Some(100.0), Some(40.0)))
+            .side(GlyphSheetSide::Leading)
+            .footer(SizedBox(Some(80.0), Some(28.0))),
+    )
+}
+
+/// The status tone a badge variant resolves: the palette's role, else the
+/// scheme's `primary`.
+fn tone(t: &Theme, pick: fn(&StatusColors) -> Color) -> Color {
+    status(t).map_or(scheme(t).primary, pick)
+}
+
+fn workbench_cases() -> Vec<Case> {
+    vec![
+        Case {
+            name: "rail (selected, badge)",
+            view: rail_view,
+            script: just_paint,
+            expect: |t| {
+                let s = scheme(t);
+                vec![s.primary, s.on_surface_variant, s.on_primary]
+            },
+        },
+        Case {
+            name: "tab chips (selected, closable)",
+            view: tab_chips_view,
+            script: just_paint,
+            expect: |t| {
+                let s = scheme(t);
+                vec![s.surface_dim, s.primary, s.on_surface, s.outline_variant]
+            },
+        },
+        Case {
+            name: "key caps (plain and muted)",
+            view: kbd_view,
+            script: just_paint,
+            expect: |t| vec![scheme(t).on_surface, scheme(t).on_surface_variant],
+        },
+        Case {
+            name: "count pill and status dot",
+            view: pill_dot_view,
+            script: just_paint,
+            expect: |t| {
+                vec![
+                    tone(t, |c| c.success),
+                    tone(t, |c| c.warning),
+                    scheme(t).error,
+                    scheme(t).on_error,
+                ]
+            },
+        },
+        Case {
+            name: "section header (count, divider)",
+            view: section_header_view,
+            script: just_paint,
+            expect: |t| vec![scheme(t).on_surface_variant, scheme(t).outline_variant],
+        },
+        Case {
+            name: "search field (clearable)",
+            view: search_field_view,
+            script: just_paint,
+            expect: |t| {
+                let s = scheme(t);
+                vec![s.surface, s.outline, s.on_surface_variant]
+            },
+        },
+        Case {
+            name: "status bar (filled segments)",
+            view: status_bar_view,
+            script: just_paint,
+            expect: |t| match status(t) {
+                Some(c) => vec![
+                    scheme(t).primary,
+                    scheme(t).on_primary,
+                    c.success,
+                    c.on_success,
+                ],
+                None => vec![scheme(t).primary, scheme(t).on_primary],
+            },
+        },
+        Case {
+            name: "docked panel (overlay, scrim)",
+            view: docked_view,
+            script: open_stage,
+            expect: |t| {
+                let s = scheme(t);
+                vec![s.surface_container_high, s.outline, s.scrim]
+            },
+        },
+        Case {
+            name: "table (sorted, selected)",
+            view: table_view,
+            script: just_paint,
+            expect: |t| {
+                let s = scheme(t);
+                vec![
+                    s.surface_container,
+                    s.surface_container_high,
+                    s.outline,
+                    s.outline_variant,
+                    s.primary,
+                    s.on_surface,
+                    s.on_surface_variant,
+                ]
+            },
+        },
+        Case {
+            name: "stepper",
+            view: stepper_view,
+            script: just_paint,
+            expect: |t| {
+                let s = scheme(t);
+                vec![
+                    s.surface_container_high,
+                    s.outline_variant,
+                    s.on_surface,
+                    s.on_surface_variant,
+                ]
+            },
+        },
+        Case {
+            name: "two-pane (detail pane)",
+            view: two_pane_view,
+            script: just_paint,
+            expect: |t| vec![scheme(t).primary],
+        },
+        Case {
+            name: "avatar (status dot, corner badge)",
+            view: avatar_view,
+            script: just_paint,
+            expect: |t| vec![tone(t, |c| c.success), scheme(t).surface, scheme(t).primary],
+        },
+        Case {
+            name: "action alert (Warning)",
+            view: action_alert_view,
+            script: just_paint,
+            expect: |t| match status(t) {
+                Some(c) => vec![c.warning, c.warning_container],
+                None => vec![scheme(t).primary, scheme(t).primary_container],
+            },
+        },
+        Case {
+            name: "app bar Info banner with action",
+            view: banner_info_view,
+            script: banner_script,
+            expect: |t| match status(t) {
+                Some(c) => vec![c.info],
+                None => vec![scheme(t).tertiary],
+            },
+        },
+        Case {
+            name: "menu (shortcut caps)",
+            view: menu_view,
+            script: open_stage,
+            expect: |t| vec![scheme(t).on_surface, scheme(t).on_surface_variant],
+        },
+        Case {
+            name: "command palette (grouped, highlighted, typed query)",
+            view: palette_view,
+            script: open_palette_stage,
+            expect: |t| {
+                let s = scheme(t);
+                vec![
+                    s.surface_container_highest,
+                    s.surface_container_high,
+                    s.outline_variant,
+                    s.primary,
+                    s.on_surface,
+                    s.on_surface_variant,
+                ]
+            },
+        },
+        Case {
+            name: "typed toast card (actions)",
+            view: toast_card_view,
+            script: just_paint,
+            expect: |t| {
+                vec![
+                    tone(t, |c| c.success),
+                    scheme(t).primary,
+                    scheme(t).surface_container_highest,
+                ]
+            },
+        },
+        Case {
+            name: "side sheet (leading, footer)",
+            view: side_sheet_view,
+            script: open_stage,
+            expect: |t| vec![scheme(t).scrim],
+        },
+    ]
+}
+
 // ---- the assertions ----------------------------------------------------------
 
 fn run_case(case: &Case, brightness: Brightness, palette: bool) {
-    let theme = probe(brightness, palette);
+    check_case(case, probe(brightness, palette), brightness, palette, &[]);
+}
+
+fn check_case(
+    case: &Case,
+    theme: Theme,
+    brightness: Brightness,
+    palette: bool,
+    fallbacks: &[Literal],
+) {
     let expected = (case.expect)(&theme);
     let mut rig = Rig::new(theme, case.view);
     (case.script)(&mut rig);
@@ -685,7 +1127,7 @@ fn run_case(case: &Case, brightness: Brightness, palette: bool) {
         colors.iter().any(|c| is_sentinel(*c)),
         "{label}: no sentinel colour was painted"
     );
-    for literal in REMOVED_LITERALS {
+    for literal in REMOVED_LITERALS.iter().chain(fallbacks) {
         assert!(
             !colors.iter().any(|c| matches(*c, literal)),
             "{label}: the baseline literal {:02x?} ({}) was painted",
@@ -705,6 +1147,15 @@ fn run_case(case: &Case, brightness: Brightness, palette: bool) {
 fn run_all(brightness: Brightness, palette: bool) {
     for case in cases() {
         run_case(&case, brightness, palette);
+    }
+    for case in workbench_cases() {
+        check_case(
+            &case,
+            workbench_probe(brightness, palette),
+            brightness,
+            palette,
+            WORKBENCH_FALLBACKS,
+        );
     }
 }
 

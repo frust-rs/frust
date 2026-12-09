@@ -14,8 +14,8 @@
 use std::any::Any;
 
 use frust::{
-    AnyView, Brightness, MotionScheme, NavigatorController, Set, Theme, TransitionSpec, component,
-    navigator, provide_context,
+    AnyView, Brightness, GetUntracked, MotionScheme, NavigatorController, Set, Theme,
+    TransitionSpec, component, navigator, provide_context,
 };
 use frust_core::FrameTime;
 use frust_core::{InputEvent, PointerButton, PointerEvent, PointerPhase};
@@ -1059,4 +1059,462 @@ fn dialog_title_slot_demo_opens() {
     let nodes = nodes_now(&mut root);
     assert!(find_node(&nodes, "Session details dialog").is_some());
     assert!(find_node(&nodes, "Session details").is_some());
+}
+
+// ---------------------------------------------------------------------------
+// The workbench components: every page demo is built, and the Workbench page
+// is driven through the whole shell.
+// ---------------------------------------------------------------------------
+
+use frust_core::accesskit::Role;
+use frust_core::{Key, KeyEvent, Modifiers, NamedKey};
+
+/// The section index of the page labelled `label`.
+fn section_of(label: &str) -> usize {
+    SECTION_LABELS
+        .iter()
+        .position(|s| *s == label)
+        .unwrap_or_else(|| panic!("no {label:?} section"))
+}
+
+/// The first node with `role` whose label contains `needle`; an empty
+/// `needle` matches any node of that role, labelled or not.
+fn find_role<'a>(
+    nodes: &'a Nodes,
+    role: Role,
+    needle: &str,
+) -> Option<&'a frust_core::accesskit::Node> {
+    nodes.iter().map(|(_, n)| n).find(|n| {
+        n.role() == role && (needle.is_empty() || n.label().is_some_and(|l| l.contains(needle)))
+    })
+}
+
+/// The window-space bounds of the first `role` node labelled `needle`.
+fn bounds_of(nodes: &Nodes, role: Role, needle: &str) -> Rect {
+    let b = find_role(nodes, role, needle)
+        .unwrap_or_else(|| panic!("no {role:?} node labelled {needle:?}"))
+        .bounds()
+        .unwrap_or_else(|| panic!("{needle:?} has no bounds"));
+    Rect::new(b.x0, b.y0, b.x1, b.y1)
+}
+
+/// A bare key press and its release.
+fn press_key<S: 'static, V: View<S>>(root: &mut RenderRoot<S, V>, state: &mut S, key: Key) {
+    let event = KeyEvent {
+        key,
+        modifiers: Modifiers::default(),
+        repeat: false,
+    };
+    root.event(state, &InputEvent::Key(event.clone()));
+    root.event(state, &InputEvent::KeyUp(event));
+}
+
+/// Every workbench-component demo is built on the page its family lives on,
+/// at both brightnesses.
+#[test]
+fn workbench_component_demos_are_built() {
+    let cases: [(&str, &[(Role, &str)]); 5] = [
+        (
+            "Navigation",
+            &[
+                (Role::Tab, "Inbox"),
+                (Role::Tab, "Starred"),
+                (Role::Tab, "lib.rs"),
+                (Role::TabList, ""),
+            ],
+        ),
+        (
+            "Buttons + Forms",
+            &[
+                (Role::Label, "Esc"),
+                (Role::SpinButton, ""),
+                (Role::TextInput, "Filter devices"),
+            ],
+        ),
+        (
+            "Feedback",
+            &[
+                (Role::Alert, "Certificate expires"),
+                (Role::Button, "Renew"),
+                (Role::Toolbar, ""),
+                (Role::Button, "Sticky with actions"),
+            ],
+        ),
+        (
+            "Content",
+            &[
+                (Role::Heading, "Devices"),
+                (Role::Table, ""),
+                (Role::ColumnHeader, "p95 ms"),
+                (Role::Region, "Appearance"),
+            ],
+        ),
+        (
+            "Overlays",
+            &[
+                (Role::Button, "Grouped palette"),
+                (Role::Button, "Side sheet"),
+                (Role::Button, "Drawer"),
+                (Role::Region, "Docked panel demo"),
+            ],
+        ),
+    ];
+    for brightness in BRIGHTNESSES {
+        let (_owner, theme) = setup_with_theme(brightness);
+        let mut tcx = TextContext::new();
+        for (label, expected) in cases {
+            let section = section_of(label);
+            let mut root: RenderRoot<CatalogState, AnyView<CatalogState>> = RenderRoot::new();
+            root.set_theme(Box::new(theme.clone()));
+            let mut state = CatalogState::new();
+            let mut logic = |s: &mut CatalogState| pages::current(section, s);
+            frame_at_size(&mut root, &mut logic, &mut state, &mut tcx, TALL, 0);
+            let nodes = root.semantics().nodes;
+            for (role, needle) in expected {
+                assert!(
+                    find_role(&nodes, *role, needle).is_some(),
+                    "{label} under {brightness:?} must build a {role:?} node labelled {needle:?}",
+                );
+            }
+        }
+    }
+}
+
+/// The banner's info tint and its action: once the notice shows, its action
+/// is a button in the app bar, and pressing it dismisses the banner.
+#[test]
+fn banner_notice_carries_its_action() {
+    let (_owner, theme) = setup_with_theme(Brightness::Dark);
+    let mut tcx = TextContext::new();
+    let (mut root, controller, mut state) = mount_appbar_launcher();
+    root.set_theme(Box::new(theme));
+    let ctrl = controller.clone();
+    let mut logic = move |_s: &mut CatalogState| {
+        navigator(&ctrl, || pages::appbar::page(&CatalogState::new()))
+            .transition(TransitionSpec::glyph())
+    };
+    let size = Size::new(REPRO_SIZE.0, REPRO_SIZE.1);
+    frame_at_size(&mut root, &mut logic, &mut state, &mut tcx, size, 0);
+    pages::appbar::open_banner(&mut state);
+    let t = settle_push(&mut root, &mut logic, &mut state, &mut tcx, 16);
+    let at = centre_of(&nodes_now(&mut root), "Show notice");
+    tap(&mut root, &mut state, at);
+    frame_at_size(&mut root, &mut logic, &mut state, &mut tcx, size, t + 16);
+    let t = settle_push(&mut root, &mut logic, &mut state, &mut tcx, t + 16);
+    let nodes = nodes_now(&mut root);
+    assert!(
+        find_role(&nodes, Role::Button, "Dismiss").is_some(),
+        "the info banner carries its Dismiss action",
+    );
+    let at = centre_of(&nodes, "Dismiss");
+    tap(&mut root, &mut state, at);
+    frame_at_size(&mut root, &mut logic, &mut state, &mut tcx, size, t + 16);
+    settle_push(&mut root, &mut logic, &mut state, &mut tcx, t + 16);
+    assert!(
+        find_role(&nodes_now(&mut root), Role::Button, "Dismiss").is_none(),
+        "the action dismissed the banner",
+    );
+}
+
+/// The Workbench page at a tablet width.
+const TABLET: Size = Size::new(1024.0, 768.0);
+/// The Workbench page at a phone width.
+const PHONE: Size = Size::new(390.0, 844.0);
+
+/// The whole shell over a state the test keeps, opened on the Workbench page.
+struct WorkbenchRig {
+    root: RenderRoot<CatalogState, AnyView<CatalogState>>,
+    state: CatalogState,
+    tcx: TextContext,
+    size: Size,
+    t_ms: u64,
+}
+
+impl WorkbenchRig {
+    fn new(size: Size, open_panel: bool) -> Self {
+        let mut root = RenderRoot::new();
+        root.set_theme(Box::new(
+            Theme::builder(frust_glyph::baseline())
+                .brightness(Brightness::Dark)
+                .build(),
+        ));
+        let state = CatalogState::new();
+        state.section.set(pages::WORKBENCH);
+        state.workbench.panel_open.set(open_panel);
+        let mut rig = Self {
+            root,
+            state,
+            tcx: TextContext::new(),
+            size,
+            t_ms: 0,
+        };
+        rig.settle();
+        rig
+    }
+
+    /// Frames well past every enter, push and spring, then the semantics.
+    fn settle(&mut self) -> Nodes {
+        // erasure: keep the RenderRoot root type is AnyView, shared with every page test
+        let mut logic = |s: &mut CatalogState| frust::any(glyphcatalog::catalog_root(s));
+        for _ in 0..6 {
+            self.t_ms += 500;
+            frame_at_size(
+                &mut self.root,
+                &mut logic,
+                &mut self.state,
+                &mut self.tcx,
+                self.size,
+                self.t_ms,
+            );
+        }
+        self.root.semantics().nodes
+    }
+
+    fn tap(&mut self, at: Point) -> Nodes {
+        tap(&mut self.root, &mut self.state, at);
+        self.settle()
+    }
+
+    fn key(&mut self, key: Key) -> Nodes {
+        press_key(&mut self.root, &mut self.state, key);
+        self.settle()
+    }
+}
+
+/// The Workbench page, driven through the shell at a tablet width: a rail
+/// item selects, a tab chip closes, the inspector pushes in and out, a toast
+/// action reports, a header press sorts the table, the stepper steps, and the
+/// search field opens the palette, whose highlight ArrowDown moves and whose
+/// Enter runs the row.
+#[test]
+fn workbench_page_is_driven_through_the_shell() {
+    let _owner = setup();
+    let mut rig = WorkbenchRig::new(TABLET, false);
+    let wb = rig.state.workbench;
+    let nodes = rig.settle();
+    for (role, needle) in [
+        (Role::Tab, "Sessions"),
+        (Role::Heading, "Sessions"),
+        (Role::Tab, "shell"),
+        (Role::Table, ""),
+        (Role::SpinButton, ""),
+        (Role::Toolbar, ""),
+        (Role::Label, "K"),
+    ] {
+        assert!(
+            find_role(&nodes, role, needle).is_some(),
+            "the workbench builds a {role:?} node labelled {needle:?}",
+        );
+    }
+    assert!(
+        find_role(&nodes, Role::Region, "Inspector panel").is_none(),
+        "the inspector starts closed",
+    );
+
+    // Select a rail item.
+    let at = bounds_of(&nodes, Role::Tab, "Builds").center();
+    let nodes = rig.tap(at);
+    assert_eq!(wb.rail.get_untracked(), 1, "the rail reported Builds");
+    assert_eq!(
+        find_role(&nodes, Role::Tab, "Builds").and_then(|n| n.is_selected()),
+        Some(true),
+        "the rail shows Builds selected",
+    );
+
+    // Close a tab chip on its close mark (the trailing 12 px slot, inset by
+    // the chip's 14 px padding).
+    let chip = bounds_of(&nodes, Role::Tab, "logs");
+    let nodes = rig.tap(Point::new(chip.x1 - 20.0, chip.center().y));
+    assert_eq!(
+        wb.tabs.get_untracked(),
+        ["shell", "build", "notes"],
+        "the logs chip closed",
+    );
+    assert!(find_role(&nodes, Role::Tab, "logs").is_none());
+
+    // Toggle the docked inspector: at this width it pushes, so the table stays.
+    let at = bounds_of(&nodes, Role::Button, "Toggle inspector").center();
+    let nodes = rig.tap(at);
+    assert!(wb.panel_open.get_untracked());
+    assert!(
+        find_role(&nodes, Role::Region, "Inspector panel").is_some(),
+        "the inspector opened",
+    );
+    assert!(
+        find_role(&nodes, Role::Table, "").is_some(),
+        "a pushed inspector leaves the content reachable",
+    );
+    let at = bounds_of(&nodes, Role::Button, "Toggle inspector").center();
+    let nodes = rig.tap(at);
+    assert!(!wb.panel_open.get_untracked());
+    assert!(
+        find_role(&nodes, Role::Region, "Inspector panel").is_none(),
+        "the inspector closed",
+    );
+
+    // Raise the sticky build toast and press its primary action.
+    let at = bounds_of(&nodes, Role::Button, "Run build").center();
+    let nodes = rig.tap(at);
+    assert_eq!(rig.state.typed_toasts.get_untracked().len(), 1);
+    let at = bounds_of(&nodes, Role::Button, "Deploy").center();
+    rig.tap(at);
+    assert_eq!(rig.state.toast_note.get_untracked(), "build-1: Deploy");
+    let nodes = rig.settle();
+    assert!(
+        rig.state.typed_toasts.get_untracked().is_empty(),
+        "the action dismissed the toast and the app removed it",
+    );
+
+    // Sort the table by a header press.
+    let at = bounds_of(&nodes, Role::ColumnHeader, "CPU %").center();
+    let nodes = rig.tap(at);
+    assert_eq!(
+        wb.sort.get_untracked(),
+        Some((1, frust_glyph::TableSort::Ascending)),
+        "the CPU header asked for an ascending sort",
+    );
+
+    // Step the stepper: its plus button sits at the trailing edge.
+    let spin = bounds_of(&nodes, Role::SpinButton, "");
+    let nodes = rig.tap(Point::new(spin.x1 - 20.0, spin.center().y));
+    assert_eq!(wb.font_size.get_untracked(), 14.0, "plus stepped to 14");
+
+    // Type into the search field: the palette opens with what was typed.
+    let at = bounds_of(&nodes, Role::TextInput, "Workbench search").center();
+    rig.tap(at);
+    rig.key(Key::Character("t".into()));
+    assert!(wb.palette_open.get_untracked(), "typing opened the palette");
+    assert_eq!(rig.state.nav.depth(), 2, "the palette is pushed");
+    assert_eq!(wb.palette_query.get_untracked(), "t");
+
+    // The palette takes the keyboard when it appears: the next character,
+    // with no tap in between, extends its query instead of being dropped.
+    rig.key(Key::Character("e".into()));
+    assert_eq!(
+        wb.palette_query.get_untracked(),
+        "te",
+        "the second character reached the palette's query",
+    );
+    // Two rows match "te" (api-gateway, db-migrate); ArrowDown moves the
+    // highlight to the second and Enter runs it, again with no tap.
+    assert_eq!(wb.highlight.get_untracked(), 0);
+    rig.key(Key::Named(NamedKey::ArrowDown));
+    assert_eq!(
+        wb.highlight.get_untracked(),
+        1,
+        "ArrowDown moved the highlight"
+    );
+    rig.key(Key::Named(NamedKey::Enter));
+    assert!(!wb.palette_open.get_untracked(), "Enter closed the palette");
+    assert_eq!(rig.state.nav.depth(), 1);
+    assert_eq!(
+        wb.session.get_untracked(),
+        2,
+        "the second match (db-migrate) was run",
+    );
+}
+
+/// At a phone width a row too narrow to push the inspector beside the content
+/// shows it as an overlay behind a scrim: the content leaves semantics, and a
+/// scrim tap closes the inspector through `on_request_close`.
+#[test]
+fn workbench_inspector_overlays_at_phone_width() {
+    let _owner = setup();
+    let mut rig = WorkbenchRig::new(PHONE, false);
+    let nodes = rig.settle();
+    assert!(
+        find_role(&nodes, Role::Table, "").is_some(),
+        "the content shows"
+    );
+    assert!(
+        find_role(&nodes, Role::Tab, "Sessions").is_some(),
+        "the rail shows"
+    );
+
+    rig.state.workbench.panel_open.set(true);
+    let nodes = rig.settle();
+    assert!(find_role(&nodes, Role::Region, "Inspector panel").is_some());
+    assert!(
+        find_role(&nodes, Role::Table, "").is_none(),
+        "behind the scrim the content leaves semantics",
+    );
+
+    // Tap the scrim (published as a button over its hit rect).
+    let scrim = bounds_of(&nodes, Role::Button, "Close panel");
+    rig.tap(scrim.center());
+    assert!(
+        !rig.state.workbench.panel_open.get_untracked(),
+        "a scrim tap asked to close the inspector",
+    );
+    let nodes = rig.settle();
+    assert!(find_role(&nodes, Role::Table, "").is_some());
+}
+
+/// The Mod modifier of the platform: Cmd on Apple platforms, Ctrl elsewhere.
+fn mod_modifiers() -> Modifiers {
+    if cfg!(any(target_os = "macos", target_os = "ios")) {
+        Modifiers::META
+    } else {
+        Modifiers::CTRL
+    }
+}
+
+/// Mod+W closes the selected tab, the chord the palette's Close tab row shows.
+#[test]
+fn workbench_mod_w_closes_the_selected_tab() {
+    let _owner = setup();
+    let mut rig = WorkbenchRig::new(TABLET, false);
+    let wb = rig.state.workbench;
+    rig.settle();
+    wb.tab.set(Some(1));
+    rig.settle();
+    assert_eq!(wb.tabs.get_untracked(), ["shell", "logs", "build", "notes"]);
+
+    let event = KeyEvent {
+        key: Key::Character("w".into()),
+        modifiers: mod_modifiers(),
+        repeat: false,
+    };
+    rig.root
+        .event(&mut rig.state, &InputEvent::Key(event.clone()));
+    rig.root.event(&mut rig.state, &InputEvent::KeyUp(event));
+    rig.settle();
+    assert_eq!(
+        wb.tabs.get_untracked(),
+        ["shell", "build", "notes"],
+        "Mod+W closed the selected tab (logs)",
+    );
+    assert_eq!(wb.tab.get_untracked(), Some(1), "the selection stayed put");
+}
+
+/// Typed toasts raised on the Feedback page keep unique ids when the page is
+/// left and returned to: the counter outlives the page, so a second sticky
+/// toast does not replace the first pending one.
+#[test]
+fn feedback_toast_ids_stay_unique_across_a_remount() {
+    let _owner = setup();
+    let mut rig = WorkbenchRig::new(Size::new(1024.0, 3000.0), false);
+    rig.state.section.set(section_of("Feedback"));
+    let nodes = rig.settle();
+    let at = bounds_of(&nodes, Role::Button, "Sticky with actions").center();
+    rig.tap(at);
+    assert_eq!(rig.state.typed_toasts.get_untracked().len(), 1);
+
+    // Leave the section and come back: the page remounts.
+    rig.state.section.set(section_of("Foundations"));
+    rig.settle();
+    rig.state.section.set(section_of("Feedback"));
+    let nodes = rig.settle();
+    let at = bounds_of(&nodes, Role::Button, "Sticky with actions").center();
+    rig.tap(at);
+
+    let ids: Vec<String> = rig
+        .state
+        .typed_toasts
+        .get_untracked()
+        .iter()
+        .map(|t| t.id.clone())
+        .collect();
+    assert_eq!(ids.len(), 2, "the second toast did not replace the first");
+    assert_ne!(ids[0], ids[1], "the ids are distinct");
 }
