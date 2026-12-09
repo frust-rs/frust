@@ -47,11 +47,13 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   press in a Terminal field types the layout's character (AltGr+Q gives `@`) and stays with the
   platform; with it true the press is delivered as a chord carrying the base character, so Alt+B
   reads as `b`.
-- `TransitionSpec` gains the public field `pop_timing: Option<Timing>`. A struct literal no longer
-  compiles. Migration: add `pop_timing: None`; `TransitionSpec::new` and the other constructors are
-  unchanged.
-- `HeroDirective::Morph` gains the field `radius`. Migration: a pattern `Morph { dest }` adds `..`
-  or binds the field.
+- `TransitionSpec` is `#[non_exhaustive]` and gains the public field `pop_timing: Option<Timing>`.
+  A struct literal or struct-update of it no longer compiles outside the crate. Migration: build
+  specs with `TransitionSpec::new` and the other constructors, and set a pop timing with
+  `with_pop_timing`; the fields stay public for reading and assignment.
+- `HeroDirective::Morph` is a `#[non_exhaustive]` variant and gains the field `radius`. Migration:
+  a pattern adds `..` (`Morph { dest, radius, .. }`), and code that built the variant calls
+  `HeroDirective::morph(dest, radius)`.
 
 ### Added
 
@@ -188,6 +190,17 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Changed
 
+- Under a detector that opted in with `defer_to_nested_drags()`, a scroll whose content fits (and
+  is at rest) no longer takes the press from a control inside it that claimed the scroll's own
+  axis, on any physics: the control drags and the detector stands down. This affects apps with an
+  opted-in detector around a short `Bouncing` or `RubberBand` scroll that holds a slider or drag
+  control, which no longer rubber-bands for that press. Without an opted-in detector above, a
+  fitting scroll still takes the press as before.
+- A scroll surface with nothing of its own to report (its content fits, or its physics refuses
+  drags) now hands up the report of a same-axis scroll nested inside it. An outer scroll therefore defers to that nested scroll for a
+  direction it can take, where before the outer scroll took the drag over and cancelled it, and a
+  detector opted in with `defer_to_nested_drags()` stands down for it. No detector is needed for
+  the first effect, so it changes default scroll-in-scroll behaviour.
 - Overlay content receives every `Housekeeping` pass, whether or not its surface is shown; before,
   only while a focus notice was open. Deferred work inside floated content (`use_effect` effects,
   pending results) now drains while the surface is hidden.

@@ -87,9 +87,10 @@ overscroll, no pull-to-refresh, and the gesture forwards to the content. Mid-con
 even while moving. It works under both physics. A scroll that took the drag marks the press's claim
 (`took_drag`) and the detector stays out of it whichever way the finger turns; an enclosing scroll
 reads the same claim and takes a yielded drag over. Limits: no hand-off after the scroll took the
-drag, a detector separated from the flagged scroll by another scroll surface is not covered, and a
-flagged clamping scroll settling at its edge claims the pull-away direction to an enclosing scroll
-for that press. See `detent-sheet-handle-only` and `scroll-physics-claim-down-snapshot` in
+drag, a detector separated from the flagged scroll by another scroll surface sees its press-time
+report only when that surface's own report is unregistered and never sees `took_drag`, and a flagged
+clamping scroll settling at its edge claims the pull-away direction to an enclosing scroll for that
+press. See `detent-sheet-handle-only` and `scroll-physics-claim-down-snapshot` in
 [LIMITATIONS.md](../LIMITATIONS.md).
 
 **Under an opted-in detector.** A detector built with `.defer_to_nested_drags()` (see
@@ -98,17 +99,21 @@ pan drag. A scroll that can consume the drag's direction keeps the drag; one tha
 fits, or a clamping or flagged scroll pinned at that edge) lets the detector start; a bouncing
 scroll at its edge can still consume the pull. `.yield_drag_at_edge()` is still what hands an edge
 drag up from a flagged scroll with the opt-in off. The detector's horizontal recognizer does not
-defer to a horizontal scroll or pager; both act.
+defer to a horizontal scroll or pager; both act. A fitting scroll (nothing to scroll, at rest) under
+the opt-in leaves the press to a control inside it that claimed its own axis, on any physics, and
+the detector stands down; with no opted-in detector above, a fitting `Bouncing` scroll still takes
+the press to rubber-band.
 
 **Scroll surfaces and drag claims.** A surface always passes a cross-axis drag claim from its
-content up to a detector above. It passes an own-axis claim up only when it cannot take the drag on
-this press (its physics refuses the press, or every direction is deferred to a nested scroll or
-yielded); otherwise it hides the claim and its own scroll claim speaks for the content. Two
-limits: a flagged scroll that yields only one direction still hides the content's own-axis claim,
-so a same-axis control inside it and an opted-in detector both drag in the yielded direction; and
-on `Bouncing` physics (the default except on Android) a scroll whose content fits still takes the
-press to rubber-band and cancels a same-axis control inside it, so the detector then drags. Both
-are in [limitations/scroll-physics.md](../limitations/scroll-physics.md).
+content up to a detector above. It passes an own-axis claim up only when it will not take the drag
+on this press: its physics refuses the press, every direction is deferred to a nested scroll or
+yielded, or it is the fitting scroll under the opt-in described above. Otherwise it hides the claim
+and its own scroll claim speaks for the content. One limit: a flagged scroll that yields only one
+direction still hides the content's own-axis claim, so a same-axis control inside it and an
+opted-in detector both drag in the yielded direction. A surface whose own scroll report is
+unregistered (nothing to scroll, or a physics that refuses drags) hands a nested same-axis scroll's
+report up to the scroll claim above it. This limit and the rest of the opt-in's gaps are in
+[limitations/scroll-physics.md](../limitations/scroll-physics.md).
 
 **Long-press follow-ups.** With any of `on_long_press_move_update`, `on_long_press_end` or
 `on_long_press_cancel` set, a fired long press reports its later moves (`LongPressMoveDetails`, any

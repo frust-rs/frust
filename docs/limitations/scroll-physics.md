@@ -251,7 +251,7 @@ smaller version of the same tradeoff windowed virtualization already accepts els
 
 ### `detent-sheet-handle-only` — a sheet drags by its content only through a flagged same-axis scroll, with no mid-gesture hand-off
 
-**Observed**: `DetentController` is a headless driver. A sheet whose content is a same-axis `ScrollView`/`ListView` built with `.yield_drag_at_edge()` and wrapped in a `GestureDetector` gets the drags that would only pull the content past its edge: a finger-down drag with the content at its top, or a finger-up drag at its end. What remains: once the scroll has taken a drag (mid-content, moving at the `Down`, or displaced) it keeps the whole gesture, so content scrolled to its top mid-drag does not hand over to the sheet until the next `Down`; the yield is same-axis only; a detector separated from the flagged scroll by another scroll surface is not covered; and an unflagged scroll still takes a same-axis drag before a sheet below or around it keeps it, unless the detector opts in with `defer_to_nested_drags()`, which stands it down for a scroll below that can take a vertical drag (see `scroll-physics-nested-drag-claim-gaps`). The playground sheet therefore still lives on a full-screen pushed route and moves only by its grab handle.
+**Observed**: `DetentController` is a headless driver. A sheet whose content is a same-axis `ScrollView`/`ListView` built with `.yield_drag_at_edge()` and wrapped in a `GestureDetector` gets the drags that would only pull the content past its edge: a finger-down drag with the content at its top, or a finger-up drag at its end. What remains: once the scroll has taken a drag (mid-content, moving at the `Down`, or displaced) it keeps the whole gesture, so content scrolled to its top mid-drag does not hand over to the sheet until the next `Down`; the yield is same-axis only; a detector separated from the flagged scroll by another scroll surface sees the flagged scroll's press-time report only when that surface's own report is unregistered (its content fits, or its physics refuses drags), and never sees its `took_drag` mark (see `scroll-physics-yield-took-drag-not-forwarded`); and an unflagged scroll still takes a same-axis drag before a sheet below or around it keeps it, unless the detector opts in with `defer_to_nested_drags()`, which stands it down for a scroll below that can take a vertical drag. The playground sheet therefore still lives on a full-screen pushed route and moves only by its grab handle.
 
 **Applies to**: draggable sheets built on `DetentController` whose content scrolls and should hand off to the sheet within one gesture, or that sit behind a second scroll surface.
 
@@ -267,17 +267,79 @@ smaller version of the same tradeoff windowed virtualization already accepts els
 
 **Why accepted**: a mid-gesture handback needs the live-claim seam recorded in `scroll-physics-claim-down-snapshot`; the press-time claim keeps the opt-in a pure read of the `Down` forward.
 
+**Removal trigger**: retire this entry when the claim becomes a live per-contact cell that a scroll surface and a detector re-read during the gesture, so a claimant that stops dragging hands the press back and a second contact can claim.
+
 **Evidence**: `crates/frust-widgets/src/drag_claim.rs` module docs; `crates/frust-widgets/tests/nested_drag_stand_down.rs`.
 
-### `scroll-physics-nested-drag-claim-gaps` — the opt-in's scroll rule is vertical-only and a scroll surface can hide or miss a claim
+### `scroll-physics-nested-drag-claim-no-opt-in-fitting-scroll` — without an opted-in detector above, a fitting `Bouncing` or `RubberBand` scroll still takes the press from a control inside it
 
-**Observed**: the scroll rule of `defer_to_nested_drags()` covers vertical drags only: an opted-in detector's horizontal recognizer does not defer to a horizontal pager or scroll, and both act. A `yield_drag_at_edge` scroll that yields one direction still hides its content's own-axis claim, so a same-axis control inside it and the detector both drag in the yielded direction. On `Bouncing` physics a scroll whose content fits still takes the press to rubber-band and cancels a same-axis control inside it, and the detector then drags. A scroll that can scroll, nested under one that cannot, is not seen by the detector. Only `GestureDetector`, `pan_zoom`, the core, Material, shadcn and beUI sliders and custom `claim_drag` callers declare a claim; every other drag-taking widget (`edge_pan`, `draggable`, `card_switcher`, a scrollbar thumb and the rest) declares none, so the detector does not stand down for it.
+**Observed**: a scroll whose content fits, on `Bouncing` or `RubberBand` physics, takes the press to rubber-band and cancels a same-axis control inside it (a slider, a drag row). Under a detector built with `defer_to_nested_drags()` the surface leaves the press to that control instead; with no such detector above, the default is unchanged.
 
-**Applies to**: opted-in detectors (sheets, cards) around scrolls, pagers and sliders in the cases above.
+**Applies to**: short `Bouncing` scrolls (the default physics except on Android) that hold a same-axis drag control and sit under no opted-in detector.
 
-**Why accepted**: the claim is a direction-free press snapshot; closing these needs per-direction live claims.
+**Why accepted**: the stand-down is part of the opt-in's contract, and changing the default would alter rubber-banding for every short scroll in every app.
 
-**Evidence**: `crates/frust-widgets/tests/nested_cross_axis_scroll.rs`; `crates/frust-widgets/tests/nested_drag_stand_down.rs`; `crates/frust-widgets/src/scroll_core.rs` (`pointer_down`).
+**Evidence**: `crates/frust-widgets/src/scroll_core.rs` (`leaves_press_to_claimant`); `crates/frust-widgets/tests/nested_drag_stand_down.rs` (`a_fitting_bouncing_scroll_under_a_plain_outer_takes_the_press`).
+
+### `scroll-physics-fitting-scroll-press-decision` — a fitting scroll decides at the press whether it leaves the press to its content
+
+**Observed**: the decision to stand out of a press is taken at the primary `Down` and stored. A surface whose content grows during the press stays out until the next press, and a control that claims on press and never drags leaves a fitting scroll without its rubber-band for that press.
+
+**Applies to**: fitting scrolls under an opted-in detector whose content changes size mid-press, or that hold a control that claims without dragging.
+
+**Why accepted**: same snapshot as `scroll-physics-claim-down-snapshot`; each press is decided afresh, so the effect lasts one press.
+
+**Evidence**: `crates/frust-widgets/src/scroll_core.rs` (`takes_no_drag_at_down`, `pointer_down`); `crates/frust-widgets/tests/nested_drag_stand_down.rs` (`a_fitting_bouncing_scroll_decides_every_press_afresh`).
+
+### `scroll-physics-nested-drag-claim-unopted-middle-detector` — a same-axis detector with no opt-in between an opted-in detector and a fitting scroll drags together with the control inside the scroll
+
+**Observed**: with an opted-in detector above, a same-axis drag detector without the opt-in between it and a fitting scroll, and a same-axis control inside that scroll, the middle detector and the control both drag.
+
+**Applies to**: nested drag detectors where only the outermost opted in.
+
+**Why accepted**: a detector's default is that it and its child both act; the opt-in is per detector and is not inherited by a detector below it.
+
+**Evidence**: no test pins this case; the rule follows from `GestureDetectorElement::forward_down` in `crates/frust-widgets/src/gesture.rs` and the `DragClaim::for_host` copy in `crates/frust-widgets/src/drag_claim.rs`.
+
+### `scroll-physics-yield-took-drag-not-forwarded` — a yielding scroll's `took_drag` mark is not forwarded through a surface between it and the detector
+
+**Observed**: a `yield_drag_at_edge` scroll that takes a drag marks the press's claim (`took_drag`) so the enclosing detector stays out for the rest of the press. When another scroll surface sits between the two, the mark is written into that surface's cell and never reaches the detector, so once the flagged scroll has taken the drag, a finger that turns toward the direction it yields can start the detector's drag as well. A surface in between whose own report is registered also hides the flagged scroll's press-time report; one whose report is unregistered hands it up.
+
+**Applies to**: sheets or cards whose flagged scroll sits inside a second scroll surface.
+
+**Why accepted**: the mark is written after the press into the nearest cell, and a surface hands up only the press-time report; forwarding it needs the live-claim seam recorded in `scroll-physics-claim-down-snapshot`.
+
+**Evidence**: `crates/frust-widgets/src/scroll_core.rs` (`pointer_down`, `claim_host`); no test pins this case.
+
+### `scroll-physics-nested-drag-claim-vertical-only` — the opt-in's scroll rule is vertical-only
+
+**Observed**: the scroll rule of `defer_to_nested_drags()` covers vertical drags only: an opted-in detector's horizontal recognizer does not defer to a horizontal pager or scroll, and both act.
+
+**Applies to**: opted-in detectors with a horizontal drag around horizontal scrolls or pagers.
+
+**Why accepted**: the claim is a direction-free press snapshot; closing this needs per-direction live claims.
+
+**Evidence**: `crates/frust-widgets/tests/nested_cross_axis_scroll.rs`; `crates/frust-widgets/tests/nested_drag_stand_down.rs`.
+
+### `scroll-physics-nested-drag-claim-one-way-yield-hides-claim` — a `yield_drag_at_edge` scroll that yields one direction hides its content's own-axis claim
+
+**Observed**: a flagged scroll that yields one direction still hides the own-axis claim of a control inside it, so that control and the detector both drag in the yielded direction.
+
+**Applies to**: opted-in detectors around a flagged scroll holding a same-axis control.
+
+**Why accepted**: the claim carries no direction, so the surface cannot pass it up for one direction only.
+
+**Evidence**: `crates/frust-widgets/src/scroll_core.rs` (`pointer_down`); `crates/frust-widgets/tests/nested_drag_stand_down.rs`.
+
+### `scroll-physics-nested-drag-claim-undeclared-drags` — only some drag-taking widgets declare a drag claim
+
+**Observed**: only `GestureDetector`, `pan_zoom`, the core, Material, shadcn and beUI sliders and custom `claim_drag` callers declare a claim; every other drag-taking widget (`edge_pan`, `draggable`, `card_switcher`, a scrollbar thumb and the rest) declares none, so an opted-in detector does not stand down for it.
+
+**Applies to**: opted-in detectors around those widgets.
+
+**Why accepted**: each widget needs its own audit of when it will really drag; custom widgets can declare through `claim_drag`.
+
+**Evidence**: `crates/frust-widgets/src/drag_claim.rs` module docs.
 
 ### `scroll-detent-semantics-bounds-at-rest` — accessibility bounds of content inside a moving detent or scroll surface refresh when the motion comes to rest, not during it
 
