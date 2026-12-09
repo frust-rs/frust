@@ -1213,6 +1213,7 @@ impl Widget for ModalWidget {
                 chord: Chord::new(Key::Named(NamedKey::Escape), Modifiers::default()),
                 label: "Close".to_string(),
                 scope: ShortcutScope::Local,
+                group: None,
             });
         }
         // Focus on appear, before the content so a field inside that asks for

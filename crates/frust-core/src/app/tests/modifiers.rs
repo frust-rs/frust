@@ -24,6 +24,7 @@ impl crate::widget::Widget for Probe {
                 chord: Chord::parse("Ctrl+K").unwrap(),
                 label: "k".to_string(),
                 scope: ShortcutScope::AppGlobal,
+                group: None,
             });
         }
     }

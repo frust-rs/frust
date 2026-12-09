@@ -85,6 +85,7 @@ impl crate::widget::Widget for Leaf {
                 chord: Chord::parse(chord).unwrap(),
                 label: slot.name.to_string(),
                 scope: slot.scope,
+                group: None,
             });
         }
     }

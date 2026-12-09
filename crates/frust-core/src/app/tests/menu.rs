@@ -92,6 +92,7 @@ impl crate::widget::Widget for Leaf {
                 chord: Chord::parse(chord).unwrap(),
                 label: slot.name.to_string(),
                 scope: ShortcutScope::AppGlobal,
+                group: None,
             });
         }
         if let Some(item) = slot.menu {

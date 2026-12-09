@@ -64,6 +64,7 @@ impl Widget for Leaf {
                 chord: Chord::parse("Tab").unwrap(),
                 label: self.name.to_string(),
                 scope: ShortcutScope::AppGlobal,
+                group: None,
             });
         }
     }
