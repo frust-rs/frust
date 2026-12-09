@@ -174,6 +174,14 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   too. `f64::INFINITY` is a capsule. Each endpoint's radius is capped at half its rect's shorter
   side before the two interpolate, and an endpoint with no radius counts as 0.
   `PaintCtx::report_hero_rounded` reports a hero's rect with its radius for a custom hero widget.
+- `GestureDetector::defer_to_nested_drags()` is an opt-in (off by default, so nothing changes
+  without it): the detector stands down for a nested drag claimant on its drag's axis, and for a
+  scroll below that can take a vertical drag, flagged with `yield_drag_at_edge` or not. A claimant
+  on the other axis never blocks it. A slider inside a dragged sheet or card now keeps its drag.
+- `claim_drag(DragAxes)` declares, from a custom widget's pointer-down, the drag axes it will take
+  (`DragAxes::NONE`, `HORIZONTAL`, `VERTICAL`, `BOTH`), exported from `frust_widgets`, `frust` and
+  `frust::authoring`. `GestureDetector`, `pan_zoom` and the core, Material, shadcn and beUI
+  sliders declare theirs; `edge_pan` and `draggable` do not.
 
 ### Changed
 
