@@ -32,7 +32,9 @@ resets the cursor.
 `EventCtx::set_cursor`, on every shell. **Mobile adds one transient shape**: both mobile shells map a
 touch drag to `PointerPhase::Move` and the hover pass does not consult the contact's
 `PointerSource`, so a finger sliding over a non-capturing hover consumer tints it until the lift's
-`Up` ends the link (only a **captured** pointer is refused structurally).
+`Up` ends the link (only a **captured** pointer is refused structurally). A mouse or trackpad on a
+mobile shell arrives with mouse identity, so it hovers like a desktop pointer, and the mobile
+shells now call `pointer_left` when it leaves the view.
 
 **Why accepted**: hover is derived only from a real pointer `Move`, with no synthetic re-derivation
 pass, because a per-frame position re-test independent of input would give hover a polling loop
