@@ -121,11 +121,12 @@ use crate::badge::LayoutGuard;
 use frust::Theme;
 use frust::authoring::Role;
 use frust::authoring::text::{
-    FontFamily, FontWeight, GenericSlot, TextContext, TextLayout, TextStyle,
+    FontFamily, FontWeight, GenericSlot, TextContext, TextLayout, TextOverflow, TextStyle,
 };
 use frust::authoring::{
-    AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent,
-    LayoutCtx, PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View, ViewSeq, Widget,
+    Action, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, ErasedCallback, EventCtx,
+    EventResult, InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View,
+    ViewSeq, Widget, erase_callback,
 };
 use frust::{Curve, FrameTime};
 use kurbo::{Affine, Point, Rect, Size};
@@ -227,6 +228,14 @@ const BANNER_FONT_SIZE: f32 = 11.0;
 const BANNER_WARNING_BG_ALPHA: f32 = 0.15;
 /// Banner success-tint background alpha (`--success-faint:rgba(...,0.12)`).
 const BANNER_SUCCESS_BG_ALPHA: f32 = 0.12;
+/// Banner info-tint background alpha (the success tint's, `0.12`).
+const BANNER_INFO_BG_ALPHA: f32 = 0.12;
+/// Gap between the banner text and its trailing action, logical px.
+const BANNER_ACTION_GAP: f64 = 12.0;
+/// Horizontal hit-box growth around the banner action's label, logical px.
+const BANNER_ACTION_HIT_PAD: f64 = 8.0;
+/// Banner action pressed wash alpha over the banner ink.
+const BANNER_ACTION_PRESSED_ALPHA: f32 = 0.18;
 /// Banner bottom-border alpha, both variants (`--warning-border`/the
 /// `rgba(95,216,143,0.35)` success border-color).
 const BANNER_BORDER_ALPHA: f32 = 0.35;
@@ -255,6 +264,8 @@ const FALLBACK_WASH: Color = Color::from_rgb8(0xff, 0xb6, 0x27);
 const FALLBACK_SHADOW: Color = Color::from_rgb8(0x00, 0x00, 0x00);
 /// Banner warning ink — `--warning` / themed `StatusPalette::warning`.
 const FALLBACK_BANNER_WARNING: Color = Color::from_rgb8(0xf5, 0xc8, 0x60);
+/// Banner info ink — `--info` / themed `StatusPalette::info`.
+const FALLBACK_BANNER_INFO: Color = Color::from_rgb8(0x5e, 0xc8, 0xd8);
 /// Banner success ink — `--success` / themed `StatusPalette::success`.
 const FALLBACK_BANNER_SUCCESS: Color = Color::from_rgb8(0x5f, 0xd8, 0x8f);
 
@@ -299,9 +310,10 @@ fn resolve_colors(theme: Option<&Theme>) -> BarColors {
 }
 
 /// The resolved `(background, border, ink)` triple for a connection banner
-/// variant. Warning and success take three cases, in this order: a theme with
-/// a `StatusPalette` extension uses the palette's warning/success role; a theme
-/// without one uses its scheme's `primary` role; no theme at all uses the
+/// variant. Warning, success and info take three cases, in this order: a theme
+/// with a `StatusPalette` extension uses the palette's warning/success/info
+/// role; a theme without one uses its scheme's `primary` role (`tertiary` for
+/// info, matching the alert); no theme at all uses the
 /// literal Glyph-dark constants. The tint/border are the ink at
 /// [`BANNER_WARNING_BG_ALPHA`]/[`BANNER_SUCCESS_BG_ALPHA`] and
 /// [`BANNER_BORDER_ALPHA`] respectively.
@@ -313,18 +325,24 @@ fn resolve_banner_colors(theme: Option<&Theme>, variant: BannerVariant) -> (Colo
                 match variant {
                     BannerVariant::Warning => c.warning,
                     BannerVariant::Success => c.success,
+                    BannerVariant::Info => c.info,
                 }
             }
-            None => theme.scheme().primary,
+            None => match variant {
+                BannerVariant::Info => theme.scheme().tertiary,
+                BannerVariant::Warning | BannerVariant::Success => theme.scheme().primary,
+            },
         },
         None => match variant {
             BannerVariant::Warning => FALLBACK_BANNER_WARNING,
             BannerVariant::Success => FALLBACK_BANNER_SUCCESS,
+            BannerVariant::Info => FALLBACK_BANNER_INFO,
         },
     };
     let bg_alpha = match variant {
         BannerVariant::Warning => BANNER_WARNING_BG_ALPHA,
         BannerVariant::Success => BANNER_SUCCESS_BG_ALPHA,
+        BannerVariant::Info => BANNER_INFO_BG_ALPHA,
     };
     (
         with_alpha(ink, bg_alpha),
@@ -472,6 +490,8 @@ struct ShapedRun {
     content: String,
     layout: Option<TextLayout>,
     guard: LayoutGuard,
+    /// Whether the cached layout is the one-line ellipsized form.
+    ellipsized: bool,
 }
 
 impl ShapedRun {
@@ -480,20 +500,45 @@ impl ShapedRun {
             content: content.into(),
             layout: None,
             guard: LayoutGuard::default(),
+            ellipsized: false,
         }
     }
 
     fn layout(&mut self, ctx: &mut LayoutCtx, style: &TextStyle, max_width: Option<f32>) -> Size {
+        self.layout_with(ctx, style, max_width, false)
+    }
+
+    /// [`layout`](Self::layout), optionally as one line cut with an ellipsis
+    /// at `max_width`.
+    fn layout_with(
+        &mut self,
+        ctx: &mut LayoutCtx,
+        style: &TextStyle,
+        max_width: Option<f32>,
+        ellipsize: bool,
+    ) -> Size {
         if let Some(cached) = &self.layout
+            && self.ellipsized == ellipsize
             && self.guard.matches(style, max_width)
         {
             return cached.size();
         }
         let stamp = LayoutGuard::stamp(style);
         let text_ctx = ctx.text_context::<TextContext>();
-        let laid = text_ctx.layout(&self.content, style, max_width);
+        let laid = if ellipsize {
+            text_ctx.layout_bounded(
+                &self.content,
+                style,
+                max_width,
+                Some(1),
+                TextOverflow::Ellipsis,
+            )
+        } else {
+            text_ctx.layout(&self.content, style, max_width)
+        };
         let size = laid.size();
         self.layout = Some(laid);
+        self.ellipsized = ellipsize;
         self.guard.record(style, max_width, stamp);
         size
     }
@@ -568,6 +613,9 @@ pub enum BannerVariant {
     /// The reconnect-success flash (`--success` tint, the HTML's `recovered`
     /// state).
     Success,
+    /// A neutral notice (the theme's info tone: `StatusPalette::info`, else
+    /// the scheme's `tertiary`, else the Glyph cyan).
+    Info,
 }
 
 /// A connection-loss banner strip: a caller-supplied `text` line under a
@@ -585,6 +633,13 @@ pub fn banner_spec(text: impl Into<String>, variant: BannerVariant) -> BannerSpe
         text: text.into(),
         variant,
     }
+}
+
+/// The banner's trailing action: a compact text button. It lives on the app
+/// bar (not on [`BannerSpec`], which is not generic over `State`).
+struct BannerAction<State: 'static> {
+    label: String,
+    on_press: Rc<dyn Fn(&mut State)>,
 }
 
 /// The large scroll-collapse configuration: a `big_title` shown at 19px
@@ -621,6 +676,7 @@ pub struct AppBarView<State: 'static> {
     large: Option<LargeConfig<State>>,
     collapse_progress: f64,
     banner: Option<BannerSpec>,
+    banner_action: Option<BannerAction<State>>,
 }
 
 /// Create a Glyph AppBar titled `title`, with no leading slot, actions,
@@ -639,6 +695,7 @@ pub fn app_bar<State: 'static>(title: impl Into<String>) -> AppBarView<State> {
         large: None,
         collapse_progress: 0.0,
         banner: None,
+        banner_action: None,
     }
 }
 
@@ -740,6 +797,29 @@ impl<State: 'static> AppBarView<State> {
         self.banner = banner;
         self
     }
+
+    /// Add a compact text action (`Retry`, `Details`) at the banner's trailing
+    /// edge, drawn in the banner's foreground colour and firing `on_press` on
+    /// a completed primary press. It exists only while a banner is set (see
+    /// [`banner`](Self::banner)); with none it is ignored. The banner text is
+    /// cut to one ellipsized line before it. Without this call a banner is
+    /// laid out exactly as before.
+    pub fn banner_action(
+        mut self,
+        label: impl Into<String>,
+        on_press: impl Fn(&mut State) + 'static,
+    ) -> Self {
+        self.banner_action = Some(BannerAction {
+            label: label.into(),
+            on_press: Rc::new(on_press),
+        });
+        self
+    }
+
+    /// The action in effect: set, and a banner is set to carry it.
+    fn live_banner_action(&self) -> Option<&BannerAction<State>> {
+        self.banner.as_ref().and(self.banner_action.as_ref())
+    }
 }
 
 /// Collect the current face's interactive child views into one ordered slice —
@@ -796,6 +876,13 @@ pub struct AppBarWidget {
     banner_run: ShapedRun,
     banner_text: Option<String>,
     banner_variant: BannerVariant,
+    /// The banner action's label run. Kept while the banner closes so the
+    /// action fades with it; dropped when the banner stays and the action goes.
+    banner_action_run: Option<ShapedRun>,
+    /// Present only while the action is live (a banner is set).
+    banner_action_cb: Option<ErasedCallback>,
+    banner_action_pressed: bool,
+    banner_action_captured: bool,
     // --- animation state (advanced from `PaintCtx::frame_time`) ---
     elev_progress: f64,
     sel_progress: f64,
@@ -834,6 +921,9 @@ pub struct AppBarWidget {
     /// last-laid `banner_progress`).
     banner_rect: Rect,
     banner_text_pos: Point,
+    /// The banner action's label origin and hit box (local coordinates).
+    banner_action_pos: Point,
+    banner_action_rect: Rect,
     /// The selection close button's hit box, in widget-local coordinates.
     close_rect: Rect,
     close_pressed: bool,
@@ -895,6 +985,14 @@ impl<State: 'static> View<State> for AppBarView<State> {
                 .banner
                 .as_ref()
                 .map_or(BannerVariant::Warning, |b| b.variant),
+            banner_action_run: self
+                .live_banner_action()
+                .map(|a| ShapedRun::new(a.label.clone())),
+            banner_action_cb: self
+                .live_banner_action()
+                .map(|a| erase_callback(&a.on_press)),
+            banner_action_pressed: false,
+            banner_action_captured: false,
             elev_progress: if self.elevated { 1.0 } else { 0.0 },
             sel_progress: if selection_present { 1.0 } else { 0.0 },
             banner_progress: if banner_present { 1.0 } else { 0.0 },
@@ -916,6 +1014,8 @@ impl<State: 'static> View<State> for AppBarView<State> {
             meta_alpha: 1.0,
             banner_rect: Rect::ZERO,
             banner_text_pos: Point::ZERO,
+            banner_action_pos: Point::ZERO,
+            banner_action_rect: Rect::ZERO,
             close_rect: Rect::ZERO,
             close_pressed: false,
             close_captured: false,
@@ -1069,6 +1169,30 @@ impl<State: 'static> View<State> for AppBarView<State> {
             }
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
+
+        // Banner action: the label reshapes (and the banner text re-cuts) on a
+        // change; the callback is refreshed every rebuild. Clearing the banner
+        // keeps the last label for the close fade, but the action is inert.
+        let prev_label = prev.live_banner_action().map(|a| a.label.as_str());
+        match self.live_banner_action() {
+            Some(a) => {
+                if prev_label != Some(a.label.as_str()) || element.banner_action_run.is_none() {
+                    element.banner_action_run = Some(ShapedRun::new(a.label.clone()));
+                    flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+                }
+            }
+            None => {
+                element.banner_action_pressed = false;
+                element.banner_action_captured = false;
+                if self.banner.is_some() && element.banner_action_run.is_some() {
+                    element.banner_action_run = None;
+                    flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+                }
+            }
+        }
+        element.banner_action_cb = self
+            .live_banner_action()
+            .map(|a| erase_callback(&a.on_press));
 
         flags
     }
@@ -1476,6 +1600,7 @@ impl AppBarWidget {
     ) -> f64 {
         if !self.banner_present && self.banner_progress <= 0.0 {
             self.banner_rect = Rect::ZERO;
+            self.banner_action_rect = Rect::ZERO;
             return 0.0;
         }
         let eased = BANNER_CURVE.transform(self.banner_progress).max(0.0);
@@ -1483,8 +1608,29 @@ impl AppBarWidget {
         self.banner_rect =
             Rect::from_origin_size(Point::new(0.0, bar_bottom), Size::new(width, banner_h));
         let (side_l, side_r) = self.side_insets;
-        let max_w = (width - 2.0 * BANNER_PAD_X - side_l - side_r).max(0.0);
-        let tsize = self.banner_run.layout(ctx, style, Some(max_w as f32));
+        let mut max_w = (width - 2.0 * BANNER_PAD_X - side_l - side_r).max(0.0);
+        // A trailing action takes the strip's end; the text is cut to one
+        // ellipsized line before it.
+        let ellipsize = self.banner_action_run.is_some();
+        if let Some(run) = self.banner_action_run.as_mut() {
+            let action_style = style.clone().with_weight(FontWeight::MEDIUM);
+            let asize = run.layout(ctx, &action_style, None);
+            let right = width - side_r - BANNER_PAD_X;
+            let x = (right - asize.width).max(side_l + BANNER_PAD_X);
+            self.banner_action_pos = Point::new(x, bar_bottom + (banner_h - asize.height) / 2.0);
+            self.banner_action_rect = Rect::new(
+                (x - BANNER_ACTION_HIT_PAD).max(0.0),
+                bar_bottom,
+                (x + asize.width + BANNER_ACTION_HIT_PAD).min(width),
+                bar_bottom + banner_h,
+            );
+            max_w = (x - BANNER_ACTION_GAP - side_l - BANNER_PAD_X).max(0.0);
+        } else {
+            self.banner_action_rect = Rect::ZERO;
+        }
+        let tsize = self
+            .banner_run
+            .layout_with(ctx, style, Some(max_w as f32), ellipsize);
         self.banner_text_pos = Point::new(
             side_l + BANNER_PAD_X,
             bar_bottom + (banner_h - tsize.height) / 2.0,
@@ -1700,12 +1846,76 @@ impl AppBarWidget {
             ),
             scene,
         );
+        if let Some(run) = &self.banner_action_run {
+            if self.banner_action_pressed {
+                scene.fill_rect(
+                    Point::new(
+                        origin.x + self.banner_action_rect.x0,
+                        origin.y + self.banner_action_rect.y0,
+                    ),
+                    Size::new(
+                        self.banner_action_rect.width(),
+                        self.banner_action_rect.height(),
+                    ),
+                    with_alpha(colors.2, BANNER_ACTION_PRESSED_ALPHA),
+                );
+            }
+            run.paint(
+                Point::new(
+                    origin.x + self.banner_action_pos.x,
+                    origin.y + self.banner_action_pos.y,
+                ),
+                scene,
+            );
+        }
         if layered {
             scene.pop_layer();
         }
     }
 
     fn event_impl(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        // The banner action: a widget-owned press target, live only while a
+        // banner carries it.
+        if self.banner_action_cb.is_some()
+            && let InputEvent::Pointer(p) = event
+        {
+            if self.banner_action_captured {
+                match p.phase {
+                    PointerPhase::Move => {
+                        self.banner_action_pressed = self.banner_action_rect.contains(p.position);
+                        ctx.request_redraw();
+                        return EventResult::Handled;
+                    }
+                    PointerPhase::Up => {
+                        if self.banner_action_rect.contains(p.position)
+                            && let Some(on_press) = &mut self.banner_action_cb
+                        {
+                            on_press(ctx);
+                        }
+                        self.banner_action_pressed = false;
+                        self.banner_action_captured = false;
+                        ctx.request_redraw();
+                        return EventResult::Handled;
+                    }
+                    PointerPhase::Cancel => {
+                        self.banner_action_pressed = false;
+                        self.banner_action_captured = false;
+                        ctx.request_redraw();
+                        return EventResult::Handled;
+                    }
+                    PointerPhase::Down => {}
+                }
+            } else if p.phase == PointerPhase::Down
+                && presses(p)
+                && self.banner_action_rect.contains(p.position)
+            {
+                self.banner_action_pressed = true;
+                self.banner_action_captured = true;
+                ctx.capture_pointer();
+                ctx.request_redraw();
+                return EventResult::Handled;
+            }
+        }
         // The widget-owned selection close button takes precedence over the
         // child action pods (it occupies the leading slot in selection mode).
         if self.selection_present
@@ -1778,6 +1988,12 @@ impl AppBarWidget {
         let meta = self.meta.as_ref();
         let banner_text = self.banner_text.clone();
         let banner_present = self.banner_present;
+        let banner_action = self
+            .banner_action_cb
+            .as_ref()
+            .and(self.banner_action_run.as_ref())
+            .map(|r| r.content.clone());
+        let banner_action_rect = self.banner_action_rect;
         ctx.push_container(
             Role::TitleBar,
             |node| node.set_label(label.as_str()),
@@ -1804,6 +2020,21 @@ impl AppBarWidget {
                 // shown.
                 if banner_present && let Some(text) = &banner_text {
                     ctx.push_node(Role::Label, |node| node.set_label(text.as_str()));
+                    if let Some(label) = &banner_action {
+                        // Bounds on the hit box, so an accessibility Click
+                        // taps the action and not the bar's centre.
+                        let (o, r) = (ctx.origin(), banner_action_rect);
+                        ctx.push_node(Role::Button, |node| {
+                            node.set_label(label.as_str());
+                            node.add_action(Action::Click);
+                            node.set_bounds(frust::accesskit::Rect {
+                                x0: o.x + r.x0,
+                                y0: o.y + r.y0,
+                                x1: o.x + r.x1,
+                                y1: o.y + r.y1,
+                            });
+                        });
+                    }
                 }
             },
         );
@@ -3148,6 +3379,254 @@ mod tests {
                 .any(|(_, n)| n.role() == Role::Label && n.label() == Some("connection lost")),
             "the banner text contributes a Label node"
         );
+    }
+
+    // -- Banner action and the Info variant ----------------------------------
+
+    /// A one-line banner text and a long one, for the ellipsis comparison.
+    const SHORT_BANNER: &str = "offline";
+    const LONG_BANNER: &str =
+        "connection lost, retrying the primary host in a few seconds (attempt 14 of 20)";
+
+    fn banner_bar(text: &str) -> AppBarView<()> {
+        app_bar("terminal").banner(Some(banner_spec(text, BannerVariant::Warning)))
+    }
+
+    fn deliver_banner(w: &mut AppBarWidget, events: &[InputEvent]) {
+        let mut state = ();
+        let state: &mut dyn Any = &mut state;
+        let mut ctx = EventCtx::new(state, Point::ZERO, w.total_size);
+        for e in events {
+            w.event(&mut ctx, e);
+        }
+    }
+
+    fn pointer(phase: PointerPhase, p: Point) -> InputEvent {
+        InputEvent::Pointer(PointerEvent {
+            phase,
+            position: p,
+            button: PointerButton::Primary,
+        })
+    }
+
+    #[test]
+    fn a_banner_without_an_action_is_unchanged() {
+        let mut w = build(&banner_bar(LONG_BANNER));
+        let size = layout(&mut w, Size::new(360.0, 300.0), None);
+        assert_eq!(size, Size::new(360.0, BAR_HEIGHT + BANNER_HEIGHT));
+        assert_eq!(w.banner_rect.height(), BANNER_HEIGHT);
+        assert_eq!(w.banner_text_pos.x, BANNER_PAD_X);
+        assert_eq!(w.banner_action_rect, Rect::ZERO);
+        assert!(w.banner_action_run.is_none() && w.banner_action_cb.is_none());
+        assert!(!w.banner_run.ellipsized, "the text keeps wrapping");
+    }
+
+    #[test]
+    fn a_banner_action_lays_out_trailing_and_ellipsizes_the_text_before_it() {
+        let presses = Rc::new(Cell::new(0u32));
+        let p = presses.clone();
+        let view =
+            banner_bar(LONG_BANNER).banner_action("Retry", move |_: &mut ()| p.set(p.get() + 1));
+        let mut w = build(&view);
+        let size = layout(&mut w, Size::new(360.0, 300.0), None);
+        assert_eq!(size.height, BAR_HEIGHT + BANNER_HEIGHT, "same strip height");
+
+        let rect = w.banner_action_rect;
+        assert!(rect.width() > 0.0 && rect.x1 <= 360.0);
+        let label_right =
+            w.banner_action_pos.x + w.banner_action_run.as_ref().unwrap().size().width;
+        assert_eq!(
+            label_right,
+            360.0 - BANNER_PAD_X,
+            "flush to the trailing padding"
+        );
+
+        // One ellipsized line that ends before the action.
+        assert!(w.banner_run.ellipsized);
+        let mut short = build(&banner_bar(SHORT_BANNER).banner_action("Retry", |_: &mut ()| {}));
+        layout(&mut short, Size::new(360.0, 300.0), None);
+        assert_eq!(
+            w.banner_run.size().height,
+            short.banner_run.size().height,
+            "a long text is one line, like a short one"
+        );
+        assert!(
+            w.banner_text_pos.x + w.banner_run.size().width + BANNER_ACTION_GAP
+                <= w.banner_action_pos.x + 0.5,
+            "the text ends before the action"
+        );
+
+        // Up outside the hit box does not fire; a completed press fires once.
+        let inside = rect.center();
+        deliver_banner(
+            &mut w,
+            &[
+                pointer(PointerPhase::Down, inside),
+                pointer(PointerPhase::Up, Point::new(5.0, 5.0)),
+            ],
+        );
+        assert_eq!(presses.get(), 0);
+        deliver_banner(
+            &mut w,
+            &[
+                pointer(PointerPhase::Down, inside),
+                pointer(PointerPhase::Up, inside),
+            ],
+        );
+        assert_eq!(presses.get(), 1);
+    }
+
+    #[test]
+    fn the_banner_action_exists_only_while_a_banner_is_set() {
+        // No banner: the action is ignored entirely.
+        let orphan = app_bar::<()>("terminal").banner_action("Retry", |_: &mut ()| {});
+        let w = build(&orphan);
+        assert!(w.banner_action_run.is_none() && w.banner_action_cb.is_none());
+
+        // Banner and action, then the action alone goes: reshaped and inert.
+        let with = banner_bar(SHORT_BANNER).banner_action("Retry", |_: &mut ()| {});
+        let without = banner_bar(SHORT_BANNER);
+        let mut w = build(&with);
+        assert!(w.banner_action_cb.is_some());
+        let flags = rebuild(&with, &without, &mut w);
+        assert!(flags.needs_layout());
+        assert!(w.banner_action_run.is_none() && w.banner_action_cb.is_none());
+        layout(&mut w, Size::new(360.0, 300.0), None);
+        assert_eq!(w.banner_action_rect, Rect::ZERO);
+
+        // The banner clears while the action stays set: inert, label kept for
+        // the close fade.
+        let mut w = build(&with);
+        let cleared = app_bar::<()>("terminal").banner_action("Retry", |_: &mut ()| {});
+        rebuild(&with, &cleared, &mut w);
+        assert!(w.banner_action_cb.is_none(), "no press while closing");
+        assert!(w.banner_action_run.is_some(), "label fades with the strip");
+    }
+
+    #[test]
+    fn a_banner_action_label_change_relayouts() {
+        let a = banner_bar(SHORT_BANNER).banner_action("Retry", |_: &mut ()| {});
+        let b = banner_bar(SHORT_BANNER).banner_action("Details", |_: &mut ()| {});
+        let mut w = build(&a);
+        assert!(rebuild(&a, &b, &mut w).needs_layout());
+        assert_eq!(w.banner_action_run.as_ref().unwrap().content, "Details");
+        assert!(!rebuild(&b, &b, &mut w).needs_layout());
+    }
+
+    #[test]
+    fn the_info_banner_variant_resolves_the_info_tone() {
+        let theme = crate::baseline();
+        let c = theme
+            .extension::<frust::StatusPalette>()
+            .unwrap()
+            .colors(theme.brightness);
+        let (bg, border, ink) = resolve_banner_colors(Some(&theme), BannerVariant::Info);
+        assert_eq!(ink, c.info);
+        assert_eq!(bg, with_alpha(c.info, BANNER_INFO_BG_ALPHA));
+        assert_eq!(border, with_alpha(c.info, BANNER_BORDER_ALPHA));
+        assert_ne!(
+            ink,
+            resolve_banner_colors(Some(&theme), BannerVariant::Warning).2
+        );
+        assert_ne!(
+            ink,
+            resolve_banner_colors(Some(&theme), BannerVariant::Success).2
+        );
+
+        let mut bare = crate::baseline().with_brightness(frust::Brightness::Light);
+        bare.extensions = frust::ThemeExtensions::new();
+        assert_eq!(
+            resolve_banner_colors(Some(&bare), BannerVariant::Info).2,
+            bare.scheme().tertiary
+        );
+        assert_eq!(
+            resolve_banner_colors(None, BannerVariant::Info).2,
+            FALLBACK_BANNER_INFO
+        );
+
+        // The strip paints that tint.
+        let mut w = build(
+            &app_bar::<()>("terminal").banner(Some(banner_spec("note", BannerVariant::Info))),
+        );
+        layout(&mut w, Size::new(360.0, 120.0), Some(&theme));
+        let (rec, _, _) = paint_nl(&mut w, ft_ms(0.0), Some(&theme));
+        assert!(rec.rects.iter().any(|(_, _, col)| *col == bg));
+    }
+
+    #[test]
+    fn a_banner_action_joins_the_semantics_as_a_button() {
+        fn logic(_: &mut ()) -> AppBarView<()> {
+            app_bar("terminal")
+                .banner(Some(banner_spec("connection lost", BannerVariant::Warning)))
+                .banner_action("Retry", |_: &mut ()| {})
+        }
+        let mut root: RenderRoot<(), AppBarView<()>> = RenderRoot::new();
+        let mut state = ();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(360.0, 200.0), &mut tcx as &mut dyn Any);
+        let update = root.semantics();
+        assert!(
+            update
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::Button && n.label() == Some("Retry")),
+            "the action is a labelled button"
+        );
+        assert!(
+            update
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::Label && n.label() == Some("connection lost")),
+            "the banner text is still a label"
+        );
+    }
+
+    #[derive(Default)]
+    struct BannerPresses {
+        retry: u32,
+        other: u32,
+    }
+
+    #[test]
+    fn an_accessibility_click_on_the_banner_action_fires_it_once() {
+        fn logic(_: &mut BannerPresses) -> AppBarView<BannerPresses> {
+            app_bar("terminal")
+                .actions(frust::button("Menu", |s: &mut BannerPresses| s.other += 1))
+                .banner(Some(banner_spec("connection lost", BannerVariant::Warning)))
+                .banner_action("Retry", |s: &mut BannerPresses| s.retry += 1)
+        }
+        let mut root: RenderRoot<BannerPresses, AppBarView<BannerPresses>> = RenderRoot::new();
+        let mut state = BannerPresses::default();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(360.0, 200.0), &mut tcx as &mut dyn Any);
+        let update = root.semantics();
+        let (id, node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Retry"))
+            .map(|(id, n)| (*id, n.clone()))
+            .expect("the banner action node");
+        assert!(node.supports_action(Action::Click));
+        let b = node.bounds().expect("the node has bounds");
+        assert!(
+            b.y0 >= BAR_HEIGHT && b.y1 - b.y0 <= BANNER_HEIGHT,
+            "bounded by the banner action's hit box, not the whole bar"
+        );
+
+        root.perform_accessibility_action(&mut state, id, Action::Click);
+        assert_eq!(state.retry, 1, "the Click fires the action once");
+        assert_eq!(state.other, 0, "and presses nothing else");
+    }
+
+    #[test]
+    fn a_non_baseline_theme_changes_the_info_banner_colors() {
+        let dark = crate::baseline();
+        let light = crate::baseline().with_brightness(frust::Brightness::Light);
+        let d = resolve_banner_colors(Some(&dark), BannerVariant::Info);
+        let l = resolve_banner_colors(Some(&light), BannerVariant::Info);
+        assert_ne!(d, l);
     }
 
     // ---- Typeface: every run's family follows its type-scale role ---------

@@ -1,0 +1,1835 @@
+//! [`tab_chips`]/[`TabChipsView`]: a chip-style tab strip. Each [`TabChip`]
+//! lays out left to right as an optional 1-based index | leading view | label
+//! (one line, ellipsized past the max chip width) | status view | close mark.
+//! The selected chip has a darker surface fill and a 2px accent line along its
+//! top edge; the others take a hover and a press wash; a 1px hairline separates
+//! neighbours. [`crate::tabs`] is the underline strip; this is its chip sibling.
+//!
+//! Controlled: `on_select(index)` and `on_close(index)` only report; the app
+//! feeds `selected` and the tab list back. A press on a chip's close target (a
+//! 28px square inside the chip) fires `on_close` only, never `on_select`.
+//!
+//! Overflow pans the strip the way [`crate::tabs`] does (a drag past
+//! `TOUCH_SLOP`, a horizontal wheel), and a selection change scrolls the
+//! selected chip into view. Both snap: nothing animates, so reduce motion has
+//! nothing to shorten. The pan is hand-rolled, not an `item_strip`, because the
+//! strip hit-tests chips and close targets itself and pins its two actions
+//! around the panned viewport. A pan moves the chips' slot views, so it always
+//! requests layout. The leading action is pinned at the leading edge; the
+//! trailing one follows the last chip until the chips overflow, then pins.
+//!
+//! Keyboard: one Tab stop. Left/Right move a focus cursor (ringed while
+//! `is_focused_for_ring`), Enter/Space selects it, Delete/Backspace closes it.
+//! Semantics: a `TabList` of `Tab` nodes carrying label, selected state, Click,
+//! and a "Close" custom action on a closable chip.
+
+use std::rc::Rc;
+
+use frust::Theme;
+use frust::authoring::text::{FontFamily, FontWeight, GenericSlot, TextStyle};
+use frust::authoring::{
+    Action, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, CustomAction,
+    ErasedArgCallback, EventCtx, EventResult, InputEvent, Key, KeyEvent, LayoutCtx, Modifiers,
+    NamedKey, PaintCtx, PaintScene, PointerEvent, PointerPhase, PointerSource, Role, ScrollDelta,
+    SemanticsAction, SemanticsCtx, View, Widget,
+};
+use frust::input::{TOUCH_SLOP, WHEEL_LINE_PX};
+use kurbo::{Point, Rect, Shape, Size, Vec2};
+use peniko::{Brush, Color};
+
+use crate::list::{GlyphLabel, with_alpha};
+use crate::press::presses;
+use crate::slot::reconcile_view_slot;
+
+/// Default strip height; chips fill it.
+const DEFAULT_HEIGHT: f64 = 40.0;
+/// Default widest a chip grows before its label ellipsizes.
+const DEFAULT_MAX_CHIP_WIDTH: f64 = 200.0;
+/// Default horizontal padding inside a chip.
+const DEFAULT_PAD_X: f64 = 14.0;
+/// Gap between a chip's parts (index, leading, label, status, close).
+const PART_GAP: f64 = 8.0;
+/// Label (and index) font size.
+const LABEL_SIZE: f32 = 12.5;
+/// The narrowest a label is ever given before it ellipsizes.
+const LABEL_MIN: f64 = 16.0;
+/// The selected chip's top accent line thickness.
+const ACCENT_H: f64 = 2.0;
+/// The hairline between adjacent chips, and its inset from top and bottom.
+const DIVIDER_W: f64 = 1.0;
+const DIVIDER_INSET_Y: f64 = 10.0;
+/// Width the close mark takes in a chip's row; its hit target is larger.
+const CLOSE_SLOT: f64 = 12.0;
+/// Edge of the close mark's cross, and its stroke width.
+const CLOSE_ARM: f64 = 7.0;
+const CLOSE_STROKE: f64 = 1.5;
+/// The close target's edge, centred on the mark and clipped to the chip.
+const CLOSE_HIT: f64 = 28.0;
+/// Wash alphas over `on_surface`.
+const HOVER_WASH_ALPHA: f32 = 0.04;
+const PRESS_WASH_ALPHA: f32 = 0.08;
+/// The keyboard-focus ring's stroke width.
+const FOCUS_RING_W: f64 = 1.0;
+/// The per-node id of the "Close" custom action.
+const CLOSE_ACTION_ID: i32 = 1;
+
+// ---- Unthemed fallback constants (Glyph **dark** values) -------------------
+
+const SELECTED_FILL: Color = Color::from_rgb8(0x0a, 0x0c, 0x11); // surface_dim (bg-void)
+const ACCENT: Color = Color::from_rgb8(0xff, 0xb6, 0x27); // primary
+const LABEL_FG: Color = Color::from_rgb8(0xf2, 0xea, 0xd9); // on_surface
+const MUTED_FG: Color = Color::from_rgb8(0xa3, 0x9c, 0x88); // on_surface_variant
+const DIVIDER: Color = Color::from_rgb8(0x2a, 0x2d, 0x33); // outline_variant
+
+/// The resolved colours: `surface_dim` fill, `primary` accent and ring,
+/// `on_surface` selected label and wash base, `on_surface_variant` labels,
+/// index and close mark, `outline_variant` hairline.
+struct Palette {
+    fill: Color,
+    accent: Color,
+    label: Color,
+    muted: Color,
+    divider: Color,
+}
+
+fn palette(theme: Option<&Theme>) -> Palette {
+    match theme {
+        Some(theme) => {
+            let s = theme.scheme();
+            Palette {
+                fill: s.surface_dim,
+                accent: s.primary,
+                label: s.on_surface,
+                muted: s.on_surface_variant,
+                divider: s.outline_variant,
+            }
+        }
+        None => Palette {
+            fill: SELECTED_FILL,
+            accent: ACCENT,
+            label: LABEL_FG,
+            muted: MUTED_FG,
+            divider: DIVIDER,
+        },
+    }
+}
+
+/// Glyph's UI face stack (IBM Plex Mono), the unthemed family.
+fn ui_face() -> FontFamily {
+    FontFamily::stack_with_generic(["IBM Plex Mono"], GenericSlot::Monospace)
+}
+
+/// A label or index style: family from the theme's `titleSmall` role.
+fn text_style(theme: Option<&Theme>, color: Color, weight: FontWeight) -> TextStyle {
+    TextStyle::new(LABEL_SIZE, color)
+        .with_family(theme.map_or_else(ui_face, |t| t.type_scale.title_small.family.clone()))
+        .with_weight(weight)
+}
+
+/// A view-held, typed index callback (erased on build and rebuild).
+type OnIndex<State> = Rc<dyn Fn(&mut State, usize)>;
+
+/// One chip of a [`TabChipsView`]. See the [module docs](self).
+pub struct TabChip<State: 'static> {
+    label: String,
+    leading: Option<AnyView<State>>,
+    status: Option<AnyView<State>>,
+    closable: Option<bool>,
+}
+
+/// Create a chip labelled `label`.
+pub fn tab_chip<State: 'static>(label: impl Into<String>) -> TabChip<State> {
+    TabChip {
+        label: label.into(),
+        leading: None,
+        status: None,
+        closable: None,
+    }
+}
+
+impl<State: 'static> TabChip<State> {
+    /// Put `view` before the label (after the index), such as a file icon.
+    pub fn leading(mut self, view: impl View<State>) -> Self {
+        self.leading = Some(AnyView::new(view));
+        self
+    }
+
+    /// Put `view` after the label, before the close mark, such as a status dot.
+    pub fn status(mut self, view: impl View<State>) -> Self {
+        self.status = Some(AnyView::new(view));
+        self
+    }
+
+    /// Whether this chip shows a close mark. Defaults to `true` whenever the
+    /// strip has [`TabChipsView::on_close`]; without it no chip is closable.
+    pub fn closable(mut self, closable: bool) -> Self {
+        self.closable = Some(closable);
+        self
+    }
+}
+
+/// A declarative chip tab strip. See the [module docs](self).
+pub struct TabChipsView<State: 'static> {
+    tabs: Vec<TabChip<State>>,
+    selected: Option<usize>,
+    on_select: Option<OnIndex<State>>,
+    on_close: Option<OnIndex<State>>,
+    leading_action: Option<AnyView<State>>,
+    trailing_action: Option<AnyView<State>>,
+    height: f64,
+    show_index: bool,
+    max_chip_width: f64,
+    chip_padding_x: f64,
+}
+
+/// Create a chip tab strip over `tabs`, nothing selected. Chain
+/// [`TabChipsView::selected`] and [`TabChipsView::on_select`] to make it a
+/// working tab bar.
+pub fn tab_chips<State: 'static>(tabs: Vec<TabChip<State>>) -> TabChipsView<State> {
+    TabChipsView {
+        tabs,
+        selected: None,
+        on_select: None,
+        on_close: None,
+        leading_action: None,
+        trailing_action: None,
+        height: DEFAULT_HEIGHT,
+        show_index: false,
+        max_chip_width: DEFAULT_MAX_CHIP_WIDTH,
+        chip_padding_x: DEFAULT_PAD_X,
+    }
+}
+
+impl<State: 'static> TabChipsView<State> {
+    /// The app-confirmed selected index (`None`, or out of range: none).
+    pub fn selected(mut self, selected: Option<usize>) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// Fire `on_select(state, index)` on a tap on a chip, Enter/Space on the
+    /// focus cursor, or an accessibility Click. Never self-mutating.
+    pub fn on_select<F: Fn(&mut State, usize) + 'static>(mut self, on_select: F) -> Self {
+        self.on_select = Some(Rc::new(on_select));
+        self
+    }
+
+    /// Fire `on_close(state, index)` on a tap on a chip's close mark,
+    /// Delete/Backspace on the focus cursor, or the "Close" accessibility
+    /// action. Setting it makes every chip closable unless it opts out.
+    pub fn on_close<F: Fn(&mut State, usize) + 'static>(mut self, on_close: F) -> Self {
+        self.on_close = Some(Rc::new(on_close));
+        self
+    }
+
+    /// Pin `view` at the strip's leading edge, before the chips.
+    pub fn leading_action(mut self, view: impl View<State>) -> Self {
+        self.leading_action = Some(AnyView::new(view));
+        self
+    }
+
+    /// Place `view` right after the last chip (a '+' button); once the chips
+    /// overflow it stays pinned at the strip's trailing edge.
+    pub fn trailing_action(mut self, view: impl View<State>) -> Self {
+        self.trailing_action = Some(AnyView::new(view));
+        self
+    }
+
+    /// The strip height in logical px (default 40); chips fill it.
+    pub fn height(mut self, height: f64) -> Self {
+        self.height = height;
+        self
+    }
+
+    /// Draw a 1-based index before each label (default `false`).
+    pub fn show_index(mut self, show: bool) -> Self {
+        self.show_index = show;
+        self
+    }
+
+    /// The widest a chip grows before its label ellipsizes (default 200).
+    pub fn max_chip_width(mut self, width: f64) -> Self {
+        self.max_chip_width = width;
+        self
+    }
+
+    /// Horizontal padding inside each chip (default 14).
+    pub fn chip_padding_x(mut self, padding: f64) -> Self {
+        self.chip_padding_x = padding;
+        self
+    }
+}
+
+/// One retained chip: its runs, slot pods and laid-out geometry. Every `x` is
+/// content-relative (chip 0 starts at 0, before the pan).
+struct Chip {
+    text: String,
+    label: GlyphLabel,
+    index: GlyphLabel,
+    leading: Option<ChildPod>,
+    status: Option<ChildPod>,
+    closable: Option<bool>,
+    x: f64,
+    width: f64,
+    index_x: f64,
+    index_size: Size,
+    leading_x: f64,
+    label_x: f64,
+    label_size: Size,
+    status_x: f64,
+    close_x: f64,
+    has_close: bool,
+}
+
+impl Chip {
+    fn new<State: 'static>(tab: &TabChip<State>, position: usize, ctx: &mut BuildCtx<'_>) -> Self {
+        Chip {
+            text: tab.label.clone(),
+            label: GlyphLabel::single_line(tab.label.clone()),
+            index: GlyphLabel::new((position + 1).to_string()),
+            leading: tab
+                .leading
+                .as_ref()
+                .map(|v| frust::authoring::build_child(v, ctx)),
+            status: tab
+                .status
+                .as_ref()
+                .map(|v| frust::authoring::build_child(v, ctx)),
+            closable: tab.closable,
+            x: 0.0,
+            width: 0.0,
+            index_x: 0.0,
+            index_size: Size::ZERO,
+            leading_x: 0.0,
+            label_x: 0.0,
+            label_size: Size::ZERO,
+            status_x: 0.0,
+            close_x: 0.0,
+            has_close: false,
+        }
+    }
+}
+
+/// What a pointer is over: a chip's body, its close target, or (only while the
+/// strip overflows) the pannable viewport off any chip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Chip(usize),
+    Close(usize),
+    Strip,
+}
+
+/// The strip's own armed gesture, from a primary `Down` to its `Up`/`Cancel`.
+#[derive(Clone, Copy)]
+struct Gesture {
+    target: Target,
+    start: Point,
+    last: Point,
+    panning: bool,
+    /// Whether the pointer is still over the armed target (the press wash).
+    inside: bool,
+}
+
+/// The retained widget for a [`TabChipsView`].
+pub struct TabChipsWidget {
+    chips: Vec<Chip>,
+    selected: Option<usize>,
+    on_select: Option<ErasedArgCallback<usize>>,
+    on_close: Option<ErasedArgCallback<usize>>,
+    leading_action: Option<ChildPod>,
+    trailing_action: Option<ChildPod>,
+    height: f64,
+    show_index: bool,
+    max_chip_width: f64,
+    pad_x: f64,
+    /// The size from the last layout.
+    size: Size,
+    /// The chips' viewport: left edge (the leading action's width) and width.
+    view_x: f64,
+    view_w: f64,
+    /// The chips' total width, and how far it exceeds the viewport.
+    content_w: f64,
+    overflow: f64,
+    /// The pan offset, clamped to `[0, overflow]`.
+    scroll_x: f64,
+    /// Set by a selection change; the next layout scrolls the chip into view.
+    reveal_selected: bool,
+    gesture: Option<Gesture>,
+    hover: Option<Target>,
+    /// The keyboard focus cursor; `None` falls back to the selected chip.
+    cursor: Option<usize>,
+}
+
+impl<State: 'static> View<State> for TabChipsView<State> {
+    type Element = TabChipsWidget;
+
+    fn build(&self, ctx: &mut BuildCtx<'_>) -> TabChipsWidget {
+        TabChipsWidget {
+            chips: self
+                .tabs
+                .iter()
+                .enumerate()
+                .map(|(i, tab)| Chip::new(tab, i, ctx))
+                .collect(),
+            selected: self.selected,
+            on_select: self
+                .on_select
+                .as_ref()
+                .map(frust::authoring::erase_callback_arg),
+            on_close: self
+                .on_close
+                .as_ref()
+                .map(frust::authoring::erase_callback_arg),
+            leading_action: self
+                .leading_action
+                .as_ref()
+                .map(|v| frust::authoring::build_child(v, ctx)),
+            trailing_action: self
+                .trailing_action
+                .as_ref()
+                .map(|v| frust::authoring::build_child(v, ctx)),
+            height: self.height,
+            show_index: self.show_index,
+            max_chip_width: self.max_chip_width,
+            pad_x: self.chip_padding_x,
+            size: Size::ZERO,
+            view_x: 0.0,
+            view_w: 0.0,
+            content_w: 0.0,
+            overflow: 0.0,
+            scroll_x: 0.0,
+            reveal_selected: true,
+            gesture: None,
+            hover: None,
+            cursor: None,
+        }
+    }
+
+    fn rebuild(
+        &self,
+        prev: &Self,
+        element: &mut TabChipsWidget,
+        ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        const RELAYOUT: ChangeFlags = ChangeFlags::LAYOUT.union(ChangeFlags::PAINT);
+        let mut flags = ChangeFlags::NONE;
+
+        // Chips reconcile positionally: the shared prefix diffs in place.
+        for ((a, b), chip) in prev.tabs.iter().zip(&self.tabs).zip(&mut element.chips) {
+            if a.label != b.label {
+                chip.label = GlyphLabel::single_line(b.label.clone());
+                chip.text = b.label.clone();
+                flags |= RELAYOUT;
+            }
+            if a.closable != b.closable {
+                chip.closable = b.closable;
+                flags |= RELAYOUT;
+            }
+            flags |= reconcile_view_slot(
+                a.leading.as_ref(),
+                b.leading.as_ref(),
+                &mut chip.leading,
+                ctx,
+            );
+            flags |=
+                reconcile_view_slot(a.status.as_ref(), b.status.as_ref(), &mut chip.status, ctx);
+        }
+        let (old_n, new_n) = (prev.tabs.len(), self.tabs.len());
+        if new_n < old_n {
+            for (tab, mut chip) in prev.tabs[new_n..].iter().zip(element.chips.drain(new_n..)) {
+                for (view, pod) in [
+                    (&tab.leading, &mut chip.leading),
+                    (&tab.status, &mut chip.status),
+                ] {
+                    if let (Some(v), Some(p)) = (view, pod.as_mut()) {
+                        frust::authoring::teardown_child(v, p, ctx);
+                    }
+                }
+            }
+        } else {
+            for (i, tab) in self.tabs.iter().enumerate().skip(old_n) {
+                element.chips.push(Chip::new(tab, i, ctx));
+            }
+        }
+        if new_n != old_n {
+            // Indices shifted: an armed press or a hover could name another tab.
+            element.gesture = None;
+            element.hover = None;
+            flags |= RELAYOUT;
+        }
+
+        if prev.selected != self.selected {
+            element.selected = self.selected;
+            element.reveal_selected = true;
+            flags |= RELAYOUT;
+        }
+        if prev.height != self.height
+            || prev.show_index != self.show_index
+            || prev.max_chip_width != self.max_chip_width
+            || prev.chip_padding_x != self.chip_padding_x
+            || prev.on_close.is_some() != self.on_close.is_some()
+        {
+            element.height = self.height;
+            element.show_index = self.show_index;
+            element.max_chip_width = self.max_chip_width;
+            element.pad_x = self.chip_padding_x;
+            flags |= RELAYOUT;
+        }
+        if prev.on_select.is_some() != self.on_select.is_some() {
+            flags |= ChangeFlags::PAINT;
+        }
+        flags |= reconcile_view_slot(
+            prev.leading_action.as_ref(),
+            self.leading_action.as_ref(),
+            &mut element.leading_action,
+            ctx,
+        );
+        flags |= reconcile_view_slot(
+            prev.trailing_action.as_ref(),
+            self.trailing_action.as_ref(),
+            &mut element.trailing_action,
+            ctx,
+        );
+        // Closures aren't comparable: always reinstall the adapters.
+        element.on_select = self
+            .on_select
+            .as_ref()
+            .map(frust::authoring::erase_callback_arg);
+        element.on_close = self
+            .on_close
+            .as_ref()
+            .map(frust::authoring::erase_callback_arg);
+        flags
+    }
+
+    fn teardown(&self, element: &mut TabChipsWidget, ctx: &mut BuildCtx<'_>) {
+        for (tab, chip) in self.tabs.iter().zip(&mut element.chips) {
+            for (view, pod) in [
+                (&tab.leading, &mut chip.leading),
+                (&tab.status, &mut chip.status),
+            ] {
+                if let (Some(v), Some(p)) = (view, pod.as_mut()) {
+                    frust::authoring::teardown_child(v, p, ctx);
+                }
+            }
+        }
+        for (view, pod) in [
+            (&self.leading_action, &mut element.leading_action),
+            (&self.trailing_action, &mut element.trailing_action),
+        ] {
+            if let (Some(v), Some(p)) = (view, pod.as_mut()) {
+                frust::authoring::teardown_child(v, p, ctx);
+            }
+        }
+    }
+}
+
+impl TabChipsWidget {
+    /// Strip x of content x 0: the viewport's left edge minus the pan.
+    fn shift(&self) -> f64 {
+        self.view_x - self.scroll_x
+    }
+
+    fn set_scroll_x(&mut self, value: f64) {
+        self.scroll_x = value.clamp(0.0, self.overflow);
+    }
+
+    /// Pan the least amount that shows chip `i` whole (no-op without overflow).
+    fn reveal(&mut self, i: usize) {
+        let Some(chip) = self.chips.get(i) else {
+            return;
+        };
+        let (left, right) = (chip.x, chip.x + chip.width);
+        if left < self.scroll_x {
+            self.set_scroll_x(left);
+        } else if right > self.scroll_x + self.view_w {
+            self.set_scroll_x(right - self.view_w);
+        }
+    }
+
+    /// The keyboard cursor, clamped to the chips; else the selected chip, else
+    /// the first. `None` only with no chips.
+    fn cursor_index(&self) -> Option<usize> {
+        let n = self.chips.len();
+        if n == 0 {
+            return None;
+        }
+        let fallback = self.selected.filter(|s| *s < n).unwrap_or(0);
+        Some(self.cursor.map_or(fallback, |c| c.min(n - 1)))
+    }
+
+    /// Chip `i`'s rect in strip coordinates.
+    fn chip_rect(&self, i: usize) -> Rect {
+        let chip = &self.chips[i];
+        let x = self.shift() + chip.x;
+        Rect::new(x, 0.0, x + chip.width, self.size.height)
+    }
+
+    /// Chip `i`'s close target: [`CLOSE_HIT`] square on the mark, inside the chip.
+    fn close_rect(&self, i: usize) -> Rect {
+        let chip = &self.chips[i];
+        let centre = Point::new(
+            self.shift() + chip.close_x + CLOSE_SLOT / 2.0,
+            self.size.height / 2.0,
+        );
+        Rect::from_center_size(centre, Size::new(CLOSE_HIT, CLOSE_HIT)).intersect(self.chip_rect(i))
+    }
+
+    /// What strip-local `pos` is over; chips only inside the viewport.
+    fn target_at(&self, pos: Point) -> Option<Target> {
+        let in_view = pos.y >= 0.0
+            && pos.y <= self.size.height
+            && pos.x >= self.view_x
+            && pos.x <= self.view_x + self.view_w;
+        if !in_view {
+            return None;
+        }
+        let hit = (0..self.chips.len()).find(|&i| self.chip_rect(i).contains(pos));
+        match hit {
+            Some(i) if self.chips[i].has_close && self.close_rect(i).contains(pos) => {
+                Some(Target::Close(i))
+            }
+            Some(i) => Some(Target::Chip(i)),
+            None if self.overflow > 0.0 => Some(Target::Strip),
+            None => None,
+        }
+    }
+
+    /// Every slot pod in hit order (on top first), each flagged when it rides
+    /// the panned viewport rather than being pinned.
+    fn pods_mut(&mut self) -> Vec<(&mut ChildPod, bool)> {
+        let mut pods: Vec<(&mut ChildPod, bool)> = Vec::new();
+        if let Some(p) = self.trailing_action.as_mut() {
+            pods.push((p, false));
+        }
+        if let Some(p) = self.leading_action.as_mut() {
+            pods.push((p, false));
+        }
+        for chip in self.chips.iter_mut().rev() {
+            for p in [chip.status.as_mut(), chip.leading.as_mut()]
+                .into_iter()
+                .flatten()
+            {
+                pods.push((p, true));
+            }
+        }
+        pods
+    }
+
+    /// Hit-route a positional event to the slot pods; a pod that claims focus
+    /// ends every other pod's focus link.
+    fn route_to_pods(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        let pos = event.position();
+        let in_view = pos.x >= self.view_x && pos.x <= self.view_x + self.view_w;
+        let mut pods = self.pods_mut();
+        frust::authoring::retire_stale_focus_links(pods.iter_mut().map(|(p, _)| &mut **p));
+        let mut result = EventResult::Ignored;
+        let mut claimant = None;
+        for (i, (pod, rides)) in pods.iter_mut().enumerate() {
+            if (*rides && !in_view) || !pod.contains(pos) {
+                continue;
+            }
+            let (r, claimed) = frust::authoring::event_child_reporting_claim(pod, ctx, event);
+            if claimed {
+                claimant = Some(i);
+            }
+            if r == EventResult::Handled {
+                result = r;
+                break;
+            }
+        }
+        if let Some(k) = claimant {
+            for (i, (pod, _)) in pods.iter_mut().enumerate() {
+                if i != k && pod.is_focused() {
+                    pod.set_focused(false);
+                }
+            }
+        }
+        result
+    }
+
+    /// Answer an accessibility action aimed at one of this strip's chip nodes
+    /// (slot 0 is the `TabList`, chip `i` is slot `i + 1`).
+    fn answer_semantics(&mut self, ctx: &mut EventCtx, action: &SemanticsAction) -> EventResult {
+        let Some(i) = ctx
+            .semantics_slot()
+            .and_then(|s| (s as usize).checked_sub(1))
+            .filter(|&i| i < self.chips.len())
+        else {
+            return EventResult::Ignored;
+        };
+        let callback = match action.action {
+            Action::Click => self.on_select.as_mut(),
+            Action::CustomAction
+                if action.custom_action_id() == Some(CLOSE_ACTION_ID)
+                    && self.chips[i].has_close =>
+            {
+                self.on_close.as_mut()
+            }
+            _ => None,
+        };
+        let Some(callback) = callback else {
+            return EventResult::Ignored;
+        };
+        callback(ctx, i);
+        self.cursor = Some(i);
+        ctx.request_redraw();
+        EventResult::Handled
+    }
+
+    /// The focus cursor's keys; only called while the strip holds focus.
+    fn key(&mut self, ctx: &mut EventCtx, key: &KeyEvent) -> EventResult {
+        let Some(cur) = self.cursor_index() else {
+            return EventResult::Ignored;
+        };
+        if key.is_activation() {
+            if let Some(cb) = self.on_select.as_mut() {
+                cb(ctx, cur);
+            }
+            self.cursor = Some(cur);
+            ctx.request_redraw();
+            return EventResult::Handled;
+        }
+        if key.modifiers != Modifiers::default() {
+            return EventResult::Ignored;
+        }
+        let next = match key.key {
+            Key::Named(NamedKey::ArrowLeft) => cur.saturating_sub(1),
+            Key::Named(NamedKey::ArrowRight) => (cur + 1).min(self.chips.len() - 1),
+            Key::Named(NamedKey::Delete | NamedKey::Backspace) => {
+                if key.repeat || !self.chips[cur].has_close {
+                    return EventResult::Ignored;
+                }
+                if let Some(cb) = self.on_close.as_mut() {
+                    cb(ctx, cur);
+                }
+                return EventResult::Handled;
+            }
+            _ => return EventResult::Ignored,
+        };
+        // An arrow at either end is still answered, so it never scrolls an ancestor.
+        self.cursor = Some(next);
+        let before = self.scroll_x;
+        self.reveal(next);
+        if self.scroll_x != before {
+            ctx.request_layout();
+        }
+        ctx.request_redraw();
+        EventResult::Handled
+    }
+
+    /// Pan by `dx` (content moves left for a positive delta).
+    fn pan_by(&mut self, ctx: &mut EventCtx, dx: f64) {
+        let before = self.scroll_x;
+        self.set_scroll_x(self.scroll_x + dx);
+        if self.scroll_x != before {
+            ctx.request_layout();
+            ctx.request_redraw();
+        }
+    }
+
+    /// Continue the strip's own armed gesture.
+    fn gesture_event(
+        &mut self,
+        ctx: &mut EventCtx,
+        mut g: Gesture,
+        p: &PointerEvent,
+    ) -> EventResult {
+        match p.phase {
+            PointerPhase::Down => return EventResult::Handled,
+            PointerPhase::Move => {
+                if g.panning {
+                    let dx = p.position.x - g.last.x;
+                    g.last = p.position;
+                    self.pan_by(ctx, -dx);
+                } else if self.overflow > 0.0 && (p.position.x - g.start.x).abs() > TOUCH_SLOP {
+                    // Past the slop the press becomes a pan and fires nothing.
+                    g.panning = true;
+                    g.inside = false;
+                    g.last = p.position;
+                    ctx.request_redraw();
+                } else {
+                    let inside = self.target_at(p.position) == Some(g.target);
+                    if inside != g.inside {
+                        g.inside = inside;
+                        ctx.request_redraw();
+                    }
+                }
+                self.gesture = Some(g);
+            }
+            PointerPhase::Up => {
+                self.gesture = None;
+                if !g.panning && self.target_at(p.position) == Some(g.target) {
+                    let (callback, i) = match g.target {
+                        Target::Chip(i) => (self.on_select.as_mut(), i),
+                        Target::Close(i) => (self.on_close.as_mut(), i),
+                        Target::Strip => (None, 0),
+                    };
+                    if let Some(cb) = callback {
+                        cb(ctx, i);
+                    }
+                }
+                ctx.request_redraw();
+            }
+            PointerPhase::Cancel => {
+                self.gesture = None;
+                ctx.request_redraw();
+            }
+        }
+        EventResult::Handled
+    }
+
+    fn pointer(&mut self, ctx: &mut EventCtx, p: &PointerEvent, event: &InputEvent) -> EventResult {
+        if let Some(g) = self.gesture {
+            return self.gesture_event(ctx, g, p);
+        }
+        if let Some((pod, _)) = self.pods_mut().into_iter().find(|(p, _)| p.is_active()) {
+            return frust::authoring::route_event_single(pod, ctx, event);
+        }
+        if self.route_to_pods(ctx, event) == EventResult::Handled {
+            return EventResult::Handled;
+        }
+        match p.phase {
+            PointerPhase::Down => {
+                if !presses(p) {
+                    return EventResult::Ignored;
+                }
+                let Some(target) = self.target_at(p.position) else {
+                    return EventResult::Ignored;
+                };
+                if ctx.pointer_id().source == PointerSource::Mouse {
+                    ctx.request_focus();
+                }
+                if let Target::Chip(i) | Target::Close(i) = target {
+                    self.cursor = Some(i);
+                }
+                self.gesture = Some(Gesture {
+                    target,
+                    start: p.position,
+                    last: p.position,
+                    panning: false,
+                    inside: true,
+                });
+                ctx.capture_pointer();
+                ctx.request_redraw();
+                EventResult::Handled
+            }
+            PointerPhase::Move => {
+                // The hover pass: claim after the slot pods had theirs.
+                let over = self.target_at(p.position).filter(|t| *t != Target::Strip);
+                if over.is_some() {
+                    ctx.claim_hover();
+                }
+                if over != self.hover {
+                    self.hover = over;
+                    ctx.request_redraw();
+                }
+                EventResult::Ignored
+            }
+            PointerPhase::Up | PointerPhase::Cancel => EventResult::Ignored,
+        }
+    }
+}
+
+/// Paint a close cross centred at `centre`.
+fn paint_close(scene: &mut dyn PaintScene, centre: Point, color: Color) {
+    let a = CLOSE_ARM / 2.0;
+    scene.stroke_line(
+        centre + Vec2::new(-a, -a),
+        centre + Vec2::new(a, a),
+        CLOSE_STROKE,
+        color,
+    );
+    scene.stroke_line(
+        centre + Vec2::new(-a, a),
+        centre + Vec2::new(a, -a),
+        CLOSE_STROKE,
+        color,
+    );
+}
+
+impl Widget for TabChipsWidget {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let theme = Theme::from_layout_ctx(ctx);
+        let pal = palette(theme);
+        let selected_style = text_style(theme, pal.label, FontWeight::MEDIUM);
+        let plain_style = text_style(theme, pal.muted, FontWeight::MEDIUM);
+        let index_style = text_style(theme, pal.muted, FontWeight::REGULAR);
+
+        let h = self.height.clamp(bc.min().height, bc.max().height);
+        let max_w = bc.max().width;
+        let action_bc = BoxConstraints::loose(Size::new(max_w, h));
+        let slot_bc = BoxConstraints::loose(Size::new(self.max_chip_width, h));
+        let lead = self
+            .leading_action
+            .as_mut()
+            .map(|p| p.layout_child(ctx, &action_bc));
+        let trail = self
+            .trailing_action
+            .as_mut()
+            .map(|p| p.layout_child(ctx, &action_bc));
+        let (lead_w, trail_w) = (
+            lead.map_or(0.0, |s| s.width),
+            trail.map_or(0.0, |s| s.width),
+        );
+
+        let can_close = self.on_close.is_some();
+        let mut x = 0.0;
+        for (i, chip) in self.chips.iter_mut().enumerate() {
+            let index_w = self.show_index.then(|| {
+                chip.index_size = chip.index.layout(ctx, &index_style, None);
+                chip.index_size.width
+            });
+            let leading_w = chip
+                .leading
+                .as_mut()
+                .map(|p| p.layout_child(ctx, &slot_bc).width);
+            let status_w = chip
+                .status
+                .as_mut()
+                .map(|p| p.layout_child(ctx, &slot_bc).width);
+            chip.has_close = can_close && chip.closable.unwrap_or(true);
+            let close_w = chip.has_close.then_some(CLOSE_SLOT);
+
+            // Every part besides the label brings one gap to its neighbour.
+            let fixed: f64 = [index_w, leading_w, status_w, close_w]
+                .into_iter()
+                .flatten()
+                .map(|w| w + PART_GAP)
+                .sum();
+            let label_max = (self.max_chip_width - 2.0 * self.pad_x - fixed).max(LABEL_MIN);
+            let style = if self.selected == Some(i) {
+                &selected_style
+            } else {
+                &plain_style
+            };
+            chip.label_size = chip.label.layout(ctx, style, Some(label_max as f32));
+
+            let mut cx = x + self.pad_x;
+            if let Some(w) = index_w {
+                chip.index_x = cx;
+                cx += w + PART_GAP;
+            }
+            if let Some(w) = leading_w {
+                chip.leading_x = cx;
+                cx += w + PART_GAP;
+            }
+            chip.label_x = cx;
+            cx += chip.label_size.width;
+            if let Some(w) = status_w {
+                chip.status_x = cx + PART_GAP;
+                cx += PART_GAP + w;
+            }
+            if close_w.is_some() {
+                chip.close_x = cx + PART_GAP;
+                cx += PART_GAP + CLOSE_SLOT;
+            }
+            cx += self.pad_x;
+            chip.x = x;
+            chip.width = cx - x;
+            x = cx + DIVIDER_W;
+        }
+        self.content_w = if self.chips.is_empty() {
+            0.0
+        } else {
+            x - DIVIDER_W
+        };
+
+        let natural_w = lead_w + self.content_w + trail_w;
+        let strip_w = if max_w.is_finite() { max_w } else { natural_w };
+        let size = bc.constrain(Size::new(strip_w, h));
+        self.size = size;
+        self.view_x = lead_w;
+        let trail_x = if natural_w <= size.width {
+            self.view_w = self.content_w;
+            self.overflow = 0.0;
+            lead_w + self.content_w
+        } else {
+            self.view_w = (size.width - lead_w - trail_w).max(0.0);
+            self.overflow = (self.content_w - self.view_w).max(0.0);
+            size.width - trail_w
+        };
+        self.set_scroll_x(self.scroll_x);
+        if self.reveal_selected {
+            self.reveal_selected = false;
+            if let Some(i) = self.selected {
+                self.reveal(i);
+            }
+        }
+
+        // Place the slot pods, each centred vertically; chip slots ride the pan.
+        let centred = |p: &mut ChildPod, x: f64| {
+            let y = (size.height - p.size().height) / 2.0;
+            p.set_origin(Point::new(x, y));
+        };
+        if let Some(p) = self.leading_action.as_mut() {
+            centred(p, 0.0);
+        }
+        if let Some(p) = self.trailing_action.as_mut() {
+            centred(p, trail_x);
+        }
+        let shift = self.shift();
+        for chip in &mut self.chips {
+            if let Some(p) = chip.leading.as_mut() {
+                centred(p, shift + chip.leading_x);
+            }
+            if let Some(p) = chip.status.as_mut() {
+                centred(p, shift + chip.status_x);
+            }
+        }
+        size
+    }
+
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        let theme = Theme::from_paint_ctx(ctx);
+        let pal = palette(theme);
+        // The hover link is authoritative: the pointer may have left unseen.
+        if !ctx.is_hovered() {
+            self.hover = None;
+        }
+        let o = ctx.origin();
+        let h = ctx.size().height;
+        let ring = ctx
+            .is_focused_for_ring()
+            .then(|| self.cursor_index())
+            .flatten();
+        let pressed = self
+            .gesture
+            .filter(|g| g.inside && !g.panning)
+            .map(|g| g.target);
+        let shift = self.shift();
+        let n = self.chips.len();
+
+        scene.push_clip(o + Vec2::new(self.view_x, 0.0), Size::new(self.view_w, h));
+        for (i, chip) in self.chips.iter_mut().enumerate() {
+            let chip_o = Point::new(o.x + shift + chip.x, o.y);
+            let chip_s = Size::new(chip.width, h);
+            let selected = self.selected == Some(i);
+            if selected {
+                scene.fill_rect(chip_o, chip_s, pal.fill);
+            }
+            let wash = match (pressed, self.hover) {
+                (Some(Target::Chip(j) | Target::Close(j)), _) if j == i => Some(PRESS_WASH_ALPHA),
+                (_, Some(Target::Chip(j) | Target::Close(j))) if j == i => Some(HOVER_WASH_ALPHA),
+                _ => None,
+            };
+            if let Some(alpha) = wash {
+                scene.fill_rect(chip_o, chip_s, with_alpha(pal.label, alpha));
+            }
+            if selected {
+                scene.fill_rect(chip_o, Size::new(chip.width, ACCENT_H), pal.accent);
+            }
+            if self.show_index {
+                let y = o.y + (h - chip.index_size.height) / 2.0;
+                chip.index
+                    .paint(Point::new(o.x + shift + chip.index_x, y), scene);
+            }
+            let y = o.y + (h - chip.label_size.height) / 2.0;
+            chip.label
+                .paint(Point::new(o.x + shift + chip.label_x, y), scene);
+            if let Some(p) = chip.leading.as_mut() {
+                p.paint_child(ctx, scene);
+            }
+            if let Some(p) = chip.status.as_mut() {
+                p.paint_child(ctx, scene);
+            }
+            if chip.has_close {
+                let lit = pressed == Some(Target::Close(i)) || self.hover == Some(Target::Close(i));
+                let centre =
+                    Point::new(o.x + shift + chip.close_x + CLOSE_SLOT / 2.0, o.y + h / 2.0);
+                paint_close(scene, centre, if lit { pal.label } else { pal.muted });
+            }
+            if i + 1 < n {
+                scene.fill_rect(
+                    Point::new(chip_o.x + chip.width, o.y + DIVIDER_INSET_Y),
+                    Size::new(DIVIDER_W, (h - 2.0 * DIVIDER_INSET_Y).max(0.0)),
+                    pal.divider,
+                );
+            }
+            if ring == Some(i) {
+                let inset = FOCUS_RING_W / 2.0;
+                let path = Rect::new(inset, inset, chip.width - inset, h - inset).to_path(0.1);
+                scene.stroke_path(chip_o, &path, FOCUS_RING_W, &Brush::Solid(pal.accent));
+            }
+        }
+        scene.pop_clip();
+
+        if let Some(p) = self.leading_action.as_mut() {
+            p.paint_child(ctx, scene);
+        }
+        if let Some(p) = self.trailing_action.as_mut() {
+            p.paint_child(ctx, scene);
+        }
+    }
+
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if let InputEvent::Semantics(action) = event
+            && ctx.semantics_slot().is_some()
+        {
+            return self.answer_semantics(ctx, action);
+        }
+        if event.is_broadcast() {
+            for (pod, _) in self.pods_mut() {
+                frust::authoring::route_event_single(pod, ctx, event);
+            }
+            return EventResult::Ignored;
+        }
+        if event.is_focus_routed() {
+            let mut pods = self.pods_mut();
+            frust::authoring::retire_stale_focus_links(pods.iter_mut().map(|(p, _)| &mut **p));
+            if let Some((pod, _)) = pods.into_iter().find(|(p, _)| p.holds_live_focus()) {
+                return pod.event_child(ctx, event);
+            }
+            return match event {
+                InputEvent::Key(key) if ctx.has_focus() => self.key(ctx, key),
+                _ => EventResult::Ignored,
+            };
+        }
+        match event {
+            InputEvent::Pointer(p) => self.pointer(ctx, p, event),
+            InputEvent::Scroll { delta, .. } if self.overflow > 0.0 => {
+                let dx = match delta {
+                    ScrollDelta::Lines(x, _) => x * WHEEL_LINE_PX,
+                    ScrollDelta::Pixels(x, _) => *x,
+                };
+                if dx == 0.0 {
+                    return EventResult::Ignored;
+                }
+                self.pan_by(ctx, dx);
+                EventResult::Handled
+            }
+            _ => self.route_to_pods(ctx, event),
+        }
+    }
+
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        let origin = ctx.origin();
+        let cursor = self.cursor_index();
+        let mut cursor_node = None;
+        ctx.push_container(
+            Role::TabList,
+            |_| {},
+            |ctx| {
+                if let Some(p) = &self.leading_action {
+                    p.semantics_child(ctx);
+                }
+                for (i, chip) in self.chips.iter().enumerate() {
+                    let name = if self.show_index {
+                        format!("{} {}", i + 1, chip.text)
+                    } else {
+                        chip.text.clone()
+                    };
+                    let r = self.chip_rect(i);
+                    let id = ctx.push_container(
+                        Role::Tab,
+                        |node| {
+                            node.set_label(name.as_str());
+                            node.set_selected(self.selected == Some(i));
+                            node.set_bounds(frust::accesskit::Rect {
+                                x0: origin.x + r.x0,
+                                y0: origin.y + r.y0,
+                                x1: origin.x + r.x1,
+                                y1: origin.y + r.y1,
+                            });
+                            if self.on_select.is_some() {
+                                node.add_action(Action::Click);
+                            }
+                            if chip.has_close {
+                                node.add_action(Action::CustomAction);
+                                node.set_custom_actions(vec![CustomAction {
+                                    id: CLOSE_ACTION_ID,
+                                    description: "Close".into(),
+                                }]);
+                            }
+                        },
+                        |ctx| {
+                            for p in [&chip.leading, &chip.status].into_iter().flatten() {
+                                p.semantics_child(ctx);
+                            }
+                        },
+                    );
+                    if cursor == Some(i) {
+                        cursor_node = Some(id);
+                    }
+                }
+                if let Some(p) = &self.trailing_action {
+                    p.semantics_child(ctx);
+                }
+            },
+        );
+        let mut child_focused = false;
+        self.visit_children(&mut |p| child_focused |= p.is_focused());
+        if ctx.has_focus()
+            && !child_focused
+            && let Some(id) = cursor_node
+        {
+            ctx.set_focused(id);
+        }
+    }
+
+    fn visit_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
+        if let Some(p) = &self.leading_action {
+            visitor(p);
+        }
+        for chip in &self.chips {
+            for p in [&chip.leading, &chip.status].into_iter().flatten() {
+                visitor(p);
+            }
+        }
+        if let Some(p) = &self.trailing_action {
+            visitor(p);
+        }
+    }
+
+    /// One Tab stop for the whole strip (see the module docs).
+    fn is_focusable(&self) -> bool {
+        !self.chips.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use frust::SizedBox;
+    use frust::authoring::text::TextContext;
+    use frust::authoring::{ActionData, PointerButton};
+    use frust_core::{DiscardScene, FrameTime, RenderRoot};
+    use std::any::Any;
+
+    #[derive(Default)]
+    struct Log {
+        selected: Vec<usize>,
+        closed: Vec<usize>,
+        added: u32,
+    }
+
+    #[derive(Default)]
+    struct Recorder {
+        rects: Vec<(Point, Size, Color)>,
+        lines: Vec<(Point, Point, Color)>,
+        rings: Vec<(Point, Color)>,
+        glyphs: Vec<Color>,
+    }
+
+    impl PaintScene for Recorder {
+        fn fill_rect(&mut self, o: Point, s: Size, c: Color) {
+            self.rects.push((o, s, c));
+        }
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+        fn stroke_line(&mut self, p0: Point, p1: Point, _w: f64, c: Color) {
+            self.lines.push((p0, p1, c));
+        }
+        fn stroke_path(&mut self, o: Point, _p: &kurbo::BezPath, _w: f64, b: &Brush) {
+            if let Brush::Solid(c) = b {
+                self.rings.push((o, *c));
+            }
+        }
+        fn draw_glyph_run(&mut self, run: frust::authoring::scene::GlyphRun) {
+            if let Brush::Solid(c) = run.brush {
+                self.glyphs.push(c);
+            }
+        }
+    }
+
+    impl Recorder {
+        fn rects_in(&self, color: Color) -> Vec<(Point, Size)> {
+            self.rects
+                .iter()
+                .filter(|(_, _, c)| *c == color)
+                .map(|(o, s, _)| (*o, *s))
+                .collect()
+        }
+    }
+
+    fn labels(n: usize) -> Vec<TabChip<Log>> {
+        (0..n).map(|i| tab_chip(format!("file{i}.rs"))).collect()
+    }
+
+    /// A strip over `n` chips logging selections and closes.
+    fn strip(n: usize) -> TabChipsView<Log> {
+        tab_chips(labels(n))
+            .on_select(|s: &mut Log, i| s.selected.push(i))
+            .on_close(|s: &mut Log, i| s.closed.push(i))
+    }
+
+    fn build(view: &TabChipsView<Log>) -> TabChipsWidget {
+        let mut counter = 0u64;
+        View::<Log>::build(view, &mut BuildCtx::new(&mut counter))
+    }
+
+    fn rebuild(
+        next: &TabChipsView<Log>,
+        prev: &TabChipsView<Log>,
+        w: &mut TabChipsWidget,
+    ) -> ChangeFlags {
+        let mut counter = 0u64;
+        View::<Log>::rebuild(next, prev, w, &mut BuildCtx::new(&mut counter))
+    }
+
+    fn layout_w(w: &mut TabChipsWidget, theme: Option<&Theme>, width: f64) -> Size {
+        let mut tcx = TextContext::new();
+        let mut lctx = match theme {
+            Some(t) => {
+                LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), Some(t as &dyn Any))
+            }
+            None => LayoutCtx::with_text_context(&mut tcx as &mut dyn Any),
+        };
+        w.layout(&mut lctx, &BoxConstraints::loose(Size::new(width, 200.0)))
+    }
+
+    fn paint(w: &mut TabChipsWidget, theme: Option<&Theme>) -> Recorder {
+        let mut rec = Recorder::default();
+        let mut ctx = match theme {
+            Some(t) => PaintCtx::new(Point::ZERO, w.size).with_theme(t),
+            None => PaintCtx::new(Point::ZERO, w.size),
+        };
+        w.paint(&mut ctx, &mut rec);
+        rec
+    }
+
+    fn ptr(phase: PointerPhase, p: Point) -> InputEvent {
+        InputEvent::Pointer(PointerEvent {
+            phase,
+            position: p,
+            button: PointerButton::Primary,
+        })
+    }
+
+    fn key(k: Key) -> InputEvent {
+        InputEvent::Key(KeyEvent {
+            key: k,
+            modifiers: Modifiers::default(),
+            repeat: false,
+        })
+    }
+
+    fn dispatch(w: &mut TabChipsWidget, log: &mut Log, events: &[InputEvent]) {
+        let size = w.size;
+        let sa: &mut dyn Any = log;
+        let mut ctx = EventCtx::new(sa, Point::ZERO, size);
+        for e in events {
+            w.event(&mut ctx, e);
+        }
+    }
+
+    fn tap(w: &mut TabChipsWidget, log: &mut Log, p: Point) {
+        dispatch(
+            w,
+            log,
+            &[ptr(PointerPhase::Down, p), ptr(PointerPhase::Up, p)],
+        );
+    }
+
+    /// A point on chip `i`'s label, in strip coordinates.
+    fn on_label(w: &TabChipsWidget, i: usize) -> Point {
+        Point::new(w.shift() + w.chips[i].label_x + 2.0, w.size.height / 2.0)
+    }
+
+    fn on_close(w: &TabChipsWidget, i: usize) -> Point {
+        w.close_rect(i).center()
+    }
+
+    fn sized(width: f64, height: f64) -> impl View<Log> {
+        SizedBox::<Log>(Some(width), Some(height))
+    }
+
+    #[test]
+    fn parts_lay_out_as_index_leading_label_status_close() {
+        let view = tab_chips(vec![
+            tab_chip("main.rs")
+                .leading(sized(12.0, 12.0))
+                .status(sized(6.0, 6.0)),
+        ])
+        .show_index(true)
+        .on_close(|_: &mut Log, _| {});
+        let mut w = build(&view);
+        let size = layout_w(&mut w, None, 800.0);
+        assert_eq!(size.height, DEFAULT_HEIGHT);
+        let c = &w.chips[0];
+        let lead = c.leading.as_ref().unwrap().origin();
+        let status = c.status.as_ref().unwrap().origin();
+        assert_eq!(c.index_x, DEFAULT_PAD_X);
+        assert_eq!(lead.x, c.index_x + c.index_size.width + PART_GAP);
+        assert_eq!(c.label_x, lead.x + 12.0 + PART_GAP);
+        assert_eq!(status.x, c.label_x + c.label_size.width + PART_GAP);
+        assert_eq!(c.close_x, status.x + 6.0 + PART_GAP);
+        assert_eq!(c.width, c.close_x + CLOSE_SLOT + DEFAULT_PAD_X);
+        assert_eq!((lead.y, status.y), (14.0, 17.0), "slots centred vertically");
+    }
+
+    #[test]
+    fn only_the_selected_chip_is_filled_with_a_top_accent_line() {
+        let mut w = build(&strip(3).selected(Some(1)));
+        layout_w(&mut w, None, 800.0);
+        let rec = paint(&mut w, None);
+        let c = &w.chips[1];
+        let chip_o = Point::new(c.x, 0.0);
+        assert_eq!(
+            rec.rects_in(SELECTED_FILL),
+            vec![(chip_o, Size::new(c.width, DEFAULT_HEIGHT))]
+        );
+        assert_eq!(
+            rec.rects_in(ACCENT),
+            vec![(chip_o, Size::new(c.width, ACCENT_H))],
+            "the accent runs along the top edge, inside the chip"
+        );
+        assert!(
+            rec.glyphs.contains(&LABEL_FG),
+            "selected label in on_surface"
+        );
+        assert!(rec.glyphs.contains(&MUTED_FG), "the rest muted");
+    }
+
+    #[test]
+    fn hairlines_separate_adjacent_chips_only() {
+        let mut w = build(&strip(3));
+        layout_w(&mut w, None, 800.0);
+        let rec = paint(&mut w, None);
+        let lines = rec.rects_in(DIVIDER);
+        assert_eq!(lines.len(), 2, "n - 1 dividers");
+        for (i, (o, s)) in lines.iter().enumerate() {
+            assert_eq!(o.x, w.chips[i].x + w.chips[i].width);
+            assert_eq!(o.x + DIVIDER_W, w.chips[i + 1].x);
+            assert_eq!(s.width, DIVIDER_W);
+            assert_eq!(
+                (o.y, s.height),
+                (DIVIDER_INSET_Y, DEFAULT_HEIGHT - 2.0 * DIVIDER_INSET_Y)
+            );
+        }
+    }
+
+    #[test]
+    fn a_tap_selects_without_self_mutating() {
+        let mut w = build(&strip(3).selected(Some(0)));
+        layout_w(&mut w, None, 800.0);
+        let mut log = Log::default();
+        let p = on_label(&w, 2);
+        tap(&mut w, &mut log, p);
+        assert_eq!(log.selected, vec![2]);
+        assert!(log.closed.is_empty());
+        assert_eq!(w.selected, Some(0), "controlled");
+    }
+
+    #[test]
+    fn a_close_press_fires_only_on_close_and_its_target_is_28px() {
+        let mut w = build(&strip(3));
+        layout_w(&mut w, None, 800.0);
+        let r = w.close_rect(1);
+        assert!(r.width() >= CLOSE_HIT && r.height() >= CLOSE_HIT, "{r:?}");
+        assert!(w.chip_rect(1).contains(r.origin()), "inside the chip");
+        let mut log = Log::default();
+        let p = on_close(&w, 1);
+        tap(&mut w, &mut log, p);
+        assert_eq!(log.closed, vec![1]);
+        assert!(log.selected.is_empty(), "never on_select");
+        // A close press released off the mark fires nothing.
+        let off = Point::new(r.x0 - 30.0, r.center().y);
+        dispatch(
+            &mut w,
+            &mut log,
+            &[ptr(PointerPhase::Down, p), ptr(PointerPhase::Up, off)],
+        );
+        assert_eq!((log.closed.len(), log.selected.len()), (1, 0));
+    }
+
+    #[test]
+    fn closable_defaults_on_with_on_close_and_a_chip_can_opt_out() {
+        let view = tab_chips(vec![tab_chip("a"), tab_chip("b").closable(false)])
+            .on_close(|_: &mut Log, _| {});
+        let mut w = build(&view);
+        layout_w(&mut w, None, 800.0);
+        assert!(w.chips[0].has_close && !w.chips[1].has_close);
+        let mut plain = build(&tab_chips(labels(1)));
+        layout_w(&mut plain, None, 800.0);
+        assert!(!plain.chips[0].has_close, "no on_close, no close mark");
+        let rec = paint(&mut w, None);
+        assert_eq!(rec.lines.len(), 2, "one cross, two strokes");
+    }
+
+    #[test]
+    fn the_leading_action_is_pinned_while_the_chips_pan() {
+        let mut w = build(&strip(10).leading_action(sized(30.0, 20.0)));
+        layout_w(&mut w, None, 240.0);
+        assert!(w.overflow > 0.0);
+        let pinned = Point::new(0.0, 10.0);
+        assert_eq!(w.leading_action.as_ref().unwrap().origin(), pinned);
+        assert_eq!(w.view_x, 30.0);
+        let first = w.chips[0].x + w.shift();
+        let wheel = InputEvent::Scroll {
+            position: Point::new(100.0, 20.0),
+            delta: ScrollDelta::Pixels(50.0, 0.0),
+        };
+        dispatch(&mut w, &mut Log::default(), &[wheel]);
+        layout_w(&mut w, None, 240.0);
+        assert_eq!(w.scroll_x, 50.0);
+        assert_eq!(w.leading_action.as_ref().unwrap().origin(), pinned);
+        assert_eq!(w.chips[0].x + w.shift(), first - 50.0, "chips moved");
+        assert_eq!(
+            w.target_at(Point::new(10.0, 20.0)),
+            None,
+            "no chip under it"
+        );
+    }
+
+    #[test]
+    fn the_trailing_action_follows_the_chips_then_pins_on_overflow() {
+        let mut w = build(&strip(2).trailing_action(sized(24.0, 24.0)));
+        let size = layout_w(&mut w, None, 800.0);
+        assert_eq!(size.width, 800.0);
+        let after_last = w.chips[1].x + w.chips[1].width;
+        assert_eq!(w.trailing_action.as_ref().unwrap().origin().x, after_last);
+
+        let mut w = build(&strip(10).trailing_action(sized(24.0, 24.0)));
+        layout_w(&mut w, None, 300.0);
+        assert!(w.overflow > 0.0);
+        assert_eq!(w.trailing_action.as_ref().unwrap().origin().x, 300.0 - 24.0);
+        assert_eq!(w.view_w, 300.0 - 24.0, "chips pan in front of it");
+        w.set_scroll_x(f64::MAX);
+        layout_w(&mut w, None, 300.0);
+        assert_eq!(w.trailing_action.as_ref().unwrap().origin().x, 300.0 - 24.0);
+        let last = w.chips.len() - 1;
+        let right = w.shift() + w.chips[last].x + w.chips[last].width;
+        assert!(
+            (right - (300.0 - 24.0)).abs() < 1e-9,
+            "panned fully to the end"
+        );
+    }
+
+    #[test]
+    fn a_trailing_button_tap_reaches_the_button_only() {
+        fn logic(_: &mut Log) -> TabChipsView<Log> {
+            strip(2).trailing_action(frust::button("+", |s: &mut Log| s.added += 1))
+        }
+        let mut root: RenderRoot<Log, TabChipsView<Log>> = RenderRoot::new();
+        let mut state = Log::default();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(600.0, 100.0), &mut tcx as &mut dyn Any);
+        let button = root
+            .inspect()
+            .into_iter()
+            .find(|n| n.type_name.contains("Button"))
+            .expect("the trailing button")
+            .bounds;
+        root.event(&mut state, &ptr(PointerPhase::Down, button.center()));
+        root.event(&mut state, &ptr(PointerPhase::Up, button.center()));
+        assert_eq!(state.added, 1);
+        assert!(state.selected.is_empty() && state.closed.is_empty());
+    }
+
+    #[test]
+    fn the_selected_chip_is_scrolled_into_view() {
+        let prev = strip(10);
+        let mut w = build(&prev);
+        layout_w(&mut w, None, 300.0);
+        assert_eq!(w.scroll_x, 0.0);
+        let next = strip(10).selected(Some(9));
+        assert!(rebuild(&next, &prev, &mut w).contains(ChangeFlags::LAYOUT));
+        layout_w(&mut w, None, 300.0);
+        let c = &w.chips[9];
+        assert!(
+            (c.x + c.width - (w.scroll_x + w.view_w)).abs() < 1e-9,
+            "right edge shown"
+        );
+        let back = strip(10).selected(Some(0));
+        rebuild(&back, &next, &mut w);
+        layout_w(&mut w, None, 300.0);
+        assert_eq!(w.scroll_x, 0.0, "left edge shown");
+
+        // A strip built selected reveals its chip on the first layout.
+        let mut fresh = build(&strip(10).selected(Some(9)));
+        layout_w(&mut fresh, None, 300.0);
+        assert_eq!(fresh.scroll_x, fresh.overflow);
+    }
+
+    #[test]
+    fn a_drag_pans_and_never_selects() {
+        let mut w = build(&strip(10));
+        layout_w(&mut w, None, 300.0);
+        let start = on_label(&w, 1);
+        let mut log = Log::default();
+        dispatch(
+            &mut w,
+            &mut log,
+            &[
+                ptr(PointerPhase::Down, start),
+                ptr(PointerPhase::Move, start - Vec2::new(30.0, 0.0)),
+                ptr(PointerPhase::Move, start - Vec2::new(80.0, 0.0)),
+                ptr(PointerPhase::Up, start - Vec2::new(80.0, 0.0)),
+            ],
+        );
+        assert_eq!(
+            w.scroll_x, 50.0,
+            "panned by the distance moved past the takeover"
+        );
+        assert!(log.selected.is_empty());
+    }
+
+    #[test]
+    fn a_long_label_ellipsizes_at_the_max_chip_width() {
+        let long = "a_very_long_file_name_that_cannot_fit.rs".repeat(4);
+        let view = tab_chips(vec![tab_chip::<Log>(long), tab_chip("a.rs")]).max_chip_width(120.0);
+        let mut w = build(&view);
+        layout_w(&mut w, None, 800.0);
+        let (wide, short) = (&w.chips[0], &w.chips[1]);
+        assert!(wide.width <= 120.0 + 1e-6, "{}", wide.width);
+        assert!(wide.label_size.width <= 120.0 - 2.0 * DEFAULT_PAD_X + 1e-3);
+        assert!(
+            (wide.label_size.height - short.label_size.height).abs() < 1e-6,
+            "one line"
+        );
+    }
+
+    #[test]
+    fn hover_and_press_wash_the_chip_under_the_pointer() {
+        fn logic(_: &mut Log) -> TabChipsView<Log> {
+            strip(3)
+        }
+        let mut probe = build(&strip(3));
+        layout_w(&mut probe, None, 600.0);
+        let p = on_label(&probe, 1);
+        let x1 = probe.chips[1].x;
+
+        let mut root: RenderRoot<Log, TabChipsView<Log>> = RenderRoot::new();
+        let mut state = Log::default();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(600.0, 100.0), &mut tcx as &mut dyn Any);
+        root.paint(&mut DiscardScene, FrameTime::ZERO);
+        root.event(&mut state, &ptr(PointerPhase::Move, p));
+        let mut rec = Recorder::default();
+        root.paint(&mut rec, FrameTime::ZERO);
+        let hover = with_alpha(LABEL_FG, HOVER_WASH_ALPHA);
+        assert_eq!(rec.rects_in(hover).len(), 1);
+        assert_eq!(rec.rects_in(hover)[0].0.x, x1);
+
+        let mut w = build(&strip(3));
+        layout_w(&mut w, None, 600.0);
+        dispatch(&mut w, &mut Log::default(), &[ptr(PointerPhase::Down, p)]);
+        let rec = paint(&mut w, None);
+        let press = rec.rects_in(with_alpha(LABEL_FG, PRESS_WASH_ALPHA));
+        assert_eq!(press.len(), 1);
+        assert_eq!(press[0].0.x, x1);
+    }
+
+    #[test]
+    fn keyboard_moves_a_cursor_selects_and_closes() {
+        fn logic(_: &mut Log) -> TabChipsView<Log> {
+            strip(3)
+        }
+        let mut root: RenderRoot<Log, TabChipsView<Log>> = RenderRoot::new();
+        let mut state = Log::default();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(600.0, 100.0), &mut tcx as &mut dyn Any);
+        root.paint(&mut DiscardScene, FrameTime::ZERO);
+        root.event(&mut state, &key(Key::Named(NamedKey::Enter)));
+        assert!(state.selected.is_empty(), "no focus, no keys");
+
+        root.event(&mut state, &key(Key::Named(NamedKey::Tab)));
+        assert!(root.is_focus_active(), "one Tab stop");
+        let mut rec = Recorder::default();
+        root.paint(&mut rec, FrameTime::ZERO);
+        assert_eq!(rec.rings.len(), 1, "a keyboard focus ring on the cursor");
+
+        root.event(&mut state, &key(Key::Named(NamedKey::ArrowRight)));
+        root.event(&mut state, &key(Key::Named(NamedKey::Enter)));
+        root.event(&mut state, &key(Key::Character(" ".into())));
+        assert_eq!(state.selected, vec![1, 1]);
+        for _ in 0..5 {
+            root.event(&mut state, &key(Key::Named(NamedKey::ArrowRight)));
+        }
+        root.event(&mut state, &key(Key::Named(NamedKey::Delete)));
+        root.event(&mut state, &key(Key::Named(NamedKey::ArrowLeft)));
+        root.event(&mut state, &key(Key::Named(NamedKey::Backspace)));
+        assert_eq!(state.closed, vec![2, 1], "the cursor clamps at the end");
+    }
+
+    #[test]
+    fn semantics_is_a_tablist_of_tabs_with_click_and_close() {
+        fn logic(_: &mut Log) -> TabChipsView<Log> {
+            tab_chips(vec![
+                tab_chip("a"),
+                tab_chip("b"),
+                tab_chip("c").closable(false),
+            ])
+            .selected(Some(1))
+            .show_index(true)
+            .on_select(|s: &mut Log, i| s.selected.push(i))
+            .on_close(|s: &mut Log, i| s.closed.push(i))
+        }
+        let mut root: RenderRoot<Log, TabChipsView<Log>> = RenderRoot::new();
+        let mut state = Log::default();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(600.0, 100.0), &mut tcx as &mut dyn Any);
+        let update = root.semantics();
+        let (_, list) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::TabList)
+            .expect("a TabList");
+        assert_eq!(list.children().len(), 3);
+        let tab = |label: &str| {
+            update
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == Role::Tab && n.label() == Some(label))
+                .map(|(id, n)| (*id, n.clone()))
+                .expect(label)
+        };
+        let (_, b) = tab("2 b");
+        assert_eq!(b.is_selected(), Some(true));
+        let (a_id, a) = tab("1 a");
+        assert_eq!(a.is_selected(), Some(false));
+        assert!(a.supports_action(Action::Click));
+        let close: Vec<_> = a
+            .custom_actions()
+            .iter()
+            .map(|c| c.description.to_string())
+            .collect();
+        assert_eq!(close, ["Close"]);
+        let (c_id, c) = tab("3 c");
+        assert!(
+            !c.supports_action(Action::CustomAction),
+            "an opted-out chip offers no close"
+        );
+
+        let close_a = Some(ActionData::CustomAction(CLOSE_ACTION_ID));
+        let outcome = root.perform_accessibility_action_with_data(
+            &mut state,
+            a_id,
+            Action::CustomAction,
+            close_a,
+        );
+        assert!(outcome.handled);
+        root.perform_accessibility_action(&mut state, c_id, Action::Click);
+        assert_eq!(
+            (state.closed.clone(), state.selected.clone()),
+            (vec![0], vec![2])
+        );
+    }
+
+    #[test]
+    fn a_non_baseline_theme_recolours_the_fill_and_accent() {
+        let accent = Color::from_rgb8(0x12, 0x34, 0x56);
+        let fill = Color::from_rgb8(0x65, 0x43, 0x21);
+        let mut theme = crate::baseline();
+        for scheme in [&mut theme.light, &mut theme.dark] {
+            scheme.primary = accent;
+            scheme.surface_dim = fill;
+        }
+        let mut w = build(&strip(2).selected(Some(0)));
+        layout_w(&mut w, Some(&theme), 800.0);
+        let rec = paint(&mut w, Some(&theme));
+        assert_eq!(rec.rects_in(fill).len(), 1);
+        assert_eq!(rec.rects_in(accent).len(), 1);
+        assert!(rec.rects_in(ACCENT).is_empty() && rec.rects_in(SELECTED_FILL).is_empty());
+    }
+
+    #[test]
+    fn rebuild_adds_and_removes_tabs_with_their_slots() {
+        let with_status = |n: usize| {
+            tab_chips(
+                (0..n)
+                    .map(|i| tab_chip(format!("t{i}")).status(sized(6.0, 6.0)))
+                    .collect(),
+            )
+            .on_select(|_: &mut Log, _| {})
+        };
+        let three = with_status(3);
+        let mut w = build(&three);
+        layout_w(&mut w, None, 800.0);
+        let width3 = w.content_w;
+
+        let five = with_status(5);
+        assert!(rebuild(&five, &three, &mut w).contains(ChangeFlags::LAYOUT));
+        layout_w(&mut w, None, 800.0);
+        assert_eq!(w.chips.len(), 5);
+        assert!(w.chips.iter().all(|c| c.status.is_some()));
+        assert!(w.content_w > width3);
+        assert!(w.chips[4].x > w.chips[3].x);
+
+        let two = with_status(2).selected(Some(4));
+        rebuild(&two, &five, &mut w);
+        layout_w(&mut w, None, 800.0);
+        assert_eq!(w.chips.len(), 2);
+        assert!(w.content_w < width3);
+        assert_eq!(
+            w.cursor_index(),
+            Some(0),
+            "an out-of-range selection is ignored"
+        );
+        let rec = paint(&mut w, None);
+        assert!(
+            rec.rects_in(SELECTED_FILL).is_empty(),
+            "and selects nothing"
+        );
+
+        let renamed = tab_chips(vec![tab_chip::<Log>("x"), tab_chip("t1")]);
+        assert!(rebuild(&renamed, &two, &mut w).contains(ChangeFlags::LAYOUT));
+        assert!(
+            w.chips.iter().all(|c| c.status.is_none()),
+            "dropped slots torn down"
+        );
+        assert_eq!(w.chips[0].text, "x");
+    }
+
+    #[test]
+    fn pans_selection_and_tab_changes_stay_laid_out_under_skipping() {
+        #[derive(Default)]
+        struct Tabs {
+            n: usize,
+            selected: Option<usize>,
+        }
+        fn logic(s: &mut Tabs) -> TabChipsView<Tabs> {
+            let tabs = (0..s.n)
+                .map(|i| {
+                    tab_chip(format!("t{i}.rs")).status(SizedBox::<Tabs>(Some(6.0), Some(6.0)))
+                })
+                .collect();
+            tab_chips(tabs)
+                .selected(s.selected)
+                .on_select(|s: &mut Tabs, i| s.selected = Some(i))
+                .trailing_action(SizedBox::<Tabs>(Some(24.0), Some(24.0)))
+        }
+        let mut root: RenderRoot<Tabs, TabChipsView<Tabs>> = RenderRoot::new();
+        root.set_layout_audit(true);
+        let mut state = Tabs {
+            n: 8,
+            selected: None,
+        };
+        let mut tcx = TextContext::new();
+        let mut frame = |root: &mut RenderRoot<Tabs, _>, state: &mut Tabs| {
+            root.rebuild(&mut logic, state);
+            root.layout_with_text(Size::new(300.0, 100.0), &mut tcx as &mut dyn Any);
+            root.paint(&mut DiscardScene, FrameTime::ZERO);
+        };
+        frame(&mut root, &mut state);
+        root.event(
+            &mut state,
+            &InputEvent::Scroll {
+                position: Point::new(100.0, 20.0),
+                delta: ScrollDelta::Pixels(60.0, 0.0),
+            },
+        );
+        frame(&mut root, &mut state);
+        root.event(
+            &mut state,
+            &ptr(PointerPhase::Down, Point::new(150.0, 20.0)),
+        );
+        root.event(&mut state, &ptr(PointerPhase::Up, Point::new(150.0, 20.0)));
+        assert!(state.selected.is_some(), "the tap selected a chip");
+        frame(&mut root, &mut state);
+        state.selected = Some(7);
+        frame(&mut root, &mut state);
+        root.event(&mut state, &key(Key::Named(NamedKey::Tab)));
+        root.event(&mut state, &key(Key::Named(NamedKey::ArrowLeft)));
+        frame(&mut root, &mut state);
+        state.n = 3;
+        frame(&mut root, &mut state);
+        state.n = 12;
+        frame(&mut root, &mut state);
+        assert_eq!(root.layout_audit_mismatches(), 0);
+    }
+}
