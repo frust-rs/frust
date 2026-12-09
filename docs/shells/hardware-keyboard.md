@@ -51,8 +51,8 @@ Read when: changing `pressed_keys`, `hardware_key`, `shortcut_publish`, `route_p
   goes first and `onKeyDown`/`onKeyUp` offer it, after the Enter (editor action) and Ctrl edit-chord
   branches. The exception is a Terminal's forward Delete and modified Backspace, which an IME would
   turn into text edits: those are offered before the IME too, and a declined one goes on to the IME
-  (or the text fallback) and deletes once. Each event is offered once. A post-IME key the framework did not deliver to a focused
-  field is typed or deleted through the input connection (the text fallback), so it cannot
+  (or the text fallback) and deletes once. Each event is offered once. A post-IME key the
+  framework did not deliver to a focused field is typed or deleted through the input connection (the text fallback), so it cannot
   double-insert. Never offered: system and gamepad keys, a cancelled event other than the up of an
   offered down (so that key is still released), and a never-intercept set of system, media,
   telephony and assistant keys (back, home, volume, power among them). A dead key carries no
