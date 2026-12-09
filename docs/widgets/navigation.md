@@ -11,7 +11,7 @@ observation.
 
 | Module | Responsibility |
 |--------|-----------------|
-| `frust-widgets::nav` | Imperative page-stack navigator, declarative router, and shared-element hero transitions — internally split across six private `nav/*.rs` files (stack core, ambient-context idioms, options/callbacks, controller, view constructors, edge-swipe driver); single public path via `navigator.rs`'s re-exports. A page's transition resolves `Router::push_with` options, then `Route::transition`, then the navigator default (all collapse under reduce motion). `PushOptions::barrier`/`barrier_dismissible` give a page a route-owned scrim painted under it: never moved by the page's transition, alpha following the route's eased progress (instant under `TransitionSpec::NONE`); an unhandled press and release that lands on no content (layout wrappers are transparent) dismisses through the page's `BackPolicy`, and taps are ignored while a transition is in flight |
+| `frust-widgets::nav` | Imperative page-stack navigator, declarative router, and shared-element hero transitions — internally split across six private `nav/*.rs` files (stack core, ambient-context idioms, options/callbacks, controller, view constructors, edge-swipe driver); single public path via `navigator.rs`'s re-exports. A `TransitionSpec`'s `pop_timing` (programmatic and staged pops; ignored under reduce motion; the edge-swipe settle keeps its spring) times a pop; `hero(..).corner_radius(..)` rounds a hero (declared per endpoint, capped, interpolated, clipped in screen space). A page's transition resolves `Router::push_with` options, then `Route::transition`, then the navigator default (all collapse under reduce motion). `PushOptions::barrier`/`barrier_dismissible` give a page a route-owned scrim painted under it: never moved by the page's transition, alpha following the route's eased progress (instant under `TransitionSpec::NONE`); an unhandled press and release that lands on no content (layout wrappers are transparent) dismisses through the page's `BackPolicy`, and taps are ignored while a transition is in flight |
 
 ## Data Flow
 
@@ -23,6 +23,11 @@ observation.
     split. Never assume a dual-visible window: `IosPush` (parallax + dim) and `ReducedCrossfade`
     keep both visible. A page at alpha 0 still runs its paint pass (hero-rect capture, paint-time
     state) redirected into `frust_core::DiscardScene`, so no scene command is emitted.
+  - **Hero hand-over and reduce motion:** a hero paints in place on any frame where the page that
+    would paint its morph is fully transparent, so a pop's destination is never empty. A radius is
+    captured with the rect, one paint late; a rounded hero clips at rest outside a navigator too.
+    Under `ReducedCrossfade` (resolved from reduce motion or chosen) heroes do not fly; each
+    crossfades with its page.
   - **Retained pages:** each page carries a `RetainedBoundary` (`PageEntry.boundary`; the switcher's
     `child_boundary`/ `exiting_boundary`). A page **at rest paints plain**; only a programmatic
     transition's progress-0 seed frame records the leaving page and the transition frames draw it
