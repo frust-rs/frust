@@ -14,13 +14,13 @@ code comments can cite. When a limitation is fixed, delete its entry rather
 than marking it resolved-in-place — this file describes current-state gaps
 only.
 
-Entries: 402
+Entries: 407
 
 Entries live in one file per area under `docs/limitations/`, in their original order.
 
 | Area file | Entries | Scope |
 |-----------|--------:|-------|
-| [limitations/android-platform.md](limitations/android-platform.md) | 16 | Android thread-local budget, native overlays, texture-bus import and first-frame costs, plus Apple overlay limits. |
+| [limitations/android-platform.md](limitations/android-platform.md) | 17 | Android thread-local budget, native overlays, texture-bus import and first-frame costs, plus Apple overlay limits. |
 | [limitations/auth-session.md](limitations/auth-session.md) | 9 | The auth-session plugin: Android Custom Tabs, loopback listener and https callbacks. |
 | [limitations/beui-components.md](limitations/beui-components.md) | 9 | Named gaps in the beUI component, agents and blocks catalogs: focus, consent, density, sidebar, modal back. |
 | [limitations/beui-gpu-fidelity.md](limitations/beui-gpu-fidelity.md) | 6 | Not-ported components, backdrop blur, per-character text, 3D approximations and gpu_fx fidelity. |
@@ -41,14 +41,14 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/photo-library.md](limitations/photo-library.md) | 19 | Photo library behavior common to platforms or specific to iOS and desktop. |
 | [limitations/photo-library-android.md](limitations/photo-library-android.md) | 11 | Photo library behavior specific to Android. |
 | [limitations/rich-text-chat.md](limitations/rich-text-chat.md) | 17 | Rich text links and selection, the Glyph chat components, and the Glyph table and search field. |
-| [limitations/scroll-physics.md](limitations/scroll-physics.md) | 15 | Scroll views, physics, overscroll, paging and nested scroll arbitration. |
+| [limitations/scroll-physics.md](limitations/scroll-physics.md) | 16 | Scroll views, physics, overscroll, paging and nested scroll arbitration. |
 | [limitations/scrolling-views-layers.md](limitations/scrolling-views-layers.md) | 15 | Keyed lists, slivers, card switcher, retained pages and backdrop blur. |
 | [limitations/shadcn-material.md](limitations/shadcn-material.md) | 16 | Limits of the shadcn and Material plugin crates. |
 | [limitations/system-services.md](limitations/system-services.md) | 21 | Connectivity, device info, app lifecycle, permissions, background tasks, timers and accessibility wrappers. |
-| [limitations/text-input.md](limitations/text-input.md) | 15 | IME, keyboard avoidance, text fields, selection toolbar, shortcuts and text scale. |
+| [limitations/text-input.md](limitations/text-input.md) | 17 | IME, keyboard avoidance, text fields, selection toolbar, shortcuts and text scale. |
 | [limitations/tui-mcp.md](limitations/tui-mcp.md) | 11 | The terminal workbench and the MCP server. |
 | [limitations/url-launcher-share.md](limitations/url-launcher-share.md) | 13 | The url-launcher, share, secure-storage and IAP plugins and deep-link hand-off. |
-| [limitations/view-reconcile-navigation.md](limitations/view-reconcile-navigation.md) | 18 | Child sequences, focus wrappers, gesture arbitration, navigator back routing and test drivers. |
+| [limitations/view-reconcile-navigation.md](limitations/view-reconcile-navigation.md) | 19 | Child sequences, focus wrappers, gesture arbitration, navigator back routing and test drivers. |
 | [limitations/web-shell.md](limitations/web-shell.md) | 7 | The web shell and desktop pinch input. |
 
 ## Find an entry

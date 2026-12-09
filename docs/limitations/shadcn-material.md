@@ -2,15 +2,16 @@
 
 Limits of the shadcn and Material plugin crates.
 
-### `shadcn-hover-overlays-touch-inert` — tooltip and hover-card never open on a touch device
+### `shadcn-hover-overlays-touch-inert` — tooltip and hover-card never open from touch alone
 
 **Observed**: `frust-shadcn`'s `tooltip`/`hover_card` open only through the shared hover latch
 (`TooltipHover`, a trigger-rect-plus-open-flag `Rc<Cell<_>>` written from a hover-timing pass, not
-an event). Touch input has no hover, so neither component has any path that opens it; a
+an event). Touch input has no hover, so neither component has any path that opens it from touch
+(a mouse or trackpad on iOS and Android does hover, and opens them); a
 long-press-opens-a-tooltip/hover-card gesture is not modelled.
 
-**Applies to**: `frust_shadcn::tooltip`/`hover_card` on Android, iOS, and any touch-driven desktop
-input; every other anchored/modal component in the catalog opens on a press and is unaffected.
+**Applies to**: `frust_shadcn::tooltip`/`hover_card` with touch-only input on Android, iOS, and any
+touch-driven desktop; every other anchored/modal component in the catalog opens on a press and is unaffected.
 
 **Why accepted**: matches shadcn/ui's own upstream behavior (its tooltip/hover-card are hover-only
 on the web too); a long-press affordance would be new interaction design, not a port, and is
