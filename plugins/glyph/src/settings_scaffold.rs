@@ -53,8 +53,8 @@ use std::rc::Rc;
 use frust::authoring::{
     Action, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, ErasedArgCallback,
     ErasedCallback, EventCtx, EventResult, InputEvent, Key, KeyEvent, LayoutCtx, Modifiers,
-    NamedKey, PaintCtx, PaintScene, PointerEvent, PointerPhase, PointerSource, Role, SemanticsCtx,
-    View, Widget,
+    NamedKey, PaintCtx, PaintScene, PointerButton, PointerEvent, PointerPhase, PointerSource, Role,
+    SemanticsCtx, View, Widget,
 };
 use frust::{EdgeInsets, IconData, Padding, Theme, column, icon, scroll_view, text};
 use kurbo::{Point, Rect, Size, Vec2};
@@ -344,7 +344,16 @@ pub struct GlyphTwoPaneWidget {
     back_pressed: bool,
     /// Whether the back row holds the active gesture.
     back_captured: bool,
+    /// Per pod slot (see [`GlyphTwoPaneWidget::slots_mut`]): layout found the
+    /// pane hidden while it held a gesture, so the next event ends it first.
+    cancel_pending: [bool; SLOTS],
+    /// The row the last key asked for, until the next rebuild confirms the
+    /// selection: keys before then step from it, not from `selected`.
+    key_cursor: Option<usize>,
 }
+
+/// Pod slots: list header, list, detail header, detail, empty detail.
+const SLOTS: usize = 5;
 
 impl<State: 'static> View<State> for GlyphTwoPaneView<State> {
     type Element = GlyphTwoPaneWidget;
@@ -376,6 +385,8 @@ impl<State: 'static> View<State> for GlyphTwoPaneView<State> {
             back_rect: Rect::ZERO,
             back_pressed: false,
             back_captured: false,
+            cancel_pending: [false; SLOTS],
+            key_cursor: None,
         }
     }
 
@@ -425,6 +436,8 @@ impl<State: 'static> View<State> for GlyphTwoPaneView<State> {
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
         element.selected = selected;
+        // The rebuild confirmed the selection: keys step from it again.
+        element.key_cursor = None;
         element.list_width = self.list_width;
         element.breakpoint = self.breakpoint;
         element.titles = titles;
@@ -516,6 +529,53 @@ impl GlyphTwoPaneWidget {
         v
     }
 
+    /// Every pod by slot (`None` for an absent optional pod).
+    fn slots_mut(&mut self) -> [Option<&mut ChildPod>; SLOTS] {
+        [
+            self.list_header.as_mut(),
+            Some(&mut self.list),
+            self.detail_header.as_mut(),
+            Some(&mut self.detail),
+            self.empty_detail.as_mut(),
+        ]
+    }
+
+    /// Which slots the current mode shows.
+    fn shown_slots(&self) -> [bool; SLOTS] {
+        let (l, d, e) = (
+            self.list_visible(),
+            self.detail_visible(),
+            self.empty_visible(),
+        );
+        [l, l, d, d, e]
+    }
+
+    /// End any gesture a pane holds while it is hidden, or was hidden since
+    /// its gesture began (layout recorded that in `cancel_pending`): a pointer
+    /// Cancel reaches its subtree so inner controls drop their pressed state,
+    /// and the pane's own active flag is cleared. Runs before any routing.
+    fn end_stale_gestures(&mut self, ctx: &mut EventCtx) {
+        let shown = self.shown_slots();
+        let pending = std::mem::take(&mut self.cancel_pending);
+        let cancel = InputEvent::Pointer(PointerEvent {
+            phase: PointerPhase::Cancel,
+            position: Point::ZERO,
+            button: PointerButton::Primary,
+        });
+        let mut ended = false;
+        for (slot, pod) in self.slots_mut().into_iter().enumerate() {
+            let Some(pod) = pod else { continue };
+            if pod.is_active() && (pending[slot] || !shown[slot]) {
+                frust::authoring::route_event_single(pod, ctx, &cancel);
+                pod.set_active(false);
+                ended = true;
+            }
+        }
+        if ended {
+            ctx.request_redraw();
+        }
+    }
+
     /// Every owned pod, shown or not (broadcasts and the visitor).
     fn all_pods_mut(&mut self) -> impl Iterator<Item = &mut ChildPod> {
         self.list_header
@@ -566,9 +626,8 @@ impl GlyphTwoPaneWidget {
         let (Some(&first), Some(&last)) = (self.order.first(), self.order.last()) else {
             return EventResult::Ignored;
         };
-        let pos = self
-            .selected
-            .and_then(|s| self.order.iter().position(|&i| i == s));
+        let current = self.key_cursor.or(self.selected);
+        let pos = current.and_then(|s| self.order.iter().position(|&i| i == s));
         let target = match named {
             NamedKey::ArrowDown => {
                 pos.map_or(first, |p| self.order[(p + 1).min(self.order.len() - 1)])
@@ -580,9 +639,10 @@ impl GlyphTwoPaneWidget {
         };
         // An arrow at either end is still answered, so it never scrolls an
         // ancestor.
-        if self.selected != Some(target) {
+        if current != Some(target) {
             self.select(ctx, target);
         }
+        self.key_cursor = Some(target);
         EventResult::Handled
     }
 
@@ -715,6 +775,22 @@ impl Widget for GlyphTwoPaneWidget {
         } else {
             Mode::List
         };
+        // A pane that just left the visible set while holding a gesture cannot
+        // be cancelled from layout (no event dispatch here): record it, and
+        // the next event ends it before any routing.
+        let shown = self.shown_slots();
+        let mut pending = self.cancel_pending;
+        for (slot, pod) in self.slots_mut().into_iter().enumerate() {
+            if !shown[slot] && pod.is_some_and(|p| p.is_active()) {
+                pending[slot] = true;
+            }
+        }
+        self.cancel_pending = pending;
+        // The widget's own held back press dies with the affordance.
+        if !self.back_visible() && (self.back_captured || self.back_pressed) {
+            self.back_captured = false;
+            self.back_pressed = false;
+        }
         match self.mode {
             Mode::Wide => {
                 let list_w = self.list_width.clamp(0.0, (w - DIVIDER_WIDTH).max(0.0));
@@ -769,6 +845,7 @@ impl Widget for GlyphTwoPaneWidget {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        self.end_stale_gestures(ctx);
         // Broadcasts reach every pod, shown or not; a routed accessibility
         // click on the back node is the widget's own.
         if event.is_broadcast() {
@@ -1504,5 +1581,136 @@ mod tests {
         assert_eq!(w.visible_pods().len(), 1, "only the detail takes part");
         wide(&mut w);
         assert_eq!(w.visible_pods().len(), 2);
+    }
+
+    /// A pane whose detail is one pressable control that logs `CONTROL`.
+    const CONTROL: i32 = 100;
+
+    fn pane_with_control(selected: Option<usize>) -> GlyphTwoPaneView<Log> {
+        glyph_two_pane(
+            sections(),
+            glyph_list_row::<Log>("Control").on_press(|s: &mut Log| s.push(CONTROL)),
+        )
+        .selected(selected)
+        .on_select(|s: &mut Log, i| s.push(i as i32))
+        .on_back(|s: &mut Log| s.push(BACK))
+    }
+
+    /// The first list row's centre in wide mode, and a point inside the detail.
+    fn row_point(i: usize) -> Point {
+        Point::new(40.0, LIST_PAD_Y + 20.0 + i as f64 * 48.0)
+    }
+
+    fn detail_point() -> Point {
+        Point::new(DEFAULT_LIST_WIDTH + DIVIDER_WIDTH + 40.0, 30.0)
+    }
+
+    #[test]
+    fn a_list_hidden_mid_gesture_is_cancelled_and_starts_fresh() {
+        let mut w = build(&pane_with_control(Some(1)));
+        wide(&mut w);
+        // Hold row 2 (not the selection), then the width drops: the list hides.
+        dispatch(&mut w, &[ptr(PointerPhase::Down, row_point(2))]);
+        assert!(w.list.is_active());
+        narrow(&mut w);
+        assert_eq!(w.mode, Mode::Detail);
+        // The pane widens again before any event reaches the widget.
+        wide(&mut w);
+        // A fresh tap on the other pane reaches it; the stale row fires nothing.
+        let log = tap(&mut w, detail_point());
+        assert_eq!(log, vec![CONTROL]);
+        assert!(!w.list.is_active() && !w.detail.is_active());
+        // And the list works again from scratch.
+        assert_eq!(tap(&mut w, row_point(0)), vec![0]);
+    }
+
+    #[test]
+    fn a_detail_hidden_by_back_is_cancelled_and_starts_fresh() {
+        let mut w = build(&pane_with_control(Some(1)));
+        narrow(&mut w);
+        assert_eq!(w.mode, Mode::Detail);
+        // Hold the control in the detail, then Escape clears the selection.
+        dispatch(
+            &mut w,
+            &[ptr(
+                PointerPhase::Down,
+                Point::new(40.0, BACK_HEIGHT + 30.0),
+            )],
+        );
+        assert!(w.detail.is_active());
+        // The app's back handler clears the selection (the key path ends in
+        // `go_back`; drive it directly, the widget is not focused here).
+        let mut ctx_state = Log::new();
+        {
+            let size = w.size;
+            let sa: &mut dyn Any = &mut ctx_state;
+            let mut ctx = EventCtx::new(sa, Point::ZERO, size);
+            w.go_back(&mut ctx);
+        }
+        assert_eq!(ctx_state, vec![BACK]);
+        rebuild(
+            &pane_with_control(None),
+            &pane_with_control(Some(1)),
+            &mut w,
+        );
+        narrow(&mut w);
+        assert_eq!(w.mode, Mode::List);
+        // The detail comes back (a section is picked again) in wide mode.
+        rebuild(
+            &pane_with_control(Some(1)),
+            &pane_with_control(None),
+            &mut w,
+        );
+        wide(&mut w);
+        let log = tap(&mut w, row_point(0));
+        assert_eq!(log, vec![0], "the stale detail control took nothing");
+        assert!(!w.detail.is_active());
+        assert_eq!(tap(&mut w, detail_point()), vec![CONTROL]);
+    }
+
+    #[test]
+    fn a_hidden_pane_is_cancelled_even_while_still_hidden_at_the_next_event() {
+        let mut w = build(&pane_with_control(Some(1)));
+        wide(&mut w);
+        dispatch(&mut w, &[ptr(PointerPhase::Down, row_point(2))]);
+        narrow(&mut w);
+        dispatch(&mut w, &[ptr(PointerPhase::Move, Point::new(10.0, 10.0))]);
+        assert!(!w.list.is_active(), "cleared at the next event");
+    }
+
+    #[test]
+    fn a_held_back_press_dies_with_the_affordance() {
+        let mut w = build(&pane(Some(2)));
+        narrow(&mut w);
+        let at = w.back_rect.center();
+        dispatch(&mut w, &[ptr(PointerPhase::Down, at)]);
+        assert!(w.back_captured);
+        wide(&mut w);
+        assert!(!w.back_captured && !w.back_pressed);
+    }
+
+    #[test]
+    fn keys_before_a_rebuild_step_from_the_last_key() {
+        let mut w = build(&pane(Some(0)));
+        wide(&mut w);
+        let state = {
+            let mut log = Log::new();
+            let size = w.size;
+            let sa: &mut dyn Any = &mut log;
+            let mut ctx = EventCtx::new(sa, Point::ZERO, size);
+            for _ in 0..2 {
+                let k = KeyEvent {
+                    key: Key::Named(NamedKey::ArrowDown),
+                    modifiers: Modifiers::default(),
+                    repeat: false,
+                };
+                w.key(&mut ctx, &k);
+            }
+            log
+        };
+        assert_eq!(state, vec![1, 2], "no rebuild between: row+1 then row+2");
+        // A rebuild confirms the selection and clears the cursor.
+        rebuild(&pane(Some(2)), &pane(Some(0)), &mut w);
+        assert_eq!(w.key_cursor, None);
     }
 }
