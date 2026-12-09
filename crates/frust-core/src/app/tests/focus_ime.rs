@@ -893,6 +893,153 @@ fn focus_holder_epoch_moves_when_tab_moves_focus_to_another_field() {
     assert_eq!(root.ime_state(), Some(SessionField::surface("bottom")));
 }
 
+// --- A focusable container holding a focusable field: the container is an ancestor on the
+// field's focus path, so its claim takes the session from the field. ---
+
+struct Panel {
+    field: crate::widget::ChildPod,
+}
+
+impl crate::widget::Widget for Panel {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        self.field.layout_child(ctx, bc);
+        self.field.set_origin(Point::new(0.0, 0.0));
+        bc.max()
+    }
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        self.field.paint_child(ctx, scene);
+    }
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if event.is_broadcast() {
+            self.field.event_child(ctx, event);
+            return EventResult::Ignored;
+        }
+        if let InputEvent::Pointer(p) = event {
+            if self.field.contains(p.position) {
+                return self.field.event_child(ctx, event);
+            }
+            if p.phase == PointerPhase::Down {
+                ctx.request_focus();
+                return EventResult::Handled;
+            }
+            return EventResult::Ignored;
+        }
+        if self.field.holds_live_focus() {
+            return self.field.event_child(ctx, event);
+        }
+        EventResult::Ignored
+    }
+    fn is_focusable(&self) -> bool {
+        true
+    }
+    fn visit_children(&self, visitor: &mut dyn FnMut(&crate::widget::ChildPod)) {
+        visitor(&self.field);
+    }
+}
+
+struct PanelRoot {
+    panel: crate::widget::ChildPod,
+}
+
+impl crate::widget::Widget for PanelRoot {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        self.panel.layout_child(ctx, bc);
+        self.panel.set_origin(Point::new(0.0, 0.0));
+        bc.max()
+    }
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        self.panel.paint_child(ctx, scene);
+    }
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        self.panel.event_child(ctx, event)
+    }
+    fn visit_children(&self, visitor: &mut dyn FnMut(&crate::widget::ChildPod)) {
+        visitor(&self.panel);
+    }
+}
+
+struct PanelView;
+
+impl View<ClickState> for PanelView {
+    type Element = PanelRoot;
+    fn build(&self, _ctx: &mut BuildCtx<'_>) -> PanelRoot {
+        let field = SessionField {
+            name: "field",
+            publishes: true,
+        };
+        PanelRoot {
+            panel: crate::widget::ChildPod::new(Box::new(Panel {
+                field: crate::widget::ChildPod::new(Box::new(field)),
+            })),
+        }
+    }
+    fn rebuild(
+        &self,
+        _prev: &Self,
+        _element: &mut PanelRoot,
+        _ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        ChangeFlags::NONE
+    }
+}
+
+/// Mount the panel fixture and press its field, returning the root with a live session on it.
+fn panel_field_focused() -> (RenderRoot<ClickState, PanelView>, ClickState) {
+    let mut root: RenderRoot<ClickState, PanelView> = RenderRoot::new();
+    let mut state = ClickState::default();
+    root.rebuild(&mut |_| PanelView, &mut state);
+    root.layout(Size::new(200.0, 200.0));
+    root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
+    assert!(root.is_focus_active(), "the field opened a session");
+    (root, state)
+}
+
+#[test]
+fn focus_holder_epoch_moves_when_a_focusable_ancestor_claims_by_press() {
+    let (mut root, mut state) = panel_field_focused();
+    let (session, holder) = (root.focus_epoch(), root.focus_holder_epoch());
+    root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 100.0));
+    assert!(root.is_focus_active(), "the container took the session");
+    assert_ne!(root.focus_epoch(), session, "a claim is a new session");
+    assert_ne!(
+        root.focus_holder_epoch(),
+        holder,
+        "the container holds it now"
+    );
+}
+
+#[test]
+fn focus_holder_epoch_ignores_a_press_on_the_field_inside_a_focusable_container() {
+    let (mut root, mut state) = panel_field_focused();
+    let holder = root.focus_holder_epoch();
+    root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
+    assert!(root.is_focus_active());
+    assert_eq!(
+        root.focus_holder_epoch(),
+        holder,
+        "the field still holds it"
+    );
+}
+
+#[test]
+fn focus_holder_epoch_moves_when_shift_tab_moves_focus_from_the_field_to_its_container() {
+    let (mut root, mut state) = panel_field_focused();
+    let mut scene = RecordingScene::default();
+    root.paint(&mut scene, FrameTime::ZERO);
+    let (session, holder) = (root.focus_epoch(), root.focus_holder_epoch());
+    let back = InputEvent::Key(KeyEvent {
+        key: Key::Named(NamedKey::Tab),
+        modifiers: Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+        repeat: false,
+    });
+    assert!(root.event(&mut state, &back).handled, "Shift+Tab landed");
+    assert_ne!(root.focus_epoch(), session);
+    assert_ne!(root.focus_holder_epoch(), holder, "the container took it");
+}
+
 #[test]
 fn pointer_focus_move_to_a_non_publishing_pod_clears_the_surface_at_paint() {
     let (mut root, mut state) = two_fields_focused(false);
