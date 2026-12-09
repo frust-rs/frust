@@ -2022,9 +2022,11 @@ class FrustSurfaceView(
      * to the framework key path before [onKeyDown] turns it into an editor
      * action or an edit command. Returns true when the framework handled it
      * (the down is then recorded in [consumedDownKeys] so its up is consumed
-     * too). When it did not, the key is removed from [consumedDownKeys] and
-     * the caller falls back to the editor action or edit command, so the
-     * press is never offered twice. Every other content type, bare Enter and
+     * too). A modified Enter the tree received but declined also returns
+     * true: the editor action would hand the same field a second, bare
+     * Enter. Otherwise the key is removed from [consumedDownKeys] and the
+     * caller falls back to the editor action or edit command, so the press
+     * is never offered twice. Every other content type, bare Enter and
      * every other key return false without offering anything.
      *
      * The source of truth for which presses a Terminal receives is
@@ -2050,7 +2052,8 @@ class FrustSurfaceView(
             return false
         }
         val verdict = offerKey(event)
-        if (verdict == KEY_VERDICT_HANDLED) {
+        val enterDelivered = isEnter && verdict == KEY_VERDICT_DELIVERED
+        if (verdict == KEY_VERDICT_HANDLED || enterDelivered) {
             consumedDownKeys.add(keyCode)
             traceKey("post-ime", "core", event, verdict)
             return true
