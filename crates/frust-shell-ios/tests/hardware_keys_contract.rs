@@ -1,8 +1,10 @@
 //! Source-scan contract for the iOS hardware-key path, because no cargo gate
 //! compiles Swift or the C header. Pins the `frust_key` signature, that only
 //! the view controller handles presses, that every override still reaches
-//! `super`, the places that release held keys, and that the Rust caller hands
-//! the router the focused editable's kind.
+//! `super`, the places that release held keys, that the Rust caller hands the
+//! router the focused editable's kind, and that a text-input echo of a
+//! delivered press is dropped, bounded in time and never recorded for a key
+//! command's press.
 
 use std::fs;
 use std::path::Path;
@@ -206,6 +208,101 @@ fn the_lone_return_branch_is_unchanged() {
         &helper,
         "if let state = imeAction?(0) ?? nil, (state[\"active\"] as? Bool) == true { reconcileMirror(to: state) }",
         "the shared helper reconciles from Rust",
+    );
+}
+
+#[test]
+fn a_return_echoing_a_delivered_enter_is_dropped_before_the_key() {
+    let ctl = swift("FrustViewController.swift");
+    let began = squash(body(&ctl, "override func pressesBegan("));
+    assert_has(
+        &began,
+        "} else { unhandled.insert(press) }",
+        "a delivered but unhandled press still goes on to UIKit",
+    );
+    let input = code(&read("src/app/input.rs"));
+    let action = squash(body(&input, "pub(crate) fn ime_action("));
+    let echo = action
+        .find("let keys = &mut self.hardware_keys; if keys.take_text_echo(&*self.app, NamedKey::Enter) { return; }")
+        .expect("ime_action drops the echo of a delivered Enter");
+    let deliver = action.find("app.event(&press);").expect("the Enter press");
+    assert!(echo < deliver, "the echo check runs before any delivery");
+    let common = code(&read("../frust-shell-common/src/hardware_key.rs"));
+    assert_has(
+        &squash(body(&common, "pub fn soft_backspace(")),
+        "if self.take_text_echo(&*app, NamedKey::Backspace) {",
+        "the soft Backspace path drops the echo of a delivered Backspace",
+    );
+    assert_has(
+        &squash(body(&common, "fn press(")),
+        "record_echo && platform == MobilePlatform::Ios && focus != EditableFocus::None && verdict == KeyVerdict::Delivered",
+        "only an iOS press delivered to a focused field and declined is echoed",
+    );
+}
+
+#[test]
+fn a_text_echo_is_bounded_and_never_left_by_a_key_command() {
+    let common = code(&read("../frust-shell-common/src/hardware_key.rs"));
+    assert_has(
+        &common,
+        "pub const TEXT_ECHO_WINDOW: Duration = Duration::from_millis(250);",
+        "the echo window",
+    );
+    assert_has(
+        &squash(body(&common, "pub fn take_text_echo(")),
+        "let now = (self.clock)(); self.text_echoes.retain(|echo| echo.live_at(now));",
+        "an echo whose window closed is dropped before the lookup",
+    );
+    assert_has(
+        &squash(body(&common, "fn live_at(")),
+        "Some(up) => now <= (self.pressed_at + TEXT_ECHO_WINDOW).max(up),",
+        "the window runs from the key-down, extended to a later key-up",
+    );
+    assert_has(
+        &squash(body(&common, "fn release(&mut self, now: Instant)")),
+        "if now >= self.pressed_at + TEXT_ECHO_WINDOW { return false; }",
+        "a release after the window forgets the echo",
+    );
+    assert_has(
+        &squash(body(
+            &common,
+            "fn release(&mut self, app: &mut dyn AppTree,",
+        )),
+        "self.release_echoes(|echo| echo.code == code);",
+        "the key's release ends its echo's hold",
+    );
+    assert_has(
+        &squash(body(&common, "fn sync_modifiers(")),
+        "self.release_echoes(|echo| echo.meta);",
+        "a Command lift stands in for a release UIKit may never send",
+    );
+    assert_has(
+        &squash(body(&common, "pub fn dispatch_command_press(")),
+        "self.press(app, code, key, mods, false, platform, false)",
+        "a key command's press records no echo",
+    );
+    let input = code(&read("src/app/input.rs"));
+    assert_has(
+        &squash(body(&input, "pub(crate) fn hardware_key(")),
+        "if key_command && action == KeyAction::Down { keys.dispatch_command_press(app, usage, key, mods, MobilePlatform::Ios) }",
+        "the iOS caller routes a key command's press to the no-echo entry",
+    );
+    let glue = squash(&code(&read("src/ffi_glue.rs")));
+    assert_has(
+        &glue,
+        "let key_command = phase == KEY_COMMAND_PRESS_PHASE;",
+        "frust_key reads phase 4 as a key command's press",
+    );
+    let ctl = swift("FrustViewController.swift");
+    let action = squash(body(&ctl, "@objc private func performShortcutCommand("));
+    assert_has(
+        &action,
+        "frust_key(handle, 4, code, flags, chars, chars)",
+        "the key command action sends its press as phase 4",
+    );
+    assert!(
+        !action.contains("frust_key(handle, 0,"),
+        "the key command action never sends an ordinary began"
     );
 }
 

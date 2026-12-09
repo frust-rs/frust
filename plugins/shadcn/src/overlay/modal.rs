@@ -1238,6 +1238,7 @@ impl ModalWidget {
             chord: Chord::new(Key::Named(NamedKey::Escape), Modifiers::default()),
             label: "Close".to_string(),
             scope: ShortcutScope::Local,
+            group: None,
         }
     }
 

@@ -580,6 +580,7 @@ impl AndroidAppHandle {
             // next frame to run (and stops forcing once it settles).
             let outcome = self.app.paint(&mut builder, frame_time);
             self.last_needs_frame = outcome.needs_frame;
+            self.shortcuts.publish(self.app.shortcut_hints());
             // Latch the aggregated tick-class so the NEXT frame's gate can pace a
             // paced-only decorative loop (see `FrameInputs::last_needs_frame_paced_only`),
             // and beside it the MIN-folded interval that loop asked to be paced

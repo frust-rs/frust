@@ -16,7 +16,7 @@ use frust_core::insets::WindowInsets;
 use frust_core::selection_toolbar::SelectionToolbarRequest;
 use frust_core::view::{ChangeFlags, View};
 use frust_core::widget::PlatformViewFrame;
-use frust_core::{Modifiers, PaintOutcome, PaintScene, RenderRoot, SemanticsUpdate};
+use frust_core::{Modifiers, PaintOutcome, PaintScene, RenderRoot, SemanticsUpdate, ShortcutHint};
 use kurbo::Size;
 
 /// Type-erased app tree: the one seam that lets a shell's native handle stay
@@ -464,6 +464,15 @@ pub trait AppTree {
         Vec::new()
     }
 
+    /// The last paint's shortcut declarations plus enabled menu chords
+    /// (delegates to [`RenderRoot::shortcut_hints`] with no filter): every
+    /// declaration, reachable from the current focus or not. A shell feeds it
+    /// to a [`ShortcutPublisher`](crate::ShortcutPublisher) after each paint.
+    /// Defaulted to an empty `Vec` like the getters above.
+    fn shortcut_hints(&self) -> Vec<ShortcutHint> {
+        Vec::new()
+    }
+
     /// A read-only, pre-order snapshot of the retained tree (delegates to
     /// [`RenderRoot::inspect`]) — the one thing the devtools
     /// [`DevtoolsUi`](crate::devtools::DevtoolsUi) hop needs from a mobile
@@ -509,6 +518,10 @@ where
 
     fn repaint_pending(&self) -> bool {
         self.root.repaint_pending()
+    }
+
+    fn shortcut_hints(&self) -> Vec<ShortcutHint> {
+        self.root.shortcut_hints(|_| true)
     }
 
     fn is_pointer_captured(&self) -> bool {

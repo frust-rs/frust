@@ -21,6 +21,10 @@
 //! logic; both call this module through their FFI glue, with [`KeyAction`] and
 //! [`KeyVerdict`] as the shared numeric ABI.
 
+use std::time::Duration;
+
+use web_time::Instant;
+
 use frust_core::{ImeContentType, InputEvent, Key, KeyEvent, Modifiers, NamedKey};
 
 use crate::AppTree;
@@ -319,19 +323,88 @@ fn text_platform_owned(key: &Key, mods: Modifiers, platform: MobilePlatform) -> 
     }
 }
 
+/// How long after its key-down a press's text echo may still arrive (see
+/// [`HardwareKeys::take_text_echo`]); a key held longer extends it to the key-up.
+///
+/// UIKit inserts the Return, or calls `deleteBackward`, for a press it was
+/// forwarded from inside that press's own `pressesBegan` pass or on the next
+/// run-loop turn, a few milliseconds later; 250 ms covers a busy main thread
+/// with room to spare and is still shorter than a person takes to move from a
+/// hardware key to the on-screen Return or Backspace whose own key it must not
+/// swallow.
+pub const TEXT_ECHO_WINDOW: Duration = Duration::from_millis(250);
+
+/// A press the platform text system may echo back as a second key (see
+/// [`HardwareKeys::take_text_echo`]): its named key and platform key code, the
+/// focus epoch it left, when it went down and, once it did, when it came up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TextEcho {
+    key: NamedKey,
+    code: u32,
+    focus_epoch: u64,
+    /// Pressed with Meta (Command) held: iOS may send it no release, so a
+    /// Command lift stands in for one.
+    meta: bool,
+    pressed_at: Instant,
+    released_at: Option<Instant>,
+}
+
+impl TextEcho {
+    /// Whether text-input activity at `now` may still be this press's echo:
+    /// within [`TEXT_ECHO_WINDOW`] of the key-down, or up to the key-up when
+    /// that is later (so for as long as the key is held).
+    fn live_at(&self, now: Instant) -> bool {
+        match self.released_at {
+            None => true,
+            Some(up) => now <= (self.pressed_at + TEXT_ECHO_WINDOW).max(up),
+        }
+    }
+
+    /// The key came up at `now`. Returns whether the echo stays: it does only
+    /// while the key-down's window is still open, so a release after it
+    /// forgets an echo nothing consumed.
+    fn release(&mut self, now: Instant) -> bool {
+        if now >= self.pressed_at + TEXT_ECHO_WINDOW {
+            return false;
+        }
+        self.released_at = Some(now);
+        true
+    }
+}
+
 /// A mobile shell's hardware-key state: the presses it delivered, paired with
-/// their platform key code so a release names the key that went down, and the
-/// modifier chord last pushed to the tree.
-#[derive(Debug, Default)]
+/// their platform key code so a release names the key that went down, the
+/// modifier chord last pushed to the tree, and the delivered presses UIKit may
+/// still echo through its text input, timed by an injectable monotonic clock.
+#[derive(Debug)]
 pub struct HardwareKeys {
     held: PressedKeys<u32>,
     modifiers: Modifiers,
+    text_echoes: Vec<TextEcho>,
+    clock: fn() -> Instant,
+}
+
+impl Default for HardwareKeys {
+    fn default() -> Self {
+        Self::with_clock(Instant::now)
+    }
 }
 
 impl HardwareKeys {
-    /// No key held, no modifier pushed.
+    /// No key held, no modifier pushed; text echoes are timed by [`Instant::now`].
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// As [`Self::new`], with `clock` timing text echoes against
+    /// [`TEXT_ECHO_WINDOW`]: a test passes a manual clock so it never sleeps.
+    pub fn with_clock(clock: fn() -> Instant) -> Self {
+        Self {
+            held: PressedKeys::default(),
+            modifiers: Modifiers::NONE,
+            text_echoes: Vec::new(),
+            clock,
+        }
     }
 
     /// Feed one platform key callback to `app`. `code` is the platform key code
@@ -356,6 +429,7 @@ impl HardwareKeys {
         if action == KeyAction::Cancel {
             app.cancel_held_keys();
             self.held.clear();
+            self.text_echoes.clear();
             self.modifiers = Modifiers::NONE;
             app.set_modifiers(Modifiers::NONE);
             log::debug!("frust-keys {action:?} {:?}", KeyVerdict::Delivered);
@@ -363,7 +437,7 @@ impl HardwareKeys {
         }
         self.sync_modifiers(app, mods, platform);
         match action {
-            KeyAction::Down => self.press(app, code, key, mods, repeat, platform),
+            KeyAction::Down => self.press(app, code, key, mods, repeat, platform, true),
             KeyAction::Up => self.release(app, code, mods),
             _ => {
                 log::debug!("frust-keys {action:?} {:?}", KeyVerdict::NotDelivered);
@@ -372,8 +446,27 @@ impl HardwareKeys {
         }
     }
 
+    /// A [`KeyAction::Down`] the host delivers on the platform's behalf rather
+    /// than from a key event its text input also sees: iOS sends the chord a
+    /// `UIKeyCommand` action ran this way. Routing and delivery are those of
+    /// [`Self::dispatch`], but no text echo is recorded, since the press never
+    /// reaches the text input and nothing can echo it. Its release is an
+    /// ordinary [`KeyAction::Up`].
+    pub fn dispatch_command_press(
+        &mut self,
+        app: &mut dyn AppTree,
+        code: u32,
+        key: Option<Key>,
+        mods: Modifiers,
+        platform: MobilePlatform,
+    ) -> KeyVerdict {
+        self.sync_modifiers(app, mods, platform);
+        self.press(app, code, key, mods, false, platform, false)
+    }
+
     /// Push a changed chord to the tree. On iOS a Command lift first releases
-    /// every key pressed under Command, since UIKit may send them no release.
+    /// every key pressed under Command, since UIKit may send them no release,
+    /// and stands in for the release of every text echo pressed under it.
     fn sync_modifiers(&mut self, app: &mut dyn AppTree, mods: Modifiers, platform: MobilePlatform) {
         if mods == self.modifiers {
             return;
@@ -382,6 +475,7 @@ impl HardwareKeys {
         self.modifiers = mods;
         app.set_modifiers(mods);
         if platform == MobilePlatform::Ios && meta_lifted {
+            self.release_echoes(|echo| echo.meta);
             for key in self.held.release_pressed_with_meta() {
                 app.event(&InputEvent::KeyUp(KeyEvent {
                     key,
@@ -392,16 +486,58 @@ impl HardwareKeys {
         }
     }
 
+    /// Whether a `key` the platform text system is about to report (iOS: a Return UIKit inserted,
+    /// sent as `frust_ime_action`; a `deleteBackward` with nothing to delete, sent as
+    /// `frust_soft_backspace`) only echoes a hardware press the tree already saw as a key event,
+    /// in which case the caller drops it: one press is never delivered twice. Consumes the echo;
+    /// `false` when there is none, its window closed or focus changed since. `press` records the
+    /// echoes (iOS only, and never for [`Self::dispatch_command_press`]).
+    ///
+    /// So Shift+, Alt+, Ctrl+ or Command+Enter on a Terminal field that declines keys reaches it
+    /// once as that chord; a Return UIKit then inserts for it is dropped, so no bare Enter
+    /// follows and the field text is unchanged. An echo is bounded: only activity within
+    /// [`TEXT_ECHO_WINDOW`] of the key-down, or before the key-up when that is later, consumes
+    /// it. If UIKit inserts nothing (it may not for a Ctrl or Command chord), the echo is
+    /// forgotten when that window closes, at the key's release (a Command lift for a key held
+    /// under Command) once the window has passed, at the next press of that key, a cancel or a
+    /// focus change, so a later on-screen Return or Backspace is never swallowed. Text UIKit
+    /// types for a declined chord (Option+b) is IME state, not a key, and still applies.
+    pub fn take_text_echo(&mut self, app: &dyn AppTree, key: NamedKey) -> bool {
+        let now = (self.clock)();
+        self.text_echoes.retain(|echo| echo.live_at(now));
+        let Some(index) = self.text_echoes.iter().position(|echo| echo.key == key) else {
+            return false;
+        };
+        self.text_echoes.remove(index).focus_epoch == app.focus_epoch()
+    }
+
+    /// Release, at the clock's now, every held text echo `released` selects
+    /// (see [`TextEcho::release`]).
+    fn release_echoes(&mut self, released: impl Fn(&TextEcho) -> bool) {
+        let now = (self.clock)();
+        self.text_echoes.retain_mut(|echo| {
+            if echo.released_at.is_some() || !released(echo) {
+                return true;
+            }
+            echo.release(now)
+        });
+    }
+
     /// Deliver a soft-keyboard Backspace that had nothing to delete: a press then
     /// a release of [`NamedKey::Backspace`] (no modifiers, not a repeat) down the
     /// focus path. The platform text buffer did not change, so the host reports
     /// the key itself; this skips only the [`route_press`] platform-owned check
     /// that keeps a hardware Backspace with the platform while an editable is
     /// focused. The press is never recorded as held, so no Backspace outlives the
-    /// release. With nothing focused it delivers nothing and reports
+    /// release. With nothing focused, or when it echoes a delivered hardware
+    /// Backspace ([`Self::take_text_echo`]), it delivers nothing and reports
     /// [`KeyVerdict::NotDelivered`]; otherwise [`KeyVerdict::Handled`] when the
     /// tree took the press and [`KeyVerdict::Delivered`] when it did not.
     pub fn soft_backspace(&mut self, app: &mut dyn AppTree) -> KeyVerdict {
+        if self.take_text_echo(&*app, NamedKey::Backspace) {
+            log::debug!("frust-keys SoftBackspace echo dropped");
+            return KeyVerdict::NotDelivered;
+        }
         if !app.is_focus_active() {
             log::debug!("frust-keys SoftBackspace {:?}", KeyVerdict::NotDelivered);
             return KeyVerdict::NotDelivered;
@@ -423,6 +559,7 @@ impl HardwareKeys {
     }
 
     fn release(&mut self, app: &mut dyn AppTree, code: u32, mods: Modifiers) -> KeyVerdict {
+        self.release_echoes(|echo| echo.code == code);
         let Some(key) = self.held.release(&code) else {
             log::debug!("frust-keys Up {:?}", KeyVerdict::NotDelivered);
             return KeyVerdict::NotDelivered;
@@ -436,6 +573,9 @@ impl HardwareKeys {
         KeyVerdict::Delivered
     }
 
+    /// Deliver a press. `record_echo` is `false` for a press the platform text
+    /// input never sees ([`Self::dispatch_command_press`]).
+    #[allow(clippy::too_many_arguments)]
     fn press(
         &mut self,
         app: &mut dyn AppTree,
@@ -444,11 +584,21 @@ impl HardwareKeys {
         mods: Modifiers,
         repeat: bool,
         platform: MobilePlatform,
+        record_echo: bool,
     ) -> KeyVerdict {
         let Some(key) = key else {
             log::debug!("frust-keys Down {:?} unmapped", KeyVerdict::NotDelivered);
             return KeyVerdict::NotDelivered;
         };
+        let echo_key = match key {
+            Key::Named(named @ (NamedKey::Enter | NamedKey::Backspace)) => Some(named),
+            _ => None,
+        };
+        // A new press of the key supersedes any echo left from an earlier one; an echo whose
+        // window closed is gone either way.
+        let now = (self.clock)();
+        self.text_echoes
+            .retain(|echo| echo.live_at(now) && Some(echo.key) != echo_key);
         let focus = editable_focus(&*app);
         let route = route_press(&key, mods, focus, platform);
         if route == KeyRoute::Platform {
@@ -467,6 +617,25 @@ impl HardwareKeys {
         } else {
             KeyVerdict::Delivered
         };
+        // An iOS press UIKit may echo: Enter or Backspace delivered to a focused editable and not
+        // handled goes on to `super`, whose text input may report it again as that key. Only a
+        // modified press gets here, since a focused field leaves a bare one to the platform. A
+        // key command's press never reaches the text input, so it records none.
+        if let Some(key) = echo_key.filter(|_| {
+            record_echo
+                && platform == MobilePlatform::Ios
+                && focus != EditableFocus::None
+                && verdict == KeyVerdict::Delivered
+        }) {
+            self.text_echoes.push(TextEcho {
+                key,
+                code,
+                focus_epoch: app.focus_epoch(),
+                meta: mods.meta,
+                pressed_at: now,
+                released_at: None,
+            });
+        }
         log::debug!("frust-keys Down {verdict:?} {route:?} code={code}");
         verdict
     }
@@ -494,6 +663,9 @@ mod tests {
         terminal: bool,
         alt_is_meta: bool,
         handled: bool,
+        /// A key press moves focus off the editable, as a Tab traversal does.
+        key_moves_focus: bool,
+        epoch: u64,
         events: Vec<InputEvent>,
         modifiers: Vec<Modifiers>,
         cancels: usize,
@@ -546,7 +718,7 @@ mod tests {
             unimplemented!()
         }
         fn focus_epoch(&self) -> u64 {
-            unimplemented!()
+            self.epoch
         }
         fn layout(&mut self, _logical: Size, _text_ctx: &mut dyn Any) {
             unimplemented!()
@@ -556,6 +728,10 @@ mod tests {
         }
         fn event(&mut self, event: &InputEvent) -> EventOutcome {
             self.events.push(event.clone());
+            if self.key_moves_focus && matches!(event, InputEvent::Key(_)) {
+                self.editable = false;
+                self.epoch += 2;
+            }
             EventOutcome {
                 handled: self.handled,
                 needs_redraw: false,
@@ -1286,6 +1462,431 @@ mod tests {
         let mut keys = HardwareKeys::new();
         assert_eq!(keys.soft_backspace(&mut app), KeyVerdict::NotDelivered);
         assert!(app.events.is_empty());
+    }
+
+    const ENTER_USAGE: u32 = 0x28;
+    const BACKSPACE_USAGE: u32 = 0x2A;
+
+    thread_local! {
+        /// The manual clock's origin and offset: each test runs on its own thread.
+        static CLOCK_ORIGIN: Instant = Instant::now();
+        static CLOCK_OFFSET: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+    }
+
+    /// The manual clock [`echo_keys`] times text echoes by; moves only by [`advance`].
+    fn manual_now() -> Instant {
+        CLOCK_ORIGIN.with(|origin| *origin) + CLOCK_OFFSET.with(std::cell::Cell::get)
+    }
+
+    /// Move the manual clock forward by `ms` milliseconds.
+    fn advance(ms: u64) {
+        CLOCK_OFFSET.with(|offset| offset.set(offset.get() + Duration::from_millis(ms)));
+    }
+
+    /// A router whose text echoes are timed by the manual clock, so a test never sleeps.
+    fn echo_keys() -> HardwareKeys {
+        HardwareKeys::with_clock(manual_now)
+    }
+
+    #[test]
+    fn a_declined_modified_enter_on_ios_leaves_one_return_echo() {
+        let ios = MobilePlatform::Ios;
+        let enter = named(NamedKey::Enter);
+        for chord in [Modifiers::SHIFT, ALT, CTRL, META] {
+            let mut app = FakeAppTree::terminal();
+            let mut keys = echo_keys();
+            assert_eq!(
+                down(&mut keys, &mut app, ENTER_USAGE, enter.clone(), chord, ios),
+                KeyVerdict::Delivered,
+                "{chord:?}: the chord reaches the declining Terminal"
+            );
+            up(&mut keys, &mut app, ENTER_USAGE, Modifiers::NONE, ios);
+            assert!(
+                keys.take_text_echo(&app, NamedKey::Enter),
+                "{chord:?}: the Return UIKit inserts for it is that same press"
+            );
+            assert!(
+                !keys.take_text_echo(&app, NamedKey::Enter),
+                "{chord:?}: one echo per press"
+            );
+            assert_eq!(
+                app.events,
+                vec![
+                    InputEvent::Key(KeyEvent {
+                        key: enter.clone(),
+                        modifiers: chord,
+                        repeat: false,
+                    }),
+                    key_up(enter.clone(), Modifiers::NONE),
+                ],
+                "{chord:?}: the tree saw the chord once"
+            );
+        }
+    }
+
+    #[test]
+    fn no_return_echo_without_a_declined_delivered_press() {
+        let enter = named(NamedKey::Enter);
+        // Bare Enter is platform-owned: the text input's Return is its only delivery.
+        let mut app = FakeAppTree::terminal();
+        let mut keys = echo_keys();
+        let ios = MobilePlatform::Ios;
+        assert_eq!(
+            down(
+                &mut keys,
+                &mut app,
+                ENTER_USAGE,
+                enter.clone(),
+                Modifiers::NONE,
+                ios
+            ),
+            KeyVerdict::NotDelivered
+        );
+        assert!(!keys.take_text_echo(&app, NamedKey::Enter));
+        // A handled chord never reaches UIKit, so nothing can echo.
+        app.handled = true;
+        down(
+            &mut keys,
+            &mut app,
+            ENTER_USAGE,
+            enter.clone(),
+            Modifiers::SHIFT,
+            ios,
+        );
+        assert!(!keys.take_text_echo(&app, NamedKey::Enter));
+        // With no field focused there is no text input to echo through.
+        let mut app = FakeAppTree::default();
+        down(
+            &mut keys,
+            &mut app,
+            ENTER_USAGE,
+            enter.clone(),
+            Modifiers::SHIFT,
+            ios,
+        );
+        assert!(!keys.take_text_echo(&app, NamedKey::Enter));
+        // Android records none.
+        let mut app = FakeAppTree::terminal();
+        let android = MobilePlatform::Android;
+        assert_eq!(
+            down(&mut keys, &mut app, 66, enter, Modifiers::SHIFT, android),
+            KeyVerdict::Delivered
+        );
+        assert!(!keys.take_text_echo(&app, NamedKey::Enter));
+    }
+
+    #[test]
+    fn a_return_echo_is_forgotten_by_a_new_press_a_cancel_or_a_focus_change() {
+        let ios = MobilePlatform::Ios;
+        let enter = named(NamedKey::Enter);
+        let mut app = FakeAppTree::terminal();
+        let mut keys = echo_keys();
+        let shift_enter = |keys: &mut HardwareKeys, app: &mut FakeAppTree| {
+            down(keys, app, ENTER_USAGE, enter.clone(), Modifiers::SHIFT, ios);
+            up(keys, app, ENTER_USAGE, Modifiers::NONE, ios);
+        };
+        // A Ctrl+Enter UIKit never echoed; the next bare Enter's own Return must still deliver.
+        down(&mut keys, &mut app, ENTER_USAGE, enter.clone(), CTRL, ios);
+        up(&mut keys, &mut app, ENTER_USAGE, Modifiers::NONE, ios);
+        down(
+            &mut keys,
+            &mut app,
+            ENTER_USAGE,
+            enter.clone(),
+            Modifiers::NONE,
+            ios,
+        );
+        assert!(!keys.take_text_echo(&app, NamedKey::Enter), "a new press");
+        // Another key's press in between keeps it, as UIKit may insert after that press.
+        shift_enter(&mut keys, &mut app);
+        down(&mut keys, &mut app, 0x04, ch("a"), CTRL, ios);
+        assert!(keys.take_text_echo(&app, NamedKey::Enter), "another key");
+        shift_enter(&mut keys, &mut app);
+        keys.dispatch(
+            &mut app,
+            KeyAction::Cancel,
+            0,
+            None,
+            Modifiers::NONE,
+            false,
+            ios,
+        );
+        assert!(!keys.take_text_echo(&app, NamedKey::Enter), "a cancel");
+        shift_enter(&mut keys, &mut app);
+        app.epoch += 1;
+        assert!(
+            !keys.take_text_echo(&app, NamedKey::Enter),
+            "a focus change"
+        );
+        assert!(
+            !keys.take_text_echo(&app, NamedKey::Enter),
+            "and it is gone"
+        );
+    }
+
+    #[test]
+    fn a_declined_modified_backspace_drops_its_soft_backspace_echo_on_ios() {
+        let ios = MobilePlatform::Ios;
+        let backspace = named(NamedKey::Backspace);
+        let mut app = FakeAppTree::terminal();
+        let mut keys = echo_keys();
+        assert_eq!(
+            down(
+                &mut keys,
+                &mut app,
+                BACKSPACE_USAGE,
+                backspace.clone(),
+                ALT,
+                ios
+            ),
+            KeyVerdict::Delivered
+        );
+        up(&mut keys, &mut app, BACKSPACE_USAGE, Modifiers::NONE, ios);
+        assert_eq!(app.events.len(), 2);
+        assert_eq!(
+            keys.soft_backspace(&mut app),
+            KeyVerdict::NotDelivered,
+            "UIKit's deleteBackward for the forwarded press is not a second Backspace"
+        );
+        assert_eq!(app.events.len(), 2);
+        assert_eq!(
+            keys.soft_backspace(&mut app),
+            KeyVerdict::Delivered,
+            "the next one is a real soft Backspace"
+        );
+        assert_eq!(app.events.len(), 4);
+        // An echoed Enter and Backspace are independent.
+        let enter = named(NamedKey::Enter);
+        down(
+            &mut keys,
+            &mut app,
+            ENTER_USAGE,
+            enter,
+            Modifiers::SHIFT,
+            ios,
+        );
+        down(&mut keys, &mut app, BACKSPACE_USAGE, backspace, CTRL, ios);
+        assert!(keys.take_text_echo(&app, NamedKey::Enter));
+        assert!(keys.take_text_echo(&app, NamedKey::Backspace));
+    }
+
+    #[test]
+    fn an_echo_is_consumed_only_inside_its_window() {
+        let ios = MobilePlatform::Ios;
+        let enter = named(NamedKey::Enter);
+        let mut app = FakeAppTree::terminal();
+        let mut keys = echo_keys();
+        // Released inside the window: text input within 250 ms of the key-down is the echo.
+        down(&mut keys, &mut app, ENTER_USAGE, enter.clone(), CTRL, ios);
+        advance(50);
+        up(&mut keys, &mut app, ENTER_USAGE, Modifiers::NONE, ios);
+        advance(150);
+        assert!(
+            keys.take_text_echo(&app, NamedKey::Enter),
+            "200 ms after the press"
+        );
+        // UIKit inserted nothing for this one: a Return after the window is a real Return.
+        down(&mut keys, &mut app, ENTER_USAGE, enter.clone(), CTRL, ios);
+        advance(50);
+        up(&mut keys, &mut app, ENTER_USAGE, Modifiers::NONE, ios);
+        advance(210);
+        assert!(
+            !keys.take_text_echo(&app, NamedKey::Enter),
+            "260 ms after the press, the window closed"
+        );
+        // Exactly at the window's end it still counts.
+        down(&mut keys, &mut app, ENTER_USAGE, enter, CTRL, ios);
+        up(&mut keys, &mut app, ENTER_USAGE, Modifiers::NONE, ios);
+        advance(250);
+        assert!(keys.take_text_echo(&app, NamedKey::Enter));
+    }
+
+    #[test]
+    fn a_held_key_extends_its_echo_window_to_the_key_up() {
+        let ios = MobilePlatform::Ios;
+        let backspace = named(NamedKey::Backspace);
+        let mut app = FakeAppTree::terminal();
+        let mut keys = echo_keys();
+        down(
+            &mut keys,
+            &mut app,
+            BACKSPACE_USAGE,
+            backspace.clone(),
+            ALT,
+            ios,
+        );
+        advance(400);
+        assert_eq!(
+            keys.soft_backspace(&mut app),
+            KeyVerdict::NotDelivered,
+            "still held 400 ms in: UIKit's deleteBackward for it is the echo"
+        );
+        up(&mut keys, &mut app, BACKSPACE_USAGE, Modifiers::NONE, ios);
+        assert_eq!(app.events.len(), 2, "the chord's press and release only");
+        // Released after the window with nothing consumed: the release forgets it at once.
+        down(&mut keys, &mut app, BACKSPACE_USAGE, backspace, ALT, ios);
+        advance(300);
+        up(&mut keys, &mut app, BACKSPACE_USAGE, Modifiers::NONE, ios);
+        assert_eq!(
+            keys.soft_backspace(&mut app),
+            KeyVerdict::Delivered,
+            "a soft Backspace right after the late release is the user's own"
+        );
+    }
+
+    #[test]
+    fn a_release_inside_the_window_keeps_the_echo_until_the_window_closes() {
+        let ios = MobilePlatform::Ios;
+        let enter = named(NamedKey::Enter);
+        let mut app = FakeAppTree::terminal();
+        let mut keys = echo_keys();
+        down(
+            &mut keys,
+            &mut app,
+            ENTER_USAGE,
+            enter,
+            Modifiers::SHIFT,
+            ios,
+        );
+        advance(20);
+        up(&mut keys, &mut app, ENTER_USAGE, Modifiers::NONE, ios);
+        advance(100);
+        assert!(keys.take_text_echo(&app, NamedKey::Enter));
+        // Another key's release leaves an echo alone.
+        let backspace = named(NamedKey::Backspace);
+        down(&mut keys, &mut app, BACKSPACE_USAGE, backspace, CTRL, ios);
+        advance(300);
+        up(&mut keys, &mut app, ENTER_USAGE, Modifiers::NONE, ios);
+        assert!(
+            keys.take_text_echo(&app, NamedKey::Backspace),
+            "Backspace is still held"
+        );
+    }
+
+    #[test]
+    fn a_command_lift_stands_in_for_the_release_of_an_echo_held_under_command() {
+        let ios = MobilePlatform::Ios;
+        let enter = named(NamedKey::Enter);
+        let lift = |keys: &mut HardwareKeys, app: &mut FakeAppTree| {
+            keys.dispatch(
+                app,
+                KeyAction::Modifiers,
+                0,
+                None,
+                Modifiers::NONE,
+                false,
+                ios,
+            );
+        };
+        let mut app = FakeAppTree::terminal();
+        let mut keys = echo_keys();
+        // UIKit sends no key-up for Command+Enter; Command lifts after the window.
+        down(&mut keys, &mut app, ENTER_USAGE, enter.clone(), META, ios);
+        advance(300);
+        lift(&mut keys, &mut app);
+        assert!(
+            !keys.take_text_echo(&app, NamedKey::Enter),
+            "the lift after the window forgets it"
+        );
+        // Command lifts inside the window: the echo lives until the window closes.
+        down(&mut keys, &mut app, ENTER_USAGE, enter, META, ios);
+        advance(30);
+        lift(&mut keys, &mut app);
+        advance(100);
+        assert!(keys.take_text_echo(&app, NamedKey::Enter));
+    }
+
+    #[test]
+    fn a_key_command_press_records_no_echo() {
+        let ios = MobilePlatform::Ios;
+        let enter = named(NamedKey::Enter);
+        let backspace = named(NamedKey::Backspace);
+        let mut app = FakeAppTree::terminal();
+        let mut keys = echo_keys();
+        assert_eq!(
+            keys.dispatch_command_press(&mut app, ENTER_USAGE, Some(enter.clone()), META, ios),
+            KeyVerdict::Delivered,
+            "the key command's chord reaches the declining Terminal"
+        );
+        up(&mut keys, &mut app, ENTER_USAGE, META, ios);
+        assert!(
+            !keys.take_text_echo(&app, NamedKey::Enter),
+            "a later on-screen Return is delivered"
+        );
+        keys.dispatch_command_press(
+            &mut app,
+            BACKSPACE_USAGE,
+            Some(backspace.clone()),
+            CTRL,
+            ios,
+        );
+        up(&mut keys, &mut app, BACKSPACE_USAGE, CTRL, ios);
+        assert_eq!(keys.soft_backspace(&mut app), KeyVerdict::Delivered);
+        assert_eq!(
+            app.events,
+            vec![
+                InputEvent::Key(KeyEvent {
+                    key: enter.clone(),
+                    modifiers: META,
+                    repeat: false,
+                }),
+                key_up(enter, META),
+                InputEvent::Key(KeyEvent {
+                    key: backspace.clone(),
+                    modifiers: CTRL,
+                    repeat: false,
+                }),
+                key_up(backspace.clone(), CTRL),
+                InputEvent::Key(KeyEvent {
+                    key: backspace.clone(),
+                    modifiers: Modifiers::NONE,
+                    repeat: false,
+                }),
+                key_up(backspace, Modifiers::NONE),
+            ]
+        );
+        // It still supersedes an echo an earlier press of that key left.
+        down(
+            &mut keys,
+            &mut app,
+            ENTER_USAGE,
+            named(NamedKey::Enter),
+            Modifiers::SHIFT,
+            ios,
+        );
+        keys.dispatch_command_press(
+            &mut app,
+            ENTER_USAGE,
+            Some(named(NamedKey::Enter)),
+            META,
+            ios,
+        );
+        assert!(!keys.take_text_echo(&app, NamedKey::Enter));
+    }
+
+    /// The root answers a Tab the focused widget declined with focus traversal, inside the
+    /// press's own pass; the router still delivers the release, which the root routes along
+    /// the focus path as it stands after the move.
+    #[test]
+    fn a_tab_answered_by_traversal_is_handled_and_still_released() {
+        let ios = MobilePlatform::Ios;
+        let tab = named(NamedKey::Tab);
+        let mut app = FakeAppTree {
+            handled: true,
+            key_moves_focus: true,
+            ..FakeAppTree::terminal()
+        };
+        let mut keys = HardwareKeys::new();
+        assert_eq!(
+            down(&mut keys, &mut app, 0x2B, tab.clone(), Modifiers::NONE, ios),
+            KeyVerdict::Handled
+        );
+        assert!(!app.editable, "the press moved focus off the field");
+        assert_eq!(
+            up(&mut keys, &mut app, 0x2B, Modifiers::NONE, ios),
+            KeyVerdict::Delivered
+        );
+        assert_eq!(app.events.last(), Some(&key_up(tab, Modifiers::NONE)));
     }
 
     #[test]

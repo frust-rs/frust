@@ -280,6 +280,7 @@ mod tests {
                 chord: Chord::parse("Mod+K").expect("a valid chord"),
                 label: "Search".into(),
                 scope: ShortcutScope::Local,
+                group: None,
             }));
             crate::focus_scope::register(FocusScopeKey::new(), true);
             crate::focus_handle::bind(&handle);

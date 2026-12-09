@@ -68,7 +68,8 @@ void  frust_mouse_left(void *handle);
 // Hardware keyboard, from FrustViewController's pressesBegan/pressesEnded/
 // pressesCancelled. `phase` is a fixed numeric ABI shared with the Rust
 // key router — DO NOT renumber without changing both sides:
-//   0 = began, 1 = ended, 2 = modifiers only, 3 = cancel every held key.
+//   0 = began, 1 = ended, 2 = modifiers only, 3 = cancel every held key,
+//   4 = began, sent by a key-command action (records no text echo).
 // `usage` is UIKey.keyCode (a USB HID usage), `modifier_flags` the raw
 // UIKeyModifierFlags; `characters` and `characters_ignoring_modifiers` are
 // UIKey's UTF-8 strings and may be NULL. Returns 0 = not delivered, 1 =
@@ -120,6 +121,22 @@ char *frust_ime_state_json(void *handle);
 // one ownership contract for every heap-allocated string that crosses this
 // boundary. A no-op on null.
 void  frust_string_free(char *s);
+
+// Registered shortcuts. frust_shortcut_generation returns a counter that moves
+// only when the set of registered shortcuts (chord, label, group, order)
+// changed since the last paint; 0 with no handle. frust_shortcut_snapshot
+// returns the set as a heap-allocated UTF-8 string the CALLER MUST FREE with
+// frust_string_free (NULL with no handle; an empty set is ""). One entry per
+// line, five TAB-separated fields, each line ending in \n:
+//   kind \t key \t mods \t label \t group
+// kind is `c` (key is the character the key types, lowercased, e.g. "k", "[")
+// or `n` (key is a named token: Enter, Backspace, Delete, ArrowLeft,
+// ArrowRight, ArrowUp, ArrowDown, Home, End, PageUp, PageDown, Escape, Tab,
+// Insert, F1..F24). mods is a decimal bitmask: 1 Ctrl, 2 Alt, 4 Shift,
+// 8 Meta (Command). group is empty when none. In every field `\` is written
+// `\\`, TAB `\t`, LF `\n`, CR `\r`; everything else is raw UTF-8.
+uint64_t frust_shortcut_generation(void *handle);
+char *frust_shortcut_snapshot(void *handle);
 
 // Clipboard + the SYSTEM edit menu. iOS exempts a paste from its "pasted from"
 // banner (14+) and its per-app paste-permission alert (16+) ONLY when the paste

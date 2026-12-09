@@ -1813,6 +1813,59 @@ pub unsafe fn ime_state_json(handle: *mut c_void) -> *mut c_char {
     })
 }
 
+/// `frust_shortcut_generation`: the generation of the registered-shortcut set
+/// published after the last paint; it moves only when the set changed. `0` with
+/// no live handle.
+///
+/// # Safety
+///
+/// `handle` must be null (treated as no live handle) or a pointer returned by
+/// [`init`] that has not been passed to [`destroy`]. The call must be made on
+/// the main thread, with no other export active for the same `handle`, on the
+/// stack or concurrently (it is reborrowed as a `&mut IosAppHandle`).
+pub unsafe fn shortcut_generation(handle: *mut c_void) -> u64 {
+    guard("frust_shortcut_generation", 0, || {
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        match unsafe { handle_mut(handle) } {
+            Some(app) => app.shortcut_generation(),
+            None => 0,
+        }
+    })
+}
+
+/// `frust_shortcut_snapshot`: the registered-shortcut set as a heap-allocated,
+/// caller-freed C string in the `frust_shell_common::shortcut_publish` line
+/// format. Release it with [`string_free`]/`frust_string_free`; null with no
+/// live handle (an empty set is an empty string).
+///
+/// The encoder drops U+0000 from every field, so the conversion cannot fail;
+/// if it ever does, a live handle still gets a string, the empty one (warned
+/// once per process), never null.
+///
+/// # Safety
+///
+/// As [`shortcut_generation`].
+pub unsafe fn shortcut_snapshot(handle: *mut c_void) -> *mut c_char {
+    guard("frust_shortcut_snapshot", std::ptr::null_mut(), || {
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        let Some(app) = (unsafe { handle_mut(handle) }) else {
+            return std::ptr::null_mut();
+        };
+        let cstr = CString::new(app.shortcut_snapshot()).unwrap_or_else(|_| {
+            static WARNED: Once = Once::new();
+            WARNED.call_once(|| {
+                log::warn!(
+                    "frust-shell-ios: frust_shortcut_snapshot has an interior NUL; \
+                     publishing an empty set"
+                );
+            });
+            CString::default()
+        });
+        // Ownership passes to the caller; reclaimed in `string_free`.
+        cstr.into_raw()
+    })
+}
+
 /// `frust_edit_command`: deliver one clipboard/selection verb the host's
 /// **system** edit menu (or a hardware-keyboard `Cmd+C`/`X`/`V`/`A` UIKit
 /// resolved through its responder chain) asked for.
@@ -1873,13 +1926,21 @@ pub unsafe fn edit_command(handle: *mut c_void, cmd: u8, text: *const c_char) {
     });
 }
 
+/// The `frust_key` phase of a press a `UIKeyCommand` action delivers: a
+/// [`KeyAction::Down`] (code `0`) that records no text echo, since the press
+/// never reaches UIKit's text input. Past the shared [`KeyAction`] codes; the
+/// Swift `performShortcutCommand` compiles the literal in, **do not renumber**.
+pub const KEY_COMMAND_PRESS_PHASE: u8 = 4;
+
 /// `frust_key`: one hardware-keyboard callback from the Swift
 /// `FrustViewController`'s `pressesBegan`/`pressesEnded`/`pressesCancelled`,
 /// fed to [`IosAppHandle::hardware_key`].
 ///
 /// `phase` is the shared [`KeyAction`] numbering — `0`=began, `1`=ended,
-/// `2`=modifiers only, `3`=cancel every held key; an unknown code is dropped
-/// with a warning and reports `0`. `usage` is `UIKey.keyCode` (a USB HID
+/// `2`=modifiers only, `3`=cancel every held key — plus the iOS-only
+/// [`KEY_COMMAND_PRESS_PHASE`] (`4`): a began the controller's `UIKeyCommand`
+/// action sends for the chord it delivers, which records no text echo; an
+/// unknown code is dropped with a warning and reports `0`. `usage` is `UIKey.keyCode` (a USB HID
 /// usage), `modifier_flags` the raw `UIKeyModifierFlags`. The return is the
 /// [`KeyVerdict`] code: `0` not delivered, `1` delivered, `2` handled (the
 /// controller must not pass the press on to `super`). A null handle or a
@@ -1904,7 +1965,9 @@ pub unsafe fn key(
 ) -> u8 {
     guard("frust_key", 0, || {
         pump_reactive();
-        let Some(action) = KeyAction::from_code(u32::from(phase)) else {
+        let key_command = phase == KEY_COMMAND_PRESS_PHASE;
+        let code = if key_command { 0 } else { u32::from(phase) };
+        let Some(action) = KeyAction::from_code(code) else {
             log::warn!("frust-shell-ios: frust_key ignoring unrecognized phase {phase}");
             return KeyVerdict::NotDelivered.code();
         };
@@ -1917,7 +1980,7 @@ pub unsafe fn key(
         let typed = unsafe { cstr_to_string(characters) };
         // SAFETY: as above.
         let base = unsafe { cstr_to_string(characters_ignoring_modifiers) };
-        app.hardware_key(action, usage, modifier_flags, &typed, &base)
+        app.hardware_key(action, key_command, usage, modifier_flags, &typed, &base)
             .code()
     })
 }

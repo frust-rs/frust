@@ -216,6 +216,19 @@ impl AndroidAppHandle {
         }
     }
 
+    /// End every mouse button the tree saw go down, as the surface goes away
+    /// ([`Self::destroy_surface`]): Kotlin forgets its button ledger there, so
+    /// a platform `ACTION_CANCEL` arriving later releases nothing, and a held
+    /// press would otherwise keep the tree's capture and pressed state. Each
+    /// [`MousePointer::cancel_held`](frust_shell_common::MousePointer::cancel_held)
+    /// event goes through [`Self::dispatch_mouse`], the path
+    /// [`Self::mouse_button`] uses; nothing is dispatched when nothing is held.
+    pub(crate) fn cancel_held_mouse_buttons(&mut self) {
+        for event in self.mouse.cancel_held() {
+            self.dispatch_mouse(Some(event));
+        }
+    }
+
     /// Physical px to the logical space the tree lays out in, by the same
     /// `sanitize_scale` value [`Self::dispatch_touch`] uses.
     fn mouse_logical(&self, x: f32, y: f32) -> (f64, f64) {

@@ -752,8 +752,115 @@ class FrustSurfaceView(
     )
     private external fun nativeOverlaySurfaceDestroyed(overlayId: Long)
 
+    // The registered-shortcut set the shell publishes after each paint: its
+    // generation (moves only when the set changed) and the line-format
+    // snapshot (`frust_shell_common::shortcut_publish`). Read on demand by
+    // [registeredShortcuts]; the system helper asks, nothing is pushed.
+    private external fun nativeShortcutGeneration(handle: Long): Long
+    private external fun nativeShortcutSnapshot(handle: Long): String?
+
     /** `0` means "no native side yet" — every native call is guarded on this. */
     private var handle: Long = 0
+
+    /**
+     * One registered shortcut as published by the shell. [key] is the typed
+     * character when [isNamed] is false, else a named-key token (`Enter`,
+     * `ArrowLeft`, `F5`, ...); [metaState] is `KeyEvent.META_*_ON` bits.
+     * [group] is empty when the hint has none.
+     */
+    internal class RegisteredShortcut(
+        val key: String,
+        val isNamed: Boolean,
+        val metaState: Int,
+        val label: String,
+        val group: String,
+    )
+
+    /**
+     * The generation [shortcutCache] was parsed at; `-1` when nothing is
+     * cached (no read yet, or the handle went away: [resetShortcutCache]).
+     */
+    private var shortcutCacheGeneration: Long = -1L
+
+    /** The set [registeredShortcuts] last parsed, valid for [shortcutCacheGeneration]. */
+    private var shortcutCache: List<RegisteredShortcut> = emptyList()
+
+    /**
+     * The shell's published shortcut set, parsed. Empty when [handle] is `0`
+     * (no native side yet) or the snapshot is null/empty; a malformed line is
+     * skipped, never thrown. The parsed list is cached by
+     * `nativeShortcutGeneration`: the snapshot is re-read and re-parsed only
+     * when the generation moved since the last read.
+     */
+    internal fun registeredShortcuts(): List<RegisteredShortcut> {
+        if (handle == 0L) return emptyList()
+        val generation = nativeShortcutGeneration(handle)
+        if (generation == shortcutCacheGeneration) return shortcutCache
+        val snapshot = nativeShortcutSnapshot(handle) ?: return emptyList()
+        val parsed = parseShortcutSnapshot(snapshot)
+        shortcutCache = parsed
+        shortcutCacheGeneration = generation
+        return parsed
+    }
+
+    /** Forget the parsed shortcut set; a new handle starts its own generations. */
+    private fun resetShortcutCache() {
+        shortcutCacheGeneration = -1L
+        shortcutCache = emptyList()
+    }
+
+    private fun parseShortcutSnapshot(snapshot: String): List<RegisteredShortcut> {
+        val out = ArrayList<RegisteredShortcut>()
+        for (line in snapshot.split('\n')) {
+            if (line.isEmpty()) continue
+            val fields = line.split('\t')
+            if (fields.size != 5) continue
+            val kind = fields[0]
+            if (kind != "c" && kind != "n") continue
+            val key = unescapeShortcutField(fields[1])
+            if (key.isEmpty()) continue
+            val bits = fields[2].toIntOrNull() ?: continue
+            var meta = 0
+            if (bits and 1 != 0) meta = meta or KeyEvent.META_CTRL_ON
+            if (bits and 2 != 0) meta = meta or KeyEvent.META_ALT_ON
+            if (bits and 4 != 0) meta = meta or KeyEvent.META_SHIFT_ON
+            if (bits and 8 != 0) meta = meta or KeyEvent.META_META_ON
+            out.add(
+                RegisteredShortcut(
+                    key,
+                    kind == "n",
+                    meta,
+                    unescapeShortcutField(fields[3]),
+                    unescapeShortcutField(fields[4]),
+                ),
+            )
+        }
+        return out
+    }
+
+    /** Inverse of the snapshot's field escaping (`\\`, `\t`, `\n`, `\r`). */
+    private fun unescapeShortcutField(field: String): String {
+        if (field.indexOf('\\') < 0) return field
+        val sb = StringBuilder(field.length)
+        var i = 0
+        while (i < field.length) {
+            val c = field[i]
+            if (c == '\\' && i + 1 < field.length) {
+                when (field[i + 1]) {
+                    '\\' -> sb.append('\\')
+                    't' -> sb.append('\t')
+                    'n' -> sb.append('\n')
+                    'r' -> sb.append('\r')
+                    else -> sb.append(c).append(field[i + 1])
+                }
+                i += 2
+            } else {
+                sb.append(c)
+                i++
+            }
+        }
+        return sb.toString()
+    }
 
     /**
      * The overlay arrangement (see [nativeOverlayMode]): `0` unless
@@ -1303,6 +1410,7 @@ class FrustSurfaceView(
             // The application context is stable across activity recreation and is the
             // only context-like parameter plugins need.
             nativeInitPlatform(context.applicationContext)
+            resetShortcutCache()
             handle = nativeInit(holder.surface, scaleFactor, context.cacheDir.absolutePath)
             if (handle != 0L) {
                 nativeSetAppearance(handle, isDarkMode)
@@ -1407,6 +1515,9 @@ class FrustSurfaceView(
         // the points nothing should still land a late paste into.
         shutdownClipboardExecutor()
         lastImeFocusHolderEpoch = null
+        // The ledger is forgotten here, so a later ACTION_CANCEL for a held
+        // contact releases nothing: Rust ends the buttons the tree saw go
+        // down itself, inside nativeOnSurfaceDestroyed, before the surface goes.
         forgetMouseButtons()
         if (handle != 0L) {
             nativeOnSurfaceDestroyed(handle)
@@ -3133,6 +3244,7 @@ class FrustSurfaceView(
             nativeOnDestroy(handle)
             handle = 0
         }
+        resetShortcutCache()
     }
 
     /**

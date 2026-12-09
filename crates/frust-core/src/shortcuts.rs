@@ -334,6 +334,8 @@ pub struct ShortcutDecl {
     /// What a hint surface shows for it.
     pub label: String,
     pub scope: ShortcutScope,
+    /// The group a hint list files it under, when the declaring widget named one.
+    pub group: Option<String>,
 }
 
 /// One declaration as a palette or help overlay lists it
@@ -343,6 +345,8 @@ pub struct ShortcutHint {
     pub chord: Chord,
     pub label: String,
     pub scope: ShortcutScope,
+    /// The group its declaration named; `None` for ungrouped and menu-derived hints.
+    pub group: Option<String>,
 }
 
 /// One item of the app menu table ([`RenderRoot::set_menu_commands`](crate::app::RenderRoot::set_menu_commands)).
@@ -539,6 +543,7 @@ impl ShortcutTable {
             chord: decl.chord.clone(),
             label: decl.label.clone(),
             scope: decl.scope,
+            group: decl.group.clone(),
         });
         hints.filter(|hint| filter(hint)).collect()
     }
@@ -553,6 +558,7 @@ impl ShortcutTable {
                 chord: command.chord.clone()?,
                 label: command.label.clone(),
                 scope: ShortcutScope::AppGlobal,
+                group: None,
             })
         }));
         hints.into()
@@ -655,7 +661,39 @@ mod tests {
             chord: Chord::parse(chord).expect("valid chord"),
             label: chord.to_string(),
             scope,
+            group: None,
         }
+    }
+
+    #[test]
+    fn a_declared_group_reaches_its_hint_and_menu_hints_have_none() {
+        let mut grouped = decl("Mod+K", ShortcutScope::Local);
+        grouped.group = Some("Panes".to_string());
+        let table = ShortcutTable::new(vec![
+            ShortcutEntry {
+                declared: Declared::Shortcut(grouped),
+                overlay: None,
+            },
+            ShortcutEntry {
+                declared: Declared::Shortcut(decl("Mod+B", ShortcutScope::Local)),
+                overlay: None,
+            },
+        ]);
+        let menu = [MenuCommand {
+            id: "file.open".into(),
+            label: "Open".to_string(),
+            chord: Some(Chord::parse("Mod+O").unwrap()),
+            enabled: true,
+            native: false,
+        }];
+        let hints = table.publish(&menu);
+        assert_eq!(hints[0].group.as_deref(), Some("Panes"));
+        assert_eq!(hints[1].group, None);
+        assert_eq!(hints[2].group, None, "a menu hint is ungrouped");
+        let mut regrouped = hints[0].clone();
+        assert_eq!(regrouped, hints[0]);
+        regrouped.group = Some("Tabs".to_string());
+        assert_ne!(regrouped, hints[0], "a group-only change is a change");
     }
 
     #[test]
@@ -862,6 +900,7 @@ mod tests {
                 chord: global.chord,
                 label: global.label,
                 scope: ShortcutScope::AppGlobal,
+                group: None,
             }
         );
         let local_only = table.hints(|h| h.scope == ShortcutScope::Local);
