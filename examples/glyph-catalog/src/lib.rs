@@ -273,6 +273,10 @@ pub struct CatalogState {
     /// What the last typed-toast action or dismissal was, as
     /// `"<id>: <label>"`; pages echo it in a caption.
     pub toast_note: RwSignal<String>,
+    /// How many Feedback-page typed toasts have been raised. It lives here,
+    /// beside the list it feeds, so ids stay unique across the page being
+    /// left and mounted again.
+    pub toast_seq: RwSignal<u32>,
     /// The Workbench page's state (`pages::workbench`).
     pub workbench: pages::workbench::WorkbenchState,
 }
@@ -342,6 +346,7 @@ impl CatalogState {
             ),
             typed_toasts: RwSignal::new(Vec::new()),
             toast_note: RwSignal::new(String::new()),
+            toast_seq: RwSignal::new(0),
             workbench: pages::workbench::WorkbenchState::new(),
         }
     }

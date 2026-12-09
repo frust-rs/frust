@@ -1382,19 +1382,22 @@ fn workbench_page_is_driven_through_the_shell() {
     // Type into the search field: the palette opens with what was typed.
     let at = bounds_of(&nodes, Role::TextInput, "Workbench search").center();
     rig.tap(at);
-    rig.key(Key::Character("b".into()));
+    rig.key(Key::Character("t".into()));
     assert!(wb.palette_open.get_untracked(), "typing opened the palette");
     assert_eq!(rig.state.nav.depth(), 2, "the palette is pushed");
-    assert_eq!(wb.palette_query.get_untracked(), "b");
-    assert_eq!(wb.highlight.get_untracked(), 0);
+    assert_eq!(wb.palette_query.get_untracked(), "t");
 
-    // The palette claims focus on its first event pass, and the keys after a
-    // programmatic open stay with the field below the modal (and are dropped)
-    // until then: a tap in the palette's own field hands it the keyboard.
-    // Then ArrowDown moves the highlight to the next row and Enter runs it.
-    let nodes = rig.settle();
-    let at = bounds_of(&nodes, Role::TextInput, "Jump to a session").center();
-    rig.tap(at);
+    // The palette takes the keyboard when it appears: the next character,
+    // with no tap in between, extends its query instead of being dropped.
+    rig.key(Key::Character("e".into()));
+    assert_eq!(
+        wb.palette_query.get_untracked(),
+        "te",
+        "the second character reached the palette's query",
+    );
+    // Two rows match "te" (api-gateway, db-migrate); ArrowDown moves the
+    // highlight to the second and Enter runs it, again with no tap.
+    assert_eq!(wb.highlight.get_untracked(), 0);
     rig.key(Key::Named(NamedKey::ArrowDown));
     assert_eq!(
         wb.highlight.get_untracked(),
@@ -1445,4 +1448,73 @@ fn workbench_inspector_overlays_at_phone_width() {
     );
     let nodes = rig.settle();
     assert!(find_role(&nodes, Role::Table, "").is_some());
+}
+
+/// The Mod modifier of the platform: Cmd on Apple platforms, Ctrl elsewhere.
+fn mod_modifiers() -> Modifiers {
+    if cfg!(any(target_os = "macos", target_os = "ios")) {
+        Modifiers::META
+    } else {
+        Modifiers::CTRL
+    }
+}
+
+/// Mod+W closes the selected tab, the chord the palette's Close tab row shows.
+#[test]
+fn workbench_mod_w_closes_the_selected_tab() {
+    let _owner = setup();
+    let mut rig = WorkbenchRig::new(TABLET, false);
+    let wb = rig.state.workbench;
+    rig.settle();
+    wb.tab.set(Some(1));
+    rig.settle();
+    assert_eq!(wb.tabs.get_untracked(), ["shell", "logs", "build", "notes"]);
+
+    let event = KeyEvent {
+        key: Key::Character("w".into()),
+        modifiers: mod_modifiers(),
+        repeat: false,
+    };
+    rig.root
+        .event(&mut rig.state, &InputEvent::Key(event.clone()));
+    rig.root.event(&mut rig.state, &InputEvent::KeyUp(event));
+    rig.settle();
+    assert_eq!(
+        wb.tabs.get_untracked(),
+        ["shell", "build", "notes"],
+        "Mod+W closed the selected tab (logs)",
+    );
+    assert_eq!(wb.tab.get_untracked(), Some(1), "the selection stayed put");
+}
+
+/// Typed toasts raised on the Feedback page keep unique ids when the page is
+/// left and returned to: the counter outlives the page, so a second sticky
+/// toast does not replace the first pending one.
+#[test]
+fn feedback_toast_ids_stay_unique_across_a_remount() {
+    let _owner = setup();
+    let mut rig = WorkbenchRig::new(Size::new(1024.0, 3000.0), false);
+    rig.state.section.set(section_of("Feedback"));
+    let nodes = rig.settle();
+    let at = bounds_of(&nodes, Role::Button, "Sticky with actions").center();
+    rig.tap(at);
+    assert_eq!(rig.state.typed_toasts.get_untracked().len(), 1);
+
+    // Leave the section and come back: the page remounts.
+    rig.state.section.set(section_of("Foundations"));
+    rig.settle();
+    rig.state.section.set(section_of("Feedback"));
+    let nodes = rig.settle();
+    let at = bounds_of(&nodes, Role::Button, "Sticky with actions").center();
+    rig.tap(at);
+
+    let ids: Vec<String> = rig
+        .state
+        .typed_toasts
+        .get_untracked()
+        .iter()
+        .map(|t| t.id.clone())
+        .collect();
+    assert_eq!(ids.len(), 2, "the second toast did not replace the first");
+    assert_ne!(ids[0], ids[1], "the ids are distinct");
 }

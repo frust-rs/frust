@@ -354,13 +354,15 @@ No reference-build precedent: the workbench components composed. Its headless
 tests are in `tests/smoke.rs` (`workbench_*`): the page is driven through the
 whole shell at 1024 px (a rail item selects, a tab chip closes, the inspector
 pushes in and out, a toast action reports, a header press sorts, the stepper
-steps, typing opens the palette, ArrowDown moves its highlight, Enter runs the
-row) and at 390 px (the inspector overlays behind a scrim; a scrim tap closes
-it). Not run on a device.
+steps, typing opens the palette and keeps typing into its query, ArrowDown moves
+its highlight, Enter runs the row, Mod+W closes a tab) and at 390 px (the
+inspector overlays behind a scrim; a scrim tap closes it). Not run on a device.
 
 A palette opened from code (typing in the search field, or Mod+K) takes the
-keyboard only once a pointer event reaches it: until then, keys typed after the
-opening one are dropped.
+keyboard when it appears, so the keys typed after the opening one land in its
+query. Any text that still reaches the search field while the palette is open
+is appended to the query rather than dropped. Mod+W closes the selected tab, as
+the palette's Close tab row shows.
 
 ### Components the reference inventory listed as "no direct Frust widget"
 

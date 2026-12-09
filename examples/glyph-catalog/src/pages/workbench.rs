@@ -12,8 +12,14 @@
 //!
 //! - Typing in the search field, Enter in it, or Mod+K opens the
 //!   [`command_palette`] (grouped rows, key caps, a disabled row, a preview
-//!   pane, a footer and an empty state). Its highlight is controlled through
-//!   [`WorkbenchState::highlight`]; picking a row runs it.
+//!   pane, a footer and an empty state). The palette takes the keyboard when
+//!   it appears, so the keys after the opening one land in its own query
+//!   field. Text that still reaches the search field while the palette is
+//!   open is appended to [`WorkbenchState::palette_query`] (and the highlight
+//!   recomputed), never discarded. The highlight is controlled through
+//!   [`WorkbenchState::highlight`]; picking a row runs it. Every key cap on
+//!   the page, the palette rows' included, is built from the same [`Chord`]
+//!   values the page binds with `shortcuts`.
 //! - **Run build** (or Mod+B) raises a sticky typed toast with two actions
 //!   through the shell's [`toast_host_with`](frust_glyph::toast_host_with)
 //!   overlay ([`CatalogState::raise_toast`]).
@@ -29,8 +35,8 @@
 
 use frust::{
     ButtonStyle, Chord, Color, CrossAxisAlignment, EdgeInsets, Get, GetUntracked, IconSource,
-    Padding, PopResult, RwSignal, Set, SizedBox, Theme, View, button, column, icons, row,
-    scroll_view, shortcuts, text, use_context,
+    Padding, PopResult, RwSignal, Set, ShortcutScope, SizedBox, Theme, View, button, column, icons,
+    row, scroll_view, shortcuts, text, use_context,
 };
 use frust_glyph::{
     BadgeVariant, GlyphDockMode, GlyphKbdSize, PaletteItem, TableSort, TableWidth, ToastVariant,
@@ -229,6 +235,21 @@ fn palette_chord() -> Chord {
     Chord::parse("Mod+K").expect("Mod+K is a valid chord")
 }
 
+/// The inspector chord, Mod+I.
+fn inspector_chord() -> Chord {
+    Chord::parse("Mod+I").expect("Mod+I is a valid chord")
+}
+
+/// The build chord, Mod+B.
+fn build_chord() -> Chord {
+    Chord::parse("Mod+B").expect("Mod+B is a valid chord")
+}
+
+/// The close-tab chord, Mod+W.
+fn close_tab_chord() -> Chord {
+    Chord::parse("Mod+W").expect("Mod+W is a valid chord")
+}
+
 /// Flip the inspector.
 fn toggle_inspector(state: &mut CatalogState) {
     let open = state.workbench.panel_open;
@@ -268,6 +289,13 @@ fn close_tab(state: &mut CatalogState, index: usize) {
     };
     wb.tabs.set(tabs);
     wb.tab.set(selected);
+}
+
+/// Close the selected tab, if any.
+fn close_selected_tab(state: &mut CatalogState) {
+    if let Some(i) = state.workbench.tab.get_untracked() {
+        close_tab(state, i);
+    }
 }
 
 /// Open (or select) the tab called `name`.
@@ -311,15 +339,15 @@ fn palette_entries() -> Vec<PaletteItem> {
         PaletteItem::new("Toggle inspector")
             .group("Commands")
             .icon(icons::PANE_MARK)
-            .hint_keys(vec!["⌘".to_string(), "I".to_string()]),
+            .hint_keys(vec![inspector_chord().display()]),
         PaletteItem::new("Run build")
             .group("Commands")
             .icon(icons::REFRESH)
-            .hint_keys(vec!["⌘".to_string(), "B".to_string()]),
+            .hint_keys(vec![build_chord().display()]),
         PaletteItem::new("Close tab")
             .group("Commands")
             .icon(icons::CLOSE)
-            .hint("⌘W"),
+            .hint_keys(vec![close_tab_chord().display()]),
         PaletteItem::new("Archive session")
             .group("Commands")
             .icon(icons::ARCHIVE)
@@ -365,11 +393,7 @@ fn run_pick(state: &mut CatalogState, label: &str) {
     match label {
         "Toggle inspector" => toggle_inspector(state),
         "Run build" => run_build(state),
-        "Close tab" => {
-            if let Some(i) = state.workbench.tab.get_untracked() {
-                close_tab(state, i);
-            }
-        }
+        "Close tab" => close_selected_tab(state),
         _ => {
             if let Some(i) = SESSIONS.iter().position(|(name, ..)| *name == label) {
                 state.workbench.session.set(i);
@@ -422,6 +446,16 @@ fn palette_preview(item: Option<&PaletteItem>) -> impl View<CatalogState> {
             .child(SizedBox(None, Some(6.0)))
             .child(text(detail).size(12.0)),
     )
+}
+
+/// Text that reached the search field while the palette is open: append it to
+/// the palette's query and recompute the highlight, so it is never dropped.
+fn append_to_palette_query(state: &mut CatalogState, text: &str) {
+    let wb = state.workbench;
+    let mut query = wb.palette_query.get_untracked();
+    query.push_str(text);
+    wb.highlight.set(first_enabled(&palette_items(&query)));
+    wb.palette_query.set(query);
 }
 
 /// Push the palette seeded with `query`, unless it is already open. Its rows
@@ -569,10 +603,15 @@ fn toolbar_view(wb: WorkbenchState) -> impl View<CatalogState> {
             if value.is_empty() {
                 state.workbench.search.set(value);
             } else {
-                // Typing opens the palette with what was typed; the field
+                // Typing opens the palette with what was typed (or, with the
+                // palette already open, extends its query); the field
                 // empties, ready for the next search.
                 state.workbench.search.set(String::new());
-                open_palette(state, value);
+                if state.workbench.palette_open.get_untracked() {
+                    append_to_palette_query(state, &value);
+                } else {
+                    open_palette(state, value);
+                }
             }
         },
     )
@@ -742,12 +781,9 @@ fn inspector_view(wb: WorkbenchState) -> impl View<CatalogState> {
             .child(SizedBox(Some(8.0), None))
             .child(text(value).size(12.0))
     };
-    let shortcut = |chord: &str, what: &str| {
+    let shortcut = |chord: Chord, what: &str| {
         row()
-            .child(
-                glyph_kbd_for(&Chord::parse(chord).expect("a valid chord"))
-                    .size(GlyphKbdSize::Small),
-            )
+            .child(glyph_kbd_for(&chord).size(GlyphKbdSize::Small))
             .child(SizedBox(Some(8.0), None))
             .child(text(what.to_string()).size(12.0))
             .cross_axis(CrossAxisAlignment::Center)
@@ -773,11 +809,13 @@ fn inspector_view(wb: WorkbenchState) -> impl View<CatalogState> {
             .child(Padding(
                 EdgeInsets::symmetric(16.0, 8.0),
                 column()
-                    .child(shortcut("Mod+K", "command palette"))
+                    .child(shortcut(palette_chord(), "command palette"))
                     .child(SizedBox(None, Some(6.0)))
-                    .child(shortcut("Mod+I", "toggle the inspector"))
+                    .child(shortcut(inspector_chord(), "toggle the inspector"))
                     .child(SizedBox(None, Some(6.0)))
-                    .child(shortcut("Mod+B", "run a build")),
+                    .child(shortcut(build_chord(), "run a build"))
+                    .child(SizedBox(None, Some(6.0)))
+                    .child(shortcut(close_tab_chord(), "close the selected tab")),
             )),
     )
 }
@@ -859,11 +897,28 @@ pub fn page(state: &CatalogState) -> impl View<CatalogState> {
         .child(status_bar_view(wb))
         .cross_axis(CrossAxisAlignment::Stretch);
     shortcuts(body)
-        .on(
-            "Mod+K",
+        .bind(
+            palette_chord(),
             "Open the command palette",
+            ShortcutScope::Local,
             |state: &mut CatalogState| open_palette(state, String::new()),
         )
-        .on("Mod+I", "Toggle the inspector", toggle_inspector)
-        .on("Mod+B", "Run a build", run_build)
+        .bind(
+            inspector_chord(),
+            "Toggle the inspector",
+            ShortcutScope::Local,
+            toggle_inspector,
+        )
+        .bind(
+            build_chord(),
+            "Run a build",
+            ShortcutScope::Local,
+            run_build,
+        )
+        .bind(
+            close_tab_chord(),
+            "Close the selected tab",
+            ShortcutScope::Local,
+            close_selected_tab,
+        )
 }
