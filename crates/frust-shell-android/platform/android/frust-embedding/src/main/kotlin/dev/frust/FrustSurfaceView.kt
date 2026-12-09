@@ -1926,8 +1926,9 @@ class FrustSurfaceView(
      * nothing.
      *
      * After those two branches every other offerable key is offered to the
-     * framework as a key event ([offerKey]) unless [onKeyPreIme] already did;
-     * a key a widget handled is consumed. A key that arrives here while a
+     * framework as a key event ([offerKey]) unless [onKeyPreIme] already did
+     * (with a field focused it does so only for [terminalPreImeOffer]; every
+     * other key gets the IME first); a key a widget handled is consumed. A key that arrives here while a
      * field is focused got past the IME, so when the framework declined it
      * ([KEY_VERDICT_NOT_DELIVERED]: typed text is never a key event to a
      * field) [hardwareTextFallback] types or deletes it, which cannot
@@ -1983,6 +1984,16 @@ class FrustSurfaceView(
                 }
             }
             traceKey("post-ime", "super", event, verdict)
+        } else if (handle != 0L && imeActive && offeredPreIme(event) && terminalPreImeOffer(event)) {
+            // [onKeyPreIme] offered this Delete and the framework did not
+            // handle it, then the IME passed it through without editing. It
+            // is not offered again, so delete here exactly once.
+            consumedDownKeys.remove(keyCode)
+            val route = hardwareTextFallback(keyCode, event)
+            if (route != null) {
+                traceKey("post-ime", route, event, KEY_VERDICT_DELIVERED)
+                return true
+            }
         }
         return super.onKeyDown(keyCode, event)
     }
@@ -2065,14 +2076,17 @@ class FrustSurfaceView(
     }
 
     /**
-     * Offer a key to the framework before the IME sees it, while no field is
-     * focused. Without this stage an IME that consumes hardware letters would
-     * eat a bare-letter shortcut before [onKeyDown] ran. With a field focused
-     * the IME goes first and [onKeyDown] offers the key instead. Exactly one
-     * stage offers each event: this one records it for [offeredPreIme].
+     * Offer a key to the framework before the IME sees it. While no field is
+     * focused every offerable key goes first, so an IME that consumes hardware
+     * letters cannot eat a bare-letter shortcut. With a field focused the IME
+     * goes first and [onKeyDown] offers the key, except a Terminal press the
+     * IME is known to swallow ([terminalPreImeOffer]). A declined pre-IME
+     * press reaches the IME through `super`, which is the platform text
+     * fallback. Exactly one stage offers each event: this one records it for
+     * [offeredPreIme].
      */
     override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
-        if (handle == 0L || imeActive || !offerable(event)) {
+        if (handle == 0L || !offerable(event) || (imeActive && !terminalPreImeOffer(event))) {
             return super.onKeyPreIme(keyCode, event)
         }
         preImeEventTime = event.eventTime
@@ -2096,6 +2110,29 @@ class FrustSurfaceView(
         }
         traceKey("pre-ime", "super", event, verdict)
         return super.onKeyPreIme(keyCode, event)
+    }
+
+    /**
+     * Whether [event] is a Terminal press offered before the IME: forward
+     * Delete under any modifiers, or Backspace with Shift, Ctrl, Alt or Meta
+     * held. The source of truth for what a Terminal receives is
+     * `terminal_platform_owned` in
+     * `crates/frust-shell-common/src/hardware_key.rs`; this list covers only
+     * presses an IME consumes before [onKeyDown]. Bare Backspace stays with
+     * the IME.
+     */
+    private fun terminalPreImeOffer(event: KeyEvent): Boolean {
+        if (lastKnownState?.contentType != CONTENT_TYPE_TERMINAL) {
+            return false
+        }
+        return event.keyCode == KeyEvent.KEYCODE_FORWARD_DEL ||
+            (
+                event.keyCode == KeyEvent.KEYCODE_DEL &&
+                    (
+                        event.isShiftPressed || event.isCtrlPressed ||
+                            event.isAltPressed || event.isMetaPressed
+                        )
+                )
     }
 
     /** Key focus left this view or its window: release every held key. */
