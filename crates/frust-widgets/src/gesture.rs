@@ -154,12 +154,17 @@
 //! dragging keeps this detector out for that press. Claims are per axis: a
 //! horizontal claimant leaves a vertical drag to this detector. A scroll
 //! surface always passes its content's cross-axis claims up; its own-axis
-//! claims pass up only when its takeover cannot fire on this press (its
+//! claims pass up only when its takeover will not fire on this press (its
 //! physics refuses the drag, or every direction is deferred or yielded),
 //! and otherwise its own rule decides. A surface yielding only one direction
 //! at its edge still hides them: the claim is a direction-free snapshot. A
 //! scroll pinned at the edge the drag pulls away from, or with nothing to
-//! scroll, cannot take that direction, so the detector drags.
+//! scroll, cannot take that direction, so the detector drags. Under this
+//! opt-in a surface with nothing to scroll, at rest at the `Down`, whose
+//! content claimed its own axis takes nothing over even on a physics that
+//! rubber-bands content that fits (`Bouncing`): it passes the claim up and
+//! the claimant drags. The opt-in reaches it through the drag-claim cells,
+//! across detectors without it and other scroll surfaces.
 //!
 //! # Press state
 //!
@@ -1254,7 +1259,14 @@ impl GestureDetectorWidget {
     /// hosts a fresh drag-claim cell around the forward, keeps it for the
     /// press, and then claims what was collected in it plus its own wired
     /// axes from the drag host enclosing it. One with no drag wired hosts
-    /// nothing and claims nothing, so claims below it pass straight through.
+    /// nothing and claims nothing, so claims below it pass straight through
+    /// and the ambient cell stays the one the widgets below see.
+    ///
+    /// The hosted cell tells the widgets below whether a host above defers
+    /// to nested drags (`DragClaim::host_defers`): set when this detector
+    /// opted in with [`GestureDetectorView::defer_to_nested_drags`], copied
+    /// from the ambient cell otherwise, so it survives a detector without
+    /// the opt-in.
     fn forward_down(
         &mut self,
         ctx: &mut EventCtx,
@@ -1264,7 +1276,7 @@ impl GestureDetectorWidget {
             self.drag_claim_cell = None;
             return self.forward_down_scroll(ctx, event);
         }
-        let cell = Rc::new(Cell::new(DragClaim::default()));
+        let cell = Rc::new(Cell::new(DragClaim::for_host(self.defer_to_nested_drags)));
         let scroll = with_drag_claim(&cell, || self.forward_down_scroll(ctx, event));
         self.drag_claim_cell = Some(cell);
         if let Some(cell) = &self.drag_claim_cell {

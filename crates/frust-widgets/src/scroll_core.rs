@@ -33,9 +33,14 @@
 //! scrolling*) and `docs/WIDGETS_ARCHITECTURE.md`'s *Scroll Physics*. The
 //! nested drag claim a surface hosts around its `Down` forward is
 //! `crate::drag_claim`'s: the cross-axis part always passes up, the part on
-//! the surface's own axis only when its takeover cannot fire on this press.
-//! That is a direction-free `Down` snapshot, so a surface that yields only
-//! one direction at its edge still hides its own-axis claims.
+//! the surface's own axis only when its takeover will not fire on this press
+//! ([`ScrollSurfaceCore::takes_no_drag`], one decision the takeover reads
+//! too). That is a direction-free `Down` snapshot, so a surface that yields
+//! only one direction at its edge still hides its own-axis claims. Under a
+//! detector that opted into `defer_to_nested_drags()`, a surface with
+//! nothing to scroll, at rest at the `Down`, whose content claimed its own
+//! axis decides not to take the press even on a physics that would
+//! rubber-band it.
 //!
 //! # Programmatic notifications
 //!
@@ -231,6 +236,14 @@ pub struct ScrollSurfaceCore {
     /// forwards the rest of the gesture to its content. Cleared with
     /// [`ScrollSurfaceCore::deferring`].
     pub(crate) yielding: bool,
+    /// The one per-press decision that this press's takeover will not fire,
+    /// taken once at the primary `Down` after its forward
+    /// ([`ScrollSurface::takes_no_drag_at_down`]) and **sticky** until the
+    /// next one. The `Down`'s own-axis drag-claim pass-up and
+    /// [`ScrollSurface::pointer_move`]'s takeover both read it, so the claim
+    /// passed up and the surface's own behaviour cannot disagree. Cleared
+    /// with [`ScrollSurfaceCore::deferring`].
+    pub(crate) takes_no_drag: bool,
     /// Whether a fling, settle or simulation was running when this gesture's
     /// `Down` landed (and halted it): such a surface is not resting at an
     /// edge for the yield rule ([`ScrollSurface::resting_edges`]). Written by
@@ -331,6 +344,7 @@ impl Default for ScrollSurfaceCore {
             deferring: false,
             yield_drag_at_edge: false,
             yielding: false,
+            takes_no_drag: false,
             moving_at_down: false,
             takes_at_down: None,
             claim_host: None,
@@ -512,15 +526,17 @@ impl ScrollSurfaceCore {
     }
 
     /// Clear every per-gesture flag a `Down` arms: the drag/armed flags, the
-    /// `Down`-time claim snapshot, the sticky defer and yield decisions, and a
-    /// fresh, unset multi-contact veto cell (never the previous one, which a
-    /// since-torn-down recognizer may still hold a clone of).
+    /// `Down`-time claim snapshot, the sticky defer, yield and no-takeover
+    /// decisions, and a fresh, unset multi-contact veto cell (never the
+    /// previous one, which a since-torn-down recognizer may still hold a
+    /// clone of).
     fn reset_gesture(&mut self) {
         self.scrolling = false;
         self.down_active = false;
         self.inner_at_down = InnerScrollState::default();
         self.deferring = false;
         self.yielding = false;
+        self.takes_no_drag = false;
         self.moving_at_down = false;
         self.takes_at_down = None;
         self.claim_host = None;
@@ -878,11 +894,39 @@ pub(crate) trait ScrollSurface {
         state
     }
 
+    /// The per-press decision stored in [`ScrollSurfaceCore::takes_no_drag`]:
+    /// whether this press's takeover will not fire, judged once at the
+    /// primary `Down` after its forward. `host_defers` is the ambient
+    /// drag-claim cell's `host_defers` as the `Down` arrived and `collected`
+    /// the axes claimed below this surface's own forward. Either the surface
+    /// leaves the press to an own-axis claimant
+    /// ([`ScrollSurface::leaves_press_to_claimant`]) or its takeover cannot
+    /// fire anyway ([`ScrollSurface::cannot_take_drag_this_press`]).
+    fn takes_no_drag_at_down(&self, host_defers: bool, collected: DragAxes) -> bool {
+        self.leaves_press_to_claimant(host_defers, collected) || self.cannot_take_drag_this_press()
+    }
+
+    /// Whether this surface leaves the press to content that claimed its own
+    /// axis, even though its physics would take the drag over (`Bouncing`
+    /// and `RubberBand` rubber-band content that fits): a drag host above
+    /// opted into `defer_to_nested_drags()` (`host_defers`), the surface has
+    /// nothing to scroll and was neither moving nor displaced past
+    /// [`SETTLE_STOP_PX`] at the `Down`, and `collected` holds its own axis.
+    /// With no opted-in host, content that can scroll, or no own-axis claim,
+    /// the surface takes the press as it always has.
+    fn leaves_press_to_claimant(&self, host_defers: bool, collected: DragAxes) -> bool {
+        host_defers
+            && collected.intersects(drag_axes_along(self.core().axis))
+            && self.max_scroll_extent() <= 0.0
+            && !self.core().moving_at_down
+            && self.displacement().abs() <= SETTLE_STOP_PX
+    }
+
     /// Whether this press's takeover cannot fire whichever way the finger
     /// goes, judged at the `Down` with the same gates `pointer_move` applies:
     /// the physics refuses a user offset, or each direction is deferred to a
     /// nested scroll (`inner_at_down`) or yielded at an edge.
-    fn takes_no_drag_this_press(&self) -> bool {
+    fn cannot_take_drag_this_press(&self) -> bool {
         let metrics = self.metrics();
         if !self.core().physics.should_accept_user_offset(&metrics) {
             return true;
@@ -1511,7 +1555,11 @@ pub(crate) trait ScrollSurface {
         }
         let claim = Rc::new(Cell::new(InnerScrollState::default()));
         let veto = Rc::clone(&self.core().live_veto);
-        let drag_claim = Rc::new(Cell::new(DragClaim::default()));
+        // This surface's own drag-claim cell copies the ambient cell's
+        // `host_defers` (a detector above opted into deferring to nested
+        // drags), so the opt-in also reaches surfaces nested below this one.
+        let drag_claim = Rc::new(Cell::new(DragClaim::for_host(false)));
+        let host_defers = drag_claim.get().host_defers;
         with_drag_claim(&drag_claim, || {
             with_scroll_claim(&claim, || {
                 with_scroll_veto(&veto, || self.forward_pointer(ctx, event))
@@ -1520,11 +1568,19 @@ pub(crate) trait ScrollSurface {
         self.core_mut().inner_at_down = claim.get();
         self.settle_inner_at_down();
         // The nested drag claim (`crate::drag_claim`): cross-axis claims
-        // always pass up. Own-axis ones pass up only when the takeover cannot
-        // fire on this press; otherwise it would cancel that content, and the
-        // scroll claim speaks for it. A one-direction yield still hides them.
+        // always pass up. Own-axis ones pass up only when the takeover will
+        // not fire on this press; otherwise it would cancel that content, and
+        // the scroll claim speaks for it. A one-direction yield still hides
+        // them. "Will not fire" is one stored decision, read again by
+        // `pointer_move`'s takeover: the physics refuses the drag, every
+        // direction is deferred or yielded, or — under an opted-in detector
+        // — the surface has nothing to scroll, is at rest, and its content
+        // claimed its own axis, so it leaves the press to that content
+        // instead of rubber-banding.
         let collected = drag_claim.get().axes;
-        if self.takes_no_drag_this_press() {
+        let takes_no_drag = self.takes_no_drag_at_down(host_defers, collected);
+        self.core_mut().takes_no_drag = takes_no_drag;
+        if takes_no_drag {
             claim_drag(collected);
         } else {
             claim_drag(collected.without(drag_axes_along(self.core().axis)));
@@ -1589,6 +1645,16 @@ pub(crate) trait ScrollSurface {
             // next `Down` (`yielding` gates this whole branch), forwarding
             // the gesture to the content as when nothing is armed.
             self.core_mut().yielding = true;
+            self.forward_pointer(ctx, event);
+        } else if self.core().takes_no_drag {
+            // The press's `Down` decided this takeover will not fire
+            // (`ScrollSurfaceCore::takes_no_drag`) and passed this surface's
+            // own-axis claims up on that basis: a surface with nothing to
+            // scroll leaving the press to a claimant under an opted-in
+            // detector, or a physics that refused the drag at the `Down`.
+            // Take nothing over — no `Cancel`, no rubber-band, no edge pull,
+            // no refresh — and keep forwarding, as the yield does; the flag
+            // holds until the next `Down`.
             self.forward_pointer(ctx, event);
         } else {
             // Take the gesture over: cancel the content, stop forwarding —
