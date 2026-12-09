@@ -213,11 +213,16 @@ impl IosAppHandle {
     /// `usage` is `UIKey.keyCode` (a USB HID usage), `flags` the raw
     /// `UIKeyModifierFlags`, `typed`/`base` `characters` and
     /// `charactersIgnoringModifiers`. `repeat` is always `false`: UIKit sends no
-    /// repeated `pressesBegan`. Runs under [`under_root_owner`] and latches the
-    /// frame gate like the other input entry points.
+    /// repeated `pressesBegan`. `key_command` marks the press of a chord a
+    /// `UIKeyCommand` action delivered: it never reaches UIKit's text input, so
+    /// the router records no text echo for it
+    /// ([`HardwareKeys::dispatch_command_press`](frust_shell_common::hardware_key::HardwareKeys::dispatch_command_press)).
+    /// Runs under [`under_root_owner`] and latches the frame gate like the other
+    /// input entry points.
     pub(crate) fn hardware_key(
         &mut self,
         action: KeyAction,
+        key_command: bool,
         usage: u32,
         flags: u32,
         typed: &str,
@@ -235,7 +240,11 @@ impl IosAppHandle {
         let keys = &mut self.hardware_keys;
         let app = self.app.as_mut();
         under_root_owner(|| {
-            keys.dispatch(app, action, usage, key, mods, false, MobilePlatform::Ios)
+            if key_command && action == KeyAction::Down {
+                keys.dispatch_command_press(app, usage, key, mods, MobilePlatform::Ios)
+            } else {
+                keys.dispatch(app, action, usage, key, mods, false, MobilePlatform::Ios)
+            }
         })
     }
 

@@ -378,6 +378,9 @@ open class FrustActivity : ComponentActivity() {
                 val keyCode = namedKeyCode(entry.key) ?: continue
                 KeyboardShortcutInfo(entry.label, keyCode, entry.metaState)
             } else {
+                // `KeyboardShortcutInfo` takes one `char`: a key that is not
+                // exactly one non-surrogate UTF-16 unit has no entry.
+                if (entry.key.length != 1 || entry.key[0].isSurrogate()) continue
                 KeyboardShortcutInfo(entry.label, entry.key[0], entry.metaState)
             }
             val name = entry.group.ifEmpty { appLabel }
