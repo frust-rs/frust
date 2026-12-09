@@ -358,3 +358,31 @@ the system gestures.
 from the screen edge, or a second route to the same action, is the workaround.
 
 **Evidence**: `crates/frust-widgets/src/edge_pan.rs` module docs (*Platform limits*).
+
+### `pop-timing-edge-swipe-settle` — the interactive edge-swipe settle ignores `pop_timing`
+
+**Observed**: `TransitionSpec::pop_timing` times programmatic and staged pops. An edge-swipe pop that the user releases settles on the spring derived from the spec's `timing`, not on `pop_timing`.
+
+**Applies to**: pages pushed with a spec that sets `with_pop_timing`, popped by the edge swipe.
+
+**Workaround**: none needed for correctness; choose a push `timing` whose spring feels right for the swipe.
+
+**Why accepted**: a settle continues the finger's velocity as a spring, which a duration and curve cannot do.
+
+**Trigger for removal**: the settle can run a `Timing::Duration` from the released progress.
+
+**Evidence**: `crates/frust-widgets/src/nav/transition.rs` (`TransitionSpec::pop_timing` docs).
+
+### `hero-custom-preset-fades-with-morph-page` — a hero under a both-pages-crossfading `Custom` preset fades with its morph page
+
+**Observed**: the hand-over from the morph to the destination hero happens only when the page that would paint the morph is fully transparent. Under a `PageTransition::Custom` preset that crossfades both pages at once, the hero fades with that page until it reaches alpha 0.
+
+**Applies to**: `Custom` presets whose layers fade both pages together; the built-in presets are not affected.
+
+**Workaround**: hard-split the fade so one page is transparent while the other ramps, as the split-crossfade presets do.
+
+**Why accepted**: the alpha-0 rule is the one signal the navigator has for which page paints the hero.
+
+**Trigger for removal**: a custom preset can declare which page owns the hero.
+
+**Evidence**: `crates/frust-widgets/src/nav/hero.rs`, `crates/frust-widgets/src/nav/transition.rs`.

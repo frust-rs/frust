@@ -47,6 +47,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   press in a Terminal field types the layout's character (AltGr+Q gives `@`) and stays with the
   platform; with it true the press is delivered as a chord carrying the base character, so Alt+B
   reads as `b`.
+- `TransitionSpec` gains the public field `pop_timing: Option<Timing>`. A struct literal no longer
+  compiles. Migration: add `pop_timing: None`; `TransitionSpec::new` and the other constructors are
+  unchanged. `HeroDirective::Morph` gains the field `radius`. Migration: a pattern `Morph { dest }`
+  adds `..` or binds the field.
 
 ### Added
 
@@ -162,6 +166,13 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `matches`, `hint_keys`, `enabled`, `highlighted` and `on_highlight`, `max_height`, `width`,
   `footer`, `empty` and `preview`; tooltip `hover`, `hover_delay` and `HOVER_DELAY`.
 - The Glyph catalog example gains a Workbench section with a demo of each of these.
+- `TransitionSpec::with_pop_timing` gives a page's pop its own `Timing`, used by programmatic and
+  staged pops and ignored under reduce motion; the interactive edge-swipe settle keeps its spring.
+- `hero(..).corner_radius(..)` rounds a shared element: the radius is declared per endpoint,
+  interpolated across the flight and clipped in screen space, and the hero clips its child at rest
+  too. `f64::INFINITY` is a capsule. Each endpoint's radius is capped at half its rect's shorter
+  side before the two interpolate, and an endpoint with no radius counts as 0.
+  `PaintCtx::report_hero_rounded` reports a hero's rect with its radius for a custom hero widget.
 
 ### Changed
 
@@ -180,6 +191,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   the highlight, not the caret. The panel now stops at 72% of the area's height and its rows scroll.
 - Glyph tooltips also open when a mouse pointer rests on the target (600 ms by default); a long
   press still opens them. `.hover(false)` turns the hover trigger off.
+- Under `PageTransition::ReducedCrossfade`, heroes shared by two pages no longer fly: each
+  crossfades with its page. The navigator keeps only the resolved preset, so this also holds when
+  an app picks `ReducedCrossfade` itself with reduce motion off.
 
 ### Fixed
 
@@ -221,6 +235,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   modal page. A Glyph sheet or side-sheet handle close and a Material `ModalDismiss` request made on
   a still screen did nothing until the next unrelated frame. An exiting Glyph sheet, side sheet or
   dialog no longer delivers input to its content.
+- During a pop, a hero's destination is no longer empty once the leaving page has faded out: a hero
+  paints in place on any frame where the page that would paint its morph is fully transparent.
 
 ## 0.6.8 — 2026-12-06
 
