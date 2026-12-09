@@ -392,7 +392,11 @@ impl AndroidAppHandle {
         sanitize_scale(self.scale)
     }
 
+    /// `nativeOnSurfaceDestroyed`: end any held mouse press first (the host
+    /// sends no release for it once the surface is gone), then drop the
+    /// surface and release its window.
     pub(crate) fn destroy_surface(&mut self) {
+        self.cancel_held_mouse_buttons();
         match &mut self.executor {
             FrameExecutor::Inline(inline) => {
                 inline.renderer.on_surface_destroyed();
