@@ -174,6 +174,16 @@ fn constrained_box_resolves_through_the_facade() {
         .child(frust::text("hi"));
 }
 
+/// The drag-claim call and its axis set resolve through both the flat facade root and
+/// `frust::authoring`, so an app or a custom widget can claim a drag with no
+/// `frust-widgets` dependency.
+#[test]
+fn drag_claim_resolves_through_the_facade() {
+    let _flat: fn(frust::DragAxes) = frust::claim_drag;
+    let _authored: fn(frust::authoring::DragAxes) = frust::authoring::claim_drag;
+    let _ = frust::DragAxes::BOTH | frust::DragAxes::HORIZONTAL;
+}
+
 /// The gesture timing and pan constants resolve through the facade's `input` module.
 #[test]
 fn gesture_timing_constants_resolve_through_the_facade() {
