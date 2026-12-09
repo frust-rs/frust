@@ -246,18 +246,6 @@ selection's rows alive; autoscroll needs the same scope to know the surface to m
 
 **Evidence**: (2026-12-09) `plugins/glyph/src/table.rs` module docs ("Not built: horizontal scrolling, resizing or reordering"); `GlyphTableView::selected` takes one index.
 
-### `glyph-stepper-setvalue-and-fine-steps` — a stepper accessibility `SetValue` to a value already on the grid can report an unrounded change, and steps finer than 1e-12 are untidy
-
-**Observed**: `SetValue` snaps the requested value to the step grid, and a tidy-up that would round the result back onto the requested value is skipped. A fractional value already on the grid (0.3 on a 0.1 step) therefore returns the unrounded grid float (0.30000000000000004), which differs from the current value, so `on_change` fires for a no-op. A step finer than `1e-12` still moves the value but its results are not rounded.
-
-**Applies to**: `glyph_stepper` with fractional steps driven by assistive technology, and apps using sub-picounit steps.
-
-**Workaround**: compare with a tolerance in `on_change`; use steps of `1e-12` or coarser.
-
-**Why accepted**: the tidy-up exists so a fine step still moves; the edge costs one redundant callback.
-
-**Evidence**: (2026-12-09) `plugins/glyph/src/stepper.rs` (`snap_to_grid`, `grid_point`, `request_snap`; `step` docs).
-
 ### `glyph-search-field-text-size-fixed` — the Glyph search field's text size cannot be set independently of its style
 
 **Observed**: the typed text and placeholder use the theme's monospace family at `text_input`'s default size. `text_input` offers no size setter that keeps the themed ink (`text_style` is all-or-nothing), so the field has no size builder.

@@ -104,9 +104,6 @@ const PRESS_WASH_ALPHA: f32 = 0.12;
 const FOCUS_RING_W: f64 = 2.0;
 /// Corner-rounding tolerance for stroked outlines.
 const PATH_TOLERANCE: f64 = 0.1;
-/// Slack when deciding a value sits exactly on the step grid.
-const GRID_EPS: f64 = 1e-9;
-
 // ---- Unthemed fallback constants (Glyph **dark** values) -------------------
 
 /// Button fill — themed `surface_container_high`.
@@ -184,6 +181,11 @@ enum Hit {
 /// `10^-MAX_DECIMALS` still moves the value, but its results are not tidied.
 const MAX_DECIMALS: u32 = 12;
 
+/// The largest move, as a part of one step, the grid tidy-up may make. A
+/// larger move would change which value the step lands on, so it is float
+/// noise only below this.
+const TIDY_STEP_FRACTION: f64 = 1e-6;
+
 /// The decimal places `x` needs to be exact, the fewest up to
 /// [`MAX_DECIMALS`]. Zero needs none.
 fn decimals_of(x: f64) -> u32 {
@@ -241,19 +243,47 @@ fn clamp_to_range(value: f64, min: Option<f64>, max: Option<f64>) -> f64 {
     v
 }
 
-/// The grid point at `index`, tidied to the grid's decimals. `current` is the
-/// value being stepped from: a tidy-up that would round the result back onto it
-/// is skipped, so a step finer than the tidy precision still moves.
-fn grid_point(origin: f64, index: f64, step: f64, min: Option<f64>, current: f64) -> f64 {
+/// The grid point at `index`, tidied to the grid's decimals.
+///
+/// The tidy-up exists only to remove float noise (`3 * 0.1` reads back as
+/// `0.3`), so it is kept only when it moves the value by a negligible part of
+/// a step. Otherwise the untidied sum is returned: a step finer than the tidy
+/// precision, or a bound with more decimals than the tidy-up counted, still
+/// lands on its own grid line instead of being rounded onto another one.
+fn grid_point(origin: f64, index: f64, step: f64, min: Option<f64>) -> f64 {
     let raw = origin + index * step;
     let tidy = round_to_decimals(raw, grid_decimals(min, step));
-    if tidy == current { raw } else { tidy }
+    let noise = (step.abs() * TIDY_STEP_FRACTION)
+        .max(raw.abs() * 4.0 * f64::EPSILON)
+        .min(step.abs() * 0.25);
+    if (tidy - raw).abs() <= noise {
+        tidy
+    } else {
+        raw
+    }
+}
+
+/// How far apart two values must be to count as different grid positions:
+/// the float error a value of this size can carry, never less than the move
+/// the tidy-up may make ([`TIDY_STEP_FRACTION`] of a step, so a line's raw and
+/// tidied forms count as the same position) and never as much as half a step.
+fn grid_slack(value: f64, origin: f64, step: f64) -> f64 {
+    let magnitude = value.abs().max(origin.abs());
+    (step.abs() * TIDY_STEP_FRACTION)
+        .max(magnitude * 8.0 * f64::EPSILON)
+        .min(step.abs() * 0.25)
 }
 
 /// The value one step from `value` in `dir`: the nearest grid line in that
 /// direction, tidied, then clamped to the range. Returns `value` unchanged at
 /// a bound. A non-finite `value` starts from `min` (else `max`); with neither
 /// bound it is returned as is.
+///
+/// The line is chosen by comparing the grid lines around `value` with it, not
+/// by trusting the index `(value - origin) / step` computes: that quotient
+/// carries float error that grows with the value's size, and a tidied value
+/// sits a little off its exact line, so the index alone can name the line the
+/// value is already on.
 fn step_value(value: f64, dir: Dir, min: Option<f64>, max: Option<f64>, step: f64) -> f64 {
     if !value.is_finite() {
         return match min.or(max) {
@@ -262,12 +292,35 @@ fn step_value(value: f64, dir: Dir, min: Option<f64>, max: Option<f64>, step: f6
         };
     }
     let origin = min.unwrap_or(0.0);
-    let grid = (value - origin) / step;
-    let index = match dir {
-        Dir::Plus => (grid + GRID_EPS).floor() + 1.0,
-        Dir::Minus => (grid - GRID_EPS).ceil() - 1.0,
+    let nearest = ((value - origin) / step).round();
+    if !nearest.is_finite() {
+        return value;
+    }
+    let slack = grid_slack(value, origin, step);
+    let offsets: [f64; 3] = match dir {
+        Dir::Plus => [-1.0, 0.0, 1.0],
+        Dir::Minus => [1.0, 0.0, -1.0],
     };
-    clamp_to_range(grid_point(origin, index, step, min, value), min, max)
+    for offset in offsets {
+        let line = grid_point(origin, nearest + offset, step, min);
+        let beyond = match dir {
+            Dir::Plus => line - value > slack,
+            Dir::Minus => value - line > slack,
+        };
+        if beyond {
+            // A value outside the range must not be pulled back across it by
+            // a step that points away from the range.
+            let next = clamp_to_range(line, min, max);
+            let same_way = match dir {
+                Dir::Plus => next > value,
+                Dir::Minus => next < value,
+            };
+            return if same_way { next } else { value };
+        }
+    }
+    // No neighbouring line is representably past `value` (the step is below
+    // the float spacing here): there is nothing to step to.
+    value
 }
 
 /// The nearest grid value to `value` (used for `SetValue`), clamped to the
@@ -281,7 +334,7 @@ fn snap_to_grid(value: f64, min: Option<f64>, max: Option<f64>, step: f64) -> f6
     if !index.is_finite() {
         return clamp_to_range(value, min, max);
     }
-    clamp_to_range(grid_point(origin, index, step, min, value), min, max)
+    clamp_to_range(grid_point(origin, index, step, min), min, max)
 }
 
 /// The value a step asks for, or `None` when it would not be a finite value
@@ -298,7 +351,13 @@ fn request_step(
 }
 
 /// The value a `SetValue` asks for, under the same rule as [`request_step`].
+/// A target equal to `value` asks for nothing.
 fn request_snap(value: f64, min: Option<f64>, max: Option<f64>, step: f64, to: f64) -> Option<f64> {
+    if to == value {
+        // Asking for the shown value is never a change, even when that value
+        // is off the grid (a bound the grid does not reach).
+        return None;
+    }
     let next = snap_to_grid(to, min, max, step);
     (next.is_finite() && next != value).then_some(next)
 }
@@ -372,7 +431,8 @@ impl<State: 'static> GlyphStepperView<State> {
 
     /// The step a press moves by. A non-finite or non-positive step falls back
     /// to `1.0`. Steps down to `1e-12` land tidily on the grid; a finer step
-    /// still moves the value but its results are not rounded.
+    /// still moves the value one grid line at a time but its results are not
+    /// rounded.
     pub fn step(mut self, step: f64) -> Self {
         self.step = if step.is_finite() && step > 0.0 {
             step
@@ -1665,6 +1725,190 @@ mod tests {
         assert!(down < 0.0);
         assert_eq!(step_value(0.0, Dir::Plus, None, None, 1e-7), 1e-7);
         assert_eq!(step_value(1e-7, Dir::Plus, None, None, 1e-7), 2e-7);
+    }
+
+    fn tenths_at_point_three(_: &mut Log) -> GlyphStepperView<Log> {
+        stepper(0.3).step(0.1)
+    }
+
+    #[test]
+    fn a_snap_onto_a_fractional_grid_line_returns_the_tidy_value() {
+        assert_eq!(snap_to_grid(0.3, None, None, 0.1), 0.3);
+        assert_eq!(snap_to_grid(0.7, None, None, 0.1), 0.7);
+        assert_eq!(snap_to_grid(0.31, None, None, 0.1), 0.3);
+        assert_eq!(snap_to_grid(0.15, Some(0.05), Some(1.0), 0.1), 0.15);
+        assert_eq!(request_snap(0.3, None, None, 0.1, 0.3), None, "no-op");
+        assert_eq!(request_snap(0.3, None, None, 0.1, 0.7), Some(0.7));
+    }
+
+    #[test]
+    fn set_value_to_the_shown_fractional_value_requests_nothing() {
+        let (mut root, mut state) = root_with(tenths_at_point_three);
+        let (id, _) = spin_node(&mut root);
+        root.perform_accessibility_action_with_data(
+            &mut state,
+            id,
+            Action::SetValue,
+            Some(ActionData::NumericValue(0.3)),
+        );
+        assert!(
+            state.is_empty(),
+            "the shown value is not a change: {state:?}"
+        );
+        root.perform_accessibility_action_with_data(
+            &mut state,
+            id,
+            Action::SetValue,
+            Some(ActionData::NumericValue(0.7)),
+        );
+        assert_eq!(state, vec![0.7], "a tidy grid value, no float noise");
+    }
+
+    #[test]
+    fn steps_finer_than_the_tidy_precision_keep_moving_one_way() {
+        let step = 1e-13;
+        let mut value = 0.0;
+        for n in 1..=5 {
+            let next = step_value(value, Dir::Plus, None, None, step);
+            assert!(next > value, "step {n} went {value} -> {next}");
+            value = next;
+        }
+        assert!(
+            (value - 5.0 * step).abs() < step * 1e-3,
+            "landed at {value}"
+        );
+        for n in 1..=5 {
+            let next = step_value(value, Dir::Minus, None, None, step);
+            assert!(next < value, "step back {n} went {value} -> {next}");
+            value = next;
+        }
+        assert!(value.abs() < step * 1e-3, "returned to {value}");
+    }
+
+    #[test]
+    fn a_large_fractional_min_keeps_its_own_grid() {
+        let (min, max) = (Some(1_234_567.891), Some(2e6));
+        let first = step_value(1_234_567.891, Dir::Plus, min, max, 1.0);
+        assert!((first - 1_234_568.891).abs() < 1e-6, "first step: {first}");
+        let second = step_value(first, Dir::Plus, min, max, 1.0);
+        assert!(
+            (second - 1_234_569.891).abs() < 1e-6,
+            "second step: {second}"
+        );
+        let back = step_value(second, Dir::Minus, min, max, 1.0);
+        assert!((back - first).abs() < 1e-6, "step back: {back}");
+    }
+
+    /// Walk `presses` steps up then the same number down from `start`, checking
+    /// every press lands one grid line on and the walk back retraces it.
+    fn walk(start: f64, min: Option<f64>, max: Option<f64>, step: f64, presses: usize) {
+        let near = |a: f64, b: f64| (a - b).abs() <= step * 1e-3;
+        let mut up = vec![start];
+        for n in 1..=presses {
+            let from = *up.last().expect("the walk starts with one value");
+            let next = request_step(from, Dir::Plus, min, max, step)
+                .unwrap_or_else(|| panic!("plus {n} from {from} (step {step}) is dead"));
+            assert!(near(next - from, step), "plus {n}: {from} -> {next}");
+            up.push(next);
+        }
+        for n in (1..=presses).rev() {
+            let from = up[n];
+            let back = request_step(from, Dir::Minus, min, max, step)
+                .unwrap_or_else(|| panic!("minus from {from} (step {step}) is dead"));
+            assert_eq!(back, up[n - 1], "minus from {from} retraces the walk");
+            assert_eq!(
+                request_snap(from, min, max, step, from),
+                None,
+                "set-value to the shown {from} is no change"
+            );
+            assert_eq!(
+                snap_to_grid(from, min, max, step),
+                from,
+                "{from} is on its grid"
+            );
+        }
+    }
+
+    #[test]
+    fn every_press_reaches_the_next_grid_line() {
+        // A step with no finite decimal form: the tidied value sits a little
+        // off its exact line.
+        walk(-3.3, Some(-3.3), None, 1.0 / 3.0, 200);
+        walk(0.0, None, None, 1.0 / 3.0, 200);
+        walk(0.0, None, None, 1.0 / 9.0, 200);
+        walk(0.0, None, None, 10.0 / 3.0, 200);
+        // A large fractional origin with fine steps: the quotient that would
+        // recover the index carries more error than a fixed slack allows.
+        walk(1_234_567.891, Some(1_234_567.891), Some(2e6), 0.01, 300);
+        walk(1_234_567.891, Some(1_234_567.891), Some(2e6), 0.1, 300);
+        walk(1_234_567.891, Some(1_234_567.891), Some(2e6), 1.0, 300);
+        // Decimal steps at magnitudes where a one-ulp error matters.
+        walk(467_224.5, None, None, 0.01, 300);
+        walk(608_257.5, None, None, 0.01, 300);
+        walk(99_999.5, None, None, 0.001, 600);
+        walk(999_999.0, None, None, 0.1, 300);
+        // Ordinary cases, negative values and a fractional origin.
+        walk(-5.0, None, None, 0.1, 100);
+        walk(0.05, Some(0.05), None, 0.1, 100);
+        walk(-0.15, Some(-0.15), None, 0.25, 100);
+        walk(0.5, Some(0.5), Some(1000.5), 1.0, 100);
+        // Steps finer than the tidy precision.
+        walk(0.0, None, None, 1e-13, 50);
+        walk(2e-14, Some(2e-14), None, 1e-13, 50);
+    }
+
+    #[test]
+    fn an_app_computed_value_on_a_repeating_grid_counts_as_on_its_line() {
+        // `49.0 / 3.0` is the raw form of line 49; the stepper's own form is
+        // the tidied one. A press must reach the next line, not the tidy copy.
+        for (k, step) in [
+            (49.0, 1.0 / 3.0),
+            (-191.0, 1.0 / 3.0),
+            (10.0, 1.0 / 9.0),
+            (77.0, 1.0 / 30.0),
+        ] {
+            let value: f64 = k * step;
+            for dir in [Dir::Plus, Dir::Minus] {
+                let next = request_step(value, dir, None, None, step).expect("a neighbour");
+                let moved = (next - value).abs();
+                assert!(
+                    (moved - step).abs() <= step * 1e-3,
+                    "{value} {dir:?} -> {next}"
+                );
+            }
+            assert_eq!(request_snap(value, None, None, step, value), None);
+        }
+    }
+
+    #[test]
+    fn a_step_never_moves_a_value_outside_the_range_the_wrong_way() {
+        let (min, max) = (Some(0.0), Some(1.04));
+        assert_eq!(
+            request_step(5.0, Dir::Plus, min, max, 0.1),
+            None,
+            "above max"
+        );
+        assert_eq!(request_step(5.0, Dir::Minus, min, max, 0.1), Some(1.04));
+        assert_eq!(
+            request_step(-1.0, Dir::Minus, min, max, 0.1),
+            None,
+            "below min"
+        );
+        assert_eq!(request_step(-1.0, Dir::Plus, min, max, 0.1), Some(0.0));
+    }
+
+    #[test]
+    fn set_value_to_a_shown_off_grid_bound_requests_nothing() {
+        let (min, max) = (Some(0.0), Some(1.04));
+        let top = step_value(1.0, Dir::Plus, min, max, 0.1);
+        assert_eq!(top, 1.04, "the last step clamps to the bound");
+        assert_eq!(request_snap(top, min, max, 0.1, top), None);
+        assert_eq!(
+            request_step(top, Dir::Plus, min, max, 0.1),
+            None,
+            "at the bound"
+        );
+        assert_eq!(request_step(top, Dir::Minus, min, max, 0.1), Some(1.0));
     }
 
     #[test]
