@@ -119,8 +119,9 @@ use std::rc::Rc;
 
 use frust::authoring::text::{TextContext, TextLayout, TextStyle};
 use frust::authoring::{
-    Action, BoxConstraints, BuildCtx, ChangeFlags, EventCtx, EventResult, InputEvent, LayoutCtx,
-    PaintCtx, PaintScene, PointerPhase, Role, SemanticsAction, SemanticsCtx, View, Widget,
+    Action, BoxConstraints, BuildCtx, ChangeFlags, DragAxes, EventCtx, EventResult, InputEvent,
+    LayoutCtx, PaintCtx, PaintScene, PointerPhase, Role, SemanticsAction, SemanticsCtx, View,
+    Widget, claim_drag,
 };
 use frust::{AnimationController, Curve, IconData, IconSource, Theme};
 use kurbo::{Affine, Point, RoundedRect, Shape, Size, Vec2};
@@ -1289,6 +1290,12 @@ impl Widget for SliderWidget {
                 if !self.enabled || !presses(p) {
                     return EventResult::Ignored;
                 }
+                // A value drag along the slider's own axis: an enclosing
+                // detector that defers to nested drags stands down for it.
+                claim_drag(match self.axis {
+                    SliderAxis::Horizontal => DragAxes::HORIZONTAL,
+                    SliderAxis::Vertical => DragAxes::VERTICAL,
+                });
                 let out = self.drag.down(primary, &self.drag_ctx(extent));
                 self.apply(out, ctx)
             }
@@ -2711,5 +2718,130 @@ mod tests {
         }
         assert_eq!(fired, 5, "one tick per crossed division, unthrottled");
         assert_eq!(*RECORDED.lock().unwrap(), vec![HapticSignal::Medium; 5]);
+    }
+
+    /// A slider inside an outer horizontal-drag detector, driven through a real
+    /// `RenderRoot`: what the outer saw and what the slider reported.
+    mod nested_drag {
+        use std::any::Any;
+
+        use frust::FrameTime;
+        use frust::authoring::text::TextContext;
+        use frust::authoring::{
+            DiscardScene, InputEvent, Point, PointerButton, PointerEvent, PointerPhase, Size,
+        };
+        use frust_core::RenderRoot;
+        use frust_widgets::{GestureDetector, GestureDetectorView};
+
+        use super::*;
+
+        #[derive(Default)]
+        struct Log {
+            outer_starts: u32,
+            changes: u32,
+        }
+
+        fn outer(defer: bool, disabled: bool) -> GestureDetectorView<Log> {
+            let slider =
+                slider::<Log, _>(0.5, |log: &mut Log, _: f64| log.changes += 1).enabled(!disabled);
+            let detector = GestureDetector::<Log, _>(slider)
+                .on_horizontal_drag_start(|log: &mut Log, _| log.outer_starts += 1);
+            if defer {
+                detector.defer_to_nested_drags()
+            } else {
+                detector
+            }
+        }
+
+        /// A horizontal drag across the slider; returns the log.
+        fn drag(defer: bool, disabled: bool) -> Log {
+            let mut root: RenderRoot<Log, GestureDetectorView<Log>> = RenderRoot::new();
+            let mut log = Log::default();
+            let mut tcx = TextContext::new();
+            let mut logic = move |_: &mut Log| outer(defer, disabled);
+            root.rebuild(&mut logic, &mut log);
+            root.layout_with_text(Size::new(200.0, 100.0), &mut tcx as &mut dyn Any);
+            root.paint(&mut DiscardScene, FrameTime::from_nanos(0));
+            let at = |x: f64| PointerEvent {
+                phase: PointerPhase::Move,
+                position: Point::new(x, 6.0),
+                button: PointerButton::Primary,
+            };
+            let mut send = |phase: PointerPhase, x: f64, log: &mut Log| {
+                let mut e = at(x);
+                e.phase = phase;
+                root.event(log, &InputEvent::Pointer(e));
+            };
+            send(PointerPhase::Down, 30.0, &mut log);
+            for step in 1..=12 {
+                send(PointerPhase::Move, 30.0 + 10.0 * f64::from(step), &mut log);
+            }
+            send(PointerPhase::Up, 150.0, &mut log);
+            log
+        }
+
+        #[test]
+        fn the_outer_starts_its_drag_without_the_opt_in() {
+            let log = drag(false, false);
+            assert_eq!(log.outer_starts, 1);
+            assert!(log.changes > 0);
+        }
+
+        #[test]
+        fn an_opted_in_outer_stands_down_and_the_value_changes() {
+            let log = drag(true, false);
+            assert_eq!(log.outer_starts, 0);
+            assert!(log.changes > 0);
+        }
+
+        /// A vertical slider inside an outer vertical-drag detector, dragged
+        /// up the track.
+        fn drag_vertical(defer: bool) -> Log {
+            let mut root: RenderRoot<Log, GestureDetectorView<Log>> = RenderRoot::new();
+            let mut log = Log::default();
+            let mut tcx = TextContext::new();
+            let mut logic = move |_: &mut Log| {
+                let slider = vertical_slider::<Log, _>(0.5, |log: &mut Log, _| log.changes += 1);
+                let detector = GestureDetector::<Log, _>(slider)
+                    .on_vertical_drag_start(|log: &mut Log, _| log.outer_starts += 1);
+                if defer {
+                    detector.defer_to_nested_drags()
+                } else {
+                    detector
+                }
+            };
+            root.rebuild(&mut logic, &mut log);
+            root.layout_with_text(Size::new(100.0, 200.0), &mut tcx as &mut dyn Any);
+            root.paint(&mut DiscardScene, FrameTime::from_nanos(0));
+            let mut send = |phase: PointerPhase, y: f64, log: &mut Log| {
+                let event = PointerEvent {
+                    phase,
+                    position: Point::new(6.0, y),
+                    button: PointerButton::Primary,
+                };
+                root.event(log, &InputEvent::Pointer(event));
+            };
+            send(PointerPhase::Down, 150.0, &mut log);
+            for step in 1..=10 {
+                send(PointerPhase::Move, 150.0 - 10.0 * f64::from(step), &mut log);
+            }
+            send(PointerPhase::Up, 50.0, &mut log);
+            log
+        }
+
+        #[test]
+        fn a_vertical_slider_claims_the_vertical_axis() {
+            assert_eq!(drag_vertical(false).outer_starts, 1);
+            let log = drag_vertical(true);
+            assert_eq!(log.outer_starts, 0);
+            assert!(log.changes > 0);
+        }
+
+        #[test]
+        fn a_disabled_slider_writes_no_claim() {
+            let log = drag(true, true);
+            assert_eq!(log.outer_starts, 1);
+            assert_eq!(log.changes, 0);
+        }
     }
 }

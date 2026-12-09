@@ -20,6 +20,16 @@
 //! drains before the next rebuild each count; that rebuild resets the baseline to the app's
 //! value.
 //!
+//! # Nested drags
+//!
+//! A primary press on the track declares a horizontal drag with [`claim_drag`]
+//! (`DragAxes::HORIZONTAL`), so a `GestureDetector` above that opted in with
+//! [`defer_to_nested_drags`](crate::GestureDetectorView::defer_to_nested_drags)
+//! stands down for a horizontal drag that starts on the slider. The slider
+//! claims its own axis only: a vertical drag that starts on it still starts an
+//! opted-in vertical parent, so a finger that lands on a horizontal slider inside
+//! a vertical sheet scrolls the sheet.
+//!
 //! # Design-language branch
 //!
 //! `paint` reads [`Theme::design_language`] and re-skins the knob only when it
@@ -58,6 +68,7 @@ use peniko::{Brush, Color, Gradient};
 
 use crate::authoring::presses;
 use crate::shortcuts::press_claims_focus;
+use crate::{DragAxes, claim_drag};
 
 /// How far one arrow key or accessibility increment moves a slider by default: twenty steps
 /// across the track.
@@ -426,6 +437,9 @@ impl Widget for SliderWidget {
                 if !presses(p) {
                     return EventResult::Ignored;
                 }
+                // The press will drag the value along x, so declare that drag up
+                // to an opted-in enclosing detector before taking the pointer.
+                claim_drag(DragAxes::HORIZONTAL);
                 if press_claims_focus(ctx) {
                     ctx.request_focus();
                 }
@@ -766,6 +780,147 @@ mod tests {
         let node = published(view(0.5).label("Exposure"));
         assert_eq!(node.value(), None);
         assert_eq!(node.numeric_value(), Some(0.5));
+    }
+
+    #[test]
+    fn a_primary_press_claims_the_horizontal_drag_and_a_secondary_press_claims_nothing() {
+        use crate::drag_claim::{DragClaim, with_drag_claim};
+        use std::cell::Cell;
+
+        let mut w = widget(0.0);
+        let mut state = Val::default();
+        let primary = Rc::new(Cell::new(DragClaim::default()));
+        with_drag_claim(&primary, || {
+            dispatch(&mut w, &mut state, &ev(PointerPhase::Down, 50.0));
+        });
+        assert_eq!(primary.get().axes, DragAxes::HORIZONTAL);
+        assert_eq!(state.value, 0.25, "the press still reports");
+
+        let secondary = Rc::new(Cell::new(DragClaim::default()));
+        with_drag_claim(&secondary, || {
+            dispatch(&mut w, &mut state, &secondary_ev(PointerPhase::Down, 150.0));
+        });
+        assert!(secondary.get().axes.is_empty());
+    }
+
+    /// What the app saw while a `GestureDetector` wraps a slider.
+    #[derive(Default)]
+    struct Drags {
+        value: f64,
+        outer_starts: u32,
+    }
+
+    /// Builds a `GestureDetector` around a slider that starts a vertical or
+    /// horizontal drag, opted into nested drags or not.
+    fn detector_over_slider(defer: bool, horizontal: bool) -> crate::GestureDetectorView<Drags> {
+        let slider = slider::<Drags, _>(0.0, |s: &mut Drags, v: f64| s.value = v);
+        let detector = crate::GestureDetector::<Drags, _>(slider);
+        let detector = if horizontal {
+            detector.on_horizontal_drag_start(|s: &mut Drags, _| s.outer_starts += 1)
+        } else {
+            detector.on_vertical_drag_start(|s: &mut Drags, _| s.outer_starts += 1)
+        };
+        if defer {
+            detector.defer_to_nested_drags()
+        } else {
+            detector
+        }
+    }
+
+    struct DragHarness {
+        defer: bool,
+        horizontal: bool,
+        root: frust_core::RenderRoot<Drags, crate::GestureDetectorView<Drags>>,
+        state: Drags,
+        clock_ms: f64,
+    }
+
+    struct NullScene;
+
+    impl frust_core::PaintScene for NullScene {
+        fn fill_rect(&mut self, _origin: Point, _size: Size, _color: Color) {}
+        fn draw_text(&mut self, _origin: Point, _text: &str) {}
+    }
+
+    impl DragHarness {
+        fn new(defer: bool, horizontal: bool) -> Self {
+            let mut h = Self {
+                defer,
+                horizontal,
+                root: frust_core::RenderRoot::new(),
+                state: Drags::default(),
+                clock_ms: 0.0,
+            };
+            h.frame();
+            h.frame();
+            h
+        }
+
+        fn frame(&mut self) {
+            let (defer, horizontal) = (self.defer, self.horizontal);
+            let mut logic = move |_: &mut Drags| detector_over_slider(defer, horizontal);
+            self.root.rebuild(&mut logic, &mut self.state);
+            self.root.layout(Size::new(200.0, 400.0));
+            self.root.paint(
+                &mut NullScene,
+                frust_core::FrameTime::from_nanos((self.clock_ms * 1_000_000.0) as u64),
+            );
+            self.clock_ms += 16.0;
+        }
+
+        fn pointer(&mut self, phase: PointerPhase, at: Point) {
+            let event = InputEvent::Pointer(frust_core::PointerEvent {
+                phase,
+                position: at,
+                button: frust_core::PointerButton::Primary,
+            });
+            self.root.event(&mut self.state, &event);
+        }
+
+        /// A steady drag from `from` to `to` in 12 steps, a frame between each.
+        fn drag(&mut self, from: Point, to: Point) {
+            self.pointer(PointerPhase::Down, from);
+            self.frame();
+            for step in 1..=12 {
+                let t = f64::from(step) / 12.0;
+                let at = Point::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
+                self.pointer(PointerPhase::Move, at);
+                self.frame();
+            }
+            self.pointer(PointerPhase::Up, to);
+            self.frame();
+        }
+    }
+
+    #[test]
+    fn a_horizontal_drag_on_the_slider_stands_down_an_opted_in_horizontal_outer() {
+        let mut h = DragHarness::new(true, true);
+        h.drag(Point::new(20.0, 12.0), Point::new(180.0, 12.0));
+        assert!(h.state.value > 0.5, "the slider follows the drag");
+        assert_eq!(h.state.outer_starts, 0, "the outer stands down");
+    }
+
+    #[test]
+    fn without_the_opt_in_a_horizontal_drag_on_the_slider_still_starts_the_outer() {
+        let mut h = DragHarness::new(false, true);
+        h.drag(Point::new(20.0, 12.0), Point::new(180.0, 12.0));
+        assert!(h.state.value > 0.5, "the slider follows the drag");
+        assert_eq!(h.state.outer_starts, 1, "the outer starts once, as before");
+    }
+
+    #[test]
+    fn a_vertical_drag_from_the_slider_starts_an_opted_in_vertical_outer_once() {
+        // The slider claims its horizontal axis only, so the vertical outer keeps its drag.
+        let mut h = DragHarness::new(true, false);
+        h.drag(Point::new(100.0, 12.0), Point::new(100.0, 132.0));
+        assert_eq!(h.state.outer_starts, 1);
+    }
+
+    #[test]
+    fn without_the_opt_in_a_vertical_drag_from_the_slider_starts_the_outer_once() {
+        let mut h = DragHarness::new(false, false);
+        h.drag(Point::new(100.0, 12.0), Point::new(100.0, 132.0));
+        assert_eq!(h.state.outer_starts, 1);
     }
 
     fn dispatch(w: &mut SliderWidget, state: &mut Val, event: &InputEvent) {
