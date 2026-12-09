@@ -1,3 +1,5 @@
 budget android 1
 crates/frust-shell-common/src/perf.rs MARKERS_FORCE_ENABLED test
 crates/frust-shell-common/src/perf.rs MARKERS android
+crates/frust-shell-common/src/hardware_key.rs CLOCK_OFFSET test
+crates/frust-shell-common/src/hardware_key.rs CLOCK_ORIGIN test
