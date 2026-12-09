@@ -2894,6 +2894,124 @@ fn assert_radii(got: &[f64], want: &[f64], what: &str) {
     }
 }
 
+/// The morph radius at `t`, asserting every recorded clip radius is finite.
+fn sample_morph<A: FnMut(&mut ()) -> NavigatorView<()>>(
+    root: &mut RenderRoot<(), NavigatorView<()>>,
+    app: &mut A,
+    state: &mut (),
+    t: u64,
+) -> f64 {
+    let (fr, _) = hero_frame(root, app, state, ft(t));
+    assert!(
+        fr.rounded_clips.iter().all(|c| c.1.is_finite()),
+        "non-finite radius at {t}: {:?}",
+        fr.rounded_clips
+    );
+    morph_radius(&fr, &format!("flight at {t}"))
+}
+
+/// Like [`rounded_flight`] with A at `size_a` and B at `size_b` (both square),
+/// sampled every 10 ms: the rest-clip radii of A and B, and the morph radii
+/// of the push and of the pop. Every recorded clip radius must be finite.
+fn dense_flight(
+    (size_a, radius_a): (f64, f64),
+    (size_b, radius_b): (f64, f64),
+) -> (f64, f64, Vec<f64>, Vec<f64>) {
+    let controller: NavigatorController<()> = NavigatorController::new();
+    let mut root: RenderRoot<(), NavigatorView<()>> = RenderRoot::new();
+    let mut app = {
+        let ctrl = controller.clone();
+        move |_: &mut ()| {
+            navigator(&ctrl, move || {
+                rounded_leaf_page("avatar", size_a, size_a, radius_a)
+            })
+        }
+    };
+    let mut state = ();
+    let (fr, _) = hero_frame(&mut root, &mut app, &mut state, ft(0));
+    let rest_a = fr.rounded_clips.first().map_or(0.0, |c| c.1);
+    let spec = TransitionSpec::new(PageTransition::IosPush, linear(100));
+    controller.push_with(
+        move || rounded_leaf_page("avatar", size_b, size_b, radius_b),
+        spec,
+    );
+    hero_frame(&mut root, &mut app, &mut state, ft(16));
+    let mut t = 16u64;
+    let mut push = Vec::new();
+    for ms in (10..100).step_by(10) {
+        push.push(sample_morph(&mut root, &mut app, &mut state, t + ms));
+    }
+    t += 100;
+    loop {
+        t += 16;
+        let (fr, busy) = hero_frame(&mut root, &mut app, &mut state, ft(t));
+        assert!(fr.rounded_clips.iter().all(|c| c.1.is_finite()));
+        if !busy {
+            break;
+        }
+        assert!(t < 5000, "push failed to settle");
+    }
+    let (fr, _) = hero_frame(&mut root, &mut app, &mut state, ft(t + 1));
+    let rest_b = fr.rounded_clips.first().map_or(0.0, |c| c.1);
+    controller.pop();
+    t += 16;
+    hero_frame(&mut root, &mut app, &mut state, ft(t));
+    let mut pop = Vec::new();
+    for ms in (10..100).step_by(10) {
+        pop.push(sample_morph(&mut root, &mut app, &mut state, t + ms));
+    }
+    (rest_a, rest_b, push, pop)
+}
+
+#[test]
+fn hero_infinite_radius_is_a_capsule_at_rest_and_in_flight() {
+    let (rest_a, rest_b, push, pop) = dense_flight((40.0, f64::INFINITY), (80.0, f64::INFINITY));
+    assert_eq!(rest_a, 20.0);
+    assert_eq!(rest_b, 40.0);
+    for r in push.iter().chain(&pop) {
+        assert!(r.is_finite() && *r > 0.0, "{push:?} {pop:?}");
+        assert!((20.0..=40.0).contains(r), "{r}");
+    }
+}
+
+#[test]
+fn hero_infinite_leaving_radius_flies_to_the_entering_radius() {
+    let (_, _, push, pop) = dense_flight((40.0, f64::INFINITY), (80.0, 24.0));
+    for r in push.iter().chain(&pop) {
+        assert!(r.is_finite(), "{push:?} {pop:?}");
+    }
+    assert!(push.windows(2).all(|w| w[1] >= w[0] - 1e-9), "{push:?}");
+    assert!(
+        push[0] >= 20.0 && *push.last().unwrap() <= 24.0 + 1e-9,
+        "{push:?}"
+    );
+    assert!(pop.windows(2).all(|w| w[1] <= w[0] + 1e-9), "{pop:?}");
+    assert!(
+        pop[0] <= 24.0 + 1e-9 && *pop.last().unwrap() >= 20.0,
+        "{pop:?}"
+    );
+}
+
+#[test]
+fn hero_infinite_entering_radius_is_capped_at_its_own_half_side() {
+    let (_, _, push, pop) = dense_flight((80.0, 24.0), (40.0, f64::INFINITY));
+    for r in push.iter().chain(&pop) {
+        assert!(r.is_finite() && (20.0..=24.0 + 1e-9).contains(r), "{r}");
+    }
+}
+
+#[test]
+fn hero_oversized_radius_is_capped_before_it_interpolates() {
+    let (rest_a, _, push, pop) = dense_flight((40.0, 999.0), (300.0, 12.0));
+    assert_eq!(rest_a, 20.0);
+    for r in push.iter().chain(&pop) {
+        assert!(
+            *r <= 20.0 + 1e-9,
+            "radius {r} above the larger endpoint: {push:?} {pop:?}"
+        );
+    }
+}
+
 #[test]
 fn hero_corner_radius_interpolates_on_a_push_and_mirrors_on_the_pop() {
     let (push, pop) = rounded_flight(0.0, 24.0);
