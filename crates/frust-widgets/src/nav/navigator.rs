@@ -1079,6 +1079,16 @@ impl<State: 'static> NavigatorWidget<State> {
         stashed: Option<PageEntry<State>>,
         from_depth: usize,
     ) {
+        // A pop runs on its page's pop timing; every later read sees one timing.
+        let spec = if is_pop {
+            TransitionSpec {
+                timing: spec.pop_timing.unwrap_or(spec.timing),
+                pop_timing: None,
+                ..spec
+            }
+        } else {
+            spec
+        };
         // Build a fallback driver eagerly (the unthemed M3 default — current
         // behavior), and stash the *unresolved* spec so the first paint can
         // re-resolve `ThemeDefault` timing + `reduce_motion` against the live
@@ -2240,6 +2250,7 @@ impl<State: 'static> NavigatorWidget<State> {
                     let spec = TransitionSpec {
                         preset: t.preset,
                         timing: Timing::ThemeDefault,
+                        pop_timing: None,
                     };
                     let resolved = resolve_spec_with(spec, Some(&motion), reduced_fade);
                     t.preset = resolved.preset;

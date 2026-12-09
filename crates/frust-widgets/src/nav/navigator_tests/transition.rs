@@ -2267,3 +2267,168 @@ fn a_page_without_a_barrier_paints_no_barrier_fill() {
         "the transparent page and the page below"
     );
 }
+
+// --- A page's pop timing drives its pop; the push keeps `timing`. ---
+
+fn linear(ms: u64) -> Timing {
+    Timing::Duration(Duration::from_millis(ms), Curve::Linear)
+}
+
+fn slow_push_spec(pop: Option<u64>) -> TransitionSpec {
+    let spec = TransitionSpec::new(PageTransition::IosPush, linear(100));
+    pop.map_or(spec, |ms| spec.with_pop_timing(linear(ms)))
+}
+
+#[derive(Clone, Copy)]
+enum PopVia {
+    Pop,
+    PageToken,
+    SetPages,
+}
+
+/// Steps a 1 ms clock from `*clock` until the transition finalizes; returns the
+/// elapsed milliseconds.
+fn run_to_finalize(
+    root: &mut RenderRoot<(), NavigatorView<()>>,
+    app: &mut impl FnMut(&mut ()) -> NavigatorView<()>,
+    clock: &mut u64,
+) -> u64 {
+    let start = *clock;
+    for _ in 0..400 {
+        let (_, needs_frame) = full_frame(root, app, &mut (), ft(*clock));
+        root.rebuild(app, &mut ());
+        if !needs_frame && nav_widget(root).transition.is_none() {
+            return *clock - start;
+        }
+        *clock += 1;
+    }
+    panic!("transition failed to finalize");
+}
+
+/// Pushes a page with `spec`, pops it `via`, and returns (push ms, pop ms).
+fn push_pop_ms(spec: TransitionSpec, via: PopVia, reduced: bool) -> (u64, u64) {
+    let controller: NavigatorController<()> = NavigatorController::new();
+    let mut root: RenderRoot<(), NavigatorView<()>> = RenderRoot::new();
+    if reduced {
+        let mut theme = Theme::neutral();
+        theme.motion.reduce_motion = true;
+        root.set_theme(Box::new(theme));
+    }
+    let mut app = {
+        let ctrl = controller.clone();
+        move |_: &mut ()| navigator(&ctrl, || sized_page(100.0, 100.0))
+    };
+    root.rebuild(&mut app, &mut ());
+    root.layout(Size::new(100.0, 100.0));
+    let token = PageToken::new();
+    let mut clock = 0u64;
+    match via {
+        PopVia::Pop => controller.push_with(|| sized_page(100.0, 60.0), spec),
+        PopVia::PageToken => controller.push_with_options(
+            || sized_page(100.0, 60.0),
+            PushOptions::opaque().transition(spec).token(token.clone()),
+        ),
+        PopVia::SetPages => {
+            let page = |key: &str, h: f64, transition| PageSpec {
+                key: Some(PageKey::Path(key.to_string())),
+                builder: Rc::new(move || any(sized_page(100.0, h))),
+                opaque: true,
+                transition,
+                route: None,
+            };
+            controller.set_pages(vec![page("/a", 100.0, None)]);
+            full_frame(&mut root, &mut app, &mut (), ft(clock));
+            clock += 1;
+            controller.set_pages(vec![page("/a", 100.0, None), page("/b", 60.0, Some(spec))]);
+        }
+    }
+    let push_ms = run_to_finalize(&mut root, &mut app, &mut clock);
+    clock += 1;
+    match via {
+        PopVia::Pop => controller.pop(),
+        PopVia::PageToken => controller.pop_page(&token),
+        PopVia::SetPages => {
+            let a = PageSpec {
+                key: Some(PageKey::Path("/a".to_string())),
+                builder: Rc::new(|| any(sized_page(100.0, 100.0))),
+                opaque: true,
+                transition: None,
+                route: None,
+            };
+            controller.set_pages(vec![a]);
+        }
+    }
+    (push_ms, run_to_finalize(&mut root, &mut app, &mut clock))
+}
+
+#[test]
+fn a_pop_timing_shortens_the_pop_and_leaves_the_push() {
+    for via in [PopVia::Pop, PopVia::PageToken, PopVia::SetPages] {
+        let (push, pop) = push_pop_ms(slow_push_spec(Some(40)), via, false);
+        assert!((100..=102).contains(&push), "push took {push} ms");
+        assert!((40..=42).contains(&pop), "pop took {pop} ms");
+    }
+}
+
+#[test]
+fn a_pop_without_a_pop_timing_runs_on_the_push_timing() {
+    for via in [PopVia::Pop, PopVia::PageToken, PopVia::SetPages] {
+        let (push, pop) = push_pop_ms(slow_push_spec(None), via, false);
+        assert!((100..=102).contains(&push), "push took {push} ms");
+        assert!((100..=102).contains(&pop), "pop took {pop} ms");
+    }
+}
+
+#[test]
+fn reduce_motion_ignores_the_pop_timing_in_both_directions() {
+    let (push, pop) = push_pop_ms(slow_push_spec(Some(40)), PopVia::Pop, true);
+    let (plain_push, plain_pop) = push_pop_ms(slow_push_spec(None), PopVia::Pop, true);
+    assert!((100..=140).contains(&push), "reduced push took {push} ms");
+    assert!((100..=140).contains(&pop), "reduced pop took {pop} ms");
+    assert_eq!((push, pop), (plain_push, plain_pop));
+}
+
+#[test]
+fn a_hero_flight_lands_when_the_pop_timing_ends() {
+    let controller: NavigatorController<()> = NavigatorController::new();
+    let mut root: RenderRoot<(), NavigatorView<()>> = RenderRoot::new();
+    let mut app = {
+        let ctrl = controller.clone();
+        move |_: &mut ()| navigator(&ctrl, || hero_leaf_page("avatar", 40.0, 40.0))
+    };
+    let mut state = ();
+    root.rebuild(&mut app, &mut state);
+    root.layout(Size::new(200.0, 200.0));
+    let spec =
+        TransitionSpec::new(PageTransition::M3SharedAxisX, linear(100)).with_pop_timing(linear(40));
+    controller.push_with(|| hero_offset_page("avatar", 80.0, 80.0, 20.0, 30.0), spec);
+    let mut t = 0u64;
+    while hero_frame(&mut root, &mut app, &mut state, ft(t)).1 {
+        t += 16;
+        assert!(t < 5000, "push failed to settle");
+    }
+
+    controller.pop();
+    t += 16;
+    hero_frame(&mut root, &mut app, &mut state, ft(t));
+    let (mid, _) = hero_frame(&mut root, &mut app, &mut state, ft(t + 8));
+    assert!(
+        has_rect(&mid.morphs, Point::new(16.0, 24.0), Size::new(72.0, 72.0)),
+        "a fifth of the way at 8 ms of a 40 ms pop: {:?}",
+        mid.morphs
+    );
+    hero_frame(&mut root, &mut app, &mut state, ft(t + 40));
+    let (settled, needs) = hero_frame(&mut root, &mut app, &mut state, ft(t + 41));
+    assert!(!needs, "the pop is over at 41 ms");
+    assert!(settled.morphs.is_empty());
+    let plain: Vec<Rect> = settled
+        .plain
+        .iter()
+        .map(|(o, s)| Rect::from_origin_size(*o, *s))
+        .collect();
+    assert!(
+        has_rect(&plain, Point::new(0.0, 0.0), Size::new(40.0, 40.0)),
+        "the hero rests at its destination: {:?}",
+        settled.plain
+    );
+}
