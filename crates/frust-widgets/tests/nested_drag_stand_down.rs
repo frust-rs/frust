@@ -83,6 +83,9 @@ enum Inner {
     LongPressDetector,
     /// A claimant in the top 100 px, blank content below.
     ClaimantOnTop,
+    /// An unflagged clamping scroll whose content fits, holding a 150 px box
+    /// with an unflagged clamping scroll over [`LONG`] content.
+    LongScrollInFittingScroll,
 }
 
 /// The four drag takers of the opt-in's headline promise.
@@ -241,6 +244,11 @@ fn body(inner: Inner, controller: &ScrollController) -> AnyView<Log> {
             any(vertical_detector(WINDOW.height)
                 .on_long_press(|log: &mut Log| log.long_presses += 1))
         }
+        Inner::LongScrollInFittingScroll => any(scroll(
+            SizedBox::<Log>(Some(WINDOW.width), Some(150.0))
+                .child(scroll(Block::plain(LONG), controller)),
+            &ScrollController::new(),
+        )),
         Inner::ClaimantOnTop => any(column()
             .child(Block::claimant(100.0))
             .child(Block::plain(WINDOW.height - 100.0))),
@@ -701,4 +709,31 @@ fn a_fitting_bouncing_strip_over_a_vertical_scroll_leaves_the_drag_to_the_row() 
     harness.drag_right();
     assert_eq!(harness.log.inner_starts, 1, "the row drags");
     assert_eq!(harness.log.outer_starts, 0, "the outer stands down");
+}
+
+/// A scroll that fits, over a box holding a scroll that can scroll: the
+/// middle surface cannot take the press, so the inner's report reaches the
+/// detector above through it.
+#[test]
+fn a_long_scroll_under_a_fitting_scroll_stands_the_opted_in_outer_down() {
+    let mut harness = Harness::deferring(Inner::LongScrollInFittingScroll);
+    harness.drag_up_from(100.0);
+    assert_eq!(harness.log.outer_starts, 0, "the outer stands down");
+    assert!(harness.controller.offset() > 0.0, "the inner scrolls");
+}
+
+#[test]
+fn a_pinned_inner_under_a_fitting_scroll_leaves_a_finger_down_drag_to_the_outer() {
+    let mut harness = Harness::deferring(Inner::LongScrollInFittingScroll);
+    harness.drag_down();
+    assert_eq!(harness.log.outer_starts, 1, "the inner cannot take it");
+    assert_eq!(harness.controller.offset(), 0.0);
+}
+
+#[test]
+fn a_long_scroll_under_a_fitting_scroll_is_unchanged_without_the_opt_in() {
+    let mut harness = Harness::new(Inner::LongScrollInFittingScroll, false);
+    harness.drag_up_from(100.0);
+    assert_eq!(harness.log.outer_starts, 1, "both act, as before");
+    assert!(harness.controller.offset() > 0.0, "the inner scrolls");
 }

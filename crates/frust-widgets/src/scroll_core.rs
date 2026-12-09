@@ -1581,6 +1581,14 @@ pub(crate) trait ScrollSurface {
         let takes_no_drag = self.takes_no_drag_at_down(host_defers, collected);
         self.core_mut().takes_no_drag = takes_no_drag;
         if takes_no_drag {
+            // A surface that cannot take this press has nothing of its own
+            // to tell the scroll claim above it, so it hands up what it
+            // collected below instead (`inner_at_down` is already settled to
+            // the same-axis state): a nested scroll's report is not lost
+            // behind a surface that would never act on it.
+            if let Some(host) = ambient_scroll_claim() {
+                host.set(self.core().inner_at_down);
+            }
             claim_drag(collected);
         } else {
             claim_drag(collected.without(drag_axes_along(self.core().axis)));
