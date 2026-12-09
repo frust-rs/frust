@@ -227,6 +227,22 @@ fn terminal_offer_is_gated_and_an_unhandled_offer_is_not_consumed() {
 }
 
 #[test]
+fn a_declined_terminal_enter_is_consumed_without_the_editor_action() {
+    let kotlin = code(KOTLIN);
+    let body = squash(block(&kotlin, "private fun offerTerminalChordFirst("));
+    assert_has(
+        &body,
+        "val enterDelivered = isEnter && verdict == KEY_VERDICT_DELIVERED",
+        "only a delivered Enter is kept from the editor action, never an edit chord",
+    );
+    assert_has(
+        &body,
+        "if (verdict == KEY_VERDICT_HANDLED || enterDelivered) { consumedDownKeys.add(keyCode)",
+        "a declined Enter the tree received is consumed like a handled one",
+    );
+}
+
+#[test]
 fn non_terminal_order_is_unchanged_by_the_terminal_branch() {
     let kotlin = code(KOTLIN);
     let body = block(&kotlin, "override fun onKeyDown(");
@@ -257,13 +273,71 @@ fn edit_command_codes_are_unchanged() {
 }
 
 #[test]
-fn pre_ime_offer_is_gated_on_no_editable() {
+fn pre_ime_offer_is_gated_on_no_editable_or_terminal_press() {
     let kotlin = code(KOTLIN);
     let body = squash(block(&kotlin, "override fun onKeyPreIme("));
     assert_has(
         &body,
-        "if (handle == 0L || imeActive || !offerable(event)) { return super.onKeyPreIme(keyCode, event) }",
-        "the pre-IME offer is skipped while an editable is active",
+        "if (handle == 0L || !offerable(event) || (imeActive && !terminalPreImeOffer(event))) { return super.onKeyPreIme(keyCode, event) }",
+        "the pre-IME offer is skipped while an editable is active, bar a Terminal press",
+    );
+}
+
+#[test]
+fn terminal_pre_ime_predicate_names_delete_and_modified_backspace() {
+    let kotlin = code(KOTLIN);
+    let body = squash(block(&kotlin, "private fun terminalPreImeOffer("));
+    assert_has(
+        &body,
+        "event.keyCode == KeyEvent.KEYCODE_FORWARD_DEL ||",
+        "forward Delete is offered unconditionally",
+    );
+    assert_has(
+        &body,
+        "event.keyCode == KeyEvent.KEYCODE_DEL && ( event.isShiftPressed || event.isCtrlPressed || event.isAltPressed || event.isMetaPressed )",
+        "Backspace is offered only with a modifier",
+    );
+}
+
+#[test]
+fn terminal_pre_ime_predicate_is_gated_on_terminal() {
+    let kotlin = code(KOTLIN);
+    let body = squash(block(&kotlin, "private fun terminalPreImeOffer("));
+    assert_has(
+        &body,
+        "if (lastKnownState?.contentType != CONTENT_TYPE_TERMINAL) { return false }",
+        "the predicate is Terminal only",
+    );
+}
+
+#[test]
+fn terminal_pre_ime_offer_records_event_and_falls_back_to_super() {
+    let kotlin = code(KOTLIN);
+    let body = block(&kotlin, "override fun onKeyPreIme(");
+    let record = at(body, "preImeEventTime = event.eventTime");
+    let offer = at(body, "offerKey(event)");
+    assert!(record < offer, "the event is recorded before it is offered");
+    assert_has(
+        &squash(body),
+        "traceKey(\"pre-ime\", \"super\", event, verdict) return super.onKeyPreIme(keyCode, event)",
+        "a declined pre-IME offer reaches the IME",
+    );
+    let down = squash(block(&kotlin, "override fun onKeyDown("));
+    assert_has(
+        &down,
+        "offeredPreIme(event) && terminalPreImeOffer(event)",
+        "a declined, passed-through Delete still deletes once",
+    );
+}
+
+#[test]
+fn terminal_pre_ime_predicate_kdoc_names_source_of_truth() {
+    let at_fn = at(KOTLIN, "private fun terminalPreImeOffer(");
+    let kdoc = &KOTLIN[KOTLIN[..at_fn].rfind("/**").expect("kdoc")..at_fn];
+    assert_has(
+        kdoc,
+        "terminal_platform_owned",
+        "the predicate names its source of truth",
     );
 }
 
