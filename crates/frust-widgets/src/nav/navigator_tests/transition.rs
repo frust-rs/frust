@@ -1278,6 +1278,10 @@ fn transparent_result_slide_up_composed_dialog_usage() {
 /// page's subtree by `hero.rs`'s `HeroDirective::Morph` arm), and letting the
 /// default emulation push its own (identity, at `scale == 1.0`) transform
 /// here would corrupt the `plain`/`morphs` classification above.
+///
+/// Rounded clips are recorded as `(rect, radius)` in `rounded_clips`, and
+/// every clip, transform and fill command lands in `ops` in call order, so a
+/// corner-radius test can assert how the hero nests its clip and transform.
 #[derive(Default)]
 struct HeroScene {
     transforms: Vec<Affine>,
@@ -1285,14 +1289,40 @@ struct HeroScene {
     morphs: Vec<Rect>,
     retained_pushes: Vec<(u64, Point, Size, f32, f64)>,
     retained_pops: u32,
+    rounded_clips: Vec<(Rect, f64)>,
+    ops: Vec<HeroOp>,
 }
+
+/// One clip, transform or fill command a [`HeroScene`] recorded.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HeroOp {
+    Clip,
+    RoundedClip,
+    PopClip,
+    Transform,
+    PopTransform,
+    Fill,
+}
+
 impl PaintScene for HeroScene {
     fn fill_rect(&mut self, origin: Point, size: Size, _color: peniko::Color) {
+        self.ops.push(HeroOp::Fill);
         let rect = Rect::from_origin_size(origin, size);
         match self.transforms.last() {
             Some(t) => self.morphs.push(t.transform_rect_bbox(rect)),
             None => self.plain.push((origin, size)),
         }
+    }
+    fn push_clip(&mut self, _origin: Point, _size: Size) {
+        self.ops.push(HeroOp::Clip);
+    }
+    fn push_clip_rounded(&mut self, origin: Point, size: Size, radius: f64) {
+        self.ops.push(HeroOp::RoundedClip);
+        self.rounded_clips
+            .push((Rect::from_origin_size(origin, size), radius));
+    }
+    fn pop_clip(&mut self) {
+        self.ops.push(HeroOp::PopClip);
     }
     fn push_retained(&mut self, key: u64, origin: Point, size: Size, alpha: f32, scale: f64) {
         self.retained_pushes.push((key, origin, size, alpha, scale));
@@ -1302,10 +1332,12 @@ impl PaintScene for HeroScene {
     }
     fn draw_text(&mut self, _origin: Point, _text: &str) {}
     fn push_transform(&mut self, transform: Affine) {
+        self.ops.push(HeroOp::Transform);
         let composed = self.transforms.last().copied().unwrap_or(Affine::IDENTITY) * transform;
         self.transforms.push(composed);
     }
     fn pop_transform(&mut self) {
+        self.ops.push(HeroOp::PopTransform);
         self.transforms.pop();
     }
 }
@@ -2741,4 +2773,261 @@ fn hero_edge_swipe_pop_of_a_shared_axis_page_past_the_split_shows_the_destinatio
             held.plain
         );
     }
+}
+
+// --- A hero's corner radius clips it at rest and interpolates across a flight. ---
+
+/// [`hero_leaf_page`] with a corner radius.
+fn rounded_leaf_page(tag: &'static str, w: f64, h: f64, radius: f64) -> impl View<()> {
+    crate::hero(
+        tag,
+        SizedLeaf {
+            size: Size::new(w, h),
+        },
+    )
+    .corner_radius(radius)
+}
+
+/// A bare 40x40 hero view with a corner radius, for a root without a navigator.
+fn rounded_leaf_page_view(radius: f64) -> crate::HeroView<()> {
+    crate::hero(
+        "avatar",
+        SizedLeaf {
+            size: Size::new(40.0, 40.0),
+        },
+    )
+    .corner_radius(radius)
+}
+
+/// [`hero_offset_page`] with a corner radius.
+fn rounded_offset_page(
+    tag: &'static str,
+    w: f64,
+    h: f64,
+    left: f64,
+    top: f64,
+    radius: f64,
+) -> impl View<()> {
+    crate::Padding(
+        crate::EdgeInsets {
+            left,
+            top,
+            right: 0.0,
+            bottom: 0.0,
+        },
+        rounded_leaf_page(tag, w, h, radius),
+    )
+}
+
+/// Whether two rects are equal within `1e-6`.
+fn same_rect(a: Rect, b: Rect) -> bool {
+    has_rect(&[a], b.origin(), b.size())
+}
+
+/// The single morph of `fr` and the radius of its rounded clip, asserting the
+/// clip hugs the morph rect.
+fn morph_radius(fr: &HeroScene, what: &str) -> f64 {
+    assert_eq!(fr.morphs.len(), 1, "{what}: one morph: {:?}", fr.morphs);
+    assert_eq!(
+        fr.rounded_clips.len(),
+        1,
+        "{what}: one rounded clip: {:?}",
+        fr.rounded_clips
+    );
+    let (clip, radius) = fr.rounded_clips[0];
+    assert!(
+        same_rect(clip, fr.morphs[0]),
+        "{what}: the clip is the morph rect: {clip:?} vs {:?}",
+        fr.morphs[0]
+    );
+    radius
+}
+
+/// Root A (40x40 at the origin, `radius_a`) with B (80x80 at (20,30),
+/// `radius_b`) pushed over it on an `IosPush` 100 ms linear flight; returns the
+/// morph radius at 25, 50 and 75 ms of the push and then of the pop.
+fn rounded_flight(radius_a: f64, radius_b: f64) -> (Vec<f64>, Vec<f64>) {
+    let controller: NavigatorController<()> = NavigatorController::new();
+    let mut root: RenderRoot<(), NavigatorView<()>> = RenderRoot::new();
+    let mut app = {
+        let ctrl = controller.clone();
+        move |_: &mut ()| {
+            navigator(&ctrl, move || {
+                rounded_leaf_page("avatar", 40.0, 40.0, radius_a)
+            })
+        }
+    };
+    let mut state = ();
+    root.rebuild(&mut app, &mut state);
+    root.layout(Size::new(200.0, 200.0));
+    let spec = TransitionSpec::new(PageTransition::IosPush, linear(100));
+    controller.push_with(
+        move || rounded_offset_page("avatar", 80.0, 80.0, 20.0, 30.0, radius_b),
+        spec,
+    );
+    hero_frame(&mut root, &mut app, &mut state, ft(0));
+    let mut push = Vec::new();
+    for ms in [25u64, 50, 75] {
+        let (fr, _) = hero_frame(&mut root, &mut app, &mut state, ft(ms));
+        push.push(morph_radius(&fr, &format!("push at {ms} ms")));
+    }
+    let mut t = 100u64;
+    while hero_frame(&mut root, &mut app, &mut state, ft(t)).1 {
+        t += 16;
+        assert!(t < 5000, "push failed to settle");
+    }
+    controller.pop();
+    t += 16;
+    hero_frame(&mut root, &mut app, &mut state, ft(t));
+    let mut pop = Vec::new();
+    for ms in [25u64, 50, 75] {
+        let (fr, _) = hero_frame(&mut root, &mut app, &mut state, ft(t + ms));
+        pop.push(morph_radius(&fr, &format!("pop at {ms} ms")));
+    }
+    (push, pop)
+}
+
+fn assert_radii(got: &[f64], want: &[f64], what: &str) {
+    assert_eq!(got.len(), want.len(), "{what}: {got:?}");
+    for (g, w) in got.iter().zip(want) {
+        assert!((g - w).abs() < 1e-6, "{what}: radii {got:?}, want {want:?}");
+    }
+}
+
+#[test]
+fn hero_corner_radius_interpolates_on_a_push_and_mirrors_on_the_pop() {
+    let (push, pop) = rounded_flight(0.0, 24.0);
+    assert_radii(&push, &[6.0, 12.0, 18.0], "push 0 -> 24");
+    assert_radii(&pop, &[18.0, 12.0, 6.0], "pop 24 -> 0");
+}
+
+#[test]
+fn hero_corner_radius_equal_on_both_sides_stays_constant() {
+    let (push, pop) = rounded_flight(10.0, 10.0);
+    assert_radii(&push, &[10.0, 10.0, 10.0], "push");
+    assert_radii(&pop, &[10.0, 10.0, 10.0], "pop");
+}
+
+#[test]
+fn hero_without_a_radius_morphs_and_rests_with_no_rounded_clip() {
+    let (controller, mut root, mut app, t) = settled_hero_push(PageTransition::IosPush);
+    let mut state = ();
+    let (rest, _) = hero_frame(&mut root, &mut app, &mut state, ft(t + 1));
+    assert!(rest.rounded_clips.is_empty(), "{:?}", rest.rounded_clips);
+    controller.pop();
+    hero_frame(&mut root, &mut app, &mut state, ft(t + 16));
+    for ms in [26u64, 56, 86] {
+        let (fr, _) = hero_frame(&mut root, &mut app, &mut state, ft(t + ms));
+        assert_eq!(fr.morphs.len(), 1, "a morph at {ms} ms: {:?}", fr.morphs);
+        assert!(
+            !fr.ops.contains(&HeroOp::RoundedClip),
+            "a radius-0 morph pushes no rounded clip: {:?}",
+            fr.ops
+        );
+    }
+}
+
+#[test]
+fn hero_with_a_radius_clips_its_child_at_rest() {
+    let controller: NavigatorController<()> = NavigatorController::new();
+    let mut root: RenderRoot<(), NavigatorView<()>> = RenderRoot::new();
+    let mut app = {
+        let ctrl = controller.clone();
+        move |_: &mut ()| {
+            navigator(&ctrl, || {
+                rounded_offset_page("avatar", 40.0, 40.0, 10.0, 20.0, 8.0)
+            })
+        }
+    };
+    let mut state = ();
+    let (fr, _) = hero_frame(&mut root, &mut app, &mut state, ft(0));
+    let bounds = Rect::new(10.0, 20.0, 50.0, 60.0);
+    assert_eq!(fr.rounded_clips.len(), 1, "{:?}", fr.rounded_clips);
+    assert!(
+        same_rect(fr.rounded_clips[0].0, bounds),
+        "{:?}",
+        fr.rounded_clips
+    );
+    assert_eq!(fr.rounded_clips[0].1, 8.0);
+    let at = fr
+        .ops
+        .iter()
+        .position(|op| *op == HeroOp::RoundedClip)
+        .unwrap();
+    assert_eq!(
+        fr.ops[at..at + 3],
+        [HeroOp::RoundedClip, HeroOp::Fill, HeroOp::PopClip],
+        "the child paints inside the rounded clip: {:?}",
+        fr.ops
+    );
+    assert_eq!(fr.plain, vec![(bounds.origin(), bounds.size())]);
+}
+
+#[test]
+fn hero_rebuild_with_a_new_radius_repaints_without_relayout() {
+    let radius = Cell::new(8.0);
+    let mut app = |_: &mut ()| rounded_leaf_page_view(radius.get());
+    let mut root: RenderRoot<(), crate::HeroView<()>> = RenderRoot::new();
+    let mut state = ();
+    root.rebuild(&mut app, &mut state);
+    root.layout(Size::new(200.0, 200.0));
+    let mut scene = HeroScene::default();
+    root.paint(&mut scene, ft(0));
+    assert_eq!(scene.rounded_clips.len(), 1, "{:?}", scene.rounded_clips);
+    assert_eq!(scene.rounded_clips[0].1, 8.0);
+
+    radius.set(-3.0);
+    let flags = root.rebuild(&mut app, &mut state);
+    assert!(flags.contains(ChangeFlags::PAINT), "{flags:?}");
+    assert!(!flags.contains(ChangeFlags::LAYOUT), "{flags:?}");
+    let mut scene = HeroScene::default();
+    root.paint(&mut scene, ft(16));
+    assert!(
+        scene.rounded_clips.is_empty(),
+        "a negative radius clamps to 0: {:?}",
+        scene.rounded_clips
+    );
+}
+
+#[test]
+fn hero_morph_pushes_its_rounded_clip_outside_the_transform() {
+    let controller: NavigatorController<()> = NavigatorController::new();
+    let mut root: RenderRoot<(), NavigatorView<()>> = RenderRoot::new();
+    let mut app = {
+        let ctrl = controller.clone();
+        move |_: &mut ()| navigator(&ctrl, || rounded_leaf_page("avatar", 40.0, 40.0, 0.0))
+    };
+    let mut state = ();
+    root.rebuild(&mut app, &mut state);
+    root.layout(Size::new(200.0, 200.0));
+    let spec = TransitionSpec::new(PageTransition::IosPush, linear(100));
+    controller.push_with(
+        || rounded_offset_page("avatar", 80.0, 80.0, 20.0, 30.0, 24.0),
+        spec,
+    );
+    hero_frame(&mut root, &mut app, &mut state, ft(0));
+    let (fr, _) = hero_frame(&mut root, &mut app, &mut state, ft(50));
+    assert_eq!(morph_radius(&fr, "mid push"), 12.0);
+    assert!(
+        same_rect(fr.rounded_clips[0].0, Rect::new(10.0, 15.0, 70.0, 75.0)),
+        "the clip is the unscaled destination rect: {:?}",
+        fr.rounded_clips
+    );
+    let at = fr
+        .ops
+        .iter()
+        .position(|op| *op == HeroOp::RoundedClip)
+        .unwrap();
+    assert_eq!(
+        fr.ops[at..at + 5],
+        [
+            HeroOp::RoundedClip,
+            HeroOp::Transform,
+            HeroOp::Fill,
+            HeroOp::PopTransform,
+            HeroOp::PopClip,
+        ],
+        "clip, then transform inside it: {:?}",
+        fr.ops
+    );
 }
