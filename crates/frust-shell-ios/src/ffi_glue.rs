@@ -1813,6 +1813,49 @@ pub unsafe fn ime_state_json(handle: *mut c_void) -> *mut c_char {
     })
 }
 
+/// `frust_shortcut_generation`: the generation of the registered-shortcut set
+/// published after the last paint; it moves only when the set changed. `0` with
+/// no live handle.
+///
+/// # Safety
+///
+/// `handle` must be null (treated as no live handle) or a pointer returned by
+/// [`init`] that has not been passed to [`destroy`]. The call must be made on
+/// the main thread, with no other export active for the same `handle`, on the
+/// stack or concurrently (it is reborrowed as a `&mut IosAppHandle`).
+pub unsafe fn shortcut_generation(handle: *mut c_void) -> u64 {
+    guard("frust_shortcut_generation", 0, || {
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        match unsafe { handle_mut(handle) } {
+            Some(app) => app.shortcut_generation(),
+            None => 0,
+        }
+    })
+}
+
+/// `frust_shortcut_snapshot`: the registered-shortcut set as a heap-allocated,
+/// caller-freed C string in the `frust_shell_common::shortcut_publish` line
+/// format. Release it with [`string_free`]/`frust_string_free`; null with no
+/// live handle (an empty set is an empty string).
+///
+/// # Safety
+///
+/// As [`shortcut_generation`].
+pub unsafe fn shortcut_snapshot(handle: *mut c_void) -> *mut c_char {
+    guard("frust_shortcut_snapshot", std::ptr::null_mut(), || {
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        let Some(app) = (unsafe { handle_mut(handle) }) else {
+            return std::ptr::null_mut();
+        };
+        match CString::new(app.shortcut_snapshot()) {
+            // Ownership passes to the caller; reclaimed in `string_free`.
+            Ok(cstr) => cstr.into_raw(),
+            // Labels with an interior NUL cannot cross as a C string.
+            Err(_) => std::ptr::null_mut(),
+        }
+    })
+}
+
 /// `frust_edit_command`: deliver one clipboard/selection verb the host's
 /// **system** edit menu (or a hardware-keyboard `Cmd+C`/`X`/`V`/`A` UIKit
 /// resolved through its responder chain) asked for.

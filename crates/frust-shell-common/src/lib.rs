@@ -91,6 +91,7 @@ pub mod platform_view;
 pub mod pressed_keys;
 pub mod render_split;
 pub mod resample;
+pub mod shortcut_publish;
 mod surface_mode;
 mod system_ui;
 mod theme_default;
@@ -119,6 +120,7 @@ pub use render_split::{
     scene_return_channel,
 };
 pub use resample::{PointerResampler, RawPointerSample};
+pub use shortcut_publish::ShortcutPublisher;
 pub use surface_mode::{
     ResolvedSurfaceMode, SurfaceMode, SurfaceModeWatcher, declare_host_translucent_surface,
     publish_resolved_surface_mode, resolved_surface_mode,

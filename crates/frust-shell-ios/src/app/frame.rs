@@ -547,6 +547,7 @@ impl IosAppHandle {
             // timestamp forwarded from Swift.
             let frame_time = FrameTime::from_nanos(timestamp_ns);
             let outcome = self.app.paint(&mut builder, frame_time);
+            self.shortcuts.publish(self.app.shortcut_hints());
             builder.pop_transform();
             outcome
         };

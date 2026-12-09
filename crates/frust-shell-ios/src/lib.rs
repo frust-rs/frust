@@ -439,16 +439,53 @@ macro_rules! ios_app {
             }
         }
 
+        /// `frust_shortcut_generation`: the generation of the registered-shortcut
+        /// set published after the last paint; moves only when the set changed
+        /// (see `ffi_glue::shortcut_generation`).
+        ///
+        /// # Safety
+        ///
+        /// `handle` must be null (treated as no live handle and ignored) or a pointer
+        /// returned by `frust_init` that has not been passed to `frust_destroy`. The call must be
+        /// made on the main thread, with no other export active for the same `handle`,
+        /// on the stack or concurrently (it is reborrowed as a `&mut IosAppHandle`).
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn frust_shortcut_generation(
+            handle: *mut ::core::ffi::c_void,
+        ) -> u64 {
+            // SAFETY: forwarded unchanged under this fn's documented contract.
+            unsafe { $crate::ffi_glue::shortcut_generation(handle) }
+        }
+
+        /// `frust_shortcut_snapshot`: the registered-shortcut set as a
+        /// heap-allocated C string the caller must release with
+        /// `frust_string_free`; null with no live handle (see
+        /// `ffi_glue::shortcut_snapshot`).
+        ///
+        /// # Safety
+        ///
+        /// As `frust_shortcut_generation`.
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn frust_shortcut_snapshot(
+            handle: *mut ::core::ffi::c_void,
+        ) -> *mut ::core::ffi::c_char {
+            // SAFETY: forwarded unchanged under this fn's documented contract.
+            unsafe { $crate::ffi_glue::shortcut_snapshot(handle) }
+        }
+
         /// `frust_string_free`: release a C string returned by
         /// `frust_ime_state_json`, `frust_take_clipboard_write`,
-        /// `frust_selection_toolbar_json` or
+        /// `frust_selection_toolbar_json`, `frust_shortcut_snapshot` or
         /// `frust_platform_view_commands_json`.
         ///
         /// # Safety
         ///
         /// `s` must be null (a no-op) or a pointer returned by one of the string-returning
         /// exports (`frust_ime_state_json`, `frust_take_clipboard_write`,
-        /// `frust_selection_toolbar_json`, `frust_platform_view_commands_json`) that has not
+        /// `frust_selection_toolbar_json`, `frust_shortcut_snapshot`,
+        /// `frust_platform_view_commands_json`) that has not
         /// been freed already, and it must not be used after this call.
         #[cfg(target_os = "ios")]
         #[unsafe(no_mangle)]
