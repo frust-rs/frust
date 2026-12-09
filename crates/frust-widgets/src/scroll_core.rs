@@ -705,6 +705,10 @@ pub(crate) trait ScrollSurface {
     /// answer.
     fn forward_pointer(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult;
 
+    /// Drop from `inner_at_down` what `pointer_move` must not read. Runs
+    /// right after a primary `Down`'s forward, before anything decides on it.
+    fn settle_inner_at_down(&mut self) {}
+
     /// Deliver a wheel `event` to the content under its position — hit-tested,
     /// so only what the pointer is over sees it — returning the content's
     /// answer. `Handled` means a nested surface (or any other wheel consumer)
@@ -1514,6 +1518,7 @@ pub(crate) trait ScrollSurface {
             })
         });
         self.core_mut().inner_at_down = claim.get();
+        self.settle_inner_at_down();
         // The nested drag claim (`crate::drag_claim`): cross-axis claims
         // always pass up. Own-axis ones pass up only when the takeover cannot
         // fire on this press; otherwise it would cancel that content, and the

@@ -743,12 +743,6 @@ impl ViewportWidget {
         if let Some((saved, host)) = restore {
             host.set(saved);
         }
-        if primary_down
-            && self.core.inner_at_down.registered
-            && self.down_inner_axis.unwrap_or(ScrollAxis::Vertical) != self.axis
-        {
-            self.core.inner_at_down = InnerScrollState::default();
-        }
         result
     }
 
@@ -937,6 +931,16 @@ impl ScrollSurface for ViewportWidget {
             offset: self.offset.clamp(0.0, self.max_extent),
             max_offset: self.max_extent,
             overscroll: self.displacement(),
+        }
+    }
+
+    /// A nested surface on the other axis registered nothing this viewport
+    /// defers to (the module docs' *Axis*).
+    fn settle_inner_at_down(&mut self) {
+        if self.core.inner_at_down.registered
+            && self.down_inner_axis.unwrap_or(ScrollAxis::Vertical) != self.axis
+        {
+            self.core.inner_at_down = InnerScrollState::default();
         }
     }
 
