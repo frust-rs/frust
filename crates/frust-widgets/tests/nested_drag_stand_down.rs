@@ -60,6 +60,15 @@ enum Inner {
     VerticalRowInBouncing {
         height: f64,
     },
+    /// Plain content `height` px tall inside an unflagged `Bouncing` scroll:
+    /// nothing below the scroll claims a drag.
+    PlainInBouncing {
+        height: f64,
+    },
+    /// [`Inner::VerticalRowInBouncing`] over [`SHORT`] content, wrapped in a
+    /// detector with only a horizontal drag wired and no opt-in, counting
+    /// its starts in `middle_starts`.
+    VerticalRowInBouncingUnderHorizontalDetector,
     /// A pan detector inside an unflagged scroll over `height` px.
     PanRowIn {
         height: f64,
@@ -74,6 +83,15 @@ enum Inner {
     LongPressDetector,
     /// A claimant in the top 100 px, blank content below.
     ClaimantOnTop,
+    /// An unflagged clamping scroll whose content fits, holding a 150 px box
+    /// with an unflagged clamping scroll over [`LONG`] content.
+    LongScrollInFittingScroll,
+    /// A `.yield_drag_at_edge()` clamping scroll over long content (a 150 px
+    /// box holding an unflagged clamping scroll over [`LONG`] content, then
+    /// blank content), resting at its top.
+    LongScrollInYieldingScroll,
+    /// [`Inner::LongScrollInFittingScroll`] with a `Bouncing` outer scroll.
+    LongScrollInFittingBouncingScroll,
 }
 
 /// The four drag takers of the opt-in's headline promise.
@@ -89,6 +107,7 @@ const PROBES: [Inner; 4] = [
 struct Log {
     outer_starts: u32,
     inner_starts: u32,
+    middle_starts: u32,
     pans: u32,
     long_presses: u32,
 }
@@ -200,6 +219,15 @@ fn body(inner: Inner, controller: &ScrollController) -> AnyView<Log> {
         Inner::VerticalRowInBouncing { height } => any(scroll_view(vertical_detector(height))
             .physics(Bouncing::new())
             .controller(controller.clone())),
+        Inner::PlainInBouncing { height } => any(scroll_view(Block::plain(height))
+            .physics(Bouncing::new())
+            .controller(controller.clone())),
+        Inner::VerticalRowInBouncingUnderHorizontalDetector => any(GestureDetector::<Log, _>(
+            scroll_view(vertical_detector(SHORT))
+                .physics(Bouncing::new())
+                .controller(controller.clone()),
+        )
+        .on_horizontal_drag_start(|log: &mut Log, _| log.middle_starts += 1)),
         Inner::PanRowIn { height } => any(scroll(
             GestureDetector::<Log, _>(Block::plain(height))
                 .on_pan_start(|log: &mut Log, _| log.inner_starts += 1),
@@ -222,6 +250,28 @@ fn body(inner: Inner, controller: &ScrollController) -> AnyView<Log> {
             any(vertical_detector(WINDOW.height)
                 .on_long_press(|log: &mut Log| log.long_presses += 1))
         }
+        Inner::LongScrollInFittingScroll => any(scroll(
+            SizedBox::<Log>(Some(WINDOW.width), Some(150.0))
+                .child(scroll(Block::plain(LONG), controller)),
+            &ScrollController::new(),
+        )),
+        Inner::LongScrollInYieldingScroll => any(scroll_view(
+            column()
+                .child(
+                    SizedBox::<Log>(Some(WINDOW.width), Some(150.0))
+                        .child(scroll(Block::plain(LONG), controller)),
+                )
+                .child(Block::plain(LONG)),
+        )
+        .physics(Clamping::new())
+        .controller(ScrollController::new())
+        .yield_drag_at_edge()),
+        Inner::LongScrollInFittingBouncingScroll => any(scroll_view(
+            SizedBox::<Log>(Some(WINDOW.width), Some(150.0))
+                .child(scroll(Block::plain(LONG), controller)),
+        )
+        .physics(Bouncing::new())
+        .controller(ScrollController::new())),
         Inner::ClaimantOnTop => any(column()
             .child(Block::claimant(100.0))
             .child(Block::plain(WINDOW.height - 100.0))),
@@ -559,7 +609,7 @@ fn a_second_finger_on_a_nested_pan_zoom_does_not_start_the_outer() {
 }
 
 // A scroll surface always passes its content's cross-axis claims up, and its
-// own-axis claims only when its takeover cannot fire on this press.
+// own-axis claims only when its takeover will not fire on this press.
 
 #[test]
 fn a_horizontal_row_in_a_long_vertical_scroll_stands_a_horizontal_outer_down() {
@@ -569,16 +619,85 @@ fn a_horizontal_row_in_a_long_vertical_scroll_stands_a_horizontal_outer_down() {
     assert_eq!(harness.log.inner_starts, 1, "the row drags");
 }
 
-/// A fitting `Bouncing` scroll accepts the drag (it rubber-bands), so it
-/// hides the row's claim and takes the press over, cancelling the row. Its
-/// scroll claim is not registered (nothing to scroll), so the outer drags:
-/// the outer is not stood down for a row that then gets cancelled.
+// A scroll with nothing to scroll under an opted-in detector leaves a press
+// whose content claimed the scroll's own axis to that content: it takes
+// nothing over (no rubber-band) and passes the claim up. Without an opted-in
+// host, with nothing claiming its axis, or with content that can scroll, it
+// takes the press as before.
+
+/// A fitting `Bouncing` scroll would rubber-band, but under an opted-in
+/// detector the row's vertical claim wins the press: the scroll stays out
+/// and passes the claim up, so the row drags alone.
 #[test]
-fn a_fitting_bouncing_scroll_takes_the_press_and_the_outer_drags() {
+fn a_fitting_bouncing_scroll_leaves_the_press_to_its_vertical_row() {
     let mut harness = Harness::deferring(Inner::VerticalRowInBouncing { height: SHORT });
+    harness.drag_up_from(150.0);
+    assert_eq!(harness.log.inner_starts, 1, "the row drags");
+    assert_eq!(harness.log.outer_starts, 0, "the outer stands down");
+    assert_eq!(harness.controller.offset(), 0.0);
+}
+
+/// With no opted-in host the fitting `Bouncing` scroll takes the press over
+/// and cancels the row, and the outer drags, as before the rule.
+#[test]
+fn a_fitting_bouncing_scroll_under_a_plain_outer_takes_the_press() {
+    let mut harness = Harness::new(Inner::VerticalRowInBouncing { height: SHORT }, false);
     harness.drag_up_from(150.0);
     assert_eq!(harness.log.inner_starts, 0, "the scroll cancels the row");
     assert_eq!(harness.log.outer_starts, 1);
+    assert_eq!(harness.controller.offset(), 0.0);
+}
+
+/// Nothing below the fitting `Bouncing` scroll claims a drag, so the rule
+/// does not apply: the scroll takes the press to rubber-band, and its scroll
+/// claim is not registered, so the opted-in outer drags too.
+#[test]
+fn a_fitting_bouncing_scroll_of_plain_content_still_takes_the_press() {
+    let mut harness = Harness::deferring(Inner::PlainInBouncing { height: SHORT });
+    harness.drag_up_from(150.0);
+    assert_eq!(harness.log.outer_starts, 1);
+    assert_eq!(harness.controller.offset(), 0.0);
+}
+
+/// The opt-in reaches the scroll through a detector with a drag wired but
+/// no opt-in of its own: the row drags, and neither detector above it does.
+#[test]
+fn the_opt_in_reaches_a_fitting_scroll_through_a_plain_drag_detector() {
+    let mut harness = Harness::deferring(Inner::VerticalRowInBouncingUnderHorizontalDetector);
+    harness.drag_up_from(150.0);
+    assert_eq!(harness.log.inner_starts, 1, "the row drags");
+    assert_eq!(harness.log.outer_starts, 0, "the outer stands down");
+    assert_eq!(harness.log.middle_starts, 0, "a vertical drag");
+    assert_eq!(harness.controller.offset(), 0.0);
+}
+
+/// A `Bouncing` scroll that can scroll takes a finger-up drag as before:
+/// the rule is for content that fits only.
+#[test]
+fn a_long_bouncing_scroll_keeps_taking_the_press_from_its_row() {
+    let mut harness = Harness::deferring(Inner::VerticalRowInBouncing { height: LONG });
+    harness.drag_up();
+    assert_eq!(harness.log.outer_starts, 0, "the scroll can take the drag");
+    assert_eq!(harness.log.inner_starts, 0, "the scroll cancels the row");
+    assert!(harness.controller.offset() > 0.0, "the scroll scrolls");
+}
+
+/// The decision is per press and nothing of it leaks into the next: the
+/// scroll forwards the whole row (there is no blank content under it), so a
+/// second identical press is left to the row again, and the scroll never
+/// moves.
+#[test]
+fn a_fitting_bouncing_scroll_decides_every_press_afresh() {
+    let mut harness = Harness::deferring(Inner::VerticalRowInBouncing { height: SHORT });
+    for press in 1..=2 {
+        harness.drag_up_from(150.0);
+        assert_eq!(
+            (harness.log.inner_starts, harness.log.outer_starts),
+            (press, 0),
+            "press {press}: the row drags, the outer stands down"
+        );
+        assert_eq!(harness.controller.offset(), 0.0, "press {press}");
+    }
 }
 
 #[test]
@@ -600,14 +719,65 @@ fn a_vertical_row_in_a_horizontal_strip_stands_a_vertical_outer_down() {
     assert_eq!(harness.log.inner_starts, 1, "the row drags");
 }
 
-/// The strip's content fits, but `Bouncing` still takes a horizontal press to
-/// rubber-band and cancels the row. The vertical scroll in between registers
-/// as able to take both directions, on the other axis, which the strip discards, so the strip hides the row's
-/// claim and the outer drags: never neither.
+/// The strip's content fits and `Bouncing` would take a horizontal press to
+/// rubber-band. The vertical scroll in between registers as able to take
+/// both directions, on the other axis, which the strip discards; it passes
+/// the row's horizontal claim up as a cross-axis claim. Under the opted-in
+/// outer that is a claim on the strip's own axis, so the strip leaves the
+/// press to the row and passes the claim on up: the row drags, the outer
+/// stands down. Never neither, never both.
 #[test]
-fn a_fitting_bouncing_strip_over_a_vertical_scroll_leaves_the_drag_to_the_outer() {
+fn a_fitting_bouncing_strip_over_a_vertical_scroll_leaves_the_drag_to_the_row() {
     let mut harness = Harness::deferring_horizontal(Inner::HorizontalRowInScrollInFittingStrip);
     harness.drag_right();
-    assert_eq!(harness.log.inner_starts, 0, "the strip cancels the row");
-    assert_eq!(harness.log.outer_starts, 1);
+    assert_eq!(harness.log.inner_starts, 1, "the row drags");
+    assert_eq!(harness.log.outer_starts, 0, "the outer stands down");
+}
+
+/// A scroll that fits, over a box holding a scroll that can scroll: the
+/// middle surface cannot take the press, so the inner's report reaches the
+/// detector above through it.
+#[test]
+fn a_long_scroll_under_a_fitting_scroll_stands_the_opted_in_outer_down() {
+    let mut harness = Harness::deferring(Inner::LongScrollInFittingScroll);
+    harness.drag_up_from(100.0);
+    assert_eq!(harness.log.outer_starts, 0, "the outer stands down");
+    assert!(harness.controller.offset() > 0.0, "the inner scrolls");
+}
+
+#[test]
+fn a_pinned_inner_under_a_fitting_scroll_leaves_a_finger_down_drag_to_the_outer() {
+    let mut harness = Harness::deferring(Inner::LongScrollInFittingScroll);
+    harness.drag_down();
+    assert_eq!(harness.log.outer_starts, 1, "the inner cannot take it");
+    assert_eq!(harness.controller.offset(), 0.0);
+}
+
+#[test]
+fn a_long_scroll_under_a_fitting_scroll_is_unchanged_without_the_opt_in() {
+    let mut harness = Harness::new(Inner::LongScrollInFittingScroll, false);
+    harness.drag_up_from(100.0);
+    assert_eq!(harness.log.outer_starts, 1, "both act, as before");
+    assert!(harness.controller.offset() > 0.0, "the inner scrolls");
+}
+
+/// A flagged scroll over long content reports itself, so its own yield
+/// stays in force: the detector stands down for the nested scroll below it,
+/// as the flagged surface's report says it can take a finger-up drag.
+#[test]
+fn a_flagged_scroll_keeps_its_own_report_over_a_nested_scroll() {
+    let mut harness = Harness::new(Inner::LongScrollInYieldingScroll, false);
+    harness.drag_up_from(100.0);
+    assert_eq!(harness.log.outer_starts, 0, "the outer stands down");
+    assert!(harness.controller.offset() > 0.0, "the inner scrolls");
+}
+
+/// A fitting `Bouncing` scroll leaves its own report empty, so the nested
+/// scroll's state is handed up through it.
+#[test]
+fn a_long_scroll_under_a_fitting_bouncing_scroll_stands_the_outer_down() {
+    let mut harness = Harness::deferring(Inner::LongScrollInFittingBouncingScroll);
+    harness.drag_up_from(100.0);
+    assert_eq!(harness.log.outer_starts, 0, "the outer stands down");
+    assert!(harness.controller.offset() > 0.0, "the inner scrolls");
 }

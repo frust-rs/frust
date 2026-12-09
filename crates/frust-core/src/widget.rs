@@ -1420,12 +1420,25 @@ pub enum HeroDirective {
     /// Skip painting: the matching hero on the other surface morphs this one.
     Suppress,
     /// Paint under a transform mapping the hero's absolute bounds onto `dest`.
+    /// Construct it with [`HeroDirective::morph`]: the variant is
+    /// `#[non_exhaustive]`, so a struct-variant literal does not compile
+    /// outside this crate.
+    #[non_exhaustive]
     Morph {
         /// The absolute destination rect the hero's bounds morph onto.
         dest: Rect,
         /// Corner radius of the clip around `dest`, unscaled; 0.0 means no clip.
         radius: f64,
     },
+}
+
+impl HeroDirective {
+    /// A [`HeroDirective::Morph`] painting the hero under a transform that maps
+    /// its absolute bounds onto `dest`, clipped to a rounded rect of corner
+    /// `radius` (unscaled; `0.0` means no clip).
+    pub const fn morph(dest: Rect, radius: f64) -> Self {
+        HeroDirective::Morph { dest, radius }
+    }
 }
 
 static NEXT_SLOT_ID: AtomicU64 = AtomicU64::new(1);

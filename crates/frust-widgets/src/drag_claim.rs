@@ -7,9 +7,18 @@
 //! A `GestureDetector` with a drag wired hosts a cell and claims what it
 //! collected plus its own axes from the host above; `pan_zoom` claims both
 //! axes for a press its child ignores. A scroll surface passes cross-axis
-//! claims up, and own-axis ones only when its takeover cannot fire on this
+//! claims up, and own-axis ones only when its takeover will not fire on this
 //! press; a direction-free snapshot, so a one-direction edge yield still
 //! hides them. `edge_pan` and `draggable` write none. See `docs/widgets/gestures.md`.
+//!
+//! The cell also carries one fact downward: [`DragClaim::host_defers`], set
+//! when a detector above opted into `defer_to_nested_drags()`. That detector
+//! sets it on the cell it hosts; every other host (a detector with a drag
+//! wired but no opt-in, a scroll surface) copies it from the ambient cell
+//! into its own ([`DragClaim::for_host`]), so it survives intermediate hosts,
+//! and [`claim_drag`] keeps it. A scroll surface whose content fits, at rest,
+//! under such a host leaves a press whose content claimed the surface's own
+//! axis to that content: it takes nothing over and passes the claim up.
 
 use std::cell::Cell;
 use std::ops::{BitOr, BitOrAssign};
@@ -71,6 +80,11 @@ impl DragAxes {
             self.vertical && !other.vertical,
         )
     }
+
+    /// Whether this set and `other` share an axis.
+    pub(crate) const fn intersects(self, other: Self) -> bool {
+        (self.horizontal && other.horizontal) || (self.vertical && other.vertical)
+    }
 }
 
 impl BitOr for DragAxes {
@@ -87,10 +101,33 @@ impl BitOrAssign for DragAxes {
     }
 }
 
-/// The union of the axes claimed below one host's `Down` forward.
+/// The union of the axes claimed below one host's `Down` forward, and
+/// whether a host above that one defers to nested drags.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DragClaim {
     pub(crate) axes: DragAxes,
+    /// Whether a drag host at or above the one that pushed this cell opted
+    /// into `defer_to_nested_drags()`: written by the host before its
+    /// forward, read by the widgets below, never by the claims they write.
+    pub(crate) host_defers: bool,
+}
+
+impl DragClaim {
+    /// A fresh cell for a host about to forward a `Down`: no axes, and
+    /// [`Self::host_defers`] set when `defers` (the host itself opted in) or
+    /// when the ambient cell, if any, already carries it.
+    pub(crate) fn for_host(defers: bool) -> Self {
+        Self {
+            axes: DragAxes::NONE,
+            host_defers: defers || ambient_host_defers(),
+        }
+    }
+}
+
+/// Whether the ambient cell, if any, says a host above defers to nested
+/// drags ([`DragClaim::host_defers`]).
+pub(crate) fn ambient_host_defers() -> bool {
+    ambient_drag_claim().is_some_and(|cell| cell.get().host_defers)
 }
 
 /// Pops `drag_claim` on drop, so an unwinding forward leaves no stale cell.
@@ -131,6 +168,7 @@ pub fn claim_drag(axes: DragAxes) {
         let claim = cell.get();
         cell.set(DragClaim {
             axes: claim.axes | axes,
+            ..claim
         });
     }
 }
@@ -179,6 +217,28 @@ mod tests {
         assert_eq!(inner.get().axes, DragAxes::BOTH);
         assert!(outer.get().axes.is_empty());
         assert!(ambient_drag_claim().is_none());
+    }
+
+    #[test]
+    fn the_deferring_flag_survives_claims_and_intermediate_hosts() {
+        let outer = Rc::new(Cell::new(DragClaim::for_host(true)));
+        let middle = Rc::new(Cell::new(DragClaim::for_host(false)));
+        assert!(
+            !middle.get().host_defers,
+            "no ambient cell: nothing to copy"
+        );
+        with_drag_claim(&outer, || {
+            let middle = Rc::new(Cell::new(DragClaim::for_host(false)));
+            assert!(middle.get().host_defers, "copied from the ambient cell");
+            with_drag_claim(&middle, || {
+                claim_drag(DragAxes::VERTICAL);
+                assert!(ambient_host_defers());
+            });
+            assert_eq!(middle.get().axes, DragAxes::VERTICAL);
+            assert!(middle.get().host_defers, "a claim keeps the flag");
+        });
+        assert!(outer.get().host_defers);
+        assert!(!ambient_host_defers());
     }
 
     #[test]
@@ -260,13 +320,25 @@ mod tests {
 
     /// Lay the view `build` returns out in a 200 x 400 window, press it once
     /// inside a host cell of the test's own, and return what reached that cell.
-    fn claimed_above<V: View<()>>(mut build: impl FnMut(&mut ()) -> V) -> DragAxes {
+    fn claimed_above<V: View<()>>(build: impl FnMut(&mut ()) -> V) -> DragAxes {
+        claimed_under(false, build)
+    }
+
+    /// [`claimed_above`] under a host cell whose [`DragClaim::host_defers`]
+    /// is `host_defers`.
+    fn claimed_under<V: View<()>>(
+        host_defers: bool,
+        mut build: impl FnMut(&mut ()) -> V,
+    ) -> DragAxes {
         let mut root: RenderRoot<(), V> = RenderRoot::new();
         let mut state = ();
         root.rebuild(&mut build, &mut state);
         root.layout(Size::new(200.0, 400.0));
         root.paint(&mut NullScene, FrameTime::ZERO);
-        let host = Rc::new(Cell::new(DragClaim::default()));
+        let host = Rc::new(Cell::new(DragClaim {
+            host_defers,
+            ..DragClaim::default()
+        }));
         let down = InputEvent::Pointer(PointerEvent {
             phase: PointerPhase::Down,
             position: Point::new(50.0, 50.0),
@@ -319,6 +391,29 @@ mod tests {
                 .yield_drag_at_edge()
         });
         assert_eq!(yielding, DragAxes::VERTICAL, "it yields both directions");
+    }
+
+    #[test]
+    fn a_fitting_bouncing_surface_under_a_deferring_host_passes_own_axis_claims_up() {
+        let fitting = content(DragAxes::VERTICAL, 200.0);
+        let bouncing = |host_defers| {
+            claimed_under(host_defers, |_| {
+                scroll_view(fitting).physics(Bouncing::new())
+            })
+        };
+        assert_eq!(bouncing(true), DragAxes::VERTICAL, "it leaves the press");
+        assert!(
+            bouncing(false).is_empty(),
+            "no deferring host: it rubber-bands"
+        );
+        let long = claimed_under(true, |_| {
+            scroll_view(content(DragAxes::VERTICAL, 1000.0)).physics(Bouncing::new())
+        });
+        assert!(long.is_empty(), "content that can scroll is the surface's");
+        let cross = claimed_under(true, |_| {
+            scroll_view(content(DragAxes::HORIZONTAL, 200.0)).physics(Bouncing::new())
+        });
+        assert_eq!(cross, DragAxes::HORIZONTAL, "no own-axis claim: unchanged");
     }
 
     /// A nested scroll that can take either direction makes the long scroll

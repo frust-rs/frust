@@ -104,6 +104,36 @@
 //! (`alwaysBounceVertical == false`): a scrollable with nothing to scroll
 //! does not intercept the gesture.
 //!
+//! The surface also hosts a **drag claim** cell around the same forward
+//! (`crate::drag_claim`): the drag axes its content's controls claimed. The
+//! cross-axis part always passes up to the drag host above; the own-axis part
+//! only when this press's takeover will not fire
+//! ([`ScrollSurfaceCore::takes_no_drag`], decided once at the `Down` and read
+//! again at the takeover site, so the two cannot disagree): the physics
+//! refuses the drag, or every direction is deferred or yielded. Under a
+//! `GestureDetector` built with `defer_to_nested_drags()` — the cell carries
+//! that opt-in down, through detectors without it and through other scroll
+//! surfaces — a surface with nothing to scroll that was neither moving nor
+//! displaced at the `Down` also does not take a press whose content claimed
+//! its own axis: even on `Bouncing` or `RubberBand`, which would otherwise
+//! rubber-band content that fits, it sends no `Cancel`, pulls no edge, fires
+//! no refresh, keeps forwarding, and passes the claim up, so the claimant
+//! drags alone. A press on content that claimed nothing, content that can
+//! scroll, or no opted-in detector above leaves the surface taking the press
+//! as before.
+//!
+//! A surface whose own `Down`-time report registers nothing (content that
+//! fits, under a physics with no pull to report) has nothing to tell the
+//! scroll claim above it. After its forward it replaces that empty report
+//! there with the same-axis state it collected below
+//! ([`ScrollSurfaceCore::inner_at_down`]; a cross-axis nested scroll was
+//! already dropped), so an opted-in detector above a surface that fits still
+//! stands down for a scroll below that can scroll. A surface whose own report
+//! is registered keeps it, whatever it decides about the press, so its own
+//! yield and `can_consume_*` answers reach the detector unchanged. The
+//! `took_drag` mark of a yielding inner is not forwarded through the middle
+//! surface: a remaining limit.
+//!
 //! ## Multi-contact veto: a live counterpart to the `Down`-time claim
 //!
 //! The ambient claim above is a snapshot taken once, synchronously, right

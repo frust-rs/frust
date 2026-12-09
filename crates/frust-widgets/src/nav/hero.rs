@@ -167,7 +167,7 @@ impl Widget for HeroWidget {
             // a transform mapping our own paint bounds onto the interpolated
             // destination rect (position + scale). A rounded clip goes around
             // `dest` first, outside the transform, so its radius is not scaled.
-            HeroDirective::Morph { dest, radius } => {
+            HeroDirective::Morph { dest, radius, .. } => {
                 let clipped = radius > 0.0;
                 if clipped {
                     scene.push_clip_rounded(dest.origin(), dest.size(), radius);
