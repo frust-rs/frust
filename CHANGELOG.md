@@ -49,8 +49,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   reads as `b`.
 - `TransitionSpec` gains the public field `pop_timing: Option<Timing>`. A struct literal no longer
   compiles. Migration: add `pop_timing: None`; `TransitionSpec::new` and the other constructors are
-  unchanged. `HeroDirective::Morph` gains the field `radius`. Migration: a pattern `Morph { dest }`
-  adds `..` or binds the field.
+  unchanged.
+- `HeroDirective::Morph` gains the field `radius`. Migration: a pattern `Morph { dest }` adds `..`
+  or binds the field.
 
 ### Added
 
