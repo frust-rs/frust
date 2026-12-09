@@ -2280,8 +2280,12 @@ impl<State: 'static> NavigatorWidget<State> {
         // transition, so last frame's rects are the current resting geometry).
         // The morph rect is clamped-progress interpolated so a spatial-spring
         // overshoot past 1.0 never flips a hero dimension.
-        let (enter_dirs, leave_dirs) =
-            self.hero_directives(adv.value.clamp(0.0, 1.0), is_pop, nav_origin);
+        let (enter_dirs, leave_dirs) = self.hero_directives(
+            adv.value.clamp(0.0, 1.0),
+            is_pop,
+            nav_origin,
+            (enter_layer.alpha, leave_layer.alpha),
+        );
 
         // Clip every offset page to the navigator's own area — content that slides
         // off-screen must not bleed past the navigator (relevant when nested).
@@ -2397,11 +2401,16 @@ impl<State: 'static> NavigatorWidget<State> {
     /// a push, leaving for a pop) paints the morph at the interpolated absolute
     /// rect; its counterpart is suppressed. Returns `(entering, leaving)`
     /// directive maps.
+    ///
+    /// `alphas` are the `(entering, leaving)` layer alphas this frame. A page
+    /// at alpha 0 paints into a discard sink, so when it would carry the
+    /// morph it gets none and its counterpart paints normally instead.
     fn hero_directives(
         &self,
         p: f64,
         is_pop: bool,
         nav_origin: Point,
+        alphas: (f32, f32),
     ) -> (
         HashMap<String, HeroDirective>,
         HashMap<String, HeroDirective>,
@@ -2418,11 +2427,14 @@ impl<State: 'static> NavigatorWidget<State> {
             let interp = lerp_rect(*leaving_rect, *entering_rect, p);
             let dest =
                 Rect::from_origin_size(nav_origin + interp.origin().to_vec2(), interp.size());
-            let (painter, suppressed) = if is_pop {
-                (&mut leave_dirs, &mut enter_dirs)
+            let (painter, suppressed, painter_alpha) = if is_pop {
+                (&mut leave_dirs, &mut enter_dirs, alphas.1)
             } else {
-                (&mut enter_dirs, &mut leave_dirs)
+                (&mut enter_dirs, &mut leave_dirs, alphas.0)
             };
+            if painter_alpha <= 0.0 {
+                continue;
+            }
             painter.insert(tag.clone(), HeroDirective::Morph { dest });
             suppressed.insert(tag.clone(), HeroDirective::Suppress);
         }

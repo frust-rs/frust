@@ -2432,3 +2432,160 @@ fn a_hero_flight_lands_when_the_pop_timing_ends() {
         settled.plain
     );
 }
+
+// --- A matched hero is visible on every frame of a pop, push or swipe. ---
+
+/// Hero fills that reached the scene this frame (morph or plain).
+fn hero_fill_count(scene: &HeroScene) -> usize {
+    scene.morphs.len() + scene.plain.len()
+}
+
+/// A 200 px navigator holding root A, with B pushed over it and settled.
+type HeroApp = Box<dyn FnMut(&mut ()) -> NavigatorView<()>>;
+
+fn settled_hero_push(
+    preset: PageTransition,
+) -> (
+    NavigatorController<()>,
+    RenderRoot<(), NavigatorView<()>>,
+    HeroApp,
+    u64,
+) {
+    let controller: NavigatorController<()> = NavigatorController::new();
+    let mut root: RenderRoot<(), NavigatorView<()>> = RenderRoot::new();
+    let mut app: HeroApp = Box::new({
+        let ctrl = controller.clone();
+        move |_: &mut ()| navigator(&ctrl, || hero_leaf_page("avatar", 40.0, 40.0))
+    });
+    let mut state = ();
+    root.rebuild(&mut app, &mut state);
+    root.layout(Size::new(200.0, 200.0));
+    let spec = TransitionSpec::new(
+        preset,
+        Timing::Duration(Duration::from_millis(100), Curve::Linear),
+    );
+    controller.push_with(|| hero_offset_page("avatar", 80.0, 80.0, 20.0, 30.0), spec);
+    let mut t = 0u64;
+    loop {
+        let (_, needs) = hero_frame(&mut root, &mut app, &mut state, ft(t));
+        if !needs {
+            break;
+        }
+        t += 16;
+        assert!(t < 5000, "push failed to settle");
+    }
+    (controller, root, app, t)
+}
+
+fn assert_pop_hero_visible_every_frame(preset: PageTransition) {
+    let (controller, mut root, mut app, t) = settled_hero_push(preset);
+    let mut state = ();
+    controller.pop();
+    hero_frame(&mut root, &mut app, &mut state, ft(t));
+    for ms in (10..=110u64).step_by(10) {
+        let (fr, _) = hero_frame(&mut root, &mut app, &mut state, ft(t + ms));
+        assert_eq!(
+            hero_fill_count(&fr),
+            1,
+            "{preset:?} pop: hero painted exactly once at {ms} ms: morphs {:?} plain {:?}",
+            fr.morphs,
+            fr.plain
+        );
+    }
+}
+
+#[test]
+fn hero_pop_never_empties_the_destination_shared_axis() {
+    assert_pop_hero_visible_every_frame(PageTransition::M3SharedAxisX);
+}
+
+#[test]
+fn hero_pop_never_empties_the_destination_glyph() {
+    assert_pop_hero_visible_every_frame(PageTransition::Glyph);
+}
+
+#[test]
+fn hero_pop_never_empties_the_destination_reduced_crossfade() {
+    assert_pop_hero_visible_every_frame(PageTransition::ReducedCrossfade);
+}
+
+#[test]
+fn hero_pop_ios_push_morphs_on_every_frame() {
+    let (controller, mut root, mut app, t) = settled_hero_push(PageTransition::IosPush);
+    let mut state = ();
+    controller.pop();
+    hero_frame(&mut root, &mut app, &mut state, ft(t));
+    for ms in (10..=90u64).step_by(10) {
+        let (fr, _) = hero_frame(&mut root, &mut app, &mut state, ft(t + ms));
+        assert_eq!(fr.morphs.len(), 1, "morph at {ms} ms: {:?}", fr.morphs);
+    }
+}
+
+#[test]
+fn hero_push_keeps_leaving_hero_while_entering_page_is_transparent() {
+    let controller: NavigatorController<()> = NavigatorController::new();
+    let mut root: RenderRoot<(), NavigatorView<()>> = RenderRoot::new();
+    let mut app = {
+        let ctrl = controller.clone();
+        move |_: &mut ()| navigator(&ctrl, || hero_leaf_page("avatar", 40.0, 40.0))
+    };
+    let mut state = ();
+    root.rebuild(&mut app, &mut state);
+    root.layout(Size::new(200.0, 200.0));
+    let spec = TransitionSpec::new(
+        PageTransition::M3SharedAxisX,
+        Timing::Duration(Duration::from_millis(100), Curve::Linear),
+    );
+    controller.push_with(|| hero_offset_page("avatar", 80.0, 80.0, 20.0, 30.0), spec);
+    hero_frame(&mut root, &mut app, &mut state, ft(0));
+    for ms in [10u64, 20, 30] {
+        let (fr, _) = hero_frame(&mut root, &mut app, &mut state, ft(ms));
+        assert_eq!(
+            hero_fill_count(&fr),
+            1,
+            "leaving hero stays visible at {ms} ms: morphs {:?} plain {:?}",
+            fr.morphs,
+            fr.plain
+        );
+    }
+}
+
+#[test]
+fn hero_edge_swipe_pop_past_the_split_shows_the_destination_hero() {
+    let controller: NavigatorController<()> = NavigatorController::new();
+    let mut root: RenderRoot<(), NavigatorView<()>> = RenderRoot::new();
+    let mut app = {
+        let ctrl = controller.clone();
+        move |_: &mut ()| navigator(&ctrl, || hero_leaf_page("avatar", 40.0, 40.0)).pop_swipe(true)
+    };
+    let mut state = ();
+    root.rebuild(&mut app, &mut state);
+    root.layout(Size::new(200.0, 200.0));
+    let spec = TransitionSpec::new(
+        PageTransition::IosPush,
+        Timing::Duration(Duration::from_millis(100), Curve::Linear),
+    );
+    controller.push_with(|| hero_offset_page("avatar", 80.0, 80.0, 20.0, 30.0), spec);
+    let mut t = 0u64;
+    loop {
+        let (_, needs) = hero_frame(&mut root, &mut app, &mut state, ft(t));
+        if !needs {
+            break;
+        }
+        t += 16;
+    }
+    root.event(&mut state, &down(5.0, 100.0));
+    hero_frame(&mut root, &mut app, &mut state, ft(t + 16));
+    root.event(&mut state, &move_to(150.0, 100.0));
+    hero_frame(&mut root, &mut app, &mut state, ft(t + 32));
+    for k in 3..6u64 {
+        let (held, _) = hero_frame(&mut root, &mut app, &mut state, ft(t + 16 * k));
+        assert_eq!(
+            hero_fill_count(&held),
+            1,
+            "held swipe past the split paints the hero once: morphs {:?} plain {:?}",
+            held.morphs,
+            held.plain
+        );
+    }
+}
