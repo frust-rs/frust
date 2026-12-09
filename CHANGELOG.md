@@ -47,12 +47,13 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   press in a Terminal field types the layout's character (AltGr+Q gives `@`) and stays with the
   platform; with it true the press is delivered as a chord carrying the base character, so Alt+B
   reads as `b`.
-- `TransitionSpec` is `#[non_exhaustive]` and carries the field `pop_timing: Option<Timing>`, and
-  `HeroDirective::Morph` is a `#[non_exhaustive]` variant carrying the field `radius`. A
-  `TransitionSpec` struct literal or struct-update no longer compiles outside the crate. Migration:
-  build specs with `TransitionSpec::new` and the other constructors, and set a pop timing with
-  `with_pop_timing`. A `HeroDirective::Morph` pattern needs `..` (`Morph { dest, .. }`) or binds the
-  fields, and the variant is built with `HeroDirective::morph(dest, radius)`.
+- `TransitionSpec` is `#[non_exhaustive]` and gains the public field `pop_timing: Option<Timing>`.
+  A struct literal or struct-update of it no longer compiles outside the crate. Migration: build
+  specs with `TransitionSpec::new` and the other constructors, and set a pop timing with
+  `with_pop_timing`; the fields stay public for reading and assignment.
+- `HeroDirective::Morph` is a `#[non_exhaustive]` variant and gains the field `radius`. Migration:
+  a pattern adds `..` (`Morph { dest, radius, .. }`), and code that built the variant calls
+  `HeroDirective::morph(dest, radius)`.
 
 ### Added
 
@@ -195,9 +196,11 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   opted-in detector around a short `Bouncing` or `RubberBand` scroll that holds a slider or drag
   control, which no longer rubber-bands for that press. Without an opted-in detector above, a
   fitting scroll still takes the press as before.
-- An outer scroll now defers to a scroll nested under a fitting surface for a direction that scroll
-  can take, with no detector involved: a surface whose own report is empty hands the nested scroll's
-  report up, where before the outer scroll took the drag as well.
+- A scroll surface with nothing of its own to report (its content fits) now hands up the report of
+  a same-axis scroll nested inside it. An outer scroll therefore defers to that nested scroll for a
+  direction it can take, where before the outer scroll took the drag over and cancelled it, and a
+  detector opted in with `defer_to_nested_drags()` stands down for it. No detector is needed for
+  the first effect, so it changes default scroll-in-scroll behaviour.
 - Overlay content receives every `Housekeeping` pass, whether or not its surface is shown; before,
   only while a focus notice was open. Deferred work inside floated content (`use_effect` effects,
   pending results) now drains while the surface is hidden.
