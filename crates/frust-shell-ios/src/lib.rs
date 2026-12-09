@@ -529,7 +529,8 @@ macro_rules! ios_app {
         /// `FrustViewController`.
         ///
         /// `phase` is the shared key-action ABI — `0`=began, `1`=ended,
-        /// `2`=modifiers only, `3`=cancel every held key; `usage` the HID usage
+        /// `2`=modifiers only, `3`=cancel every held key, `4`=began from a
+        /// key-command action (no text echo); `usage` the HID usage
         /// (`UIKey.keyCode`); `modifier_flags` the raw `UIKeyModifierFlags`.
         /// Returns `0` not delivered, `1` delivered, `2` handled — see
         /// `ffi_glue::key`.

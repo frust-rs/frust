@@ -68,7 +68,8 @@ void  frust_mouse_left(void *handle);
 // Hardware keyboard, from FrustViewController's pressesBegan/pressesEnded/
 // pressesCancelled. `phase` is a fixed numeric ABI shared with the Rust
 // key router — DO NOT renumber without changing both sides:
-//   0 = began, 1 = ended, 2 = modifiers only, 3 = cancel every held key.
+//   0 = began, 1 = ended, 2 = modifiers only, 3 = cancel every held key,
+//   4 = began, sent by a key-command action (records no text echo).
 // `usage` is UIKey.keyCode (a USB HID usage), `modifier_flags` the raw
 // UIKeyModifierFlags; `characters` and `characters_ignoring_modifiers` are
 // UIKey's UTF-8 strings and may be NULL. Returns 0 = not delivered, 1 =
