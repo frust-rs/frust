@@ -381,6 +381,8 @@ pub struct IosAppHandle {
     /// loop to the theme's `cosmetic_loop_rate` instead of every `CADisplayLink`
     /// tick. Latched beside `last_needs_frame`; a skipped frame leaves it.
     last_needs_frame_paced_only: bool,
+    /// The registered-shortcut set published to the native layer, fed after each paint.
+    shortcuts: frust_shell_common::ShortcutPublisher,
     /// Handle-side latch feeding `FramePacing::requested_interval`: the previous
     /// paint's [`frust_core::PaintOutcome::paced_interval`] — the MIN-lattice
     /// fold of every `PaintCtx::request_frame_paced_at` that pass, `None` when
@@ -502,6 +504,15 @@ pub struct IosAppHandle {
 }
 
 impl IosAppHandle {
+    /// The generation of the published shortcut set; moves only when it changed.
+    pub fn shortcut_generation(&self) -> u64 {
+        self.shortcuts.generation()
+    }
+
+    /// The published shortcut set in the `frust_shell_common::shortcut_publish` line format.
+    pub fn shortcut_snapshot(&self) -> String {
+        self.shortcuts.snapshot().to_string()
+    }
     /// Once-per-frame poll of the app's default locale. A change re-faces untagged text, and
     /// widgets key their layout caches on its generation, so re-pushing the theme (LAYOUT | PAINT,
     /// as for a late font registration) forces the pass. Returns whether it did, for the frame gate.
@@ -671,6 +682,7 @@ impl IosAppHandle {
             last_focus_ime_gen,
             last_needs_frame: false,
             last_needs_frame_paced_only: false,
+            shortcuts: frust_shell_common::ShortcutPublisher::new(),
             last_paced_interval: None,
             appearance_dirty: false,
             resampler: PointerResampler::new(),

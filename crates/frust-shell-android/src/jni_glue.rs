@@ -2687,6 +2687,45 @@ fn native_on_soft_backspace(handle: jlong) -> jboolean {
     })
 }
 
+/// `nativeShortcutGeneration`: the generation of the registered-shortcut set
+/// published after the last paint; it moves only when the set changed. `0` when
+/// there is no live handle. Hand-written like `nativeOnSoftBackspace`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeShortcutGeneration<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jlong {
+    guard("nativeShortcutGeneration", 0, || {
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        match unsafe { handle_mut(handle) } {
+            Some(app) => app.shortcut_generation() as jlong,
+            None => 0,
+        }
+    })
+}
+
+/// `nativeShortcutSnapshot`: the registered-shortcut set as one string in the
+/// `frust_shell_common::shortcut_publish` line format. A null `jstring` only
+/// when there is no live handle; an empty set is the empty string.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeShortcutSnapshot<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jstring {
+    guard("nativeShortcutSnapshot", std::ptr::null_mut(), || {
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        let Some(app) = (unsafe { handle_mut(handle) }) else {
+            return std::ptr::null_mut();
+        };
+        let snapshot = app.shortcut_snapshot();
+        env.with_env(|env| Ok::<JObject, jni::errors::Error>(JString::new(env, &snapshot)?.into()))
+            .resolve::<LogErrorAndDefault>()
+            .into_raw()
+    })
+}
+
 /// `nativeOnMouseHover`: the mouse moved to physical view-local `(x, y)`, with
 /// or without a button held. Delivered as a mouse-identity pointer `Move`, never
 /// a touch contact. Hand-written like `nativeOnSoftBackspace`.

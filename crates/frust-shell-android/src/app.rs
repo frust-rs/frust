@@ -357,6 +357,8 @@ pub struct AndroidAppHandle {
     /// `FrameGate::decide_paced` throttles a paced-only frame to the theme's
     /// `cosmetic_loop_rate` instead of running it every Choreographer tick.
     last_needs_frame_paced_only: bool,
+    /// The registered-shortcut set published to the native layer, fed after each paint.
+    shortcuts: frust_shell_common::ShortcutPublisher,
     /// Latch: the tightest interval the previous paint's paced requests named
     /// ([`frust_core::PaintOutcome::paced_interval`] — the MIN-lattice fold of
     /// every `PaintCtx::request_frame_paced_at` that pass), or `None` when none
@@ -625,6 +627,15 @@ fn effective_reduce_motion(authored: bool, os: bool) -> bool {
 }
 
 impl AndroidAppHandle {
+    /// The generation of the published shortcut set; moves only when it changed.
+    pub fn shortcut_generation(&self) -> u64 {
+        self.shortcuts.generation()
+    }
+
+    /// The published shortcut set in the `frust_shell_common::shortcut_publish` line format.
+    pub fn shortcut_snapshot(&self) -> String {
+        self.shortcuts.snapshot().to_string()
+    }
     /// Assemble a handle with an already-created, `SurfaceReady` renderer.
     ///
     /// Called from [`crate::jni_glue`] after the surface has been built from the
@@ -769,6 +780,7 @@ impl AndroidAppHandle {
             appearance_dirty: false,
             last_needs_frame: false,
             last_needs_frame_paced_only: false,
+            shortcuts: frust_shell_common::ShortcutPublisher::new(),
             last_paced_interval: None,
             first_layout_done: false,
             resampler: PointerResampler::new(),
