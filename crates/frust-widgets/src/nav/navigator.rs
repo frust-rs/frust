@@ -2233,8 +2233,8 @@ impl<State: 'static> NavigatorWidget<State> {
         // first paint and before `resolve_layers` runs, so a `Custom` function is
         // never called for a reduced-motion user. Without a theme the preset
         // stands. The release settle takes the reduced timing `resolve_spec`
-        // gives a programmatic collapse. Hero flights are untouched, exactly as
-        // on the programmatic collapse.
+        // gives a programmatic collapse. The collapsed preset carries no hero
+        // flights, exactly as on the programmatic collapse.
         if self
             .transition
             .as_ref()
@@ -2285,6 +2285,7 @@ impl<State: 'static> NavigatorWidget<State> {
             is_pop,
             nav_origin,
             (enter_layer.alpha, leave_layer.alpha),
+            preset,
         );
 
         // Clip every offset page to the navigator's own area — content that slides
@@ -2405,12 +2406,16 @@ impl<State: 'static> NavigatorWidget<State> {
     /// `alphas` are the `(entering, leaving)` layer alphas this frame. A page
     /// at alpha 0 paints into a discard sink, so when it would carry the
     /// morph it gets none and its counterpart paints normally instead.
+    ///
+    /// Under [`PageTransition::ReducedCrossfade`] (the reduce-motion collapse,
+    /// or an explicit choice) no hero flies: each paints on its own page.
     fn hero_directives(
         &self,
         p: f64,
         is_pop: bool,
         nav_origin: Point,
         alphas: (f32, f32),
+        preset: PageTransition,
     ) -> (
         HashMap<String, HeroDirective>,
         HashMap<String, HeroDirective>,
@@ -2420,6 +2425,9 @@ impl<State: 'static> NavigatorWidget<State> {
         let Some(t) = self.transition.as_ref() else {
             return (enter_dirs, leave_dirs);
         };
+        if preset == PageTransition::ReducedCrossfade {
+            return (enter_dirs, leave_dirs);
+        }
         for (tag, leaving_rect) in &t.hero_leaving {
             let Some(entering_rect) = t.hero_entering.get(tag) else {
                 continue;
