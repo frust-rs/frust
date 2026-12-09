@@ -94,10 +94,11 @@ for that press. See `detent-sheet-handle-only` and `scroll-physics-claim-down-sn
 
 **Under an opted-in detector.** A detector built with `.defer_to_nested_drags()` (see
 [gestures.md](gestures.md)) reads any same-axis scroll below it, flagged or not, for a vertical or
-pan drag. A scroll that can move in the drag's direction keeps the drag; one that cannot (content
-fits, or pinned at that edge) lets the detector start. `.yield_drag_at_edge()` is still what hands
-an edge drag up from a flagged scroll with the opt-in off. The detector's horizontal recognizer
-does not defer to a horizontal scroll or pager; both act.
+pan drag. A scroll that can consume the drag's direction keeps the drag; one that cannot (content
+fits, or a clamping or flagged scroll pinned at that edge) lets the detector start; a bouncing
+scroll at its edge can still consume the pull. `.yield_drag_at_edge()` is still what hands an edge
+drag up from a flagged scroll with the opt-in off. The detector's horizontal recognizer does not
+defer to a horizontal scroll or pager; both act.
 
 **Scroll surfaces and drag claims.** A surface always passes a cross-axis drag claim from its
 content up to a detector above. It passes an own-axis claim up only when it cannot take the drag on
