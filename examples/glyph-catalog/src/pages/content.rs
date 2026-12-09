@@ -1,8 +1,9 @@
 //! Content section — reference §06 Content + Data: `glyph_card`, the
-//! stat-card grid, `glyph_list` (doubling as the data-table stand-in — the
-//! reference build's table has no dedicated Frust widget), an accordion
-//! trio, an `empty_state`, the `term_block` (staggered, with a replay
-//! button), and a `tooltip`.
+//! stat-card grid, `glyph_list`, `section_header`s over list rows, the
+//! sortable `glyph_table`, the `glyph_two_pane` settings scaffold, an
+//! accordion trio, an `empty_state`, the `term_block` (staggered, with a
+//! replay button), and a `tooltip` that opens on a mouse hover as well as a
+//! long press.
 //!
 //! Every demo below is purely local interactivity (which row was last
 //! pressed, which accordion panel is open, the term block's replay epoch) —
@@ -12,13 +13,17 @@
 //! retained [`ContentDemoState`], per `docs/CODE_STANDARDS.md`'s "local state
 //! lives in the retained `Component` element" rule.
 
+use std::time::Duration;
+
 use frust::{
-    ButtonStyle, Color, Component, SizedBox, Theme, View, button, colored_box, column, component,
-    row, text, use_context,
+    ButtonStyle, Color, Component, EdgeInsets, Padding, SizedBox, Theme, View, button, colored_box,
+    column, component, icons, row, text, use_context,
 };
 use frust_glyph::{
-    BadgeVariant, StatDelta, TermLine, accordion, badge, empty_state, glyph_card, glyph_list,
-    glyph_list_item, glyph_list_row, stat_card, tag, term_block, tooltip,
+    BadgeVariant, StatDelta, TableSort, TableWidth, TermLine, accordion, badge, count_pill_n,
+    empty_state, glyph_card, glyph_list, glyph_list_item, glyph_list_row, glyph_table,
+    glyph_two_pane, pane_section, section_header, stat_card, status_dot, table_column, table_text,
+    table_view, tag, term_block, tooltip,
 };
 
 use crate::CatalogState;
@@ -79,6 +84,14 @@ struct ContentDemoState {
     slotted_open: bool,
     /// How many times the slotted accordion's trailing button was pressed.
     slot_presses: u32,
+    /// The data table's sort (controlled): a column and a direction.
+    table_sort: Option<(usize, TableSort)>,
+    /// The data table's selected row (an index into the sorted rows).
+    table_row: Option<usize>,
+    /// The two-pane scaffold's selected section.
+    pane: Option<usize>,
+    /// How many times the section header's trailing button was pressed.
+    header_presses: u32,
 }
 
 /// The content page's own [`Component`] (see the [module docs](self)).
@@ -95,6 +108,10 @@ impl Component for ContentDemo {
             picked_device: 0,
             slotted_open: true,
             slot_presses: 0,
+            table_sort: None,
+            table_row: None,
+            pane: Some(0),
+            header_presses: 0,
         }
     }
 
@@ -103,11 +120,11 @@ impl Component for ContentDemo {
             .child(section("Card", card_demo()))
             .child(section("Stat cards", stat_card_grid()))
             .child(section("Compact stat cards", compact_stat_cards()))
-            .child(section(
-                "List (also the data-table stand-in)",
-                list_demo(state),
-            ))
+            .child(section("List", list_demo(state)))
             .child(section("List rows (picker)", picker_demo(state)))
+            .child(section("Section headers", section_header_demo(state)))
+            .child(section("Data table", table_demo(state)))
+            .child(section("Two-pane settings", two_pane_demo(state)))
             .child(section("Accordion", accordion_demo(state)))
             .child(section(
                 "Accordion header slots",
@@ -172,18 +189,13 @@ fn compact_stat_cards() -> impl View<ContentDemoState> {
         )
 }
 
-/// A `glyph_list` of 4 rows (glyph box, title, sub, meta, chevron) that also
-/// stands in for the reference build's data table, plus a caption echoing the
-/// last-pressed row index.
+/// A `glyph_list` of 4 rows (glyph box, title, sub, meta, chevron), plus a
+/// caption echoing the last-pressed row index.
 fn list_demo(state: &ContentDemoState) -> impl View<ContentDemoState> {
-    let press_note = match state.pressed_row {
+    let caption = match state.pressed_row {
         Some(i) => format!("Row {i} pressed."),
         None => "Tap a row to see it announced here.".to_string(),
     };
-    let caption = format!(
-        "This list doubles as the data-table stand-in — the reference build's \
-         table has no dedicated Frust widget. {press_note}"
-    );
 
     column()
         .child(
@@ -237,6 +249,179 @@ fn picker_demo(state: &ContentDemoState) -> impl View<ContentDemoState> {
         list = list.child(item);
     }
     list
+}
+
+/// `section_header`s heading two groups of list rows: one with a count and a
+/// trailing button, one with a leading dot, a divider and mixed case.
+fn section_header_demo(state: &ContentDemoState) -> impl View<ContentDemoState> {
+    column()
+        .child(
+            section_header::<ContentDemoState>("Devices")
+                .count("3")
+                .trailing(
+                    button("Add", |state: &mut ContentDemoState| {
+                        state.header_presses += 1
+                    })
+                    .style(ButtonStyle::Ghost)
+                    .small(),
+                ),
+        )
+        .child(
+            glyph_list_row::<ContentDemoState>("Pixel 5")
+                .leading(status_dot(BadgeVariant::Success))
+                .trailing(count_pill_n(2)),
+        )
+        .child(
+            glyph_list_row::<ContentDemoState>("iPhone 13 mini")
+                .leading(status_dot(BadgeVariant::Warning))
+                .trailing(count_pill_n(14).max(9)),
+        )
+        .child(
+            section_header::<ContentDemoState>("Recently removed")
+                .uppercase(false)
+                .leading(status_dot(BadgeVariant::Neutral).size(6.0))
+                .divider(true),
+        )
+        .child(glyph_list_row::<ContentDemoState>("Desktop").sub("macOS"))
+        .child(SizedBox(None, Some(6.0)))
+        .child(
+            text(format!(
+                "Add pressed {} times; the header itself takes no press.",
+                state.header_presses
+            ))
+            .size(11.0),
+        )
+}
+
+/// One row of the data-table demo: `(service, region, p95 ms, requests, state)`.
+const SERVICES: [(&str, &str, u32, u32, BadgeVariant); 6] = [
+    ("gateway", "eu-west", 42, 18_204, BadgeVariant::Success),
+    ("auth", "eu-west", 18, 9_311, BadgeVariant::Success),
+    ("search", "us-east", 131, 4_120, BadgeVariant::Warning),
+    ("billing", "us-east", 77, 860, BadgeVariant::Success),
+    ("media", "ap-south", 410, 2_975, BadgeVariant::Error),
+    ("cron", "eu-west", 5, 48, BadgeVariant::Neutral),
+];
+
+/// The data table's row order under `sort`: indices into [`SERVICES`].
+fn sorted_services(sort: Option<(usize, TableSort)>) -> Vec<usize> {
+    let mut rows: Vec<usize> = (0..SERVICES.len()).collect();
+    if let Some((column, direction)) = sort {
+        rows.sort_by(|&a, &b| {
+            let (a, b) = (SERVICES[a], SERVICES[b]);
+            let order = match column {
+                2 => a.2.cmp(&b.2),
+                3 => a.3.cmp(&b.3),
+                _ => a.0.cmp(b.0),
+            };
+            match direction {
+                TableSort::Ascending => order,
+                TableSort::Descending => order.reverse(),
+            }
+        });
+    }
+    rows
+}
+
+/// A `glyph_table`: sortable service, latency and request columns, a muted
+/// region column and a status-dot column, with controlled sort and selection.
+fn table_demo(state: &ContentDemoState) -> impl View<ContentDemoState> {
+    let rows = sorted_services(state.table_sort);
+    let keys = rows.clone();
+    let selected = state
+        .table_row
+        .and_then(|row| rows.get(row))
+        .map(|&i| SERVICES[i].0);
+    let caption = match selected {
+        Some(name) => format!("Selected {name}. Press a header to sort."),
+        None => "Press a row to select it, a header to sort.".to_string(),
+    };
+    column()
+        .child(
+            SizedBox(None, Some(220.0)).child(
+                glyph_table(
+                    vec![
+                        table_column("Service")
+                            .width(TableWidth::Min(90.0))
+                            .sortable(true),
+                        table_column("Region").width(TableWidth::Flex(1.0)),
+                        table_column("p95 ms")
+                            .width(TableWidth::Fixed(64.0))
+                            .numeric()
+                            .sortable(true),
+                        table_column("Requests")
+                            .width(TableWidth::Fixed(84.0))
+                            .numeric()
+                            .sortable(true),
+                        table_column("").width(TableWidth::Fixed(28.0)),
+                    ],
+                    rows.len(),
+                    move |row, column| {
+                        let (name, region, p95, requests, state) = SERVICES[rows[row]];
+                        match column {
+                            0 => table_text(name),
+                            1 => table_text(region).muted(true),
+                            2 => table_text(p95.to_string()),
+                            3 => table_text(requests.to_string()),
+                            _ => table_view(status_dot(state).label(format!("{name} health"))),
+                        }
+                    },
+                )
+                .sort(state.table_sort)
+                .on_sort(|state: &mut ContentDemoState, column, direction| {
+                    state.table_sort = Some((column, direction));
+                    state.table_row = None;
+                })
+                .selected(state.table_row)
+                .on_select(|state: &mut ContentDemoState, row| state.table_row = Some(row))
+                .row_key(move |row| keys[row] as u64)
+                .striped(true),
+            ),
+        )
+        .child(SizedBox(None, Some(6.0)))
+        .child(text(caption).size(11.0))
+}
+
+/// `glyph_two_pane`: a sections list beside the selected section's detail on
+/// a wide window, one pane at a time (with a back row) below 640 px.
+fn two_pane_demo(state: &ContentDemoState) -> impl View<ContentDemoState> {
+    let sections = vec![
+        pane_section("Appearance")
+            .group("General")
+            .icon(icons::PALETTE)
+            .detail("Dark"),
+        pane_section("Notifications")
+            .group("General")
+            .icon(icons::NOTIFICATIONS)
+            .badge("2"),
+        pane_section("Keys")
+            .group("Security")
+            .icon(icons::LOCK)
+            .detail("3 keys"),
+        pane_section("Sessions")
+            .group("Security")
+            .glyph("$")
+            .detail("1 active"),
+    ];
+    let titles = ["Appearance", "Notifications", "Keys", "Sessions"];
+    let detail_text = match state.pane.and_then(|i| titles.get(i)) {
+        Some(title) => format!("{title} settings live here."),
+        None => String::new(),
+    };
+    SizedBox(None, Some(260.0)).child(
+        glyph_two_pane(
+            sections,
+            Padding(EdgeInsets::all(16.0), text(detail_text).size(13.0)),
+        )
+        .selected(state.pane)
+        .on_select(|state: &mut ContentDemoState, i| state.pane = Some(i))
+        .on_back(|state: &mut ContentDemoState| state.pane = None)
+        .list_width(200.0)
+        .empty_detail(Padding(
+            EdgeInsets::all(16.0),
+            text("Pick a section.").size(13.0),
+        )),
+    )
 }
 
 /// An accordion whose header carries a leading box, a count and a trailing
@@ -299,9 +484,9 @@ fn accordion_demo(state: &ContentDemoState) -> impl View<ContentDemoState> {
         .child(accordion_item(
             2,
             open,
-            "Data-table stand-in",
-            "No dedicated table widget ships yet — glyph_list plays that role \
-             (see the List section above).",
+            "Data table",
+            "glyph_table has a fixed header over a virtualized body, with \
+             controlled sort and selection (see the Data table section above).",
         ))
 }
 
@@ -355,17 +540,22 @@ fn term_demo(state: &ContentDemoState) -> impl View<ContentDemoState> {
         )
 }
 
-/// A `tooltip` wrapping a small button target, plus a caption on its
+/// A `tooltip` wrapping a small button target — a mouse resting on it for
+/// 300 ms opens it as well as a long press — plus a caption on its
 /// brightness-invariant ink (unlike every other themed color on this page,
 /// `GlyphInk` never swaps between light and dark).
 fn tooltip_demo() -> impl View<ContentDemoState> {
     column()
-        .child(tooltip(
-            button("Hold me", |_: &mut ContentDemoState| {})
-                .style(ButtonStyle::Secondary)
-                .small(),
-            "Long-press to peek",
-        ))
+        .child(
+            tooltip(
+                button("Hover or hold me", |_: &mut ContentDemoState| {})
+                    .style(ButtonStyle::Secondary)
+                    .small(),
+                "Hover or long-press to peek",
+            )
+            .hover(true)
+            .hover_delay(Duration::from_millis(300)),
+        )
         .child(SizedBox(None, Some(6.0)))
         .child(
             text(

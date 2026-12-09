@@ -1,6 +1,7 @@
 //! Feedback section — status/feedback widgets from the `frust_glyph`
-//! catalog: badges, removable tags, alerts, toast triggers, and the three
-//! loader/placeholder shapes.
+//! catalog: badges, count pills and status dots, removable tags, alerts (and
+//! one with an action and a close mark), a status bar, toast triggers (string
+//! and typed), and the three loader/placeholder shapes.
 //!
 //! # Page-local state
 //!
@@ -25,24 +26,32 @@
 //! FIFO/one-at-a-time/auto-dismiss behavior is visible for each trigger), but
 //! every one renders with the same accent-colored dot — a documented
 //! framework-API gap, not a bug in this page.
+//!
+//! The typed toasts below do carry a variant: they go through the shell's
+//! second host, [`glyph::toast_host_with`], fed by
+//! [`CatalogState::typed_toasts`] (the page captures that list and
+//! [`CatalogState::toast_note`], where an action press is recorded).
 
 use frust::{
-    Axis, Component, CrossAxisAlignment, EdgeInsets, FlexChild, FlexView, Get, Padding, RwSignal,
-    SizedBox, Update, View, button, column, component, keyed, row, text,
+    Axis, ButtonStyle, Component, CrossAxisAlignment, EdgeInsets, FlexChild, FlexView, Get,
+    GetUntracked, Padding, RwSignal, Set, SizedBox, Update, View, button, column, component, keyed,
+    row, text,
 };
 // Re-anchored onto `frust_glyph` under the old `glyph` local name (this
 // file's own dense `glyph::` call-site prefix predates the plugin split) —
 // keeps every call site below unchanged.
 use frust_glyph as glyph;
 
-use crate::CatalogState;
+use crate::{CatalogState, TypedToast};
 
-/// See the page-fn contract in [`crate::pages`]. Hands the shared toast queue
+/// See the page-fn contract in [`crate::pages`]. Hands the shared toast queues
 /// into a nested [`FeedbackPage`] component that owns everything else locally
 /// (see the [module docs](self)).
 pub fn page(state: &CatalogState) -> impl View<CatalogState> {
     component(FeedbackPage {
         toasts: state.toasts,
+        typed_toasts: state.typed_toasts,
+        toast_note: state.toast_note,
     })
 }
 
@@ -52,13 +61,25 @@ struct FeedbackPage {
     /// this page's toast buttons append to the one [`glyph::toast_host`] the
     /// shell mounts.
     toasts: RwSignal<Vec<String>>,
+    /// The shell's typed toast list ([`CatalogState::typed_toasts`]).
+    typed_toasts: RwSignal<Vec<TypedToast>>,
+    /// The last typed-toast action ([`CatalogState::toast_note`]).
+    toast_note: RwSignal<String>,
 }
 
-/// Retained local state: the captured toast queue handle plus the page-local
-/// removable-tags list (this page's only real local state).
+/// Retained local state: the captured toast handles plus the page-local
+/// demo state (the removable tags, the action alert, the toast counter).
 struct FeedbackState {
     toasts: RwSignal<Vec<String>>,
+    typed_toasts: RwSignal<Vec<TypedToast>>,
+    toast_note: RwSignal<String>,
     tags: RwSignal<Vec<String>>,
+    /// Whether the action alert is showing (its close mark hides it).
+    alert_shown: RwSignal<bool>,
+    /// What the action alert's Renew button last did.
+    alert_note: RwSignal<String>,
+    /// Numbers each typed toast, so every press raises a new one.
+    toast_seq: RwSignal<u32>,
 }
 
 impl Component for FeedbackPage {
@@ -67,6 +88,11 @@ impl Component for FeedbackPage {
     fn init(&self) -> FeedbackState {
         FeedbackState {
             toasts: self.toasts,
+            typed_toasts: self.typed_toasts,
+            toast_note: self.toast_note,
+            alert_shown: RwSignal::new(true),
+            alert_note: RwSignal::new(String::new()),
+            toast_seq: RwSignal::new(0),
             tags: RwSignal::new(vec![
                 "rust".to_string(),
                 "gpu".to_string(),
@@ -81,6 +107,10 @@ impl Component for FeedbackPage {
             .child(v_gap(10.0))
             .child(badges_row())
             .child(v_gap(28.0))
+            .child(section_title("Count pills and status dots"))
+            .child(v_gap(10.0))
+            .child(pills_and_dots())
+            .child(v_gap(28.0))
             .child(section_title("Tags"))
             .child(v_gap(10.0))
             .child(tags_row(state))
@@ -90,10 +120,18 @@ impl Component for FeedbackPage {
             .child(section_title("Alerts"))
             .child(v_gap(10.0))
             .child(alerts_column())
+            .child(v_gap(8.0))
+            .child(action_alert(state))
+            .child(v_gap(28.0))
+            .child(section_title("Status bar"))
+            .child(v_gap(10.0))
+            .child(status_bar_demo())
             .child(v_gap(28.0))
             .child(section_title("Toasts"))
             .child(v_gap(10.0))
             .child(toasts_row(state))
+            .child(v_gap(16.0))
+            .child(typed_toasts_row(state))
             .child(v_gap(28.0))
             .child(section_title("Loaders"))
             .child(v_gap(10.0))
@@ -136,6 +174,54 @@ fn badges_row<State: 'static>() -> impl View<State> {
         .child(glyph::badge("read-only", glyph::BadgeVariant::Neutral))
         .child(h_gap(8.0))
         .child(glyph::badge("v0.44.1", glyph::BadgeVariant::Accent))
+}
+
+// ---------------------------------------------------------------------
+// Count pills and status dots — the compact marks badges do not cover.
+// ---------------------------------------------------------------------
+
+fn pills_and_dots<State: 'static>() -> impl View<State> {
+    column()
+        .child(
+            row()
+                .child(glyph::count_pill_n(3))
+                .child(h_gap(8.0))
+                .child(glyph::count_pill_n(128).max(99))
+                .child(h_gap(8.0))
+                .child(glyph::count_pill_n(7).variant(glyph::BadgeVariant::Error))
+                .child(h_gap(8.0))
+                .child(glyph::count_pill("new").variant(glyph::BadgeVariant::Accent))
+                .child(h_gap(8.0))
+                .child(glyph::count_pill_n(12).muted(true))
+                .cross_axis(CrossAxisAlignment::Center),
+        )
+        .child(v_gap(12.0))
+        .child(
+            row()
+                .child(glyph::status_dot(glyph::BadgeVariant::Success).label("online"))
+                .child(h_gap(14.0))
+                .child(
+                    glyph::status_dot(glyph::BadgeVariant::Warning)
+                        .halo(true)
+                        .label("degraded"),
+                )
+                .child(h_gap(14.0))
+                .child(
+                    glyph::status_dot(glyph::BadgeVariant::Error)
+                        .ring(true)
+                        .label("offline"),
+                )
+                .child(h_gap(14.0))
+                .child(
+                    glyph::status_dot(glyph::BadgeVariant::Info)
+                        .size(10.0)
+                        .pulse(true)
+                        .label("syncing"),
+                )
+                .cross_axis(CrossAxisAlignment::Center),
+        )
+        .child(v_gap(6.0))
+        .child(text("128 caps at 99+; the info dot pulses unless motion is reduced.").size(11.0))
 }
 
 // ---------------------------------------------------------------------
@@ -219,6 +305,69 @@ fn alerts_column<State: 'static>() -> impl View<State> {
         ))
 }
 
+/// `alert_with`: a warning carrying a Renew action and a close mark. The
+/// close mark hides it (the app stops building it); a button brings it back.
+fn action_alert(state: &FeedbackState) -> impl View<FeedbackState> {
+    let note = state.alert_note.get();
+    let shown = state.alert_shown.get();
+    let mut col = column();
+    if shown {
+        col = col.child(
+            glyph::alert_with(
+                glyph::AlertVariant::Warning,
+                "Certificate expires in 6 days",
+                "Renew it before the gateway starts refusing connections.",
+            )
+            .action(
+                button("Renew", |state: &mut FeedbackState| {
+                    state.alert_note.set("Renewal requested.".to_string());
+                })
+                .style(ButtonStyle::Secondary)
+                .small(),
+            )
+            .on_dismiss(|state: &mut FeedbackState| state.alert_shown.set(false)),
+        );
+    } else {
+        col = col.child(
+            button(
+                "Show the action alert again",
+                |state: &mut FeedbackState| {
+                    state.alert_shown.set(true);
+                    state.alert_note.set(String::new());
+                },
+            )
+            .style(ButtonStyle::Ghost)
+            .small(),
+        );
+    }
+    col.child(v_gap(4.0)).child(
+        text(if note.is_empty() {
+            "The action moves below the body when the alert is narrower than 400 px.".to_string()
+        } else {
+            note
+        })
+        .size(11.0),
+    )
+}
+
+// ---------------------------------------------------------------------
+// Status bar — a filled mode segment, plain segments, trailing controls.
+// ---------------------------------------------------------------------
+
+fn status_bar_demo<State: 'static>() -> impl View<State> {
+    glyph::glyph_status_bar(vec![
+        glyph::status_segment::<State>("NORMAL").filled(glyph::BadgeVariant::Accent),
+        glyph::status_segment("main")
+            .leading(glyph::status_dot(glyph::BadgeVariant::Success).size(6.0))
+            .priority(2),
+        glyph::status_segment("src/lib.rs").muted(true).priority(1),
+    ])
+    .trailing(vec![
+        glyph::status_segment("Ln 12, Col 4"),
+        glyph::status_segment("UTF-8").muted(true).priority(1),
+    ])
+}
+
 // ---------------------------------------------------------------------
 // Toasts — one trigger button per `ToastVariant`, all through the shared
 // `glyph::toast_host` queue (see the [module docs](self) caveat).
@@ -249,6 +398,60 @@ fn toasts_row(state: &FeedbackState) -> impl View<FeedbackState> {
         )
         .child(v_gap(8.0))
         .child(text("Toasts play one at a time (FIFO) and auto-dismiss after 2.4s.").size(11.0))
+}
+
+/// Typed toasts through the shell's `toast_host_with`: a timed one per press,
+/// and a sticky one with two actions whose press is echoed below.
+fn typed_toasts_row(state: &FeedbackState) -> impl View<FeedbackState> {
+    let note = state.toast_note.get();
+    let raise = |state: &mut FeedbackState, toast: TypedToast| {
+        state.typed_toasts.update(|list| {
+            list.retain(|t| t.id != toast.id);
+            list.push(toast);
+        });
+    };
+    column()
+        .child(
+            row()
+                .child(button("Timed info", move |state: &mut FeedbackState| {
+                    let n = state.toast_seq.get_untracked() + 1;
+                    state.toast_seq.set(n);
+                    let mut toast =
+                        TypedToast::new(format!("feedback-{n}"), "Sync finished: 24 files");
+                    toast.variant = glyph::ToastVariant::Info;
+                    raise(state, toast);
+                }))
+                .child(h_gap(8.0))
+                .child(button(
+                    "Sticky with actions",
+                    move |state: &mut FeedbackState| {
+                        let n = state.toast_seq.get_untracked() + 1;
+                        state.toast_seq.set(n);
+                        raise(
+                            state,
+                            TypedToast {
+                                id: format!("feedback-{n}"),
+                                title: Some("Deploy waiting".to_string()),
+                                message: "production · approve to continue".to_string(),
+                                variant: glyph::ToastVariant::Warning,
+                                sticky: true,
+                                actions: vec!["Details".to_string()],
+                                primary: Some("Approve".to_string()),
+                            },
+                        );
+                    },
+                ))
+                .cross_axis(CrossAxisAlignment::Center),
+        )
+        .child(v_gap(8.0))
+        .child(
+            text(if note.is_empty() {
+                "Typed toasts (toast_host_with) stack two deep at the bottom right.".to_string()
+            } else {
+                format!("Last toast action: {note}")
+            })
+            .size(11.0),
+        )
 }
 
 // ---------------------------------------------------------------------
