@@ -90,7 +90,11 @@ A device gate for the Terminal key routing, the focus-move reset and the publish
 ([hardware-keyboard.md](hardware-keyboard.md)). Needs a hardware keyboard, a `text_input` whose
 content type is Terminal (with `alt_is_meta` on, then off) and a page registering a few
 `shortcuts(..)` chords, some under `.group(..)`. **Results:** the iPad simulator covered part of
-the Terminal key matrix; everything else here is not yet run, on every platform.
+the Terminal key matrix. Android (a phone on Android 14 with a virtual hardware keyboard,
+2026-12-09): the Terminal key matrix passed except Meta chords, which Android keeps; forward
+Delete and modified Backspace passed after a fix; the shortcut helper listed its groups; focus
+move by tap passed, on an iPhone too. Not yet run: the iOS overlay, iOS keys on a physical
+keyboard, focus move by Tab, a runtime-added binding.
 
 - **Terminal field, named keys:** arrows, Home/End, PageUp/PageDown, Delete, Tab, Escape and
   function keys each reach the field as a key event, bare and under Shift, Ctrl, Alt and Command.
