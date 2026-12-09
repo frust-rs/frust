@@ -30,7 +30,12 @@
 //! The behavioral contract is unchanged and documented where it always was:
 //! `scroll.rs`'s module docs (*Physics seam*, *Gesture takeover*, *Nested
 //! scrolling*, *Multi-contact veto*, *Fling driver*, *Programmatic
-//! scrolling*) and `docs/WIDGETS_ARCHITECTURE.md`'s *Scroll Physics*.
+//! scrolling*) and `docs/WIDGETS_ARCHITECTURE.md`'s *Scroll Physics*. The
+//! nested drag claim a surface hosts around its `Down` forward is
+//! `crate::drag_claim`'s: the cross-axis part always passes up, the part on
+//! the surface's own axis only when its takeover cannot fire on this press.
+//! That is a direction-free `Down` snapshot, so a surface that yields only
+//! one direction at its edge still hides its own-axis claims.
 //!
 //! # Programmatic notifications
 //!
@@ -58,6 +63,7 @@ use frust_theme::{MotionScheme, Theme};
 use kurbo::{Affine, Point, Size};
 
 use crate::authoring::{ErasedArgCallback, ErasedCallback, presses};
+use crate::drag_claim::{DragAxes, DragClaim, claim_drag, with_drag_claim};
 use crate::physics::effect::OverscrollEffect;
 use crate::physics::simulation::TweenSimulation;
 use crate::physics::{
@@ -103,6 +109,14 @@ fn axis_along(axis: ScrollAxis, point: Point) -> f64 {
     match axis {
         ScrollAxis::Vertical => point.y,
         ScrollAxis::Horizontal => point.x,
+    }
+}
+
+/// The drag axis a surface scrolling along `axis` takes.
+fn drag_axes_along(axis: ScrollAxis) -> DragAxes {
+    match axis {
+        ScrollAxis::Vertical => DragAxes::VERTICAL,
+        ScrollAxis::Horizontal => DragAxes::HORIZONTAL,
     }
 }
 
@@ -691,6 +705,10 @@ pub(crate) trait ScrollSurface {
     /// answer.
     fn forward_pointer(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult;
 
+    /// Drop from `inner_at_down` what `pointer_move` must not read. Runs
+    /// right after a primary `Down`'s forward, before anything decides on it.
+    fn settle_inner_at_down(&mut self) {}
+
     /// Deliver a wheel `event` to the content under its position — hit-tested,
     /// so only what the pointer is over sees it — returning the content's
     /// answer. `Handled` means a nested surface (or any other wheel consumer)
@@ -858,6 +876,21 @@ pub(crate) trait ScrollSurface {
             state.yields_at_edge = true;
         }
         state
+    }
+
+    /// Whether this press's takeover cannot fire whichever way the finger
+    /// goes, judged at the `Down` with the same gates `pointer_move` applies:
+    /// the physics refuses a user offset, or each direction is deferred to a
+    /// nested scroll (`inner_at_down`) or yielded at an edge.
+    fn takes_no_drag_this_press(&self) -> bool {
+        let metrics = self.metrics();
+        if !self.core().physics.should_accept_user_offset(&metrics) {
+            return true;
+        }
+        let inner = self.core().inner_at_down;
+        [1.0, -1.0]
+            .into_iter()
+            .all(|travel| inner.defers(travel) || self.yields_drag(travel))
     }
 
     /// Ask the installed physics for post-release motion at the release
@@ -1478,10 +1511,24 @@ pub(crate) trait ScrollSurface {
         }
         let claim = Rc::new(Cell::new(InnerScrollState::default()));
         let veto = Rc::clone(&self.core().live_veto);
-        with_scroll_claim(&claim, || {
-            with_scroll_veto(&veto, || self.forward_pointer(ctx, event))
+        let drag_claim = Rc::new(Cell::new(DragClaim::default()));
+        with_drag_claim(&drag_claim, || {
+            with_scroll_claim(&claim, || {
+                with_scroll_veto(&veto, || self.forward_pointer(ctx, event))
+            })
         });
         self.core_mut().inner_at_down = claim.get();
+        self.settle_inner_at_down();
+        // The nested drag claim (`crate::drag_claim`): cross-axis claims
+        // always pass up. Own-axis ones pass up only when the takeover cannot
+        // fire on this press; otherwise it would cancel that content, and the
+        // scroll claim speaks for it. A one-direction yield still hides them.
+        let collected = drag_claim.get().axes;
+        if self.takes_no_drag_this_press() {
+            claim_drag(collected);
+        } else {
+            claim_drag(collected.without(drag_axes_along(self.core().axis)));
+        }
         EventResult::Handled
     }
 
