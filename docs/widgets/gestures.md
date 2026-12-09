@@ -54,8 +54,10 @@ fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
 Limits: the claim is a snapshot at the press, so a claimant that claims and then long-presses, or
 never drags, still keeps the opted-in detector out for that press, and second contacts take no
 part; the scroll rule covers vertical drags only, so a horizontal detector does not defer to a
-horizontal pager or scroll; `edge_pan` and `draggable` take drags without writing a claim. The
-other limits are in [limitations/scroll-physics.md](../limitations/scroll-physics.md).
+horizontal pager or scroll; only detectors, `pan_zoom`, the sliders and `claim_drag` callers write
+a claim, so every other drag-taking widget (`edge_pan`, `draggable`, `card_switcher`, a scrollbar
+thumb and the rest) does not stand the detector down. The other limits are in
+[limitations/scroll-physics.md](../limitations/scroll-physics.md).
 `tests/nested_drag_stand_down.rs` and `tests/nested_cross_axis_scroll.rs` count drag callbacks to
 pin all of this.
 

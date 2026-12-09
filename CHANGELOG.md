@@ -175,13 +175,16 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   side before the two interpolate, and an endpoint with no radius counts as 0.
   `PaintCtx::report_hero_rounded` reports a hero's rect with its radius for a custom hero widget.
 - `GestureDetector::defer_to_nested_drags()` is an opt-in (off by default, so nothing changes
-  without it): the detector stands down for a nested drag claimant on its drag's axis, and for a
-  scroll below that can take a vertical drag, flagged with `yield_drag_at_edge` or not. A claimant
-  on the other axis never blocks it. A slider inside a dragged sheet or card now keeps its drag.
+  without it): the detector does not start a drag when something inside it claimed that drag's
+  axis on the same press, and a vertical or pan drag also stands down for a scroll below that can
+  take its vertical direction, flagged with `yield_drag_at_edge` or not. A claimant on the other
+  axis never blocks it: a vertical sheet around a vertical slider leaves the drag to the slider,
+  and around a horizontal slider it behaves as before.
 - `claim_drag(DragAxes)` declares, from a custom widget's pointer-down, the drag axes it will take
   (`DragAxes::NONE`, `HORIZONTAL`, `VERTICAL`, `BOTH`), exported from `frust_widgets`, `frust` and
-  `frust::authoring`. `GestureDetector`, `pan_zoom` and the core, Material, shadcn and beUI
-  sliders declare theirs; `edge_pan` and `draggable` do not.
+  `frust::authoring`. Only `GestureDetector`, `pan_zoom` and the core, Material, shadcn and beUI
+  sliders declare theirs; every other drag-taking widget (`edge_pan`, `draggable`,
+  `card_switcher`, a scrollbar thumb and the rest) declares none.
 
 ### Changed
 
