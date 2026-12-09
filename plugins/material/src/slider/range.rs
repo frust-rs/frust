@@ -1572,3 +1572,83 @@ mod semantics_tests {
         assert_eq!(sliders[1].1.label(), Some("Maximum"));
     }
 }
+
+#[cfg(test)]
+mod nested_drag_tests {
+    use super::*;
+    use frust::FrameTime;
+    use frust::authoring::text::TextContext;
+    use frust::authoring::{DiscardScene, Point, PointerButton, PointerEvent};
+    use frust_core::RenderRoot;
+    use frust_widgets::{GestureDetector, GestureDetectorView};
+    use std::any::Any;
+
+    #[derive(Default)]
+    struct Log {
+        outer_starts: u32,
+        changes: Vec<SliderRange>,
+    }
+
+    /// A range slider inside a horizontal-drag detector.
+    fn outer(defer: bool, enabled: bool) -> GestureDetectorView<Log> {
+        let slider = range_slider::<Log, _>(SliderRange::new(0.2, 0.8), |log: &mut Log, range| {
+            log.changes.push(range);
+        })
+        .enabled(enabled);
+        let detector = GestureDetector::<Log, _>(slider)
+            .on_horizontal_drag_start(|log: &mut Log, _| log.outer_starts += 1);
+        if defer {
+            detector.defer_to_nested_drags()
+        } else {
+            detector
+        }
+    }
+
+    /// A press near the start thumb dragged 120 px to the right.
+    fn drag(defer: bool, enabled: bool) -> Log {
+        let mut root: RenderRoot<Log, GestureDetectorView<Log>> = RenderRoot::new();
+        let mut log = Log::default();
+        let mut tcx = TextContext::new();
+        let mut logic = move |_: &mut Log| outer(defer, enabled);
+        root.rebuild(&mut logic, &mut log);
+        root.layout_with_text(Size::new(200.0, 100.0), &mut tcx as &mut dyn Any);
+        root.paint(&mut DiscardScene, FrameTime::from_nanos(0));
+        let mut send = |phase: PointerPhase, x: f64, log: &mut Log| {
+            let event = PointerEvent {
+                phase,
+                position: Point::new(x, 6.0),
+                button: PointerButton::Primary,
+            };
+            root.event(log, &InputEvent::Pointer(event));
+        };
+        send(PointerPhase::Down, 30.0, &mut log);
+        for step in 1..=12 {
+            send(PointerPhase::Move, 30.0 + 10.0 * f64::from(step), &mut log);
+        }
+        send(PointerPhase::Up, 150.0, &mut log);
+        log
+    }
+
+    #[test]
+    fn the_outer_starts_its_drag_without_the_opt_in() {
+        let log = drag(false, true);
+        assert_eq!(log.outer_starts, 1);
+        assert!(!log.changes.is_empty());
+    }
+
+    #[test]
+    fn an_opted_in_outer_stands_down_and_the_start_thumb_follows_the_drag() {
+        let log = drag(true, true);
+        assert_eq!(log.outer_starts, 0);
+        let (first, last) = (log.changes[0], log.changes[log.changes.len() - 1]);
+        assert!(last.start > first.start, "{first:?} then {last:?}");
+        assert_eq!(last.end, 0.8, "the end thumb stays put");
+    }
+
+    #[test]
+    fn a_disabled_range_slider_leaves_the_drag_to_an_opted_in_outer() {
+        let log = drag(true, false);
+        assert_eq!(log.outer_starts, 1);
+        assert!(log.changes.is_empty());
+    }
+}

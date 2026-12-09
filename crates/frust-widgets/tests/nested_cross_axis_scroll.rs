@@ -1,8 +1,12 @@
-//! A horizontal `page_view` inside a vertical `scroll_view`: each axis of drag
-//! that starts on the pages must reach the surface of its own axis only. The
-//! scroll claim a surface writes on `Down` carries no axis, so this pins that a
-//! cross-axis surface never leaves its registration where an enclosing surface
-//! of the other axis (or an opted-in vertical detector) would read it.
+//! A horizontal `page_view` inside a vertical host: a vertical `scroll_view`,
+//! or a `GestureDetector` that defers to nested drags. The scroll claim a
+//! surface writes on `Down` carries no axis, so this pins that a cross-axis
+//! surface never leaves its registration where a vertical host would read it:
+//! a vertical drag goes to the host, a horizontal drag pages.
+//!
+//! It also pins a limit of the opt-in. The detector's horizontal recognizer
+//! reads no scroll claim and the pager hides its own-axis drag claim, so a
+//! horizontal drag starts that recognizer while the pager pages: both act.
 //!
 //! Every frame is a full rebuild, layout and paint on a `RenderRoot`.
 
@@ -203,6 +207,7 @@ fn a_vertical_drag_on_the_pages_starts_an_opted_in_vertical_detector() {
     let mut h = Harness::new(Host::Detector);
     h.drag(0.0, -TRAVEL);
     assert_eq!(h.log.v_starts, 1, "the outer detector's drag started once");
+    assert_eq!(h.log.h_starts, 0, "its horizontal recognizer stayed out");
     assert!(
         h.pager.page().abs() < 1e-6,
         "no paging (at {})",
@@ -210,10 +215,17 @@ fn a_vertical_drag_on_the_pages_starts_an_opted_in_vertical_detector() {
     );
 }
 
+/// The pager pages and the vertical recognizer stays out. The detector's own
+/// horizontal recognizer still starts: the opt-in does not make a horizontal
+/// drag defer to a horizontal pager.
 #[test]
 fn a_horizontal_drag_on_the_pages_pages_and_starts_no_vertical_detector_drag() {
     let mut h = Harness::new(Host::Detector);
     h.drag(-TRAVEL, 0.0);
     assert_eq!(h.log.v_starts, 0, "the vertical detector heard nothing");
     assert!(h.pager.page() > 0.5, "paged (at {})", h.pager.page());
+    assert_eq!(
+        h.log.h_starts, 1,
+        "the horizontal recognizer starts alongside the pager"
+    );
 }
