@@ -122,13 +122,15 @@
 //! scroll, or no opted-in detector above leaves the surface taking the press
 //! as before.
 //!
-//! A surface that cannot take the press (the same stored decision) also has
-//! nothing of its own to report to the scroll claim above it. After its
-//! forward it replaces its own `Down`-time report there with the same-axis
-//! state it collected below ([`ScrollSurfaceCore::inner_at_down`]; a
-//! cross-axis nested scroll was already dropped), so an opted-in detector
-//! above a surface that fits still stands down for a scroll below that can
-//! scroll. A surface that can take the press keeps reporting itself. The
+//! A surface whose own `Down`-time report registers nothing (content that
+//! fits, under a physics with no pull to report) has nothing to tell the
+//! scroll claim above it. After its forward it replaces that empty report
+//! there with the same-axis state it collected below
+//! ([`ScrollSurfaceCore::inner_at_down`]; a cross-axis nested scroll was
+//! already dropped), so an opted-in detector above a surface that fits still
+//! stands down for a scroll below that can scroll. A surface whose own report
+//! is registered keeps it, whatever it decides about the press, so its own
+//! yield and `can_consume_*` answers reach the detector unchanged. The
 //! `took_drag` mark of a yielding inner is not forwarded through the middle
 //! surface: a remaining limit.
 //!

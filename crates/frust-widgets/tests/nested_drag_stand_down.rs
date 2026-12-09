@@ -86,6 +86,12 @@ enum Inner {
     /// An unflagged clamping scroll whose content fits, holding a 150 px box
     /// with an unflagged clamping scroll over [`LONG`] content.
     LongScrollInFittingScroll,
+    /// A `.yield_drag_at_edge()` clamping scroll over long content (a 150 px
+    /// box holding an unflagged clamping scroll over [`LONG`] content, then
+    /// blank content), resting at its top.
+    LongScrollInYieldingScroll,
+    /// [`Inner::LongScrollInFittingScroll`] with a `Bouncing` outer scroll.
+    LongScrollInFittingBouncingScroll,
 }
 
 /// The four drag takers of the opt-in's headline promise.
@@ -249,6 +255,23 @@ fn body(inner: Inner, controller: &ScrollController) -> AnyView<Log> {
                 .child(scroll(Block::plain(LONG), controller)),
             &ScrollController::new(),
         )),
+        Inner::LongScrollInYieldingScroll => any(scroll_view(
+            column()
+                .child(
+                    SizedBox::<Log>(Some(WINDOW.width), Some(150.0))
+                        .child(scroll(Block::plain(LONG), controller)),
+                )
+                .child(Block::plain(LONG)),
+        )
+        .physics(Clamping::new())
+        .controller(ScrollController::new())
+        .yield_drag_at_edge()),
+        Inner::LongScrollInFittingBouncingScroll => any(scroll_view(
+            SizedBox::<Log>(Some(WINDOW.width), Some(150.0))
+                .child(scroll(Block::plain(LONG), controller)),
+        )
+        .physics(Bouncing::new())
+        .controller(ScrollController::new())),
         Inner::ClaimantOnTop => any(column()
             .child(Block::claimant(100.0))
             .child(Block::plain(WINDOW.height - 100.0))),
@@ -735,5 +758,26 @@ fn a_long_scroll_under_a_fitting_scroll_is_unchanged_without_the_opt_in() {
     let mut harness = Harness::new(Inner::LongScrollInFittingScroll, false);
     harness.drag_up_from(100.0);
     assert_eq!(harness.log.outer_starts, 1, "both act, as before");
+    assert!(harness.controller.offset() > 0.0, "the inner scrolls");
+}
+
+/// A flagged scroll over long content reports itself, so its own yield
+/// stays in force: the detector stands down for the nested scroll below it,
+/// as the flagged surface's report says it can take a finger-up drag.
+#[test]
+fn a_flagged_scroll_keeps_its_own_report_over_a_nested_scroll() {
+    let mut harness = Harness::new(Inner::LongScrollInYieldingScroll, false);
+    harness.drag_up_from(100.0);
+    assert_eq!(harness.log.outer_starts, 0, "the outer stands down");
+    assert!(harness.controller.offset() > 0.0, "the inner scrolls");
+}
+
+/// A fitting `Bouncing` scroll leaves its own report empty, so the nested
+/// scroll's state is handed up through it.
+#[test]
+fn a_long_scroll_under_a_fitting_bouncing_scroll_stands_the_outer_down() {
+    let mut harness = Harness::deferring(Inner::LongScrollInFittingBouncingScroll);
+    harness.drag_up_from(100.0);
+    assert_eq!(harness.log.outer_starts, 0, "the outer stands down");
     assert!(harness.controller.offset() > 0.0, "the inner scrolls");
 }
