@@ -149,6 +149,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Fixed
 
+- The Glyph command palette takes the keyboard when it is opened from code, even over a focused
+  field, and draws its typed query in the theme's ink rather than a fixed light one.
 - On iOS, the first soft-keyboard backspace on an empty field after its composing text was
   deleted was not delivered.
 - Accessibility bounds of content inside a `DetentController`-driven surface are published at the

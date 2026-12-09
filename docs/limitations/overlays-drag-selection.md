@@ -387,18 +387,6 @@ reports nothing"); `plugins/beui/src/agents/agent_activity.rs` (`collapse_on_com
 
 **Evidence**: (2026-12-09) `plugins/glyph/src/command_palette.rs` module docs ("Semantics").
 
-### `glyph-palette-opens-unfocused-until-pointer` — a Glyph command palette opened from code takes the keyboard only after an event reaches it
-
-**Observed**: the palette claims focus for its field at its first event pass (a synthetic tap into the field), not when it appears, and it does not use the focus-on-appear seam the dialog and sheets use. Opened from a shortcut or while typing in another field, focus stays where it was until a pointer event reaches the palette.
-
-**Applies to**: apps opening `show_command_palette` from a key shortcut.
-
-**Workaround**: none in the palette; the other modal hosts take focus as they appear.
-
-**Why accepted**: the palette predates that seam; moving it is follow-up work.
-
-**Evidence**: (2026-12-09) `plugins/glyph/src/command_palette.rs` (`autofocused`, `autofocus_input`; no `AppearFocus`). Not run on a device.
-
 ### `glyph-menu-max-width-unreachable` — `max_width` on the Glyph menu cannot be set through `show_glyph_menu`
 
 **Observed**: `GlyphMenuView::max_width` raises the 280 px panel cap, but `show_glyph_menu` builds the view from an entries closure and exposes no hook for it, so a menu shown that way keeps the default cap and long labels ellipsize.

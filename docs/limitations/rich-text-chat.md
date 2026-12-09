@@ -234,18 +234,6 @@ selection's rows alive; autoscroll needs the same scope to know the surface to m
 
 **Evidence**: (2026-11-22, revised 2026-11-27) `plugins/glyph/src/chat/style.rs` (`is_hidden_char`, `display_text` for body text, `display_url_text` and `is_hidden_url_char` for link labels and shown URLs). Code and headless tests.
 
-### `glyph-palette-fixed-query-ink` — the Glyph command palette draws its typed query in a fixed light ink under every theme
-
-**Observed**: the query field's text style is built with the constant `LABEL_INK` (a warm off-white) rather than the theme's `on_surface`, so under a light scheme the typed text is pale on a light panel. The row labels follow the theme.
-
-**Applies to**: `command_palette` under a light Glyph theme.
-
-**Why accepted**: the palette was authored dark-first; the field's colour is set through an all-or-nothing text style.
-
-**Trigger for removal**: the query style takes the themed ink.
-
-**Evidence**: (2026-12-09) `plugins/glyph/src/command_palette.rs` (`LABEL_INK` in the input's `text_style`; `resolve_label` for rows).
-
 ### `glyph-table-scope` — the Glyph data table has no horizontal scrolling, column resizing, multi-select or built-in editing
 
 **Observed**: `glyph_table` fits its columns to the width (flex and minimum columns shrink proportionally), so a wide table truncates cells rather than scrolling sideways. Columns cannot be resized or reordered, selection is a single row, and cells are display only: a cell view may hold its own control, but the table has no edit mode.
