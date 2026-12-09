@@ -98,17 +98,20 @@ pan drag. A scroll that can consume the drag's direction keeps the drag; one tha
 fits, or a clamping or flagged scroll pinned at that edge) lets the detector start; a bouncing
 scroll at its edge can still consume the pull. `.yield_drag_at_edge()` is still what hands an edge
 drag up from a flagged scroll with the opt-in off. The detector's horizontal recognizer does not
-defer to a horizontal scroll or pager; both act.
+defer to a horizontal scroll or pager; both act. A fitting scroll (nothing to scroll, at rest) under
+the opt-in leaves the press to a control inside it that claimed its own axis, on any physics, and
+the detector stands down; with no opted-in detector above, a fitting `Bouncing` scroll still takes
+the press to rubber-band.
 
 **Scroll surfaces and drag claims.** A surface always passes a cross-axis drag claim from its
 content up to a detector above. It passes an own-axis claim up only when it cannot take the drag on
 this press (its physics refuses the press, or every direction is deferred to a nested scroll or
-yielded); otherwise it hides the claim and its own scroll claim speaks for the content. Two
-limits: a flagged scroll that yields only one direction still hides the content's own-axis claim,
-so a same-axis control inside it and an opted-in detector both drag in the yielded direction; and
-on `Bouncing` physics (the default except on Android) a scroll whose content fits still takes the
-press to rubber-band and cancels a same-axis control inside it, so the detector then drags. Both
-are in [limitations/scroll-physics.md](../limitations/scroll-physics.md).
+yielded); otherwise it hides the claim and its own scroll claim speaks for the content. One
+limit: a flagged scroll that yields only one direction still hides the content's own-axis claim, so
+a same-axis control inside it and an opted-in detector both drag in the yielded direction. A
+surface whose own report is unregistered hands a nested scroll's report up to the scroll claim
+above it. This limit and the rest of the opt-in's gaps are in
+[limitations/scroll-physics.md](../limitations/scroll-physics.md).
 
 **Long-press follow-ups.** With any of `on_long_press_move_update`, `on_long_press_end` or
 `on_long_press_cancel` set, a fired long press reports its later moves (`LongPressMoveDetails`, any
