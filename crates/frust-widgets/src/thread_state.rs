@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use crate::drag_claim::DragClaim;
 use crate::nav::{PageReach, SwipeClaimEntry};
 use crate::scroll::InnerScrollState;
 use crate::slivers::keep_alive::Requests;
@@ -107,6 +108,14 @@ pub(crate) struct WidgetLocals {
     /// UI-thread-affine for the same reason `nav::ambient`'s cells are.
     pub(crate) scroll_claim: RefCell<Vec<Rc<Cell<InnerScrollState>>>>,
 
+    /// The stack of per-host **drag-claim** cells for the drag hosts (a
+    /// `GestureDetector` with a drag wired, a scroll surface) currently
+    /// forwarding a primary `Down`, innermost last — the seam a widget below
+    /// tells its nearest host which axes it will drag on (`crate::drag_claim`
+    /// keeps the accessors). Plain `Rc<Cell<_>>` cells, UI-thread-affine like
+    /// `scroll_claim`.
+    pub(crate) drag_claim: RefCell<Vec<Rc<Cell<DragClaim>>>>,
+
     /// The stack of per-surface **multi-contact veto** cells for the scroll
     /// surfaces currently forwarding a pointer `Down` — `scroll_claim`'s
     /// live counterpart (the module docs' *Multi-contact veto*). A nested
@@ -140,6 +149,7 @@ impl WidgetLocals {
             swipe_claim: RefCell::new(Vec::new()),
             row_scopes: RefCell::new(Vec::new()),
             scroll_claim: RefCell::new(Vec::new()),
+            drag_claim: RefCell::new(Vec::new()),
             multi_contact_veto: RefCell::new(Vec::new()),
             viewport_frames: RefCell::new(Vec::new()),
         }
@@ -169,6 +179,7 @@ mod tests {
     use frust_core::ScrollAxis;
 
     use super::with;
+    use crate::drag_claim::DragClaim;
     use crate::nav::{PageReach, SwipeClaimEntry};
     use crate::scroll::InnerScrollState;
     use crate::viewport::AxisFrame;
@@ -186,6 +197,9 @@ mod tests {
                 l.row_scopes.borrow_mut().push(Rc::new(Cell::new(1)));
                 let claim = Rc::new(Cell::new(InnerScrollState::default()));
                 l.scroll_claim.borrow_mut().push(Rc::clone(&claim));
+                l.drag_claim
+                    .borrow_mut()
+                    .push(Rc::new(Cell::new(DragClaim::default())));
                 l.multi_contact_veto
                     .borrow_mut()
                     .push(Rc::new(Cell::new(true)));

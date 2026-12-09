@@ -131,6 +131,14 @@
 //! nothing to scroll) starts here as usual, with the scroll staying out. A
 //! surface without the opt-in never makes the detector stand down.
 //!
+//! **Nested drag claim.** A detector with any drag wired hosts a fresh
+//! drag-claim cell around its child's `Down` (`crate::drag_claim`), keeps it
+//! for the press, and claims what the widgets below collected in it, plus its
+//! own wired axes (vertical, horizontal, or both for a pan), from the drag
+//! host enclosing it. A detector with only tap or long-press handlers hosts
+//! and claims nothing. The detector's own slop decision does not read the
+//! claim.
+//!
 //! # Press state
 //!
 //! [`on_tap_down`](GestureDetectorView::on_tap_down),
@@ -365,6 +373,7 @@ use crate::authoring::{
     ErasedArgCallback, ErasedCallback, TypedArgCallback, erase_callback, erase_callback_arg,
     presses,
 };
+use crate::drag_claim::{DragAxes, DragClaim, claim_drag, with_drag_claim};
 use crate::scroll::{InnerScrollState, ambient_scroll_claim, with_scroll_claim};
 
 pub(crate) use frust_core::input::{DOUBLE_TAP_MS, DOUBLE_TAP_SLOP, LONG_PRESS_MS, PAN_SLOP};
@@ -1114,12 +1123,32 @@ pub struct GestureDetectorWidget {
     /// flagged scroll surface marks `took_drag` in it when its takeover runs,
     /// after the `Down`-time report. Replaced on every primary `Down`.
     scroll_claim_cell: Option<Rc<Cell<InnerScrollState>>>,
+    /// The drag-claim cell this detector hosted around the press's `Down`
+    /// forward, holding the axes claimed below it (see the [module
+    /// docs](self#drag-recognition)); `None` unless a drag is wired.
+    /// Replaced on every primary `Down`.
+    drag_claim_cell: Option<Rc<Cell<DragClaim>>>,
 }
 
 impl GestureDetectorWidget {
     /// Whether any drag recognizer takes part in a press.
     fn drags_wired(&self) -> bool {
         self.vertical_drag.is_wired() || self.horizontal_drag.is_wired() || self.pan.is_wired()
+    }
+
+    /// The axes the wired drag recognizers take: a pan takes both.
+    fn wired_axes(&self) -> DragAxes {
+        let mut axes = DragAxes::NONE;
+        if self.horizontal_drag.is_wired() {
+            axes |= DragAxes::HORIZONTAL;
+        }
+        if self.vertical_drag.is_wired() {
+            axes |= DragAxes::VERTICAL;
+        }
+        if self.pan.is_wired() {
+            axes |= DragAxes::BOTH;
+        }
+        axes
     }
 
     fn drag_callbacks(&mut self, axis: DragAxis) -> &mut ErasedDragCallbacks {
@@ -1152,13 +1181,37 @@ impl GestureDetectorWidget {
     }
 
     /// Forward a primary `Down` to the child, returning what a scroll surface
-    /// below reported into the ambient claim cell on the way. Only a detector
-    /// with a vertical drag wired listens: it reads the cell of an enclosing
+    /// below reported into the ambient scroll claim on the way
+    /// ([`Self::forward_down_scroll`]). A detector with any drag wired also
+    /// hosts a fresh drag-claim cell around the forward, keeps it for the
+    /// press, and then claims what was collected in it plus its own wired
+    /// axes from the drag host enclosing it. One with no drag wired hosts
+    /// nothing and claims nothing, so claims below it pass straight through.
+    fn forward_down(
+        &mut self,
+        ctx: &mut EventCtx,
+        event: &InputEvent,
+    ) -> (InnerScrollState, Option<Rc<Cell<InnerScrollState>>>) {
+        if !self.drags_wired() {
+            self.drag_claim_cell = None;
+            return self.forward_down_scroll(ctx, event);
+        }
+        let cell = Rc::new(Cell::new(DragClaim::default()));
+        let scroll = with_drag_claim(&cell, || self.forward_down_scroll(ctx, event));
+        self.drag_claim_cell = Some(cell);
+        if let Some(cell) = &self.drag_claim_cell {
+            claim_drag(cell.get().axes | self.wired_axes());
+        }
+        scroll
+    }
+
+    /// The scroll-claim half of [`Self::forward_down`]. Only a detector with
+    /// a vertical drag wired listens: it reads the cell of an enclosing
     /// scroll surface when one is forwarding this `Down` (that surface reads
     /// the same report back afterwards, so nested-scroll arbitration is
     /// untouched), and otherwise provides a cell of its own around the
     /// forward, the way an outer scroll surface does for an inner one.
-    fn forward_down(
+    fn forward_down_scroll(
         &mut self,
         ctx: &mut EventCtx,
         event: &InputEvent,
@@ -1510,6 +1563,7 @@ impl<State: 'static> View<State> for GestureDetectorView<State> {
             drag_start_behavior: self.drag_start_behavior,
             scroll_claim: InnerScrollState::default(),
             scroll_claim_cell: None,
+            drag_claim_cell: None,
         }
     }
 
@@ -5316,5 +5370,113 @@ mod tests {
         let outcome = rm_remove(&view, &mut w, &mut state);
         assert_eq!(outcome.ran, 0);
         assert_eq!(state.log, paid);
+    }
+
+    /// A leaf that claims the axes in its shared cell on every pointer `Down`.
+    struct ClaimOnDown(Rc<Cell<DragAxes>>);
+    struct ClaimOnDownWidget(Rc<Cell<DragAxes>>);
+    impl<State: 'static> View<State> for ClaimOnDown {
+        type Element = ClaimOnDownWidget;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> ClaimOnDownWidget {
+            ClaimOnDownWidget(Rc::clone(&self.0))
+        }
+        fn rebuild(
+            &self,
+            _: &Self,
+            _: &mut ClaimOnDownWidget,
+            _: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+    impl Widget for ClaimOnDownWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.max()
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+        fn event(&mut self, _ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            match event {
+                InputEvent::Pointer(p) if p.phase == PointerPhase::Down => {
+                    claim_drag(self.0.get());
+                    EventResult::Handled
+                }
+                _ => EventResult::Ignored,
+            }
+        }
+    }
+
+    fn built(view: &GestureDetectorView<TapState>) -> GestureDetectorWidget {
+        let mut counter = 0u64;
+        View::<TapState>::build(view, &mut BuildCtx::new(&mut counter))
+    }
+
+    fn collected(w: &GestureDetectorWidget) -> DragAxes {
+        w.drag_claim_cell
+            .as_ref()
+            .expect("a drag detector hosts a cell")
+            .get()
+            .axes
+    }
+
+    #[test]
+    fn a_claim_below_lands_in_the_nearest_detectors_cell() {
+        let axes = Rc::new(Cell::new(DragAxes::HORIZONTAL));
+        let view = GestureDetector::<TapState, _>(ClaimOnDown(Rc::clone(&axes)))
+            .on_vertical_drag_start(|_: &mut TapState, _| {});
+        let mut w = built(&view);
+        dispatch(
+            &mut w,
+            &mut TapState::default(),
+            &ev(PointerPhase::Down, 10.0, 10.0),
+        );
+        assert_eq!(collected(&w), DragAxes::HORIZONTAL);
+    }
+
+    #[test]
+    fn claims_from_two_claimants_union_in_the_cell() {
+        let axes = Rc::new(Cell::new(DragAxes::VERTICAL));
+        let inner = GestureDetector::<TapState, _>(ClaimOnDown(Rc::clone(&axes)))
+            .on_horizontal_drag_update(|_: &mut TapState, _| {});
+        let view =
+            GestureDetector::<TapState, _>(inner).on_vertical_drag_start(|_: &mut TapState, _| {});
+        let mut w = built(&view);
+        dispatch(
+            &mut w,
+            &mut TapState::default(),
+            &ev(PointerPhase::Down, 10.0, 10.0),
+        );
+        assert_eq!(collected(&w), DragAxes::BOTH);
+    }
+
+    #[test]
+    fn a_tap_only_detector_hosts_no_cell() {
+        let axes = Rc::new(Cell::new(DragAxes::BOTH));
+        let view = GestureDetector::<TapState, _>(ClaimOnDown(Rc::clone(&axes)))
+            .on_tap(|s: &mut TapState| s.taps += 1);
+        let mut w = built(&view);
+        dispatch(
+            &mut w,
+            &mut TapState::default(),
+            &ev(PointerPhase::Down, 10.0, 10.0),
+        );
+        assert!(w.drag_claim_cell.is_none());
+    }
+
+    #[test]
+    fn the_cell_is_replaced_on_the_next_press() {
+        let axes = Rc::new(Cell::new(DragAxes::HORIZONTAL));
+        let view = GestureDetector::<TapState, _>(ClaimOnDown(Rc::clone(&axes)))
+            .on_pan_update(|_: &mut TapState, _| {});
+        let mut w = built(&view);
+        let mut state = TapState::default();
+        dispatch(&mut w, &mut state, &ev(PointerPhase::Down, 10.0, 10.0));
+        dispatch(&mut w, &mut state, &ev(PointerPhase::Up, 10.0, 10.0));
+        let first = Rc::clone(w.drag_claim_cell.as_ref().expect("first press cell"));
+        axes.set(DragAxes::NONE);
+        dispatch(&mut w, &mut state, &ev(PointerPhase::Down, 10.0, 10.0));
+        let second = w.drag_claim_cell.as_ref().expect("second press cell");
+        assert!(!Rc::ptr_eq(&first, second));
+        assert!(collected(&w).is_empty());
+        assert_eq!(first.get().axes, DragAxes::HORIZONTAL);
     }
 }
