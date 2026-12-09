@@ -156,7 +156,7 @@ pub use frust_widgets::{
     BorderStyle, Bouncing, Button, ButtonStyle, ButtonView, CaretInfo, Checkbox, CheckboxView,
     ChildKey, Clamping, ClipView, ClipWidget, Column, ConstrainedBox, ConstrainedBoxView,
     ContainerView, ContainerWidget, CrossAxisAlignment, CustomScrollView, DRAG_THRESHOLD,
-    DecelerationRate, DividerView, DividerWidget, DoubleTapDetails, DragCoordinator,
+    DecelerationRate, DividerView, DividerWidget, DoubleTapDetails, DragAxes, DragCoordinator,
     DragEndDetails, DragHighlight, DragKind, DragPhase, DragPolicy, DragSession, DragSourceId,
     DragStartBehavior, DragStartDetails, DragState, DragStateChange, DragSubscription,
     DragTargetId, DragTargetView, DragTargetWidget, DragUpdateDetails, DraggableView,
@@ -181,7 +181,7 @@ pub use frust_widgets::{
     SourceFeedback, SpanView, SpringDescription, Stack, StackView, StrokedIconSource,
     TapDownDetails, TapUpDetails, TextInput, TextInputView, TextView, Timing, Tolerance,
     TransitionSpec, TransitionState, VisibilityCallback, WindowDragRegionView, WrapAlignment,
-    WrapCrossAlignment, WrapView, WrapWidget, auto_scroll_zone, button, checkbox, clip,
+    WrapCrossAlignment, WrapView, WrapWidget, auto_scroll_zone, button, checkbox, claim_drag, clip,
     colored_box, column, container, custom_scroll_view, divider, drag_target, draggable, flexible,
     glass_surface, hero, icon, icon_button, indexed_stack, inflexible, item_strip, keep_alive,
     keep_focus, keyed, list_view, mouse_region, overlay_portal, page_view, radio, reorderable_list,
@@ -1004,6 +1004,12 @@ pub mod authoring {
     /// dismissal was attempted (Escape, backdrop press, or back), and [`DismissDecision`] answers
     /// whether it proceeds (`Keep` holds the host open). Also at `frust_widgets`' crate root.
     pub use frust_widgets::{DismissCause, DismissDecision};
+
+    /// The drag-claim vocabulary a custom widget's event handler uses to claim a drag for
+    /// itself: [`claim_drag`] ORs a [`DragAxes`] set into the nearest enclosing cell, so a
+    /// nested drag resolves against the axes its ancestors and descendants claimed. Also at
+    /// `frust_widgets`' crate root and flat at [`frust::claim_drag`](crate::claim_drag).
+    pub use frust_widgets::{DragAxes, claim_drag};
 
     /// Flags that a paint-time widget needs a deferred state-bearing flush: it raises the flag and
     /// receives a `Housekeeping` broadcast with `&mut State` on the next rebuild. Plugin modal
