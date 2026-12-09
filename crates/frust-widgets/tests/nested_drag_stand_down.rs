@@ -17,7 +17,7 @@ use frust_core::{
 };
 use frust_widgets::{
     Bouncing, Clamping, DragAxes, GestureDetector, GestureDetectorView, ScrollController,
-    ScrollView, claim_drag, column, item_strip, pan_zoom, scroll_view,
+    ScrollView, SizedBox, claim_drag, column, item_strip, pan_zoom, scroll_view,
 };
 use kurbo::{Point, Size};
 
@@ -67,6 +67,9 @@ enum Inner {
     /// Window-sized vertical drag rows in a clamping horizontal item strip
     /// three windows wide.
     VerticalRowsInStrip,
+    /// A horizontal drag row in a long `Bouncing` vertical scroll, the one window-sized
+    /// item of a `Bouncing` horizontal item strip (the strip's content fits).
+    HorizontalRowInScrollInFittingStrip,
     /// A vertical drag detector that also fires a long press.
     LongPressDetector,
     /// A claimant in the top 100 px, blank content below.
@@ -206,6 +209,15 @@ fn body(inner: Inner, controller: &ScrollController) -> AnyView<Log> {
             (0u32..3).map(|key| (key, vertical_detector(WINDOW.height))),
         )
         .physics(Clamping::new())),
+        Inner::HorizontalRowInScrollInFittingStrip => any(item_strip([(
+            0u32,
+            SizedBox::<Log>(Some(WINDOW.width), None).child(
+                scroll_view(horizontal_detector(LONG))
+                    .physics(Bouncing::new())
+                    .controller(controller.clone()),
+            ),
+        )])
+        .physics(Bouncing::new())),
         Inner::LongPressDetector => {
             any(vertical_detector(WINDOW.height)
                 .on_long_press(|log: &mut Log| log.long_presses += 1))
@@ -586,4 +598,16 @@ fn a_vertical_row_in_a_horizontal_strip_stands_a_vertical_outer_down() {
     harness.drag_down();
     assert_eq!(harness.log.outer_starts, 0);
     assert_eq!(harness.log.inner_starts, 1, "the row drags");
+}
+
+/// The strip's content fits, but `Bouncing` still takes a horizontal press to
+/// rubber-band and cancels the row. The vertical scroll in between registers
+/// as able to take both directions, on the other axis, which the strip discards, so the strip hides the row's
+/// claim and the outer drags: never neither.
+#[test]
+fn a_fitting_bouncing_strip_over_a_vertical_scroll_leaves_the_drag_to_the_outer() {
+    let mut harness = Harness::deferring_horizontal(Inner::HorizontalRowInScrollInFittingStrip);
+    harness.drag_right();
+    assert_eq!(harness.log.inner_starts, 0, "the strip cancels the row");
+    assert_eq!(harness.log.outer_starts, 1);
 }
