@@ -421,13 +421,19 @@ pub struct TooltipWidget {
 
 impl TooltipWidget {
     /// Drop the hover trigger back to rest, dismissing a hover-opened bubble.
-    fn reset_hover(&mut self) {
+    ///
+    /// Reports whether anything was armed, pending, open, or closing, so a
+    /// caller redraws only when something changed.
+    fn reset_hover(&mut self) -> bool {
+        let changed =
+            self.hover_armed || !matches!(self.hover_phase, HoverPhase::Idle) || self.hover_open;
         self.hover_armed = false;
         self.hover_phase = HoverPhase::Idle;
         if self.hover_open {
             self.hover_open = false;
             self.begin_exit();
         }
+        changed
     }
 
     /// Step the hover delay machine with this paint's `hovering` reading.
@@ -435,7 +441,9 @@ impl TooltipWidget {
         match (self.hover_phase, hovering) {
             (HoverPhase::Idle, true) => self.hover_phase = HoverPhase::Pending(input_now),
             (HoverPhase::Pending(_), false) => self.hover_phase = HoverPhase::Idle,
-            (HoverPhase::Open, false) => self.reset_hover(),
+            (HoverPhase::Open, false) => {
+                self.reset_hover();
+            }
             _ => {}
         }
         if let HoverPhase::Pending(since) = self.hover_phase
@@ -611,12 +619,8 @@ impl Widget for TooltipWidget {
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
         match event {
-            InputEvent::Scroll { .. } => {
-                self.reset_hover();
-                ctx.request_redraw();
-            }
-            InputEvent::Key(k) if k.key == Key::Named(NamedKey::Escape) => {
-                self.reset_hover();
+            InputEvent::Scroll { .. } if self.reset_hover() => ctx.request_redraw(),
+            InputEvent::Key(k) if k.key == Key::Named(NamedKey::Escape) && self.reset_hover() => {
                 ctx.request_redraw();
             }
             _ => {}
@@ -1173,6 +1177,49 @@ mod tests {
         );
         assert_eq!(w.phase, TooltipPhase::Exiting);
         assert!(!w.hover_open);
+    }
+
+    #[test]
+    fn scroll_and_escape_over_an_idle_tooltip_request_no_redraw() {
+        let scroll = InputEvent::Scroll {
+            position: Point::new(10.0, 10.0),
+            delta: frust::authoring::ScrollDelta::Lines(0.0, 1.0),
+        };
+        let escape = InputEvent::Key(frust::authoring::KeyEvent {
+            key: Key::Named(NamedKey::Escape),
+            modifiers: frust::authoring::Modifiers::default(),
+            repeat: false,
+        });
+        for event in [&scroll, &escape] {
+            let mut w = build_tooltip("Server settings");
+            let mut state = ();
+            let state_any: &mut dyn Any = &mut state;
+            let mut ctx = EventCtx::new(state_any, Point::ZERO, Size::new(100.0, 40.0));
+            w.event(&mut ctx, event);
+            assert!(!ctx.needs_redraw(), "idle: no redraw for {event:?}");
+
+            // A pending hover still closes and redraws.
+            let mut w = build_tooltip("Server settings");
+            w.hover_armed = true;
+            w.hover_phase = HoverPhase::Pending(FrameTime::ZERO);
+            let state_any: &mut dyn Any = &mut state;
+            let mut ctx = EventCtx::new(state_any, Point::ZERO, Size::new(100.0, 40.0));
+            w.event(&mut ctx, event);
+            assert!(ctx.needs_redraw(), "pending hover redraws for {event:?}");
+            assert!(matches!(w.hover_phase, HoverPhase::Idle));
+            assert!(!w.hover_armed);
+
+            // An open hover closes and redraws.
+            let mut w = build_tooltip("Server settings");
+            w.phase = TooltipPhase::Shown;
+            w.hover_phase = HoverPhase::Open;
+            w.hover_open = true;
+            let state_any: &mut dyn Any = &mut state;
+            let mut ctx = EventCtx::new(state_any, Point::ZERO, Size::new(100.0, 40.0));
+            w.event(&mut ctx, event);
+            assert!(ctx.needs_redraw(), "open hover redraws for {event:?}");
+            assert_eq!(w.phase, TooltipPhase::Exiting);
+        }
     }
 
     // ---- Typeface: the bubble's family follows its type-scale role --------
