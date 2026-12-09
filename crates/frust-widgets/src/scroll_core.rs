@@ -1547,8 +1547,9 @@ pub(crate) trait ScrollSurface {
             let takes = self.live_takes();
             self.core_mut().takes_at_down = Some(takes);
         }
+        let own = self.claim_report();
         if let Some(host) = ambient_scroll_claim() {
-            host.set(self.claim_report());
+            host.set(own);
             if self.core().yield_drag_at_edge {
                 self.core_mut().claim_host = Some(host);
             }
@@ -1567,6 +1568,19 @@ pub(crate) trait ScrollSurface {
         });
         self.core_mut().inner_at_down = claim.get();
         self.settle_inner_at_down();
+        // A surface whose own report registered nothing (content that fits
+        // under a physics with no pull to report) has nothing to tell the
+        // scroll claim above it, so it hands up the same-axis state it
+        // collected below (`inner_at_down`, already settled) instead: a
+        // nested scroll's report is not lost behind a surface that would
+        // never act on it. A surface whose own report is registered keeps
+        // it, whatever it decides about the press.
+        if !own.registered
+            && self.core().inner_at_down.registered
+            && let Some(host) = ambient_scroll_claim()
+        {
+            host.set(self.core().inner_at_down);
+        }
         // The nested drag claim (`crate::drag_claim`): cross-axis claims
         // always pass up. Own-axis ones pass up only when the takeover will
         // not fire on this press; otherwise it would cancel that content, and
