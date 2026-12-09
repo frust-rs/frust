@@ -78,7 +78,10 @@ contacts and resampling / Desktop scale gestures), using `examples/playground`'s
 A device gate for the mobile mouse routing ([input-and-pointer.md](input-and-pointer.md)), with a
 Bluetooth mouse or trackpad on an Android device and an iPad (the iOS app's Info.plist must set
 `UIApplicationSupportsIndirectInputEvents`), on a page with a hover-reactive widget, a list and a
-context-menu target. **Not yet run** on any device or simulator.
+context-menu target. **Results:** Android (a phone on Android 14 with a virtual mouse,
+2026-12-09): hover, the three buttons, press-drag-out, drag and horizontal scroll passed, also
+with TalkBack on; a button held across backgrounding left the widget pressed (open). Not yet run:
+iOS, a list's scroll direction, a context-menu target, touch exploration speech.
 
 - **Hover:** moving the pointer over a hover-reactive widget shows its hover state and leaving the
   window or view clears it; finger touches show none.

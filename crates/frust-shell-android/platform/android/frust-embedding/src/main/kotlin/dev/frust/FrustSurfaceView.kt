@@ -1928,7 +1928,8 @@ class FrustSurfaceView(
      * After those two branches every other offerable key is offered to the
      * framework as a key event ([offerKey]) unless [onKeyPreIme] already did
      * (with a field focused it does so only for [terminalPreImeOffer]; every
-     * other key gets the IME first); a key a widget handled is consumed. A key that arrives here while a
+     * other key gets the IME first); a key a widget handled is consumed. A
+     * key that arrives here while a
      * field is focused got past the IME, so when the framework declined it
      * ([KEY_VERDICT_NOT_DELIVERED]: typed text is never a key event to a
      * field) [hardwareTextFallback] types or deletes it, which cannot
