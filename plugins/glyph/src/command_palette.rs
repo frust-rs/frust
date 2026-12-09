@@ -32,21 +32,26 @@
 //! phase and fires the state-free close callback only once the exit completes
 //! (from paint — sound because `NavigatorController::pop` merely enqueues an op).
 //!
-//! # Focus lands in the input on open, never on a scrim-bound dismiss
+//! # Focus lands in the input as the palette appears
 //!
-//! Frust has no focus-on-*appear* seam yet (focus can only be claimed from an
-//! event pass — see `crate::material::dialog`'s auto-focus note) — so "on
-//! open" is realized at the palette's **first event pass**, routing a synthetic
-//! tap into its [`TextInput`](frust::TextInput) child so typing flows into the
-//! field with no explicit tap. The one-shot is guarded against the outside-tap
-//! dismiss flash a naive "first event" trigger produces: an outside `Down` is
-//! itself the start of a scrim-dismiss gesture, so the guard skips the
-//! autofocus routing exactly when the first event *is* that `Down` (checked by
-//! [`CommandPaletteWidget::is_scrim_down`]) — the keyboard never flashes up
-//! only to be dismissed by the same gesture's `Up`. Any other first event
-//! (including a tap on the input/a row) still claims focus immediately.
-//! Dismissal tears down the page, which clears the field's focus/IME per the
-//! suppressing-container contract.
+//! The query field is built with [`autofocus`](frust::TextInputView::autofocus),
+//! so it requests the focus session through its own focus handle on its first
+//! paint, the same programmatic-focus path the crate's dialog and sheets take
+//! with `AppearFocus`. The request is the field's own, not a host's, so it is
+//! granted even while a field on the page under the palette holds the session
+//! (the grant replaces that session): a palette pushed from code (a shortcut,
+//! or a handler of the focused field below) takes typing, the arrow keys,
+//! Enter and Escape with no pointer event first.
+//!
+//! A palette whose grant did not land (a palette driven without a root, or a
+//! request a trap refused) still takes focus at its **first event pass**,
+//! routing a synthetic tap into the field while it holds no live focus. That
+//! fallback is guarded against the outside-tap dismiss flash: an outside
+//! `Down` is itself the start of a scrim-dismiss gesture, so the fallback is
+//! skipped exactly when the first event *is* that `Down` (checked by
+//! [`CommandPaletteWidget::is_scrim_down`]). Dismissal tears down the page,
+//! which clears the field's focus/IME per the suppressing-container contract;
+//! where focus goes next is the navigator's page-pop rule, not the palette's.
 //!
 //! # Dismissable, and back-press parity
 //!
@@ -115,6 +120,17 @@
 //! ([`frust::TextInput`]'s `themed_mono_family`, IBM Plex Mono under Glyph's
 //! baseline), so a theme that swaps its monospace family reshapes it; unthemed,
 //! it keeps the explicit IBM Plex Mono stack.
+//!
+//! # Query ink
+//!
+//! The query field's text style is explicit (its size and weight need it), and
+//! an explicit style fixes the field's text colour, while a view's build has no
+//! theme to read. So the palette resolves the query ink from the theme at
+//! layout (the theme's `on_surface`, the same token as the row labels; unthemed,
+//! the Glyph dark `fg` fallback), and when it differs from the ink the field was
+//! built with it owes a rebuild, which restyles the field. The field's caret and
+//! placeholder are not fixed by the palette: [`frust::TextInput`] resolves them
+//! from the theme itself.
 
 use crate::badge::LayoutGuard;
 use std::cell::Cell;
@@ -682,10 +698,13 @@ fn is_nav_key(key: &KeyEvent) -> bool {
 /// Build the palette's [`TextInput`](frust::TextInput) child view — the query
 /// value plus an `on_change` adapter that streams into `on_query`, and an
 /// `on_key` hook declining the navigation keys so the palette handles them.
+/// `ink` is the query text colour (see the [module docs](self)'s Query ink
+/// section); the field autofocuses on its first paint (Focus section).
 fn input_view<State: 'static>(
     query: &str,
     placeholder: &str,
     on_query: OnQuery<State>,
+    ink: Color,
 ) -> AnyView<State> {
     let oq = on_query;
     any::<State, _>(
@@ -698,6 +717,7 @@ fn input_view<State: 'static>(
                     KeyEventResult::Ignored
                 }
             })
+            .autofocus(true)
             // The theme's monospace family wins at layout; the explicit stack
             // is the unthemed fallback (and the family with no theme active).
             .themed_mono_family()
@@ -705,7 +725,7 @@ fn input_view<State: 'static>(
                 ui_face(),
                 LABEL_SIZE,
                 FontWeight::REGULAR,
-                LABEL_INK,
+                ink,
             )),
     )
 }
@@ -955,6 +975,11 @@ enum Phase {
 /// The retained widget for a [`CommandPaletteView`]. See the [module docs](self).
 pub struct CommandPaletteWidget {
     input: ChildPod,
+    /// The query ink the input child was last built or rebuilt with.
+    input_ink: Color,
+    /// The query ink the last layout resolved from the theme; a rebuild
+    /// restyles the input with it when it differs from `input_ink`.
+    query_ink: Color,
     footer: Option<ChildPod>,
     empty: Option<ChildPod>,
     preview: Option<ChildPod>,
@@ -1015,7 +1040,7 @@ pub struct CommandPaletteWidget {
     reveal_pending: bool,
     phase: Phase,
     driver: Option<TransitionDriver>,
-    /// Whether the input has been auto-focused (once, on the first event pass).
+    /// Whether the first event pass has run (the focus fallback, once).
     autofocused: bool,
     /// The result row a press is in flight on (fires on up-inside).
     pressed_row: Option<usize>,
@@ -1088,8 +1113,15 @@ impl<State: 'static> View<State> for CommandPaletteView<State> {
     type Element = CommandPaletteWidget;
 
     fn build(&self, ctx: &mut BuildCtx<'_>) -> CommandPaletteWidget {
+        // No theme reaches a build: the field starts on the unthemed ink and
+        // the first layout under a theme restyles it (module docs' Query ink).
         let input = frust::authoring::build_child(
-            &input_view::<State>(&self.query, &self.placeholder, self.on_query.clone()),
+            &input_view::<State>(
+                &self.query,
+                &self.placeholder,
+                self.on_query.clone(),
+                LABEL_INK,
+            ),
             ctx,
         );
         let build = |v: &Option<AnyView<State>>, ctx: &mut BuildCtx<'_>| {
@@ -1097,6 +1129,8 @@ impl<State: 'static> View<State> for CommandPaletteView<State> {
         };
         let mut widget = CommandPaletteWidget {
             input,
+            input_ink: LABEL_INK,
+            query_ink: LABEL_INK,
             footer: build(&self.footer, ctx),
             empty: build(&self.empty, ctx),
             preview: build(&self.preview, ctx),
@@ -1158,9 +1192,22 @@ impl<State: 'static> View<State> for CommandPaletteView<State> {
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
         let mut flags = ChangeFlags::NONE;
-        let prev_input = input_view::<State>(&prev.query, &prev.placeholder, prev.on_query.clone());
-        let next_input = input_view::<State>(&self.query, &self.placeholder, self.on_query.clone());
+        // The next field takes the ink the last layout resolved (module docs'
+        // Query ink); the previous one is described by the ink it was built with.
+        let prev_input = input_view::<State>(
+            &prev.query,
+            &prev.placeholder,
+            prev.on_query.clone(),
+            element.input_ink,
+        );
+        let next_input = input_view::<State>(
+            &self.query,
+            &self.placeholder,
+            self.on_query.clone(),
+            element.query_ink,
+        );
         flags |= frust::authoring::rebuild_child(&prev_input, &next_input, &mut element.input, ctx);
+        element.input_ink = element.query_ink;
         flags |= reconcile_view_slot(
             prev.footer.as_ref(),
             self.footer.as_ref(),
@@ -1235,7 +1282,12 @@ impl<State: 'static> View<State> for CommandPaletteView<State> {
     }
 
     fn teardown(&self, element: &mut CommandPaletteWidget, ctx: &mut BuildCtx<'_>) {
-        let input = input_view::<State>(&self.query, &self.placeholder, self.on_query.clone());
+        let input = input_view::<State>(
+            &self.query,
+            &self.placeholder,
+            self.on_query.clone(),
+            element.input_ink,
+        );
         frust::authoring::teardown_child(&input, &mut element.input, ctx);
         for (view, pod) in [
             (&self.footer, &mut element.footer),
@@ -1567,7 +1619,8 @@ impl CommandPaletteWidget {
     }
 
     /// Route a synthetic tap into the input to claim focus on the first
-    /// (non-scrim-dismiss) event — see the [module docs](self)'s focus note.
+    /// (non-scrim-dismiss) event when the appear request has not focused it —
+    /// see the [module docs](self)'s focus note.
     /// Uses a Down+Up through [`frust::authoring::route_event_single`] so the input's
     /// capture is cleanly released and the focus request propagates up the
     /// modal chain.
@@ -1754,7 +1807,7 @@ impl Widget for CommandPaletteWidget {
         // Resolve owned styles up front so the immutable theme borrow of `ctx`
         // ends before the mutable text-layout calls below. Each family is its
         // type-scale role's (see the module docs' Typeface section).
-        let (prompt_style, label_style, detail_style, hint_style, caption_style, accent) = {
+        let (prompt_style, label_style, detail_style, hint_style, caption_style, accent, ink) = {
             let theme = Theme::from_layout_ctx(ctx);
             let prompt_family =
                 theme.map_or_else(display_face, |t| t.type_scale.headline_small.family.clone());
@@ -1780,8 +1833,12 @@ impl Widget for CommandPaletteWidget {
                 palette_style(hint_family.clone(), HINT_SIZE, FontWeight::REGULAR, muted),
                 palette_style(hint_family, HINT_SIZE, FontWeight::MEDIUM, muted),
                 resolve_ring(theme),
+                resolve_label(theme),
             )
         };
+        // The query field's ink, applied at the next rebuild when it changed
+        // (see the module docs' Query ink section and `paint`).
+        self.query_ink = ink;
         let area_w = finite_or_zero(bc.max().width);
         let area_h = finite_or_zero(bc.max().height);
         let bounded_h = bc.max().height.is_finite();
@@ -1969,6 +2026,12 @@ impl Widget for CommandPaletteWidget {
         if !ctx.is_hovered() {
             self.hover_row = None;
         }
+        // The query field still carries an ink the theme no longer resolves
+        // to: owe the rebuild that restyles it (module docs' Query ink).
+        if self.query_ink != self.input_ink {
+            frust::authoring::mark_pending_result_flush();
+            ctx.request_frame();
+        }
 
         let theme = Theme::from_paint_ctx(ctx);
         let (enter, exit) = resolve_timings(theme);
@@ -2136,13 +2199,14 @@ impl Widget for CommandPaletteWidget {
             }
             return EventResult::Ignored;
         }
-        // Auto-focus the input on the first event pass — unless that very
-        // first event is the `Down` half of a scrim-dismiss gesture (see the
-        // module docs' focus note and `is_scrim_down`): claiming focus there
-        // would flash the keyboard up only for the matching `Up` to dismiss it.
+        // The focus fallback: on the first event pass, a field the appear
+        // request did not focus takes focus here — unless that very first
+        // event is the `Down` half of a scrim-dismiss gesture (see the module
+        // docs' focus note and `is_scrim_down`): claiming focus there would
+        // flash the keyboard up only for the matching `Up` to dismiss it.
         if !self.autofocused {
             self.autofocused = true;
-            if !self.is_scrim_down(event) {
+            if !self.input.holds_live_focus() && !self.is_scrim_down(event) {
                 self.autofocus_input(ctx);
             }
         }
@@ -2947,6 +3011,228 @@ mod tests {
         assert!(
             state.results.is_empty(),
             "no pop, so no result callback fires"
+        );
+    }
+
+    // -- Focus on appear: a palette pushed from code over a focused field --
+
+    #[derive(Default)]
+    struct OpenState {
+        /// Edits the field on the page under the palette received.
+        below: Vec<String>,
+        queries: Vec<String>,
+        selected: Vec<usize>,
+        highlights: Vec<usize>,
+        results: Vec<Option<usize>>,
+    }
+
+    /// A navigator whose root page is one text field bound to `below`, with
+    /// the palette pushed from code (never through a pointer event) and the
+    /// frames driven by hand: rebuild, layout and paint, no input between.
+    struct OpenFixture {
+        controller: NavigatorController<OpenState>,
+        root: RenderRoot<OpenState, NavigatorView<OpenState>>,
+        state: OpenState,
+        tcx: TextContext,
+        below: frust::FocusHandle,
+        clock_ms: f64,
+    }
+
+    impl OpenFixture {
+        /// The field below already holds the focus session.
+        fn with_the_field_below_focused() -> Self {
+            let mut f = OpenFixture {
+                controller: NavigatorController::new(),
+                root: RenderRoot::new(),
+                state: OpenState::default(),
+                tcx: TextContext::new(),
+                below: frust::FocusHandle::new(),
+                clock_ms: 0.0,
+            };
+            f.settle();
+            f.below.request();
+            f.settle();
+            assert!(f.below.is_focused(), "fixture: the field below has focus");
+            assert!(f.root.is_focus_active());
+            f
+        }
+
+        fn frame(&mut self) {
+            let ctrl = self.controller.clone();
+            let below = self.below.clone();
+            let mut app = move |_: &mut OpenState| {
+                let below = below.clone();
+                navigator(&ctrl, move || {
+                    core_any::<OpenState, _>(
+                        text_input(String::new(), |s: &mut OpenState, t: String| {
+                            s.below.push(t)
+                        })
+                        .focus_handle(below.clone()),
+                    )
+                })
+            };
+            self.root.rebuild(&mut app, &mut self.state);
+            self.root
+                .layout_with_text(Size::new(800.0, 600.0), &mut self.tcx as &mut dyn Any);
+            self.clock_ms += 100.0;
+            self.root
+                .paint(&mut Recorder::default(), ft_ms(self.clock_ms));
+        }
+
+        /// A second of frames: past the enter and exit ramps, and past the
+        /// rebuild a focus grant is owed to.
+        fn settle(&mut self) {
+            for _ in 0..10 {
+                self.frame();
+            }
+        }
+
+        fn show(&mut self) {
+            show_command_palette(
+                &self.controller,
+                || {
+                    command_palette(
+                        items(3),
+                        |s: &mut OpenState, q| s.queries.push(q),
+                        |s: &mut OpenState, i: usize| s.selected.push(i),
+                    )
+                    .on_highlight(|s: &mut OpenState, i: usize| s.highlights.push(i))
+                },
+                |s: &mut OpenState, result: PopResult| s.results.push(result.take::<usize>()),
+            );
+            self.settle();
+        }
+
+        fn send(&mut self, event: &InputEvent) {
+            self.root.event(&mut self.state, event);
+        }
+    }
+
+    #[test]
+    fn a_palette_pushed_over_a_focused_field_takes_the_keyboard_without_a_press() {
+        let mut f = OpenFixture::with_the_field_below_focused();
+        f.show();
+        assert_eq!(f.controller.depth(), 2, "the palette page is up");
+        assert!(
+            !f.below.is_focused(),
+            "the field below gave the session up to the palette's field"
+        );
+        assert!(f.root.is_focus_active(), "the palette's field holds it");
+
+        f.send(&char_key("x"));
+        assert_eq!(
+            f.state.queries,
+            vec!["x".to_string()],
+            "the next typed character lands in the palette query"
+        );
+        assert!(f.state.below.is_empty(), "the field below took no key");
+
+        f.send(&key(NamedKey::ArrowDown));
+        assert_eq!(f.state.highlights, vec![1], "ArrowDown moves the highlight");
+
+        f.send(&key(NamedKey::Enter));
+        assert_eq!(f.state.selected, vec![1], "Enter selects the highlight");
+    }
+
+    #[test]
+    fn escape_closes_a_palette_pushed_over_a_focused_field() {
+        let mut f = OpenFixture::with_the_field_below_focused();
+        f.show();
+        f.send(&key(NamedKey::Escape));
+        f.settle();
+        assert_eq!(f.controller.depth(), 1, "Escape closed the palette");
+        assert_eq!(f.state.results, vec![None], "a cancel pops with no result");
+        assert!(f.state.below.is_empty(), "the field below took no key");
+    }
+
+    #[test]
+    fn an_ime_preedit_in_the_palette_field_keeps_its_keys() {
+        let mut f = OpenFixture::with_the_field_below_focused();
+        f.show();
+        f.send(&InputEvent::Ime(frust_core::ImeEvent::Compose {
+            text: "k".to_string(),
+            cursor: Some((1, 1)),
+        }));
+        assert_eq!(
+            f.state.queries.last().map(String::as_str),
+            Some("k"),
+            "the preedit reaches the palette's field"
+        );
+        // Enter belongs to the input method while its preedit is live: it
+        // confirms the candidate and never reaches the palette's `on_key` hook.
+        f.send(&key(NamedKey::Enter));
+        assert!(
+            f.state.selected.is_empty(),
+            "Enter in a live preedit selects no row"
+        );
+        f.send(&InputEvent::Ime(frust_core::ImeEvent::Commit(
+            "k".to_string(),
+        )));
+        f.send(&key(NamedKey::Enter));
+        assert_eq!(
+            f.state.selected,
+            vec![0],
+            "once committed, Enter selects the highlight again"
+        );
+        assert!(f.state.below.is_empty(), "the field below took nothing");
+    }
+
+    // -- Query ink: resolved from the theme, the constant only unthemed ----
+
+    /// The glyph-run colours of a settled frame of a palette with one typed
+    /// query and no rows (so the only runs are the prompt and the query).
+    fn query_run_colors(theme: Option<Theme>) -> Vec<Color> {
+        fn logic(_s: &mut AppState) -> CommandPaletteView<AppState> {
+            command_palette(
+                Vec::new(),
+                |s: &mut AppState, q| s.queries.push(q),
+                |s: &mut AppState, i: usize| s.selected.push(i),
+            )
+            .query("deploy")
+        }
+        let mut root: RenderRoot<AppState, CommandPaletteView<AppState>> = RenderRoot::new();
+        if let Some(theme) = theme {
+            root.set_theme(Box::new(theme));
+        }
+        let mut state = AppState::default();
+        let mut tcx = TextContext::new();
+        let mut rec = Recorder::default();
+        for ms in [0.0, 100.0, 200.0, 300.0] {
+            root.rebuild(&mut logic, &mut state);
+            root.layout_with_text(Size::new(800.0, 600.0), &mut tcx as &mut dyn Any);
+            rec = Recorder::default();
+            root.paint(&mut rec, ft_ms(ms));
+        }
+        rec.glyph_colors
+    }
+
+    #[test]
+    fn the_query_paints_in_the_theme_ink_under_a_light_theme() {
+        // A non-baseline light theme, and Glyph's own light scheme.
+        for light in [
+            Theme::neutral().with_brightness(frust::Brightness::Light),
+            crate::baseline().with_brightness(frust::Brightness::Light),
+        ] {
+            let ink = light.scheme().on_surface;
+            assert_ne!(ink, LABEL_INK, "fixture: the light ink is not the fallback");
+            let colors = query_run_colors(Some(light));
+            assert!(
+                colors.contains(&ink),
+                "the typed query is painted with the theme's ink: {colors:?}"
+            );
+            assert!(
+                !colors.contains(&LABEL_INK),
+                "the unthemed fallback is not painted under a theme: {colors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_query_keeps_the_fallback_ink_unthemed() {
+        let colors = query_run_colors(None);
+        assert!(
+            colors.contains(&LABEL_INK),
+            "with no theme the query paints the fallback ink: {colors:?}"
         );
     }
 
