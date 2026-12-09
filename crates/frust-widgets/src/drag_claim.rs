@@ -6,9 +6,10 @@
 //!
 //! A `GestureDetector` with a drag wired hosts a cell and claims what it
 //! collected plus its own axes from the host above; `pan_zoom` claims both
-//! axes for a press its child ignores; a scroll surface passes its cell up
-//! only while it has nothing to scroll. `edge_pan` and `draggable` write no
-//! claim. See `docs/widgets/gestures.md`.
+//! axes for a press its child ignores. A scroll surface passes cross-axis
+//! claims up, and own-axis ones only when its takeover cannot fire on this
+//! press; a direction-free snapshot, so a one-direction edge yield still
+//! hides them. `edge_pan` and `draggable` write none. See `docs/widgets/gestures.md`.
 
 use std::cell::Cell;
 use std::ops::{BitOr, BitOrAssign};
@@ -60,6 +61,14 @@ impl DragAxes {
         Self::new(
             self.horizontal || other.horizontal,
             self.vertical || other.vertical,
+        )
+    }
+
+    /// The axes of this set that are not in `other`.
+    pub(crate) const fn without(self, other: Self) -> Self {
+        Self::new(
+            self.horizontal && !other.horizontal,
+            self.vertical && !other.vertical,
         )
     }
 }
@@ -140,7 +149,7 @@ mod tests {
     use kurbo::{Point, Size};
 
     use super::*;
-    use crate::{GestureDetector, pan_zoom, scroll_view};
+    use crate::{Bouncing, Clamping, GestureDetector, SizedBox, column, pan_zoom, scroll_view};
 
     #[test]
     fn axes_combine_as_a_set() {
@@ -150,6 +159,11 @@ mod tests {
         axes |= DragAxes::VERTICAL;
         assert!(axes.vertical() && !axes.horizontal());
         assert_eq!(axes.union(DragAxes::NONE), DragAxes::VERTICAL);
+        assert_eq!(
+            DragAxes::BOTH.without(DragAxes::VERTICAL),
+            DragAxes::HORIZONTAL
+        );
+        assert!(DragAxes::VERTICAL.without(DragAxes::BOTH).is_empty());
     }
 
     #[test]
@@ -262,23 +276,67 @@ mod tests {
         host.get().axes
     }
 
-    /// Scroll-view content claiming the horizontal axis, `height` px tall.
-    fn content(height: f64) -> Claimer {
+    /// Scroll-view content claiming `axes`, `height` px tall.
+    fn content(axes: DragAxes, height: f64) -> Claimer {
         Claimer {
             height,
-            ..Claimer::new(DragAxes::HORIZONTAL, true)
+            ..Claimer::new(axes, true)
         }
     }
 
     #[test]
-    fn a_scroll_surface_that_can_scroll_keeps_its_content_claims() {
-        assert!(claimed_above(|_| scroll_view(content(1000.0))).is_empty());
+    fn a_scroll_surface_that_can_take_the_drag_keeps_its_own_axis_claims() {
+        let long = |axes: DragAxes| claimed_above(move |_| scroll_view(content(axes, 1000.0)));
+        assert!(long(DragAxes::VERTICAL).is_empty());
+        assert_eq!(long(DragAxes::BOTH), DragAxes::HORIZONTAL);
     }
 
     #[test]
-    fn a_scroll_surface_whose_content_fits_passes_the_claim_up() {
-        let claimed = claimed_above(|_| scroll_view(content(200.0)));
-        assert_eq!(claimed, DragAxes::HORIZONTAL);
+    fn a_scroll_surface_always_passes_cross_axis_claims_up() {
+        for height in [200.0, 1000.0] {
+            let claimed = claimed_above(|_| scroll_view(content(DragAxes::HORIZONTAL, height)));
+            assert_eq!(claimed, DragAxes::HORIZONTAL, "content {height} px tall");
+        }
+    }
+
+    #[test]
+    fn a_scroll_surface_passes_own_axis_claims_up_only_when_it_cannot_take_the_press() {
+        let fitting = content(DragAxes::VERTICAL, 200.0);
+        let clamping = claimed_above(|_| scroll_view(fitting).physics(Clamping::new()));
+        assert_eq!(
+            clamping,
+            DragAxes::VERTICAL,
+            "Clamping refuses content that fits"
+        );
+        let bouncing = claimed_above(|_| scroll_view(fitting).physics(Bouncing::new()));
+        assert!(
+            bouncing.is_empty(),
+            "Bouncing rubber-bands content that fits"
+        );
+        let yielding = claimed_above(|_| {
+            scroll_view(fitting)
+                .physics(Bouncing::new())
+                .yield_drag_at_edge()
+        });
+        assert_eq!(yielding, DragAxes::VERTICAL, "it yields both directions");
+    }
+
+    /// A nested scroll that can take either direction makes the long scroll
+    /// around it defer every drag, so the detector's claim between them
+    /// passes on up.
+    #[test]
+    fn a_scroll_surface_deferring_every_direction_passes_own_axis_claims_up() {
+        let claimed = claimed_above(|_| {
+            let inner = scroll_view(content(DragAxes::NONE, 1000.0)).physics(Bouncing::new());
+            let detector =
+                GestureDetector::<(), _>(inner).on_vertical_drag_start(|_: &mut (), _| {});
+            scroll_view(
+                column()
+                    .child(SizedBox(None, Some(300.0)).child(detector))
+                    .child(content(DragAxes::NONE, 1000.0)),
+            )
+        });
+        assert_eq!(claimed, DragAxes::VERTICAL);
     }
 
     #[test]

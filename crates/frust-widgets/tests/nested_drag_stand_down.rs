@@ -1,6 +1,7 @@
-//! An outer `GestureDetector` with a vertical drag wired around a widget that
-//! takes drags of its own: another detector, a `pan_zoom`, a scroll view, or
-//! a custom widget that claims the drag through `claim_drag`.
+//! An outer `GestureDetector` with a vertical (or horizontal) drag wired
+//! around a widget that takes drags of its own: another detector, a
+//! `pan_zoom`, a scroll view, or a custom widget that claims the drag
+//! through `claim_drag`.
 //!
 //! By default the outer detector starts its drag once, whatever sits below
 //! it and whatever that widget claims. Built with `defer_to_nested_drags()`
@@ -15,8 +16,8 @@ use frust_core::{
     RenderRoot, View, Widget, any,
 };
 use frust_widgets::{
-    Clamping, DragAxes, GestureDetector, GestureDetectorView, ScrollController, ScrollView,
-    claim_drag, column, pan_zoom, scroll_view,
+    Bouncing, Clamping, DragAxes, GestureDetector, GestureDetectorView, ScrollController,
+    ScrollView, claim_drag, column, item_strip, pan_zoom, scroll_view,
 };
 use kurbo::{Point, Size};
 
@@ -54,6 +55,18 @@ enum Inner {
     HorizontalRowIn {
         height: f64,
     },
+    /// A vertical drag row inside an unflagged `Bouncing` scroll over
+    /// `height` px.
+    VerticalRowInBouncing {
+        height: f64,
+    },
+    /// A pan detector inside an unflagged scroll over `height` px.
+    PanRowIn {
+        height: f64,
+    },
+    /// Window-sized vertical drag rows in a clamping horizontal item strip
+    /// three windows wide.
+    VerticalRowsInStrip,
     /// A vertical drag detector that also fires a long press.
     LongPressDetector,
     /// A claimant in the top 100 px, blank content below.
@@ -181,6 +194,18 @@ fn body(inner: Inner, controller: &ScrollController) -> AnyView<Log> {
         }
         Inner::VerticalRowIn { height } => any(scroll(vertical_detector(height), controller)),
         Inner::HorizontalRowIn { height } => any(scroll(horizontal_detector(height), controller)),
+        Inner::VerticalRowInBouncing { height } => any(scroll_view(vertical_detector(height))
+            .physics(Bouncing::new())
+            .controller(controller.clone())),
+        Inner::PanRowIn { height } => any(scroll(
+            GestureDetector::<Log, _>(Block::plain(height))
+                .on_pan_start(|log: &mut Log, _| log.inner_starts += 1),
+            controller,
+        )),
+        Inner::VerticalRowsInStrip => any(item_strip(
+            (0u32..3).map(|key| (key, vertical_detector(WINDOW.height))),
+        )
+        .physics(Clamping::new())),
         Inner::LongPressDetector => {
             any(vertical_detector(WINDOW.height)
                 .on_long_press(|log: &mut Log| log.long_presses += 1))
@@ -191,10 +216,19 @@ fn body(inner: Inner, controller: &ScrollController) -> AnyView<Log> {
     }
 }
 
-/// The outer detector, counting its vertical drag starts, around `inner`.
-fn outer(inner: Inner, defer: bool, controller: &ScrollController) -> GestureDetectorView<Log> {
-    let detector = GestureDetector::<Log, _>(body(inner, controller))
-        .on_vertical_drag_start(|log: &mut Log, _| log.outer_starts += 1);
+/// The outer detector, counting its drag starts on one axis, around `inner`.
+fn outer(
+    inner: Inner,
+    defer: bool,
+    horizontal: bool,
+    controller: &ScrollController,
+) -> GestureDetectorView<Log> {
+    let detector = GestureDetector::<Log, _>(body(inner, controller));
+    let detector = if horizontal {
+        detector.on_horizontal_drag_start(|log: &mut Log, _| log.outer_starts += 1)
+    } else {
+        detector.on_vertical_drag_start(|log: &mut Log, _| log.outer_starts += 1)
+    };
     if defer {
         detector.defer_to_nested_drags()
     } else {
@@ -205,6 +239,8 @@ fn outer(inner: Inner, defer: bool, controller: &ScrollController) -> GestureDet
 struct Harness {
     inner: Inner,
     defer: bool,
+    /// Whether the outer drags horizontally rather than vertically.
+    horizontal: bool,
     controller: ScrollController,
     root: RenderRoot<Log, GestureDetectorView<Log>>,
     log: Log,
@@ -213,9 +249,14 @@ struct Harness {
 
 impl Harness {
     fn new(inner: Inner, defer: bool) -> Self {
+        Self::with_outer(inner, defer, false)
+    }
+
+    fn with_outer(inner: Inner, defer: bool, horizontal: bool) -> Self {
         let mut harness = Self {
             inner,
             defer,
+            horizontal,
             controller: ScrollController::new(),
             root: RenderRoot::new(),
             log: Log::default(),
@@ -231,10 +272,16 @@ impl Harness {
         Self::new(inner, true)
     }
 
+    /// A harness whose outer detector drags horizontally and defers to
+    /// nested drags.
+    fn deferring_horizontal(inner: Inner) -> Self {
+        Self::with_outer(inner, true, true)
+    }
+
     fn frame(&mut self) {
-        let (inner, defer) = (self.inner, self.defer);
+        let (inner, defer, horizontal) = (self.inner, self.defer, self.horizontal);
         let controller = self.controller.clone();
-        let mut logic = move |_: &mut Log| outer(inner, defer, &controller);
+        let mut logic = move |_: &mut Log| outer(inner, defer, horizontal, &controller);
         self.root.rebuild(&mut logic, &mut self.log);
         self.root.layout(WINDOW);
         self.root.paint(
@@ -497,4 +544,46 @@ fn a_second_finger_on_a_nested_pan_zoom_does_not_start_the_outer() {
     harness.touch(0, Up, 80.0, PRESS_Y - TRAVEL);
     harness.frame();
     assert_eq!(harness.log.outer_starts, 0);
+}
+
+// A scroll surface always passes its content's cross-axis claims up, and its
+// own-axis claims only when its takeover cannot fire on this press.
+
+#[test]
+fn a_horizontal_row_in_a_long_vertical_scroll_stands_a_horizontal_outer_down() {
+    let mut harness = Harness::deferring_horizontal(Inner::HorizontalRowIn { height: LONG });
+    harness.drag_right();
+    assert_eq!(harness.log.outer_starts, 0);
+    assert_eq!(harness.log.inner_starts, 1, "the row drags");
+}
+
+/// A fitting `Bouncing` scroll accepts the drag (it rubber-bands), so it
+/// hides the row's claim and takes the press over, cancelling the row. Its
+/// scroll claim is not registered (nothing to scroll), so the outer drags:
+/// the outer is not stood down for a row that then gets cancelled.
+#[test]
+fn a_fitting_bouncing_scroll_takes_the_press_and_the_outer_drags() {
+    let mut harness = Harness::deferring(Inner::VerticalRowInBouncing { height: SHORT });
+    harness.drag_up_from(150.0);
+    assert_eq!(harness.log.inner_starts, 0, "the scroll cancels the row");
+    assert_eq!(harness.log.outer_starts, 1);
+}
+
+#[test]
+fn a_pan_in_a_long_vertical_scroll_stands_a_horizontal_outer_down() {
+    let mut harness = Harness::deferring_horizontal(Inner::PanRowIn { height: LONG });
+    harness.drag_right();
+    assert_eq!(harness.log.outer_starts, 0);
+    assert_eq!(harness.log.inner_starts, 1, "the pan drags");
+}
+
+/// Pinned at its leading edge under `Clamping`, the strip's scroll claim
+/// cannot take a finger-down drag, so only the row's passed-up vertical
+/// claim stands the outer down.
+#[test]
+fn a_vertical_row_in_a_horizontal_strip_stands_a_vertical_outer_down() {
+    let mut harness = Harness::deferring(Inner::VerticalRowsInStrip);
+    harness.drag_down();
+    assert_eq!(harness.log.outer_starts, 0);
+    assert_eq!(harness.log.inner_starts, 1, "the row drags");
 }
