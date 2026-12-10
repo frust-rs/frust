@@ -20,10 +20,11 @@
 //! scheduler tests do. Besides scheduling, every direction must record the
 //! page's isolating layer with the whole row inside it, so the test cannot
 //! pass by never fading. Which walk serves a frame is told through
-//! `Schedule::build_walk` with `Walk::Lazy`: the reduced crossfade, which
-//! isolates both pages, is asserted to need the second walk; the custom fade
-//! and `Glyph`, which isolate only the fading page, are served by the first
-//! (see `assert_fades`).
+//! `Schedule::build_walk` with `Walk::Lazy`: the custom fade (lower bar's
+//! backdrop at the root, three glass controls inside the page layer) and the
+//! reduced crossfade are asserted to need the second walk; `Glyph` is served
+//! by the first (see `assert_fades`). Every glass surface carries an explicit
+//! translucent material, since an opaque one records no backdrop blur.
 //!
 //! The scheduler is host-only (no device is opened), so this runs in the
 //! ordinary gate.
@@ -36,7 +37,7 @@ use frust_engine::schedule::{MAX_LIVE_PAGES, PageConfig, RetainedLayers, Round, 
 use frust_gpu::{DownlevelProfile, TierCaps};
 use frust_scene::Scene;
 use frust_testing::frame::{FrameSpec, frame, test_text_context};
-use frust_theme::Theme;
+use frust_theme::{GlassFill, GlassMaterial, ShadowSpec, Theme};
 use frust_widgets::motion::animated_opacity;
 use frust_widgets::nav::transition::Layer;
 use frust_widgets::{
@@ -91,6 +92,23 @@ fn fade_page(progress: f64, is_pop: bool, _size: Size) -> (Layer, Layer) {
     }
 }
 
+/// A translucent glass material. The neutral theme's tiers are opaque, and an
+/// opaque material records no backdrop blur, so each surface here carries this
+/// one explicitly: every glass surface then records a real backdrop blur.
+fn glass(blur: f64) -> GlassMaterial {
+    GlassMaterial {
+        blur_radius_intent: blur,
+        fills_light: vec![GlassFill::new(1.0, 1.0, 1.0, 0.3)],
+        fills_dark: vec![GlassFill::new(0.0, 0.0, 0.0, 0.4)],
+        hairline_alpha: 0.3,
+        shadow: ShadowSpec {
+            y_offset: 2.0,
+            blur_std_dev: 4.0,
+            color_alpha: 0.12,
+        },
+    }
+}
+
 /// The lower route: a glass bar over the whole width, a backdrop blur at the
 /// root.
 fn lower_page() -> impl View<()> {
@@ -99,6 +117,7 @@ fn lower_page() -> impl View<()> {
             .fill(Color::from_rgb8(200, 210, 230))
             .size(402.0, 56.0),
     )
+    .material(glass(20.0))
 }
 
 /// A glass control.
@@ -108,6 +127,7 @@ fn control() -> impl View<()> {
             .fill(Color::from_rgb8(220, 220, 240))
             .size(80.0, 40.0),
     )
+    .material(glass(8.0))
 }
 
 /// The upper route: a row of `children` translucent widgets, three glass
@@ -174,6 +194,25 @@ fn layer_tree(
     out
 }
 
+/// How many of `backdrops` sit at the root (not inside any other layer that
+/// is not itself a backdrop) and how many inside some other layer.
+fn backdrops_by_place(
+    recorder: &vello_common::record::CommandRecorder<frust_engine::EngineDraw>,
+    backdrops: &[frust_engine::filters::Backdrop],
+) -> (usize, usize) {
+    let mut parent = vec![None; recorder.layers.len()];
+    for (index, layer) in recorder.layers.iter().enumerate() {
+        for child in layer.nodes.iter().filter_map(|node| node.layer) {
+            parent[child as usize] = Some(index);
+        }
+    }
+    let root = backdrops
+        .iter()
+        .filter(|b| parent[b.layer as usize].is_none())
+        .count();
+    (root, backdrops.len() - root)
+}
+
 /// The most pages any round of `rounds` holds live at once.
 fn peak_live_pages(rounds: &[Round]) -> usize {
     let mut live = [false; MAX_LIVE_PAGES];
@@ -205,6 +244,12 @@ struct Direction {
     fading: usize,
     /// Of those, the frames the first walk alone refuses.
     refused_by_first_walk: usize,
+    /// Of those, the frames with at least one backdrop recorded at the root.
+    with_root_backdrop: usize,
+    /// The most backdrops one frame carried at the root.
+    root_backdrops: usize,
+    /// The most backdrops one frame carried inside the page layer.
+    page_backdrops: usize,
     /// The most live pages any frame held.
     peak: usize,
 }
@@ -247,6 +292,12 @@ fn check_frame(
     direction.peak = direction.peak.max(peak);
     if page_layer_with_row(&compiled.recorder, children) {
         direction.fading += 1;
+        let (root, inside) = backdrops_by_place(&compiled.recorder, &compiled.backdrops);
+        if root >= 1 {
+            direction.with_root_backdrop += 1;
+        }
+        direction.root_backdrops = direction.root_backdrops.max(root);
+        direction.page_backdrops = direction.page_backdrops.max(inside);
         let first = Schedule::build_walk(
             &compiled.recorder,
             &caps,
@@ -337,13 +388,22 @@ fn run(spec: TransitionSpec, children: usize) -> (Direction, Direction) {
 /// `second_walk` is set, that some of those frames are ones the first walk
 /// alone refuses, so they really are served by the second.
 ///
-/// Measured when this test was written: only the reduced crossfade needs the
-/// second walk (it isolates both pages for the whole transition, peaking at
-/// five live pages). With the custom fade and with `Glyph` only the fading
-/// page is isolated, the first walk serves every frame in two live pages, and
-/// `second_walk` is left unset rather than pinning an incidental detail of the
-/// first walk. Every frame must still schedule, whichever walk serves it.
-fn assert_fades(push: &Direction, pop: &Direction, label: &str, second_walk: bool) {
+/// Measured when this test was written, with real backdrop blurs recorded:
+/// the custom fade carries one backdrop at the root (the lower route's bar)
+/// and three inside the page layer, four in all, the default per-frame cap,
+/// and the first walk alone refuses every fading frame of it. The reduced
+/// crossfade isolates both pages, so its backdrops all sit inside layers
+/// (none at the root) and the first walk refuses it too. `Glyph` also has no
+/// backdrop at the root and its fading frames are served by the first walk in
+/// two live pages, so it sets neither flag. Every frame must schedule,
+/// whichever walk serves it.
+fn assert_fades(
+    push: &Direction,
+    pop: &Direction,
+    label: &str,
+    root_backdrop: bool,
+    second_walk: bool,
+) {
     for (direction, name) in [(push, "push"), (pop, "pop")] {
         assert!(
             direction.frames > 1,
@@ -353,6 +413,15 @@ fn assert_fades(push: &Direction, pop: &Direction, label: &str, second_walk: boo
             direction.fading >= 1,
             "{label} {name}: no frame recorded the page's isolating layer holding the whole row, \
              so the shape this test guards is no longer produced"
+        );
+        assert!(
+            direction.root_backdrops + direction.page_backdrops >= 1,
+            "{label} {name}: no fading frame carried a backdrop blur, so the glass surfaces \
+             recorded no real backdrop"
+        );
+        assert!(
+            !root_backdrop || direction.with_root_backdrop >= 1,
+            "{label} {name}: no fading frame carried a backdrop blur at the root"
         );
         assert!(
             !second_walk || direction.refused_by_first_walk >= 1,
@@ -373,13 +442,13 @@ fn linear() -> Timing {
 #[test]
 fn a_custom_page_fade_over_five_translucent_children_schedules_every_frame() {
     let (push, pop) = run(custom(linear()), 5);
-    assert_fades(&push, &pop, "custom, five children", false);
+    assert_fades(&push, &pop, "custom, five children", true, true);
 }
 
 #[test]
 fn a_custom_page_fade_over_eight_translucent_children_schedules_every_frame() {
     let (push, pop) = run(custom(linear()), 8);
-    assert_fades(&push, &pop, "custom, eight children", false);
+    assert_fades(&push, &pop, "custom, eight children", true, true);
 }
 
 /// `ReducedCrossfade` fades both pages by plain alpha with no motion, so the
@@ -389,7 +458,7 @@ fn a_custom_page_fade_over_eight_translucent_children_schedules_every_frame() {
 fn the_reduced_crossfade_over_five_translucent_children_schedules_every_frame() {
     let spec = TransitionSpec::new(PageTransition::ReducedCrossfade, linear());
     let (push, pop) = run(spec, 5);
-    assert_fades(&push, &pop, "reduced crossfade", true);
+    assert_fades(&push, &pop, "reduced crossfade", false, true);
 }
 
 /// `Glyph` fades a page too: its entering page ramps `0 -> 1` over the last
@@ -399,5 +468,5 @@ fn the_reduced_crossfade_over_five_translucent_children_schedules_every_frame() 
 #[test]
 fn the_glyph_transition_over_five_translucent_children_schedules_every_frame() {
     let (push, pop) = run(TransitionSpec::glyph(), 5);
-    assert_fades(&push, &pop, "glyph", false);
+    assert_fades(&push, &pop, "glyph", false, false);
 }
