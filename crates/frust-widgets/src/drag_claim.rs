@@ -102,8 +102,9 @@ impl BitOrAssign for DragAxes {
 }
 
 /// The union of the axes claimed below one host's `Down` forward, and
-/// whether a host above that one defers to nested drags.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// whether a host above that one defers to nested drags. Hosts build it with
+/// [`DragClaim::for_host`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DragClaim {
     pub(crate) axes: DragAxes,
     /// Whether a drag host at or above the one that pushed this cell opted
@@ -206,8 +207,8 @@ mod tests {
 
     #[test]
     fn a_claim_reaches_only_the_nearest_cell_and_unions_its_axes() {
-        let outer = Rc::new(Cell::new(DragClaim::default()));
-        let inner = Rc::new(Cell::new(DragClaim::default()));
+        let outer = Rc::new(Cell::new(DragClaim::for_host(false)));
+        let inner = Rc::new(Cell::new(DragClaim::for_host(false)));
         with_drag_claim(&outer, || {
             with_drag_claim(&inner, || {
                 claim_drag(DragAxes::HORIZONTAL);
@@ -249,7 +250,7 @@ mod tests {
 
     #[test]
     fn an_unwinding_forward_pops_its_cell() {
-        let cell = Rc::new(Cell::new(DragClaim::default()));
+        let cell = Rc::new(Cell::new(DragClaim::for_host(false)));
         let unwound = catch_unwind(AssertUnwindSafe(|| {
             with_drag_claim(&cell, || panic!("child dispatch panicked"))
         }));
@@ -336,8 +337,8 @@ mod tests {
         root.layout(Size::new(200.0, 400.0));
         root.paint(&mut NullScene, FrameTime::ZERO);
         let host = Rc::new(Cell::new(DragClaim {
+            axes: DragAxes::NONE,
             host_defers,
-            ..DragClaim::default()
         }));
         let down = InputEvent::Pointer(PointerEvent {
             phase: PointerPhase::Down,

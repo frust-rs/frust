@@ -69,6 +69,10 @@ enum Inner {
     /// detector with only a horizontal drag wired and no opt-in, counting
     /// its starts in `middle_starts`.
     VerticalRowInBouncingUnderHorizontalDetector,
+    /// A vertical drag detector without the opt-in (counting its starts in
+    /// `middle_starts`) around a `Bouncing` scroll over [`SHORT`] content
+    /// holding a vertical drag row.
+    VerticalRowInBouncingUnderVerticalDetector,
     /// A pan detector inside an unflagged scroll over `height` px.
     PanRowIn {
         height: f64,
@@ -228,6 +232,12 @@ fn body(inner: Inner, controller: &ScrollController) -> AnyView<Log> {
                 .controller(controller.clone()),
         )
         .on_horizontal_drag_start(|log: &mut Log, _| log.middle_starts += 1)),
+        Inner::VerticalRowInBouncingUnderVerticalDetector => any(GestureDetector::<Log, _>(
+            scroll_view(vertical_detector(SHORT))
+                .physics(Bouncing::new())
+                .controller(controller.clone()),
+        )
+        .on_vertical_drag_start(|log: &mut Log, _| log.middle_starts += 1)),
         Inner::PanRowIn { height } => any(scroll(
             GestureDetector::<Log, _>(Block::plain(height))
                 .on_pan_start(|log: &mut Log, _| log.inner_starts += 1),
@@ -780,4 +790,19 @@ fn a_long_scroll_under_a_fitting_bouncing_scroll_stands_the_outer_down() {
     harness.drag_up_from(100.0);
     assert_eq!(harness.log.outer_starts, 0, "the outer stands down");
     assert!(harness.controller.offset() > 0.0, "the inner scrolls");
+}
+
+#[test]
+fn a_non_opted_middle_detector_still_starts_when_the_outer_defers_to_a_nested_claimant() {
+    let mut harness = Harness::deferring(Inner::VerticalRowInBouncingUnderVerticalDetector);
+    harness.drag_up();
+    assert_eq!(harness.log.inner_starts, 1, "the claiming control drags");
+    assert_eq!(
+        harness.log.middle_starts, 1,
+        "the middle detector has no opt-in, so it starts as well"
+    );
+    assert_eq!(
+        harness.log.outer_starts, 0,
+        "the opted-in outer stands down: the non-opted middle forwards the claim up"
+    );
 }
