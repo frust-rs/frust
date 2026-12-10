@@ -17,12 +17,26 @@ runtime env var, resolved once and cached.
 | Variable | Purpose | Default |
 |---|---|---|
 | GPU timestamps (`gpu_q`, `gpu_prepass_us`/`gpu_main_us`/`gpu_composite_us`/`gpu_blit_us` — `FRUST_TRACE_RAW`'s v4 fields) | Real per-pass GPU time via pass-boundary `timestamp_writes` (`wgpu::Features::TIMESTAMP_QUERY`) (`frust_gpu::diag::TimestampRing`, spans named by `frust_engine::diag::EngineSpan`). `gpu_q=1` only on a `perf-trace` build whose adapter actually offers the feature; every other case — no `perf-trace`, no adapter feature, or a frame ahead of the ring's first completed readback (readings lag up to `RING_FRAMES` = 4 frames; a frame whose Main span has no valid pair — its only pass drew nothing, `GpuFrameSpans::is_measured` false — counts too) — reports the ordinary `gpu_q=0`, not a failure; a refused frame abandons its ring slot rather than mapping it. Full raw-line field format: `benchmarks/PROTOCOL.md`. | `gpu_q=0` (no reading) |
-| `FRUST_RENDER_INJECT_REFUSAL` = `plan:N` \| `record:N` | Fault-injection knob for the device gate: refuses every Nth (N >= 1) frame reaching that stage, `plan` before acquire (`Skipped`, the last frame persists) and `record` after it (the backstop frame presents). Compile-time define or runtime env var; a non-empty runtime value wins; unset, empty or unparsable is off, and an unparsable value warns once. Honoured in release builds too, so never bake it into a shipped build. Injected refusals are logged and reported as `injected by FRUST_RENDER_INJECT_REFUSAL`; read the outcome from `SurfaceRenderer::engine_refusals() -> EngineRefusalReport` (`#[non_exhaustive]`: `count` over both stages and every surface the renderer held, `first_reason` latched). | off |
+| `FRUST_RENDER_INJECT_REFUSAL` = `plan:N` \| `record:N` | Fault-injection knob for the device gate: refuses every Nth (N >= 1) frame reaching that stage, `plan` before acquire (`Skipped`, the last frame persists) and `record` after it (the backstop frame presents). Compile-time define or runtime env var; a non-empty runtime value wins; unset, empty or unparsable is off, and an unparsable value warns once. Honoured in release builds too, so never bake it into a shipped build. Injected refusals are logged and reported as `injected by FRUST_RENDER_INJECT_REFUSAL`; read the outcome from `SurfaceRenderer::engine_refusals() -> EngineRefusalReport` (`#[non_exhaustive]`: `count` over both stages and every surface the renderer held, `first_reason` latched, `last_reason` following the most recent refusal). | off |
 | `FRUST_FIRST_FRAME_WARM_UP` = `steal` \| `await` \| `finish` | How the first frame after each surface install meets the engine's pipeline warm-up (`frust-render`'s `FirstFrameWarmUp`, one setting for every shell, logged once per process): `steal` requests only what the frame draws, `await` waits up to 1 s for the worker to build the whole list, `finish` builds the rest of the list on the render thread. Compile-time define or runtime env, a non-empty runtime value winning; an unknown value warns and keeps the default. `await` and `finish` are diagnostics — they make the first frame pay the whole list (see [PERFORMANCE_BASELINES.md](../PERFORMANCE_BASELINES.md) § Engine close-out per device) and widen the window Android's 2 s surface-destroy barrier has to cover. | `steal` |
 
 On Adreno the measured `gpu_main` moves with the governor's DCVS clock choice, so A/B GPU work with
 the kgsl `gpuclk`/`gpubusy` counters beside the timing (readable on the Pixel 4a, not the Pixel 4);
 see [PERFORMANCE_BASELINES.md](../PERFORMANCE_BASELINES.md) § Engine close-out per device.
+
+**Refused frames in the trace.** The raw line (`FRUST_TRACE_RAW`, format v5) ends with
+`refused=0|1`, `1` when `engine_refusals().count` advanced across that frame; it is independent of
+`skipped`, and a line without the token reads as not refused. The `frust-perf frame` summary line
+carries `refused=<count>` beside `skipped=`, and the devtools `FrameStats` message carries an
+optional `refused` (omitted when false). The in-app summary leaves refused frames out of the
+duration percentiles but still counts them in `over_60hz` / `over_120hz`;
+`benchmarks/harness/stats.py` leaves them out of both, and the TUI and MCP timing summaries do not
+yet leave them out of anything (field detail: `benchmarks/PROTOCOL.md`). A refusal is logged in full
+for the first five, then once as a suppression notice naming the running total, then as a warn-level
+summary at most once per 2 seconds while refusals continue: the count since the last summary, the
+running total and the first 160 characters of the latest reason. The summary fires only from a
+refusal, so the tail of a streak that ends inside a window is not logged; read `refused=` or
+`engine_refusals()` for the total.
 
 **The `frust-perf enc` line** (`perf-trace` only, one per 60 frames): a `<phase>_us` median per
 `CompileSpans`/`EncodeSpans` column plus `total`, then the counts in `ENCODE_TRACE_COUNTS` order —

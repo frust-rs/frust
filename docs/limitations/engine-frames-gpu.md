@@ -122,15 +122,17 @@ swapchain image — `wgpu-vulkan-discard-texture-noop`). Since the shape is a
 property of the layer tree, a shape that refuses once refuses every frame: the
 surface holds its last presented image while the app keeps running.
 
-Served, in two walks: a lazy walk first, and only when it runs out of pages an eager walk over the same recording, where a layer with isolated children takes its own page early and composites finished children into it in batches. Together they serve every tree of regular isolated layers inside the chain bound (`MAX_CHAIN_DEPTH`), a fan of any width under any ancestor included, within `MAX_LIVE_PAGES` (2 + `MAX_SPILL_PAGES` = 5) live pages; so a fading page holding many translucent children is presented, a frame the eager walk serves paying extra render passes for its batch cuts (not yet measured). Also served: a single-primitive Gaussian blur or shadow-only drop shadow as a filter-round sequence, sized by `filter_page_size` (refusing with `IntermediateTextureTooLarge` past the adapter ceiling, `IntermediateTextureLimitReached` past the pool's budget). What still refuses: a chain deeper than the chain bound; a filter that is not one of the two served kinds (flood and the composite-original drop shadow are reserved); a filter layer recorded inside another layer; non-default blend, mask and layer-clip layers; and any refusal other than running out of pages, which the first walk returns with no second walk.
+Served, in two walks: a lazy walk first, and only when it runs out of pages an eager walk over the same recording, where a layer with isolated children takes its own page early and composites finished children into it in batches. Together they serve every tree of regular isolated layers inside the chain bound (`MAX_CHAIN_DEPTH`), a fan of any width under any ancestor included, within `MAX_LIVE_PAGES` (2 + `MAX_SPILL_PAGES` = 5) live pages; so a fading page holding many translucent children is presented, a frame the eager walk serves paying extra render passes for its batch cuts. Device gate (the playground's Fade page, three push and pop cycles): on an OnePlus 9 (Android 15, Adreno 660) the single-walk scheduler refused 191 of 301 frames, freezing a whole fade, and the two-walk one refused 0 of 251 (frame total p50 14.0 ms, p95 22.6 ms, max 49.2 ms; GPU about 6 ms, 4.7 ms on the frames the old build presented); on an iPhone 13 mini (iOS 27.2) 0 of 224 refused (p50 6.3 ms, p95 23.7 ms, max 34.9 ms; no run before the change). The totals include time blocked in submit, and display wait was not separated from work. The extra passes of a batch cut have no separate measurement. Also served: a single-primitive Gaussian blur or shadow-only drop shadow as a filter-round sequence, sized by `filter_page_size` (refusing with `IntermediateTextureTooLarge` past the adapter ceiling, `IntermediateTextureLimitReached` past the pool's budget). What still refuses: a chain deeper than the chain bound; a filter that is not one of the two served kinds (flood and the composite-original drop shadow are reserved); a filter layer recorded inside another layer; non-default blend, mask and layer-clip layers; and any refusal other than running out of pages, which the first walk returns with no second walk.
 
 **Accepted because**: the engine carries no second renderer to fall back to on
 one surface; skipping loudly beats rendering the shape wrong, and a refusal
 decided before acquire leaves the previous frame on screen.
 
-**Trigger for removal**: the served set covers the widget tree's real shapes; the
-remaining refused shapes are not ones it records. The general algorithm is a
-stub behind the `full-scheduler` feature.
+**Trigger for removal**: not yet met. What remains is skip-without-fallback for the shapes still
+refused (chains past the chain bound, unserved filter kinds, non-default blend, mask and layer-clip
+layers): the entry closes when a refused frame has a fallback that presents something, or when no
+recorded widget tree reaches any of those shapes. The general algorithm is a stub behind the
+`full-scheduler` feature.
 
 ### `wgpu-vulkan-discard-texture-noop` — a dropped un-presented swapchain texture leaks its image on Vulkan
 

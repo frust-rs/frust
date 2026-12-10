@@ -54,6 +54,11 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `HeroDirective::Morph` is a `#[non_exhaustive]` variant and gains the field `radius`. Migration:
   a pattern adds `..` (`Morph { dest, radius, .. }`), and code that built the variant calls
   `HeroDirective::morph(dest, radius)`.
+- `frust_shell_common::perf::FramePasses` and `RenderSpans` gain the public field `refused: bool`,
+  and the devtools wire `FrameStats` gains `refused: bool`. A struct literal of any of them no
+  longer compiles. Migration: add `refused: false`, or `..Default::default()` for the first two.
+  `FrameStats` omits the field from its JSON when false and reads it as false when absent, so the
+  protocol version is unchanged and older peers interoperate.
 
 ### Added
 
@@ -187,6 +192,19 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `frust::authoring`. Only `GestureDetector`, `pan_zoom` and the core, Material, shadcn and beUI
   sliders declare theirs; every other drag-taking widget (`edge_pan`, `draggable`,
   `card_switcher`, a scrollbar thumb and the rest) declares none.
+- Perf records name the frames the render engine refused. The raw line (`FRUST_TRACE_RAW`) is format
+  v5 and ends with `refused=0|1`, independent of `skipped`; the `frust-perf frame` summary line
+  reports `refused=` and leaves refused frames out of its duration percentiles (they still count
+  toward `over_60hz` and `over_120hz`); `benchmarks/harness/stats.py` leaves them out of both.
+  Devtools `FrameStats` carries the flag. A line without the token reads as not refused.
+- `frust_engine::validate_frame_plan(scene, root, size)`, a device-free check of the plan stage: it
+  runs `validate_scene`, then compiles and schedules the frame at fixed capabilities, so a layer
+  shape the scheduler refuses is found without a GPU. It is re-exported from `frust_render`. The
+  scheduler gains `frust_engine::schedule::Walk` (`Lazy`, `Eager`), `Schedule::build_walk` to run
+  one walk alone and `Schedule::build_frame_walked`, which also reports which walk served.
+- A continuing run of engine refusals logs a warn-level summary at most once every 2 seconds after
+  the first five and the suppression notice: the count since the last summary, the running total
+  and the first 160 characters of the latest reason. `EngineRefusalReport` gains `last_reason`.
 
 ### Changed
 
@@ -219,6 +237,14 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - Under `PageTransition::ReducedCrossfade`, heroes shared by two pages no longer fly: each
   crossfades with its page. The navigator keeps only the resolved preset, so this also holds when
   an app picks `ReducedCrossfade` itself with reduce motion off.
+- The `Tester` fails a test whose frame the engine's scheduler would refuse (a layer shape it does
+  not serve, say), where before only `validate_scene`'s checks applied. A test that produces such a
+  frame on purpose opts out with `TesterOptions::allow_refused_frames(true)`. The check cannot see
+  the adapter's texture ceiling, retained-page residency or refusals raised while encoding on a
+  device.
+- A backdrop inside a layer below full opacity no longer counts toward the per-frame backdrop cap,
+  as the engine already drops it. The count can still run high, and refuse the frame, when a
+  retained body's layer brackets are unbalanced.
 
 ### Fixed
 
@@ -262,6 +288,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   dialog no longer delivers input to its content.
 - During a pop, a hero's destination is no longer empty once the leaving page has faded out: a hero
   paints in place on any frame where the page that would paint its morph is fully transparent.
+- A page fading during a transition with many translucent children no longer drops its frames: the
+  scheduler now serves the tree with a second, eager walk instead of refusing it, at the cost of
+  extra render passes for the frame.
 
 ## 0.6.8 — 2026-12-06
 
