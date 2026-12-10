@@ -1,7 +1,7 @@
 //! The playground sections listed in [`SECTION_LABELS`], one module per section: `platform_views`,
 //! `camera`, `responsive`, `terminal`, `keys`, `i18n`, `video_player`,
 //! `url_launcher`, `auth_session`, `database`, `graph_canvas`,
-//! `scroll_control`, `drag_drop`, `tabs`, `images`, `slivers`, `desktop_services`, `shortcuts`, `network`, `glass`, `gpu_pass`, `device_memory`, `photos`, `accessibility` (the assistive-technology fixture page), and `forms` (the keyboard / back-swipe fixture page), `start_gate` (the `StartGate` splash / error / ready page), `charts` (live charts fed from a background thread), and `sheet` (a resting bottom sheet on `DetentController`, opened on a pushed route) — each one an
+//! `scroll_control`, `drag_drop`, `tabs`, `images`, `slivers`, `desktop_services`, `shortcuts`, `network`, `glass`, `gpu_pass`, `device_memory`, `photos`, `accessibility` (the assistive-technology fixture page), and `forms` (the keyboard / back-swipe fixture page), `start_gate` (the `StartGate` splash / error / ready page), `charts` (live charts fed from a background thread), and `sheet` (a resting bottom sheet on `DetentController`, opened on a pushed route), `floats`, and `page_fade_gate` (a page fade over glass and translucent children, pushed and popped by two big buttons) — each one an
 //! OS-facing capability (or, for `graph_canvas`/`scroll_control`/`drag_drop`/
 //! `slivers`, a widget demo: `CanvasView`/`PanZoomView` for the first, a keyed
 //! `ListView` bound to a `ScrollController` for the second,
@@ -57,6 +57,7 @@ pub mod images;
 mod images_server;
 pub mod keys;
 pub mod network;
+pub mod page_fade_gate;
 pub mod photos;
 pub mod platform_views;
 pub mod responsive;
@@ -88,7 +89,7 @@ use crate::PlaygroundState;
 /// single line at that width. A page wanting a longer heading for itself
 /// (e.g. `platform_views`'s own on-page title) uses its own string literal
 /// rather than this array — see `pages/platform_views.rs`.
-pub const SECTION_LABELS: [&str; 29] = [
+pub const SECTION_LABELS: [&str; 30] = [
     "Platform",
     "Camera",
     "Layout",
@@ -118,6 +119,7 @@ pub const SECTION_LABELS: [&str; 29] = [
     "Charts",
     "Sheet",
     "Floats",
+    "Fade",
 ];
 
 /// How many of [`SECTION_LABELS`], in order, count as "primary" — shown
@@ -167,6 +169,7 @@ pub fn current(section: usize, state: &PlaygroundState) -> AnyView<PlaygroundSta
         })),
         27 => any(sheet::page(state)),
         28 => any(floats::page(state)),
+        29 => any(page_fade_gate::page(state)),
         _ => any(platform_views::page(state)),
     }
 }
