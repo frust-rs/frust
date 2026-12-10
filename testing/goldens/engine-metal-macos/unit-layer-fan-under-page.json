@@ -1,0 +1,14 @@
+{
+  "backend": "engine-metal-macos",
+  "adapter": "Apple M4",
+  "driver": "",
+  "os": "macos",
+  "frust_commit": "6206a7b99cadcc6892c8deeef75b6965d5be91dc",
+  "case": "unit-layer-fan-under-page",
+  "tolerance": {
+    "channel": 2,
+    "alpha": 2,
+    "diff_pixels": 0
+  },
+  "timestamp": "2026-12-10T11:21:26Z"
+}
