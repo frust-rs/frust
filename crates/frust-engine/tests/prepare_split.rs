@@ -38,6 +38,7 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use frust_engine::renderer::{FramePass, RegionCopyMode};
+use frust_engine::schedule::MAX_CHAIN_DEPTH;
 use frust_engine::{EngineError, EngineRenderer, EngineTarget, OutputAlpha};
 use frust_gpu::{HeadlessTarget, SceneTextureId, Texture, TextureDesc, TierCaps};
 use frust_scene::{Scene, SceneBuilder};
@@ -231,38 +232,23 @@ fn backdrop(builder: &mut SceneBuilder<'_>, width: u32, height: u32) {
     );
 }
 
-/// The four-wide fan the scheduler refuses
-/// (`tests/schedule.rs`'s `a_four_wide_fan_inside_a_dimmed_page_beside_a_sibling_escalates`),
-/// recorded through the scene builder: an outer translucent layer holding a
-/// flat translucent child and a translucent child carrying four translucent
-/// children of its own. The fan's children fill the spill pool, leaving none
-/// of the `MAX_LIVE_PAGES` live pages for the fan parent's own round.
-fn four_wide_fan_inside_a_dimmed_page() -> Scene {
+/// A chain of translucent layers one deeper than the scheduler's depth cap,
+/// each holding a fill of its own, under the target-filling backdrop. Every
+/// layer is isolated, so the depth check refuses the frame on the first walk
+/// with no second walk, and `prepare` refuses it before anything is acquired.
+fn deeper_than_the_cap_chain() -> Scene {
     let mut scene = Scene::new();
     let mut builder = SceneBuilder::new(&mut scene);
     backdrop(&mut builder, SIZE, SIZE);
-    let outer = Rect::new(0.0, 0.0, 224.0, 192.0);
-    builder.push_layer(outer, 0.5);
-    {
-        let flat = Rect::new(16.0, 16.0, 64.0, 64.0);
-        builder.push_layer(flat, 0.5);
-        builder.fill_rect(flat, Brush::Solid(RED));
-        builder.pop_layer();
-
-        let parent = Rect::new(80.0, 16.0, 208.0, 176.0);
-        builder.push_layer(parent, 0.5);
-        {
-            for (i, color) in [GREEN, BLUE, RED, GREEN].into_iter().enumerate() {
-                let x = 88.0 + 28.0 * i as f64;
-                let child = Rect::new(x, 32.0, x + 24.0, 160.0);
-                builder.push_layer(child, 0.5);
-                builder.fill_rect(child, Brush::Solid(color));
-                builder.pop_layer();
-            }
-        }
+    let mut rect = Rect::new(0.0, 0.0, 224.0, 192.0);
+    for _ in 0..=MAX_CHAIN_DEPTH {
+        builder.push_layer(rect, 0.5);
+        builder.fill_rect(rect, Brush::Solid(RED));
+        rect = Rect::new(rect.x0 + 2.0, rect.y0 + 2.0, rect.x1 - 2.0, rect.y1 - 2.0);
+    }
+    for _ in 0..=MAX_CHAIN_DEPTH {
         builder.pop_layer();
     }
-    builder.pop_layer();
     scene
 }
 
@@ -362,13 +348,13 @@ fn of_usage_is_the_single_sampled_answer_for_every_usage_and_format() {
 
 #[test]
 #[ignore = "requires a GPU (Vulkan/Metal); run with `cargo test -p frust-engine --test prepare_split -- --ignored --test-threads=1`"]
-fn prepare_refuses_a_four_wide_fan_inside_a_dimmed_page_and_leaves_the_encoder_untouched() {
+fn prepare_refuses_a_chain_past_the_depth_cap_and_leaves_the_encoder_untouched() {
     let _serialized = render_lock();
     let (device, queue, caps) = gpu();
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let mut renderer = renderer(&device, &caps);
     let target = HeadlessTarget::new(&device, SIZE, SIZE, FORMAT);
-    let scene = four_wide_fan_inside_a_dimmed_page();
+    let scene = deeper_than_the_cap_chain();
 
     // A frame that drew before it, so a refusal that kept the last frame's
     // record would be visible.

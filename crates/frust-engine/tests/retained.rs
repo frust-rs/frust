@@ -26,7 +26,8 @@ use frust_engine::cache::retained::{
 };
 use frust_engine::compile::CompiledFrame;
 use frust_engine::schedule::{
-    MAX_LIVE_PAGES, PageConfig, RetainedLayers, RetainedRole, Round, RoundOp, RoundTarget, Schedule,
+    MAX_LIVE_PAGES, PageConfig, RetainedLayers, RetainedRole, Round, RoundOp, RoundTarget,
+    Schedule, Walk,
 };
 use frust_engine::{EngineDraw, EngineError, RetainedKind, SceneCompiler};
 use frust_gpu::{DownlevelProfile, TextureAllocator, TextureDesc, TierCaps};
@@ -1267,7 +1268,7 @@ fn draw(recorder: &mut CommandRecorder<EngineDraw>, x: u16, y: u16, width: u16) 
     );
 }
 
-/// The four-wide fan `tests/schedule.rs` shows the pool cannot serve
+/// The four-wide fan `tests/schedule.rs` shows the lazy walk cannot serve
 /// (`a_four_wide_fan_inside_a_dimmed_page_beside_a_sibling_escalates`): an
 /// outer layer holding a flat child and a child carrying four children of its
 /// own.
@@ -1302,16 +1303,26 @@ fn assert_pooled_pages_within_the_bound(rounds: &[Round]) {
     }
 }
 
+/// A retained page is not a pooled page: with the outer layer retained, the
+/// four-wide fan that the lazy walk alone refuses for want of pooled pages
+/// schedules within `MAX_LIVE_PAGES`, and the retained page never takes one.
 #[test]
 fn a_retained_page_does_not_count_toward_the_live_page_bound() {
     let recorder = four_wide_fan_inside_a_dimmed_page();
     let config = PageConfig::default();
     assert!(
         matches!(
-            Schedule::build(&recorder, &caps(), &config),
+            Schedule::build_walk(
+                &recorder,
+                &caps(),
+                &config,
+                &RetainedLayers::new(),
+                &[],
+                Walk::Lazy
+            ),
             Err(EngineError::SchedulerEscalation { .. })
         ),
-        "precondition: pooled throughout, the shape needs more than MAX_LIVE_PAGES live pages"
+        "precondition: pooled throughout, the lazy walk needs more than MAX_LIVE_PAGES live pages"
     );
 
     // The outer layer retained: it holds no page group, so the shape fits.

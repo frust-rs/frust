@@ -57,6 +57,10 @@
 //!   [`MAX_SPILL_PAGES`]). Inlined (opacity-one) layers are transparent to the
 //!   count: an isolated layer's children include the isolated layers recorded
 //!   inside its inlined descendants;
+//! - a fan of any width under an isolated ancestor, and so every tree of
+//!   regular isolated layers within the [`MAX_CHAIN_DEPTH`] cap: what the
+//!   first walk runs out of pages for, a second, eager walk serves (see *Two
+//!   walks* below);
 //! - any mixture of the above that stays inside [`MAX_LIVE_PAGES`] live pages;
 //! - a Gaussian-blur or shadow-only drop-shadow [filter](crate::filters) layer
 //!   recorded directly under the frame's own surface, which takes *both*
@@ -72,16 +76,12 @@
 //! another — three pages really are live at that point — and that is where the
 //! spill pool comes in.
 //!
-//! Everything else — a layer that finds no page even after a cut and every
-//! spill slot, which a fan wider than two under an ancestor already holding a
-//! page reaches once its pending children outnumber the pool (`[A, B[C1..C5]]`
-//! at the root is among the smallest: the smallest refused shapes have seven
-//! layers, e.g. `root[A, B[C1..C5]]` and `P[Q, L[C1..C4]]`; see
-//! [`MAX_SPILL_PAGES`]), a deeper chain, a
-//! filter this engine does not render, a filter layer nested
-//! inside another recorded layer, a non-default blend mode, a layer mask or
-//! layer clip path — is refused with [`EngineError::SchedulerEscalation`]
-//! carrying a reason that names what was found.
+//! Everything else — a deeper chain, a filter this engine does not render, a
+//! filter layer nested inside another recorded layer, a non-default blend
+//! mode, a layer mask or layer clip path, and a layer that finds no page on
+//! either walk, which no tree of regular layers inside the depth cap reaches —
+//! is refused with [`EngineError::SchedulerEscalation`] carrying a reason that
+//! names what was found.
 //!
 //! ## A refusal is a skipped frame, not a fallback
 //!
@@ -166,22 +166,51 @@
 //! inlined descendants. [`MAX_SPILL_PAGES`] carries the argument.
 //!
 //! Bounded, deliberately. A layer wanting a spill slot while every one is held
-//! is refused exactly as before, which is what keeps a frame's live
-//! intermediates at [`MAX_LIVE_PAGES`] and keeps this a narrowing of the
-//! refused set rather than a step towards the general scheduler — the walk's
-//! own worst case is not finite over every fan width, so no pool size would
-//! empty it. Two callers do not reach for the pool at all: a [cut](cut_at)
-//! never takes a slot (a cut that cannot find a group is skipped, and the walk
-//! carries on to the acquire that can spill), and neither does a [filter
-//! layer](filter_rounds), whose passes ping-pong between two groups of their
-//! own and so are held to the pair.
+//! finds none, which is what keeps a frame's live intermediates at
+//! [`MAX_LIVE_PAGES`]: the lazy walk's own worst case is not finite over every
+//! fan width, so no pool size would serve it, and a layer that runs out there
+//! is handed to the eager walk (*Two walks* below) rather than to a larger
+//! pool. On the lazy walk two callers do not reach for the pool at all: a
+//! [cut](cut_at) never takes a slot (a cut that cannot find a group is
+//! skipped, and the walk carries on to the acquire that can spill), and
+//! neither does a [banded](band_rounds) layer. A [filter layer](filter_rounds)
+//! never does on either walk: its passes ping-pong between two groups of their
+//! own, so it is held to the pair.
 //!
 //! Everything the pair already served schedules exactly as it did, and so does
-//! everything one spill page already served: [`LivePages::free`] counts only
+//! everything one spill page already served — on the lazy walk, which is the
+//! only walk such a frame takes: [`LivePages::free`] counts only
 //! the two groups, so the cutting decisions that serve fans and chains are made
 //! against the state they were tuned against, the pool is reached only at the
 //! site that used to escalate, and its lowest slot — the one page the pool
 //! started as — is always the one a frame needing a single spill takes.
+//!
+//! ## Two walks
+//!
+//! Every frame is walked as described above first — the [lazy](Walk::Lazy)
+//! walk, naming a page as late as it can — and that walk's rounds are what the
+//! frame renders whenever it finds every layer a page. It runs out on one
+//! shape: a layer with no page of its own cannot be cut while both groups are
+//! held, so it keeps every child composited into it pending until it finishes
+//! — `k + 1` live pages for `k` children. `root[A, B[C1..C5]]` and
+//! `P[Q, L[C1..C4]]` are the smallest such frames.
+//!
+//! Only then is the same recording walked again, [eagerly](Walk::Eager): a
+//! layer takes its own page as soon as its first isolated child has finished,
+//! from any free page, spill slots included, by a cut that composites the
+//! child into it and hands the child's page straight back ([`settle_host`]).
+//! Every open isolated ancestor then holds exactly one page, its own, and a
+//! layer short of one cuts the innermost round that already has a target,
+//! compositing a batch of finished children and handing their pages back
+//! ([`make_room_eager`]). With every such round cut, only the ancestors' own
+//! pages are live — at most `MAX_CHAIN_DEPTH - 1` — so every tree of regular
+//! isolated layers inside the depth cap is served, a fan of any width under
+//! any ancestor included. A filter layer keeps the pair on this walk too.
+//!
+//! Refusals other than running out of pages are returned from the lazy walk as
+//! they are, with no second walk; a frame both walks run out of pages for is
+//! refused with a reason saying so. [`Schedule::build_frame_walked`] says which
+//! walk served a frame, and [`Schedule::build_walk`] runs either one alone.
 //!
 //! ## Inlined and dropped layers
 //!
@@ -304,28 +333,33 @@ pub const PING_PONG_GROUPS: usize = 2;
 /// The pages of the spill pool beside the [ping-pong pair](PING_PONG_GROUPS)
 /// ([`PageParity::Spill`] and the [`PageParity::SpillPool`] slots after it).
 ///
-/// Sized from the worst case the walk itself reaches, which is the argument
-/// below; `a_regular_tree_of_fan_width_two_never_escalates` in
+/// Sized from the worst case the lazy walk reaches over every tree whose
+/// isolated layers hold at most two isolated children each, which is the
+/// argument below; `a_regular_tree_of_fan_width_two_never_escalates` in
 /// `tests/schedule.rs` confirms it exhaustively over every such tree with at
-/// most two layers at the root, and its companion over every tree of up to ten
-/// layers of any width.
+/// most two layers at the root. The same pool serves the eager walk's worst
+/// case over every fan width (see the module header's *Two walks*), which the
+/// `every_small_tree_*` companions confirm over every tree of up to ten layers
+/// of any width, alone and behind one or two finished siblings.
 ///
-/// **Where a spill page is taken.** Only by a regular layer finishing its last
-/// round, after `make_room` has cut everything it could and both groups are
-/// still held — so at that moment both groups are live and every held spill
-/// slot is a finished page whose composite is pending in an open round. A
-/// round's own pending composites go back only when that round is emitted, and
-/// a cut (`cut_at`) of a layer that has no page yet needs a ping-pong group for
-/// it — a cut never spills. So a layer with no page, finding both groups held,
-/// keeps every child composited into it pending until it finishes.
+/// **Where the lazy walk takes a spill page.** Only by a regular layer
+/// finishing its last round, after `make_room` has cut everything it could and
+/// both groups are still held — so at that moment both groups are live and
+/// every held spill slot is a finished page whose composite is pending in an
+/// open round. A round's own pending composites go back only when that round is
+/// emitted, and a cut (`cut_at`) of a layer that has no page yet needs a
+/// ping-pong group for it — on this walk a cut never spills. So a layer with no
+/// page, finding both groups held, keeps every child composited into it
+/// pending until it finishes.
 ///
 /// **No finite worst case over every fan width.** That accumulation is bounded
 /// by nothing but the fan width: root-level `[A, B[C1..Ck]]` — a finished
 /// layer pending in the surface round beside one whose children all fade —
 /// leaves `B` unable to take a group once `A` and `C1` hold both, the surface
 /// round is cut once to hand `A`'s back, and every child from `C3` on spills:
-/// `k + 1` pages are live when `B` renders. No pool size empties the refused
-/// set; the bound is a choice.
+/// `k + 1` pages are live when `B` renders. No pool size serves every fan on
+/// this walk; the bound is a choice, and a frame past it is walked again,
+/// eagerly.
 ///
 /// **Fan width.** Inlined (opacity-one) layers are transparent to the count: an
 /// isolated layer's children include the isolated layers recorded inside its
@@ -358,11 +392,14 @@ pub const PING_PONG_GROUPS: usize = 2;
 /// level, so five at most — reached at depth 3 by `P[Q, L[C1, M[D1, D2]]]`,
 /// which is the fan-inside-a-fan `P[Q, L[C1, C2]]` plus one further nesting
 /// level — and three spill slots serve every such tree of regular layers, each
-/// fitting one page, within the depth cap. Past that, a fan under an ancestor
-/// holding a page is served while its pending children fit the pool
-/// (`[A, B[C1..C4]]` is, `[A, B[C1..C5]]` is not) and refused after. The
-/// smallest refused shapes have seven layers, e.g. `root[A, B[C1..C5]]` and
-/// `P[Q, L[C1..C4]]`; every six-layer variant is served.
+/// fitting one page, within the depth cap. Past that, the lazy walk serves a
+/// fan under an ancestor holding a page while its pending children fit the
+/// pool (`[A, B[C1..C4]]` is, `[A, B[C1..C5]]` is not) and runs out after —
+/// first at seven layers, `root[A, B[C1..C5]]` and `P[Q, L[C1..C4]]`, with
+/// every six-layer tree served — and the eager walk serves what it runs out
+/// for: there every open isolated ancestor holds only its own page between
+/// cuts, so at most `MAX_CHAIN_DEPTH - 1` pages are live when a layer looks
+/// for one.
 ///
 /// What the pool costs: a spill page is sized like any regular layer's page, so
 /// at most [`pages::DEFAULT_MAX_PAGE_SIZE`] square in `Rgba8Unorm` — 64 MiB at
@@ -375,9 +412,10 @@ pub const MAX_SPILL_PAGES: usize = 3;
 ///
 /// The [two ping-pong groups](PING_PONG_GROUPS) plus the
 /// [spill pool](MAX_SPILL_PAGES): the spill slots carry the shapes that need
-/// more than two live pages and cannot be cut into needing fewer. A shape
-/// needing more than this — after cutting an open round has been tried and
-/// could not hand one back — is a shape this scheduler does not serve.
+/// more than two live pages and cannot be cut into needing fewer. Neither walk
+/// ever holds more; a layer that finds none of them free on both walks, after
+/// cutting an open round has been tried and could not hand one back, is a
+/// shape this scheduler does not serve.
 pub const MAX_LIVE_PAGES: usize = PING_PONG_GROUPS + MAX_SPILL_PAGES;
 
 /// Where the reference renderer's general scheduler is ported.
@@ -809,180 +847,297 @@ impl Schedule {
         retained: &RetainedLayers,
         backdrops: &[Backdrop],
     ) -> Result<Vec<Round>, EngineError> {
-        let mut rounds: Vec<Round> = Vec::new();
-        let mut pages = LivePages::default();
-        // A child layer is always recorded after its parent, so a well-formed
-        // recording enters each layer exactly once. Marking them is what keeps
-        // a recording whose nodes re-enter one from being walked forever, and
-        // it bounds the stack below to one entry per recorded layer.
-        let mut entered = vec![false; recorder.layers.len()];
-        let mut stack = vec![Stream::root(&recorder.nodes)];
+        Self::build_frame_walked(recorder, caps, config, retained, backdrops)
+            .map(|(rounds, _)| rounds)
+    }
 
-        while !stack.is_empty() {
-            // Taking one node off the innermost open stream is a borrow of the
-            // stack that has to end before the step below can push or pop it.
-            let step = match stack.last_mut() {
-                None => break,
-                Some(stream) => match stream.nodes.get(stream.index) {
-                    None => Step::Done,
-                    Some(node) => {
-                        stream.index = stream.index.saturating_add(1);
-                        if node.draws.start < node.draws.end {
-                            stream.ops.push(RoundOp::Draws(node.draws.clone()));
-                        }
-                        match node.layer {
-                            None => Step::Next,
-                            Some(id) => Step::Enter {
-                                id,
-                                depth: stream.depth,
-                            },
-                        }
+    /// [`Self::build_frame`], also answering which [`Walk`] produced the
+    /// rounds (see the module header's *Two walks*).
+    ///
+    /// The [lazy](Walk::Lazy) walk runs first, and its rounds are returned
+    /// exactly as it emitted them whenever it serves the frame. Only when it
+    /// runs out of pages is the [eager](Walk::Eager) walk run over the same
+    /// recording; every other refusal is returned as the lazy walk gave it.
+    ///
+    /// # Errors
+    ///
+    /// Exactly [`Self::build`]'s. A frame neither walk can place a page for
+    /// is refused with a reason naming the layer and saying both were tried.
+    pub fn build_frame_walked(
+        recorder: &CommandRecorder<EngineDraw>,
+        caps: &TierCaps,
+        config: &PageConfig,
+        retained: &RetainedLayers,
+        backdrops: &[Backdrop],
+    ) -> Result<(Vec<Round>, Walk), EngineError> {
+        match walk_frame(recorder, caps, config, retained, backdrops, Walk::Lazy) {
+            Ok(rounds) => Ok((rounds, Walk::Lazy)),
+            Err(Refusal::Engine(error)) => Err(error),
+            Err(Refusal::OutOfPages { .. }) => {
+                match walk_frame(recorder, caps, config, retained, backdrops, Walk::Eager) {
+                    Ok(rounds) => Ok((rounds, Walk::Eager)),
+                    Err(refusal) => Err(refusal.into_error(&[Walk::Lazy, Walk::Eager])),
+                }
+            }
+        }
+    }
+
+    /// One [`Walk`] over the recording and nothing else: no second walk when
+    /// it runs out of pages, so a refusal is that walk's own.
+    ///
+    /// [`Self::build_frame`] is the frame path's entry point; this one exists
+    /// to inspect a walk by itself — what the lazy walk alone emits for a
+    /// frame, or what the eager one would emit for a frame the lazy one
+    /// already serves.
+    ///
+    /// # Errors
+    ///
+    /// Exactly [`Self::build`]'s, with an out-of-pages reason naming only
+    /// `walk`.
+    pub fn build_walk(
+        recorder: &CommandRecorder<EngineDraw>,
+        caps: &TierCaps,
+        config: &PageConfig,
+        retained: &RetainedLayers,
+        backdrops: &[Backdrop],
+        walk: Walk,
+    ) -> Result<Vec<Round>, EngineError> {
+        walk_frame(recorder, caps, config, retained, backdrops, walk)
+            .map_err(|refusal| refusal.into_error(&[walk]))
+    }
+}
+
+/// Which of the scheduler's two walks over a recording produced its rounds
+/// (see the module header's *Two walks*).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Walk {
+    /// The walk every frame starts with: a layer's page is named by the round
+    /// that finishes it, and taken earlier only by a cut that can find a
+    /// ping-pong group for it.
+    Lazy,
+    /// The walk run only over a frame the lazy one ran out of pages for: a
+    /// layer takes its own page as soon as its first isolated child has
+    /// finished, from any free page, spill slots included, and composites
+    /// its later children into it in batches.
+    Eager,
+}
+
+/// Why a walk refused a frame, typed so the out-of-pages refusal that starts
+/// the eager walk is told apart from every other one without reading the
+/// reason it would carry.
+enum Refusal {
+    /// The layer found no page to render into, after every cut the walk
+    /// could make. `spills` is whether it was offered the spill pool.
+    OutOfPages {
+        /// The layer, indexed into
+        /// [`CommandRecorder::layers`](vello_common::record::CommandRecorder::layers).
+        layer: u32,
+        /// Whether the layer is a regular one, offered the spill pool.
+        spills: bool,
+    },
+    /// Any other refusal, returned as it is.
+    Engine(EngineError),
+}
+
+impl From<EngineError> for Refusal {
+    fn from(error: EngineError) -> Self {
+        Self::Engine(error)
+    }
+}
+
+impl Refusal {
+    /// The error a caller sees, after the walks in `tried` all refused.
+    fn into_error(self, tried: &[Walk]) -> EngineError {
+        match self {
+            Self::OutOfPages { layer, spills } => escalate(out_of_pages(layer, spills, tried)),
+            Self::Engine(error) => error,
+        }
+    }
+}
+
+/// One walk over `recorder`, as [`Schedule::build_frame`] describes it, with
+/// pages taken as `walk` says.
+fn walk_frame(
+    recorder: &CommandRecorder<EngineDraw>,
+    caps: &TierCaps,
+    config: &PageConfig,
+    retained: &RetainedLayers,
+    backdrops: &[Backdrop],
+    walk: Walk,
+) -> Result<Vec<Round>, Refusal> {
+    let mut rounds: Vec<Round> = Vec::new();
+    let mut pages = LivePages::new(walk);
+    // A child layer is always recorded after its parent, so a well-formed
+    // recording enters each layer exactly once. Marking them is what keeps
+    // a recording whose nodes re-enter one from being walked forever, and
+    // it bounds the stack below to one entry per recorded layer.
+    let mut entered = vec![false; recorder.layers.len()];
+    let mut stack = vec![Stream::root(&recorder.nodes)];
+
+    while !stack.is_empty() {
+        // Taking one node off the innermost open stream is a borrow of the
+        // stack that has to end before the step below can push or pop it.
+        let step = match stack.last_mut() {
+            None => break,
+            Some(stream) => match stream.nodes.get(stream.index) {
+                None => Step::Done,
+                Some(node) => {
+                    stream.index = stream.index.saturating_add(1);
+                    if node.draws.start < node.draws.end {
+                        stream.ops.push(RoundOp::Draws(node.draws.clone()));
                     }
-                },
-            };
-
-            match step {
-                Step::Next => {}
-                Step::Done => {
-                    if let Some(stream) = stack.pop() {
-                        let carry =
-                            finish(stream, &mut stack, &mut rounds, &mut pages, caps, config)?;
-                        if let Some(parent) = stack.last_mut() {
-                            parent.ops.extend(carry);
-                        }
+                    match node.layer {
+                        None => Step::Next,
+                        Some(id) => Step::Enter {
+                            id,
+                            depth: stream.depth,
+                        },
                     }
                 }
-                Step::Enter { id, depth } => {
-                    let index = id as usize;
-                    let (Some(layer), Some(seen)) =
-                        (recorder.layers.get(index), entered.get_mut(index))
-                    else {
-                        return Err(escalate(format!(
-                            "a node enters layer {id}, which the recording does not hold"
-                        )));
-                    };
-                    if *seen {
-                        return Err(escalate(format!(
-                            "layer {id} is entered a second time; the simple scheduler walks \
+            },
+        };
+
+        match step {
+            Step::Next => {}
+            Step::Done => {
+                if let Some(stream) = stack.pop() {
+                    let carry = finish(stream, &mut stack, &mut rounds, &mut pages, caps, config)?;
+                    if let Some(parent) = stack.last_mut() {
+                        parent.ops.extend(carry);
+                    }
+                    settle_host(&mut stack, &mut rounds, &mut pages, caps, config)?;
+                }
+            }
+            Step::Enter { id, depth } => {
+                let index = id as usize;
+                let (Some(layer), Some(seen)) =
+                    (recorder.layers.get(index), entered.get_mut(index))
+                else {
+                    return Err(Refusal::Engine(escalate(format!(
+                        "a node enters layer {id}, which the recording does not hold"
+                    ))));
+                };
+                if *seen {
+                    return Err(Refusal::Engine(escalate(format!(
+                        "layer {id} is entered a second time; the simple scheduler walks \
                              each recorded layer once, and a recording whose nodes re-enter one \
                              describes no tree it could render"
-                        )));
+                    ))));
+                }
+                *seen = true;
+
+                // Suppression is inherited rather than re-derived: a layer
+                // inside one covering no pixels covers none either, however
+                // its own bounds read.
+                let inherited = stack.last().is_some_and(|stream| stream.suppressed);
+
+                if let Some(backdrop) = backdrops.iter().find(|backdrop| backdrop.layer == id) {
+                    // The layer properties every layer is held to; a
+                    // backdrop's own are always the inlining ones.
+                    layer_role(id, layer)?;
+                    // Served only where the frame's own target is what the
+                    // walk is drawing into — the root, or layers inlined
+                    // into it. Inside an isolated layer (or a retained
+                    // body, or one covering nothing) there is no frame
+                    // beneath to sample: the backdrop and its rectangle
+                    // draw nothing, and never land in a page round.
+                    let at_root = stack
+                        .iter()
+                        .rev()
+                        .find(|stream| !matches!(stream.owner, StreamOwner::Inline))
+                        .is_some_and(|stream| matches!(stream.owner, StreamOwner::Root));
+                    if at_root && !inherited && !layer.bbox.is_empty() {
+                        backdrop_rounds(
+                            backdrop,
+                            &mut stack,
+                            &mut rounds,
+                            &mut pages,
+                            caps,
+                            config,
+                        )?;
+                        stack.push(Stream::inline(layer, depth, false));
                     }
-                    *seen = true;
+                    continue;
+                }
 
-                    // Suppression is inherited rather than re-derived: a layer
-                    // inside one covering no pixels covers none either, however
-                    // its own bounds read.
-                    let inherited = stack.last().is_some_and(|stream| stream.suppressed);
-
-                    if let Some(backdrop) = backdrops.iter().find(|backdrop| backdrop.layer == id) {
-                        // The layer properties every layer is held to; a
-                        // backdrop's own are always the inlining ones.
-                        layer_role(id, layer)?;
-                        // Served only where the frame's own target is what the
-                        // walk is drawing into — the root, or layers inlined
-                        // into it. Inside an isolated layer (or a retained
-                        // body, or one covering nothing) there is no frame
-                        // beneath to sample: the backdrop and its rectangle
-                        // draw nothing, and never land in a page round.
-                        let at_root = stack
-                            .iter()
-                            .rev()
-                            .find(|stream| !matches!(stream.owner, StreamOwner::Inline))
-                            .is_some_and(|stream| matches!(stream.owner, StreamOwner::Root));
-                        if at_root && !inherited && !layer.bbox.is_empty() {
-                            backdrop_rounds(
-                                backdrop,
-                                &mut stack,
-                                &mut rounds,
-                                &mut pages,
-                                caps,
-                                config,
-                            )?;
-                            stack.push(Stream::inline(layer, depth, false));
+                if let Some(role) = retained.role(id) {
+                    // The layer properties every layer is held to; the
+                    // isolation answer is the store's, not opacity's.
+                    layer_role(id, layer)?;
+                    match role {
+                        RetainedRole::Record { bracket } => {
+                            stack.push(Stream::retained(id, layer, bracket, depth, inherited))
                         }
-                        continue;
-                    }
-
-                    if let Some(role) = retained.role(id) {
-                        // The layer properties every layer is held to; the
-                        // isolation answer is the store's, not opacity's.
-                        layer_role(id, layer)?;
-                        match role {
-                            RetainedRole::Record { bracket } => {
-                                stack.push(Stream::retained(id, layer, bracket, depth, inherited))
+                        RetainedRole::Draw {
+                            bracket,
+                            dest,
+                            origin,
+                        } => {
+                            if !inherited
+                                && layer.props.opacity > 0.0
+                                && let Some(stream) = stack.last_mut()
+                            {
+                                stream.ops.push(RoundOp::Composite(Composite {
+                                    layer: id,
+                                    parity: PageParity::Even,
+                                    bounds: dest,
+                                    opacity: layer.props.opacity,
+                                    retained: Some(RetainedSource { bracket, origin }),
+                                }));
                             }
-                            RetainedRole::Draw {
-                                bracket,
-                                dest,
-                                origin,
-                            } => {
-                                if !inherited
-                                    && layer.props.opacity > 0.0
-                                    && let Some(stream) = stack.last_mut()
-                                {
-                                    stream.ops.push(RoundOp::Composite(Composite {
-                                        layer: id,
-                                        parity: PageParity::Even,
-                                        bounds: dest,
-                                        opacity: layer.props.opacity,
-                                        retained: Some(RetainedSource { bracket, origin }),
-                                    }));
-                                }
-                            }
-                            RetainedRole::Hidden => {}
                         }
-                        continue;
+                        RetainedRole::Hidden => {}
                     }
+                    continue;
+                }
 
-                    // Nothing nested inside a dropped layer is rendered, so
-                    // nothing inside one is validated either — the walk does
-                    // not enter it.
-                    let role = layer_role(id, layer)?;
-                    // A filter layer's placement in its parent is computed by
-                    // undoing a shift the reference renderer applies to a
-                    // filter layer's contents and frust's compiler does not, so
-                    // the bounds it hands its parent fall short of the filter's
-                    // own spread on two sides. Refused rather than rendered
-                    // from bounds that would clip it; a backdrop blur is
-                    // recorded under the surface, where nothing reads that
-                    // placement.
-                    if matches!(role, LayerRole::Filtered) && stack.len() > 1 {
-                        return Err(escalate(format!(
-                            "filter layer {id} is recorded inside another layer, whose own bounds \
+                // Nothing nested inside a dropped layer is rendered, so
+                // nothing inside one is validated either — the walk does
+                // not enter it.
+                let role = layer_role(id, layer)?;
+                // A filter layer's placement in its parent is computed by
+                // undoing a shift the reference renderer applies to a
+                // filter layer's contents and frust's compiler does not, so
+                // the bounds it hands its parent fall short of the filter's
+                // own spread on two sides. Refused rather than rendered
+                // from bounds that would clip it; a backdrop blur is
+                // recorded under the surface, where nothing reads that
+                // placement.
+                if matches!(role, LayerRole::Filtered) && stack.len() > 1 {
+                    return Err(Refusal::Engine(escalate(format!(
+                        "filter layer {id} is recorded inside another layer, whose own bounds \
                              would be taken from a placement that undoes a source shift this \
                              engine's compiler never applied; a filter layer is served directly \
                              under the frame's own surface"
-                        )));
-                    }
+                    ))));
+                }
 
-                    match role {
-                        LayerRole::Dropped => {}
-                        LayerRole::Inline => stack.push(Stream::inline(layer, depth, inherited)),
-                        LayerRole::Isolated | LayerRole::Filtered => {
-                            let depth = depth.saturating_add(1);
-                            if depth > MAX_CHAIN_DEPTH {
-                                return Err(escalate(format!(
-                                    "{depth} nested isolated layers, deeper than the \
+                match role {
+                    LayerRole::Dropped => {}
+                    LayerRole::Inline => stack.push(Stream::inline(layer, depth, inherited)),
+                    LayerRole::Isolated | LayerRole::Filtered => {
+                        let depth = depth.saturating_add(1);
+                        if depth > MAX_CHAIN_DEPTH {
+                            return Err(Refusal::Engine(escalate(format!(
+                                "{depth} nested isolated layers, deeper than the \
                                      {MAX_CHAIN_DEPTH}-deep chain the simple scheduler serves"
-                                )));
-                            }
-                            // A layer whose contents cover nothing composites
-                            // nothing, so it renders no round — and neither do
-                            // its descendants, whose pages nothing would ever
-                            // sample. The walk still enters it, so a shape this
-                            // scheduler refuses is refused wherever it is
-                            // recorded rather than only where it is visible.
-                            let suppressed = inherited || layer.bbox.is_empty();
-                            stack.push(Stream::isolated(id, layer, depth, suppressed));
+                            ))));
                         }
+                        // A layer whose contents cover nothing composites
+                        // nothing, so it renders no round — and neither do
+                        // its descendants, whose pages nothing would ever
+                        // sample. The walk still enters it, so a shape this
+                        // scheduler refuses is refused wherever it is
+                        // recorded rather than only where it is visible.
+                        let suppressed = inherited || layer.bbox.is_empty();
+                        stack.push(Stream::isolated(id, layer, depth, suppressed));
                     }
                 }
             }
         }
-
-        Ok(rounds)
     }
+
+    Ok(rounds)
 }
 
 /// Emits the last round a finished stream renders as, and returns what its
@@ -999,7 +1154,7 @@ fn finish<'a>(
     pages: &mut LivePages,
     caps: &TierCaps,
     config: &PageConfig,
-) -> Result<Vec<RoundOp>, EngineError> {
+) -> Result<Vec<RoundOp>, Refusal> {
     let (id, layer) = match stream.owner {
         StreamOwner::Inline => return Ok(stream.ops),
         StreamOwner::Root => {
@@ -1069,7 +1224,8 @@ fn finish<'a>(
             pages,
             caps,
             config,
-        );
+        )
+        .map_err(Refusal::from);
     }
 
     // A filter layer's page is sized with the extra atlas margin
@@ -1119,7 +1275,8 @@ fn finish<'a>(
             parity
         }
         None => {
-            make_room(stack, rounds, pages, caps, config)?;
+            let spills = matches!(layer.kind, RecordedLayerKind::Regular);
+            make_room(stack, rounds, pages, caps, config, spills)?;
             // Acquired before the children's pages are freed, never after: a
             // child's page is live for the whole of the pass that samples it,
             // so the group this round renders into can never be one of theirs.
@@ -1127,11 +1284,9 @@ fn finish<'a>(
             // it could, a regular layer takes the lowest free spill slot rather
             // than refusing the frame — see the module header's *The spill
             // pool*.
-            let spills = matches!(layer.kind, RecordedLayerKind::Regular);
             let parity = pages
-                .acquire(PageParity::from_depth(depth))
-                .or_else(|| spills.then(|| pages.acquire_spill()).flatten())
-                .ok_or_else(|| escalate(out_of_pages(id, spills)))?;
+                .acquire_page(PageParity::from_depth(depth), spills)
+                .ok_or(Refusal::OutOfPages { layer: id, spills })?;
             let released = released_pages(&stream.ops);
             for parity in &released {
                 pages.release(*parity);
@@ -1418,12 +1573,14 @@ struct BandedLayer<'a> {
 /// whole-layer page would have; the clip itself is the renderer's, at instance
 /// emission, since the ops here are draw ranges rather than geometry.
 ///
-/// A band takes a ping-pong group or nothing: the [spill
-/// pool](MAX_SPILL_PAGES) is deliberately not offered here. It exists for a
+/// On the lazy walk a band takes a ping-pong group or nothing: the [spill
+/// pool](MAX_SPILL_PAGES) is deliberately not offered there. It exists for a
 /// layer whose own round samples a live page while an ancestor holds another,
 /// and a banded layer is reached only when its ops hold no composite at all —
 /// so the previous band's composite is always sitting in an open round
 /// `make_room` can cut, and a third page is never what a band is short of.
+/// The eager walk offers a band any free page, as it does every regular layer,
+/// and gives the band's parent its own page at the first band ([`settle_host`]).
 ///
 /// # Errors
 ///
@@ -1444,12 +1601,15 @@ fn band_rounds(
 ) -> Result<Vec<RoundOp>, EngineError> {
     let bands = pages::page_bands(banded.bounds, config, caps)?;
 
+    // The eager walk offers a band any free page, as it does every regular
+    // layer; the lazy walk holds it to the pair, as described above.
+    let spills = pages.walk == Walk::Eager;
     for band in bands {
-        make_room(stack, rounds, pages, caps, config)?;
+        make_room(stack, rounds, pages, caps, config, spills)?;
         // Acquired before anything of this band is released, never after —
         // the same ordering a single-page layer's own acquisition keeps.
         let parity = pages
-            .acquire(PageParity::from_depth(banded.depth))
+            .acquire_page(PageParity::from_depth(banded.depth), spills)
             .ok_or_else(|| {
                 escalate(format!(
                     "layer {} would need a third live intermediate page to render one of its own \
@@ -1494,6 +1654,7 @@ fn band_rounds(
                 retained: None,
             }));
         }
+        settle_host(stack, rounds, pages, caps, config)?;
     }
 
     Ok(Vec::new())
@@ -1520,13 +1681,20 @@ fn band_rounds(
 /// ancestors to cut is not itself an error — the acquire this precedes
 /// escalates if it still finds no group, which keeps one refusal site and one
 /// reason.
+///
+/// That is the [lazy](Walk::Lazy) walk's rule, and `spills` plays no part in
+/// it. The [eager](Walk::Eager) walk's is [`make_room_eager`].
 fn make_room(
     stack: &mut [Stream<'_>],
     rounds: &mut Vec<Round>,
     pages: &mut LivePages,
     caps: &TierCaps,
     config: &PageConfig,
+    spills: bool,
 ) -> Result<(), EngineError> {
+    if pages.walk == Walk::Eager {
+        return make_room_eager(stack, rounds, pages, caps, config, spills);
+    }
     if pages.free() > 1 {
         return Ok(());
     }
@@ -1566,7 +1734,9 @@ fn make_room(
 /// `false` when there is nothing to gain or no way to emit: a batch holding no
 /// composite frees no page by being cut, a suppressed stream renders nothing at
 /// all, an inlined one has no target of its own, and an isolated one that has
-/// not taken a page cannot take one with both groups held.
+/// not taken a page cannot take one with both groups held — or, on the eager
+/// walk, with every page held, since there a regular layer's cut may take a
+/// spill slot.
 fn cut_at(
     stack: &mut [Stream<'_>],
     index: usize,
@@ -1582,14 +1752,7 @@ fn cut_at(
         return Ok(false);
     }
 
-    // Every stream above this one up to the next stream with a target of its own
-    // is inlined into this round.
-    let end = stack
-        .iter()
-        .enumerate()
-        .skip(index.saturating_add(1))
-        .find(|(_, stream)| !matches!(stream.owner, StreamOwner::Inline))
-        .map_or(stack.len(), |(at, _)| at);
+    let end = batch_end(stack, index);
     let batch = stack.get(index..end).unwrap_or(&[]);
     if !batch
         .iter()
@@ -1628,8 +1791,12 @@ fn cut_at(
             let parity = match stack[index].page {
                 Some(parity) => parity,
                 None => {
-                    let Some(parity) = pages.acquire(PageParity::from_depth(stack[index].depth))
-                    else {
+                    // The lazy walk names a cut layer's page from the pair
+                    // alone; the eager walk offers a regular one any free page.
+                    let spills = pages.walk == Walk::Eager
+                        && matches!(layer.kind, RecordedLayerKind::Regular);
+                    let preferred = PageParity::from_depth(stack[index].depth);
+                    let Some(parity) = pages.acquire_page(preferred, spills) else {
                         return Ok(false);
                     };
                     stack[index].page = Some(parity);
@@ -1669,6 +1836,118 @@ fn cut_at(
     });
 
     Ok(true)
+}
+
+/// The end of the batch a cut of `stack[index]` emits: every stream above it up
+/// to the next one with a target of its own is inlined into its round.
+fn batch_end(stack: &[Stream<'_>], index: usize) -> usize {
+    stack
+        .iter()
+        .enumerate()
+        .skip(index.saturating_add(1))
+        .find(|(_, stream)| !matches!(stream.owner, StreamOwner::Inline))
+        .map_or(stack.len(), |(at, _)| at)
+}
+
+/// Whether cutting `stack[index]` hands a page back without taking one: it has
+/// a target already — the surface, a retained page, or a page of its own — and
+/// its batch samples a pooled page.
+fn hands_back(stack: &[Stream<'_>], index: usize) -> bool {
+    let Some(stream) = stack.get(index) else {
+        return false;
+    };
+    let has_target = match stream.owner {
+        StreamOwner::Inline => false,
+        StreamOwner::Root | StreamOwner::Retained { .. } => true,
+        StreamOwner::Isolated { .. } => stream.page.is_some(),
+    };
+    has_target
+        && !stream.suppressed
+        && stack
+            .get(index..batch_end(stack, index))
+            .unwrap_or(&[])
+            .iter()
+            .any(|stream| !released_pages(&stream.ops).is_empty() || !stream.samples.is_empty())
+}
+
+/// The [eager](Walk::Eager) walk's [`make_room`]: while no page a layer may
+/// take is free, cuts the innermost open round that [hands one
+/// back](hands_back) without taking one.
+///
+/// `spills` is whether the layer may take a spill slot. A filter layer may not,
+/// so for one this cuts until a ping-pong group comes back.
+///
+/// Running out of rounds to cut leaves only the open isolated ancestors' own
+/// pages live, one each (see [`settle_host`]) — at most `MAX_CHAIN_DEPTH - 1`
+/// of the [`MAX_LIVE_PAGES`] — so a regular layer always finds one.
+fn make_room_eager(
+    stack: &mut [Stream<'_>],
+    rounds: &mut Vec<Round>,
+    pages: &mut LivePages,
+    caps: &TierCaps,
+    config: &PageConfig,
+    spills: bool,
+) -> Result<(), EngineError> {
+    while !pages.has_free(spills) {
+        let Some(index) = (0..stack.len())
+            .rev()
+            .find(|&index| hands_back(stack, index))
+        else {
+            break;
+        };
+        if !cut_at(stack, index, rounds, pages, caps, config)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// The [eager](Walk::Eager) walk's own step, run whenever a finished child's
+/// composite has landed in the innermost open round: an isolated parent with
+/// no page of its own yet takes one now, by a cut that composites the child
+/// into it and hands the child's page straight back.
+///
+/// That keeps every open isolated ancestor at exactly one page — its own —
+/// however wide the fan below it, so a later child short of a page can always
+/// be paid for by cutting a round that already has a target, and the parent's
+/// later rounds continue the page ([`PageTarget::continued`]). A regular
+/// parent may take any free page, spill slots included; a filter layer takes
+/// a ping-pong group, which its passes need. Does nothing in the lazy walk.
+fn settle_host(
+    stack: &mut [Stream<'_>],
+    rounds: &mut Vec<Round>,
+    pages: &mut LivePages,
+    caps: &TierCaps,
+    config: &PageConfig,
+) -> Result<(), EngineError> {
+    if pages.walk != Walk::Eager {
+        return Ok(());
+    }
+    let Some(host) = stack
+        .iter()
+        .rposition(|stream| !matches!(stream.owner, StreamOwner::Inline))
+    else {
+        return Ok(());
+    };
+    let spills = match stack.get(host) {
+        Some(stream) if stream.wants_a_page() => match stream.owner {
+            StreamOwner::Isolated { layer, .. } => {
+                matches!(layer.kind, RecordedLayerKind::Regular)
+            }
+            _ => return Ok(()),
+        },
+        _ => return Ok(()),
+    };
+    let pending = stack
+        .get(host..batch_end(stack, host))
+        .unwrap_or(&[])
+        .iter()
+        .any(|stream| !released_pages(&stream.ops).is_empty());
+    if pending {
+        make_room_eager(stack, rounds, pages, caps, config, spills)?;
+        cut_at(stack, host, rounds, pages, caps, config)?;
+    }
+    Ok(())
 }
 
 /// Emits the rounds a backdrop blur at the frame root costs, leaving the page
@@ -1987,18 +2266,44 @@ enum StreamOwner<'a> {
 /// are kept apart deliberately. [`free`](Self::free) counts only the pair, so
 /// [`make_room`]'s decisions — when to cut ahead of a shortage, when to cut at
 /// one — are made against exactly the state they were tuned against and every
-/// shape this scheduler already served schedules unchanged. The pool is only
-/// ever reached through [`acquire_spill`](Self::acquire_spill), at the one site
-/// that would otherwise refuse the frame.
-#[derive(Debug, Default)]
+/// shape this scheduler already served schedules unchanged. On the lazy walk the
+/// pool is only ever reached through [`acquire_spill`](Self::acquire_spill), at
+/// the one site that would otherwise refuse the frame; the eager walk offers it
+/// wherever a regular layer or a band takes a page.
+#[derive(Debug)]
 struct LivePages {
     held: [bool; PING_PONG_GROUPS],
     /// Which slots of the spill pool are holding a page a later round
     /// composites.
     spill: [bool; MAX_SPILL_PAGES],
+    /// The walk these pages are handed out under, which decides when a page
+    /// is taken and from where (see the module header's *Two walks*).
+    walk: Walk,
 }
 
 impl LivePages {
+    /// Every page free, handed out as `walk` says.
+    fn new(walk: Walk) -> Self {
+        Self {
+            held: [false; PING_PONG_GROUPS],
+            spill: [false; MAX_SPILL_PAGES],
+            walk,
+        }
+    }
+
+    /// [`acquire`](Self::acquire), falling back to
+    /// [`acquire_spill`](Self::acquire_spill) when `spills` allows it.
+    fn acquire_page(&mut self, preferred: PageParity, spills: bool) -> Option<PageParity> {
+        self.acquire(preferred)
+            .or_else(|| spills.then(|| self.acquire_spill()).flatten())
+    }
+
+    /// Whether a page is free: one of the pair, or — when `spills` allows the
+    /// pool — any slot of it.
+    fn has_free(&self, spills: bool) -> bool {
+        self.free() > 0 || (spills && self.spill.iter().any(|held| !*held))
+    }
+
     /// The ping-pong group to render into, preferring `preferred` and falling
     /// back to the other, or `None` when both are holding a page a later round
     /// still composites.
@@ -2146,33 +2451,46 @@ fn released_pages(ops: &[RoundOp]) -> Vec<PageParity> {
 }
 
 /// Why layer `id` is refused when every page it could have rendered into is
-/// holding one a later round still composites.
+/// holding one a later round still composites, after the walks in `tried`.
 ///
 /// Two reasons, because two different bounds are reached. `spills` is whether
 /// the layer was offered the [spill pool](MAX_SPILL_PAGES) — every regular
 /// layer is — and so whether what ran out was all [`MAX_LIVE_PAGES`] of this
 /// scheduler's live pages or only the ping-pong pair a filter layer is held to.
-fn out_of_pages(id: u32, spills: bool) -> String {
+/// The frame path tries both walks before refusing, and the reason says so.
+fn out_of_pages(id: u32, spills: bool, tried: &[Walk]) -> String {
+    let walks = match tried {
+        [Walk::Lazy] => {
+            "on the scheduler's lazy walk alone, which names a layer's page as late as it can"
+        }
+        [Walk::Eager] => {
+            "on the scheduler's eager walk alone, which gives a layer holding isolated children \
+             its own page as soon as the first one finishes"
+        }
+        _ => {
+            "on both of the scheduler's walks: the lazy one, which names a layer's page as late \
+             as it can, and then the eager one, which gives a layer holding isolated children \
+             its own page as soon as the first one finishes"
+        }
+    };
     if spills {
         format!(
             "layer {id} would need more than the {MAX_LIVE_PAGES} live intermediate pages the \
-             simple scheduler keeps: both of the {PING_PONG_GROUPS} groups it ping-pongs between \
-             and all {MAX_SPILL_PAGES} spill pages beside them are already holding a page a later \
-             round composites, and no open round could be cut to hand one back. A nested chain \
-             of any depth fits, a fan of siblings of any width fits, a chain hanging off an \
-             isolated ancestor's later child fits, and so does every tree whose isolated layers \
-             hold at most two isolated children each (inlined (opacity-one) layers are \
-             transparent to the count: an isolated layer's children include the isolated layers \
-             recorded inside its inlined descendants); what does not is a wider fan under an \
-             ancestor already holding a page, whose pending children outnumber the spill pages"
+             simple scheduler keeps, {walks}: both of the {PING_PONG_GROUPS} groups it ping-pongs \
+             between and all {MAX_SPILL_PAGES} spill pages beside them are already holding a page \
+             a later round composites, and no open round could be cut to hand one back. The eager \
+             walk serves every tree of regular isolated layers inside the {MAX_CHAIN_DEPTH}-deep \
+             chain cap, a fan of any width under any ancestor included, so a frame refused here \
+             holds a shape outside that set"
         )
     } else {
         format!(
-            "filter layer {id} would need a third live intermediate page for its contents: both \
-             of the {PING_PONG_GROUPS} groups the simple scheduler ping-pongs between are already \
-             holding a page a later round composites, and no open round could be cut to hand one \
-             back. The spill pages a regular layer falls back on are not offered here — a filter \
-             layer's passes ping-pong between the two groups themselves, so it is held to them"
+            "filter layer {id} would need a third live intermediate page for its contents, \
+             {walks}: both of the {PING_PONG_GROUPS} groups the simple scheduler ping-pongs \
+             between are already holding a page a later round composites, and no open round \
+             could be cut to hand one back. The spill pages a regular layer falls back on are not \
+             offered here — a filter layer's passes ping-pong between the two groups themselves, \
+             so it is held to them"
         )
     }
 }
