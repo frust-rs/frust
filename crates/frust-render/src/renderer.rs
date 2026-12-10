@@ -48,7 +48,7 @@ use crate::context::{EngineSurface, RenderPath};
 use crate::overlay::{
     CutServiceability, OverlayCut, OverlayCutOutcome, SegmentedOutcome, SegmentedPresents,
 };
-use crate::refusal::{EngineRefusalReport, Refusal, RefusalInjector, RefusalStage};
+use crate::refusal::{EngineRefusalReport, Refusal, RefusalInjector, RefusalStage, RefusalSummary};
 use frust_gpu::lifecycle::{
     AcquireAction, AcquireOutcome, AcquireStatus, EncodeOutcome, FrameOutcome, SurfaceEvent,
     SurfacePhase, decide_acquire_streaks, next_invalid_streak, next_phase, next_transient_streak,
@@ -230,6 +230,9 @@ enum TierBackend {
         /// once, and the running total keeps surfacing on the periodic debug
         /// bump afterwards.
         refused_frames: u32,
+        /// The periodic-summary clock that takes over once the latch above has
+        /// gone silent (see [`log_engine_refusal`]).
+        refusal_summary: RefusalSummary,
         /// The frame's fragment-shader pre-pass: every
         /// `frust_scene::Command::ShaderQuad` this surface draws, rendered
         /// into a pooled offscreen target and registered with `engine` as a
@@ -1399,6 +1402,7 @@ impl SurfaceRenderer {
             let backend = TierBackend::Engine {
                 engine: Box::new(engine),
                 refused_frames: 0,
+                refusal_summary: RefusalSummary::default(),
                 shader_quads: Box::new(frust_engine::ShaderQuadPass::new(pipeline_cache.clone())),
                 timestamps,
                 external_passes: crate::external_pass::ExternalPassDrain::new(
@@ -1737,10 +1741,11 @@ impl SurfaceRenderer {
             let TierBackend::Engine {
                 engine,
                 refused_frames,
+                refusal_summary,
                 ..
             } = &mut ready.backend;
             *refused_frames = refused_frames.saturating_add(1);
-            log_engine_refusal(*refused_frames, refusal);
+            log_engine_refusal(*refused_frames, refusal_summary, Instant::now(), refusal);
             engine.end_frame(&ctx.device_handle().queue);
         }
         self.refusals.note(refusal);
@@ -2816,12 +2821,13 @@ impl TierBackend {
         let TierBackend::Engine {
             engine,
             refused_frames,
+            refusal_summary,
             timestamps,
             ..
         } = self;
         timestamps.abandon_frame();
         *refused_frames = refused_frames.saturating_add(1);
-        log_engine_refusal(*refused_frames, refusal);
+        log_engine_refusal(*refused_frames, refusal_summary, Instant::now(), refusal);
         refusals.note(refusal);
         backstop.record(device, &mut encoder);
         queue.submit([encoder.finish()]);
@@ -3007,28 +3013,98 @@ fn check_plan_target(
 /// bury the log without adding information after the first few. The latch is
 /// the one the uncaptured-`wgpu`-error handler already uses: the first few
 /// refusals are logged in full, the latch is announced once naming the running
-/// total, and the periodic debug bump keeps the counter visible afterwards.
-/// Every line carries the count, so a capture read later says how many frames
-/// were lost, not merely that some were.
-fn log_engine_refusal(count: u32, error: &dyn std::fmt::Display) {
-    match frust_gpu::context::decide_log_action(count) {
-        frust_gpu::context::LogAction::Log => {
-            log::warn!(
-                "frust-render: engine refused frame {count} on this surface — {error}; the \
+/// total, and from then on a warn-level summary at most once per
+/// [`crate::refusal::SUMMARY_PERIOD`] keeps a continuing streak visible (how
+/// many frames since the last one, the running total, the latest reason's
+/// first 160 characters); a streak that ends logs nothing further. Every line
+/// carries the count, so a capture read later says how many frames were lost,
+/// not merely that some were.
+fn log_engine_refusal(
+    count: u32,
+    summary: &mut RefusalSummary,
+    now: Instant,
+    error: &dyn std::fmt::Display,
+) {
+    match refusal_log(count, summary, now, error) {
+        None => {}
+        Some(line @ RefusalLog::Bump { .. }) => log::debug!("{}", line.message()),
+        Some(line) => log::warn!("{}", line.message()),
+    }
+}
+
+/// One line a refused frame may log, decided apart from the logger so the
+/// choice is tested by value. [`log_engine_refusal`] maps it onto `log`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RefusalLog {
+    /// One of the first refusals, in full.
+    Full { count: u32, reason: String },
+    /// The latch engaging: the further refusals are suppressed from here on.
+    Suppressed { count: u32 },
+    /// A periodic summary of a continuing streak.
+    Summary {
+        since_last: u32,
+        count: u32,
+        reason: String,
+    },
+    /// The debug-level count while the streak stays suppressed.
+    Bump { count: u32 },
+}
+
+impl RefusalLog {
+    /// The text the line logs.
+    fn message(&self) -> String {
+        match self {
+            Self::Full { count, reason } => format!(
+                "frust-render: engine refused frame {count} on this surface — {reason}; the \
                  frame is dropped rather than presented"
-            );
-        }
-        frust_gpu::context::LogAction::SuppressionNotice => {
-            log::warn!(
+            ),
+            Self::Suppressed { count } => format!(
                 "frust-render: further engine frame refusals suppressed (total so far: {count})"
-            );
+            ),
+            Self::Summary {
+                since_last,
+                count,
+                reason,
+            } => format!(
+                "frust-render: engine still refusing frames: {since_last} refused since the \
+                 last report, {count} total on this surface; latest: {reason}"
+            ),
+            Self::Bump { count } => format!(
+                "frust-render: engine frame refusals now {count} on this surface (still \
+                 suppressed)"
+            ),
+        }
+    }
+}
+
+/// What the refusal of frame `count` logs, if anything. Advances the summary
+/// clock exactly as the logging path always has.
+fn refusal_log(
+    count: u32,
+    summary: &mut RefusalSummary,
+    now: Instant,
+    error: &dyn std::fmt::Display,
+) -> Option<RefusalLog> {
+    match frust_gpu::context::decide_log_action(count) {
+        frust_gpu::context::LogAction::Log => Some(RefusalLog::Full {
+            count,
+            reason: error.to_string(),
+        }),
+        frust_gpu::context::LogAction::SuppressionNotice => {
+            summary.start(now);
+            Some(RefusalLog::Suppressed { count })
         }
         frust_gpu::context::LogAction::Silent { debug_bump } => {
-            if debug_bump {
-                log::debug!(
-                    "frust-render: engine frame refusals now {count} on this surface (still \
-                     suppressed)"
-                );
+            if let Some(since_last) = summary.note(now) {
+                Some(RefusalLog::Summary {
+                    since_last,
+                    count,
+                    reason: crate::refusal::truncate_reason(&error.to_string()),
+                })
+            } else if debug_bump {
+                Some(RefusalLog::Bump { count })
+            } else {
+                None
             }
         }
     }
@@ -3037,6 +3113,95 @@ fn log_engine_refusal(count: u32, error: &dyn std::fmt::Display) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_continuing_streak_logs_in_full_then_a_notice_then_bounded_summaries() {
+        let t0 = Instant::now();
+        let period = crate::refusal::SUMMARY_PERIOD;
+        let mut clock = RefusalSummary::default();
+        let mut decided = Vec::new();
+        // 5 in full, the notice, then 3 silent ones inside the window.
+        for count in 1..=9u32 {
+            decided.push(refusal_log(
+                count,
+                &mut clock,
+                t0,
+                &format!("reason {count}"),
+            ));
+        }
+        // One past the window: a summary quoting the latest reason.
+        decided.push(refusal_log(10, &mut clock, t0 + period, &"x".repeat(300)));
+        // Inside the next window: nothing more.
+        decided.push(refusal_log(11, &mut clock, t0 + period, &"y"));
+        let logged: Vec<RefusalLog> = decided.into_iter().flatten().collect();
+
+        assert_eq!(logged.len(), 7, "{logged:#?}");
+        for (i, line) in logged[..5].iter().enumerate() {
+            let count = i as u32 + 1;
+            assert_eq!(
+                *line,
+                RefusalLog::Full {
+                    count,
+                    reason: format!("reason {count}"),
+                }
+            );
+        }
+        assert_eq!(logged[5], RefusalLog::Suppressed { count: 6 });
+        assert_eq!(
+            logged[5].message(),
+            "frust-render: further engine frame refusals suppressed (total so far: 6)"
+        );
+        assert_eq!(
+            logged[6],
+            RefusalLog::Summary {
+                since_last: 4,
+                count: 10,
+                reason: "x".repeat(160),
+            }
+        );
+        assert_eq!(
+            logged[6].message(),
+            format!(
+                "frust-render: engine still refusing frames: 4 refused since the last \
+                 report, 10 total on this surface; latest: {}",
+                "x".repeat(160)
+            )
+        );
+    }
+
+    #[test]
+    fn a_streak_that_ends_logs_nothing_further() {
+        let t0 = Instant::now();
+        let mut clock = RefusalSummary::default();
+        // Six refusals at once take the count past the latch, which starts the
+        // summary clock.
+        let mut logged = Vec::new();
+        for count in 1..=6u32 {
+            logged.extend(refusal_log(count, &mut clock, t0, &"r"));
+        }
+        assert_eq!(logged.len(), 6, "five in full and the notice: {logged:?}");
+        assert_eq!(logged[5], RefusalLog::Suppressed { count: 6 });
+
+        // One more refusal inside the window is counted but not yet reported.
+        assert_eq!(
+            refusal_log(7, &mut clock, t0 + Duration::from_secs(1), &"r"),
+            None,
+            "inside the window nothing is due"
+        );
+
+        // The streak then stops. Nothing is emitted on a timer, so nothing more
+        // appears until the next refusal. The first refusal after a gap longer
+        // than the period reports the two refusals since the notice (count 7,
+        // silent at the time, and this one at count 8), not the gap itself.
+        assert_eq!(
+            refusal_log(8, &mut clock, t0 + crate::refusal::SUMMARY_PERIOD * 5, &"r"),
+            Some(RefusalLog::Summary {
+                since_last: 2,
+                count: 8,
+                reason: "r".to_string(),
+            })
+        );
+    }
 
     #[test]
     fn the_first_frame_warm_up_strategy_parses_from_either_source() {
@@ -3552,6 +3717,7 @@ mod tests {
                     .expect("failed to create the engine renderer"),
             ),
             refused_frames: 0,
+            refusal_summary: RefusalSummary::default(),
             shader_quads: Box::new(frust_engine::ShaderQuadPass::new(None)),
             timestamps: frust_gpu::diag::TimestampRing::new(
                 device,

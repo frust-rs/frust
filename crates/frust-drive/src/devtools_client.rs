@@ -1315,6 +1315,7 @@ pub(crate) mod test_server {
                         acquire_us: 100,
                         submit_us: 100,
                         skipped: false,
+                        refused: false,
                     })
                     .unwrap(),
                 );

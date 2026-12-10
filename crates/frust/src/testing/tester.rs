@@ -13,7 +13,7 @@ use frust_core::{
 };
 use frust_reactive::time::test_support::{VirtualClockGuard, install_virtual_clock};
 use frust_reactive::{Owner, ReactiveRuntime, provide_context};
-use frust_render::{EngineError, validate_scene};
+use frust_render::{EngineError, validate_frame_plan};
 use frust_scene::{Scene, SceneBuilder};
 use kurbo::{Affine, Size};
 
@@ -115,8 +115,9 @@ impl TesterOptions {
 
     /// Record frames the engine would refuse in [`Tester::refused_frames`] instead of panicking.
     ///
-    /// The default is `false`: a frame whose scene fails the engine's own validation fails the
-    /// test at the call that produced it.
+    /// The default is `false`: a frame whose scene fails the engine's own validation, including
+    /// a layer shape its frame scheduler would not serve, fails the test at the call that
+    /// produced it.
     #[must_use]
     pub fn allow_refused_frames(mut self, allow: bool) -> Self {
         self.allow_refused_frames = allow;
@@ -124,7 +125,7 @@ impl TesterOptions {
     }
 }
 
-/// One frame the engine's scene validation refused, kept when
+/// One frame the engine's frame validation refused, kept when
 /// [`TesterOptions::allow_refused_frames`] is set.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -156,14 +157,15 @@ pub struct PumpOutcome {
 /// Testers on one thread share that clock, so a pump on either advances it for both; the last
 /// Tester dropped uninstalls it, and the next starts again from zero.
 ///
-/// Every frame is also recorded into a scene and checked with the engine's up-front scene
-/// validation ([`validate_scene`]: target size, transforms, command geometry and the per-frame
-/// backdrop cap), at the physical extent and scale root a shell hands the renderer. A frame it
-/// would refuse (non-finite geometry or too many glass surfaces on screen, say, which is a blank
+/// Every frame is also recorded into a scene and checked with the engine's device-free frame
+/// validation ([`validate_frame_plan`]: target size, transforms, command geometry, the per-frame
+/// backdrop cap, then the compile and the frame scheduler), at the physical extent and scale
+/// root a shell hands the renderer. A frame it would refuse (non-finite geometry, too many glass
+/// surfaces on screen or layers nested deeper than the scheduler serves, say, which is a blank
 /// screen on a device) panics with the engine's error, or is collected in
 /// [`refused_frames`](Self::refused_frames) under [`TesterOptions::allow_refused_frames`]. This
-/// is not everything the renderer can refuse: refusals raised later in compilation or by the GPU
-/// path are out of its reach.
+/// is not everything the renderer can refuse: the adapter's texture ceiling, retained-page
+/// residency and refusals raised while encoding on a device are out of its reach.
 pub struct Tester<S: 'static, V: View<S>> {
     root: RenderRoot<S, V>,
     state: S,
@@ -411,7 +413,7 @@ impl<S: 'static, V: View<S>> Tester<S, V> {
         Some(scene)
     }
 
-    /// The frames the engine's scene validation refused, in order. Always empty unless
+    /// The frames the engine's frame validation refused, in order. Always empty unless
     /// [`TesterOptions::allow_refused_frames`] was set.
     pub fn refused_frames(&self) -> &[RefusedFrame] {
         &self.refused
@@ -566,7 +568,7 @@ impl<S: 'static, V: View<S>> Tester<S, V> {
             surface_extent(self.metrics.size.width * scale),
             surface_extent(self.metrics.size.height * scale),
         );
-        if let Err(error) = validate_scene(scene, Affine::scale(scale), size) {
+        if let Err(error) = validate_frame_plan(scene, Affine::scale(scale), size) {
             if !self.allow_refused_frames {
                 panic!("Tester: the engine would refuse frame {ordinal} \u{2014} {error}");
             }

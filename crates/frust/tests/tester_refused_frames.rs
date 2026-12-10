@@ -1,4 +1,4 @@
-//! `Tester` runs the engine's up-front scene validation on every frame it paints: a view whose paint
+//! `Tester` runs the engine's device-free frame validation on every frame it paints: a view whose paint
 //! the engine would refuse fails the test at the call that produced the frame, unless the options
 //! opt in to collecting refused frames, and an ordinary view never produces one.
 //!
@@ -256,4 +256,87 @@ fn a_widget_that_pushes_a_non_finite_transform_is_refused() {
         "{}",
         frames[0].error
     );
+}
+
+/// How many alpha layers [`DeepChain`] nests: one more than the engine's scheduler serves.
+const CHAIN: usize = 5;
+
+/// A leaf that nests [`CHAIN`] half-transparent layers inside one another, each with a fill.
+struct DeepChain;
+
+impl<S: 'static> View<S> for DeepChain {
+    type Element = DeepChain;
+
+    fn build(&self, _ctx: &mut BuildCtx<'_>) -> DeepChain {
+        DeepChain
+    }
+
+    fn rebuild(
+        &self,
+        _prev: &Self,
+        _element: &mut DeepChain,
+        _ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        ChangeFlags::NONE
+    }
+}
+
+impl Widget for DeepChain {
+    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.constrain(SIZE)
+    }
+
+    fn paint(&mut self, _ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        for level in 0..CHAIN {
+            let inset = 4.0 * level as f64;
+            let origin = Point::new(inset, inset);
+            let size = Size::new(120.0 - 2.0 * inset, 80.0 - 2.0 * inset);
+            scene.push_layer(origin, size, 0.5);
+            scene.fill_rect(origin, size, Color::from_rgb8(30, 120, 30));
+        }
+        for _ in 0..CHAIN {
+            scene.pop_layer();
+        }
+    }
+}
+
+struct DeepChainScreen;
+
+impl Component for DeepChainScreen {
+    type State = ();
+
+    fn init(&self) {}
+
+    fn build(&self, _state: &mut ()) -> impl View<()> {
+        DeepChain
+    }
+}
+
+#[test]
+#[should_panic(expected = "nested isolated layers")]
+fn a_layer_chain_the_scheduler_refuses_fails_the_test_by_default() {
+    let _tester = Tester::new((), |_: &mut ()| component(DeepChainScreen), SIZE);
+}
+
+#[test]
+fn a_layer_chain_the_scheduler_refuses_is_collected_with_its_reason() {
+    let options = TesterOptions::default().allow_refused_frames(true);
+    let tester = Tester::with_options((), |_: &mut ()| component(DeepChainScreen), SIZE, &options);
+    let frames = tester.refused_frames();
+    assert_eq!(frames.len(), 1);
+    match &frames[0].error {
+        frust_render::EngineError::SchedulerEscalation { reason } => {
+            assert!(reason.contains("deep chain"), "{reason}");
+        }
+        other => panic!("expected a scheduler escalation, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_ordinary_view_has_no_plan_refusals() {
+    let options = TesterOptions::default().allow_refused_frames(true);
+    let mut tester = Tester::with_options((), |_: &mut ()| component(Ordinary), SIZE, &options);
+    tester.pump(Duration::from_millis(16));
+    let _scene = tester.scene();
+    assert!(tester.refused_frames().is_empty());
 }

@@ -394,6 +394,10 @@ fn render_frame(
     // The paint serial this scene was painted under (see
     // `SurfaceRenderer::note_scene_serial`).
     renderer.note_scene_serial(paint_serial);
+    // The engine's refusal count before this frame, compared after submit to
+    // flag a frame the engine refused (at the encode-stage plan or while
+    // recording after acquire) in its perf record.
+    let refusals_before = renderer.engine_refusals().count;
     let encode_start = Instant::now();
     let encode_outcome = renderer.encode(render_cx, scene, base_color);
     let encode = encode_start.elapsed();
@@ -417,6 +421,7 @@ fn render_frame(
         Err(err) => Err(err),
     };
     let submit = submit_start.elapsed();
+    let refused = renderer.engine_refusals().count > refusals_before;
 
     // The resident-key ledger after this frame, for the next paint. A frame
     // the engine refused for drawing a page it no longer holds presented
@@ -435,6 +440,7 @@ fn render_frame(
             encode,
             acquire,
             submit,
+            refused,
         },
     ));
     if frame_stats.should_emit() {

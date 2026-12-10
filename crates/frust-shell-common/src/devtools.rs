@@ -478,6 +478,7 @@ pub(crate) fn publish_frame(passes: &FramePasses) {
         acquire_us: passes.acquire.as_micros() as u64,
         submit_us: passes.submit.as_micros() as u64,
         skipped: passes.skipped,
+        refused: passes.refused,
     });
 }
 
