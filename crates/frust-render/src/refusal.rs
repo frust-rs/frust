@@ -17,6 +17,9 @@
 use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::OnceLock;
+use std::time::Duration;
+
+use web_time::Instant;
 
 /// The knob's name, in either its compile-time or runtime half.
 pub(crate) const INJECT_REFUSAL_VAR: &str = "FRUST_RENDER_INJECT_REFUSAL";
@@ -29,7 +32,8 @@ pub(crate) const INJECTED_REASON: &str = "injected by FRUST_RENDER_INJECT_REFUSA
 /// `count` covers every refused frame of every surface this renderer held —
 /// refused while the frame was planned, before acquire, or while it was
 /// recorded after it — and `first_reason` latches the first one's reason and
-/// is never overwritten. Non-exhaustive, so later fields are additive.
+/// is never overwritten; `last_reason` follows the most recent one.
+/// Non-exhaustive, so later fields are additive.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct EngineRefusalReport {
@@ -37,16 +41,70 @@ pub struct EngineRefusalReport {
     pub count: u32,
     /// The first refused frame's reason, as it was logged.
     pub first_reason: Option<String>,
+    /// The most recent refused frame's reason; equal to `first_reason` after
+    /// one refusal, and overwritten by every later one.
+    pub last_reason: Option<String>,
 }
 
 impl EngineRefusalReport {
     /// Counts one refused frame, latching `reason` when it is the first.
     pub(crate) fn note(&mut self, reason: &dyn fmt::Display) {
         self.count = self.count.saturating_add(1);
+        let reason = reason.to_string();
         if self.first_reason.is_none() {
-            self.first_reason = Some(reason.to_string());
+            self.first_reason = Some(reason.clone());
+        }
+        self.last_reason = Some(reason);
+    }
+}
+
+/// The shortest gap between two periodic refusal summaries.
+pub(crate) const SUMMARY_PERIOD: Duration = Duration::from_secs(2);
+
+/// How many characters of the latest reason a periodic summary quotes.
+pub(crate) const SUMMARY_REASON_CHARS: usize = 160;
+
+/// Whether a periodic refusal summary is due: something was refused since the
+/// last one (`pending > 0`) and [`SUMMARY_PERIOD`] has passed since `last`.
+/// Pure, so it is tested without sleeping.
+pub(crate) fn summary_due(last: Instant, now: Instant, pending: u32) -> bool {
+    pending > 0 && now.saturating_duration_since(last) >= SUMMARY_PERIOD
+}
+
+/// One surface's periodic-summary clock, running once the per-frame latch has
+/// gone silent: counts the refusals not yet reported and when the last notice
+/// or summary went out.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct RefusalSummary {
+    last: Option<Instant>,
+    pending: u32,
+}
+
+impl RefusalSummary {
+    /// Starts the clock: the latch just announced itself at `now`, so the first
+    /// summary is a full period away and nothing is pending.
+    pub(crate) fn start(&mut self, now: Instant) {
+        self.last = Some(now);
+        self.pending = 0;
+    }
+
+    /// Counts one more refusal at `now`; the number of refusals to report when
+    /// a summary is due (the clock then restarts), else `None`.
+    pub(crate) fn note(&mut self, now: Instant) -> Option<u32> {
+        self.pending = self.pending.saturating_add(1);
+        let last = *self.last.get_or_insert(now);
+        if summary_due(last, now, self.pending) {
+            self.last = Some(now);
+            Some(std::mem::take(&mut self.pending))
+        } else {
+            None
         }
     }
+}
+
+/// `reason` cut to its first [`SUMMARY_REASON_CHARS`] characters.
+pub(crate) fn truncate_reason(reason: &str) -> String {
+    reason.chars().take(SUMMARY_REASON_CHARS).collect()
 }
 
 /// Why a frame was refused: the engine's own error, or the knob.
@@ -173,6 +231,57 @@ impl RefusalInjector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_summary_is_due_only_after_the_period_with_something_pending() {
+        let t0 = Instant::now();
+        let inside = t0 + SUMMARY_PERIOD - Duration::from_millis(1);
+        let after = t0 + SUMMARY_PERIOD;
+        assert!(!summary_due(t0, inside, 5), "no summary inside the window");
+        assert!(summary_due(t0, after, 5), "one once the window has passed");
+        assert!(!summary_due(t0, after, 0), "none when nothing new refused");
+        assert!(
+            !summary_due(after, t0, 5),
+            "a clock running backwards is inside"
+        );
+    }
+
+    #[test]
+    fn the_summary_clock_reports_pending_counts_and_restarts() {
+        let t0 = Instant::now();
+        let mut clock = RefusalSummary::default();
+        clock.start(t0);
+        assert_eq!(clock.note(t0 + Duration::from_millis(500)), None);
+        assert_eq!(clock.note(t0 + Duration::from_millis(1500)), None);
+        let t1 = t0 + SUMMARY_PERIOD;
+        assert_eq!(clock.note(t1), Some(3), "every refusal since the notice");
+        assert_eq!(clock.note(t1 + Duration::from_millis(10)), None);
+        assert_eq!(
+            clock.note(t1 + SUMMARY_PERIOD),
+            Some(2),
+            "the clock restarted"
+        );
+    }
+
+    #[test]
+    fn the_report_tracks_first_and_last_reason() {
+        let mut report = EngineRefusalReport::default();
+        report.note(&"one");
+        assert_eq!(report.first_reason.as_deref(), Some("one"));
+        assert_eq!(report.last_reason.as_deref(), Some("one"));
+        report.note(&"two");
+        report.note(&"three");
+        assert_eq!(report.count, 3);
+        assert_eq!(report.first_reason.as_deref(), Some("one"));
+        assert_eq!(report.last_reason.as_deref(), Some("three"));
+    }
+
+    #[test]
+    fn a_summary_quotes_at_most_160_characters_of_the_reason() {
+        let long = "é".repeat(400);
+        assert_eq!(truncate_reason(&long).chars().count(), SUMMARY_REASON_CHARS);
+        assert_eq!(truncate_reason("short"), "short");
+    }
 
     fn injection(stage: RefusalStage, every: u32) -> Option<Injection> {
         Some(Injection {
