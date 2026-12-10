@@ -1,0 +1,14 @@
+{
+  "backend": "engine-vulkan-nvidia-t400",
+  "adapter": "NVIDIA T400 4GB",
+  "driver": "NVIDIA (615.71.09)",
+  "os": "linux",
+  "frust_commit": "19de7f7f8129bb3c91e8b802d06fca8d123e869a",
+  "case": "unit-layer-fan-under-page",
+  "tolerance": {
+    "channel": 2,
+    "alpha": 2,
+    "diff_pixels": 0
+  },
+  "timestamp": "2026-12-10T09:03:40Z"
+}
