@@ -258,11 +258,15 @@ frust-perf raw n=<u64> total_us=<u128> rebuild_us=<u128> layout_us=<u128> paint_
 > `skipped` is the UI frame gate's verdict that the passes never ran,
 > `refused` is the render side's report that they ran and the engine dropped
 > the result. A refused frame presented nothing of its own, so `stats.py`
-> excludes it from every percentile and budget count on the same terms as a
-> skipped frame, reports the count, and prints a `WARNING: N REFUSED
-> frame(s)` line under the table label for any series that has one (the
-> in-app `frust-perf frame` summary likewise excludes it and reports
-> `refused=`). **Cross-device comparability:** every v4 token keeps its name,
+> excludes it from every percentile and every budget count on the same terms
+> as a skipped frame, reports the count, and prints a `WARNING: N REFUSED
+> frame(s)` line under the table label for any series that has one. The
+> in-app `frust-perf frame` summary (`FrameStats::record`) is narrower: it
+> leaves a refused frame out of the duration percentiles and reports
+> `refused=`, but still adds it to `over_60hz` / `over_120hz`, so its budget
+> counts and the harness's differ on a series that has refused frames. The
+> TUI and MCP timing summaries do not yet leave refused frames out of
+> anything. **Cross-device comparability:** every v4 token keeps its name,
 > meaning and position, so a v4 parser reads a v5 line unchanged, and a line
 > with no `refused` token (every v4 and older series under `benchmarks/raw`)
 > parses as not refused and reproduces its published numbers.
@@ -384,7 +388,8 @@ frust-perf raw n=<u64> total_us=<u128> rebuild_us=<u128> layout_us=<u128> paint_
   to `total_us` (see the change note).
 - `refused` — `1` if the render engine refused this frame, else `0` (v5,
   always the last token; see the v5 change note). Independent of `skipped`;
-  excluded from percentile math the same way.
+  `stats.py` excludes it from percentiles and budget counts, the in-app summary
+  from percentiles only.
 
 `stats.py` reads the GPU fields through `gpu_spans(record)`, which answers
 `None` for a frame with no reading and a dict for one with it — the same

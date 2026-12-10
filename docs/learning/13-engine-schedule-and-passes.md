@@ -61,6 +61,10 @@ the caller's encoder. Learn both and every pass label in a GPU capture has a lin
    `crates/frust-render/src/renderer.rs`), so the surface keeps its last presented image — which
    is why a shape that refuses *every* frame of a gesture reads as a frozen scrub, and why the
    spill pool was added (`docs/LIMITATIONS.md`, `engine-scheduler-skip-on-escalation`).
+   A second, eager walk removes the running-out-of-pages refusal for fans of regular layers; a
+   chain past `MAX_CHAIN_DEPTH` and the other shapes that entry lists (unserved filter kinds, a
+   filter layer inside another layer, non-default blend modes, mask and layer-clip layers) still
+   refuse.
 
 2. **The real pass order is `record_frame`'s, not a diagram's.** `encode` delegates to
    `encode_traced`, which compiles, runs `Schedule::build`, checks every page against the pool

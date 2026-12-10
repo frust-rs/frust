@@ -33,7 +33,7 @@ and a "Read when" line. Read only the one your task touches.
 The T0-T8 tier table, the host-dependent skip rule and the Windows host run:
 
 - [tiers-and-host-tests.md](testing/tiers-and-host-tests.md) — tier table, host-dependent tests, Windows x64 host. Read when choosing a tier or skipping on a missing host facility.
-- [tester-driver.md](testing/tester-driver.md) — `frust::testing::Tester`, rig migration, route reads. Read when writing a T1 interaction test.
+- [tester-driver.md](testing/tester-driver.md) — `frust::testing::Tester`, rig migration, route reads. Every frame it paints is checked with `validate_frame_plan` (device-free: compile and scheduler at fixed capabilities, default page config, empty retained store), so a test fails on a frame the scheduler would refuse unless `TesterOptions::allow_refused_frames` is set. Read when writing a T1 interaction test.
 
 ## Current Coverage
 

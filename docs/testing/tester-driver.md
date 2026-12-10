@@ -73,13 +73,17 @@ runs inside the Tester's owner so signals and contexts it creates belong to that
   gesture `Target`; `set_metrics` / `resize` support rotation tests; `scene`, `semantics`,
   `inspect`, `send` expose the raw surfaces.
 - A frame the engine would refuse fails the test. Every frame the Tester paints (`new`, `pump`,
-  `scene`) is checked with `frust_render::validate_scene` at the extent a shell hands the renderer,
-  the logical size times the scale: the target size, non-finite transforms and geometry, and the
-  per-frame backdrop-blur cap (a process-wide limit, not per Tester). A refusal panics at the call
-  that painted the frame, naming the frame and the engine's error, which names the command. A test
-  that produces one on purpose sets `TesterOptions::allow_refused_frames(true)`; the frames are then
-  kept in `Tester::refused_frames()` as `RefusedFrame { frame, error }`, the construction frame
-  being `0`. What only a renderer can know (GPU failures, retained pages) is not checked here.
+  `scene`) is checked with `frust_render::validate_frame_plan` at the extent a shell hands the
+  renderer, the logical size times the scale. It runs the scene checks (the target size, non-finite
+  transforms and geometry, and the per-frame backdrop-blur cap, a process-wide limit, not per
+  Tester), then compiles the scene and runs the frame scheduler at fixed capabilities
+  (`TierCaps::fake(DownlevelProfile::Full)`, the default `PageConfig`, an empty retained store), so
+  a layer shape the scheduler refuses also fails. A refusal panics at the call that painted the
+  frame, naming the frame and the engine's error, which names the command. A test that produces one
+  on purpose sets `TesterOptions::allow_refused_frames(true)`; the frames are then kept in
+  `Tester::refused_frames()` as `RefusedFrame { frame, error }`, the construction frame being `0`.
+  The check cannot see the adapter's texture size ceiling, retained-page residency refusals, or
+  refusals raised while encoding on a device.
 - Ownership: each Tester owns a child `Owner` of the ambient owner (if the test set one) or of the
   runtime root, and disposes its signals and contexts on drop. There is no process-wide lock, so
   Tester tests run in parallel like any other; construct and pump a Tester on one thread.
