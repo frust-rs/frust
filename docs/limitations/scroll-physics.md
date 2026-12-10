@@ -303,13 +303,13 @@ smaller version of the same tradeoff windowed virtualization already accepts els
 
 ### `scroll-physics-nested-scroll-report-hand-up` — a scroll surface whose own report is unregistered hands up the press-time report of a scroll nested inside it
 
-**Observed**: a scroll surface whose own press-time report is unregistered (its content fits on default physics, or its physics refuses the press) hands up the report of a scroll nested inside it, so an enclosing scroll defers to that nested scroll. This holds with no detector involved and changed the default for scroll-in-scroll. A drag over an inner scroll that is mid-content moves only the inner scroll and the outer offset stays 0. A finger-down drag over an inner scroll at its top, a direction it cannot consume, moves neither the inner nor the outer scroll.
+**Observed**: a scroll surface whose own press-time report is unregistered (its content fits on default physics, or its physics refuses the press) hands up the report of a scroll nested inside it, so an enclosing scroll defers to that nested scroll. This holds with no detector involved and changed the default for scroll-in-scroll. A drag over an inner scroll that is mid-content moves only the inner scroll and the outer offset stays 0. A finger-up drag over an inner scroll at its end, a direction it cannot consume, leaves the inner scroll where it is and moves the enclosing scroll.
 
-**Applies to**: a long scroll around a scroll whose content fits (or whose physics refuses the press) around a long scroll, on any physics.
+**Applies to**: a long scroll around a scroll whose content fits (or whose physics refuses the press) around a long scroll; the tests cover `Clamping` physics on all three surfaces only.
 
-**Why accepted**: the hand-up is what lets the innermost scroll that can take a drag win through a surface that has nothing to scroll; the pinned finger-down case is that scroll's refusal, not a gap in the outer.
+**Why accepted**: the hand-up is what lets the innermost scroll that can take a drag win through a surface that has nothing to scroll; a drag the inner scroll cannot consume then passes to the enclosing scroll, which takes it.
 
-**Evidence**: `crates/frust-widgets/src/scroll_core.rs` (`pointer_down`); `crates/frust-widgets/tests/nested_scroll_report.rs` (`a_drag_over_an_inner_scroll_mid_content_moves_only_the_inner_scroll`, `a_finger_down_drag_over_an_inner_scroll_at_its_top_is_pinned`).
+**Evidence**: `crates/frust-widgets/src/scroll_core.rs` (`pointer_down`); `crates/frust-widgets/tests/nested_scroll_report.rs` (`a_drag_over_an_inner_scroll_mid_content_moves_only_the_inner_scroll`, `a_drag_the_inner_scroll_cannot_consume_moves_the_outer_scroll`).
 
 ### `scroll-physics-nested-drag-claim-vertical-only` — the opt-in's scroll rule is vertical-only
 

@@ -147,13 +147,19 @@ fn a_drag_over_an_inner_scroll_mid_content_moves_only_the_inner_scroll() {
 }
 
 #[test]
-fn a_finger_down_drag_over_an_inner_scroll_at_its_top_is_pinned() {
+fn a_drag_the_inner_scroll_cannot_consume_moves_the_outer_scroll() {
     let mut h = Harness::new();
-    h.drag(TRAVEL);
-    assert_eq!(h.inner.offset(), 0.0, "the inner cannot consume it");
+    h.scroll_inner_to(LONG - WINDOW.height);
+    let inner_at_end = h.inner.offset();
+    h.drag(-TRAVEL);
     assert_eq!(
-        h.outer.offset(),
-        0.0,
-        "the outer does not scroll either: the drag is the inner's to refuse"
+        h.inner.offset(),
+        inner_at_end,
+        "the inner scroll is at its end and cannot take a finger-up drag"
+    );
+    assert!(
+        h.outer.offset() > 0.0,
+        "the outer scroll takes the drag the inner refused (at {})",
+        h.outer.offset()
     );
 }
