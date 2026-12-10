@@ -3481,6 +3481,77 @@ mod backdrop {
         }
     }
 
+    /// `root` backdrops at the frame root, then `inside` more recorded in
+    /// `open`'s layers, each opened at the given opacity (outermost first).
+    fn layered_backdrops(root: usize, opacities: &[f32], inside: usize) -> Scene {
+        let view = Rect::new(0.0, 0.0, f64::from(VIEW.0), f64::from(VIEW.1));
+        let panel = |index: usize| {
+            let x = 2.0 + 16.0 * (index % 6) as f64;
+            let y = 2.0 + 22.0 * (index / 6) as f64;
+            Rect::new(x, y, x + 12.0, y + 14.0)
+        };
+        scene_of(|builder| {
+            field(builder);
+            for index in 0..root {
+                builder.backdrop_blur(panel(index), 1.5);
+            }
+            for alpha in opacities {
+                builder.push_layer(view, *alpha);
+            }
+            for index in 0..inside {
+                builder.backdrop_blur(panel(root + index), 1.5);
+            }
+            for _ in opacities {
+                builder.pop_layer();
+            }
+        })
+    }
+
+    #[test]
+    fn a_backdrop_inside_an_isolated_layer_does_not_count_against_the_cap() {
+        let cap = MAX_BACKDROPS_PER_FRAME;
+        let accepted = compile(&layered_backdrops(cap, &[0.9], 3))
+            .expect("the cap's worth at the root plus three in an alpha layer is served");
+        let drawn = rounds(&accepted);
+        assert_eq!(
+            copy_rounds(&drawn),
+            cap,
+            "exactly the root backdrops are drawn"
+        );
+
+        let refused = compile(&layered_backdrops(cap + 1, &[0.9], 3));
+        assert!(
+            matches!(
+                refused,
+                Err(EngineError::TooManyBackdrops { recorded, max })
+                    if recorded == cap + 1 && max == cap
+            ),
+            "one more at the root is refused with the root count: {refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_backdrop_inside_a_full_opacity_layer_still_counts() {
+        let cap = MAX_BACKDROPS_PER_FRAME;
+        let refused = compile(&layered_backdrops(cap, &[1.0], 1));
+        assert!(
+            matches!(
+                refused,
+                Err(EngineError::TooManyBackdrops { recorded, max })
+                    if recorded == cap + 1 && max == cap
+            ),
+            "an opacity-1 layer is inlined and exempts nothing: {refused:?}"
+        );
+    }
+
+    #[test]
+    fn an_isolated_layer_nested_in_a_full_opacity_one_still_exempts() {
+        let cap = MAX_BACKDROPS_PER_FRAME;
+        let accepted = compile(&layered_backdrops(cap, &[1.0, 0.9], 3))
+            .expect("backdrops under an alpha layer inside an opacity-1 layer are not counted");
+        assert_eq!(copy_rounds(&rounds(&accepted)), cap);
+    }
+
     #[test]
     fn an_explicit_cap_is_held_to_the_served_range() {
         assert!(

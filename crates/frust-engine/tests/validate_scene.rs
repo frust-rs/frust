@@ -165,6 +165,70 @@ fn backdrops_at_the_cap_are_accepted_by_both() {
     assert!(compile_error(&scene, Affine::IDENTITY).is_none());
 }
 
+/// `root` backdrops at the frame root, then `inside` more recorded under
+/// layers opened at `opacities` (outermost first).
+fn layered_backdrops(root: usize, opacities: &[f32], inside: usize) -> Scene {
+    let view = Rect::new(0.0, 0.0, 200.0, 200.0);
+    let row = |index: usize| {
+        let y = 5.0 + 15.0 * index as f64;
+        Rect::new(10.0, y, 50.0, y + 10.0)
+    };
+    scene_of(|b| {
+        for index in 0..root {
+            b.backdrop_blur(row(index), 2.0);
+        }
+        for alpha in opacities {
+            b.push_layer(view, *alpha);
+        }
+        for index in 0..inside {
+            b.backdrop_blur(row(root + index), 2.0);
+        }
+        for _ in opacities {
+            b.pop_layer();
+        }
+    })
+}
+
+/// Validation, the frame plan and compile all accept `scene`.
+fn all_accept(scene: &Scene) {
+    assert!(validate_scene(scene, Affine::IDENTITY, VIEWPORT).is_ok());
+    assert!(validate_frame_plan(scene, Affine::IDENTITY, VIEWPORT).is_ok());
+    assert!(compile_error(scene, Affine::IDENTITY).is_none());
+}
+
+/// All three refuse `scene` for the cap, with `recorded` counted.
+fn all_refuse(scene: &Scene, recorded: usize) {
+    let validated = validate_scene(scene, Affine::IDENTITY, VIEWPORT).unwrap_err();
+    let planned = validate_frame_plan(scene, Affine::IDENTITY, VIEWPORT).unwrap_err();
+    let compiled = compile_error(scene, Affine::IDENTITY).expect("compile refuses");
+    assert!(matches!(
+        validated,
+        EngineError::TooManyBackdrops { recorded: r, max }
+            if r == recorded && max == MAX_BACKDROPS_PER_FRAME
+    ));
+    assert_eq!(validated.to_string(), compiled.to_string());
+    assert_eq!(planned.to_string(), compiled.to_string());
+}
+
+#[test]
+fn backdrops_inside_an_isolated_layer_are_not_counted_by_either() {
+    let cap = default_cap();
+    all_accept(&layered_backdrops(cap, &[0.9], 3));
+    all_refuse(&layered_backdrops(cap + 1, &[0.9], 3), cap + 1);
+}
+
+#[test]
+fn backdrops_inside_a_full_opacity_layer_are_counted_by_either() {
+    let cap = default_cap();
+    all_refuse(&layered_backdrops(cap, &[1.0], 1), cap + 1);
+}
+
+#[test]
+fn an_isolated_layer_inside_a_full_opacity_one_exempts_in_either() {
+    let cap = default_cap();
+    all_accept(&layered_backdrops(cap, &[1.0, 0.9], 3));
+}
+
 #[test]
 fn a_draw_retained_is_not_refused_by_validation() {
     let scene = scene_of(|b| {
