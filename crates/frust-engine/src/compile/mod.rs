@@ -84,7 +84,7 @@ use std::time::Duration;
 use kurbo::{Affine, BezPath, Cap, Join, PathEl, Rect, RoundedRectRadii, Shape, Stroke};
 use peniko::{Brush, Color, Fill, ImageData};
 
-use frust_gpu::{SceneTextureId, TierCaps};
+use frust_gpu::{DownlevelProfile, SceneTextureId, TierCaps};
 use frust_scene::{
     Command, CornerRadii, DashPattern, GlyphRun, PathStyle, Scene, StrokeCap, StrokeJoin,
     StrokeStyle,
@@ -104,6 +104,7 @@ use vello_common::util::is_axis_aligned;
 use crate::cache::images::{
     AtlasBudget, AtlasRegion, ImageResidency, ImageSkip, ImageUpload, is_mobile_tier,
 };
+use crate::cache::retained::{RetainedDecision, RetainedPages};
 use crate::compile::blur_rrect::encode_blurred_rounded_rect;
 use crate::compile::clear::StagedPunch;
 use crate::compile::external::encode_scene_texture;
@@ -114,6 +115,8 @@ use crate::error::EngineError;
 use crate::filters::{
     Backdrop, backdrop_region, backdrop_sigma, clamp_backdrop_cap, max_backdrops_per_frame,
 };
+use crate::schedule::pages::PageConfig;
+use crate::schedule::{RetainedLayers, RetainedRole, Schedule};
 use crate::text::atlas_policy::{StrikePpems, Synthesis};
 use crate::text::bitmap_route::{self, BitmapRouting};
 use crate::text::hvgl::HvglOutlines;
@@ -3359,6 +3362,7 @@ fn command_kind(command: &Command) -> &'static str {
 /// [`EngineError::AlphaCapacity`], the filter-data refusals raised while a
 /// filter layer is recorded, [`EngineError::SchedulerEscalation`], the
 /// intermediate-texture and atlas errors, and GPU failures.
+/// [`validate_frame_plan`] adds the compile and the scheduler.
 ///
 /// # Errors
 ///
@@ -3366,6 +3370,74 @@ fn command_kind(command: &Command) -> &'static str {
 /// its variant where one applies.
 pub fn validate_scene(scene: &Scene, root: Affine, size: (u16, u16)) -> Result<(), EngineError> {
     check_scene(scene, root, size, true, max_backdrops_per_frame())
+}
+
+/// [`validate_scene`], then the renderer's plan stage with no device: the
+/// scene is compiled as the renderer's compiler compiles it (retention on)
+/// and scheduled by [`Schedule::build_frame`], so a layer shape the scheduler
+/// does not serve is refused with the [`EngineError::SchedulerEscalation`]
+/// the renderer would log.
+///
+/// The capabilities are fixed: [`TierCaps::fake`] with
+/// [`DownlevelProfile::Full`] and the default [`PageConfig`]. Retained
+/// brackets are planned against an empty store: a `PushRetained` body is
+/// admitted or lowered inline as the store decides, and a `DrawRetained`
+/// draws nothing, as no page is resident for it.
+///
+/// Not covered: the adapter's texture size ceiling, the retained store's
+/// residency refusals, and the refusals raised while encoding on a device
+/// (paint and alpha capacity, GPU failures).
+///
+/// # Errors
+///
+/// [`validate_scene`]'s, then any refusal of the compile or the schedule.
+pub fn validate_frame_plan(
+    scene: &Scene,
+    root: Affine,
+    size: (u16, u16),
+) -> Result<(), EngineError> {
+    validate_scene(scene, root, size)?;
+    let caps = TierCaps::fake(DownlevelProfile::Full);
+    let mut compiler = SceneCompiler::for_caps(size.0, size.1, &caps);
+    compiler.set_retained_layers(true);
+    // The recording is the same at every worker count; one spawns no thread.
+    compiler.set_parallel_workers(1);
+    let mut frame = compiler.compile(scene, root, size)?;
+    let roles = unresident_roles(&mut frame, &caps)?;
+    Schedule::build_frame(
+        &frame.recorder,
+        &caps,
+        &PageConfig::default(),
+        &roles,
+        &frame.backdrops,
+    )?;
+    Ok(())
+}
+
+/// The roles an empty retained store gives `frame`'s brackets: each body as
+/// the store admits it, and every `DrawRetained` hidden.
+fn unresident_roles(
+    frame: &mut CompiledFrame,
+    caps: &TierCaps,
+) -> Result<RetainedLayers, EngineError> {
+    let mut roles = RetainedLayers::new();
+    let mut ids = Vec::new();
+    let mut bodies = Vec::new();
+    for (index, bracket) in frame.retained.iter().enumerate() {
+        if bracket.is_draw() {
+            roles.set(bracket.layer, RetainedRole::Hidden);
+        } else {
+            ids.push(u32::try_from(index).unwrap_or(u32::MAX));
+            bodies.push(bracket.clone());
+        }
+    }
+    let plan = RetainedPages::<(), ()>::for_caps(caps).plan(&bodies, &mut frame.recorder.layers)?;
+    for ((id, body), decision) in ids.into_iter().zip(&bodies).zip(&plan.decisions) {
+        if matches!(decision, RetainedDecision::Record { .. }) {
+            roles.set(body.layer, RetainedRole::Record { bracket: id });
+        }
+    }
+    Ok(roles)
 }
 
 /// Refuse a command whose own geometry is non-finite.
