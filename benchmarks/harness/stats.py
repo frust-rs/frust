@@ -31,7 +31,8 @@ no guaranteed `pip` access. Runnable in two ways:
   token — `1` when the render engine refused the frame, so it presented
   nothing of its own. Independent of `skipped`. A refused frame is excluded
   from the percentile/budget math on the same terms as a skipped one (the
-  in-app summarizer does the same) and counted in `ScenarioStats.refused`;
+  in-app summarizer leaves it out of the percentiles only and still counts it
+  in its over-budget tallies) and counted in `ScenarioStats.refused`;
   a line without the token (v4 and older, and every Flutter line) parses as
   not refused, so every committed series reproduces its numbers unchanged.
   Raw format v4, 2026-09-01: real GPU time per pass, appended after
