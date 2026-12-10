@@ -115,13 +115,13 @@ same frame, which keeps the drawn page; hover and focus transitions re-record ev
 ### `backdrop-blur-bound` — `BackdropBlur` has five limits
 
 **Observed**: (1) no backdrop inside a translucent (isolated) layer, a retained body or a suppressed
-layer — it is dropped, not blurred; (2) at most the per-frame cap, more refuses the whole frame
+layer — it is dropped, not blurred, so on a fading page glass loses its blur for the length of the fade; (2) at most the per-frame cap, more refuses the whole frame
 (`EngineError::TooManyBackdrops`, never a degraded render): `MAX_BACKDROPS_PER_FRAME` (4) by
 default, an app sets it with `set_max_backdrops_per_frame` (process-wide, clamped to
-`1..=BACKDROP_CAP_CEILING`, 16); only a backdrop whose blur region reaches the frame target counts,
+`1..=BACKDROP_CAP_CEILING`, 16); only a backdrop whose blur region reaches the frame target counts, and one inside a layer below full opacity (dropped, per item 1) does not,
 so glass in the warm band a `Flex` inside a `ScrollView` paints one viewport beyond the visible
 area does not count, but the up-front test ignores retained corrections and clip coverage and can
-over-count a backdrop the frame later drops inside a clipped or retained region; (3) pixels beyond the frame border read as
+over-count a backdrop the frame later drops inside a clipped or retained region, and counts too high (refusing the frame) when a retained body's layer brackets are unbalanced; (3) pixels beyond the frame border read as
 transparent, so a blur at the edge fades; (4) a region past the page ceiling is refused; (5) a
 fragment-sampled copy of an sRGB target loses precision. The CPU oracle blurs its own canvas and is
 exact only for device σ <= 2; the `unit-backdrop-blur` golden compares with the clip rim eroded.
