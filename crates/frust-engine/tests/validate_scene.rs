@@ -1,8 +1,10 @@
 //! `validate_scene` runs the up-front refusals `compile` runs, with no strips
-//! and no GPU, and names the command it refuses.
+//! and no GPU, and names the command it refuses; `validate_frame_plan` adds
+//! the compile and the scheduler.
 
 use frust_engine::filters::{MAX_BACKDROPS_PER_FRAME, max_backdrops_per_frame};
-use frust_engine::{EngineError, SceneCompiler, validate_scene};
+use frust_engine::schedule::MAX_CHAIN_DEPTH;
+use frust_engine::{EngineError, SceneCompiler, validate_frame_plan, validate_scene};
 use frust_scene::{Scene, SceneBuilder};
 use kurbo::{Affine, BezPath, Point, Rect};
 use peniko::Brush;
@@ -229,4 +231,63 @@ fn validation_and_compile_agree_over_every_refusal_case() {
         .compile(&scene, Affine::IDENTITY, too_large)
         .unwrap_err();
     assert_eq!(validated.to_string(), compiled.to_string());
+}
+
+/// `depth` alpha-0.5 layers nested inside one another, each with a fill.
+fn nested_layers(depth: usize) -> Scene {
+    scene_of(|b| {
+        for level in 0..depth {
+            let inset = 4.0 * level as f64;
+            let rect = Rect::new(inset, inset, 120.0 - inset, 120.0 - inset);
+            b.push_layer(rect, 0.5);
+            b.fill_rect(rect, red());
+        }
+        for _ in 0..depth {
+            b.pop_layer();
+        }
+    })
+}
+
+#[test]
+fn a_chain_deeper_than_the_scheduler_serves_is_refused_by_the_frame_plan() {
+    let scene = nested_layers(MAX_CHAIN_DEPTH + 1);
+
+    assert!(validate_scene(&scene, Affine::IDENTITY, VIEWPORT).is_ok());
+    match validate_frame_plan(&scene, Affine::IDENTITY, VIEWPORT) {
+        Err(EngineError::SchedulerEscalation { reason }) => assert!(
+            reason.contains(&format!("{MAX_CHAIN_DEPTH}-deep chain")),
+            "{reason}"
+        ),
+        other => panic!("expected a scheduler escalation, got {other:?}"),
+    }
+}
+
+#[test]
+fn one_alpha_layer_plans() {
+    let scene = nested_layers(1);
+
+    assert!(validate_frame_plan(&scene, Affine::IDENTITY, VIEWPORT).is_ok());
+}
+
+#[test]
+fn the_frame_plan_runs_the_scene_checks_first() {
+    let scene = scene_of(|b| {
+        b.fill_rounded_rect(Rect::new(0.0, 0.0, 40.0, 40.0), f64::INFINITY, red());
+    });
+
+    let planned = validate_frame_plan(&scene, Affine::IDENTITY, VIEWPORT).unwrap_err();
+    let validated = validate_scene(&scene, Affine::IDENTITY, VIEWPORT).unwrap_err();
+    assert_eq!(planned.to_string(), validated.to_string());
+}
+
+#[test]
+fn a_draw_retained_is_not_refused_by_the_frame_plan() {
+    let scene = scene_of(|b| {
+        b.push_retained(3, Rect::new(0.0, 0.0, 40.0, 40.0), 0.5, 1.0);
+        b.fill_rect(Rect::new(0.0, 0.0, 40.0, 40.0), red());
+        b.pop_retained();
+        b.draw_retained(7, Rect::new(40.0, 40.0, 80.0, 80.0), 1.0, 1.0);
+    });
+
+    assert!(validate_frame_plan(&scene, Affine::IDENTITY, VIEWPORT).is_ok());
 }
