@@ -122,37 +122,15 @@ swapchain image — `wgpu-vulkan-discard-texture-noop`). Since the shape is a
 property of the layer tree, a shape that refuses once refuses every frame: the
 surface holds its last presented image while the app keeps running.
 
-The served set is wider still with the spill pool (`MAX_SPILL_PAGES` = 3 slots): isolated sibling fans of any width, a nested
-isolated chain of any depth up to the chain bound, same-parity sequential page
-reuse, a chain hanging off an isolated ancestor's later child (a full-screen
-layer at fractional opacity holding a chip that itself carries a nested chip,
-the navigation-scrub shape), and every tree whose isolated layers hold at most
-two isolated children each (inlined (opacity-one) layers are transparent to the
-count: an isolated layer's children include the isolated layers recorded inside
-its inlined descendants; the nested translucent fan `P[Q, L[C1, C2]]` of a card
-switcher's dimmed peers included) are all served within `MAX_LIVE_PAGES` (2 + `MAX_SPILL_PAGES` = 5)
-live pages; a single-primitive Gaussian blur or a
-shadow-only drop shadow is planned and executed as a filter-round sequence,
-sized by `filter_page_size` (coverage plus the filter padding, quantized,
-refusing with `IntermediateTextureTooLarge` past the adapter ceiling and
-`IntermediateTextureLimitReached` past the pool's own budget). What still
-refuses: a chain deeper than the chain bound; a wider fan under an ancestor
-already holding a page, once its pending children outnumber the spill slots
-(the smallest refused shapes have seven layers, `root[A, B[C1..C5]]` and
-`P[Q, L[C1..C4]]`), which needs more than the 5 live pages; a
-filter that is not one of the two served kinds (flood and the
-composite-original drop shadow are reserved — the latter needs a third live
-page); a filter layer recorded inside another layer; and non-default blend or
-mask layers.
+Served, in two walks: a lazy walk first, and only when it runs out of pages an eager walk over the same recording, where a layer with isolated children takes its own page early and composites finished children into it in batches. Together they serve every tree of regular isolated layers inside the chain bound (`MAX_CHAIN_DEPTH`), a fan of any width under any ancestor included, within `MAX_LIVE_PAGES` (2 + `MAX_SPILL_PAGES` = 5) live pages; so a fading page holding many translucent children is presented, a frame the eager walk serves paying extra render passes for its batch cuts (not yet measured). Also served: a single-primitive Gaussian blur or shadow-only drop shadow as a filter-round sequence, sized by `filter_page_size` (refusing with `IntermediateTextureTooLarge` past the adapter ceiling, `IntermediateTextureLimitReached` past the pool's budget). What still refuses: a chain deeper than the chain bound; a filter that is not one of the two served kinds (flood and the composite-original drop shadow are reserved); a filter layer recorded inside another layer; non-default blend, mask and layer-clip layers; and any refusal other than running out of pages, which the first walk returns with no second walk.
 
 **Accepted because**: the engine carries no second renderer to fall back to on
 one surface; skipping loudly beats rendering the shape wrong, and a refusal
 decided before acquire leaves the previous frame on screen.
 
-**Trigger for removal**: the served set must eventually cover the widget
-tree's real shapes — the opaque-pass hoist and the bounded spill pool have
-each narrowed the refused class in turn rather than closed it; the general
-algorithm this narrows from is a stub behind the `full-scheduler` feature.
+**Trigger for removal**: the served set covers the widget tree's real shapes; the
+remaining refused shapes are not ones it records. The general algorithm is a
+stub behind the `full-scheduler` feature.
 
 ### `wgpu-vulkan-discard-texture-noop` — a dropped un-presented swapchain texture leaks its image on Vulkan
 
