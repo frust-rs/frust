@@ -789,14 +789,14 @@ mod tests {
 
         let mut w = widget(0.0);
         let mut state = Val::default();
-        let primary = Rc::new(Cell::new(DragClaim::default()));
+        let primary = Rc::new(Cell::new(DragClaim::for_host(false)));
         with_drag_claim(&primary, || {
             dispatch(&mut w, &mut state, &ev(PointerPhase::Down, 50.0));
         });
         assert_eq!(primary.get().axes, DragAxes::HORIZONTAL);
         assert_eq!(state.value, 0.25, "the press still reports");
 
-        let secondary = Rc::new(Cell::new(DragClaim::default()));
+        let secondary = Rc::new(Cell::new(DragClaim::for_host(false)));
         with_drag_claim(&secondary, || {
             dispatch(&mut w, &mut state, &secondary_ev(PointerPhase::Down, 150.0));
         });

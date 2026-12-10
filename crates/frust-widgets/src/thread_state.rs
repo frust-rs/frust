@@ -179,7 +179,7 @@ mod tests {
     use frust_core::ScrollAxis;
 
     use super::with;
-    use crate::drag_claim::DragClaim;
+    use crate::drag_claim::{DragAxes, DragClaim};
     use crate::nav::{PageReach, SwipeClaimEntry};
     use crate::scroll::InnerScrollState;
     use crate::viewport::AxisFrame;
@@ -197,9 +197,10 @@ mod tests {
                 l.row_scopes.borrow_mut().push(Rc::new(Cell::new(1)));
                 let claim = Rc::new(Cell::new(InnerScrollState::default()));
                 l.scroll_claim.borrow_mut().push(Rc::clone(&claim));
-                l.drag_claim
-                    .borrow_mut()
-                    .push(Rc::new(Cell::new(DragClaim::default())));
+                l.drag_claim.borrow_mut().push(Rc::new(Cell::new(DragClaim {
+                    axes: DragAxes::NONE,
+                    host_defers: false,
+                })));
                 l.multi_contact_veto
                     .borrow_mut()
                     .push(Rc::new(Cell::new(true)));
