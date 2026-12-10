@@ -219,7 +219,9 @@ fn runtime_trace_raw_var() -> Option<String> {
 /// frame whose passes never ran; its pass durations are `Duration::ZERO` in
 /// that case and it is excluded from the percentile computation in
 /// [`FrameStats::summary`] (see that method's docs) while still counting
-/// toward `total_frames`/`skipped_frames`.
+/// toward `total_frames`/`skipped_frames`. `refused` is set for a frame the
+/// render engine refused (see [`Self::refused`]); it is excluded from the
+/// percentiles on the same terms and counted in `refused_frames`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FramePasses {
     pub rebuild: Duration,
@@ -250,6 +252,18 @@ pub struct FramePasses {
     /// [`SurfaceRenderer::submit`]: https://docs.rs/frust-render
     pub submit: Duration,
     pub skipped: bool,
+    /// Whether the render engine refused this frame: the surface renderer's
+    /// refusal count (`SurfaceRenderer::engine_refusals`) advanced across
+    /// this frame's encode/submit, so it presented nothing of its own —
+    /// refused at the encode-stage plan (no acquire, no submit) or while
+    /// recording after acquire (the backstop presented instead).
+    ///
+    /// Independent of [`Self::skipped`]: `skipped` is the UI frame gate's
+    /// verdict that the passes never ran, `refused` is the render half's
+    /// report that they ran and the engine dropped the result. Set by the
+    /// render half ([`RenderSpans::refused`]) and carried through
+    /// [`Self::from_split`].
+    pub refused: bool,
     /// This frame's real GPU time per pass, when the renderer measured it —
     /// see [`GpuPasses`]. `None` is the ordinary case and is what the raw line
     /// reports as `gpu_q=0`.
@@ -345,7 +359,9 @@ impl FramePasses {
     /// wire format (the raw v3 line [`format_raw_frame_line`] emits is byte-for-
     /// byte identical to a single-thread frame's), it only moves *where* each
     /// span is measured. The `skipped` flag comes from the UI half (the frame
-    /// gate is UI-side — see [`crate::frame_gate`]).
+    /// gate is UI-side — see [`crate::frame_gate`]); the `refused` flag comes
+    /// from the render half (only the thread that drove the renderer can see
+    /// its refusal count move).
     pub fn from_split(ui: UiSpans, render: RenderSpans) -> Self {
         Self {
             rebuild: ui.rebuild,
@@ -355,6 +371,7 @@ impl FramePasses {
             acquire: render.acquire,
             submit: render.submit,
             skipped: ui.skipped,
+            refused: render.refused,
             // Not a measured span either half carries: the render thread reads
             // it off the renderer after the fact and attaches it with
             // [`FramePasses::with_gpu`].
@@ -390,6 +407,11 @@ pub struct RenderSpans {
     pub encode: Duration,
     pub acquire: Duration,
     pub submit: Duration,
+    /// Whether the engine refused this frame — the surface renderer's
+    /// `engine_refusals().count` advanced between the shell's read before
+    /// `encode` and its read after `submit`. Carried into
+    /// [`FramePasses::refused`] by [`FramePasses::from_split`].
+    pub refused: bool,
 }
 
 /// A rolling summary over [`FrameStats`]'s current ring-buffer window plus
@@ -421,6 +443,10 @@ pub struct FrameSummary {
     /// Lifetime count of frames recorded with `FramePasses::skipped == true`
     /// — a running total, not windowed to the ring buffer.
     pub skipped_frames: u64,
+    /// Lifetime count of frames recorded with `FramePasses::refused == true`
+    /// — a running total, not windowed to the ring buffer. Independent of
+    /// `skipped_frames`: a frame is counted in whichever its flags say.
+    pub refused_frames: u64,
 }
 
 /// Per-shell frame-timing recorder: a ring buffer of
@@ -453,6 +479,7 @@ pub struct FrameStats {
     ring: VecDeque<FramePasses>,
     total_frames: u64,
     skipped_frames: u64,
+    refused_frames: u64,
     over_60hz: u64,
     over_120hz: u64,
     /// Accumulated frame total time since the last `emit_log` (or since
@@ -512,11 +539,12 @@ impl FrameStats {
             // Disabled: never reserve — nothing will ever be formatted into
             // it, mirroring the ring buffer's own no-reserve-when-disabled
             // reasoning below.
-            // Sized for the longest line the formatter writes — the v4 shape
-            // with every `gpu_*_us` field present — so even a GPU-timed frame
-            // never grows the allocation after the first one.
+            // Sized for the longest line the formatter writes — the v5 shape
+            // with every `gpu_*_us` field present plus the trailing
+            // `refused` token — so even a GPU-timed frame never grows the
+            // allocation after the first one.
             raw_buf: if raw {
-                String::with_capacity(288)
+                String::with_capacity(304)
             } else {
                 String::new()
             },
@@ -532,6 +560,7 @@ impl FrameStats {
             },
             total_frames: 0,
             skipped_frames: 0,
+            refused_frames: 0,
             over_60hz: 0,
             over_120hz: 0,
             since_last_emit: Duration::ZERO,
@@ -546,7 +575,8 @@ impl FrameStats {
     /// formats and logs one `frust-perf raw` line for this frame — a skipped
     /// frame (`passes.skipped`) still gets a line (all-zero pass durations,
     /// `skipped=1`) so a harness can compute honest frame pacing across the
-    /// mobile frame gate.
+    /// mobile frame gate, and a refused frame (`passes.refused`) gets its
+    /// line with `refused=1` so a dropped frame is visible in the one trace.
     ///
     /// This is also the single point where a benchmark scenario marker is
     /// emitted: every marker this frame carries — staged on this thread by
@@ -582,6 +612,9 @@ impl FrameStats {
 
         if passes.skipped {
             self.skipped_frames += 1;
+        }
+        if passes.refused {
+            self.refused_frames += 1;
         }
 
         let total = passes.total();
@@ -665,16 +698,24 @@ impl FrameStats {
     /// counters into a [`FrameSummary`].
     ///
     /// **Percentile semantics**: nearest-rank, computed over only the
-    /// *non-skipped* frames currently in the ring buffer (a skipped frame's
-    /// all-zero pass durations would otherwise silently pull percentiles
-    /// down and misrepresent real frame cost) — for a sorted-ascending
+    /// frames currently in the ring buffer that are neither *skipped* nor
+    /// *refused* (a skipped frame's all-zero pass durations would otherwise
+    /// silently pull percentiles down and misrepresent real frame cost, and a
+    /// refused frame presented nothing of its own, so its spans are not a
+    /// presented frame's cost either; both stay counted in `frame_count` and
+    /// in their own `skipped_frames`/`refused_frames` totals) — for a sorted-ascending
     /// sample of `n` values, the `p`-th percentile is the value at 1-indexed
     /// rank `ceil(p * n / 100)`, computed with integer ceiling division
     /// (`(p * n).div_ceil(100)`) and clamped to `[1, n]`, so no floating-point
     /// rounding is involved. An empty (or all-skipped) window reports
-    /// `Duration::ZERO` for every percentile field.
+    /// `Duration::ZERO` for every percentile field; so does a window whose
+    /// every frame was refused.
     pub fn summary(&self) -> FrameSummary {
-        let active: Vec<&FramePasses> = self.ring.iter().filter(|p| !p.skipped).collect();
+        let active: Vec<&FramePasses> = self
+            .ring
+            .iter()
+            .filter(|p| !p.skipped && !p.refused)
+            .collect();
 
         let mut totals: Vec<Duration> = active.iter().map(|p| p.total()).collect();
         let mut rebuilds: Vec<Duration> = active.iter().map(|p| p.rebuild).collect();
@@ -705,6 +746,7 @@ impl FrameStats {
             over_60hz_budget: self.over_60hz,
             over_120hz_budget: self.over_120hz,
             skipped_frames: self.skipped_frames,
+            refused_frames: self.refused_frames,
         }
     }
 
@@ -735,7 +777,7 @@ impl FrameStats {
                 "frust-perf frame n={} total_p50_ms={} total_p95_ms={} total_p99_ms={} \
                  rebuild_p95_ms={} layout_p95_ms={} paint_p95_ms={} encode_p95_ms={} \
                  acquire_p95_ms={} submit_p95_ms={} \
-                 over_60hz={} over_120hz={} skipped={} total_frames={}",
+                 over_60hz={} over_120hz={} skipped={} refused={} total_frames={}",
                 s.frame_count,
                 s.total_p50.as_millis(),
                 s.total_p95.as_millis(),
@@ -749,6 +791,7 @@ impl FrameStats {
                 s.over_60hz_budget,
                 s.over_120hz_budget,
                 s.skipped_frames,
+                s.refused_frames,
                 self.total_frames,
             );
         }
@@ -798,13 +841,21 @@ const RAW_FRAME_PREFIX: &str = "frust-perf raw";
 /// Field order: `n`, `total_us`, `rebuild_us`, `layout_us`, `paint_us`,
 /// `encode_us`, `acquire_us`, `submit_us`, `skipped` (`0`/`1`), `gpu_q`
 /// (`0`/`1`), then — only when `gpu_q=1` — `gpu_total_us`, `gpu_prepass_us`,
-/// `gpu_main_us`, `gpu_composite_us`, `gpu_blit_us`. Microsecond resolution so
-/// a sub-millisecond pass still shows nonzero.
+/// `gpu_main_us`, `gpu_composite_us`, `gpu_blit_us`, and last `refused`
+/// (`0`/`1`). Microsecond resolution so a sub-millisecond pass still shows
+/// nonzero.
 ///
 /// **Unmeasured span:** a reading whose `main` span is unmeasured
 /// ([`GpuPasses::main_is_measured`]) is written as `gpu_q=0` with no `gpu_*_us`
 /// columns, never as `gpu_main_us=0`. That is the existing "no GPU reading"
 /// shape every reader already skips, so no field or token is added to the line.
+///
+/// **Format v5 (2026-12-10):** a `refused` token (`0`/`1`, [`FramePasses::refused`])
+/// is appended after every v4 token, always present, so a frame the engine
+/// refused is distinguishable from one it presented. Every v4 token keeps its
+/// name, meaning and position (the conditional `gpu_*_us` group included),
+/// so a v4 parser reads a v5 line unchanged and a v5 parser reads a v4 line as
+/// `refused=0`. `refused` and `skipped` are independent flags.
 ///
 /// **Format v4 (2026-09-01):** real GPU time per pass ([`GpuPasses`]) is
 /// appended after `skipped`, additively — every v3 field keeps its name,
@@ -852,6 +903,7 @@ fn format_raw_frame_line(buf: &mut String, n: u64, passes: &FramePasses) {
             gpu.blit.as_micros(),
         );
     }
+    let _ = write!(buf, " refused={}", u8::from(passes.refused));
 }
 
 /// Which edge of a benchmark scenario window [`mark_scenario_start`]/
@@ -1855,6 +1907,7 @@ mod tests {
             acquire: Duration::ZERO,
             submit: Duration::ZERO,
             skipped: false,
+            refused: false,
             gpu: None,
         }
     }
@@ -1922,6 +1975,61 @@ mod tests {
     }
 
     #[test]
+    fn refused_frames_counted_but_excluded_from_percentiles() {
+        let mut stats = FrameStats::new_enabled(true);
+        stats.record(passes(10, 2, 2, 2)); // 16ms, presented
+        // Refused at plan stage: 1ms of encode, nothing presented.
+        stats.record(FramePasses {
+            refused: true,
+            ..passes(0, 0, 0, 1)
+        });
+        // Refused after acquire: a 40ms frame whose result was dropped.
+        stats.record(FramePasses {
+            refused: true,
+            ..passes(30, 4, 4, 2)
+        });
+        stats.record(passes(10, 2, 2, 2)); // 16ms, presented
+        stats.record(FramePasses {
+            skipped: true,
+            ..Default::default()
+        });
+
+        let s = stats.summary();
+        assert_eq!(s.refused_frames, 2);
+        assert_eq!(s.skipped_frames, 1, "the flags are counted independently");
+        assert_eq!(stats.total_frames(), 5);
+        assert_eq!(s.frame_count, 5, "the ring holds every recorded frame...");
+        assert_eq!(
+            (s.total_p50, s.total_p99),
+            (Duration::from_millis(16), Duration::from_millis(16)),
+            "...but neither refused frame reaches the percentiles"
+        );
+        assert_eq!(s.rebuild_p95, Duration::from_millis(10));
+    }
+
+    #[test]
+    fn an_all_refused_window_reports_zero_percentiles() {
+        let mut stats = FrameStats::new_enabled(true);
+        stats.record(FramePasses {
+            refused: true,
+            ..passes(10, 2, 2, 2)
+        });
+        let s = stats.summary();
+        assert_eq!(s.refused_frames, 1);
+        assert_eq!(s.total_p95, Duration::ZERO);
+    }
+
+    #[test]
+    fn a_disabled_recorder_counts_no_refusals() {
+        let mut stats = FrameStats::new_enabled(false);
+        stats.record(FramePasses {
+            refused: true,
+            ..Default::default()
+        });
+        assert_eq!(stats.summary().refused_frames, 0);
+    }
+
+    #[test]
     fn summary_attributes_encode_acquire_and_submit_spans_separately() {
         // The old combined present is now two spans (acquire +
         // submit) beside encode. A frame that spends 6ms encoding, 9ms on the
@@ -1936,6 +2044,7 @@ mod tests {
             acquire: Duration::from_millis(9),
             submit: Duration::from_millis(3),
             skipped: false,
+            refused: false,
             gpu: None,
         });
         let s = stats.summary();
@@ -1975,6 +2084,7 @@ mod tests {
             encode: Duration::from_millis(6),
             acquire: Duration::from_millis(9),
             submit: Duration::from_millis(3),
+            refused: false,
         };
         let split = FramePasses::from_split(ui, render);
         let whole = FramePasses {
@@ -1985,6 +2095,7 @@ mod tests {
             acquire: Duration::from_millis(9),
             submit: Duration::from_millis(3),
             skipped: false,
+            refused: false,
             gpu: None,
         };
         assert_eq!(split, whole, "split reassembly must equal the whole frame");
@@ -2007,6 +2118,7 @@ mod tests {
             encode: Duration::from_millis(6),
             acquire: Duration::from_millis(9),
             submit: Duration::from_millis(3),
+            refused: false,
         };
         let split = FramePasses::from_split(ui, render);
         let whole = FramePasses {
@@ -2017,6 +2129,7 @@ mod tests {
             acquire: Duration::from_millis(9),
             submit: Duration::from_millis(3),
             skipped: false,
+            refused: false,
             gpu: None,
         };
         let mut split_line = String::new();
@@ -2039,7 +2152,27 @@ mod tests {
         };
         let split = FramePasses::from_split(ui, RenderSpans::default());
         assert!(split.skipped, "the UI-side skip verdict must be preserved");
+        assert!(!split.refused, "a gate skip is not a refusal");
         assert_eq!(split.total(), Duration::ZERO);
+    }
+
+    #[test]
+    fn from_split_carries_the_render_side_refused_flag() {
+        // Only the render half can see the renderer's refusal count move, so
+        // the flag rides in on `RenderSpans` and must survive the fold
+        // without touching the UI half's skip verdict.
+        let render = RenderSpans {
+            encode: Duration::from_millis(3),
+            refused: true,
+            ..RenderSpans::default()
+        };
+        let split = FramePasses::from_split(UiSpans::default(), render);
+        assert!(split.refused, "the render-side refusal must be preserved");
+        assert!(!split.skipped);
+        assert_eq!(split.encode, Duration::from_millis(3));
+
+        let presented = FramePasses::from_split(UiSpans::default(), RenderSpans::default());
+        assert!(!presented.refused);
     }
 
     #[test]
@@ -2088,6 +2221,7 @@ mod tests {
                 encode: Duration::from_millis(6),
                 acquire: Duration::from_millis(9),
                 submit: Duration::from_millis(3),
+                refused: false,
             },
         );
         assert_eq!(split.gpu, None, "neither half measures GPU time");
@@ -2142,6 +2276,9 @@ mod tests {
         /// order the line wrote them — absent as a group whenever `gpu_q=0`.
         gpu_q: bool,
         gpu: Vec<(String, u128)>,
+        /// v5's `refused` flag — `None` when the line carries no token (a v4
+        /// or older line), which a reader takes as "not refused".
+        refused: Option<bool>,
     }
 
     #[cfg(feature = "perf-trace")]
@@ -2158,6 +2295,7 @@ mod tests {
         let mut skipped = None;
         let mut gpu_q = None;
         let mut gpu = Vec::new();
+        let mut refused = None;
         for field in rest.split_whitespace() {
             let (key, value) = field.split_once('=')?;
             match key {
@@ -2171,6 +2309,7 @@ mod tests {
                 "submit_us" => submit_us = value.parse().ok(),
                 "skipped" => skipped = value.parse::<u8>().ok().map(|v| v != 0),
                 "gpu_q" => gpu_q = value.parse::<u8>().ok().map(|v| v != 0),
+                "refused" => refused = Some(value.parse::<u8>().ok()? != 0),
                 other if other.starts_with("gpu_") => {
                     gpu.push((other.to_string(), value.parse().ok()?));
                 }
@@ -2189,6 +2328,7 @@ mod tests {
             skipped: skipped?,
             gpu_q: gpu_q?,
             gpu,
+            refused,
         })
     }
 
@@ -2204,6 +2344,7 @@ mod tests {
             acquire: Duration::from_micros(80),
             submit: Duration::from_micros(40),
             skipped: false,
+            refused: false,
             gpu: None,
         };
         format_raw_frame_line(&mut buf, 42, &p);
@@ -2329,7 +2470,7 @@ mod tests {
         let (v3_head, v3_marker) = v3_line
             .rsplit_once(" gpu_q=")
             .expect("every v4 line carries the marker");
-        assert_eq!(v3_marker, "0");
+        assert_eq!(v3_marker, "0 refused=0", "v5 appends `refused` last");
         assert!(
             v4_line.starts_with(v3_head),
             "the v3 field set must be byte-identical:\n{v3_line}\n{v4_line}"
@@ -2369,6 +2510,75 @@ mod tests {
         assert!(parsed.skipped, "skipped frame must still be represented");
         assert_eq!(parsed.total_us, 0);
         assert_eq!(parsed.n, 7);
+        assert_eq!(parsed.refused, Some(false), "a gate skip is not a refusal");
+    }
+
+    #[cfg(feature = "perf-trace")]
+    #[test]
+    fn a_refused_frame_writes_refused_one_as_the_last_token() {
+        // A plan-stage refusal: encode time spent, nothing acquired or
+        // submitted. Without the flag this line reads like a cheap frame.
+        let refused = FramePasses {
+            refused: true,
+            ..passes(4, 1, 1, 2)
+        };
+        let mut buf = String::new();
+        format_raw_frame_line(&mut buf, 12, &refused);
+
+        assert!(buf.ends_with(" refused=1"), "{buf}");
+        let parsed = parse_raw_frame_line(&buf).expect("line must parse");
+        assert_eq!(parsed.refused, Some(true));
+        assert!(!parsed.skipped, "refused and skipped are independent flags");
+        assert_eq!(parsed.acquire_us, 0);
+        assert_eq!(parsed.submit_us, 0);
+        assert_eq!(parsed.encode_us, 2_000);
+
+        // A presented frame carries the token too, as `0`.
+        let mut presented = String::new();
+        format_raw_frame_line(&mut presented, 12, &passes(4, 1, 1, 2));
+        assert!(presented.ends_with(" refused=0"), "{presented}");
+    }
+
+    #[cfg(feature = "perf-trace")]
+    #[test]
+    fn the_v4_prefix_of_a_v5_line_is_byte_identical() {
+        // v5 is additive: `refused` follows every v4 token, the conditional
+        // `gpu_*_us` group included, so a v4 parser reads a v5 line unchanged.
+        let gpu = GpuPasses {
+            main: Duration::from_micros(900),
+            ..GpuPasses::default()
+        };
+        let base = passes(4, 1, 1, 2).with_gpu(gpu);
+        let mut buf = String::new();
+        format_raw_frame_line(
+            &mut buf,
+            3,
+            &FramePasses {
+                refused: true,
+                ..base
+            },
+        );
+        let (v4_head, tail) = buf
+            .rsplit_once(" refused=")
+            .expect("every v5 line carries the token");
+        assert_eq!(tail, "1");
+        assert!(
+            v4_head.ends_with(" gpu_blit_us=0"),
+            "`refused` comes after the GPU group: {buf}"
+        );
+        let parsed = parse_raw_frame_line(&buf).expect("line must parse");
+        assert!(parsed.gpu_q);
+        assert_eq!(parsed.gpu.len(), 5, "the GPU group is intact: {buf}");
+    }
+
+    #[cfg(feature = "perf-trace")]
+    #[test]
+    fn a_v4_line_without_the_refused_token_still_parses() {
+        let v4 = "frust-perf raw n=4 total_us=8000 rebuild_us=4000 layout_us=1000 \
+                  paint_us=1000 encode_us=2000 acquire_us=0 submit_us=0 skipped=0 gpu_q=0";
+        let parsed = parse_raw_frame_line(v4).expect("a v4 line must still parse");
+        assert_eq!(parsed.n, 4);
+        assert_eq!(parsed.refused, None, "absent means an older format");
     }
 
     #[cfg(feature = "perf-trace")]

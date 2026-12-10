@@ -26,8 +26,15 @@ no guaranteed `pip` access. Runnable in two ways:
 - Frust:   `frust-perf raw n=<n> total_us=<> rebuild_us=<> layout_us=<> \\
             paint_us=<> encode_us=<> acquire_us=<> submit_us=<> skipped=<0|1> \\
             gpu_q=<0|1> [gpu_total_us=<> gpu_prepass_us=<> gpu_main_us=<> \\
-            gpu_composite_us=<> gpu_blit_us=<>]`
-  (raw format v4, 2026-09-01: real GPU time per pass, appended after
+            gpu_composite_us=<> gpu_blit_us=<>] refused=<0|1>`
+  (raw format v5, 2026-12-10: a `refused` token is appended after every v4
+  token — `1` when the render engine refused the frame, so it presented
+  nothing of its own. Independent of `skipped`. A refused frame is excluded
+  from the percentile/budget math on the same terms as a skipped one (the
+  in-app summarizer does the same) and counted in `ScenarioStats.refused`;
+  a line without the token (v4 and older, and every Flutter line) parses as
+  not refused, so every committed series reproduces its numbers unchanged.
+  Raw format v4, 2026-09-01: real GPU time per pass, appended after
   `skipped`. `gpu_q` says whether the frame carries a GPU reading at all;
   the five `gpu_*_us` fields are present ONLY when it is `1` — a frame with
   no GPU timing writes no zeros, so a series without it never grows a column
@@ -46,7 +53,7 @@ no guaranteed `pip` access. Runnable in two ways:
   non-skipped; see `benchmarks/flutter_bench`'s raw-capture callback for
   the emitting side.)
 
-Only `n`/`total_us`/`skipped` are used for the cross-app percentile/budget
+Only `n`/`total_us`/`skipped`/`refused` are used for the cross-app percentile/budget
 table below (the field the two apps' pass breakdowns don't share a
 vocabulary for); every parsed key=value pair is still kept per-frame
 (`FrameRecord.fields`) for a caller that wants the framework-specific
@@ -235,6 +242,16 @@ class FrameRecord:
     skipped: bool
     fields: dict[str, str] = field(default_factory=dict)
 
+    @property
+    def refused(self) -> bool:
+        """Raw format v5's `refused` flag (see module docs): `True` only for
+        a `refused=1` token. Read from `fields` rather than stored, so a
+        caller that rebuilds a record from another one's `fields` (e.g.
+        `summarize.py`'s work-time conventions) keeps the flag without
+        knowing it exists. Absent (v4 and older, every Flutter line) means
+        not refused."""
+        return self.fields.get("refused") == "1"
+
 
 @dataclass
 class ScenarioStats:
@@ -250,12 +267,17 @@ class ScenarioStats:
     worst_us: int
     missed_60hz: int
     missed_120hz: int
+    # Frames the render engine refused (raw format v5) — excluded from
+    # `n_active` and every percentile like a skipped frame. Defaulted so a
+    # caller building this table by hand still constructs it.
+    refused: int = 0
 
     def as_dict(self) -> dict[str, int]:
         return {
             "n_total": self.n_total,
             "n_active": self.n_active,
             "skipped": self.skipped,
+            "refused": self.refused,
             "p50_us": self.p50_us,
             "p95_us": self.p95_us,
             "p99_us": self.p99_us,
@@ -362,6 +384,8 @@ def parse_raw_line(line: str) -> FrameRecord | None:
     skipped_raw = fields.get("skipped")
     skipped = skipped_raw == "1" if skipped_raw is not None else False
 
+    # Raw format v5's `refused=0|1` stays in `fields`, where
+    # `FrameRecord.refused` reads it (absent means "not refused").
     return FrameRecord(source=source, n=n, total_us=total_us, skipped=skipped, fields=fields)
 
 
@@ -767,16 +791,20 @@ def _nearest_rank_percentile(sorted_values: list[int], p: int) -> int:
 def compute_stats(frames: list[FrameRecord]) -> ScenarioStats:
     """Computes the identical-format percentile/missed-budget table over
     `frames` — percentiles and the worst value are computed over only the
-    *non-skipped* frames (a skipped frame's near-zero cost would otherwise
-    pull percentiles down), mirroring `FrameStats::summary`'s semantics.
-    An empty (or all-skipped) input reports all-zero fields."""
+    frames that are neither *skipped* (a skipped frame's near-zero cost would
+    otherwise pull percentiles down) nor *refused* (the engine dropped the
+    frame, so it presented nothing of its own), mirroring
+    `FrameStats::summary`'s semantics. An empty (or all-skipped/refused)
+    input reports all-zero fields."""
     skipped_count = sum(1 for f in frames if f.skipped)
-    active_totals = sorted(f.total_us for f in frames if not f.skipped)
+    refused_count = sum(1 for f in frames if f.refused)
+    active_totals = sorted(f.total_us for f in frames if not f.skipped and not f.refused)
 
     return ScenarioStats(
         n_total=len(frames),
         n_active=len(active_totals),
         skipped=skipped_count,
+        refused=refused_count,
         p50_us=_nearest_rank_percentile(active_totals, 50),
         p95_us=_nearest_rank_percentile(active_totals, 95),
         p99_us=_nearest_rank_percentile(active_totals, 99),
@@ -789,12 +817,22 @@ def compute_stats(frames: list[FrameRecord]) -> ScenarioStats:
 def format_table(stats: ScenarioStats, label: str) -> str:
     """Formats one percentile/missed-budget table — the identical shape for
     either app, so a report can print a Frust table and a Flutter table
-    back to back with nothing but the label differing."""
+    back to back with nothing but the label differing.
+
+    A series with any refused frame (raw format v5) gets one extra warning
+    line straight under the label, so a run that dropped frames can never
+    pass for a clean one. A series with none prints exactly the table it
+    always did."""
     def us_to_ms(us: int) -> str:
         return f"{us / 1000:.2f}ms"
 
-    lines = [
-        f"== {label} ==",
+    lines = [f"== {label} =="]
+    if stats.refused:
+        lines.append(
+            f"WARNING: {stats.refused} REFUSED frame(s) — the render engine dropped "
+            "them; excluded from every figure below"
+        )
+    lines += [
         f"frames: {stats.n_total} total, {stats.n_active} active, {stats.skipped} skipped",
         f"p50={us_to_ms(stats.p50_us)}  p95={us_to_ms(stats.p95_us)}  "
         f"p99={us_to_ms(stats.p99_us)}  worst={us_to_ms(stats.worst_us)}",

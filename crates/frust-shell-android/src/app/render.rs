@@ -219,6 +219,11 @@ pub(crate) fn render_scene(
     // so an overlay withdrawn during the acquire below never waits on it.
     let mut overlays = crate::jni_glue::frame_overlays(frame_id, scene.commands().len());
 
+    // The engine's refusal count before this frame, compared after submit to
+    // flag a frame the engine refused (at the encode-stage plan or while
+    // recording after acquire) in its perf record.
+    let refusals_before = renderer.engine_refusals().count;
+
     // Encode span (GPU/CPU encode, no swapchain touch).
     let encode_start = perf_on.then(Instant::now);
     let encode_outcome = match overlays.as_ref() {
@@ -281,6 +286,7 @@ pub(crate) fn render_scene(
         Err(err) => Err(err),
     };
     let submit_time = submit_start.map_or(Duration::ZERO, |t| t.elapsed());
+    let refused = renderer.engine_refusals().count > refusals_before;
     // Every overlay frame is presented (or dropped): land the surfaces back
     // in the table, which drops any whose window went meanwhile.
     drop(overlays);
@@ -349,6 +355,7 @@ pub(crate) fn render_scene(
             encode: encode_time,
             acquire: acquire_time,
             submit: submit_time,
+            refused,
         },
     );
     if let Some(gpu) = gpu_passes(renderer) {

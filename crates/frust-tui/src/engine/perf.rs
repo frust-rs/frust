@@ -126,7 +126,9 @@ fn parse_raw(fields: &str) -> Option<RawFrame> {
         layout_us: parse_u64(&map, "layout_us")?,
         paint_us: parse_u64(&map, "paint_us")?,
         encode_us: parse_u64(&map, "encode_us")?,
-        present_us: parse_u64(&map, "present_us")?,
+        present_us: parse_u64(&map, "present_us").or_else(|| {
+            parse_u64(&map, "acquire_us")?.checked_add(parse_u64(&map, "submit_us")?)
+        })?,
         skipped: parse_u64(&map, "skipped")? != 0,
     })
 }
@@ -238,6 +240,22 @@ mod tests {
                 skipped: false,
             }))
         );
+    }
+
+    #[test]
+    fn parses_a_current_raw_frame_line_with_acquire_and_submit() {
+        // v3 split `present_us` into `acquire_us` + `submit_us`, and later
+        // versions append `gpu_q` and `refused`: the sum stands in for the
+        // old field, so the panel keeps reading what the shells emit today.
+        let line = "frust-perf raw n=9 total_us=8000 rebuild_us=4000 layout_us=1000 \
+                     paint_us=1000 encode_us=1200 acquire_us=500 submit_us=300 skipped=0 \
+                     gpu_q=0 refused=1";
+        let Some(PerfLine::Raw(frame)) = parse_perf_line(line) else {
+            panic!("expected a Raw line");
+        };
+        assert_eq!(frame.present_us, 800);
+        assert_eq!(frame.total_us, 8000);
+        assert!(!frame.skipped);
     }
 
     #[test]
