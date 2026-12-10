@@ -1476,6 +1476,7 @@ mod tests {
             acquire_us: 1,
             submit_us: 1,
             skipped: false,
+            refused: false,
         };
         let notif = frame_stats_notification(stats);
         assert_eq!(notif.method, Method::FrameStats.as_str());

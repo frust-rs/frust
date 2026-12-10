@@ -244,9 +244,29 @@ table). One line per recorded frame, microsecond resolution, in this exact
 field order (`format_raw_frame_line`):
 
 ```
-frust-perf raw n=<u64> total_us=<u128> rebuild_us=<u128> layout_us=<u128> paint_us=<u128> encode_us=<u128> acquire_us=<u128> submit_us=<u128> skipped=<0|1> gpu_q=<0|1> [gpu_total_us=<u128> gpu_prepass_us=<u128> gpu_main_us=<u128> gpu_composite_us=<u128> gpu_blit_us=<u128>]
+frust-perf raw n=<u64> total_us=<u128> rebuild_us=<u128> layout_us=<u128> paint_us=<u128> encode_us=<u128> acquire_us=<u128> submit_us=<u128> skipped=<0|1> gpu_q=<0|1> [gpu_total_us=<u128> gpu_prepass_us=<u128> gpu_main_us=<u128> gpu_composite_us=<u128> gpu_blit_us=<u128>] refused=<0|1>
 ```
 
+> **Raw-format change — v5, 2026-12-10.** A `refused` token is appended
+> after every v4 token, the conditional `gpu_*_us` group included, and is
+> always present: `1` when the render engine refused the frame (the shell saw
+> `SurfaceRenderer::engine_refusals().count` advance across that frame's
+> encode/submit), else `0`. Before v5 a frame refused at the encode-stage plan
+> read as a cheap frame (`acquire_us=0 submit_us=0`) and one refused after
+> acquire was indistinguishable from a presented one, so a dropped transition
+> was invisible in the trace. `refused` and `skipped` are **independent**:
+> `skipped` is the UI frame gate's verdict that the passes never ran,
+> `refused` is the render side's report that they ran and the engine dropped
+> the result. A refused frame presented nothing of its own, so `stats.py`
+> excludes it from every percentile and budget count on the same terms as a
+> skipped frame, reports the count, and prints a `WARNING: N REFUSED
+> frame(s)` line under the table label for any series that has one (the
+> in-app `frust-perf frame` summary likewise excludes it and reports
+> `refused=`). **Cross-device comparability:** every v4 token keeps its name,
+> meaning and position, so a v4 parser reads a v5 line unchanged, and a line
+> with no `refused` token (every v4 and older series under `benchmarks/raw`)
+> parses as not refused and reproduces its published numbers.
+>
 > **Raw-format change — v4, 2026-09-01.** Real **GPU** time per pass is
 > appended after `skipped`, so a frame's cost is no longer inferred from CPU
 > wall-clock spans around calls that only record and queue work. `gpu_q` is a
@@ -362,6 +382,9 @@ frust-perf raw n=<u64> total_us=<u128> rebuild_us=<u128> layout_us=<u128> paint_
   `gpu_blit_us` — real GPU time per pass group, microseconds, **present only
   when `gpu_q=1`**. `gpu_total_us` is the sum of the other four. Never added
   to `total_us` (see the change note).
+- `refused` — `1` if the render engine refused this frame, else `0` (v5,
+  always the last token; see the v5 change note). Independent of `skipped`;
+  excluded from percentile math the same way.
 
 `stats.py` reads the GPU fields through `gpu_spans(record)`, which answers
 `None` for a frame with no reading and a dict for one with it — the same
@@ -648,7 +671,7 @@ canonical shape — is the harness task's job.
 Three lines the render engine itself emits through the same `log::info!` facade
 the frame lines use, so `run.sh`'s `frust-perf` whitelist keeps all three in
 every `run-NN.log`. None is parsed by `stats.py` (the prefix is not
-`frust-perf raw`), and none changes the per-frame raw line — the v4 format above
+`frust-perf raw`), and none changes the per-frame raw line — the v5 format above
 is untouched.
 
 **All three are compiled only under the `perf-trace` feature**, like every other

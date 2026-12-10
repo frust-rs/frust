@@ -228,6 +228,7 @@ pub fn fixture_frame() -> FrameStats {
         acquire_us: 500,
         submit_us: 600,
         skipped: false,
+        refused: false,
     }
 }
 

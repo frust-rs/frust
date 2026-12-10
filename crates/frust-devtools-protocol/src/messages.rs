@@ -164,6 +164,10 @@ pub struct FrameStats {
     pub acquire_us: u64,
     pub submit_us: u64,
     pub skipped: bool,
+    /// A frame the render engine refused (absent means false). Additive:
+    /// omitted on output when false, and tolerated as absent on input.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refused: bool,
 }
 
 /// `metrics_snapshot` result — v1 minimal (process RSS is best-effort/
@@ -761,6 +765,7 @@ mod tests {
             acquire_us: 50,
             submit_us: 200,
             skipped: false,
+            refused: false,
         };
         let json = serde_json::to_value(stats).unwrap();
         for key in [
@@ -776,5 +781,38 @@ mod tests {
         ] {
             assert!(json.get(key).is_some(), "missing field: {key}");
         }
+    }
+
+    #[test]
+    fn frame_stats_refused_is_omitted_when_false_and_defaults_when_absent() {
+        let base = FrameStats {
+            n: 7,
+            total_us: 10,
+            rebuild_us: 1,
+            layout_us: 2,
+            paint_us: 3,
+            encode_us: 4,
+            acquire_us: 5,
+            submit_us: 6,
+            skipped: false,
+            refused: false,
+        };
+        let json = serde_json::to_value(base).unwrap();
+        assert!(
+            json.get("refused").is_none(),
+            "refused:false must not be serialised: {json}"
+        );
+
+        let legacy = r#"{"n":7,"total_us":10,"rebuild_us":1,"layout_us":2,"paint_us":3,"encode_us":4,"acquire_us":5,"submit_us":6,"skipped":false}"#;
+        let back: FrameStats = serde_json::from_str(legacy).unwrap();
+        assert!(!back.refused);
+        assert_eq!(back, base);
+
+        let refused = FrameStats {
+            refused: true,
+            ..base
+        };
+        let json = serde_json::to_value(refused).unwrap();
+        assert_eq!(json.get("refused"), Some(&serde_json::Value::Bool(true)));
     }
 }

@@ -69,6 +69,7 @@ mod tests {
             acquire_us: 50,
             submit_us: 200,
             skipped: false,
+            refused: false,
         }
     }
 

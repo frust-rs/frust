@@ -1050,6 +1050,10 @@ fn render_frame(
     // The paint serial this scene was painted under, so the ledger published
     // once it is committed names it (see `SurfaceRenderer::note_scene_serial`).
     renderer.note_scene_serial(paint_serial);
+    // The engine's refusal count before this frame, compared after submit to
+    // flag a frame the engine refused (at the encode-stage plan or while
+    // recording after acquire) in its perf record.
+    let refusals_before = renderer.engine_refusals().count;
     let encode_start = Instant::now();
     let encode_outcome = match overlays.as_deref() {
         None => renderer.encode(render_cx, scene, base_color),
@@ -1088,6 +1092,7 @@ fn render_frame(
         Err(err) => Err(err),
     };
     let submit_dur = submit_start.elapsed();
+    let refused = renderer.engine_refusals().count > refusals_before;
 
     // The resident-key ledger after this frame, for the UI thread's next
     // paint. A frame the engine refused for drawing a page it no longer holds
@@ -1111,6 +1116,7 @@ fn render_frame(
             encode: encode_dur,
             acquire: acquire_dur,
             submit: submit_dur,
+            refused,
         },
     );
     if let Some(gpu) = gpu_passes(renderer) {

@@ -1135,6 +1135,11 @@ pub(crate) fn render_scene(
     frust_render::native_import::install(render_cx);
 
     autoreleasepool(|_pool| {
+        // The engine's refusal count before this frame, compared after submit to
+        // flag a frame the engine refused (at the encode-stage plan or while
+        // recording after acquire) in its perf record.
+        let refusals_before = renderer.engine_refusals().count;
+
         // Encode span (GPU/CPU encode, no swapchain touch).
         let encode_start = perf_on.then(Instant::now);
         let encode_outcome = match overlays.as_deref() {
@@ -1189,6 +1194,7 @@ pub(crate) fn render_scene(
             Err(err) => Err(err),
         };
         let submit_time = submit_start.map_or(Duration::ZERO, |t| t.elapsed());
+        let refused = renderer.engine_refusals().count > refusals_before;
 
         // The resident-key ledger after this frame, for the UI thread's next
         // paint. A frame the engine refused for drawing a page it no longer
@@ -1257,6 +1263,7 @@ pub(crate) fn render_scene(
                 encode: encode_time,
                 acquire: acquire_time,
                 submit: submit_time,
+                refused,
             },
         );
         if let Some(gpu) = gpu_passes(renderer) {
