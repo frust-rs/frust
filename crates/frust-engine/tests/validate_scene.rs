@@ -165,6 +165,178 @@ fn backdrops_at_the_cap_are_accepted_by_both() {
     assert!(compile_error(&scene, Affine::IDENTITY).is_none());
 }
 
+/// `root` backdrops at the frame root, then `inside` more recorded under
+/// layers opened at `opacities` (outermost first).
+fn layered_backdrops(root: usize, opacities: &[f32], inside: usize) -> Scene {
+    let view = Rect::new(0.0, 0.0, 200.0, 200.0);
+    let row = |index: usize| {
+        let y = 5.0 + 15.0 * index as f64;
+        Rect::new(10.0, y, 50.0, y + 10.0)
+    };
+    scene_of(|b| {
+        for index in 0..root {
+            b.backdrop_blur(row(index), 2.0);
+        }
+        for alpha in opacities {
+            b.push_layer(view, *alpha);
+        }
+        for index in 0..inside {
+            b.backdrop_blur(row(root + index), 2.0);
+        }
+        for _ in opacities {
+            b.pop_layer();
+        }
+    })
+}
+
+/// [`compile_error`] with retention on, the renderer's own setting.
+fn compile_error_retaining(scene: &Scene) -> Option<EngineError> {
+    let mut compiler = SceneCompiler::new(VIEWPORT.0, VIEWPORT.1);
+    compiler.set_retained_layers(true);
+    compiler.compile(scene, Affine::IDENTITY, VIEWPORT).err()
+}
+
+/// Validation, the frame plan and compile (retention off and on) all accept
+/// `scene`.
+fn all_accept(scene: &Scene) {
+    assert!(validate_scene(scene, Affine::IDENTITY, VIEWPORT).is_ok());
+    assert!(validate_frame_plan(scene, Affine::IDENTITY, VIEWPORT).is_ok());
+    assert!(compile_error(scene, Affine::IDENTITY).is_none());
+    assert!(compile_error_retaining(scene).is_none());
+}
+
+/// All of them refuse `scene` for the cap, with `recorded` counted.
+fn all_refuse(scene: &Scene, recorded: usize) {
+    let validated = validate_scene(scene, Affine::IDENTITY, VIEWPORT).unwrap_err();
+    let planned = validate_frame_plan(scene, Affine::IDENTITY, VIEWPORT).unwrap_err();
+    let compiled = compile_error(scene, Affine::IDENTITY).expect("compile refuses");
+    let retaining = compile_error_retaining(scene).expect("compile with retention refuses");
+    assert!(matches!(
+        validated,
+        EngineError::TooManyBackdrops { recorded: r, max }
+            if r == recorded && max == MAX_BACKDROPS_PER_FRAME
+    ));
+    assert_eq!(validated.to_string(), compiled.to_string());
+    assert_eq!(planned.to_string(), compiled.to_string());
+    assert_eq!(retaining.to_string(), compiled.to_string());
+}
+
+#[test]
+fn backdrops_inside_an_isolated_layer_are_not_counted_by_either() {
+    let cap = default_cap();
+    all_accept(&layered_backdrops(cap, &[0.9], 3));
+    all_refuse(&layered_backdrops(cap + 1, &[0.9], 3), cap + 1);
+}
+
+#[test]
+fn backdrops_inside_a_full_opacity_layer_are_counted_by_either() {
+    let cap = default_cap();
+    all_refuse(&layered_backdrops(cap, &[1.0], 1), cap + 1);
+}
+
+#[test]
+fn an_isolated_layer_inside_a_full_opacity_one_exempts_in_either() {
+    let cap = default_cap();
+    all_accept(&layered_backdrops(cap, &[1.0, 0.9], 3));
+}
+
+/// A backdrop row `index` steps down the viewport.
+fn row(index: usize) -> Rect {
+    let y = 5.0 + 15.0 * index as f64;
+    Rect::new(10.0, y, 50.0, y + 10.0)
+}
+
+#[test]
+fn a_layer_left_open_across_a_retained_pop_is_counted_by_every_check() {
+    // With retention on the bracket's pop closes the alpha layer its body
+    // left open, so the backdrops after it are drawn at the root.
+    let cap = default_cap();
+    let view = Rect::new(0.0, 0.0, 200.0, 200.0);
+    let scene = scene_of(|b| {
+        b.push_retained(9, view, 1.0, 1.0);
+        b.push_layer(view, 0.5);
+        b.pop_retained();
+        for index in 0..=cap {
+            b.backdrop_blur(row(index), 2.0);
+        }
+        b.pop_layer();
+    });
+    all_refuse(&scene, cap + 1);
+}
+
+#[test]
+fn a_stray_pop_inside_a_retained_body_is_counted_by_every_check() {
+    // The body pops below the depth it opened at, closing the alpha layer
+    // around the bracket when retention is off.
+    let cap = default_cap();
+    let view = Rect::new(0.0, 0.0, 200.0, 200.0);
+    let scene = scene_of(|b| {
+        b.push_layer(view, 0.5);
+        b.push_retained(9, view, 1.0, 1.0);
+        b.pop_layer();
+        for index in 0..=cap {
+            b.backdrop_blur(row(index), 2.0);
+        }
+        b.pop_retained();
+        b.pop_layer();
+    });
+    all_refuse(&scene, cap + 1);
+}
+
+#[test]
+fn a_balanced_retained_body_inside_an_isolated_layer_exempts_in_every_check() {
+    let cap = default_cap();
+    let view = Rect::new(0.0, 0.0, 200.0, 200.0);
+    let scene = scene_of(|b| {
+        for index in 0..cap {
+            b.backdrop_blur(row(index), 2.0);
+        }
+        b.push_layer(view, 0.5);
+        b.push_retained(9, view, 1.0, 1.0);
+        b.push_clip(view);
+        b.pop_clip();
+        for index in cap..cap + 3 {
+            b.backdrop_blur(row(index), 2.0);
+        }
+        b.pop_retained();
+        b.pop_layer();
+    });
+    all_accept(&scene);
+}
+
+#[test]
+fn a_pop_of_either_kind_closes_the_innermost_bracket_in_every_check() {
+    let cap = default_cap();
+    let view = Rect::new(0.0, 0.0, 200.0, 200.0);
+    // A clip pop closes the alpha layer opened inside the clip, so the
+    // backdrops after it sit in the clip alone and count.
+    let layer_closed = scene_of(|b| {
+        b.push_clip(view);
+        b.push_layer(view, 0.5);
+        b.pop_clip();
+        for index in 0..=cap {
+            b.backdrop_blur(row(index), 2.0);
+        }
+        b.pop_layer();
+    });
+    all_refuse(&layer_closed, cap + 1);
+    // A layer pop closes the clip opened inside the alpha layer, which stays
+    // open: the backdrops after it are dropped and do not count.
+    let clip_closed = scene_of(|b| {
+        for index in 0..cap {
+            b.backdrop_blur(row(index), 2.0);
+        }
+        b.push_layer(view, 0.5);
+        b.push_clip(view);
+        b.pop_layer();
+        for index in cap..cap + 3 {
+            b.backdrop_blur(row(index), 2.0);
+        }
+        b.pop_clip();
+    });
+    all_accept(&clip_closed);
+}
+
 #[test]
 fn a_draw_retained_is_not_refused_by_validation() {
     let scene = scene_of(|b| {

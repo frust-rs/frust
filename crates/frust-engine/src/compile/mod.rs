@@ -3187,6 +3187,30 @@ fn check_scene(
     // composes ahead of a command that this loop does not.
     let mut bracket_depth = 0_usize;
     let mut bracket_rescales = false;
+    // The open clip and layer brackets, one entry each, `true` for a layer
+    // the scheduler isolates; `isolated_open` counts those. A backdrop
+    // recorded under one is dropped, so it does not count. The walk keeps
+    // clips and layers on one stack too and a pop of either kind closes
+    // the innermost bracket whatever it is (see `compile_command`), so a
+    // pop whose kind does not match what it closes leaves the two stacks
+    // equal: this loop pops the same entry the walk does. The test
+    // `a_pop_of_either_kind_closes_the_innermost_bracket_in_every_check`
+    // (tests/validate_scene.rs) shows both outcomes agreeing.
+    let mut open_brackets: Vec<bool> = Vec::new();
+    let mut isolated_open = 0_usize;
+    // The bracket depth at which the outermost retained bracket opened. The
+    // walk can open a group for that bracket which this loop does not
+    // model, and can close it at a pop this loop gives to another bracket,
+    // so the two stacks stay provably equal only while the body is balanced
+    // against this depth. Two ways out of step are caught: a pop inside the
+    // body reaching below the depth (it closes a group the body did not
+    // open), and the outermost `PopRetained` arriving with the body's own
+    // brackets still open above it (the walk's pop then closes the body's
+    // innermost bracket rather than the retained group). From either point
+    // to the end of the scene no backdrop is exempted.
+    let mut retained_floor: Option<usize> = None;
+    let mut retained_nesting = 0_usize;
+    let mut exemption_sound = true;
     for (index, command) in scene.commands().iter().enumerate() {
         check_command_transform(index, command, root)?;
         if let Command::DrawRetained { key, .. } = command
@@ -3202,13 +3226,49 @@ fn check_scene(
         }
         check_geometry(index, command)?;
         match command {
+            Command::PushClip { .. }
+            | Command::PushClipRounded { .. }
+            | Command::PushClipPath { .. } => open_brackets.push(false),
+            Command::PushLayer { alpha, .. } => {
+                let isolated = layers::lower_layer(*alpha) == LayerLowering::Isolated;
+                open_brackets.push(isolated);
+                if isolated {
+                    isolated_open = isolated_open.saturating_add(1);
+                }
+            }
+            Command::PopClip | Command::PopLayer => {
+                if open_brackets.pop() == Some(true) {
+                    isolated_open = isolated_open.saturating_sub(1);
+                }
+                if retained_floor.is_some_and(|floor| open_brackets.len() < floor) {
+                    exemption_sound = false;
+                }
+            }
             Command::PushRetained { scale, .. } => {
                 if bracket_depth == 0 {
                     bracket_rescales = *scale != 1.0;
                 }
                 bracket_depth = bracket_depth.saturating_add(1);
+                if retained_nesting == 0 {
+                    retained_floor = Some(open_brackets.len());
+                }
+                retained_nesting = retained_nesting.saturating_add(1);
             }
-            Command::PopRetained => bracket_depth = bracket_depth.saturating_sub(1),
+            Command::PopRetained => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+                if retained_nesting == 1
+                    && retained_floor.is_some_and(|floor| open_brackets.len() != floor)
+                {
+                    exemption_sound = false;
+                }
+                retained_nesting = retained_nesting.saturating_sub(1);
+                if retained_nesting == 0 {
+                    retained_floor = None;
+                }
+            }
+            // Dropped by the scheduler, which serves a backdrop only at the
+            // frame's root: not counted.
+            Command::BackdropBlur { .. } if isolated_open > 0 && exemption_sound => {}
             Command::BackdropBlur {
                 rect,
                 radius,
@@ -3233,8 +3293,17 @@ fn check_scene(
     // off-target rectangle onto the target, so every backdrop there is
     // counted without the target test; a bracket at scale 1 corrects
     // nothing and is tested like any other backdrop. For an ordinary
-    // frame this is the walk's own test. Refused whole before a strip is
-    // generated, whatever cap the app chose.
+    // frame this is the walk's own test. A backdrop recorded inside a layer
+    // below full opacity, however deeply nested, is not counted at all: the
+    // scheduler serves a backdrop only at the frame's root and skips one
+    // inside an isolated layer, so it costs nothing. A layer at opacity 1
+    // lowers to its clip and exempts nothing. The exemption is withheld for
+    // the rest of the scene once a retained body is unbalanced — a stray pop
+    // reaching below the depth it opened at, or a bracket of its own still
+    // open at its `PopRetained` — because the walk's bracket stack can then
+    // differ from the one this loop keeps, so the count may still include a
+    // backdrop that is dropped, never miss one the frame draws. Refused
+    // whole before a strip is generated, whatever cap the app chose.
     let cap = clamp_backdrop_cap(backdrop_cap);
     if backdrops > cap {
         return Err(EngineError::TooManyBackdrops {

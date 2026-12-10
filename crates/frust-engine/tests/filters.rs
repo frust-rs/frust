@@ -3481,6 +3481,183 @@ mod backdrop {
         }
     }
 
+    /// `root` backdrops at the frame root, then `inside` more recorded in
+    /// `open`'s layers, each opened at the given opacity (outermost first).
+    fn layered_backdrops(root: usize, opacities: &[f32], inside: usize) -> Scene {
+        let view = Rect::new(0.0, 0.0, f64::from(VIEW.0), f64::from(VIEW.1));
+        let panel = |index: usize| {
+            let x = 2.0 + 16.0 * (index % 6) as f64;
+            let y = 2.0 + 22.0 * (index / 6) as f64;
+            Rect::new(x, y, x + 12.0, y + 14.0)
+        };
+        scene_of(|builder| {
+            field(builder);
+            for index in 0..root {
+                builder.backdrop_blur(panel(index), 1.5);
+            }
+            for alpha in opacities {
+                builder.push_layer(view, *alpha);
+            }
+            for index in 0..inside {
+                builder.backdrop_blur(panel(root + index), 1.5);
+            }
+            for _ in opacities {
+                builder.pop_layer();
+            }
+        })
+    }
+
+    #[test]
+    fn a_backdrop_inside_an_isolated_layer_does_not_count_against_the_cap() {
+        let cap = MAX_BACKDROPS_PER_FRAME;
+        let accepted = compile(&layered_backdrops(cap, &[0.9], 3))
+            .expect("the cap's worth at the root plus three in an alpha layer is served");
+        let drawn = rounds(&accepted);
+        assert_eq!(
+            copy_rounds(&drawn),
+            cap,
+            "exactly the root backdrops are drawn"
+        );
+
+        let refused = compile(&layered_backdrops(cap + 1, &[0.9], 3));
+        assert!(
+            matches!(
+                refused,
+                Err(EngineError::TooManyBackdrops { recorded, max })
+                    if recorded == cap + 1 && max == cap
+            ),
+            "one more at the root is refused with the root count: {refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_backdrop_inside_a_full_opacity_layer_still_counts() {
+        let cap = MAX_BACKDROPS_PER_FRAME;
+        let refused = compile(&layered_backdrops(cap, &[1.0], 1));
+        assert!(
+            matches!(
+                refused,
+                Err(EngineError::TooManyBackdrops { recorded, max })
+                    if recorded == cap + 1 && max == cap
+            ),
+            "an opacity-1 layer is inlined and exempts nothing: {refused:?}"
+        );
+    }
+
+    #[test]
+    fn an_isolated_layer_nested_in_a_full_opacity_one_still_exempts() {
+        let cap = MAX_BACKDROPS_PER_FRAME;
+        let accepted = compile(&layered_backdrops(cap, &[1.0, 0.9], 3))
+            .expect("backdrops under an alpha layer inside an opacity-1 layer are not counted");
+        assert_eq!(copy_rounds(&rounds(&accepted)), cap);
+    }
+
+    /// Compiles at the default cap with retention on, the renderer's own
+    /// setting.
+    fn compile_retaining(scene: &Scene) -> Result<CompiledFrame, EngineError> {
+        let mut compiler = SceneCompiler::new(VIEW.0, VIEW.1);
+        compiler.set_retained_layers(true);
+        compiler.compile_with_backdrop_cap(scene, Affine::IDENTITY, VIEW, MAX_BACKDROPS_PER_FRAME)
+    }
+
+    /// Asserts `compiled` is refused for the cap with `recorded` counted, and
+    /// names how many backdrops the walk would draw when it is not.
+    fn assert_refused(compiled: Result<CompiledFrame, EngineError>, recorded: usize) {
+        match compiled {
+            Ok(frame) => panic!(
+                "accepted, yet the frame draws {} backdrops",
+                copy_rounds(&rounds(&frame))
+            ),
+            Err(error) => assert!(
+                matches!(
+                    error,
+                    EngineError::TooManyBackdrops { recorded: r, max }
+                        if r == recorded && max == MAX_BACKDROPS_PER_FRAME
+                ),
+                "refused for the cap with {recorded} counted: {error:?}"
+            ),
+        }
+    }
+
+    #[test]
+    fn a_layer_left_open_across_a_retained_pop_does_not_exempt_its_backdrops() {
+        // With retention on the bracket opens a recorder layer of its own,
+        // and its pop closes the innermost group: the alpha layer the body
+        // left open. The backdrops after it are then recorded in the
+        // bracket's full-opacity layer, which an empty store inlines at the
+        // root, so every one of them is drawn and every one must count.
+        let cap = MAX_BACKDROPS_PER_FRAME;
+        let view = Rect::new(0.0, 0.0, f64::from(VIEW.0), f64::from(VIEW.1));
+        let scene = scene_of(|builder| {
+            field(builder);
+            builder.push_retained(9, view, 1.0, 1.0);
+            builder.push_layer(view, 0.5);
+            builder.pop_retained();
+            for index in 0..=cap {
+                let x = 2.0 + 16.0 * (index % 6) as f64;
+                let y = 2.0 + 22.0 * (index / 6) as f64;
+                builder.backdrop_blur(Rect::new(x, y, x + 12.0, y + 14.0), 1.5);
+            }
+            builder.pop_layer();
+        });
+        assert_refused(compile_retaining(&scene), cap + 1);
+        assert_refused(compile(&scene), cap + 1);
+    }
+
+    #[test]
+    fn a_stray_pop_inside_a_retained_body_withholds_the_exemption() {
+        // Retention off, the bracket opens no group, so the body's stray pop
+        // closes the alpha layer around it and the backdrops after it are
+        // drawn at the root.
+        let cap = MAX_BACKDROPS_PER_FRAME;
+        let view = Rect::new(0.0, 0.0, f64::from(VIEW.0), f64::from(VIEW.1));
+        let scene = scene_of(|builder| {
+            field(builder);
+            builder.push_layer(view, 0.5);
+            builder.push_retained(9, view, 1.0, 1.0);
+            builder.pop_layer();
+            for index in 0..=cap {
+                let x = 2.0 + 16.0 * (index % 6) as f64;
+                let y = 2.0 + 22.0 * (index / 6) as f64;
+                builder.backdrop_blur(Rect::new(x, y, x + 12.0, y + 14.0), 1.5);
+            }
+            builder.pop_retained();
+            builder.pop_layer();
+        });
+        assert_refused(compile(&scene), cap + 1);
+        assert_refused(compile_retaining(&scene), cap + 1);
+    }
+
+    #[test]
+    fn a_balanced_retained_body_inside_an_isolated_layer_still_exempts() {
+        let cap = MAX_BACKDROPS_PER_FRAME;
+        let view = Rect::new(0.0, 0.0, f64::from(VIEW.0), f64::from(VIEW.1));
+        let panel = |index: usize| {
+            let x = 2.0 + 16.0 * (index % 6) as f64;
+            let y = 2.0 + 22.0 * (index / 6) as f64;
+            Rect::new(x, y, x + 12.0, y + 14.0)
+        };
+        let scene = scene_of(|builder| {
+            field(builder);
+            for index in 0..cap {
+                builder.backdrop_blur(panel(index), 1.5);
+            }
+            builder.push_layer(view, 0.5);
+            builder.push_retained(9, view, 1.0, 1.0);
+            builder.push_clip(view);
+            builder.pop_clip();
+            for index in cap..cap + 3 {
+                builder.backdrop_blur(panel(index), 1.5);
+            }
+            builder.pop_retained();
+            builder.pop_layer();
+        });
+        for compiled in [compile(&scene), compile_retaining(&scene)] {
+            let frame = compiled.expect("backdrops in a balanced body under an alpha layer");
+            assert_eq!(copy_rounds(&rounds(&frame)), cap, "only the root ones draw");
+        }
+    }
+
     #[test]
     fn an_explicit_cap_is_held_to_the_served_range() {
         assert!(
