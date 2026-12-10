@@ -1104,8 +1104,9 @@ fn a_flagged_surface_at_its_top_wrapping_an_unflagged_one_mid_content_is_pinned(
 /// with a scroll whose content fits between them when `through_surface`.
 /// Press, drag finger-up so the flagged scroll takes the drag and scrolls,
 /// then reverse finger-down past the press point. Returns the controller's
-/// offset after the upward leg and the detector's drag start count.
-fn reversal_through(through_surface: bool) -> (f64, usize) {
+/// offset after the upward leg, its offset after the reversal, and the
+/// detector's drag start count.
+fn reversal_through(through_surface: bool) -> (f64, f64, usize) {
     let flagged = ScrollController::new();
     let view = move |flagged: &ScrollController| {
         let long = list_view(LONG, ROW, |i| row(i, ROW))
@@ -1159,26 +1160,39 @@ fn reversal_through(through_surface: bool) -> (f64, usize) {
         root.event(&mut log, &press(PointerPhase::Move, y));
         frame(&mut root, &mut log);
     }
+    let after_reversal = flagged.offset();
     root.event(&mut log, &press(PointerPhase::Up, PRESS_Y + 80.0));
-    (after_up, log.starts.len())
+    (after_up, after_reversal, log.starts.len())
 }
 
-/// Pinned, unchanged behaviour, and not what the limitations register
-/// predicts: the reversal after the flagged scroll took the drag never starts
-/// the detector, with a fitting scroll between them just as with none.
+/// Pinned behaviour: the detector stands down once, at the slop crossing of
+/// the first upward move, because the press-time report handed up from the
+/// flagged scroll is what the detector reads then. It stays out for the rest
+/// of the press, so the later reversal never starts it, with or without a
+/// fitting scroll between them. This pins that stand-down only; it does not
+/// exercise forwarding of the flagged scroll's `took_drag` mark, which this
+/// first move does not need.
 #[test]
 fn a_reversal_through_another_surface_never_starts_the_detector_either() {
-    let (direct_offset, direct_starts) = reversal_through(false);
+    let (direct_up, direct_back, direct_starts) = reversal_through(false);
     assert!(
-        direct_offset > 0.0,
-        "direct: the flagged scroll took the drag"
+        direct_up > 0.0,
+        "direct: the flagged scroll took the drag upward"
+    );
+    assert!(
+        direct_back < direct_up,
+        "direct: the reversal reached the flagged scroll ({direct_back} vs {direct_up})"
     );
     assert_eq!(direct_starts, 0, "direct: the detector never starts");
 
-    let (via_offset, via_starts) = reversal_through(true);
+    let (via_up, via_back, via_starts) = reversal_through(true);
     assert!(
-        via_offset > 0.0,
-        "via a surface: the flagged scroll took the drag"
+        via_up > 0.0,
+        "via a surface: the flagged scroll took the drag upward"
+    );
+    assert!(
+        via_back < via_up,
+        "via a surface: the reversal reached the flagged scroll ({via_back} vs {via_up})"
     );
     assert_eq!(via_starts, 0, "via a surface: the detector never starts");
 }

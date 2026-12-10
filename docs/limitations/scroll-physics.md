@@ -251,7 +251,7 @@ smaller version of the same tradeoff windowed virtualization already accepts els
 
 ### `detent-sheet-handle-only` — a sheet drags by its content only through a flagged same-axis scroll, with no mid-gesture hand-off
 
-**Observed**: `DetentController` is a headless driver. A sheet whose content is a same-axis `ScrollView`/`ListView` built with `.yield_drag_at_edge()` and wrapped in a `GestureDetector` gets the drags that would only pull the content past its edge: a finger-down drag with the content at its top, or a finger-up drag at its end. What remains: once the scroll has taken a drag (mid-content, moving at the `Down`, or displaced) it keeps the whole gesture, so content scrolled to its top mid-drag does not hand over to the sheet until the next `Down`; the yield is same-axis only; a detector separated from the flagged scroll by another scroll surface sees the flagged scroll's press-time report only when that surface's own report is unregistered (its content fits, or its physics refuses drags); and an unflagged scroll still takes a same-axis drag before a sheet below or around it keeps it, unless the detector opts in with `defer_to_nested_drags()`, which stands it down for a scroll below that can take a vertical drag. The playground sheet therefore still lives on a full-screen pushed route and moves only by its grab handle.
+**Observed**: `DetentController` is a headless driver. A sheet whose content is a same-axis `ScrollView`/`ListView` built with `.yield_drag_at_edge()` and wrapped in a `GestureDetector` gets the drags that would only pull the content past its edge: a finger-down drag with the content at its top, or a finger-up drag at its end. What remains: once the scroll has taken a drag (mid-content, moving at the `Down`, or displaced) it keeps the whole gesture, so content scrolled to its top mid-drag does not hand over to the sheet until the next `Down`; the yield is same-axis only; a detector separated from the flagged scroll by another scroll surface sees the flagged scroll's press-time report only when that surface's own report is unregistered (its content fits, or its physics refuses drags), and never sees the flagged scroll's `took_drag` mark (see `scroll-physics-yield-took-drag-not-forwarded`); and an unflagged scroll still takes a same-axis drag before a sheet below or around it keeps it, unless the detector opts in with `defer_to_nested_drags()`, which stands it down for a scroll below that can take a vertical drag. The playground sheet therefore still lives on a full-screen pushed route and moves only by its grab handle.
 
 **Applies to**: draggable sheets built on `DetentController` whose content scrolls and should hand off to the sheet within one gesture, or that sit behind a second scroll surface.
 
@@ -310,6 +310,16 @@ smaller version of the same tradeoff windowed virtualization already accepts els
 **Why accepted**: the hand-up is what lets the innermost scroll that can take a drag win through a surface that has nothing to scroll; a drag the inner scroll cannot consume then passes to the enclosing scroll, which takes it.
 
 **Evidence**: `crates/frust-widgets/src/scroll_core.rs` (`pointer_down`); `crates/frust-widgets/tests/nested_scroll_report.rs` (`a_drag_over_an_inner_scroll_mid_content_moves_only_the_inner_scroll`, `a_drag_the_inner_scroll_cannot_consume_moves_the_outer_scroll`).
+
+### `scroll-physics-yield-took-drag-not-forwarded` — a yielding scroll's `took_drag` mark is not forwarded through a surface between it and the detector
+
+**Observed**: a `yield_drag_at_edge` scroll that takes a drag writes the `took_drag` mark into the press's nearest scroll-claim cell, and a scroll surface between it and a detector does not forward that mark to the detector. In the pinned case (a press at the flagged scroll's top, a drag into its content, then a reversal back past the press point) the detector stays out anyway, because it stood down once at the slop crossing from the press-time report handed up through that surface and stays out for the rest of the press. Whether any reachable gesture lets the missing mark start the detector has neither been found nor ruled out.
+
+**Applies to**: a flagged scroll inside a second scroll surface under a drag detector.
+
+**Why accepted**: forwarding the mark needs the live-claim seam recorded in `scroll-physics-claim-down-snapshot`, because the mark is written mid-gesture and a `Down`-time snapshot cannot carry it.
+
+**Evidence**: `crates/frust-widgets/src/scroll.rs` module docs (*Yielding at an edge*); `crates/frust-widgets/src/gesture.rs` (`vertical_defers_to_scroll`); `crates/frust-widgets/tests/scroll_edge_yield.rs` (`a_reversal_through_another_surface_never_starts_the_detector_either`, which pins the stand-down and not the forwarding of the mark).
 
 ### `scroll-physics-nested-drag-claim-vertical-only` — the opt-in's scroll rule is vertical-only
 
