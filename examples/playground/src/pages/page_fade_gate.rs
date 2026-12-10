@@ -14,7 +14,8 @@
 //! - **Push**: tap the full-width `Push fading page` button at the top of this
 //!   page. The route fades in over the first 40 % of 600 ms.
 //! - **Pop**: tap the full-width `Pop` button at the top of the pushed route.
-//!   The route stays whole until half way and then fades out over 600 ms.
+//!   The transition runs 600 ms: the route stays whole for the first half and
+//!   fades out over the last 300 ms.
 //!
 //! Both buttons are 72 logical px tall so an `adb` tap is easy to aim.
 
