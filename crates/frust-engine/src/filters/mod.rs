@@ -72,7 +72,8 @@
 //! whole with [`EngineError::TooManyBackdrops`], never drawn with some of its
 //! backdrops missing. Only a backdrop whose blur region reaches the frame
 //! target counts ([`backdrop_region`] answering `Some`), so one scrolled clear
-//! of the frame does not.
+//! of the frame does not. A backdrop under a layer below full opacity is not
+//! counted either: the scheduler drops it.
 //!
 //! ## What is pure, and what is not
 //!
@@ -117,7 +118,8 @@ use crate::error::EngineError;
 /// The count is a superset of the backdrops the frame draws: it ignores clip
 /// coverage, and inside a retained bracket whose presentation scale is not
 /// exactly 1 it counts every backdrop, because that scale can move a rectangle
-/// onto the target.
+/// onto the target. A backdrop under a layer below full opacity is not counted,
+/// because the scheduler drops it; an unbalanced retained body withholds that.
 ///
 /// Four covers the glass surfaces a screen layers at once (an app bar, a tab
 /// bar, a sheet and a dialog over it) with room to spare, while keeping a
