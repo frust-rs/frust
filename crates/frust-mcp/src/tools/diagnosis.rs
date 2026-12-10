@@ -628,6 +628,7 @@ mod tests {
             acquire_us: 5_000,
             submit_us: 6_000,
             skipped: false,
+            refused: false,
         }
     }
 
@@ -645,6 +646,7 @@ mod tests {
             acquire_us: 0,
             submit_us: 0,
             skipped: true,
+            refused: false,
         }
     }
 

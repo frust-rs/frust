@@ -4339,6 +4339,7 @@ mod tests {
                 acquire_us: 600,
                 submit_us: 1_000,
                 skipped: false,
+                refused: false,
             })
             .collect();
         update(

@@ -122,6 +122,7 @@ fn frame_stats_subscribe_acks_and_frame_stats_pushes_as_notification() {
         acquire_us: 300,
         submit_us: 3_300,
         skipped: false,
+        refused: false,
     };
     let notif = Notification::new(
         Method::FrameStats.as_str(),

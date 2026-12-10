@@ -1370,6 +1370,7 @@ fn perf_frame_stats(n: u64, total_us: u64, skipped: bool) -> frust_devtools_prot
         submit_us: total_us
             - (total_us / 2 + total_us / 4 + total_us / 8 + total_us / 16 + total_us / 32),
         skipped,
+        refused: false,
     }
 }
 

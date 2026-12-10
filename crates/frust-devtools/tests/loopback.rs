@@ -399,6 +399,7 @@ fn sample_stats(n: u64) -> FrameStats {
         acquire_us: 500,
         submit_us: 5_500,
         skipped: false,
+        refused: false,
     }
 }
 
