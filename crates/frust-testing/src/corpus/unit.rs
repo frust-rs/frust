@@ -95,6 +95,7 @@ pub fn unit_cases() -> Vec<CorpusCase> {
         layer_balance(),
         layer_sibling_fan(),
         layer_nested_pair(),
+        layer_fan_under_page(),
         clear_rect(),
         path_fill(),
         path_stroke(),
@@ -1148,6 +1149,180 @@ fn layer_nested_pair() -> CorpusCase {
     }
 }
 
+/// A fading page holding a wide fan: one translucent layer finished at the
+/// root, then a frame-sized layer at 0.9 that draws a rectangle of its own
+/// and holds SIX sibling layers at 0.7, two of which overlap each other and
+/// the page's own rectangle.
+///
+/// The shape is the scheduler's second walk's subject: a fan of six under an
+/// isolated parent that already sits beside a finished sibling is a frame the
+/// first (lazy) walk runs out of pages for, so only the eager walk serves it.
+/// `layer_fan_under_page_is_refused_by_the_lazy_walk` (below) asserts that
+/// from a device-free schedule, so this golden exercises the second walk.
+///
+/// The frame is an opaque background of three horizontal bands, A
+/// `(180, 0, 0)` for rows 0..21, B `(0, 180, 0)` for rows 21..43 and C
+/// `(0, 0, 180)` for rows 43..64. The finished sibling is a 0.5 cyan
+/// rectangle over `(4, 4)..(32, 18)`. The page is a white rectangle over
+/// `(2, 2)..(62, 62)` inside a 0.9 layer; its children at 0.7 are c1 red
+/// `(6, 24)..(30, 40)`, c2 blue `(22, 28)..(46, 42)` (overlapping c1 on
+/// `(22, 28)..(30, 40)`), c3 yellow, c4 magenta, c5 cyan and c6 green on
+/// disjoint rectangles.
+///
+/// Expected values, by hand. Inside the page layer a child over the white
+/// rectangle is `0.7 * child + 0.3 * white`; the finished page layer is then
+/// `0.9 * page + 0.1 * background`. The page layer's own pixels are opaque, so
+/// every composite below is opaque (alpha 255):
+///
+/// * `(44, 22)`, page rectangle only, over band B: `0.9 * 255 + 0.1 * (0, 180, 0)`
+///   = `(229.5, 247.5, 229.5)`.
+/// * `(10, 10)`, page rectangle over the 0.5 cyan sibling over band A: the
+///   background is `0.5 * (0, 255, 255) + 0.5 * (180, 0, 0)` = `(90, 127.5,
+///   127.5)`, so `0.9 * 255 + 0.1 * (90, 127.5, 127.5)` = `(238.5, 242.25,
+///   242.25)`.
+/// * `(10, 30)`, inside c1 only, over band B: the page layer holds
+///   `0.7 * (255, 0, 0) + 0.3 * 255` = `(255, 76.5, 76.5)`, so the result is
+///   `0.9 * (255, 76.5, 76.5) + 0.1 * (0, 180, 0)` = `(229.5, 86.85, 68.85)`.
+/// * `(26, 34)`, inside the overlap of c1 and c2 (c2 drawn last): the page
+///   layer holds `0.7 * (0, 0, 255) + 0.3 * (255, 76.5, 76.5)` =
+///   `(76.5, 22.95, 201.45)`, so the result is `0.9 * that + 0.1 * (0, 180,
+///   0)` = `(68.85, 38.655, 181.305)`.
+/// * `(0, 0)`, outside the page rectangle and the sibling: band A untouched.
+fn layer_fan_under_page() -> CorpusCase {
+    fn record(scene: &mut Scene) {
+        let mut builder = SceneBuilder::new(scene);
+        let bands: [(f64, f64, Color); 3] = [
+            (0.0, 21.0, Color::from_rgb8(180, 0, 0)),
+            (21.0, 43.0, Color::from_rgb8(0, 180, 0)),
+            (43.0, EDGE, Color::from_rgb8(0, 0, 180)),
+        ];
+        for (top, bottom, color) in bands {
+            builder.fill_rect(Rect::new(0.0, top, EDGE, bottom), Brush::Solid(color));
+        }
+        // The finished sibling, at the root and closed before the page opens.
+        let sibling = Rect::new(4.0, 4.0, 32.0, 18.0);
+        builder.push_layer(sibling, 0.5);
+        builder.fill_rect(sibling, Brush::Solid(Color::from_rgb8(0, 255, 255)));
+        builder.pop_layer();
+        // The page: frame-sized, 0.9, with a rectangle of its own.
+        builder.push_layer(Rect::new(0.0, 0.0, EDGE, EDGE), 0.9);
+        builder.fill_rect(Rect::new(2.0, 2.0, 62.0, 62.0), Brush::Solid(WHITE));
+        let children: [(Rect, Color); 6] = [
+            (
+                Rect::new(6.0, 24.0, 30.0, 40.0),
+                Color::from_rgb8(255, 0, 0),
+            ),
+            (
+                Rect::new(22.0, 28.0, 46.0, 42.0),
+                Color::from_rgb8(0, 0, 255),
+            ),
+            (
+                Rect::new(34.0, 4.0, 58.0, 18.0),
+                Color::from_rgb8(255, 255, 0),
+            ),
+            (
+                Rect::new(6.0, 46.0, 26.0, 58.0),
+                Color::from_rgb8(255, 0, 255),
+            ),
+            (
+                Rect::new(30.0, 46.0, 54.0, 58.0),
+                Color::from_rgb8(0, 255, 255),
+            ),
+            (
+                Rect::new(48.0, 24.0, 60.0, 40.0),
+                Color::from_rgb8(0, 128, 0),
+            ),
+        ];
+        for (rect, color) in children {
+            builder.push_layer(rect, 0.7);
+            builder.fill_rect(rect, Brush::Solid(color));
+            builder.pop_layer();
+        }
+        builder.pop_layer();
+    }
+    // A macro rather than a function so the probe table stays a promoted constant.
+    macro_rules! ch {
+        ($channel:expr, $value:expr) => {
+            Expect::Channel {
+                channel: $channel,
+                value: $value,
+                tolerance: 2,
+            }
+        };
+    }
+    CorpusCase {
+        spec: case("unit-layer-fan-under-page"),
+        record,
+        probes: &[
+            Probe {
+                x: 44,
+                y: 22,
+                expect: ch!(0, 230),
+                why: "the page rectangle alone over band B: 0.9 * 255 + 0.1 * 0",
+            },
+            Probe {
+                x: 44,
+                y: 22,
+                expect: ch!(1, 248),
+                why: "the page rectangle alone over band B: 0.9 * 255 + 0.1 * 180",
+            },
+            Probe {
+                x: 10,
+                y: 10,
+                expect: ch!(0, 239),
+                why: "the page rectangle over the finished 0.5 sibling: 0.9 * 255 + 0.1 * 90",
+            },
+            Probe {
+                x: 10,
+                y: 10,
+                expect: ch!(1, 242),
+                why: "the page rectangle over the finished sibling: 0.9 * 255 + 0.1 * 127.5",
+            },
+            Probe {
+                x: 10,
+                y: 30,
+                expect: ch!(1, 87),
+                why: "inside c1 only: 0.9 * (0.7 * 0 + 0.3 * 255) + 0.1 * 180",
+            },
+            Probe {
+                x: 10,
+                y: 30,
+                expect: ch!(0, 230),
+                why: "inside c1 only: 0.9 * 255 + 0.1 * 0",
+            },
+            Probe {
+                x: 26,
+                y: 34,
+                expect: ch!(0, 69),
+                why: "the overlap of c1 and c2: c2 over c1 over the white page rectangle, \
+                      0.9 * 76.5",
+            },
+            Probe {
+                x: 26,
+                y: 34,
+                expect: ch!(1, 39),
+                why: "the overlap of c1 and c2: 0.9 * 22.95 + 0.1 * 180",
+            },
+            Probe {
+                x: 26,
+                y: 34,
+                expect: ch!(2, 181),
+                why: "the overlap of c1 and c2: 0.9 * 201.45",
+            },
+            Probe {
+                x: 0,
+                y: 0,
+                expect: Expect::Exact([180, 0, 0, 255]),
+                why: "outside the page rectangle and the sibling the background is untouched",
+            },
+        ],
+        eroded_interior: false,
+        about: "a 0.9 page layer with its own rectangle holding six 0.7 sibling layers, beside \
+                a finished 0.5 layer at the root — the frame only the scheduler's second walk \
+                serves",
+    }
+}
+
 /// The right edge of [`clear_rect`]'s punch: one pixel PAST the 16-px tile
 /// boundary at `SIZE / 2`, which is what makes the case a regression test
 /// rather than a smoke test.
@@ -2032,6 +2207,43 @@ mod tests {
                 case.spec.name
             );
         }
+    }
+
+    /// `unit-layer-fan-under-page` is a frame the lazy walk alone refuses and
+    /// the eager walk serves, so its goldens exercise the second walk.
+    #[test]
+    fn layer_fan_under_page_is_refused_by_the_lazy_walk() {
+        use frust_engine::SceneCompiler;
+        use frust_engine::schedule::{PageConfig, RetainedLayers, Schedule, Walk};
+        use frust_gpu::{DownlevelProfile, TierCaps};
+
+        let case = layer_fan_under_page();
+        let size = (
+            u16::try_from(SIZE).expect("inside the device grid"),
+            u16::try_from(SIZE).expect("inside the device grid"),
+        );
+        let compiled = SceneCompiler::new(size.0, size.1)
+            .compile(&case.scene(), Affine::IDENTITY, size)
+            .expect("an in-range scene compiles");
+        let caps = TierCaps::fake(DownlevelProfile::Full);
+        let config = PageConfig::default();
+        let retained = RetainedLayers::default();
+        assert!(
+            Schedule::build_walk(
+                &compiled.recorder,
+                &caps,
+                &config,
+                &retained,
+                &[],
+                Walk::Lazy
+            )
+            .is_err(),
+            "the lazy walk serves the frame, so the golden no longer exercises the second walk"
+        );
+        let (_, walk) =
+            Schedule::build_frame_walked(&compiled.recorder, &caps, &config, &retained, &[])
+                .expect("the eager walk serves the frame");
+        assert_eq!(walk, Walk::Eager);
     }
 
     #[test]

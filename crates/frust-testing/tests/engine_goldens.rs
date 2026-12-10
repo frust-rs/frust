@@ -111,6 +111,7 @@ const PHASE_CASES: &[&str] = &[
     "unit-layer-balance",
     "unit-layer-sibling-fan",
     "unit-layer-nested-pair",
+    "unit-layer-fan-under-page",
     "unit-clear-rect",
     "unit-path-fill",
     "unit-path-stroke",
