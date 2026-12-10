@@ -1099,3 +1099,100 @@ fn a_flagged_surface_at_its_top_wrapping_an_unflagged_one_mid_content_is_pinned(
         assert_eq!(log.starts.len(), 1, "{what}: the detector started too");
     }
 }
+
+/// A vertical drag detector over a flagged long scroll resting at its top,
+/// with a scroll whose content fits between them when `through_surface`.
+/// Press, drag finger-up so the flagged scroll takes the drag and scrolls,
+/// then reverse finger-down past the press point. Returns the controller's
+/// offset after the upward leg, its offset after the reversal, and the
+/// detector's drag start count.
+fn reversal_through(through_surface: bool) -> (f64, f64, usize) {
+    let flagged = ScrollController::new();
+    let view = move |flagged: &ScrollController| {
+        let long = list_view(LONG, ROW, |i| row(i, ROW))
+            .physics(Clamping::new())
+            .controller(flagged.clone())
+            .yield_drag_at_edge();
+        let content: AnyView<Log> = if through_surface {
+            any(scroll_view(SizedBox(None, Some(400.0)).child(long)).physics(Clamping::new()))
+        } else {
+            any(long)
+        };
+        GestureDetector::<Log, _>(content)
+            .on_vertical_drag_start(|log: &mut Log, d| log.starts.push(d))
+    };
+    let mut root: RenderRoot<Log, GestureDetectorView<Log>> = RenderRoot::new();
+    let mut log = Log::default();
+    let mut clock_ms = 0.0;
+    let mut frame = |root: &mut RenderRoot<Log, GestureDetectorView<Log>>, log: &mut Log| {
+        let f = flagged.clone();
+        let mut logic = move |_: &mut Log| view(&f);
+        root.rebuild(&mut logic, log);
+        root.layout(WINDOW);
+        root.paint(
+            &mut NullScene,
+            FrameTime::from_nanos((clock_ms * 1_000_000.0) as u64),
+        );
+        clock_ms += 16.0;
+    };
+    frame(&mut root, &mut log);
+    frame(&mut root, &mut log);
+    let press = |phase, y: f64| {
+        InputEvent::Pointer(PointerEvent {
+            phase,
+            position: Point::new(100.0, y),
+            button: PointerButton::Primary,
+        })
+    };
+    root.event(&mut log, &press(PointerPhase::Down, PRESS_Y));
+    frame(&mut root, &mut log);
+    for y in [PRESS_Y - 10.0, PRESS_Y - 30.0, PRESS_Y - 50.0] {
+        root.event(&mut log, &press(PointerPhase::Move, y));
+        frame(&mut root, &mut log);
+    }
+    let after_up = flagged.offset();
+    for y in [
+        PRESS_Y - 20.0,
+        PRESS_Y + 10.0,
+        PRESS_Y + 40.0,
+        PRESS_Y + 80.0,
+    ] {
+        root.event(&mut log, &press(PointerPhase::Move, y));
+        frame(&mut root, &mut log);
+    }
+    let after_reversal = flagged.offset();
+    root.event(&mut log, &press(PointerPhase::Up, PRESS_Y + 80.0));
+    (after_up, after_reversal, log.starts.len())
+}
+
+/// Pinned behaviour: the detector stands down once, at the slop crossing of
+/// the first upward move, because the press-time report handed up from the
+/// flagged scroll is what the detector reads then. It stays out for the rest
+/// of the press, so the later reversal never starts it, with or without a
+/// fitting scroll between them. This pins that stand-down only; it does not
+/// exercise forwarding of the flagged scroll's `took_drag` mark, which this
+/// first move does not need.
+#[test]
+fn a_reversal_through_another_surface_never_starts_the_detector_either() {
+    let (direct_up, direct_back, direct_starts) = reversal_through(false);
+    assert!(
+        direct_up > 0.0,
+        "direct: the flagged scroll took the drag upward"
+    );
+    assert!(
+        direct_back < direct_up,
+        "direct: the reversal reached the flagged scroll ({direct_back} vs {direct_up})"
+    );
+    assert_eq!(direct_starts, 0, "direct: the detector never starts");
+
+    let (via_up, via_back, via_starts) = reversal_through(true);
+    assert!(
+        via_up > 0.0,
+        "via a surface: the flagged scroll took the drag upward"
+    );
+    assert!(
+        via_back < via_up,
+        "via a surface: the reversal reached the flagged scroll ({via_back} vs {via_up})"
+    );
+    assert_eq!(via_starts, 0, "via a surface: the detector never starts");
+}
