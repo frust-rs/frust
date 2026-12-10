@@ -74,6 +74,8 @@ every vsync.
 
 ### Productive development — the TUI
 
+[![Built With Ratatui](https://ratatui.rs/built-with-ratatui/badge.svg)](https://ratatui.rs/)
+
 Bare `frust` opens `frust-tui`, a mouse-first terminal workbench, rather than dropping you at a
 bare CLI:
 

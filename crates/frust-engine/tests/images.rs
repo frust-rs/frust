@@ -45,7 +45,7 @@ use frust_engine::compile::CompiledFrame;
 #[cfg(feature = "perf-trace")]
 use frust_engine::compile::{image_pressure_line, image_pressure_reported};
 use frust_engine::gpu::atlas::{MAX_ATLAS_INDEX, atlas_texture_descriptor, lower_encoded_image};
-use frust_engine::schedule::{PageConfig, Schedule};
+use frust_engine::schedule::{MAX_CHAIN_DEPTH, PageConfig, Schedule};
 use frust_engine::{EngineError, GpuEncodedPaint, SceneCompiler};
 use frust_gpu::{DownlevelProfile, TierCaps};
 use frust_scene::{Scene, SceneBuilder};
@@ -184,39 +184,26 @@ fn caps() -> TierCaps {
     TierCaps::fake(DownlevelProfile::Full)
 }
 
-/// A half-opacity layer holding a flat isolated child and then a nesting one
-/// that holds a fan of four isolated children, over a scene that also draws
-/// `data`.
+/// A chain of half-opacity layers one deeper than the scheduler's depth cap,
+/// each holding a fill of its own, recorded around `data`'s image draw.
 ///
-/// One of the smallest regular shapes the spill pool cannot serve: the smallest
-/// refused shapes have seven layers, `root[A, B[C1..C5]]` and this
-/// `P[Q, L[C1..C4]]`, and every six-layer variant is served. The outer parent
-/// takes a group of its own once its round is cut after the first child, the
-/// fan's first child takes the other group, and the three after it fill the
-/// pool's `MAX_SPILL_PAGES` slots — leaving none of the `MAX_LIVE_PAGES` live
-/// pages for the fan's own round — so `Schedule::build` refuses it. Recorded
-/// around a real image draw, so the refusal lands on a frame that made an image
-/// resident.
-///
-/// Neither a plain sibling fan nor a nested pair is a counterexample any more:
-/// the scheduler serves a fan of any width by cutting the parent's round, and a
-/// fan nested under a page that holds one from the spill pool.
-fn branching_layers_with_an_image(data: &ImageData) -> Scene {
+/// Every layer is isolated (opacity below one, so none is inlined), and the
+/// `MAX_CHAIN_DEPTH + 1` nested isolated layers exceed the cap, so the depth
+/// check refuses the frame on the first walk and no second walk runs. It is
+/// recorded around a real image draw, so the refusal lands on a frame that made
+/// an image resident.
+fn deep_chain_with_an_image(data: &ImageData) -> Scene {
     scene_of(|b| {
         b.draw_image(data, DEST);
-        b.push_layer(Rect::new(0.0, 0.0, 56.0, 24.0), 0.5);
-        b.push_layer(Rect::new(0.0, 0.0, 24.0, 24.0), 0.5);
-        b.fill_rect(Rect::new(2.0, 2.0, 20.0, 20.0), Brush::Solid(RED));
-        b.pop_layer();
-        b.push_layer(Rect::new(28.0, 0.0, 52.0, 24.0), 0.5);
-        for i in 0..4u32 {
-            let x = 29.0 + f64::from(i) * 6.0;
-            b.push_layer(Rect::new(x, 2.0, x + 5.0, 22.0), 0.5);
-            b.fill_rect(Rect::new(x, 4.0, x + 4.0, 20.0), Brush::Solid(RED));
+        let mut rect = Rect::new(0.0, 0.0, 60.0, 40.0);
+        for _ in 0..=MAX_CHAIN_DEPTH {
+            b.push_layer(rect, 0.5);
+            b.fill_rect(rect, Brush::Solid(RED));
+            rect = Rect::new(rect.x0 + 2.0, rect.y0 + 2.0, rect.x1 - 2.0, rect.y1 - 2.0);
+        }
+        for _ in 0..=MAX_CHAIN_DEPTH {
             b.pop_layer();
         }
-        b.pop_layer();
-        b.pop_layer();
     })
 }
 
@@ -229,7 +216,7 @@ fn a_frame_refused_after_compiling_keeps_its_uploads_for_the_next_frame() {
     let mut compiler = compiler();
     let data = image(16, 16);
 
-    let refused = compile(&mut compiler, &branching_layers_with_an_image(&data));
+    let refused = compile(&mut compiler, &deep_chain_with_an_image(&data));
     assert_eq!(refused.image_uploads.len(), 1, "the image became resident");
     let region = refused.image_uploads[0].region;
 

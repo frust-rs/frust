@@ -34,6 +34,15 @@ WGPU_BACKEND=vulkan WGPU_ADAPTER_NAME=<gpu> FRUST_GOLDEN_EXPECT_ADAPTER=<gpu> \
 cargo bench -p frust-engine -- --quick   # compile/glyph_outlines_1000 isolates ViewportSplit's per-construction cost
 ```
 
+The scheduler's host-only tests (`crates/frust-engine/tests/schedule.rs`) enumerate every tree of
+up to ten layers inside the chain depth, alone and behind one or two finished siblings
+(`every_small_tree_is_served_inside_the_bound` and its two sibling-ahead variants), and pin the
+five-, twelve- and forty-wide fans beside a finished sibling, and a fading page holding a
+five-wide fan over a backdrop, to the eager walk. `crates/frust-testing/tests/page_fade_schedule.rs`
+records real navigator page fades frame by frame and asserts every frame is scheduled within
+`MAX_LIVE_PAGES`. The unit corpus case `unit-layer-fan-under-page` (a frame only the eager walk
+serves) has CPU and T400 goldens.
+
 `compile/cull.rs` bounds flattening work for every finite input, so the host-only arm's
 `tests/proptest_strips.rs` allocation property is bounded; seeds 100/107/263/386 replay as pinned
 regressions (`the_allocation_property_holds_for_the_pinned_seeds`). Iterate with a scoped run —

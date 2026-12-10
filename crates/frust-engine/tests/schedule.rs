@@ -16,9 +16,10 @@
 //! a third group, a layer whose own round samples a live page while an isolated
 //! ancestor holds another is served on the spill pool beside the pair — every
 //! tree whose isolated layers hold at most two isolated children each, checked
-//! exhaustively inside the depth cap — and a shape that still finds no page
-//! after a cut and every spill slot is refused with a reason a log can be read
-//! from rather than rendered incorrectly.
+//! exhaustively inside the depth cap — and a frame that walk still finds no
+//! page for is walked a second time, eagerly, which serves a fan of any width
+//! under any ancestor, while every other shape past the bounds is refused with
+//! a reason a log can be read from rather than rendered incorrectly.
 //!
 //! A round is one render pass, and the counts pinned here are the frame's whole
 //! pass count, punches aside: the renderer draws the surface's clear and the
@@ -26,9 +27,10 @@
 //! in passes of their own (see `frust_engine::renderer`'s *The frame's
 //! passes*; the recorded list itself is pinned by `tests/encode_contract.rs`).
 
+use frust_engine::filters::Backdrop;
 use frust_engine::schedule::{
     Composite, MAX_CHAIN_DEPTH, MAX_LIVE_PAGES, MAX_SPILL_PAGES, PING_PONG_GROUPS, PageConfig,
-    PageParity, Round, RoundOp, Schedule, pages,
+    PageParity, RetainedLayers, Round, RoundOp, Schedule, Walk, pages,
 };
 use frust_engine::{EngineDraw, EngineError};
 use frust_gpu::{DownlevelProfile, TierCaps};
@@ -65,6 +67,63 @@ fn escalation(recorder: &CommandRecorder<EngineDraw>) -> String {
         Err(EngineError::SchedulerEscalation { reason }) => reason,
         other => panic!("expected an escalation, got {other:?}"),
     }
+}
+
+/// One walk alone over `recorder`, with no second walk behind it.
+fn walk_only(
+    recorder: &CommandRecorder<EngineDraw>,
+    backdrops: &[Backdrop],
+    walk: Walk,
+) -> Result<Vec<Round>, EngineError> {
+    Schedule::build_walk(
+        recorder,
+        &caps(),
+        &PageConfig::default(),
+        &RetainedLayers::new(),
+        backdrops,
+        walk,
+    )
+}
+
+/// Schedules `recorder` through the frame path and answers the rounds and the
+/// walk that produced them, checking the contract between the two walks on the
+/// way: a frame the lazy walk serves is that walk's rounds byte for byte, with
+/// the eager walk never entered, and a frame it runs out of pages for is the
+/// eager walk's.
+fn walked(recorder: &CommandRecorder<EngineDraw>, backdrops: &[Backdrop]) -> (Vec<Round>, Walk) {
+    let (rounds, walk) = Schedule::build_frame_walked(
+        recorder,
+        &caps(),
+        &PageConfig::default(),
+        &RetainedLayers::new(),
+        backdrops,
+    )
+    .unwrap_or_else(|error| panic!("the frame is refused: {error}"));
+    match walk_only(recorder, backdrops, Walk::Lazy) {
+        Ok(lazy) => {
+            assert_eq!(
+                walk,
+                Walk::Lazy,
+                "a frame the lazy walk serves never enters the eager one"
+            );
+            assert_eq!(
+                rounds, lazy,
+                "and is scheduled exactly as that walk alone does"
+            );
+        }
+        Err(EngineError::SchedulerEscalation { reason }) => {
+            assert!(
+                reason.contains("live intermediate page") && reason.contains("lazy walk alone"),
+                "only running out of pages starts the eager walk: {reason}"
+            );
+            assert_eq!(walk, Walk::Eager);
+            let eager = walk_only(recorder, backdrops, Walk::Eager)
+                .unwrap_or_else(|error| panic!("the eager walk alone refuses: {error}"));
+            assert_eq!(rounds, eager, "the frame is the eager walk's rounds");
+        }
+        Err(other) => panic!("the lazy walk fails with {other:?}"),
+    }
+    (rounds, walk)
 }
 
 /// A regular layer composited source-over at `opacity`, with no mask and no
@@ -251,6 +310,11 @@ fn assert_pages_survive_until_composited(rounds: &[Round]) {
                     "a round continues a page the {:?} group is not holding: {round:?}",
                     page.parity
                 );
+            } else if round.filter_pass().is_some() && live[page.parity.index()] == Some(page.layer)
+            {
+                // A filter pass writes the group its layer's previous pass
+                // read from, which only that layer is holding: the renderer
+                // takes a fresh texture for it, and every pass clears.
             } else {
                 assert!(
                     live[page.parity.index()].is_none(),
@@ -313,6 +377,38 @@ fn composite_order(rounds: &[Round]) -> Vec<(usize, u32)> {
         .enumerate()
         .flat_map(|(index, round)| round.composites().map(move |c| (index, c.layer)))
         .collect()
+}
+
+/// The layers composited into `layer`'s own page, in execution order across
+/// every round that renders it.
+fn composited_into(rounds: &[Round], layer: u32) -> Vec<u32> {
+    rounds
+        .iter()
+        .filter(|round| round.page().is_some_and(|page| page.layer == layer))
+        .flat_map(Round::composites)
+        .map(|composite| composite.layer)
+        .collect()
+}
+
+/// The layers composited onto the frame's own surface, in execution order.
+fn composited_onto_surface(rounds: &[Round]) -> Vec<u32> {
+    rounds
+        .iter()
+        .filter(|round| round.is_root())
+        .flat_map(Round::composites)
+        .map(|composite| composite.layer)
+        .collect()
+}
+
+/// Every draw `rounds` issues, sorted.
+fn issued_draws(rounds: &[Round]) -> Vec<u32> {
+    let mut issued: Vec<u32> = rounds
+        .iter()
+        .flat_map(draw_ranges)
+        .flat_map(|(start, end)| start..end)
+        .collect();
+    issued.sort_unstable();
+    issued
 }
 
 /// The draw ranges a round issues, in execution order.
@@ -1392,11 +1488,12 @@ fn widest_layer(forest: &[Tree]) -> usize {
 }
 
 /// Schedules `forest` and checks what every served frame must hold: no page
-/// overwritten before it is composited, no more than the bound live, and every
-/// layer composited exactly once. Answers the frame's peak, or the refusal.
-fn served_peak(forest: &[Tree]) -> Result<usize, EngineError> {
+/// overwritten before it is composited, no more than the bound live, every
+/// layer composited exactly once, and the contract between the two walks
+/// ([`walked`]). Answers the frame's peak and the walk that served it.
+fn served_peak(forest: &[Tree]) -> (usize, Walk) {
     let recorder = record_forest(forest);
-    let rounds = Schedule::build(&recorder, &caps(), &PageConfig::default())?;
+    let (rounds, walk) = walked(&recorder, &[]);
     assert_pages_survive_until_composited(&rounds);
     let peak = peak_live_pages(&rounds);
     assert!(
@@ -1408,7 +1505,7 @@ fn served_peak(forest: &[Tree]) -> Result<usize, EngineError> {
         layer_count(forest),
         "{forest:?} composites every layer exactly once: {rounds:?}"
     );
-    Ok(peak)
+    (peak, walk)
 }
 
 #[test]
@@ -1416,9 +1513,10 @@ fn a_regular_tree_of_fan_width_two_never_escalates() {
     // The claim `MAX_SPILL_PAGES` is sized from, exhaustively: every ordered
     // tree of regular isolated layers inside the depth cap, with at most two
     // layers at the root and at most two children under every layer — all
-    // 33,673 of them — schedules, passes the round walk, and stays inside
-    // `MAX_LIVE_PAGES`. The deepest of them reach the bound exactly, which is
-    // the claim that the pool is no larger than the walk needs.
+    // 33,673 of them — schedules on the lazy walk, passes the round walk, and
+    // stays inside `MAX_LIVE_PAGES`. The deepest of them reach the bound
+    // exactly, which is the claim that the pool is no larger than the walk
+    // needs.
     let forests = every_forest(MAX_CHAIN_DEPTH, 2);
     assert_eq!(
         forests.len(),
@@ -1428,10 +1526,9 @@ fn a_regular_tree_of_fan_width_two_never_escalates() {
 
     let mut worst = 0;
     for forest in &forests {
-        match served_peak(forest) {
-            Ok(peak) => worst = worst.max(peak),
-            Err(error) => panic!("{forest:?} is refused: {error}"),
-        }
+        let (peak, walk) = served_peak(forest);
+        assert_eq!(walk, Walk::Lazy, "{forest:?} needs the eager walk");
+        worst = worst.max(peak);
     }
     assert_eq!(
         worst, MAX_LIVE_PAGES,
@@ -1439,42 +1536,108 @@ fn a_regular_tree_of_fan_width_two_never_escalates() {
     );
 }
 
-#[test]
-fn every_small_tree_is_served_inside_the_bound_or_refused_for_a_fan_wider_than_two() {
-    // The other side of the bound, over every tree of up to ten layers of any
-    // width inside the depth cap: each one is either served inside
-    // `MAX_LIVE_PAGES` or refused for running out of pages — never for another
-    // reason, never by a panic — and every one refused has a layer holding
-    // more than two isolated children, which is the fan the pool's bound is
-    // not sized for. The root's own fan width is free: the surface holds no
-    // page, and its pending composites are always handed back before a spill.
-    let mut refused = 0_usize;
+/// Every tree of up to ten layers of any width inside the depth cap, recorded
+/// at the root behind `ahead` finished leaf siblings, is served inside the
+/// bound ([`served_peak`]). Answers how many of them the eager walk served.
+///
+/// The lazy walk still serves every one whose layers hold at most two
+/// isolated children each, so the eager walk is reached only past that.
+fn every_small_tree_is_served_behind(ahead: usize) -> usize {
+    let mut eager = 0_usize;
     let mut total = 0_usize;
     for layers in 1..=10 {
         for forest in every_forest_of(layers, MAX_CHAIN_DEPTH) {
             total += 1;
-            match served_peak(&forest) {
-                Ok(_) => {}
-                Err(EngineError::SchedulerEscalation { reason }) => {
-                    refused += 1;
-                    assert!(
-                        reason.contains("live intermediate pages") && reason.contains("spill"),
-                        "{forest:?} is refused for running out of pages: {reason}"
-                    );
-                    assert!(
-                        widest_layer(&forest) > 2,
-                        "{forest:?} is refused with no layer holding more than two children: \
-                         {reason}"
-                    );
-                }
-                Err(other) => panic!("{forest:?} fails with {other:?}"),
+            let mut shape = vec![leaf(); ahead];
+            shape.extend(forest.iter().cloned());
+            let (_, walk) = served_peak(&shape);
+            if walk == Walk::Eager {
+                eager += 1;
+                assert!(
+                    widest_layer(&forest) > 2,
+                    "{shape:?} needs the eager walk with no layer holding more than two \
+                     children"
+                );
             }
         }
     }
     assert_eq!(total, 14_767, "the enumeration covers what it claims");
+    eager
+}
+
+#[test]
+fn every_small_tree_is_served_inside_the_bound() {
+    // Over every tree of up to ten layers of any width inside the depth cap,
+    // each one is served inside `MAX_LIVE_PAGES` — never refused, never by a
+    // panic. The ones the lazy walk runs out of pages for, a fan wider than
+    // two under an ancestor holding a page, are the eager walk's; every other
+    // one is the lazy walk's own rounds, untouched.
     assert!(
-        refused > 0,
-        "a fan wider than two under a held ancestor still finds the pool's bound"
+        every_small_tree_is_served_behind(0) > 0,
+        "a fan wider than two under a held ancestor still reaches the eager walk"
+    );
+}
+
+#[test]
+fn every_small_tree_beside_one_finished_sibling_is_served_inside_the_bound() {
+    // A finished leaf at the root holds a page pending in the surface round
+    // while the tree after it is walked — the shape that took the lazy walk's
+    // fan of five past the pool.
+    assert!(every_small_tree_is_served_behind(1) > 0);
+}
+
+#[test]
+fn every_small_tree_beside_two_finished_siblings_is_served_inside_the_bound() {
+    assert!(every_small_tree_is_served_behind(2) > 0);
+}
+
+#[test]
+fn the_eager_walk_alone_serves_every_small_tree_inside_the_bound() {
+    // The frame path reaches the eager walk only for frames the lazy one runs
+    // out of pages for, but the walk itself owes no such precondition: over
+    // every tree of up to ten layers of any width inside the depth cap it
+    // serves every one, with every page surviving until it is composited and
+    // every layer composited once.
+    for layers in 1..=10 {
+        for forest in every_forest_of(layers, MAX_CHAIN_DEPTH) {
+            let rounds = walk_only(&record_forest(&forest), &[], Walk::Eager)
+                .unwrap_or_else(|error| panic!("{forest:?} is refused: {error}"));
+            assert_pages_survive_until_composited(&rounds);
+            assert!(peak_live_pages(&rounds) <= MAX_LIVE_PAGES, "{rounds:?}");
+            assert_eq!(
+                rounds.iter().flat_map(Round::composites).count(),
+                layer_count(&forest),
+                "{forest:?}: {rounds:?}"
+            );
+        }
+    }
+
+    // A banded layer takes its column pages on the eager walk as on the lazy
+    // one, the composites landing in band order.
+    let mut wide = recorder();
+    for _ in 0..3 {
+        wide.push_layer(layer(HALF), None);
+        draw(&mut wide, 0, 0, 200);
+        wide.pop_layer();
+    }
+    let config = PageConfig {
+        min_page_size: 64,
+        max_page_size: 64,
+    };
+    let rounds = Schedule::build_walk(
+        &wide,
+        &caps(),
+        &config,
+        &RetainedLayers::new(),
+        &[],
+        Walk::Eager,
+    )
+    .expect("banded layers are served on the eager walk");
+    assert_pages_survive_until_composited(&rounds);
+    assert_eq!(
+        composited_onto_surface(&rounds),
+        vec![0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2],
+        "{rounds:?}"
     );
 }
 
@@ -1483,7 +1646,8 @@ fn isolated_children_reached_through_an_inlined_layer_count_against_the_host() {
     // `P[Q, L[C1, M[I[D1, D2, D3]]]]` with `I` at opacity one and the rest
     // translucent. `I` takes no page, so `D1..D3` are `M`'s isolated children
     // as far as the walk is concerned: a three-wide fan under an ancestor that
-    // already holds a page, which is refused exactly like `M[D1, D2, D3]`.
+    // already holds a page, which the lazy walk runs out of pages for exactly
+    // as it does `M[D1, D2, D3]`, and the eager walk serves the same way.
     let shape = [iso(vec![
         iso(Vec::new()),
         iso(vec![
@@ -1495,13 +1659,6 @@ fn isolated_children_reached_through_an_inlined_layer_count_against_the_host() {
             ])]),
         ]),
     ])];
-    let reason = escalation(&record_nodes(&shape));
-    assert!(
-        reason.contains("live intermediate pages") && reason.contains("spill"),
-        "refused for running out of pages: {reason}"
-    );
-
-    // The same tree with the wrapper removed is refused the same way.
     let bare = [iso(vec![
         iso(Vec::new()),
         iso(vec![
@@ -1509,9 +1666,19 @@ fn isolated_children_reached_through_an_inlined_layer_count_against_the_host() {
             iso(vec![iso(Vec::new()), iso(Vec::new()), iso(Vec::new())]),
         ]),
     ])];
-    escalation(&record_nodes(&bare));
+    let (rounds, walk) = walked(&record_nodes(&shape), &[]);
+    let (bare_rounds, bare_walk) = walked(&record_nodes(&bare), &[]);
+    assert_eq!(walk, Walk::Eager, "{rounds:?}");
+    assert_eq!(bare_walk, Walk::Eager, "{bare_rounds:?}");
+    assert_pages_survive_until_composited(&rounds);
+    assert_eq!(
+        peak_live_pages(&rounds),
+        peak_live_pages(&bare_rounds),
+        "the inlined wrapper is transparent to the page walk: {rounds:?}"
+    );
 
-    // Two children through the wrapper are served: the fan is two wide.
+    // Two children through the wrapper are the lazy walk's: the fan is two
+    // wide.
     let two = [iso(vec![
         iso(Vec::new()),
         iso(vec![
@@ -1519,8 +1686,7 @@ fn isolated_children_reached_through_an_inlined_layer_count_against_the_host() {
             iso(vec![inl(vec![iso(Vec::new()), iso(Vec::new())])]),
         ]),
     ])];
-    Schedule::build(&record_nodes(&two), &caps(), &PageConfig::default())
-        .expect("a two-wide fan through an inlined wrapper is served");
+    assert_eq!(walked(&record_nodes(&two), &[]).1, Walk::Lazy);
 }
 
 #[test]
@@ -1570,7 +1736,7 @@ fn inlining_every_layers_children_changes_neither_what_is_served_nor_its_peak() 
     // layer's children moved inside one opacity-one wrapper, schedules inside
     // `MAX_LIVE_PAGES` at the same peak as the bare tree.
     for forest in every_forest(MAX_CHAIN_DEPTH, 2) {
-        let bare = served_peak(&forest).expect("fan width two is served");
+        let (bare, _) = served_peak(&forest);
         let recorder = record_nodes(&wrapped(&forest));
         let rounds = Schedule::build(&recorder, &caps(), &PageConfig::default())
             .unwrap_or_else(|error| panic!("{forest:?} wrapped is refused: {error}"));
@@ -1584,61 +1750,257 @@ fn inlining_every_layers_children_changes_neither_what_is_served_nor_its_peak() 
 }
 
 // ---------------------------------------------------------------------
+// A frame the lazy walk runs out of pages for is walked again, eagerly
+// ---------------------------------------------------------------------
+
+/// `[A, B[C1..Ck]]` at the root: a finished layer pending in the surface round
+/// beside one whose `k` children all fade.
+fn fan_beside_a_finished_sibling(k: usize) -> Vec<Tree> {
+    vec![leaf(), tree(vec![leaf(); k])]
+}
+
+/// The reason the lazy walk alone refuses `recorder` with.
+fn lazy_refusal(recorder: &CommandRecorder<EngineDraw>, backdrops: &[Backdrop]) -> String {
+    match walk_only(recorder, backdrops, Walk::Lazy) {
+        Err(EngineError::SchedulerEscalation { reason }) => reason,
+        other => panic!("expected the lazy walk to run out of pages, got {other:?}"),
+    }
+}
+
+/// The pages `layer`'s own rounds render into, with whether each continues
+/// the one before it.
+fn pages_of(rounds: &[Round], layer: u32) -> Vec<(PageParity, bool)> {
+    rounds
+        .iter()
+        .filter_map(Round::page)
+        .filter(|page| page.layer == layer)
+        .map(|page| (page.parity, page.continued))
+        .collect()
+}
+
+/// Checks a `[A, B[C1..Ck]]` frame the eager walk served: `B` composites
+/// every child once and in recording order into one page it continues, and
+/// the surface composites `A` and then `B`.
+fn assert_fan_served(rounds: &[Round], k: u32) {
+    assert_pages_survive_until_composited(rounds);
+    assert!(peak_live_pages(rounds) <= MAX_LIVE_PAGES, "{rounds:?}");
+    assert_eq!(
+        composited_into(rounds, 1),
+        (2..2 + k).collect::<Vec<u32>>(),
+        "every child reaches the fanning layer once, in recording order: {rounds:?}"
+    );
+    assert_eq!(composited_onto_surface(rounds), vec![0, 1]);
+    assert_eq!(
+        rounds.iter().flat_map(Round::composites).count(),
+        k as usize + 2,
+        "no layer is composited twice: {rounds:?}"
+    );
+    assert_eq!(issued_draws(rounds), (0..k + 2).collect::<Vec<u32>>());
+
+    // One page for the fanning layer, opened once and continued after.
+    let own = pages_of(rounds, 1);
+    assert!(own.len() > 1, "{rounds:?}");
+    assert!(!own[0].1, "the first round clears the page: {rounds:?}");
+    assert!(
+        own[1..]
+            .iter()
+            .all(|&(parity, continued)| continued && parity == own[0].0),
+        "every later round continues that same page: {rounds:?}"
+    );
+}
+
+#[test]
+fn a_five_wide_fan_beside_a_finished_sibling_is_served_by_the_eager_walk() {
+    // GRADUATED: this shape used to escalate. The lazy walk cannot cut the
+    // fanning layer — it has no page, and the finished sibling and its first
+    // child hold both groups — so its children pile up in its own round until
+    // the fifth finds no page. The eager walk gives the fanning layer a page
+    // as its first child finishes, and from then on composites the children
+    // into it a batch at a time, each batch handing its pages back.
+    let recorder = record_forest(&fan_beside_a_finished_sibling(5));
+    let reason = lazy_refusal(&recorder, &[]);
+    assert!(
+        reason.contains("layer 1 ") && reason.contains(&format!("{MAX_SPILL_PAGES} spill pages")),
+        "the lazy walk alone refuses the fanning layer: {reason}"
+    );
+
+    let (rounds, walk) = walked(&recorder, &[]);
+    assert_eq!(walk, Walk::Eager);
+    assert_fan_served(&rounds, 5);
+
+    // The finished sibling, then the fanning layer opening its page on the
+    // first child, the three children the free pages hold, a cut handing
+    // them back, the last child, the fanning layer's last round, and the
+    // surface.
+    assert_eq!(rounds.len(), 10, "{rounds:?}");
+    assert_eq!(
+        composite_order(&rounds),
+        vec![(2, 2), (6, 3), (6, 4), (6, 5), (8, 6), (9, 0), (9, 1)]
+    );
+    assert_eq!(peak_live_pages(&rounds), MAX_LIVE_PAGES);
+}
+
+#[test]
+fn a_four_wide_fan_inside_a_dimmed_page_beside_a_sibling_is_served_by_the_eager_walk() {
+    // GRADUATED: this shape used to escalate. The card-switcher shape one fan
+    // wider: a dimmed page holding a translucent sibling beside a translucent
+    // fan of four.
+    let recorder = record_forest(&[tree(vec![
+        leaf(),
+        tree(vec![leaf(), leaf(), leaf(), leaf()]),
+    ])]);
+    let reason = lazy_refusal(&recorder, &[]);
+    assert!(reason.contains("layer 2 "), "{reason}");
+
+    let (rounds, walk) = walked(&recorder, &[]);
+    assert_eq!(walk, Walk::Eager);
+    assert_pages_survive_until_composited(&rounds);
+    assert_eq!(peak_live_pages(&rounds), MAX_LIVE_PAGES, "{rounds:?}");
+    assert_eq!(rounds.len(), 10, "{rounds:?}");
+    assert_eq!(composited_into(&rounds, 2), vec![3, 4, 5, 6]);
+    assert_eq!(composited_into(&rounds, 0), vec![1, 2]);
+    assert_eq!(composited_onto_surface(&rounds), vec![0]);
+    assert_eq!(rounds.iter().flat_map(Round::composites).count(), 7);
+    assert_eq!(issued_draws(&rounds), (0..7).collect::<Vec<u32>>());
+}
+
+#[test]
+fn a_twelve_wide_fan_beside_a_finished_sibling_is_served_inside_the_bound() {
+    let recorder = record_forest(&fan_beside_a_finished_sibling(12));
+    let (rounds, walk) = walked(&recorder, &[]);
+    assert_eq!(walk, Walk::Eager);
+    assert_fan_served(&rounds, 12);
+}
+
+#[test]
+fn a_forty_wide_fan_beside_a_finished_sibling_is_served_inside_the_bound() {
+    // No fan width is too wide: the fanning layer's own page is the only one
+    // it holds between batches, whatever the count.
+    let recorder = record_forest(&fan_beside_a_finished_sibling(40));
+    let (rounds, walk) = walked(&recorder, &[]);
+    assert_eq!(walk, Walk::Eager);
+    assert_fan_served(&rounds, 40);
+}
+
+/// The frame a fading page records over a backdrop blur, as closely as this
+/// recorder allows: content and a backdrop blur at the root, then one
+/// full-window layer at a fractional opacity holding a texture draw, three
+/// backdrop blurs (dropped, since there is no frame beneath them inside an
+/// isolated layer) and five translucent siblings side by side.
+///
+/// Layer 0 is the root's backdrop, layer 1 the page, layers 2-4 its
+/// backdrops and layers 5-9 its fan; draws 3-5 are the dropped backdrops'.
+fn fading_page_over_a_backdrop(page: bool) -> (CommandRecorder<EngineDraw>, Vec<Backdrop>) {
+    fn backdrop(recorder: &mut CommandRecorder<EngineDraw>, backdrops: &mut Vec<Backdrop>) {
+        let layer = u32::try_from(recorder.layers.len()).expect("a handful of layers");
+        let depth = u32::try_from(recorder.draws.len()).expect("a handful of draws");
+        recorder.push_layer(layer_props_at(1.0), None);
+        draw(recorder, 0, 16, 64);
+        recorder.pop_layer();
+        backdrops.push(Backdrop {
+            layer,
+            depth,
+            region: RectU16::new(0, 0, 64, 48),
+            sigma: 2.0,
+        });
+    }
+    fn layer_props_at(opacity: f32) -> LayerProps {
+        layer(opacity)
+    }
+
+    let mut recorder = recorder();
+    let mut backdrops = Vec::new();
+    draw(&mut recorder, 0, 0, 64);
+    backdrop(&mut recorder, &mut backdrops);
+    if page {
+        recorder.push_layer(layer(0.897), None);
+    }
+    draw(&mut recorder, 0, 0, VIEWPORT.0);
+    if page {
+        for _ in 0..3 {
+            backdrop(&mut recorder, &mut backdrops);
+        }
+    }
+    for index in 0..5_u16 {
+        recorder.push_layer(layer(0.7), None);
+        draw(&mut recorder, index.saturating_mul(48), 32, 48);
+        recorder.pop_layer();
+    }
+    if page {
+        recorder.pop_layer();
+    }
+    (recorder, backdrops)
+}
+
+#[test]
+fn a_fading_page_holding_a_five_wide_fan_over_a_backdrop_is_served() {
+    // GRADUATED: this frame used to be refused on every frame of the fade.
+    // The root's blurred backdrop is held for the surface round that draws
+    // it, which leaves the fading page in the place of the finished sibling
+    // above: no page of its own, and both groups held by the time its second
+    // child finishes.
+    let (recorder, backdrops) = fading_page_over_a_backdrop(true);
+    let reason = lazy_refusal(&recorder, &backdrops);
+    assert!(
+        reason.contains("layer 1 would need more than the 5 live intermediate pages"),
+        "the lazy walk alone refuses it as the frame was refused: {reason}"
+    );
+
+    let (rounds, walk) = walked(&recorder, &backdrops);
+    assert_eq!(walk, Walk::Eager);
+    assert_pages_survive_until_composited(&rounds);
+    // The root's surface round up to the backdrop, its copy and two blur
+    // passes, then the fan exactly as beside a finished sibling, and the
+    // surface round drawing the blurred backdrop and the page.
+    assert_eq!(rounds.len(), 13, "{rounds:?}");
+    assert_eq!(peak_live_pages(&rounds), MAX_LIVE_PAGES, "{rounds:?}");
+    assert_eq!(
+        composited_into(&rounds, 1),
+        vec![5, 6, 7, 8, 9],
+        "every child reaches the page once, in recording order: {rounds:?}"
+    );
+    assert_eq!(composited_onto_surface(&rounds), vec![1]);
+    assert_eq!(rounds.iter().flat_map(Round::composites).count(), 6);
+    assert_eq!(
+        rounds
+            .iter()
+            .filter(|round| round.region_copy().is_some())
+            .count(),
+        1,
+        "the root's backdrop is copied, the page's three are dropped: {rounds:?}"
+    );
+    assert_eq!(
+        issued_draws(&rounds),
+        vec![0, 1, 2, 6, 7, 8, 9, 10],
+        "every draw but the dropped backdrops' is issued once: {rounds:?}"
+    );
+
+    // The same content without the fading page is the lazy walk's.
+    let (bare, backdrops) = fading_page_over_a_backdrop(false);
+    let (bare_rounds, bare_walk) = walked(&bare, &backdrops);
+    assert_eq!(bare_walk, Walk::Lazy);
+    assert_pages_survive_until_composited(&bare_rounds);
+}
+
+// ---------------------------------------------------------------------
 // Shapes the scheduler refuses
 // ---------------------------------------------------------------------
 
 #[test]
-fn a_five_wide_fan_beside_a_finished_sibling_escalates() {
-    // Past the pool: the four-wide fan above with one more child. The fanning
-    // parent still cannot be cut — it has no page and none is free — so its
-    // children pile up in its own round, the fifth takes the pool's last slot,
-    // and the parent itself would need a sixth live page to render into. A
-    // cut cannot pay for this one, so the frame is refused rather than
-    // rendered wrong.
-    let reason = escalation(&record_forest(&[
-        leaf(),
-        tree(vec![leaf(), leaf(), leaf(), leaf(), leaf()]),
-    ]));
-
-    assert!(
-        reason.contains("layer 1 "),
-        "the reason names the layer that found no page: {reason}"
-    );
-    assert!(
-        reason.contains(&format!("{MAX_LIVE_PAGES} live intermediate pages")),
-        "the reason says what ran out: {reason}"
-    );
-    assert!(
-        reason.contains(&format!("{MAX_SPILL_PAGES} spill pages")),
-        "the reason says the spill pool was tried too: {reason}"
-    );
-}
-
-#[test]
-fn a_four_wide_fan_inside_a_dimmed_page_beside_a_sibling_escalates() {
-    // The card-switcher shape one fan wider: a dimmed page holding a
-    // translucent sibling beside a translucent fan of four. The page takes a
-    // group at the cut its first child forces, the fan's first child takes the
-    // other, and the three after it fill the pool — leaving no page for the
-    // fan's own round.
-    let reason = escalation(&record_forest(&[tree(vec![
-        leaf(),
-        tree(vec![leaf(), leaf(), leaf(), leaf()]),
-    ])]));
-
-    assert!(
-        reason.contains("layer 2 "),
-        "the reason names the fan that found no page: {reason}"
-    );
-    assert!(
-        reason.contains("spill pages"),
-        "the reason says the spill pool was tried too: {reason}"
-    );
-}
-
-#[test]
 fn a_chain_deeper_than_the_scheduler_serves_escalates() {
-    let reason = escalation(&nested_chain(MAX_CHAIN_DEPTH + 1));
+    let recorder = nested_chain(MAX_CHAIN_DEPTH + 1);
+    let reason = escalation(&recorder);
+
+    // Refused by the lazy walk for its depth, so the eager walk never runs:
+    // the reason is the lazy walk's own, word for word.
+    match walk_only(&recorder, &[], Walk::Lazy) {
+        Err(EngineError::SchedulerEscalation { reason: lazy }) => assert_eq!(reason, lazy),
+        other => panic!("expected the lazy walk to refuse, got {other:?}"),
+    }
+    assert!(
+        !reason.contains("walk"),
+        "a depth refusal names no walk: {reason}"
+    );
 
     assert!(
         reason.contains("nested isolated layers"),
@@ -1909,12 +2271,21 @@ fn a_refused_frame_never_reports_a_target_it_would_have_rendered() {
     // a caller that took a `Vec<Round>` from a refused frame would render a
     // layer graph it had already been told the scheduler cannot serve. The
     // second recorder is the one that matters here — its escalation happens
-    // after several rounds have already been pushed, a cut round and every
-    // spill slot among them.
-    let recorders = [
-        nested_chain(MAX_CHAIN_DEPTH + 1),
-        record_forest(&[leaf(), tree(vec![leaf(), leaf(), leaf(), leaf(), leaf()])]),
-    ];
+    // on both walks after several rounds have already been pushed, a cut
+    // round and every spill slot among them.
+    let mut blended = record_forest(&fan_beside_a_finished_sibling(5));
+    blended.push_layer(
+        LayerProps {
+            blend_mode: BlendMode::new(Mix::Multiply, Compose::SrcOver),
+            opacity: HALF,
+            mask: None,
+            clip_path: None,
+        },
+        None,
+    );
+    draw(&mut blended, 16, 16, 32);
+    blended.pop_layer();
+    let recorders = [nested_chain(MAX_CHAIN_DEPTH + 1), blended];
 
     for recorder in &recorders {
         assert!(Schedule::build(recorder, &caps(), &PageConfig::default()).is_err());
