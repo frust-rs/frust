@@ -192,6 +192,15 @@
 //!   capture on any release and this press's own `Up` never arrives; no
 //!   `on_tap_up` or `on_tap` follows. Such a release with no press in flight
 //!   changes nothing. A non-primary `Move` is not a release and never cancels.
+//! - **Secondary click.** With `on_secondary_tap` set, a secondary `Down`
+//!   inside the bounds is recorded and a secondary `Up` inside the bounds
+//!   fires it once, with the `Up`'s local position and the held modifiers. The
+//!   press is never captured and both events still reach the child; whether
+//!   the child handled them does not suppress the callback, so a child that
+//!   wants its own right-click should not sit under a detector that sets it.
+//!   A `Cancel`, an `Up` outside, or a release that ends a primary press in
+//!   flight (`on_tap_cancel`) clears the record without firing. The middle
+//!   button never fires it.
 //! - **Cancel by movement.** A `Move` that passes [`TOUCH_SLOP`] from the
 //!   `Down`, or leaves the detector's bounds, fires `on_tap_cancel` at once;
 //!   the later `Up` then fires no `on_tap_up`. This is stricter than `on_tap`:
@@ -510,6 +519,20 @@ pub struct TapUpDetails {
     pub modifiers: Modifiers,
 }
 
+/// What an `on_secondary_tap` callback receives: where the secondary button
+/// (a right click) was released.
+///
+/// `#[non_exhaustive]` so fields can be added later; read the public fields.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct SecondaryTapDetails {
+    /// The pointer position, local to the detector, at the `Up`.
+    pub local_position: Point,
+
+    /// The modifier chord held at the event that produced this callback.
+    pub modifiers: Modifiers,
+}
+
 /// What an `on_double_tap` callback receives: where the second tap was
 /// released.
 ///
@@ -731,6 +754,7 @@ pub struct GestureDetectorView<State: 'static> {
     on_tap_down: Option<TypedArgCallback<State, TapDownDetails>>,
     on_tap_up: Option<TypedArgCallback<State, TapUpDetails>>,
     on_tap_cancel: Option<GestureCallback<State>>,
+    on_secondary_tap: Option<TypedArgCallback<State, SecondaryTapDetails>>,
     on_double_tap: Option<TypedArgCallback<State, DoubleTapDetails>>,
     on_hold_progress: Option<TypedArgCallback<State, f64>>,
     hold_threshold_ms: Option<u64>,
@@ -756,6 +780,7 @@ pub fn GestureDetector<State: 'static, V: View<State>>(child: V) -> GestureDetec
         on_tap_down: None,
         on_tap_up: None,
         on_tap_cancel: None,
+        on_secondary_tap: None,
         on_double_tap: None,
         on_hold_progress: None,
         hold_threshold_ms: None,
@@ -954,6 +979,26 @@ impl<State: 'static> GestureDetectorView<State> {
         self
     }
 
+    /// Call `f` when the secondary button (a right click from a mouse or
+    /// trackpad; touch is always primary) is released inside the detector,
+    /// after a secondary press that began inside it. `f` receives the
+    /// release's local position and the held modifiers.
+    ///
+    /// The secondary press is never captured, and both events still reach the
+    /// child exactly as without this callback; whether the child handled them
+    /// does not suppress `f`. A child that wants its own right-click handling
+    /// should therefore not sit under a detector with this callback. A
+    /// `Cancel`, a release outside the bounds, a release that ends a primary
+    /// press in flight (it fires `on_tap_cancel` instead), and any other
+    /// non-primary button fire nothing. See the [module docs](self).
+    pub fn on_secondary_tap<F: Fn(&mut State, SecondaryTapDetails) + 'static>(
+        mut self,
+        f: F,
+    ) -> Self {
+        self.on_secondary_tap = Some(Rc::new(f));
+        self
+    }
+
     /// Call `f` when a second tap lands within [`DOUBLE_TAP_MS`] and
     /// [`DOUBLE_TAP_SLOP`] of the first, with the second tap's release
     /// position. Fires after that tap's [`on_tap_up`](Self::on_tap_up), and
@@ -1138,6 +1183,9 @@ pub struct GestureDetectorWidget {
     on_tap_down: Option<ErasedArgCallback<TapDownDetails>>,
     on_tap_up: Option<ErasedArgCallback<TapUpDetails>>,
     on_tap_cancel: Option<ErasedCallback>,
+    on_secondary_tap: Option<ErasedArgCallback<SecondaryTapDetails>>,
+    /// Where a secondary press began inside the bounds, awaiting its release.
+    secondary_down: Option<Point>,
     /// A press `on_tap_down` was delivered for, with no `on_tap_up` or
     /// `on_tap_cancel` yet.
     press_active: bool,
@@ -1634,6 +1682,8 @@ impl<State: 'static> View<State> for GestureDetectorView<State> {
             on_tap_down: self.on_tap_down.as_ref().map(erase_callback_arg),
             on_tap_up: self.on_tap_up.as_ref().map(erase_callback_arg),
             on_tap_cancel: self.on_tap_cancel.as_ref().map(erase_callback),
+            on_secondary_tap: self.on_secondary_tap.as_ref().map(erase_callback_arg),
+            secondary_down: None,
             press_active: false,
             press_origin: Point::ZERO,
             owed_tap_cancel: false,
@@ -1693,6 +1743,10 @@ impl<State: 'static> View<State> for GestureDetectorView<State> {
         element.on_tap_down = self.on_tap_down.as_ref().map(erase_callback_arg);
         element.on_tap_up = self.on_tap_up.as_ref().map(erase_callback_arg);
         element.on_tap_cancel = self.on_tap_cancel.as_ref().map(erase_callback);
+        element.on_secondary_tap = self.on_secondary_tap.as_ref().map(erase_callback_arg);
+        if element.on_secondary_tap.is_none() {
+            element.secondary_down = None;
+        }
         element.on_double_tap = self.on_double_tap.as_ref().map(erase_callback_arg);
         element.on_hold_progress = self.on_hold_progress.as_ref().map(erase_callback_arg);
         // Same NaN guard as `build` above — see `hold_threshold_ms`'s doc comment.
@@ -1829,6 +1883,12 @@ impl Widget for GestureDetectorWidget {
                     // long-press and opens no capture — but it still reaches the
                     // child, whose own context handling (if any) owns it.
                     if !presses(p) {
+                        if p.button == frust_core::PointerButton::Secondary
+                            && self.on_secondary_tap.is_some()
+                            && !outside(p.position, ctx.size())
+                        {
+                            self.secondary_down = Some(p.position);
+                        }
                         return self.child.event_child(ctx, event);
                     }
                     // An open double-tap window: a press inside it and the
@@ -2089,13 +2149,34 @@ impl Widget for GestureDetectorWidget {
                     // drops the pointer capture on any release, so the primary's
                     // `Up` never reaches this detector. An idle detector passes it on.
                     if !presses(p) {
+                        let secondary_down = if p.button == frust_core::PointerButton::Secondary {
+                            self.secondary_down.take()
+                        } else {
+                            None
+                        };
                         // No press is in flight in an open double-tap window
                         // either, and the window stays open.
                         if matches!(
                             self.state,
                             Recognizer::Idle | Recognizer::DoubleTapPending { .. }
                         ) {
-                            return self.child.event_child(ctx, event);
+                            // A secondary click: fires whatever the child did
+                            // with the events, and never during a primary press.
+                            let result = self.child.event_child(ctx, event);
+                            if secondary_down.is_some()
+                                && !outside(p.position, ctx.size())
+                                && let Some(cb) = self.on_secondary_tap.as_mut()
+                            {
+                                cb(
+                                    ctx,
+                                    SecondaryTapDetails {
+                                        local_position: p.position,
+                                        modifiers,
+                                    },
+                                );
+                                ctx.request_redraw();
+                            }
+                            return result;
                         }
                         self.end_press_on_secondary_release(ctx);
                         let result = self.child.event_child(ctx, event);
@@ -2236,6 +2317,7 @@ impl Widget for GestureDetectorWidget {
                     // started drag's `cancel` is owed instead: latch the
                     // deferred-callback flush so the next rebuild's Housekeeping
                     // broadcast (real state in scope) pays it.
+                    self.secondary_down = None;
                     if self.settle_cancel() {
                         frust_core::mark_pending_result_flush();
                         ctx.request_redraw();
@@ -3966,6 +4048,206 @@ mod tests {
             vec!["down 10 10", "cancel"],
             "the primary's later up delivers no up and no tap"
         );
+    }
+
+    // --- Secondary tap ---------------------------------------------------------
+
+    /// Records every secondary tap, and what a child saw of the clicks.
+    #[derive(Default)]
+    struct SecondaryLog {
+        events: Vec<String>,
+    }
+
+    type SecondaryView = GestureDetectorView<SecondaryLog>;
+
+    fn secondary_detector(with_callback: bool) -> SecondaryView {
+        let view = GestureDetector::<SecondaryLog, _>(Blank)
+            .on_tap_cancel(|s: &mut SecondaryLog| s.events.push("cancel".into()))
+            .on_tap(|s: &mut SecondaryLog| s.events.push("tap".into()));
+        if !with_callback {
+            return view;
+        }
+        view.on_secondary_tap(|s: &mut SecondaryLog, d| {
+            s.events.push(format!(
+                "secondary {} {} {}",
+                d.local_position.x as i32,
+                d.local_position.y as i32,
+                d.modifiers == Modifiers::CTRL
+            ))
+        })
+    }
+
+    fn secondary_widget(with_callback: bool) -> GestureDetectorWidget {
+        let view = secondary_detector(with_callback);
+        let mut counter = 0u64;
+        View::<SecondaryLog>::build(&view, &mut BuildCtx::new(&mut counter))
+    }
+
+    fn send_secondary(
+        w: &mut GestureDetectorWidget,
+        log: &mut SecondaryLog,
+        modifiers: Modifiers,
+        event: &InputEvent,
+    ) -> EventResult {
+        let state_any: &mut dyn Any = log;
+        let mut ctx = EventCtx::new(state_any, Point::ZERO, Size::new(100.0, 100.0));
+        let _ = modifiers;
+        w.event(&mut ctx, event)
+    }
+
+    #[test]
+    fn a_secondary_click_fires_once_with_the_up_position_and_modifiers() {
+        let mut root = RenderRoot::new();
+        let mut log = SecondaryLog::default();
+        root.rebuild(
+            &mut |_: &mut SecondaryLog| secondary_detector(true),
+            &mut log,
+        );
+        root.layout(Size::new(100.0, 100.0));
+        let sec = frust_core::PointerButton::Secondary;
+        root.set_modifiers(Modifiers::CTRL);
+        root.event(&mut log, &ev_button(PointerPhase::Down, 10.0, 10.0, sec));
+        assert!(log.events.is_empty(), "nothing fires on the down");
+        let up = ev_button(PointerPhase::Up, 30.0, 40.0, sec);
+        root.event(&mut log, &up);
+        assert_eq!(log.events, vec!["secondary 30 40 true"]);
+        root.event(&mut log, &up);
+        assert_eq!(log.events.len(), 1, "an up with no recorded down is silent");
+    }
+
+    #[test]
+    fn a_secondary_up_outside_does_not_fire_and_clears_the_record() {
+        let mut w = secondary_widget(true);
+        let mut log = SecondaryLog::default();
+        let sec = frust_core::PointerButton::Secondary;
+        let down = ev_button(PointerPhase::Down, 10.0, 10.0, sec);
+        send_secondary(&mut w, &mut log, Modifiers::NONE, &down);
+        let out = ev_button(PointerPhase::Up, 150.0, 10.0, sec);
+        send_secondary(&mut w, &mut log, Modifiers::NONE, &out);
+        let inside = ev_button(PointerPhase::Up, 20.0, 10.0, sec);
+        send_secondary(&mut w, &mut log, Modifiers::NONE, &inside);
+        assert!(log.events.is_empty());
+    }
+
+    #[test]
+    fn a_secondary_down_outside_is_not_recorded() {
+        let mut w = secondary_widget(true);
+        let mut log = SecondaryLog::default();
+        let sec = frust_core::PointerButton::Secondary;
+        let down = ev_button(PointerPhase::Down, 150.0, 10.0, sec);
+        send_secondary(&mut w, &mut log, Modifiers::NONE, &down);
+        let up = ev_button(PointerPhase::Up, 20.0, 10.0, sec);
+        send_secondary(&mut w, &mut log, Modifiers::NONE, &up);
+        assert!(log.events.is_empty());
+    }
+
+    #[test]
+    fn a_cancel_between_secondary_down_and_up_does_not_fire() {
+        let mut w = secondary_widget(true);
+        let mut log = SecondaryLog::default();
+        let sec = frust_core::PointerButton::Secondary;
+        let down = ev_button(PointerPhase::Down, 10.0, 10.0, sec);
+        send_secondary(&mut w, &mut log, Modifiers::NONE, &down);
+        send_secondary(
+            &mut w,
+            &mut log,
+            Modifiers::NONE,
+            &ev(PointerPhase::Cancel, 10.0, 10.0),
+        );
+        let up = ev_button(PointerPhase::Up, 10.0, 10.0, sec);
+        send_secondary(&mut w, &mut log, Modifiers::NONE, &up);
+        assert!(log.events.is_empty());
+    }
+
+    #[test]
+    fn a_secondary_click_during_a_primary_press_cancels_it_and_does_not_fire() {
+        let mut w = secondary_widget(true);
+        let mut log = SecondaryLog::default();
+        let sec = frust_core::PointerButton::Secondary;
+        let none = Modifiers::NONE;
+        send_secondary(&mut w, &mut log, none, &ev(PointerPhase::Down, 10.0, 10.0));
+        send_secondary(
+            &mut w,
+            &mut log,
+            none,
+            &ev_button(PointerPhase::Down, 12.0, 10.0, sec),
+        );
+        send_secondary(
+            &mut w,
+            &mut log,
+            none,
+            &ev_button(PointerPhase::Up, 12.0, 10.0, sec),
+        );
+        assert_eq!(log.events, vec!["cancel"]);
+        // The recorded down was consumed: a lone later secondary up is silent.
+        send_secondary(
+            &mut w,
+            &mut log,
+            none,
+            &ev_button(PointerPhase::Up, 12.0, 10.0, sec),
+        );
+        assert_eq!(log.events, vec!["cancel"]);
+    }
+
+    #[test]
+    fn the_child_still_receives_both_secondary_events() {
+        let mut w = secondary_widget(true);
+        let mut log = SecondaryLog::default();
+        let sec = frust_core::PointerButton::Secondary;
+        let down = ev_button(PointerPhase::Down, 10.0, 10.0, sec);
+        let up = ev_button(PointerPhase::Up, 10.0, 10.0, sec);
+        let r_down = send_secondary(&mut w, &mut log, Modifiers::NONE, &down);
+        let r_up = send_secondary(&mut w, &mut log, Modifiers::NONE, &up);
+        // `Blank` handles nothing, so the detector must forward the child's
+        // unhandled result unchanged on both events, and still fire.
+        assert_eq!(r_down, EventResult::Ignored);
+        assert_eq!(r_up, EventResult::Ignored);
+        assert_eq!(log.events.len(), 1);
+    }
+
+    #[test]
+    fn the_middle_button_never_fires_a_secondary_tap() {
+        let mut w = secondary_widget(true);
+        let mut log = SecondaryLog::default();
+        let mid = frust_core::PointerButton::Middle;
+        let none = Modifiers::NONE;
+        send_secondary(
+            &mut w,
+            &mut log,
+            none,
+            &ev_button(PointerPhase::Down, 10.0, 10.0, mid),
+        );
+        send_secondary(
+            &mut w,
+            &mut log,
+            none,
+            &ev_button(PointerPhase::Up, 10.0, 10.0, mid),
+        );
+        assert!(log.events.is_empty());
+    }
+
+    #[test]
+    fn without_the_callback_a_secondary_click_changes_nothing() {
+        let mut w = secondary_widget(false);
+        let mut log = SecondaryLog::default();
+        let sec = frust_core::PointerButton::Secondary;
+        let none = Modifiers::NONE;
+        send_secondary(
+            &mut w,
+            &mut log,
+            none,
+            &ev_button(PointerPhase::Down, 10.0, 10.0, sec),
+        );
+        send_secondary(
+            &mut w,
+            &mut log,
+            none,
+            &ev_button(PointerPhase::Up, 10.0, 10.0, sec),
+        );
+        assert!(log.events.is_empty());
+        send_secondary(&mut w, &mut log, none, &ev(PointerPhase::Down, 10.0, 10.0));
+        send_secondary(&mut w, &mut log, none, &ev(PointerPhase::Up, 10.0, 10.0));
+        assert_eq!(log.events, vec!["tap"]);
     }
 
     #[test]
