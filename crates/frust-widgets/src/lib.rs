@@ -128,7 +128,7 @@ pub use frust_core::{AppearFocus, FocusHandle};
 pub use gesture::{
     DoubleTapDetails, DragEndDetails, DragStartBehavior, DragStartDetails, DragUpdateDetails,
     GestureDetector, GestureDetectorView, GestureDetectorWidget, LongPressEndDetails,
-    LongPressMoveDetails, TapDownDetails, TapUpDetails,
+    LongPressMoveDetails, SecondaryTapDetails, TapDownDetails, TapUpDetails,
 };
 pub use glass_surface::{GlassSurfaceView, GlassSurfaceWidget, glass_surface};
 pub use icon::{
