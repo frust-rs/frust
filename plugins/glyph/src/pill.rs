@@ -174,7 +174,6 @@ fn draw_pill(
 }
 
 /// A count pill shaped for painting without a widget.
-#[allow(dead_code)] // consumed by sibling Glyph components
 pub(crate) struct PillLayout {
     /// Outer size of the pill.
     pub(crate) size: Size,
@@ -184,7 +183,6 @@ pub(crate) struct PillLayout {
 
 /// Shape `text` as a count pill under `theme`, returning its size and what
 /// [`paint_count_pill`] needs.
-#[allow(dead_code)] // consumed by sibling Glyph components
 pub(crate) fn measure_count_pill(
     tcx: &mut TextContext,
     theme: Option<&Theme>,
@@ -202,7 +200,6 @@ pub(crate) fn measure_count_pill(
 }
 
 /// Paint a measured pill with its top-left at `origin`.
-#[allow(dead_code)] // consumed by sibling Glyph components
 pub(crate) fn paint_count_pill(scene: &mut dyn PaintScene, origin: Point, pill: &PillLayout) {
     draw_pill(scene, origin, pill.size, pill.fill, &pill.layout);
 }
