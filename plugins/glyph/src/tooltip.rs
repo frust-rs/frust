@@ -15,17 +15,16 @@
 //!
 //! # Long-press mechanics
 //!
-//! Mirrors `crate::gesture::GestureDetectorWidget`'s paint-clock long-press
-//! idiom (see that module's doc comment for the full rationale): a press
-//! records its start [`frust::FrameTime`] on the first paint after
-//! `Down` and marks itself elapsed once held past [`LONG_PRESS_MS`] (this
-//! widget's own constant — duplicated rather than shared, since
-//! `crate::gesture::LONG_PRESS_MS` is private; both carry the identical
-//! 500ms community-approximate value). Unlike `GestureDetector`, `Tooltip`
-//! has no app callback to fire, so its paint-clock timer flips `self.phase`
-//! directly from `paint` the instant it elapses — no need to wait for a
-//! subsequent event the way a callback-firing gesture does. Move-past-slop
-//! detection reuses the shared [`frust::input::TOUCH_SLOP`] constant.
+//! Mirrors the framework `GestureDetector`'s paint-clock long-press idiom: a
+//! press records its start [`frust::FrameTime`] on the first paint after
+//! `Down` and marks itself elapsed once held past the shared
+//! [`frust::input::LONG_PRESS_MS`] (500ms, community-approximate), the same
+//! threshold every long-press in the framework reads. Unlike
+//! `GestureDetector`, `Tooltip` has no app callback to fire, so its
+//! paint-clock timer flips `self.phase` directly from `paint` the instant it
+//! elapses — no need to wait for a subsequent event the way a
+//! callback-firing gesture does. Move-past-slop detection reuses the shared
+//! [`frust::input::TOUCH_SLOP`] constant.
 //!
 //! # Hover mechanics
 //!
@@ -106,7 +105,7 @@ use frust::authoring::{
     LayoutCtx, PaintCtx, PaintScene, PointerPhase, PointerSource, SemanticsCtx, View, Widget, any,
 };
 use frust::authoring::{Key, NamedKey, Role};
-use frust::input::TOUCH_SLOP;
+use frust::input::{LONG_PRESS_MS, TOUCH_SLOP};
 use frust::{Curve, FrameTime};
 use kurbo::{Point, Rect, RoundedRect, Shape, Size};
 use peniko::{Brush, Color};
@@ -116,14 +115,7 @@ use frust::{TransitionDriver, make_driver};
 
 use crate::press::presses;
 
-// ---- Long-press timing ----------------------------------------------------
-
-/// The press duration after which a held press reveals the tooltip.
-///
-/// **Community-approximate**, matching `crate::gesture::LONG_PRESS_MS`'s
-/// identical 500ms value and rationale (that module's doc comment has the
-/// full citation) — duplicated here since that constant is private.
-const LONG_PRESS_MS: f64 = 500.0;
+// ---- Hover timing ----------------------------------------------------------
 
 /// The default rest time over the target after which a hovering mouse pointer
 /// reveals the tooltip (the same value shadcn's tooltip trigger ships).
