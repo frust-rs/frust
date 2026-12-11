@@ -1041,10 +1041,10 @@ impl Widget for GlyphMenuWidget {
         // A header title ellipsises at the panel width.
         let head_avail = (panel_w - 2.0 * PANEL_PAD - 2.0 * ITEM_PAD_X).max(0.0);
         for row in &mut self.rows {
-            if let (Some(label), MenuEntry::Header(_)) = (&mut row.label, &row.entry) {
-                if row.label_size.width > head_avail {
-                    row.label_size = label.layout(ctx, &head_style, Some(head_avail as f32));
-                }
+            if let (Some(label), MenuEntry::Header(_)) = (&mut row.label, &row.entry)
+                && row.label_size.width > head_avail
+            {
+                row.label_size = label.layout(ctx, &head_style, Some(head_avail as f32));
             }
         }
 
