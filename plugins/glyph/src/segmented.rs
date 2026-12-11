@@ -271,7 +271,8 @@ struct Segment {
     text: String,
     /// The count shown in a pill after the label, if any.
     count: Option<u32>,
-    /// The shaped pill for `count` (filled at layout).
+    /// The shaped pill for `count`, measured on every layout pass (layout
+    /// output, not a cache: paint reads it from the same pass).
     pill: Option<PillLayout>,
     /// Local x/width of the segment's fill rect (filled at layout).
     x: f64,
@@ -347,7 +348,6 @@ impl<State: 'static> View<State> for SegmentedControlView<State> {
                 let count = self.count_at(i);
                 if seg.count != count {
                     seg.count = count;
-                    seg.pill = None;
                     flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
                 }
             }
