@@ -3,6 +3,19 @@
 //! optional trailing slot pinned to the bottom (settings, an avatar).
 //! [`crate::navbar`] is the horizontal counterpart.
 //!
+//! A rail with two selections (servers above, modes below, say) is built
+//! with [`GlyphRailView::secondary`]: a second group of tiles pinned at the
+//! bottom, above the `trailing` slot and below a hairline divider, with its
+//! own [`GlyphRailView::secondary_selected`] and
+//! [`GlyphRailView::on_secondary_select`]. This is the intended shape for two
+//! selections; `trailing` stays for non-selectable content such as a settings
+//! button. The main group scrolls in the space above the divider while the
+//! secondary group keeps its full height. Keys walk the main tiles then the
+//! secondary tiles as one sequence, and semantics is two `TabList`s (the
+//! second labelled by [`GlyphRailView::secondary_label`], default
+//! "Secondary"). A rail without secondary items is exactly the single-group
+//! rail.
+//!
 //! Selection is controlled, like [`crate::tabs`]: a tap, Enter or Space
 //! reports the item through `on_select`, and the app feeds the confirmed index
 //! back through `selected`. The selected tile draws an accent fill at
@@ -40,6 +53,8 @@ use crate::badge::LayoutGuard;
 use crate::press::presses;
 use crate::slot::reconcile_view_slot;
 
+/// Default semantics label of the secondary group's `TabList`.
+const DEFAULT_SECONDARY_LABEL: &str = "Secondary";
 /// Default rail width, logical px.
 const DEFAULT_WIDTH: f64 = 56.0;
 /// Default tile edge, logical px.
@@ -231,6 +246,10 @@ pub struct GlyphRailView<State: 'static> {
     gap: f64,
     leading: Option<AnyView<State>>,
     trailing: Option<AnyView<State>>,
+    secondary: Vec<RailItem<State>>,
+    secondary_selected: Option<usize>,
+    on_secondary_select: Option<OnSelect<State>>,
+    secondary_label: String,
 }
 
 /// Create a navigation rail over `items`, with nothing selected and no
@@ -247,6 +266,10 @@ pub fn glyph_rail<State: 'static>(items: Vec<RailItem<State>>) -> GlyphRailView<
         gap: DEFAULT_GAP,
         leading: None,
         trailing: None,
+        secondary: Vec::new(),
+        secondary_selected: None,
+        on_secondary_select: None,
+        secondary_label: DEFAULT_SECONDARY_LABEL.to_string(),
     }
 }
 
@@ -301,6 +324,36 @@ impl<State: 'static> GlyphRailView<State> {
     /// the rail width.
     pub fn trailing(mut self, view: impl View<State>) -> Self {
         self.trailing = Some(AnyView::new(view));
+        self
+    }
+
+    /// A second group of tiles pinned at the bottom of the rail, above the
+    /// `trailing` slot and below a hairline divider, with its own selection.
+    /// Indices passed to [`GlyphRailView::secondary_selected`] and
+    /// [`GlyphRailView::on_secondary_select`] are positions in this list.
+    pub fn secondary(mut self, items: Vec<RailItem<State>>) -> Self {
+        self.secondary = items;
+        self
+    }
+
+    /// The app-confirmed selected index in the secondary group, or `None`.
+    pub fn secondary_selected(mut self, selected: Option<usize>) -> Self {
+        self.secondary_selected = selected;
+        self
+    }
+
+    /// Fire `on_secondary_select(state, index)` when an enabled secondary
+    /// tile is tapped or activated from the keyboard. The rail never changes
+    /// either selection itself.
+    pub fn on_secondary_select(mut self, on_select: impl Fn(&mut State, usize) + 'static) -> Self {
+        self.on_secondary_select = Some(Rc::new(on_select));
+        self
+    }
+
+    /// The semantics label of the secondary group's tab list. Default
+    /// "Secondary".
+    pub fn secondary_label(mut self, label: impl Into<String>) -> Self {
+        self.secondary_label = label.into();
         self
     }
 }
@@ -528,12 +581,23 @@ struct Geom {
     view_top: f64,
     view_h: f64,
     scroll_y: f64,
+    /// How many main tiles there are; later indices are secondary.
+    main_len: usize,
+    /// How many secondary tiles there are.
+    sec_len: usize,
+    /// The secondary group's top.
+    sec_top: f64,
 }
 
 impl Geom {
-    /// Item `i`'s full-width row (its hit target), widget-local.
+    /// Tile `i`'s full-width row (its hit target), widget-local. Indices
+    /// past the main group are the pinned secondary group's.
     fn row(&self, i: usize) -> Rect {
-        let y = self.view_top + i as f64 * self.pitch - self.scroll_y;
+        let y = if i < self.main_len {
+            self.view_top + i as f64 * self.pitch - self.scroll_y
+        } else {
+            self.sec_top + (i - self.main_len) as f64 * self.pitch
+        };
         Rect::new(0.0, y, self.width, y + self.pitch)
     }
 
@@ -548,6 +612,12 @@ impl Geom {
     /// The clipped item area, widget-local.
     fn viewport(&self) -> Rect {
         Rect::new(0.0, self.view_top, self.width, self.view_top + self.view_h)
+    }
+
+    /// The pinned secondary group's area, widget-local.
+    fn sec_area(&self) -> Rect {
+        let h = self.sec_len as f64 * self.pitch;
+        Rect::new(0.0, self.sec_top, self.width, self.sec_top + h)
     }
 }
 
@@ -575,6 +645,12 @@ pub struct GlyphRailWidget {
     gap: f64,
     leading: Option<ChildPod>,
     trailing: Option<ChildPod>,
+    sec_entries: Vec<RailEntry>,
+    sec_selected: Option<usize>,
+    on_sec_select: Option<ErasedArgCallback<usize>>,
+    sec_label: String,
+    /// The secondary group's top from the last layout.
+    sec_top: f64,
 
     /// The rail's size from the last layout.
     size: Size,
@@ -634,6 +710,18 @@ impl<State: 'static> View<State> for GlyphRailView<State> {
                 .trailing
                 .as_ref()
                 .map(|v| frust::authoring::build_child(v, ctx)),
+            sec_entries: self
+                .secondary
+                .iter()
+                .map(|item| RailEntry::build(item, ctx))
+                .collect(),
+            sec_selected: self.secondary_selected,
+            on_sec_select: self
+                .on_secondary_select
+                .as_ref()
+                .map(frust::authoring::erase_callback_arg),
+            sec_label: self.secondary_label.clone(),
+            sec_top: 0.0,
             size: Size::ZERO,
             pitch: 0.0,
             view_top: 0.0,
@@ -663,6 +751,10 @@ impl<State: 'static> View<State> for GlyphRailView<State> {
             .on_select
             .as_ref()
             .map(frust::authoring::erase_callback_arg);
+        element.on_sec_select = self
+            .on_secondary_select
+            .as_ref()
+            .map(frust::authoring::erase_callback_arg);
         let mut flags = ChangeFlags::NONE;
         if prev.width != self.width
             || prev.item_size != self.item_size
@@ -681,7 +773,21 @@ impl<State: 'static> View<State> for GlyphRailView<State> {
             // Glyph-run ink is baked at layout.
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
+        if prev.secondary_selected != self.secondary_selected {
+            element.sec_selected = self.secondary_selected;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        if prev.secondary_label != self.secondary_label {
+            element.sec_label = self.secondary_label.clone();
+            flags |= ChangeFlags::PAINT;
+        }
         flags |= reconcile_items(&prev.items, &self.items, &mut element.entries, ctx);
+        flags |= reconcile_items(
+            &prev.secondary,
+            &self.secondary,
+            &mut element.sec_entries,
+            ctx,
+        );
         flags |= reconcile_view_slot(
             prev.leading.as_ref(),
             self.leading.as_ref(),
@@ -696,7 +802,8 @@ impl<State: 'static> View<State> for GlyphRailView<State> {
         );
         // Items reconcile by position: a count change can put another item at
         // an armed or hovered index.
-        let shifted = prev.items.len() != self.items.len();
+        let shifted =
+            prev.items.len() != self.items.len() || prev.secondary.len() != self.secondary.len();
         // An armed press on an item that vanished, was disabled or may now
         // name another item ends here.
         if let Some(c) = element.captured
@@ -720,6 +827,9 @@ impl<State: 'static> View<State> for GlyphRailView<State> {
         for (item, entry) in self.items.iter().zip(element.entries.iter_mut()) {
             teardown_item(item, entry, ctx);
         }
+        for (item, entry) in self.secondary.iter().zip(element.sec_entries.iter_mut()) {
+            teardown_item(item, entry, ctx);
+        }
         if let (Some(v), Some(p)) = (&self.leading, element.leading.as_mut()) {
             frust::authoring::teardown_child(v, p, ctx);
         }
@@ -738,26 +848,60 @@ impl GlyphRailWidget {
             view_top: self.view_top,
             view_h: self.view_h,
             scroll_y: self.scroll_y,
+            main_len: self.entries.len(),
+            sec_len: self.sec_entries.len(),
+            sec_top: self.sec_top,
+        }
+    }
+
+    /// How many tiles there are across both groups.
+    fn total(&self) -> usize {
+        self.entries.len() + self.sec_entries.len()
+    }
+
+    /// Tile `i` of the one sequence: the main tiles, then the secondary ones.
+    fn entry(&self, i: usize) -> Option<&RailEntry> {
+        let main = self.entries.len();
+        if i < main {
+            self.entries.get(i)
+        } else {
+            self.sec_entries.get(i - main)
         }
     }
 
     /// Whether item `i` exists and is enabled.
     fn enabled(&self, i: usize) -> bool {
-        self.entries.get(i).is_some_and(|e| e.enabled)
+        self.entry(i).is_some_and(|e| e.enabled)
     }
 
-    /// The item whose row contains widget-local `pos` inside the item area.
+    /// Every tile, main then secondary, mutably.
+    fn all_entries_mut(&mut self) -> impl Iterator<Item = &mut RailEntry> {
+        self.entries.iter_mut().chain(self.sec_entries.iter_mut())
+    }
+
+    /// The item whose row contains widget-local `pos`, in either group.
     fn hit_index(&self, pos: Point) -> Option<usize> {
         let geom = self.geom();
-        if !geom.viewport().contains(pos) || self.pitch <= 0.0 {
+        if self.pitch <= 0.0 {
             return None;
         }
-        let i = ((pos.y - self.view_top + self.scroll_y) / self.pitch).floor();
-        if i < 0.0 {
-            return None;
+        if geom.viewport().contains(pos) {
+            let i = ((pos.y - self.view_top + self.scroll_y) / self.pitch).floor();
+            if i < 0.0 {
+                return None;
+            }
+            let i = i as usize;
+            return (i < self.entries.len()).then_some(i);
         }
-        let i = i as usize;
-        (i < self.entries.len()).then_some(i)
+        if geom.sec_area().contains(pos) {
+            let i = ((pos.y - self.sec_top) / self.pitch).floor();
+            if i < 0.0 {
+                return None;
+            }
+            let i = i as usize;
+            return (i < self.sec_entries.len()).then_some(self.entries.len() + i);
+        }
+        None
     }
 
     /// The enabled item under `pos`, if any.
@@ -787,7 +931,7 @@ impl GlyphRailWidget {
     /// Centre every laid-out tile view in its tile at the current offset.
     fn place_tile_views(&mut self) {
         let geom = self.geom();
-        for (i, entry) in self.entries.iter_mut().enumerate() {
+        for (i, entry) in self.all_entries_mut().enumerate() {
             if let Some(pod) = entry.face.pod_mut() {
                 let tile = geom.tile(i);
                 let s = pod.size();
@@ -802,7 +946,7 @@ impl GlyphRailWidget {
     /// The first enabled item at or past `from` stepping by `dir`.
     fn next_enabled(&self, from: isize, dir: isize) -> Option<usize> {
         let mut i = from;
-        while i >= 0 && (i as usize) < self.entries.len() {
+        while i >= 0 && (i as usize) < self.total() {
             if self.enabled(i as usize) {
                 return Some(i as usize);
             }
@@ -811,12 +955,17 @@ impl GlyphRailWidget {
         None
     }
 
-    /// The keyboard cursor: the last one set, else the selection, else the
-    /// first enabled item — always an enabled item, or `None`.
+    /// The keyboard cursor: the last one set, else the (main, then
+    /// secondary) selection, else the first enabled item — always an enabled item, or `None`.
     fn current_cursor(&self) -> Option<usize> {
         self.cursor
             .filter(|&i| self.enabled(i))
             .or_else(|| self.selected.filter(|&i| self.enabled(i)))
+            .or_else(|| {
+                self.sec_selected
+                    .map(|i| i + self.entries.len())
+                    .filter(|&i| self.enabled(i))
+            })
             .or_else(|| self.next_enabled(0, 1))
     }
 
@@ -830,6 +979,7 @@ impl GlyphRailWidget {
         self.leading
             .iter()
             .chain(self.entries.iter().filter_map(|e| e.face.pod()))
+            .chain(self.sec_entries.iter().filter_map(|e| e.face.pod()))
             .chain(self.trailing.iter())
     }
 
@@ -838,12 +988,20 @@ impl GlyphRailWidget {
         self.leading
             .iter_mut()
             .chain(self.entries.iter_mut().filter_map(|e| e.face.pod_mut()))
+            .chain(self.sec_entries.iter_mut().filter_map(|e| e.face.pod_mut()))
             .chain(self.trailing.iter_mut())
     }
 
+    /// Report tile `i` to its own group's callback.
     fn activate(&mut self, ctx: &mut EventCtx, i: usize) {
-        if let Some(cb) = self.on_select.as_mut() {
-            cb(ctx, i);
+        let main = self.entries.len();
+        let (cb, local) = if i < main {
+            (self.on_select.as_mut(), i)
+        } else {
+            (self.on_sec_select.as_mut(), i - main)
+        };
+        if let Some(cb) = cb {
+            cb(ctx, local);
         }
         ctx.request_redraw();
     }
@@ -866,7 +1024,7 @@ impl GlyphRailWidget {
         let Key::Named(named) = &key.key else {
             return EventResult::Ignored;
         };
-        let last = self.entries.len() as isize - 1;
+        let last = self.total() as isize - 1;
         let current = self.current_cursor();
         let next = match named {
             NamedKey::ArrowDown => current.and_then(|c| self.next_enabled(c as isize + 1, 1)),
@@ -895,7 +1053,10 @@ impl GlyphRailWidget {
                     return EventResult::Ignored;
                 }
                 let hit = self.enabled_hit(p.position);
-                if hit.is_none() && !(self.overflow > 0.0 && self.hit_index(p.position).is_some()) {
+                let on_main = self
+                    .hit_index(p.position)
+                    .is_some_and(|i| i < self.entries.len());
+                if hit.is_none() && !(self.overflow > 0.0 && on_main) {
                     return EventResult::Ignored;
                 }
                 // Only a mouse press claims focus; a touch tap leaves a focused
@@ -935,6 +1096,7 @@ impl GlyphRailWidget {
                     self.set_scroll_y(self.scroll_y - dy);
                     ctx.request_redraw();
                 } else if self.overflow > 0.0
+                    && self.captured.is_none_or(|c| c < self.entries.len())
                     && (p.position.y - self.down_start.y).abs() > TOUCH_SLOP
                 {
                     // Crossed the slop: the gesture is a pan, and the release
@@ -1014,18 +1176,26 @@ impl Widget for GlyphRailWidget {
 
         let pitch = (self.item_size + self.gap).max(MIN_TARGET);
         let content_h = self.entries.len() as f64 * pitch;
+        let sec_h = self.sec_entries.len() as f64 * pitch;
         let top = RAIL_PAD_Y + lead.map_or(0.0, |s| s.height + SECTION_GAP);
         let bottom = RAIL_PAD_Y + trail.map_or(0.0, |s| s.height + SECTION_GAP);
+        // The secondary group and its divider gap sit above the bottom slot.
+        let sec_block = if self.sec_entries.is_empty() {
+            0.0
+        } else {
+            sec_h + SECTION_GAP
+        };
         let height = if max_h.is_finite() {
             max_h
         } else {
-            top + content_h + bottom
+            top + content_h + sec_block + bottom
         };
         let size = bc.constrain(Size::new(width, height));
         self.size = size;
         self.pitch = pitch;
         self.view_top = top;
-        self.view_h = (size.height - top - bottom).max(0.0);
+        self.view_h = (size.height - top - bottom - sec_block).max(0.0);
+        self.sec_top = (size.height - bottom - sec_h).max(top);
         self.overflow = (content_h - self.view_h).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, self.overflow);
         if self.reveal_selected {
@@ -1046,12 +1216,15 @@ impl Widget for GlyphRailWidget {
         }
 
         let tile_bc = BoxConstraints::loose(Size::new(self.item_size, self.item_size));
-        for (i, entry) in self.entries.iter_mut().enumerate() {
-            let base = if self.selected == Some(i) {
-                colors.accent
+        let (main_len, selected, sec_selected) =
+            (self.entries.len(), self.selected, self.sec_selected);
+        for (i, entry) in self.all_entries_mut().enumerate() {
+            let on = if i < main_len {
+                selected == Some(i)
             } else {
-                colors.muted
+                sec_selected == Some(i - main_len)
             };
+            let base = if on { colors.accent } else { colors.muted };
             let ink = if entry.enabled {
                 base
             } else {
@@ -1098,17 +1271,38 @@ impl Widget for GlyphRailWidget {
             p.paint_child(ctx, scene);
         }
 
+        if !self.sec_entries.is_empty() {
+            // The hairline divider above the pinned secondary group.
+            scene.fill_rect(
+                o + Vec2::new(0.0, self.sec_top - SECTION_GAP),
+                Size::new(size.width - BORDER_W, BORDER_W),
+                colors.border,
+            );
+        }
+
         let viewport = geom.viewport();
         scene.push_clip(o + viewport.origin().to_vec2(), viewport.size());
+        let mut clipped = true;
         let cursor = self.current_cursor();
-        for (i, entry) in self.entries.iter_mut().enumerate() {
+        let (main_len, main_sel, sec_sel) = (self.entries.len(), self.selected, self.sec_selected);
+        let all = self.entries.iter_mut().chain(self.sec_entries.iter_mut());
+        for (i, entry) in all.enumerate() {
+            if i >= main_len && clipped {
+                // The secondary group is pinned: outside the scroll clip.
+                scene.pop_clip();
+                clipped = false;
+            }
             let row = geom.row(i);
-            if row.y1 < viewport.y0 || row.y0 > viewport.y1 {
+            if i < main_len && (row.y1 < viewport.y0 || row.y0 > viewport.y1) {
                 continue;
             }
             let tile = geom.tile(i);
             let tile_o = o + tile.origin().to_vec2();
-            let selected = self.selected == Some(i);
+            let selected = if i < main_len {
+                main_sel == Some(i)
+            } else {
+                sec_sel == Some(i - main_len)
+            };
             let base = if selected {
                 colors.accent
             } else {
@@ -1214,7 +1408,9 @@ impl Widget for GlyphRailWidget {
                 );
             }
         }
-        scene.pop_clip();
+        if clipped {
+            scene.pop_clip();
+        }
 
         if let Some(p) = self.trailing.as_mut() {
             p.paint_child(ctx, scene);
@@ -1230,12 +1426,23 @@ impl Widget for GlyphRailWidget {
             if let InputEvent::Semantics(routed) = event
                 && routed.action == Action::Click
                 && let Some(slot) = ctx.semantics_slot()
-                && slot >= 1
-                && self.enabled(slot as usize - 1)
             {
-                // Slot 0 is the TabList; item `i` is slot `i + 1`.
-                self.activate(ctx, slot as usize - 1);
-                return EventResult::Handled;
+                // Slot 0 is the main TabList; main item `i` is slot `i + 1`.
+                // The secondary TabList follows at slot `main + 1`, its item
+                // `j` at `main + 2 + j`.
+                let slot = slot as usize;
+                let main = self.entries.len();
+                let item = if slot >= 1 && slot <= main {
+                    Some(slot - 1)
+                } else if slot >= main + 2 {
+                    Some(slot - 2)
+                } else {
+                    None
+                };
+                if let Some(i) = item.filter(|&i| self.enabled(i)) {
+                    self.activate(ctx, i);
+                    return EventResult::Handled;
+                }
             }
             return EventResult::Ignored;
         }
@@ -1296,49 +1503,75 @@ impl Widget for GlyphRailWidget {
             p.semantics_child(ctx);
         }
         let mut focused = None;
-        let list = ctx.push_container(
-            Role::TabList,
-            |_| {},
-            |ctx| {
-                for (i, entry) in self.entries.iter().enumerate() {
-                    let id = ctx.push_node(Role::Tab, |node| {
-                        node.set_label(entry.semantics_label());
-                        node.set_selected(self.selected == Some(i));
-                        if entry.enabled {
-                            node.add_action(Action::Click);
-                        } else {
-                            node.set_disabled();
-                        }
-                        // The row is the item's hit target: publish it as the
-                        // tab's bounds.
-                        if let Some(mut b) = node.bounds() {
-                            let (x, y) = (b.x0, b.y0);
-                            let row = geom.row(i);
-                            b.x0 = x + row.x0;
-                            b.y0 = y + row.y0;
-                            b.x1 = x + row.x1;
-                            b.y1 = y + row.y1;
-                            node.set_bounds(b);
-                        }
-                    });
-                    if cursor == Some(i) {
-                        focused = Some(id);
+        let mut list = None;
+        let groups = [
+            (&self.entries[..], 0, self.selected, None),
+            (
+                &self.sec_entries[..],
+                self.entries.len(),
+                self.sec_selected,
+                Some(self.sec_label.as_str()),
+            ),
+        ];
+        for (entries, base, selected, label) in groups {
+            if label.is_some() && entries.is_empty() {
+                continue;
+            }
+            let id = ctx.push_container(
+                Role::TabList,
+                |node| {
+                    if let Some(label) = label {
+                        node.set_label(label);
                     }
-                }
-            },
-        );
+                },
+                |ctx| {
+                    for (j, entry) in entries.iter().enumerate() {
+                        let i = base + j;
+                        let id = ctx.push_node(Role::Tab, |node| {
+                            node.set_label(entry.semantics_label());
+                            node.set_selected(selected == Some(j));
+                            if entry.enabled {
+                                node.add_action(Action::Click);
+                            } else {
+                                node.set_disabled();
+                            }
+                            // The row is the item's hit target: publish it as
+                            // the tab's bounds.
+                            if let Some(mut b) = node.bounds() {
+                                let (x, y) = (b.x0, b.y0);
+                                let row = geom.row(i);
+                                b.x0 = x + row.x0;
+                                b.y0 = y + row.y0;
+                                b.x1 = x + row.x1;
+                                b.y1 = y + row.y1;
+                                node.set_bounds(b);
+                            }
+                        });
+                        if cursor == Some(i) {
+                            focused = Some(id);
+                        }
+                    }
+                },
+            );
+            list.get_or_insert(id);
+        }
         if let Some(p) = &self.trailing {
             p.semantics_child(ctx);
         }
         if focus_on_rail {
-            ctx.set_focused(focused.unwrap_or(list));
+            if let Some(list) = list {
+                ctx.set_focused(focused.unwrap_or(list));
+            }
         }
     }
 
     /// One Tab stop while any item is enabled; a primary mouse press on an
     /// item also takes focus.
     fn is_focusable(&self) -> bool {
-        self.entries.iter().any(|e| e.enabled)
+        self.entries
+            .iter()
+            .chain(&self.sec_entries)
+            .any(|e| e.enabled)
     }
 
     fn visit_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
@@ -1362,10 +1595,13 @@ mod tests {
         glyph_colors: Vec<Color>,
         path_fills: Vec<(Point, Color)>,
         clips: Vec<(Point, Size)>,
+        rects: Vec<(Point, Size, Color)>,
     }
 
     impl PaintScene for Recorder {
-        fn fill_rect(&mut self, _o: Point, _s: Size, _c: Color) {}
+        fn fill_rect(&mut self, o: Point, s: Size, c: Color) {
+            self.rects.push((o, s, c));
+        }
         fn draw_text(&mut self, _o: Point, _t: &str) {}
         fn fill_rounded_rect(&mut self, o: Point, s: Size, radius: f64, color: Color) {
             self.rrects.push((o, s, radius, color));
@@ -2014,6 +2250,309 @@ mod tests {
         assert_eq!(w.entries.len(), 3);
         assert!(w.entries.iter().all(|e| e.face.pod().is_none()));
         assert_eq!(w.entries[1].badge, None);
+    }
+
+    /// A tap at the centre of tile `i`.
+    fn tap_tile(w: &mut GlyphRailWidget, i: usize) -> Log {
+        let at = centre(w.geom().tile(i));
+        tap(w, at)
+    }
+
+    /// Secondary callbacks log `100 + index` so the groups are told apart.
+    fn two_groups() -> GlyphRailView<Log> {
+        glyph_rail(items())
+            .selected(Some(1))
+            .on_select(|s: &mut Log, i| s.push(i))
+            .secondary(vec![
+                rail_item("dark").glyph("d"),
+                rail_item("light").glyph("l").badge("2"),
+            ])
+            .secondary_selected(Some(0))
+            .on_secondary_select(|s: &mut Log, i| s.push(100 + i))
+    }
+
+    #[test]
+    fn two_groups_paint_two_accent_tiles() {
+        let mut w = build(&two_groups());
+        let size = layout(&mut w);
+        let rec = paint(&mut w, size, None);
+        let fill = with_alpha(RAIL_ACCENT, SELECTED_FILL_ALPHA);
+        let fills: Vec<_> = rec.rrects.iter().filter(|r| r.3 == fill).collect();
+        assert_eq!(fills.len(), 2, "one accent tile per group");
+        assert_eq!(fills[0].0, w.geom().tile(1).origin());
+        assert_eq!(fills[1].0, w.geom().tile(3).origin(), "secondary index 0");
+        assert_eq!(
+            rec.glyph_colors,
+            // Five tile faces, then the secondary badge's count text.
+            vec![
+                RAIL_MUTED,
+                RAIL_ACCENT,
+                RAIL_MUTED,
+                RAIL_ACCENT,
+                RAIL_MUTED,
+                RAIL_ON_ACCENT
+            ]
+        );
+        // The badge on a secondary tile paints too.
+        let pills = rec.rrects.iter().filter(|r| r.3 == RAIL_ACCENT).count();
+        assert_eq!(pills, 1);
+        // The divider is a hairline above the secondary group.
+        let divider = rec
+            .rects
+            .iter()
+            .find(|r| r.2 == RAIL_BORDER && r.1.height == BORDER_W && r.1.width > BORDER_W)
+            .expect("a divider");
+        assert_eq!(divider.0.y, w.sec_top - SECTION_GAP);
+        // The secondary group sits at the bottom, one pitch per tile.
+        let pitch = DEFAULT_ITEM_SIZE + DEFAULT_GAP;
+        assert_eq!(w.sec_top, 600.0 - RAIL_PAD_Y - 2.0 * pitch);
+        assert_eq!(w.geom().tile(3).size(), Size::new(40.0, 40.0));
+    }
+
+    #[test]
+    fn a_secondary_disabled_tile_dims_its_ink() {
+        let view: GlyphRailView<Log> =
+            rail(None).secondary(vec![rail_item("x").glyph("x").enabled(false)]);
+        let mut w = build(&view);
+        let size = layout(&mut w);
+        let rec = paint(&mut w, size, None);
+        assert_eq!(
+            *rec.glyph_colors.last().unwrap(),
+            with_alpha(RAIL_MUTED, DISABLED_ALPHA)
+        );
+        assert!(tap_tile(&mut w, 3).is_empty());
+    }
+
+    #[test]
+    fn a_secondary_press_reports_the_secondary_index_only() {
+        let mut w = build(&two_groups());
+        layout(&mut w);
+        let log = tap_tile(&mut w, 4);
+        assert_eq!(log, vec![101], "secondary callback, not on_select");
+        assert_eq!(w.selected, Some(1));
+        assert_eq!(w.sec_selected, Some(0), "controlled");
+        // The main group is unchanged.
+        assert_eq!(tap_tile(&mut w, 2), vec![2]);
+    }
+
+    #[test]
+    fn arrows_cross_between_the_groups_skipping_disabled_tiles() {
+        fn logic(_: &mut Log) -> GlyphRailView<Log> {
+            glyph_rail(vec![
+                rail_item("a").glyph("a"),
+                rail_item("b").glyph("b").enabled(false),
+                rail_item("c").glyph("c"),
+            ])
+            .selected(Some(2))
+            .on_select(|s: &mut Log, i| s.push(i))
+            .secondary(vec![
+                rail_item("d").glyph("d").enabled(false),
+                rail_item("e").glyph("e"),
+                rail_item("f").glyph("f"),
+            ])
+            .on_secondary_select(|s: &mut Log, i| s.push(100 + i))
+        }
+        let (mut root, mut state) = keyboard_root(logic);
+        root.event(&mut state, &key(NamedKey::Tab));
+        root.event(&mut state, &key(NamedKey::ArrowDown));
+        root.event(&mut state, &key(NamedKey::Enter));
+        assert_eq!(
+            state,
+            vec![101],
+            "last main tile -> first enabled secondary"
+        );
+        root.event(&mut state, &key(NamedKey::ArrowDown));
+        root.event(&mut state, &key(NamedKey::Enter));
+        assert_eq!(state, vec![101, 102]);
+        root.event(&mut state, &key(NamedKey::ArrowUp));
+        root.event(&mut state, &key(NamedKey::ArrowUp));
+        root.event(&mut state, &key(NamedKey::Enter));
+        assert_eq!(state, vec![101, 102, 2], "back across the divider");
+        root.event(&mut state, &key(NamedKey::End));
+        root.event(&mut state, &key(NamedKey::Enter));
+        assert_eq!(state.last(), Some(&102), "End: last secondary tile");
+        root.event(&mut state, &key(NamedKey::Home));
+        root.event(&mut state, &key(NamedKey::Enter));
+        assert_eq!(state.last(), Some(&0), "Home: first main tile");
+    }
+
+    fn many_two(n: usize) -> GlyphRailView<Log> {
+        many(n)
+            .secondary(vec![rail_item("s0").glyph("a"), rail_item("s1").glyph("b")])
+            .on_secondary_select(|s: &mut Log, i| s.push(100 + i))
+    }
+
+    #[test]
+    fn the_secondary_group_stays_pinned_while_the_main_group_scrolls() {
+        let mut w = build(&many_two(10));
+        let size = layout_in(&mut w, Size::new(400.0, 300.0), None);
+        let pitch = DEFAULT_ITEM_SIZE + DEFAULT_GAP;
+        assert!(w.overflow > 0.0);
+        let before = (w.geom().tile(10), w.geom().tile(11), w.sec_top);
+        let end = w.view_top + w.view_h;
+        assert!(
+            end <= w.sec_top - SECTION_GAP + 1e-9,
+            "viewport ends above divider"
+        );
+        assert_eq!(
+            w.sec_top + 2.0 * pitch,
+            300.0 - RAIL_PAD_Y - 32.0 - SECTION_GAP
+        );
+        let wheel = InputEvent::Scroll {
+            position: centre(w.geom().viewport()),
+            delta: ScrollDelta::Pixels(0.0, 10_000.0),
+        };
+        dispatch(&mut w, &[wheel]);
+        assert_eq!(w.scroll_y, w.overflow);
+        assert_eq!((w.geom().tile(10), w.geom().tile(11), w.sec_top), before);
+        // Only the main group is clipped, and a secondary tap still lands.
+        let rec = paint(&mut w, size, None);
+        let viewport = w.geom().viewport();
+        assert_eq!(rec.clips, vec![(viewport.origin(), viewport.size())]);
+        assert_eq!(tap_tile(&mut w, 11), vec![101]);
+        // Scrolling over the secondary group does nothing.
+        let over = InputEvent::Scroll {
+            position: centre(w.geom().tile(10)),
+            delta: ScrollDelta::Pixels(0.0, -10_000.0),
+        };
+        dispatch(&mut w, &[over]);
+        assert_eq!(w.scroll_y, w.overflow);
+    }
+
+    #[test]
+    fn a_rail_too_short_keeps_the_secondary_height_and_scrolls_the_main_rest() {
+        let mut w = build(&many_two(10));
+        layout_in(&mut w, Size::new(400.0, 200.0), None);
+        let pitch = DEFAULT_ITEM_SIZE + DEFAULT_GAP;
+        assert!(w.view_h >= 0.0);
+        assert_eq!(w.sec_entries.len() as f64 * pitch, 2.0 * pitch);
+        assert_eq!(
+            w.geom().tile(11).y1 + DEFAULT_GAP / 2.0,
+            w.sec_top + 2.0 * pitch
+        );
+        assert!(w.overflow > 0.0);
+    }
+
+    #[test]
+    fn slots_still_lay_out_and_receive_events_with_two_groups() {
+        let mut w = build(&many_two(2));
+        layout(&mut w);
+        let trail = w.trailing.as_ref().unwrap();
+        assert_eq!(trail.origin().y, 600.0 - RAIL_PAD_Y - 32.0);
+        assert!(w.sec_top + 2.0 * (DEFAULT_ITEM_SIZE + DEFAULT_GAP) <= trail.origin().y);
+        assert_eq!(w.leading.as_ref().unwrap().origin().y, RAIL_PAD_Y);
+        assert_eq!(w.view_top, RAIL_PAD_Y + 32.0 + SECTION_GAP);
+        // A press on a tile reaches the rail after the slots decline it.
+        assert_eq!(tap_tile(&mut w, 0), vec![0]);
+        assert_eq!(tap_tile(&mut w, 3), vec![101]);
+    }
+
+    fn lists(update: &frust_core::SemanticsUpdate) -> Vec<frust_core::accesskit::Node> {
+        update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::TabList)
+            .map(|(_, n)| n.clone())
+            .collect()
+    }
+
+    #[test]
+    fn semantics_has_two_tab_lists_with_one_selected_tab_each() {
+        fn logic(_: &mut Log) -> GlyphRailView<Log> {
+            two_groups().secondary_label("Modes")
+        }
+        let mut root: RenderRoot<Log, GlyphRailView<Log>> = RenderRoot::new();
+        let mut state = Log::new();
+        let mut logic = logic;
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(56.0, 400.0), &mut tcx as &mut dyn Any);
+        let update = root.semantics();
+        let lists = lists(&update);
+        assert_eq!(lists.len(), 2);
+        assert_eq!(lists[0].children().len(), 3);
+        assert_eq!(lists[1].children().len(), 2);
+        assert_eq!(lists[0].label(), None);
+        assert_eq!(lists[1].label(), Some("Modes"));
+        let selected = |list: &frust_core::accesskit::Node| {
+            list.children()
+                .iter()
+                .filter_map(|id| update.nodes.iter().find(|(i, _)| i == id))
+                .filter(|(_, n)| n.is_selected() == Some(true))
+                .map(|(_, n)| n.label().unwrap_or("").to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(selected(&lists[0]), vec!["tabs".to_string()]);
+        assert_eq!(selected(&lists[1]), vec!["dark".to_string()]);
+    }
+
+    #[test]
+    fn the_default_secondary_label_is_secondary() {
+        let w = build(&two_groups());
+        assert_eq!(w.sec_label, "Secondary");
+    }
+
+    #[test]
+    fn a_routed_click_on_a_secondary_tab_reports_the_secondary_index() {
+        let mut w = build(&two_groups());
+        layout(&mut w);
+        let click = InputEvent::Semantics(frust_core::SemanticsAction {
+            target: frust_core::accesskit::NodeId(0),
+            action: Action::Click,
+            data: None,
+        });
+        let mut log = Log::new();
+        // Slots: 0 list, 1..=3 main tabs, 4 secondary list, 5.. secondary tabs.
+        for slot in [6, 3, 4] {
+            let sa: &mut dyn Any = &mut log;
+            let mut ctx = EventCtx::new(sa, Point::ZERO, w.size).with_semantics_slot(slot);
+            w.event(&mut ctx, &click);
+        }
+        assert_eq!(log, vec![101, 2], "the list nodes activate nothing");
+    }
+
+    #[test]
+    fn a_rail_without_secondary_items_is_unchanged() {
+        let mut w = build(&rail(Some(0)));
+        layout(&mut w);
+        assert_eq!(w.view_top, RAIL_PAD_Y);
+        assert_eq!(w.view_h, 600.0 - 2.0 * RAIL_PAD_Y);
+        assert!(w.sec_entries.is_empty());
+        let size = w.size;
+        let rec = paint(&mut w, size, None);
+        assert!(
+            rec.rects
+                .iter()
+                .all(|r| r.1.height != BORDER_W || r.1.width == BORDER_W),
+            "no divider"
+        );
+        let mut root: RenderRoot<Log, GlyphRailView<Log>> = RenderRoot::new();
+        let mut state = Log::new();
+        let mut logic = |_: &mut Log| rail(Some(0));
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(56.0, 400.0), &mut tcx as &mut dyn Any);
+        assert_eq!(lists(&root.semantics()).len(), 1);
+    }
+
+    #[test]
+    fn rebuilding_the_secondary_group_reconciles_and_drops_armed_presses() {
+        let a = two_groups();
+        let mut w = build(&a);
+        layout(&mut w);
+        let at = centre(w.geom().tile(4));
+        dispatch(&mut w, &[ev(PointerPhase::Down, at)]);
+        assert_eq!(w.captured, Some(4));
+        let b = two_groups().secondary_selected(Some(1));
+        let flags = rebuild(&b, &a, &mut w);
+        assert!(flags.contains(ChangeFlags::PAINT));
+        assert_eq!(w.sec_selected, Some(1));
+        let c = glyph_rail(items())
+            .on_select(|s: &mut Log, i| s.push(i))
+            .secondary(vec![rail_item("only").glyph("o")]);
+        rebuild(&c, &b, &mut w);
+        assert_eq!(w.sec_entries.len(), 1);
+        assert!(w.captured.is_none());
     }
 
     #[test]
