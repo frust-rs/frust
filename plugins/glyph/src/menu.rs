@@ -169,6 +169,11 @@ const ITEM_ROW_H: f64 = 34.0;
 /// `.dd-sep{height:1px;margin:5px 4px}` — `1px` line plus `5px` margin above
 /// and below).
 const SEP_TOTAL_H: f64 = 11.0;
+/// A [`MenuEntry::Header`] row's height — a little under [`ITEM_ROW_H`]
+/// since it carries a single line of caption-size text.
+const HEADER_ROW_H: f64 = 28.0;
+/// A header title's font size (the `label_small` caption scale).
+const HEADER_FONT_SIZE: f32 = 10.0;
 /// A separator's horizontal inset from the panel's padded edges (the design
 /// system: `.dd-sep{margin:5px 4px}`'s `4px`).
 const SEP_INSET_X: f64 = 4.0;
@@ -207,6 +212,8 @@ const DANGER_INK: Color = Color::from_rgb8(0xff, 0x6b, 0x6b);
 /// Unthemed-fallback separator line (Glyph dark `border`, the fainter of the
 /// two border tokens).
 const SEP_INK: Color = Color::from_rgb8(0x2a, 0x2f, 0x3a);
+/// Unthemed-fallback header caption ink (Glyph dark `fg-muted`).
+const MUTED_INK: Color = Color::from_rgb8(0xa3, 0x9c, 0x88);
 /// Unthemed-fallback pressed-row hover wash (Glyph dark `bg-hover`).
 const HOVER: Color = Color::from_rgb8(0x22, 0x28, 0x35);
 /// Unthemed-fallback danger pressed-row wash alpha over the error color
@@ -324,6 +331,13 @@ fn resolve_danger(theme: Option<&Theme>) -> Color {
     }
 }
 
+fn resolve_muted(theme: Option<&Theme>) -> Color {
+    match theme {
+        Some(t) => t.scheme().on_surface_variant,
+        None => MUTED_INK,
+    }
+}
+
 fn resolve_hover(theme: Option<&Theme>) -> Color {
     match theme {
         Some(t) => t.scheme().surface_container_high,
@@ -402,6 +416,14 @@ fn icon_reserve(item: &MenuItem) -> f64 {
     } else {
         0.0
     }
+}
+
+/// A header title's style: the muted caption ink at `label_small`.
+fn header_style(theme: Option<&Theme>) -> TextStyle {
+    TextStyle::new(HEADER_FONT_SIZE, resolve_muted(theme))
+        .with_family(theme.map_or_else(ui_face, |t| t.type_scale.label_small.family.clone()))
+        .with_weight(FontWeight::REGULAR)
+        .with_line_height(LineHeight::FontSizeRelative(ITEM_LINE_HEIGHT))
 }
 
 /// A selectable menu item's visual emphasis — `Danger` for a destructive
@@ -489,11 +511,14 @@ impl MenuItem {
 }
 
 /// One row of a [`GlyphMenuView`]: a selectable [`MenuItem`], or a
-/// non-selectable [`MenuEntry::Separator`] (the design system's `.dd-sep`).
+/// non-selectable [`MenuEntry::Separator`] (the design system's `.dd-sep`) or
+/// [`MenuEntry::Header`] title row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuEntry {
     Item(MenuItem),
     Separator,
+    /// A non-interactive title row (see [`menu_header`]).
+    Header(String),
 }
 
 impl MenuEntry {
@@ -549,9 +574,24 @@ pub fn menu_separator() -> MenuEntry {
     MenuEntry::Separator
 }
 
+/// Convenience constructor for a [`MenuEntry::Header`]: a non-selectable
+/// title row (for example `"pane 2 · vim"`) in the muted caption style,
+/// single line and ellipsised at the panel width. It has no hover or
+/// pressed state and a press on it does nothing (the menu stays open).
+///
+/// A header occupies its own index in the entries list, so the indices
+/// that `on_dismiss` reports (and `show_glyph_menu`'s result carries) count
+/// headers and separators: they are positions in the list you passed.
+pub fn menu_header(title: impl Into<String>) -> MenuEntry {
+    MenuEntry::Header(title.into())
+}
+
 /// A state-free dismissal callback carrying the selected entry index (`None`
 /// for every non-selection dismissal: scrim tap, Escape, back) — see the
 /// [module docs](self)'s "Selection rides the same animated-exit" section.
+///
+/// The index is the selected entry's position in the entries list, so a
+/// [`MenuEntry::Header`] or [`MenuEntry::Separator`] before it still counts.
 type OnDismiss = Rc<dyn Fn(Option<usize>)>;
 
 /// A declarative Glyph anchored dropdown menu. See the [module docs](self).
@@ -725,6 +765,7 @@ fn make_rows(entries: &[MenuEntry]) -> Vec<Row> {
             entry: e.clone(),
             label: match e {
                 MenuEntry::Item(item) => Some(GlyphLabel::new(item.label.clone())),
+                MenuEntry::Header(title) => Some(GlyphLabel::new(title.clone())),
                 MenuEntry::Separator => None,
             },
             label_size: Size::ZERO,
@@ -949,8 +990,13 @@ impl Widget for GlyphMenuWidget {
             )
         };
 
+        let head_style = header_style(Theme::from_layout_ctx(ctx));
         let mut content_w: f64 = 0.0;
         for row in &mut self.rows {
+            if let (Some(label), MenuEntry::Header(_)) = (&mut row.label, &row.entry) {
+                row.label_size = label.layout(ctx, &head_style, None);
+                content_w = content_w.max(row.label_size.width);
+            }
             if let (Some(label), MenuEntry::Item(item)) = (&mut row.label, &row.entry) {
                 let style = match item.variant {
                     MenuItemVariant::Normal => &label_style,
@@ -992,10 +1038,21 @@ impl Widget for GlyphMenuWidget {
             }
         }
 
+        // A header title ellipsises at the panel width.
+        let head_avail = (panel_w - 2.0 * PANEL_PAD - 2.0 * ITEM_PAD_X).max(0.0);
+        for row in &mut self.rows {
+            if let (Some(label), MenuEntry::Header(_)) = (&mut row.label, &row.entry)
+                && row.label_size.width > head_avail
+            {
+                row.label_size = label.layout(ctx, &head_style, Some(head_avail as f32));
+            }
+        }
+
         let mut rows_h = 0.0;
         for row in &self.rows {
             rows_h += match row.entry {
                 MenuEntry::Item(_) => ITEM_ROW_H,
+                MenuEntry::Header(_) => HEADER_ROW_H,
                 MenuEntry::Separator => SEP_TOTAL_H,
             };
         }
@@ -1012,10 +1069,11 @@ impl Widget for GlyphMenuWidget {
         for row in &self.rows {
             let h = match row.entry {
                 MenuEntry::Item(_) => ITEM_ROW_H,
+                MenuEntry::Header(_) => HEADER_ROW_H,
                 MenuEntry::Separator => SEP_TOTAL_H,
             };
             self.row_rects.push(match row.entry {
-                MenuEntry::Item(_) => Rect::new(
+                MenuEntry::Item(_) | MenuEntry::Header(_) => Rect::new(
                     panel_x + PANEL_PAD,
                     ry,
                     panel_x + panel_w - PANEL_PAD,
@@ -1114,6 +1172,17 @@ impl Widget for GlyphMenuWidget {
             match &row.entry {
                 MenuEntry::Separator => {
                     scene.fill_rect(r_origin, r.size(), resolve_separator(theme));
+                }
+                MenuEntry::Header(_) => {
+                    if let Some(label) = &row.label {
+                        label.paint(
+                            Point::new(
+                                r_origin.x + ITEM_PAD_X,
+                                r_origin.y + (r.size().height - row.label_size.height) / 2.0,
+                            ),
+                            scene,
+                        );
+                    }
                 }
                 MenuEntry::Item(item) => {
                     let alpha = stagger_spec.item_progress(
@@ -1271,6 +1340,11 @@ impl Widget for GlyphMenuWidget {
             |node| node.set_modal(),
             |ctx| {
                 for row in rows.iter() {
+                    if let MenuEntry::Header(title) = &row.entry {
+                        ctx.push_node(Role::Heading, |node| {
+                            node.set_label(title.as_str());
+                        });
+                    }
                     if let MenuEntry::Item(item) = &row.entry {
                         ctx.push_node(Role::Button, |node| {
                             match &item.shortcut {
@@ -1351,8 +1425,14 @@ mod tests {
         transform_pops: u32,
         layers: Vec<(Point, Size, f32)>,
         layer_pops: u32,
+        glyph_colors: Vec<Color>,
     }
     impl PaintScene for Recorder {
+        fn draw_glyph_run(&mut self, run: frust::authoring::scene::GlyphRun) {
+            if let Brush::Solid(c) = run.brush {
+                self.glyph_colors.push(c);
+            }
+        }
         fn fill_rect(&mut self, o: Point, s: Size, c: Color) {
             self.rects.push((o, s, c));
         }
@@ -2088,6 +2168,131 @@ mod tests {
             .filter(|(_, n)| n.role() == Role::Button)
             .count();
         assert_eq!(button_count, 3, "one Button node per MenuEntry::Item");
+    }
+
+    // -- Header rows ---------------------------------------------------
+
+    fn headed_items() -> Vec<MenuEntry> {
+        let mut v = vec![menu_header("pane 2 · vim")];
+        v.extend(three_items());
+        v
+    }
+
+    fn laid_out(entries: Vec<MenuEntry>, area: Size) -> GlyphMenuWidget {
+        let view = glyph_menu(Rect::new(700.0, 40.0, 740.0, 80.0), entries);
+        let mut w = build(&view);
+        layout(&mut w, area);
+        w
+    }
+
+    #[test]
+    fn a_header_adds_one_header_row_of_height_and_paints_its_title() {
+        let area = Size::new(800.0, 600.0);
+        let plain = laid_out(three_items(), area);
+        let mut w = laid_out(headed_items(), area);
+        assert!(
+            (w.panel.height() - plain.panel.height() - HEADER_ROW_H).abs() < 1e-9,
+            "taller by exactly the header row"
+        );
+        assert!(
+            (w.row_rects[0].height() - HEADER_ROW_H).abs() < 1e-9,
+            "the header row rect"
+        );
+
+        w.phase = Phase::Shown;
+        w.stagger = build_stagger(3);
+        w.stagger.advance(ft_ms(0.0));
+        w.stagger.advance(ft_ms(10_000.0));
+        let mut rec = Recorder::default();
+        let mut pctx = PaintCtx::new(Point::ZERO, area);
+        w.paint(&mut pctx, &mut rec);
+        assert!(
+            rec.glyph_colors.contains(&resolve_muted(None)),
+            "the title is painted in the muted caption ink"
+        );
+    }
+
+    #[test]
+    fn a_long_header_ellipsises_inside_the_panel() {
+        let area = Size::new(800.0, 600.0);
+        let long = "a very long pane title that cannot possibly fit in the panel width".repeat(3);
+        let w = laid_out(vec![menu_header(long), menu_item("Open")], area);
+        assert!(
+            w.rows[0].label_size.width
+                <= w.panel.width() - 2.0 * PANEL_PAD - 2.0 * ITEM_PAD_X + 1e-6,
+            "title fits the row: {}",
+            w.rows[0].label_size.width
+        );
+    }
+
+    #[test]
+    fn pressing_a_header_or_separator_neither_dismisses_nor_selects() {
+        let area = Size::new(800.0, 600.0);
+        let mut entries = headed_items();
+        entries.push(menu_separator());
+        let mut w = laid_out(entries, area);
+        let header = w.row_rects[0];
+        let sep = w.row_rects[3];
+        assert_eq!(w.item_at(header.center()), None, "header is not an item");
+        assert_eq!(w.item_at(sep.center()), None, "separator is not an item");
+
+        // Inside the panel: the press is swallowed but arms nothing.
+        for r in [header, sep] {
+            let c = r.center();
+            dispatch(&mut w, &ev(PointerPhase::Down, c.x, c.y), area);
+            assert_eq!(w.pressed_row, None);
+            dispatch(&mut w, &ev(PointerPhase::Up, c.x, c.y), area);
+            assert_eq!(w.phase, Phase::Enter, "the menu stays open");
+            assert_eq!(w.pending_result, None);
+        }
+    }
+
+    #[test]
+    fn selecting_the_item_after_a_header_reports_its_entry_index() {
+        let area = Size::new(800.0, 600.0);
+        let mut w = laid_out(headed_items(), area);
+        let c = w.row_rects[1].center();
+        dispatch(&mut w, &ev(PointerPhase::Down, c.x, c.y), area);
+        assert_eq!(w.pressed_row, Some(1));
+        dispatch(&mut w, &ev(PointerPhase::Up, c.x, c.y), area);
+        assert_eq!(w.phase, Phase::Exit);
+        assert_eq!(w.pending_result, Some(1), "index counts the header");
+    }
+
+    #[test]
+    fn a_header_adds_one_heading_node_and_no_button() {
+        fn logic(_s: &mut ()) -> GlyphMenuView {
+            glyph_menu(Rect::new(360.0, 10.0, 392.0, 42.0), headed_items())
+        }
+        let mut root: RenderRoot<(), GlyphMenuView> = RenderRoot::new();
+        let mut state = ();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(400.0, 600.0), &mut tcx as &mut dyn Any);
+
+        let update = root.semantics();
+        let headings: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Heading)
+            .collect();
+        assert_eq!(headings.len(), 1, "one heading node");
+        assert_eq!(headings[0].1.label(), Some("pane 2 · vim"));
+        let buttons = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Button)
+            .count();
+        assert_eq!(buttons, 3, "the header is not a button");
+    }
+
+    #[test]
+    fn a_menu_without_headers_keeps_its_geometry() {
+        let area = Size::new(800.0, 600.0);
+        let w = laid_out(three_items(), area);
+        assert!(
+            (w.panel.height() - (3.0 * ITEM_ROW_H + SEP_TOTAL_H + 2.0 * PANEL_PAD)).abs() < 1e-9
+        );
     }
 
     // -- Trailing shortcut --------------------------------------------------
