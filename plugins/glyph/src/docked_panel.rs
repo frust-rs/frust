@@ -165,12 +165,19 @@ struct DockConfig {
     scrim: bool,
     min_content_width: f64,
     animate: bool,
+    /// A controlled open fraction, already clamped to `0.0..=1.0`.
+    progress: Option<f64>,
 }
 
 impl DockConfig {
-    /// The extent the panel is heading for.
+    /// The extent the panel is heading for: `progress * width` while a
+    /// progress is set, else `width` when open and 0 when closed.
     fn target(&self) -> f64 {
-        if self.open { self.width } else { 0.0 }
+        match self.progress {
+            Some(p) => p * self.width,
+            None if self.open => self.width,
+            None => 0.0,
+        }
     }
 }
 
@@ -180,7 +187,10 @@ type ExtentView<State> = AnimatedSizeView<State, SizedBoxView<State>>;
 
 fn extent_view<State: 'static>(config: &DockConfig) -> ExtentView<State> {
     let view = animated_size(SizedBox(None, None)).width(config.target());
-    if config.animate {
+    // A controlled progress tracks the finger, so the box lands on each value
+    // at once; it then holds the last shown extent for the spring to leave
+    // from when the progress is cleared.
+    if config.animate && config.progress.is_none() {
         view
     } else {
         view.timing(Timing::Duration(Duration::ZERO, Curve::Linear))
@@ -219,6 +229,7 @@ pub fn glyph_docked<State: 'static>(
             scrim: false,
             min_content_width: GLYPH_DOCKED_MIN_CONTENT_WIDTH,
             animate: true,
+            progress: None,
         },
         divider: true,
         label: None,
@@ -312,6 +323,32 @@ impl<State: 'static> GlyphDockedView<State> {
     /// snaps them.
     pub fn animate(mut self, animate: bool) -> Self {
         self.config.animate = animate;
+        self
+    }
+
+    /// Drive the open fraction directly, `0.0` closed to `1.0` fully open
+    /// (default `None`: the panel follows [`open`](Self::open) with its
+    /// animation). With `Some(p)`, `p` is clamped to `0.0..=1.0` and the panel
+    /// extent is `p * width` on that layout with no animation; the scrim's
+    /// alpha and its barrier follow `p` under the usual rules, Push mode
+    /// narrows the content with it (with the
+    /// [`min_content_width`](Self::min_content_width) fallback), and `open` is
+    /// ignored for the extent. A non-finite value counts as `None`.
+    ///
+    /// Clearing back to `None` animates from the extent last shown to the
+    /// `open` target (a snap under `animate(false)` or reduce-motion), with no
+    /// jump on the frame it is cleared.
+    ///
+    /// Intended wiring with `frust_widgets::edge_pan`: in `on_update` set the
+    /// app's progress state to `Some(update.progress)`; in `on_end` set `open`
+    /// from `end.progress >= 0.5 || end.velocity > threshold` (the threshold is
+    /// the app's choice) and the progress state back to `None`; in `on_cancel`
+    /// set it back to `None`. The release velocity is not used for the settle:
+    /// the spring starts at rest from the extent the finger left.
+    pub fn progress(mut self, progress: Option<f64>) -> Self {
+        self.config.progress = progress
+            .filter(|p| p.is_finite())
+            .map(|p| p.clamp(0.0, 1.0));
         self
     }
 
@@ -597,13 +634,14 @@ impl Widget for GlyphDockedWidget {
             &BoxConstraints::new(Size::ZERO, Size::new(f64::INFINITY, 0.0)),
         );
         let laid_w = sanitize(laid.width);
-        self.progress = match (c.animate, c.width > 0.0) {
-            (false, _) => f64::from(u8::from(c.open)),
-            (true, true) => (laid_w / c.width).clamp(0.0, 1.0),
-            (true, false) => 0.0,
+        self.progress = match (c.progress, c.animate, c.width > 0.0) {
+            (Some(p), _, _) => p,
+            (None, false, _) => f64::from(u8::from(c.open)),
+            (None, true, true) => (laid_w / c.width).clamp(0.0, 1.0),
+            (None, true, false) => 0.0,
         };
         let full_w = c.width.min(row_w);
-        let extent = if c.animate {
+        let extent = if c.animate && c.progress.is_none() {
             // Past the panel's width only while shrinking from a wider shown
             // extent, and an open panel at or past its width never dips
             // below it: a spring's overshoot moves no edge past the panel's.
@@ -881,6 +919,7 @@ mod tests {
     struct Dock {
         open: bool,
         closes: u32,
+        progress: Option<f64>,
     }
 
     fn close(s: &mut Dock) {
@@ -1005,7 +1044,11 @@ mod tests {
             if let Some(theme) = theme {
                 root.set_theme(Box::new(theme));
             }
-            let state = Dock { open, closes: 0 };
+            let state = Dock {
+                open,
+                closes: 0,
+                progress: None,
+            };
             let mut rig = Rig {
                 root,
                 state,
@@ -1079,6 +1122,92 @@ mod tests {
         let mut n = 0;
         w.visit_focus_children(&mut |_| n += 1);
         n
+    }
+
+    fn controlled(mode: GlyphDockMode) -> impl FnMut(&mut Dock) -> GlyphDockedView<Dock> {
+        move |s: &mut Dock| {
+            glyph_docked(SizedBox(None, None), SizedBox(None, None))
+                .open(s.open)
+                .mode(mode)
+                .scrim(true)
+                .on_request_close(close)
+                .progress(s.progress)
+        }
+    }
+
+    #[test]
+    fn a_controlled_progress_lays_the_panel_at_that_fraction_in_both_modes() {
+        for mode in [GlyphDockMode::Push, GlyphDockMode::Overlay] {
+            let mut rig = Rig::new(ROW, false, None, controlled(mode));
+            rig.state.progress = Some(0.5);
+            let rec = rig.frame();
+            rig.frame();
+            let w = rig.widget();
+            assert_eq!(
+                w.panel_rect,
+                Rect::new(840.0, 0.0, 1000.0, 600.0),
+                "{mode:?}"
+            );
+            assert_eq!(w.progress, 0.5);
+            if mode == GlyphDockMode::Push {
+                assert_eq!(rig.content_width(), 840.0);
+            } else {
+                assert_eq!(rig.content_width(), ROW.width);
+                let rec = rig.frame();
+                assert_eq!(
+                    rec.fill_at(Rect::from_origin_size(Point::ZERO, ROW)),
+                    Some(with_alpha(SCRIM, SCRIM_ALPHA * 0.5)),
+                    "half alpha"
+                );
+            }
+            let _ = rec;
+        }
+    }
+
+    #[test]
+    fn the_barrier_follows_the_controlled_progress() {
+        let mut rig = Rig::new(ROW, false, None, controlled(GlyphDockMode::Overlay));
+        rig.state.progress = Some(0.0);
+        rig.frame();
+        rig.frame();
+        assert!(!rig.widget().barrier_live(), "off at 0.0");
+        rig.state.progress = Some(0.3);
+        rig.frame();
+        rig.frame();
+        assert!(rig.widget().barrier_live(), "on above the epsilon");
+    }
+
+    #[test]
+    fn clearing_the_progress_settles_without_a_jump() {
+        for (open, end) in [(true, 320.0), (false, 0.0)] {
+            let mut rig = Rig::new(ROW, false, None, controlled(GlyphDockMode::Overlay));
+            rig.state.progress = Some(0.5);
+            rig.frame();
+            rig.frame();
+            let held = rig.widget().panel_rect.width();
+            assert_eq!(held, 160.0);
+            rig.state.progress = None;
+            rig.state.open = open;
+            rig.frame();
+            assert_eq!(
+                rig.widget().panel_rect.width(),
+                held,
+                "the first frame after clearing shows the last extent"
+            );
+            rig.settle();
+            assert_eq!(rig.widget().panel_rect.width(), end);
+        }
+    }
+
+    #[test]
+    fn a_non_finite_progress_behaves_as_none() {
+        let mut rig = Rig::new(ROW, true, None, controlled(GlyphDockMode::Push));
+        rig.state.progress = Some(f64::NAN);
+        rig.settle();
+        assert_eq!(rig.widget().panel_rect.width(), 320.0, "open decides");
+        rig.state.progress = Some(7.0);
+        rig.settle();
+        assert_eq!(rig.widget().panel_rect.width(), 320.0, "clamped to 1.0");
     }
 
     #[test]
