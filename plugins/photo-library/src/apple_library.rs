@@ -433,6 +433,7 @@ fn asset_of(asset: &PHAsset, details: bool) -> Asset {
             content_type,
             // The platform has no documented size accessor on the asset resource.
             size_bytes: None,
+            raw: None,
         }
     }
 }

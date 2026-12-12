@@ -103,6 +103,33 @@ pub struct Asset {
     /// the platform does not report it; a size the platform reports as zero is treated as unknown.
     /// Android fills it; iOS returns `None`.
     pub size_bytes: Option<u64>,
+    /// The asset's RAW file, when it has one. Filled only when the query set
+    /// [`AssetQuery::with_details`]. The [`content_type`](RawResource::content_type) is a
+    /// uniform type identifier on iOS and a MIME type on Android, as
+    /// [`Asset::content_type`] is. On iOS it describes a RAW resource of this asset; on Android
+    /// it is set when this library row is itself a RAW file.
+    pub raw: Option<RawResource>,
+}
+
+/// A RAW file belonging to an [`Asset`]; see [`Asset::raw`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RawResource {
+    /// The RAW file's content type, platform-shaped: a uniform type identifier on iOS, a MIME
+    /// type on Android.
+    pub content_type: Option<String>,
+    /// The RAW file's original name. Untrusted: for display only.
+    pub file_name: Option<String>,
+}
+
+impl RawResource {
+    /// A RAW resource description from its content type and file name.
+    pub fn new(content_type: Option<String>, file_name: Option<String>) -> Self {
+        Self {
+            content_type,
+            file_name,
+        }
+    }
 }
 
 impl Asset {
@@ -545,6 +572,7 @@ impl Asset {
             file_name: None,
             content_type: None,
             size_bytes: None,
+            raw: None,
         }
     }
 
@@ -629,6 +657,13 @@ impl Asset {
     #[must_use]
     pub fn with_size_bytes(mut self, bytes: u64) -> Self {
         self.size_bytes = Some(bytes);
+        self
+    }
+
+    /// Sets [`raw`](Self::raw) to `Some(raw)`.
+    #[must_use]
+    pub fn with_raw(mut self, raw: RawResource) -> Self {
+        self.raw = Some(raw);
         self
     }
 }
@@ -806,6 +841,7 @@ mod tests {
         assert_eq!(a.file_name, None);
         assert_eq!(a.content_type, None);
         assert_eq!(a.size_bytes, None);
+        assert_eq!(a.raw, None);
 
         let a = a
             .with_id(AssetId::from_raw("b2"))
@@ -819,7 +855,11 @@ mod tests {
             .with_burst_id("burst-1")
             .with_file_name("clip.mov")
             .with_content_type("com.apple.quicktime-movie")
-            .with_size_bytes(2_048);
+            .with_size_bytes(2_048)
+            .with_raw(RawResource::new(
+                Some("com.adobe.raw-image".into()),
+                Some("IMG_1.DNG".into()),
+            ));
         assert_eq!(a.id.as_str(), "b2");
         assert_eq!(a.kind, MediaKind::Video);
         assert_eq!((a.width, a.height), (1920, 1080));
@@ -831,6 +871,16 @@ mod tests {
         assert_eq!(a.file_name.as_deref(), Some("clip.mov"));
         assert_eq!(a.content_type.as_deref(), Some("com.apple.quicktime-movie"));
         assert_eq!(a.size_bytes, Some(2_048));
+        let raw = a.raw.as_ref().unwrap();
+        assert_eq!(raw.content_type.as_deref(), Some("com.adobe.raw-image"));
+        assert_eq!(raw.file_name.as_deref(), Some("IMG_1.DNG"));
+    }
+
+    #[test]
+    fn raw_resource_new_reads_back() {
+        let r = RawResource::new(None, Some("a.cr3".into()));
+        assert_eq!(r.content_type, None);
+        assert_eq!(r.file_name.as_deref(), Some("a.cr3"));
     }
 
     #[test]

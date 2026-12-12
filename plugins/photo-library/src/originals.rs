@@ -19,6 +19,17 @@ pub enum AssetVersion {
     Current,
 }
 
+/// Which file of an asset to export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum ExportResource {
+    /// The asset's primary file (the default).
+    #[default]
+    Primary,
+    /// The asset's RAW resource bytes, unmodified.
+    Raw,
+}
+
 /// Receives export progress as a fraction in `0.0..=1.0`. May run on any thread.
 pub type ProgressFn = Arc<dyn Fn(f64) + Send + Sync>;
 
@@ -33,6 +44,11 @@ pub struct ExportOptions {
     /// Which rendition to export. Android has no rendition split, so
     /// [`AssetVersion::Current`] behaves like [`AssetVersion::Original`] there.
     pub version: AssetVersion,
+    /// Which file to export (default [`ExportResource::Primary`]). [`ExportResource::Raw`]
+    /// exports the asset's RAW resource bytes unmodified and fails with
+    /// [`PhotoError::NoRawResource`] when there is none (a video included); `version` is
+    /// ignored for Raw.
+    pub resource: ExportResource,
     /// Whether a cloud-only original may be downloaded (default `true`). When `false` such an
     /// asset fails with [`PhotoError::NetworkRequired`]. Android makes no network distinction,
     /// so this is ignored there.
@@ -48,6 +64,7 @@ impl Default for ExportOptions {
         Self {
             dest_dir: None,
             version: AssetVersion::default(),
+            resource: ExportResource::default(),
             allow_network: true,
             progress: None,
             cancel: None,
@@ -70,6 +87,12 @@ impl ExportOptions {
     /// Sets the rendition to export.
     pub fn version(mut self, version: AssetVersion) -> Self {
         self.version = version;
+        self
+    }
+
+    /// Sets which file to export; see [`ExportOptions::resource`].
+    pub fn resource(mut self, resource: ExportResource) -> Self {
+        self.resource = resource;
         self
     }
 
@@ -97,6 +120,7 @@ impl fmt::Debug for ExportOptions {
         f.debug_struct("ExportOptions")
             .field("dest_dir", &self.dest_dir.is_some())
             .field("version", &self.version)
+            .field("resource", &self.resource)
             .field("allow_network", &self.allow_network)
             .field("progress", &self.progress.is_some())
             .field("cancel", &self.cancel.is_some())
@@ -283,17 +307,26 @@ mod tests {
         let o = ExportOptions::new();
         assert!(o.allow_network);
         assert_eq!(o.version, AssetVersion::Original);
+        assert_eq!(o.resource, ExportResource::Primary);
         assert!(o.dest_dir.is_none() && o.progress.is_none() && o.cancel.is_none());
         let o = o
             .dest_dir("/x")
             .version(AssetVersion::Current)
+            .resource(ExportResource::Raw)
             .allow_network(false)
             .on_progress(|_| {})
             .cancel(CancelToken::new());
         assert_eq!(
             format!("{o:?}"),
-            "ExportOptions { dest_dir: true, version: Current, allow_network: false, progress: true, cancel: true }"
+            "ExportOptions { dest_dir: true, version: Current, resource: Raw, allow_network: false, progress: true, cancel: true }"
         );
+    }
+
+    #[test]
+    fn resource_defaults_to_primary_and_builder_sets_raw() {
+        assert_eq!(ExportOptions::new().resource, ExportResource::Primary);
+        let o = ExportOptions::new().resource(ExportResource::Raw);
+        assert_eq!(o.resource, ExportResource::Raw);
     }
 
     #[test]

@@ -35,6 +35,36 @@ const VIDEOS: &[(&str, &str)] = &[
     ("webm", "video/webm"),
 ];
 
+/// The MIME types of the RAW formats; the one list the RAW predicates derive from.
+const RAW_MIMES: &[&str] = &[
+    "image/x-adobe-dng",
+    "image/x-canon-cr2",
+    "image/x-canon-cr3",
+    "image/x-nikon-nef",
+    "image/x-sony-arw",
+    "image/x-fuji-raf",
+    "image/x-olympus-orf",
+    "image/x-panasonic-rw2",
+];
+
+/// Whether `mime` (case-insensitive) is a RAW format's MIME type.
+#[allow(dead_code)] // Used by the platform RAW cards.
+pub(crate) fn is_raw_mime(mime: &str) -> bool {
+    RAW_MIMES.iter().any(|m| m.eq_ignore_ascii_case(mime))
+}
+
+/// Whether the uniform type identifier `uti` (case-insensitive) is a RAW format.
+#[allow(dead_code)] // Used by the platform RAW cards.
+pub(crate) fn is_raw_uti(uti: &str) -> bool {
+    mime_for_uti(uti).is_some_and(is_raw_mime)
+}
+
+/// Whether the file extension `ext` (case-insensitive, leading dot tolerated) is a RAW format.
+#[allow(dead_code)] // Used by the platform RAW cards.
+pub(crate) fn is_raw_extension(ext: &str) -> bool {
+    lookup(ext).is_some_and(|(_, m)| is_raw_mime(m))
+}
+
 /// Kind and MIME type for a file extension (case-insensitive, no dot).
 pub(crate) fn lookup(ext: &str) -> Option<(MediaKind, &'static str)> {
     let ext = ext.trim_start_matches('.').to_ascii_lowercase();
@@ -163,6 +193,54 @@ mod tests {
         assert_eq!(extension_for_mime("image/jpeg"), Some("jpg"));
         assert_eq!(extension_for_mime("VIDEO/MP4"), Some("mp4"));
         assert_eq!(extension_for_mime("text/plain"), None);
+    }
+
+    #[test]
+    fn raw_predicates_accept_all_eight_formats() {
+        let exts = ["dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2"];
+        let utis = [
+            "com.adobe.raw-image",
+            "com.canon.cr2-raw-image",
+            "com.canon.cr3-raw-image",
+            "com.nikon.raw-image",
+            "com.sony.arw-raw-image",
+            "com.fuji.raw-image",
+            "com.olympus.raw-image",
+            "com.panasonic.rw2-raw-image",
+        ];
+        assert_eq!(RAW_MIMES.len(), 8);
+        for e in exts {
+            assert!(is_raw_extension(e), "{e}");
+            assert!(is_raw_extension(&e.to_ascii_uppercase()), "{e}");
+            assert!(is_raw_extension(&format!(".{e}")), ".{e}");
+        }
+        for u in utis {
+            assert!(is_raw_uti(u), "{u}");
+            assert!(is_raw_uti(&u.to_ascii_uppercase()), "{u}");
+        }
+        for m in RAW_MIMES {
+            assert!(is_raw_mime(m), "{m}");
+            assert!(is_raw_mime(&m.to_ascii_uppercase()), "{m}");
+        }
+    }
+
+    #[test]
+    fn raw_predicates_reject_non_raw() {
+        for e in ["jpg", "heic", "png", "tiff", "mp4", "", "txt"] {
+            assert!(!is_raw_extension(e), "{e}");
+        }
+        for u in [
+            "public.jpeg",
+            "public.tiff",
+            "public.heic",
+            "",
+            "image/jpeg",
+        ] {
+            assert!(!is_raw_uti(u), "{u}");
+        }
+        for m in ["image/jpeg", "image/tiff", "image/png", "", "public.jpeg"] {
+            assert!(!is_raw_mime(m), "{m}");
+        }
     }
 
     #[test]

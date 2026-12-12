@@ -392,6 +392,7 @@ fn assets_from(
             } else {
                 None
             },
+            raw: None,
         });
     }
     Ok(AssetPage {
