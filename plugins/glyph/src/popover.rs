@@ -376,6 +376,8 @@ pub struct GlyphPopoverView<State: 'static> {
     /// The shared close-signal cell (back press and handle) — wired
     /// internally by [`show_glyph_popover`].
     dismiss_signal: Option<Rc<Cell<u64>>>,
+    /// The navigator's back-press cell, wired internally likewise.
+    back_signal: Option<Rc<Cell<u64>>>,
 }
 
 /// Create a popover anchored to `anchor` (a window-coordinate rect — see the
@@ -398,6 +400,7 @@ pub fn glyph_popover<State: 'static>(
         on_close: None,
         semantics_label: None,
         dismiss_signal: None,
+        back_signal: None,
     }
 }
 
@@ -506,8 +509,11 @@ impl GlyphPopoverHandle {
 /// The staged close removes the popover's own page (by [`PageToken`]) and then
 /// runs any [`on_close`](GlyphPopoverView::on_close) `build`'s view carries,
 /// each exactly once. `build` is re-invoked on every navigator rebuild to diff
-/// the content; its [`dismissable`](GlyphPopoverView::dismissable) flag is read
-/// once, here, and fixes the page's back policy for its whole life.
+/// the content and is never called at push time; the
+/// [`dismissable`](GlyphPopoverView::dismissable) flag of the latest build
+/// decides whether a back press, Escape or an outside press closes. A close
+/// requested through the returned handle at any time after this returns,
+/// including before the page first builds, closes the popover exactly once.
 ///
 /// ```ignore
 /// let details = show_glyph_popover(
@@ -529,24 +535,22 @@ where
     R: Fn(&mut State, PopResult) + 'static,
 {
     let close_ctrl = controller.clone();
-    let dismissable = build().dismissable;
-    // One cell, two writers: the navigator's back press (only when the user
-    // may dismiss) and the returned handle (always).
+    // Two cells: the returned handle's (always honoured) and the navigator's
+    // back press (honoured by the widget only while the view the page last
+    // built is `dismissable`). The page always takes `DismissAnimated`, so no
+    // build is needed at push time to choose a back policy: a back press on a
+    // non-dismissable popover is consumed and ignored, which is a veto.
     let signal = Rc::new(Cell::new(0u64));
     let widget_signal = signal.clone();
+    let back = Rc::new(Cell::new(0u64));
+    let widget_back = back.clone();
     let token = PageToken::new();
-    let mut options = PushOptions::transparent()
+    let options = PushOptions::transparent()
         .transition(TransitionSpec::NONE)
-        .back(if dismissable {
-            BackPolicy::DismissAnimated
-        } else {
-            BackPolicy::Veto
-        })
+        .back(BackPolicy::DismissAnimated)
+        .dismiss_signal(back)
         .on_result(on_result)
         .token(token.clone());
-    if dismissable {
-        options = options.dismiss_signal(signal.clone());
-    }
     controller.push_with_options(
         move || {
             let ctrl = close_ctrl.clone();
@@ -562,9 +566,7 @@ where
                 }
             });
             view.dismiss_signal = Some(widget_signal.clone());
-            // The page's back policy was fixed from the peeked flag; every
-            // build of the widget follows it.
-            view.dismissable = dismissable;
+            view.back_signal = Some(widget_back.clone());
             any::<State, _>(view)
         },
         options,
@@ -596,6 +598,10 @@ pub struct GlyphPopoverWidget {
     semantics_label: Option<String>,
     dismiss_signal: Option<Rc<Cell<u64>>>,
     last_seen_dismiss: u64,
+    /// The navigator's back-press cell for a pushed popover. A bump closes
+    /// only while `dismissable` holds.
+    back_signal: Option<Rc<Cell<u64>>>,
+    last_seen_back: u64,
     /// The panel rect in the widget's local (window) space.
     panel: Rect,
     /// The side the panel landed on after the collision flip.
@@ -628,6 +634,15 @@ impl GlyphPopoverWidget {
             if current != self.last_seen_dismiss {
                 self.last_seen_dismiss = current;
                 self.begin_exit();
+            }
+        }
+        if let Some(signal) = &self.back_signal {
+            let current = signal.get();
+            if current != self.last_seen_back {
+                self.last_seen_back = current;
+                if self.dismissable {
+                    self.begin_exit();
+                }
             }
         }
     }
@@ -694,7 +709,12 @@ impl<State: 'static> View<State> for GlyphPopoverView<State> {
             on_close: self.on_close.clone(),
             semantics_label: self.semantics_label.clone(),
             dismiss_signal: self.dismiss_signal.clone(),
-            last_seen_dismiss: self.dismiss_signal.as_ref().map(|s| s.get()).unwrap_or(0),
+            // The baseline is the value the cells had when
+            // `show_glyph_popover` made them (0), not their value now, so a
+            // close requested before this first build still starts the exit.
+            last_seen_dismiss: 0,
+            back_signal: self.back_signal.clone(),
+            last_seen_back: 0,
             panel: Rect::ZERO,
             placed_side: self.side,
             phase: Phase::Enter,
@@ -738,6 +758,12 @@ impl<State: 'static> View<State> for GlyphPopoverView<State> {
             element.last_seen_dismiss = self.dismiss_signal.as_ref().map(|s| s.get()).unwrap_or(0);
         }
         element.dismiss_signal = self.dismiss_signal.clone();
+        let back_changed = self.back_signal.as_ref().map(Rc::as_ptr)
+            != element.back_signal.as_ref().map(Rc::as_ptr);
+        if back_changed {
+            element.last_seen_back = self.back_signal.as_ref().map(|s| s.get()).unwrap_or(0);
+        }
+        element.back_signal = self.back_signal.clone();
         flags
     }
 
@@ -1509,6 +1535,72 @@ mod tests {
         handle.close();
         rig.settle();
         rig.assert_closed_once();
+    }
+
+    /// Push without settling, so the page is not yet built.
+    fn show_unbuilt(rig: &mut Rig, dismissable: bool) -> GlyphPopoverHandle {
+        let closes = rig.closes.clone();
+        show_glyph_popover(
+            &rig.controller,
+            move || {
+                let closes = closes.clone();
+                glyph_popover(
+                    ANCHOR,
+                    core_any::<NavState, _>(tap(120.0, 40.0, |s| s.inside_taps += 1)),
+                )
+                .dismissable(dismissable)
+                .on_close(move || closes.set(closes.get() + 1))
+            },
+            |state: &mut NavState, _result: PopResult| state.results += 1,
+        )
+    }
+
+    #[test]
+    fn a_close_before_the_page_mounts_still_closes_once() {
+        for dismissable in [true, false] {
+            let mut rig = Rig::new();
+            let handle = show_unbuilt(&mut rig, dismissable);
+            handle.close();
+            handle.close();
+            rig.settle();
+            rig.assert_closed_once();
+        }
+    }
+
+    #[test]
+    fn show_does_not_build_at_push_time_and_the_latest_flag_wins() {
+        let mut rig = Rig::new();
+        let builds = Rc::new(Cell::new(0u32));
+        let counter = builds.clone();
+        let flag = Rc::new(Cell::new(false));
+        let f = flag.clone();
+        show_glyph_popover(
+            &rig.controller,
+            move || {
+                counter.set(counter.get() + 1);
+                glyph_popover(ANCHOR, core_any::<NavState, _>(tap(120.0, 40.0, |_| {})))
+                    .dismissable(f.get())
+            },
+            |_: &mut NavState, _: PopResult| {},
+        );
+        assert_eq!(builds.get(), 0, "no build to peek at the flag");
+        rig.settle();
+        rig.controller.request_back();
+        rig.settle();
+        assert_eq!(
+            rig.controller.depth(),
+            2,
+            "built non-dismissable: back vetoed"
+        );
+        flag.set(true);
+        rig.settle();
+        rig.controller.request_back();
+        rig.settle();
+        assert_eq!(
+            rig.controller.depth(),
+            1,
+            "a later dismissable build is honoured"
+        );
     }
 
     #[test]
