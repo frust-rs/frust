@@ -402,8 +402,8 @@ use std::rc::Rc;
 
 use frust_core::event::{OverlayEvent, OverlayEventKind, PointerId};
 use frust_core::{
-    AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, FrameTime,
-    InputEvent, LayoutCtx, Modifiers, PaintCtx, PaintScene, PointerPhase, SemanticsCtx,
+    AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, CursorIcon, EventCtx, EventResult,
+    FrameTime, InputEvent, LayoutCtx, Modifiers, PaintCtx, PaintScene, PointerPhase, SemanticsCtx,
     SliverConstraints, SliverGeometry, SliverWidget, TOUCH_SLOP, VelocityTracker, View, Widget,
     any,
 };
@@ -767,6 +767,7 @@ pub struct GestureDetectorView<State: 'static> {
     pan: DragCallbacks<State>,
     drag_start_behavior: DragStartBehavior,
     defer_to_nested_drags: bool,
+    drag_cursor: Option<CursorIcon>,
 }
 
 /// Wrap `child` in a gesture detector (no recognisers until one is attached,
@@ -793,6 +794,7 @@ pub fn GestureDetector<State: 'static, V: View<State>>(child: V) -> GestureDetec
         pan: DragCallbacks::new(),
         drag_start_behavior: DragStartBehavior::Start,
         defer_to_nested_drags: false,
+        drag_cursor: None,
     }
 }
 
@@ -1099,6 +1101,23 @@ impl<State: 'static> GestureDetectorView<State> {
         self.defer_to_nested_drags = true;
         self
     }
+
+    /// Show `cursor` while one of this detector's drags (pan, vertical or
+    /// horizontal) is active, for example [`CursorIcon::Grabbing`] over a
+    /// surface that shows [`CursorIcon::Grab`] on hover; off by default.
+    ///
+    /// The request is made on the `Move` that starts the drag and on every
+    /// dragged `Move` after it, so it applies only while a drag of this
+    /// detector is active: not while the press is merely armed, after a
+    /// long-press has fired, or after the detector stood down for a nested
+    /// drag or a scroll surface. It is made after the child is routed, so it
+    /// wins over an enclosing `mouse_region` cursor. When the drag ends the
+    /// detector asks for nothing; the cursor is whatever the next `Move`
+    /// resolves.
+    pub fn drag_cursor(mut self, cursor: CursorIcon) -> Self {
+        self.drag_cursor = Some(cursor);
+        self
+    }
 }
 
 /// The gesture recogniser's state machine. `Copy` so an event arm can inspect it
@@ -1258,6 +1277,8 @@ pub struct GestureDetectorWidget {
     /// [`GestureDetectorView::defer_to_nested_drags`]: the slop decision
     /// stands down for a nested claimant or a scroll that can take the drag.
     defer_to_nested_drags: bool,
+    /// [`GestureDetectorView::drag_cursor`].
+    drag_cursor: Option<CursorIcon>,
 }
 
 impl GestureDetectorWidget {
@@ -1732,6 +1753,7 @@ impl<State: 'static> View<State> for GestureDetectorView<State> {
             scroll_claim_cell: None,
             drag_claim_cell: None,
             defer_to_nested_drags: self.defer_to_nested_drags,
+            drag_cursor: self.drag_cursor,
         }
     }
 
@@ -1769,6 +1791,7 @@ impl<State: 'static> View<State> for GestureDetectorView<State> {
         element.pan = self.pan.erase();
         element.drag_start_behavior = self.drag_start_behavior;
         element.defer_to_nested_drags = self.defer_to_nested_drags;
+        element.drag_cursor = self.drag_cursor;
         crate::authoring::rebuild_child(&prev.child, &self.child, &mut element.child, ctx)
     }
 
@@ -2116,6 +2139,9 @@ impl Widget for GestureDetectorWidget {
                                         },
                                     );
                                 }
+                                if let Some(icon) = self.drag_cursor {
+                                    ctx.set_cursor(icon);
+                                }
                                 ctx.request_redraw();
                                 return EventResult::Handled;
                             }
@@ -2137,6 +2163,9 @@ impl Widget for GestureDetectorWidget {
                                         modifiers,
                                     },
                                 );
+                            }
+                            if let Some(icon) = self.drag_cursor {
+                                ctx.set_cursor(icon);
                             }
                             ctx.request_redraw();
                             return EventResult::Handled;
@@ -3512,6 +3541,52 @@ mod tests {
         let view = pan_logic(&mut DragLog::default());
         assert!(!view.defer_to_nested_drags);
         assert!(view.defer_to_nested_drags().defer_to_nested_drags);
+    }
+
+    fn drag_cursor_logic(_: &mut DragLog) -> DragView {
+        wire_pan(tap_detector()).drag_cursor(CursorIcon::Grabbing)
+    }
+
+    #[test]
+    fn drag_cursor_is_requested_on_the_starting_and_each_dragged_move() {
+        let mut root = drag_root(drag_cursor_logic);
+        let mut log = DragLog::default();
+        root.event(&mut log, &ev(PointerPhase::Down, 50.0, 50.0));
+        root.event(&mut log, &ev(PointerPhase::Move, 55.0, 50.0));
+        assert_eq!(
+            root.cursor(),
+            CursorIcon::Default,
+            "an armed press asks for nothing"
+        );
+        root.event(&mut log, &ev(PointerPhase::Move, 90.0, 50.0));
+        assert_eq!(log.starts.len(), 1);
+        assert_eq!(root.cursor(), CursorIcon::Grabbing, "the starting move");
+        root.event(&mut log, &ev(PointerPhase::Move, 95.0, 55.0));
+        assert_eq!(root.cursor(), CursorIcon::Grabbing, "a dragged move");
+        root.event(&mut log, &ev(PointerPhase::Up, 95.0, 55.0));
+    }
+
+    #[test]
+    fn drag_cursor_is_not_requested_for_a_press_within_the_slop() {
+        let mut root = drag_root(drag_cursor_logic);
+        let mut log = DragLog::default();
+        root.event(&mut log, &ev(PointerPhase::Down, 50.0, 50.0));
+        root.event(&mut log, &ev(PointerPhase::Move, 56.0, 52.0));
+        root.event(&mut log, &ev(PointerPhase::Move, 52.0, 49.0));
+        assert!(log.starts.is_empty());
+        assert_eq!(root.cursor(), CursorIcon::Default);
+        root.event(&mut log, &ev(PointerPhase::Up, 52.0, 49.0));
+    }
+
+    #[test]
+    fn no_drag_cursor_requests_nothing_during_a_drag() {
+        let mut root = drag_root(pan_logic);
+        let mut log = DragLog::default();
+        root.event(&mut log, &ev(PointerPhase::Down, 50.0, 50.0));
+        root.event(&mut log, &ev(PointerPhase::Move, 90.0, 50.0));
+        root.event(&mut log, &ev(PointerPhase::Move, 95.0, 55.0));
+        assert_eq!(log.starts.len(), 1);
+        assert_eq!(root.cursor(), CursorIcon::Default);
     }
 
     #[test]
