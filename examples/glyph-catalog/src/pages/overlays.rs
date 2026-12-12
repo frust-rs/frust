@@ -6,7 +6,10 @@
 //! Glyph modal bottom sheet (`frust_glyph::sheet`) holding the reference
 //! build's own pane-picker demo, the modal side sheet on either edge
 //! (`frust_glyph::side_sheet`), and an inline docked panel
-//! (`frust_glyph::docked_panel`) that pushes or overlays its row.
+//! (`frust_glyph::docked_panel`) that pushes or overlays its row, the same
+//! docked panel pulled out by an edge-pan swipe from the leading edge, and
+//! two popover tiles (`frust_glyph::glyph_popover`) anchored to their own
+//! painted rect.
 //!
 //! # Demo state lives outside `CatalogState` (deliberate)
 //!
@@ -677,12 +680,18 @@ fn edge_pan_dock_demo(demo: OverlaysDemo) -> impl View<CatalogState> {
         .semantics_label("Edge-pan docked panel demo");
     let pan = edge_pan(SizedBox(None, Some(200.0)).child(docked))
         .extent(PANEL_W as f32)
+        // The pan only opens the panel: progress is travel since Down, so
+        // from an open panel it would start near 0 and snap the extent shut.
         .on_update(move |_: &mut CatalogState, update| {
-            demo.edge_progress.set(Some(f64::from(update.progress)));
+            if !demo.edge_open.get_untracked() {
+                demo.edge_progress.set(Some(f64::from(update.progress)));
+            }
         })
         .on_end(move |_: &mut CatalogState, end| {
-            demo.edge_open
-                .set(end.progress >= 0.5 || end.velocity > 600.0);
+            if !demo.edge_open.get_untracked() {
+                demo.edge_open
+                    .set(end.progress >= 0.5 || end.velocity > 600.0);
+            }
             demo.edge_progress.set(None);
         })
         .on_cancel(move |_: &mut CatalogState| demo.edge_progress.set(None));
