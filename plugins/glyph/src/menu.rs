@@ -995,7 +995,7 @@ impl Widget for GlyphMenuWidget {
         for row in &mut self.rows {
             if let (Some(label), MenuEntry::Header(_)) = (&mut row.label, &row.entry) {
                 row.label_size = label.layout(ctx, &head_style, None);
-                content_w = content_w.max(row.label_size.width);
+                content_w = content_w.max(row.label_size.width + 2.0 * PANEL_PAD);
             }
             if let (Some(label), MenuEntry::Item(item)) = (&mut row.label, &row.entry) {
                 let style = match item.variant {
@@ -1038,7 +1038,9 @@ impl Widget for GlyphMenuWidget {
             }
         }
 
-        // A header title ellipsises at the panel width.
+        // A header title ellipsises at the panel width. The sizing pass
+        // reserved `2 * PANEL_PAD` beside the title, so a title that set
+        // the panel width gets exactly its own width back here.
         let head_avail = (panel_w - 2.0 * PANEL_PAD - 2.0 * ITEM_PAD_X).max(0.0);
         for row in &mut self.rows {
             if let (Some(label), MenuEntry::Header(_)) = (&mut row.label, &row.entry)
@@ -2222,6 +2224,60 @@ mod tests {
                 <= w.panel.width() - 2.0 * PANEL_PAD - 2.0 * ITEM_PAD_X + 1e-6,
             "title fits the row: {}",
             w.rows[0].label_size.width
+        );
+    }
+
+    const MODERATE_TITLE: &str = "a moderately long pane title here";
+
+    /// The unconstrained single-line width of `MODERATE_TITLE` as a header.
+    fn moderate_title_width() -> f64 {
+        let view = glyph_menu(
+            Rect::new(700.0, 40.0, 740.0, 80.0),
+            vec![menu_header(MODERATE_TITLE)],
+        )
+        .max_width(8000.0);
+        let mut w = build(&view);
+        layout(&mut w, Size::new(8000.0, 600.0));
+        w.rows[0].label_size.width
+    }
+
+    #[test]
+    #[test]
+    fn a_moderate_header_that_is_the_widest_row_is_not_ellipsised() {
+        let full = moderate_title_width();
+        assert!(full > MIN_WIDTH && full + 2.0 * (PANEL_PAD + ITEM_PAD_X) < MAX_WIDTH);
+        let w = laid_out(
+            vec![menu_header(MODERATE_TITLE), menu_item("Open")],
+            Size::new(800.0, 600.0),
+        );
+        assert!(
+            (w.rows[0].label_size.width - full).abs() < 1e-6,
+            "no ellipsis"
+        );
+        assert!(
+            (w.panel.width() - (full + 2.0 * (PANEL_PAD + ITEM_PAD_X))).abs() < 1e-6,
+            "panel hugs the header"
+        );
+    }
+
+    #[test]
+    #[test]
+    fn a_header_within_the_padding_of_the_widest_item_is_not_ellipsised() {
+        let full = moderate_title_width();
+        // An item a few pixels narrower than the header: the header sets
+        // the panel width and must keep its whole title.
+        let narrower = &MODERATE_TITLE[..MODERATE_TITLE.len() - 1];
+        let w = laid_out(
+            vec![menu_header(MODERATE_TITLE), menu_item(narrower)],
+            Size::new(800.0, 600.0),
+        );
+        assert!(
+            w.rows[1].label_size.width + 12.0 > full,
+            "item is within 12 px"
+        );
+        assert!(
+            (w.rows[0].label_size.width - full).abs() < 1e-6,
+            "no ellipsis"
         );
     }
 
