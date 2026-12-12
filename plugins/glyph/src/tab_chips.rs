@@ -365,6 +365,16 @@ enum Target {
     Strip,
 }
 
+impl Target {
+    /// The chip index a body or close target names; `None` for the strip.
+    fn chip(self) -> Option<usize> {
+        match self {
+            Target::Chip(i) | Target::Close(i) => Some(i),
+            Target::Strip => None,
+        }
+    }
+}
+
 /// The strip's own armed gesture, from a primary `Down` to its `Up`/`Cancel`.
 #[derive(Clone, Copy)]
 struct Gesture {
@@ -491,8 +501,7 @@ impl<State: 'static> View<State> for TabChipsView<State> {
                 // on any other chip are untouched.
                 element.long_press.cancel_target(k);
                 element.secondary_press.cancel_target(k);
-                if matches!(element.gesture, Some(Gesture { target: Target::Chip(i) | Target::Close(i), .. }) if i == k)
-                {
+                if element.gesture.is_some_and(|g| g.target.chip() == Some(k)) {
                     element.gesture = None;
                 }
                 chip.label = GlyphLabel::single_line(b.label.clone());
@@ -830,6 +839,19 @@ impl TabChipsWidget {
         mut g: Gesture,
         p: &PointerEvent,
     ) -> EventResult {
+        if matches!(p.phase, PointerPhase::Down | PointerPhase::Up) && !presses(p) {
+            // A chorded non-primary button: a secondary Down or Up ends the
+            // held primary press as cancelled and fires nothing; the middle
+            // button is ignored.
+            if secondary(p) {
+                self.gesture = None;
+                self.long_press.cancel();
+                self.secondary_press.cancel();
+                ctx.request_redraw();
+                return EventResult::Handled;
+            }
+            return EventResult::Ignored;
+        }
         match p.phase {
             PointerPhase::Down => return EventResult::Handled,
             PointerPhase::Move => {
@@ -884,10 +906,7 @@ impl TabChipsWidget {
 
     /// The chip (body or close mark) under strip-local `pos`, if any.
     fn chip_at(&self, pos: Point) -> Option<usize> {
-        match self.target_at(pos) {
-            Some(Target::Chip(i) | Target::Close(i)) => Some(i),
-            _ => None,
-        }
+        self.target_at(pos).and_then(Target::chip)
     }
 
     /// A secondary-button `Down`/`Up` pair of one press on one chip fires
@@ -2446,5 +2465,48 @@ mod tests {
             &button(PointerPhase::Up, p, PointerButton::Secondary),
         );
         assert_eq!(log.context, vec![2]);
+    }
+
+    #[test]
+    fn a_chorded_secondary_click_cancels_a_held_chip_press() {
+        fn logic(_: &mut Log) -> TabChipsView<Log> {
+            menu_strip(3).on_select(|s: &mut Log, i| s.selected.push(i))
+        }
+        let mut probe = build(&menu_strip(3));
+        layout_w(&mut probe, None, 600.0);
+        let p = on_label(&probe, 1);
+        let mut root: RenderRoot<Log, TabChipsView<Log>> = RenderRoot::new();
+        let mut state = Log::default();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(600.0, 100.0), &mut tcx as &mut dyn Any);
+        for (phase, b) in [
+            (PointerPhase::Down, PointerButton::Primary),
+            (PointerPhase::Down, PointerButton::Secondary),
+            (PointerPhase::Up, PointerButton::Secondary),
+            (PointerPhase::Up, PointerButton::Primary),
+        ] {
+            root.event(&mut state, &button(phase, p, b));
+            root.event(&mut state, &InputEvent::Housekeeping);
+        }
+        assert!(state.selected.is_empty(), "the primary press was cancelled");
+        assert!(state.context.is_empty(), "and no secondary tap fires");
+        root.event(&mut state, &ptr(PointerPhase::Down, p));
+        root.event(&mut state, &ptr(PointerPhase::Up, p));
+        assert_eq!(state.selected, vec![1], "the strip is usable afterwards");
+    }
+
+    #[test]
+    fn a_relabel_of_the_pressed_chip_leaves_its_up_selecting_nothing() {
+        let view = base3();
+        let mut w = build(&view);
+        layout_w(&mut w, None, 600.0);
+        let mut log = Log::default();
+        let p = on_label(&w, 2);
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Down, p)]);
+        rebuild(&relabelled(2), &view, &mut w);
+        assert!(w.gesture.is_none());
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Up, p)]);
+        assert!(log.selected.is_empty());
     }
 }
