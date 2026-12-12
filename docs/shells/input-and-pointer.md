@@ -81,9 +81,10 @@ routing, wheel-to-scale mapping, `set_modifiers`, `KeyUp` pairing, `FileDrop` or
   `InputEvent::Scale` at the cursor, `scale_delta = exp(WHEEL_SCALE_RATE_PER_LINE × lines)` (0.1,
   ~10% per notch), so a widget never sees that chord as `Scroll`; a plain, Alt or Shift wheel stays
   `Scroll`. Winit's `PinchGesture` (macOS only at this pin) maps to the same stream with
-  `scale_delta = 1.0 + delta`. Winit's `RotationGesture` (macOS only) maps to a `Scale` event at
-  the cursor with `scale_delta = 1.0` and `rotation_delta` the delta converted from degrees
-  counterclockwise to radians clockwise (an `Update` only; non-finite deltas are dropped). It
+  `scale_delta = 1.0 + delta`. Winit's `RotationGesture` (macOS only) maps to a `Scale` event at the
+  cursor with `scale_delta = 1.0` and `rotation_delta` the delta converted from degrees
+  counterclockwise to radians clockwise (non-finite deltas are dropped). The gesture arrives as
+  `Begin`, `Update` and `End` events and only an `Update` carries a non-zero `rotation_delta`. It
   bypasses the touch `PinchRecognizer`, so the touch rotation opt-in does not gate it; see
   `desktop-pinch-linux-windows-unavailable` in [LIMITATIONS.md](../LIMITATIONS.md).
 - **Modifiers:** desktop and web push the chord to the root on every `ModifiersChanged`
