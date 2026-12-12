@@ -4433,6 +4433,7 @@ mod contact_tests {
             scale_delta: 1.1,
             focal: Point::new(100.0, 100.0),
             velocity: 0.0,
+            rotation_delta: 0.0,
         });
         let (consumer, _) = tall(false, false, true);
         let mut w = bare(consumer);
@@ -4463,6 +4464,7 @@ mod contact_tests {
                 scale_delta: 1.5,
                 focal: Point::new(100.0, 100.0),
                 velocity: 0.0,
+                rotation_delta: 0.0,
             }),
         );
         assert!(outcome.handled);

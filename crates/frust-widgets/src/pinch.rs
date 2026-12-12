@@ -18,9 +18,22 @@
 //!   more than [`PINCH_SLOP`] from where it stood when the pair formed. Begin
 //!   carries `scale_delta == 1.0`: the slop is consumed, so the content does not
 //!   jump by the slop's worth at recognition.
+//!   **Rotation is opt-in** ([`PinchRecognizer::with_rotation`],
+//!   [`PinchDetectorView::rotation`]). With it on, a turn of the contact line
+//!   past [`ROTATION_SLOP`] begins the gesture too, but only once the arc it
+//!   sweeps at the current span exceeds [`PINCH_SLOP`]; with it off (the
+//!   default) only the distance does, and every event carries
+//!   `rotation_delta == 0.0`.
 //! - **Update** on every pair-member move after that: `scale_delta` is the
 //!   multiplicative change in inter-contact distance since the previous event,
 //!   `focal` the pair's midpoint, `velocity` the smoothed rate (below).
+//!   With rotation on, `rotation_delta` is the change, in radians, of the angle
+//!   of the line from the first contact to the second since the previous
+//!   event, wrapped into `(-pi, pi]`; positive is clockwise on screen (y down).
+//!   It stays `0.0` until the line has turned past the slop (above) from where
+//!   the pair formed; the angle accumulated under the slop is not replayed. It
+//!   is also `0.0` while the contacts are closer than one logical px. Begin and
+//!   End carry `rotation_delta == 0.0`.
 //! - **End** when a pair member's `Up`/`Cancel` arrives. End carries
 //!   `scale_delta == 1.0`; an `Up` reports the release velocity (or `0.0` when the
 //!   last sample is older than [`VELOCITY_WINDOW_MS`]), a `Cancel` always `0.0`.
@@ -121,15 +134,55 @@ pub const MAX_PINCH_CONTACTS: usize = 10;
 /// recover from.
 const MIN_SPAN: f64 = 1.0;
 
+/// How far (radians) the line between the two pinch contacts must turn from its
+/// angle when the pair formed (about 5.7 degrees) before rotation is reported
+/// or a pure turn begins a gesture — only on a recogniser with rotation on
+/// ([`PinchRecognizer::with_rotation`]). The turn also has to sweep an arc of
+/// more than [`PINCH_SLOP`] at the current span, so a small span needs real
+/// travel.
+///
+/// **Community-approximate**: a hand-tuned value, large enough that the small
+/// incidental twist of a plain pinch stays silent.
+pub const ROTATION_SLOP: f64 = 0.1;
+
+/// `d` wrapped into `(-pi, pi]`.
+fn wrap_angle(d: f64) -> f64 {
+    let mut d = d.rem_euclid(std::f64::consts::TAU);
+    if d > std::f64::consts::PI {
+        d -= std::f64::consts::TAU;
+    }
+    d
+}
+
+/// Whether a turn of the contact line from `start` to `angle` is past the
+/// rotation slop: more than [`ROTATION_SLOP`] radians AND an arc of more than
+/// [`PINCH_SLOP`] logical px at `distance`.
+fn turn_past_slop(angle: f64, start: f64, distance: f64) -> bool {
+    let turn = wrap_angle(angle - start).abs();
+    turn > ROTATION_SLOP && distance * turn > PINCH_SLOP
+}
+
 /// Where the recogniser stands with its current pair.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Phase {
     /// Fewer than two contacts are tracked.
     Idle,
     /// A pair exists; waiting for its distance to leave the slop.
-    Armed { start_distance: f64 },
+    Armed {
+        start_distance: f64,
+        /// Angle of the contact line when the pair armed; `None` while the
+        /// contacts are closer than [`MIN_SPAN`].
+        start_angle: Option<f64>,
+    },
     /// A pinch is in progress.
-    Active { last_distance: f64 },
+    Active {
+        last_distance: f64,
+        start_angle: Option<f64>,
+        /// Angle at the previous reliable event.
+        last_angle: Option<f64>,
+        /// Whether [`ROTATION_SLOP`] has been crossed in this gesture.
+        rotating: bool,
+    },
 }
 
 /// A pure two-contact pinch recogniser. See the [module docs](self).
@@ -151,6 +204,8 @@ pub struct PinchRecognizer {
     last_sample_ms: f64,
     /// Log scale accumulated since `last_sample_ms` by events sharing it.
     pending_log: f64,
+    /// Whether a turn may begin a gesture and `rotation_delta` is reported.
+    rotation: bool,
 }
 
 impl Default for PinchRecognizer {
@@ -160,7 +215,7 @@ impl Default for PinchRecognizer {
 }
 
 impl PinchRecognizer {
-    /// A recogniser tracking no contacts.
+    /// A recogniser tracking no contacts, with rotation off.
     pub fn new() -> Self {
         Self {
             contacts: Vec::with_capacity(MAX_PINCH_CONTACTS),
@@ -169,7 +224,30 @@ impl PinchRecognizer {
             samples: 0,
             last_sample_ms: 0.0,
             pending_log: 0.0,
+            rotation: false,
         }
+    }
+
+    /// This recogniser with two-finger rotation on or off (off by default).
+    ///
+    /// On, a turn of the contact line past [`ROTATION_SLOP`] that also sweeps
+    /// an arc past [`PINCH_SLOP`] begins a gesture by itself, and Updates report
+    /// `rotation_delta` (radians, positive clockwise on screen). Off, only the
+    /// distance slop begins a gesture and every event carries
+    /// `rotation_delta == 0.0`.
+    pub fn with_rotation(mut self, enabled: bool) -> Self {
+        self.set_rotation(enabled);
+        self
+    }
+
+    /// Turn rotation on or off in place; see [`with_rotation`](Self::with_rotation).
+    ///
+    /// A change during a gesture takes effect from the next event: switched
+    /// off, the turn stops being reported; switched on, the turn is measured
+    /// from where the current pair formed. A clean start comes with the next
+    /// arm, so prefer toggling between gestures.
+    pub fn set_rotation(&mut self, enabled: bool) {
+        self.rotation = enabled;
     }
 
     /// Whether a pinch is in progress (between its Begin and its End).
@@ -254,7 +332,16 @@ impl PinchRecognizer {
         let (distance, _) = self.pair();
         self.phase = Phase::Armed {
             start_distance: distance,
+            start_angle: self.angle(),
         };
+    }
+
+    /// Angle (radians, clockwise on screen) of the line from contact 0 to
+    /// contact 1, or `None` when they are closer than [`MIN_SPAN`].
+    fn angle(&self) -> Option<f64> {
+        let (a, b) = (self.contacts[0].1, self.contacts[1].1);
+        let d = b - a;
+        (d.hypot() >= MIN_SPAN).then(|| d.y.atan2(d.x))
     }
 
     fn reset_velocity(&mut self, time_ms: f64) {
@@ -297,12 +384,28 @@ impl PinchRecognizer {
         let (distance, focal) = self.pair();
         match self.phase {
             Phase::Idle => None,
-            Phase::Armed { start_distance } => {
-                if (distance - start_distance).abs() <= PINCH_SLOP {
+            Phase::Armed {
+                start_distance,
+                start_angle,
+            } => {
+                let angle = self.angle();
+                let start_angle = start_angle.or(angle);
+                let turned = match (angle, start_angle) {
+                    (Some(a), Some(s)) => self.rotation && turn_past_slop(a, s, distance),
+                    _ => false,
+                };
+                if (distance - start_distance).abs() <= PINCH_SLOP && !turned {
+                    self.phase = Phase::Armed {
+                        start_distance,
+                        start_angle,
+                    };
                     return None;
                 }
                 self.phase = Phase::Active {
                     last_distance: distance,
+                    start_angle,
+                    last_angle: angle.or(start_angle),
+                    rotating: turned,
                 };
                 self.reset_velocity(time_ms);
                 Some(ScaleEvent {
@@ -310,12 +413,38 @@ impl PinchRecognizer {
                     scale_delta: 1.0,
                     focal,
                     velocity: 0.0,
+                    rotation_delta: 0.0,
                 })
             }
-            Phase::Active { last_distance } => {
+            Phase::Active {
+                last_distance,
+                start_angle,
+                last_angle,
+                mut rotating,
+            } => {
                 let scale_delta = distance.max(MIN_SPAN) / last_distance.max(MIN_SPAN);
+                let angle = self.angle();
+                let start_angle = start_angle.or(angle);
+                let mut rotation_delta = 0.0;
+                let mut new_last = last_angle;
+                if let Some(a) = angle {
+                    if let Some(l) = last_angle {
+                        if !self.rotation {
+                            rotating = false;
+                        } else if !rotating {
+                            rotating = start_angle.is_some_and(|s| turn_past_slop(a, s, distance));
+                        }
+                        if rotating {
+                            rotation_delta = wrap_angle(a - l);
+                        }
+                    }
+                    new_last = Some(a);
+                }
                 self.phase = Phase::Active {
                     last_distance: distance,
+                    start_angle,
+                    last_angle: new_last,
+                    rotating,
                 };
                 self.sample_velocity(scale_delta.ln(), time_ms);
                 Some(ScaleEvent {
@@ -323,6 +452,7 @@ impl PinchRecognizer {
                     scale_delta,
                     focal,
                     velocity: self.velocity,
+                    rotation_delta,
                 })
             }
         }
@@ -346,6 +476,7 @@ impl PinchRecognizer {
             scale_delta: 1.0,
             focal,
             velocity,
+            rotation_delta: 0.0,
         })
     }
 }
@@ -354,6 +485,7 @@ impl PinchRecognizer {
 pub struct PinchDetectorView<State: 'static> {
     child: AnyView<State>,
     on_scale: Option<crate::authoring::TypedArgCallback<State, ScaleEvent>>,
+    rotation: bool,
 }
 
 /// Wrap `child` in a pinch detector (inert until
@@ -363,14 +495,33 @@ pub fn pinch_detector<State: 'static, V: View<State>>(child: V) -> PinchDetector
     PinchDetectorView {
         child: any(child),
         on_scale: None,
+        rotation: false,
     }
 }
 
 impl<State: 'static> PinchDetectorView<State> {
     /// Receive every Begin/Update/End of a two-finger pinch over the child, and
     /// every desktop [`InputEvent::Scale`] the child leaves unhandled.
+    ///
+    /// A touch pinch reports [`ScaleEvent::rotation_delta`] only with
+    /// [`rotation`](Self::rotation) on; otherwise it is always `0.0`. A desktop
+    /// scale is passed through as the shell sent it.
     pub fn on_scale<F: Fn(&mut State, ScaleEvent) + 'static>(mut self, on_scale: F) -> Self {
         self.on_scale = Some(std::rc::Rc::new(on_scale));
+        self
+    }
+
+    /// Recognise a two-finger turn as well as a pinch (off by default).
+    ///
+    /// On, [`ScaleEvent::rotation_delta`] carries the turn of the line between
+    /// the two fingers since the previous event, in radians, positive
+    /// clockwise on screen. It stays `0.0` until the turn passes
+    /// [`ROTATION_SLOP`] and sweeps an arc past [`PINCH_SLOP`] at the current
+    /// span. A turn alone can then begin the gesture, and so steal it from the
+    /// child. This governs touch only: a desktop trackpad rotate arrives as an
+    /// [`InputEvent::Scale`] from the shell whatever this option says.
+    pub fn rotation(mut self, enabled: bool) -> Self {
+        self.rotation = enabled;
         self
     }
 }
@@ -409,7 +560,7 @@ impl<State: 'static> View<State> for PinchDetectorView<State> {
     fn build(&self, ctx: &mut BuildCtx<'_>) -> PinchDetectorWidget {
         PinchDetectorWidget {
             child: crate::authoring::build_child(&self.child, ctx),
-            recognizer: PinchRecognizer::new(),
+            recognizer: PinchRecognizer::new().with_rotation(self.rotation),
             on_scale: self
                 .on_scale
                 .as_ref()
@@ -427,6 +578,7 @@ impl<State: 'static> View<State> for PinchDetectorView<State> {
         element: &mut PinchDetectorWidget,
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
+        element.recognizer.set_rotation(self.rotation);
         element.on_scale = self
             .on_scale
             .as_ref()
@@ -601,9 +753,14 @@ mod tests {
     const T1: PointerId = PointerId::touch(1);
     const T2: PointerId = PointerId::touch(2);
 
-    /// A recogniser with two contacts down 20 px apart on y = 50, at t = 0.
+    /// A default recogniser with two contacts down 20 px apart on y = 50, at t = 0.
     fn paired() -> PinchRecognizer {
-        let mut r = PinchRecognizer::new();
+        paired_with(false)
+    }
+
+    /// `paired()` with rotation set to `rotation`.
+    fn paired_with(rotation: bool) -> PinchRecognizer {
+        let mut r = PinchRecognizer::new().with_rotation(rotation);
         assert_eq!(r.handle(T0, &pe(PointerPhase::Down, 40.0, 50.0), 0.0), None);
         assert_eq!(r.handle(T1, &pe(PointerPhase::Down, 60.0, 50.0), 0.0), None);
         r
@@ -862,6 +1019,261 @@ mod tests {
         assert!((collapse.scale_delta * reopen.scale_delta - 1.0).abs() < 1e-12);
     }
 
+    /// Move both contacts to `mid +/- dist/2 * (cos a, sin a)`, returning what
+    /// the two moves produced (one event per move once active).
+    fn turn_to(r: &mut PinchRecognizer, angle: f64, dist: f64, t: f64) -> Vec<ScaleEvent> {
+        let h = dist / 2.0;
+        let (dx, dy) = (h * angle.cos(), h * angle.sin());
+        [
+            r.handle(T0, &pe(PointerPhase::Move, 100.0 - dx, 100.0 - dy), t),
+            r.handle(T1, &pe(PointerPhase::Move, 100.0 + dx, 100.0 + dy), t),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// Two contacts landed at `mid +/- dist/2 * (cos a, sin a)`, rotation on.
+    fn turner(start: f64, dist: f64) -> PinchRecognizer {
+        turner_with(start, dist, true)
+    }
+
+    /// `turner` with rotation set to `rotation`.
+    fn turner_with(start: f64, dist: f64, rotation: bool) -> PinchRecognizer {
+        let mut r = PinchRecognizer::new().with_rotation(rotation);
+        let h = dist / 2.0;
+        let (dx, dy) = (h * start.cos(), h * start.sin());
+        r.handle(T0, &pe(PointerPhase::Down, 100.0 - dx, 100.0 - dy), 0.0);
+        r.handle(T1, &pe(PointerPhase::Down, 100.0 + dx, 100.0 + dy), 0.0);
+        r
+    }
+
+    fn rotation(events: &[ScaleEvent]) -> f64 {
+        events.iter().map(|e| e.rotation_delta).sum()
+    }
+
+    fn scale(events: &[ScaleEvent]) -> f64 {
+        events.iter().map(|e| e.scale_delta).product()
+    }
+
+    #[test]
+    fn straight_pinch_reports_zero_rotation() {
+        for rotation in [false, true] {
+            let mut r = paired_with(rotation);
+            let begin = r
+                .handle(T1, &pe(PointerPhase::Move, 80.0, 50.0), 16.0)
+                .unwrap();
+            assert_eq!(begin.phase, ScalePhase::Begin);
+            assert_eq!(begin.rotation_delta, 0.0);
+            let u = r
+                .handle(T1, &pe(PointerPhase::Move, 100.0, 50.0), 32.0)
+                .unwrap();
+            assert_eq!(u.rotation_delta, 0.0);
+            let end = r
+                .handle(T1, &pe(PointerPhase::Up, 100.0, 50.0), 48.0)
+                .unwrap();
+            assert_eq!(end.rotation_delta, 0.0);
+        }
+    }
+
+    #[test]
+    fn a_default_recogniser_never_begins_on_a_turn() {
+        let mut r = turner_with(0.0, 200.0, false);
+        // Small steps keep the half-moved pair at its span; 2 rad in all.
+        for step in 1..=100 {
+            let a = 0.02 * step as f64;
+            let events = turn_to(&mut r, a, 200.0, 16.0 * step as f64);
+            assert!(events.is_empty(), "{a}: {events:?}");
+        }
+        assert!(!r.is_pinching());
+    }
+
+    #[test]
+    fn a_default_recogniser_begins_a_spread_turn_by_distance_and_reports_no_rotation() {
+        let mut r = turner_with(0.0, 100.0, false);
+        let begin = turn_to(&mut r, 0.05, 150.0, 16.0);
+        assert_eq!(begin[0].phase, ScalePhase::Begin);
+        let mut events = begin;
+        for (i, (a, d)) in [(0.3, 150.0), (0.6, 160.0), (1.0, 160.0), (1.5, 170.0)]
+            .into_iter()
+            .enumerate()
+        {
+            events.extend(turn_to(&mut r, a, d, 32.0 + 16.0 * i as f64));
+        }
+        assert!(events[1..].iter().all(|e| e.phase == ScalePhase::Update));
+        assert!(events.iter().all(|e| e.rotation_delta == 0.0), "{events:?}");
+        assert!(scale(&events) > 1.0);
+
+        // The same contacts with rotation on report the turn.
+        let mut on = turner(0.0, 100.0);
+        let mut turned = turn_to(&mut on, 0.05, 150.0, 16.0);
+        for (i, (a, d)) in [(0.3, 150.0), (0.6, 160.0)].into_iter().enumerate() {
+            turned.extend(turn_to(&mut on, a, d, 32.0 + 16.0 * i as f64));
+        }
+        assert!(rotation(&turned) > 0.2, "{turned:?}");
+    }
+
+    #[test]
+    fn set_rotation_switches_the_turn_rule() {
+        let mut r = turner_with(0.0, 200.0, false);
+        assert!(turn_to(&mut r, 0.3, 200.0, 16.0).is_empty());
+        r.set_rotation(true);
+        let begin = turn_to(&mut r, 0.35, 200.0, 32.0);
+        assert_eq!(begin[0].phase, ScalePhase::Begin);
+        r.set_rotation(false);
+        let after = turn_to(&mut r, 0.6, 200.0, 48.0);
+        assert!(!after.is_empty());
+        assert_eq!(rotation(&after), 0.0, "{after:?}");
+    }
+
+    #[test]
+    fn a_turn_begins_past_the_slop_and_deltas_sum_after_it() {
+        let mut r = turner(0.0, 100.0);
+        assert!(turn_to(&mut r, 0.05, 100.0, 16.0).is_empty());
+        let begin = turn_to(&mut r, 0.2, 100.0, 32.0);
+        assert_eq!(begin[0].phase, ScalePhase::Begin);
+        assert_eq!(begin[0].rotation_delta, 0.0);
+        assert_eq!(begin[0].scale_delta, 1.0);
+        let mut events = begin[1..].to_vec();
+        for (i, a) in [0.2, 0.3, 0.5].into_iter().enumerate() {
+            events.extend(turn_to(&mut r, a, 100.0, 48.0 + 16.0 * i as f64));
+        }
+        assert!(events.iter().all(|e| e.phase == ScalePhase::Update));
+        let sum = rotation(&events);
+        // Everything after the Begin event: the turn from where Begin fired.
+        assert!((sum - (0.5 - 0.2)).abs() < 0.02, "{sum}");
+        assert!((scale(&events) - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn clockwise_is_positive_and_counterclockwise_negative() {
+        let mut cw = turner(0.0, 100.0);
+        turn_to(&mut cw, 0.2, 100.0, 16.0);
+        assert!(rotation(&turn_to(&mut cw, 0.4, 100.0, 32.0)) > 0.0);
+        let mut ccw = turner(0.0, 100.0);
+        turn_to(&mut ccw, -0.2, 100.0, 16.0);
+        assert!(rotation(&turn_to(&mut ccw, -0.4, 100.0, 32.0)) < 0.0);
+    }
+
+    #[test]
+    fn turning_across_the_pi_boundary_reports_a_small_delta() {
+        let pi = std::f64::consts::PI;
+        let mut r = turner(pi - 0.3, 100.0);
+        turn_to(&mut r, pi - 0.1, 100.0, 16.0);
+        let turned = rotation(&turn_to(&mut r, -pi + 0.1, 100.0, 32.0));
+        assert!((turned - 0.2).abs() < 0.02, "{turned}");
+    }
+
+    #[test]
+    fn re_landing_the_second_contact_does_not_jump() {
+        let mut r = turner(0.0, 100.0);
+        turn_to(&mut r, 0.2, 100.0, 16.0);
+        assert!(r.is_pinching());
+        r.handle(T1, &pe(PointerPhase::Up, 150.0, 120.0), 32.0);
+        let p0 = r.contacts[0].1;
+        // Lands on the far side of the first contact.
+        r.handle(T1, &pe(PointerPhase::Down, p0.x - 80.0, p0.y + 10.0), 48.0);
+        let m = r.handle(T1, &pe(PointerPhase::Move, p0.x - 80.0, p0.y + 12.0), 64.0);
+        assert!(m.is_none(), "re-armed, inside both slops");
+    }
+
+    #[test]
+    fn contacts_closer_than_min_span_report_zero_rotation() {
+        let mut r = turner(0.0, 100.0);
+        turn_to(&mut r, 0.2, 100.0, 16.0);
+        let collapsed = turn_to(&mut r, 1.0, 0.5, 32.0);
+        assert!(!collapsed.is_empty());
+        // The first move leaves the span; only the very last move is closer
+        // than MIN_SPAN, and it must report nothing.
+        assert_eq!(collapsed.last().unwrap().rotation_delta, 0.0);
+        // The reference did not advance past the collapse.
+        let reopened = turn_to(&mut r, 0.3, 100.0, 48.0);
+        assert!((rotation(&reopened) - 0.1).abs() < 0.05, "{reopened:?}");
+    }
+
+    #[test]
+    fn a_pinch_and_a_turn_report_both() {
+        let mut r = turner(0.0, 100.0);
+        turn_to(&mut r, 0.2, 100.0, 16.0);
+        let e = turn_to(&mut r, 0.4, 150.0, 32.0);
+        assert!((scale(&e) - 1.5).abs() < 0.05, "{e:?}");
+        assert!((rotation(&e) - 0.2).abs() < 0.05, "{e:?}");
+    }
+
+    #[test]
+    fn rotation_under_the_slop_during_a_spread_is_not_replayed() {
+        let mut r = turner(0.0, 100.0);
+        let begin = turn_to(&mut r, 0.05, 150.0, 16.0);
+        assert_eq!(begin[0].phase, ScalePhase::Begin);
+        let under = turn_to(&mut r, 0.08, 160.0, 32.0);
+        assert_eq!(rotation(&under), 0.0, "{under:?}");
+        // Past both thresholds (0.14 rad * 160 px is an arc of 22 px).
+        turn_to(&mut r, 0.14, 160.0, 48.0);
+        let over = turn_to(&mut r, 0.2, 160.0, 64.0);
+        assert!((rotation(&over) - 0.06).abs() < 0.03, "{over:?}");
+    }
+
+    #[test]
+    fn sideways_drift_at_a_small_span_does_not_begin() {
+        for rotation in [false, true] {
+            let mut r = paired_with(rotation);
+            let m = |r: &mut PinchRecognizer, y: f64| {
+                r.handle(T1, &pe(PointerPhase::Move, 60.0, y), 16.0)
+            };
+            assert_eq!(m(&mut r, 52.1), None);
+            assert_eq!(m(&mut r, 53.0), None);
+            assert!(!r.is_pinching());
+        }
+    }
+
+    #[test]
+    fn eight_px_of_drift_at_an_80_px_span_does_not_begin() {
+        for rotation in [false, true] {
+            let mut r = turner_with(0.0, 80.0, rotation);
+            let moved = r.handle(T1, &pe(PointerPhase::Move, 140.0, 108.5), 16.0);
+            assert_eq!(moved, None);
+        }
+    }
+
+    #[test]
+    fn a_parallel_translation_never_begins() {
+        for rotation in [false, true] {
+            let mut r = paired_with(rotation);
+            // One px per step keeps the half-moved pair near its true geometry.
+            for step in 1..=60 {
+                let d = step as f64;
+                let a = r.handle(T0, &pe(PointerPhase::Move, 40.0 + d, 50.0 + d), 16.0);
+                let b = r.handle(T1, &pe(PointerPhase::Move, 60.0 + d, 50.0 + d), 16.0);
+                assert_eq!((a, b), (None, None));
+            }
+        }
+    }
+
+    #[test]
+    fn a_wide_span_turn_past_both_thresholds_begins_and_then_reports() {
+        let mut r = turner(0.0, 200.0);
+        // 0.08 rad is under the angle slop even though its arc is 16 px.
+        assert!(turn_to(&mut r, 0.08, 200.0, 16.0).is_empty());
+        // 0.12 rad: an arc of 24 px.
+        let begin = turn_to(&mut r, 0.12, 200.0, 32.0);
+        assert_eq!(begin[0].phase, ScalePhase::Begin);
+        let after = turn_to(&mut r, 0.25, 200.0, 48.0);
+        assert!((rotation(&after) - 0.13).abs() < 0.03, "{after:?}");
+    }
+
+    #[test]
+    fn a_distance_begun_gesture_at_a_small_span_waits_for_the_arc() {
+        let mut r = turner(0.0, 40.0);
+        let begin = turn_to(&mut r, 0.0, 80.0, 16.0);
+        assert_eq!(begin[0].phase, ScalePhase::Begin);
+        // 0.3 rad at 80 px is an arc of 24 px: past; 0.2 rad is 16 px: not.
+        let under = turn_to(&mut r, 0.2, 80.0, 32.0);
+        assert_eq!(rotation(&under), 0.0, "{under:?}");
+        turn_to(&mut r, 0.3, 80.0, 48.0);
+        let past = turn_to(&mut r, 0.4, 80.0, 64.0);
+        assert!(rotation(&past) > 0.05, "{past:?}");
+    }
+
     // --- The wrapper, driven through a real `RenderRoot` -----------------------
 
     #[derive(Default)]
@@ -1056,6 +1468,7 @@ mod tests {
             scale_delta: 1.1,
             focal: Point::new(50.0, 50.0),
             velocity: 0.0,
+            rotation_delta: 0.0,
         });
         let (mut root, _) = detector_root(false);
         let mut state = PinchState::default();
@@ -1067,6 +1480,75 @@ mod tests {
         let mut state = PinchState::default();
         root.event(&mut state, &event);
         assert!(state.scales.is_empty(), "the child handled it");
+    }
+
+    #[test]
+    fn wrapper_rotation_is_opt_in_and_follows_a_rebuild() {
+        use PointerPhase::{Cancel, Down, Move, Up};
+        let enabled = Rc::new(Cell::new(true));
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (flag, child_log) = (enabled.clone(), log.clone());
+        let mut logic = move |_: &mut PinchState| {
+            pinch_detector(Recorder {
+                log: child_log.clone(),
+                handles_scale: false,
+            })
+            .rotation(flag.get())
+            .on_scale(|s: &mut PinchState, e| s.scales.push(e))
+        };
+        let mut root: Root = RenderRoot::new();
+        let mut state = PinchState::default();
+        root.rebuild(&mut logic, &mut state);
+        root.layout(Size::new(400.0, 400.0));
+        // A 200 px span turned by 0.15 then 0.29 rad at a near-constant distance.
+        let turn = |root: &mut Root, state: &mut PinchState| {
+            for event in [
+                touch(0, Down, 100.0, 200.0),
+                touch(1, Down, 300.0, 200.0),
+                touch(1, Move, 300.0, 230.0),
+                touch(1, Move, 300.0, 260.0),
+                touch(1, Up, 300.0, 260.0),
+                touch(0, Up, 100.0, 200.0),
+            ] {
+                root.event(state, &event);
+            }
+        };
+
+        turn(&mut root, &mut state);
+        assert_eq!(
+            phases(&state),
+            [ScalePhase::Begin, ScalePhase::Update, ScalePhase::End]
+        );
+        assert!(state.scales[1].rotation_delta > 0.1, "{:?}", state.scales);
+        assert_eq!(*log.borrow(), [Down, Cancel], "the turn stole the gesture");
+
+        enabled.set(false);
+        root.rebuild(&mut logic, &mut state);
+        root.layout(Size::new(400.0, 400.0));
+        state.scales.clear();
+        log.borrow_mut().clear();
+        turn(&mut root, &mut state);
+        assert!(state.scales.is_empty(), "{:?}", state.scales);
+        assert_eq!(*log.borrow(), [Down, Up], "the child kept its gesture");
+    }
+
+    #[test]
+    fn wrapper_without_rotation_ignores_a_turn() {
+        use PointerPhase::{Down, Move, Up};
+        let (mut root, child) = detector_root(false);
+        let mut state = PinchState::default();
+        for event in [
+            touch(0, Down, 100.0, 200.0),
+            touch(1, Down, 300.0, 200.0),
+            touch(1, Move, 300.0, 230.0),
+            touch(1, Move, 300.0, 260.0),
+            touch(1, Up, 300.0, 260.0),
+            touch(0, Up, 100.0, 200.0),
+        ] {
+            root.event(&mut state, &event);
+        }
+        assert!(state.scales.is_empty(), "{:?}", state.scales);
+        assert_eq!(*child.borrow(), [Down, Up]);
     }
 
     #[test]

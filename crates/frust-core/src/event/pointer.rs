@@ -117,4 +117,6 @@ pub struct ScaleEvent {
     pub focal: Point,
     /// Rate of scale change per second; `0.0` from every shipped source, which reports none.
     pub velocity: f64,
+    /// Radians since the previous event, clockwise-positive (y down); `0.0` if unreported or Begin/End.
+    pub rotation_delta: f64,
 }

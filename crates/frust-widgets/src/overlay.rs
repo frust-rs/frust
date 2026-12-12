@@ -1174,12 +1174,14 @@ impl<PodState: 'static> OverlaySlot<PodState> {
                         phase,
                         scale_delta,
                         velocity,
+                        rotation_delta,
                     } => {
                         let local = InputEvent::Scale(frust_core::event::ScaleEvent {
                             phase: *phase,
                             scale_delta: *scale_delta,
                             focal: *focal - origin,
                             velocity: *velocity,
+                            rotation_delta: *rotation_delta,
                         });
                         self.forward(ctx, &local, substitute);
                     }

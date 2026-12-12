@@ -678,7 +678,8 @@ pub use frust_widgets::{
 /// # fn main() {}
 /// ```
 pub use frust_widgets::{
-    PINCH_SLOP, PinchDetectorView, PinchDetectorWidget, PinchRecognizer, pinch_detector,
+    PINCH_SLOP, PinchDetectorView, PinchDetectorWidget, PinchRecognizer, ROTATION_SLOP,
+    pinch_detector,
 };
 
 /// The vendored Material Symbols starter icon set,
@@ -4321,6 +4322,7 @@ mod pinch_reexport {
             scale_delta: 1.0,
             focal,
             velocity: 0.0,
+            rotation_delta: 0.0,
         };
         let same: crate::authoring::ScaleEvent = event;
         assert_eq!(same.phase, ScalePhase::Begin);

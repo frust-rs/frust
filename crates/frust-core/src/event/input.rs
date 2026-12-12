@@ -33,6 +33,8 @@ pub enum OverlayEventKind {
         phase: ScalePhase,
         scale_delta: f64,
         velocity: f64,
+        /// Radians since the previous event, as `ScaleEvent::rotation_delta`.
+        rotation_delta: f64,
     },
     /// A primary press outside every surface (light dismiss), sent only to `Notify` entries.
     OutsideDown,
@@ -42,8 +44,7 @@ pub enum OverlayEventKind {
     ShortcutReleased(ShortcutId),
     /// A key the focus path declined (see [`crate::overlay`]); answer via `consume_overlay_key`.
     Key(KeyEvent),
-    /// An accessibility action whose target the topmost modal pod published; the owner forwards
-    /// it as [`InputEvent::Semantics`], so the pod's handlers run over the owner's state and scope.
+    /// An accessibility action aimed at the topmost modal pod; forwarded as [`InputEvent::Semantics`].
     Semantics(SemanticsAction),
 }
 
