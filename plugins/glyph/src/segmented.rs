@@ -42,7 +42,8 @@
 //! Glyph's IBM Plex Mono stack unthemed, so a theme swap reshapes the labels
 //! (see [`crate::badge`]'s Typeface section).
 
-use crate::badge::LayoutGuard;
+use crate::badge::{BadgeVariant, LayoutGuard};
+use crate::pill::{PillLayout, measure_count_pill, paint_count_pill};
 use std::rc::Rc;
 
 use frust::authoring::Role;
@@ -71,6 +72,8 @@ const SEG_BTN_PAD_Y: f64 = 7.0;
 const SEG_FONT_SIZE: f32 = 11.0;
 /// Container border width, logical px (`.segmented{border:1px}`).
 const SEG_BORDER_W: f64 = 1.0;
+/// Gap between a segment's label and its count pill, logical px.
+const SEG_COUNT_GAP: f64 = 6.0;
 
 /// The light-mode active-segment ink shadow (`box-shadow:0 1px 2px
 /// rgba(34,29,18,0.08)`): a `blur_std_dev` of 2 (the CSS blur radius stored
@@ -167,6 +170,7 @@ type OnSelect<State> = Rc<dyn Fn(&mut State, usize)>;
 /// A declarative segmented control. See the [module docs](self).
 pub struct SegmentedControlView<State: 'static> {
     labels: Vec<String>,
+    counts: Vec<Option<u32>>,
     selected: usize,
     on_select: OnSelect<State>,
 }
@@ -181,8 +185,35 @@ pub fn segmented_control<State: 'static, F: Fn(&mut State, usize) + 'static>(
 ) -> SegmentedControlView<State> {
     SegmentedControlView {
         labels,
+        counts: Vec::new(),
         selected,
         on_select: Rc::new(on_select),
+    }
+}
+
+impl<State: 'static> SegmentedControlView<State> {
+    /// Show a count pill after each segment's label: entry `i` applies to
+    /// segment `i`; a missing entry or `None` shows no pill. Default: none.
+    pub fn counts(mut self, counts: Vec<Option<u32>>) -> Self {
+        self.counts = counts;
+        self
+    }
+
+    /// The count for segment `i`, if any.
+    fn count_at(&self, i: usize) -> Option<u32> {
+        self.counts.get(i).copied().flatten()
+    }
+
+    fn new_segment(&self, i: usize) -> Segment {
+        Segment {
+            label: GlyphLabel::new(self.labels[i].clone()),
+            text: self.labels[i].clone(),
+            count: self.count_at(i),
+            pill: None,
+            x: 0.0,
+            width: 0.0,
+            label_size: Size::ZERO,
+        }
     }
 }
 
@@ -238,6 +269,11 @@ impl GlyphLabel {
 struct Segment {
     label: GlyphLabel,
     text: String,
+    /// The count shown in a pill after the label, if any.
+    count: Option<u32>,
+    /// The shaped pill for `count`, measured on every layout pass (layout
+    /// output, not a cache: paint reads it from the same pass).
+    pill: Option<PillLayout>,
     /// Local x/width of the segment's fill rect (filled at layout).
     x: f64,
     width: f64,
@@ -271,16 +307,8 @@ impl<State: 'static> View<State> for SegmentedControlView<State> {
     type Element = SegmentedControlWidget;
 
     fn build(&self, _ctx: &mut BuildCtx<'_>) -> SegmentedControlWidget {
-        let segments = self
-            .labels
-            .iter()
-            .map(|l| Segment {
-                label: GlyphLabel::new(l.clone()),
-                text: l.clone(),
-                x: 0.0,
-                width: 0.0,
-                label_size: Size::ZERO,
-            })
+        let segments = (0..self.labels.len())
+            .map(|i| self.new_segment(i))
             .collect();
         SegmentedControlWidget {
             segments,
@@ -301,23 +329,25 @@ impl<State: 'static> View<State> for SegmentedControlView<State> {
         element.on_select = frust::authoring::erase_callback_arg(&self.on_select);
         let mut flags = ChangeFlags::NONE;
         if prev.labels.len() != self.labels.len() {
-            element.segments = self
-                .labels
-                .iter()
-                .map(|l| Segment {
-                    label: GlyphLabel::new(l.clone()),
-                    text: l.clone(),
-                    x: 0.0,
-                    width: 0.0,
-                    label_size: Size::ZERO,
-                })
+            element.segments = (0..self.labels.len())
+                .map(|i| self.new_segment(i))
                 .collect();
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         } else {
-            for (seg, label) in element.segments.iter_mut().zip(self.labels.iter()) {
+            for (i, (seg, label)) in element
+                .segments
+                .iter_mut()
+                .zip(self.labels.iter())
+                .enumerate()
+            {
                 if &seg.text != label {
                     seg.label.set_content(label.clone());
                     seg.text = label.clone();
+                    flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+                }
+                let count = self.count_at(i);
+                if seg.count != count {
+                    seg.count = count;
                     flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
                 }
             }
@@ -348,6 +378,13 @@ impl Widget for SegmentedControlWidget {
         let colors = resolve_seg_colors(theme);
         let active_style = seg_style(theme, colors.active_text);
         let inactive_style = seg_style(theme, colors.inactive_text);
+        // The pill needs the theme and the text context at once, so keep an
+        // owned copy — only when a count is actually shown.
+        let pill_theme = if self.segments.iter().any(|s| s.count.is_some()) {
+            theme.cloned()
+        } else {
+            None
+        };
 
         let mut x = SEG_PAD;
         let mut content_height = 0.0_f64;
@@ -360,7 +397,20 @@ impl Widget for SegmentedControlWidget {
             let label_size = seg.label.layout(ctx, style, None);
             seg.label_size = label_size;
             seg.x = x;
-            seg.width = label_size.width + SEG_BTN_PAD_X * 2.0;
+            seg.pill = seg.count.map(|n| {
+                measure_count_pill(
+                    ctx.text_context::<TextContext>(),
+                    pill_theme.as_ref(),
+                    &n.to_string(),
+                    BadgeVariant::Neutral,
+                    false,
+                )
+            });
+            let pill_extra = seg
+                .pill
+                .as_ref()
+                .map_or(0.0, |p| p.size.width + SEG_COUNT_GAP);
+            seg.width = label_size.width + pill_extra + SEG_BTN_PAD_X * 2.0;
             let seg_height = label_size.height + SEG_BTN_PAD_Y * 2.0;
             content_height = content_height.max(seg_height);
             x += seg.width + SEG_GAP;
@@ -413,8 +463,18 @@ impl Widget for SegmentedControlWidget {
         // Labels (layout-baked color).
         for seg in &self.segments {
             let label_y = origin.y + (size.height - seg.label_size.height) / 2.0;
-            let label_x = origin.x + seg.x + (seg.width - seg.label_size.width) / 2.0;
+            let pill_extra = seg
+                .pill
+                .as_ref()
+                .map_or(0.0, |p| p.size.width + SEG_COUNT_GAP);
+            let group_w = seg.label_size.width + pill_extra;
+            let label_x = origin.x + seg.x + (seg.width - group_w) / 2.0;
             seg.label.paint(Point::new(label_x, label_y), scene);
+            if let Some(pill) = &seg.pill {
+                let pill_x = label_x + seg.label_size.width + SEG_COUNT_GAP;
+                let pill_y = origin.y + (size.height - pill.size.height) / 2.0;
+                paint_count_pill(scene, Point::new(pill_x, pill_y), pill);
+            }
         }
     }
 
@@ -473,7 +533,10 @@ impl Widget for SegmentedControlWidget {
             |ctx| {
                 for (i, seg) in self.segments.iter().enumerate() {
                     ctx.push_node(Role::Tab, |node| {
-                        node.set_label(seg.text.as_str());
+                        match seg.count {
+                            Some(n) => node.set_label(format!("{}, {n}", seg.text)),
+                            None => node.set_label(seg.text.as_str()),
+                        }
                         node.set_selected(i == self.selected);
                     });
                 }
@@ -534,6 +597,13 @@ mod tests {
             }
             None => LayoutCtx::with_text_context(&mut tcx as &mut dyn Any),
         };
+        w.layout(&mut lctx, &BoxConstraints::loose(Size::new(800.0, 100.0)))
+    }
+
+    /// Lay out with a caller-owned text context, so several controls measured
+    /// in one test share one font state.
+    fn layout_in(w: &mut SegmentedControlWidget, tcx: &mut TextContext) -> Size {
+        let mut lctx = LayoutCtx::with_text_context(tcx as &mut dyn Any);
         w.layout(&mut lctx, &BoxConstraints::loose(Size::new(800.0, 100.0)))
     }
 
@@ -643,6 +713,115 @@ mod tests {
             .find(|(_, n)| n.role() == Role::Tab && n.label() == Some("zoom"))
             .expect("the selected segment");
         assert_eq!(selected.1.is_selected(), Some(true));
+    }
+
+    // ---- Count pills ------------------------------------------------------
+
+    fn seg_widths(w: &SegmentedControlWidget) -> Vec<f64> {
+        w.segments.iter().map(|s| s.width).collect()
+    }
+
+    fn counted(counts: Vec<Option<u32>>) -> SegmentedControlView<Vec<usize>> {
+        segmented_control(labels(), 0, |_s, _i| {}).counts(counts)
+    }
+
+    #[test]
+    fn a_count_widens_only_its_segment() {
+        let mut tcx = TextContext::new();
+        let mut plain = build(&segmented_control(
+            labels(),
+            0,
+            |_s: &mut Vec<usize>, _i| {},
+        ));
+        layout_in(&mut plain, &mut tcx); // warm the font state
+        let plain_size = layout_in(&mut plain, &mut tcx);
+        let mut with = build(&counted(vec![None, Some(12)]));
+        let size = layout_in(&mut with, &mut tcx);
+        let (a, b) = (seg_widths(&plain), seg_widths(&with));
+        assert_eq!(a[0], b[0]);
+        assert_eq!(a[2], b[2]);
+        let pill_w = with.segments[1].pill.as_ref().expect("pill").size.width;
+        assert!((b[1] - a[1] - (pill_w + SEG_COUNT_GAP)).abs() < 1e-9);
+        assert_eq!(size.height, plain_size.height);
+    }
+
+    #[test]
+    fn a_control_without_counts_has_no_pills() {
+        let mut tcx = TextContext::new();
+        let mut w = build(&counted(vec![None, None]));
+        layout_in(&mut w, &mut tcx); // warm the font state
+        layout_in(&mut w, &mut tcx);
+        assert!(w.segments.iter().all(|s| s.pill.is_none()));
+        let mut plain = build(&segmented_control(
+            labels(),
+            0,
+            |_s: &mut Vec<usize>, _i| {},
+        ));
+        layout_in(&mut plain, &mut tcx);
+        assert_eq!(seg_widths(&w), seg_widths(&plain));
+    }
+
+    #[test]
+    fn changing_or_removing_a_count_relayouts_and_restores_width() {
+        let mut tcx = TextContext::new();
+        let v0 = counted(vec![None, None, None]);
+        let mut w = build(&v0);
+        layout_in(&mut w, &mut tcx);
+        let base = seg_widths(&w);
+
+        let v1 = counted(vec![None, Some(7), None]);
+        let mut counter = 0u64;
+        let flags = View::<Vec<usize>>::rebuild(&v1, &v0, &mut w, &mut BuildCtx::new(&mut counter));
+        assert!(flags.contains(ChangeFlags::LAYOUT | ChangeFlags::PAINT));
+        layout_in(&mut w, &mut tcx);
+        assert!(w.segments[1].width > base[1]);
+
+        let v2 = counted(vec![None, None, None]);
+        let flags = View::<Vec<usize>>::rebuild(&v2, &v1, &mut w, &mut BuildCtx::new(&mut counter));
+        assert!(flags.contains(ChangeFlags::LAYOUT | ChangeFlags::PAINT));
+        layout_in(&mut w, &mut tcx);
+        assert_eq!(seg_widths(&w), base);
+    }
+
+    #[test]
+    fn a_count_pill_paints_after_the_label() {
+        let mut tcx = TextContext::new();
+        let mut w = build(&counted(vec![Some(3)]));
+        let size = layout_in(&mut w, &mut tcx);
+        let rec = paint(&mut w, size, None);
+        // container, active fill, pill; label and pill digit glyph runs.
+        assert_eq!(rec.rrects.len(), 3);
+        assert!(rec.glyph_colors.len() >= 2);
+        let (pill_o, pill_s, ..) = rec.rrects[2];
+        assert!(pill_o.x > w.segments[0].x + w.segments[0].label_size.width);
+        assert!(pill_o.y >= 0.0 && pill_o.y + pill_s.height <= size.height);
+    }
+
+    #[test]
+    fn semantics_label_carries_the_count() {
+        fn logic(_s: &mut ()) -> SegmentedControlView<()> {
+            segmented_control(
+                vec!["sessions".into(), "agents".into()],
+                0,
+                |_s: &mut (), _i| {},
+            )
+            .counts(vec![Some(12)])
+        }
+        let mut root: frust_core::RenderRoot<(), SegmentedControlView<()>> =
+            frust_core::RenderRoot::new();
+        let mut state = ();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(400.0, 60.0), &mut tcx as &mut dyn Any);
+        let update = root.semantics();
+        let tabs: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Tab)
+            .map(|(_, n)| n.label().map(str::to_owned))
+            .collect();
+        assert!(tabs.contains(&Some("sessions, 12".to_owned())), "{tabs:?}");
+        assert!(tabs.contains(&Some("agents".to_owned())), "{tabs:?}");
     }
 
     // ---- Typeface: labels follow their type-scale role --------------------

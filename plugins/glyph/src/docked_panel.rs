@@ -165,12 +165,21 @@ struct DockConfig {
     scrim: bool,
     min_content_width: f64,
     animate: bool,
+    /// A controlled open fraction, already clamped to `0.0..=1.0`.
+    progress: Option<f64>,
 }
 
 impl DockConfig {
-    /// The extent the panel is heading for.
-    fn target(&self) -> f64 {
-        if self.open { self.width } else { 0.0 }
+    /// The extent the panel is heading for: `progress * min(width, row_w)`
+    /// while a progress is set (the extent layout shows, `row_w` being the
+    /// row's width as of the last layout, infinite before the first), else
+    /// `width` when open and 0 when closed.
+    fn target(&self, row_w: f64) -> f64 {
+        match self.progress {
+            Some(p) => p * self.width.min(row_w),
+            None if self.open => self.width,
+            None => 0.0,
+        }
     }
 }
 
@@ -178,9 +187,12 @@ impl DockConfig {
 /// animation a zero-length timing lands it on its first paint.
 type ExtentView<State> = AnimatedSizeView<State, SizedBoxView<State>>;
 
-fn extent_view<State: 'static>(config: &DockConfig) -> ExtentView<State> {
-    let view = animated_size(SizedBox(None, None)).width(config.target());
-    if config.animate {
+fn extent_view<State: 'static>(config: &DockConfig, row_w: f64) -> ExtentView<State> {
+    let view = animated_size(SizedBox(None, None)).width(config.target(row_w));
+    // A controlled progress tracks the finger, so the box lands on each value
+    // at once; it then holds the last shown extent for the spring to leave
+    // from when the progress is cleared.
+    if config.animate && config.progress.is_none() {
         view
     } else {
         view.timing(Timing::Duration(Duration::ZERO, Curve::Linear))
@@ -219,6 +231,7 @@ pub fn glyph_docked<State: 'static>(
             scrim: false,
             min_content_width: GLYPH_DOCKED_MIN_CONTENT_WIDTH,
             animate: true,
+            progress: None,
         },
         divider: true,
         label: None,
@@ -315,6 +328,38 @@ impl<State: 'static> GlyphDockedView<State> {
         self
     }
 
+    /// Drive the open fraction directly, `0.0` closed to `1.0` fully open
+    /// (default `None`: the panel follows [`open`](Self::open) with its
+    /// animation). With `Some(p)`, `p` is clamped to `0.0..=1.0` and the panel
+    /// extent is `p * min(width, row width)` (the extent layout shows, so
+    /// clearing never jumps on a row narrower than `width`) with no
+    /// animation; the scrim's
+    /// alpha and its barrier follow `p` under the usual rules, Push mode
+    /// narrows the content with it (with the
+    /// [`min_content_width`](Self::min_content_width) fallback), and `open` is
+    /// ignored for the extent. A non-finite value counts as `None`.
+    ///
+    /// While `Some`, a scrim tap and Escape do not call
+    /// [`on_request_close`](Self::on_request_close): the gesture owns open and
+    /// close until it clears the progress, after which they apply as usual.
+    ///
+    /// Clearing back to `None` animates from the extent last shown to the
+    /// `open` target (a snap under `animate(false)` or reduce-motion), with no
+    /// jump on the frame it is cleared.
+    ///
+    /// Intended wiring with `frust_widgets::edge_pan`: in `on_update` set the
+    /// app's progress state to `Some(update.progress)`; in `on_end` set `open`
+    /// from `end.progress >= 0.5 || end.velocity > threshold` (the threshold is
+    /// the app's choice) and the progress state back to `None`; in `on_cancel`
+    /// set it back to `None`. The release velocity is not used for the settle:
+    /// the spring starts at rest from the extent the finger left.
+    pub fn progress(mut self, progress: Option<f64>) -> Self {
+        self.config.progress = progress
+            .filter(|p| p.is_finite())
+            .map(|p| p.clamp(0.0, 1.0));
+        self
+    }
+
     /// The panel region's accessibility label.
     pub fn semantics_label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
@@ -339,6 +384,9 @@ pub struct GlyphDockedWidget {
     header: Option<ChildPod>,
     /// The `animated_size` box whose laid width is the panel's extent.
     extent: ChildPod,
+    /// The row's width as of the last layout (infinite before the first), so
+    /// a controlled progress targets the extent layout shows.
+    row_w: f64,
     config: DockConfig,
     divider: bool,
     label: Option<String>,
@@ -371,7 +419,11 @@ impl<State: 'static> View<State> for GlyphDockedView<State> {
                 .header
                 .as_ref()
                 .map(|v| frust::authoring::build_child(v, ctx)),
-            extent: frust::authoring::build_child(&extent_view::<State>(&self.config), ctx),
+            extent: frust::authoring::build_child(
+                &extent_view::<State>(&self.config, f64::INFINITY),
+                ctx,
+            ),
+            row_w: f64::INFINITY,
             config: self.config,
             divider: self.divider,
             label: self.label.clone(),
@@ -410,8 +462,8 @@ impl<State: 'static> View<State> for GlyphDockedView<State> {
             ctx,
         );
         flags |= frust::authoring::rebuild_child(
-            &extent_view::<State>(&prev.config),
-            &extent_view::<State>(&self.config),
+            &extent_view::<State>(&prev.config, element.row_w),
+            &extent_view::<State>(&self.config, element.row_w),
             &mut element.extent,
             ctx,
         );
@@ -444,7 +496,7 @@ impl<State: 'static> View<State> for GlyphDockedView<State> {
             frust::authoring::teardown_child(v, p, ctx);
         }
         frust::authoring::teardown_child(
-            &extent_view::<State>(&self.config),
+            &extent_view::<State>(&self.config, element.row_w),
             &mut element.extent,
             ctx,
         );
@@ -548,7 +600,9 @@ impl GlyphDockedWidget {
         let target = [Part::Header, Part::Panel, Part::Content]
             .into_iter()
             .find(|p| self.reachable(*p).is_some_and(ChildPod::holds_live_focus));
+        // A controlled progress means a gesture owns open and close.
         let escape = self.config.open
+            && self.config.progress.is_none()
             && self.barrier_live()
             && matches!(event, InputEvent::Key(k) if k.key == Key::Named(NamedKey::Escape));
         // Behind a live scrim Escape is the panel's, unless a control inside
@@ -569,7 +623,10 @@ impl GlyphDockedWidget {
         match p.phase {
             PointerPhase::Up => {
                 self.scrim_captured = false;
-                if self.config.open && !self.panel_rect.contains(p.position) {
+                if self.config.open
+                    && self.config.progress.is_none()
+                    && !self.panel_rect.contains(p.position)
+                {
                     self.request_close(ctx);
                 }
             }
@@ -584,6 +641,7 @@ impl Widget for GlyphDockedWidget {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         let c = self.config;
         let row_w = sanitize(bc.max().width);
+        self.row_w = row_w;
         let narrow = c.mode == GlyphDockMode::Push && row_w - c.width < c.min_content_width;
         self.overlaid = c.mode == GlyphDockMode::Overlay || narrow;
         // A scrim is a barrier, so it needs a way out: no callback, no scrim.
@@ -597,13 +655,14 @@ impl Widget for GlyphDockedWidget {
             &BoxConstraints::new(Size::ZERO, Size::new(f64::INFINITY, 0.0)),
         );
         let laid_w = sanitize(laid.width);
-        self.progress = match (c.animate, c.width > 0.0) {
-            (false, _) => f64::from(u8::from(c.open)),
-            (true, true) => (laid_w / c.width).clamp(0.0, 1.0),
-            (true, false) => 0.0,
+        self.progress = match (c.progress, c.animate, c.width > 0.0) {
+            (Some(p), _, _) => p,
+            (None, false, _) => f64::from(u8::from(c.open)),
+            (None, true, true) => (laid_w / c.width).clamp(0.0, 1.0),
+            (None, true, false) => 0.0,
         };
         let full_w = c.width.min(row_w);
-        let extent = if c.animate {
+        let extent = if c.animate && c.progress.is_none() {
             // Past the panel's width only while shrinking from a wider shown
             // extent, and an open panel at or past its width never dips
             // below it: a spring's overshoot moves no edge past the panel's.
@@ -881,6 +940,7 @@ mod tests {
     struct Dock {
         open: bool,
         closes: u32,
+        progress: Option<f64>,
     }
 
     fn close(s: &mut Dock) {
@@ -1005,7 +1065,11 @@ mod tests {
             if let Some(theme) = theme {
                 root.set_theme(Box::new(theme));
             }
-            let state = Dock { open, closes: 0 };
+            let state = Dock {
+                open,
+                closes: 0,
+                progress: None,
+            };
             let mut rig = Rig {
                 root,
                 state,
@@ -1079,6 +1143,135 @@ mod tests {
         let mut n = 0;
         w.visit_focus_children(&mut |_| n += 1);
         n
+    }
+
+    fn controlled(mode: GlyphDockMode) -> impl FnMut(&mut Dock) -> GlyphDockedView<Dock> {
+        move |s: &mut Dock| {
+            glyph_docked(SizedBox(None, None), SizedBox(None, None))
+                .open(s.open)
+                .mode(mode)
+                .scrim(true)
+                .on_request_close(close)
+                .progress(s.progress)
+        }
+    }
+
+    #[test]
+    fn a_controlled_progress_lays_the_panel_at_that_fraction_in_both_modes() {
+        for mode in [GlyphDockMode::Push, GlyphDockMode::Overlay] {
+            let mut rig = Rig::new(ROW, false, None, controlled(mode));
+            rig.state.progress = Some(0.5);
+            rig.frame();
+            rig.frame();
+            let w = rig.widget();
+            assert_eq!(
+                w.panel_rect,
+                Rect::new(840.0, 0.0, 1000.0, 600.0),
+                "{mode:?}"
+            );
+            assert_eq!(w.progress, 0.5);
+            if mode == GlyphDockMode::Push {
+                assert_eq!(rig.content_width(), 840.0);
+            } else {
+                assert_eq!(rig.content_width(), ROW.width);
+                let rec = rig.frame();
+                assert_eq!(
+                    rec.fill_at(Rect::from_origin_size(Point::ZERO, ROW)),
+                    Some(with_alpha(SCRIM, SCRIM_ALPHA * 0.5)),
+                    "half alpha"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_barrier_follows_the_controlled_progress() {
+        let mut rig = Rig::new(ROW, false, None, controlled(GlyphDockMode::Overlay));
+        rig.state.progress = Some(0.0);
+        rig.frame();
+        rig.frame();
+        assert!(!rig.widget().barrier_live(), "off at 0.0");
+        rig.state.progress = Some(0.3);
+        rig.frame();
+        rig.frame();
+        assert!(rig.widget().barrier_live(), "on above the epsilon");
+    }
+
+    #[test]
+    fn clearing_the_progress_settles_without_a_jump() {
+        for (open, end) in [(true, 320.0), (false, 0.0)] {
+            let mut rig = Rig::new(ROW, false, None, controlled(GlyphDockMode::Overlay));
+            rig.state.progress = Some(0.5);
+            rig.frame();
+            rig.frame();
+            let held = rig.widget().panel_rect.width();
+            assert_eq!(held, 160.0);
+            rig.state.progress = None;
+            rig.state.open = open;
+            rig.frame();
+            assert_eq!(
+                rig.widget().panel_rect.width(),
+                held,
+                "the first frame after clearing shows the last extent"
+            );
+            rig.settle();
+            assert_eq!(rig.widget().panel_rect.width(), end);
+        }
+    }
+
+    #[test]
+    fn clearing_the_progress_on_a_narrow_row_does_not_jump() {
+        const NARROW: Size = Size::new(300.0, 600.0);
+        for mode in [GlyphDockMode::Push, GlyphDockMode::Overlay] {
+            for open in [true, false] {
+                let mut rig = Rig::new(NARROW, false, None, controlled(mode));
+                rig.state.progress = Some(0.5);
+                rig.frame();
+                rig.frame();
+                let held = rig.widget().panel_rect.width();
+                assert_eq!(held, 150.0, "{mode:?}");
+                rig.state.progress = None;
+                rig.state.open = open;
+                rig.frame();
+                assert_eq!(
+                    rig.widget().panel_rect.width(),
+                    held,
+                    "{mode:?} open({open}): first frame after clearing"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_scrim_press_and_escape_do_not_close_while_progress_is_set() {
+        let mut rig = Rig::new(ROW, true, None, controlled(GlyphDockMode::Overlay));
+        rig.state.progress = Some(0.6);
+        rig.frame();
+        rig.frame();
+        assert!(rig.widget().barrier_live());
+        rig.tap(100.0, 300.0);
+        rig.root.event(&mut rig.state, &escape());
+        rig.frame();
+        assert_eq!(rig.state.closes, 0, "the gesture owns open and close");
+        rig.state.progress = None;
+        rig.settle();
+        rig.tap(100.0, 300.0);
+        assert_eq!(rig.state.closes, 1, "the scrim tap closes again");
+        rig.state.open = true;
+        rig.settle();
+        rig.root.event(&mut rig.state, &escape());
+        assert_eq!(rig.state.closes, 2, "Escape closes again");
+    }
+
+    #[test]
+    fn a_non_finite_progress_behaves_as_none() {
+        let mut rig = Rig::new(ROW, true, None, controlled(GlyphDockMode::Push));
+        rig.state.progress = Some(f64::NAN);
+        rig.settle();
+        assert_eq!(rig.widget().panel_rect.width(), 320.0, "open decides");
+        rig.state.progress = Some(7.0);
+        rig.settle();
+        assert_eq!(rig.widget().panel_rect.width(), 320.0, "clamped to 1.0");
     }
 
     #[test]
