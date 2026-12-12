@@ -276,6 +276,14 @@ impl Widget for AnchorReporterWidget {
     fn semantics(&self, ctx: &mut SemanticsCtx) {
         self.child.semantics_child(ctx);
     }
+
+    // Expose the wrapped child to the inspector and — through the default
+    // `visit_focus_children` — to Tab traversal; without it the wrapped
+    // control is not a focus stop. (`inspect_detail` is not forwarded: its
+    // type is not on the `frust` facade, and the child pod reports its own.)
+    fn visit_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
+        visitor(&self.child);
+    }
 }
 
 /// The kebab's own painted rect, cached in a process-wide `thread_local!`
@@ -1055,4 +1063,63 @@ pub fn page(_state: &CatalogState) -> impl View<CatalogState> + use<> {
                 glyph_list(items).on_press(|state: &mut CatalogState, i| open_variation(state, i)),
             ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    //! `anchor_reporter` is a transparent wrapper: the control inside it must
+    //! stay a Tab stop (the root focus walk descends only through
+    //! `visit_focus_children`).
+
+    use std::any::Any;
+
+    use frust_core::{ChildPod, RenderRoot};
+    use frust_reactive::ReactiveRuntime;
+    use frust_text::TextContext;
+    use kurbo::Size;
+    use reactive_graph::owner::Owner;
+
+    use frust::{AnyView, any};
+
+    use super::{Cell, Rc, Rect, anchor_reporter, button};
+    use crate::CatalogState;
+
+    /// Counts focusable pods reachable from `pod` the way root Tab traversal
+    /// walks them: through `visit_focus_children` only.
+    fn focus_stops(pod: &ChildPod) -> usize {
+        let widget = pod.widget();
+        let mut n = usize::from(widget.is_focusable());
+        widget.visit_focus_children(&mut |child| n += focus_stops(child));
+        n
+    }
+
+    #[test]
+    fn anchor_reporter_keeps_wrapped_button_in_focus_traversal() {
+        let _ = ReactiveRuntime::init(std::sync::Arc::new(|| {}));
+        let ambient = Owner::new();
+        ambient.set();
+        let mut tcx = TextContext::new();
+        let mut state = CatalogState::new();
+        let anchor = Rc::new(Cell::new(Rect::ZERO));
+        let mut root: RenderRoot<CatalogState, AnyView<CatalogState>> = RenderRoot::new();
+        let mut logic = |_: &mut CatalogState| {
+            any(anchor_reporter(
+                button("Wrapped", |_: &mut CatalogState| {}),
+                anchor.clone(),
+            ))
+        };
+        root.rebuild(&mut logic, &mut state);
+        let tcx_any: &mut dyn Any = &mut tcx;
+        root.layout_with_text(Size::new(390.0, 200.0), tcx_any);
+
+        let root_id = root.root_id().expect("root built");
+        let top = root.tree().pod(root_id).expect("root pod");
+        let mut stops = usize::from(top.widget().is_focusable());
+        top.widget()
+            .visit_focus_children(&mut |child| stops += focus_stops(child));
+        assert!(
+            stops >= 1,
+            "the button inside anchor_reporter must be reachable by focus traversal"
+        );
+    }
 }
