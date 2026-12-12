@@ -178,7 +178,8 @@ pub use physics::{
     SpringDescription, Tolerance,
 };
 pub use pinch::{
-    PINCH_SLOP, PinchDetectorView, PinchDetectorWidget, PinchRecognizer, pinch_detector,
+    PINCH_SLOP, PinchDetectorView, PinchDetectorWidget, PinchRecognizer, ROTATION_SLOP,
+    pinch_detector,
 };
 pub use platform_view::{
     PlatformViewView, PlatformViewWidget, ShieldView, ShieldWidget, platform_view, shield,
