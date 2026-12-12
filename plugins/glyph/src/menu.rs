@@ -154,7 +154,9 @@ use frust::{BackPolicy, NavigatorController, PopResult, PushOptions};
 use frust::{TransitionDriver, TransitionSpec, make_driver};
 
 use crate::kbd::{GlyphKbdSize, KbdCaps};
+use crate::list::with_alpha;
 use crate::press::presses;
+use crate::surface_common::{self, DurationToken, TimingFallback, reduce_motion};
 
 /// The window-edge clamp margin, in logical px (an original, hand-picked value, kept
 /// aligned with the dialog/palette catalog's typical panel gutter).
@@ -265,35 +267,22 @@ const EXIT_CURVE: Curve = Curve::Cubic(0.4, 0.0, 1.0, 1.0);
 /// `crate::command_palette::REDUCE_MOTION_DURATION`).
 const REDUCE_MOTION_DURATION: Duration = Duration::from_millis(100);
 
-fn with_alpha(color: Color, alpha: f32) -> Color {
-    let c = color.components;
-    Color::new([c[0], c[1], c[2], alpha])
-}
-
-/// The `(enter, exit)` [`Timing`]s for the current `reduce_motion` state —
-/// mirrors `crate::dialog`/`crate::command_palette`'s
-/// `resolve_timings` shape exactly.
+/// The `(enter, exit)` [`Timing`]s for the current `reduce_motion` state.
 fn resolve_timings(theme: Option<&Theme>) -> (Timing, Timing) {
-    if theme.map(|t| t.motion.reduce_motion).unwrap_or(false) {
-        let t = Timing::Duration(REDUCE_MOTION_DURATION, Curve::Linear);
-        return (t, t);
-    }
-    match theme {
-        Some(t) => (
-            Timing::Duration(
-                Duration::from_secs_f64(t.motion.durations.fast / 1000.0),
-                t.motion.easing.spatial,
-            ),
-            Timing::Duration(
-                Duration::from_secs_f64(t.motion.durations.instant / 1000.0),
-                t.motion.easing.exit,
-            ),
-        ),
-        None => (
-            Timing::Duration(ENTER_DURATION, ENTER_CURVE),
-            Timing::Duration(EXIT_DURATION, EXIT_CURVE),
-        ),
-    }
+    surface_common::resolve_timings(
+        theme,
+        REDUCE_MOTION_DURATION,
+        DurationToken::Fast,
+        DurationToken::Instant,
+        TimingFallback {
+            duration: ENTER_DURATION,
+            curve: ENTER_CURVE,
+        },
+        TimingFallback {
+            duration: EXIT_DURATION,
+            curve: EXIT_CURVE,
+        },
+    )
 }
 
 fn resolve_container(theme: Option<&Theme>) -> Color {
@@ -1137,7 +1126,7 @@ impl Widget for GlyphMenuWidget {
             return;
         }
         let theme = Theme::from_paint_ctx(ctx);
-        let reduce_motion = theme.map(|t| t.motion.reduce_motion).unwrap_or(false);
+        let reduce_motion = reduce_motion(theme);
 
         // The stagger is a decoupled timeline (see the module docs): a
         // 3+-item cascade (90ms/item) outlives the panel's enter phase, so it

@@ -116,9 +116,9 @@ use std::time::Duration;
 use frust::Theme;
 use frust::authoring::Role;
 use frust::authoring::{
-    AnyView, AppearFocus, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EditingState, EventCtx,
-    EventResult, FocusScopeKey, ImeState, InputEvent, Key, KeyboardType, LayoutCtx, NamedKey,
-    PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View, Widget, any, place_with_side,
+    AnyView, AppearFocus, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult,
+    FocusScopeKey, InputEvent, Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerPhase,
+    SemanticsCtx, View, Widget, any, place_with_side,
 };
 use frust::{BackPolicy, NavigatorController, PageToken, PopResult, PushOptions};
 use frust::{Curve, FrameTime, OverlayPlacement, Timing};
@@ -126,7 +126,11 @@ use frust::{TransitionDriver, TransitionSpec, make_driver};
 use kurbo::{Affine, Point, Rect, RoundedRect, Shape, Size, Vec2};
 use peniko::{Brush, Color};
 
+use crate::list::with_alpha;
 use crate::press::presses;
+use crate::surface_common::{
+    self, DurationToken, TimingFallback, cleared_ime_state, reduce_motion,
+};
 
 /// The framework's anchored-overlay side and alignment, re-exported so a
 /// Glyph-only app can name the arguments of [`GlyphPopoverView::side`] and
@@ -179,38 +183,22 @@ const EXIT_CURVE: Curve = Curve::Cubic(0.4, 0.0, 1.0, 1.0);
 /// `reduce_motion`'s collapsed crossfade duration (the menu's).
 const REDUCE_MOTION_DURATION: Duration = Duration::from_millis(100);
 
-fn with_alpha(color: Color, alpha: f32) -> Color {
-    let c = color.components;
-    Color::new([c[0], c[1], c[2], alpha])
-}
-
-fn reduce_motion(theme: Option<&Theme>) -> bool {
-    theme.map(|t| t.motion.reduce_motion).unwrap_or(false)
-}
-
-/// The `(enter, exit)` [`Timing`]s — a copy of `crate::menu`'s
-/// `resolve_timings` (private there), so both surfaces move alike.
+/// The `(enter, exit)` [`Timing`]s (the menu's shape, so both surfaces move alike).
 fn resolve_timings(theme: Option<&Theme>) -> (Timing, Timing) {
-    if reduce_motion(theme) {
-        let t = Timing::Duration(REDUCE_MOTION_DURATION, Curve::Linear);
-        return (t, t);
-    }
-    match theme {
-        Some(t) => (
-            Timing::Duration(
-                Duration::from_secs_f64(t.motion.durations.fast / 1000.0),
-                t.motion.easing.spatial,
-            ),
-            Timing::Duration(
-                Duration::from_secs_f64(t.motion.durations.instant / 1000.0),
-                t.motion.easing.exit,
-            ),
-        ),
-        None => (
-            Timing::Duration(ENTER_DURATION, ENTER_CURVE),
-            Timing::Duration(EXIT_DURATION, EXIT_CURVE),
-        ),
-    }
+    surface_common::resolve_timings(
+        theme,
+        REDUCE_MOTION_DURATION,
+        DurationToken::Fast,
+        DurationToken::Instant,
+        TimingFallback {
+            duration: ENTER_DURATION,
+            curve: ENTER_CURVE,
+        },
+        TimingFallback {
+            duration: EXIT_DURATION,
+            curve: EXIT_CURVE,
+        },
+    )
 }
 
 fn resolve_container(theme: Option<&Theme>) -> Color {
@@ -250,26 +238,6 @@ fn resolve_shadow(theme: Option<&Theme>) -> (f64, f64, Color) {
 
 fn finite_or_zero(v: f64) -> f64 {
     if v.is_finite() { v.max(0.0) } else { 0.0 }
-}
-
-/// An inactive IME surface: publishing it ends the live focus session (a copy
-/// of `crate::dialog`'s private helper — see its docs).
-fn cleared_ime_state() -> ImeState {
-    ImeState {
-        active: false,
-        editing: EditingState {
-            text: String::new(),
-            selection_base: -1,
-            selection_extent: -1,
-            composing_base: -1,
-            composing_extent: -1,
-        },
-        caret: None,
-        content_type: Default::default(),
-        suppress_soft_keyboard: false,
-        keyboard_type: KeyboardType::Text,
-        alt_is_meta: false,
-    }
 }
 
 // ---------------------------------------------------------------------------

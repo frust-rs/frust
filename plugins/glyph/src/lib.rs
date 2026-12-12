@@ -143,6 +143,7 @@ mod slot;
 pub mod stat_card;
 pub mod status_bar;
 pub mod stepper;
+mod surface_common;
 pub mod tab_chips;
 pub mod table;
 pub mod tabs;
