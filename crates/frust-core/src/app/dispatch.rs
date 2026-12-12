@@ -1519,6 +1519,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
                     phase: scale.phase,
                     scale_delta: scale.scale_delta,
                     velocity: scale.velocity,
+                    rotation_delta: scale.rotation_delta,
                 },
             ),
             InputEvent::FileDrop(_)

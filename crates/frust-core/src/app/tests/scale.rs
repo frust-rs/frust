@@ -174,3 +174,45 @@ fn an_ignored_scale_bubbles_to_the_next_hit_widget() {
         "the ignoring top leaf saw it first, and bottom is what it bubbled to"
     );
 }
+
+#[test]
+fn a_scale_inside_an_overlay_surface_keeps_its_rotation_delta() {
+    let spec = SurfaceSpec::floating("popover", Rect::new(120.0, 10.0, 200.0, 60.0));
+    let mut h = OverlayHarness::new(vec![spec.clone()]);
+    h.clear_log();
+
+    h.dispatch(&InputEvent::Scale(ScaleEvent {
+        phase: ScalePhase::Update,
+        scale_delta: 1.1,
+        focal: Point::new(150.0, 30.0),
+        velocity: 0.5,
+        rotation_delta: 0.25,
+    }));
+
+    assert_eq!(
+        h.owner_overlays(),
+        vec![(
+            spec.key,
+            OverlayEventKind::Scale {
+                focal: Point::new(150.0, 30.0),
+                phase: ScalePhase::Update,
+                scale_delta: 1.1,
+                velocity: 0.5,
+                rotation_delta: 0.25,
+            }
+        )]
+    );
+    assert_eq!(
+        h.log.borrow().pod,
+        vec![(
+            "popover",
+            InputEvent::Scale(ScaleEvent {
+                phase: ScalePhase::Update,
+                scale_delta: 1.1,
+                focal: Point::new(30.0, 20.0),
+                velocity: 0.5,
+                rotation_delta: 0.25,
+            })
+        )]
+    );
+}

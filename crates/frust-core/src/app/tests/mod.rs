@@ -410,13 +410,14 @@ impl crate::widget::Widget for OverlayOwnerWidget {
                 phase,
                 scale_delta,
                 velocity,
+                rotation_delta,
             } => {
                 let local = InputEvent::Scale(crate::event::ScaleEvent {
                     phase: *phase,
                     scale_delta: *scale_delta,
                     focal: *focal - surface.spec.rect.origin().to_vec2(),
                     velocity: *velocity,
-                    rotation_delta: 0.0,
+                    rotation_delta: *rotation_delta,
                 });
                 surface.pod.borrow_mut().event_child(ctx, &local);
             }
