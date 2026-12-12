@@ -137,6 +137,7 @@ fn pointer_scroll_and_scale_passes_read_the_held_modifiers() {
             scale_delta: 1.1,
             focal: at,
             velocity: 0.0,
+            rotation_delta: 0.0,
         }),
     ];
     for event in &events {

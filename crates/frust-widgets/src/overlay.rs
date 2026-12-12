@@ -1163,6 +1163,7 @@ impl<PodState: 'static> OverlaySlot<PodState> {
                             scale_delta: *scale_delta,
                             focal: *focal - origin,
                             velocity: *velocity,
+                            rotation_delta: 0.0,
                         });
                         self.forward(ctx, &local, substitute);
                     }

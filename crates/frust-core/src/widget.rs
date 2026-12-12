@@ -5347,6 +5347,7 @@ mod transform_tests {
                 scale_delta: 1.1,
                 focal: at,
                 velocity: 0.0,
+                rotation_delta: 0.0,
             }),
         );
         let local = Point::new(7.0, 9.0);
@@ -5363,6 +5364,7 @@ mod transform_tests {
                     scale_delta: 1.1,
                     focal: local,
                     velocity: 0.0,
+                    rotation_delta: 0.0,
                 }),
             ]
         );
@@ -5451,6 +5453,7 @@ mod transform_tests {
                 scale_delta: 1.0,
                 focal: Point::new(15.0, 35.0),
                 velocity: 0.0,
+                rotation_delta: 0.0,
             }),
             InputEvent::Housekeeping,
         ];

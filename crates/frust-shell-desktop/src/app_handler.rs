@@ -3702,6 +3702,7 @@ where
                             // `MouseWheel` delta carries a rate — only
                             // winit's `PinchGesture`/a touch recognizer would.
                             velocity: 0.0,
+                            rotation_delta: 0.0,
                         }),
                     );
                 } else {
@@ -3735,6 +3736,7 @@ where
                         focal: self.cursor,
                         // winit's `PinchGesture` carries no velocity either.
                         velocity: 0.0,
+                        rotation_delta: 0.0,
                     }),
                 );
             }

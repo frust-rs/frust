@@ -57,6 +57,7 @@ fn transformed_maps_every_positioned_variant_like_translated() {
         scale_delta: 1.5,
         focal: Point::new(20.0, 30.0),
         velocity: 0.25,
+        rotation_delta: 0.0,
     };
     let events = [
         down(20.0, 30.0),
@@ -167,6 +168,7 @@ fn transformed_maps_positions_through_scale_and_keeps_magnitudes() {
         scale_delta: 1.25,
         focal: Point::new(30.0, 60.0),
         velocity: 2.0,
+        rotation_delta: 0.5,
     });
     assert_eq!(
         scale.transformed(&inverse),
@@ -175,6 +177,7 @@ fn transformed_maps_positions_through_scale_and_keeps_magnitudes() {
             scale_delta: 1.25,
             focal: Point::new(10.0, 20.0),
             velocity: 2.0,
+            rotation_delta: 0.5,
         })
     );
 }

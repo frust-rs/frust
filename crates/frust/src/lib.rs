@@ -4321,6 +4321,7 @@ mod pinch_reexport {
             scale_delta: 1.0,
             focal,
             velocity: 0.0,
+            rotation_delta: 0.0,
         };
         let same: crate::authoring::ScaleEvent = event;
         assert_eq!(same.phase, ScalePhase::Begin);
