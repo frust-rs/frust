@@ -64,8 +64,9 @@ use frust_glyph::{
     tab_chip, tab_chips,
 };
 
-use super::appbar::{anchor_reporter, named_anchor};
+use super::anchor::{anchor_reporter, named_anchor};
 use crate::CatalogState;
+use frust::authoring::{Rect, Size};
 
 // ---- Section chrome ---------------------------------------------------
 
@@ -432,8 +433,10 @@ fn rail_demo() -> impl View<CatalogState> {
 /// A chip tab strip: numbered chips, a leading mark and a status dot on the
 /// first, every chip closable, and a trailing "+" that opens a new one.
 /// A long-press or secondary click on a chip opens a headed `glyph_menu`
-/// under the strip (the chip callbacks report an index, not a rect), and the
-/// chosen action lands in the status line.
+/// (the chip callbacks report an index, not a rect): a secondary click opens
+/// it at the click, the strip's painted rect offset by the reported local
+/// position, and a long press opens it under the strip. The chosen action
+/// lands in the status line.
 fn tab_chips_demo(nav: NavigatorController<CatalogState>) -> impl View<CatalogState> {
     let tabs_sig = chip_tabs();
     let sel_sig = chip_selected();
@@ -442,7 +445,8 @@ fn tab_chips_demo(nav: NavigatorController<CatalogState>) -> impl View<CatalogSt
     let tabs = tabs_sig.get();
     let strip_anchor = named_anchor("tab-chips", 0);
     let menu_anchor = strip_anchor.clone();
-    let open_menu = move |index: usize| {
+    let click_anchor = strip_anchor.clone();
+    let open_menu = move |index: usize, anchor: Rect| {
         let Some(name) = chip_tabs().get_untracked().get(index).cloned() else {
             return;
         };
@@ -450,7 +454,7 @@ fn tab_chips_demo(nav: NavigatorController<CatalogState>) -> impl View<CatalogSt
         let result_name = name;
         show_glyph_menu(
             &nav,
-            menu_anchor.get(),
+            anchor,
             move || {
                 vec![
                     menu_header(header.clone()),
@@ -491,8 +495,13 @@ fn tab_chips_demo(nav: NavigatorController<CatalogState>) -> impl View<CatalogSt
         .child(anchor_reporter(
             tab_chips(chips)
                 .selected(selected)
-                .on_long_press(move |_state: &mut CatalogState, i| open_menu(i))
-                .on_secondary_tap(move |_state: &mut CatalogState, i, _| secondary_open(i))
+                .on_long_press(move |_state: &mut CatalogState, i| open_menu(i, menu_anchor.get()))
+                .on_secondary_tap(move |_state: &mut CatalogState, i, details| {
+                    // `local_position` is strip-local: offset it by the
+                    // strip's painted origin to get a window-space point.
+                    let at = click_anchor.get().origin() + details.local_position.to_vec2();
+                    secondary_open(i, Rect::from_origin_size(at, Size::ZERO));
+                })
                 .on_select(move |_state: &mut CatalogState, i| sel_sig.set(Some(i)))
                 .on_close(move |_state: &mut CatalogState, i| {
                     let mut tabs = tabs_sig.get_untracked();
