@@ -71,7 +71,8 @@
 //! exactly once. A press that starts inside the panel never dismisses, wherever
 //! it is released. [`dismissable(false)`](GlyphPopoverView::dismissable)
 //! disables the three user gestures (the page is pushed with
-//! [`BackPolicy::Veto`], so a back press is consumed with no visible effect);
+//! [`BackPolicy::DismissAnimated`] either way, and a back press is ignored
+//! while the latest build is non-dismissable, so it has no visible effect);
 //! the handle still closes it, since that is the app's own act. Once the exit
 //! has begun the popover stays modal but routes no input to its content.
 //!

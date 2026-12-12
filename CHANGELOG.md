@@ -38,6 +38,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `PaletteItem::new` plus the builders, which are unchanged.
 - `frust_glyph::BannerVariant` gains the variant `Info`. An exhaustive `match` on it no longer
   compiles. Migration: add an arm.
+- `frust_glyph::MenuEntry` gains the variant `Header`. An exhaustive `match` on it no longer
+  compiles. Migration: add an arm.
 - `ShortcutDecl` and `ShortcutHint` gain the public field `group: Option<String>`. A struct literal
   of either no longer compiles. Migration: add `group: None`, or name the group (see
   `ShortcutsView::group` under Added).
@@ -62,6 +64,22 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Added
 
+- `GestureDetector::on_secondary_tap` with `SecondaryTapDetails`: a secondary (right) button
+  release inside the bounds, with the local position and modifiers; no pointer capture. It fires
+  only for the `Up` of the press that recorded it.
+- `EventCtx::pointer_press_seq()`, a per-thread count of pointer `Down`s of any button or contact,
+  for a gesture that acts on `Up` only while no newer `Down` came between.
+- `CommandPaletteView::on_key` (a key hook ahead of the palette) and `on_select_with` (selection
+  that reports the held modifiers).
+- `on_long_press` and `on_secondary_tap` on Glyph `tab_chips` and `glyph_list_row`.
+- `GlyphDockedView::progress(Option<f64>)`, a controlled open extent for a finger-following drawer
+  wired to `edge_pan`.
+- `glyph_popover` and `show_glyph_popover`: a free-content popover anchored to a window-space
+  rect, with flip and clamp placement and an animated exit.
+- `SegmentedControlView::counts`, a count pill after each segment label.
+- `menu_header` and `MenuEntry::Header`, a non-interactive title row in a Glyph menu.
+- `secondary`, `secondary_selected` and `on_secondary_select` on `glyph_rail`, a second group of
+  tiles pinned at the bottom with its own selection.
 - Hardware keys in an editable of content type `Terminal` on iOS and Android. Every named key
   (arrows, Home, End, PageUp, PageDown, Tab, Escape, Insert, forward Delete, function keys) under
   any modifiers, Enter and Backspace with a modifier held, and every Ctrl or Meta chord reach the
@@ -208,6 +226,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Changed
 
+- With two or more groups the Glyph command palette now takes Tab and Shift+Tab to jump between
+  groups, where before it left them to focus traversal.
 - Under a detector that opted in with `defer_to_nested_drags()`, a scroll whose content fits (and
   is at rest) no longer takes the press from a control inside it that claimed the scroll's own
   axis, on any physics: the control drags and the detector stands down. This affects apps with an
