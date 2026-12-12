@@ -50,6 +50,19 @@ extension seams.
   `shortcut` / `shortcut_parts`; `AvatarView::status`, `status_color` and `corner_badge`. Banners:
   `alert_with` (an action slot) and `AppBarView::banner_action`, with `BannerVariant::Info`.
   Overlays are in [design-system-overlays.md](design-system-overlays.md).
+  `tab_chips` takes `on_long_press(state, index)` (a held primary press on a chip's body; the
+  release then selects, closes and pans nothing) and `on_secondary_tap(state, index)` (a right
+  click on a chip, close mark included; it selects nothing); `glyph_list_row` takes
+  `on_long_press` and `on_secondary_tap` with no index. Both fire on the `Housekeeping` pass or
+  the release, add no accessibility action (the app offers the same menu another way), and a
+  secondary press fires only for its own `Up` (the same-press rule in
+  [gestures.md](../widgets/gestures.md)). No other Glyph component acts on a secondary press.
+  `segmented_control` takes `counts(Vec<Option<u32>>)`, a count pill after each label (entry `i`
+  for segment `i`; a missing entry or `None` shows none). `glyph_rail` takes a second group of
+  tiles: `secondary(items)` pinned at the bottom under a hairline divider (scrolling after the
+  main tiles on a rail too short to pin it), with its own `secondary_selected(Option<usize>)`,
+  `on_secondary_select` and `secondary_label`; indices are positions in that list. `trailing`
+  remains for non-selectable content (a settings button, an avatar).
 
 - **Which Glyph toast API.** For a simple message use the string queue (`toast_host` with
   `show`): one toast at a time, a fixed 2.4 s hold, no input, an append-only list. For a duration,
