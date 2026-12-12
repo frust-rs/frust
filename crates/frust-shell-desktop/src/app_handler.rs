@@ -1561,6 +1561,13 @@ fn map_gesture_phase(phase: TouchPhase) -> ScalePhase {
     }
 }
 
+/// Convert winit's `RotationGesture` delta (degrees, positive
+/// counterclockwise) to a [`ScaleEvent::rotation_delta`] (radians, positive
+/// clockwise on screen), or `None` for a non-finite delta (dropped).
+fn rotation_delta_from_degrees(delta: f32) -> Option<f64> {
+    delta.is_finite().then(|| -f64::from(delta).to_radians())
+}
+
 /// Map a winit [`MouseButton`] to our [`PointerButton`] vocabulary, or `None`
 /// for a button we forward nothing for yet (Middle/Back/Forward — dropped
 /// rather than misreported, until those gestures are specced; `PointerButton`
@@ -3741,6 +3748,30 @@ where
                 );
             }
 
+            // macOS/iOS-only two-finger trackpad rotate. The event is
+            // compiled on every desktop target; only macOS delivers it. The
+            // rotation rides on a `Scale` event with a neutral scale.
+            WindowEvent::RotationGesture { delta, phase, .. } => {
+                if let Some(radians) = rotation_delta_from_degrees(delta) {
+                    let phase = map_gesture_phase(phase);
+                    let rotation_delta = if phase == ScalePhase::Update {
+                        radians
+                    } else {
+                        0.0
+                    };
+                    self.dispatch(
+                        &window,
+                        InputEvent::Scale(ScaleEvent {
+                            phase,
+                            scale_delta: 1.0,
+                            focal: self.cursor,
+                            velocity: 0.0,
+                            rotation_delta,
+                        }),
+                    );
+                }
+            }
+
             // winit delivers `ModifiersChanged` *before* the `KeyboardInput`
             // that relies on it, so tracking it here keeps `self.modifiers`
             // current by the time a key event is mapped.
@@ -4558,8 +4589,8 @@ mod tests {
         map_key_release, map_modifiers, map_mouse_button, map_named_key, map_scroll_delta,
         map_wheel_scale_delta, mouse_button_should_dispatch, parse_window_maximized,
         paste_answer_dispatch, paste_input_event, physical_to_logical, push_modifiers,
-        resolved_window_knob, strip_adjustable_string_values, theme_after_override_poll,
-        wheel_zoom_chord_held, window_attributes, winit_cursor_for,
+        resolved_window_knob, rotation_delta_from_degrees, strip_adjustable_string_values,
+        theme_after_override_poll, wheel_zoom_chord_held, window_attributes, winit_cursor_for,
     };
     use crate::config::Decorations;
     use frust_core::FrameTime;
@@ -5335,6 +5366,20 @@ mod tests {
         let zoom_out = map_wheel_scale_delta(MouseScrollDelta::LineDelta(0.0, -1.0), 1.0);
         assert!(zoom_out < 1.0, "wheel down must zoom out, got {zoom_out}");
         assert_eq!(zoom_out, (-WHEEL_SCALE_RATE_PER_LINE).exp());
+    }
+
+    #[test]
+    fn rotation_delta_from_degrees_flips_sign_and_converts_to_radians() {
+        let quarter = rotation_delta_from_degrees(90.0).expect("finite");
+        assert!((quarter + std::f64::consts::FRAC_PI_2).abs() < 1e-6);
+        let back = rotation_delta_from_degrees(-45.0).expect("finite");
+        assert!((back - std::f64::consts::FRAC_PI_4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rotation_delta_from_degrees_drops_non_finite() {
+        assert_eq!(rotation_delta_from_degrees(f32::NAN), None);
+        assert_eq!(rotation_delta_from_degrees(f32::INFINITY), None);
     }
 
     #[test]
