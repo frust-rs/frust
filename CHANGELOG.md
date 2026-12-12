@@ -61,6 +61,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   longer compiles. Migration: add `refused: false`, or `..Default::default()` for the first two.
   `FrameStats` omits the field from its JSON when false and reads it as false when absent, so the
   protocol version is unchanged and older peers interoperate.
+- `ScaleEvent` gains the public field `rotation_delta: f64` (radians, positive clockwise on
+  screen, `0.0` where the source has none), and `OverlayEventKind::Scale` gains the same field. A
+  struct literal or an exhaustive pattern of either no longer compiles. Migration: add
+  `rotation_delta: 0.0`, or `..` in a pattern.
 
 ### Added
 
@@ -231,6 +235,15 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - A continuing run of engine refusals logs a warn-level summary at most once every 2 seconds after
   the first five and the suppression notice: the count since the last summary, the running total
   and the first 160 characters of the latest reason. `EngineRefusalReport` gains `last_reason`.
+- `CursorIcon::NwseResize` and `CursorIcon::NeswResize`, the two diagonal resize cursors, mapped
+  by the desktop and web shells.
+- `GestureDetectorView::drag_cursor(CursorIcon)`: the cursor shown while one of the detector's
+  drags is active; it wins over an enclosing `mouse_region` cursor.
+- Opt-in two-finger rotation: `pinch_detector(..).rotation(true)`, `PinchRecognizer::with_rotation`
+  and `set_rotation`, and `ROTATION_SLOP`. Off by default, so a pinch is unchanged; on, a turn past
+  the slop begins a gesture and `ScaleEvent::rotation_delta` reports it. `pan_zoom` ignores it.
+- The desktop shell maps the macOS trackpad rotate gesture to a `Scale` event carrying
+  `rotation_delta` and a neutral scale.
 
 ### Changed
 

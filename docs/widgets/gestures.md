@@ -62,6 +62,13 @@ thumb and the rest) does not stand the detector down. The other limits are in
 `tests/nested_drag_stand_down.rs` and `tests/nested_cross_axis_scroll.rs` count drag callbacks to
 pin all of this.
 
+`.drag_cursor(CursorIcon)` on a detector shows that cursor while one of its drags (pan, vertical or
+horizontal) is active, for example `Grabbing` over a `Grab` surface. It is requested on the `Move`
+that starts the drag and on each dragged `Move` after it, after the child is routed, so it wins
+over an enclosing `mouse_region`; not while the press is armed, after a long-press fired, or
+after the detector stood down for a nested drag or scroll. When the drag ends the detector asks
+for nothing and the next `Move` resolves the cursor.
+
 ## Module Structure
 
 | Module | Responsibility |
@@ -115,6 +122,13 @@ pin all of this.
   multi-contact veto (`ambient_scroll_veto`) while it tracks a second contact, so a pinch over a
   single-finger press inside a `ScrollView`/`ListView` survives the claimant's slop; it never joins
   the nested-scroll claim.
+  Rotation is opt-in: `pinch_detector(..).rotation(true)`, or `PinchRecognizer::with_rotation(bool)`
+  / `set_rotation(bool)`, default off. Off, only the distance slop (`PINCH_SLOP`) begins a gesture
+  and `rotation_delta` is always `0.0`. On, a turn of the line between the contacts also begins
+  one, once it is past `ROTATION_SLOP` (0.1 rad) and sweeps an arc past `PINCH_SLOP` at the current
+  span; Updates then carry `rotation_delta` in radians since the previous event, positive clockwise
+  on screen. The turn accumulated under the slop is not replayed, and `Begin`, `End` and contacts
+  under one logical px apart report `0.0`. `pan_zoom` never turns it on and ignores the field.
 
 - Pan-zoom flow: `pan_zoom(child)` places its child in a `ChildPod` transformed by
   `Affine::translate(offset) * Affine::scale(scale)` (`PanZoomTransform`), so frust-core's

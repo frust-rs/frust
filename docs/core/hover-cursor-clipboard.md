@@ -69,4 +69,4 @@ have no container path between them (see Overlay Portal).
 | Type | Purpose |
 |------|---------|
 | `EditCommand` | The four clipboard/selection verbs a shell or a floated toolbar hands the focused editable: `Copy`/`Cut` carry nothing (the widget owns the selection and answers into the clipboard slot), `Paste(text)` carries text already read by the shell, `SelectAll` is pure selection. `Debug` redacts the paste payload |
-| `CursorIcon` | Non-exhaustive pointer-shape request vocabulary of twelve shapes (`Default`/`Pointer`/`Text`/`Grab`/`Grabbing`/`ColResize`/`RowResize`/`NotAllowed`/`Crosshair`/`Move`/`ZoomIn`/`ZoomOut`) a widget asks for via `EventCtx::set_cursor`, resolved into `RenderRoot::cursor()` |
+| `CursorIcon` | Non-exhaustive pointer-shape request vocabulary of fourteen shapes (`Default`/`Pointer`/`Text`/`Grab`/`Grabbing`/`ColResize`/`RowResize`/`NwseResize`/`NeswResize`/`NotAllowed`/`Crosshair`/`Move`/`ZoomIn`/`ZoomOut`) a widget asks for via `EventCtx::set_cursor`, resolved into `RenderRoot::cursor()` |

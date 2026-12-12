@@ -81,8 +81,11 @@ routing, wheel-to-scale mapping, `set_modifiers`, `KeyUp` pairing, `FileDrop` or
   `InputEvent::Scale` at the cursor, `scale_delta = exp(WHEEL_SCALE_RATE_PER_LINE × lines)` (0.1,
   ~10% per notch), so a widget never sees that chord as `Scroll`; a plain, Alt or Shift wheel stays
   `Scroll`. Winit's `PinchGesture` (macOS only at this pin) maps to the same stream with
-  `scale_delta = 1.0 + delta`; see `desktop-pinch-linux-windows-unavailable` in
-  [LIMITATIONS.md](../LIMITATIONS.md).
+  `scale_delta = 1.0 + delta`. Winit's `RotationGesture` (macOS only) maps to a `Scale` event at
+  the cursor with `scale_delta = 1.0` and `rotation_delta` the delta converted from degrees
+  counterclockwise to radians clockwise (an `Update` only; non-finite deltas are dropped). It
+  bypasses the touch `PinchRecognizer`, so the touch rotation opt-in does not gate it; see
+  `desktop-pinch-linux-windows-unavailable` in [LIMITATIONS.md](../LIMITATIONS.md).
 - **Modifiers:** desktop and web push the chord to the root on every `ModifiersChanged`
   (`RenderRoot::set_modifiers`, read as `EventCtx::modifiers`) and clear it on window focus loss;
   the mobile shells push it with each hardware key and, when it changed, ahead of a touch (so a
@@ -113,7 +116,8 @@ routing, wheel-to-scale mapping, `set_modifiers`, `KeyUp` pairing, `FileDrop` or
 
 - **Cursor:** desktop and web read `RenderRoot::cursor()` after every dispatch (`sync_cursor`,
   beside `sync_ime`) and push it through winit's `Window::set_cursor` (web: the canvas's CSS
-  `cursor`) only on change, `winit_cursor_for` mapping each shape; mobile never reads it. On
-  `CursorLeft` (web: a non-touch canvas `pointerout`) both call `RenderRoot::pointer_left`, re-sync
+  `cursor`) only on change, `winit_cursor_for` mapping each of the fourteen shapes; mobile never
+  reads it. On `CursorLeft` (web: a non-touch canvas `pointerout`) both call
+  `RenderRoot::pointer_left`, re-sync
   the cursor and redraw if a hover ended. See [CORE_ARCHITECTURE.md](../CORE_ARCHITECTURE.md)'s
   Hover and Cursor section.
