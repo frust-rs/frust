@@ -13,20 +13,44 @@
 //! retained [`ContentDemoState`], per `docs/CODE_STANDARDS.md`'s "local state
 //! lives in the retained `Component` element" rule.
 
+use std::cell::Cell;
 use std::time::Duration;
 
 use frust::{
-    ButtonStyle, Color, Component, EdgeInsets, Padding, SizedBox, Theme, View, button, colored_box,
-    column, component, icons, row, text, use_context,
+    ButtonStyle, Color, Component, EdgeInsets, Get, NavigatorController, Padding, PopResult,
+    RwSignal, Set, SizedBox, Theme, View, WithUntracked, button, colored_box, column, component,
+    icons, row, text, use_context,
 };
 use frust_glyph::{
     BadgeVariant, StatDelta, TableSort, TableWidth, TermLine, accordion, badge, count_pill_n,
     empty_state, glyph_card, glyph_list, glyph_list_item, glyph_list_row, glyph_table,
-    glyph_two_pane, pane_section, section_header, stat_card, status_dot, table_column, table_text,
-    table_view, tag, term_block, tooltip,
+    glyph_two_pane, menu_header, menu_item, pane_section, section_header, show_glyph_menu,
+    stat_card, status_dot, table_column, table_text, table_view, tag, term_block, tooltip,
 };
 
+use super::appbar::{anchor_reporter, named_anchor};
 use crate::CatalogState;
+
+thread_local! {
+    /// The last row-menu action. Lives outside [`ContentDemoState`] because the
+    /// menu's result callback runs against the app's [`CatalogState`], not the
+    /// nested component's state (self-healing like the other pages' caches).
+    static ROW_ACTION: Cell<Option<RwSignal<String>>> = const { Cell::new(None) };
+}
+
+/// The cached row-menu action signal, recreated if its owner was disposed.
+fn row_action() -> RwSignal<String> {
+    ROW_ACTION.with(|cell| {
+        if let Some(sig) = cell.get()
+            && sig.try_with_untracked(|_| ()).is_some()
+        {
+            return sig;
+        }
+        let sig = RwSignal::new(String::new());
+        cell.set(Some(sig));
+        sig
+    })
+}
 
 /// Section-heading accent color (mirrors the shell header's amber title in
 /// `crate::header_row`).
@@ -49,8 +73,10 @@ const STAT_GAP: f64 = 10.0;
 
 /// See the page-fn contract in [`crate::pages`]. Content has no shared signal
 /// to read — it only mounts [`ContentDemo`]'s own retained local state.
-pub fn page(_state: &CatalogState) -> impl View<CatalogState> {
-    component(ContentDemo)
+pub fn page(state: &CatalogState) -> impl View<CatalogState> {
+    component(ContentDemo {
+        nav: state.nav.clone(),
+    })
 }
 
 /// A titled section: an accent heading over `body`, with trailing space
@@ -95,7 +121,10 @@ struct ContentDemoState {
 }
 
 /// The content page's own [`Component`] (see the [module docs](self)).
-struct ContentDemo;
+struct ContentDemo {
+    /// The app navigator, so a row's menu can be pushed over the page.
+    nav: NavigatorController<CatalogState>,
+}
 
 impl Component for ContentDemo {
     type State = ContentDemoState;
@@ -121,7 +150,10 @@ impl Component for ContentDemo {
             .child(section("Stat cards", stat_card_grid()))
             .child(section("Compact stat cards", compact_stat_cards()))
             .child(section("List", list_demo(state)))
-            .child(section("List rows (picker)", picker_demo(state)))
+            .child(section(
+                "List rows (picker)",
+                picker_demo(state, self.nav.clone()),
+            ))
             .child(section("Section headers", section_header_demo(state)))
             .child(section("Data table", table_demo(state)))
             .child(section("Two-pane settings", two_pane_demo(state)))
@@ -225,7 +257,13 @@ fn list_demo(state: &ContentDemoState) -> impl View<ContentDemoState> {
 
 /// Picker-style `glyph_list_row`s: a colour-swatch leading view, a `tag` in the
 /// trailing slot of the first row, and the selected mark on the picked row.
-fn picker_demo(state: &ContentDemoState) -> impl View<ContentDemoState> {
+/// The first two rows also open a headed menu on a long press or a secondary
+/// click (anchored at the row's own painted rect); a plain press still
+/// selects the row. The chosen action shows in a status line.
+fn picker_demo(
+    state: &ContentDemoState,
+    nav: NavigatorController<CatalogState>,
+) -> impl View<ContentDemoState> {
     let picked = state.picked_device;
     let devices = [
         ("Pixel 5", "Android 14", Color::from_rgb8(0x3d, 0xdc, 0x84)),
@@ -236,6 +274,7 @@ fn picker_demo(state: &ContentDemoState) -> impl View<ContentDemoState> {
         ),
         ("Desktop", "macOS", Color::from_rgb8(0xff, 0xb6, 0x27)),
     ];
+    let action_sig = row_action();
     let mut list = column();
     for (i, (title, sub, swatch)) in devices.into_iter().enumerate() {
         let mut item = glyph_list_row::<ContentDemoState>(title)
@@ -246,9 +285,49 @@ fn picker_demo(state: &ContentDemoState) -> impl View<ContentDemoState> {
         if i == 0 {
             item = item.trailing(tag::<ContentDemoState>("default"));
         }
-        list = list.child(item);
+        let anchor = named_anchor("picker-row", i);
+        if i < 2 {
+            let open_menu = {
+                let nav = nav.clone();
+                let anchor = anchor.clone();
+                move || {
+                    let header = title.to_string();
+                    show_glyph_menu(
+                        &nav,
+                        anchor.get(),
+                        move || {
+                            vec![
+                                menu_header(header.clone()),
+                                menu_item("Set as default"),
+                                menu_item("Forget device"),
+                            ]
+                        },
+                        move |_: &mut CatalogState, result: PopResult| {
+                            action_sig.set(match result.take::<usize>() {
+                                Some(1) => format!("{title}: Set as default"),
+                                Some(2) => format!("{title}: Forget device"),
+                                _ => format!("{title}: menu dismissed"),
+                            });
+                        },
+                    );
+                }
+            };
+            let secondary_open = open_menu.clone();
+            item = item
+                .on_long_press(move |_: &mut ContentDemoState| open_menu())
+                .on_secondary_tap(move |_: &mut ContentDemoState| secondary_open());
+        }
+        list = list.child(anchor_reporter(item, anchor));
     }
-    list
+    let action = action_sig.get();
+    list.child(SizedBox(None, Some(6.0))).child(
+        text(if action.is_empty() {
+            "long-press or right-click the first two rows for a menu".to_string()
+        } else {
+            format!("last row action: {action}")
+        })
+        .size(11.0),
+    )
 }
 
 /// `section_header`s heading two groups of list rows: one with a count and a
