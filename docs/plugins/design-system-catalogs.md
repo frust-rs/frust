@@ -36,33 +36,34 @@ extension seams.
   `title_trailing(view)` (the title then ellipsizes on one line) and `semantics_label(text)`. The
   `stat_card` builders are `delta`, `value_size`, `padding`, `label_color`, `value_color` and
   `background`.
-- **Glyph workbench components** (an editor- or console-style shell; the catalog example's
-  Workbench section, its eleventh, demos each). Navigation and chrome: `glyph_rail` over
-  `rail_item` tiles (badges, a scrolling item area between fixed leading and trailing slots);
-  `tab_chips` over `tab_chip` (index, leading and status views, close, pinned actions);
-  `glyph_status_bar` over `status_segment` and `status_view` (priority-ordered dropping when
-  narrow); `section_header` (count and trailing action); `glyph_search_field`. Data and input:
-  `glyph_table` (sortable header over a virtualized body, controlled sort and selection);
-  `glyph_stepper` (controlled, press-and-hold repeat at `STEPPER_REPEAT_DELAY` then
-  `STEPPER_REPEAT_INTERVAL`); `glyph_two_pane` over `pane_section` (list and detail, one pane under
-  its breakpoint). Marks: `count_pill`, `count_pill_n`, `status_dot`; `glyph_kbd`,
-  `glyph_kbd_chord` and `glyph_kbd_for(&Chord)` key caps, which also trail a `MenuItem` through
-  `shortcut` / `shortcut_parts`; `AvatarView::status`, `status_color` and `corner_badge`. Banners:
-  `alert_with` (an action slot) and `AppBarView::banner_action`, with `BannerVariant::Info`.
-  Overlays are in [design-system-overlays.md](design-system-overlays.md).
-  `tab_chips` takes `on_long_press(state, index)` (a held primary press on a chip's body; the
-  release then selects, closes and pans nothing) and `on_secondary_tap(state, index)` (a right
-  click on a chip, close mark included; it selects nothing); `glyph_list_row` takes
-  `on_long_press` and `on_secondary_tap` with no index. Both fire on the `Housekeeping` pass or
-  the release, add no accessibility action (the app offers the same menu another way), and a
-  secondary press fires only for its own `Up` (the same-press rule in
-  [gestures.md](../widgets/gestures.md)). No other Glyph component acts on a secondary press.
-  `segmented_control` takes `counts(Vec<Option<u32>>)`, a count pill after each label (entry `i`
-  for segment `i`; a missing entry or `None` shows none). `glyph_rail` takes a second group of
-  tiles: `secondary(items)` pinned at the bottom under a hairline divider (scrolling after the
-  main tiles on a rail too short to pin it), with its own `secondary_selected(Option<usize>)`,
-  `on_secondary_select` and `secondary_label`; indices are positions in that list. `trailing`
-  remains for non-selectable content (a settings button, an avatar).
+- **Glyph workbench components** (an editor- or console-style shell; the catalog example's Workbench
+  section, its eleventh, demos each). Navigation and chrome: `glyph_rail` over `rail_item` tiles
+  (badges, a scrolling item area between fixed leading and trailing slots); `tab_chips` over
+  `tab_chip` (index, leading and status views, close, pinned actions); `glyph_status_bar` over
+  `status_segment` and `status_view` (priority-ordered dropping when narrow); `section_header`
+  (count and trailing action); `glyph_search_field`. Data and input: `glyph_table` (sortable header
+  over a virtualized body, controlled sort and selection); `glyph_stepper` (controlled,
+  press-and-hold repeat at `STEPPER_REPEAT_DELAY` then `STEPPER_REPEAT_INTERVAL`); `glyph_two_pane`
+  over `pane_section` (list and detail, one pane under its breakpoint). Marks: `count_pill`,
+  `count_pill_n`, `status_dot`; `glyph_kbd`, `glyph_kbd_chord` and `glyph_kbd_for(&Chord)` key caps,
+  which also trail a `MenuItem` through `shortcut` / `shortcut_parts`; `AvatarView::status`,
+  `status_color` and `corner_badge`. Banners: `alert_with` (an action slot) and
+  `AppBarView::banner_action`, with `BannerVariant::Info`. Overlays are in
+  [design-system-overlays.md](design-system-overlays.md). `tab_chips` takes `on_long_press(state,
+  index)` (a held primary press on a chip's body; the release then selects, closes and pans nothing)
+  and `on_secondary_tap(state, index, details)` (a right click on a chip, close mark included; it
+  selects nothing); `glyph_list_row` takes `on_long_press` and `on_secondary_tap(state, details)`.
+  `details` is a `SecondaryTapDetails` whose `local_position` is widget-local (the strip or the
+  row), not window space. Both fire on the `Housekeeping` pass or the release, add no accessibility
+  action (the app offers the same menu another way), and a secondary press fires only for its own
+  `Up` (the same-press rule in [gestures.md](../widgets/gestures.md)). No other Glyph component acts
+  on a secondary press. `segmented_control` takes `counts(Vec<Option<u32>>)`, a count pill after
+  each label (entry `i` for segment `i`; a missing entry or `None` shows none). `glyph_rail` takes a
+  second group of tiles: `secondary(items)` pinned at the bottom under a hairline divider (scrolling
+  after the main tiles on a rail too short to pin it), with its own
+  `secondary_selected(Option<usize>)`, `on_secondary_select` and `secondary_label`; indices are
+  positions in that list. `trailing` remains for non-selectable content (a settings button, an
+  avatar).
 
 - **Which Glyph toast API.** For a simple message use the string queue (`toast_host` with
   `show`): one toast at a time, a fixed 2.4 s hold, no input, an append-only list. For a duration,

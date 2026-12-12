@@ -46,13 +46,13 @@ in a catalog.
   rule in [WIDGETS_CODE_STANDARDS.md](../WIDGETS_CODE_STANDARDS.md)), so Escape and the barrier work
   with no press first, while a field inside that autofocuses keeps the session. Modal hosts always
   do (the shadcn, beUI and Material `modal` hosts; Material sheet and FAB menu; Glyph dialog, sheets
-  and menu; Cupertino alert and action sheet; beUI bloom menu). An `anchored` host does per caller
-  (`focus_on_appear`, default off): menus, selects and popovers opt in, the Material dropdown and
-  beUI context menu take it in their panel, and a searchable dropdown, a combobox and every tooltip
-  never do (a combobox or command search field takes typing after one press). A sheet dismisses on
-  an Escape a Tab-focused control declines, not on one that only blurs a field. A bare Tab passes
-  the three modal hosts' barrier only on a modal pushed as a page. Focus returns on close only to an
-  opener that is a Tab stop (`material-no-focus-traversal`, `beui-focus-and-keys` in
+  menu and popover; Cupertino alert and action sheet; beUI bloom menu). An `anchored` host does per
+  caller (`focus_on_appear`, default off): menus, selects and popovers opt in, the Material dropdown
+  and beUI context menu take it in their panel, and a searchable dropdown, a combobox and every
+  tooltip never do (a combobox or command search field takes typing after one press). A sheet
+  dismisses on an Escape a Tab-focused control declines, not on one that only blurs a field. A bare
+  Tab passes the three modal hosts' barrier only on a modal pushed as a page. Focus returns on close
+  only to an opener that is a Tab stop (`material-no-focus-traversal`, `beui-focus-and-keys` in
   [LIMITATIONS.md](../LIMITATIONS.md)).
 
 - **Both plugins' overlay hosts animate their exit, not just their entrance.** Each `modal` host
@@ -65,10 +65,10 @@ in a catalog.
   *kept-mounted pattern*, in each plugin's `overlay/anchored.rs`; see
   `shadcn-anchored-exit-needs-kept-mounted` in [LIMITATIONS.md](../LIMITATIONS.md)).
 
-- **Every staged-exit host removes its own page by token.** The Glyph sheet, side sheet and dialog
-  and the shadcn, Material and beUI modal hosts mark their page with a `PageToken` at push and
-  remove it with `NavigatorController::pop_page` when the exit settles, never a bare `pop()`, so a
-  page pushed above an exiting overlay stays and the overlay's page leaves from under it. A
+- **Every staged-exit host removes its own page by token.** The Glyph sheet, side sheet, dialog and
+  popover and the shadcn, Material and beUI modal hosts mark their page with a `PageToken` at push
+  and remove it with `NavigatorController::pop_page` when the exit settles, never a bare `pop()`, so
+  a page pushed above an exiting overlay stays and the overlay's page leaves from under it. A
   programmatic close or dismiss (a Glyph sheet handle's `close`, say) requests a repaint itself,
   since the exit only advances while painted. An exiting Glyph overlay stays modal but routes no
   input to its content. `show_glyph_dialog` removes the dialog's page itself and then runs a
@@ -97,9 +97,10 @@ in a catalog.
   `None`), and the scrim alpha, its barrier and the Push narrowing follow `p`; `open` is ignored
   for the extent. While it is `Some`, a scrim tap and Escape do not call `on_request_close`, since
   the gesture owns open and close. Clearing it to `None` animates from the extent last shown to the
-  `open` target, with no jump. Wire it to `frust_widgets::edge_pan`, arming it only while the
-  panel is closed: an edge pan opens the panel and its progress starts near 0, so driving an open
-  panel from it would snap it almost shut. `on_update` sets the app's progress to
+  `open` target, with no jump. Wire it to `frust_widgets::edge_pan(..).enabled(!open)`, so the
+  detector does not arm while the panel is open: an edge pan opens the panel and its progress
+  starts near 0, so driving an open panel from it would snap it almost shut. As a safeguard,
+  `on_update` sets the app's progress to
   `Some(update.progress)` only when `open` is `false`; `on_end` sets `open` from
   `end.progress >= 0.5` or the release velocity (the app's threshold) and clears the progress,
   `on_cancel` clears it. The settle spring starts at rest from the extent the finger left.
@@ -110,13 +111,17 @@ in a catalog.
   the generic sibling of the menu, pushed as a transparent navigator page with no scrim.
   *Anchor:* a `kurbo::Rect` in window coordinates that the app captures itself (a widget's painted
   bounds, or a small rect around a pointer); a zero-size rect places against a point. *Placement:*
+  through `frust::authoring::place_with_side`, which also reports the side a flip landed on:
   `side` (default bottom), `align` (default start) and `offset` (8 px) with the collision flip and
   the clamp both on inside an 8 px window margin; the panel is at most `max_width` (320 px) wide.
   *No scrolling:* content taller than the window is clipped at the panel, so long content takes
   the app's own scroller. *Dismissal:* Escape, a press and release outside, a back press and the
   handle's `close` all stage the same exit and call `on_close` once; `dismissable(false)` disables
   the three user gestures (a back press is ignored) but not the handle. A press that starts inside
-  never dismisses. It takes the focus session as it appears and returns focus on close.
+  never dismisses. It takes the focus session as it appears and returns focus on close. *Close
+  during enter:* the exit ramps down from the enter progress reached, never from full size, and a
+  close before the first frame paints removes the popover with no animation, still calling
+  `on_close` once. The Glyph menu and dialog follow the same rule.
 
 - **Glyph menu title row.** `menu_header(title)` (`MenuEntry::Header`) is a non-interactive
   caption row: no hover or pressed state, a press does nothing and the menu stays open. It holds
@@ -130,6 +135,13 @@ in a catalog.
   next or previous group, wrapping; with fewer than two groups Tab is left to focus traversal.
   `on_select_with` replaces `on_select`, which is then never called, and reports the held
   `Modifiers`; Enter activates the highlighted row under any modifier combination.
+
+- **Glyph secondary taps on `tab_chips` and `glyph_list_row`.** Only the `Up` of the same press
+  fires `on_secondary_tap`: a newer pointer `Down` anywhere cancels a held secondary press. A
+  secondary click chorded during a held primary press cancels that press and fires nothing. A
+  slot child (a row's trailing or leading view, a chip's pod) that handles the press suppresses
+  the callback. It receives `SecondaryTapDetails`, whose `local_position` is in the widget's own
+  coordinates (the strip or the row), not window space.
 
 - **Glyph toasts differ in input model.** The string host is event-transparent: every pointer event
   passes through. The typed host (`toast_host_with`) takes input only inside its cards: action

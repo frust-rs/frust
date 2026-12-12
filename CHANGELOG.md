@@ -71,7 +71,15 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   for a gesture that acts on `Up` only while no newer `Down` came between.
 - `CommandPaletteView::on_key` (a key hook ahead of the palette) and `on_select_with` (selection
   that reports the held modifiers).
-- `on_long_press` and `on_secondary_tap` on Glyph `tab_chips` and `glyph_list_row`.
+- `on_long_press` and `on_secondary_tap` on Glyph `tab_chips` and `glyph_list_row`. A chip's
+  `on_secondary_tap` takes `|state, index, details: SecondaryTapDetails|` and a row's takes
+  `|state, details: SecondaryTapDetails|`; `details.local_position` is in the widget's own
+  coordinates (the strip for a chip, the row for a row), not window space.
+- `frust::authoring::place_with_side`: `place` that also returns the `OverlaySide` a flipped
+  overlay landed on. `place` is unchanged. The Glyph popover places through it.
+- `TextInputWidget::is_composing()`, and `TextInputWidget` is exported from the `frust` facade.
+- `SecondaryTapDetails::new(local_position, modifiers)`, so a design system that recognises a
+  secondary tap itself can hand the details to its own callbacks.
 - `GlyphDockedView::progress(Option<f64>)`, a controlled open extent for a finger-following drawer
   wired to `edge_pan`.
 - `glyph_popover` and `show_glyph_popover`: a free-content popover anchored to a window-space
@@ -268,6 +276,17 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Fixed
 
+- A Glyph long press on `tab_chips` and `glyph_list_row` fires at its threshold on desktop, not on
+  the next input.
+- A chorded right-click during a held primary press no longer selects a Glyph tab chip or presses
+  a list row; it cancels the press.
+- The Glyph command palette's key hook runs on the first key after a composition ends.
+- `glyph_rail` reveals an app-selected secondary tile when the secondary group flows.
+- Clearing a held `GlyphDockedView::progress` after a row-width change animates from the extent
+  last shown and no longer jumps.
+- A Glyph popover, menu or dialog closed while it is opening exits from its current enter
+  progress and no longer jumps to full size; one closed before its first frame is removed with no
+  animation.
 - On Android, a hardware Shift, Ctrl or Alt+Enter that a `Terminal` field declined was followed by
   a second, bare Enter to the same field. The press now reaches it once.
 - On Android, a hardware forward Delete, or a Backspace with Shift, Ctrl, Alt or Meta held, in a
