@@ -39,6 +39,7 @@
 //! `build` body.
 
 pub mod agent_chat;
+pub(crate) mod anchor;
 pub mod appbar;
 pub mod buttons_forms;
 pub mod content;
