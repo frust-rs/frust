@@ -235,7 +235,7 @@ pub use crate::text::{ThemeTextColor, ThemeTextType};
 /// menu, tooltip and context menu place a surface through [`place`] and host it
 /// through [`OverlaySlot`], reaching both through `frust::authoring` alone.
 pub use crate::overlay::{
-    OverlayAlign, OverlayAnchor, OverlayPlacement, OverlaySide, OverlaySlot, place,
+    OverlayAlign, OverlayAnchor, OverlayPlacement, OverlaySide, OverlaySlot, place, place_with_side,
 };
 
 /// The overlay registry's own vocabulary, re-exported from `frust-core` so a
@@ -1422,6 +1422,12 @@ mod authoring_surface_tests {
             kurbo::Rect,
             crate::authoring::OverlayPlacement,
         ) -> kurbo::Rect = crate::authoring::place;
+        let _place_with_side: fn(
+            kurbo::Rect,
+            kurbo::Size,
+            kurbo::Rect,
+            crate::authoring::OverlayPlacement,
+        ) -> (kurbo::Rect, crate::authoring::OverlaySide) = crate::authoring::place_with_side;
         let _side: crate::authoring::OverlaySide = crate::authoring::OverlaySide::Top;
         let _align: crate::authoring::OverlayAlign = crate::authoring::OverlayAlign::Center;
         let _anchor: crate::authoring::OverlayAnchor = crate::authoring::OverlayAnchor::Owner;

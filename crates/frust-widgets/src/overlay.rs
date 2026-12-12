@@ -402,6 +402,22 @@ fn clamp_into(rect: Rect, field: Rect) -> Rect {
 /// `plugins/material`'s `overlay::anchored`), promoted here so a widget, a
 /// catalog and an app all place a surface the same way.
 pub fn place(anchor: Rect, content: Size, area: Rect, placement: OverlayPlacement) -> Rect {
+    place_with_side(anchor, content, area, placement).0
+}
+
+/// [`place`], also reporting the side the surface ended on.
+///
+/// The returned side is the requested one when it fits or `flip` is off, and
+/// its [`OverlaySide::opposite`] when the flip fired. A design system that
+/// animates a surface from the anchor-facing edge (a popover scaling out of
+/// the anchor) reads the side here instead of re-deriving the flip. The rect
+/// is exactly what [`place`] returns for the same arguments.
+pub fn place_with_side(
+    anchor: Rect,
+    content: Size,
+    area: Rect,
+    placement: OverlayPlacement,
+) -> (Rect, OverlaySide) {
     let field = field(area, placement.padding);
     let mut side = placement.side;
     if placement.flip
@@ -429,11 +445,12 @@ pub fn place(anchor: Rect, content: Size, area: Rect, placement: OverlayPlacemen
         ),
     };
     let rect = Rect::from_origin_size(origin, content);
-    if placement.clamp {
+    let rect = if placement.clamp {
         clamp_into(rect, field)
     } else {
         rect
-    }
+    };
+    (rect, side)
 }
 
 // ---------------------------------------------------------------------------
@@ -1750,6 +1767,71 @@ mod tests {
 
     fn anchor_rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
         Rect::from_origin_size(Point::new(x, y), Size::new(w, h))
+    }
+
+    #[test]
+    fn place_with_side_agrees_with_place_and_reports_the_flip() {
+        let sides = [
+            OverlaySide::Top,
+            OverlaySide::Bottom,
+            OverlaySide::Left,
+            OverlaySide::Right,
+        ];
+        let aligns = [OverlayAlign::Start, OverlayAlign::Center, OverlayAlign::End];
+        let anchors = [
+            anchor_rect(180.0, 280.0, 40.0, 20.0),
+            anchor_rect(0.0, 0.0, 30.0, 30.0),
+            anchor_rect(370.0, 570.0, 30.0, 30.0),
+            anchor_rect(10.0, 300.0, 20.0, 20.0),
+            anchor_rect(200.0, 200.0, 0.0, 0.0),
+        ];
+        let contents = [
+            Size::new(50.0, 40.0),
+            Size::new(200.0, 250.0),
+            Size::new(500.0, 700.0),
+        ];
+        for &side in &sides {
+            for &align in &aligns {
+                for &anchor in &anchors {
+                    for &content in &contents {
+                        for flip in [false, true] {
+                            for clamp in [false, true] {
+                                for padding in [0.0, 8.0] {
+                                    let p = OverlayPlacement {
+                                        side,
+                                        align,
+                                        offset: 6.0,
+                                        flip,
+                                        clamp,
+                                        padding,
+                                    };
+                                    let (rect, got) = place_with_side(anchor, content, AREA, p);
+                                    assert_eq!(rect, place(anchor, content, AREA, p));
+                                    let f = field(AREA, padding);
+                                    let flipped = flip
+                                        && !fits(side, anchor, content, f, 6.0)
+                                        && fits(side.opposite(), anchor, content, f, 6.0);
+                                    let want = if flipped { side.opposite() } else { side };
+                                    assert_eq!(got, want);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // A concrete flip: no room above a top-edge anchor.
+        let p = OverlayPlacement {
+            side: OverlaySide::Top,
+            ..bare()
+        };
+        let (_, got) = place_with_side(
+            anchor_rect(180.0, 10.0, 40.0, 20.0),
+            Size::new(50.0, 40.0),
+            AREA,
+            p,
+        );
+        assert_eq!(got, OverlaySide::Bottom);
     }
 
     #[test]
