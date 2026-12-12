@@ -2312,12 +2312,12 @@ impl Widget for GestureDetectorWidget {
                     return EventResult::Handled;
                 }
                 PointerPhase::Cancel => {
+                    self.secondary_down = None;
                     // Cancel only clears internal flags — never touches app state
                     // (no callback), per the interaction-semantics contract. A
                     // started drag's `cancel` is owed instead: latch the
                     // deferred-callback flush so the next rebuild's Housekeeping
                     // broadcast (real state in scope) pays it.
-                    self.secondary_down = None;
                     if self.settle_cancel() {
                         frust_core::mark_pending_result_flush();
                         ctx.request_redraw();
@@ -4086,12 +4086,10 @@ mod tests {
     fn send_secondary(
         w: &mut GestureDetectorWidget,
         log: &mut SecondaryLog,
-        modifiers: Modifiers,
         event: &InputEvent,
     ) -> EventResult {
         let state_any: &mut dyn Any = log;
         let mut ctx = EventCtx::new(state_any, Point::ZERO, Size::new(100.0, 100.0));
-        let _ = modifiers;
         w.event(&mut ctx, event)
     }
 
@@ -4121,11 +4119,11 @@ mod tests {
         let mut log = SecondaryLog::default();
         let sec = frust_core::PointerButton::Secondary;
         let down = ev_button(PointerPhase::Down, 10.0, 10.0, sec);
-        send_secondary(&mut w, &mut log, Modifiers::NONE, &down);
+        send_secondary(&mut w, &mut log, &down);
         let out = ev_button(PointerPhase::Up, 150.0, 10.0, sec);
-        send_secondary(&mut w, &mut log, Modifiers::NONE, &out);
+        send_secondary(&mut w, &mut log, &out);
         let inside = ev_button(PointerPhase::Up, 20.0, 10.0, sec);
-        send_secondary(&mut w, &mut log, Modifiers::NONE, &inside);
+        send_secondary(&mut w, &mut log, &inside);
         assert!(log.events.is_empty());
     }
 
@@ -4135,9 +4133,9 @@ mod tests {
         let mut log = SecondaryLog::default();
         let sec = frust_core::PointerButton::Secondary;
         let down = ev_button(PointerPhase::Down, 150.0, 10.0, sec);
-        send_secondary(&mut w, &mut log, Modifiers::NONE, &down);
+        send_secondary(&mut w, &mut log, &down);
         let up = ev_button(PointerPhase::Up, 20.0, 10.0, sec);
-        send_secondary(&mut w, &mut log, Modifiers::NONE, &up);
+        send_secondary(&mut w, &mut log, &up);
         assert!(log.events.is_empty());
     }
 
@@ -4147,15 +4145,10 @@ mod tests {
         let mut log = SecondaryLog::default();
         let sec = frust_core::PointerButton::Secondary;
         let down = ev_button(PointerPhase::Down, 10.0, 10.0, sec);
-        send_secondary(&mut w, &mut log, Modifiers::NONE, &down);
-        send_secondary(
-            &mut w,
-            &mut log,
-            Modifiers::NONE,
-            &ev(PointerPhase::Cancel, 10.0, 10.0),
-        );
+        send_secondary(&mut w, &mut log, &down);
+        send_secondary(&mut w, &mut log, &ev(PointerPhase::Cancel, 10.0, 10.0));
         let up = ev_button(PointerPhase::Up, 10.0, 10.0, sec);
-        send_secondary(&mut w, &mut log, Modifiers::NONE, &up);
+        send_secondary(&mut w, &mut log, &up);
         assert!(log.events.is_empty());
     }
 
@@ -4164,18 +4157,15 @@ mod tests {
         let mut w = secondary_widget(true);
         let mut log = SecondaryLog::default();
         let sec = frust_core::PointerButton::Secondary;
-        let none = Modifiers::NONE;
-        send_secondary(&mut w, &mut log, none, &ev(PointerPhase::Down, 10.0, 10.0));
+        send_secondary(&mut w, &mut log, &ev(PointerPhase::Down, 10.0, 10.0));
         send_secondary(
             &mut w,
             &mut log,
-            none,
             &ev_button(PointerPhase::Down, 12.0, 10.0, sec),
         );
         send_secondary(
             &mut w,
             &mut log,
-            none,
             &ev_button(PointerPhase::Up, 12.0, 10.0, sec),
         );
         assert_eq!(log.events, vec!["cancel"]);
@@ -4183,26 +4173,116 @@ mod tests {
         send_secondary(
             &mut w,
             &mut log,
-            none,
             &ev_button(PointerPhase::Up, 12.0, 10.0, sec),
         );
         assert_eq!(log.events, vec!["cancel"]);
     }
 
+    /// A child that records the pointer events it sees into a shared log and
+    /// answers every one with a fixed result.
+    struct Probe {
+        seen: Rc<std::cell::RefCell<Vec<PointerPhase>>>,
+        result: EventResult,
+    }
+    struct ProbeWidget {
+        seen: Rc<std::cell::RefCell<Vec<PointerPhase>>>,
+        result: EventResult,
+    }
+    impl<State: 'static> View<State> for Probe {
+        type Element = ProbeWidget;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> ProbeWidget {
+            ProbeWidget {
+                seen: self.seen.clone(),
+                result: self.result,
+            }
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _element: &mut ProbeWidget,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+    impl Widget for ProbeWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.max()
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+        fn event(&mut self, _ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            if let InputEvent::Pointer(p) = event {
+                self.seen.borrow_mut().push(p.phase);
+            }
+            self.result
+        }
+    }
+
+    fn probe_widget(
+        result: EventResult,
+    ) -> (
+        GestureDetectorWidget,
+        Rc<std::cell::RefCell<Vec<PointerPhase>>>,
+    ) {
+        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let view = GestureDetector::<SecondaryLog, _>(Probe {
+            seen: seen.clone(),
+            result,
+        })
+        .on_secondary_tap(|s: &mut SecondaryLog, _| s.events.push("secondary".into()));
+        let mut counter = 0u64;
+        (
+            View::<SecondaryLog>::build(&view, &mut BuildCtx::new(&mut counter)),
+            seen,
+        )
+    }
+
     #[test]
     fn the_child_still_receives_both_secondary_events() {
-        let mut w = secondary_widget(true);
+        let (mut w, seen) = probe_widget(EventResult::Ignored);
         let mut log = SecondaryLog::default();
         let sec = frust_core::PointerButton::Secondary;
         let down = ev_button(PointerPhase::Down, 10.0, 10.0, sec);
         let up = ev_button(PointerPhase::Up, 10.0, 10.0, sec);
-        let r_down = send_secondary(&mut w, &mut log, Modifiers::NONE, &down);
-        let r_up = send_secondary(&mut w, &mut log, Modifiers::NONE, &up);
-        // `Blank` handles nothing, so the detector must forward the child's
-        // unhandled result unchanged on both events, and still fire.
+        let r_down = send_secondary(&mut w, &mut log, &down);
+        let r_up = send_secondary(&mut w, &mut log, &up);
+        // The child saw both events, its unhandled result is passed through
+        // unchanged on both, and the callback still fires.
+        assert_eq!(*seen.borrow(), vec![PointerPhase::Down, PointerPhase::Up]);
         assert_eq!(r_down, EventResult::Ignored);
         assert_eq!(r_up, EventResult::Ignored);
-        assert_eq!(log.events.len(), 1);
+        assert_eq!(log.events, vec!["secondary"]);
+    }
+
+    #[test]
+    fn a_secondary_tap_fires_once_even_when_the_child_handles_the_click() {
+        let (mut w, seen) = probe_widget(EventResult::Handled);
+        let mut log = SecondaryLog::default();
+        let sec = frust_core::PointerButton::Secondary;
+        let down = ev_button(PointerPhase::Down, 10.0, 10.0, sec);
+        let up = ev_button(PointerPhase::Up, 10.0, 10.0, sec);
+        let r_down = send_secondary(&mut w, &mut log, &down);
+        let r_up = send_secondary(&mut w, &mut log, &up);
+        assert_eq!(*seen.borrow(), vec![PointerPhase::Down, PointerPhase::Up]);
+        assert_eq!(log.events, vec!["secondary"], "fires exactly once");
+        assert_eq!(r_down, EventResult::Handled);
+        assert_eq!(
+            r_up,
+            EventResult::Handled,
+            "the child's result passes through"
+        );
+    }
+
+    #[test]
+    fn a_secondary_down_does_not_request_pointer_capture() {
+        let mut w = secondary_widget(true);
+        let mut log = SecondaryLog::default();
+        let sec = frust_core::PointerButton::Secondary;
+        let down = ev_button(PointerPhase::Down, 10.0, 10.0, sec);
+        let state_any: &mut dyn Any = &mut log;
+        let mut ctx = EventCtx::new(state_any, Point::ZERO, Size::new(100.0, 100.0));
+        w.event(&mut ctx, &down);
+        assert!(!ctx.is_pointer_captured());
     }
 
     #[test]
@@ -4210,17 +4290,14 @@ mod tests {
         let mut w = secondary_widget(true);
         let mut log = SecondaryLog::default();
         let mid = frust_core::PointerButton::Middle;
-        let none = Modifiers::NONE;
         send_secondary(
             &mut w,
             &mut log,
-            none,
             &ev_button(PointerPhase::Down, 10.0, 10.0, mid),
         );
         send_secondary(
             &mut w,
             &mut log,
-            none,
             &ev_button(PointerPhase::Up, 10.0, 10.0, mid),
         );
         assert!(log.events.is_empty());
@@ -4231,22 +4308,19 @@ mod tests {
         let mut w = secondary_widget(false);
         let mut log = SecondaryLog::default();
         let sec = frust_core::PointerButton::Secondary;
-        let none = Modifiers::NONE;
         send_secondary(
             &mut w,
             &mut log,
-            none,
             &ev_button(PointerPhase::Down, 10.0, 10.0, sec),
         );
         send_secondary(
             &mut w,
             &mut log,
-            none,
             &ev_button(PointerPhase::Up, 10.0, 10.0, sec),
         );
         assert!(log.events.is_empty());
-        send_secondary(&mut w, &mut log, none, &ev(PointerPhase::Down, 10.0, 10.0));
-        send_secondary(&mut w, &mut log, none, &ev(PointerPhase::Up, 10.0, 10.0));
+        send_secondary(&mut w, &mut log, &ev(PointerPhase::Down, 10.0, 10.0));
+        send_secondary(&mut w, &mut log, &ev(PointerPhase::Up, 10.0, 10.0));
         assert_eq!(log.events, vec!["tap"]);
     }
 
