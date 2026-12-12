@@ -1666,13 +1666,11 @@ impl Widget for GlyphRailWidget {
             if let InputEvent::Semantics(routed) = event
                 && routed.action == Action::Click
                 && let Some(slot) = ctx.semantics_slot()
+                && let Some((group, j)) = self.slot_map().tab(slot as usize)
+                && self.item_enabled(group, j)
             {
-                if let Some((group, j)) = self.slot_map().tab(slot as usize)
-                    && self.item_enabled(group, j)
-                {
-                    self.activate(ctx, group, j);
-                    return EventResult::Handled;
-                }
+                self.activate(ctx, group, j);
+                return EventResult::Handled;
             }
             return EventResult::Ignored;
         }
@@ -1785,10 +1783,8 @@ impl Widget for GlyphRailWidget {
         if let Some(p) = &self.trailing {
             p.semantics_child(ctx);
         }
-        if focus_on_rail {
-            if let Some(list) = list {
-                ctx.set_focused(focused.unwrap_or(list));
-            }
+        if focus_on_rail && let Some(list) = list {
+            ctx.set_focused(focused.unwrap_or(list));
         }
     }
 
