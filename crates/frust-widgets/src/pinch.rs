@@ -18,14 +18,15 @@
 //!   more than [`PINCH_SLOP`] from where it stood when the pair formed. Begin
 //!   carries `scale_delta == 1.0`: the slop is consumed, so the content does not
 //!   jump by the slop's worth at recognition.
-//!   A turn of the contact line past [`ROTATION_SLOP`] begins the gesture too.
+//!   A turn of the contact line past [`ROTATION_SLOP`] begins the gesture too,
+//!   but only once the arc it sweeps at the current span exceeds [`PINCH_SLOP`].
 //! - **Update** on every pair-member move after that: `scale_delta` is the
 //!   multiplicative change in inter-contact distance since the previous event,
 //!   `focal` the pair's midpoint, `velocity` the smoothed rate (below).
 //!   `rotation_delta` is the change, in radians, of the angle of the line from
 //!   the first contact to the second since the previous event, wrapped into
 //!   `(-pi, pi]`; positive is clockwise on screen (y down). It stays `0.0`
-//!   until the line has turned more than [`ROTATION_SLOP`] from where the pair
+//!   until the line has turned past the slop (above) from where the pair
 //!   formed; the angle accumulated under the slop is not replayed. It is also
 //!   `0.0` while the contacts are closer than one logical px. Begin and End
 //!   carry `rotation_delta == 0.0`.
@@ -130,8 +131,9 @@ pub const MAX_PINCH_CONTACTS: usize = 10;
 const MIN_SPAN: f64 = 1.0;
 
 /// How far (radians) the line between the two pinch contacts must turn from its
-/// angle when the pair formed before rotation is reported (about 5.7 degrees),
-/// and before a pure turn begins a gesture.
+/// angle when the pair formed (about 5.7 degrees) before rotation is reported
+/// or a pure turn begins a gesture. The turn also has to sweep an arc of more
+/// than [`PINCH_SLOP`] at the current span, so a small span needs real travel.
 ///
 /// **Community-approximate**: a hand-tuned value, large enough that the small
 /// incidental twist of a plain pinch stays silent.
@@ -144,6 +146,14 @@ fn wrap_angle(d: f64) -> f64 {
         d -= std::f64::consts::TAU;
     }
     d
+}
+
+/// Whether a turn of the contact line from `start` to `angle` is past the
+/// rotation slop: more than [`ROTATION_SLOP`] radians AND an arc of more than
+/// [`PINCH_SLOP`] logical px at `distance`.
+fn turn_past_slop(angle: f64, start: f64, distance: f64) -> bool {
+    let turn = wrap_angle(angle - start).abs();
+    turn > ROTATION_SLOP && distance * turn > PINCH_SLOP
 }
 
 /// Where the recogniser stands with its current pair.
@@ -350,7 +360,7 @@ impl PinchRecognizer {
                 let angle = self.angle();
                 let start_angle = start_angle.or(angle);
                 let turned = match (angle, start_angle) {
-                    (Some(a), Some(s)) => wrap_angle(a - s).abs() > ROTATION_SLOP,
+                    (Some(a), Some(s)) => turn_past_slop(a, s, distance),
                     _ => false,
                 };
                 if (distance - start_distance).abs() <= PINCH_SLOP && !turned {
@@ -389,8 +399,7 @@ impl PinchRecognizer {
                 if let Some(a) = angle {
                     if let Some(l) = last_angle {
                         if !rotating {
-                            rotating = start_angle
-                                .is_some_and(|s| wrap_angle(a - s).abs() > ROTATION_SLOP);
+                            rotating = start_angle.is_some_and(|s| turn_past_slop(a, s, distance));
                         }
                         if rotating {
                             rotation_delta = wrap_angle(a - l);
@@ -461,7 +470,8 @@ impl<State: 'static> PinchDetectorView<State> {
     ///
     /// [`ScaleEvent::rotation_delta`] is the turn of the line between the two
     /// fingers since the previous event, in radians, positive clockwise on
-    /// screen; it stays `0.0` until the turn passes [`ROTATION_SLOP`]. A
+    /// screen; it stays `0.0` until the turn passes [`ROTATION_SLOP`] and sweeps an
+    /// arc past [`PINCH_SLOP`] at the current span. A
     /// consumer built on `pan_zoom` ignores it.
     pub fn on_scale<F: Fn(&mut State, ScaleEvent) + 'static>(mut self, on_scale: F) -> Self {
         self.on_scale = Some(std::rc::Rc::new(on_scale));
@@ -1006,7 +1016,7 @@ mod tests {
     fn a_turn_begins_past_the_slop_and_deltas_sum_after_it() {
         let mut r = turner(0.0, 100.0);
         assert!(turn_to(&mut r, 0.05, 100.0, 16.0).is_empty());
-        let begin = turn_to(&mut r, 0.12, 100.0, 32.0);
+        let begin = turn_to(&mut r, 0.2, 100.0, 32.0);
         assert_eq!(begin[0].phase, ScalePhase::Begin);
         assert_eq!(begin[0].rotation_delta, 0.0);
         assert_eq!(begin[0].scale_delta, 1.0);
@@ -1017,7 +1027,7 @@ mod tests {
         assert!(events.iter().all(|e| e.phase == ScalePhase::Update));
         let sum = rotation(&events);
         // Everything after the Begin event: the turn from where Begin fired.
-        assert!((sum - (0.5 - 0.12)).abs() < 0.02, "{sum}");
+        assert!((sum - (0.5 - 0.2)).abs() < 0.02, "{sum}");
         assert!((scale(&events) - 1.0).abs() < 0.01);
     }
 
@@ -1083,8 +1093,64 @@ mod tests {
         assert_eq!(begin[0].phase, ScalePhase::Begin);
         let under = turn_to(&mut r, 0.08, 160.0, 32.0);
         assert_eq!(rotation(&under), 0.0, "{under:?}");
-        let over = turn_to(&mut r, 0.14, 160.0, 48.0);
+        // Past both thresholds (0.14 rad * 160 px is an arc of 22 px).
+        turn_to(&mut r, 0.14, 160.0, 48.0);
+        let over = turn_to(&mut r, 0.2, 160.0, 64.0);
         assert!((rotation(&over) - 0.06).abs() < 0.03, "{over:?}");
+    }
+
+    #[test]
+    fn sideways_drift_at_a_small_span_does_not_begin() {
+        let mut r = paired();
+        let m =
+            |r: &mut PinchRecognizer, y: f64| r.handle(T1, &pe(PointerPhase::Move, 60.0, y), 16.0);
+        assert_eq!(m(&mut r, 52.1), None);
+        assert_eq!(m(&mut r, 53.0), None);
+        assert!(!r.is_pinching());
+    }
+
+    #[test]
+    fn eight_px_of_drift_at_an_80_px_span_does_not_begin() {
+        let mut r = turner(0.0, 80.0);
+        let moved = r.handle(T1, &pe(PointerPhase::Move, 140.0, 108.5), 16.0);
+        assert_eq!(moved, None);
+    }
+
+    #[test]
+    fn a_parallel_translation_never_begins() {
+        let mut r = paired();
+        // One px per step keeps the half-moved pair near its true geometry.
+        for step in 1..=60 {
+            let d = step as f64;
+            let a = r.handle(T0, &pe(PointerPhase::Move, 40.0 + d, 50.0 + d), 16.0);
+            let b = r.handle(T1, &pe(PointerPhase::Move, 60.0 + d, 50.0 + d), 16.0);
+            assert_eq!((a, b), (None, None));
+        }
+    }
+
+    #[test]
+    fn a_wide_span_turn_past_both_thresholds_begins_and_then_reports() {
+        let mut r = turner(0.0, 200.0);
+        // 0.08 rad is under the angle slop even though its arc is 16 px.
+        assert!(turn_to(&mut r, 0.08, 200.0, 16.0).is_empty());
+        // 0.12 rad: an arc of 24 px.
+        let begin = turn_to(&mut r, 0.12, 200.0, 32.0);
+        assert_eq!(begin[0].phase, ScalePhase::Begin);
+        let after = turn_to(&mut r, 0.25, 200.0, 48.0);
+        assert!((rotation(&after) - 0.13).abs() < 0.03, "{after:?}");
+    }
+
+    #[test]
+    fn a_distance_begun_gesture_at_a_small_span_waits_for_the_arc() {
+        let mut r = turner(0.0, 40.0);
+        let begin = turn_to(&mut r, 0.0, 80.0, 16.0);
+        assert_eq!(begin[0].phase, ScalePhase::Begin);
+        // 0.3 rad at 80 px is an arc of 24 px: past; 0.2 rad is 16 px: not.
+        let under = turn_to(&mut r, 0.2, 80.0, 32.0);
+        assert_eq!(rotation(&under), 0.0, "{under:?}");
+        turn_to(&mut r, 0.3, 80.0, 48.0);
+        let past = turn_to(&mut r, 0.4, 80.0, 64.0);
+        assert!(rotation(&past) > 0.05, "{past:?}");
     }
 
     // --- The wrapper, driven through a real `RenderRoot` -----------------------
