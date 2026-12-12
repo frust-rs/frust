@@ -38,7 +38,6 @@
 
 use std::rc::Rc;
 
-use frust::Theme;
 use frust::authoring::text::{FontFamily, FontWeight, GenericSlot, TextStyle};
 use frust::authoring::{
     Action, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, CustomAction,
@@ -47,6 +46,7 @@ use frust::authoring::{
     SemanticsAction, SemanticsCtx, View, Widget,
 };
 use frust::input::{TOUCH_SLOP, WHEEL_LINE_PX};
+use frust::{SecondaryTapDetails, Theme};
 use kurbo::{Point, Rect, Shape, Size, Vec2};
 use peniko::{Brush, Color};
 
@@ -142,6 +142,22 @@ fn text_style(theme: Option<&Theme>, color: Color, weight: FontWeight) -> TextSt
 /// A view-held, typed index callback (erased on build and rebuild).
 type OnIndex<State> = Rc<dyn Fn(&mut State, usize)>;
 
+/// A view-held, typed chip callback that also receives the secondary-tap
+/// details (erased on build).
+type OnIndexDetails<State> = Rc<dyn Fn(&mut State, usize, SecondaryTapDetails)>;
+
+/// Erase a typed secondary-tap callback into the widget's arg-callback form.
+fn erase_secondary_tap<State: 'static>(
+    f: &OnIndexDetails<State>,
+) -> ErasedArgCallback<(usize, SecondaryTapDetails)> {
+    let f = Rc::clone(f);
+    Box::new(
+        move |ctx: &mut EventCtx, (i, d): (usize, SecondaryTapDetails)| {
+            f(ctx.state_mut::<State>(), i, d);
+        },
+    )
+}
+
 /// One chip of a [`TabChipsView`]. See the [module docs](self).
 pub struct TabChip<State: 'static> {
     label: String,
@@ -188,7 +204,7 @@ pub struct TabChipsView<State: 'static> {
     on_select: Option<OnIndex<State>>,
     on_close: Option<OnIndex<State>>,
     on_long_press: Option<OnIndex<State>>,
-    on_secondary_tap: Option<OnIndex<State>>,
+    on_secondary_tap: Option<OnIndexDetails<State>>,
     leading_action: Option<AnyView<State>>,
     trailing_action: Option<AnyView<State>>,
     height: f64,
@@ -252,15 +268,17 @@ impl<State: 'static> TabChipsView<State> {
         self
     }
 
-    /// Fire `on_secondary_tap(state, index)` when a secondary (right) button
-    /// goes down and comes up on the same chip, close mark included, as one
-    /// press. It selects nothing and opens no pointer capture. A record fires
+    /// Fire `on_secondary_tap(state, index, details)` when a secondary (right)
+    /// button goes down and comes up on the same chip, close mark included, as
+    /// one press. `details.local_position` is the `Up`'s position in the
+    /// strip's own coordinates and `details.modifiers` the modifiers held at
+    /// the `Up`, so an app can open a context menu at the click. It selects nothing and opens no pointer capture. A record fires
     /// only for the `Up` of the same press: any newer pointer `Down` anywhere
     /// invalidates it, so a press released off the strip never fires.
     ///
     /// No accessibility action is added: a screen-reader user needs the app
     /// to offer the same menu another way.
-    pub fn on_secondary_tap<F: Fn(&mut State, usize) + 'static>(
+    pub fn on_secondary_tap<F: Fn(&mut State, usize, SecondaryTapDetails) + 'static>(
         mut self,
         on_secondary_tap: F,
     ) -> Self {
@@ -393,7 +411,7 @@ pub struct TabChipsWidget {
     on_select: Option<ErasedArgCallback<usize>>,
     on_close: Option<ErasedArgCallback<usize>>,
     on_long_press: Option<ErasedArgCallback<usize>>,
-    on_secondary_tap: Option<ErasedArgCallback<usize>>,
+    on_secondary_tap: Option<ErasedArgCallback<(usize, SecondaryTapDetails)>>,
     leading_action: Option<ChildPod>,
     trailing_action: Option<ChildPod>,
     height: f64,
@@ -447,10 +465,7 @@ impl<State: 'static> View<State> for TabChipsView<State> {
                 .on_long_press
                 .as_ref()
                 .map(frust::authoring::erase_callback_arg),
-            on_secondary_tap: self
-                .on_secondary_tap
-                .as_ref()
-                .map(frust::authoring::erase_callback_arg),
+            on_secondary_tap: self.on_secondary_tap.as_ref().map(erase_secondary_tap),
             leading_action: self
                 .leading_action
                 .as_ref()
@@ -592,10 +607,7 @@ impl<State: 'static> View<State> for TabChipsView<State> {
             .on_long_press
             .as_ref()
             .map(frust::authoring::erase_callback_arg);
-        element.on_secondary_tap = self
-            .on_secondary_tap
-            .as_ref()
-            .map(frust::authoring::erase_callback_arg);
+        element.on_secondary_tap = self.on_secondary_tap.as_ref().map(erase_secondary_tap);
         // A dropped handler takes its armed gesture with it.
         if self.on_long_press.is_none() {
             element.long_press.cancel();
@@ -918,6 +930,7 @@ impl TabChipsWidget {
             return EventResult::Ignored;
         }
         let seq = ctx.pointer_press_seq();
+        let modifiers = ctx.modifiers();
         match p.phase {
             PointerPhase::Down => {
                 self.secondary_press.down(self.chip_at(p.position), seq);
@@ -935,7 +948,7 @@ impl TabChipsWidget {
                 if let Some(i) = self.secondary_press.up(self.chip_at(p.position), seq)
                     && let Some(cb) = self.on_secondary_tap.as_mut()
                 {
-                    cb(ctx, i);
+                    cb(ctx, (i, SecondaryTapDetails::new(p.position, modifiers)));
                 }
                 EventResult::Handled
             }
@@ -2035,7 +2048,7 @@ mod tests {
     fn menu_strip(n: usize) -> TabChipsView<Log> {
         strip(n)
             .on_long_press(|s: &mut Log, i| s.long.push(i))
-            .on_secondary_tap(|s: &mut Log, i| s.context.push(i))
+            .on_secondary_tap(|s: &mut Log, i, _| s.context.push(i))
     }
 
     /// Paint at `ms` on both clocks, returning whether a frame was asked for.
@@ -2301,13 +2314,54 @@ mod tests {
     fn strip_pair(_: &mut StripPair) -> frust::FlexView<StripPair> {
         let strip = |second: bool| {
             tab_chips((0..3).map(|i| tab_chip(format!("file{i}.rs"))).collect()).on_secondary_tap(
-                move |s: &mut StripPair, i| {
+                move |s: &mut StripPair, i, _| {
                     let log = if second { &mut s.b } else { &mut s.a };
                     log.push(i);
                 },
             )
         };
         frust::Column((strip(false), strip(true)))
+    }
+
+    /// What a secondary tap on a chip of a strip below another reported.
+    #[derive(Default)]
+    struct DetailLog {
+        taps: Vec<(usize, SecondaryTapDetails)>,
+    }
+
+    fn detail_strips(_: &mut DetailLog) -> frust::FlexView<DetailLog> {
+        let strip = || {
+            tab_chips((0..3).map(|i| tab_chip(format!("file{i}.rs"))).collect())
+                .on_secondary_tap(|s: &mut DetailLog, i, d| s.taps.push((i, d)))
+        };
+        frust::Column((strip(), strip()))
+    }
+
+    #[test]
+    fn a_secondary_tap_reports_the_strip_local_up_position_and_modifiers() {
+        let mut probe = build(&menu_strip(3));
+        layout_w(&mut probe, None, 600.0);
+        let local = on_label(&probe, 1);
+        let at = local + Vec2::new(0.0, probe.size.height);
+        let mut root: RenderRoot<DetailLog, frust::FlexView<DetailLog>> = RenderRoot::new();
+        let mut state = DetailLog::default();
+        root.rebuild(&mut detail_strips, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(600.0, 200.0), &mut tcx as &mut dyn Any);
+        root.event(
+            &mut state,
+            &button(PointerPhase::Down, at, PointerButton::Secondary),
+        );
+        root.set_modifiers(Modifiers::CTRL);
+        root.event(
+            &mut state,
+            &button(PointerPhase::Up, at, PointerButton::Secondary),
+        );
+        assert_eq!(state.taps.len(), 1);
+        let (i, d) = &state.taps[0];
+        assert_eq!(*i, 1);
+        assert_eq!(d.local_position, local, "relative to the second strip");
+        assert_eq!(d.modifiers, Modifiers::CTRL);
     }
 
     #[test]
@@ -2380,14 +2434,14 @@ mod tests {
         tab_chips(tabs)
             .on_select(|s: &mut Log, i| s.selected.push(i))
             .on_long_press(|s: &mut Log, i| s.long.push(i))
-            .on_secondary_tap(|s: &mut Log, i| s.context.push(i))
+            .on_secondary_tap(|s: &mut Log, i, _| s.context.push(i))
     }
 
     fn base3() -> TabChipsView<Log> {
         tab_chips(vec![tab_chip("a"), tab_chip("b"), tab_chip("c")])
             .on_select(|s: &mut Log, i| s.selected.push(i))
             .on_long_press(|s: &mut Log, i| s.long.push(i))
-            .on_secondary_tap(|s: &mut Log, i| s.context.push(i))
+            .on_secondary_tap(|s: &mut Log, i, _| s.context.push(i))
     }
 
     #[test]
