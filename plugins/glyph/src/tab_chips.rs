@@ -47,7 +47,7 @@ use kurbo::{Point, Rect, Shape, Size, Vec2};
 use peniko::{Brush, Color};
 
 use crate::list::{GlyphLabel, with_alpha};
-use crate::press::{LongPress, presses, secondary};
+use crate::press::{LongPress, SecondaryPress, presses, secondary};
 use crate::slot::reconcile_view_slot;
 
 /// Default strip height; chips fill it.
@@ -401,7 +401,7 @@ pub struct TabChipsWidget {
     /// `on_long_press`).
     long_press: LongPress<usize>,
     /// The chip a secondary button went down on, awaiting its `Up`.
-    secondary: Option<usize>,
+    secondary_press: SecondaryPress<usize>,
     hover: Option<Target>,
     /// The keyboard focus cursor; `None` falls back to the selected chip.
     cursor: Option<usize>,
@@ -456,7 +456,7 @@ impl<State: 'static> View<State> for TabChipsView<State> {
             reveal_selected: true,
             gesture: None,
             long_press: LongPress::default(),
-            secondary: None,
+            secondary_press: SecondaryPress::default(),
             hover: None,
             cursor: None,
         }
@@ -474,6 +474,10 @@ impl<State: 'static> View<State> for TabChipsView<State> {
         // Chips reconcile positionally: the shared prefix diffs in place.
         for ((a, b), chip) in prev.tabs.iter().zip(&self.tabs).zip(&mut element.chips) {
             if a.label != b.label {
+                // The chip at this index now names another tab: a press queued
+                // or recorded for it must not be delivered here.
+                element.long_press.cancel();
+                element.secondary_press.cancel();
                 chip.label = GlyphLabel::single_line(b.label.clone());
                 chip.text = b.label.clone();
                 flags |= RELAYOUT;
@@ -512,7 +516,7 @@ impl<State: 'static> View<State> for TabChipsView<State> {
             // Indices shifted: an armed press or a hover could name another tab.
             element.gesture = None;
             element.long_press.cancel();
-            element.secondary = None;
+            element.secondary_press.cancel();
             element.hover = None;
             flags |= RELAYOUT;
         }
@@ -571,7 +575,7 @@ impl<State: 'static> View<State> for TabChipsView<State> {
             element.long_press.cancel();
         }
         if self.on_secondary_tap.is_none() {
-            element.secondary = None;
+            element.secondary_press.cancel();
         }
         flags
     }
@@ -877,18 +881,18 @@ impl TabChipsWidget {
         }
         match p.phase {
             PointerPhase::Down => {
-                self.secondary = self.chip_at(p.position);
-                if self.secondary.is_some() {
+                self.secondary_press.down(self.chip_at(p.position));
+                if self.secondary_press.armed() {
                     EventResult::Handled
                 } else {
                     EventResult::Ignored
                 }
             }
             PointerPhase::Up => {
-                let Some(i) = self.secondary.take() else {
+                if !self.secondary_press.armed() {
                     return EventResult::Ignored;
-                };
-                if self.chip_at(p.position) == Some(i)
+                }
+                if let Some(i) = self.secondary_press.up(self.chip_at(p.position))
                     && let Some(cb) = self.on_secondary_tap.as_mut()
                 {
                     cb(ctx, i);
@@ -896,7 +900,7 @@ impl TabChipsWidget {
                 EventResult::Handled
             }
             PointerPhase::Cancel => {
-                self.secondary = None;
+                self.secondary_press.cancel();
                 EventResult::Ignored
             }
             PointerPhase::Move => EventResult::Ignored,
@@ -921,7 +925,7 @@ impl TabChipsWidget {
                 if !presses(p) {
                     return EventResult::Ignored;
                 }
-                self.secondary = None;
+                self.secondary_press.cancel();
                 let Some(target) = self.target_at(p.position) else {
                     return EventResult::Ignored;
                 };
@@ -2155,6 +2159,51 @@ mod tests {
             &[ptr(PointerPhase::Cancel, p), InputEvent::Housekeeping],
         );
         assert!(log.long.is_empty() && log.selected.is_empty());
+    }
+
+    /// Arm a long-press on chip 2 of a three-chip strip and let paint queue it;
+    /// `up` also sends the `Up`, parking the press as released.
+    fn queued_on_chip_two(up: bool) -> (TabChipsWidget, Log, TabChipsView<Log>) {
+        let view = menu_strip(3);
+        let mut w = build(&view);
+        layout_w(&mut w, None, 600.0);
+        let mut log = Log::default();
+        let p = on_label(&w, 2);
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Down, p)]);
+        paint_at(&mut w, 500.0);
+        if up {
+            dispatch(&mut w, &mut log, &[ptr(PointerPhase::Up, p)]);
+        }
+        (w, log, view)
+    }
+
+    #[test]
+    fn a_queued_long_press_is_dropped_when_a_chip_is_removed_before_delivery() {
+        let (mut w, mut log, view) = queued_on_chip_two(false);
+        rebuild(&menu_strip(2), &view, &mut w);
+        dispatch(&mut w, &mut log, &[InputEvent::Housekeeping]);
+        assert!(log.long.is_empty());
+    }
+
+    #[test]
+    fn a_released_long_press_is_dropped_when_a_chip_is_removed_before_delivery() {
+        let (mut w, mut log, view) = queued_on_chip_two(true);
+        rebuild(&menu_strip(2), &view, &mut w);
+        dispatch(&mut w, &mut log, &[InputEvent::Housekeeping]);
+        assert!(log.long.is_empty());
+    }
+
+    #[test]
+    fn a_queued_long_press_is_dropped_when_a_chip_is_relabelled_before_delivery() {
+        for up in [false, true] {
+            let (mut w, mut log, view) = queued_on_chip_two(up);
+            let relabelled = tab_chips(vec![tab_chip("a"), tab_chip("b"), tab_chip("other")])
+                .on_select(|s: &mut Log, i| s.selected.push(i))
+                .on_long_press(|s: &mut Log, i| s.long.push(i));
+            rebuild(&relabelled, &view, &mut w);
+            dispatch(&mut w, &mut log, &[InputEvent::Housekeeping]);
+            assert!(log.long.is_empty(), "up = {up}");
+        }
     }
 
     #[test]

@@ -45,6 +45,45 @@ pub(crate) fn secondary(p: &PointerEvent) -> bool {
     p.button == PointerButton::Secondary
 }
 
+/// The record of a secondary-button press between its `Down` and its `Up`:
+/// the `target` (a chip index, or `()` for a row) the button went down on.
+///
+/// The `Up` fires the context gesture only when it lands on that same target;
+/// a `Cancel` clears the record.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SecondaryPress<T: Copy + PartialEq> {
+    down: Option<T>,
+}
+
+impl<T: Copy + PartialEq> Default for SecondaryPress<T> {
+    fn default() -> Self {
+        SecondaryPress { down: None }
+    }
+}
+
+impl<T: Copy + PartialEq> SecondaryPress<T> {
+    /// Record the target a secondary `Down` hit; `None` (a miss) clears.
+    pub(crate) fn down(&mut self, target: Option<T>) {
+        self.down = target;
+    }
+
+    /// Whether a `Down` is awaiting its `Up`.
+    pub(crate) fn armed(&self) -> bool {
+        self.down.is_some()
+    }
+
+    /// Take the record on an `Up`; returns it only when it equals the `Up`'s
+    /// `target`.
+    pub(crate) fn up(&mut self, target: Option<T>) -> Option<T> {
+        self.down.take().filter(|t| Some(*t) == target)
+    }
+
+    /// Drop the record (a `Cancel`, a primary `Down`, or a rebuild).
+    pub(crate) fn cancel(&mut self) {
+        self.down = None;
+    }
+}
+
 /// Where a [`LongPress`] stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -273,5 +312,32 @@ mod tests {
         assert!(!lp.release(), "released before the threshold");
         assert!(!paint_at(&mut lp, LONG_PRESS_MS));
         assert_eq!(lp.take_due(), None);
+    }
+
+    #[test]
+    fn a_secondary_up_fires_only_on_the_target_it_went_down_on() {
+        let mut sp = SecondaryPress::default();
+        sp.down(Some(2usize));
+        assert!(sp.armed());
+        assert_eq!(sp.up(Some(2)), Some(2));
+        assert!(!sp.armed(), "the Up takes the record");
+
+        sp.down(Some(2));
+        assert_eq!(sp.up(Some(3)), None, "another target");
+        assert!(!sp.armed(), "still taken");
+        sp.down(Some(2));
+        assert_eq!(sp.up(None), None, "outside every target");
+        assert_eq!(sp.up(Some(2)), None, "nothing recorded");
+
+        sp.down(Some(1));
+        sp.down(None);
+        assert!(!sp.armed(), "a miss clears");
+        sp.down(Some(1));
+        sp.cancel();
+        assert_eq!(sp.up(Some(1)), None);
+
+        let mut row = SecondaryPress::<()>::default();
+        row.down(Some(()));
+        assert_eq!(row.up(Some(())), Some(()));
     }
 }
