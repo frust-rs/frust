@@ -883,6 +883,13 @@ fn paint_tile(
     }
 }
 
+/// Which group's selected tile the next layout scrolls into view.
+#[derive(Clone, Copy)]
+enum RevealGroup {
+    Main,
+    Secondary,
+}
+
 /// The retained widget for a [`GlyphRailView`].
 pub struct GlyphRailWidget {
     entries: Vec<RailEntry>,
@@ -916,9 +923,9 @@ pub struct GlyphRailWidget {
     overflow: f64,
     /// Retained scroll offset, clamped to `[0, overflow]`.
     scroll_y: f64,
-    /// Set when the confirmed selection changed; the next layout scrolls it
-    /// into view.
-    reveal_selected: bool,
+    /// Set when a confirmed selection changed; the next layout scrolls that
+    /// group's selected tile into view.
+    reveal_selected: Option<RevealGroup>,
 
     /// The hovered item, self-corrected from `PaintCtx::is_hovered`.
     hovered: Option<usize>,
@@ -983,7 +990,7 @@ impl<State: 'static> View<State> for GlyphRailView<State> {
             view_h: 0.0,
             overflow: 0.0,
             scroll_y: 0.0,
-            reveal_selected: true,
+            reveal_selected: Some(RevealGroup::Main),
             hovered: None,
             pressed: None,
             captured: None,
@@ -1024,12 +1031,16 @@ impl<State: 'static> View<State> for GlyphRailView<State> {
         }
         if prev.selected != self.selected {
             element.selected = self.selected;
-            element.reveal_selected = true;
+            element.reveal_selected = Some(RevealGroup::Main);
             // Glyph-run ink is baked at layout.
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
         if prev.secondary_selected != self.secondary_selected {
             element.sec_selected = self.secondary_selected;
+            // A main change in the same rebuild wins.
+            if prev.selected == self.selected {
+                element.reveal_selected = Some(RevealGroup::Secondary);
+            }
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
         if prev.secondary_label != self.secondary_label {
@@ -1534,9 +1545,12 @@ impl Widget for GlyphRailWidget {
         }
         self.scroll_y = self.scroll_y.clamp(0.0, self.overflow);
         self.sync_flowing_group();
-        if self.reveal_selected {
-            self.reveal_selected = false;
-            if let Some(i) = self.selected {
+        if let Some(group) = self.reveal_selected.take() {
+            let target = match group {
+                RevealGroup::Main => self.selected,
+                RevealGroup::Secondary => self.sec_selected.map(|j| self.entries.len() + j),
+            };
+            if let Some(i) = target {
                 self.reveal(i);
             }
         }
@@ -3035,5 +3049,38 @@ mod tests {
         w.set_scroll_y(0.0);
         w.reveal(last);
         assert_eq!(w.scroll_y, w.overflow);
+    }
+
+    #[test]
+    fn an_app_selected_secondary_tile_scrolls_into_view_when_flowing() {
+        let base = || {
+            many(3).secondary(
+                (0..4)
+                    .map(|i| rail_item(format!("s{i}")).glyph("+"))
+                    .collect(),
+            )
+        };
+        let a = base();
+        let mut w = build(&a);
+        layout_in(&mut w, Size::new(400.0, 250.0), None);
+        assert!(!w.sec_pinned);
+        w.set_scroll_y(0.0);
+        let b = base().secondary_selected(Some(3));
+        rebuild(&b, &a, &mut w);
+        layout_in(&mut w, Size::new(400.0, 250.0), None);
+        let (row, viewport) = (w.geom().row(3 + 3), w.geom().viewport());
+        assert!(w.scroll_y > 0.0);
+        assert!(row.y0 >= viewport.y0 - 1e-9 && row.y1 <= viewport.y1 + 1e-9);
+
+        // A pinned secondary group never scrolls.
+        let a = many_two(10);
+        let mut w = build(&a);
+        layout_in(&mut w, Size::new(400.0, 300.0), None);
+        assert!(w.sec_pinned);
+        let before = w.scroll_y;
+        let b = many_two(10).secondary_selected(Some(1));
+        rebuild(&b, &a, &mut w);
+        layout_in(&mut w, Size::new(400.0, 300.0), None);
+        assert_eq!(w.scroll_y, before);
     }
 }
