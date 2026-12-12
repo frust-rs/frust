@@ -1249,3 +1249,224 @@ fn keyboard_type_is_independent_of_the_secret_classification() {
     assert!(!dbg.contains("1234"));
     assert!(dbg.contains("keyboard_type: Number"));
 }
+
+// ---- Pointer-press sequence -----------------------------------------------------------------
+
+/// What the press-sequence probe read on each pointer event: `(phase, its own context, an inner
+/// context built mid-pass)`.
+type SeqLog = std::rc::Rc<std::cell::RefCell<Vec<(PointerPhase, u64, u64)>>>;
+
+/// The window-space rect the probe floats an interactive surface over.
+const SEQ_FLOAT: Rect = Rect::new(60.0, 60.0, 100.0, 100.0);
+
+/// The press-sequence fixture's leaf: no input, no paint.
+struct SeqInert;
+
+impl crate::widget::Widget for SeqInert {
+    fn layout(
+        &mut self,
+        _ctx: &mut crate::widget::LayoutCtx,
+        bc: &crate::layout::BoxConstraints,
+    ) -> Size {
+        bc.constrain(Size::new(40.0, 40.0))
+    }
+    fn paint(
+        &mut self,
+        _ctx: &mut crate::widget::PaintCtx,
+        _scene: &mut dyn crate::widget::PaintScene,
+    ) {
+    }
+}
+
+/// The root widget: records `pointer_press_seq` from its own context and from a fresh one built
+/// mid-pass (what a component boundary does), and floats an inert surface over [`SEQ_FLOAT`] so
+/// the overlay route swallows a `Down` there.
+struct SeqProbe {
+    log: SeqLog,
+    key: crate::overlay::OverlayKey,
+    pod: crate::overlay::OverlayPod,
+}
+
+impl crate::widget::Widget for SeqProbe {
+    fn layout(
+        &mut self,
+        ctx: &mut crate::widget::LayoutCtx,
+        bc: &crate::layout::BoxConstraints,
+    ) -> Size {
+        let window = crate::layout::BoxConstraints::loose(ctx.window_size());
+        self.pod.borrow_mut().layout_child(ctx, &window);
+        bc.constrain(Size::new(100.0, 100.0))
+    }
+    fn paint(
+        &mut self,
+        ctx: &mut crate::widget::PaintCtx,
+        _scene: &mut dyn crate::widget::PaintScene,
+    ) {
+        ctx.register_overlay(crate::overlay::OverlayEntry {
+            key: self.key,
+            band: crate::overlay::OverlayBand::Floating,
+            input: crate::overlay::OverlayInput::Interactive,
+            outside_tap: crate::overlay::OutsideTap::Ignore,
+            keys: crate::overlay::OverlayKeys::Pass,
+            window_rect: SEQ_FLOAT,
+            pod: std::rc::Rc::clone(&self.pod),
+            insets: ctx.window_insets(),
+        });
+    }
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if let InputEvent::Pointer(p) = event {
+            let mut inner_state = ();
+            let inner = EventCtx::new(&mut inner_state, Point::ZERO, Size::ZERO);
+            self.log.borrow_mut().push((
+                p.phase,
+                ctx.pointer_press_seq(),
+                inner.pointer_press_seq(),
+            ));
+        }
+        EventResult::Ignored
+    }
+}
+
+#[derive(Clone)]
+struct SeqView {
+    log: SeqLog,
+}
+
+impl crate::view::View<()> for SeqView {
+    type Element = SeqProbe;
+    fn build(&self, _ctx: &mut crate::view::BuildCtx<'_>) -> SeqProbe {
+        SeqProbe {
+            log: std::rc::Rc::clone(&self.log),
+            key: crate::overlay::OverlayKey::next(),
+            pod: std::rc::Rc::new(std::cell::RefCell::new(crate::widget::ChildPod::new(
+                Box::new(SeqInert),
+            ))),
+        }
+    }
+    fn rebuild(
+        &self,
+        _prev: &Self,
+        _element: &mut SeqProbe,
+        _ctx: &mut crate::view::BuildCtx<'_>,
+    ) -> crate::view::ChangeFlags {
+        crate::view::ChangeFlags::NONE
+    }
+}
+
+/// A laid-out, painted root over [`SeqProbe`], so the floated surface is live for the next event.
+fn seq_root() -> (crate::app::RenderRoot<(), SeqView>, SeqLog) {
+    let log: SeqLog = std::rc::Rc::default();
+    let view = SeqView {
+        log: std::rc::Rc::clone(&log),
+    };
+    let mut root = crate::app::RenderRoot::new();
+    root.rebuild(&mut move |_: &mut ()| view.clone(), &mut ());
+    root.layout(Size::new(100.0, 100.0));
+    root.paint(
+        &mut crate::widget::DiscardScene,
+        crate::anim::FrameTime::ZERO,
+    );
+    (root, log)
+}
+
+fn seq_pointer(phase: PointerPhase, x: f64, y: f64, button: PointerButton) -> InputEvent {
+    InputEvent::Pointer(PointerEvent {
+        phase,
+        position: Point::new(x, y),
+        button,
+    })
+}
+
+/// The sequence as a context built outside any root dispatch reads it.
+fn seq_now() -> u64 {
+    let mut state = ();
+    EventCtx::new(&mut state, Point::ZERO, Size::ZERO).pointer_press_seq()
+}
+
+#[test]
+fn the_press_sequence_is_zero_before_any_down() {
+    let fresh = std::thread::spawn(seq_now).join().expect("no panic");
+    assert_eq!(fresh, 0);
+}
+
+#[test]
+fn every_root_pointer_down_moves_the_press_sequence_once_whatever_swallows_it() {
+    use PointerButton::{Middle, Primary, Secondary};
+    let (mut root, log) = seq_root();
+    let start = seq_now();
+
+    // Each button's `Down` counts once, and the `Down` itself reads the new value.
+    for (n, button) in [Primary, Secondary, Middle].into_iter().enumerate() {
+        root.event(
+            &mut (),
+            &seq_pointer(PointerPhase::Down, 10.0, 10.0, button),
+        );
+        let expected = start + n as u64 + 1;
+        assert_eq!(
+            log.borrow().last().copied(),
+            Some((PointerPhase::Down, expected, expected)),
+            "{button:?}"
+        );
+        assert_eq!(seq_now(), expected, "the value outlives the pass");
+    }
+
+    // A `Down` the floated surface swallows still counts, once: the overlay route's re-entry
+    // carries an `Overlay` event, which never counts again.
+    let seen = log.borrow().len();
+    for button in [Primary, Secondary] {
+        let before = seq_now();
+        root.event(
+            &mut (),
+            &seq_pointer(PointerPhase::Down, 80.0, 80.0, button),
+        );
+        root.event(&mut (), &seq_pointer(PointerPhase::Up, 80.0, 80.0, button));
+        assert_eq!(seq_now(), before + 1, "{button:?} over the surface");
+    }
+    assert_eq!(log.borrow().len(), seen, "the main tree saw none of them");
+
+    // So does one the contact gate drops: a second finger with no capture standing.
+    let before = seq_now();
+    let outcome = root.event(
+        &mut (),
+        &InputEvent::PointerContact {
+            pointer_id: PointerId::touch(1),
+            event: PointerEvent {
+                phase: PointerPhase::Down,
+                position: Point::new(10.0, 10.0),
+                button: Primary,
+            },
+        },
+    );
+    assert!(!outcome.handled);
+    assert_eq!(seq_now(), before + 1, "a gated contact's Down counts");
+    assert_eq!(log.borrow().len(), seen, "and reached nothing");
+}
+
+#[test]
+fn up_move_and_cancel_leave_the_press_sequence_alone() {
+    let (mut root, log) = seq_root();
+    let secondary = PointerButton::Secondary;
+    root.event(
+        &mut (),
+        &seq_pointer(PointerPhase::Down, 10.0, 10.0, secondary),
+    );
+    let pressed = seq_now();
+    for phase in [PointerPhase::Move, PointerPhase::Up, PointerPhase::Cancel] {
+        root.event(&mut (), &seq_pointer(phase, 30.0, 30.0, secondary));
+        root.event(
+            &mut (),
+            &seq_pointer(phase, 30.0, 30.0, PointerButton::Primary),
+        );
+    }
+    assert_eq!(seq_now(), pressed);
+    let log = log.borrow();
+    assert_eq!(
+        log.len(),
+        7,
+        "the Down and six later events reached the probe"
+    );
+    for &(phase, outer, inner) in log.iter() {
+        assert_eq!(outer, pressed, "{phase:?} reads the press it belongs to");
+        assert_eq!(inner, outer, "an inner context built mid-pass agrees");
+    }
+}

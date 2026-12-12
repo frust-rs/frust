@@ -14,9 +14,13 @@
 //! for `LONG_PRESS_MS` without moving past `TOUCH_SLOP` fires it once, from
 //! the `Housekeeping` pass (never from paint); that press then selects, closes
 //! and pans nothing. With `on_secondary_tap`, a secondary (right) button down
-//! and up on the same chip fires it without selecting or capturing. Neither
-//! adds a semantics action, so an app that opens a menu from them must offer
-//! it another way too.
+//! and up on the same chip fires it without selecting or capturing. Only the
+//! `Up` of the same press fires it: the strip records the root's pointer-press
+//! sequence (`EventCtx::pointer_press_seq`) on the `Down`, and any newer
+//! pointer `Down` anywhere invalidates that record, so a press released off
+//! the strip (an `Up` the strip never sees) fires nothing later. Neither
+//! gesture adds a semantics action, so an app that opens a menu from them must
+//! offer it another way too.
 //!
 //! Overflow pans the strip the way [`crate::tabs`] does (a drag past
 //! `TOUCH_SLOP`, a horizontal wheel), and a selection change scrolls the
@@ -249,8 +253,10 @@ impl<State: 'static> TabChipsView<State> {
     }
 
     /// Fire `on_secondary_tap(state, index)` when a secondary (right) button
-    /// goes down and comes up on the same chip, close mark included. It
-    /// selects nothing and opens no pointer capture.
+    /// goes down and comes up on the same chip, close mark included, as one
+    /// press. It selects nothing and opens no pointer capture. A record fires
+    /// only for the `Up` of the same press: any newer pointer `Down` anywhere
+    /// invalidates it, so a press released off the strip never fires.
     ///
     /// No accessibility action is added: a screen-reader user needs the app
     /// to offer the same menu another way.
@@ -884,15 +890,18 @@ impl TabChipsWidget {
         }
     }
 
-    /// A secondary-button `Down`/`Up` pair on one chip fires
-    /// `on_secondary_tap`; without the handler it is ignored, as before.
+    /// A secondary-button `Down`/`Up` pair of one press on one chip fires
+    /// `on_secondary_tap`; without the handler it is ignored, as before. A
+    /// record whose press a newer `Down` anywhere outdated is dropped by the
+    /// next secondary `Up` that reaches the strip, which it leaves unhandled.
     fn secondary_pointer(&mut self, ctx: &mut EventCtx, p: &PointerEvent) -> EventResult {
         if self.on_secondary_tap.is_none() {
             return EventResult::Ignored;
         }
+        let seq = ctx.pointer_press_seq();
         match p.phase {
             PointerPhase::Down => {
-                self.secondary_press.down(self.chip_at(p.position));
+                self.secondary_press.down(self.chip_at(p.position), seq);
                 if self.secondary_press.armed() {
                     EventResult::Handled
                 } else {
@@ -900,10 +909,11 @@ impl TabChipsWidget {
                 }
             }
             PointerPhase::Up => {
-                if !self.secondary_press.armed() {
+                if !self.secondary_press.armed_for(seq) {
+                    self.secondary_press.cancel();
                     return EventResult::Ignored;
                 }
-                if let Some(i) = self.secondary_press.up(self.chip_at(p.position))
+                if let Some(i) = self.secondary_press.up(self.chip_at(p.position), seq)
                     && let Some(cb) = self.on_secondary_tap.as_mut()
                 {
                     cb(ctx, i);
@@ -2258,6 +2268,63 @@ mod tests {
             &button(PointerPhase::Up, b, PointerButton::Secondary),
         );
         assert!(log.context.is_empty() && log.selected.is_empty());
+    }
+
+    /// The chips secondary-tapped on each of two stacked strips.
+    #[derive(Default)]
+    struct StripPair {
+        a: Vec<usize>,
+        b: Vec<usize>,
+    }
+
+    /// Strip `a` over strip `b` in a `Column`, three chips each, each logging
+    /// its own secondary taps.
+    fn strip_pair(_: &mut StripPair) -> frust::FlexView<StripPair> {
+        let strip = |second: bool| {
+            tab_chips((0..3).map(|i| tab_chip(format!("file{i}.rs"))).collect()).on_secondary_tap(
+                move |s: &mut StripPair, i| {
+                    let log = if second { &mut s.b } else { &mut s.a };
+                    log.push(i);
+                },
+            )
+        };
+        frust::Column((strip(false), strip(true)))
+    }
+
+    #[test]
+    fn a_secondary_press_released_on_the_other_strip_fires_neither() {
+        let mut probe = build(&menu_strip(3));
+        layout_w(&mut probe, None, 600.0);
+        let a = on_label(&probe, 0);
+        let b = a + Vec2::new(0.0, probe.size.height);
+        let mut root: RenderRoot<StripPair, frust::FlexView<StripPair>> = RenderRoot::new();
+        let mut state = StripPair::default();
+        root.rebuild(&mut strip_pair, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(600.0, 200.0), &mut tcx as &mut dyn Any);
+        // Routed: the uncaptured `Up` reaches only the strip under it, so the
+        // first press leaves strip a's record behind.
+        for (phase, at) in [
+            (PointerPhase::Down, a),
+            (PointerPhase::Up, b),
+            (PointerPhase::Down, b),
+            (PointerPhase::Up, a),
+        ] {
+            root.event(&mut state, &button(phase, at, PointerButton::Secondary));
+        }
+        assert!(
+            state.a.is_empty() && state.b.is_empty(),
+            "each press ended on the other strip: {:?} {:?}",
+            state.a,
+            state.b
+        );
+        // A plain right-click on either strip's chip still fires that strip, once.
+        for at in [a, b] {
+            for phase in [PointerPhase::Down, PointerPhase::Up] {
+                root.event(&mut state, &button(phase, at, PointerButton::Secondary));
+            }
+        }
+        assert_eq!((state.a.clone(), state.b.clone()), (vec![0], vec![0]));
     }
 
     #[test]

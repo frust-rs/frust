@@ -1,5 +1,6 @@
 //! Per-thread contact identity for multi-contact dispatch: which pointer a pass carries, the
-//! `EventCtx::capture_contacts` opt-in, and the secondary-contact walk past the active chain.
+//! `EventCtx::capture_contacts` opt-in, the secondary-contact walk past the active chain, and the
+//! pointer-press sequence `EventCtx::pointer_press_seq` reads.
 
 use crate::overlay::OverlayKey;
 use crate::thread_state;
@@ -70,6 +71,16 @@ impl ContactPass {
     pub(crate) fn capture_released(&self) -> bool {
         thread_state::with(|t| t.contact_pass.get().capture_released)
     }
+
+    /// Count one pointer `Down` a root dispatch received, of any button or contact. The root
+    /// calls it before the contact gate and the overlay route, so a `Down` either swallows still
+    /// counts; nothing else moves the count (`EventCtx::pointer_press_seq`).
+    pub(crate) fn count_press() {
+        thread_state::with(|t| {
+            let seq = &t.pointer_press_seq;
+            seq.set(seq.get().wrapping_add(1));
+        });
+    }
 }
 
 impl Drop for ContactPass {
@@ -81,6 +92,11 @@ impl Drop for ContactPass {
 /// The contact the running pass dispatches; [`PointerId::MOUSE`] outside any pass.
 pub(crate) fn current_pointer_id() -> PointerId {
     thread_state::with(|t| t.contact_pass.get().pointer_id)
+}
+
+/// The pointer `Down`s root dispatches on this thread have received so far; `0` before the first.
+pub(super) fn current_pointer_press_seq() -> u64 {
+    thread_state::with(|t| t.pointer_press_seq.get())
 }
 
 /// Whether the running pass delivers a non-claimant contact down a live capture's path.
