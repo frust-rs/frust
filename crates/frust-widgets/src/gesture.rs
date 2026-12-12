@@ -537,6 +537,21 @@ pub struct SecondaryTapDetails {
     pub modifiers: Modifiers,
 }
 
+impl SecondaryTapDetails {
+    /// Build the details for a secondary tap a widget recognises itself, such
+    /// as a design system's own control, so it can hand them to its own
+    /// callbacks with the same shape `GestureDetector` reports.
+    ///
+    /// `local_position` is the release position in that widget's own
+    /// coordinates; `modifiers` are those held at the release.
+    pub fn new(local_position: Point, modifiers: Modifiers) -> Self {
+        Self {
+            local_position,
+            modifiers,
+        }
+    }
+}
+
 /// What an `on_double_tap` callback receives: where the second tap was
 /// released.
 ///
@@ -2208,13 +2223,7 @@ impl Widget for GestureDetectorWidget {
                                 && !outside(p.position, ctx.size())
                                 && let Some(cb) = self.on_secondary_tap.as_mut()
                             {
-                                cb(
-                                    ctx,
-                                    SecondaryTapDetails {
-                                        local_position: p.position,
-                                        modifiers,
-                                    },
-                                );
+                                cb(ctx, SecondaryTapDetails::new(p.position, modifiers));
                                 ctx.request_redraw();
                             }
                             return result;
@@ -6085,5 +6094,12 @@ mod tests {
         assert!(!Rc::ptr_eq(&first, second));
         assert!(collected(&w).is_empty());
         assert_eq!(first.get().axes, DragAxes::HORIZONTAL);
+    }
+
+    #[test]
+    fn secondary_tap_details_new_stores_both_arguments() {
+        let details = SecondaryTapDetails::new(Point::new(3.0, 4.0), Modifiers::ALT);
+        assert_eq!(details.local_position, Point::new(3.0, 4.0));
+        assert_eq!(details.modifiers, Modifiers::ALT);
     }
 }
