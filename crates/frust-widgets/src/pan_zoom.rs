@@ -1155,6 +1155,7 @@ mod tests {
             scale_delta: delta,
             focal: Point::new(x, y),
             velocity: 0.0,
+            rotation_delta: 0.0,
         })
     }
 

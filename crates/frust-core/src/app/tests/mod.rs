@@ -416,6 +416,7 @@ impl crate::widget::Widget for OverlayOwnerWidget {
                     scale_delta: *scale_delta,
                     focal: *focal - surface.spec.rect.origin().to_vec2(),
                     velocity: *velocity,
+                    rotation_delta: 0.0,
                 });
                 surface.pod.borrow_mut().event_child(ctx, &local);
             }

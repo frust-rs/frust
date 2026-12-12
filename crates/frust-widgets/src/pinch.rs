@@ -310,6 +310,7 @@ impl PinchRecognizer {
                     scale_delta: 1.0,
                     focal,
                     velocity: 0.0,
+                    rotation_delta: 0.0,
                 })
             }
             Phase::Active { last_distance } => {
@@ -323,6 +324,7 @@ impl PinchRecognizer {
                     scale_delta,
                     focal,
                     velocity: self.velocity,
+                    rotation_delta: 0.0,
                 })
             }
         }
@@ -346,6 +348,7 @@ impl PinchRecognizer {
             scale_delta: 1.0,
             focal,
             velocity,
+            rotation_delta: 0.0,
         })
     }
 }
@@ -1056,6 +1059,7 @@ mod tests {
             scale_delta: 1.1,
             focal: Point::new(50.0, 50.0),
             velocity: 0.0,
+            rotation_delta: 0.0,
         });
         let (mut root, _) = detector_root(false);
         let mut state = PinchState::default();
