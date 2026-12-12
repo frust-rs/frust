@@ -492,7 +492,7 @@ fn tab_chips_demo(nav: NavigatorController<CatalogState>) -> impl View<CatalogSt
             tab_chips(chips)
                 .selected(selected)
                 .on_long_press(move |_state: &mut CatalogState, i| open_menu(i))
-                .on_secondary_tap(move |_state: &mut CatalogState, i| secondary_open(i))
+                .on_secondary_tap(move |_state: &mut CatalogState, i, _| secondary_open(i))
                 .on_select(move |_state: &mut CatalogState, i| sel_sig.set(Some(i)))
                 .on_close(move |_state: &mut CatalogState, i| {
                     let mut tabs = tabs_sig.get_untracked();
