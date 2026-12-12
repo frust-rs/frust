@@ -363,12 +363,12 @@ fn avatars_demo() -> impl View<CatalogState> {
         )
 }
 
-/// The rail's destinations: `(label, icon, badge)`; an empty badge draws a
-/// dot, and the last item is disabled.
 /// The rail's secondary group: `(label, icon)`.
 const RAIL_SECONDARY_ITEMS: [(&str, IconSource); 2] =
     [("Settings", icons::SETTINGS), ("About", icons::INFO)];
 
+/// The rail's destinations: `(label, icon, badge)`; an empty badge draws a
+/// dot, and the last item is disabled.
 const RAIL_ITEMS: [(&str, IconSource, &str); 4] = [
     ("Inbox", icons::NOTIFICATIONS, "4"),
     ("Search", icons::SEARCH, ""),
