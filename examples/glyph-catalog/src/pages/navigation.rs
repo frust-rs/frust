@@ -55,12 +55,16 @@
 use std::cell::Cell;
 
 use frust::{
-    ButtonStyle, Color, CrossAxisAlignment, EdgeInsets, Get, GetUntracked, IconSource, Padding,
-    RwSignal, Set, SizedBox, Theme, View, WithUntracked, button, column, icons, row, text,
-    use_context,
+    ButtonStyle, Color, CrossAxisAlignment, EdgeInsets, Get, GetUntracked, IconSource,
+    NavigatorController, Padding, PopResult, RwSignal, Set, SizedBox, Theme, View, WithUntracked,
+    button, column, icons, row, text, use_context,
 };
-use frust_glyph::{BadgeVariant, glyph_rail, rail_item, status_dot, tab_chip, tab_chips};
+use frust_glyph::{
+    BadgeVariant, glyph_rail, menu_header, menu_item, rail_item, show_glyph_menu, status_dot,
+    tab_chip, tab_chips,
+};
 
+use super::appbar::{anchor_reporter, named_anchor};
 use crate::CatalogState;
 
 // ---- Section chrome ---------------------------------------------------
@@ -101,6 +105,8 @@ thread_local! {
     static CHIP_TABS: Cell<Option<RwSignal<Vec<String>>>> = const { Cell::new(None) };
     static CHIP_SEL: Cell<Option<RwSignal<Option<usize>>>> = const { Cell::new(None) };
     static CHIP_NEXT: Cell<Option<RwSignal<u32>>> = const { Cell::new(None) };
+    static RAIL_SECONDARY_SEL: Cell<Option<RwSignal<Option<usize>>>> = const { Cell::new(None) };
+    static CHIP_ACTION: Cell<Option<RwSignal<String>>> = const { Cell::new(None) };
 }
 
 /// Fetch (or lazily create) a page-local demo signal cached in a
@@ -160,6 +166,14 @@ fn chip_selected() -> RwSignal<Option<usize>> {
 }
 fn chip_next() -> RwSignal<u32> {
     demo_signal(&CHIP_NEXT, || 1)
+}
+/// The rail's secondary group's own selection (independent of the main one).
+fn rail_secondary_selected() -> RwSignal<Option<usize>> {
+    demo_signal(&RAIL_SECONDARY_SEL, || None)
+}
+/// The last chip-menu action, echoed in a status line.
+fn chip_action() -> RwSignal<String> {
+    demo_signal(&CHIP_ACTION, String::new)
 }
 
 // ---- App-local vector icons (square / diamond / ringed dot) -----------
@@ -228,6 +242,8 @@ fn segmented_demo() -> impl View<CatalogState> {
         selected,
         move |_state: &mut CatalogState, idx: usize| sig.set(idx),
     )
+    // Count pills after the first two labels; the third has none.
+    .counts(vec![Some(12), Some(3)])
 }
 
 /// A 3-crumb breadcrumb (last crumb current, non-link); tapping a link crumb
@@ -347,6 +363,10 @@ fn avatars_demo() -> impl View<CatalogState> {
         )
 }
 
+/// The rail's secondary group: `(label, icon)`.
+const RAIL_SECONDARY_ITEMS: [(&str, IconSource); 2] =
+    [("Settings", icons::SETTINGS), ("About", icons::INFO)];
+
 /// The rail's destinations: `(label, icon, badge)`; an empty badge draws a
 /// dot, and the last item is disabled.
 const RAIL_ITEMS: [(&str, IconSource, &str); 4] = [
@@ -361,6 +381,12 @@ const RAIL_ITEMS: [(&str, IconSource, &str); 4] = [
 fn rail_demo() -> impl View<CatalogState> {
     let sig = rail_selected();
     let selected = sig.get();
+    let secondary_sig = rail_secondary_selected();
+    let secondary_selected = secondary_sig.get();
+    let secondary_items = RAIL_SECONDARY_ITEMS
+        .iter()
+        .map(|(label, icon)| rail_item::<CatalogState>(*label).icon(*icon))
+        .collect();
     let items = RAIL_ITEMS
         .iter()
         .enumerate()
@@ -373,6 +399,10 @@ fn rail_demo() -> impl View<CatalogState> {
     let rail = glyph_rail(items)
         .selected(Some(selected))
         .on_select(move |_state: &mut CatalogState, i| sig.set(i))
+        .secondary(secondary_items)
+        .secondary_selected(secondary_selected)
+        .secondary_label("Rail secondary group")
+        .on_secondary_select(move |_state: &mut CatalogState, i| secondary_sig.set(Some(i)))
         .leading(frust_glyph::avatar("ws").size(32.0))
         .trailing(text("⚙").size(16.0));
     row()
@@ -384,6 +414,16 @@ fn rail_demo() -> impl View<CatalogState> {
                 .child(gap(6.0))
                 .child(
                     text("Up/Down move between items with focus; Locked is disabled.").size(11.0),
+                )
+                .child(gap(6.0))
+                .child(
+                    text(format!(
+                        "secondary: {}",
+                        secondary_selected
+                            .map(|i| RAIL_SECONDARY_ITEMS[i].0)
+                            .unwrap_or("none")
+                    ))
+                    .size(12.0),
                 ),
         )
         .cross_axis(CrossAxisAlignment::Start)
@@ -391,11 +431,44 @@ fn rail_demo() -> impl View<CatalogState> {
 
 /// A chip tab strip: numbered chips, a leading mark and a status dot on the
 /// first, every chip closable, and a trailing "+" that opens a new one.
-fn tab_chips_demo() -> impl View<CatalogState> {
+/// A long-press or secondary click on a chip opens a headed `glyph_menu`
+/// under the strip (the chip callbacks report an index, not a rect), and the
+/// chosen action lands in the status line.
+fn tab_chips_demo(nav: NavigatorController<CatalogState>) -> impl View<CatalogState> {
     let tabs_sig = chip_tabs();
     let sel_sig = chip_selected();
     let next_sig = chip_next();
+    let action_sig = chip_action();
     let tabs = tabs_sig.get();
+    let strip_anchor = named_anchor("tab-chips", 0);
+    let menu_anchor = strip_anchor.clone();
+    let open_menu = move |index: usize| {
+        let Some(name) = chip_tabs().get_untracked().get(index).cloned() else {
+            return;
+        };
+        let header = name.clone();
+        let result_name = name;
+        show_glyph_menu(
+            &nav,
+            menu_anchor.get(),
+            move || {
+                vec![
+                    menu_header(header.clone()),
+                    menu_item("Rename"),
+                    menu_item("Duplicate"),
+                ]
+            },
+            move |_: &mut CatalogState, result: PopResult| {
+                action_sig.set(match result.take::<usize>() {
+                    Some(1) => format!("{result_name}: Rename"),
+                    Some(2) => format!("{result_name}: Duplicate"),
+                    _ => format!("{result_name}: menu dismissed"),
+                });
+            },
+        );
+    };
+    let secondary_open = open_menu.clone();
+    let action = action_sig.get();
     let selected = sel_sig.get();
     let chips = tabs
         .iter()
@@ -415,9 +488,11 @@ fn tab_chips_demo() -> impl View<CatalogState> {
         None => "every tab is closed; + opens one".to_string(),
     };
     column()
-        .child(
+        .child(anchor_reporter(
             tab_chips(chips)
                 .selected(selected)
+                .on_long_press(move |_state: &mut CatalogState, i| open_menu(i))
+                .on_secondary_tap(move |_state: &mut CatalogState, i| secondary_open(i))
                 .on_select(move |_state: &mut CatalogState, i| sel_sig.set(Some(i)))
                 .on_close(move |_state: &mut CatalogState, i| {
                     let mut tabs = tabs_sig.get_untracked();
@@ -448,13 +523,23 @@ fn tab_chips_demo() -> impl View<CatalogState> {
                     .small(),
                 )
                 .show_index(true),
-        )
+            strip_anchor,
+        ))
         .child(gap(6.0))
         .child(text(caption).size(11.0))
+        .child(gap(4.0))
+        .child(
+            text(if action.is_empty() {
+                "long-press or right-click a chip for its menu".to_string()
+            } else {
+                format!("last action: {action}")
+            })
+            .size(11.0),
+        )
 }
 
 /// See the page-fn contract in [`crate::pages`].
-pub fn page(_state: &CatalogState) -> impl View<CatalogState> {
+pub fn page(state: &CatalogState) -> impl View<CatalogState> {
     Padding(
         EdgeInsets::all(16.0),
         column()
@@ -488,7 +573,7 @@ pub fn page(_state: &CatalogState) -> impl View<CatalogState> {
             .child(rail_demo())
             .child(gap(20.0))
             .child(heading("Tab chips"))
-            .child(tab_chips_demo())
+            .child(tab_chips_demo(state.nav.clone()))
             .child(gap(20.0))
             .child(heading("Avatars"))
             .child(avatars_demo()),

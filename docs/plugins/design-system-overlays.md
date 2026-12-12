@@ -92,6 +92,44 @@ in a catalog.
   call it and the content gets no pointer or focus-routed input, even a control that still holds
   focus (see `glyph-docked-scrim-keeps-focus` in [LIMITATIONS.md](../LIMITATIONS.md)). Without
   `on_request_close` there is no scrim, the content stays interactive and Escape does nothing.
+  `progress(Option<f64>)` makes the extent controlled: `Some(p)` lays the panel at
+  `p * min(width, row width)` with no animation, clamped to `0..=1` (a non-finite value counts as
+  `None`), and the scrim alpha, its barrier and the Push narrowing follow `p`; `open` is ignored
+  for the extent. While it is `Some`, a scrim tap and Escape do not call `on_request_close`, since
+  the gesture owns open and close. Clearing it to `None` animates from the extent last shown to the
+  `open` target, with no jump. Wire it to `frust_widgets::edge_pan`, arming it only while the
+  panel is closed: an edge pan opens the panel and its progress starts near 0, so driving an open
+  panel from it would snap it almost shut. `on_update` sets the app's progress to
+  `Some(update.progress)` only when `open` is `false`; `on_end` sets `open` from
+  `end.progress >= 0.5` or the release velocity (the app's threshold) and clears the progress,
+  `on_cancel` clears it. The settle spring starts at rest from the extent the finger left.
+  `glyph_side_sheet` has no progress input: the finger-following leading drawer is `glyph_docked`
+  in `Overlay` mode.
+
+- **The Glyph popover (`glyph_popover`, `show_glyph_popover`)** is a free-content anchored panel,
+  the generic sibling of the menu, pushed as a transparent navigator page with no scrim.
+  *Anchor:* a `kurbo::Rect` in window coordinates that the app captures itself (a widget's painted
+  bounds, or a small rect around a pointer); a zero-size rect places against a point. *Placement:*
+  `side` (default bottom), `align` (default start) and `offset` (8 px) with the collision flip and
+  the clamp both on inside an 8 px window margin; the panel is at most `max_width` (320 px) wide.
+  *No scrolling:* content taller than the window is clipped at the panel, so long content takes
+  the app's own scroller. *Dismissal:* Escape, a press and release outside, a back press and the
+  handle's `close` all stage the same exit and call `on_close` once; `dismissable(false)` disables
+  the three user gestures (a back press is ignored) but not the handle. A press that starts inside
+  never dismisses. It takes the focus session as it appears and returns focus on close.
+
+- **Glyph menu title row.** `menu_header(title)` (`MenuEntry::Header`) is a non-interactive
+  caption row: no hover or pressed state, a press does nothing and the menu stays open. It holds
+  its own index in the entries list, so the indices `on_dismiss` and `show_glyph_menu` report count
+  headers and separators.
+
+- **Glyph command palette keys.** `on_key` runs ahead of everything, Escape included: `Handled`
+  consumes the key, anything else lets the palette act, and it is skipped during a live IME
+  preedit. With two or more groups (leading ungrouped rows count as one) the hook also sees Tab
+  and Shift+Tab first, and the palette then consumes them to jump to the first enabled row of the
+  next or previous group, wrapping; with fewer than two groups Tab is left to focus traversal.
+  `on_select_with` replaces `on_select`, which is then never called, and reports the held
+  `Modifiers`; Enter activates the highlighted row under any modifier combination.
 
 - **Glyph toasts differ in input model.** The string host is event-transparent: every pointer event
   passes through. The typed host (`toast_host_with`) takes input only inside its cards: action
