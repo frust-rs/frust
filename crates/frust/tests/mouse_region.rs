@@ -9,7 +9,10 @@ use std::time::Duration;
 
 use frust::authoring::Point;
 use frust::testing::{Tester, TesterOptions};
-use frust::{CursorIcon, View, button, colored_box, column, either, mouse_region, request_repaint};
+use frust::{
+    CursorIcon, GestureDetector, View, button, colored_box, column, either, mouse_region,
+    request_repaint,
+};
 use kurbo::Size;
 
 const SIZE: Size = Size::new(200.0, 200.0);
@@ -168,6 +171,32 @@ fn cursor_applies_inside_and_a_childs_request_wins() {
     assert_eq!(tester.cursor(), CursorIcon::Text, "the inner request wins");
     tester.hover(OUTSIDE);
     assert_eq!(tester.cursor(), CursorIcon::Default);
+}
+
+#[test]
+fn a_detectors_drag_cursor_wins_over_the_region_cursor_while_dragging() {
+    let mut tester = Tester::new(
+        Log::default(),
+        |_: &mut Log| {
+            mouse_region(
+                GestureDetector(colored_box().size(100.0, 50.0))
+                    .on_pan_update(|_: &mut Log, _| {})
+                    .drag_cursor(CursorIcon::Grabbing),
+            )
+            .cursor(CursorIcon::Grab)
+        },
+        SIZE,
+    );
+    tester.hover(IN_A);
+    assert_eq!(tester.cursor(), CursorIcon::Grab);
+    let mut gesture = tester.press(IN_A);
+    tester.move_to(&mut gesture, Point::new(60.0, 20.0));
+    assert_eq!(tester.cursor(), CursorIcon::Grabbing);
+    tester.move_to(&mut gesture, Point::new(70.0, 25.0));
+    assert_eq!(tester.cursor(), CursorIcon::Grabbing);
+    tester.up(gesture);
+    tester.hover(IN_A_2);
+    assert_eq!(tester.cursor(), CursorIcon::Grab);
 }
 
 #[test]

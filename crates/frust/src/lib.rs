@@ -4204,6 +4204,8 @@ mod cursor_icon_reexport {
             CursorIcon::Grabbing,
             CursorIcon::ColResize,
             CursorIcon::RowResize,
+            CursorIcon::NwseResize,
+            CursorIcon::NeswResize,
             CursorIcon::NotAllowed,
             CursorIcon::Crosshair,
             CursorIcon::Move,
