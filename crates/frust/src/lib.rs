@@ -678,7 +678,8 @@ pub use frust_widgets::{
 /// # fn main() {}
 /// ```
 pub use frust_widgets::{
-    PINCH_SLOP, PinchDetectorView, PinchDetectorWidget, PinchRecognizer, pinch_detector,
+    PINCH_SLOP, PinchDetectorView, PinchDetectorWidget, PinchRecognizer, ROTATION_SLOP,
+    pinch_detector,
 };
 
 /// The vendored Material Symbols starter icon set,
