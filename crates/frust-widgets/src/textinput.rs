@@ -451,7 +451,6 @@
 //! idle width — so an app reaches the "thicker, differently-colored focus outline"
 //! look via a theme's `primary` role without a soft-glow primitive here.
 
-use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -795,8 +794,6 @@ pub struct TextInputView<State: 'static> {
     on_key: Option<OnKey<State>>,
     on_caret_change: Option<crate::authoring::TypedArgCallback<State, CaretInfo>>,
     on_composing_change: Option<crate::authoring::TypedArgCallback<State, bool>>,
-    /// See [`TextInputView::composing_mirror`].
-    composing_mirror: Option<Rc<Cell<bool>>>,
     on_focus_change: Option<crate::authoring::TypedArgCallback<State, bool>>,
     /// The app's handle — see [`TextInputView::focus_handle`].
     focus_handle: Option<FocusHandle>,
@@ -848,7 +845,6 @@ pub fn text_input<State: 'static, F: Fn(&mut State, String) + 'static>(
         on_key: None,
         on_caret_change: None,
         on_composing_change: None,
-        composing_mirror: None,
         on_focus_change: None,
         focus_handle: None,
         autofocus: false,
@@ -1087,18 +1083,6 @@ impl<State: 'static> TextInputView<State> {
     /// mid-composition: the replacement starts from the state last reported.
     pub fn on_composing_change<F: Fn(&mut State, bool) + 'static>(mut self, f: F) -> Self {
         self.on_composing_change = Some(Rc::new(f));
-        self
-    }
-
-    /// Mirror the field's live composing state into `cell`: `true` exactly
-    /// when the field is focused and composing (the state
-    /// [`on_composing_change`](Self::on_composing_change) reports), and
-    /// `false` the moment the field observes it lost focus. Unlike the
-    /// callback, the cell is also cleared by a paint-observed focus loss,
-    /// which has no event context to report through, so a reader never sees a
-    /// composition that has effectively ended.
-    pub fn composing_mirror(mut self, cell: Rc<Cell<bool>>) -> Self {
-        self.composing_mirror = Some(cell);
         self
     }
 
@@ -1644,7 +1628,6 @@ pub struct TextInputWidget {
     on_key: Option<ErasedOnKey>,
     on_caret_change: Option<crate::authoring::ErasedArgCallback<CaretInfo>>,
     on_composing_change: Option<crate::authoring::ErasedArgCallback<bool>>,
-    composing_mirror: Option<Rc<Cell<bool>>>,
     on_focus_change: Option<crate::authoring::ErasedArgCallback<bool>>,
     /// The focus state last handed to `on_focus_change`.
     focus_reported: bool,
@@ -2979,7 +2962,6 @@ impl<State: 'static> View<State> for TextInputView<State> {
                 .on_composing_change
                 .as_ref()
                 .map(crate::authoring::erase_callback_arg::<State, bool>),
-            composing_mirror: self.composing_mirror.clone(),
             composing_reported: false,
             retraction_held: false,
             composing_stale: false,
@@ -3018,7 +3000,6 @@ impl<State: 'static> View<State> for TextInputView<State> {
             .on_composing_change
             .as_ref()
             .map(crate::authoring::erase_callback_arg::<State, bool>);
-        element.composing_mirror = self.composing_mirror.clone();
         element.on_focus_change = self
             .on_focus_change
             .as_ref()
@@ -3760,17 +3741,23 @@ impl TextInputWidget {
         }
     }
 
+    /// Whether the field holds a live composition: true while it is focused
+    /// and composing, false once it has observed that it lost focus. That
+    /// includes a loss observed at paint that `on_composing_change` has not
+    /// reported yet, so a reader never sees a composition that has
+    /// effectively ended.
+    pub fn is_composing(&self) -> bool {
+        self.focused
+            && !self.composing_stale
+            && (self.editor.is_composing() || self.retraction_held)
+    }
+
     /// Hand `on_composing_change` the composing state when it differs from the
     /// last report. A blurred field is never composing. With `rising_only`
     /// only a start is reported, so `finish_edit` can send `true` before
     /// `on_change` and `false` after it.
     fn report_composing(&mut self, ctx: &mut EventCtx, rising_only: bool) {
-        let now = self.focused
-            && !self.composing_stale
-            && (self.editor.is_composing() || self.retraction_held);
-        if let Some(cell) = &self.composing_mirror {
-            cell.set(now);
-        }
+        let now = self.is_composing();
         if self.on_composing_change.is_none() {
             return;
         }
@@ -3808,9 +3795,6 @@ impl TextInputWidget {
         self.caret_reported = None;
         self.retraction_held = false;
         self.composing_stale = true;
-        if let Some(cell) = &self.composing_mirror {
-            cell.set(false);
-        }
     }
 
     /// End the live composition, keeping its text: an editor-owned preedit
@@ -5434,16 +5418,12 @@ mod tests {
     }
 
     #[test]
-    fn the_composing_mirror_follows_the_live_state_through_a_paint_observed_blur() {
-        let cell = Rc::new(Cell::new(false));
+    fn is_composing_follows_the_live_state_through_a_paint_observed_blur() {
         let mut state = AppState::default();
         let mut root: RenderRoot<AppState, crate::FlexView<AppState>> = RenderRoot::new();
         let mut build = |_: &mut AppState| {
             crate::column()
-                .child(
-                    text_input(String::new(), |_: &mut AppState, _: String| {})
-                        .composing_mirror(cell.clone()),
-                )
+                .child(text_input(String::new(), |_: &mut AppState, _: String| {}))
                 .child(text_input(String::new(), |_: &mut AppState, _: String| {}))
         };
         root.rebuild(&mut build, &mut state);
@@ -5456,17 +5436,39 @@ mod tests {
                 cursor: Some((2, 2)),
             }),
         );
-        assert!(cell.get(), "a live preedit is mirrored");
+        assert!(first_field_composing(&root), "a live preedit");
         // Tab hands the focus to the second field without telling the first;
         // the first paint after it observes the loss.
         root.paint(&mut NullScene, ft_ms(0.0));
         root.event(&mut state, &named(NamedKey::Tab, Modifiers::default()));
-        assert!(cell.get(), "nothing has observed the blur yet");
+        assert!(
+            first_field_composing(&root),
+            "nothing has observed the blur yet"
+        );
         root.paint(&mut NullScene, ft_ms(16.0));
         assert!(
-            !cell.get(),
-            "the observed blur ends the mirrored composition"
+            !first_field_composing(&root),
+            "the observed blur ends the composition"
         );
+    }
+
+    /// `is_composing` of the first `TextInputWidget` under a column root.
+    fn first_field_composing(root: &RenderRoot<AppState, crate::FlexView<AppState>>) -> bool {
+        let id = root.root_id().expect("root built");
+        let column = root.tree().pod(id).expect("root pod").widget();
+        let mut answer = None;
+        column.visit_children(&mut |pod| {
+            if answer.is_none() {
+                // A type-erased column child is boxed twice.
+                answer = (pod.widget() as &dyn Any)
+                    .downcast_ref::<Box<dyn Widget>>()
+                    .and_then(|inner| {
+                        (inner.as_ref() as &dyn Any).downcast_ref::<TextInputWidget>()
+                    })
+                    .map(TextInputWidget::is_composing);
+            }
+        });
+        answer.expect("the column's first child is a TextInputWidget")
     }
 
     #[test]
