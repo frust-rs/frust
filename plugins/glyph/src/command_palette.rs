@@ -84,11 +84,26 @@
 //! whenever `items` changes) unless [`highlighted`](CommandPaletteView::highlighted)
 //! makes it controlled. Unmodified ArrowUp/ArrowDown (wrapping), Home/End and
 //! PageUp/PageDown move it across enabled items and scroll it into view; Enter
-//! activates it through `on_select`; hovering a row highlights it; each move is
-//! reported through [`on_highlight`](CommandPaletteView::on_highlight). The
-//! keys reach the palette while its field holds focus through the field's
-//! `on_key` hook, which declines exactly those keys (so Home/End move the
-//! highlight, not the caret) and is not consulted during an IME preedit.
+//! activates it through `on_select` (or
+//! [`on_select_with`](CommandPaletteView::on_select_with), which also reports
+//! the held modifiers and lets Enter activate under any of them); hovering a
+//! row highlights it; each move is reported through
+//! [`on_highlight`](CommandPaletteView::on_highlight). The keys reach the
+//! palette while its field holds focus through the field's `on_key` hook,
+//! which declines exactly those keys (so Home/End move the highlight, not the
+//! caret) and is not consulted during an IME preedit.
+//!
+//! With two or more groups (leading ungrouped rows count as one) an unmodified
+//! Tab jumps to the first enabled row of the next group and Shift+Tab to the
+//! previous one, wrapping. Both are always consumed: when no other group has
+//! an enabled row the highlight stays put and focus stays on the field. With
+//! fewer than two groups the field does not take Tab at all, so it is left to
+//! focus traversal.
+//!
+//! [`on_key`](CommandPaletteView::on_key) sees every key press first, so an
+//! app can bind keys the palette does not take. Like a text field's own key
+//! hook it is skipped while the query field holds a live IME preedit, and it
+//! always requests a redraw after running, whatever it answered.
 //!
 //! # Size, scrolling and panes
 //!
@@ -505,6 +520,13 @@ impl PaletteItem {
 type OnQuery<State> = Rc<dyn Fn(&mut State, String)>;
 /// A view-held row callback (carrying an index into `items`).
 type OnIndex<State> = Rc<dyn Fn(&mut State, usize)>;
+/// A view-held key hook (see [`CommandPaletteView::on_key`]).
+type OnKey<State> = Rc<dyn Fn(&mut State, &KeyEvent) -> KeyEventResult>;
+/// A view-held modifier-aware row callback (see
+/// [`CommandPaletteView::on_select_with`]).
+type OnSelectWith<State> = Rc<dyn Fn(&mut State, (usize, Modifiers))>;
+/// The widget-held, `State`-erased form of [`OnKey`].
+type ErasedKeyHook = Box<dyn FnMut(&mut EventCtx, &KeyEvent) -> KeyEventResult>;
 /// A state-free "close this palette" callback (see [`crate::dialog`]).
 type OnClose = Rc<dyn Fn()>;
 
@@ -515,6 +537,8 @@ pub struct CommandPaletteView<State: 'static> {
     items: Vec<PaletteItem>,
     on_query: OnQuery<State>,
     on_select: OnIndex<State>,
+    on_key: Option<OnKey<State>>,
+    on_select_with: Option<OnSelectWith<State>>,
     dismissable: bool,
     on_close: Option<OnClose>,
     /// The shared back-press dismiss-signal cell (see the [module docs](self)'s
@@ -553,6 +577,8 @@ where
         items,
         on_query: Rc::new(on_query),
         on_select: Rc::new(on_select),
+        on_key: None,
+        on_select_with: None,
         dismissable: true,
         on_close: None,
         dismiss_signal: None,
@@ -669,6 +695,33 @@ impl<State: 'static> CommandPaletteView<State> {
         self
     }
 
+    /// Watch every key press before the palette does, to bind keys the
+    /// palette does not handle itself. The hook runs ahead of everything,
+    /// Escape included. [`Handled`](KeyEventResult::Handled) consumes the key;
+    /// [`Ignored`](KeyEventResult::Ignored) and
+    /// [`SkipRemainingHandlers`](KeyEventResult::SkipRemainingHandlers) both
+    /// let the palette handle it as usual. The hook is not consulted while the
+    /// query field holds a live IME preedit (the input method owns those keys),
+    /// and a redraw is requested after every run, whatever it answered, since
+    /// it may have changed `State`. With two or more groups the hook also sees
+    /// Tab and Shift+Tab first; the palette then consumes them (see the
+    /// module's Highlight and keys section).
+    pub fn on_key(mut self, f: impl Fn(&mut State, &KeyEvent) -> KeyEventResult + 'static) -> Self {
+        self.on_key = Some(Rc::new(f));
+        self
+    }
+
+    /// Like the constructor's `on_select`, but told which modifiers were held
+    /// at the activation (Enter, a row tap or a screen-reader click). When
+    /// set it replaces `on_select`, which is then never called, and Enter
+    /// activates the highlighted row under any modifier combination (the
+    /// query field takes none of them), so an app can tell Alt+Enter from a
+    /// plain Enter.
+    pub fn on_select_with(mut self, f: impl Fn(&mut State, usize, Modifiers) + 'static) -> Self {
+        self.on_select_with = Some(Rc::new(move |s: &mut State, (i, m)| f(s, i, m)));
+        self
+    }
+
     /// A pane beside the results, typically rebuilt from the highlighted
     /// index. Hidden while the panel is too narrow for it (see the
     /// [module docs](self)).
@@ -676,6 +729,13 @@ impl<State: 'static> CommandPaletteView<State> {
         self.preview = Some(AnyView::new(view));
         self
     }
+}
+
+/// Erase a view-held key hook, recovering the app state from the event
+/// context (the same adapter shape as `erase_callback_arg`).
+fn erase_key_hook<State: 'static>(hook: &OnKey<State>) -> ErasedKeyHook {
+    let hook = hook.clone();
+    Box::new(move |ctx: &mut EventCtx, key: &KeyEvent| hook(ctx.state_mut::<State>(), key))
 }
 
 /// Whether `key` is one the palette moves or activates its highlight with.
@@ -695,28 +755,70 @@ fn is_nav_key(key: &KeyEvent) -> bool {
         )
 }
 
+/// The direction of a group-jump key: `Some(1)` for an unmodified Tab,
+/// `Some(-1)` for Shift+Tab, else `None`.
+fn is_group_key(key: &KeyEvent) -> Option<isize> {
+    if key.key != Key::Named(NamedKey::Tab) {
+        return None;
+    }
+    if key.modifiers == Modifiers::default() {
+        Some(1)
+    } else if key.modifiers == Modifiers::SHIFT {
+        Some(-1)
+    } else {
+        None
+    }
+}
+
+/// How many groups `items` list under: the leading ungrouped rows count as
+/// one, each distinct non-empty group name as another (as [`plan_lines`]).
+fn group_count(items: &[PaletteItem]) -> usize {
+    let mut names: Vec<&str> = Vec::new();
+    let mut ungrouped = false;
+    for item in items {
+        match item.group.as_deref().filter(|g| !g.is_empty()) {
+            None => ungrouped = true,
+            Some(g) if !names.contains(&g) => names.push(g),
+            Some(_) => {}
+        }
+    }
+    names.len() + usize::from(ungrouped)
+}
+
 /// Build the palette's [`TextInput`](frust::TextInput) child view — the query
 /// value plus an `on_change` adapter that streams into `on_query`, and an
 /// `on_key` hook declining the navigation keys so the palette handles them.
 /// `ink` is the query text colour (see the [module docs](self)'s Query ink
 /// section); the field autofocuses on its first paint (Focus section).
+/// `any_enter` also declines Enter under any modifier (the view set
+/// `on_select_with`), so a modified Enter never reaches the field. `group_keys`
+/// also declines unmodified Tab and Shift+Tab (two or more groups); without it
+/// the field leaves Tab alone. `composing` mirrors the field's live IME
+/// composition so the palette's own key hook can stand down for it.
 fn input_view<State: 'static>(
     query: &str,
     placeholder: &str,
     on_query: OnQuery<State>,
     ink: Color,
+    any_enter: bool,
+    group_keys: bool,
+    composing: Rc<Cell<bool>>,
 ) -> AnyView<State> {
     let oq = on_query;
     any::<State, _>(
         text_input(query.to_string(), move |s: &mut State, t: String| oq(s, t))
             .placeholder(placeholder.to_string())
-            .on_key(|_: &mut State, key: &KeyEvent| {
-                if is_nav_key(key) {
+            .on_key(move |_: &mut State, key: &KeyEvent| {
+                if is_nav_key(key)
+                    || (group_keys && is_group_key(key).is_some())
+                    || (any_enter && key.key == Key::Named(NamedKey::Enter))
+                {
                     KeyEventResult::SkipRemainingHandlers
                 } else {
                     KeyEventResult::Ignored
                 }
             })
+            .on_composing_change(move |_: &mut State, c: bool| composing.set(c))
             .autofocus(true)
             // The theme's monospace family wins at layout; the explicit stack
             // is the unthemed fallback (and the family with no theme active).
@@ -975,6 +1077,9 @@ enum Phase {
 /// The retained widget for a [`CommandPaletteView`]. See the [module docs](self).
 pub struct CommandPaletteWidget {
     input: ChildPod,
+    /// Whether the query field holds a live IME composition, as it last
+    /// reported through `on_composing_change`.
+    composing: Rc<Cell<bool>>,
     /// The query ink the input child was last built or rebuilt with.
     input_ink: Color,
     /// The query ink the last layout resolved from the theme; a rebuild
@@ -996,6 +1101,8 @@ pub struct CommandPaletteWidget {
     /// Whether any row has a leading mark (every label then leaves room).
     has_marks: bool,
     on_select: ErasedArgCallback<usize>,
+    on_select_with: Option<ErasedArgCallback<(usize, Modifiers)>>,
+    on_key: Option<ErasedKeyHook>,
     on_highlight: Option<ErasedArgCallback<usize>>,
     /// The caller's highlighted index, when the highlight is controlled.
     controlled: Option<usize>,
@@ -1115,12 +1222,16 @@ impl<State: 'static> View<State> for CommandPaletteView<State> {
     fn build(&self, ctx: &mut BuildCtx<'_>) -> CommandPaletteWidget {
         // No theme reaches a build: the field starts on the unthemed ink and
         // the first layout under a theme restyles it (module docs' Query ink).
+        let composing = Rc::new(Cell::new(false));
         let input = frust::authoring::build_child(
             &input_view::<State>(
                 &self.query,
                 &self.placeholder,
                 self.on_query.clone(),
                 LABEL_INK,
+                self.on_select_with.is_some(),
+                group_count(&self.items) >= 2,
+                composing.clone(),
             ),
             ctx,
         );
@@ -1129,6 +1240,7 @@ impl<State: 'static> View<State> for CommandPaletteView<State> {
         };
         let mut widget = CommandPaletteWidget {
             input,
+            composing,
             input_ink: LABEL_INK,
             query_ink: LABEL_INK,
             footer: build(&self.footer, ctx),
@@ -1144,6 +1256,11 @@ impl<State: 'static> View<State> for CommandPaletteView<State> {
             display: Vec::new(),
             has_marks: false,
             on_select: frust::authoring::erase_callback_arg(&self.on_select),
+            on_select_with: self
+                .on_select_with
+                .as_ref()
+                .map(frust::authoring::erase_callback_arg),
+            on_key: self.on_key.as_ref().map(erase_key_hook),
             on_highlight: self
                 .on_highlight
                 .as_ref()
@@ -1199,12 +1316,18 @@ impl<State: 'static> View<State> for CommandPaletteView<State> {
             &prev.placeholder,
             prev.on_query.clone(),
             element.input_ink,
+            prev.on_select_with.is_some(),
+            group_count(&prev.items) >= 2,
+            element.composing.clone(),
         );
         let next_input = input_view::<State>(
             &self.query,
             &self.placeholder,
             self.on_query.clone(),
             element.query_ink,
+            self.on_select_with.is_some(),
+            group_count(&self.items) >= 2,
+            element.composing.clone(),
         );
         flags |= frust::authoring::rebuild_child(&prev_input, &next_input, &mut element.input, ctx);
         element.input_ink = element.query_ink;
@@ -1264,6 +1387,11 @@ impl<State: 'static> View<State> for CommandPaletteView<State> {
         }
         element.dismissable = self.dismissable;
         element.on_select = frust::authoring::erase_callback_arg(&self.on_select);
+        element.on_select_with = self
+            .on_select_with
+            .as_ref()
+            .map(frust::authoring::erase_callback_arg);
+        element.on_key = self.on_key.as_ref().map(erase_key_hook);
         element.on_highlight = self
             .on_highlight
             .as_ref()
@@ -1287,6 +1415,9 @@ impl<State: 'static> View<State> for CommandPaletteView<State> {
             &self.placeholder,
             self.on_query.clone(),
             element.input_ink,
+            self.on_select_with.is_some(),
+            group_count(&self.items) >= 2,
+            element.composing.clone(),
         );
         frust::authoring::teardown_child(&input, &mut element.input, ctx);
         for (view, pod) in [
@@ -1518,6 +1649,57 @@ impl CommandPaletteWidget {
         None
     }
 
+    /// The first enabled item of the next (`dir > 0`) or previous group after
+    /// the highlight's, wrapping and skipping groups with no enabled row. The
+    /// leading ungrouped rows count as a group. `None` with fewer than two
+    /// groups or no enabled row in another group.
+    fn group_jump(&self, from: Option<usize>, dir: isize) -> Option<usize> {
+        let groups = self.groups();
+        let n = groups.len() as isize;
+        if n < 2 {
+            return None;
+        }
+        let current = from.and_then(|i| groups.iter().position(|g| g.contains(&i)));
+        let first = |g: &Vec<usize>| g.iter().copied().find(|&i| self.item_enabled(i));
+        let Some(start) = current else {
+            let mut order: Vec<&Vec<usize>> = groups.iter().collect();
+            if dir < 0 {
+                order.reverse();
+            }
+            return order.into_iter().find_map(first);
+        };
+        (1..n)
+            .map(|k| &groups[(start as isize + dir * k).rem_euclid(n) as usize])
+            .find_map(first)
+    }
+
+    /// The item indices of each group in display order; the leading ungrouped
+    /// rows form the first group.
+    fn groups(&self) -> Vec<Vec<usize>> {
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        let mut open = false;
+        for line in &self.lines {
+            match *line {
+                LineKind::Caption(_) => {
+                    groups.push(Vec::new());
+                    open = true;
+                }
+                LineKind::Item(i) => {
+                    if !open {
+                        if groups.is_empty() {
+                            groups.push(Vec::new());
+                        }
+                        open = true;
+                    }
+                    if let Some(g) = groups.last_mut() {
+                        g.push(i);
+                    }
+                }
+            }
+        }
+        groups
+    }
+
     fn set_scroll_y(&mut self, value: f64) {
         self.scroll_y = value.clamp(0.0, self.overflow);
     }
@@ -1568,12 +1750,18 @@ impl CommandPaletteWidget {
         ctx.request_redraw();
     }
 
-    /// Activate item `i`: highlight it and fire `on_select`.
+    /// Activate item `i`: highlight it and fire `on_select` (or
+    /// `on_select_with`, with the held modifiers, when set).
     fn activate(&mut self, ctx: &mut EventCtx, i: usize) {
         if self.controlled.is_none() {
             self.internal = Some(i);
         }
-        (self.on_select)(ctx, i);
+        let modifiers = ctx.modifiers();
+        if let Some(cb) = self.on_select_with.as_mut() {
+            cb(ctx, (i, modifiers));
+        } else {
+            (self.on_select)(ctx, i);
+        }
         ctx.request_redraw();
     }
 
@@ -2215,6 +2403,19 @@ impl Widget for CommandPaletteWidget {
         // cancels the palette when dismissable (a no-op, consumed, otherwise).
         // A navigation key the input declines moves the highlight.
         if event.is_focus_routed() {
+            // The hook goes first, except while the field's input method owns
+            // the keys of a live preedit. It had `&mut State`, so whatever it
+            // answered may need rendering.
+            if let InputEvent::Key(k) = event
+                && !self.composing.get()
+                && let Some(hook) = self.on_key.as_mut()
+            {
+                let answer = hook(ctx, k);
+                ctx.request_redraw();
+                if answer == KeyEventResult::Handled {
+                    return EventResult::Handled;
+                }
+            }
             if let InputEvent::Key(k) = event
                 && k.key == Key::Named(NamedKey::Escape)
             {
@@ -2229,10 +2430,20 @@ impl Widget for CommandPaletteWidget {
             {
                 return EventResult::Handled;
             }
-            if let InputEvent::Key(k) = event
-                && is_nav_key(k)
-            {
-                return self.nav_key(ctx, k);
+            if let InputEvent::Key(k) = event {
+                if is_nav_key(k)
+                    || (self.on_select_with.is_some() && k.key == Key::Named(NamedKey::Enter))
+                {
+                    return self.nav_key(ctx, k);
+                }
+                if let Some(dir) = is_group_key(k)
+                    && self.groups().len() >= 2
+                {
+                    if let Some(i) = self.group_jump(self.highlight(), dir) {
+                        self.move_highlight(ctx, i, true);
+                    }
+                    return EventResult::Handled;
+                }
             }
             return result;
         }
@@ -2407,6 +2618,8 @@ mod tests {
         queries: Vec<String>,
         selected: Vec<usize>,
         highlights: Vec<usize>,
+        keys: usize,
+        with_mods: Vec<(usize, Modifiers)>,
     }
 
     fn build_widget(view: &CommandPaletteView<AppState>) -> CommandPaletteWidget {
@@ -4084,5 +4297,307 @@ mod tests {
         w.paint(&mut pctx, &mut rec);
         // One outline per key cap, on top of the panel ring.
         assert_eq!(rec.strokes.len(), 3);
+    }
+
+    // -- on_key hook, Tab group jump, on_select_with ---------------------
+
+    const ALT: Modifiers = Modifiers {
+        alt: true,
+        ..Modifiers::NONE
+    };
+
+    fn key_mod(k: NamedKey, modifiers: Modifiers) -> InputEvent {
+        InputEvent::Key(KeyEvent {
+            key: Key::Named(k),
+            modifiers,
+            repeat: false,
+        })
+    }
+
+    fn hooked(result: KeyEventResult) -> CommandPaletteView<AppState> {
+        palette(items(3)).on_key(move |s: &mut AppState, _: &KeyEvent| {
+            s.keys += 1;
+            result
+        })
+    }
+
+    #[test]
+    fn the_key_hook_sees_keys_first_and_handled_stops_escape_and_arrows() {
+        let mut w = build_widget(&hooked(KeyEventResult::Handled));
+        layout(&mut w);
+        let mut state = AppState::default();
+        assert_eq!(
+            dispatch(&mut w, &mut state, &key(NamedKey::Escape)),
+            EventResult::Handled
+        );
+        assert_eq!(w.phase, Phase::Enter, "Escape was stopped by the hook");
+        dispatch(&mut w, &mut state, &key(NamedKey::ArrowDown));
+        dispatch(&mut w, &mut state, &key(NamedKey::Enter));
+        assert_eq!(state.keys, 3, "the hook saw every key");
+        assert!(state.highlights.is_empty(), "ArrowDown did not move");
+        assert!(state.selected.is_empty(), "Enter did not select");
+    }
+
+    #[test]
+    fn the_key_hook_answering_ignored_or_skip_leaves_the_palette_keys_working() {
+        for result in [
+            KeyEventResult::Ignored,
+            KeyEventResult::SkipRemainingHandlers,
+        ] {
+            let mut w = build_widget(&hooked(result));
+            layout(&mut w);
+            let mut state = AppState::default();
+            dispatch(&mut w, &mut state, &key(NamedKey::ArrowDown));
+            dispatch(&mut w, &mut state, &key(NamedKey::Enter));
+            assert_eq!(state.highlights, vec![1]);
+            assert_eq!(state.selected, vec![1]);
+            dispatch(&mut w, &mut state, &key(NamedKey::Escape));
+            assert_eq!(w.phase, Phase::Exit, "Escape still dismisses");
+            assert_eq!(state.keys, 3);
+        }
+    }
+
+    fn three_groups() -> Vec<PaletteItem> {
+        vec![
+            PaletteItem::new("a0").group("A"),
+            PaletteItem::new("a1").group("A"),
+            PaletteItem::new("b0").group("B").enabled(false),
+            PaletteItem::new("c0").group("C"),
+            PaletteItem::new("c1").group("C"),
+            PaletteItem::new("d0").group("D"),
+        ]
+    }
+
+    #[test]
+    fn tab_and_shift_tab_move_between_groups_wrapping_and_skip_disabled_groups() {
+        let mut w = build_widget(&palette(three_groups()));
+        layout(&mut w);
+        let mut state = AppState::default();
+        let tab = key(NamedKey::Tab);
+        let back = key_mod(NamedKey::Tab, Modifiers::SHIFT);
+        assert_eq!(w.highlight(), Some(0));
+        // B is fully disabled: A -> C -> D -> wrap to A.
+        for want in [3, 5, 0] {
+            assert_eq!(dispatch(&mut w, &mut state, &tab), EventResult::Handled);
+            assert_eq!(w.highlight(), Some(want));
+        }
+        // Backwards: A -> D (wrap) -> C -> A.
+        for want in [5, 3, 0] {
+            assert_eq!(dispatch(&mut w, &mut state, &back), EventResult::Handled);
+            assert_eq!(w.highlight(), Some(want));
+        }
+        assert_eq!(state.highlights, vec![3, 5, 0, 5, 3, 0]);
+        // From the middle of a group it lands on the next group's first row.
+        dispatch(&mut w, &mut state, &key(NamedKey::ArrowDown));
+        assert_eq!(w.highlight(), Some(1));
+        dispatch(&mut w, &mut state, &tab);
+        assert_eq!(w.highlight(), Some(3));
+    }
+
+    #[test]
+    fn leading_ungrouped_rows_count_as_a_group_for_tab() {
+        let mut w = build_widget(&palette(grouped_items()));
+        layout(&mut w);
+        let mut state = AppState::default();
+        // Ungrouped [1, 4], Files [0, 3], Commands [2].
+        assert_eq!(w.highlight(), Some(1));
+        for want in [0, 2, 1] {
+            dispatch(&mut w, &mut state, &key(NamedKey::Tab));
+            assert_eq!(w.highlight(), Some(want));
+        }
+    }
+
+    #[test]
+    fn the_palette_widget_answers_tab_handled_only_with_two_or_more_groups() {
+        // The widget alone: one group is left unhandled, two groups with no
+        // enabled row elsewhere are consumed without moving the highlight.
+        for (items, handled) in [
+            (vec![PaletteItem::new("a"), PaletteItem::new("b")], false),
+            (
+                vec![
+                    PaletteItem::new("a").group("G"),
+                    PaletteItem::new("b").group("G"),
+                ],
+                false,
+            ),
+            (
+                vec![
+                    PaletteItem::new("a").group("G"),
+                    PaletteItem::new("b").group("H").enabled(false),
+                ],
+                true,
+            ),
+        ] {
+            let mut w = build_widget(&palette(items));
+            layout(&mut w);
+            let mut state = AppState::default();
+            for k in [key(NamedKey::Tab), key_mod(NamedKey::Tab, Modifiers::SHIFT)] {
+                assert_eq!(
+                    dispatch(&mut w, &mut state, &k) == EventResult::Handled,
+                    handled
+                );
+            }
+            assert!(state.highlights.is_empty());
+        }
+    }
+
+    #[test]
+    fn tab_with_two_groups_but_no_other_enabled_group_is_consumed_and_stays_put() {
+        let (mut root, mut state) = focused_root(|_| {
+            palette(vec![
+                PaletteItem::new("a").group("G"),
+                PaletteItem::new("b").group("H").enabled(false),
+            ])
+        });
+        for k in [key(NamedKey::Tab), key_mod(NamedKey::Tab, Modifiers::SHIFT)] {
+            assert!(root.event(&mut state, &k).handled, "Tab is consumed");
+        }
+        assert!(state.highlights.is_empty(), "the highlight did not move");
+        assert!(root.is_focus_active(), "focus stayed on the query field");
+    }
+
+    #[test]
+    fn tab_with_two_groups_jumps_through_the_focus_routed_path() {
+        let (mut root, mut state) = focused_root(|_| palette(grouped_items()));
+        assert!(root.event(&mut state, &key(NamedKey::Tab)).handled);
+        assert!(
+            root.event(&mut state, &key_mod(NamedKey::Tab, Modifiers::SHIFT))
+                .handled
+        );
+        // Ungrouped [1, 4], Files [0, 3], Commands [2]: 1 -> 0 -> back to 1.
+        assert_eq!(state.highlights, vec![0, 1]);
+    }
+
+    #[test]
+    fn tab_with_fewer_than_two_groups_is_left_to_the_field_as_before() {
+        for items in [
+            vec![PaletteItem::new("a"), PaletteItem::new("b")],
+            vec![
+                PaletteItem::new("a").group("G"),
+                PaletteItem::new("b").group("G"),
+            ],
+        ] {
+            // The field's hook does not decline Tab: it is not skipped past
+            // the field (the field itself leaves the key unhandled, as at the
+            // base commit).
+            let mut hook_view = palette(items);
+            hook_view = hook_view.on_key(|s: &mut AppState, _: &KeyEvent| {
+                s.keys += 1;
+                KeyEventResult::Ignored
+            });
+            let (mut root, mut state) = {
+                let mut root: RenderRoot<AppState, CommandPaletteView<AppState>> =
+                    RenderRoot::new();
+                let mut state = AppState::default();
+                let v = std::cell::RefCell::new(Some(hook_view));
+                let mut logic = |_: &mut AppState| v.borrow_mut().take().expect("one build");
+                root.rebuild(&mut logic, &mut state);
+                let mut tcx = TextContext::new();
+                root.layout_with_text(Size::new(800.0, 600.0), &mut tcx as &mut dyn Any);
+                root.event(&mut state, &ev(PointerPhase::Down, 300.0, 90.0));
+                root.event(&mut state, &ev(PointerPhase::Up, 300.0, 90.0));
+                (root, state)
+            };
+            // Unhandled by the palette, so it reaches the root's focus
+            // traversal exactly as at the base commit; the highlight stays.
+            root.event(&mut state, &key(NamedKey::Tab));
+            root.event(&mut state, &key_mod(NamedKey::Tab, Modifiers::SHIFT));
+            assert!(state.highlights.is_empty());
+            assert_eq!(state.keys, 2, "the app hook still saw both");
+        }
+    }
+
+    #[test]
+    fn the_key_hook_requests_a_redraw_whatever_it_answered() {
+        for result in [
+            KeyEventResult::Ignored,
+            KeyEventResult::SkipRemainingHandlers,
+            KeyEventResult::Handled,
+        ] {
+            let mut w = build_widget(&hooked(result));
+            layout(&mut w);
+            let mut state = AppState::default();
+            let s: &mut dyn Any = &mut state;
+            // F2 is no palette key and the unfocused field takes nothing, so
+            // only the hook can ask for the redraw.
+            let mut ctx = EventCtx::new(s, Point::ZERO, Size::new(800.0, 600.0));
+            w.event(&mut ctx, &key(NamedKey::F2));
+            let redrawn = ctx.needs_redraw();
+            assert!(redrawn, "{result:?} still redraws");
+            assert_eq!(state.keys, 1);
+        }
+    }
+
+    #[test]
+    fn the_key_hook_is_not_consulted_during_a_live_preedit() {
+        let (mut root, mut state) = focused_root(|_| hooked(KeyEventResult::Ignored));
+        root.event(&mut state, &key(NamedKey::F2));
+        assert_eq!(state.keys, 1, "the hook runs with no preedit");
+        root.event(
+            &mut state,
+            &InputEvent::Ime(frust_core::ImeEvent::Compose {
+                text: "k".to_string(),
+                cursor: Some((1, 1)),
+            }),
+        );
+        root.event(&mut state, &key(NamedKey::F2));
+        assert_eq!(state.keys, 1, "the hook stood down for the preedit");
+        root.event(
+            &mut state,
+            &InputEvent::Ime(frust_core::ImeEvent::Commit("k".to_string())),
+        );
+        root.event(&mut state, &key(NamedKey::F2));
+        assert_eq!(state.keys, 2, "the hook runs again once committed");
+    }
+
+    fn select_with_view() -> CommandPaletteView<AppState> {
+        palette(items(3)).on_select_with(|s: &mut AppState, i: usize, m: Modifiers| {
+            s.with_mods.push((i, m));
+        })
+    }
+
+    /// A root over `view` whose palette field already holds focus.
+    fn focused_root(
+        logic: fn(&mut AppState) -> CommandPaletteView<AppState>,
+    ) -> (RenderRoot<AppState, CommandPaletteView<AppState>>, AppState) {
+        let (mut root, mut state) = semantics_root(logic);
+        // A tap on the input row focuses the field (as the placeholder test).
+        root.event(&mut state, &ev(PointerPhase::Down, 300.0, 90.0));
+        root.event(&mut state, &ev(PointerPhase::Up, 300.0, 90.0));
+        assert!(root.is_focus_active());
+        (root, state)
+    }
+
+    #[test]
+    fn on_select_with_reports_the_held_modifiers_and_replaces_on_select() {
+        let (mut root, mut state) = focused_root(|_| select_with_view());
+        root.event(&mut state, &key(NamedKey::Enter));
+        root.event(&mut state, &key_mod(NamedKey::Enter, ALT));
+        assert_eq!(
+            state.with_mods,
+            vec![(0, Modifiers::NONE), (0, ALT)],
+            "plain Enter passes no modifiers, Alt+Enter passes Alt"
+        );
+        assert!(state.queries.is_empty(), "the field inserted nothing");
+
+        // A row tap with Alt held through the root's modifier state.
+        let mut w = build_widget(&select_with_view());
+        layout(&mut w);
+        let c = w.row_rects[2].center();
+        root.set_modifiers(ALT);
+        root.event(&mut state, &ev(PointerPhase::Down, c.x, c.y));
+        root.event(&mut state, &ev(PointerPhase::Up, c.x, c.y));
+        assert_eq!(state.with_mods.last(), Some(&(2, ALT)));
+        assert_eq!(state.with_mods.len(), 3);
+        assert!(state.selected.is_empty(), "on_select is never called");
+    }
+
+    #[test]
+    fn without_on_select_with_alt_enter_does_nothing_and_on_select_works() {
+        let (mut root, mut state) = focused_root(|_| palette(items(3)));
+        root.event(&mut state, &key_mod(NamedKey::Enter, ALT));
+        assert!(state.selected.is_empty(), "Alt+Enter selects nothing");
+        root.event(&mut state, &key(NamedKey::Enter));
+        assert_eq!(state.selected, vec![0]);
     }
 }

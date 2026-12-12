@@ -6,7 +6,8 @@ use std::any::Any;
 use kurbo::{Point, Size};
 
 use super::contact::{
-    current_pointer_id, note_capture_released, note_contacts_requested, under_contact_captor,
+    current_pointer_id, current_pointer_press_seq, note_capture_released, note_contacts_requested,
+    under_contact_captor,
 };
 use super::ime::ImeState;
 use super::key::{EditCommand, Modifiers};
@@ -201,6 +202,14 @@ impl<'a> EventCtx<'a> {
     /// an [`InputEvent::PointerContact`](crate::event::InputEvent::PointerContact).
     pub fn pointer_id(&self) -> PointerId {
         self.pointer_id
+    }
+
+    /// The pointer `Down`s (any button or contact, swallowed ones included) root dispatches on this
+    /// thread have received; a `Down` and its `Up` read the same value unless another `Down` came
+    /// between, so an uncaptured gesture records it on `Down` and acts on an `Up` only while equal.
+    /// Per-thread, so an inner context agrees; outside a dispatch the last value, `0` before any.
+    pub fn pointer_press_seq(&self) -> u64 {
+        current_pointer_press_seq()
     }
 
     /// The modifiers held for this dispatch: the key's own chord during a `Key`, else the set the

@@ -9,6 +9,19 @@
 //! feeds `selected` and the tab list back. A press on a chip's close target (a
 //! 28px square inside the chip) fires `on_close` only, never `on_select`.
 //!
+//! Context gestures, both opt-in and both reporting the chip index: with
+//! `on_long_press`, a primary press on a chip body (not its close mark) held
+//! for `LONG_PRESS_MS` without moving past `TOUCH_SLOP` fires it once, from
+//! the `Housekeeping` pass (never from paint); that press then selects, closes
+//! and pans nothing. With `on_secondary_tap`, a secondary (right) button down
+//! and up on the same chip fires it without selecting or capturing. Only the
+//! `Up` of the same press fires it: the strip records the root's pointer-press
+//! sequence (`EventCtx::pointer_press_seq`) on the `Down`, and any newer
+//! pointer `Down` anywhere invalidates that record, so a press released off
+//! the strip (an `Up` the strip never sees) fires nothing later. Neither
+//! gesture adds a semantics action, so an app that opens a menu from them must
+//! offer it another way too.
+//!
 //! Overflow pans the strip the way [`crate::tabs`] does (a drag past
 //! `TOUCH_SLOP`, a horizontal wheel), and a selection change scrolls the
 //! selected chip into view. Both snap: nothing animates, so reduce motion has
@@ -38,7 +51,7 @@ use kurbo::{Point, Rect, Shape, Size, Vec2};
 use peniko::{Brush, Color};
 
 use crate::list::{GlyphLabel, with_alpha};
-use crate::press::presses;
+use crate::press::{LongPress, SecondaryPress, presses, secondary};
 use crate::slot::reconcile_view_slot;
 
 /// Default strip height; chips fill it.
@@ -174,6 +187,8 @@ pub struct TabChipsView<State: 'static> {
     selected: Option<usize>,
     on_select: Option<OnIndex<State>>,
     on_close: Option<OnIndex<State>>,
+    on_long_press: Option<OnIndex<State>>,
+    on_secondary_tap: Option<OnIndex<State>>,
     leading_action: Option<AnyView<State>>,
     trailing_action: Option<AnyView<State>>,
     height: f64,
@@ -191,6 +206,8 @@ pub fn tab_chips<State: 'static>(tabs: Vec<TabChip<State>>) -> TabChipsView<Stat
         selected: None,
         on_select: None,
         on_close: None,
+        on_long_press: None,
+        on_secondary_tap: None,
         leading_action: None,
         trailing_action: None,
         height: DEFAULT_HEIGHT,
@@ -219,6 +236,35 @@ impl<State: 'static> TabChipsView<State> {
     /// action. Setting it makes every chip closable unless it opts out.
     pub fn on_close<F: Fn(&mut State, usize) + 'static>(mut self, on_close: F) -> Self {
         self.on_close = Some(Rc::new(on_close));
+        self
+    }
+
+    /// Fire `on_long_press(state, index)` once when a primary press on a
+    /// chip's body (not its close mark) is held for
+    /// [`LONG_PRESS_MS`](frust::input::LONG_PRESS_MS) without moving past
+    /// [`TOUCH_SLOP`]; the release that follows selects, closes and pans
+    /// nothing. Delivered on the `Housekeeping` pass, never from paint.
+    ///
+    /// No accessibility action is added: a screen-reader user needs the app
+    /// to offer the same menu another way.
+    pub fn on_long_press<F: Fn(&mut State, usize) + 'static>(mut self, on_long_press: F) -> Self {
+        self.on_long_press = Some(Rc::new(on_long_press));
+        self
+    }
+
+    /// Fire `on_secondary_tap(state, index)` when a secondary (right) button
+    /// goes down and comes up on the same chip, close mark included, as one
+    /// press. It selects nothing and opens no pointer capture. A record fires
+    /// only for the `Up` of the same press: any newer pointer `Down` anywhere
+    /// invalidates it, so a press released off the strip never fires.
+    ///
+    /// No accessibility action is added: a screen-reader user needs the app
+    /// to offer the same menu another way.
+    pub fn on_secondary_tap<F: Fn(&mut State, usize) + 'static>(
+        mut self,
+        on_secondary_tap: F,
+    ) -> Self {
+        self.on_secondary_tap = Some(Rc::new(on_secondary_tap));
         self
     }
 
@@ -336,6 +382,8 @@ pub struct TabChipsWidget {
     selected: Option<usize>,
     on_select: Option<ErasedArgCallback<usize>>,
     on_close: Option<ErasedArgCallback<usize>>,
+    on_long_press: Option<ErasedArgCallback<usize>>,
+    on_secondary_tap: Option<ErasedArgCallback<usize>>,
     leading_action: Option<ChildPod>,
     trailing_action: Option<ChildPod>,
     height: f64,
@@ -355,6 +403,11 @@ pub struct TabChipsWidget {
     /// Set by a selection change; the next layout scrolls the chip into view.
     reveal_selected: bool,
     gesture: Option<Gesture>,
+    /// The long-press timer of the armed chip press (armed only with
+    /// `on_long_press`).
+    long_press: LongPress<usize>,
+    /// The chip a secondary button went down on, awaiting its `Up`.
+    secondary_press: SecondaryPress<usize>,
     hover: Option<Target>,
     /// The keyboard focus cursor; `None` falls back to the selected chip.
     cursor: Option<usize>,
@@ -380,6 +433,14 @@ impl<State: 'static> View<State> for TabChipsView<State> {
                 .on_close
                 .as_ref()
                 .map(frust::authoring::erase_callback_arg),
+            on_long_press: self
+                .on_long_press
+                .as_ref()
+                .map(frust::authoring::erase_callback_arg),
+            on_secondary_tap: self
+                .on_secondary_tap
+                .as_ref()
+                .map(frust::authoring::erase_callback_arg),
             leading_action: self
                 .leading_action
                 .as_ref()
@@ -400,6 +461,8 @@ impl<State: 'static> View<State> for TabChipsView<State> {
             scroll_x: 0.0,
             reveal_selected: true,
             gesture: None,
+            long_press: LongPress::default(),
+            secondary_press: SecondaryPress::default(),
             hover: None,
             cursor: None,
         }
@@ -415,8 +478,23 @@ impl<State: 'static> View<State> for TabChipsView<State> {
         let mut flags = ChangeFlags::NONE;
 
         // Chips reconcile positionally: the shared prefix diffs in place.
-        for ((a, b), chip) in prev.tabs.iter().zip(&self.tabs).zip(&mut element.chips) {
+        for (k, ((a, b), chip)) in prev
+            .tabs
+            .iter()
+            .zip(&self.tabs)
+            .zip(&mut element.chips)
+            .enumerate()
+        {
             if a.label != b.label {
+                // Chip `k` now names another tab: a press queued, delivered or
+                // recorded for it must neither deliver nor select here. Presses
+                // on any other chip are untouched.
+                element.long_press.cancel_target(k);
+                element.secondary_press.cancel_target(k);
+                if matches!(element.gesture, Some(Gesture { target: Target::Chip(i) | Target::Close(i), .. }) if i == k)
+                {
+                    element.gesture = None;
+                }
                 chip.label = GlyphLabel::single_line(b.label.clone());
                 chip.text = b.label.clone();
                 flags |= RELAYOUT;
@@ -454,6 +532,8 @@ impl<State: 'static> View<State> for TabChipsView<State> {
         if new_n != old_n {
             // Indices shifted: an armed press or a hover could name another tab.
             element.gesture = None;
+            element.long_press.cancel();
+            element.secondary_press.cancel();
             element.hover = None;
             flags |= RELAYOUT;
         }
@@ -499,6 +579,21 @@ impl<State: 'static> View<State> for TabChipsView<State> {
             .on_close
             .as_ref()
             .map(frust::authoring::erase_callback_arg);
+        element.on_long_press = self
+            .on_long_press
+            .as_ref()
+            .map(frust::authoring::erase_callback_arg);
+        element.on_secondary_tap = self
+            .on_secondary_tap
+            .as_ref()
+            .map(frust::authoring::erase_callback_arg);
+        // A dropped handler takes its armed gesture with it.
+        if self.on_long_press.is_none() {
+            element.long_press.cancel();
+        }
+        if self.on_secondary_tap.is_none() {
+            element.secondary_press.cancel();
+        }
         flags
     }
 
@@ -738,6 +833,12 @@ impl TabChipsWidget {
         match p.phase {
             PointerPhase::Down => return EventResult::Handled,
             PointerPhase::Move => {
+                self.long_press.track(p.position);
+                if self.long_press.fired() {
+                    // A fired long-press owns the rest of the press: no pan.
+                    self.gesture = Some(g);
+                    return EventResult::Handled;
+                }
                 if g.panning {
                     let dx = p.position.x - g.last.x;
                     g.last = p.position;
@@ -759,7 +860,8 @@ impl TabChipsWidget {
             }
             PointerPhase::Up => {
                 self.gesture = None;
-                if !g.panning && self.target_at(p.position) == Some(g.target) {
+                let fired = self.long_press.release();
+                if !fired && !g.panning && self.target_at(p.position) == Some(g.target) {
                     let (callback, i) = match g.target {
                         Target::Chip(i) => (self.on_select.as_mut(), i),
                         Target::Close(i) => (self.on_close.as_mut(), i),
@@ -773,10 +875,57 @@ impl TabChipsWidget {
             }
             PointerPhase::Cancel => {
                 self.gesture = None;
+                self.long_press.cancel();
                 ctx.request_redraw();
             }
         }
         EventResult::Handled
+    }
+
+    /// The chip (body or close mark) under strip-local `pos`, if any.
+    fn chip_at(&self, pos: Point) -> Option<usize> {
+        match self.target_at(pos) {
+            Some(Target::Chip(i) | Target::Close(i)) => Some(i),
+            _ => None,
+        }
+    }
+
+    /// A secondary-button `Down`/`Up` pair of one press on one chip fires
+    /// `on_secondary_tap`; without the handler it is ignored, as before. A
+    /// record whose press a newer `Down` anywhere outdated is dropped by the
+    /// next secondary `Up` that reaches the strip, which it leaves unhandled.
+    fn secondary_pointer(&mut self, ctx: &mut EventCtx, p: &PointerEvent) -> EventResult {
+        if self.on_secondary_tap.is_none() {
+            return EventResult::Ignored;
+        }
+        let seq = ctx.pointer_press_seq();
+        match p.phase {
+            PointerPhase::Down => {
+                self.secondary_press.down(self.chip_at(p.position), seq);
+                if self.secondary_press.armed() {
+                    EventResult::Handled
+                } else {
+                    EventResult::Ignored
+                }
+            }
+            PointerPhase::Up => {
+                if !self.secondary_press.armed_for(seq) {
+                    self.secondary_press.cancel();
+                    return EventResult::Ignored;
+                }
+                if let Some(i) = self.secondary_press.up(self.chip_at(p.position), seq)
+                    && let Some(cb) = self.on_secondary_tap.as_mut()
+                {
+                    cb(ctx, i);
+                }
+                EventResult::Handled
+            }
+            PointerPhase::Cancel => {
+                self.secondary_press.cancel();
+                EventResult::Ignored
+            }
+            PointerPhase::Move => EventResult::Ignored,
+        }
     }
 
     fn pointer(&mut self, ctx: &mut EventCtx, p: &PointerEvent, event: &InputEvent) -> EventResult {
@@ -789,11 +938,15 @@ impl TabChipsWidget {
         if self.route_to_pods(ctx, event) == EventResult::Handled {
             return EventResult::Handled;
         }
+        if secondary(p) && p.phase != PointerPhase::Move {
+            return self.secondary_pointer(ctx, p);
+        }
         match p.phase {
             PointerPhase::Down => {
                 if !presses(p) {
                     return EventResult::Ignored;
                 }
+                self.secondary_press.cancel();
                 let Some(target) = self.target_at(p.position) else {
                     return EventResult::Ignored;
                 };
@@ -810,6 +963,12 @@ impl TabChipsWidget {
                     panning: false,
                     inside: true,
                 });
+                match target {
+                    Target::Chip(i) if self.on_long_press.is_some() => {
+                        self.long_press.arm(i, ctx.input_time(), p.position);
+                    }
+                    _ => self.long_press.cancel(),
+                }
                 ctx.capture_pointer();
                 ctx.request_redraw();
                 EventResult::Handled
@@ -983,6 +1142,8 @@ impl Widget for TabChipsWidget {
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let theme = Theme::from_paint_ctx(ctx);
         let pal = palette(theme);
+        // Time a held press; a fired one is only queued here, never run.
+        self.long_press.advance(ctx);
         // The hover link is authoritative: the pointer may have left unseen.
         if !ctx.is_hovered() {
             self.hover = None;
@@ -993,9 +1154,10 @@ impl Widget for TabChipsWidget {
             .is_focused_for_ring()
             .then(|| self.cursor_index())
             .flatten();
+        let fired = self.long_press.fired();
         let pressed = self
             .gesture
-            .filter(|g| g.inside && !g.panning)
+            .filter(|g| g.inside && !g.panning && !fired)
             .map(|g| g.target);
         let shift = self.shift();
         let n = self.chips.len();
@@ -1067,6 +1229,15 @@ impl Widget for TabChipsWidget {
             && ctx.semantics_slot().is_some()
         {
             return self.answer_semantics(ctx, action);
+        }
+        if matches!(event, InputEvent::Housekeeping)
+            && let Some(i) = self.long_press.take_due()
+            && i < self.chips.len()
+            && let Some(cb) = self.on_long_press.as_mut()
+        {
+            // A long-press paint queued: the only place its callback runs.
+            cb(ctx, i);
+            ctx.request_redraw();
         }
         if event.is_broadcast() {
             for (pod, _) in self.pods_mut() {
@@ -1201,6 +1372,8 @@ mod tests {
         selected: Vec<usize>,
         closed: Vec<usize>,
         added: u32,
+        long: Vec<usize>,
+        context: Vec<usize>,
     }
 
     #[derive(Default)]
@@ -1831,5 +2004,447 @@ mod tests {
         state.n = 12;
         frame(&mut root, &mut state);
         assert_eq!(root.layout_audit_mismatches(), 0);
+    }
+
+    // ---- Long-press and secondary tap ----------------------------------
+
+    fn ft_ms(ms: f64) -> FrameTime {
+        FrameTime::from_nanos((ms * 1_000_000.0) as u64)
+    }
+
+    /// A strip over `n` chips with every handler logging.
+    fn menu_strip(n: usize) -> TabChipsView<Log> {
+        strip(n)
+            .on_long_press(|s: &mut Log, i| s.long.push(i))
+            .on_secondary_tap(|s: &mut Log, i| s.context.push(i))
+    }
+
+    /// Paint at `ms` on both clocks, returning whether a frame was asked for.
+    fn paint_at(w: &mut TabChipsWidget, ms: f64) -> bool {
+        let mut ctx = PaintCtx::for_test(Point::ZERO, w.size, ft_ms(ms));
+        w.paint(&mut ctx, &mut DiscardScene);
+        ctx.needs_frame()
+    }
+
+    /// One frame: paint at `ms`, then the `Housekeeping` pass.
+    fn tick(w: &mut TabChipsWidget, log: &mut Log, ms: f64) -> bool {
+        let again = paint_at(w, ms);
+        dispatch(w, log, &[InputEvent::Housekeeping]);
+        again
+    }
+
+    fn button(phase: PointerPhase, p: Point, button: PointerButton) -> InputEvent {
+        InputEvent::Pointer(PointerEvent {
+            phase,
+            position: p,
+            button,
+        })
+    }
+
+    fn send(w: &mut TabChipsWidget, log: &mut Log, e: &InputEvent) -> EventResult {
+        let size = w.size;
+        let sa: &mut dyn Any = log;
+        let mut ctx = EventCtx::new(sa, Point::ZERO, size);
+        w.event(&mut ctx, e)
+    }
+
+    #[test]
+    fn a_held_chip_fires_on_long_press_once_and_its_release_nothing_else() {
+        fn logic(_: &mut Log) -> TabChipsView<Log> {
+            menu_strip(3)
+        }
+        let mut probe = build(&menu_strip(3));
+        layout_w(&mut probe, None, 600.0);
+        let p = on_label(&probe, 2);
+
+        let mut root: RenderRoot<Log, TabChipsView<Log>> = RenderRoot::new();
+        let mut state = Log::default();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(600.0, 100.0), &mut tcx as &mut dyn Any);
+        root.paint(&mut DiscardScene, FrameTime::ZERO);
+        root.event(&mut state, &ptr(PointerPhase::Down, p));
+        for ms in [100.0, 499.0] {
+            let outcome = root.paint(&mut DiscardScene, ft_ms(ms));
+            assert!(outcome.needs_frame, "a timed press keeps frames coming");
+            root.event(&mut state, &InputEvent::Housekeeping);
+            assert!(state.long.is_empty(), "not yet at {ms} ms");
+        }
+        root.paint(&mut DiscardScene, ft_ms(500.0));
+        assert!(state.long.is_empty(), "paint only queues it");
+        root.event(&mut state, &InputEvent::Housekeeping);
+        assert_eq!(state.long, vec![2]);
+        root.paint(&mut DiscardScene, ft_ms(700.0));
+        root.event(&mut state, &InputEvent::Housekeeping);
+        root.event(&mut state, &ptr(PointerPhase::Up, p));
+        root.event(&mut state, &InputEvent::Housekeeping);
+        assert_eq!(state.long, vec![2], "once");
+        assert!(state.selected.is_empty() && state.closed.is_empty());
+        assert!(state.context.is_empty());
+    }
+
+    #[test]
+    fn a_release_before_the_threshold_selects_and_fires_no_long_press() {
+        let mut w = build(&menu_strip(3));
+        layout_w(&mut w, None, 600.0);
+        let mut log = Log::default();
+        let p = on_label(&w, 1);
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Down, p)]);
+        tick(&mut w, &mut log, 499.0);
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Up, p)]);
+        assert!(!tick(&mut w, &mut log, 1000.0), "a released strip rests");
+        assert_eq!(log.selected, vec![1]);
+        assert!(log.long.is_empty());
+    }
+
+    #[test]
+    fn a_drag_past_the_slop_before_the_threshold_pans_and_fires_no_long_press() {
+        let mut w = build(&menu_strip(10));
+        layout_w(&mut w, None, 300.0);
+        let start = on_label(&w, 1);
+        let mut log = Log::default();
+        dispatch(
+            &mut w,
+            &mut log,
+            &[
+                ptr(PointerPhase::Down, start),
+                ptr(PointerPhase::Move, start - Vec2::new(30.0, 0.0)),
+                ptr(PointerPhase::Move, start - Vec2::new(80.0, 0.0)),
+            ],
+        );
+        assert!(!tick(&mut w, &mut log, 600.0), "the timer stopped");
+        dispatch(
+            &mut w,
+            &mut log,
+            &[ptr(PointerPhase::Up, start - Vec2::new(80.0, 0.0))],
+        );
+        assert_eq!(w.scroll_x, 50.0, "panned as before");
+        assert!(log.long.is_empty() && log.selected.is_empty());
+    }
+
+    #[test]
+    fn a_fired_long_press_starts_no_pan() {
+        let mut w = build(&menu_strip(10));
+        layout_w(&mut w, None, 300.0);
+        let start = on_label(&w, 1);
+        let mut log = Log::default();
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Down, start)]);
+        tick(&mut w, &mut log, 500.0);
+        assert_eq!(log.long, vec![1]);
+        let rec = paint(&mut w, None);
+        assert!(
+            rec.rects_in(with_alpha(LABEL_FG, PRESS_WASH_ALPHA))
+                .is_empty(),
+            "the press wash goes once it fires"
+        );
+        dispatch(
+            &mut w,
+            &mut log,
+            &[
+                ptr(PointerPhase::Move, start - Vec2::new(80.0, 0.0)),
+                ptr(PointerPhase::Up, start - Vec2::new(80.0, 0.0)),
+            ],
+        );
+        assert_eq!(w.scroll_x, 0.0);
+        assert!(log.selected.is_empty());
+        // The next press is a plain tap again.
+        tap(&mut w, &mut log, start);
+        assert_eq!((log.selected.clone(), log.long.len()), (vec![1], 1));
+    }
+
+    #[test]
+    fn a_held_close_mark_fires_no_long_press() {
+        let mut w = build(&menu_strip(3));
+        layout_w(&mut w, None, 600.0);
+        let mut log = Log::default();
+        let p = on_close(&w, 0);
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Down, p)]);
+        assert!(!paint_at(&mut w, 0.0), "a close press is not timed");
+        tick(&mut w, &mut log, 800.0);
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Up, p)]);
+        assert!(log.long.is_empty());
+        assert_eq!(log.closed, vec![0], "the close tap still closes");
+    }
+
+    #[test]
+    fn a_cancel_after_the_threshold_drops_the_queued_long_press() {
+        let mut w = build(&menu_strip(3));
+        layout_w(&mut w, None, 600.0);
+        let mut log = Log::default();
+        let p = on_label(&w, 0);
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Down, p)]);
+        paint_at(&mut w, 500.0);
+        dispatch(
+            &mut w,
+            &mut log,
+            &[ptr(PointerPhase::Cancel, p), InputEvent::Housekeeping],
+        );
+        assert!(log.long.is_empty() && log.selected.is_empty());
+    }
+
+    /// Arm a long-press on chip 2 of a three-chip strip and let paint queue it;
+    /// `up` also sends the `Up`, parking the press as released.
+    fn queued_on_chip_two(up: bool) -> (TabChipsWidget, Log, TabChipsView<Log>) {
+        let view = menu_strip(3);
+        let mut w = build(&view);
+        layout_w(&mut w, None, 600.0);
+        let mut log = Log::default();
+        let p = on_label(&w, 2);
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Down, p)]);
+        paint_at(&mut w, 500.0);
+        if up {
+            dispatch(&mut w, &mut log, &[ptr(PointerPhase::Up, p)]);
+        }
+        (w, log, view)
+    }
+
+    #[test]
+    fn a_queued_long_press_is_dropped_when_a_chip_is_removed_before_delivery() {
+        let (mut w, mut log, view) = queued_on_chip_two(false);
+        rebuild(&menu_strip(2), &view, &mut w);
+        dispatch(&mut w, &mut log, &[InputEvent::Housekeeping]);
+        assert!(log.long.is_empty());
+    }
+
+    #[test]
+    fn a_released_long_press_is_dropped_when_a_chip_is_removed_before_delivery() {
+        let (mut w, mut log, view) = queued_on_chip_two(true);
+        rebuild(&menu_strip(2), &view, &mut w);
+        dispatch(&mut w, &mut log, &[InputEvent::Housekeeping]);
+        assert!(log.long.is_empty());
+    }
+
+    #[test]
+    fn a_queued_long_press_is_dropped_when_a_chip_is_relabelled_before_delivery() {
+        for up in [false, true] {
+            let (mut w, mut log, view) = queued_on_chip_two(up);
+            let relabelled = tab_chips(vec![tab_chip("a"), tab_chip("b"), tab_chip("other")])
+                .on_select(|s: &mut Log, i| s.selected.push(i))
+                .on_long_press(|s: &mut Log, i| s.long.push(i));
+            rebuild(&relabelled, &view, &mut w);
+            dispatch(&mut w, &mut log, &[InputEvent::Housekeeping]);
+            assert!(log.long.is_empty(), "up = {up}");
+        }
+    }
+
+    #[test]
+    fn a_secondary_click_on_a_chip_fires_on_secondary_tap_and_selects_nothing() {
+        let mut w = build(&menu_strip(3));
+        layout_w(&mut w, None, 600.0);
+        let mut log = Log::default();
+        for (p, i) in [(on_label(&w, 1), 1), (on_close(&w, 2), 2)] {
+            let down = send(
+                &mut w,
+                &mut log,
+                &button(PointerPhase::Down, p, PointerButton::Secondary),
+            );
+            assert_eq!(down, EventResult::Handled);
+            assert!(w.gesture.is_none(), "no press and no capture");
+            send(
+                &mut w,
+                &mut log,
+                &button(PointerPhase::Up, p, PointerButton::Secondary),
+            );
+            assert_eq!(log.context.last(), Some(&i));
+        }
+        assert_eq!(log.context, vec![1, 2]);
+        assert!(log.selected.is_empty() && log.closed.is_empty() && log.long.is_empty());
+    }
+
+    #[test]
+    fn a_secondary_up_on_another_chip_fires_nothing() {
+        let mut w = build(&menu_strip(3));
+        layout_w(&mut w, None, 600.0);
+        let mut log = Log::default();
+        let (a, b) = (on_label(&w, 0), on_label(&w, 2));
+        send(
+            &mut w,
+            &mut log,
+            &button(PointerPhase::Down, a, PointerButton::Secondary),
+        );
+        send(
+            &mut w,
+            &mut log,
+            &button(PointerPhase::Up, b, PointerButton::Secondary),
+        );
+        assert!(log.context.is_empty() && log.selected.is_empty());
+    }
+
+    /// The chips secondary-tapped on each of two stacked strips.
+    #[derive(Default)]
+    struct StripPair {
+        a: Vec<usize>,
+        b: Vec<usize>,
+    }
+
+    /// Strip `a` over strip `b` in a `Column`, three chips each, each logging
+    /// its own secondary taps.
+    fn strip_pair(_: &mut StripPair) -> frust::FlexView<StripPair> {
+        let strip = |second: bool| {
+            tab_chips((0..3).map(|i| tab_chip(format!("file{i}.rs"))).collect()).on_secondary_tap(
+                move |s: &mut StripPair, i| {
+                    let log = if second { &mut s.b } else { &mut s.a };
+                    log.push(i);
+                },
+            )
+        };
+        frust::Column((strip(false), strip(true)))
+    }
+
+    #[test]
+    fn a_secondary_press_released_on_the_other_strip_fires_neither() {
+        let mut probe = build(&menu_strip(3));
+        layout_w(&mut probe, None, 600.0);
+        let a = on_label(&probe, 0);
+        let b = a + Vec2::new(0.0, probe.size.height);
+        let mut root: RenderRoot<StripPair, frust::FlexView<StripPair>> = RenderRoot::new();
+        let mut state = StripPair::default();
+        root.rebuild(&mut strip_pair, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(600.0, 200.0), &mut tcx as &mut dyn Any);
+        // Routed: the uncaptured `Up` reaches only the strip under it, so the
+        // first press leaves strip a's record behind.
+        for (phase, at) in [
+            (PointerPhase::Down, a),
+            (PointerPhase::Up, b),
+            (PointerPhase::Down, b),
+            (PointerPhase::Up, a),
+        ] {
+            root.event(&mut state, &button(phase, at, PointerButton::Secondary));
+        }
+        assert!(
+            state.a.is_empty() && state.b.is_empty(),
+            "each press ended on the other strip: {:?} {:?}",
+            state.a,
+            state.b
+        );
+        // A plain right-click on either strip's chip still fires that strip, once.
+        for at in [a, b] {
+            for phase in [PointerPhase::Down, PointerPhase::Up] {
+                root.event(&mut state, &button(phase, at, PointerButton::Secondary));
+            }
+        }
+        assert_eq!((state.a.clone(), state.b.clone()), (vec![0], vec![0]));
+    }
+
+    #[test]
+    fn without_the_handlers_a_secondary_press_is_ignored_and_a_hold_untimed() {
+        let mut w = build(&strip(3));
+        layout_w(&mut w, None, 600.0);
+        let mut log = Log::default();
+        let p = on_label(&w, 1);
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            let r = send(
+                &mut w,
+                &mut log,
+                &button(phase, p, PointerButton::Secondary),
+            );
+            assert_eq!(r, EventResult::Ignored);
+        }
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Down, p)]);
+        assert!(!tick(&mut w, &mut log, 1000.0), "no timer, no frames");
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Up, p)]);
+        assert_eq!(log.selected, vec![1], "the slow tap still selects");
+        assert!(log.long.is_empty() && log.context.is_empty());
+    }
+
+    fn relabelled(chip: usize) -> TabChipsView<Log> {
+        let tabs = (0..3)
+            .map(|i| {
+                tab_chip(if i == chip {
+                    "other"
+                } else {
+                    ["a", "b", "c"][i]
+                })
+            })
+            .collect::<Vec<_>>();
+        tab_chips(tabs)
+            .on_select(|s: &mut Log, i| s.selected.push(i))
+            .on_long_press(|s: &mut Log, i| s.long.push(i))
+            .on_secondary_tap(|s: &mut Log, i| s.context.push(i))
+    }
+
+    fn base3() -> TabChipsView<Log> {
+        tab_chips(vec![tab_chip("a"), tab_chip("b"), tab_chip("c")])
+            .on_select(|s: &mut Log, i| s.selected.push(i))
+            .on_long_press(|s: &mut Log, i| s.long.push(i))
+            .on_secondary_tap(|s: &mut Log, i| s.context.push(i))
+    }
+
+    #[test]
+    fn a_relabel_after_a_delivered_long_press_leaves_its_up_selecting_nothing() {
+        let view = base3();
+        let mut w = build(&view);
+        layout_w(&mut w, None, 600.0);
+        let mut log = Log::default();
+        let p = on_label(&w, 2);
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Down, p)]);
+        tick(&mut w, &mut log, 500.0);
+        assert_eq!(log.long, vec![2]);
+        rebuild(&relabelled(2), &view, &mut w);
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Up, p)]);
+        dispatch(&mut w, &mut log, &[InputEvent::Housekeeping]);
+        assert!(log.selected.is_empty(), "the Up selects nothing");
+        assert_eq!(log.long, vec![2], "fired exactly once");
+    }
+
+    #[test]
+    fn a_relabel_of_another_chip_leaves_a_press_and_a_tap_alone() {
+        let view = base3();
+        let mut w = build(&view);
+        layout_w(&mut w, None, 600.0);
+        let mut log = Log::default();
+        let p = on_label(&w, 2);
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Down, p)]);
+        rebuild(&relabelled(0), &view, &mut w);
+        tick(&mut w, &mut log, 500.0);
+        assert_eq!(log.long, vec![2], "chip 2's long-press still delivers");
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Up, p)]);
+        assert!(log.selected.is_empty());
+
+        let mut w = build(&view);
+        layout_w(&mut w, None, 600.0);
+        let mut log = Log::default();
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Down, p)]);
+        rebuild(&relabelled(0), &view, &mut w);
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Up, p)]);
+        assert_eq!(log.selected, vec![2], "the tap still selects");
+    }
+
+    #[test]
+    fn a_queued_long_press_relabelled_before_delivery_neither_fires_nor_selects() {
+        let view = base3();
+        let mut w = build(&view);
+        layout_w(&mut w, None, 600.0);
+        let mut log = Log::default();
+        let p = on_label(&w, 2);
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Down, p)]);
+        paint_at(&mut w, 500.0);
+        rebuild(&relabelled(2), &view, &mut w);
+        dispatch(&mut w, &mut log, &[InputEvent::Housekeeping]);
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Up, p)]);
+        dispatch(&mut w, &mut log, &[InputEvent::Housekeeping]);
+        assert!(log.long.is_empty() && log.selected.is_empty());
+    }
+
+    #[test]
+    fn a_secondary_press_survives_a_relabel_of_another_chip() {
+        let view = base3();
+        let mut w = build(&view);
+        layout_w(&mut w, None, 600.0);
+        let mut log = Log::default();
+        let p = on_label(&w, 2);
+        send(
+            &mut w,
+            &mut log,
+            &button(PointerPhase::Down, p, PointerButton::Secondary),
+        );
+        rebuild(&relabelled(0), &view, &mut w);
+        send(
+            &mut w,
+            &mut log,
+            &button(PointerPhase::Up, p, PointerButton::Secondary),
+        );
+        assert_eq!(log.context, vec![2]);
     }
 }
