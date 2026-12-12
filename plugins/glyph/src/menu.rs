@@ -47,7 +47,9 @@
 //! `transform:scale(0.85) translateY(-8px)` → `scale(1) translateY(0)`); its own
 //! fill/border/shadow are **never alpha-faded** — only geometry animates, like
 //! the dialog/palette panels. Exit reverses over a faster duration ("exits
-//! always faster than entrances").
+//! always faster than entrances"). A close mid-enter ramps down from the
+//! enter's current progress rather than from full size, and a close before the
+//! first frame paints removes the menu with no animation (still dismissing once).
 //!
 //! Independently, each **item** fades/slides in on its own staggered sub-timeline
 //! ("items stagger in over ~90ms rather than appearing all at once") — a
@@ -817,6 +819,10 @@ pub struct GlyphMenuWidget {
     row_rects: Vec<Rect>,
     phase: Phase,
     driver: Option<TransitionDriver>,
+    /// The progress the exit ramps down from: the enter progress at the
+    /// close. `None` once exiting means the close came before any enter frame
+    /// painted, so the menu leaves without animation.
+    exit_from: Option<f64>,
     /// The per-item stagger reveal — armed once per item-list change (see
     /// [`build_stagger`]).
     stagger: AnimationController,
@@ -836,12 +842,23 @@ pub struct GlyphMenuWidget {
 }
 
 impl GlyphMenuWidget {
+    /// Start the exit from wherever the enter is, so a close mid-enter never
+    /// jumps to full size first. Idempotent once exiting.
     fn begin_exit(&mut self, result: Option<usize>) {
-        if matches!(self.phase, Phase::Enter | Phase::Shown) {
-            self.pending_result = result;
-            self.phase = Phase::Exit;
-            self.driver = None;
-        }
+        self.exit_from = match self.phase {
+            // No enter driver yet: no enter frame has painted.
+            Phase::Enter => self.driver.as_ref().map(|d| d.value().clamp(0.0, 1.0)),
+            Phase::Shown => Some(1.0),
+            Phase::Exit | Phase::Dismissed => return,
+        };
+        self.pending_result = result;
+        self.phase = Phase::Exit;
+        self.driver = None;
+    }
+
+    /// The exit landed before the menu ever painted, so nothing is drawn.
+    fn closed_unseen(&self) -> bool {
+        self.phase == Phase::Dismissed && self.exit_from.is_none()
     }
 
     fn observe_dismiss_signal(&mut self) {
@@ -877,20 +894,26 @@ impl GlyphMenuWidget {
             }
             Phase::Shown => (1.0, 1.0, false),
             Phase::Exit => {
-                let adv = self
-                    .driver
-                    .get_or_insert_with(|| make_driver(exit).0)
-                    .advance(now);
-                let q = adv.value.clamp(0.0, 1.0);
-                let scale = 1.0 - (1.0 - ENTER_SCALE_START) * q;
-                if adv.done {
+                let (q, done) = match self.exit_from {
+                    Some(_) => {
+                        let adv = self
+                            .driver
+                            .get_or_insert_with(|| make_driver(exit).0)
+                            .advance(now);
+                        (adv.value.clamp(0.0, 1.0), adv.done)
+                    }
+                    None => (1.0, true),
+                };
+                let p = self.exit_from.unwrap_or(0.0) * (1.0 - q);
+                let scale = ENTER_SCALE_START + (1.0 - ENTER_SCALE_START) * p;
+                if done {
                     self.phase = Phase::Dismissed;
                     self.driver = None;
                     if let Some(on_dismiss) = &self.on_dismiss {
                         on_dismiss(self.pending_result);
                     }
                 }
-                (scale, 1.0 - q, !adv.done)
+                (scale, p, !done)
             }
             Phase::Dismissed => (ENTER_SCALE_START, 0.0, false),
         }
@@ -929,6 +952,7 @@ impl<State: 'static> View<State> for GlyphMenuView {
             row_rects: Vec::new(),
             phase: Phase::Enter,
             driver: None,
+            exit_from: None,
             stagger: build_stagger(item_count),
             pending_result: None,
             pressed_row: None,
@@ -1107,6 +1131,11 @@ impl Widget for GlyphMenuWidget {
         }
         let appearing = matches!(self.phase, Phase::Enter | Phase::Shown);
         self.appear.paint(ctx, appearing);
+        if self.closed_unseen() {
+            // One more frame, so the rebuild that applies the pop runs.
+            ctx.request_frame();
+            return;
+        }
         let theme = Theme::from_paint_ctx(ctx);
         let reduce_motion = theme.map(|t| t.motion.reduce_motion).unwrap_or(false);
 
@@ -1560,6 +1589,76 @@ mod tests {
         assert!(progress_end.abs() < 1e-6);
         assert!(!animating_end);
         assert_eq!(w.phase, Phase::Dismissed);
+    }
+
+    // -- Close during enter ------------------------------------------------
+
+    /// The panel transform and the panel fill's origin painted at `ms`.
+    fn panel_at(w: &mut GlyphMenuWidget, area: Size, ms: f64) -> (Affine, Point) {
+        let mut rec = Recorder::default();
+        w.paint(
+            &mut PaintCtx::for_test(Point::ZERO, area, ft_ms(ms)),
+            &mut rec,
+        );
+        (rec.transforms[0], rec.rrects[0].0)
+    }
+
+    #[test]
+    fn a_close_mid_enter_exits_from_the_enter_progress_without_a_jump() {
+        let area = Size::new(800.0, 600.0);
+        // A quarter in (progress about 0.78) and two thirds in (the curve's
+        // overshoot, clamped to 1).
+        for close_ms in [50.0, 133.0] {
+            let mut w = build(&glyph_menu(
+                Rect::new(700.0, 40.0, 740.0, 80.0),
+                three_items(),
+            ));
+            layout(&mut w, area);
+            panel_at(&mut w, area, 0.0);
+            let (enter_t, enter_o) = panel_at(&mut w, area, close_ms);
+            assert_eq!(w.phase, Phase::Enter, "mid-enter at {close_ms} ms");
+            w.begin_exit(None);
+            let (exit_t, exit_o) = panel_at(&mut w, area, close_ms + 16.0);
+            for (a, b) in enter_t.as_coeffs().iter().zip(exit_t.as_coeffs().iter()) {
+                assert!((a - b).abs() < 1e-9, "{enter_t:?} != {exit_t:?}");
+            }
+            assert!((enter_o - exit_o).hypot() < 1e-9, "same slide");
+
+            let mut prev = exit_t.as_coeffs()[0];
+            let mut ms = close_ms + 16.0;
+            while w.phase == Phase::Exit {
+                ms += 16.0;
+                let scale = panel_at(&mut w, area, ms).0.as_coeffs()[0];
+                assert!(scale < prev, "the exit shrinks every frame");
+                prev = scale;
+            }
+            assert_eq!(w.phase, Phase::Dismissed);
+            assert!((prev - ENTER_SCALE_START).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_close_before_the_first_paint_draws_nothing_and_dismisses_once() {
+        let area = Size::new(800.0, 600.0);
+        let dismissals = Rc::new(Cell::new(0u32));
+        let counter = dismissals.clone();
+        let signal = Rc::new(Cell::new(0u64));
+        let mut view = glyph_menu(Rect::new(700.0, 40.0, 740.0, 80.0), three_items())
+            .on_dismiss(move |_| counter.set(counter.get() + 1));
+        view.dismiss_signal = Some(signal.clone());
+        let mut w = build(&view);
+        layout(&mut w, area);
+        signal.set(1);
+        for ms in [0.0, 16.0, 500.0] {
+            let mut rec = Recorder::default();
+            w.paint(
+                &mut PaintCtx::for_test(Point::ZERO, area, ft_ms(ms)),
+                &mut rec,
+            );
+            assert!(rec.rrects.is_empty() && rec.transforms.is_empty());
+            assert_eq!(w.phase, Phase::Dismissed);
+            assert_eq!(dismissals.get(), 1);
+        }
     }
 
     // -- Item stagger progresses per item; reduce_motion collapses ------
