@@ -82,6 +82,14 @@ impl<T: Copy + PartialEq> SecondaryPress<T> {
     pub(crate) fn cancel(&mut self) {
         self.down = None;
     }
+
+    /// Drop the record only when it names `target`: a rebuild that
+    /// invalidates one target leaves a press on another untouched.
+    pub(crate) fn cancel_target(&mut self, target: T) {
+        if self.down == Some(target) {
+            self.down = None;
+        }
+    }
 }
 
 /// Where a [`LongPress`] stands.
@@ -188,6 +196,23 @@ impl<T: Copy> LongPress<T> {
     pub(crate) fn cancel(&mut self) {
         self.timed = None;
         self.released = None;
+    }
+
+    /// The target of the press in flight (timing, queued, delivered, or
+    /// released-but-undelivered), if any.
+    pub(crate) fn target(&self) -> Option<T> {
+        self.timed.map(|t| t.target).or(self.released)
+    }
+
+    /// Cancel only when the press in flight names `target`: a rebuild that
+    /// invalidates one target leaves a press on another untouched.
+    pub(crate) fn cancel_target(&mut self, target: T)
+    where
+        T: PartialEq,
+    {
+        if self.target() == Some(target) {
+            self.cancel();
+        }
     }
 
     /// Paint's step: ask for a frame while the press is timed, and once it has

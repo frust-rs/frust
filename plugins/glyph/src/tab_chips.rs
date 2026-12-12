@@ -472,12 +472,23 @@ impl<State: 'static> View<State> for TabChipsView<State> {
         let mut flags = ChangeFlags::NONE;
 
         // Chips reconcile positionally: the shared prefix diffs in place.
-        for ((a, b), chip) in prev.tabs.iter().zip(&self.tabs).zip(&mut element.chips) {
+        for (k, ((a, b), chip)) in prev
+            .tabs
+            .iter()
+            .zip(&self.tabs)
+            .zip(&mut element.chips)
+            .enumerate()
+        {
             if a.label != b.label {
-                // The chip at this index now names another tab: a press queued
-                // or recorded for it must not be delivered here.
-                element.long_press.cancel();
-                element.secondary_press.cancel();
+                // Chip `k` now names another tab: a press queued, delivered or
+                // recorded for it must neither deliver nor select here. Presses
+                // on any other chip are untouched.
+                element.long_press.cancel_target(k);
+                element.secondary_press.cancel_target(k);
+                if matches!(element.gesture, Some(Gesture { target: Target::Chip(i) | Target::Close(i), .. }) if i == k)
+                {
+                    element.gesture = None;
+                }
                 chip.label = GlyphLabel::single_line(b.label.clone());
                 chip.text = b.label.clone();
                 flags |= RELAYOUT;
@@ -2268,5 +2279,105 @@ mod tests {
         dispatch(&mut w, &mut log, &[ptr(PointerPhase::Up, p)]);
         assert_eq!(log.selected, vec![1], "the slow tap still selects");
         assert!(log.long.is_empty() && log.context.is_empty());
+    }
+
+    fn relabelled(chip: usize) -> TabChipsView<Log> {
+        let tabs = (0..3)
+            .map(|i| {
+                tab_chip(if i == chip {
+                    "other"
+                } else {
+                    ["a", "b", "c"][i]
+                })
+            })
+            .collect::<Vec<_>>();
+        tab_chips(tabs)
+            .on_select(|s: &mut Log, i| s.selected.push(i))
+            .on_long_press(|s: &mut Log, i| s.long.push(i))
+            .on_secondary_tap(|s: &mut Log, i| s.context.push(i))
+    }
+
+    fn base3() -> TabChipsView<Log> {
+        tab_chips(vec![tab_chip("a"), tab_chip("b"), tab_chip("c")])
+            .on_select(|s: &mut Log, i| s.selected.push(i))
+            .on_long_press(|s: &mut Log, i| s.long.push(i))
+            .on_secondary_tap(|s: &mut Log, i| s.context.push(i))
+    }
+
+    #[test]
+    fn a_relabel_after_a_delivered_long_press_leaves_its_up_selecting_nothing() {
+        let view = base3();
+        let mut w = build(&view);
+        layout_w(&mut w, None, 600.0);
+        let mut log = Log::default();
+        let p = on_label(&w, 2);
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Down, p)]);
+        tick(&mut w, &mut log, 500.0);
+        assert_eq!(log.long, vec![2]);
+        rebuild(&relabelled(2), &view, &mut w);
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Up, p)]);
+        dispatch(&mut w, &mut log, &[InputEvent::Housekeeping]);
+        assert!(log.selected.is_empty(), "the Up selects nothing");
+        assert_eq!(log.long, vec![2], "fired exactly once");
+    }
+
+    #[test]
+    fn a_relabel_of_another_chip_leaves_a_press_and_a_tap_alone() {
+        let view = base3();
+        let mut w = build(&view);
+        layout_w(&mut w, None, 600.0);
+        let mut log = Log::default();
+        let p = on_label(&w, 2);
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Down, p)]);
+        rebuild(&relabelled(0), &view, &mut w);
+        tick(&mut w, &mut log, 500.0);
+        assert_eq!(log.long, vec![2], "chip 2's long-press still delivers");
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Up, p)]);
+        assert!(log.selected.is_empty());
+
+        let mut w = build(&view);
+        layout_w(&mut w, None, 600.0);
+        let mut log = Log::default();
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Down, p)]);
+        rebuild(&relabelled(0), &view, &mut w);
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Up, p)]);
+        assert_eq!(log.selected, vec![2], "the tap still selects");
+    }
+
+    #[test]
+    fn a_queued_long_press_relabelled_before_delivery_neither_fires_nor_selects() {
+        let view = base3();
+        let mut w = build(&view);
+        layout_w(&mut w, None, 600.0);
+        let mut log = Log::default();
+        let p = on_label(&w, 2);
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Down, p)]);
+        paint_at(&mut w, 500.0);
+        rebuild(&relabelled(2), &view, &mut w);
+        dispatch(&mut w, &mut log, &[InputEvent::Housekeeping]);
+        dispatch(&mut w, &mut log, &[ptr(PointerPhase::Up, p)]);
+        dispatch(&mut w, &mut log, &[InputEvent::Housekeeping]);
+        assert!(log.long.is_empty() && log.selected.is_empty());
+    }
+
+    #[test]
+    fn a_secondary_press_survives_a_relabel_of_another_chip() {
+        let view = base3();
+        let mut w = build(&view);
+        layout_w(&mut w, None, 600.0);
+        let mut log = Log::default();
+        let p = on_label(&w, 2);
+        send(
+            &mut w,
+            &mut log,
+            &button(PointerPhase::Down, p, PointerButton::Secondary),
+        );
+        rebuild(&relabelled(0), &view, &mut w);
+        send(
+            &mut w,
+            &mut log,
+            &button(PointerPhase::Up, p, PointerButton::Secondary),
+        );
+        assert_eq!(log.context, vec![2]);
     }
 }
