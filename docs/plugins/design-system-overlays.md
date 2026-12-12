@@ -45,11 +45,11 @@ in a catalog.
 - **Every catalog overlay host takes the focus session as it appears** (CORE's `AppearFocus`; host
   rule in [WIDGETS_CODE_STANDARDS.md](../WIDGETS_CODE_STANDARDS.md)), so Escape and the barrier work
   with no press first, while a field inside that autofocuses keeps the session. Modal hosts always
-  do (the shadcn, beUI and Material `modal` hosts; Material sheet and FAB menu; Glyph dialog, sheets
-  menu and popover; Cupertino alert and action sheet; beUI bloom menu). An `anchored` host does per
-  caller (`focus_on_appear`, default off): menus, selects and popovers opt in, the Material dropdown
-  and beUI context menu take it in their panel, and a searchable dropdown, a combobox and every
-  tooltip never do (a combobox or command search field takes typing after one press). A sheet
+  do (the shadcn, beUI and Material `modal` hosts; Material sheet and FAB menu; Glyph dialog,
+  sheets, menu and popover; Cupertino alert and action sheet; beUI bloom menu). An `anchored` host
+  does per caller (`focus_on_appear`, default off): menus, selects and popovers opt in, the Material
+  dropdown and beUI context menu take it in their panel, and a searchable dropdown, a combobox and
+  every tooltip never do (a combobox or command search field takes typing after one press). A sheet
   dismisses on an Escape a Tab-focused control declines, not on one that only blurs a field. A bare
   Tab passes the three modal hosts' barrier only on a modal pushed as a page. Focus returns on close
   only to an opener that is a Tab stop (`material-no-focus-traversal`, `beui-focus-and-keys` in
