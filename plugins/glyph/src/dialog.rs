@@ -161,9 +161,9 @@ use frust::Theme;
 use frust::authoring::Role;
 use frust::authoring::text::{FontWeight, LineHeight, TextOverflow};
 use frust::authoring::{
-    AnyView, AppearFocus, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EditingState, EventCtx,
-    EventResult, FocusScopeKey, ImeState, InputEvent, Key, KeyboardType, LayoutCtx, NamedKey,
-    PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View, ViewSeq, Widget, any,
+    AnyView, AppearFocus, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult,
+    FocusScopeKey, InputEvent, Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerPhase,
+    SemanticsCtx, View, ViewSeq, Widget, any,
 };
 use frust::{Curve, FrameTime};
 use kurbo::{Affine, Point, Rect, RoundedRect, Shape, Size};
@@ -175,8 +175,10 @@ use frust::text;
 use frust::{BackPolicy, NavigatorController, PageToken, PopResult, PushOptions};
 use frust::{TransitionDriver, TransitionSpec, make_driver};
 
+use crate::list::with_alpha;
 use crate::press::presses;
 use crate::slot::reconcile_view_slot;
+use crate::surface_common::{self, DurationToken, TimingFallback, cleared_ime_state};
 
 /// Scrim opacity behind the panel at full enter (an original, hand-picked
 /// value — a terminal-dark modal barrier, heavier than M3's 32% so the amber
@@ -251,64 +253,24 @@ const EXIT_CURVE: Curve = Curve::Cubic(0.4, 0.0, 1.0, 1.0);
 /// `nav::transition::REDUCE_MOTION_DURATION`).
 const REDUCE_MOTION_DURATION: Duration = Duration::from_millis(120);
 
-/// The cleared/inactive IME surface published when a Down on dead panel space
-/// ends the body slot's session, so the platform keyboard retracts (mirrors
-/// `nav::navigator`'s and `motion::switcher`'s identical local helpers).
-///
-/// `active: false` is what makes this a **session release** rather than a
-/// surface refresh: `RenderRoot::event` reads the inactive flag as "this
-/// session is over" and takes the full release (focus flag *and* stored
-/// surface), before it applies the same dispatch's focus claim. The remaining
-/// fields are the empty/no-selection form — no shell reads them for an inactive
-/// surface — spelled out so the value is a valid, self-describing `ImeState`.
-fn cleared_ime_state() -> ImeState {
-    ImeState {
-        active: false,
-        editing: EditingState {
-            text: String::new(),
-            selection_base: -1,
-            selection_extent: -1,
-            composing_base: -1,
-            composing_extent: -1,
-        },
-        caret: None,
-        content_type: Default::default(),
-        suppress_soft_keyboard: false,
-        keyboard_type: KeyboardType::Text,
-        alt_is_meta: false,
-    }
-}
-
-/// Replace `color`'s alpha channel with `alpha`.
-fn with_alpha(color: Color, alpha: f32) -> Color {
-    let c = color.components;
-    Color::new([c[0], c[1], c[2], alpha])
-}
-
 /// The `(enter, exit)` [`Timing`]s for the current `reduce_motion` state: the
 /// authored spatial/exit durations+curves, or both collapsed to a fast linear
 /// crossfade (a hard accessibility rule).
 fn resolve_timings(theme: Option<&Theme>) -> (Timing, Timing) {
-    if theme.map(|t| t.motion.reduce_motion).unwrap_or(false) {
-        let t = Timing::Duration(REDUCE_MOTION_DURATION, Curve::Linear);
-        return (t, t);
-    }
-    match theme {
-        Some(t) => (
-            Timing::Duration(
-                Duration::from_secs_f64(t.motion.durations.base / 1000.0),
-                t.motion.easing.spatial,
-            ),
-            Timing::Duration(
-                Duration::from_secs_f64(t.motion.durations.fast / 1000.0),
-                t.motion.easing.exit,
-            ),
-        ),
-        None => (
-            Timing::Duration(ENTER_DURATION, ENTER_CURVE),
-            Timing::Duration(EXIT_DURATION, EXIT_CURVE),
-        ),
-    }
+    surface_common::resolve_timings(
+        theme,
+        REDUCE_MOTION_DURATION,
+        DurationToken::Base,
+        DurationToken::Fast,
+        TimingFallback {
+            duration: ENTER_DURATION,
+            curve: ENTER_CURVE,
+        },
+        TimingFallback {
+            duration: EXIT_DURATION,
+            curve: EXIT_CURVE,
+        },
+    )
 }
 
 fn resolve_container(theme: Option<&Theme>) -> Color {
@@ -1461,6 +1423,7 @@ mod tests {
         BuildCtx, KeyEvent, Modifiers, PointerButton, PointerEvent, WindowEdgeInsets, WindowInsets,
         any as core_any,
     };
+    use frust::authoring::{EditingState, ImeState, KeyboardType};
     use frust::text_input;
     use frust_core::RenderRoot;
     use frust_widgets::navigator;
