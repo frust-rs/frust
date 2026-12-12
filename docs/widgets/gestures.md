@@ -99,7 +99,8 @@ pin all of this.
 - Secondary tap: `on_secondary_tap(Fn(&mut State, SecondaryTapDetails))` fires on the secondary
   (right) button's `Up` inside the bounds, reporting `local_position` and `modifiers`. The press is
   never captured, so both events still reach the child and primary tap and long-press are
-  unaffected; an `Up` outside the bounds never reaches the detector. The **same-press rule**: the
+  unaffected. The callback fires only when the `Up` of the same press lands inside the detector's
+  bounds. The **same-press rule**: the
   `Down` records `EventCtx::pointer_press_seq()` and the `Up` fires only while it is unchanged, so
   any newer pointer `Down` (another button held at once, a second finger, a touch on a hybrid
   device) cancels a held secondary press. The middle button never fires it.
