@@ -188,7 +188,12 @@ impl DockConfig {
 type ExtentView<State> = AnimatedSizeView<State, SizedBoxView<State>>;
 
 fn extent_view<State: 'static>(config: &DockConfig, row_w: f64) -> ExtentView<State> {
-    let view = animated_size(SizedBox(None, None)).width(config.target(row_w));
+    extent_view_to(config, config.target(row_w))
+}
+
+/// [`extent_view`] aimed at an explicit `target` extent.
+fn extent_view_to<State: 'static>(config: &DockConfig, target: f64) -> ExtentView<State> {
+    let view = animated_size(SizedBox(None, None)).width(target);
     // A controlled progress tracks the finger, so the box lands on each value
     // at once; it then holds the last shown extent for the spring to leave
     // from when the progress is cleared.
@@ -387,6 +392,10 @@ pub struct GlyphDockedWidget {
     /// The row's width as of the last layout (infinite before the first), so
     /// a controlled progress targets the extent layout shows.
     row_w: f64,
+    /// The extent the last layout showed while a progress was held, so
+    /// clearing it leaves from what was on screen even when only the row's
+    /// width moved since the box was last aimed.
+    held_extent: f64,
     config: DockConfig,
     divider: bool,
     label: Option<String>,
@@ -424,6 +433,7 @@ impl<State: 'static> View<State> for GlyphDockedView<State> {
                 ctx,
             ),
             row_w: f64::INFINITY,
+            held_extent: 0.0,
             config: self.config,
             divider: self.divider,
             label: self.label.clone(),
@@ -461,12 +471,32 @@ impl<State: 'static> View<State> for GlyphDockedView<State> {
             &mut element.header,
             ctx,
         );
-        flags |= frust::authoring::rebuild_child(
-            &extent_view::<State>(&prev.config, element.row_w),
-            &extent_view::<State>(&self.config, element.row_w),
-            &mut element.extent,
-            ctx,
-        );
+        if prev.config.progress.is_some() && self.config.progress.is_none() {
+            // Clearing a held progress: the box's last value may predate a
+            // row-only width change, so remount it settled at the extent
+            // layout showed and let it leave from there.
+            let held = extent_view_to::<State>(&prev.config, element.held_extent);
+            frust::authoring::teardown_child(
+                &extent_view::<State>(&prev.config, element.row_w),
+                &mut element.extent,
+                ctx,
+            );
+            element.extent = frust::authoring::build_child(&held, ctx);
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+            flags |= frust::authoring::rebuild_child(
+                &held,
+                &extent_view::<State>(&self.config, element.row_w),
+                &mut element.extent,
+                ctx,
+            );
+        } else {
+            flags |= frust::authoring::rebuild_child(
+                &extent_view::<State>(&prev.config, element.row_w),
+                &extent_view::<State>(&self.config, element.row_w),
+                &mut element.extent,
+                ctx,
+            );
+        }
         if element.config != self.config {
             element.config = self.config;
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
@@ -677,6 +707,9 @@ impl Widget for GlyphDockedWidget {
         } else {
             self.progress * full_w
         };
+        if c.progress.is_some() {
+            self.held_extent = extent;
+        }
 
         let content_w = if self.overlaid {
             row_w
@@ -1239,6 +1272,31 @@ mod tests {
                     "{mode:?} open({open}): first frame after clearing"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn clearing_the_progress_after_a_row_only_change_does_not_jump() {
+        const WIDE: Size = Size::new(300.0, 600.0);
+        const NARROWER: Size = Size::new(200.0, 600.0);
+        for open in [true, false] {
+            let mut rig = Rig::new(WIDE, false, None, controlled(GlyphDockMode::Overlay));
+            rig.state.progress = Some(0.5);
+            rig.frame();
+            rig.frame();
+            assert_eq!(rig.widget().panel_rect.width(), 150.0);
+            rig.size = NARROWER;
+            rig.frame();
+            let held = rig.widget().panel_rect.width();
+            assert_eq!(held, 100.0, "half of the new full width");
+            rig.state.progress = None;
+            rig.state.open = open;
+            rig.frame();
+            assert_eq!(
+                rig.widget().panel_rect.width(),
+                held,
+                "open({open}): first frame after clearing"
+            );
         }
     }
 
