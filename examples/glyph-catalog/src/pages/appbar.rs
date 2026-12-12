@@ -78,8 +78,8 @@ use frust::{
 };
 use frust_glyph::{
     BadgeVariant, BannerVariant, MenuEntry, TitleDirection, app_bar, banner_spec, glyph_list,
-    glyph_list_item, large_config, menu_item, menu_item_danger, menu_separator, selection_bar,
-    show_glyph_menu,
+    glyph_list_item, large_config, menu_header, menu_item, menu_item_danger, menu_separator,
+    selection_bar, show_glyph_menu,
 };
 
 use crate::CatalogState;
@@ -212,13 +212,13 @@ macro_rules! local_sig {
 /// `target` on every paint pass — see the [module docs](self)'s "genuine
 /// framework gap" section. Mirrors `examples/huddle::ui::fill_box::FilledBox`'s
 /// single-child `ChildPod` shape exactly.
-struct AnchorReporter<V> {
+pub(crate) struct AnchorReporter<V> {
     child: V,
     target: Rc<Cell<Rect>>,
 }
 
 /// Wrap `child` so its painted bounds land in `target` every paint pass.
-fn anchor_reporter<State: 'static, V: View<State>>(
+pub(crate) fn anchor_reporter<State: 'static, V: View<State>>(
     child: V,
     target: Rc<Cell<Rect>>,
 ) -> AnchorReporter<V> {
@@ -226,7 +226,7 @@ fn anchor_reporter<State: 'static, V: View<State>>(
 }
 
 /// The retained widget for an [`AnchorReporter`].
-struct AnchorReporterWidget {
+pub(crate) struct AnchorReporterWidget {
     child: ChildPod,
     target: Rc<Cell<Rect>>,
 }
@@ -286,6 +286,25 @@ fn kebab_anchor() -> Rc<Cell<Rect>> {
         static ANCHOR: Rc<Cell<Rect>> = Rc::new(Cell::new(Rect::ZERO));
     }
     ANCHOR.with(|a| a.clone())
+}
+
+/// A process-wide anchor cell per `(key, index)`, so a page that opens an
+/// anchored menu or popover from several places (a row per index, say) reads
+/// back the rect its [`AnchorReporter`] wrote, whichever rebuild's closure
+/// runs. Shared by the other catalog pages that anchor an overlay.
+pub(crate) fn named_anchor(key: &'static str, index: usize) -> Rc<Cell<Rect>> {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    type Anchors = HashMap<(&'static str, usize), Rc<Cell<Rect>>>;
+    thread_local! {
+        static ANCHORS: RefCell<Anchors> = RefCell::new(HashMap::new());
+    }
+    ANCHORS.with(|map| {
+        map.borrow_mut()
+            .entry((key, index))
+            .or_insert_with(|| Rc::new(Cell::new(Rect::ZERO)))
+            .clone()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -602,6 +621,7 @@ local_sig!(overflow_caption_sig, String, String::new());
 /// parts of a chord drawn as one cap each.
 fn overflow_menu_entries() -> Vec<MenuEntry> {
     vec![
+        menu_header("pane 2 \u{b7} vim"),
         menu_item("Rename session").shortcut("F2"),
         menu_item("Duplicate session").shortcut_parts(vec!["⌘".to_string(), "D".to_string()]),
         menu_item("Export layout\u{2026}").shortcut_parts(vec![

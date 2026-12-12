@@ -22,19 +22,23 @@
 //! on the shared [`CatalogState`] (scoped to this page: `src/pages/overlays.rs`
 //! only).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
+use frust::authoring::{KeyEvent, Modifiers};
 use frust::{
     Axis, ButtonStyle, Color, CrossAxisAlignment, EdgeInsets, FlexChild, FlexView, Get,
-    GetUntracked, NavigatorController, Padding, PopResult, RwSignal, Set, SizedBox, Theme, View,
-    button, column, icons, inflexible, row, text, use_context,
+    GetUntracked, KeyEventResult, NavigatorController, Padding, PopResult, RwSignal, Set, SizedBox,
+    Theme, View, button, column, edge_pan, icons, inflexible, row, text, use_context,
 };
 use frust_glyph::{
-    GlyphDockMode, GlyphDockSide, GlyphKbdSize, GlyphSheetSide, PaletteItem, command_palette,
-    glyph_dialog, glyph_docked, glyph_kbd, glyph_sheet, glyph_side_sheet, section_header,
-    show_command_palette, show_glyph_dialog, show_glyph_sheet, show_glyph_side_sheet,
+    GlyphDockMode, GlyphDockSide, GlyphKbdSize, GlyphPopoverHandle, GlyphSheetSide, PaletteItem,
+    command_palette, glyph_dialog, glyph_docked, glyph_kbd, glyph_popover, glyph_sheet,
+    glyph_side_sheet, section_header, show_command_palette, show_glyph_dialog, show_glyph_popover,
+    show_glyph_sheet, show_glyph_side_sheet,
 };
 
+use super::appbar::{anchor_reporter, named_anchor};
 use crate::CatalogState;
 
 /// Muted subhead ink (Glyph dark `fg-muted`), matching the reference build's
@@ -85,6 +89,13 @@ struct OverlaysDemo {
     dock_overlay: RwSignal<bool>,
     /// Whether the docked panel sits on the leading edge (else trailing).
     dock_leading: RwSignal<bool>,
+    /// The last key the command palette's `on_key` hook saw.
+    last_key: RwSignal<String>,
+    /// Whether the edge-pan docked panel is open.
+    edge_open: RwSignal<bool>,
+    /// The edge-pan docked panel's controlled open fraction while a pan is
+    /// in flight (`None` otherwise).
+    edge_progress: RwSignal<Option<f64>>,
 }
 
 thread_local! {
@@ -114,6 +125,9 @@ fn demo_state() -> OverlaysDemo {
             dock_open: RwSignal::new(true),
             dock_overlay: RwSignal::new(false),
             dock_leading: RwSignal::new(false),
+            last_key: RwSignal::new(String::new()),
+            edge_open: RwSignal::new(false),
+            edge_progress: RwSignal::new(None),
         };
         cell.set(Some(demo));
         demo
@@ -121,17 +135,34 @@ fn demo_state() -> OverlaysDemo {
 }
 
 /// The full, unfiltered command set (reference §07's `cmdk-item` rows plus a
-/// few catalog-specific entries), each with a kbd-style trailing hint.
+/// few catalog-specific entries), each with a kbd-style trailing hint, in
+/// three contiguous groups (so Tab and Shift+Tab jump between them).
 fn all_palette_items() -> Vec<PaletteItem> {
     vec![
-        PaletteItem::new("Create new session").hint("↵"),
-        PaletteItem::new("New session from layout…").hint("⇧↵"),
-        PaletteItem::new("Rename current session").hint("⌘R"),
-        PaletteItem::new("Toggle brightness").hint("⌘B"),
-        PaletteItem::new("Toggle reduced motion").hint("⌘M"),
-        PaletteItem::new("Jump to Foundations").hint("⌘1"),
-        PaletteItem::new("Jump to Feedback").hint("⌘4"),
-        PaletteItem::new("Open bottom sheet demo").hint("⌘K"),
+        PaletteItem::new("Create new session")
+            .group("Session")
+            .hint("↵"),
+        PaletteItem::new("New session from layout…")
+            .group("Session")
+            .hint("⇧↵"),
+        PaletteItem::new("Rename current session")
+            .group("Session")
+            .hint("⌘R"),
+        PaletteItem::new("Toggle brightness")
+            .group("Appearance")
+            .hint("⌘B"),
+        PaletteItem::new("Toggle reduced motion")
+            .group("Appearance")
+            .hint("⌘M"),
+        PaletteItem::new("Jump to Foundations")
+            .group("Navigate")
+            .hint("⌘1"),
+        PaletteItem::new("Jump to Feedback")
+            .group("Navigate")
+            .hint("⌘4"),
+        PaletteItem::new("Open bottom sheet demo")
+            .group("Navigate")
+            .hint("⌘K"),
     ]
 }
 
@@ -147,6 +178,27 @@ fn filter_items(query: &str) -> Vec<PaletteItem> {
         .into_iter()
         .filter(|item| item.label.to_lowercase().contains(&needle))
         .collect()
+}
+
+/// A readable chord-and-key string for the palette's last-key readout.
+fn describe_key(event: &KeyEvent) -> String {
+    let m: Modifiers = event.modifiers;
+    let mut out = String::new();
+    for (held, name) in [
+        (m.ctrl, "Ctrl+"),
+        (m.alt, "Alt+"),
+        (m.shift, "Shift+"),
+        (m.meta, "Meta+"),
+    ] {
+        if held {
+            out.push_str(name);
+        }
+    }
+    match &event.key {
+        frust::authoring::Key::Named(named) => out.push_str(&format!("{named:?}")),
+        frust::authoring::Key::Character(text) => out.push_str(text),
+    }
+    out
 }
 
 /// A muted section subhead (mirrors the reference build's `.subhead`).
@@ -236,11 +288,13 @@ fn open_dialog_button(
 }
 
 /// Wire the "Command palette" button: `show_command_palette` over the
-/// filtered [`all_palette_items`], streaming `on_query` into
-/// [`OverlaysDemo::query`] (a write the palette's own re-invoked `build`
-/// closure reads back, re-filtering live) and popping with the selected
-/// index on `on_select` (the same immediate-pop-bypasses-exit-animation
-/// pattern the dialog's actions use).
+/// filtered [`all_palette_items`] (three groups: Tab and Shift+Tab jump
+/// between them), streaming `on_query` into [`OverlaysDemo::query`] (a write
+/// the palette's own re-invoked `build` closure reads back, re-filtering
+/// live) and popping with the selected index on `on_select_with` (the same
+/// immediate-pop-bypasses-exit-animation pattern the dialog's actions use):
+/// the caption reads "opened <item>", or "pinned <item>" with Alt held.
+/// `on_key` logs the last key the palette saw into [`OverlaysDemo::last_key`].
 fn open_palette_button(
     demo: OverlaysDemo,
     nav: NavigatorController<CatalogState>,
@@ -259,19 +313,31 @@ fn open_palette_button(
                     move |_: &mut CatalogState, next_query: String| {
                         demo.query.set(next_query);
                     },
-                    move |_: &mut CatalogState, index: usize| {
-                        select_nav.pop_with_result(PopResult::of(index));
-                    },
+                    // Replaced by `on_select_with` below; kept as the required
+                    // constructor argument.
+                    |_: &mut CatalogState, _index: usize| {},
                 )
                 .query(query)
                 .placeholder("Type a command or search…")
+                .on_select_with(
+                    move |_: &mut CatalogState, index: usize, modifiers: Modifiers| {
+                        select_nav.pop_with_result(PopResult::of((index, modifiers.alt)));
+                    },
+                )
+                .on_key(move |_: &mut CatalogState, event: &KeyEvent| {
+                    demo.last_key.set(describe_key(event));
+                    KeyEventResult::Ignored
+                })
             },
             move |_: &mut CatalogState, result: PopResult| {
-                let caption = match result.take::<usize>() {
-                    Some(index) => {
+                let caption = match result.take::<(usize, bool)>() {
+                    Some((index, pinned)) => {
                         let query = demo.query.get_untracked();
                         match filter_items(&query).get(index) {
-                            Some(item) => format!("Palette: {}", item.label),
+                            Some(item) => {
+                                let verb = if pinned { "pinned" } else { "opened" };
+                                format!("Palette: {verb} {}", item.label)
+                            }
                             None => "Palette: dismissed".to_string(),
                         }
                     }
@@ -569,6 +635,124 @@ fn docked_demo(demo: OverlaysDemo) -> impl View<CatalogState> {
         .child(SizedBox(None, Some(200.0)).child(docked))
 }
 
+/// A leading-side Overlay docked panel driven by a swipe in from the left
+/// edge: the demo is wrapped in an [`edge_pan`] on the leading edge whose
+/// updates feed the panel's controlled `progress` (`Some(p)` while the finger
+/// is down, so the panel follows it with no animation), whose release settles
+/// `open` (past half, or a fast fling) and hands the extent back with
+/// `progress(None)`, and whose cancel just clears the progress. A button
+/// toggles the same panel.
+fn edge_pan_dock_demo(demo: OverlaysDemo) -> impl View<CatalogState> {
+    const PANEL_W: f64 = 200.0;
+    let open = demo.edge_open.get();
+    let progress = demo.edge_progress.get();
+    let content = Padding(
+        EdgeInsets::all(12.0),
+        column()
+            .child(text("Content".to_string()).size(13.0).color(caption_ink()))
+            .child(SizedBox(None, Some(6.0)))
+            .child(
+                text("Drag in from the left edge of this box to pull the panel out.".to_string())
+                    .size(12.0),
+            ),
+    );
+    let panel = Padding(
+        EdgeInsets::all(12.0),
+        text("Edge-pan panel rows go here.".to_string()).size(12.0),
+    );
+    let docked = glyph_docked(content, panel)
+        .open(open)
+        .width(PANEL_W)
+        .side(GlyphDockSide::Leading)
+        .mode(GlyphDockMode::Overlay)
+        .scrim(true)
+        .progress(progress)
+        .on_request_close(move |_: &mut CatalogState| demo.edge_open.set(false))
+        .header(Padding(
+            EdgeInsets::symmetric(12.0, 8.0),
+            text("Edge-pan panel".to_string())
+                .size(12.5)
+                .color(caption_ink()),
+        ))
+        .semantics_label("Edge-pan docked panel demo");
+    let pan = edge_pan(SizedBox(None, Some(200.0)).child(docked))
+        .extent(PANEL_W as f32)
+        .on_update(move |_: &mut CatalogState, update| {
+            demo.edge_progress.set(Some(f64::from(update.progress)));
+        })
+        .on_end(move |_: &mut CatalogState, end| {
+            demo.edge_open
+                .set(end.progress >= 0.5 || end.velocity > 600.0);
+            demo.edge_progress.set(None);
+        })
+        .on_cancel(move |_: &mut CatalogState| demo.edge_progress.set(None));
+    column()
+        .child(
+            button(
+                if open {
+                    "Hide edge-pan panel"
+                } else {
+                    "Show edge-pan panel"
+                },
+                move |_: &mut CatalogState| demo.edge_open.set(!demo.edge_open.get_untracked()),
+            )
+            .small(),
+        )
+        .child(SizedBox(None, Some(8.0)))
+        .child(pan)
+}
+
+/// A tile whose press opens a [`glyph_popover`] anchored to the tile's own
+/// painted window rectangle (via [`anchor_reporter`]), holding two lines of
+/// text and a button that closes it through the popover's handle. The panel
+/// opens below the tile and flips above it when there is no room below.
+fn popover_tile(
+    demo: OverlaysDemo,
+    nav: NavigatorController<CatalogState>,
+    index: usize,
+    label: &'static str,
+) -> impl View<CatalogState> {
+    let anchor = named_anchor("popover-tile", index);
+    let tile_anchor = anchor.clone();
+    let tile = button(label, move |_: &mut CatalogState| {
+        let rect = tile_anchor.get();
+        let handle: Rc<RefCell<Option<GlyphPopoverHandle>>> = Rc::new(RefCell::new(None));
+        let content_handle = handle.clone();
+        let opened = show_glyph_popover(
+            &nav,
+            move || {
+                let close_handle = content_handle.clone();
+                glyph_popover(
+                    rect,
+                    Padding(
+                        EdgeInsets::all(4.0),
+                        column()
+                            .child(text("Build 412 passed".to_string()).size(13.0))
+                            .child(SizedBox(None, Some(4.0)))
+                            .child(text("Ran in 38 s on 3 devices".to_string()).size(12.0))
+                            .child(SizedBox(None, Some(8.0)))
+                            .child(
+                                button("Close popover", move |_: &mut CatalogState| {
+                                    if let Some(handle) = close_handle.borrow().as_ref() {
+                                        handle.close();
+                                    }
+                                })
+                                .small(),
+                            ),
+                    ),
+                )
+                .semantics_label("Build details popover")
+            },
+            move |_: &mut CatalogState, _result: PopResult| {
+                demo.caption.set(format!("Popover ({label}): closed"));
+            },
+        );
+        *handle.borrow_mut() = Some(opened);
+    })
+    .style(ButtonStyle::Secondary);
+    anchor_reporter(tile, anchor)
+}
+
 /// The pane-picker rows from the motion reference build's own bottom-sheet
 /// demo (glyph-motion.html §06) — reused here as content, not the transition
 /// itself (the motion page owns the motion-pattern showcase).
@@ -639,6 +823,7 @@ pub fn page(state: &CatalogState) -> impl View<CatalogState> {
     let demo = demo_state();
     let caption = demo.caption.get();
     let nav = state.nav.clone();
+    let nav_for_popover = state.nav.clone();
 
     let mut children: Vec<FlexChild<CatalogState>> = vec![
         inflexible(
@@ -675,12 +860,45 @@ pub fn page(state: &CatalogState) -> impl View<CatalogState> {
         inflexible(subhead("docked panel")),
         inflexible(SizedBox(None, Some(8.0))),
         inflexible(docked_demo(demo)),
+        inflexible(SizedBox(None, Some(24.0))),
+        inflexible(subhead("docked panel, swiped in from the leading edge")),
+        inflexible(SizedBox(None, Some(8.0))),
+        inflexible(edge_pan_dock_demo(demo)),
+        inflexible(SizedBox(None, Some(24.0))),
+        inflexible(subhead("popover")),
+        inflexible(SizedBox(None, Some(8.0))),
+        inflexible(popover_tile(
+            demo,
+            nav_for_popover.clone(),
+            0,
+            "Details tile",
+        )),
     ];
 
     if !caption.is_empty() {
         children.push(inflexible(SizedBox(None, Some(20.0))));
         children.push(inflexible(caption_view(&caption)));
     }
+    let last_key = demo.last_key.get();
+    if !last_key.is_empty() {
+        children.push(inflexible(SizedBox(None, Some(6.0))));
+        children.push(inflexible(caption_view(&format!(
+            "Palette last key: {last_key}"
+        ))));
+    }
+    // Last on the page, so scrolled to the end it sits at the window's bottom
+    // edge and its popover flips above it.
+    children.push(inflexible(SizedBox(None, Some(20.0))));
+    children.push(inflexible(subhead(
+        "popover near the bottom edge (flips up)",
+    )));
+    children.push(inflexible(SizedBox(None, Some(8.0))));
+    children.push(inflexible(popover_tile(
+        demo,
+        nav_for_popover,
+        1,
+        "Bottom tile",
+    )));
 
     Padding(
         EdgeInsets::all(16.0),
