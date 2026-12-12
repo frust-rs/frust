@@ -61,9 +61,9 @@ impl PointerId {
     }
 }
 
-/// The platform-neutral cursor a widget requests through `EventCtx::set_cursor`; only a desktop
-/// shell honours it. `#[non_exhaustive]`: an out-of-tree `match` degrades an unknown variant to
-/// [`CursorIcon::Default`].
+/// The platform-neutral cursor a widget requests through `EventCtx::set_cursor`; the desktop and
+/// web shells honour it, the iOS and Android shells do not read it. `#[non_exhaustive]`: an
+/// out-of-tree `match` degrades an unknown variant to [`CursorIcon::Default`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum CursorIcon {
@@ -77,6 +77,10 @@ pub enum CursorIcon {
     Grabbing,
     ColResize,
     RowResize,
+    /// A diagonal resize from the top-left to the bottom-right corner (`nwse-resize`).
+    NwseResize,
+    /// A diagonal resize from the top-right to the bottom-left corner (`nesw-resize`).
+    NeswResize,
     /// A refused action: a disabled control, or a drop target rejecting the drag.
     NotAllowed,
     Crosshair,
