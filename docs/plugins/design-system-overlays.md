@@ -97,11 +97,14 @@ in a catalog.
   `None`), and the scrim alpha, its barrier and the Push narrowing follow `p`; `open` is ignored
   for the extent. While it is `Some`, a scrim tap and Escape do not call `on_request_close`, since
   the gesture owns open and close. Clearing it to `None` animates from the extent last shown to the
-  `open` target, with no jump. Wire it to `frust_widgets::edge_pan`: `on_update` sets the app's
-  progress to `Some(update.progress)`, `on_end` sets `open` from `end.progress >= 0.5` or the
-  release velocity (the app's threshold) and clears the progress, `on_cancel` clears it. The
-  settle spring starts at rest from the extent the finger left. `glyph_side_sheet` has no progress
-  input: the finger-following leading drawer is `glyph_docked` in `Overlay` mode.
+  `open` target, with no jump. Wire it to `frust_widgets::edge_pan`, arming it only while the
+  panel is closed: an edge pan opens the panel and its progress starts near 0, so driving an open
+  panel from it would snap it almost shut. `on_update` sets the app's progress to
+  `Some(update.progress)` only when `open` is `false`; `on_end` sets `open` from
+  `end.progress >= 0.5` or the release velocity (the app's threshold) and clears the progress,
+  `on_cancel` clears it. The settle spring starts at rest from the extent the finger left.
+  `glyph_side_sheet` has no progress input: the finger-following leading drawer is `glyph_docked`
+  in `Overlay` mode.
 
 - **The Glyph popover (`glyph_popover`, `show_glyph_popover`)** is a free-content anchored panel,
   the generic sibling of the menu, pushed as a transparent navigator page with no scrim.
