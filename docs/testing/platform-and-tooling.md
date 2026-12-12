@@ -20,7 +20,9 @@ suite and must not replace T2/T3 headless rendering.
 
 Held input has a manual desktop check on each OS: a modifier held through a drag shows on its
 details; a hold binding ends on its key's release, through auto-repeat and across a window switch
-(released on focus loss); every `CursorIcon` shape shows; and wheel chords map as
+(released on focus loss); every `CursorIcon` shape shows (the playground's Pointer page has the two
+diagonal shapes, `NwseResize` and `NeswResize`, and a drag area that shows Grab on hover, the arrow
+while a press is armed and Grabbing once the drag starts); and wheel chords map as
 SHELLS_ARCHITECTURE.md's Desktop scale gestures and Modifiers bullets say. Synthetic input has
 passed it on macOS desktop, Chrome and Safari; Windows and Linux are not yet checked.
 

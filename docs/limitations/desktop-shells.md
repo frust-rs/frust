@@ -284,6 +284,8 @@ match arm); `crates/frust-drive/src/plugin/mod.rs`'s `Contribution::MacosEntitle
 
 **Evidence**: `crates/frust-shell-desktop/src/app_handler.rs`'s `WindowEvent::PinchGesture` arm comment.
 
+**Rotation**: the same holds for trackpad rotation. `WindowEvent::RotationGesture` is mapped to a `Scale` event with `rotation_delta` on macOS only; Linux and Windows deliver none, and iPadOS trackpad rotation is not mapped by the iOS shell. Touch rotation is the opt-in two-finger recogniser and is unaffected. Removal needs the same trigger, or an iOS shell mapping for the indirect-pointer rotate gesture.
+
 ### `memory-pressure-not-reported-on-windows-linux-web` — no memory-pressure event on Windows, Linux or web
 
 **Observed**: `on_memory_pressure` never fires on Windows, Linux or web, since those shells have no source. iOS, Android and macOS report it. The render caches are trimmed only on iOS and Android Critical, and the app is never told about a low-memory condition on the other hosts.

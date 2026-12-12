@@ -38,10 +38,13 @@ Read when: changing `PointerId`, `capture_contacts`, `ScaleEvent`, or `FileDropE
   reaches it and the released child gets no claimant moves; and when a captor is removed mid-gesture
   nothing stays captured once the claimant lifts and a fresh `Down` reaches its replacement (the
   claimant latch itself lasts until the claimant lifts, which the tests do not assert).
-- **Scale gestures.** `InputEvent::Scale(ScaleEvent { phase, scale_delta, focal, velocity })`
+- **Scale gestures.** `InputEvent::Scale(ScaleEvent { phase, scale_delta, focal, velocity,
+  rotation_delta })`
   (`ScalePhase::Begin`/`Update`/`End`) is hit-tested and bubbles exactly like `Scroll`;
   `OverlayEventKind::Scale` is its floated-surface mirror, and `InputEvent::position`/`translated`/
-  `transformed` cover both new variants alongside the existing ones.
+  `transformed` cover both new variants alongside the existing ones. `rotation_delta` is radians,
+  positive clockwise on screen, and `0.0` where the source has no rotation (wheel, trackpad pinch,
+  `Begin`/`End`); the overlay variant carries the same field.
 - **Desktop file drop.** `InputEvent::FileDrop(FileDropEvent { phase, position, paths })`
   (`FileDropPhase::Hover`/`Drop`/`Cancel`) is hit-tested and bubbles by `position` exactly like
   `Scroll`, so a container routes it with no change of its own. It is deliberately **not** routed
@@ -62,5 +65,5 @@ Read when: changing `PointerId`, `capture_contacts`, `ScaleEvent`, or `FileDropE
 | Type | Purpose |
 |------|---------|
 | `PointerId` / `PointerSource` | A pointer contact's identity (device plus slot), riding beside a `PointerEvent` and read via `EventCtx::pointer_id()` — see Data Flow's Multi-contact pointer routing |
-| `ScaleEvent` / `ScalePhase` | A pinch/zoom gesture event, hit-tested and bubbling like `Scroll` — see Data Flow's Scale gestures |
+| `ScaleEvent` / `ScalePhase` | A pinch/zoom/rotate gesture event, hit-tested and bubbling like `Scroll` — see Data Flow's Scale gestures |
 | `FileDropEvent` / `FileDropPhase` | A desktop OS file-drag event (`Hover`/`Drop`/`Cancel`), hit-tested and bubbling like `Scroll`, bypassing the overlay pre-pass, plus the root's broadcast-only `Ended` follow-up to every `Drop`/`Cancel` — see Data Flow's Desktop file drop |
