@@ -23,8 +23,13 @@
 //! leaving the row fires it once, from the `Housekeeping` pass (never from
 //! paint), and the release that follows fires no `on_press`. With
 //! [`GlyphListRowView::on_secondary_tap`], a secondary (right) button down and
-//! up inside the row fires it without arming a press. Neither adds a semantics
-//! action, so an app that opens a menu from them must offer it another way too.
+//! up inside the row fires it without arming a press or capturing. Only the
+//! `Up` of the same press fires it: the row records the root's pointer-press
+//! sequence (`EventCtx::pointer_press_seq`) on the `Down`, and any newer
+//! pointer `Down` anywhere invalidates that record, so a press released
+//! outside the row (an `Up` the row never sees) fires nothing later. Neither
+//! gesture adds a semantics action, so an app that opens a menu from them must
+//! offer it another way too.
 //!
 //! Semantics: one node labelled by the title, with the sub as its description
 //! and the selected state when selectable; a `Button` with a click action when
@@ -148,8 +153,10 @@ impl<State: 'static> GlyphListRowView<State> {
     }
 
     /// Fire `on_secondary_tap(state)` when a secondary (right) button goes
-    /// down and comes up inside the row. It arms no press and fires no
-    /// `on_press`.
+    /// down and comes up inside the row, as one press. It arms no press,
+    /// opens no pointer capture and fires no `on_press`. A record fires only
+    /// for the `Up` of the same press: any newer pointer `Down` anywhere
+    /// invalidates it, so a press released outside the row never fires.
     ///
     /// No accessibility action is added: a screen-reader user needs the app
     /// to offer the same menu another way.
@@ -353,16 +360,19 @@ impl GlyphListRowWidget {
         EventResult::Ignored
     }
 
-    /// A secondary-button `Down`/`Up` pair inside the row fires
-    /// `on_secondary_tap`; without the handler it is ignored, as before.
+    /// A secondary-button `Down`/`Up` pair of one press inside the row fires
+    /// `on_secondary_tap`; without the handler it is ignored, as before. A
+    /// record whose press a newer `Down` anywhere outdated is dropped by the
+    /// next secondary `Up` that reaches the row, which it leaves unhandled.
     fn secondary_pointer(&mut self, ctx: &mut EventCtx, p: &PointerEvent) -> EventResult {
         if self.on_secondary_tap.is_none() {
             return EventResult::Ignored;
         }
+        let seq = ctx.pointer_press_seq();
         match p.phase {
             PointerPhase::Down => {
                 self.secondary_press
-                    .down(self.contains(p.position).then_some(()));
+                    .down(self.contains(p.position).then_some(()), seq);
                 if self.secondary_press.armed() {
                     EventResult::Handled
                 } else {
@@ -370,12 +380,13 @@ impl GlyphListRowWidget {
                 }
             }
             PointerPhase::Up => {
-                if !self.secondary_press.armed() {
+                if !self.secondary_press.armed_for(seq) {
+                    self.secondary_press.cancel();
                     return EventResult::Ignored;
                 }
                 if self
                     .secondary_press
-                    .up(self.contains(p.position).then_some(()))
+                    .up(self.contains(p.position).then_some(()), seq)
                     .is_some()
                     && let Some(cb) = self.on_secondary_tap.as_mut()
                 {
@@ -1250,6 +1261,60 @@ mod tests {
             &button(PointerPhase::Up, outside, Secondary),
         );
         assert_eq!(state.context, 1);
+    }
+
+    /// Secondary taps on each of two stacked rows.
+    #[derive(Default)]
+    struct Pair {
+        a: u32,
+        b: u32,
+    }
+
+    /// Row `a` over row `b` in a `Column`, each counting its secondary taps.
+    fn row_pair(_: &mut Pair) -> frust::FlexView<Pair> {
+        frust::Column((
+            glyph_list_row("a").on_secondary_tap(|s: &mut Pair| s.a += 1),
+            glyph_list_row("b").on_secondary_tap(|s: &mut Pair| s.b += 1),
+        ))
+    }
+
+    #[test]
+    fn a_secondary_press_released_on_the_other_row_fires_neither() {
+        use frust_core::PointerButton::Secondary;
+        let (probe, _) = menu_widget();
+        let h = probe.size.height;
+        let mut root: frust_core::RenderRoot<Pair, frust::FlexView<Pair>> =
+            frust_core::RenderRoot::new();
+        let mut state = Pair::default();
+        root.rebuild(&mut row_pair, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(WIDTH, 400.0), &mut tcx as &mut dyn Any);
+        let (a, b) = (
+            Point::new(ROW_PAD_X + 4.0, h / 2.0),
+            Point::new(ROW_PAD_X + 4.0, h * 1.5),
+        );
+        // Routed: the uncaptured `Up` reaches only the row under it, so the
+        // first press leaves row a's record behind.
+        for (phase, at) in [
+            (PointerPhase::Down, a),
+            (PointerPhase::Up, b),
+            (PointerPhase::Down, b),
+            (PointerPhase::Up, a),
+        ] {
+            root.event(&mut state, &button(phase, at, Secondary));
+        }
+        assert_eq!(
+            (state.a, state.b),
+            (0, 0),
+            "each press ended on the other row"
+        );
+        // A plain right-click on either row still fires that row, once.
+        root.event(&mut state, &button(PointerPhase::Down, a, Secondary));
+        root.event(&mut state, &button(PointerPhase::Up, a, Secondary));
+        assert_eq!((state.a, state.b), (1, 0));
+        root.event(&mut state, &button(PointerPhase::Down, b, Secondary));
+        root.event(&mut state, &button(PointerPhase::Up, b, Secondary));
+        assert_eq!((state.a, state.b), (1, 1));
     }
 
     #[test]

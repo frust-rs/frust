@@ -193,14 +193,18 @@
 //!   `on_tap_up` or `on_tap` follows. Such a release with no press in flight
 //!   changes nothing. A non-primary `Move` is not a release and never cancels.
 //! - **Secondary click.** With `on_secondary_tap` set, a secondary `Down`
-//!   inside the bounds is recorded and a secondary `Up` inside the bounds
-//!   fires it once, with the `Up`'s local position and the held modifiers. The
-//!   press is never captured and both events still reach the child; whether
-//!   the child handled them does not suppress the callback, so a child that
-//!   wants its own right-click should not sit under a detector that sets it.
-//!   A `Cancel`, an `Up` outside, or a release that ends a primary press in
-//!   flight (`on_tap_cancel`) clears the record without firing. The middle
-//!   button never fires it.
+//!   inside the bounds is recorded with the root's
+//!   [`EventCtx::pointer_press_seq`], and the secondary `Up` of that same
+//!   press, inside the bounds, fires it once, with the `Up`'s local position
+//!   and the held modifiers. The press is never captured, so an `Up` outside
+//!   the bounds never reaches the detector; any newer pointer `Down`, anywhere,
+//!   moves the sequence on, so a record left behind that way never fires for a
+//!   later press. Both events still reach the child; whether the child handled
+//!   them does not suppress the callback, so a child that wants its own
+//!   right-click should not sit under a detector that sets it. An `Up` of
+//!   another press or outside the bounds, a `Cancel`, or a release that ends a
+//!   primary press in flight (`on_tap_cancel`) clears the record without
+//!   firing. The middle button never fires it.
 //! - **Cancel by movement.** A `Move` that passes [`TOUCH_SLOP`] from the
 //!   `Down`, or leaves the detector's bounds, fires `on_tap_cancel` at once;
 //!   the later `Up` then fires no `on_tap_up`. This is stricter than `on_tap`:
@@ -981,16 +985,20 @@ impl<State: 'static> GestureDetectorView<State> {
 
     /// Call `f` when the secondary button (a right click from a mouse or
     /// trackpad; touch is always primary) is released inside the detector,
-    /// after a secondary press that began inside it. `f` receives the
+    /// as the `Up` of a secondary press that began inside it. `f` receives the
     /// release's local position and the held modifiers.
     ///
     /// The secondary press is never captured, and both events still reach the
     /// child exactly as without this callback; whether the child handled them
     /// does not suppress `f`. A child that wants its own right-click handling
-    /// should therefore not sit under a detector with this callback. A
-    /// `Cancel`, a release outside the bounds, a release that ends a primary
-    /// press in flight (it fires `on_tap_cancel` instead), and any other
-    /// non-primary button fire nothing. See the [module docs](self).
+    /// should therefore not sit under a detector with this callback. The
+    /// record of the press fires only for the `Up` of that same press: any
+    /// newer pointer `Down` anywhere invalidates it
+    /// ([`EventCtx::pointer_press_seq`]), so a press released outside the
+    /// detector never fires it later. A `Cancel`, a release outside the
+    /// bounds, a release that ends a primary press in flight (it fires
+    /// `on_tap_cancel` instead), and any other non-primary button fire
+    /// nothing. See the [module docs](self).
     pub fn on_secondary_tap<F: Fn(&mut State, SecondaryTapDetails) + 'static>(
         mut self,
         f: F,
@@ -1184,8 +1192,9 @@ pub struct GestureDetectorWidget {
     on_tap_up: Option<ErasedArgCallback<TapUpDetails>>,
     on_tap_cancel: Option<ErasedCallback>,
     on_secondary_tap: Option<ErasedArgCallback<SecondaryTapDetails>>,
-    /// Where a secondary press began inside the bounds, awaiting its release.
-    secondary_down: Option<Point>,
+    /// Where a secondary press began inside the bounds, with the root's
+    /// pointer-press sequence at its `Down`, awaiting that press's release.
+    secondary_down: Option<(Point, u64)>,
     /// A press `on_tap_down` was delivered for, with no `on_tap_up` or
     /// `on_tap_cancel` yet.
     press_active: bool,
@@ -1887,7 +1896,7 @@ impl Widget for GestureDetectorWidget {
                             && self.on_secondary_tap.is_some()
                             && !outside(p.position, ctx.size())
                         {
-                            self.secondary_down = Some(p.position);
+                            self.secondary_down = Some((p.position, ctx.pointer_press_seq()));
                         }
                         return self.child.event_child(ctx, event);
                     }
@@ -2162,8 +2171,11 @@ impl Widget for GestureDetectorWidget {
                         ) {
                             // A secondary click: fires whatever the child did
                             // with the events, and never during a primary press.
+                            // Only the record of this very press fires: one a
+                            // newer `Down` anywhere outdated is dropped.
+                            let this_press = ctx.pointer_press_seq();
                             let result = self.child.event_child(ctx, event);
-                            if secondary_down.is_some()
+                            if secondary_down.is_some_and(|(_, seq)| seq == this_press)
                                 && !outside(p.position, ctx.size())
                                 && let Some(cb) = self.on_secondary_tap.as_mut()
                             {
@@ -4111,6 +4123,49 @@ mod tests {
         assert_eq!(log.events, vec!["secondary 30 40 true"]);
         root.event(&mut log, &up);
         assert_eq!(log.events.len(), 1, "an up with no recorded down is silent");
+    }
+
+    /// Two detectors side by side under a `Row`: `A` over x 0..50 and `B`
+    /// over x 50..100, each logging its own name on a secondary tap.
+    fn secondary_pair(_: &mut SecondaryLog) -> crate::flex::FlexView<SecondaryLog> {
+        let detector = |name: &'static str| {
+            crate::sized::SizedBox(Some(50.0), Some(100.0)).child(
+                GestureDetector::<SecondaryLog, _>(Blank)
+                    .on_secondary_tap(move |s: &mut SecondaryLog, _| s.events.push(name.into())),
+            )
+        };
+        crate::flex::Row((detector("A"), detector("B")))
+    }
+
+    #[test]
+    fn a_secondary_press_released_on_the_other_detector_fires_neither() {
+        // Routed: an uncaptured `Up` reaches only the detector under it, so
+        // the first press leaves A's record behind.
+        let mut root = RenderRoot::new();
+        let mut log = SecondaryLog::default();
+        root.rebuild(&mut secondary_pair, &mut log);
+        root.layout(Size::new(100.0, 100.0));
+        let sec = frust_core::PointerButton::Secondary;
+        let (a, b) = (Point::new(10.0, 10.0), Point::new(60.0, 10.0));
+        let send = |root: &mut RenderRoot<_, _>, log: &mut SecondaryLog, phase, at: Point| {
+            root.event(log, &ev_button(phase, at.x, at.y, sec));
+        };
+        send(&mut root, &mut log, PointerPhase::Down, a);
+        send(&mut root, &mut log, PointerPhase::Up, b);
+        send(&mut root, &mut log, PointerPhase::Down, b);
+        send(&mut root, &mut log, PointerPhase::Up, a);
+        assert!(
+            log.events.is_empty(),
+            "each press ended on the other detector: {:?}",
+            log.events
+        );
+        // A plain right-click on either detector still fires it, once.
+        send(&mut root, &mut log, PointerPhase::Down, a);
+        send(&mut root, &mut log, PointerPhase::Up, a);
+        assert_eq!(log.events, vec!["A"]);
+        send(&mut root, &mut log, PointerPhase::Down, b);
+        send(&mut root, &mut log, PointerPhase::Up, b);
+        assert_eq!(log.events, vec!["A", "B"]);
     }
 
     #[test]

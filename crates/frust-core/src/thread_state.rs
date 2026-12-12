@@ -109,6 +109,10 @@ pub(crate) struct CoreLocals {
     /// The contact pass running on this thread, bracketed by `ContactPass`.
     pub(crate) contact_pass: Cell<ContactPassState>,
 
+    /// How many pointer `Down`s root dispatches on this thread have received, swallowed ones
+    /// included; read by `EventCtx::pointer_press_seq`, bumped by `ContactPass::count_press`.
+    pub(crate) pointer_press_seq: Cell<u64>,
+
     /// The held modifiers of the root dispatch in flight; `None` with no pass open.
     pub(crate) modifiers_pass: Cell<Option<Modifiers>>,
 
@@ -192,6 +196,7 @@ impl CoreLocals {
             request_pass_open: Cell::new(false),
             pointer_hit_area: Cell::new(None),
             contact_pass: Cell::new(ContactPassState::IDLE),
+            pointer_press_seq: Cell::new(0),
             modifiers_pass: Cell::new(None),
             contact_frame: Cell::new(ContactFrameState::IDLE),
             event_input_time: Cell::new(FrameTime::ZERO),

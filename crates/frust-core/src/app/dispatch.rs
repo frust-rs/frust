@@ -338,6 +338,12 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         self.trap_modal_focus();
         let (unwrapped, pointer_id) = unwrap_contact(event);
         let event = unwrapped.as_ref().unwrap_or(event);
+        // Counted before the gate and the overlay route can swallow it, and only for the bare
+        // `Down`: the overlay route's re-entry carries an `Overlay` event, so no `Down` counts
+        // twice (`EventCtx::pointer_press_seq`).
+        if matches!(event, InputEvent::Pointer(p) if p.phase == PointerPhase::Down) {
+            ContactPass::count_press();
+        }
         if is_pointer_down(event) {
             self.set_keyboard_focus(false);
         }

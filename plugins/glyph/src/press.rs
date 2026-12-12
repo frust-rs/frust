@@ -46,13 +46,19 @@ pub(crate) fn secondary(p: &PointerEvent) -> bool {
 }
 
 /// The record of a secondary-button press between its `Down` and its `Up`:
-/// the `target` (a chip index, or `()` for a row) the button went down on.
+/// the `target` (a chip index, or `()` for a row) the button went down on,
+/// and the root's pointer-press sequence (`EventCtx::pointer_press_seq`) at
+/// that `Down`.
 ///
-/// The `Up` fires the context gesture only when it lands on that same target;
-/// a `Cancel` clears the record.
+/// The `Up` fires the context gesture only when it is the `Up` of that same
+/// press (the sequence still equals the record) and lands on that same
+/// target. The press is uncaptured, so its `Up` reaches the component only
+/// when it lands inside; any newer pointer `Down`, anywhere, moves the
+/// sequence on, so a record a press elsewhere left behind never fires. A
+/// `Cancel` clears the record.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SecondaryPress<T: Copy + PartialEq> {
-    down: Option<T>,
+    down: Option<(T, u64)>,
 }
 
 impl<T: Copy + PartialEq> Default for SecondaryPress<T> {
@@ -62,20 +68,30 @@ impl<T: Copy + PartialEq> Default for SecondaryPress<T> {
 }
 
 impl<T: Copy + PartialEq> SecondaryPress<T> {
-    /// Record the target a secondary `Down` hit; `None` (a miss) clears.
-    pub(crate) fn down(&mut self, target: Option<T>) {
-        self.down = target;
+    /// Record the target a secondary `Down` of press `seq` hit; `None` (a
+    /// miss) clears.
+    pub(crate) fn down(&mut self, target: Option<T>, seq: u64) {
+        self.down = target.map(|t| (t, seq));
     }
 
-    /// Whether a `Down` is awaiting its `Up`.
+    /// Whether a `Down` is awaiting its `Up`, of any press.
     pub(crate) fn armed(&self) -> bool {
         self.down.is_some()
     }
 
-    /// Take the record on an `Up`; returns it only when it equals the `Up`'s
+    /// Whether the `Down` awaiting its `Up` is press `seq`'s own.
+    pub(crate) fn armed_for(&self, seq: u64) -> bool {
+        self.down.is_some_and(|(_, s)| s == seq)
+    }
+
+    /// Take the record on an `Up` of press `seq`; returns its target only
+    /// when the record is that press's and its target equals the `Up`'s
     /// `target`.
-    pub(crate) fn up(&mut self, target: Option<T>) -> Option<T> {
-        self.down.take().filter(|t| Some(*t) == target)
+    pub(crate) fn up(&mut self, target: Option<T>, seq: u64) -> Option<T> {
+        self.down
+            .take()
+            .filter(|&(t, s)| s == seq && Some(t) == target)
+            .map(|(t, _)| t)
     }
 
     /// Drop the record (a `Cancel`, a primary `Down`, or a rebuild).
@@ -86,7 +102,7 @@ impl<T: Copy + PartialEq> SecondaryPress<T> {
     /// Drop the record only when it names `target`: a rebuild that
     /// invalidates one target leaves a press on another untouched.
     pub(crate) fn cancel_target(&mut self, target: T) {
-        if self.down == Some(target) {
+        if self.down.is_some_and(|(t, _)| t == target) {
             self.down = None;
         }
     }
@@ -342,27 +358,43 @@ mod tests {
     #[test]
     fn a_secondary_up_fires_only_on_the_target_it_went_down_on() {
         let mut sp = SecondaryPress::default();
-        sp.down(Some(2usize));
+        sp.down(Some(2usize), 1);
         assert!(sp.armed());
-        assert_eq!(sp.up(Some(2)), Some(2));
+        assert_eq!(sp.up(Some(2), 1), Some(2));
         assert!(!sp.armed(), "the Up takes the record");
 
-        sp.down(Some(2));
-        assert_eq!(sp.up(Some(3)), None, "another target");
+        sp.down(Some(2), 2);
+        assert_eq!(sp.up(Some(3), 2), None, "another target");
         assert!(!sp.armed(), "still taken");
-        sp.down(Some(2));
-        assert_eq!(sp.up(None), None, "outside every target");
-        assert_eq!(sp.up(Some(2)), None, "nothing recorded");
+        sp.down(Some(2), 3);
+        assert_eq!(sp.up(None, 3), None, "outside every target");
+        assert_eq!(sp.up(Some(2), 3), None, "nothing recorded");
 
-        sp.down(Some(1));
-        sp.down(None);
+        sp.down(Some(1), 4);
+        sp.down(None, 5);
         assert!(!sp.armed(), "a miss clears");
-        sp.down(Some(1));
+        sp.down(Some(1), 6);
         sp.cancel();
-        assert_eq!(sp.up(Some(1)), None);
+        assert_eq!(sp.up(Some(1), 6), None);
 
         let mut row = SecondaryPress::<()>::default();
-        row.down(Some(()));
-        assert_eq!(row.up(Some(())), Some(()));
+        row.down(Some(()), 7);
+        assert_eq!(row.up(Some(()), 7), Some(()));
+    }
+
+    #[test]
+    fn a_secondary_record_fires_only_for_the_up_of_its_own_press() {
+        let mut sp = SecondaryPress::default();
+        sp.down(Some(1usize), 4);
+        assert!(sp.armed_for(4));
+        assert!(!sp.armed_for(5), "a newer press");
+        assert_eq!(sp.up(Some(1), 5), None, "the Up of a later press");
+        assert!(!sp.armed(), "and that Up clears the stale record");
+
+        sp.down(Some(1), 6);
+        sp.cancel_target(2);
+        assert!(sp.armed_for(6), "another target's invalidation leaves it");
+        sp.cancel_target(1);
+        assert!(!sp.armed());
     }
 }
