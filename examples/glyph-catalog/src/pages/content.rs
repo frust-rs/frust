@@ -28,8 +28,9 @@ use frust_glyph::{
     stat_card, status_dot, table_column, table_text, table_view, tag, term_block, tooltip,
 };
 
-use super::appbar::{anchor_reporter, named_anchor};
+use super::anchor::{anchor_reporter, named_anchor};
 use crate::CatalogState;
+use frust::authoring::{Rect, Size};
 
 thread_local! {
     /// The last row-menu action. Lives outside [`ContentDemoState`] because the
@@ -289,12 +290,11 @@ fn picker_demo(
         if i < 2 {
             let open_menu = {
                 let nav = nav.clone();
-                let anchor = anchor.clone();
-                move || {
+                move |anchor: Rect| {
                     let header = title.to_string();
                     show_glyph_menu(
                         &nav,
-                        anchor.get(),
+                        anchor,
                         move || {
                             vec![
                                 menu_header(header.clone()),
@@ -313,9 +313,16 @@ fn picker_demo(
                 }
             };
             let secondary_open = open_menu.clone();
+            let long_anchor = anchor.clone();
+            let click_anchor = anchor.clone();
             item = item
-                .on_long_press(move |_: &mut ContentDemoState| open_menu())
-                .on_secondary_tap(move |_: &mut ContentDemoState, _| secondary_open());
+                .on_long_press(move |_: &mut ContentDemoState| open_menu(long_anchor.get()))
+                .on_secondary_tap(move |_: &mut ContentDemoState, details| {
+                    // `local_position` is row-local: offset it by the row's
+                    // painted origin to get a window-space point.
+                    let at = click_anchor.get().origin() + details.local_position.to_vec2();
+                    secondary_open(Rect::from_origin_size(at, Size::ZERO));
+                });
         }
         list = list.child(anchor_reporter(item, anchor));
     }

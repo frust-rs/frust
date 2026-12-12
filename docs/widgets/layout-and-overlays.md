@@ -11,7 +11,7 @@ or `overlay_portal`.
 
 | Module | Responsibility |
 |--------|-----------------|
-| `frust-widgets::overlay` | The widget-author face of CORE's overlay portal: anchored placement geometry (`place`/`OverlayPlacement`), the `OverlaySlot` a widget hosting its own floated pod keeps, and the declarative `overlay_portal` wrapper |
+| `frust-widgets::overlay` | The widget-author face of CORE's overlay portal: anchored placement geometry (`place`/`place_with_side`/`OverlayPlacement`), the `OverlaySlot` a widget hosting its own floated pod keeps, and the declarative `overlay_portal` wrapper |
 
 ## Data Flow
 
@@ -43,17 +43,17 @@ or `overlay_portal`.
   the rule; see `corner-insets-ios-26-only` in [LIMITATIONS.md](../LIMITATIONS.md).
 
 - Overlay flow: anchored placement is framework-owned — `place(anchor, content, area, placement)`
-  and `OverlaySlot` resolve a side, a cross-axis alignment, an offset, a collision flip and a
-  clamp-back-inside, pure and total — so a widget, a catalog and an app place a floated surface the
-  same way. A widget hosting its own pod keeps an `OverlaySlot` (whose substituted-state route
-  forwards layout requests to the owner) and forwards five calls to it (rebuild; layout, loosely
-  against the window; paint-time placement and registration; event, before its own children;
-  semantics, after its own children);
+  (`place_with_side` returns the same rect plus the side a flip landed on) and `OverlaySlot` resolve
+  a side, a cross-axis alignment, an offset, a collision flip and a clamp-back-inside, pure and
+  total — so a widget, a catalog and an app place a floated surface the same way. A widget hosting
+  its own pod keeps an `OverlaySlot` (whose substituted-state route forwards layout requests to the
+  owner) and forwards five calls to it (rebuild; layout, loosely against the window; paint-time
+  placement and registration; event, before its own children; semantics, after its own children);
   `overlay_portal(child)` is the declarative case, anchoring a surface to that child's bounds.
   Window, owner-local and pod space meet in a slot, which owns both the translation and the pod's
-  capture lifetime. `frust-shadcn`'s tooltip and hover card ride the slot directly; the catalogs'
-  own `overlay::anchored` hosts still carry plugin-local copies. See CORE_ARCHITECTURE.md's Overlay
-  Portal for the mechanism.
+  capture lifetime. `frust-shadcn`'s tooltip and hover card ride the slot directly and the Glyph
+  popover places through `place_with_side`; the shadcn, material and beui `overlay::anchored` hosts
+  still carry plugin-local copies. See CORE_ARCHITECTURE.md's Overlay Portal for the mechanism.
 
 - Overlay visibility: a float hides on the first frame a route covers its page, so it neither
   paints over nor taps through the covering route, and returns when the transition revealing the

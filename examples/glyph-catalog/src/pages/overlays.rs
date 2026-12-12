@@ -41,7 +41,7 @@ use frust_glyph::{
     show_glyph_sheet, show_glyph_side_sheet,
 };
 
-use super::appbar::{anchor_reporter, named_anchor};
+use super::anchor::{anchor_reporter, named_anchor};
 use crate::CatalogState;
 
 /// Muted subhead ink (Glyph dark `fg-muted`), matching the reference build's
@@ -680,6 +680,9 @@ fn edge_pan_dock_demo(demo: OverlaysDemo) -> impl View<CatalogState> {
         .semantics_label("Edge-pan docked panel demo");
     let pan = edge_pan(SizedBox(None, Some(200.0)).child(docked))
         .extent(PANEL_W as f32)
+        // Off while the panel is open, so a leading-zone drag on an open
+        // panel reaches its content instead of being claimed.
+        .enabled(!open)
         // The pan only opens the panel: progress is travel since Down, so
         // from an open panel it would start near 0 and snap the extent shut.
         .on_update(move |_: &mut CatalogState, update| {
@@ -913,4 +916,76 @@ pub fn page(state: &CatalogState) -> impl View<CatalogState> {
         EdgeInsets::all(16.0),
         FlexView::new(Axis::Vertical, children),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    //! The edge-pan dock demo's pan is off while its panel is open, so a
+    //! leading-zone drag on an open panel reaches the panel content.
+
+    use std::any::Any;
+
+    use frust::authoring::Point;
+    use frust::{AnyView, any};
+    use frust::{GetUntracked, Set};
+    use frust_core::{InputEvent, PointerButton, PointerEvent, PointerPhase, RenderRoot};
+    use frust_reactive::ReactiveRuntime;
+    use frust_text::TextContext;
+    use kurbo::Size;
+    use reactive_graph::owner::Owner;
+
+    use super::{OverlaysDemo, demo_state, edge_pan_dock_demo};
+    use crate::CatalogState;
+
+    fn pointer(phase: PointerPhase, x: f64, y: f64) -> InputEvent {
+        InputEvent::Pointer(PointerEvent {
+            phase,
+            position: Point::new(x, y),
+            button: PointerButton::Primary,
+        })
+    }
+
+    /// Build the demo with the panel `open` or closed, then drag from the
+    /// leading zone well past touch slop; returns the owner keeping the signals alive, the demo
+    /// signals and whether the pan was in flight mid-drag.
+    fn drag_leading_zone(open: bool) -> (Owner, OverlaysDemo, bool) {
+        let _ = ReactiveRuntime::init(std::sync::Arc::new(|| {}));
+        let owner = Owner::new();
+        owner.set();
+        let demo = demo_state();
+        demo.edge_open.set(open);
+        demo.edge_progress.set(None);
+        let mut tcx = TextContext::new();
+        let mut state = CatalogState::new();
+        let mut root: RenderRoot<CatalogState, AnyView<CatalogState>> = RenderRoot::new();
+        // erasure: keep the RenderRoot root type is AnyView, shared by every page test
+        let mut logic = |_: &mut CatalogState| any(edge_pan_dock_demo(demo));
+        root.rebuild(&mut logic, &mut state);
+        let tcx_any: &mut dyn Any = &mut tcx;
+        root.layout_with_text(Size::new(390.0, 600.0), tcx_any);
+
+        // The pan wraps a 200px-tall box at the top of the demo column,
+        // below a toggle button; drag through the middle of the box.
+        let y = 100.0;
+        root.event(&mut state, &pointer(PointerPhase::Down, 4.0, y));
+        root.event(&mut state, &pointer(PointerPhase::Move, 40.0, y));
+        root.event(&mut state, &pointer(PointerPhase::Move, 90.0, y));
+        let progress_mid_drag = demo.edge_progress.get_untracked().is_some();
+        root.event(&mut state, &pointer(PointerPhase::Up, 90.0, y));
+        (owner, demo, progress_mid_drag)
+    }
+
+    #[test]
+    fn open_panel_leading_drag_is_not_claimed() {
+        let (_owner, demo, panned) = drag_leading_zone(true);
+        assert!(!panned, "an open panel's edge pan must not claim the drag");
+        assert!(demo.edge_open.get_untracked(), "the panel stays open");
+        assert_eq!(demo.edge_progress.get_untracked(), None);
+    }
+
+    #[test]
+    fn closed_panel_leading_drag_drives_progress() {
+        let (_owner, _demo, panned) = drag_leading_zone(false);
+        assert!(panned, "a closed panel's edge pan must claim the drag");
+    }
 }
