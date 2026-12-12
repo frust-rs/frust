@@ -818,7 +818,7 @@ fn input_view<State: 'static>(
                     KeyEventResult::Ignored
                 }
             })
-            .on_composing_change(move |_: &mut State, c: bool| composing.set(c))
+            .composing_mirror(composing)
             .autofocus(true)
             // The theme's monospace family wins at layout; the explicit stack
             // is the unthemed fallback (and the family with no theme active).
@@ -2620,6 +2620,8 @@ mod tests {
         highlights: Vec<usize>,
         keys: usize,
         with_mods: Vec<(usize, Modifiers)>,
+        /// What the sibling field of `sibling_root` received.
+        sibling: Vec<String>,
     }
 
     fn build_widget(view: &CommandPaletteView<AppState>) -> CommandPaletteWidget {
@@ -4480,28 +4482,27 @@ mod tests {
             // The field's hook does not decline Tab: it is not skipped past
             // the field (the field itself leaves the key unhandled, as at the
             // base commit).
-            let mut hook_view = palette(items);
-            hook_view = hook_view.on_key(|s: &mut AppState, _: &KeyEvent| {
-                s.keys += 1;
-                KeyEventResult::Ignored
+            let (mut root, mut state) = sibling_root(|| {
+                palette(items.clone()).on_key(|s: &mut AppState, _: &KeyEvent| {
+                    s.keys += 1;
+                    KeyEventResult::Ignored
+                })
             });
-            let (mut root, mut state) = {
-                let mut root: RenderRoot<AppState, CommandPaletteView<AppState>> =
-                    RenderRoot::new();
-                let mut state = AppState::default();
-                let v = std::cell::RefCell::new(Some(hook_view));
-                let mut logic = |_: &mut AppState| v.borrow_mut().take().expect("one build");
-                root.rebuild(&mut logic, &mut state);
-                let mut tcx = TextContext::new();
-                root.layout_with_text(Size::new(800.0, 600.0), &mut tcx as &mut dyn Any);
-                root.event(&mut state, &ev(PointerPhase::Down, 300.0, 90.0));
-                root.event(&mut state, &ev(PointerPhase::Up, 300.0, 90.0));
-                (root, state)
-            };
             // Unhandled by the palette, so it reaches the root's focus
-            // traversal exactly as at the base commit; the highlight stays.
+            // traversal exactly as at the base commit: Tab leaves the palette
+            // for the next focus stop, and the highlight stays.
             root.event(&mut state, &key(NamedKey::Tab));
+            root.paint(&mut frust::authoring::DiscardScene, ft_ms(16.0));
+            assert!(
+                typed_into_sibling(&mut root, &mut state),
+                "Tab moved focus to the sibling field"
+            );
             root.event(&mut state, &key_mod(NamedKey::Tab, Modifiers::SHIFT));
+            root.paint(&mut frust::authoring::DiscardScene, ft_ms(32.0));
+            assert!(
+                !typed_into_sibling(&mut root, &mut state),
+                "Shift+Tab came back to the palette field"
+            );
             assert!(state.highlights.is_empty());
             assert_eq!(state.keys, 2, "the app hook still saw both");
         }
@@ -4509,21 +4510,28 @@ mod tests {
 
     #[test]
     fn the_key_hook_requests_a_redraw_whatever_it_answered() {
-        for result in [
-            KeyEventResult::Ignored,
-            KeyEventResult::SkipRemainingHandlers,
-            KeyEventResult::Handled,
+        fn handled(_: &mut AppState) -> CommandPaletteView<AppState> {
+            hooked(KeyEventResult::Handled)
+        }
+        fn skipping(_: &mut AppState) -> CommandPaletteView<AppState> {
+            hooked(KeyEventResult::SkipRemainingHandlers)
+        }
+        fn ignored(_: &mut AppState) -> CommandPaletteView<AppState> {
+            hooked(KeyEventResult::Ignored)
+        }
+        for (result, logic) in [
+            (
+                KeyEventResult::Ignored,
+                ignored as fn(&mut AppState) -> CommandPaletteView<AppState>,
+            ),
+            (KeyEventResult::SkipRemainingHandlers, skipping),
+            (KeyEventResult::Handled, handled),
         ] {
-            let mut w = build_widget(&hooked(result));
-            layout(&mut w);
-            let mut state = AppState::default();
-            let s: &mut dyn Any = &mut state;
-            // F2 is no palette key and the unfocused field takes nothing, so
+            let (mut root, mut state) = focused_root(logic);
+            // F2 is no palette key and the field takes nothing from it, so
             // only the hook can ask for the redraw.
-            let mut ctx = EventCtx::new(s, Point::ZERO, Size::new(800.0, 600.0));
-            w.event(&mut ctx, &key(NamedKey::F2));
-            let redrawn = ctx.needs_redraw();
-            assert!(redrawn, "{result:?} still redraws");
+            let outcome = root.event(&mut state, &key(NamedKey::F2));
+            assert!(outcome.needs_redraw, "{result:?} still redraws");
             assert_eq!(state.keys, 1);
         }
     }
@@ -4548,6 +4556,74 @@ mod tests {
         );
         root.event(&mut state, &key(NamedKey::F2));
         assert_eq!(state.keys, 2, "the hook runs again once committed");
+    }
+
+    /// A root over the palette and a focusable field after it: the palette
+    /// field holds focus, the sibling is the next Tab stop.
+    fn sibling_root(
+        view: impl Fn() -> CommandPaletteView<AppState>,
+    ) -> (RenderRoot<AppState, frust::StackView<AppState>>, AppState) {
+        let mut root: RenderRoot<AppState, frust::StackView<AppState>> = RenderRoot::new();
+        let mut state = AppState::default();
+        let mut logic = |_: &mut AppState| {
+            frust::stack().child(view()).child(
+                text_input(String::new(), |s: &mut AppState, t: String| {
+                    s.sibling.push(t)
+                })
+                .label("sibling"),
+            )
+        };
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(800.0, 600.0), &mut tcx as &mut dyn Any);
+        root.event(&mut state, &ev(PointerPhase::Down, 300.0, 90.0));
+        root.event(&mut state, &ev(PointerPhase::Up, 300.0, 90.0));
+        assert!(root.is_focus_active());
+        // Tab stops register while painting.
+        root.paint(&mut frust::authoring::DiscardScene, ft_ms(0.0));
+        (root, state)
+    }
+
+    /// Type a letter and report where it landed: `true` when the sibling
+    /// field took it, `false` when the palette's own field did.
+    fn typed_into_sibling(
+        root: &mut RenderRoot<AppState, frust::StackView<AppState>>,
+        state: &mut AppState,
+    ) -> bool {
+        let (queries, sibling) = (state.queries.len(), state.sibling.len());
+        root.event(state, &char_key("x"));
+        assert_eq!(
+            (state.queries.len() - queries) + (state.sibling.len() - sibling),
+            1,
+            "exactly one field took the letter"
+        );
+        state.sibling.len() > sibling
+    }
+
+    #[test]
+    fn the_key_hook_runs_on_the_first_key_after_a_blur_ended_the_composition() {
+        // A focusable footer inside the palette: Tab moves focus there, off
+        // the field, and keys keep routing through the palette.
+        fn with_footer(_: &mut AppState) -> CommandPaletteView<AppState> {
+            hooked(KeyEventResult::Ignored).footer(frust::button("Footer", |_: &mut AppState| {}))
+        }
+        let (mut root, mut state) = focused_root(with_footer);
+        root.paint(&mut frust::authoring::DiscardScene, ft_ms(0.0));
+        root.event(
+            &mut state,
+            &InputEvent::Ime(frust_core::ImeEvent::Compose {
+                text: "k".to_string(),
+                cursor: Some((1, 1)),
+            }),
+        );
+        root.event(&mut state, &key(NamedKey::F2));
+        assert_eq!(state.keys, 0, "the hook stood down for the preedit");
+        // Focus leaves the field without any event the field handles, and a
+        // paint observes the loss; the composition has effectively ended.
+        root.event(&mut state, &key(NamedKey::Tab));
+        root.paint(&mut frust::authoring::DiscardScene, ft_ms(16.0));
+        root.event(&mut state, &key(NamedKey::F2));
+        assert_eq!(state.keys, 1, "the hook runs: no preedit is live");
     }
 
     fn select_with_view() -> CommandPaletteView<AppState> {
