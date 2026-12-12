@@ -25,7 +25,9 @@
 //! widget gives the motion.
 //!
 //! Exit reverses over the faster `exit` duration (150ms) — "exits always faster
-//! than entrances" (the Glyph design system's rule). A dismiss gesture does
+//! than entrances" (the Glyph design system's rule) — from wherever the enter
+//! is, so a close mid-enter never jumps to full size; a close before the first
+//! frame paints removes the dialog with no animation. A dismiss gesture does
 //! **not** pop immediately: it flips the widget into its exit phase, and only on
 //! completion is the app-supplied close callback
 //! ([`on_close`](GlyphDialogView::on_close) / [`show_glyph_dialog`]'s auto-wired
@@ -159,9 +161,9 @@ use frust::Theme;
 use frust::authoring::Role;
 use frust::authoring::text::{FontWeight, LineHeight, TextOverflow};
 use frust::authoring::{
-    AnyView, AppearFocus, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EditingState, EventCtx,
-    EventResult, FocusScopeKey, ImeState, InputEvent, Key, KeyboardType, LayoutCtx, NamedKey,
-    PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View, ViewSeq, Widget, any,
+    AnyView, AppearFocus, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult,
+    FocusScopeKey, InputEvent, Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerPhase,
+    SemanticsCtx, View, ViewSeq, Widget, any,
 };
 use frust::{Curve, FrameTime};
 use kurbo::{Affine, Point, Rect, RoundedRect, Shape, Size};
@@ -173,8 +175,10 @@ use frust::text;
 use frust::{BackPolicy, NavigatorController, PageToken, PopResult, PushOptions};
 use frust::{TransitionDriver, TransitionSpec, make_driver};
 
+use crate::list::with_alpha;
 use crate::press::presses;
 use crate::slot::reconcile_view_slot;
+use crate::surface_common::{self, DurationToken, TimingFallback, cleared_ime_state};
 
 /// Scrim opacity behind the panel at full enter (an original, hand-picked
 /// value — a terminal-dark modal barrier, heavier than M3's 32% so the amber
@@ -249,64 +253,24 @@ const EXIT_CURVE: Curve = Curve::Cubic(0.4, 0.0, 1.0, 1.0);
 /// `nav::transition::REDUCE_MOTION_DURATION`).
 const REDUCE_MOTION_DURATION: Duration = Duration::from_millis(120);
 
-/// The cleared/inactive IME surface published when a Down on dead panel space
-/// ends the body slot's session, so the platform keyboard retracts (mirrors
-/// `nav::navigator`'s and `motion::switcher`'s identical local helpers).
-///
-/// `active: false` is what makes this a **session release** rather than a
-/// surface refresh: `RenderRoot::event` reads the inactive flag as "this
-/// session is over" and takes the full release (focus flag *and* stored
-/// surface), before it applies the same dispatch's focus claim. The remaining
-/// fields are the empty/no-selection form — no shell reads them for an inactive
-/// surface — spelled out so the value is a valid, self-describing `ImeState`.
-fn cleared_ime_state() -> ImeState {
-    ImeState {
-        active: false,
-        editing: EditingState {
-            text: String::new(),
-            selection_base: -1,
-            selection_extent: -1,
-            composing_base: -1,
-            composing_extent: -1,
-        },
-        caret: None,
-        content_type: Default::default(),
-        suppress_soft_keyboard: false,
-        keyboard_type: KeyboardType::Text,
-        alt_is_meta: false,
-    }
-}
-
-/// Replace `color`'s alpha channel with `alpha`.
-fn with_alpha(color: Color, alpha: f32) -> Color {
-    let c = color.components;
-    Color::new([c[0], c[1], c[2], alpha])
-}
-
 /// The `(enter, exit)` [`Timing`]s for the current `reduce_motion` state: the
 /// authored spatial/exit durations+curves, or both collapsed to a fast linear
 /// crossfade (a hard accessibility rule).
 fn resolve_timings(theme: Option<&Theme>) -> (Timing, Timing) {
-    if theme.map(|t| t.motion.reduce_motion).unwrap_or(false) {
-        let t = Timing::Duration(REDUCE_MOTION_DURATION, Curve::Linear);
-        return (t, t);
-    }
-    match theme {
-        Some(t) => (
-            Timing::Duration(
-                Duration::from_secs_f64(t.motion.durations.base / 1000.0),
-                t.motion.easing.spatial,
-            ),
-            Timing::Duration(
-                Duration::from_secs_f64(t.motion.durations.fast / 1000.0),
-                t.motion.easing.exit,
-            ),
-        ),
-        None => (
-            Timing::Duration(ENTER_DURATION, ENTER_CURVE),
-            Timing::Duration(EXIT_DURATION, EXIT_CURVE),
-        ),
-    }
+    surface_common::resolve_timings(
+        theme,
+        REDUCE_MOTION_DURATION,
+        DurationToken::Base,
+        DurationToken::Fast,
+        TimingFallback {
+            duration: ENTER_DURATION,
+            curve: ENTER_CURVE,
+        },
+        TimingFallback {
+            duration: EXIT_DURATION,
+            curve: EXIT_CURVE,
+        },
+    )
 }
 
 fn resolve_container(theme: Option<&Theme>) -> Color {
@@ -693,6 +657,10 @@ pub struct GlyphDialogWidget {
     /// The enter/exit progress driver — lazily built on the first paint that
     /// sees the phase (rebuild has no theme to resolve a [`Timing`] from).
     driver: Option<TransitionDriver>,
+    /// The progress the exit ramps down from: the enter progress at the
+    /// close. `None` once exiting means the close came before any enter frame
+    /// painted, so the dialog leaves without animation.
+    exit_from: Option<f64>,
     /// A scrim/panel-background press is in flight (the modal barrier captured
     /// the pointer).
     scrim_captured: bool,
@@ -849,6 +817,7 @@ impl<State: 'static> View<State> for GlyphDialogView<State> {
             panel: Rect::ZERO,
             phase: Phase::Enter,
             driver: None,
+            exit_from: None,
             scrim_captured: false,
             scrim_down_outside: false,
             appear: AppearFocus::new(),
@@ -937,12 +906,22 @@ impl<State: 'static> View<State> for GlyphDialogView<State> {
 
 impl GlyphDialogWidget {
     /// Begin the exit animation (a scrim/Escape cancel). Idempotent: only a
-    /// `Enter`/`Shown` dialog can start exiting.
+    /// `Enter`/`Shown` dialog can start exiting. The exit starts from wherever
+    /// the enter is, so a close mid-enter never jumps to full size first.
     fn begin_exit(&mut self) {
-        if matches!(self.phase, Phase::Enter | Phase::Shown) {
-            self.phase = Phase::Exit;
-            self.driver = None;
-        }
+        self.exit_from = match self.phase {
+            // No enter driver yet: no enter frame has painted.
+            Phase::Enter => self.driver.as_ref().map(TransitionDriver::value),
+            Phase::Shown => Some(1.0),
+            Phase::Exit | Phase::Dismissed => return,
+        };
+        self.phase = Phase::Exit;
+        self.driver = None;
+    }
+
+    /// The exit landed before the dialog ever painted, so nothing is drawn.
+    fn closed_unseen(&self) -> bool {
+        self.phase == Phase::Dismissed && self.exit_from.is_none()
     }
 
     /// Whether a dismissal has begun (`Exit`) or landed (`Dismissed`): the
@@ -989,20 +968,26 @@ impl GlyphDialogWidget {
             }
             Phase::Shown => (1.0, 1.0, false),
             Phase::Exit => {
-                let adv = self
-                    .driver
-                    .get_or_insert_with(|| make_driver(exit).0)
-                    .advance(now);
-                let q = adv.value.clamp(0.0, 1.0);
-                let scale = 1.0 - (1.0 - ENTER_SCALE_START) * q;
-                if adv.done {
+                let (q, done) = match self.exit_from {
+                    Some(_) => {
+                        let adv = self
+                            .driver
+                            .get_or_insert_with(|| make_driver(exit).0)
+                            .advance(now);
+                        (adv.value.clamp(0.0, 1.0), adv.done)
+                    }
+                    None => (1.0, true),
+                };
+                let p = self.exit_from.unwrap_or(0.0) * (1.0 - q);
+                let scale = ENTER_SCALE_START + (1.0 - ENTER_SCALE_START) * p;
+                if done {
                     self.phase = Phase::Dismissed;
                     self.driver = None;
                     if let Some(on_close) = &self.on_close {
                         on_close();
                     }
                 }
-                (scale, (1.0 - q) as f32, !adv.done)
+                (scale, p.clamp(0.0, 1.0) as f32, !done)
             }
             Phase::Dismissed => (ENTER_SCALE_START, 0.0, false),
         }
@@ -1162,6 +1147,11 @@ impl Widget for GlyphDialogWidget {
         }
         let appearing = matches!(self.phase, Phase::Enter | Phase::Shown);
         self.appear.paint(ctx, appearing);
+        if self.closed_unseen() {
+            // One more frame, so the rebuild that applies the pop runs.
+            ctx.request_frame();
+            return;
+        }
         let theme = Theme::from_paint_ctx(ctx);
 
         // Scrim fills the whole area (the modal barrier) — its own fade, never
@@ -1433,6 +1423,7 @@ mod tests {
         BuildCtx, KeyEvent, Modifiers, PointerButton, PointerEvent, WindowEdgeInsets, WindowInsets,
         any as core_any,
     };
+    use frust::authoring::{EditingState, ImeState, KeyboardType};
     use frust::text_input;
     use frust_core::RenderRoot;
     use frust_widgets::navigator;
@@ -1580,6 +1571,84 @@ mod tests {
         // Idempotent past Dismissed.
         w.advance(ft_ms(900.0), enter, exit);
         assert_eq!(count.get(), 1);
+    }
+
+    // -- Close during enter -------------------------------------------------
+
+    const STAGE_AREA: Size = Size::new(400.0, 600.0);
+
+    fn laid_dialog(view: &GlyphDialogView<()>) -> GlyphDialogWidget {
+        let mut w = build(view);
+        let mut tcx = TextContext::new();
+        let mut lctx = LayoutCtx::with_text_context(&mut tcx as &mut dyn Any);
+        w.layout(&mut lctx, &BoxConstraints::tight(STAGE_AREA));
+        w
+    }
+
+    fn paint_at(w: &mut GlyphDialogWidget, ms: f64) -> Recorder {
+        let mut rec = Recorder::default();
+        w.paint(
+            &mut PaintCtx::for_test(Point::ZERO, STAGE_AREA, ft_ms(ms)),
+            &mut rec,
+        );
+        rec
+    }
+
+    #[test]
+    fn a_close_mid_enter_exits_from_the_enter_progress_without_a_jump() {
+        // A quarter in (progress about 0.73) and two thirds in (the spring
+        // curve's overshoot, about 1.04).
+        for close_ms in [55.0, 147.0] {
+            let mut w = laid_dialog(&glyph_dialog().title("Hi"));
+            paint_at(&mut w, 0.0);
+            let enter = paint_at(&mut w, close_ms);
+            assert_eq!(w.phase, Phase::Enter, "mid-enter at {close_ms} ms");
+            w.begin_exit();
+            let exit = paint_at(&mut w, close_ms + 16.0);
+            let (a, b) = (
+                enter.transforms[0].as_coeffs(),
+                exit.transforms[0].as_coeffs(),
+            );
+            for (x, y) in a.iter().zip(b.iter()) {
+                assert!((x - y).abs() < 1e-9, "{a:?} != {b:?}");
+            }
+            let scrim = |r: &Recorder| r.rects[0].2.components[3];
+            assert!((scrim(&enter) - scrim(&exit)).abs() < 1e-6, "same scrim");
+
+            let mut prev = b[0];
+            let mut ms = close_ms + 16.0;
+            while w.phase == Phase::Exit {
+                ms += 16.0;
+                let scale = paint_at(&mut w, ms).transforms[0].as_coeffs()[0];
+                assert!(scale < prev, "the exit shrinks every frame");
+                prev = scale;
+            }
+            assert_eq!(w.phase, Phase::Dismissed);
+            assert!((prev - ENTER_SCALE_START).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_close_before_the_first_paint_draws_nothing_and_closes_once() {
+        let closes = Rc::new(Cell::new(0u32));
+        let counter = closes.clone();
+        let signal = Rc::new(Cell::new(0u64));
+        let mut view: GlyphDialogView<()> = glyph_dialog()
+            .title("Hi")
+            .on_close(move || counter.set(counter.get() + 1));
+        view.dismiss_signal = Some(signal.clone());
+        let mut w = laid_dialog(&view);
+        signal.set(1);
+        for ms in [0.0, 16.0, 500.0] {
+            let rec = paint_at(&mut w, ms);
+            assert!(
+                rec.rects.is_empty() && rec.rrects.is_empty(),
+                "no scrim, no panel"
+            );
+            assert!(rec.transforms.is_empty());
+            assert_eq!(w.phase, Phase::Dismissed);
+            assert_eq!(closes.get(), 1);
+        }
     }
 
     #[test]

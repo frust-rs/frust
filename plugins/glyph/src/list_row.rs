@@ -38,12 +38,12 @@
 
 use std::rc::Rc;
 
-use frust::Theme;
 use frust::authoring::{
-    Action, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, ErasedCallback, EventCtx,
-    EventResult, InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerEvent, PointerPhase, Role,
-    SemanticsCtx, View, Widget,
+    Action, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, ErasedArgCallback,
+    ErasedCallback, EventCtx, EventResult, InputEvent, LayoutCtx, PaintCtx, PaintScene,
+    PointerEvent, PointerPhase, Role, SemanticsCtx, View, Widget,
 };
+use frust::{SecondaryTapDetails, Theme};
 use kurbo::{Point, Rect, Size, Vec2};
 
 use crate::list::{
@@ -57,6 +57,19 @@ use crate::slot::reconcile_view_slot;
 /// A view-held, typed row-press callback (erased on build).
 type OnPress<State> = Rc<dyn Fn(&mut State)>;
 
+/// A view-held, typed secondary-tap callback (erased on build).
+type OnSecondaryTap<State> = Rc<dyn Fn(&mut State, SecondaryTapDetails)>;
+
+/// Erase a typed secondary-tap callback into the widget's arg-callback form.
+fn erase_secondary_tap<State: 'static>(
+    f: &OnSecondaryTap<State>,
+) -> ErasedArgCallback<SecondaryTapDetails> {
+    let f = Rc::clone(f);
+    Box::new(move |ctx: &mut EventCtx, d: SecondaryTapDetails| {
+        f(ctx.state_mut::<State>(), d);
+    })
+}
+
 /// A declarative Glyph list row with view slots. See the [module docs](self).
 pub struct GlyphListRowView<State: 'static> {
     title: String,
@@ -69,7 +82,7 @@ pub struct GlyphListRowView<State: 'static> {
     divider: bool,
     on_press: Option<OnPress<State>>,
     on_long_press: Option<OnPress<State>>,
-    on_secondary_tap: Option<OnPress<State>>,
+    on_secondary_tap: Option<OnSecondaryTap<State>>,
 }
 
 /// Create a Glyph list row titled `title`. Chain the slot and text builders,
@@ -152,15 +165,21 @@ impl<State: 'static> GlyphListRowView<State> {
         self
     }
 
-    /// Fire `on_secondary_tap(state)` when a secondary (right) button goes
-    /// down and comes up inside the row, as one press. It arms no press,
+    /// Fire `on_secondary_tap(state, details)` when a secondary (right) button
+    /// goes down and comes up inside the row, as one press.
+    /// `details.local_position` is the `Up`'s position in the row's own
+    /// coordinates and `details.modifiers` the modifiers held at the `Up`, so
+    /// an app can open a context menu at the click. It arms no press,
     /// opens no pointer capture and fires no `on_press`. A record fires only
     /// for the `Up` of the same press: any newer pointer `Down` anywhere
     /// invalidates it, so a press released outside the row never fires.
     ///
     /// No accessibility action is added: a screen-reader user needs the app
     /// to offer the same menu another way.
-    pub fn on_secondary_tap<F: Fn(&mut State) + 'static>(mut self, on_secondary_tap: F) -> Self {
+    pub fn on_secondary_tap<F: Fn(&mut State, SecondaryTapDetails) + 'static>(
+        mut self,
+        on_secondary_tap: F,
+    ) -> Self {
         self.on_secondary_tap = Some(Rc::new(on_secondary_tap));
         self
     }
@@ -189,7 +208,7 @@ pub struct GlyphListRowWidget {
     divider: bool,
     on_press: Option<ErasedCallback>,
     on_long_press: Option<ErasedCallback>,
-    on_secondary_tap: Option<ErasedCallback>,
+    on_secondary_tap: Option<ErasedArgCallback<SecondaryTapDetails>>,
     /// Whether the wash shows (armed and the pointer still inside).
     pressed: bool,
     /// Whether the row holds the active gesture.
@@ -237,10 +256,7 @@ impl<State: 'static> View<State> for GlyphListRowView<State> {
                 .on_long_press
                 .as_ref()
                 .map(frust::authoring::erase_callback),
-            on_secondary_tap: self
-                .on_secondary_tap
-                .as_ref()
-                .map(frust::authoring::erase_callback),
+            on_secondary_tap: self.on_secondary_tap.as_ref().map(erase_secondary_tap),
             pressed: false,
             captured: false,
             long_press: LongPress::default(),
@@ -312,10 +328,7 @@ impl<State: 'static> View<State> for GlyphListRowView<State> {
             .on_long_press
             .as_ref()
             .map(frust::authoring::erase_callback);
-        element.on_secondary_tap = self
-            .on_secondary_tap
-            .as_ref()
-            .map(frust::authoring::erase_callback);
+        element.on_secondary_tap = self.on_secondary_tap.as_ref().map(erase_secondary_tap);
         flags
     }
 
@@ -369,6 +382,7 @@ impl GlyphListRowWidget {
             return EventResult::Ignored;
         }
         let seq = ctx.pointer_press_seq();
+        let modifiers = ctx.modifiers();
         match p.phase {
             PointerPhase::Down => {
                 self.secondary_press
@@ -390,7 +404,7 @@ impl GlyphListRowWidget {
                     .is_some()
                     && let Some(cb) = self.on_secondary_tap.as_mut()
                 {
-                    cb(ctx);
+                    cb(ctx, SecondaryTapDetails::new(p.position, modifiers));
                 }
                 EventResult::Handled
             }
@@ -571,6 +585,20 @@ impl Widget for GlyphListRowWidget {
             return self.route_to_slots(ctx, event);
         };
         if self.captured {
+            if matches!(p.phase, PointerPhase::Down | PointerPhase::Up) && !presses(p) {
+                // A chorded non-primary button: a secondary Down or Up ends the
+                // held primary press as cancelled and fires nothing; the
+                // middle button is ignored.
+                if secondary(p) {
+                    self.captured = false;
+                    self.pressed = false;
+                    self.long_press.cancel();
+                    self.secondary_press.cancel();
+                    ctx.request_redraw();
+                    return EventResult::Handled;
+                }
+                return EventResult::Ignored;
+            }
             return match p.phase {
                 PointerPhase::Down => EventResult::Handled,
                 PointerPhase::Move => {
@@ -1095,7 +1123,7 @@ mod tests {
         glyph_list_row("deploy")
             .on_press(|s: &mut Taps| s.row += 1)
             .on_long_press(|s: &mut Taps| s.long += 1)
-            .on_secondary_tap(|s: &mut Taps| s.context += 1)
+            .on_secondary_tap(|s: &mut Taps, _| s.context += 1)
     }
 
     fn send(w: &mut GlyphListRowWidget, state: &mut Taps, e: &InputEvent) -> EventResult {
@@ -1128,6 +1156,57 @@ mod tests {
         let mut w = build(&menu_row(&mut Taps::default()));
         let size = layout(&mut w, None);
         (w, Point::new(ROW_PAD_X + 4.0, size.height / 2.0))
+    }
+
+    /// A built root over [`menu_row`] and a point on its title.
+    fn menu_root() -> (
+        frust_core::RenderRoot<Taps, GlyphListRowView<Taps>>,
+        Taps,
+        Point,
+    ) {
+        let mut root: frust_core::RenderRoot<Taps, GlyphListRowView<Taps>> =
+            frust_core::RenderRoot::new();
+        let mut state = Taps::default();
+        root.rebuild(&mut menu_row, &mut state);
+        let mut tcx = TextContext::new();
+        let size = root.layout_with_text(Size::new(WIDTH, 400.0), &mut tcx as &mut dyn Any);
+        (root, state, Point::new(ROW_PAD_X + 4.0, size.height / 2.0))
+    }
+
+    #[test]
+    fn a_chorded_secondary_click_cancels_a_held_primary_press() {
+        use frust_core::PointerButton::{Primary, Secondary};
+        let (mut root, mut state, p) = menu_root();
+        for (phase, b) in [
+            (PointerPhase::Down, Primary),
+            (PointerPhase::Down, Secondary),
+            (PointerPhase::Up, Secondary),
+            (PointerPhase::Up, Primary),
+        ] {
+            root.event(&mut state, &button(phase, p, b));
+            root.event(&mut state, &InputEvent::Housekeeping);
+        }
+        assert_eq!(
+            (state.row, state.context, state.long),
+            (0, 0, 0),
+            "neither the primary press nor the secondary tap fires"
+        );
+        // The row is usable afterwards.
+        root.event(&mut state, &button(PointerPhase::Down, p, Primary));
+        root.event(&mut state, &button(PointerPhase::Up, p, Primary));
+        assert_eq!(state.row, 1);
+    }
+
+    #[test]
+    fn a_secondary_up_after_a_later_primary_down_fires_no_secondary_tap() {
+        use frust_core::PointerButton::{Primary, Secondary};
+        let (mut root, mut state, p) = menu_root();
+        root.event(&mut state, &button(PointerPhase::Down, p, Secondary));
+        root.event(&mut state, &button(PointerPhase::Down, p, Primary));
+        root.event(&mut state, &button(PointerPhase::Up, p, Secondary));
+        assert_eq!(state.context, 0, "the secondary press was outdated");
+        root.event(&mut state, &button(PointerPhase::Up, p, Primary));
+        assert_eq!(state.context, 0);
     }
 
     #[test]
@@ -1273,9 +1352,42 @@ mod tests {
     /// Row `a` over row `b` in a `Column`, each counting its secondary taps.
     fn row_pair(_: &mut Pair) -> frust::FlexView<Pair> {
         frust::Column((
-            glyph_list_row("a").on_secondary_tap(|s: &mut Pair| s.a += 1),
-            glyph_list_row("b").on_secondary_tap(|s: &mut Pair| s.b += 1),
+            glyph_list_row("a").on_secondary_tap(|s: &mut Pair, _| s.a += 1),
+            glyph_list_row("b").on_secondary_tap(|s: &mut Pair, _| s.b += 1),
         ))
+    }
+
+    #[derive(Default)]
+    struct Details {
+        taps: Vec<SecondaryTapDetails>,
+    }
+
+    fn detail_rows(_: &mut Details) -> frust::FlexView<Details> {
+        frust::Column((
+            glyph_list_row("a").on_secondary_tap(|s: &mut Details, d| s.taps.push(d)),
+            glyph_list_row("b").on_secondary_tap(|s: &mut Details, d| s.taps.push(d)),
+        ))
+    }
+
+    #[test]
+    fn a_secondary_tap_reports_the_row_local_up_position_and_modifiers() {
+        use frust_core::PointerButton::Secondary;
+        let (probe, _) = menu_widget();
+        let h = probe.size.height;
+        let mut root: frust_core::RenderRoot<Details, frust::FlexView<Details>> =
+            frust_core::RenderRoot::new();
+        let mut state = Details::default();
+        root.rebuild(&mut detail_rows, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(WIDTH, 400.0), &mut tcx as &mut dyn Any);
+        let local = Point::new(ROW_PAD_X + 4.0, h / 2.0);
+        let at = Point::new(local.x, h + local.y);
+        root.event(&mut state, &button(PointerPhase::Down, at, Secondary));
+        root.set_modifiers(frust::Modifiers::SHIFT);
+        root.event(&mut state, &button(PointerPhase::Up, at, Secondary));
+        assert_eq!(state.taps.len(), 1);
+        assert_eq!(state.taps[0].local_position, local, "relative to row b");
+        assert_eq!(state.taps[0].modifiers, frust::Modifiers::SHIFT);
     }
 
     #[test]

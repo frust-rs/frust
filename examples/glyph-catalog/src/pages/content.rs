@@ -315,7 +315,7 @@ fn picker_demo(
             let secondary_open = open_menu.clone();
             item = item
                 .on_long_press(move |_: &mut ContentDemoState| open_menu())
-                .on_secondary_tap(move |_: &mut ContentDemoState| secondary_open());
+                .on_secondary_tap(move |_: &mut ContentDemoState, _| secondary_open());
         }
         list = list.child(anchor_reporter(item, anchor));
     }

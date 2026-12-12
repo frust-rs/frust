@@ -33,8 +33,9 @@
 //! Each layout measures the content under [`max_width`](GlyphPopoverView::max_width)
 //! (default 320 px, the panel's own width cap, padding included) and the
 //! window height less an 8 px margin top and bottom, then places the padded
-//! panel with the shared anchored-overlay geometry (`frust_widgets::place`,
-//! kept here as a private copy — see `place_panel`): on
+//! panel with the framework's anchored-overlay geometry
+//! ([`frust::authoring::place_with_side`], which also reports the side the
+//! panel landed on, for the enter staging): on
 //! [`side`](GlyphPopoverView::side) (default [`OverlaySide::Bottom`]), lined up
 //! per [`align`](GlyphPopoverView::align) (default [`OverlayAlign::Start`]),
 //! [`offset`](GlyphPopoverView::offset) px off the anchor (default 8), with the
@@ -57,7 +58,10 @@
 //! faces the anchor while sliding 8 px in from the anchor's direction, over
 //! the theme's `fast` duration and spatial curve (200 ms unthemed); the exit
 //! reverses over the `instant` duration and exit curve (120 ms unthemed).
-//! Only geometry animates; the fill, border and shadow are never faded.
+//! Only geometry animates; the fill, border and shadow are never faded. A
+//! close mid-enter ramps down from the enter's current progress rather than
+//! from full size, and a close before the first frame paints removes the
+//! popover with no animation at all (still calling `on_close` once).
 //!
 //! Under `reduce_motion` the geometry snaps: the panel paints at its resting
 //! size and place from the first frame, and both phases collapse to a 100 ms
@@ -112,9 +116,9 @@ use std::time::Duration;
 use frust::Theme;
 use frust::authoring::Role;
 use frust::authoring::{
-    AnyView, AppearFocus, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EditingState, EventCtx,
-    EventResult, FocusScopeKey, ImeState, InputEvent, Key, KeyboardType, LayoutCtx, NamedKey,
-    PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View, Widget, any,
+    AnyView, AppearFocus, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult,
+    FocusScopeKey, InputEvent, Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerPhase,
+    SemanticsCtx, View, Widget, any, place_with_side,
 };
 use frust::{BackPolicy, NavigatorController, PageToken, PopResult, PushOptions};
 use frust::{Curve, FrameTime, OverlayPlacement, Timing};
@@ -122,7 +126,11 @@ use frust::{TransitionDriver, TransitionSpec, make_driver};
 use kurbo::{Affine, Point, Rect, RoundedRect, Shape, Size, Vec2};
 use peniko::{Brush, Color};
 
+use crate::list::with_alpha;
 use crate::press::presses;
+use crate::surface_common::{
+    self, DurationToken, TimingFallback, cleared_ime_state, reduce_motion,
+};
 
 /// The framework's anchored-overlay side and alignment, re-exported so a
 /// Glyph-only app can name the arguments of [`GlyphPopoverView::side`] and
@@ -175,38 +183,22 @@ const EXIT_CURVE: Curve = Curve::Cubic(0.4, 0.0, 1.0, 1.0);
 /// `reduce_motion`'s collapsed crossfade duration (the menu's).
 const REDUCE_MOTION_DURATION: Duration = Duration::from_millis(100);
 
-fn with_alpha(color: Color, alpha: f32) -> Color {
-    let c = color.components;
-    Color::new([c[0], c[1], c[2], alpha])
-}
-
-fn reduce_motion(theme: Option<&Theme>) -> bool {
-    theme.map(|t| t.motion.reduce_motion).unwrap_or(false)
-}
-
-/// The `(enter, exit)` [`Timing`]s — a copy of `crate::menu`'s
-/// `resolve_timings` (private there), so both surfaces move alike.
+/// The `(enter, exit)` [`Timing`]s (the menu's shape, so both surfaces move alike).
 fn resolve_timings(theme: Option<&Theme>) -> (Timing, Timing) {
-    if reduce_motion(theme) {
-        let t = Timing::Duration(REDUCE_MOTION_DURATION, Curve::Linear);
-        return (t, t);
-    }
-    match theme {
-        Some(t) => (
-            Timing::Duration(
-                Duration::from_secs_f64(t.motion.durations.fast / 1000.0),
-                t.motion.easing.spatial,
-            ),
-            Timing::Duration(
-                Duration::from_secs_f64(t.motion.durations.instant / 1000.0),
-                t.motion.easing.exit,
-            ),
-        ),
-        None => (
-            Timing::Duration(ENTER_DURATION, ENTER_CURVE),
-            Timing::Duration(EXIT_DURATION, EXIT_CURVE),
-        ),
-    }
+    surface_common::resolve_timings(
+        theme,
+        REDUCE_MOTION_DURATION,
+        DurationToken::Fast,
+        DurationToken::Instant,
+        TimingFallback {
+            duration: ENTER_DURATION,
+            curve: ENTER_CURVE,
+        },
+        TimingFallback {
+            duration: EXIT_DURATION,
+            curve: EXIT_CURVE,
+        },
+    )
 }
 
 fn resolve_container(theme: Option<&Theme>) -> Color {
@@ -246,114 +238,6 @@ fn resolve_shadow(theme: Option<&Theme>) -> (f64, f64, Color) {
 
 fn finite_or_zero(v: f64) -> f64 {
     if v.is_finite() { v.max(0.0) } else { 0.0 }
-}
-
-/// An inactive IME surface: publishing it ends the live focus session (a copy
-/// of `crate::dialog`'s private helper — see its docs).
-fn cleared_ime_state() -> ImeState {
-    ImeState {
-        active: false,
-        editing: EditingState {
-            text: String::new(),
-            selection_base: -1,
-            selection_extent: -1,
-            composing_base: -1,
-            composing_extent: -1,
-        },
-        caret: None,
-        content_type: Default::default(),
-        suppress_soft_keyboard: false,
-        keyboard_type: KeyboardType::Text,
-        alt_is_meta: false,
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Placement — a private copy of `frust_widgets::place`
-// ---------------------------------------------------------------------------
-//
-// The facade re-exports `OverlaySide`, `OverlayAlign` and `OverlayPlacement`
-// but not the pure `place` function, and this crate depends on `frust` alone,
-// so the geometry is copied here verbatim (plus the side it landed on, which
-// the enter staging needs). A test checks it against `frust_widgets::place`
-// over a grid of anchors; drop the copy once the facade exports `place`.
-
-/// `area` inset by `padding`, or `area` itself when the inset would invert it.
-fn field(area: Rect, padding: f64) -> Rect {
-    let inset = area.inset(-padding);
-    if inset.width() > 0.0 && inset.height() > 0.0 {
-        inset
-    } else {
-        area
-    }
-}
-
-/// Whether a `content`-sized surface fits on `side` of `anchor` inside `field`.
-fn fits(side: OverlaySide, anchor: Rect, content: Size, field: Rect, offset: f64) -> bool {
-    match side {
-        OverlaySide::Top => anchor.y0 - offset - content.height >= field.y0,
-        OverlaySide::Bottom => anchor.y1 + offset + content.height <= field.y1,
-        OverlaySide::Left => anchor.x0 - offset - content.width >= field.x0,
-        OverlaySide::Right => anchor.x1 + offset + content.width <= field.x1,
-    }
-}
-
-/// The cross-axis start coordinate for `align` over the anchor span `[a0, a1]`.
-fn align_start(align: OverlayAlign, a0: f64, a1: f64, extent: f64) -> f64 {
-    match align {
-        OverlayAlign::Start => a0,
-        OverlayAlign::Center => (a0 + a1) / 2.0 - extent / 2.0,
-        OverlayAlign::End => a1 - extent,
-    }
-}
-
-/// Shift `rect` back inside `field`, keeping its size (the start edge wins).
-fn clamp_into(rect: Rect, field: Rect) -> Rect {
-    let x = rect.x0.min(field.x1 - rect.width()).max(field.x0);
-    let y = rect.y0.min(field.y1 - rect.height()).max(field.y0);
-    Rect::from_origin_size(Point::new(x, y), rect.size())
-}
-
-/// `frust_widgets::place`, also returning the side the panel landed on.
-fn place_panel(
-    anchor: Rect,
-    content: Size,
-    area: Rect,
-    placement: OverlayPlacement,
-) -> (Rect, OverlaySide) {
-    let field = field(area, placement.padding);
-    let mut side = placement.side;
-    if placement.flip
-        && !fits(side, anchor, content, field, placement.offset)
-        && fits(side.opposite(), anchor, content, field, placement.offset)
-    {
-        side = side.opposite();
-    }
-    let origin = match side {
-        OverlaySide::Top => Point::new(
-            align_start(placement.align, anchor.x0, anchor.x1, content.width),
-            anchor.y0 - placement.offset - content.height,
-        ),
-        OverlaySide::Bottom => Point::new(
-            align_start(placement.align, anchor.x0, anchor.x1, content.width),
-            anchor.y1 + placement.offset,
-        ),
-        OverlaySide::Left => Point::new(
-            anchor.x0 - placement.offset - content.width,
-            align_start(placement.align, anchor.y0, anchor.y1, content.height),
-        ),
-        OverlaySide::Right => Point::new(
-            anchor.x1 + placement.offset,
-            align_start(placement.align, anchor.y0, anchor.y1, content.height),
-        ),
-    };
-    let rect = Rect::from_origin_size(origin, content);
-    let rect = if placement.clamp {
-        clamp_into(rect, field)
-    } else {
-        rect
-    };
-    (rect, side)
 }
 
 // ---------------------------------------------------------------------------
@@ -609,6 +493,10 @@ pub struct GlyphPopoverWidget {
     placed_side: OverlaySide,
     phase: Phase,
     driver: Option<TransitionDriver>,
+    /// The progress the exit ramps down from: the enter progress at the
+    /// close. `None` once exiting means the close came before any enter frame
+    /// painted, so the popover leaves without animation.
+    exit_from: Option<f64>,
     /// An outside-or-panel press is in flight on the barrier.
     scrim_captured: bool,
     /// Whether that press started outside the panel.
@@ -618,11 +506,22 @@ pub struct GlyphPopoverWidget {
 }
 
 impl GlyphPopoverWidget {
+    /// Start the exit from wherever the enter is, so a close mid-enter never
+    /// jumps to full size first. Idempotent once exiting.
     fn begin_exit(&mut self) {
-        if matches!(self.phase, Phase::Enter | Phase::Shown) {
-            self.phase = Phase::Exit;
-            self.driver = None;
-        }
+        self.exit_from = match self.phase {
+            // No enter driver yet: no enter frame has painted.
+            Phase::Enter => self.driver.as_ref().map(TransitionDriver::value),
+            Phase::Shown => Some(1.0),
+            Phase::Exit | Phase::Dismissed => return,
+        };
+        self.phase = Phase::Exit;
+        self.driver = None;
+    }
+
+    /// The exit landed before the popover ever painted, so nothing is drawn.
+    fn closed_unseen(&self) -> bool {
+        self.phase == Phase::Dismissed && self.exit_from.is_none()
     }
 
     fn is_exiting(&self) -> bool {
@@ -665,19 +564,24 @@ impl GlyphPopoverWidget {
             }
             Phase::Shown => (1.0, false),
             Phase::Exit => {
-                let adv = self
-                    .driver
-                    .get_or_insert_with(|| make_driver(exit).0)
-                    .advance(now);
-                let q = adv.value.clamp(0.0, 1.0);
-                if adv.done {
+                let (q, done) = match self.exit_from {
+                    Some(_) => {
+                        let adv = self
+                            .driver
+                            .get_or_insert_with(|| make_driver(exit).0)
+                            .advance(now);
+                        (adv.value.clamp(0.0, 1.0), adv.done)
+                    }
+                    None => (1.0, true),
+                };
+                if done {
                     self.phase = Phase::Dismissed;
                     self.driver = None;
                     if let Some(on_close) = &self.on_close {
                         on_close();
                     }
                 }
-                (1.0 - q, !adv.done)
+                (self.exit_from.unwrap_or(0.0) * (1.0 - q), !done)
             }
             Phase::Dismissed => (0.0, false),
         }
@@ -720,6 +624,7 @@ impl<State: 'static> View<State> for GlyphPopoverView<State> {
             placed_side: self.side,
             phase: Phase::Enter,
             driver: None,
+            exit_from: None,
             scrim_captured: false,
             scrim_down_outside: false,
             appear: AppearFocus::new(),
@@ -793,7 +698,7 @@ impl Widget for GlyphPopoverWidget {
         );
 
         let area = Rect::new(0.0, 0.0, area_w, area_h);
-        let (panel, side) = place_panel(self.anchor, panel_size, area, self.placement);
+        let (panel, side) = place_with_side(self.anchor, panel_size, area, self.placement);
         self.panel = panel;
         self.placed_side = side;
         self.content
@@ -817,6 +722,11 @@ impl Widget for GlyphPopoverWidget {
         }
         let appearing = matches!(self.phase, Phase::Enter | Phase::Shown);
         self.appear.paint(ctx, appearing);
+        if self.closed_unseen() {
+            // One more frame, so the rebuild that applies the pop runs.
+            ctx.request_frame();
+            return;
+        }
         let theme = Theme::from_paint_ctx(ctx);
         let reduced = reduce_motion(theme);
 
@@ -1153,40 +1063,6 @@ mod tests {
         assert_eq!(rec.clips, vec![(w.panel.origin(), w.panel.size())]);
     }
 
-    /// The private `place_panel` copy agrees with `frust_widgets::place` on
-    /// every side and alignment, across anchors that do and don't fit.
-    #[test]
-    fn placement_copy_matches_the_framework_place() {
-        let area = Rect::new(0.0, 0.0, 400.0, 600.0);
-        let sides = [
-            OverlaySide::Top,
-            OverlaySide::Bottom,
-            OverlaySide::Left,
-            OverlaySide::Right,
-        ];
-        let aligns = [OverlayAlign::Start, OverlayAlign::Center, OverlayAlign::End];
-        for side in sides {
-            for align in aligns {
-                for (x, y) in [(0.0, 0.0), (180.0, 280.0), (380.0, 580.0), (390.0, 10.0)] {
-                    for size in [Size::new(80.0, 60.0), Size::new(500.0, 700.0)] {
-                        let anchor = Rect::new(x, y, x + 20.0, y + 20.0);
-                        let placement = OverlayPlacement {
-                            side,
-                            align,
-                            offset: 8.0,
-                            flip: true,
-                            clamp: true,
-                            padding: WINDOW_MARGIN,
-                        };
-                        let (ours, _) = place_panel(anchor, size, area, placement);
-                        let theirs = frust_widgets::place(anchor, size, area, placement);
-                        assert_eq!(ours, theirs, "{side:?} {align:?} at ({x}, {y}) {size:?}");
-                    }
-                }
-            }
-        }
-    }
-
     // -- Reduce motion ---------------------------------------------------------
 
     #[test]
@@ -1229,6 +1105,89 @@ mod tests {
             );
         }
         assert_eq!(w.phase, Phase::Dismissed);
+    }
+
+    // -- Close during enter -------------------------------------------------------
+
+    /// Paint one frame at `ms`, returning what it recorded.
+    fn paint_at(w: &mut GlyphPopoverWidget, ms: f64, theme: Option<&Theme>) -> Recorder {
+        let mut rec = Recorder::default();
+        let ctx = PaintCtx::for_test(Point::ZERO, AREA, ft_ms(ms));
+        let mut ctx = match theme {
+            Some(t) => ctx.with_theme(t),
+            None => ctx,
+        };
+        w.paint(&mut ctx, &mut rec);
+        rec
+    }
+
+    fn assert_affine_eq(a: Affine, b: Affine) {
+        let (a, b) = (a.as_coeffs(), b.as_coeffs());
+        for (x, y) in a.iter().zip(b.iter()) {
+            assert!((x - y).abs() < 1e-9, "{a:?} != {b:?}");
+        }
+    }
+
+    #[test]
+    fn a_close_before_the_first_paint_draws_nothing_and_closes_once() {
+        let closes = Rc::new(Cell::new(0u32));
+        let counter = closes.clone();
+        let signal = Rc::new(Cell::new(0u64));
+        let mut view = glyph_popover(ANCHOR, content(120.0, 40.0))
+            .on_close(move || counter.set(counter.get() + 1));
+        view.dismiss_signal = Some(signal.clone());
+        let mut w = laid(view);
+        signal.set(1);
+        for ms in [0.0, 16.0, 500.0] {
+            let rec = paint_at(&mut w, ms, None);
+            assert!(rec.rrects.is_empty(), "no panel at {ms} ms");
+            assert!(rec.transforms.is_empty() && rec.clips.is_empty());
+            assert_eq!(w.phase, Phase::Dismissed);
+            assert_eq!(closes.get(), 1, "on_close ran once");
+        }
+    }
+
+    #[test]
+    fn a_close_mid_enter_exits_from_the_enter_progress_without_a_jump() {
+        // A quarter in (progress about 0.78) and two thirds in (the spring
+        // curve's overshoot, about 1.05).
+        for close_ms in [50.0, 133.0] {
+            let mut w = laid(glyph_popover(ANCHOR, content(120.0, 40.0)));
+            paint_at(&mut w, 0.0, None);
+            let last_enter = paint_at(&mut w, close_ms, None).transforms[0];
+            assert_eq!(w.phase, Phase::Enter, "mid-enter at {close_ms} ms");
+            w.begin_exit();
+            let first_exit = paint_at(&mut w, close_ms + 16.0, None).transforms[0];
+            assert_affine_eq(first_exit, last_enter);
+
+            let mut prev = first_exit.as_coeffs()[0];
+            let mut ms = close_ms + 16.0;
+            while w.phase == Phase::Exit {
+                ms += 16.0;
+                let scale = paint_at(&mut w, ms, None).transforms[0].as_coeffs()[0];
+                assert!(scale < prev, "the exit shrinks every frame");
+                prev = scale;
+            }
+            assert_eq!(w.phase, Phase::Dismissed);
+            assert!(
+                (prev - ENTER_SCALE_START).abs() < 1e-9,
+                "lands at rest-hidden"
+            );
+        }
+    }
+
+    #[test]
+    fn under_reduce_motion_a_close_mid_enter_fades_out_from_where_it_was() {
+        let mut theme = crate::baseline();
+        theme.motion.reduce_motion = true;
+        let mut w = laid(glyph_popover(ANCHOR, content(120.0, 40.0)));
+        paint_at(&mut w, 0.0, Some(&theme));
+        let last_enter = paint_at(&mut w, 60.0, Some(&theme)).layers[0];
+        w.begin_exit();
+        let first_exit = paint_at(&mut w, 70.0, Some(&theme)).layers[0];
+        assert!((first_exit - last_enter).abs() < 1e-6);
+        let later = paint_at(&mut w, 120.0, Some(&theme)).layers[0];
+        assert!(later < first_exit);
     }
 
     // -- Semantics ---------------------------------------------------------------

@@ -3741,17 +3741,26 @@ impl TextInputWidget {
         }
     }
 
+    /// Whether the field holds a live composition: true while it is focused
+    /// and composing, false once it has observed that it lost focus. That
+    /// includes a loss observed at paint that `on_composing_change` has not
+    /// reported yet, so a reader never sees a composition that has
+    /// effectively ended.
+    pub fn is_composing(&self) -> bool {
+        self.focused
+            && !self.composing_stale
+            && (self.editor.is_composing() || self.retraction_held)
+    }
+
     /// Hand `on_composing_change` the composing state when it differs from the
     /// last report. A blurred field is never composing. With `rising_only`
     /// only a start is reported, so `finish_edit` can send `true` before
     /// `on_change` and `false` after it.
     fn report_composing(&mut self, ctx: &mut EventCtx, rising_only: bool) {
+        let now = self.is_composing();
         if self.on_composing_change.is_none() {
             return;
         }
-        let now = self.focused
-            && !self.composing_stale
-            && (self.editor.is_composing() || self.retraction_held);
         if now == self.composing_reported || (rising_only && !now) {
             return;
         }
@@ -5406,6 +5415,60 @@ mod tests {
             .collect();
         assert_eq!(ends, [with.len() - 1], "one end, after the last change");
         assert!(with.len() - 1 > last_change);
+    }
+
+    #[test]
+    fn is_composing_follows_the_live_state_through_a_paint_observed_blur() {
+        let mut state = AppState::default();
+        let mut root: RenderRoot<AppState, crate::FlexView<AppState>> = RenderRoot::new();
+        let mut build = |_: &mut AppState| {
+            crate::column()
+                .child(text_input(String::new(), |_: &mut AppState, _: String| {}))
+                .child(text_input(String::new(), |_: &mut AppState, _: String| {}))
+        };
+        root.rebuild(&mut build, &mut state);
+        root.layout(Size::new(300.0, 200.0));
+        root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
+        root.event(
+            &mut state,
+            &InputEvent::Ime(ImeEvent::Compose {
+                text: "ni".to_string(),
+                cursor: Some((2, 2)),
+            }),
+        );
+        assert!(first_field_composing(&root), "a live preedit");
+        // Tab hands the focus to the second field without telling the first;
+        // the first paint after it observes the loss.
+        root.paint(&mut NullScene, ft_ms(0.0));
+        root.event(&mut state, &named(NamedKey::Tab, Modifiers::default()));
+        assert!(
+            first_field_composing(&root),
+            "nothing has observed the blur yet"
+        );
+        root.paint(&mut NullScene, ft_ms(16.0));
+        assert!(
+            !first_field_composing(&root),
+            "the observed blur ends the composition"
+        );
+    }
+
+    /// `is_composing` of the first `TextInputWidget` under a column root.
+    fn first_field_composing(root: &RenderRoot<AppState, crate::FlexView<AppState>>) -> bool {
+        let id = root.root_id().expect("root built");
+        let column = root.tree().pod(id).expect("root pod").widget();
+        let mut answer = None;
+        column.visit_children(&mut |pod| {
+            if answer.is_none() {
+                // A type-erased column child is boxed twice.
+                answer = (pod.widget() as &dyn Any)
+                    .downcast_ref::<Box<dyn Widget>>()
+                    .and_then(|inner| {
+                        (inner.as_ref() as &dyn Any).downcast_ref::<TextInputWidget>()
+                    })
+                    .map(TextInputWidget::is_composing);
+            }
+        });
+        answer.expect("the column's first child is a TextInputWidget")
     }
 
     #[test]
