@@ -571,6 +571,20 @@ impl Widget for GlyphListRowWidget {
             return self.route_to_slots(ctx, event);
         };
         if self.captured {
+            if matches!(p.phase, PointerPhase::Down | PointerPhase::Up) && !presses(p) {
+                // A chorded non-primary button: a secondary Down or Up ends the
+                // held primary press as cancelled and fires nothing; the
+                // middle button is ignored.
+                if secondary(p) {
+                    self.captured = false;
+                    self.pressed = false;
+                    self.long_press.cancel();
+                    self.secondary_press.cancel();
+                    ctx.request_redraw();
+                    return EventResult::Handled;
+                }
+                return EventResult::Ignored;
+            }
             return match p.phase {
                 PointerPhase::Down => EventResult::Handled,
                 PointerPhase::Move => {
@@ -1128,6 +1142,57 @@ mod tests {
         let mut w = build(&menu_row(&mut Taps::default()));
         let size = layout(&mut w, None);
         (w, Point::new(ROW_PAD_X + 4.0, size.height / 2.0))
+    }
+
+    /// A built root over [`menu_row`] and a point on its title.
+    fn menu_root() -> (
+        frust_core::RenderRoot<Taps, GlyphListRowView<Taps>>,
+        Taps,
+        Point,
+    ) {
+        let mut root: frust_core::RenderRoot<Taps, GlyphListRowView<Taps>> =
+            frust_core::RenderRoot::new();
+        let mut state = Taps::default();
+        root.rebuild(&mut menu_row, &mut state);
+        let mut tcx = TextContext::new();
+        let size = root.layout_with_text(Size::new(WIDTH, 400.0), &mut tcx as &mut dyn Any);
+        (root, state, Point::new(ROW_PAD_X + 4.0, size.height / 2.0))
+    }
+
+    #[test]
+    fn a_chorded_secondary_click_cancels_a_held_primary_press() {
+        use frust_core::PointerButton::{Primary, Secondary};
+        let (mut root, mut state, p) = menu_root();
+        for (phase, b) in [
+            (PointerPhase::Down, Primary),
+            (PointerPhase::Down, Secondary),
+            (PointerPhase::Up, Secondary),
+            (PointerPhase::Up, Primary),
+        ] {
+            root.event(&mut state, &button(phase, p, b));
+            root.event(&mut state, &InputEvent::Housekeeping);
+        }
+        assert_eq!(
+            (state.row, state.context, state.long),
+            (0, 0, 0),
+            "neither the primary press nor the secondary tap fires"
+        );
+        // The row is usable afterwards.
+        root.event(&mut state, &button(PointerPhase::Down, p, Primary));
+        root.event(&mut state, &button(PointerPhase::Up, p, Primary));
+        assert_eq!(state.row, 1);
+    }
+
+    #[test]
+    fn a_secondary_up_after_a_later_primary_down_fires_no_secondary_tap() {
+        use frust_core::PointerButton::{Primary, Secondary};
+        let (mut root, mut state, p) = menu_root();
+        root.event(&mut state, &button(PointerPhase::Down, p, Secondary));
+        root.event(&mut state, &button(PointerPhase::Down, p, Primary));
+        root.event(&mut state, &button(PointerPhase::Up, p, Secondary));
+        assert_eq!(state.context, 0, "the secondary press was outdated");
+        root.event(&mut state, &button(PointerPhase::Up, p, Primary));
+        assert_eq!(state.context, 0);
     }
 
     #[test]

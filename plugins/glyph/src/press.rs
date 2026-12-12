@@ -214,20 +214,18 @@ impl<T: Copy> LongPress<T> {
         self.released = None;
     }
 
-    /// The target of the press in flight (timing, queued, delivered, or
-    /// released-but-undelivered), if any.
-    pub(crate) fn target(&self) -> Option<T> {
-        self.timed.map(|t| t.target).or(self.released)
-    }
-
-    /// Cancel only when the press in flight names `target`: a rebuild that
+    /// Invalidate the timed press and the released-but-undelivered one
+    /// independently, each only when it names `target`: a rebuild that
     /// invalidates one target leaves a press on another untouched.
     pub(crate) fn cancel_target(&mut self, target: T)
     where
         T: PartialEq,
     {
-        if self.target() == Some(target) {
-            self.cancel();
+        if self.timed.is_some_and(|t| t.target == target) {
+            self.timed = None;
+        }
+        if self.released == Some(target) {
+            self.released = None;
         }
     }
 
@@ -245,6 +243,9 @@ impl<T: Copy> LongPress<T> {
         if held >= LONG_PRESS_MS {
             t.stage = Stage::Queued;
             mark_pending_result_flush();
+            // Desktop shells run no frame for a pending flush: ask for one so
+            // the callback is delivered at the threshold, not the next input.
+            ctx.request_frame();
         } else {
             ctx.request_frame();
         }
@@ -311,7 +312,11 @@ mod tests {
         assert!(paint_at(&mut lp, LONG_PRESS_MS - 1.0));
         assert_eq!(lp.take_due(), None, "nothing before the threshold");
         assert!(!lp.fired());
-        assert!(!paint_at(&mut lp, LONG_PRESS_MS), "queued: no more frames");
+        assert!(
+            paint_at(&mut lp, LONG_PRESS_MS),
+            "the threshold paint asks for the frame that delivers"
+        );
+        assert!(!paint_at(&mut lp, LONG_PRESS_MS + 10.0), "queued: no more");
         assert!(lp.fired());
         assert_eq!(lp.take_due(), Some(3));
         assert_eq!(lp.take_due(), None, "once");
@@ -396,5 +401,28 @@ mod tests {
         assert!(sp.armed_for(6), "another target's invalidation leaves it");
         sp.cancel_target(1);
         assert!(!sp.armed());
+    }
+
+    #[test]
+    fn a_timed_and_a_released_press_invalidate_by_their_own_target() {
+        // Released on 1, timed on 2.
+        let mut lp = LongPress::default();
+        lp.arm(1usize, FrameTime::ZERO, Point::ORIGIN);
+        paint_at(&mut lp, LONG_PRESS_MS);
+        assert!(lp.release());
+        lp.arm(2usize, FrameTime::ZERO, Point::ORIGIN);
+        lp.cancel_target(2);
+        assert_eq!(lp.take_due(), Some(1), "the released press survives");
+        assert_eq!(lp.take_due(), None);
+
+        // The reverse: cancelling the released target leaves the timed one.
+        lp.arm(1usize, FrameTime::ZERO, Point::ORIGIN);
+        paint_at(&mut lp, LONG_PRESS_MS);
+        assert!(lp.release());
+        lp.arm(2usize, FrameTime::ZERO, Point::ORIGIN);
+        lp.cancel_target(1);
+        paint_at(&mut lp, LONG_PRESS_MS);
+        assert_eq!(lp.take_due(), Some(2), "the timed press survives");
+        assert_eq!(lp.take_due(), None);
     }
 }
