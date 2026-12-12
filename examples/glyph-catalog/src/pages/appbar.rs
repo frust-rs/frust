@@ -1103,6 +1103,7 @@ mod tests {
         let anchor = Rc::new(Cell::new(Rect::ZERO));
         let mut root: RenderRoot<CatalogState, AnyView<CatalogState>> = RenderRoot::new();
         let mut logic = |_: &mut CatalogState| {
+            // erasure: keep the RenderRoot root type is AnyView, shared by every page test
             any(anchor_reporter(
                 button("Wrapped", |_: &mut CatalogState| {}),
                 anchor.clone(),
