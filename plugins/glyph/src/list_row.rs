@@ -46,7 +46,7 @@ use crate::list::{
     PRESS_WASH_ALPHA, ROW_PAD_X, ROW_PAD_Y, TEXT_COL_MIN, TITLE_SUB_GAP, marks_width, meta_style,
     paint_marks, resolve_colors, resolve_press_base, sub_style, title_style, with_alpha,
 };
-use crate::press::{LongPress, presses, secondary};
+use crate::press::{LongPress, SecondaryPress, presses, secondary};
 use crate::slot::reconcile_view_slot;
 
 /// A view-held, typed row-press callback (erased on build).
@@ -190,8 +190,8 @@ pub struct GlyphListRowWidget {
     /// The long-press timer of the captured press (armed only with
     /// `on_long_press`).
     long_press: LongPress<()>,
-    /// Whether a secondary button went down inside, awaiting its `Up`.
-    secondary_down: bool,
+    /// A secondary button that went down inside, awaiting its `Up`.
+    secondary_press: SecondaryPress<()>,
     /// The row's size from the last layout (hit-testing).
     size: Size,
     /// The text column's local x and wrap width from the last layout.
@@ -237,7 +237,7 @@ impl<State: 'static> View<State> for GlyphListRowView<State> {
             pressed: false,
             captured: false,
             long_press: LongPress::default(),
-            secondary_down: false,
+            secondary_press: SecondaryPress::default(),
             size: Size::ZERO,
             text_x: 0.0,
             text_max: 0.0,
@@ -297,7 +297,7 @@ impl<State: 'static> View<State> for GlyphListRowView<State> {
             element.long_press.cancel();
         }
         if self.on_secondary_tap.is_none() {
-            element.secondary_down = false;
+            element.secondary_press.cancel();
         }
         // A cheap closure swap, so the newest app state is captured.
         element.on_press = self.on_press.as_ref().map(frust::authoring::erase_callback);
@@ -361,18 +361,22 @@ impl GlyphListRowWidget {
         }
         match p.phase {
             PointerPhase::Down => {
-                self.secondary_down = self.contains(p.position);
-                if self.secondary_down {
+                self.secondary_press
+                    .down(self.contains(p.position).then_some(()));
+                if self.secondary_press.armed() {
                     EventResult::Handled
                 } else {
                     EventResult::Ignored
                 }
             }
             PointerPhase::Up => {
-                if !std::mem::take(&mut self.secondary_down) {
+                if !self.secondary_press.armed() {
                     return EventResult::Ignored;
                 }
-                if self.contains(p.position)
+                if self
+                    .secondary_press
+                    .up(self.contains(p.position).then_some(()))
+                    .is_some()
                     && let Some(cb) = self.on_secondary_tap.as_mut()
                 {
                     cb(ctx);
@@ -380,7 +384,7 @@ impl GlyphListRowWidget {
                 EventResult::Handled
             }
             PointerPhase::Cancel => {
-                self.secondary_down = false;
+                self.secondary_press.cancel();
                 EventResult::Ignored
             }
             PointerPhase::Move => EventResult::Ignored,
@@ -608,7 +612,7 @@ impl Widget for GlyphListRowWidget {
         {
             self.pressed = true;
             self.captured = true;
-            self.secondary_down = false;
+            self.secondary_press.cancel();
             if self.on_long_press.is_some() {
                 self.long_press.arm((), ctx.input_time(), p.position);
             }
