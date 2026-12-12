@@ -2242,7 +2242,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn a_moderate_header_that_is_the_widest_row_is_not_ellipsised() {
         let full = moderate_title_width();
         assert!(full > MIN_WIDTH && full + 2.0 * (PANEL_PAD + ITEM_PAD_X) < MAX_WIDTH);
@@ -2260,7 +2259,6 @@ mod tests {
         );
     }
 
-    #[test]
     #[test]
     fn a_header_within_the_padding_of_the_widest_item_is_not_ellipsised() {
         let full = moderate_title_width();
