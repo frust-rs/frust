@@ -82,7 +82,7 @@ Media location has no user-facing switch on Android 14: it is granted along with
 
 **Trigger for removal**: a platform API for edited renditions on Android.
 
-**Evidence**: (2026-11-09) `plugins/photo-library/src/android_originals.rs` (module docs); Pixel 5 (Android 14) device gate. A DNG export on an iPhone SE 2nd gen (iOS 26.7.1) produced a real DNG 1.4, size-identical to the source; an Android DNG export is not recorded.
+**Evidence**: (2026-11-09) `plugins/photo-library/src/android_originals.rs` (module docs); Pixel 5 (Android 14) device gate. A DNG export on an iPhone SE 2nd gen (iOS 26.7.1) produced a real DNG 1.4, size-identical to the source. (2026-12-13) An iPhone 13 mini (iOS 27.2.1) exported a DNG, a ProRAW DNG and the RAW half of a RAW+JPEG pair byte-identical to their sources; the Pixel 5 was not attached, so an Android DNG export is still not recorded.
 
 ### `photo-library-android-save-no-deadline` — one stuck Android save blocks later saves and its caller
 

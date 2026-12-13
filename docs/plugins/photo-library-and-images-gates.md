@@ -67,8 +67,33 @@ Originals panels below.
     (`photo-library-android-location-redacted`).
   - **iOS access:** Settings lists *Add Photos Only* only for an app whose first Photos request was
     add-only; an album save with add-only access reads `PermissionDenied`.
-  - **Not run:** a DNG export on a phone (none available). Gate devices: iPhone SE 2nd gen
-    (iOS 26.7.1), Pixel 5 (Android 14).
+  - Gate devices: iPhone SE 2nd gen (iOS 26.7.1), Pixel 5 (Android 14).
+- **RAW resource** (Browse grid and Originals panel, `library`): a cell whose asset has a RAW
+  resource carries a *RAW* badge, the *RAW resource* line names that file and its type for the
+  selected asset, and *Resource: Primary | RAW* picks which file *Export* copies. Put the test
+  assets in the library first: a JPEG or HEIC, a DNG on its own, a RAW+JPEG pair (on iOS one that
+  Photos shows as one item, on Android a RAW+JPEG capture from the stock camera) and an Apple ProRAW
+  DNG. For each, note how many grid items it is, the badge, the RAW line, and the result line of a
+  Primary and of a RAW export; pull every exported RAW file off the phone and compare it with its
+  source. On Android also read what MediaStore reports for a DNG (`adb shell content query --uri
+  content://media/external/images/media --projection _display_name:mime_type:media_type`) and
+  whether the system photo picker offers RAW files.
+  - **iPhone 13 mini (iOS 27.2.1), commit `271410ae7`, 2026-12-13**, limited access with the test
+    assets selected. The DNGs and the pair were saved with `PHAssetCreationRequest` (the pair as a
+    photo resource plus an alternate-photo resource). Each asset is one grid item, and every
+    exported file is byte-identical to its source. Photos renamed the pair's RAW resource from
+    `.dng` to `.DNG`.
+
+    | Asset | Cell | RAW resource line | Primary export | RAW export |
+    |---|---|---|---|---|
+    | JPEG | JPEG, no badge | none | `IMG_0027.JPG`, `image/jpeg`, 1189820 bytes | `No RAW resource` |
+    | HEIC | HEIC, no badge | none | `IMG_0020.HEIC`, `image/heic`, 2662684 bytes | `No RAW resource` |
+    | DNG on its own (Bayer) | RAW, badge | `IMG_1105.dng (com.adobe.raw-image)` | `IMG_1105.dng`, `image/x-adobe-dng`, 10290665 bytes | the same file |
+    | ProRAW DNG (linear) | RAW, badge | `IMG_1361.DNG (com.adobe.raw-image)` | `IMG_1361.DNG`, `image/x-adobe-dng`, 29195592 bytes | the same file |
+    | RAW+JPEG pair | JPEG, badge | `PAIR_0001.DNG (com.adobe.raw-image)` | `PAIR_0001.jpg`, `image/jpeg`, 718062 bytes | `PAIR_0001.DNG`, `image/x-adobe-dng`, 10290665 bytes |
+  - **Not run:** the Pixel 5 (not attached on the gate day), so the Android rows, the MediaStore
+    values for a DNG and the photo-picker check are owed; a pair made by a camera or an AirDrop
+    import; full library access.
 - **Decode** (`decode` feature; no playground panel): **not run on a device**, Android or iOS. The
   only recorded run is a macOS host test that encoded and decoded a HEIC through ImageIO. A device
   gate decodes a HEIC and a JPEG with `decode_file` off the UI thread, checks `UiThread` on the main
