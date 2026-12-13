@@ -478,6 +478,8 @@ impl<State: 'static> View<State> for RichTextView {
             view: self.clone(),
             layout: None,
             laid_out_max_width: None,
+            laid_out_box_width: 0.0,
+            laid_out_marked: (String::new(), Vec::new()),
             inspect: None,
             laid_out_span_styles: Vec::new(),
             laid_out_locale_stamp: LocaleStamp::default(),
@@ -591,6 +593,12 @@ pub struct RichTextWidget {
     layout: Option<TextLayout>,
     /// The width the cached layout was broken at.
     laid_out_max_width: Option<f32>,
+    /// The box width `layout`'s lines are aligned across. The shaped lines
+    /// are reused when only this changes: they are re-aligned, not re-shaped.
+    laid_out_box_width: f32,
+    /// The joined text and marked group ranges `fragments` were built from,
+    /// kept to rebuild them when the lines are re-aligned.
+    laid_out_marked: (String, Vec<(Range<usize>, usize)>),
     /// Layout report from the last real layout, served by `inspect_detail`.
     inspect: Option<TextInspect>,
     /// Every span's effective style, so a bare theme swap or text-scale
@@ -761,7 +769,16 @@ impl Widget for RichTextWidget {
             && self.laid_out_span_styles == all_styles
             && self.laid_out_locale_stamp == locale_stamp
         {
-            return bc.constrain(cached.size());
+            let size = bc.constrain(cached.size());
+            let box_width = size.width as f32;
+            if self.laid_out_box_width != box_width {
+                let aligned = cached.aligned_to(box_width);
+                let (joined, marked) = &self.laid_out_marked;
+                self.fragments = marked_fragments(&aligned, joined, marked);
+                self.layout = Some(aligned);
+                self.laid_out_box_width = box_width;
+            }
+            return size;
         }
 
         let view_spans = &self.view.spans;
@@ -810,11 +827,16 @@ impl Widget for RichTextWidget {
                     .then_some((range, g.style))
             })
             .collect();
-        let fragments = marked_fragments(&layout, &joined, &marked);
         let size = bc.constrain(layout.size());
+        // Lines are aligned across the break width; align them across the
+        // box this widget reports instead, so none lands outside it.
+        let box_width = size.width as f32;
+        let aligned = layout.aligned_to(box_width);
+        self.fragments = marked_fragments(&aligned, &joined, &marked);
         self.inspect = Some(text_inspect(&joined, &layout, self.view.max_lines));
-        self.layout = Some(layout);
-        self.fragments = fragments;
+        self.layout = Some(aligned);
+        self.laid_out_box_width = box_width;
+        self.laid_out_marked = (joined, marked);
         self.laid_out_max_width = max_width;
         self.laid_out_span_styles = all_styles;
         self.laid_out_locale_stamp = locale_stamp;
@@ -2430,6 +2452,135 @@ mod tests {
                 widget.layout.as_ref().map(TextLayout::line_count),
                 plain.layout.as_ref().map(TextLayout::line_count)
             );
+        }
+    }
+
+    // --- Alignment is relative to the widget's reported box ---
+
+    #[derive(Default)]
+    struct RunRecorder(Vec<GlyphRun>);
+
+    impl PaintScene for RunRecorder {
+        fn fill_rect(&mut self, _o: Point, _s: Size, _c: Color) {}
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+        fn draw_glyph_run(&mut self, run: GlyphRun) {
+            self.0.push(run);
+        }
+    }
+
+    fn lay_out_bc(widget: &mut RichTextWidget, tcx: &mut TextContext, bc: BoxConstraints) -> Size {
+        let mut lctx = LayoutCtx::with_resources(Some(tcx as &mut dyn Any), None);
+        widget.layout(&mut lctx, &bc)
+    }
+
+    /// The painted glyphs' smallest and largest pen x.
+    fn painted_x_extent(widget: &mut RichTextWidget, size: Size) -> (f32, f32) {
+        let mut rec = RunRecorder::default();
+        widget.paint(&mut PaintCtx::new(Point::ZERO, size), &mut rec);
+        let mut lo = f32::INFINITY;
+        let mut hi = f32::NEG_INFINITY;
+        for run in &rec.0 {
+            let dx = run.transform.translation().x as f32;
+            for g in &run.glyphs {
+                lo = lo.min(dx + g.x);
+                hi = hi.max(dx + g.x);
+            }
+        }
+        (lo, hi)
+    }
+
+    const SHIFTED: [TextAlign; 3] = [TextAlign::End, TextAlign::Right, TextAlign::Center];
+
+    fn aligned_view(align: TextAlign) -> RichTextView {
+        rich_text([span("short ").link("a"), span("text").background(red())]).align(align)
+    }
+
+    fn loose_400() -> BoxConstraints {
+        BoxConstraints::loose(Size::new(400.0, 200.0))
+    }
+
+    fn tight_400() -> BoxConstraints {
+        BoxConstraints::tight(Size::new(400.0, 200.0))
+    }
+
+    #[test]
+    fn shifted_alignment_paints_inside_the_reported_box_under_loose_constraints() {
+        let _slot = crate::test_support::LocaleSlotGuard::hold();
+        for align in SHIFTED {
+            let mut widget = View::<()>::build(&aligned_view(align), &mut BuildCtx::new(&mut 0u64));
+            let mut tcx = TextContext::new();
+            let size = lay_out_bc(&mut widget, &mut tcx, loose_400());
+            assert!(size.width < 200.0, "{align:?}: box {size:?}");
+            let (lo, hi) = painted_x_extent(&mut widget, size);
+            assert!(lo >= -0.5, "{align:?}: glyphs start at {lo}");
+            assert!(hi <= size.width as f32 + 0.5, "{align:?}: reach {hi}");
+        }
+    }
+
+    #[test]
+    fn a_link_or_fragment_rectangle_lies_inside_the_box_under_loose_end_alignment() {
+        let _slot = crate::test_support::LocaleSlotGuard::hold();
+        let mut widget =
+            View::<()>::build(&aligned_view(TextAlign::End), &mut BuildCtx::new(&mut 0u64));
+        let mut tcx = TextContext::new();
+        let size = lay_out_bc(&mut widget, &mut tcx, loose_400());
+        assert!(!widget.fragments.is_empty());
+        for fragment in &widget.fragments {
+            assert!(fragment.rect.x0 >= -0.5, "{fragment:?}");
+            assert!(
+                fragment.rect.x1 <= size.width + 0.5,
+                "{fragment:?} in {size:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn shifted_alignment_under_tight_width_aligns_across_the_tight_width() {
+        let _slot = crate::test_support::LocaleSlotGuard::hold();
+        for align in SHIFTED {
+            let mut tcx = TextContext::new();
+            let mut probe = View::<()>::build(
+                &aligned_view(TextAlign::Start),
+                &mut BuildCtx::new(&mut 0u64),
+            );
+            let line = lay_out_bc(&mut probe, &mut tcx, loose_400()).width as f32;
+            let mut widget = View::<()>::build(&aligned_view(align), &mut BuildCtx::new(&mut 0u64));
+            let size = lay_out_bc(&mut widget, &mut tcx, tight_400());
+            let (lo, _) = painted_x_extent(&mut widget, size);
+            let want = match align {
+                TextAlign::Center => (400.0 - line) / 2.0,
+                _ => 400.0 - line,
+            };
+            assert!((lo - want).abs() < 0.5, "{align:?}: {lo} vs {want}");
+        }
+    }
+
+    #[test]
+    fn loose_then_tight_and_back_realigns_the_cached_layout() {
+        let _slot = crate::test_support::LocaleSlotGuard::hold();
+        for align in SHIFTED {
+            let mut tcx = TextContext::new();
+            let mut widget = View::<()>::build(&aligned_view(align), &mut BuildCtx::new(&mut 0u64));
+            let loose = lay_out_bc(&mut widget, &mut tcx, loose_400());
+            let (lo, hi) = painted_x_extent(&mut widget, loose);
+            assert!(lo >= -0.5 && hi <= loose.width as f32 + 0.5, "{align:?}");
+
+            let tight = lay_out_bc(&mut widget, &mut tcx, tight_400());
+            let (lo, _) = painted_x_extent(&mut widget, tight);
+            assert!(lo > 1.0, "{align:?}: tight pass painted at {lo}");
+            for fragment in &widget.fragments {
+                assert!(fragment.rect.x0 > 1.0, "{align:?}: {fragment:?}");
+            }
+
+            let loose = lay_out_bc(&mut widget, &mut tcx, loose_400());
+            let (lo, hi) = painted_x_extent(&mut widget, loose);
+            assert!(lo >= -0.5 && hi <= loose.width as f32 + 0.5, "{align:?}");
+            for fragment in &widget.fragments {
+                assert!(
+                    fragment.rect.x1 <= loose.width + 0.5,
+                    "{align:?}: {fragment:?}"
+                );
+            }
         }
     }
 
