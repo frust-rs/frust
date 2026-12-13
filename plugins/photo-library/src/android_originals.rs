@@ -58,7 +58,7 @@ use crate::originals::{SaveRequest, SavedAsset};
 use crate::pick_cache;
 #[cfg(feature = "library")]
 use crate::types::MediaFilter;
-#[cfg(any(feature = "save", feature = "library"))]
+#[cfg(feature = "save")]
 use crate::types::MediaKind;
 use crate::types::{AssetId, PhotoError};
 
