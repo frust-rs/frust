@@ -13,8 +13,8 @@ use crate::anim::FrameTime;
 use crate::event::{
     ContactFrame, ContactPass, EditCommand, EventCtx, EventOutcome, EventResult, FileDropEvent,
     FileDropPhase, ImeState, InputClockPass, InputEvent, Key, KeyEvent, Modifiers, ModifiersPass,
-    NamedKey, OverlayEvent, OverlayEventKind, PointerButton, PointerId, PointerPhase,
-    PointerSource, RequestPass,
+    NamedKey, OverlayEvent, OverlayEventKind, PlatformTextInputPass, PointerButton, PointerId,
+    PointerPhase, PointerSource, RequestPass,
 };
 use crate::focus_handle::{Deferral, Intent, PressPass};
 use crate::focus_scope::FocusTarget;
@@ -287,6 +287,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         self.apply_app_focus_options();
         let _hints = AmbientHints::enter(&self.last_hints);
         let _modifiers = ModifiersPass::enter(pass_modifiers(event, self.modifiers));
+        let _text_input = PlatformTextInputPass::enter(self.platform_text_input);
         let outcome = match event {
             InputEvent::Key(key) if self.menu_replay.is_none() && self.native_menu_key(key) => {
                 return EventOutcome::default();
@@ -1210,6 +1211,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             return outcome;
         }
         let _modifiers = ModifiersPass::enter(self.modifiers);
+        let _text_input = PlatformTextInputPass::enter(self.platform_text_input);
         let (modal, top_overlay) = self.key_reach();
         let mut outcome = EventOutcome::default();
         self.fire_menu_item(state, item, top_overlay, modal.is_some(), &mut outcome);

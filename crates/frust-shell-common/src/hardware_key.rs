@@ -647,7 +647,7 @@ mod tests {
 
     use frust_core::accesskit;
     use frust_core::anim::FrameTime;
-    use frust_core::event::{EditingState, EventOutcome, ImeState};
+    use frust_core::event::{EditingState, EventOutcome, ImeState, PlatformTextInput};
     use frust_core::view::ChangeFlags;
     use frust_core::{PaintOutcome, PaintScene, SemanticsUpdate};
     use kurbo::Size;
@@ -752,6 +752,7 @@ mod tests {
                 ..ImeState::default()
             })
         }
+        fn set_platform_text_input(&mut self, _value: PlatformTextInput) {}
         fn set_modifiers(&mut self, modifiers: Modifiers) -> bool {
             self.modifiers.push(modifiers);
             true

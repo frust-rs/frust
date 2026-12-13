@@ -10,7 +10,8 @@ use reactive_graph::signal::ArcTrigger;
 use crate::anim::FrameTime;
 use crate::app::FocusRingPolicy;
 use crate::event::{
-    ContactFrameState, ContactPassState, CursorIcon, EditCommand, Modifiers, SecondaryWalkFrame,
+    ContactFrameState, ContactPassState, CursorIcon, EditCommand, Modifiers, PlatformTextInput,
+    SecondaryWalkFrame,
 };
 use crate::focus_handle::{Binding, Press};
 use crate::focus_scope::FocusScopeKey;
@@ -116,6 +117,9 @@ pub(crate) struct CoreLocals {
     /// The held modifiers of the root dispatch in flight; `None` with no pass open.
     pub(crate) modifiers_pass: Cell<Option<Modifiers>>,
 
+    /// The host text system of the root dispatch in flight; `None` with no pass open.
+    pub(crate) platform_text_input_pass: Cell<Option<PlatformTextInput>>,
+
     /// The innermost widget dispatch's opt-in bookkeeping, bracketed by `ContactFrame`.
     pub(crate) contact_frame: Cell<ContactFrameState>,
 
@@ -198,6 +202,7 @@ impl CoreLocals {
             contact_pass: Cell::new(ContactPassState::IDLE),
             pointer_press_seq: Cell::new(0),
             modifiers_pass: Cell::new(None),
+            platform_text_input_pass: Cell::new(None),
             contact_frame: Cell::new(ContactFrameState::IDLE),
             event_input_time: Cell::new(FrameTime::ZERO),
             secondary_walk_key: Cell::new(None),

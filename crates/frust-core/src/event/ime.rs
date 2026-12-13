@@ -23,6 +23,16 @@ pub enum ImeEvent {
     Disabled,
 }
 
+/// The platform text system behind the tree (`None`: widgets own every key; desktop, web, tests).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PlatformTextInput {
+    #[default]
+    None,
+    Android,
+    Ios,
+}
+
 /// What a focused editable holds — the hint a shell maps onto its platform IME. Masking alone
 /// does not stop a soft keyboard showing or learning the text; only this hint does. Shells branch
 /// security on [`is_secret`](Self::is_secret), never on a `_ =>` arm (the enum is non-exhaustive).

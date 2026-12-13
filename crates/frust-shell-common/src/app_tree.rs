@@ -11,7 +11,9 @@ use std::any::Any;
 
 use frust_core::accesskit;
 use frust_core::anim::FrameTime;
-use frust_core::event::{EditingState, EventOutcome, ImeEvent, ImeState, InputEvent};
+use frust_core::event::{
+    EditingState, EventOutcome, ImeEvent, ImeState, InputEvent, PlatformTextInput,
+};
 use frust_core::insets::WindowInsets;
 use frust_core::selection_toolbar::SelectionToolbarRequest;
 use frust_core::view::{ChangeFlags, View};
@@ -218,6 +220,9 @@ pub trait AppTree {
     /// Store the held modifier chord (delegates to [`RenderRoot::set_modifiers`]);
     /// returns whether it changed. Dirties nothing and delivers no event.
     fn set_modifiers(&mut self, modifiers: Modifiers) -> bool;
+    /// Tell the tree which platform text system the host runs (delegates to
+    /// [`RenderRoot::set_platform_text_input`]); dirties nothing.
+    fn set_platform_text_input(&mut self, value: PlatformTextInput);
 
     /// Release every key the root recorded as held, then forget them (delegates to
     /// [`RenderRoot::cancel_held_keys`]); the shell calls it on focus loss.
@@ -579,6 +584,10 @@ where
         self.root.set_modifiers(modifiers)
     }
 
+    fn set_platform_text_input(&mut self, value: PlatformTextInput) {
+        self.root.set_platform_text_input(value);
+    }
+
     fn cancel_held_keys(&mut self) -> EventOutcome {
         self.root.cancel_held_keys(&mut self.state)
     }
@@ -798,6 +807,7 @@ mod tests {
         fn ime_state(&self) -> Option<ImeState> {
             unimplemented!()
         }
+        fn set_platform_text_input(&mut self, _value: PlatformTextInput) {}
         fn set_modifiers(&mut self, _modifiers: Modifiers) -> bool {
             unimplemented!()
         }

@@ -6,6 +6,7 @@
 
 use std::cell::Cell;
 
+use super::ime::PlatformTextInput;
 use super::key::{EditCommand, Modifiers};
 use super::pointer::CursorIcon;
 use crate::anim::FrameTime;
@@ -175,6 +176,39 @@ impl Drop for ModifiersPass {
 /// The modifiers the running pass reads; [`Modifiers::NONE`] outside any pass.
 pub(crate) fn current_modifiers() -> Modifiers {
     thread_state::with(|t| t.modifiers_pass.get()).unwrap_or(Modifiers::NONE)
+}
+
+/// The bracket around one root dispatch's host text system, nested like [`ModifiersPass`].
+pub(crate) struct PlatformTextInputPass {
+    owns: bool,
+}
+
+impl PlatformTextInputPass {
+    /// Open a pass reading `value`, unless one is already open (then the guard is inert).
+    pub(crate) fn enter(value: PlatformTextInput) -> Self {
+        let owns = thread_state::with(|t| {
+            if t.platform_text_input_pass.get().is_some() {
+                false
+            } else {
+                t.platform_text_input_pass.set(Some(value));
+                true
+            }
+        });
+        Self { owns }
+    }
+}
+
+impl Drop for PlatformTextInputPass {
+    fn drop(&mut self) {
+        if self.owns {
+            thread_state::with(|t| t.platform_text_input_pass.set(None));
+        }
+    }
+}
+
+/// The host text system the running pass reads; [`PlatformTextInput::None`] outside any pass.
+pub(crate) fn current_platform_text_input() -> PlatformTextInput {
+    thread_state::with(|t| t.platform_text_input_pass.get()).unwrap_or_default()
 }
 
 /// The bracket around one root dispatch's input clock. Unlike [`ModifiersPass`] it always replaces

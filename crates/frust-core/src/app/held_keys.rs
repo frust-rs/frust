@@ -7,7 +7,7 @@
 use super::RenderRoot;
 use crate::event::{
     EventOutcome, InputEvent, Key, KeyEvent, Modifiers, ModifiersPass, OverlayEvent,
-    OverlayEventKind,
+    OverlayEventKind, PlatformTextInputPass,
 };
 use crate::overlay::OverlayKey;
 use crate::shortcuts::ShortcutId;
@@ -168,6 +168,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             return EventOutcome::default();
         }
         let _modifiers = ModifiersPass::enter(Modifiers::NONE);
+        let _text_input = PlatformTextInputPass::enter(self.platform_text_input);
         let mut outcome = EventOutcome::default();
         for entry in std::mem::take(&mut self.held_keys.0) {
             let released = self.release_held(state, entry, Modifiers::NONE);
