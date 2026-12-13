@@ -80,6 +80,7 @@ mod slider;
 mod slivers;
 mod stack;
 mod text;
+mod text_platform_keys;
 mod text_selection;
 mod textinput;
 mod texture_view;
