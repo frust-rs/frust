@@ -12,7 +12,9 @@ handling `KeyUp`.
 The routing (declined-key chain, traversal, focus ring) is CORE's — see
 [CORE_ARCHITECTURE.md](../CORE_ARCHITECTURE.md)'s Keyboard Shortcuts and Traversal; the shared
 activation and focus-look rules are in [CODE_STANDARDS.md](../CODE_STANDARDS.md)'s Interaction
-Semantics.
+Semantics. On Android and iOS every hardware key reaches the tree before the platform text system,
+so a chord a focused field declines matches a binding first (see
+[hardware-keyboard.md](../shells/hardware-keyboard.md)).
 
 - **App code binds chords with `shortcuts(child)`.** `.on(spec, label, handler)` binds in the
   `Local` tier, `.global(..)` in `AppGlobal`, and `.bind(Chord, label, scope, handler)` takes a

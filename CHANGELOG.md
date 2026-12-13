@@ -43,12 +43,13 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `ShortcutDecl` and `ShortcutHint` gain the public field `group: Option<String>`. A struct literal
   of either no longer compiles. Migration: add `group: None`, or name the group (see
   `ShortcutsView::group` under Added).
-- `ImeState` gains the public field `alt_is_meta: bool` (default `false`), which matters only for a
-  field of content type `Terminal`. A struct literal of `ImeState` no longer compiles. Migration:
-  add `alt_is_meta: false`, or `..Default::default()`. With it false, an Alt (Option) character
-  press in a Terminal field types the layout's character (AltGr+Q gives `@`) and stays with the
-  platform; with it true the press is delivered as a chord carrying the base character, so Alt+B
-  reads as `b`.
+- The `Terminal` hardware-key mode is removed: on Android and iOS every hardware key is offered to
+  the widget tree first, so a widget that wants hardware keys handles them. No key is left to the
+  platform by content type, and an Alt (Option) character press is a chord carrying its base
+  character on every shell (`Alt+B` reads as `b`). `ImeState` gains the public field
+  `alt_is_meta: bool`, which is ignored and will be removed; a struct literal of `ImeState` no
+  longer compiles. Migration: add `alt_is_meta: false`, or `..Default::default()`, and stop setting
+  it; a field that wants the platform to type an Alt character must decline that chord.
 - `TransitionSpec` is `#[non_exhaustive]` and gains the public field `pop_timing: Option<Timing>`.
   A struct literal or struct-update of it no longer compiles outside the crate. Migration: build
   specs with `TransitionSpec::new` and the other constructors, and set a pop timing with
@@ -92,14 +93,6 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `menu_header` and `MenuEntry::Header`, a non-interactive title row in a Glyph menu.
 - `secondary`, `secondary_selected` and `on_secondary_select` on `glyph_rail`, a second group of
   tiles pinned at the bottom with its own selection.
-- Hardware keys in an editable of content type `Terminal` on iOS and Android. Every named key
-  (arrows, Home, End, PageUp, PageDown, Tab, Escape, Insert, forward Delete, function keys) under
-  any modifiers, Enter and Backspace with a modifier held, and every Ctrl or Meta chord reach the
-  app as key events; a character chord with Alt does too when the field sets `alt_is_meta`. The
-  platform keeps typed text (Shift allowed), a bare Enter, a bare Backspace (apart from the
-  soft-Backspace case below, which is delivered as a key) and, on iOS, the bare Command clipboard
-  and select-all chords. A delivered press the app does not handle still falls back to the
-  platform's text handling.
 - Mouse and trackpad input from the iOS and Android shells: hover, secondary and middle click and
   scroll reach the app as mouse input, where before a pointer was read as a finger. Finger and
   stylus touches keep their path. An existing iOS app must add the Info.plist key
@@ -256,6 +249,14 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Changed
 
+- On Android and iOS every hardware key is offered to the widget tree before the platform text
+  system. A handled press is consumed; a declined one falls back to the keyboard app or UIKit (on
+  Android, after that, to the editor action for Enter, the edit command for Ctrl+C/X/V/A, or the
+  text fallback), and a declined modified Enter is consumed so a field never gets a second, bare
+  Enter. The stock `text_input` declines typing, Backspace and Delete, the platform edit chords and
+  (on iOS) the caret keys, declines every key during a composition, and handles hardware Enter
+  itself at the first offer; an `on_key` hook that returns `Handled` wins. Widgets read the host
+  through `EventCtx::platform_text_input()`.
 - With two or more groups the Glyph command palette now takes Tab and Shift+Tab to jump between
   groups, where before it left them to focus traversal.
 - Under a detector that opted in with `defer_to_nested_drags()`, a scroll whose content fits (and
@@ -309,11 +310,6 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - A Glyph popover, menu or dialog closed while it is opening exits from its current enter
   progress and no longer jumps to full size; one closed before its first frame is removed with no
   animation.
-- On Android, a hardware Shift, Ctrl or Alt+Enter that a `Terminal` field declined was followed by
-  a second, bare Enter to the same field. The press now reaches it once.
-- On Android, a hardware forward Delete, or a Backspace with Shift, Ctrl, Alt or Meta held, in a
-  `Terminal` field reached the keyboard app first and never arrived as a key event. They are now
-  offered to the app before the keyboard; one the app declines still deletes once.
 - On Android, connecting or removing a hardware keyboard relaunched the activity and lost the
   app's state. New apps declare `keyboard` and `navigation` in `android:configChanges`; an existing
   app needs the same edit in its `AndroidManifest.xml`:
@@ -327,8 +323,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   move.
 - On Android, moving focus between two active fields holding identical text left the first field's
   composing region live on the second; input now restarts on the move.
-- On iOS, a hardware modified Enter or Backspace on a Terminal field that the app did not handle
-  could be delivered twice, once as a key event and once as the text input's Return or delete.
+- On iOS, a hardware Enter or Backspace that the app declined on a focused field could be
+  delivered twice, once as a key event and once as the text input's Return or delete.
 - Android cancels mouse buttons still held when the surface is destroyed, so the tree no longer
   keeps a pointer capture from them.
 - Accessibility bounds of content inside a `DetentController`-driven surface are published at the

@@ -84,27 +84,30 @@ device:
 - **Platform keys:** volume, media and back (Android) keep their system behaviour; a hosted native
   text field (iOS) keeps its keys; with the keyboard detached, on-screen typing is unchanged.
 
-## Terminal keys, shortcut overlay and Android helper manual test (Android and iOS)
+## Key capture, stock field, shortcut overlay and Android helper manual test (Android and iOS)
 
-A device gate for the Terminal key routing, the focus-move reset and the published shortcuts
-([hardware-keyboard.md](hardware-keyboard.md)). Needs a hardware keyboard, a `text_input` whose
-content type is Terminal (with `alt_is_meta` on, then off) and a page registering a few
-`shortcuts(..)` chords, some under `.group(..)`. **Results:** the iPad simulator covered part of
-the Terminal key matrix. Android (a phone on Android 14 with a virtual hardware keyboard,
-2026-12-09): the Terminal key matrix passed except Meta chords, which Android keeps; forward
-Delete and modified Backspace passed after a fix; the shortcut helper listed its groups; focus
-move by tap passed, on an iPhone too. Not yet run: the iOS overlay, iOS keys on a physical
-keyboard, focus move by Tab, a runtime-added binding.
+A device gate for key-first delivery, the focus-move reset and the published shortcuts
+([hardware-keyboard.md](hardware-keyboard.md)). Needs a hardware keyboard, the playground Keys
+page's Key capture widgets (`capture-handles`, `capture-declines` and the two stock text fields
+below them; log lines `frust-gate key-capture <n> <entry>`, see the playground README) and a page
+registering a few `shortcuts(..)` chords, some under `.group(..)`. **Results:** Android (a phone on
+Android 14 with a virtual hardware keyboard, 2026-12-09): focus move by tap passed and the shortcut
+helper listed its groups; on an iPhone focus move by tap passed too. The Key capture and stock-field
+legs below have not yet run on a device, nor the iOS overlay, iOS keys on a physical keyboard, focus
+move by Tab or a runtime-added binding.
 
-- **Terminal field, named keys:** arrows, Home/End, PageUp/PageDown, Delete, Tab, Escape and
-  function keys each reach the field as a key event, bare and under Shift, Ctrl, Alt and Command.
-- **Terminal field, Enter and Backspace:** bare Enter and bare Backspace act as the platform's own
-  text input (one newline or delete); Shift, Ctrl, Alt or Command with either arrives once as that
-  chord, and on iOS no bare Enter or Backspace follows it and the field text is unchanged.
-- **Terminal field, characters:** plain and Shift letters type once. Ctrl+C and Ctrl+D arrive as
-  chords carrying `c`/`d` (Android's Ctrl+C does not copy). Alt+B arrives as `b` with `alt_is_meta`
-  on and types the layout's character with it off. On iOS bare Command+C/X/V/A still act as the
-  clipboard and select-all, other Command chords arrive as key events.
+- **`capture-handles`:** every key, bare and under Shift, Ctrl, Alt and Command, logs one `kd` (and
+  one `ku` on release) and nothing else happens: no text, no editor action, no clipboard (Android's
+  Ctrl+C does not copy), and nothing reaches the platform.
+- **`capture-declines`:** each key logs one `kd`, then the platform acts as for any editable: typed
+  characters and Backspace/Delete reach it as `ime` entries once; on Android Enter ends in one
+  editor action and Ctrl+C/X/V/A run the edit command; a Shift, Ctrl, Alt or Command+Enter logs once
+  and nothing follows (no bare Enter, on iOS no inserted Return).
+- **Stock field:** plain and Shift letters, Alt+letter (the layout's character), Backspace, Delete
+  and the platform edit chords act once, with no duplicate; on iOS the arrows, Home and End move
+  the caret once, on Android the field moves it; Enter submits once, and Shift+Enter in a
+  multi-line field follows `submit_on_enter` inverted. During a composition every key stays with
+  the keyboard. Other chords (Ctrl+B) reach shortcut bindings, not the text.
 - **Focus move during composition:** compose text (marked text on iOS, a composing span on
   Android), then focus a second field by tap or Tab. The composition ends without being pushed into
   the second field, the second field's text is intact, and the next edit lands in it only.
