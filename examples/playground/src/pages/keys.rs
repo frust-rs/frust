@@ -151,7 +151,7 @@ use frust::authoring::{
 };
 use frust::{
     Axis, Color, Component, EdgeInsets, FlexChild, FlexView, Get, Padding, RwSignal, Set, SizedBox,
-    Theme, component, inflexible, text, use_context,
+    Theme, column, component, inflexible, text, use_context,
 };
 
 use crate::PlaygroundState;
@@ -1027,25 +1027,21 @@ impl Component for KeysPage {
 
         Padding(
             EdgeInsets::all(CONTENT_PAD),
-            FlexView::new(
-                Axis::Vertical,
-                vec![
-                    inflexible(FlexView::new(
-                        Axis::Vertical,
-                        probe_children(
-                            header,
-                            stream,
-                            log,
-                            KeyProbeView {
-                                generation,
-                                probe: Rc::clone(&state.probe),
-                                bump: state.generation,
-                            },
-                        ),
-                    )),
-                    inflexible(component(super::key_capture::KeyCapture)),
-                ],
-            ),
+            column()
+                .child(FlexView::new(
+                    Axis::Vertical,
+                    probe_children(
+                        header,
+                        stream,
+                        log,
+                        KeyProbeView {
+                            generation,
+                            probe: Rc::clone(&state.probe),
+                            bump: state.generation,
+                        },
+                    ),
+                ))
+                .child(component(super::key_capture::KeyCapture)),
         )
     }
 }
