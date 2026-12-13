@@ -150,6 +150,15 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   constructors an app's tests need: `Asset::for_test(id)`, `Album::for_test(id)` and
   `AssetCursorPage::for_test(items)`, which builds a last page. Every other field takes a neutral
   default.
+- `frust-photo-library` finds and exports RAW files. `Asset::raw: Option<RawResource>`
+  (`content_type`, `file_name`) is filled under `AssetQuery::with_details`;
+  `ExportOptions::resource(ExportResource::{Primary, Raw})` picks the file `export_original` and
+  `decode_asset` use, and `PhotoError::NoRawResource` answers a `Raw` request for an asset with no
+  RAW file, a video included. On iOS the RAW file is a photo resource of the asset, so a RAW+JPEG
+  pair is one item with both files; on Android `raw` is set when the row itself is a RAW file and
+  no JPEG is paired with it. Detection covers DNG, CR2, CR3, NEF, ARW, RAF, ORF and RW2. iOS
+  `size_bytes` stays `None`. The `test-support` feature adds `Asset::with_raw`; `RawResource::new`
+  builds the value.
 - `.yield_drag_at_edge()` on `scroll_view` and `list_view` lets an enclosing same-axis
   `GestureDetector` (a bottom sheet around a list) take the drags that would only pull the scroll
   past its edge. One decision is made at the `Down`: resting at an edge the scroll leaves the

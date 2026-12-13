@@ -39,6 +39,8 @@ use jni::sys::{jint, jlong};
 use jni::{Env, EnvUnowned, jni_sig, jni_str};
 
 #[cfg(feature = "library")]
+use super::android_library::raw_resource;
+#[cfg(feature = "library")]
 use super::kind_for;
 use super::{
     CANCELLED, NEXT_REQUEST_ID, NOT_INITIALIZED, PENDING, ensure_off_ui_thread, error_for, lock,
@@ -49,7 +51,7 @@ use crate::cancel::ProgressThrottle;
 use crate::media_types::classify_path;
 use crate::originals;
 #[cfg(feature = "library")]
-use crate::originals::{ExportOptions, ExportedOriginal};
+use crate::originals::{ExportOptions, ExportResource, ExportedOriginal};
 #[cfg(feature = "save")]
 use crate::originals::{SaveRequest, SavedAsset};
 #[cfg(feature = "library")]
@@ -114,6 +116,9 @@ pub(crate) fn export_original(
         return Err(PhotoError::Cancelled);
     }
     with_host(|env, _class| ensure_off_ui_thread(env))?;
+    if options.resource == ExportResource::Raw {
+        ensure_raw_row(id)?;
+    }
 
     let dir = match &options.dest_dir {
         Some(dir) => dir.clone(),
@@ -130,6 +135,29 @@ pub(crate) fn export_original(
         remove_file(&staging);
     }
     result
+}
+
+/// Fails with [`PhotoError::NoRawResource`] unless the row is a RAW file (a video row included),
+/// by the rule the listing's `Asset::raw` uses. Runs before any destination or staging file
+/// exists. A row that is gone is [`PhotoError::NotFound`].
+#[cfg(feature = "library")]
+fn ensure_raw_row(id: &AssetId) -> Result<(), PhotoError> {
+    let row = super::assets_by_id(std::slice::from_ref(id), true)?
+        .into_iter()
+        .next()
+        .flatten()
+        .ok_or(PhotoError::NotFound)?;
+    if raw_resource(
+        row.kind,
+        row.content_type.as_deref(),
+        row.file_name.as_deref(),
+    )
+    .is_some()
+    {
+        Ok(())
+    } else {
+        Err(PhotoError::NoRawResource)
+    }
 }
 
 /// [`export_original`] after the guards: one host call, the wait, and the final file.

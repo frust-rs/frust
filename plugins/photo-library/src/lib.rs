@@ -121,11 +121,12 @@ pub use decode::{DecodeOptions, DecodedImage, ImageColorSpace};
 pub use folder_scan::{FolderMedia, FolderPage, FolderScan};
 pub use library::{
     Album, AlbumId, AlbumKind, Asset, AssetCursor, AssetCursorPage, AssetPage, AssetQuery,
-    MAX_PAGE_LIMIT, MAX_THUMBNAIL_EDGE, Thumbnail, ThumbnailMode, ThumbnailRequest,
+    MAX_PAGE_LIMIT, MAX_THUMBNAIL_EDGE, RawResource, Thumbnail, ThumbnailMode, ThumbnailRequest,
 };
 pub use metadata::MetadataOptions;
 pub use originals::{
-    AssetVersion, ExportOptions, ExportedOriginal, ProgressFn, SaveRequest, SavedAsset,
+    AssetVersion, ExportOptions, ExportResource, ExportedOriginal, ProgressFn, SaveRequest,
+    SavedAsset,
 };
 pub use types::{
     AssetId, ExifData, MediaFilter, MediaKind, PhotoError, PickOptions, PickProgress, PickedItem,
@@ -568,6 +569,10 @@ impl PhotoLibrary {
     /// [`ExportOptions::allow_network`] off returns [`PhotoError::NetworkRequired`]. Android has
     /// no rendition split or network distinction, so [`AssetVersion::Current`] and
     /// `allow_network` are ignored there.
+    ///
+    /// [`ExportOptions::resource`] picks the file: with [`ExportResource::Raw`] the asset's RAW
+    /// resource is exported unmodified, or the call fails with [`PhotoError::NoRawResource`]
+    /// when there is none; `version` is ignored for Raw.
     pub fn export_original(
         id: &AssetId,
         options: &ExportOptions,
@@ -673,8 +678,9 @@ impl PhotoLibrary {
 
     /// Exports an asset's file (see [`export_original`](Self::export_original)), decodes it as
     /// [`decode_file`](Self::decode_file) does, and removes the exported file afterwards on
-    /// success, failure, cancel and a panic in the decode. Blocks; needs the `decode` and
-    /// `library` features. The same shared precheck runs first, before the export.
+    /// success, failure, cancel and a panic in the decode. With [`ExportResource::Raw`] it
+    /// decodes the RAW file, or fails with [`PhotoError::NoRawResource`]. Blocks; needs the
+    /// `decode` and `library` features. The same shared precheck runs first, before the export.
     pub fn decode_asset(
         id: &AssetId,
         options: &DecodeOptions,

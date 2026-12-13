@@ -232,6 +232,9 @@ pub enum PhotoError {
     /// The asset or album no longer exists (a stale identifier).
     #[error("asset not found")]
     NotFound,
+    /// A RAW export was requested for an asset that has no RAW resource.
+    #[error("the asset has no RAW resource")]
+    NoRawResource,
     /// Another pick is already in progress, or the pick cache is being cleared. On Android this
     /// can briefly follow [`Cancelled`](Self::Cancelled) while the host's copy thread stops.
     #[error("another photo pick is already in progress")]
@@ -259,6 +262,14 @@ impl From<std::io::Error> for PhotoError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_raw_resource_formats() {
+        assert_eq!(
+            PhotoError::NoRawResource.to_string(),
+            "the asset has no RAW resource"
+        );
+    }
 
     #[test]
     fn builders_and_debug() {
