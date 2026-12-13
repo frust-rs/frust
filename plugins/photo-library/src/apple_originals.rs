@@ -355,8 +355,9 @@ mod export {
 
     /// The index of the resource to export. A Live Photo's `PairedVideo` is
     /// never chosen, so it exports its still only. [`ExportResource::Raw`]
-    /// takes the first photo resource whose type identifier is RAW and ignores
-    /// `version`; a video asset has none.
+    /// takes the RAW photo resource of the most original type (`Photo`, then
+    /// `AlternatePhoto`, `FullSizePhoto`, `AdjustmentBasePhoto`) whatever the
+    /// platform's array order, and ignores `version`; a video asset has none.
     fn choose_resource(
         candidates: &[Candidate],
         video: bool,
@@ -368,9 +369,15 @@ mod export {
             if video {
                 return None;
             }
-            return candidates
+            const RAW_PREFERENCE: [T; 4] = [
+                T::Photo,
+                T::AlternatePhoto,
+                T::FullSizePhoto,
+                T::AdjustmentBasePhoto,
+            ];
+            return RAW_PREFERENCE
                 .iter()
-                .position(|c| c.is_raw && is_photo_kind(c.ty));
+                .find_map(|wanted| candidates.iter().position(|c| c.is_raw && c.ty == *wanted));
         }
         let preference: &[T] = match (video, version) {
             (false, AssetVersion::Original) => &[T::Photo, T::AlternatePhoto, T::FullSizePhoto],
@@ -748,12 +755,21 @@ mod export {
         }
 
         #[test]
-        fn an_edited_raw_asset_picks_the_first_raw_photo_resource() {
+        fn an_edited_raw_asset_picks_the_photo_resource_whatever_the_order() {
             let c = [
                 jpeg(T::FullSizePhoto),
                 raw(T::AdjustmentBasePhoto),
                 raw(T::Photo),
             ];
+            assert_eq!(
+                choose_resource(&c, false, AssetVersion::Current, R),
+                Some(2)
+            );
+        }
+
+        #[test]
+        fn a_raw_alternate_photo_beats_an_adjustment_base() {
+            let c = [raw(T::AdjustmentBasePhoto), raw(T::AlternatePhoto)];
             assert_eq!(
                 choose_resource(&c, false, AssetVersion::Current, R),
                 Some(1)

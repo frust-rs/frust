@@ -385,7 +385,11 @@ fn assets_from(
             // Android has no burst identifier.
             burst_id: None,
             raw: if details {
-                raw_resource(types[index].as_deref(), names[index].as_deref())
+                raw_resource(
+                    kind_for_code(columns.kinds[index]),
+                    types[index].as_deref(),
+                    names[index].as_deref(),
+                )
             } else {
                 None
             },
@@ -406,10 +410,18 @@ fn assets_from(
     })
 }
 
-/// The RAW resource a library row is, from its MIME type and display name: `Some` when the MIME
-/// type is a RAW format's, or, because the MIME type `MediaStore` gives RAW files is not
-/// documented, when the display name's extension is. The one rule for the listing and the export.
-pub(crate) fn raw_resource(mime: Option<&str>, name: Option<&str>) -> Option<RawResource> {
+/// The RAW resource a library row is, from its kind, MIME type and display name: `Some` for an
+/// image when the MIME type is a RAW format's, or, because the MIME type `MediaStore` gives RAW
+/// files is not documented, when the display name's extension is. A video is never RAW. The one
+/// rule for the listing and the export.
+pub(crate) fn raw_resource(
+    kind: MediaKind,
+    mime: Option<&str>,
+    name: Option<&str>,
+) -> Option<RawResource> {
+    if kind != MediaKind::Image {
+        return None;
+    }
     let by_mime = mime.is_some_and(is_raw_mime);
     let by_name = name
         .and_then(|n| n.rsplit_once('.'))
@@ -690,6 +702,28 @@ mod tests {
     #[test]
     fn a_jpeg_row_is_not_raw() {
         let page = assets_from(columns(1), 1, true).unwrap();
+        assert_eq!(page.items[0].raw, None);
+    }
+
+    #[test]
+    fn raw_resource_follows_one_rule() {
+        let image = MediaKind::Image;
+        let video = MediaKind::Video;
+        assert!(raw_resource(image, Some("image/x-adobe-dng"), None).is_some());
+        assert!(raw_resource(image, Some("application/octet-stream"), Some("IMG.CR3")).is_some());
+        assert_eq!(raw_resource(image, Some("image/jpeg"), Some("a.jpg")), None);
+        assert_eq!(raw_resource(video, None, Some("clip.dng")), None);
+        assert_eq!(raw_resource(video, Some("image/x-adobe-dng"), None), None);
+        assert_eq!(raw_resource(image, None, None), None);
+    }
+
+    #[test]
+    fn a_video_row_named_dng_has_no_raw() {
+        let mut c = columns(1);
+        c.kinds = vec![KIND_VIDEO];
+        c.names = vec![Some("clip.dng".into())];
+        c.types = vec![Some("video/mp4".into())];
+        let page = assets_from(c, 1, true).unwrap();
         assert_eq!(page.items[0].raw, None);
     }
 

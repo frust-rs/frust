@@ -679,8 +679,8 @@ impl PhotoLibrary {
     /// Exports an asset's file (see [`export_original`](Self::export_original)), decodes it as
     /// [`decode_file`](Self::decode_file) does, and removes the exported file afterwards on
     /// success, failure, cancel and a panic in the decode. With [`ExportResource::Raw`] it
-    /// decodes the RAW file, or fails with [`PhotoError::NoRawResource`]. Blocks; needs the `decode` and
-    /// `library` features. The same shared precheck runs first, before the export.
+    /// decodes the RAW file, or fails with [`PhotoError::NoRawResource`]. Blocks; needs the
+    /// `decode` and `library` features. The same shared precheck runs first, before the export.
     pub fn decode_asset(
         id: &AssetId,
         options: &DecodeOptions,
