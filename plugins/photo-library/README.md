@@ -203,14 +203,16 @@ option.
 
 | RAW case | iOS listing | iOS Primary / RAW export | Android listing | Android Primary / RAW export |
 |---|---|---|---|---|
-| RAW only (DNG) | one item, `raw` set | the DNG / the same DNG | not device-tested: one row, `raw` set | not device-tested: the DNG / the same DNG |
-| RAW+JPEG pair | one item, `raw` set | the JPEG / the RAW file | not device-tested: two rows, only the RAW row has `raw` | not device-tested: each row's own file / `NoRawResource` on the JPEG row |
-| Apple ProRAW | one item, `raw` set | the DNG / the same DNG | not device-tested: a DNG row, `raw` set | not device-tested: the DNG / the same DNG |
+| RAW only (DNG) | one item, `raw` set | the DNG / the same DNG | one row, `raw` set | the DNG / the same DNG |
+| RAW+JPEG pair | one item, `raw` set | the JPEG / the RAW file | two rows, only the RAW row has `raw` | each row's own file / `NoRawResource` on the JPEG row |
+| Apple ProRAW | one item, `raw` set | the DNG / the same DNG | a DNG row, `raw` set | the DNG / the same DNG |
 
 iOS rows were run on an iPhone 13 mini (iOS 27.2.1): every exported file was byte-identical to its
-source, and the pair's RAW file came back as `.DNG` because Photos renamed it. The Android columns
-are read from the code only. A pair from a camera or an AirDrop import, full library access and
-every Android case have not run on a device. `size_bytes` stays `None` on iOS.
+source, and the pair's RAW file came back as `.DNG` because Photos renamed it. Android rows were
+run on a Pixel 5 (Android 14) with pushed files: an export is byte-identical to its source with
+Media location granted, and has its GPS fields zeroed without it. A pair from a camera or an
+AirDrop import, full library access on iOS and a RAW format other than DNG have not run on a
+device. `size_bytes` stays `None` on iOS.
 
 `scan_folder` with `MediaFilter::Images` admits `dng`, `cr2`, `cr3`, `nef`, `arw`, `raf`, `orf` and
 `rw2` files, listed as images with their MIME types. The default destination is `<cache_dir>/frust-photo-library/originals`: `clear_pick_cache` leaves it
@@ -509,7 +511,7 @@ frust::app!(Gallery);
 | Pixel 4a, Android 16 | passed: `assets_by_id` on a change-feed delta (2 inserted ids, file name and MIME type), and browsing with only `READ_MEDIA_IMAGES` declared (status `NotDetermined`, request granted, 7 of 7 images listed) |
 | iPhone 13 mini, iOS 27.2 | passed: `assets_by_id` on inserted, updated and deleted change-feed deltas (a HEIC answers `image/heic` from `mime_type()`); 1 id in 20 to 67 ms against 40.6 s for a full listing of 6,157 with details |
 | iPhone 13 mini, iOS 27.2.1 | passed: RAW discovery and export (JPEG, HEIC, a DNG on its own, an Apple ProRAW DNG and a RAW+JPEG pair; exports byte-identical) |
-| Android RAW discovery and export, Pixel 5 | not device-tested (the code and host tests only) |
+| Pixel 5, Android 14 | passed: RAW discovery and export (a JPEG, two DNGs and a JPEG plus DNG pair as two rows; the photo picker offers DNGs) |
 | macOS | passed through the file dialog; `decode` has a host test that encoded and decoded a HEIC through ImageIO |
 | `with_details`, the new `Asset` fields, `asset_metadata` and `thumbnail_shared` (including a thumbnail cancel) | not device-tested; covered by host tests and the Android contract test only |
 | `decode` on iOS and Android devices, Android 10/11 fallback picker, Linux, Windows | not device-tested (the API 29/30 leg is owed; so are API 29 paging and a second API 31+ device for browsing) |
