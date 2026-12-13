@@ -99,8 +99,8 @@ use super::{PRESENT_GRACE, presenter};
 use crate::cancel::CancelToken;
 use crate::library::{
     Album, AlbumId, AlbumKind, Asset, AssetCursor, AssetCursorPage, AssetPage, AssetQuery,
-    CURSOR_EXPIRED, SNAPSHOT_SESSIONS, SnapshotStore, Thumbnail, ThumbnailMode, ThumbnailRequest,
-    snapshot_next,
+    CURSOR_EXPIRED, RawResource, SNAPSHOT_SESSIONS, SnapshotStore, Thumbnail, ThumbnailMode,
+    ThumbnailRequest, snapshot_next,
 };
 use crate::pick_cache::PickGuard;
 use crate::pixels;
@@ -390,20 +390,18 @@ fn millis(seconds: f64) -> f64 {
 
 /// Builds one row. The modified time, favourite flag and burst identifier are plain
 /// property reads. With `details`, the file name and type identifier cost one
-/// `assetResourcesForAsset:` lookup per asset; without it no resource is touched.
+/// `assetResourcesForAsset:` lookup per asset, which also yields the RAW resource; without it
+/// no resource is touched.
 fn asset_of(asset: &PHAsset, details: bool) -> Asset {
-    let names = if details {
-        super::apple_originals::primary_names(asset)
-    } else {
-        None
-    };
-    let (file_name, content_type) = match names {
-        Some((name, uti)) => (
-            (!name.is_empty()).then_some(name),
-            (!uti.is_empty()).then_some(uti),
-        ),
+    let listed = details.then(|| super::apple_originals::listed_names(asset));
+    let non_empty = |text: String| (!text.is_empty()).then_some(text);
+    let (file_name, content_type) = match listed.as_ref().and_then(|l| l.primary.clone()) {
+        Some((name, uti)) => (non_empty(name), non_empty(uti)),
         None => (None, None),
     };
+    let raw = listed
+        .and_then(|l| l.raw)
+        .map(|(name, uti)| RawResource::new(non_empty(uti), non_empty(name)));
     // SAFETY: read-only property getters of a live `PHAsset`; the bindings mark
     // the class `Send + Sync`.
     unsafe {
@@ -431,9 +429,9 @@ fn asset_of(asset: &PHAsset, details: bool) -> Asset {
                 .filter(|id| !id.is_empty()),
             file_name,
             content_type,
-            // The platform has no documented size accessor on the asset resource.
+            // The pinned `objc2-photos` binding has no size accessor on the asset resource.
             size_bytes: None,
-            raw: None,
+            raw,
         }
     }
 }

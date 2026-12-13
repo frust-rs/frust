@@ -98,7 +98,7 @@ fn is_granted(status: PHAuthorizationStatus) -> bool {
 }
 
 #[cfg(feature = "library")]
-pub(crate) use export::{export_original, primary_names};
+pub(crate) use export::{export_original, listed_names};
 #[cfg(feature = "save")]
 pub(crate) use saving::save;
 
@@ -124,10 +124,14 @@ mod export {
 
     use super::{PHOTOS_ERROR_DOMAIN, is_granted, lock, refuse_main_thread, require_class};
     use crate::cancel::ProgressThrottle;
+    use crate::media_types::is_raw_uti;
     use crate::media_types::lookup;
     use crate::originals::{default_dest_dir, is_cancelled, report_fraction, throttled};
     use crate::pick_cache::sanitize_file_name;
-    use crate::{AssetId, AssetVersion, ExportOptions, ExportedOriginal, MediaKind, PhotoError};
+    use crate::{
+        AssetId, AssetVersion, ExportOptions, ExportResource, ExportedOriginal, MediaKind,
+        PhotoError,
+    };
 
     /// How often a blocked export looks for a cancel or a failed write.
     const POLL: Duration = Duration::from_millis(100);
@@ -193,7 +197,7 @@ mod export {
             };
             // SAFETY: read-only getter of a live `PHAsset`.
             let video = unsafe { asset.mediaType() } == PHAssetMediaType::Video;
-            let resource = resource_for(&asset, video, options.version)?;
+            let resource = resource_for(&asset, video, options.version, options.resource)?;
             // SAFETY: read-only getter of a live `PHAssetResource`.
             let raw_name = unsafe { resource.originalFilename() }.to_string();
             // `contentType` needs a binding feature this crate leaves off.
@@ -239,24 +243,75 @@ mod export {
         })
     }
 
-    /// The original file name and uniform type identifier of the resource an
-    /// original export would pick (`AssetVersion::Original`), for the page
-    /// details. One `assetResourcesForAsset:` lookup; `None` when the asset has
-    /// no exportable resource.
-    pub(crate) fn primary_names(asset: &PHAsset) -> Option<(String, String)> {
+    /// An asset resource's original file name and uniform type identifier.
+    pub(crate) type NameAndUti = (String, String);
+
+    /// What one resource listing says about an asset, for the page details.
+    pub(crate) struct ListedNames {
+        /// The resource an original export would pick (`AssetVersion::Original`).
+        pub(crate) primary: Option<NameAndUti>,
+        /// The first photo resource whose type identifier is RAW.
+        pub(crate) raw: Option<NameAndUti>,
+    }
+
+    /// The names of the primary and RAW resources, from one
+    /// `assetResourcesForAsset:` lookup. Each is `None` when the asset has no
+    /// such resource.
+    pub(crate) fn listed_names(asset: &PHAsset) -> ListedNames {
         // SAFETY: read-only getter of a live `PHAsset`.
         let video = unsafe { asset.mediaType() } == PHAssetMediaType::Video;
-        let resource = resource_for(asset, video, AssetVersion::Original).ok()?;
-        // SAFETY: read-only getters of a live `PHAssetResource`;
-        // `uniformTypeIdentifier` is the pre-iOS 14 spelling kept for the floor.
-        #[allow(deprecated)]
-        let (name, uti) = unsafe {
-            (
-                resource.originalFilename().to_string(),
-                resource.uniformTypeIdentifier().to_string(),
-            )
+        let (resources, candidates) = list_resources(asset);
+        let names = |index: usize| {
+            // SAFETY: read-only getters of a live `PHAssetResource`;
+            // `uniformTypeIdentifier` is the pre-iOS 14 spelling kept for the floor.
+            #[allow(deprecated)]
+            unsafe {
+                let resource = resources.objectAtIndex(index);
+                (
+                    resource.originalFilename().to_string(),
+                    resource.uniformTypeIdentifier().to_string(),
+                )
+            }
         };
-        Some((name, uti))
+        ListedNames {
+            primary: choose_resource(
+                &candidates,
+                video,
+                AssetVersion::Original,
+                ExportResource::Primary,
+            )
+            .map(names),
+            raw: choose_resource(
+                &candidates,
+                video,
+                AssetVersion::Original,
+                ExportResource::Raw,
+            )
+            .map(names),
+        }
+    }
+
+    /// The asset's resources, with each candidate's type and whether its type
+    /// identifier is RAW. One `assetResourcesForAsset:` lookup; only photo-kind
+    /// resources have their identifier read.
+    fn list_resources(asset: &PHAsset) -> (Retained<NSArray<PHAssetResource>>, Vec<Candidate>) {
+        // SAFETY: the class method takes a live `PHAsset`, and `type` and
+        // `uniformTypeIdentifier` are read-only getters of each live resource
+        // (the latter is the pre-iOS 14 spelling kept for the floor).
+        #[allow(deprecated)]
+        unsafe {
+            let resources = PHAssetResource::assetResourcesForAsset(asset);
+            let candidates = resources
+                .iter()
+                .map(|r| {
+                    let ty = r.r#type();
+                    let is_raw =
+                        is_photo_kind(ty) && is_raw_uti(&r.uniformTypeIdentifier().to_string());
+                    Candidate { ty, is_raw }
+                })
+                .collect();
+            (resources, candidates)
+        }
     }
 
     /// The resource to export, picked from the asset's resources.
@@ -264,27 +319,59 @@ mod export {
         asset: &PHAsset,
         video: bool,
         version: AssetVersion,
+        resource: ExportResource,
     ) -> Result<Retained<PHAssetResource>, PhotoError> {
-        // SAFETY: the class method takes a live `PHAsset`, and `type` is a
-        // read-only getter of each live resource.
-        let (resources, types) = unsafe {
-            let resources = PHAssetResource::assetResourcesForAsset(asset);
-            let types: Vec<PHAssetResourceType> = resources.iter().map(|r| r.r#type()).collect();
-            (resources, types)
-        };
-        choose_resource(&types, video, version)
+        let (resources, candidates) = list_resources(asset);
+        choose_resource(&candidates, video, version, resource)
             .map(|index| resources.objectAtIndex(index))
-            .ok_or_else(|| PhotoError::Platform("the asset has no exportable file".to_owned()))
+            .ok_or_else(|| match resource {
+                ExportResource::Primary => {
+                    PhotoError::Platform("the asset has no exportable file".to_owned())
+                }
+                ExportResource::Raw => PhotoError::NoRawResource,
+            })
+    }
+
+    /// The part of a resource the choice looks at.
+    #[derive(Clone, Copy, Debug)]
+    struct Candidate {
+        ty: PHAssetResourceType,
+        /// Whether the type identifier is RAW; read only for photo-kind types.
+        is_raw: bool,
+    }
+
+    /// Whether a resource type is a still-image rendition (never a video,
+    /// paired video, audio or adjustment data).
+    fn is_photo_kind(ty: PHAssetResourceType) -> bool {
+        use PHAssetResourceType as T;
+        [
+            T::Photo,
+            T::AlternatePhoto,
+            T::FullSizePhoto,
+            T::AdjustmentBasePhoto,
+        ]
+        .contains(&ty)
     }
 
     /// The index of the resource to export. A Live Photo's `PairedVideo` is
-    /// never chosen, so it exports its still only.
+    /// never chosen, so it exports its still only. [`ExportResource::Raw`]
+    /// takes the first photo resource whose type identifier is RAW and ignores
+    /// `version`; a video asset has none.
     fn choose_resource(
-        types: &[PHAssetResourceType],
+        candidates: &[Candidate],
         video: bool,
         version: AssetVersion,
+        resource: ExportResource,
     ) -> Option<usize> {
         use PHAssetResourceType as T;
+        if resource == ExportResource::Raw {
+            if video {
+                return None;
+            }
+            return candidates
+                .iter()
+                .position(|c| c.is_raw && is_photo_kind(c.ty));
+        }
         let preference: &[T] = match (video, version) {
             (false, AssetVersion::Original) => &[T::Photo, T::AlternatePhoto, T::FullSizePhoto],
             (false, AssetVersion::Current) => &[T::FullSizePhoto, T::Photo, T::AlternatePhoto],
@@ -293,7 +380,7 @@ mod export {
         };
         preference
             .iter()
-            .find_map(|wanted| types.iter().position(|t| t == wanted))
+            .find_map(|wanted| candidates.iter().position(|c| c.ty == *wanted))
     }
 
     /// A file extension in the shared media table for a type identifier.
@@ -586,50 +673,137 @@ mod export {
             dir
         }
 
+        const P: ExportResource = ExportResource::Primary;
+        const R: ExportResource = ExportResource::Raw;
+
+        /// Candidates for plain types, none of them RAW.
+        fn cands(types: &[PHAssetResourceType]) -> Vec<Candidate> {
+            types
+                .iter()
+                .map(|&ty| Candidate { ty, is_raw: false })
+                .collect()
+        }
+
+        fn jpeg(ty: PHAssetResourceType) -> Candidate {
+            Candidate { ty, is_raw: false }
+        }
+
+        fn raw(ty: PHAssetResourceType) -> Candidate {
+            Candidate { ty, is_raw: true }
+        }
+
+        /// Primary and Raw choices for both versions of one asset.
+        fn picks(c: &[Candidate], video: bool) -> [Option<usize>; 4] {
+            [
+                choose_resource(c, video, AssetVersion::Original, P),
+                choose_resource(c, video, AssetVersion::Current, P),
+                choose_resource(c, video, AssetVersion::Original, R),
+                choose_resource(c, video, AssetVersion::Current, R),
+            ]
+        }
+
+        #[test]
+        fn a_jpeg_photo_with_a_raw_alternate_exports_either_by_resource() {
+            let c = [jpeg(T::Photo), raw(T::AlternatePhoto)];
+            assert_eq!(picks(&c, false), [Some(0), Some(0), Some(1), Some(1)]);
+        }
+
+        #[test]
+        fn a_raw_photo_with_a_jpeg_alternate_is_its_own_raw() {
+            let c = [raw(T::Photo), jpeg(T::AlternatePhoto)];
+            assert_eq!(picks(&c, false), [Some(0), Some(0), Some(0), Some(0)]);
+        }
+
+        #[test]
+        fn a_raw_only_photo_is_primary_and_raw() {
+            let c = [raw(T::Photo)];
+            assert_eq!(picks(&c, false), [Some(0), Some(0), Some(0), Some(0)]);
+        }
+
+        #[test]
+        fn a_jpeg_only_photo_has_no_raw() {
+            let c = [jpeg(T::Photo)];
+            assert_eq!(picks(&c, false), [Some(0), Some(0), None, None]);
+        }
+
+        #[test]
+        fn a_heic_with_a_paired_video_has_no_raw() {
+            let c = [jpeg(T::PairedVideo), jpeg(T::Photo)];
+            assert_eq!(picks(&c, false), [Some(1), Some(1), None, None]);
+        }
+
+        #[test]
+        fn a_video_has_no_raw() {
+            let c = [jpeg(T::Video)];
+            assert_eq!(picks(&c, true), [Some(0), Some(0), None, None]);
+            // Even a RAW-flagged candidate is never a video's RAW.
+            let c = [raw(T::Video)];
+            assert_eq!(picks(&c, true)[2], None);
+        }
+
+        #[test]
+        fn raw_is_never_a_video_or_paired_video_resource() {
+            let c = [raw(T::PairedVideo), raw(T::FullSizeVideo), raw(T::Audio)];
+            assert_eq!(picks(&c, false)[2], None);
+        }
+
+        #[test]
+        fn an_edited_raw_asset_picks_the_first_raw_photo_resource() {
+            let c = [
+                jpeg(T::FullSizePhoto),
+                raw(T::AdjustmentBasePhoto),
+                raw(T::Photo),
+            ];
+            assert_eq!(
+                choose_resource(&c, false, AssetVersion::Current, R),
+                Some(1)
+            );
+        }
+
         #[test]
         fn an_unedited_photo_exports_its_original_for_either_version() {
-            let types = [T::Photo];
+            let types = cands(&[T::Photo]);
             assert_eq!(
-                choose_resource(&types, false, AssetVersion::Original),
+                choose_resource(&types, false, AssetVersion::Original, P),
                 Some(0)
             );
             assert_eq!(
-                choose_resource(&types, false, AssetVersion::Current),
+                choose_resource(&types, false, AssetVersion::Current, P),
                 Some(0)
             );
         }
 
         #[test]
         fn an_edited_photo_picks_the_rendition_by_version() {
-            let types = [T::AdjustmentData, T::Photo, T::FullSizePhoto];
+            let types = cands(&[T::AdjustmentData, T::Photo, T::FullSizePhoto]);
             assert_eq!(
-                choose_resource(&types, false, AssetVersion::Original),
+                choose_resource(&types, false, AssetVersion::Original, P),
                 Some(1)
             );
             assert_eq!(
-                choose_resource(&types, false, AssetVersion::Current),
+                choose_resource(&types, false, AssetVersion::Current, P),
                 Some(2)
             );
         }
 
         #[test]
         fn an_edited_video_picks_the_rendition_by_version() {
-            let types = [T::FullSizeVideo, T::Video];
+            let types = cands(&[T::FullSizeVideo, T::Video]);
             assert_eq!(
-                choose_resource(&types, true, AssetVersion::Original),
+                choose_resource(&types, true, AssetVersion::Original, P),
                 Some(1)
             );
             assert_eq!(
-                choose_resource(&types, true, AssetVersion::Current),
+                choose_resource(&types, true, AssetVersion::Current, P),
                 Some(0)
             );
         }
 
         #[test]
         fn a_live_photo_exports_only_its_still() {
-            let types = [T::PairedVideo, T::Photo];
+            let types = cands(&[T::PairedVideo, T::Photo]);
             assert_eq!(
-                choose_resource(&types, false, AssetVersion::Original),
+                choose_resource(&types, false, AssetVersion::Original, P),
                 Some(1)
             );
         }
@@ -637,11 +811,11 @@ mod export {
         #[test]
         fn no_matching_resource_is_none() {
             assert_eq!(
-                choose_resource(&[T::Audio], false, AssetVersion::Original),
+                choose_resource(&cands(&[T::Audio]), false, AssetVersion::Original, P),
                 None
             );
             assert_eq!(
-                choose_resource(&[T::Photo], true, AssetVersion::Original),
+                choose_resource(&cands(&[T::Photo]), true, AssetVersion::Original, P),
                 None
             );
         }
