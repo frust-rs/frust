@@ -265,9 +265,11 @@ impl HardwareKeys {
     /// (Android `keyCode`, iOS HID usage), `key` the [`resolve_key`] result.
     /// A press with no key is not delivered; every other press is, whatever is
     /// focused, and its verdict is the tree's answer. A release is delivered only
-    /// for a delivered press, carrying the key recorded at the press. A bare Escape with an editable focused reports
-    /// [`KeyVerdict::Handled`] even when the field declines it, so the platform
-    /// never also reads that press as Back. [`KeyAction::Modifiers`] reports
+    /// for a delivered press, carrying the key recorded at the press. A bare Escape with an
+    /// editable focused reports [`KeyVerdict::Handled`] even when the field declines it, so the
+    /// platform never also reads that press as Back. A press the tree left to the platform
+    /// ([`AppTree::key_left_to_platform`]) is [`KeyVerdict::Delivered`], that Escape included,
+    /// and its log lines name no key code. [`KeyAction::Modifiers`] reports
     /// [`KeyVerdict::NotDelivered`]; [`KeyAction::Cancel`] [`KeyVerdict::Delivered`].
     #[allow(clippy::too_many_arguments)]
     pub fn dispatch(
@@ -421,7 +423,14 @@ impl HardwareKeys {
             modifiers: mods,
             repeat: false,
         }));
-        log::debug!("frust-keys Up {:?} code={code}", KeyVerdict::Delivered);
+        if app.key_left_to_platform() {
+            log::debug!(
+                "frust-keys Up {:?} left to the platform",
+                KeyVerdict::Delivered
+            );
+        } else {
+            log::debug!("frust-keys Up {:?} code={code}", KeyVerdict::Delivered);
+        }
         KeyVerdict::Delivered
     }
 
@@ -459,7 +468,9 @@ impl HardwareKeys {
             modifiers: mods,
             repeat,
         }));
-        let verdict = if outcome.handled || (bare_escape && editing) {
+        // A press left to the platform is the platform's, a composition's Escape included.
+        let left = app.key_left_to_platform();
+        let verdict = if !left && (outcome.handled || (bare_escape && editing)) {
             KeyVerdict::Handled
         } else {
             KeyVerdict::Delivered
@@ -482,7 +493,12 @@ impl HardwareKeys {
                 released_at: None,
             });
         }
-        log::debug!("frust-keys Down {verdict:?} code={code}");
+        // The code of a key typed into a field, an obscured one included, is never logged.
+        if left {
+            log::debug!("frust-keys Down {verdict:?} left to the platform");
+        } else {
+            log::debug!("frust-keys Down {verdict:?} code={code}");
+        }
         verdict
     }
 }
@@ -509,6 +525,8 @@ mod tests {
         terminal: bool,
         alt_is_meta: bool,
         handled: bool,
+        /// What `key_left_to_platform` reports after every event.
+        left_to_platform: bool,
         /// A key press moves focus off the editable, as a Tab traversal does.
         key_moves_focus: bool,
         epoch: u64,
@@ -599,6 +617,9 @@ mod tests {
             })
         }
         fn set_platform_text_input(&mut self, _value: PlatformTextInput) {}
+        fn key_left_to_platform(&self) -> bool {
+            self.left_to_platform
+        }
         fn set_modifiers(&mut self, modifiers: Modifiers) -> bool {
             self.modifiers.push(modifiers);
             true
@@ -1824,5 +1845,86 @@ mod tests {
         assert_eq!(KeyVerdict::NotDelivered.code(), 0);
         assert_eq!(KeyVerdict::Delivered.code(), 1);
         assert_eq!(KeyVerdict::Handled.code(), 2);
+    }
+
+    #[test]
+    fn a_bare_escape_left_to_the_platform_is_delivered() {
+        let escape = named(NamedKey::Escape);
+        for platform in [MobilePlatform::Android, MobilePlatform::Ios] {
+            let mut app = FakeAppTree {
+                left_to_platform: true,
+                ..FakeAppTree::editing()
+            };
+            let mut keys = HardwareKeys::new();
+            let verdict = down(
+                &mut keys,
+                &mut app,
+                111,
+                escape.clone(),
+                Modifiers::NONE,
+                platform,
+            );
+            assert_eq!(verdict, KeyVerdict::Delivered, "the keyboard app gets it");
+            let verdict = up(&mut keys, &mut app, 111, Modifiers::NONE, platform);
+            assert_eq!(verdict, KeyVerdict::Delivered);
+
+            app.left_to_platform = false;
+            let verdict = down(
+                &mut keys,
+                &mut app,
+                111,
+                escape.clone(),
+                Modifiers::NONE,
+                platform,
+            );
+            assert_eq!(
+                verdict,
+                KeyVerdict::Handled,
+                "a declined one is still kept from Back"
+            );
+        }
+    }
+
+    #[test]
+    fn a_press_left_to_the_platform_is_delivered_even_if_reported_handled() {
+        let mut app = FakeAppTree {
+            left_to_platform: true,
+            handled: true,
+            ..FakeAppTree::editing()
+        };
+        let mut keys = HardwareKeys::new();
+        let verdict = down(
+            &mut keys,
+            &mut app,
+            0x04,
+            ch("a"),
+            Modifiers::NONE,
+            MobilePlatform::Android,
+        );
+        assert_eq!(verdict, KeyVerdict::Delivered);
+    }
+
+    #[test]
+    fn an_enter_left_to_the_platform_on_ios_still_records_its_echo() {
+        let ios = MobilePlatform::Ios;
+        let mut app = FakeAppTree {
+            left_to_platform: true,
+            ..FakeAppTree::editing()
+        };
+        let mut keys = echo_keys();
+        let enter = named(NamedKey::Enter);
+        let verdict = down(
+            &mut keys,
+            &mut app,
+            ENTER_USAGE,
+            enter,
+            Modifiers::NONE,
+            ios,
+        );
+        assert_eq!(verdict, KeyVerdict::Delivered);
+        assert!(
+            keys.take_text_echo(&app, NamedKey::Enter),
+            "UIKit's Return is that press"
+        );
     }
 }

@@ -20,6 +20,8 @@ const MAX_HELD_KEYS: usize = 64;
 pub(super) struct HeldKey {
     key: Key,
     shortcut: Option<(ShortcutId, Option<OverlayKey>)>,
+    /// The latest press of the key was left to the platform.
+    left_to_platform: bool,
 }
 
 /// The held keys, oldest first.
@@ -53,6 +55,7 @@ impl HeldKeys {
         self.0.push(HeldKey {
             key: key.clone(),
             shortcut: None,
+            left_to_platform: false,
         });
         evicted
     }
@@ -117,6 +120,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             modifiers,
             repeat: false,
         });
+        self.release_left_to_platform = entry.left_to_platform;
         let mut outcome = self.dispatch_pass(state, &up, None).0;
         if let Some(shortcut) = entry.shortcut {
             fold_redraw(&mut outcome, self.release_shortcut(state, shortcut));
@@ -176,6 +180,13 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             outcome.needs_redraw |= released.needs_redraw;
         }
         self.finish_event(state, outcome)
+    }
+
+    /// Record whether the press of held `key` just dispatched was left to the platform.
+    pub(super) fn mark_held_left_to_platform(&mut self, key: &Key, left: bool) {
+        if let Some(index) = self.held_keys.position(key) {
+            self.held_keys.0[index].left_to_platform = left;
+        }
     }
 
     /// Whether `key` has a held entry a shortcut answering it can be recorded against.

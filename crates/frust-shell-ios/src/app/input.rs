@@ -305,8 +305,8 @@ impl IosAppHandle {
     /// a widget's submit/newline handling stays in one place.
     ///
     /// A Return UIKit inserted for a hardware Enter chord the tree already saw
-    /// as a key (a declining Terminal field's Shift+Enter) is that press's
-    /// echo and delivers nothing
+    /// as a key (a Shift+Enter or bare Enter any focused field declined) is
+    /// that press's echo and delivers nothing
     /// ([`HardwareKeys::take_text_echo`](frust_shell_common::hardware_key::HardwareKeys::take_text_echo)).
     pub(crate) fn ime_action(&mut self, _action: i32) {
         let keys = &mut self.hardware_keys;

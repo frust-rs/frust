@@ -94,6 +94,13 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         self.platform_text_input
     }
 
+    /// Whether the last `Key` or `KeyUp` dispatch was left to the platform
+    /// ([`EventCtx::leave_key_to_platform`](crate::EventCtx::leave_key_to_platform)); reset by
+    /// every key dispatch.
+    pub fn key_left_to_platform(&self) -> bool {
+        self.key_left_to_platform
+    }
+
     /// Forget every held modifier (window focus loss); returns whether any was held.
     pub fn clear_modifiers(&mut self) -> bool {
         self.set_modifiers(Modifiers::NONE)

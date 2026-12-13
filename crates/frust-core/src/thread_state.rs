@@ -100,6 +100,9 @@ pub(crate) struct CoreLocals {
     /// drained through `RequestPass` into `RenderRoot::take_paste_request`.
     pub(crate) paste_request: Cell<bool>,
 
+    /// Whether a widget left this pass's key to the platform (`EventCtx::leave_key_to_platform`).
+    pub(crate) key_left_to_platform: Cell<bool>,
+
     /// Whether a request pass is open on this thread; read and written only by `RequestPass`.
     pub(crate) request_pass_open: Cell<bool>,
 
@@ -197,6 +200,7 @@ impl CoreLocals {
             scope_pass_open: Cell::new(false),
             cursor_request: Cell::new(None),
             paste_request: Cell::new(false),
+            key_left_to_platform: Cell::new(false),
             request_pass_open: Cell::new(false),
             pointer_hit_area: Cell::new(None),
             contact_pass: Cell::new(ContactPassState::IDLE),

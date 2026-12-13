@@ -66,9 +66,16 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   screen, `0.0` where the source has none), and `OverlayEventKind::Scale` gains the same field. A
   struct literal or an exhaustive pattern of either no longer compiles. Migration: add
   `rotation_delta: 0.0`, or `..` in a pattern.
+- The `frust_shell_common::AppTree` trait gains two required methods, `set_platform_text_input`
+  and `key_left_to_platform`. A custom implementation no longer compiles. Migration: delegate both
+  to the `RenderRoot` methods of the same names.
 
 ### Added
 
+- `EventCtx::leave_key_to_platform`: a widget handling a `Key` or `KeyUp` marks the press as the
+  platform text system's before returning `Ignored`. No ancestor, shortcut, menu item or focus
+  traversal then acts on it, its release is left too, the dispatch stays unhandled, and
+  `RenderRoot::key_left_to_platform` reads it back. A custom editable on Android and iOS uses it.
 - `GestureDetector::on_secondary_tap` with `SecondaryTapDetails`: a secondary (right) button
   release inside the bounds, with the local position and modifiers; no pointer capture. It fires
   only for the `Up` of the press that recorded it.
@@ -256,7 +263,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   Enter. The stock `text_input` declines typing, Backspace and Delete, the platform edit chords and
   (on iOS) the caret keys, declines every key during a composition, and handles hardware Enter
   itself at the first offer; an `on_key` hook that returns `Handled` wins. Widgets read the host
-  through `EventCtx::platform_text_input()`.
+  through `EventCtx::platform_text_input()`. A press the field leaves to the platform reaches no
+  binding, menu item, modal Escape or Tab traversal around it and answers `Delivered`, a bare
+  Escape during a composition included, so the keyboard app gets it.
 - With two or more groups the Glyph command palette now takes Tab and Shift+Tab to jump between
   groups, where before it left them to focus traversal.
 - Under a detector that opted in with `defer_to_nested_drags()`, a scroll whose content fits (and

@@ -223,6 +223,9 @@ pub trait AppTree {
     /// Tell the tree which platform text system the host runs (delegates to
     /// [`RenderRoot::set_platform_text_input`]); dirties nothing.
     fn set_platform_text_input(&mut self, value: PlatformTextInput);
+    /// Whether the last key press or release was left to the platform text system (delegates
+    /// to [`RenderRoot::key_left_to_platform`]); the shell then lets the platform act on it.
+    fn key_left_to_platform(&self) -> bool;
 
     /// Release every key the root recorded as held, then forget them (delegates to
     /// [`RenderRoot::cancel_held_keys`]); the shell calls it on focus loss.
@@ -588,6 +591,10 @@ where
         self.root.set_platform_text_input(value);
     }
 
+    fn key_left_to_platform(&self) -> bool {
+        self.root.key_left_to_platform()
+    }
+
     fn cancel_held_keys(&mut self) -> EventOutcome {
         self.root.cancel_held_keys(&mut self.state)
     }
@@ -808,6 +815,9 @@ mod tests {
             unimplemented!()
         }
         fn set_platform_text_input(&mut self, _value: PlatformTextInput) {}
+        fn key_left_to_platform(&self) -> bool {
+            false
+        }
         fn set_modifiers(&mut self, _modifiers: Modifiers) -> bool {
             unimplemented!()
         }

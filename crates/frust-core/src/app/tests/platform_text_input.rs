@@ -1,5 +1,6 @@
 //! The host text system: a shell pushes it with `set_platform_text_input`; any widget reads it
-//! as `EventCtx::platform_text_input()` during a dispatch.
+//! as `EventCtx::platform_text_input()` during a dispatch. A key a widget leaves to the platform
+//! (`EventCtx::leave_key_to_platform`) stops there, and so does its release.
 
 use super::*;
 use crate::event::PlatformTextInput;
@@ -98,4 +99,312 @@ fn set_platform_text_input_dirties_nothing() {
     root.set_platform_text_input(PlatformTextInput::Android);
     assert!(!root.has_pending_change_flags());
     assert!(seen.borrow().is_empty(), "no event is delivered");
+}
+
+// --- a key a widget leaves to the platform ---
+
+use crate::shortcuts::{Chord, ShortcutDecl, ShortcutId, ShortcutScope};
+use crate::widget::{ChildPod, Widget};
+
+#[derive(Default)]
+struct Log {
+    /// Whether the field leaves the keys it sees to the platform.
+    leave: bool,
+    /// `"<who> <event>"` for every key, release and shortcut answer, in order.
+    seen: Vec<String>,
+    /// The leaves that painted focused on the latest frame.
+    focused: Vec<&'static str>,
+}
+
+type Shared = Rc<RefCell<Log>>;
+
+/// A focusable leaf taking focus on a press; the "field" one leaves keys when `Log::leave`.
+struct Leaf {
+    name: &'static str,
+    log: Shared,
+}
+
+impl Widget for Leaf {
+    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.constrain(Size::new(100.0, 40.0))
+    }
+    fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+        if ctx.has_focus() {
+            self.log.borrow_mut().focused.push(self.name);
+        }
+    }
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        match event {
+            InputEvent::Key(key) | InputEvent::KeyUp(key) => {
+                let up = matches!(event, InputEvent::KeyUp(_));
+                let mut log = self.log.borrow_mut();
+                log.seen.push(format!(
+                    "{} {}{:?}",
+                    self.name,
+                    if up { "up " } else { "" },
+                    key.key
+                ));
+                if !up && self.name == "field" && log.leave {
+                    ctx.leave_key_to_platform();
+                }
+                EventResult::Ignored
+            }
+            InputEvent::Pointer(p) if p.phase == PointerPhase::Down => {
+                ctx.request_focus();
+                EventResult::Handled
+            }
+            _ => EventResult::Ignored,
+        }
+    }
+    fn is_focusable(&self) -> bool {
+        true
+    }
+}
+
+/// The root: declares an app-global `k` shortcut and answers it, routes like `frust-widgets`'
+/// helpers, and logs every key its focused child returns `Ignored` for.
+struct Ancestor {
+    shortcut: ShortcutId,
+    children: Vec<ChildPod>,
+    log: Shared,
+}
+
+impl Widget for Ancestor {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        for (i, pod) in self.children.iter_mut().enumerate() {
+            pod.layout_child(ctx, &BoxConstraints::loose(Size::new(100.0, 40.0)));
+            pod.set_origin(Point::new(0.0, 40.0 * i as f64));
+        }
+        bc.constrain(Size::new(100.0, 100.0))
+    }
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        ctx.register_shortcut(ShortcutDecl {
+            id: self.shortcut,
+            chord: Chord::parse("k").unwrap(),
+            label: "k".into(),
+            scope: ShortcutScope::AppGlobal,
+            group: None,
+        });
+        for pod in &mut self.children {
+            pod.paint_child(ctx, scene);
+        }
+    }
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if let InputEvent::Shortcut(id) = event
+            && *id == self.shortcut
+        {
+            self.log.borrow_mut().seen.push("shortcut k".into());
+            return EventResult::Handled;
+        }
+        if event.is_broadcast() {
+            for pod in &mut self.children {
+                pod.event_child(ctx, event);
+            }
+            return EventResult::Ignored;
+        }
+        if event.is_focus_routed() {
+            let Some(pod) = self.children.iter_mut().find(|p| p.holds_live_focus()) else {
+                return EventResult::Ignored;
+            };
+            let result = pod.event_child(ctx, event);
+            if let (EventResult::Ignored, InputEvent::Key(key) | InputEvent::KeyUp(key)) =
+                (result, event)
+            {
+                let up = if matches!(event, InputEvent::KeyUp(_)) {
+                    "up "
+                } else {
+                    ""
+                };
+                self.log
+                    .borrow_mut()
+                    .seen
+                    .push(format!("ancestor {up}{:?}", key.key));
+            }
+            return result;
+        }
+        let position = event.position();
+        match self.children.iter_mut().find(|p| p.contains(position)) {
+            Some(pod) => pod.event_child(ctx, event),
+            None => EventResult::Ignored,
+        }
+    }
+    fn visit_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
+        for pod in &self.children {
+            visitor(pod);
+        }
+    }
+}
+
+#[derive(Clone)]
+struct AncestorView {
+    log: Shared,
+}
+
+impl View<()> for AncestorView {
+    type Element = Ancestor;
+    fn build(&self, _ctx: &mut BuildCtx<'_>) -> Ancestor {
+        let leaf = |name| {
+            ChildPod::new(Box::new(Leaf {
+                name,
+                log: Rc::clone(&self.log),
+            }))
+        };
+        Ancestor {
+            shortcut: ShortcutId::next(),
+            children: vec![leaf("field"), leaf("next")],
+            log: Rc::clone(&self.log),
+        }
+    }
+    fn rebuild(&self, _p: &Self, _e: &mut Ancestor, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+        ChangeFlags::NONE
+    }
+}
+
+struct Tree {
+    root: RenderRoot<(), AncestorView>,
+    log: Shared,
+}
+
+impl Tree {
+    /// The field focused, with keys left to the platform when `leave`.
+    fn new(leave: bool) -> Self {
+        let log: Shared = Rc::default();
+        log.borrow_mut().leave = leave;
+        let view = AncestorView {
+            log: Rc::clone(&log),
+        };
+        let mut tree = Self {
+            root: RenderRoot::new(),
+            log,
+        };
+        tree.root
+            .rebuild(&mut move |_: &mut ()| view.clone(), &mut ());
+        tree.frame();
+        tree.root
+            .event(&mut (), &pointer(PointerPhase::Down, 10.0, 10.0));
+        tree.frame();
+        assert_eq!(tree.log.borrow().focused, ["field"]);
+        tree.log.borrow_mut().seen.clear();
+        tree
+    }
+
+    fn frame(&mut self) {
+        self.log.borrow_mut().focused.clear();
+        self.root.layout(Size::new(100.0, 100.0));
+        self.root
+            .paint(&mut RecordingScene::default(), FrameTime::ZERO);
+    }
+
+    fn send(&mut self, event: &InputEvent) -> EventOutcome {
+        let outcome = self.root.event(&mut (), event);
+        self.frame();
+        outcome
+    }
+
+    fn seen(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.log.borrow_mut().seen)
+    }
+}
+
+fn press(key: Key) -> InputEvent {
+    InputEvent::Key(KeyEvent {
+        key,
+        modifiers: Modifiers::NONE,
+        repeat: false,
+    })
+}
+
+fn release(key: Key) -> InputEvent {
+    InputEvent::KeyUp(KeyEvent {
+        key,
+        modifiers: Modifiers::NONE,
+        repeat: false,
+    })
+}
+
+fn k() -> Key {
+    Key::Character("k".into())
+}
+
+#[test]
+fn a_key_left_to_the_platform_fires_no_shortcut_and_stays_unhandled() {
+    let mut tree = Tree::new(true);
+    let outcome = tree.send(&press(k()));
+    assert!(!outcome.handled);
+    assert!(tree.root.key_left_to_platform());
+    assert_eq!(
+        tree.seen(),
+        ["field Character(\"k\")"],
+        "no ancestor, no shortcut"
+    );
+}
+
+#[test]
+fn a_key_merely_declined_still_reaches_the_ancestor_and_the_shortcut() {
+    let mut tree = Tree::new(false);
+    let outcome = tree.send(&press(k()));
+    assert!(outcome.handled, "the shortcut answered");
+    assert!(!tree.root.key_left_to_platform());
+    assert_eq!(
+        tree.seen(),
+        [
+            "field Character(\"k\")",
+            "ancestor Character(\"k\")",
+            "shortcut k"
+        ]
+    );
+}
+
+#[test]
+fn every_key_dispatch_resets_the_readback() {
+    let mut tree = Tree::new(true);
+    tree.send(&press(k()));
+    assert!(tree.root.key_left_to_platform());
+    tree.log.borrow_mut().leave = false;
+    tree.send(&press(Key::Named(NamedKey::F2)));
+    assert!(!tree.root.key_left_to_platform());
+    tree.log.borrow_mut().leave = true;
+    tree.send(&press(Key::Named(NamedKey::F3)));
+    assert!(tree.root.key_left_to_platform());
+    // A release of a key never held dispatches nothing, and still resets it.
+    tree.send(&release(Key::Named(NamedKey::F4)));
+    assert!(!tree.root.key_left_to_platform());
+}
+
+#[test]
+fn a_tab_left_to_the_platform_does_not_traverse_focus() {
+    let mut tree = Tree::new(true);
+    let tab = Key::Named(NamedKey::Tab);
+    assert!(!tree.send(&press(tab.clone())).handled);
+    assert_eq!(tree.log.borrow().focused, ["field"]);
+    tree.send(&release(tab.clone()));
+
+    tree.log.borrow_mut().leave = false;
+    assert!(tree.send(&press(tab)).handled, "traversal answered");
+    assert_eq!(tree.log.borrow().focused, ["next"]);
+}
+
+#[test]
+fn the_release_of_a_press_left_to_the_platform_is_left_too() {
+    let mut tree = Tree::new(true);
+    tree.send(&press(k()));
+    tree.seen();
+    let outcome = tree.send(&release(k()));
+    assert!(!outcome.handled);
+    assert!(tree.root.key_left_to_platform());
+    assert_eq!(
+        tree.seen(),
+        ["field up Character(\"k\")"],
+        "the ancestor never sees it"
+    );
+
+    tree.log.borrow_mut().leave = false;
+    tree.send(&press(k()));
+    tree.seen();
+    tree.send(&release(k()));
+    assert!(!tree.root.key_left_to_platform());
+    assert_eq!(
+        tree.seen(),
+        ["field up Character(\"k\")", "ancestor up Character(\"k\")"]
+    );
 }

@@ -476,7 +476,7 @@ use crate::container::resolve_corner_radii;
 use crate::gesture::{DOUBLE_TAP_MS, LONG_PRESS_MS};
 use crate::overlay::{OverlayAnchor, OverlaySlot};
 use crate::text::{FamilySource, ThemeTextType};
-use crate::text_platform_keys::{is_mobile_host, platform_keeps};
+use crate::text_platform_keys::platform_keeps;
 #[cfg(test)]
 use crate::text_selection::TOOLBAR_GAP;
 use crate::text_selection::{
@@ -2472,9 +2472,11 @@ impl TextInputWidget {
         modifiers: frust_core::Modifiers,
     ) -> EventResult {
         // With a platform text system behind the tree, a live composition and
-        // the presses it types, deletes or edits with are the platform's.
+        // the presses it types, deletes or edits with are the platform's: no
+        // binding around the field may act on them either.
         let host = ctx.platform_text_input();
-        if (is_mobile_host(host) && self.is_composing()) || platform_keeps(host, key, modifiers) {
+        if platform_keeps(host, key, modifiers, self.is_composing()) {
+            ctx.leave_key_to_platform();
             return EventResult::Ignored;
         }
         match key {
@@ -12894,6 +12896,128 @@ mod tests {
                 Some(&Key::Named(NamedKey::Backspace))
             );
             assert_eq!(widget(&root).editor.text(), "ab", "the hook took it");
+        }
+    }
+
+    // --- bindings around a field on a platform text system ---
+
+    type Bound = crate::shortcuts::ShortcutsView<AppState, TextInputView<AppState>>;
+
+    /// [`hooked`] wrapped in local bindings that log their chord into `order`.
+    fn bound(state: &mut AppState) -> Bound {
+        crate::shortcuts(hooked(state))
+            .on("x", "x", |s: &mut AppState| s.order.push("x"))
+            .on("Backspace", "Backspace", |s: &mut AppState| {
+                s.order.push("Backspace");
+            })
+            .on("Ctrl+C", "Ctrl+C", |s: &mut AppState| {
+                s.order.push("Ctrl+C")
+            })
+            .on("Mod+Z", "Mod+Z", |s: &mut AppState| s.order.push("Mod+Z"))
+            .on("Enter", "Enter", |s: &mut AppState| s.order.push("Enter"))
+    }
+
+    /// A focused [`bound`] field holding `text` (typed with no host), its
+    /// bindings declared, then told it runs on `host`.
+    fn bound_on(
+        state: &mut AppState,
+        text: &str,
+        host: PlatformTextInput,
+    ) -> RenderRoot<AppState, Bound> {
+        let mut root = RenderRoot::new();
+        root.rebuild(&mut bound, state);
+        root.layout(Size::new(300.0, 200.0));
+        root.event(state, &pointer(PointerPhase::Down, 10.0, 10.0));
+        for c in text.chars() {
+            root.event(state, &ch(&c.to_string()));
+        }
+        root.paint(&mut NullScene, FrameTime::ZERO);
+        root.set_platform_text_input(host);
+        root
+    }
+
+    fn editing(root: &RenderRoot<AppState, Bound>) -> Option<EditingState> {
+        root.ime_state().map(|ime| ime.editing)
+    }
+
+    #[test]
+    fn bindings_never_see_a_press_a_mobile_field_leaves_to_the_platform() {
+        for host in MOBILE_HOSTS {
+            let mut state = AppState::default();
+            let mut root = bound_on(&mut state, "abc", host);
+            let (text, changes) = (editing(&root), state.changes);
+            let mut presses = vec![ch("x"), named(NamedKey::Backspace, Modifiers::NONE)];
+            if host == PlatformTextInput::Android {
+                presses.push(chord("c", ctrl()));
+            }
+            for press in &presses {
+                let outcome = root.event(&mut state, press);
+                assert!(!outcome.handled, "{host:?}: {press:?} is the platform's");
+                assert!(root.key_left_to_platform(), "{host:?}: {press:?}");
+            }
+            assert_eq!(
+                editing(&root),
+                text,
+                "{host:?}: text and selection unchanged"
+            );
+            assert_eq!(state.changes, changes, "{host:?}");
+            assert!(state.order.is_empty(), "{host:?}: no binding fired");
+        }
+    }
+
+    #[test]
+    fn with_no_host_the_field_takes_the_bound_keys_itself() {
+        let mut state = AppState::default();
+        let mut root = bound_on(&mut state, "abc", PlatformTextInput::None);
+        for press in [
+            ch("x"),
+            named(NamedKey::Backspace, Modifiers::NONE),
+            chord("c", ctrl()),
+        ] {
+            assert!(root.event(&mut state, &press).handled, "{press:?}");
+            assert!(!root.key_left_to_platform());
+        }
+        assert_eq!(state.value, "abc", "typed x, then deleted it");
+        assert_eq!(state.changes, 3 + 2);
+        assert!(state.order.is_empty(), "the field handled every key");
+    }
+
+    #[test]
+    fn a_composition_on_a_mobile_host_fires_no_binding() {
+        for host in MOBILE_HOSTS {
+            let mut state = AppState::default();
+            let mut root = bound_on(&mut state, "", host);
+            root.event(&mut state, &platform_sync(2, 5));
+            let text = editing(&root);
+            for press in [
+                named(NamedKey::Enter, Modifiers::NONE),
+                chord("z", ctrl()),
+                chord("z", Modifiers::META),
+                ch("x"),
+            ] {
+                assert!(
+                    !root.event(&mut state, &press).handled,
+                    "{host:?}: {press:?}"
+                );
+                assert!(root.key_left_to_platform(), "{host:?}: {press:?}");
+            }
+            assert_eq!(editing(&root), text, "{host:?}");
+            assert!(state.order.is_empty(), "{host:?}: {:?}", state.order);
+            assert_eq!(state.submits, 0);
+        }
+    }
+
+    #[test]
+    fn an_on_key_hook_answering_backspace_still_wins_over_a_binding() {
+        for host in MOBILE_HOSTS {
+            let mut state = AppState::default();
+            let mut root = bound_on(&mut state, "ab", host);
+            state.key_answer = Some(KeyEventResult::Handled);
+            let outcome = root.event(&mut state, &named(NamedKey::Backspace, Modifiers::NONE));
+            assert!(outcome.handled, "{host:?}");
+            assert!(!root.key_left_to_platform(), "{host:?}");
+            assert_eq!(state.value, "ab", "{host:?}");
+            assert!(state.order.is_empty(), "{host:?}");
         }
     }
 }

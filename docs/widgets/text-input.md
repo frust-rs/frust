@@ -102,7 +102,9 @@ both builders, and the shadcn textarea forwards `text_align`.
 Both mobile shells offer every hardware key to the tree before the platform text system (see
 [hardware-keyboard.md](../shells/hardware-keyboard.md)); `EventCtx::platform_text_input()` names the
 host (`None` on desktop, web and in tests, where the field types, deletes and edits itself). On
-Android and iOS a focused `text_input` **declines** these presses so the platform handles them:
+Android and iOS a focused `text_input` **leaves** these presses to the platform
+(`EventCtx::leave_key_to_platform`), so no ancestor handler, shortcut, menu item or focus traversal
+sees them, the press and its release stay unhandled, and the platform types or edits:
 
 - A character with neither Ctrl nor Meta, Shift and Alt included (the platform types the layout's
   character).

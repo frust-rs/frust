@@ -2,17 +2,20 @@
 //! system behind the tree ([`PlatformTextInput`]), so the platform types, deletes
 //! and runs its own edit chords instead of the field doing it a second time.
 //!
-//! This is the widget layer's single copy of that table; the field declines a
-//! press the table names before it edits anything.
+//! This is the widget layer's single copy of that table; the field leaves a
+//! press the table names to the platform
+//! ([`EventCtx::leave_key_to_platform`](frust_core::EventCtx::leave_key_to_platform))
+//! before it edits anything.
 
 use frust_core::{Key, Modifiers, NamedKey, PlatformTextInput};
 
 /// Whether a focused text field on `host` leaves the press `key` + `mods` to the
-/// platform text system.
+/// platform text system; `composing` is whether the field holds a live composition.
 ///
 /// - [`PlatformTextInput::None`] (desktop, web, tests), and any host this
 ///   version does not know: never.
-/// - Android and iOS: a character with neither Ctrl nor Meta held (Alt
+/// - Android and iOS during a composition: every key, since the input method owns them.
+/// - Android and iOS otherwise: a character with neither Ctrl nor Meta held (Alt
 ///   included: the platform types the layout's character); Backspace and
 ///   Delete under any modifiers; the clipboard and select-all chords (Ctrl+C/X/V/A
 ///   on Android, Command+C/X/V/A with no other modifier on iOS).
@@ -21,12 +24,20 @@ use frust_core::{Key, Modifiers, NamedKey, PlatformTextInput};
 ///
 /// Enter, Tab, Escape, the function keys, Insert and the named Copy/Cut/Paste
 /// keys are never the platform's here.
-pub(crate) fn platform_keeps(host: PlatformTextInput, key: &Key, mods: Modifiers) -> bool {
+pub(crate) fn platform_keeps(
+    host: PlatformTextInput,
+    key: &Key,
+    mods: Modifiers,
+    composing: bool,
+) -> bool {
     let ios = match host {
         PlatformTextInput::Android => false,
         PlatformTextInput::Ios => true,
         _ => return false,
     };
+    if composing {
+        return true;
+    }
     match key {
         Key::Character(_) if !mods.ctrl && !mods.meta => true,
         Key::Character(text) if ios => command_alone(mods) && is_edit_letter(text),
@@ -46,11 +57,6 @@ pub(crate) fn platform_keeps(host: PlatformTextInput, key: &Key, mods: Modifiers
     }
 }
 
-/// Whether the host has a platform text system behind the tree at all.
-pub(crate) fn is_mobile_host(host: PlatformTextInput) -> bool {
-    matches!(host, PlatformTextInput::Android | PlatformTextInput::Ios)
-}
-
 /// Whether Command is held with no other modifier: UIKit's own edit chord.
 fn command_alone(mods: Modifiers) -> bool {
     mods.meta && !mods.ctrl && !mods.shift && !mods.alt
@@ -64,6 +70,11 @@ fn is_edit_letter(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`platform_keeps`] with no live composition.
+    fn keeps(host: PlatformTextInput, key: &Key, mods: Modifiers) -> bool {
+        platform_keeps(host, key, mods, false)
+    }
 
     const ANDROID: PlatformTextInput = PlatformTextInput::Android;
     const IOS: PlatformTextInput = PlatformTextInput::Ios;
@@ -107,12 +118,12 @@ mod tests {
     fn no_host_keeps_nothing() {
         for m in every_mods() {
             for key in [ch("a"), ch("c"), ch("1"), named(NamedKey::Backspace)] {
-                assert!(!platform_keeps(NONE, &key, m), "{key:?} {m:?}");
+                assert!(!keeps(NONE, &key, m), "{key:?} {m:?}");
             }
             for key in CARET_KEYS {
-                assert!(!platform_keeps(NONE, &named(key), m));
+                assert!(!keeps(NONE, &named(key), m));
             }
-            assert!(!platform_keeps(NONE, &named(NamedKey::Delete), m));
+            assert!(!keeps(NONE, &named(NamedKey::Delete), m));
         }
     }
 
@@ -120,21 +131,13 @@ mod tests {
     fn mobile_hosts_keep_characters_without_ctrl_or_meta() {
         for host in [ANDROID, IOS] {
             for m in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT] {
-                assert!(platform_keeps(host, &ch("q"), m), "{host:?} {m:?}");
-                assert!(platform_keeps(host, &ch("é"), m));
+                assert!(keeps(host, &ch("q"), m), "{host:?} {m:?}");
+                assert!(keeps(host, &ch("é"), m));
             }
-            assert!(platform_keeps(
-                host,
-                &ch("q"),
-                mods(true, false, true, false)
-            ));
-            assert!(!platform_keeps(host, &ch("q"), Modifiers::CTRL));
-            assert!(!platform_keeps(host, &ch("q"), Modifiers::META));
-            assert!(!platform_keeps(
-                host,
-                &ch("z"),
-                mods(false, true, false, true)
-            ));
+            assert!(keeps(host, &ch("q"), mods(true, false, true, false)));
+            assert!(!keeps(host, &ch("q"), Modifiers::CTRL));
+            assert!(!keeps(host, &ch("q"), Modifiers::META));
+            assert!(!keeps(host, &ch("z"), mods(false, true, false, true)));
         }
     }
 
@@ -142,8 +145,8 @@ mod tests {
     fn mobile_hosts_keep_backspace_and_delete_under_any_modifiers() {
         for host in [ANDROID, IOS] {
             for m in every_mods() {
-                assert!(platform_keeps(host, &named(NamedKey::Backspace), m));
-                assert!(platform_keeps(host, &named(NamedKey::Delete), m));
+                assert!(keeps(host, &named(NamedKey::Backspace), m));
+                assert!(keeps(host, &named(NamedKey::Delete), m));
             }
         }
     }
@@ -151,48 +154,32 @@ mod tests {
     #[test]
     fn android_keeps_the_ctrl_edit_chords() {
         for letter in ["c", "x", "v", "a", "C", "X", "V", "A"] {
-            assert!(platform_keeps(ANDROID, &ch(letter), Modifiers::CTRL));
-            assert!(platform_keeps(
-                ANDROID,
-                &ch(letter),
-                mods(true, true, false, false)
-            ));
-            assert!(!platform_keeps(ANDROID, &ch(letter), Modifiers::META));
+            assert!(keeps(ANDROID, &ch(letter), Modifiers::CTRL));
+            assert!(keeps(ANDROID, &ch(letter), mods(true, true, false, false)));
+            assert!(!keeps(ANDROID, &ch(letter), Modifiers::META));
         }
-        assert!(!platform_keeps(ANDROID, &ch("z"), Modifiers::CTRL));
-        assert!(!platform_keeps(ANDROID, &ch("b"), Modifiers::CTRL));
+        assert!(!keeps(ANDROID, &ch("z"), Modifiers::CTRL));
+        assert!(!keeps(ANDROID, &ch("b"), Modifiers::CTRL));
     }
 
     #[test]
     fn ios_keeps_the_bare_command_edit_chords() {
         for letter in ["c", "x", "v", "a", "C", "X", "V", "A"] {
-            assert!(platform_keeps(IOS, &ch(letter), Modifiers::META));
-            assert!(!platform_keeps(IOS, &ch(letter), Modifiers::CTRL));
-            assert!(!platform_keeps(
-                IOS,
-                &ch(letter),
-                mods(true, false, false, true)
-            ));
-            assert!(!platform_keeps(
-                IOS,
-                &ch(letter),
-                mods(false, false, true, true)
-            ));
-            assert!(!platform_keeps(
-                IOS,
-                &ch(letter),
-                mods(false, true, false, true)
-            ));
+            assert!(keeps(IOS, &ch(letter), Modifiers::META));
+            assert!(!keeps(IOS, &ch(letter), Modifiers::CTRL));
+            assert!(!keeps(IOS, &ch(letter), mods(true, false, false, true)));
+            assert!(!keeps(IOS, &ch(letter), mods(false, false, true, true)));
+            assert!(!keeps(IOS, &ch(letter), mods(false, true, false, true)));
         }
-        assert!(!platform_keeps(IOS, &ch("z"), Modifiers::META));
+        assert!(!keeps(IOS, &ch("z"), Modifiers::META));
     }
 
     #[test]
     fn only_ios_keeps_the_caret_keys() {
         for m in every_mods() {
             for key in CARET_KEYS {
-                assert!(platform_keeps(IOS, &named(key), m), "{key:?} {m:?}");
-                assert!(!platform_keeps(ANDROID, &named(key), m), "{key:?} {m:?}");
+                assert!(keeps(IOS, &named(key), m), "{key:?} {m:?}");
+                assert!(!keeps(ANDROID, &named(key), m), "{key:?} {m:?}");
             }
         }
     }
@@ -213,16 +200,27 @@ mod tests {
         for host in HOSTS {
             for m in every_mods() {
                 for key in others {
-                    assert!(!platform_keeps(host, &named(key), m), "{host:?} {key:?}");
+                    assert!(!keeps(host, &named(key), m), "{host:?} {key:?}");
                 }
             }
         }
     }
 
     #[test]
-    fn mobile_hosts_are_android_and_ios() {
-        assert!(!is_mobile_host(NONE));
-        assert!(is_mobile_host(ANDROID));
-        assert!(is_mobile_host(IOS));
+    fn a_composition_leaves_every_key_on_mobile_hosts_only() {
+        let keys = [
+            named(NamedKey::Enter),
+            named(NamedKey::Escape),
+            named(NamedKey::Tab),
+            named(NamedKey::ArrowLeft),
+            ch("z"),
+        ];
+        for m in every_mods() {
+            for key in &keys {
+                assert!(platform_keeps(ANDROID, key, m, true), "{key:?} {m:?}");
+                assert!(platform_keeps(IOS, key, m, true), "{key:?} {m:?}");
+                assert!(!platform_keeps(NONE, key, m, true), "{key:?} {m:?}");
+            }
+        }
     }
 }

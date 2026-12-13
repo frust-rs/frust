@@ -60,6 +60,8 @@ struct DispatchFrame {
     root_grant: bool,
     /// The root pod's semantics base, matched against a routed action's target.
     root_semantics_id: Option<NonZeroU64>,
+    /// A held key's release whose press was left to the platform: the root leaves it too.
+    release_left_to_platform: bool,
 }
 
 /// What the root widget's dispatch reported, read off its `EventCtx`.
@@ -78,6 +80,8 @@ struct RootDispatch {
     ime_published: bool,
     /// The root widget opted into the other contacts during this dispatch.
     root_opted_in: bool,
+    /// A `Key`/`KeyUp` a widget left to the platform (`EventCtx::leave_key_to_platform`).
+    left_to_platform: bool,
 }
 
 /// The root widget's stop id: no `ChildPod::inspect_id` is `0`.
@@ -280,10 +284,13 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// Beside the outcome it resolves the cursor ([`RenderRoot::cursor`], on a pointer `Move`),
     /// the clipboard write and paste request (every pass), the IME state and the focus epoch. A
     /// [`FileDropPhase::Drop`]/`Cancel` is followed in the same call by a [`FileDropPhase::Ended`]
-    /// broadcast; an unhandled `Key` goes on (`dispatch_declined_key`); the outcome folds all. A
+    /// broadcast; an unhandled `Key` not left to the platform goes on (`dispatch_declined_key`). A
     /// `Key` is held (`held_keys`) until its `KeyUp`, delivered with the release of the shortcut
     /// that answered it; a `KeyUp` for a key not held, or a native menu chord's `Key`, is dropped.
     pub fn event(&mut self, state: &mut State, event: &InputEvent) -> EventOutcome {
+        if matches!(event, InputEvent::Key(_) | InputEvent::KeyUp(_)) {
+            self.key_left_to_platform = false;
+        }
         self.apply_app_focus_options();
         let _hints = AmbientHints::enter(&self.last_hints);
         let _modifiers = ModifiersPass::enter(pass_modifiers(event, self.modifiers));
@@ -333,6 +340,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         event: &InputEvent,
         grant: Option<bool>,
     ) -> (EventOutcome, bool) {
+        let release_left = std::mem::take(&mut self.release_left_to_platform);
         let Some(root_id) = self.root_id else {
             return (EventOutcome::default(), false);
         };
@@ -366,7 +374,8 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             OverlayRoute::Consumed(outcome) => return (outcome, false),
             OverlayRoute::Continue(outcome) => outcome,
         };
-        let frame = self.open_frame(event, pointer_id, secondary, grant);
+        let mut frame = self.open_frame(event, pointer_id, secondary, grant);
+        frame.release_left_to_platform = release_left && matches!(event, InputEvent::KeyUp(_));
         let Some(pod) = self.tree.pod_mut(root_id) else {
             // Keep the outcome an outside-tap notification already produced.
             self.publish_focus_session();
@@ -400,7 +409,14 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         drop(forward_slot);
         self.resolve_hover(&frame, root.hover_claimed);
         self.resolve_requests(request_slot, frame.cursor_pass);
-        let carried = if root.handled {
+        if let InputEvent::Key(key) | InputEvent::KeyUp(key) = event {
+            self.key_left_to_platform = root.left_to_platform;
+            if matches!(event, InputEvent::Key(_)) {
+                self.mark_held_left_to_platform(&key.key, root.left_to_platform);
+            }
+        }
+        // A key left to the platform skips the whole declined-key chain.
+        let carried = if root.handled || root.left_to_platform {
             carried
         } else {
             self.dispatch_declined_key(state, event, carried)
@@ -475,6 +491,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             grant: grant.is_some(),
             root_grant: grant == Some(true),
             root_semantics_id: self.root_semantics_id.get(),
+            release_left_to_platform: false,
         }
     }
 
@@ -504,6 +521,9 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         if frame.root_grant {
             ctx.request_focus();
         }
+        if frame.release_left_to_platform {
+            ctx.leave_key_to_platform();
+        }
         if matches!(event, InputEvent::Housekeeping) && crate::focus_handle::notice_names(ROOT_STOP)
         {
             ctx.set_focus_changed(true);
@@ -532,7 +552,9 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         let root_opted_in = contact_frame.close().0;
         let kept_focus = press.kept();
         drop(press);
-        let handled = matches!(result, EventResult::Handled);
+        let left_to_platform = matches!(event, InputEvent::Key(_) | InputEvent::KeyUp(_))
+            && ctx.is_key_left_to_platform();
+        let handled = matches!(result, EventResult::Handled) && !left_to_platform;
         if handled && owned_slot.is_some() {
             note_action_handled();
         }
@@ -556,6 +578,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             ime: ctx.take_ime_state().filter(|_| !kept_focus),
             ime_published: false,
             root_opted_in,
+            left_to_platform,
         }
     }
 

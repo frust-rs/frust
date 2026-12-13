@@ -34,8 +34,12 @@ ABI, an offer stage on either mobile view or the published shortcut set.
   (`PlatformTextInput`, read from `EventCtx::platform_text_input()`) so a widget can choose what to
   decline. A character under Ctrl, Meta or Alt is a chord carrying its base character on both
   platforms, so a widget that declines `Alt+B` leaves the platform to type the layout's composed
-  character. A bare Escape with a field focused answers handled even when declined, so the platform
-  never also acts on it (Android would read Back). **Android** (`FrustSurfaceView`): `onKeyPreIme`
+  character. A press a widget leaves to the platform (`EventCtx::leave_key_to_platform`, read back
+  as `AppTree::key_left_to_platform`) reaches no ancestor, binding, menu item or traversal, answers
+  `Delivered`, and its log lines (press and release) carry no key code. A bare Escape with a field
+  focused answers handled even when declined, so the platform never also acts on it (Android would
+  read Back), unless the field left it to the platform: during a composition the keyboard app gets
+  that Escape. **Android** (`FrustSurfaceView`): `onKeyPreIme`
   offers every press before the IME and consumes a handled one, so an IME that eats hardware letters
   cannot swallow a bare-letter shortcut; a declined press goes to the IME. If the IME passes it
   through, `onKeyDown` does not offer it again (it reuses the pre-IME verdict; a key an IME posts

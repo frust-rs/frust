@@ -224,6 +224,17 @@ impl<'a> EventCtx<'a> {
         current_platform_text_input()
     }
 
+    /// On a `Key`/`KeyUp`, then return `Ignored`: the press is the platform text system's, so no
+    /// ancestor, shortcut, menu item or traversal acts on it and the dispatch stays unhandled.
+    pub fn leave_key_to_platform(&mut self) {
+        thread_state::with(|t| t.key_left_to_platform.set(true));
+    }
+
+    /// Whether a widget called [`EventCtx::leave_key_to_platform`] in the running pass.
+    pub(crate) fn is_key_left_to_platform(&self) -> bool {
+        thread_state::with(|t| t.key_left_to_platform.get())
+    }
+
     /// The raw, never-scaled input clock of the dispatching root. Difference it only against
     /// another `input_time` (event or paint); [`FrameTime::ZERO`] outside a root dispatch.
     pub fn input_time(&self) -> FrameTime {

@@ -114,6 +114,9 @@ pub struct RenderRoot<State: 'static, V: View<State>> {
     modifiers: Modifiers,
     /// Shell-pushed host text system.
     platform_text_input: PlatformTextInput,
+    /// The last key dispatch's readback, and a left press's release armed for the next pass.
+    key_left_to_platform: bool,
+    release_left_to_platform: bool,
     /// The keys delivered as pressed and not yet released.
     held_keys: HeldKeys,
     focus_ring_policy: FocusRingPolicy,
@@ -233,6 +236,8 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             keyboard_focus: false,
             modifiers: Modifiers::NONE,
             platform_text_input: PlatformTextInput::None,
+            key_left_to_platform: false,
+            release_left_to_platform: false,
             held_keys: HeldKeys::default(),
             focus_ring_policy: FocusRingPolicy::KeyboardOnly,
             focus_handles: Vec::new(),
