@@ -48,19 +48,19 @@ const RAW_MIMES: &[&str] = &[
 ];
 
 /// Whether `mime` (case-insensitive) is a RAW format's MIME type.
-#[allow(dead_code)] // Used by the platform RAW cards.
+#[allow(dead_code)] // Called only from the mobile platform modules.
 pub(crate) fn is_raw_mime(mime: &str) -> bool {
     RAW_MIMES.iter().any(|m| m.eq_ignore_ascii_case(mime))
 }
 
 /// Whether the uniform type identifier `uti` (case-insensitive) is a RAW format.
-#[allow(dead_code)] // Used by the platform RAW cards.
+#[allow(dead_code)] // Called only from the mobile platform modules.
 pub(crate) fn is_raw_uti(uti: &str) -> bool {
     mime_for_uti(uti).is_some_and(is_raw_mime)
 }
 
 /// Whether the file extension `ext` (case-insensitive, leading dot tolerated) is a RAW format.
-#[allow(dead_code)] // Used by the platform RAW cards.
+#[allow(dead_code)] // Called only from the mobile platform modules.
 pub(crate) fn is_raw_extension(ext: &str) -> bool {
     lookup(ext).is_some_and(|(_, m)| is_raw_mime(m))
 }

@@ -147,8 +147,12 @@ fn ensure_raw_row(id: &AssetId) -> Result<(), PhotoError> {
         .next()
         .flatten()
         .ok_or(PhotoError::NotFound)?;
-    if row.kind == MediaKind::Image
-        && raw_resource(row.content_type.as_deref(), row.file_name.as_deref()).is_some()
+    if raw_resource(
+        row.kind,
+        row.content_type.as_deref(),
+        row.file_name.as_deref(),
+    )
+    .is_some()
     {
         Ok(())
     } else {
