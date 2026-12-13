@@ -40,9 +40,10 @@ use super::{
 use crate::cancel::CancelToken;
 use crate::library::{
     Album, AlbumId, AlbumKind, Asset, AssetCursor, AssetCursorPage, AssetPage, AssetQuery,
-    Thumbnail, ThumbnailMode, ThumbnailRequest, favorite_from_code, keyset_page,
+    RawResource, Thumbnail, ThumbnailMode, ThumbnailRequest, favorite_from_code, keyset_page,
     modified_ms_from_seconds,
 };
+use crate::media_types::{is_raw_extension, is_raw_mime};
 use crate::pick_cache;
 use crate::pixels;
 use crate::types::{AssetId, MediaKind, PhotoError};
@@ -383,6 +384,11 @@ fn assets_from(
             is_favorite: favorite_from_code(columns.favorites[index]),
             // Android has no burst identifier.
             burst_id: None,
+            raw: if details {
+                raw_resource(types[index].as_deref(), names[index].as_deref())
+            } else {
+                None
+            },
             file_name: if details { names[index].take() } else { None },
             content_type: if details { types[index].take() } else { None },
             size_bytes: if details {
@@ -392,13 +398,23 @@ fn assets_from(
             } else {
                 None
             },
-            raw: None,
         });
     }
     Ok(AssetPage {
         items,
         total: u64::try_from(total).unwrap_or(0),
     })
+}
+
+/// The RAW resource a library row is, from its MIME type and display name: `Some` when the MIME
+/// type is a RAW format's, or, because the MIME type `MediaStore` gives RAW files is not
+/// documented, when the display name's extension is. The one rule for the listing and the export.
+pub(crate) fn raw_resource(mime: Option<&str>, name: Option<&str>) -> Option<RawResource> {
+    let by_mime = mime.is_some_and(is_raw_mime);
+    let by_name = name
+        .and_then(|n| n.rsplit_once('.'))
+        .is_some_and(|(_, ext)| is_raw_extension(ext));
+    (by_mime || by_name).then(|| RawResource::new(mime.map(str::to_owned), name.map(str::to_owned)))
 }
 
 fn kind_for_code(code: jint) -> MediaKind {
@@ -644,6 +660,46 @@ mod tests {
             types: vec![Some("image/jpeg".into()); n],
             sizes: vec![2_048; n],
         }
+    }
+
+    #[test]
+    fn a_dng_row_is_raw_by_mime() {
+        let mut c = columns(1);
+        c.names = vec![Some("IMG_0001".into())];
+        c.types = vec![Some("image/x-adobe-dng".into())];
+        let page = assets_from(c, 1, true).unwrap();
+        let raw = page.items[0].raw.as_ref().unwrap();
+        assert_eq!(raw.content_type.as_deref(), Some("image/x-adobe-dng"));
+        assert_eq!(raw.file_name.as_deref(), Some("IMG_0001"));
+    }
+
+    #[test]
+    fn a_cr3_name_is_raw_with_a_generic_mime() {
+        let mut c = columns(1);
+        c.names = vec![Some("IMG_0002.CR3".into())];
+        c.types = vec![Some("application/octet-stream".into())];
+        let page = assets_from(c, 1, true).unwrap();
+        let raw = page.items[0].raw.as_ref().unwrap();
+        assert_eq!(
+            raw.content_type.as_deref(),
+            Some("application/octet-stream")
+        );
+        assert_eq!(raw.file_name.as_deref(), Some("IMG_0002.CR3"));
+    }
+
+    #[test]
+    fn a_jpeg_row_is_not_raw() {
+        let page = assets_from(columns(1), 1, true).unwrap();
+        assert_eq!(page.items[0].raw, None);
+    }
+
+    #[test]
+    fn a_row_without_details_has_no_raw() {
+        let mut c = columns(1);
+        c.names = vec![Some("IMG_0003.dng".into())];
+        c.types = vec![Some("image/x-adobe-dng".into())];
+        let page = assets_from(c, 1, false).unwrap();
+        assert_eq!(page.items[0].raw, None);
     }
 
     #[test]
