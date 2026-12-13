@@ -44,11 +44,11 @@ ABI, an offer stage on either mobile view or the published shortcut set.
   cannot swallow a bare-letter shortcut; a declined press goes to the IME. If the IME passes it
   through, `onKeyDown` does not offer it again (it reuses the pre-IME verdict; a key an IME posts
   through its input connection is offered there instead) and, while a field is focused, applies at
-  most one fallback: Enter submits through the editor action (the soft keyboard's Done path),
-  Ctrl+C/X/V/A runs the matching edit command, anything else is typed or deleted through the input
-  connection. A modified Enter (Shift, Ctrl, Alt or Meta) that the tree received and declined is
-  consumed, so the field never also gets a bare Enter. With no field focused a declined press falls
-  through to default handling. Never offered: system and gamepad keys, a cancelled event other than
+  most one fallback: Ctrl+C/X/V/A runs the matching edit command, anything else is typed or deleted
+  through the input connection. A declined Enter or numpad Enter, bare or modified, is consumed
+  while a field is focused: the tree got it once and no editor action follows (only the soft
+  keyboard's Done key runs one). With no field focused a declined press falls through to default
+  handling. Never offered: system and gamepad keys, a cancelled event other than
   the up of an offered down (so that key is still released), and a never-intercept set of system,
   media, telephony and assistant keys (back, home, volume, power among them). A dead key carries no
   character. The view takes key focus, when nothing in its window holds it, at surface creation,

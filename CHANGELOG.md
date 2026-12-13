@@ -258,14 +258,14 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 - On Android and iOS every hardware key is offered to the widget tree before the platform text
   system. A handled press is consumed; a declined one falls back to the keyboard app or UIKit (on
-  Android, after that, to the editor action for Enter, the edit command for Ctrl+C/X/V/A, or the
-  text fallback), and a declined modified Enter is consumed so a field never gets a second, bare
-  Enter. The stock `text_input` declines typing, Backspace and Delete, the platform edit chords and
-  (on iOS) the caret keys, declines every key during a composition, and handles hardware Enter
-  itself at the first offer; an `on_key` hook that returns `Handled` wins. Widgets read the host
-  through `EventCtx::platform_text_input()`. A press the field leaves to the platform reaches no
-  binding, menu item, modal Escape or Tab traversal around it and answers `Delivered`, a bare
-  Escape during a composition included, so the keyboard app gets it.
+  Android, after that, to the edit command for Ctrl+C/X/V/A or the text fallback), and a declined
+  Enter in a focused field, bare or modified, reaches the field once (on Android it is consumed
+  and no editor action follows). The stock `text_input` declines typing, Backspace and Delete, the
+  platform edit chords and (on iOS) the caret keys, declines every key during a composition, and
+  handles hardware Enter itself at the first offer; an `on_key` hook that returns `Handled` wins.
+  Widgets read the host through `EventCtx::platform_text_input()`. A press the field leaves to the
+  platform reaches no binding, menu item, modal Escape or Tab traversal around it and answers
+  `Delivered`, a bare Escape during a composition included, so the keyboard app gets it.
 - With two or more groups the Glyph command palette now takes Tab and Shift+Tab to jump between
   groups, where before it left them to focus traversal.
 - Under a detector that opted in with `defer_to_nested_drags()`, a scroll whose content fits (and

@@ -1912,18 +1912,20 @@ class FrustSurfaceView(
      * one stage offers each event.
      *
      * A press the tree handled is consumed (its up too) and reaches no
-     * fallback. A modified Enter the tree received and declined while a
-     * field is focused is consumed the same way ([declinedModifiedEnter]).
-     * Any other declined press takes at most one platform fallback
-     * ([declinedKeyFallback]), only while a field is focused. Anything else
-     * falls through to the default handling.
+     * fallback. An Enter the tree received and declined while a field is
+     * focused is consumed the same way, with or without modifiers
+     * ([declinedEnterInField]): the tree already had that Enter, so the
+     * field gets it once and no editor action follows. Any other declined
+     * press takes at most one platform fallback ([declinedKeyFallback]),
+     * only while a field is focused. Anything else, a declined Enter with
+     * no field focused included, falls through to the default handling.
      */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (handle == 0L || !offerable(event)) {
             return super.onKeyDown(keyCode, event)
         }
         val verdict = if (offeredPreIme(event)) preImeVerdict else offerKey(event)
-        if (verdict == KEY_VERDICT_HANDLED || declinedModifiedEnter(keyCode, event, verdict)) {
+        if (verdict == KEY_VERDICT_HANDLED || declinedEnterInField(keyCode, verdict)) {
             consumedDownKeys.add(keyCode)
             traceKey("post-ime", "core", event, verdict)
             return true
@@ -1944,39 +1946,32 @@ class FrustSurfaceView(
         keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
 
     /**
-     * Whether [event] is an Enter with Shift, Ctrl, Alt or Meta held that the
-     * tree received and declined while a field is focused. Such a press is
-     * consumed: the editor action would hand the same field a second, bare
-     * Enter.
+     * Whether a key is Enter or numpad Enter, with or without modifiers, that
+     * the tree received and declined while a field is focused. Such a press
+     * is consumed and nothing else acts on it: the field already had this
+     * Enter, and the editor action would hand it a second one.
      */
-    private fun declinedModifiedEnter(keyCode: Int, event: KeyEvent, verdict: Int): Boolean =
-        imeActive && verdict == KEY_VERDICT_DELIVERED && isEnterKey(keyCode) &&
-            (event.isShiftPressed || event.isCtrlPressed || event.isAltPressed || event.isMetaPressed)
+    private fun declinedEnterInField(keyCode: Int, verdict: Int): Boolean =
+        imeActive && verdict == KEY_VERDICT_DELIVERED && isEnterKey(keyCode)
 
     /**
      * The platform's handling of a down the tree declined, in this order and
      * only while a field is focused ([imeActive]):
      *
-     * 1. Enter or numpad Enter submits the field through [nativeImeAction],
-     *    the path the soft keyboard's Done key takes. Single-line fields
-     *    treat Enter as submit, not as a newline.
-     * 2. Ctrl+C/X/V/A runs the matching edit command ([dispatchEditCommand]).
+     * 1. Ctrl+C/X/V/A runs the matching edit command ([dispatchEditCommand]).
      *    A soft keyboard never sends these chords; a physical keyboard and an
      *    injected key do.
-     * 3. Anything else is typed or deleted by [hardwareTextFallback].
+     * 2. Anything else is typed or deleted by [hardwareTextFallback].
      *
-     * With no field focused nothing could answer an edit command, so nothing
-     * acts and the press stays the host's. Returns the trace route when a
-     * fallback acted, `null` when none did.
+     * Enter never gets here while a field is focused ([declinedEnterInField]),
+     * so a hardware Enter never runs the editor action. With no field focused
+     * nothing could answer an edit command, so nothing acts and the press
+     * stays the host's. Returns the trace route when a fallback acted, `null`
+     * when none did.
      */
     private fun declinedKeyFallback(keyCode: Int, event: KeyEvent): String? {
         if (!imeActive) {
             return null
-        }
-        if (isEnterKey(keyCode)) {
-            nativeImeAction(handle, EditorInfo.IME_ACTION_DONE)
-            pollImeAfterDispatch()
-            return "fallback-enter"
         }
         if (event.isCtrlPressed) {
             val command = when (keyCode) {
@@ -3385,7 +3380,7 @@ class FrustSurfaceView(
          * injected key) still take [onKeyDown] and its text fallback.
          *
          * Taken: a down with no Ctrl, Alt or Meta whose character is printable
-         * and not a dead key, other than Enter (the editor action path), while
+         * and not a dead key, other than Enter (offered to the tree), while
          * this is the live connection. Like [commitHardwareText], it ends a
          * composition the IME holds first.
          */
@@ -3565,8 +3560,8 @@ class FrustSurfaceView(
         /**
          * Forward an editor action (Gboard's Done key /
          * `EditorInfo.imeOptions = IME_ACTION_DONE`) to Rust as a submit, then
-         * reconcile the mirror synchronously — the same two-step shape
-         * [onKeyDown]'s hardware-Enter path already uses.
+         * reconcile the mirror synchronously. Only the soft keyboard takes
+         * this path; a hardware Enter goes to the tree as a key instead.
          *
          * The synchronous [pollImeAfterDispatch] call catches a focused widget
          * that republishes its IME surface *during this very event pass*

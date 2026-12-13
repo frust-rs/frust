@@ -100,9 +100,9 @@ move by Tab or a runtime-added binding.
   one `ku` on release) and nothing else happens: no text, no editor action, no clipboard (Android's
   Ctrl+C does not copy), and nothing reaches the platform.
 - **`capture-declines`:** each key logs one `kd`, then the platform acts as for any editable: typed
-  characters and Backspace/Delete reach it as `ime` entries once; on Android Enter ends in one
-  editor action and Ctrl+C/X/V/A run the edit command; a Shift, Ctrl, Alt or Command+Enter logs once
-  and nothing follows (no bare Enter, on iOS no inserted Return).
+  characters and Backspace/Delete reach it as `ime` entries once; on Android Ctrl+C/X/V/A run the
+  edit command; Enter, bare or under Shift, Ctrl, Alt or Command, logs once and nothing follows (no
+  editor action, no second Enter, on iOS no inserted Return).
 - **Stock field:** plain and Shift letters, Alt+letter (the layout's character), Backspace, Delete
   and the platform edit chords act once, with no duplicate; on iOS the arrows, Home and End move
   the caret once, on Android the field moves it; Enter submits once, and Shift+Enter in a

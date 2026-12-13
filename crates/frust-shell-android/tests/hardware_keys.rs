@@ -185,23 +185,31 @@ fn action_and_verdict_codes_match_shell_common() {
 }
 
 /// Guarantee: a press reaches the tree before any platform fallback. Every
-/// fallback lives in `declinedKeyFallback`, in the order Enter action, edit
-/// command, text fallback, and none runs unless a field is focused.
+/// fallback lives in `declinedKeyFallback`, in the order edit command, then
+/// text fallback, and none runs unless a field is focused. The fallback has
+/// no Enter step and never runs the editor action.
 #[test]
 fn declined_fallbacks_run_in_order_behind_ime_active() {
     let kotlin = code(KOTLIN);
     let body = squash(block(&kotlin, "private fun declinedKeyFallback("));
     let gate = at(&body, "if (!imeActive) { return null }");
-    let enter = at(
-        &body,
-        "if (isEnterKey(keyCode)) { nativeImeAction(handle, EditorInfo.IME_ACTION_DONE)",
-    );
     let chord = at(&body, "dispatchEditCommand(command)");
     let text = at(&body, "return hardwareTextFallback(keyCode, event)");
     assert!(
-        gate < enter && enter < chord && chord < text,
-        "the imeActive gate, then the Enter action, the edit command and the text fallback"
+        gate < chord && chord < text,
+        "the imeActive gate, then the edit command, then the text fallback"
     );
+    for enter in [
+        "nativeImeAction(",
+        "isEnterKey(",
+        "KEYCODE_ENTER",
+        "KEYCODE_NUMPAD_ENTER",
+    ] {
+        assert!(
+            !body.contains(enter),
+            "the fallback has no Enter step: `{enter}`"
+        );
+    }
     assert_has(
         &body,
         "if (event.isCtrlPressed) { val command = when (keyCode) { \
@@ -212,12 +220,12 @@ fn declined_fallbacks_run_in_order_behind_ime_active() {
     let enter_key = squash(span(
         &kotlin,
         "private fun isEnterKey(",
-        "private fun declinedModifiedEnter(",
+        "private fun declinedEnterInField(",
     ));
     assert_has(
         &enter_key,
         "keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER",
-        "Enter and numpad Enter both submit",
+        "Enter and numpad Enter are both Enter",
     );
     let down = block(&kotlin, "override fun onKeyDown(");
     for fallback in [
@@ -244,7 +252,7 @@ fn a_handled_press_reaches_no_fallback() {
     let down = squash(block(&kotlin, "override fun onKeyDown("));
     assert_has(
         &down,
-        "if (verdict == KEY_VERDICT_HANDLED || declinedModifiedEnter(keyCode, event, verdict)) \
+        "if (verdict == KEY_VERDICT_HANDLED || declinedEnterInField(keyCode, verdict)) \
          { consumedDownKeys.add(keyCode) traceKey(\"post-ime\", \"core\", event, verdict) return true }",
         "a handled down is consumed and returns",
     );
@@ -272,26 +280,94 @@ fn a_handled_press_reaches_no_fallback() {
     }
 }
 
-/// Guarantee: a modified Enter the tree received and declined is not
-/// followed by a second, bare Enter to the same field, whatever the field's
-/// content type.
+/// Guarantee: an Enter or numpad Enter the tree received and declined while
+/// a field is focused, bare or modified, is consumed in `onKeyDown` (its up
+/// too, through `consumedDownKeys`) and reaches no fallback, whatever the
+/// field's content type. The field gets that Enter once. With no field
+/// focused the rule does not apply and the press goes to `super`.
 #[test]
-fn a_declined_modified_enter_is_consumed_for_every_field() {
+fn a_declined_enter_is_consumed_for_every_field() {
     let kotlin = code(KOTLIN);
     let helper = squash(span(
         &kotlin,
-        "private fun declinedModifiedEnter(",
+        "private fun declinedEnterInField(",
         "private fun declinedKeyFallback(",
     ));
     assert_has(
         &helper,
-        "imeActive && verdict == KEY_VERDICT_DELIVERED && isEnterKey(keyCode) && \
-         (event.isShiftPressed || event.isCtrlPressed || event.isAltPressed || event.isMetaPressed)",
-        "a delivered Enter with a modifier, while a field is focused",
+        "private fun declinedEnterInField(keyCode: Int, verdict: Int): Boolean = \
+         imeActive && verdict == KEY_VERDICT_DELIVERED && isEnterKey(keyCode)",
+        "every delivered Enter while a field is focused",
+    );
+    for narrowing in [
+        "isShiftPressed",
+        "isCtrlPressed",
+        "isAltPressed",
+        "isMetaPressed",
+        "contentType",
+    ] {
+        assert!(
+            !helper.contains(narrowing),
+            "the rule holds for every Enter on every field, not only `{narrowing}`: {helper}"
+        );
+    }
+    let down = squash(block(&kotlin, "override fun onKeyDown("));
+    let consumed = at(
+        &down,
+        "if (verdict == KEY_VERDICT_HANDLED || declinedEnterInField(keyCode, verdict)) \
+         { consumedDownKeys.add(keyCode)",
     );
     assert!(
-        !helper.contains("contentType"),
-        "the guarantee holds for every field: {helper}"
+        consumed < at(&down, "declinedKeyFallback(keyCode, event)"),
+        "a declined Enter in a field returns before any fallback"
+    );
+    assert!(
+        down.ends_with("return super.onKeyDown(keyCode, event) }"),
+        "with no field focused a declined Enter still reaches super: {down}"
+    );
+}
+
+/// Guarantee: no hardware Enter the tree was offered is followed by the
+/// editor action. `nativeImeAction` is called from one place only, the soft
+/// keyboard's `performEditorAction`, and no stage of the hardware key path
+/// reaches it.
+#[test]
+fn no_hardware_enter_reaches_the_editor_action() {
+    let kotlin = code(KOTLIN);
+    assert_eq!(
+        kotlin.matches("nativeImeAction(").count(),
+        2,
+        "the external declaration and the call in performEditorAction only"
+    );
+    for sig in [
+        "override fun onKeyPreIme(",
+        "override fun onKeyDown(",
+        "override fun onKeyUp(",
+        "private fun declinedKeyFallback(",
+        "private fun hardwareTextFallback(",
+        "private fun offerKey(",
+    ] {
+        assert!(
+            !block(&kotlin, sig).contains("nativeImeAction("),
+            "{sig} never runs the editor action"
+        );
+    }
+}
+
+/// Guarantee: the soft keyboard's own editor action (its Done key) still
+/// submits through `nativeImeAction` and reconciles the IME.
+#[test]
+fn the_soft_keyboard_editor_action_path_is_kept() {
+    let kotlin = code(KOTLIN);
+    let body = squash(block(
+        &kotlin,
+        "override fun performEditorAction(actionCode: Int): Boolean",
+    ));
+    assert_has(
+        &body,
+        "if (handle != 0L) { nativeImeAction(handle, actionCode) pollImeAfterDispatch() } \
+         return true",
+        "performEditorAction forwards the action and polls the IME",
     );
 }
 
@@ -485,12 +561,6 @@ fn every_offer_reconciles_the_ime() {
             "{sig} offers only through offerKey"
         );
     }
-    let fallback = squash(block(&kotlin, "private fun declinedKeyFallback("));
-    assert_has(
-        &fallback,
-        "nativeImeAction(handle, EditorInfo.IME_ACTION_DONE) pollImeAfterDispatch()",
-        "the Enter action reconciles the IME",
-    );
     assert_has(
         block(&kotlin, "private fun dispatchEditCommand("),
         "pollImeAfterDispatch()",
