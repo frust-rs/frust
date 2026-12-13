@@ -111,8 +111,8 @@ use frust::{
     Align, Alignment, AsyncValue, ButtonStyle, ChildKey, Component, EdgeInsets, GestureDetector,
     Get, GetUntracked, Image, ImageFit, ImageSource, ListView, Padding, RwSignal, ScrollbarStyle,
     Set, SizedBox, Theme, Update, UseTask, View, button, colored_box, column, component,
-    decode_image_async, either, on_cleanup, row, spawn_blocking, stack, text, use_context,
-    use_task, views, wrap,
+    decode_image_async, either, on_cleanup, row, semantics, spawn_blocking, stack, text,
+    use_context, use_task, views, wrap,
 };
 use frust_file_dialogs::{
     CancelToken as FolderCancel, FileDialog, FileDialogError, FileProgress, FolderGrant,
@@ -124,9 +124,10 @@ use frust_photo_library::folder::FolderEntry;
 use frust_photo_library::{
     Album, AlbumId, Asset, AssetCursor, AssetCursorPage, AssetId, AssetPage, AssetQuery,
     AssetVersion, CancelToken, ChangeSubscription, ChangeToken, DecodeOptions, ExifData,
-    ExportOptions, ExportedOriginal, FolderMedia, FolderPage, FolderScan, ImageColorSpace,
-    LibraryChanges, MediaFilter, MediaKind, MetadataOptions, PhotoError, PhotoLibrary, PickOptions,
-    PickProgress, PickedItem, SaveRequest, Thumbnail, ThumbnailMode, ThumbnailRequest,
+    ExportOptions, ExportResource, ExportedOriginal, FolderMedia, FolderPage, FolderScan,
+    ImageColorSpace, LibraryChanges, MediaFilter, MediaKind, MetadataOptions, PhotoError,
+    PhotoLibrary, PickOptions, PickProgress, PickedItem, RawResource, SaveRequest, Thumbnail,
+    ThumbnailMode, ThumbnailRequest,
 };
 use frust_shared_preferences::SharedPreferences;
 
@@ -187,6 +188,8 @@ struct SharedAssets {
     selected: RwSignal<Option<AssetId>>,
     /// The first asset id of the Picker's most recent pick that carried one.
     picked: RwSignal<Option<AssetId>>,
+    /// The RAW resource of the asset tapped in the Browse grid; `None` when it has none.
+    selected_raw: RwSignal<Option<RawResource>>,
 }
 
 impl Component for PhotosPage {
@@ -196,6 +199,7 @@ impl Component for PhotosPage {
         SharedAssets {
             selected: RwSignal::new(None),
             picked: RwSignal::new(None),
+            selected_raw: RwSignal::new(None),
         }
     }
 
@@ -227,6 +231,7 @@ impl Component for PhotosPage {
                 .child(SizedBox(None, Some(16.0)))
                 .child(component(BrowsePanel {
                     selected: shared.selected,
+                    selected_raw: shared.selected_raw,
                 }))
                 .child(SizedBox(None, Some(16.0)))
                 .child(component(ChangesPanel {
@@ -235,6 +240,7 @@ impl Component for PhotosPage {
                 .child(SizedBox(None, Some(16.0)))
                 .child(component(OriginalsPanel {
                     selected: shared.selected,
+                    selected_raw: shared.selected_raw,
                     picked: shared.picked,
                 }))
                 .child(SizedBox(None, Some(16.0)))
@@ -408,11 +414,15 @@ fn loading_text(progress: Option<(usize, usize, f64)>) -> String {
     }
 }
 
+/// The line for an export or decode of the RAW resource of an asset that has none.
+const NO_RAW_TEXT: &str = "No RAW resource";
+
 /// A failed pick as one status line: a cancel is plain `Cancelled`, anything
 /// else (including `Busy`) is its `Display` text.
 fn pick_error_text(err: &PhotoError) -> String {
     match err {
         PhotoError::Cancelled => "Cancelled".to_string(),
+        PhotoError::NoRawResource => NO_RAW_TEXT.to_string(),
         other => format!("error: {other}"),
     }
 }
@@ -920,6 +930,8 @@ struct GridAsset {
     badge: Option<&'static str>,
     /// Whether the cell shows the favourite mark.
     favorite: bool,
+    /// The asset's RAW resource, which the cell badges and the Originals panel describes.
+    raw: Option<RawResource>,
 }
 
 impl GridAsset {
@@ -929,12 +941,31 @@ impl GridAsset {
             badge: type_badge(content_type),
             favorite: is_favorite == Some(true),
             id,
+            raw: None,
         }
+    }
+
+    /// The same cell with the asset's RAW resource.
+    fn with_raw(mut self, raw: Option<RawResource>) -> Self {
+        self.raw = raw;
+        self
     }
 
     /// The cell data of a listed asset. The badge needs the query's details.
     fn from_asset(asset: Asset) -> Self {
-        Self::new(asset.id, asset.content_type.as_deref(), asset.is_favorite)
+        Self::new(asset.id, asset.content_type.as_deref(), asset.is_favorite).with_raw(asset.raw)
+    }
+}
+
+/// The Originals panel's line for the selected asset's RAW resource.
+fn raw_resource_text(raw: Option<&RawResource>) -> String {
+    match raw {
+        Some(raw) => format!(
+            "RAW resource: {} ({})",
+            raw.file_name.as_deref().unwrap_or("unnamed"),
+            raw.content_type.as_deref().unwrap_or("unknown type"),
+        ),
+        None => "RAW resource: none".to_string(),
     }
 }
 
@@ -1494,6 +1525,8 @@ struct ThumbCell {
     asset: GridAsset,
     /// Set to this cell's asset on a tap; the cell insets itself while it is the selection.
     selected: RwSignal<Option<AssetId>>,
+    /// Set to this cell's RAW resource on a tap.
+    selected_raw: RwSignal<Option<RawResource>>,
 }
 
 struct ThumbCellState {
@@ -1534,6 +1567,8 @@ impl Component for ThumbCell {
         let is_selected = self.selected.get().as_ref() == Some(&self.asset.id);
         let target = self.asset.id.clone();
         let selected = self.selected;
+        let (selected_raw, raw) = (self.selected_raw, self.asset.raw.clone());
+        let has_raw = raw.is_some();
         let content = move || Self::picture(source.clone(), failed, empty, error_fill);
         let inset_content = content.clone();
         let (badge, favorite) = (self.asset.badge, self.asset.favorite);
@@ -1556,10 +1591,19 @@ impl Component for ThumbCell {
                             Alignment::TOP_LEFT,
                             Self::mark("FAV", FAV_W, pill, pill_text),
                         ))
+                    })
+                    .when(has_raw, |layers| {
+                        layers.child(Align(
+                            Alignment::TOP_RIGHT,
+                            semantics(Self::mark("RAW", BADGE_W, pill, pill_text)).label("RAW"),
+                        ))
                     }),
             ),
         )
-        .on_tap(move |_state: &mut Self::State| selected.set(Some(target.clone())))
+        .on_tap(move |_state: &mut Self::State| {
+            selected_raw.set(raw.clone());
+            selected.set(Some(target.clone()));
+        })
     }
 }
 
@@ -1644,11 +1688,15 @@ impl Component for ThumbStatsLine {
 struct BrowsePanel {
     /// Written by a tap on a thumbnail cell.
     selected: RwSignal<Option<AssetId>>,
+    /// Written with it: the tapped asset's RAW resource.
+    selected_raw: RwSignal<Option<RawResource>>,
 }
 
 struct BrowsePanelState {
     /// The asset tapped in the grid, shared with the Originals panel.
     selected: RwSignal<Option<AssetId>>,
+    /// The tapped asset's RAW resource, shared with the Originals panel.
+    selected_raw: RwSignal<Option<RawResource>>,
     /// The access line, written by Refresh and after Manage selection.
     access: RwSignal<String>,
     /// Whether access is Limited, which shows the Manage selection banner.
@@ -1703,6 +1751,7 @@ impl Component for BrowsePanel {
         });
         BrowsePanelState {
             selected: self.selected,
+            selected_raw: self.selected_raw,
             access,
             limited,
             albums,
@@ -1779,7 +1828,7 @@ impl Component for BrowsePanel {
 
         let ids = listing.ids.clone();
         let key_ids = ids.clone();
-        let tapped = state.selected;
+        let tapped = (state.selected, state.selected_raw);
         let list = ListView::builder_keyed(
             row_count(ids.len()),
             ROW_EXTENT,
@@ -1859,7 +1908,7 @@ const UNREAD_ACCESS: &str = "Photo access: not read yet";
 /// One list row: up to [`COLUMNS`] thumbnail cells with a gap between them.
 fn thumb_row(
     assets: Vec<GridAsset>,
-    selected: RwSignal<Option<AssetId>>,
+    (selected, selected_raw): (RwSignal<Option<AssetId>>, RwSignal<Option<RawResource>>),
 ) -> impl View<BrowsePanelState> {
     let mut cells = row();
     for (index, asset) in assets.iter().enumerate() {
@@ -1869,6 +1918,7 @@ fn thumb_row(
         cells = cells.child(component(ThumbCell {
             asset: asset.clone(),
             selected,
+            selected_raw,
         }));
     }
     SizedBox(None, Some(ROW_EXTENT)).child(cells)
@@ -1957,6 +2007,12 @@ const SAVE_ALBUM: &str = "Frust Playground";
 const VERSIONS: [(&str, AssetVersion); 2] = [
     ("Original", AssetVersion::Original),
     ("Current", AssetVersion::Current),
+];
+
+/// The resource selector's choices.
+const RESOURCES: [(&str, ExportResource); 2] = [
+    ("Primary", ExportResource::Primary),
+    ("RAW", ExportResource::Raw),
 ];
 
 /// How many leading bytes of the exported file the result line shows.
@@ -2276,6 +2332,7 @@ fn exif_summary(exif: Option<&ExifData>) -> String {
 fn decode_error_text(err: &PhotoError) -> String {
     match err {
         PhotoError::Cancelled => "Cancelled".to_string(),
+        PhotoError::NoRawResource => NO_RAW_TEXT.to_string(),
         other => format!("decode error: {other} ({other:?})"),
     }
 }
@@ -2341,6 +2398,8 @@ const DECODE_BOX: f64 = 240.0;
 struct OriginalsPanel {
     /// The Browse grid's selection.
     selected: RwSignal<Option<AssetId>>,
+    /// The Browse selection's RAW resource.
+    selected_raw: RwSignal<Option<RawResource>>,
     /// The Picker's most recent asset id.
     picked: RwSignal<Option<AssetId>>,
 }
@@ -2348,8 +2407,12 @@ struct OriginalsPanel {
 struct OriginalsPanelState {
     selected: RwSignal<Option<AssetId>>,
     picked: RwSignal<Option<AssetId>>,
+    /// The Browse selection's RAW resource.
+    selected_raw: RwSignal<Option<RawResource>>,
     /// Index into [`VERSIONS`], written by the version buttons only.
     version: RwSignal<usize>,
+    /// Index into [`RESOURCES`], written by the resource buttons only.
+    resource: RwSignal<usize>,
     /// Whether a cloud-only original may be downloaded.
     network: RwSignal<bool>,
     /// The pending action; `None` resolves to nothing.
@@ -2449,7 +2512,9 @@ impl Component for OriginalsPanel {
         OriginalsPanelState {
             selected: self.selected,
             picked: self.picked,
+            selected_raw: self.selected_raw,
             version: RwSignal::new(0),
+            resource: RwSignal::new(0),
             network: RwSignal::new(true),
             action,
             work,
@@ -2478,6 +2543,8 @@ impl Component for OriginalsPanel {
         let busy = matches!(state.work.signal().get(), AsyncValue::Loading(_));
         let target = export_target(state.selected.get(), state.picked.get());
         let selected_version = state.version.get();
+        let selected_resource = state.resource.get();
+        let raw_line = raw_resource_text(state.selected_raw.get().as_ref());
         let network = state.network.get();
         let progress = state.progress.get();
         let result = state.result.get();
@@ -2497,6 +2564,18 @@ impl Component for OriginalsPanel {
                     signal.set(index);
                 })
                 .style(selector_style(index == selected_version))
+                .disabled(busy)
+                .small(),
+            );
+        }
+        let mut resources = wrap().spacing(8.0).run_spacing(8.0);
+        for (index, (label, _)) in RESOURCES.iter().enumerate() {
+            let signal = state.resource;
+            resources = resources.child(
+                button(*label, move |_state: &mut OriginalsPanelState| {
+                    signal.set(index);
+                })
+                .style(selector_style(index == selected_resource))
                 .disabled(busy)
                 .small(),
             );
@@ -2606,6 +2685,11 @@ impl Component for OriginalsPanel {
             .child(text("Version").size(12.0))
             .child(versions)
             .child(SizedBox(None, Some(4.0)))
+            .child(text("Resource").size(12.0))
+            .child(resources)
+            .child(SizedBox(None, Some(4.0)))
+            .child(text(raw_line).size(11.0).color(muted))
+            .child(SizedBox(None, Some(4.0)))
             .child(network_toggle)
             .child(SizedBox(None, Some(8.0)))
             .child(
@@ -2676,7 +2760,7 @@ fn decode_button(
         state.decode.clone(),
         state.decode_token.clone(),
     );
-    let (version, network) = (state.version, state.network);
+    let (version, resource, network) = (state.version, state.resource, state.network);
     let disabled = busy || target.is_none();
     button(label, move |_state: &mut OriginalsPanelState| {
         let Some(id) = target.clone() else {
@@ -2687,6 +2771,7 @@ fn decode_button(
         *token.lock().expect("decode token cell poisoned") = Some(cancel.clone());
         let export = ExportOptions::new()
             .version(VERSIONS[version.get_untracked()].1)
+            .resource(RESOURCES[resource.get_untracked()].1)
             .allow_network(network.get_untracked())
             .cancel(cancel.clone());
         *action.lock().expect("decode cell poisoned") = Some(DecodeAction {
@@ -2779,7 +2864,7 @@ fn export_button(
         state.progress,
         state.token.clone(),
     );
-    let (version, network) = (state.version, state.network);
+    let (version, resource, network) = (state.version, state.resource, state.network);
     let (result, saved, exported) = (state.result, state.saved, state.exported);
     let disabled = busy || target.is_none();
     button("Export", move |_state: &mut OriginalsPanelState| {
@@ -2797,6 +2882,7 @@ fn export_button(
         let sink = progress_cell.clone();
         let options = ExportOptions::new()
             .version(VERSIONS[version.get_untracked()].1)
+            .resource(RESOURCES[resource.get_untracked()].1)
             .allow_network(network.get_untracked())
             .on_progress(move |fraction| {
                 *sink.lock().expect("progress cell poisoned") = Some(fraction);
@@ -4190,6 +4276,30 @@ mod tests {
         assert!(pick_error_text(&PhotoError::Busy).starts_with("error: "));
     }
 
+    #[test]
+    fn a_missing_raw_resource_reads_as_no_raw_resource() {
+        assert_eq!(
+            pick_error_text(&PhotoError::NoRawResource),
+            "No RAW resource"
+        );
+        assert_eq!(
+            decode_error_text(&PhotoError::NoRawResource),
+            "No RAW resource"
+        );
+    }
+
+    #[test]
+    fn the_raw_line_names_the_file_and_type() {
+        let raw = RawResource::new(Some("com.adobe.raw-image".into()), Some("a.dng".into()));
+        assert_eq!(
+            raw_resource_text(Some(&raw)),
+            "RAW resource: a.dng (com.adobe.raw-image)"
+        );
+        assert_eq!(raw_resource_text(None), "RAW resource: none");
+        let cell = GridAsset::new(AssetId::from_raw("a"), None, None).with_raw(Some(raw.clone()));
+        assert_eq!(cell.raw, Some(raw));
+    }
+
     fn ids(names: &[&str]) -> Vec<GridAsset> {
         names
             .iter()
@@ -4197,6 +4307,7 @@ mod tests {
                 id: AssetId::from_raw(*n),
                 badge: None,
                 favorite: false,
+                raw: None,
             })
             .collect()
     }
