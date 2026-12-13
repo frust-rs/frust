@@ -48,13 +48,22 @@ Add Plugin `library` option) the crate also lists the user's photos: `PhotoLibra
 - Every `Asset` carries `modified_unix_ms`, `is_favorite` and `burst_id`. `is_favorite` is `None` below
   Android API 30 and `burst_id` is always `None` on Android (`photo-library-android-asset-fields`).
   `AssetQuery::with_details()` also fills `file_name` (untrusted, display only), `size_bytes` (the
-  original's size; Android fills it, iOS returns `None`) and `content_type`, which is
+  original's size; Android fills it, iOS returns `None`), `raw` and `content_type`, which is
   platform-shaped: a MIME type on Android, a uniform type identifier on iOS
   (`photo-library-content-type-platform-shaped`). `Asset::mime_type()` gives a MIME type on both phones: it maps the
   iOS identifiers in a fixed table and returns `None` for an identifier it does not know rather than guessing. They are off by default because on iOS each row then costs
   one resource lookup (Android reads them in the same query). An asset has no cloud or locally-available
   flag; an iCloud-only original shows as `NetworkRequired` when you ask for it
   (`photo-library-no-local-availability`).
+- `Asset::raw` is `Some(RawResource { content_type, file_name })` when the asset has a RAW file, and
+  `None` otherwise or without `with_details()`. Its `content_type` is shaped like
+  `Asset::content_type`. On iOS the RAW file is found by its uniform type identifier among the
+  asset's photo resources, so a RAW+JPEG pair that Photos shows as one item is one `Asset` with
+  `raw` set. On Android `raw` is set when the `MediaStore` row is itself a RAW file, by MIME type or
+  file extension; a JPEG row beside a RAW row is not paired with it. Both phones cover the eight
+  formats `dng`, `cr2`, `cr3`, `nef`, `arw`, `raf`, `orf` and `rw2`
+  (`photo-library-raw-detection-scope`). A test builds one with `Asset::with_raw(RawResource::new(
+  content_type, file_name))` (`test-support`).
 - `PhotoLibrary::thumbnail_shared(&AssetId, &ThumbnailRequest, &CancelToken)` returns an `Arc<Thumbnail>`:
   the cache never copies pixels and a hit shares the cached allocation, but building an `ImageSource` from the pixels copies them once; cancelling the token abandons
   a miss on iOS and Android (`PhotoError::Cancelled`, nothing cached). `thumbnail` shares the same cache.
@@ -184,10 +193,27 @@ fn apply(
 
 `PhotoLibrary::export_original(&AssetId, &ExportOptions)` (the `library` feature) writes an asset's
 untouched bytes to a file: no transcode, no metadata strip. `ExportOptions` takes `version`
-(`AssetVersion::Original` or `Current`, the edited rendition), `allow_network` (when `false`, an
+(`AssetVersion::Original` or `Current`, the edited rendition), `resource`, `allow_network` (when `false`, an
 iCloud-only original fails with `PhotoError::NetworkRequired`), `dest_dir`, `on_progress` (a fraction,
 throttled, ending at 1.0 only on success) and a `CancelToken` (a cancelled export leaves no partial
-file). The default destination is `<cache_dir>/frust-photo-library/originals`: `clear_pick_cache` leaves it
+file). `resource(ExportResource::Primary)` (the default) exports the asset's main file;
+`ExportResource::Raw` exports its RAW file unmodified (`version` is ignored) and returns
+`PhotoError::NoRawResource` when there is none, a video included. `decode_asset` honours the same
+option.
+
+| RAW case | iOS listing | iOS Primary / RAW export | Android listing | Android Primary / RAW export |
+|---|---|---|---|---|
+| RAW only (DNG) | one item, `raw` set | the DNG / the same DNG | not device-tested: one row, `raw` set | not device-tested: the DNG / the same DNG |
+| RAW+JPEG pair | one item, `raw` set | the JPEG / the RAW file | not device-tested: two rows, only the RAW row has `raw` | not device-tested: each row's own file / `NoRawResource` on the JPEG row |
+| Apple ProRAW | one item, `raw` set | the DNG / the same DNG | not device-tested: a DNG row, `raw` set | not device-tested: the DNG / the same DNG |
+
+iOS rows were run on an iPhone 13 mini (iOS 27.2.1): every exported file was byte-identical to its
+source, and the pair's RAW file came back as `.DNG` because Photos renamed it. The Android columns
+are read from the code only. A pair from a camera or an AirDrop import, full library access and
+every Android case have not run on a device. `size_bytes` stays `None` on iOS.
+
+`scan_folder` with `MediaFilter::Images` admits `dng`, `cr2`, `cr3`, `nef`, `arw`, `raf`, `orf` and
+`rw2` files, listed as images with their MIME types. The default destination is `<cache_dir>/frust-photo-library/originals`: `clear_pick_cache` leaves it
 alone and the plugin has no cleanup API (`photo-library-originals-no-cleanup` in
 [LIMITATIONS.md](../../docs/LIMITATIONS.md)). Export and save block, refuse the mobile UI thread and
 take no pick guard, so they run while a pick does.
@@ -482,6 +508,8 @@ frust::app!(Gallery);
 | Pixel 5, Android 14 | passed, browsing, export and save included; Xiaomi 12 (Android 17) passed the picker and share legs on an earlier build |
 | Pixel 4a, Android 16 | passed: `assets_by_id` on a change-feed delta (2 inserted ids, file name and MIME type), and browsing with only `READ_MEDIA_IMAGES` declared (status `NotDetermined`, request granted, 7 of 7 images listed) |
 | iPhone 13 mini, iOS 27.2 | passed: `assets_by_id` on inserted, updated and deleted change-feed deltas (a HEIC answers `image/heic` from `mime_type()`); 1 id in 20 to 67 ms against 40.6 s for a full listing of 6,157 with details |
+| iPhone 13 mini, iOS 27.2.1 | passed: RAW discovery and export (JPEG, HEIC, a DNG on its own, an Apple ProRAW DNG and a RAW+JPEG pair; exports byte-identical) |
+| Android RAW discovery and export, Pixel 5 | not device-tested (the code and host tests only) |
 | macOS | passed through the file dialog; `decode` has a host test that encoded and decoded a HEIC through ImageIO |
 | `with_details`, the new `Asset` fields, `asset_metadata` and `thumbnail_shared` (including a thumbnail cancel) | not device-tested; covered by host tests and the Android contract test only |
-| `decode` on iOS and Android devices, Android 10/11 fallback picker, Linux, Windows, DNG export on a phone | not device-tested (the API 29/30 leg is owed; so are API 29 paging and a second API 31+ device for browsing) |
+| `decode` on iOS and Android devices, Android 10/11 fallback picker, Linux, Windows | not device-tested (the API 29/30 leg is owed; so are API 29 paging and a second API 31+ device for browsing) |

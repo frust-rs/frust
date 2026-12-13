@@ -11,16 +11,20 @@ thumbnail cache.
 ## Data Flow
 
 - `photo-library`'s `library` tier adds three reads, all blocking and refused on the mobile UI
-  thread. `AssetQuery::with_details` fills file name, content type and `size_bytes`: Android reads
-  them in the page's own `MediaStore` query (the Kotlin result class gained the size field, so the
-  crate and the Android artifact ship at one version), iOS makes one `assetResourcesForAsset:`
-  lookup per row, so a details page costs more there. `asset_metadata(&AssetId, &MetadataOptions)`
-  needs only `library`, which is why that registry feature links `ImageIO` on iOS; it feeds the one
-  EXIF read the decoder uses (the ImageIO property reader on Apple, `ImageDecodeHost.withExif` on
-  Android), so `decode_file` and `asset_metadata` fill `ExifData` identically. iOS has no
-  header-only Photos read, so it pulls the whole local original into one buffer that ImageIO reads
-  in place (an iCloud-only one is `NetworkRequired` unless `allow_network`; 30 s without data times
-  out, over 256 MiB is `InvalidRequest`); Android opens the content URI as `export_original` does.
+  thread. `AssetQuery::with_details` fills file name, content type, `size_bytes` and `raw`: Android
+  reads them in the page's own `MediaStore` query (the Kotlin result class gained the size field, so
+  the crate and the Android artifact ship at one version), iOS makes one `assetResourcesForAsset:`
+  lookup per row, so a details page costs more there. `Asset::raw` is a `RawResource`
+  (`content_type`, `file_name`) and is `None` without details. iOS sets it from the first photo
+  resource whose type identifier is one of the eight RAW formats of `media_types.rs`; Android sets
+  it when the row itself is a RAW file, by MIME type or file extension, and pairs no JPEG with a RAW
+  (`photo-library-raw-detection-scope`). `asset_metadata(&AssetId, &MetadataOptions)` needs only
+  `library`, which is why that registry feature links `ImageIO` on iOS; it feeds the one EXIF read
+  the decoder uses (the ImageIO property reader on Apple, `ImageDecodeHost.withExif` on Android), so
+  `decode_file` and `asset_metadata` fill `ExifData` identically. iOS has no header-only Photos
+  read, so it pulls the whole local original into one buffer that ImageIO reads in place (an
+  iCloud-only one is `NetworkRequired` unless `allow_network`; 30 s without data times out, over 256
+  MiB is `InvalidRequest`); Android opens the content URI as `export_original` does.
   `thumbnail_shared(&AssetId, &ThumbnailRequest, &CancelToken)` shares the process-wide LRU with
   `thumbnail` and returns an `Arc<Thumbnail>`, so a hit shares the cached allocation (building an
   `ImageSource` from the pixels still copies them once); a cancelled miss is never cached. Cancel is

@@ -242,7 +242,7 @@ Photo library behavior common to platforms or specific to iOS and desktop.
 
 ### `photo-library-content-type-platform-shaped` — `Asset::content_type` is a MIME type on Android and a type identifier on iOS
 
-**Observed**: with `AssetQuery::with_details`, `content_type` is a MIME type such as `image/jpeg` on Android and a uniform type identifier such as `public.heic` on iOS. The raw field is not interchangeable between the two; `Asset::mime_type()` converts through a fixed table and gives `None` for an identifier it does not list. `file_name` is the platform's original name and is untrusted.
+**Observed**: with `AssetQuery::with_details`, `content_type` is a MIME type such as `image/jpeg` on Android and a uniform type identifier such as `public.heic` on iOS. The raw field is not interchangeable between the two; `Asset::mime_type()` converts through a fixed table and gives `None` for an identifier it does not list. `RawResource::content_type` is shaped the same way: a uniform type identifier such as `com.adobe.raw-image` on iOS, a MIME type on Android that can be a generic one when the platform does not know the RAW format. `file_name` is the platform's original name and is untrusted.
 
 **Applies to**: apps that branch on the type of an asset on both platforms.
 
@@ -250,7 +250,7 @@ Photo library behavior common to platforms or specific to iOS and desktop.
 
 **Why accepted**: each platform's own identifier is lossless, so the raw field stays as is; the mapping table is a convenience that answers `None` rather than guess.
 
-**Evidence**: (2026-11-11) `plugins/photo-library/src/library.rs` (`Asset::content_type`, `Asset::mime_type`); `plugins/photo-library/src/apple_originals.rs` (`primary_names`); `plugins/photo-library/src/android_library.rs` (`assets_from`). Not run on a device.
+**Evidence**: (2026-11-11) `plugins/photo-library/src/library.rs` (`Asset::content_type`, `Asset::mime_type`); `plugins/photo-library/src/apple_originals.rs` (`primary_names`); `plugins/photo-library/src/android_library.rs` (`assets_from`); `RawResource` in `plugins/photo-library/src/library.rs`. Not run on a device; the iPhone RAW gate (2026-12-13) read `com.adobe.raw-image` on iOS.
 
 ### `photo-library-ios-no-size-bytes` — `Asset::size_bytes` is `None` on iOS
 
@@ -265,3 +265,17 @@ Photo library behavior common to platforms or specific to iOS and desktop.
 **Trigger for removal**: Apple documents a size accessor for `PHAssetResource`.
 
 **Evidence**: `plugins/photo-library/src/apple_library.rs` (the detail row builder), `plugins/photo-library/README.md`.
+
+### `photo-library-raw-detection-scope` — `Asset::raw` covers eight RAW formats, and on Android only a row that is itself a RAW file
+
+**Observed**: RAW detection on both phones covers the eight formats in `media_types.rs`: DNG, CR2, CR3, NEF, ARW, RAF, ORF and RW2. A RAW file of another format (for example PEF or SRW) gives `raw: None` and no RAW export. On iOS `Asset::raw` is the first photo resource of the asset whose type identifier is one of those eight, so a RAW+JPEG pair that Photos shows as one item reports its RAW file while the item stays a JPEG. On Android `Asset::raw` is set only when the `MediaStore` row is itself a RAW file, judged by its MIME type or, because the type `MediaStore` gives RAW files is not documented, by the file extension of its display name. The plugin does not pair a JPEG row with a RAW row, so a RAW+JPEG capture that lands as two rows lists as two assets: the JPEG row has `raw: None` and `ExportResource::Raw` on it returns `PhotoError::NoRawResource`.
+
+**Applies to**: apps that offer a RAW export, or a RAW badge, on both phones.
+
+**Workaround**: on Android, list both rows and match a pair by file name and time; export the RAW row with `ExportResource::Primary` or `ExportResource::Raw`. For another RAW format, classify by `Asset::file_name` and export the primary file.
+
+**Why accepted**: the eight formats are the ones the plugin's type tables map, and a guessed pairing across `MediaStore` rows would attach the wrong file to a photo.
+
+**Trigger for removal**: the plugin pairing a RAW row with its JPEG on Android and covering more RAW formats.
+
+**Evidence**: (2026-12-13) `plugins/photo-library/src/media_types.rs` (`RAW_MIMES`); `plugins/photo-library/src/android_library.rs` (`raw_resource`); `plugins/photo-library/src/android_originals.rs` (`ensure_raw_row`); `plugins/photo-library/src/apple_originals.rs` (RAW resource choice). iOS: an iPhone 13 mini (iOS 27.2.1) ran a DNG on its own, an Apple ProRAW DNG and a RAW+JPEG pair; each was one grid item and every exported file was byte-identical to its source. Android: from the code only, not device-tested.
