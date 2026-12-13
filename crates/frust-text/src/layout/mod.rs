@@ -1046,6 +1046,45 @@ mod tests {
     }
 
     #[test]
+    fn aligned_to_keeps_a_truncated_layout_and_moves_its_runs() {
+        let s = aligned_style(TextAlign::End);
+        let full = laid_out("Hello hello Hello hello", &s, Some(60.0));
+        let mut oracle = cover_all_oracle();
+        let ellipsis = Ellipsis {
+            shaped: Arc::new(ShapeContext::default().shape(&mut oracle, "\u{2026}", &s)),
+            style_index: 0,
+        };
+        let cut = full
+            .truncated(1, Some(ellipsis))
+            .with_truncation(Truncation {
+                exceeded_max_lines: true,
+                ..Truncation::default()
+            });
+        let moved = cut.aligned_to(160.0);
+
+        assert_eq!(moved.size(), cut.size());
+        assert_eq!(moved.line_count(), 1);
+        assert_eq!(moved.line_count(), cut.line_count());
+        assert!(cut.did_exceed_max_lines());
+        assert_eq!(moved.did_exceed_max_lines(), cut.did_exceed_max_lines());
+        assert!(moved.is_ellipsized());
+        let line = &moved.lines.lines[0];
+        assert_eq!(
+            moved.lines.items[line.items.end - 1].source,
+            Source::Ellipsis
+        );
+
+        let glyphs = |l: &TextLayout| -> usize {
+            l.to_scene_runs(Point::ZERO)
+                .iter()
+                .map(|r| r.glyphs.len())
+                .sum()
+        };
+        assert_eq!(glyphs(&moved), glyphs(&cut));
+        assert!((min_x(&moved) - min_x(&cut) - 100.0).abs() < 0.01);
+    }
+
+    #[test]
     fn aligned_to_treats_a_bad_width_as_zero() {
         let layout = laid_out("Hello", &aligned_style(TextAlign::End), Some(400.0));
         for bad in [-5.0, f32::NAN, f32::INFINITY] {

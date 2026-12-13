@@ -1517,8 +1517,6 @@ mod tests {
         assert!(starts[1].abs() < 0.5, "widest line starts at 0: {starts:?}");
         assert!(starts[0] > 1.0, "the short line sits right: {starts:?}");
 
-        let mut start = built(&text("A\nBBBBBBBBBB"));
-        lay_out_widget(&mut start, &mut tcx, loose_400());
         let a_width = {
             let mut one = built(&text("A"));
             lay_out_widget(&mut one, &mut tcx, loose_400()).width as f32
@@ -1527,6 +1525,65 @@ mod tests {
             (starts[0] + a_width - size.width as f32).abs() < 0.5,
             "the short line ends at the right edge {}: {starts:?}",
             size.width
+        );
+    }
+
+    #[test]
+    fn justify_under_loose_constraints_stretches_lines_across_the_box() {
+        let content = "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi \
+                       omicron pi rho sigma tau upsilon phi chi psi omega alpha beta gamma delta \
+                       epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma";
+        let mut widget = built(&text(content).align(TextAlign::Justify));
+        let mut tcx = TextContext::new();
+        let size = lay_out_widget(&mut widget, &mut tcx, loose_400());
+        let box_w = size.width as f32;
+        assert!(box_w <= 400.0, "box {box_w}");
+
+        let runs = paint_widget(&mut widget, size);
+        let mut lines: Vec<(f32, f32, f32)> = Vec::new();
+        for run in &runs {
+            let dx = run.transform.translation().x as f32;
+            for g in &run.glyphs {
+                let x = dx + g.x;
+                match lines.iter_mut().find(|(y, ..)| (*y - g.y).abs() < 0.01) {
+                    Some((_, lo, hi)) => {
+                        *lo = lo.min(x);
+                        *hi = hi.max(x);
+                    }
+                    None => lines.push((g.y, x, x)),
+                }
+            }
+        }
+        lines.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        assert!(lines.len() >= 3, "expected a wrapped paragraph: {lines:?}");
+
+        // The box is the widest line, not the offered width.
+        let mut probe = built(&text(content));
+        let natural = lay_out_widget(&mut probe, &mut tcx, loose_400()).width as f32;
+        assert!(
+            (box_w - natural).abs() < 0.5,
+            "box {box_w} vs widest {natural}"
+        );
+
+        let (last, body) = lines.split_last().unwrap();
+        for (y, lo, hi) in body {
+            assert!(
+                *lo >= -0.5 && *hi <= box_w + 0.5,
+                "line {y}: {lo}..{hi} in {box_w}"
+            );
+        }
+        let tail = |hi: f32| box_w - hi;
+        for (y, _, hi) in body {
+            // The last glyph's pen x sits one glyph advance inside the edge.
+            assert!(
+                tail(*hi) < 20.0,
+                "line {y} stops {} short of {box_w}",
+                tail(*hi)
+            );
+        }
+        assert!(
+            tail(last.2) > tail(body[0].2) + 1.0,
+            "the final line stays unstretched: {lines:?}"
         );
     }
 
