@@ -5,7 +5,7 @@
 //! host build cannot reach: the export's home and signature, the numeric ABI
 //! shared with `frust_shell_common::hardware_key`, the order and gating of the
 //! offers in `FrustSurfaceView`, the places that release held keys, and that
-//! the Rust caller hands the router the focused editable's kind.
+//! the Rust caller resolves a key without reading what is focused.
 
 const LIB: &str = include_str!("../src/lib.rs");
 const GLUE: &str = include_str!("../src/jni_glue.rs");
@@ -567,23 +567,21 @@ fn soft_backspace_export_is_hand_written_and_routes_to_the_handle() {
 }
 
 #[test]
-fn hardware_key_passes_the_focus_kind_to_resolve_key() {
+fn hardware_key_passes_no_focus_and_press_has_no_route_check() {
     let body = squash(block(&code(INPUT), "pub(crate) fn hardware_key("));
     assert_has(
         &body,
-        "let focus = editable_focus(&*self.app);",
-        "the caller derives the focus kind through the shared helper",
+        "&code_point_text(unicode_char), &code_point_text(base_char), mods, );",
+        "the caller hands resolve_key only the key data and the modifiers",
     );
-    assert_has(
-        &body,
-        "&code_point_text(base_char), mods, focus,",
-        "the caller hands resolve_key the focus kind",
+    assert!(
+        !body.contains("focus"),
+        "the caller reads nothing about focus: {body}"
     );
     let press = squash(block(&code(COMMON), "fn press("));
-    assert_has(
-        &press,
-        "route_press(&key, mods, focus, platform)",
-        "the router reads the focus kind itself on press",
+    assert!(
+        !press.contains("route_press"),
+        "every resolved press is delivered, with no route check: {press}"
     );
 }
 

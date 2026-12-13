@@ -10,8 +10,8 @@ use frust_core::event::{
 use frust_core::selection_toolbar::SelectionToolbarRequest;
 use frust_reactive::ReactiveRuntime;
 use frust_shell_common::hardware_key::{
-    KeyAction, KeyVerdict, MobilePlatform, editable_focus, modifiers_from_uikit_flags,
-    named_from_hid_usage, resolve_key,
+    KeyAction, KeyVerdict, MobilePlatform, modifiers_from_uikit_flags, named_from_hid_usage,
+    resolve_key,
 };
 use frust_shell_common::resample::RawPointerSample;
 use kurbo::Point;
@@ -202,13 +202,10 @@ impl IosAppHandle {
     /// Feed one hardware-key callback from the Swift `FrustViewController`
     /// (`frust_key`) to the tree through the shared
     /// [`HardwareKeys`](frust_shell_common::hardware_key::HardwareKeys) router,
-    /// which owns the mapping and the rule that typing, Backspace, Return, the
-    /// edit chords and the caret keys stay on UIKit's text routes while an
-    /// editable is focused. A focused Terminal editable (`ImeContentType::Terminal`)
-    /// keeps only typed text, a bare Return and Backspace and the bare Command
-    /// edit chords on those routes; it reads an Option chord's base character
-    /// only when it sets `ImeState::alt_is_meta`, and otherwise Option types
-    /// the layout's character.
+    /// which owns the mapping and delivers every press that resolves to a key to
+    /// the tree first, whatever is focused; a Ctrl, Command or Option chord reads
+    /// the base character. A press the tree declines goes on to UIKit's text
+    /// routes, which type or edit and sync back as IME state.
     ///
     /// `usage` is `UIKey.keyCode` (a USB HID usage), `flags` the raw
     /// `UIKeyModifierFlags`, `typed`/`base` `characters` and
@@ -230,10 +227,7 @@ impl IosAppHandle {
     ) -> KeyVerdict {
         let mods = modifiers_from_uikit_flags(flags);
         let key = match action {
-            KeyAction::Down => {
-                let focus = editable_focus(&*self.app);
-                resolve_key(named_from_hid_usage(usage), typed, base, mods, focus)
-            }
+            KeyAction::Down => resolve_key(named_from_hid_usage(usage), typed, base, mods),
             _ => None,
         };
         self.events_since_last_frame = true;
@@ -251,8 +245,7 @@ impl IosAppHandle {
     /// Deliver a soft-keyboard Backspace that had nothing to delete
     /// (`frust_soft_backspace`) to the focused widget as a Backspace press and
     /// release through
-    /// [`HardwareKeys::soft_backspace`](frust_shell_common::hardware_key::HardwareKeys::soft_backspace),
-    /// which skips only the platform-owned route a hardware Backspace takes.
+    /// [`HardwareKeys::soft_backspace`](frust_shell_common::hardware_key::HardwareKeys::soft_backspace).
     /// Runs under [`under_root_owner`] and latches the frame gate like the other
     /// input entry points.
     pub(crate) fn soft_backspace(&mut self) -> KeyVerdict {
