@@ -467,6 +467,21 @@ cargo build --locked && cargo test \
   && cargo clippy --all-targets -- -D warnings && cargo fmt --check
 ```
 
+### Key capture (Keys page)
+
+Under the Keys probe, a **Key capture** block holds two custom widgets that request focus
+on a pointer down, publish an active IME state and keep the editing state the platform sends:
+`capture-handles` returns Handled for every key and key-up, `capture-declines` returns
+Ignored. Two stock text fields sit below them for comparison. Each widget shows a numbered
+rolling log (last 12 entries) on the page and mirrors every entry through `log::info!` as
+`frust-gate key-capture <n> <entry>`, where an entry is one of:
+
+- `<name>:focus`
+- `<name>:kd:<key token>:<modifier token>[:rep]` or `<name>:ku:...` (key down / key up; the
+  tokens are the Keys probe's `named:enter` / `char:a` and `s`/`c`/`a`/`m` slots, `-` when
+  absent; `:rep` marks an auto-repeat)
+- `<name>:ime:<text>:<base>,<extent>` (the editing state the platform applied)
+
 ## Coverage
 
 `tests/smoke.rs` is the automated half: it drives the real `RenderRoot`

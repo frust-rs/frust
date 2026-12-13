@@ -55,6 +55,7 @@ pub mod graph_canvas;
 pub mod i18n;
 pub mod images;
 mod images_server;
+pub mod key_capture;
 pub mod keys;
 pub mod network;
 pub mod page_fade_gate;
