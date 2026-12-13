@@ -184,12 +184,19 @@ struct PhotosPage {
 /// The asset ids the Browse and Picker panels hand to the Originals panel.
 #[derive(Clone, Copy)]
 struct SharedAssets {
-    /// The asset tapped in the Browse grid.
-    selected: RwSignal<Option<AssetId>>,
+    /// The asset tapped in the Browse grid, with its RAW resource.
+    selected: RwSignal<Option<Selection>>,
     /// The first asset id of the Picker's most recent pick that carried one.
     picked: RwSignal<Option<AssetId>>,
-    /// The RAW resource of the asset tapped in the Browse grid; `None` when it has none.
-    selected_raw: RwSignal<Option<RawResource>>,
+}
+
+/// The Browse grid's selection: the asset id and its RAW resource, held in one signal so the two
+/// cannot disagree.
+#[derive(Clone, Debug, PartialEq)]
+struct Selection {
+    id: AssetId,
+    /// `None` when the asset has no RAW resource.
+    raw: Option<RawResource>,
 }
 
 impl Component for PhotosPage {
@@ -199,7 +206,6 @@ impl Component for PhotosPage {
         SharedAssets {
             selected: RwSignal::new(None),
             picked: RwSignal::new(None),
-            selected_raw: RwSignal::new(None),
         }
     }
 
@@ -231,7 +237,6 @@ impl Component for PhotosPage {
                 .child(SizedBox(None, Some(16.0)))
                 .child(component(BrowsePanel {
                     selected: shared.selected,
-                    selected_raw: shared.selected_raw,
                 }))
                 .child(SizedBox(None, Some(16.0)))
                 .child(component(ChangesPanel {
@@ -240,7 +245,6 @@ impl Component for PhotosPage {
                 .child(SizedBox(None, Some(16.0)))
                 .child(component(OriginalsPanel {
                     selected: shared.selected,
-                    selected_raw: shared.selected_raw,
                     picked: shared.picked,
                 }))
                 .child(SizedBox(None, Some(16.0)))
@@ -969,6 +973,16 @@ fn raw_resource_text(raw: Option<&RawResource>) -> String {
     }
 }
 
+/// The Originals panel's RAW line for the export target chosen by [`export_target`]: the Browse
+/// selection's RAW resource, "unknown" for a Picker pick (picked items carry no details), or none.
+fn export_raw_line(selected: Option<&Selection>, picked: Option<&AssetId>) -> String {
+    match (selected, picked) {
+        (Some(selection), _) => raw_resource_text(selection.raw.as_ref()),
+        (None, Some(_)) => "RAW resource: unknown (picked item)".to_string(),
+        (None, None) => raw_resource_text(None),
+    }
+}
+
 /// The badge of a content type. Android reports a MIME type (`image/heic`) and iOS a uniform
 /// type identifier (`public.heic`); both shapes map to the same badge. `None` for a type the
 /// grid has no badge for.
@@ -1523,10 +1537,9 @@ fn load_cell_thumbnail(id: &AssetId, token: &CancelToken) -> Result<ImageSource,
 /// teardown cancels.
 struct ThumbCell {
     asset: GridAsset,
-    /// Set to this cell's asset on a tap; the cell insets itself while it is the selection.
-    selected: RwSignal<Option<AssetId>>,
-    /// Set to this cell's RAW resource on a tap.
-    selected_raw: RwSignal<Option<RawResource>>,
+    /// Set to this cell's asset and RAW resource on a tap; the cell insets itself while it is the
+    /// selection.
+    selected: RwSignal<Option<Selection>>,
 }
 
 struct ThumbCellState {
@@ -1564,10 +1577,10 @@ impl Component for ThumbCell {
         };
         let (empty, error_fill) = (scheme.surface_container_highest, scheme.error_container);
         let (pill, pill_text) = (scheme.primary, scheme.on_primary);
-        let is_selected = self.selected.get().as_ref() == Some(&self.asset.id);
+        let is_selected = self.selected.get().is_some_and(|s| s.id == self.asset.id);
         let target = self.asset.id.clone();
         let selected = self.selected;
-        let (selected_raw, raw) = (self.selected_raw, self.asset.raw.clone());
+        let raw = self.asset.raw.clone();
         let has_raw = raw.is_some();
         let content = move || Self::picture(source.clone(), failed, empty, error_fill);
         let inset_content = content.clone();
@@ -1601,8 +1614,10 @@ impl Component for ThumbCell {
             ),
         )
         .on_tap(move |_state: &mut Self::State| {
-            selected_raw.set(raw.clone());
-            selected.set(Some(target.clone()));
+            selected.set(Some(Selection {
+                id: target.clone(),
+                raw: raw.clone(),
+            }));
         })
     }
 }
@@ -1687,16 +1702,12 @@ impl Component for ThumbStatsLine {
 
 struct BrowsePanel {
     /// Written by a tap on a thumbnail cell.
-    selected: RwSignal<Option<AssetId>>,
-    /// Written with it: the tapped asset's RAW resource.
-    selected_raw: RwSignal<Option<RawResource>>,
+    selected: RwSignal<Option<Selection>>,
 }
 
 struct BrowsePanelState {
     /// The asset tapped in the grid, shared with the Originals panel.
-    selected: RwSignal<Option<AssetId>>,
-    /// The tapped asset's RAW resource, shared with the Originals panel.
-    selected_raw: RwSignal<Option<RawResource>>,
+    selected: RwSignal<Option<Selection>>,
     /// The access line, written by Refresh and after Manage selection.
     access: RwSignal<String>,
     /// Whether access is Limited, which shows the Manage selection banner.
@@ -1751,7 +1762,6 @@ impl Component for BrowsePanel {
         });
         BrowsePanelState {
             selected: self.selected,
-            selected_raw: self.selected_raw,
             access,
             limited,
             albums,
@@ -1828,7 +1838,7 @@ impl Component for BrowsePanel {
 
         let ids = listing.ids.clone();
         let key_ids = ids.clone();
-        let tapped = (state.selected, state.selected_raw);
+        let tapped = state.selected;
         let list = ListView::builder_keyed(
             row_count(ids.len()),
             ROW_EXTENT,
@@ -1908,7 +1918,7 @@ const UNREAD_ACCESS: &str = "Photo access: not read yet";
 /// One list row: up to [`COLUMNS`] thumbnail cells with a gap between them.
 fn thumb_row(
     assets: Vec<GridAsset>,
-    (selected, selected_raw): (RwSignal<Option<AssetId>>, RwSignal<Option<RawResource>>),
+    selected: RwSignal<Option<Selection>>,
 ) -> impl View<BrowsePanelState> {
     let mut cells = row();
     for (index, asset) in assets.iter().enumerate() {
@@ -1918,7 +1928,6 @@ fn thumb_row(
         cells = cells.child(component(ThumbCell {
             asset: asset.clone(),
             selected,
-            selected_raw,
         }));
     }
     SizedBox(None, Some(ROW_EXTENT)).child(cells)
@@ -2397,18 +2406,14 @@ const DECODE_BOX: f64 = 240.0;
 
 struct OriginalsPanel {
     /// The Browse grid's selection.
-    selected: RwSignal<Option<AssetId>>,
-    /// The Browse selection's RAW resource.
-    selected_raw: RwSignal<Option<RawResource>>,
+    selected: RwSignal<Option<Selection>>,
     /// The Picker's most recent asset id.
     picked: RwSignal<Option<AssetId>>,
 }
 
 struct OriginalsPanelState {
-    selected: RwSignal<Option<AssetId>>,
+    selected: RwSignal<Option<Selection>>,
     picked: RwSignal<Option<AssetId>>,
-    /// The Browse selection's RAW resource.
-    selected_raw: RwSignal<Option<RawResource>>,
     /// Index into [`VERSIONS`], written by the version buttons only.
     version: RwSignal<usize>,
     /// Index into [`RESOURCES`], written by the resource buttons only.
@@ -2512,7 +2517,6 @@ impl Component for OriginalsPanel {
         OriginalsPanelState {
             selected: self.selected,
             picked: self.picked,
-            selected_raw: self.selected_raw,
             version: RwSignal::new(0),
             resource: RwSignal::new(0),
             network: RwSignal::new(true),
@@ -2541,10 +2545,11 @@ impl Component for OriginalsPanel {
         let track = scheme.surface_container_highest;
 
         let busy = matches!(state.work.signal().get(), AsyncValue::Loading(_));
-        let target = export_target(state.selected.get(), state.picked.get());
+        let (selection, picked) = (state.selected.get(), state.picked.get());
+        let target = export_target(selection.as_ref().map(|s| s.id.clone()), picked.clone());
         let selected_version = state.version.get();
         let selected_resource = state.resource.get();
-        let raw_line = raw_resource_text(state.selected_raw.get().as_ref());
+        let raw_line = export_raw_line(selection.as_ref(), picked.as_ref());
         let network = state.network.get();
         let progress = state.progress.get();
         let result = state.result.get();
@@ -4296,6 +4301,28 @@ mod tests {
             "RAW resource: a.dng (com.adobe.raw-image)"
         );
         assert_eq!(raw_resource_text(None), "RAW resource: none");
+        let id = AssetId::from_raw("a");
+        let selection = Selection {
+            id: id.clone(),
+            raw: Some(raw.clone()),
+        };
+        assert_eq!(
+            export_raw_line(Some(&selection), Some(&id)),
+            "RAW resource: a.dng (com.adobe.raw-image)"
+        );
+        let plain = Selection {
+            id: id.clone(),
+            raw: None,
+        };
+        assert_eq!(
+            export_raw_line(Some(&plain), Some(&id)),
+            "RAW resource: none"
+        );
+        assert_eq!(
+            export_raw_line(None, Some(&id)),
+            "RAW resource: unknown (picked item)"
+        );
+        assert_eq!(export_raw_line(None, None), "RAW resource: none");
         let cell = GridAsset::new(AssetId::from_raw("a"), None, None).with_raw(Some(raw.clone()));
         assert_eq!(cell.raw, Some(raw));
     }
