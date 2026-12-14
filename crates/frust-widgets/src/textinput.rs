@@ -1281,7 +1281,7 @@ impl<State: 'static> TextInputView<State> {
     }
 
     /// Set every keyboard-behaviour flag at once (default [`ImeHints::DEFAULT`]).
-    /// `secret` is ignored here: use [`obscured(true)`](Self::obscured) for a secret field.
+    /// `secret` only turns assistance off here; [`obscured(true)`](Self::obscured) makes it secret.
     pub fn ime_hints(mut self, hints: ImeHints) -> Self {
         self.ime_hints = hints;
         self
@@ -2205,13 +2205,14 @@ impl TextInputWidget {
             // (a field that starts non-secret and flips a frame later has
             // already leaked to the IME).
             // Secrecy comes from `obscured` alone: an unobscured field never
-            // publishes `secret`, whatever `.ime_hints` was given.
+            // publishes `secret`, whatever `.ime_hints` was given. A caller that
+            // asked for `secret` still gets the assistance that flag turns off.
             hints: if self.obscured {
                 ImeHints::SECRET
             } else {
                 ImeHints {
                     secret: false,
-                    ..self.ime_hints
+                    ..self.ime_hints.effective()
                 }
             },
             // A read-only field publishes an *active* surface like any other —
@@ -9886,8 +9887,10 @@ mod tests {
             published_hints(move |v| v.ime_hints(mixed)),
             ImeHints {
                 secret: false,
-                ..mixed
-            }
+                empty_backspace: true,
+                ..ImeHints::SECRET
+            },
+            "a requested secret keeps assistance off and the other behaviour flags"
         );
         assert_eq!(
             published_hints(|v| v.ime_hints(ImeHints::SECRET).obscured(true)),
