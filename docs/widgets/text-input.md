@@ -97,12 +97,37 @@ follow the paragraph direction (`textinput-single-line-align-direction-blind`). 
 given a centred text style, inert before, now centres. The shadcn, Material and beUI fields forward
 both builders, and the shadcn textarea forwards `text_align`.
 
+## Hardware Keys on Android and iOS
+
+Both mobile shells offer every hardware key to the tree before the platform text system (see
+[hardware-keyboard.md](../shells/hardware-keyboard.md)); `EventCtx::platform_text_input()` names the
+host (`None` on desktop, web and in tests, where the field types, deletes and edits itself). On
+Android and iOS a focused `text_input` **leaves** these presses to the platform
+(`EventCtx::leave_key_to_platform`), so no ancestor handler, shortcut, menu item or focus traversal
+sees them, the press and its release stay unhandled, and the platform types or edits:
+
+- A character with neither Ctrl nor Meta, Shift and Alt included (the platform types the layout's
+  character).
+- Backspace and Delete under any modifiers.
+- The edit chords: Ctrl+C/X/V/A on Android, Command+C/X/V/A with no other modifier on iOS.
+- iOS only: the arrows, Home, End, PageUp and PageDown under any modifiers (UIKit moves the caret).
+  On Android the field moves the caret itself.
+- Every key, whatever it is, while a composition is live.
+
+Outside a composition the field handles hardware Enter itself at the first offer (submit, or a
+newline in a multi-line field per `submit_on_enter`), so a platform fallback never submits it
+again. While a composition is live the field leaves every key to the platform, Enter included. On
+Android an Enter the keyboard app does not consume then ends the composition, keeping its text,
+and submits (or inserts a newline in a multi-line field). Outside a composition Tab, Escape, Insert
+and the function keys are never the platform's here. An `on_key` hook that returns `Handled` wins
+over all of the above.
+
 ## Text Field Contract
 
 - **Composition and submit.** While an editor-owned preedit is live, Enter confirms the IME
   candidate: no `on_submit`, no newline. A composing range the platform keyboard owns (Android, iOS)
-  does not hold Enter: Enter ends the range, keeping its text, and then submits or inserts a
-  newline. `on_composing_change(state, bool)` reports each transition once: `true` before the
+  leaves Enter to the platform like every other key (Hardware Keys on Android and iOS gives what
+  follows). `on_composing_change(state, bool)` reports each transition once: `true` before the
   `on_change` of the first preedit update, `false` after the `on_change` of the text that ended it
   (a desktop empty preedit followed by the commit counts as one ending). A cancelled composition
   reports `false` with the next event the field handles; a callback replaced

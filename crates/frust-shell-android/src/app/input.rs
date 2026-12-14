@@ -8,8 +8,8 @@ use frust_core::event::{
 };
 use frust_reactive::ReactiveRuntime;
 use frust_shell_common::hardware_key::{
-    KeyAction, KeyVerdict, MobilePlatform, editable_focus, modifiers_from_android_meta,
-    named_from_android_keycode, resolve_key,
+    KeyAction, KeyVerdict, MobilePlatform, modifiers_from_android_meta, named_from_android_keycode,
+    resolve_key,
 };
 use frust_shell_common::perf;
 use frust_shell_common::resample::RawPointerSample;
@@ -349,13 +349,13 @@ impl AndroidAppHandle {
 
     /// Feed one hardware or injected key callback (`nativeOnKey`) to the tree
     /// through the shared [`HardwareKeys`](frust_shell_common::hardware_key::HardwareKeys)
-    /// router, which owns every mapping table and the rule that a plain
-    /// character never reaches a focused editable as a key (typed text arrives
-    /// through IME state sync). `unicode_char`/`base_char` are code points, `0`
-    /// for none. A focused Terminal editable that sets `ImeState::alt_is_meta`
-    /// reads an Alt chord's base character; otherwise Alt types the layout's
-    /// character. The verdict tells the view whether the platform may still
-    /// act on the event.
+    /// router, which owns every mapping table and delivers every press that
+    /// resolves to a key, whatever is focused. `unicode_char`/`base_char` are
+    /// code points, `0` for none; a Ctrl, Meta or Alt chord reads the base
+    /// character. The verdict tells the view whether the platform may still act
+    /// on the event: a press the tree declined ([`KeyVerdict::Delivered`]) or the
+    /// focused field left to the platform ([`KeyVerdict::LeftToPlatform`]) goes on
+    /// to the platform's text handling, and the view tells the two apart.
     pub(crate) fn hardware_key(
         &mut self,
         action: KeyAction,
@@ -366,13 +366,11 @@ impl AndroidAppHandle {
         repeat_count: i32,
     ) -> KeyVerdict {
         let mods = modifiers_from_android_meta(meta_state);
-        let focus = editable_focus(&*self.app);
         let key = resolve_key(
             named_from_android_keycode(key_code),
             &code_point_text(unicode_char),
             &code_point_text(base_char),
             mods,
-            focus,
         );
         // Frame-gate latch: a key between frames forces the next frame to run
         // (see `dispatch_touch`).
@@ -394,8 +392,7 @@ impl AndroidAppHandle {
 
     /// Deliver a soft-keyboard Backspace that had nothing to delete
     /// (`nativeOnSoftBackspace`) to the focused widget as a Backspace press and
-    /// release through [`HardwareKeys::soft_backspace`], which skips only the
-    /// platform-owned route a hardware Backspace takes. Runs under
+    /// release through [`HardwareKeys::soft_backspace`]. Runs under
     /// [`under_root_owner`] and latches the frame gate like the other input entry
     /// points. The verdict is [`KeyVerdict::NotDelivered`] with nothing focused.
     pub(crate) fn soft_backspace(&mut self) -> KeyVerdict {

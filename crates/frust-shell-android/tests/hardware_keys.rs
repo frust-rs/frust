@@ -4,8 +4,10 @@
 //! so this file pins on the source (precedent: `tests/frame_sync.rs`) what a
 //! host build cannot reach: the export's home and signature, the numeric ABI
 //! shared with `frust_shell_common::hardware_key`, the order and gating of the
-//! offers in `FrustSurfaceView`, the places that release held keys, and that
-//! the Rust caller hands the router the focused editable's kind.
+//! offers in `FrustSurfaceView` (the framework first, before the IME, then at
+//! most one platform fallback for a declined press), the places that release
+//! held keys, and that the Rust caller resolves a key without reading what is
+//! focused.
 
 const LIB: &str = include_str!("../src/lib.rs");
 const GLUE: &str = include_str!("../src/jni_glue.rs");
@@ -173,6 +175,7 @@ fn action_and_verdict_codes_match_shell_common() {
         ("KEY_VERDICT_NOT_DELIVERED", "NotDelivered"),
         ("KEY_VERDICT_DELIVERED", "Delivered"),
         ("KEY_VERDICT_HANDLED", "Handled"),
+        ("KEY_VERDICT_LEFT", "LeftToPlatform"),
     ] {
         assert_eq!(
             number_after(&kotlin, k),
@@ -182,80 +185,379 @@ fn action_and_verdict_codes_match_shell_common() {
     }
 }
 
+/// Guarantee: a press the field left to the platform crosses as its own code,
+/// 3, on both sides: `KEY_VERDICT_LEFT` in the view and
+/// `KeyVerdict::LeftToPlatform` in Rust, and the JNI export returns the code
+/// unchanged. The trace names it.
 #[test]
-fn existing_enter_and_edit_chords_run_before_the_offer() {
+fn the_left_verdict_is_three_on_both_sides() {
     let kotlin = code(KOTLIN);
-    let body = block(&kotlin, "override fun onKeyDown(");
-    let enter = at(body, "nativeImeAction(handle, EditorInfo.IME_ACTION_DONE)");
-    let chord = at(body, "dispatchEditCommand(command)");
-    let offer = at(body, "offerKey(event)");
-    assert!(
-        enter < chord && chord < offer,
-        "Enter and the Ctrl edit chords must run before the key is offered"
-    );
-}
-
-#[test]
-fn terminal_chords_are_offered_before_the_editor_action_and_edit_command() {
-    let kotlin = code(KOTLIN);
-    let body = block(&kotlin, "override fun onKeyDown(");
-    let terminal = at(body, "offerTerminalChordFirst(keyCode, event)");
-    let enter = at(body, "nativeImeAction(handle, EditorInfo.IME_ACTION_DONE)");
-    let chord = at(body, "dispatchEditCommand(command)");
-    assert!(
-        terminal < enter && terminal < chord,
-        "the Terminal offer must run before the editor action and the edit command"
-    );
-}
-
-#[test]
-fn terminal_offer_is_gated_and_an_unhandled_offer_is_not_consumed() {
-    let kotlin = code(KOTLIN);
-    let body = squash(block(&kotlin, "private fun offerTerminalChordFirst("));
-    assert_has(
-        &body,
-        "lastKnownState?.contentType != CONTENT_TYPE_TERMINAL",
-        "the Terminal branch is gated on the active content type",
-    );
-    let offer = at(&body, "offerKey(event)");
-    let add = at(&body, "consumedDownKeys.add(keyCode)");
-    let remove = at(&body, "consumedDownKeys.remove(keyCode)");
-    assert!(
-        offer < add && add < remove,
-        "a handled offer is consumed and an unhandled one is removed again"
-    );
-}
-
-#[test]
-fn a_declined_terminal_enter_is_consumed_without_the_editor_action() {
-    let kotlin = code(KOTLIN);
-    let body = squash(block(&kotlin, "private fun offerTerminalChordFirst("));
-    assert_has(
-        &body,
-        "val enterDelivered = isEnter && verdict == KEY_VERDICT_DELIVERED",
-        "only a delivered Enter is kept from the editor action, never an edit chord",
-    );
-    assert_has(
-        &body,
-        "if (verdict == KEY_VERDICT_HANDLED || enterDelivered) { consumedDownKeys.add(keyCode)",
-        "a declined Enter the tree received is consumed like a handled one",
-    );
-}
-
-#[test]
-fn non_terminal_order_is_unchanged_by_the_terminal_branch() {
-    let kotlin = code(KOTLIN);
-    let body = block(&kotlin, "override fun onKeyDown(");
+    assert_eq!(number_after(&kotlin, "KEY_VERDICT_LEFT"), 3);
+    let common = code(COMMON);
     assert_eq!(
-        body.matches("offerKey(event)").count(),
-        1,
-        "onKeyDown offers a key once; the Terminal helper owns its own offer"
+        number_after(block(&common, "pub enum KeyVerdict"), "LeftToPlatform"),
+        3
     );
-    let general = at(body, "offerKey(event)");
+    let export = squash(block(&code(GLUE), "fn native_on_key("));
+    assert_has(
+        &export,
+        "jint::from(verdict.code())",
+        "the verdict code crosses unchanged",
+    );
     assert!(
-        at(body, "nativeImeAction(handle, EditorInfo.IME_ACTION_DONE)") < general
-            && at(body, "dispatchEditCommand(command)") < general,
-        "non-Terminal Enter and edit chords still run before the general offer"
+        !export.contains("match verdict") && !export.contains(".min("),
+        "nothing clamps or remaps the verdict: {export}"
+    );
+    assert_has(
+        &squash(block(&kotlin, "private fun traceKey(")),
+        "KEY_VERDICT_LEFT -> \"left\"",
+        "the trace names the left verdict",
+    );
+}
+
+/// Guarantee: the pre-IME stage treats a left press like a declined one: it is
+/// not consumed and goes to the keyboard app through `super`. Only a handled
+/// down is consumed there.
+#[test]
+fn a_left_pre_ime_press_is_not_consumed() {
+    let kotlin = code(KOTLIN);
+    let pre = squash(block(&kotlin, "override fun onKeyPreIme("));
+    assert!(
+        !pre.contains("KEY_VERDICT_LEFT"),
+        "the pre-IME stage has no rule of its own for a left press: {pre}"
+    );
+    assert_eq!(
+        pre.matches("verdict == KEY_VERDICT_HANDLED").count(),
+        2,
+        "a down is consumed only when handled"
+    );
+    assert_has(
+        &pre,
+        "preImeVerdict = verdict",
+        "the verdict is kept for onKeyDown",
+    );
+}
+
+/// Guarantee: in `onKeyDown`, a left Enter or numpad Enter on a focused field,
+/// bare or modified, finishes the keyboard app's composition, then offers the
+/// same key event to the tree again, so its modifiers reach the field, and is
+/// consumed (its up too). No editor action runs: that would replay a bare Enter.
+#[test]
+fn a_left_enter_in_a_field_ends_the_composition_then_is_offered_again() {
+    let kotlin = code(KOTLIN);
+    let helper = squash(block(&kotlin, "private fun leftKeyInField("));
+    let gate = at(
+        &helper,
+        "if (!imeActive || verdict != KEY_VERDICT_LEFT) { return null }",
+    );
+    let enter = at(&helper, "if (isEnterKey(keyCode)) {");
+    let finish = at(&helper, "activeConnection?.finishComposingForKey()");
+    let again = at(&helper, "offerKey(event)");
+    let consumed = at(&helper, "return \"left-enter\"");
+    assert!(
+        gate < enter && enter < finish && finish < again && again < consumed,
+        "gate, Enter, finish the composition, the second offer, consumed: {helper}"
+    );
+    assert_eq!(helper.matches("offerKey(").count(), 1, "offered again once");
+    assert!(
+        !helper.contains("nativeImeAction("),
+        "the editor action would replay the Enter without its modifiers: {helper}"
+    );
+    assert_has(
+        &squash(block(&kotlin, "private fun offerKey(")),
+        "event.metaState, event.repeatCount, ) pollImeAfterDispatch() return verdict",
+        "the second offer carries the event's modifiers and reconciles the IME",
+    );
+    for narrowing in [
+        "isShiftPressed",
+        "isCtrlPressed",
+        "isAltPressed",
+        "isMetaPressed",
+    ] {
+        let enter_branch = &helper[enter..consumed];
+        assert!(
+            !enter_branch.contains(narrowing),
+            "every left Enter, bare or modified: `{narrowing}`"
+        );
+    }
+    let finish_body = squash(block(&kotlin, "fun finishComposingForKey("));
+    assert!(
+        at(&finish_body, "finishComposingText()") < at(&finish_body, "pushMirror()"),
+        "the composition ends on the mirror, then the mirror is pushed past any batch edit"
+    );
+    let down = squash(block(&kotlin, "override fun onKeyDown("));
+    assert_has(
+        &down,
+        "val leftRoute = leftKeyInField(keyCode, event, verdict) if (leftRoute != null) \
+         { consumedDownKeys.add(keyCode) traceKey(\"post-ime\", leftRoute, event, verdict) \
+         return true }",
+        "a press the left rules took is consumed, its up too",
+    );
+    assert!(
+        at(&down, "if (verdict == KEY_VERDICT_HANDLED") < at(&down, "leftKeyInField(")
+            && at(&down, "leftKeyInField(") < at(&down, "declinedKeyFallback(keyCode, event)"),
+        "the left rules run after the handled return and before any fallback"
+    );
+}
+
+/// Guarantee: a left bare Escape on a focused field is consumed and reaches
+/// neither a fallback nor `super`, so Android never reads it as Back. Only a
+/// bare one: a modified Escape goes on like any other press.
+#[test]
+fn a_left_bare_escape_in_a_field_is_consumed() {
+    let kotlin = code(KOTLIN);
+    let helper = squash(block(&kotlin, "private fun leftKeyInField("));
+    assert_has(
+        &helper,
+        "if (keyCode == KeyEvent.KEYCODE_ESCAPE && event.hasNoModifiers()) \
+         { return \"left-escape\" }",
+        "a bare Escape is consumed with nothing else",
+    );
+    for other in [
+        "declinedKeyFallback(",
+        "super.",
+        "dispatchEditCommand(",
+        "hardwareTextFallback(",
+    ] {
+        assert!(
+            !helper.contains(other),
+            "the left rules reach no fallback and not super: `{other}`"
+        );
+    }
+    assert!(
+        helper.ends_with("return null }"),
+        "any other left press goes on to declinedKeyFallback: {helper}"
+    );
+}
+
+/// Guarantee: a press reaches the tree before any platform fallback. Every
+/// fallback lives in `declinedKeyFallback`, in the order edit command, then
+/// text fallback, and none runs unless a field is focused. The fallback has
+/// no Enter step and never runs the editor action.
+#[test]
+fn declined_fallbacks_run_in_order_behind_ime_active() {
+    let kotlin = code(KOTLIN);
+    let body = squash(block(&kotlin, "private fun declinedKeyFallback("));
+    let gate = at(&body, "if (!imeActive) { return null }");
+    let chord = at(&body, "dispatchEditCommand(command)");
+    let text = at(&body, "return hardwareTextFallback(keyCode, event)");
+    assert!(
+        gate < chord && chord < text,
+        "the imeActive gate, then the edit command, then the text fallback"
+    );
+    for enter in [
+        "nativeImeAction(",
+        "isEnterKey(",
+        "KEYCODE_ENTER",
+        "KEYCODE_NUMPAD_ENTER",
+    ] {
+        assert!(
+            !body.contains(enter),
+            "the fallback has no Enter step: `{enter}`"
+        );
+    }
+    assert_has(
+        &body,
+        "if (event.isCtrlPressed) { val command = when (keyCode) { \
+         KeyEvent.KEYCODE_C -> EDIT_COMMAND_COPY KeyEvent.KEYCODE_X -> EDIT_COMMAND_CUT \
+         KeyEvent.KEYCODE_V -> EDIT_COMMAND_PASTE KeyEvent.KEYCODE_A -> EDIT_COMMAND_SELECT_ALL",
+        "the edit command answers Ctrl+C/X/V/A only",
+    );
+    let enter_key = squash(span(
+        &kotlin,
+        "private fun isEnterKey(",
+        "private fun declinedEnterInField(",
+    ));
+    assert_has(
+        &enter_key,
+        "keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER",
+        "Enter and numpad Enter are both Enter",
+    );
+    let down = block(&kotlin, "override fun onKeyDown(");
+    for fallback in [
+        "nativeImeAction(",
+        "dispatchEditCommand(",
+        "hardwareTextFallback(",
+    ] {
+        assert!(
+            !down.contains(fallback),
+            "onKeyDown reaches `{fallback}` only through declinedKeyFallback"
+        );
+    }
+    assert!(
+        at(down, "offeredPreIme(event)") < at(down, "declinedKeyFallback(keyCode, event)"),
+        "the press is offered (or its pre-IME verdict read) before any fallback"
+    );
+}
+
+/// Guarantee: a press the tree handled never reaches a fallback, at either
+/// stage.
+#[test]
+fn a_handled_press_reaches_no_fallback() {
+    let kotlin = code(KOTLIN);
+    let down = squash(block(&kotlin, "override fun onKeyDown("));
+    assert_has(
+        &down,
+        "if (verdict == KEY_VERDICT_HANDLED || declinedEnterInField(keyCode, verdict)) \
+         { consumedDownKeys.add(keyCode) traceKey(\"post-ime\", \"core\", event, verdict) return true }",
+        "a handled down is consumed and returns",
+    );
+    assert!(
+        at(&down, "if (verdict == KEY_VERDICT_HANDLED")
+            < at(&down, "declinedKeyFallback(keyCode, event)"),
+        "the handled return comes before the fallback"
+    );
+    assert_eq!(
+        down.matches("declinedKeyFallback(").count(),
+        1,
+        "onKeyDown runs the fallback at one place only"
+    );
+    let pre = block(&kotlin, "override fun onKeyPreIme(");
+    for fallback in [
+        "declinedKeyFallback(",
+        "nativeImeAction(",
+        "dispatchEditCommand(",
+        "hardwareTextFallback(",
+    ] {
+        assert!(
+            !pre.contains(fallback),
+            "the pre-IME stage runs no fallback: `{fallback}`"
+        );
+    }
+}
+
+/// Guarantee: an Enter or numpad Enter the tree received and declined
+/// (`KEY_VERDICT_DELIVERED`, not left) while a field is focused, bare or
+/// modified, is consumed in `onKeyDown` (its up too, through
+/// `consumedDownKeys`) and reaches no fallback and no editor action, whatever
+/// the field's content type. The field gets that Enter once. With no field
+/// focused the rule does not apply and the press goes to `super`.
+#[test]
+fn a_declined_enter_is_consumed_for_every_field() {
+    let kotlin = code(KOTLIN);
+    let helper = squash(span(
+        &kotlin,
+        "private fun declinedEnterInField(",
+        "private fun declinedKeyFallback(",
+    ));
+    assert_has(
+        &helper,
+        "private fun declinedEnterInField(keyCode: Int, verdict: Int): Boolean = \
+         imeActive && verdict == KEY_VERDICT_DELIVERED && isEnterKey(keyCode)",
+        "every delivered Enter while a field is focused",
+    );
+    for narrowing in [
+        "isShiftPressed",
+        "isCtrlPressed",
+        "isAltPressed",
+        "isMetaPressed",
+        "contentType",
+    ] {
+        assert!(
+            !helper.contains(narrowing),
+            "the rule holds for every Enter on every field, not only `{narrowing}`: {helper}"
+        );
+    }
+    let down = squash(block(&kotlin, "override fun onKeyDown("));
+    let consumed = at(
+        &down,
+        "if (verdict == KEY_VERDICT_HANDLED || declinedEnterInField(keyCode, verdict)) \
+         { consumedDownKeys.add(keyCode)",
+    );
+    assert!(
+        consumed < at(&down, "declinedKeyFallback(keyCode, event)"),
+        "a declined Enter in a field returns before any fallback"
+    );
+    assert!(
+        consumed < at(&down, "leftKeyInField("),
+        "a declined Enter returns before the left rules, so no editor action follows it"
+    );
+    assert!(
+        !down.contains("nativeImeAction("),
+        "onKeyDown itself never runs the editor action"
+    );
+    assert!(
+        down.ends_with("return super.onKeyDown(keyCode, event) }"),
+        "with no field focused a declined Enter still reaches super: {down}"
+    );
+}
+
+/// Guarantee: no hardware Enter is followed by the editor action.
+/// `nativeImeAction` is called from one place only, the soft keyboard's
+/// `performEditorAction`, and no stage of the hardware key path reaches it.
+#[test]
+fn no_hardware_enter_reaches_the_editor_action() {
+    let kotlin = code(KOTLIN);
+    assert_eq!(
+        kotlin.matches("nativeImeAction(").count(),
+        2,
+        "the external declaration and performEditorAction only"
+    );
+    for sig in [
+        "private fun leftKeyInField(",
+        "override fun onKeyPreIme(",
+        "override fun onKeyDown(",
+        "override fun onKeyUp(",
+        "private fun declinedKeyFallback(",
+        "private fun hardwareTextFallback(",
+        "private fun offerKey(",
+    ] {
+        assert!(
+            !block(&kotlin, sig).contains("nativeImeAction("),
+            "{sig} never runs the editor action"
+        );
+    }
+}
+
+/// Guarantee: the soft keyboard's own editor action (its Done key) still
+/// submits through `nativeImeAction` and reconciles the IME.
+#[test]
+fn the_soft_keyboard_editor_action_path_is_kept() {
+    let kotlin = code(KOTLIN);
+    let body = squash(block(
+        &kotlin,
+        "override fun performEditorAction(actionCode: Int): Boolean",
+    ));
+    assert_has(
+        &body,
+        "if (handle != 0L) { nativeImeAction(handle, actionCode) pollImeAfterDispatch() } \
+         return true",
+        "performEditorAction forwards the action and polls the IME",
+    );
+}
+
+/// Guarantee: exactly one stage offers each event. `onKeyDown` reuses the
+/// pre-IME verdict for an event the pre-IME stage offered, and `onKeyUp`
+/// offers only an up that had no pre-IME stage.
+#[test]
+fn on_key_down_never_offers_an_event_the_pre_ime_stage_offered() {
+    let kotlin = code(KOTLIN);
+    let down = squash(block(&kotlin, "override fun onKeyDown("));
+    assert_has(
+        &down,
+        "val verdict = if (offeredPreIme(event)) preImeVerdict else offerKey(event)",
+        "a pre-IME offered event is not offered again",
+    );
+    assert_eq!(
+        down.matches("offerKey(").count(),
+        1,
+        "onKeyDown offers at one place only"
+    );
+    let pre = squash(block(&kotlin, "override fun onKeyPreIme("));
+    assert!(
+        at(&pre, "val verdict = offerKey(event)") < at(&pre, "preImeVerdict = verdict"),
+        "the pre-IME stage records the verdict it got"
+    );
+    let up = squash(block(&kotlin, "override fun onKeyUp("));
+    assert_has(
+        &up,
+        "if (handle != 0L && offerable(event) && !offeredPreIme(event)) { val verdict = offerKey(event)",
+        "onKeyUp offers only an up the pre-IME stage did not",
+    );
+    assert_has(
+        block(&kotlin, "private fun clearKeyBookkeeping("),
+        "preImeVerdict = KEY_VERDICT_NOT_DELIVERED",
+        "clearKeyBookkeeping forgets the recorded verdict",
     );
 }
 
@@ -272,46 +574,52 @@ fn edit_command_codes_are_unchanged() {
     }
 }
 
+/// Guarantee: every offerable press is offered before the IME, with or
+/// without a focused field. The pre-IME offer is gated only on a live handle
+/// and `offerable`.
 #[test]
-fn pre_ime_offer_is_gated_on_no_editable_or_terminal_press() {
+fn pre_ime_offer_is_gated_only_on_the_handle_and_offerable() {
     let kotlin = code(KOTLIN);
     let body = squash(block(&kotlin, "override fun onKeyPreIme("));
     assert_has(
         &body,
-        "if (handle == 0L || !offerable(event) || (imeActive && !terminalPreImeOffer(event))) { return super.onKeyPreIme(keyCode, event) }",
-        "the pre-IME offer is skipped while an editable is active, bar a Terminal press",
+        "if (handle == 0L || !offerable(event)) { return super.onKeyPreIme(keyCode, event) }",
+        "only a missing handle or an unofferable event skips the pre-IME offer",
     );
+    for focus in ["imeActive", "lastKnownState", "contentType"] {
+        assert!(
+            !body.contains(focus),
+            "the pre-IME offer does not depend on the focused field: `{focus}`"
+        );
+    }
 }
 
+/// Guarantee: a down the tree handled at the pre-IME stage is consumed, so
+/// the IME never sees it, and the up of a consumed down is consumed too.
 #[test]
-fn terminal_pre_ime_predicate_names_delete_and_modified_backspace() {
+fn a_handled_pre_ime_down_is_consumed_and_its_up_too() {
     let kotlin = code(KOTLIN);
-    let body = squash(block(&kotlin, "private fun terminalPreImeOffer("));
+    let body = squash(block(&kotlin, "override fun onKeyPreIme("));
     assert_has(
         &body,
-        "event.keyCode == KeyEvent.KEYCODE_FORWARD_DEL ||",
-        "forward Delete is offered unconditionally",
+        "val consumed = if (event.action == KeyEvent.ACTION_DOWN) { \
+         if (verdict == KEY_VERDICT_HANDLED) { consumedDownKeys.add(keyCode) } \
+         else { consumedDownKeys.remove(keyCode) } verdict == KEY_VERDICT_HANDLED } \
+         else { consumedDownKeys.remove(keyCode) }",
+        "a handled down is consumed; an up is consumed exactly when its down was",
     );
     assert_has(
         &body,
-        "event.keyCode == KeyEvent.KEYCODE_DEL && ( event.isShiftPressed || event.isCtrlPressed || event.isAltPressed || event.isMetaPressed )",
-        "Backspace is offered only with a modifier",
-    );
-}
-
-#[test]
-fn terminal_pre_ime_predicate_is_gated_on_terminal() {
-    let kotlin = code(KOTLIN);
-    let body = squash(block(&kotlin, "private fun terminalPreImeOffer("));
-    assert_has(
-        &body,
-        "if (lastKnownState?.contentType != CONTENT_TYPE_TERMINAL) { return false }",
-        "the predicate is Terminal only",
+        "if (consumed) { traceKey(\"pre-ime\", \"core\", event, verdict) return true }",
+        "a consumed press is kept from the IME",
     );
 }
 
+/// Guarantee: a press the pre-IME stage offered and the tree declined
+/// reaches the IME through `super`, and the stage records the event so the
+/// post-IME stage does not offer it again.
 #[test]
-fn terminal_pre_ime_offer_records_event_and_falls_back_to_super() {
+fn a_declined_pre_ime_press_is_recorded_and_returns_super() {
     let kotlin = code(KOTLIN);
     let body = block(&kotlin, "override fun onKeyPreIme(");
     let record = at(body, "preImeEventTime = event.eventTime");
@@ -319,31 +627,53 @@ fn terminal_pre_ime_offer_records_event_and_falls_back_to_super() {
     assert!(record < offer, "the event is recorded before it is offered");
     assert_has(
         &squash(body),
-        "traceKey(\"pre-ime\", \"super\", event, verdict) return super.onKeyPreIme(keyCode, event)",
+        "traceKey(\"pre-ime\", \"super\", event, verdict) return super.onKeyPreIme(keyCode, event) }",
         "a declined pre-IME offer reaches the IME",
     );
-    let down = squash(block(&kotlin, "override fun onKeyDown("));
-    assert_has(
-        &down,
-        "offeredPreIme(event) && terminalPreImeOffer(event)",
-        "a declined, passed-through Delete still deletes once",
-    );
 }
 
+/// Guarantee: the Terminal-specific key helpers are gone, and the key path
+/// treats every field alike. The content type itself still maps to an input
+/// type outside the key path.
 #[test]
-fn terminal_pre_ime_predicate_kdoc_names_source_of_truth() {
-    let at_fn = at(KOTLIN, "private fun terminalPreImeOffer(");
-    let kdoc = &KOTLIN[KOTLIN[..at_fn].rfind("/**").expect("kdoc")..at_fn];
-    assert_has(
-        kdoc,
+fn terminal_key_helpers_are_gone() {
+    for name in [
+        "offerTerminalChordFirst",
+        "terminalPreImeOffer",
+        "terminalDeliveredFallsBack",
         "terminal_platform_owned",
-        "the predicate names its source of truth",
-    );
+    ] {
+        assert!(!KOTLIN.contains(name), "`{name}` is still in the view");
+    }
+    let kotlin = code(KOTLIN);
+    for sig in [
+        "override fun onKeyPreIme(",
+        "override fun onKeyDown(",
+        "override fun onKeyUp(",
+        "private fun declinedKeyFallback(",
+        "private fun hardwareTextFallback(",
+        "private fun offerKey(",
+    ] {
+        let body = block(&kotlin, sig);
+        assert!(
+            !body.contains("CONTENT_TYPE_TERMINAL") && !body.contains("contentType"),
+            "{sig} reads no content type"
+        );
+    }
 }
 
+/// Guarantee: system, media, gamepad and never-intercept keys are never
+/// offered, at either stage.
 #[test]
 fn system_keys_are_never_offered() {
     let kotlin = code(KOTLIN);
+    for sig in ["override fun onKeyPreIme(", "override fun onKeyDown("] {
+        assert_has(
+            &squash(block(&kotlin, sig)),
+            "if (handle == 0L || !offerable(event)) {",
+            sig,
+        );
+    }
     let guard = span(
         &kotlin,
         "private fun offerable(",
@@ -351,6 +681,11 @@ fn system_keys_are_never_offered() {
     );
     assert_has(guard, "!event.isSystem", "offerable guard");
     assert_has(guard, "!neverIntercepted(event.keyCode)", "offerable guard");
+    assert_has(
+        guard,
+        "!KeyEvent.isGamepadButton(event.keyCode)",
+        "offerable guard",
+    );
     let never = block(&kotlin, "private fun neverIntercepted(");
     for key in [
         "KEYCODE_BACK",
@@ -361,6 +696,8 @@ fn system_keys_are_never_offered() {
     }
 }
 
+/// Guarantee: every offer, and every fallback that edits the field, still
+/// reconciles the IME in the same event pass.
 #[test]
 fn every_offer_reconciles_the_ime() {
     let kotlin = code(KOTLIN);
@@ -368,6 +705,21 @@ fn every_offer_reconciles_the_ime() {
     assert!(
         at(body, "nativeOnKey(") < at(body, "pollImeAfterDispatch()"),
         "offerKey must reconcile the IME after handing the key over"
+    );
+    for sig in [
+        "override fun onKeyPreIme(",
+        "override fun onKeyDown(",
+        "override fun onKeyUp(",
+    ] {
+        assert!(
+            !block(&kotlin, sig).contains("nativeOnKey("),
+            "{sig} offers only through offerKey"
+        );
+    }
+    assert_has(
+        block(&kotlin, "private fun dispatchEditCommand("),
+        "pollImeAfterDispatch()",
+        "the edit command reconciles the IME",
     );
 }
 
@@ -537,12 +889,12 @@ fn a_down_not_handled_clears_its_consumed_marker() {
         "onKeyPreIme: a down not handled drops a stale marker",
     );
     let down = block(&kotlin, "override fun onKeyDown(");
-    let handled = at(down, "if (verdict == KEY_VERDICT_HANDLED) {");
+    let handled = at(down, "if (verdict == KEY_VERDICT_HANDLED");
     let after = &down[handled..];
     let returned = at(after, "return true");
     let cleared = at(after, "consumedDownKeys.remove(keyCode)");
     assert!(
-        returned < cleared && cleared < at(after, "hardwareTextFallback("),
+        returned < cleared && cleared < at(after, "declinedKeyFallback("),
         "onKeyDown: a down not handled drops a stale marker before any fallback"
     );
 }
@@ -567,64 +919,20 @@ fn soft_backspace_export_is_hand_written_and_routes_to_the_handle() {
 }
 
 #[test]
-fn hardware_key_passes_the_focus_kind_to_resolve_key() {
+fn hardware_key_passes_no_focus_and_press_has_no_route_check() {
     let body = squash(block(&code(INPUT), "pub(crate) fn hardware_key("));
     assert_has(
         &body,
-        "let focus = editable_focus(&*self.app);",
-        "the caller derives the focus kind through the shared helper",
+        "&code_point_text(unicode_char), &code_point_text(base_char), mods, );",
+        "the caller hands resolve_key only the key data and the modifiers",
     );
-    assert_has(
-        &body,
-        "&code_point_text(base_char), mods, focus,",
-        "the caller hands resolve_key the focus kind",
+    assert!(
+        !body.contains("focus"),
+        "the caller reads nothing about focus: {body}"
     );
     let press = squash(block(&code(COMMON), "fn press("));
-    assert_has(
-        &press,
-        "route_press(&key, mods, focus, platform)",
-        "the router reads the focus kind itself on press",
-    );
-}
-
-#[test]
-fn terminal_delivered_press_falls_back_to_platform_text() {
-    let kotlin = code(KOTLIN);
-    let body = squash(block(&kotlin, "override fun onKeyDown("));
-    assert_has(
-        &body,
-        "verdict == KEY_VERDICT_DELIVERED && terminalDeliveredFallsBack(keyCode, event)",
-        "a delivered Terminal press takes the text fallback",
-    );
-    assert_has(
-        &body,
-        "verdict == KEY_VERDICT_NOT_DELIVERED ||",
-        "the NOT_DELIVERED fallback for other content types is unchanged",
-    );
-    let helper = squash(block(&kotlin, "private fun terminalDeliveredFallsBack("));
-    assert_has(
-        &helper,
-        "lastKnownState?.contentType != CONTENT_TYPE_TERMINAL",
-        "the delivered fallback is gated on a Terminal field",
-    );
-    assert_has(
-        &helper,
-        "event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed",
-        "Alt characters without Ctrl or Meta",
-    );
-    assert_has(&helper, "KEYCODE_FORWARD_DEL", "forward Delete falls back");
-}
-
-#[test]
-fn terminal_chord_list_names_its_source_of_truth() {
-    let start = KOTLIN
-        .find("private fun offerTerminalChordFirst(")
-        .expect("offerTerminalChordFirst exists");
-    let preceding = &KOTLIN[..start];
-    let comment = &preceding[preceding.rfind("/**").expect("doc comment")..];
     assert!(
-        comment.contains("terminal_platform_owned")
-            && comment.contains("crates/frust-shell-common/src/hardware_key.rs"),
-        "the Kotlin chord list names the Rust source of truth"
+        !press.contains("route_press"),
+        "every resolved press is delivered, with no route check: {press}"
     );
 }

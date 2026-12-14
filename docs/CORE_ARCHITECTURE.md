@@ -71,6 +71,9 @@ Flows sit beside the module they drive, in the Data Flow section of:
 
 [shortcuts-and-traversal.md](core/shortcuts-and-traversal.md) — declaration, the declined-key chain, menu commands, traversal, host stops, focus ring. Read when changing keyboard routing.
 
+A widget on any host can call `EventCtx::leave_key_to_platform()` to keep a key out of the
+declined-key chain; the detail is in the topic doc's "Keys left to the platform".
+
 ## Held Modifiers and Key Release
 
 [shortcuts-and-traversal.md](core/shortcuts-and-traversal.md) (section of the same name) — held modifiers and `KeyUp`. Read when changing key release.

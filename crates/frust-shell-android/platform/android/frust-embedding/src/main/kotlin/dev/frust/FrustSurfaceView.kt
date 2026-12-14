@@ -278,11 +278,17 @@ class FrustSurfaceView(
          */
         private const val KEY_VERDICT_NOT_DELIVERED = 0
 
-        /** The tree saw the key but no widget took it. */
+        /** The tree saw the key and a widget declined it ([onKeyDown]'s declined rules). */
         private const val KEY_VERDICT_DELIVERED = 1
 
         /** A widget took the key: the platform must not act on it again. */
         private const val KEY_VERDICT_HANDLED = 2
+
+        /**
+         * The tree saw the key and the focused field left it to the platform text
+         * system, as during a composition ([onKeyDown]'s left rules, [leftKeyInField]).
+         */
+        private const val KEY_VERDICT_LEFT = 3
 
         /** Trace-only verdict: the key was typed without being offered to the framework. */
         private const val KEY_VERDICT_NOT_OFFERED = -1
@@ -953,12 +959,14 @@ class FrustSurfaceView(
      */
     private val offeredDownKeys = HashSet<Int>()
 
-    // The event [onKeyPreIme] last offered, so the post-IME stage
-    // ([onKeyDown]/[onKeyUp]) never offers the same event a second time.
+    // The event [onKeyPreIme] last offered and the framework's answer, so the
+    // post-IME stage ([onKeyDown]/[onKeyUp]) never offers the same event a
+    // second time and still knows whether the tree received it.
     private var preImeEventTime = -1L
     private var preImeKeyCode = -1
     private var preImeAction = -1
     private var preImeRepeatCount = -1
+    private var preImeVerdict = KEY_VERDICT_NOT_DELIVERED
 
     /** The meta state last pushed through [nativeOnKey]. */
     private var lastSentMetaState = 0
@@ -1900,58 +1908,124 @@ class FrustSurfaceView(
     }
 
     /**
-     * Forward a hardware / injected **Enter** to the focused editable as the
-     * field's editor action (submit), the same path Gboard's Done key drives
-     * through [FrustInputConnection.performEditorAction].
+     * The post-IME stage of a key down.
      *
-     * Soft-keyboard text (including its own Enter) arrives through the
-     * [InputConnection]; but a *physical* keyboard — and `adb shell input
-     * keyevent 66` — dispatches key events straight to the focused view, which
-     * an `InputConnection`-only editor would otherwise drop. Single-line v1
-     * fields treat Enter as submit (`imeOptions = IME_ACTION_DONE`), so route it
-     * to the existing `nativeImeAction` seam rather than inserting a newline.
+     * [onKeyPreIme] offers every [offerable] press to the framework first, so
+     * a press it offered is not offered again here: the tree declined it and
+     * the IME passed it through. Its pre-IME verdict is reused. A press that
+     * never had a pre-IME stage (a key an IME posts through
+     * [FrustInputConnection.sendKeyEvent]) is offered here instead. Exactly
+     * one stage offers each event.
      *
-     * The hardware **clipboard chords** (`Ctrl+C`/`X`/`V`/`A`) are intercepted
-     * on the same terms and decoded here into [nativeEditCommand] verbs, so the
-     * framework never has to know which chord means copy on which host. A
-     * *soft* keyboard never sends these — Gboard drives copy/paste through
-     * [FrustInputConnection.performContextMenuAction] (or plain `commitText`)
-     * instead — so this path exists exclusively for a physical keyboard and for
-     * injected `adb shell input keyevent` presses.
+     * A press the tree handled is consumed (its up too) and reaches no
+     * fallback. While a field is focused the two unhandled verdicts differ:
      *
-     * The `imeActive` gate is what keeps a chord from being swallowed when no
-     * editable is focused: the framework routes an edit command to the focus
-     * path, so with nothing focused there would be nobody to answer it, and
-     * consuming the press would take it away from the host activity for
-     * nothing.
+     * - [KEY_VERDICT_DELIVERED], a widget saw the press and declined it: an
+     *   Enter, bare or modified, is consumed ([declinedEnterInField]); the
+     *   field already had it, so no editor action follows.
+     * - [KEY_VERDICT_LEFT], the field left the press to the platform (during
+     *   a composition) and the keyboard app passed it through: an Enter ends
+     *   the composition and is offered to the tree again, a bare Escape is
+     *   consumed so it never becomes Back ([leftKeyInField]).
      *
-     * After those two branches every other offerable key is offered to the
-     * framework as a key event ([offerKey]) unless [onKeyPreIme] already did
-     * (with a field focused it does so only for [terminalPreImeOffer]; every
-     * other key gets the IME first); a key a widget handled is consumed. A
-     * key that arrives here while a
-     * field is focused got past the IME, so when the framework declined it
-     * ([KEY_VERDICT_NOT_DELIVERED]: typed text is never a key event to a
-     * field) [hardwareTextFallback] types or deletes it, which cannot
-     * double-insert. On both platforms a Terminal press that the app does not
-     * handle falls back to the platform's text handling: while the field is a
-     * Terminal ([CONTENT_TYPE_TERMINAL]) a press the tree received but nothing
-     * handled ([KEY_VERDICT_DELIVERED]) also takes that fallback, for exactly
-     * the presses [terminalDeliveredFallsBack] names. A handled press never
-     * falls back. Anything else falls through to the default handling.
+     * Any other press takes at most one platform fallback
+     * ([declinedKeyFallback]), only while a field is focused. Anything else,
+     * any press with no field focused included, falls through to the default
+     * handling.
      */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (offerTerminalChordFirst(keyCode, event)) {
+        if (handle == 0L || !offerable(event)) {
+            return super.onKeyDown(keyCode, event)
+        }
+        val verdict = if (offeredPreIme(event)) preImeVerdict else offerKey(event)
+        if (verdict == KEY_VERDICT_HANDLED || declinedEnterInField(keyCode, verdict)) {
+            consumedDownKeys.add(keyCode)
+            traceKey("post-ime", "core", event, verdict)
             return true
         }
-        if (handle != 0L && imeActive &&
-            (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
-        ) {
-            nativeImeAction(handle, EditorInfo.IME_ACTION_DONE)
-            pollImeAfterDispatch()
+        val leftRoute = leftKeyInField(keyCode, event, verdict)
+        if (leftRoute != null) {
+            consumedDownKeys.add(keyCode)
+            traceKey("post-ime", leftRoute, event, verdict)
             return true
         }
-        if (handle != 0L && imeActive && event.isCtrlPressed) {
+        // The platform sees this down, so it must see its up too.
+        consumedDownKeys.remove(keyCode)
+        val route = declinedKeyFallback(keyCode, event)
+        if (route != null) {
+            traceKey("post-ime", route, event, verdict)
+            return true
+        }
+        traceKey("post-ime", "super", event, verdict)
+        return super.onKeyDown(keyCode, event)
+    }
+
+    /** Whether [keyCode] is Enter or numpad Enter. */
+    private fun isEnterKey(keyCode: Int): Boolean =
+        keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+
+    /**
+     * Whether a key is Enter or numpad Enter, with or without modifiers, that
+     * the tree received and declined ([KEY_VERDICT_DELIVERED]) while a field
+     * is focused. Such a press is consumed and nothing else acts on it: the
+     * field already had this Enter, and the editor action would hand it a
+     * second one.
+     */
+    private fun declinedEnterInField(keyCode: Int, verdict: Int): Boolean =
+        imeActive && verdict == KEY_VERDICT_DELIVERED && isEnterKey(keyCode)
+
+    /**
+     * The platform's handling of a down the focused field left to it
+     * ([KEY_VERDICT_LEFT]) and the keyboard app passed through, only while a
+     * field is focused ([imeActive]):
+     *
+     * - Enter or numpad Enter, bare or modified: the keyboard app's composing
+     *   text is finished ([FrustInputConnection.finishComposingForKey]), then
+     *   the same key event is offered to the tree again ([offerKey]), with
+     *   its modifiers. The field, no longer composing, handles that Enter as
+     *   it would outside a composition: it submits or inserts a newline. The
+     *   press is consumed whatever the second offer answers.
+     * - A bare Escape: nothing acts, and the press is consumed so it never
+     *   becomes Back.
+     *
+     * Returns the trace route when it consumed the press, `null` for any
+     * other press, which goes on to [declinedKeyFallback].
+     */
+    private fun leftKeyInField(keyCode: Int, event: KeyEvent, verdict: Int): String? {
+        if (!imeActive || verdict != KEY_VERDICT_LEFT) {
+            return null
+        }
+        if (isEnterKey(keyCode)) {
+            activeConnection?.finishComposingForKey()
+            offerKey(event)
+            return "left-enter"
+        }
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE && event.hasNoModifiers()) {
+            return "left-escape"
+        }
+        return null
+    }
+
+    /**
+     * The platform's handling of a down the tree declined or the field left
+     * to it, in this order and only while a field is focused ([imeActive]):
+     *
+     * 1. Ctrl+C/X/V/A runs the matching edit command ([dispatchEditCommand]).
+     *    A soft keyboard never sends these chords; a physical keyboard and an
+     *    injected key do.
+     * 2. Anything else is typed or deleted by [hardwareTextFallback].
+     *
+     * Enter never gets here while a field is focused ([declinedEnterInField],
+     * [leftKeyInField]), so this fallback never runs the editor action. With
+     * no field focused nothing could answer an edit command, so nothing acts
+     * and the press stays the host's. Returns the trace route when a fallback
+     * acted, `null` when none did.
+     */
+    private fun declinedKeyFallback(keyCode: Int, event: KeyEvent): String? {
+        if (!imeActive) {
+            return null
+        }
+        if (event.isCtrlPressed) {
             val command = when (keyCode) {
                 KeyEvent.KEYCODE_C -> EDIT_COMMAND_COPY
                 KeyEvent.KEYCODE_X -> EDIT_COMMAND_CUT
@@ -1961,111 +2035,17 @@ class FrustSurfaceView(
             }
             if (command != null) {
                 dispatchEditCommand(command)
-                return true
+                return "fallback-edit"
             }
         }
-        if (handle != 0L && offerable(event) && !offeredPreIme(event)) {
-            val verdict = offerKey(event)
-            if (verdict == KEY_VERDICT_HANDLED) {
-                consumedDownKeys.add(keyCode)
-                traceKey("post-ime", "core", event, verdict)
-                return true
-            }
-            // The platform sees this down, so it must see its up too.
-            consumedDownKeys.remove(keyCode)
-            if (imeActive && (
-                    verdict == KEY_VERDICT_NOT_DELIVERED ||
-                        (verdict == KEY_VERDICT_DELIVERED && terminalDeliveredFallsBack(keyCode, event))
-                    )
-            ) {
-                val route = hardwareTextFallback(keyCode, event)
-                if (route != null) {
-                    traceKey("post-ime", route, event, verdict)
-                    return true
-                }
-            }
-            traceKey("post-ime", "super", event, verdict)
-        } else if (handle != 0L && imeActive && offeredPreIme(event) && terminalPreImeOffer(event)) {
-            // [onKeyPreIme] offered this Delete and the framework did not
-            // handle it, then the IME passed it through without editing. It
-            // is not offered again, so delete here exactly once.
-            consumedDownKeys.remove(keyCode)
-            val route = hardwareTextFallback(keyCode, event)
-            if (route != null) {
-                traceKey("post-ime", route, event, KEY_VERDICT_DELIVERED)
-                return true
-            }
-        }
-        return super.onKeyDown(keyCode, event)
+        return hardwareTextFallback(keyCode, event)
     }
 
     /**
-     * Whether a Terminal press that was delivered but not handled still gets
-     * the platform's text handling: a character key with Alt held and neither
-     * Ctrl nor Meta (the layout's composed character, such as AltGr+Q typing
-     * '@'), and Backspace or forward Delete under any modifiers. False unless
-     * the focused field is a Terminal.
-     */
-    private fun terminalDeliveredFallsBack(keyCode: Int, event: KeyEvent): Boolean {
-        if (lastKnownState?.contentType != CONTENT_TYPE_TERMINAL) {
-            return false
-        }
-        if (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL) {
-            return true
-        }
-        return event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed &&
-            event.unicodeChar != 0
-    }
-
-    /**
-     * Terminal editables only: offer a modified Enter or a Ctrl+C/X/V/A chord
-     * to the framework key path before [onKeyDown] turns it into an editor
-     * action or an edit command. Returns true when the framework handled it
-     * (the down is then recorded in [consumedDownKeys] so its up is consumed
-     * too). A modified Enter the tree received but declined also returns
-     * true: the editor action would hand the same field a second, bare
-     * Enter. Otherwise the key is removed from [consumedDownKeys] and the
-     * caller falls back to the editor action or edit command, so the press
-     * is never offered twice. Every other content type, bare Enter and
-     * every other key return false without offering anything.
-     *
-     * The source of truth for which presses a Terminal receives is
-     * `terminal_platform_owned` in
-     * `crates/frust-shell-common/src/hardware_key.rs`; this list covers only
-     * the presses Kotlin would otherwise turn into an editor action or an
-     * edit command.
-     */
-    private fun offerTerminalChordFirst(keyCode: Int, event: KeyEvent): Boolean {
-        if (handle == 0L || !imeActive ||
-            lastKnownState?.contentType != CONTENT_TYPE_TERMINAL
-        ) {
-            return false
-        }
-        val isEnter = keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
-        val modified = event.isCtrlPressed || event.isAltPressed ||
-            event.isMetaPressed || event.isShiftPressed
-        val editChord = event.isCtrlPressed && (
-            keyCode == KeyEvent.KEYCODE_C || keyCode == KeyEvent.KEYCODE_X ||
-                keyCode == KeyEvent.KEYCODE_V || keyCode == KeyEvent.KEYCODE_A
-            )
-        if (!((isEnter && modified) || editChord) || !offerable(event) || offeredPreIme(event)) {
-            return false
-        }
-        val verdict = offerKey(event)
-        val enterDelivered = isEnter && verdict == KEY_VERDICT_DELIVERED
-        if (verdict == KEY_VERDICT_HANDLED || enterDelivered) {
-            consumedDownKeys.add(keyCode)
-            traceKey("post-ime", "core", event, verdict)
-            return true
-        }
-        consumedDownKeys.remove(keyCode)
-        return false
-    }
-
-    /**
-     * The release half of [onKeyDown]: offered unless [onKeyPreIme] already
-     * did, and consumed exactly when its down was. A cancelled up is offered
-     * only when its down was ([offerable]), on the same terms.
+     * The release half of [onKeyDown]. [onKeyPreIme] offers an up like a
+     * down, so this offers only an up that had no pre-IME stage, and consumes
+     * it exactly when its down was consumed. A cancelled up is offered only
+     * when its down was ([offerable]), on the same terms.
      */
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
         if (handle != 0L && offerable(event) && !offeredPreIme(event)) {
@@ -2080,17 +2060,18 @@ class FrustSurfaceView(
     }
 
     /**
-     * Offer a key to the framework before the IME sees it. While no field is
-     * focused every offerable key goes first, so an IME that consumes hardware
-     * letters cannot eat a bare-letter shortcut. With a field focused the IME
-     * goes first and [onKeyDown] offers the key, except a Terminal press the
-     * IME is known to swallow ([terminalPreImeOffer]). A declined pre-IME
-     * press reaches the IME through `super`, which is the platform text
-     * fallback. Exactly one stage offers each event: this one records it for
-     * [offeredPreIme].
+     * The first stage of every key: while a native handle exists, every
+     * [offerable] press is offered to the framework before the IME sees it,
+     * with or without a focused field. A down the tree handled is consumed,
+     * so the IME never sees it, and so is the up of a consumed down. Anything
+     * else, a press declined ([KEY_VERDICT_DELIVERED]) or left to the platform
+     * ([KEY_VERDICT_LEFT]) alike, goes to the IME through `super`, so the
+     * keyboard app gets it first; if the IME passes it through, [onKeyDown]
+     * applies the platform rules for its verdict without offering it again.
+     * The event and its verdict are recorded for [offeredPreIme].
      */
     override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
-        if (handle == 0L || !offerable(event) || (imeActive && !terminalPreImeOffer(event))) {
+        if (handle == 0L || !offerable(event)) {
             return super.onKeyPreIme(keyCode, event)
         }
         preImeEventTime = event.eventTime
@@ -2098,6 +2079,7 @@ class FrustSurfaceView(
         preImeAction = event.action
         preImeRepeatCount = event.repeatCount
         val verdict = offerKey(event)
+        preImeVerdict = verdict
         val consumed = if (event.action == KeyEvent.ACTION_DOWN) {
             if (verdict == KEY_VERDICT_HANDLED) {
                 consumedDownKeys.add(keyCode)
@@ -2114,29 +2096,6 @@ class FrustSurfaceView(
         }
         traceKey("pre-ime", "super", event, verdict)
         return super.onKeyPreIme(keyCode, event)
-    }
-
-    /**
-     * Whether [event] is a Terminal press offered before the IME: forward
-     * Delete under any modifiers, or Backspace with Shift, Ctrl, Alt or Meta
-     * held. The source of truth for what a Terminal receives is
-     * `terminal_platform_owned` in
-     * `crates/frust-shell-common/src/hardware_key.rs`; this list covers only
-     * presses an IME consumes before [onKeyDown]. Bare Backspace stays with
-     * the IME.
-     */
-    private fun terminalPreImeOffer(event: KeyEvent): Boolean {
-        if (lastKnownState?.contentType != CONTENT_TYPE_TERMINAL) {
-            return false
-        }
-        return event.keyCode == KeyEvent.KEYCODE_FORWARD_DEL ||
-            (
-                event.keyCode == KeyEvent.KEYCODE_DEL &&
-                    (
-                        event.isShiftPressed || event.isCtrlPressed ||
-                            event.isAltPressed || event.isMetaPressed
-                        )
-                )
     }
 
     /** Key focus left this view or its window: release every held key. */
@@ -2252,6 +2211,7 @@ class FrustSurfaceView(
         preImeKeyCode = -1
         preImeAction = -1
         preImeRepeatCount = -1
+        preImeVerdict = KEY_VERDICT_NOT_DELIVERED
         lastSentMetaState = 0
     }
 
@@ -2263,6 +2223,7 @@ class FrustSurfaceView(
         val answer = when (verdict) {
             KEY_VERDICT_HANDLED -> "handled"
             KEY_VERDICT_DELIVERED -> "delivered"
+            KEY_VERDICT_LEFT -> "left"
             KEY_VERDICT_NOT_OFFERED -> "not-offered"
             else -> "not-delivered"
         }
@@ -3393,6 +3354,18 @@ class FrustSurfaceView(
             return handled
         }
 
+        /**
+         * End the keyboard app's composition for a hardware key it passed
+         * through ([leftKeyInField]): [finishComposingText], then push the
+         * mirror even inside an open batch edit, as [reportSoftBackspace]
+         * does, so the field knows its composition ended before the key
+         * reaches it. The push tells the keyboard app it ended too.
+         */
+        fun finishComposingForKey() {
+            finishComposingText()
+            pushMirror()
+        }
+
         override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
             val nothingToDelete = beforeLength > 0 && afterLength == 0 && caretAtStart()
             val handled = super.deleteSurroundingText(beforeLength, afterLength)
@@ -3474,7 +3447,7 @@ class FrustSurfaceView(
          * injected key) still take [onKeyDown] and its text fallback.
          *
          * Taken: a down with no Ctrl, Alt or Meta whose character is printable
-         * and not a dead key, other than Enter (the editor action path), while
+         * and not a dead key, other than Enter (offered to the tree), while
          * this is the live connection. Like [commitHardwareText], it ends a
          * composition the IME holds first.
          */
@@ -3561,9 +3534,10 @@ class FrustSurfaceView(
          * caret ([forward]: after it), then [sync]. Shared by [sendKeyEvent]'s
          * delete keys and [onKeyDown]'s hardware fallback.
          *
-         * [endComposition] is set by the hardware fallback: that key never went
-         * through the IME, so a composing span it holds does not describe this
-         * edit and is dropped first. The IME's own delete keeps its span.
+         * [endComposition] is set by the hardware fallback: the IME passed that
+         * key through without editing, so a composing span it holds does not
+         * describe this edit and is dropped first. The IME's own delete keeps
+         * its span.
          */
         fun deleteAtSelection(forward: Boolean, endComposition: Boolean = false) {
             if (endComposition) {
@@ -3653,8 +3627,8 @@ class FrustSurfaceView(
         /**
          * Forward an editor action (Gboard's Done key /
          * `EditorInfo.imeOptions = IME_ACTION_DONE`) to Rust as a submit, then
-         * reconcile the mirror synchronously — the same two-step shape
-         * [onKeyDown]'s hardware-Enter path already uses.
+         * reconcile the mirror synchronously. Only the soft keyboard takes
+         * this path; a hardware Enter goes to the tree as a key instead.
          *
          * The synchronous [pollImeAfterDispatch] call catches a focused widget
          * that republishes its IME surface *during this very event pass*

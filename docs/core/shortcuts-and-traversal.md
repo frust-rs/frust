@@ -43,8 +43,9 @@ build, which re-runs once a paint publishes a set that differs by value.
 of its own, until one is answered:
 
 1. to the focus session's forward target — an owner calls `EventCtx::forward_declined_keys_to` so
-   keys its focused editable declines reach its floated pod as `OverlayEventKind::Key` (bound to the
-   session live after that pass, Interactive pods only), answered by
+   keys its focused editable declines (not those it leaves to the platform, below) reach its
+   floated pod as `OverlayEventKind::Key` (bound to the session live after that pass, Interactive
+   pods only), answered by
    `EventCtx::consume_overlay_key`; 2. an Escape, to the topmost **modal** pod the same way — one
    that is Interactive and either `OverlayKeys::Modal` or `OutsideTap::Notify { consume: true }`; a
    focused `TextInput` blurs on a bare Escape and declines it, so this step runs on the first
@@ -58,6 +59,16 @@ of its own, until one is answered:
    first enabled item in table order whose chord it presses fires; 5. a bare Tab or Shift+Tab, to
    focus traversal — unless it is switched off (`RenderRoot::set_tab_traversal(false)` or the
    app-level setter below), which leaves it unhandled for the host.
+
+**Keys left to the platform.** A widget handling a `Key` or `KeyUp` can call
+`EventCtx::leave_key_to_platform()` and return `Ignored`, on any host. The pod reports the key taken
+to its ancestors, so none acts on it; the root skips the whole declined-key chain, the key-forward
+target included, and reports the press unhandled. `RenderRoot::key_left_to_platform()` reads that
+back for the last key dispatch, and the release of a held key left this way is left too. The stock
+`text_input` does it only where `EventCtx::platform_text_input()` is `Android` or `Ios`, for the
+keys the platform text system types, deletes, edits or moves the caret with, and for every key
+during a composition. So `forward_declined_keys_to` never sees such a key: only keys the focused
+editable declines for its own reasons are forwarded.
 
 **Menu commands.** A shell installs the app menu with `RenderRoot::set_menu_commands`: one
 `MenuCommand` per item (id, label, optional chord, enabled, and `native` when the host menu consumes

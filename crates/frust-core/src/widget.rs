@@ -2465,12 +2465,15 @@ impl ChildPod {
         let (captured, hover_claimed) = (fold.captured, fold.hover_claimed);
         let (focus_req, focus_rel, redraw) =
             (fold.focus_requested, fold.focus_released, fold.needs_redraw);
+        // A key left to the platform reads as taken above here, so no ancestor acts on it.
+        let left_to_platform = matches!(local, InputEvent::Key(_) | InputEvent::KeyUp(_))
+            && ctx.is_key_left_to_platform();
         // The event pass's layout-skip source, folded into `ctx` as the path
         // bit: a broadcast container returns `Ignored` whatever its child did.
         let path_dirty = layout_path_dirty
             || layout_requested
             || redraw
-            || matches!(result, EventResult::Handled);
+            || (matches!(result, EventResult::Handled) && !left_to_platform);
         if path_dirty {
             self.layout_dirty = true;
             self.paint_dirty = true;
@@ -2509,6 +2512,9 @@ impl ChildPod {
             self.set_focused(true);
         }
         ctx.absorb_child(fold);
+        if left_to_platform {
+            return EventResult::Handled;
+        }
         result
     }
 

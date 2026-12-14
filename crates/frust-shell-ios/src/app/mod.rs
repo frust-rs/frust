@@ -605,6 +605,7 @@ impl IosAppHandle {
         // scale is applied over it, never accumulated into it.
         let authored_type_scale = theme.authored_type_scale();
 
+        app.set_platform_text_input(frust_core::event::PlatformTextInput::Ios);
         app.set_theme(Box::new(theme.clone()));
         // Thread the surface's RESOLVED translucency into the render root and
         // seed the app-facing RESOLVED slot from the same value, so the first

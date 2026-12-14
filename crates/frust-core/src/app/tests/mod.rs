@@ -21,6 +21,7 @@ mod lifecycle;
 mod menu;
 mod modifiers;
 mod overlay;
+mod platform_text_input;
 mod platform_views;
 /// [`InputEvent::Scale`]: hit-tested by [`ScaleEvent::focal`] exactly like
 /// [`InputEvent::Scroll`], translated down the tree the same way, and bubbles

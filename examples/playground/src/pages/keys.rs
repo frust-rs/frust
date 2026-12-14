@@ -151,7 +151,7 @@ use frust::authoring::{
 };
 use frust::{
     Axis, Color, Component, EdgeInsets, FlexChild, FlexView, Get, Padding, RwSignal, Set, SizedBox,
-    Theme, component, inflexible, text, use_context,
+    Theme, column, component, inflexible, text, use_context,
 };
 
 use crate::PlaygroundState;
@@ -1027,19 +1027,21 @@ impl Component for KeysPage {
 
         Padding(
             EdgeInsets::all(CONTENT_PAD),
-            FlexView::new(
-                Axis::Vertical,
-                probe_children(
-                    header,
-                    stream,
-                    log,
-                    KeyProbeView {
-                        generation,
-                        probe: Rc::clone(&state.probe),
-                        bump: state.generation,
-                    },
-                ),
-            ),
+            column()
+                .child(FlexView::new(
+                    Axis::Vertical,
+                    probe_children(
+                        header,
+                        stream,
+                        log,
+                        KeyProbeView {
+                            generation,
+                            probe: Rc::clone(&state.probe),
+                            bump: state.generation,
+                        },
+                    ),
+                ))
+                .child(component(super::key_capture::KeyCapture)),
         )
     }
 }
@@ -2356,7 +2358,9 @@ mod tests {
         let mut rec = Recorder::default();
         let outcome = root.paint(&mut rec, FrameTime::from_nanos(0));
         assert!(rec.glyph_runs > 0, "header/stream/log/labels all paint");
-        assert_eq!(rec.rounded.len(), 4, "the probe row's two zones");
+        // The probe row's two zones (ring + fill each) plus the Key capture block:
+        // two capture widgets (ring + fill each) and two stock fields.
+        assert_eq!(rec.rounded.len(), 12, "probe zones + key capture block");
         assert!(!outcome.needs_frame, "inert until touched");
     }
 

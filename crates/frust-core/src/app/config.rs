@@ -4,7 +4,7 @@
 use std::any::Any;
 
 use super::RenderRoot;
-use crate::event::Modifiers;
+use crate::event::{Modifiers, PlatformTextInput};
 use crate::insets::WindowInsets;
 use crate::view::{ChangeFlags, View};
 
@@ -82,6 +82,23 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// The modifiers [`RenderRoot::set_modifiers`] last stored.
     pub fn modifiers(&self) -> Modifiers {
         self.modifiers
+    }
+
+    /// Store which platform text system the host runs; dirties nothing and dispatches no event.
+    pub fn set_platform_text_input(&mut self, value: PlatformTextInput) {
+        self.platform_text_input = value;
+    }
+
+    /// The value [`RenderRoot::set_platform_text_input`] last stored.
+    pub fn platform_text_input(&self) -> PlatformTextInput {
+        self.platform_text_input
+    }
+
+    /// Whether the last `Key` or `KeyUp` dispatch was left to the platform
+    /// ([`EventCtx::leave_key_to_platform`](crate::EventCtx::leave_key_to_platform)); reset by
+    /// every key dispatch.
+    pub fn key_left_to_platform(&self) -> bool {
+        self.key_left_to_platform
     }
 
     /// Forget every held modifier (window focus loss); returns whether any was held.

@@ -1,8 +1,8 @@
 //! Source-scan contract for the iOS hardware-key path, because no cargo gate
 //! compiles Swift or the C header. Pins the `frust_key` signature, that only
 //! the view controller handles presses, that every override still reaches
-//! `super`, the places that release held keys, that the Rust caller hands the
-//! router the focused editable's kind, and that a text-input echo of a
+//! `super`, the places that release held keys, that the Rust caller resolves a
+//! key without reading what is focused, and that a text-input echo of a
 //! delivered press is dropped, bounded in time and never recorded for a key
 //! command's press.
 
@@ -235,8 +235,48 @@ fn a_return_echoing_a_delivered_enter_is_dropped_before_the_key() {
     );
     assert_has(
         &squash(body(&common, "fn press(")),
-        "record_echo && platform == MobilePlatform::Ios && focus != EditableFocus::None && verdict == KeyVerdict::Delivered",
-        "only an iOS press delivered to a focused field and declined is echoed",
+        "record_echo && platform == MobilePlatform::Ios && editing \
+         && matches!(verdict, KeyVerdict::Delivered | KeyVerdict::LeftToPlatform)",
+        "only an iOS press delivered to a focused field and declined or left is echoed",
+    );
+}
+
+/// Guarantee: a press left to the platform answers Swift the delivered code (1),
+/// so the controller passes it on to UIKit as before and no Swift file changes.
+/// Both C answers go through the one mapping.
+#[test]
+fn a_press_left_to_the_platform_answers_the_delivered_code() {
+    let glue = code(&read("src/ffi_glue.rs"));
+    let mapping = squash(body(&glue, "fn c_verdict(verdict: KeyVerdict) -> u8"));
+    assert_has(
+        &mapping,
+        "KeyVerdict::LeftToPlatform => KeyVerdict::Delivered.code(),",
+        "LeftToPlatform answers the delivered code",
+    );
+    assert_has(
+        &mapping,
+        "other => other.code(),",
+        "every other verdict keeps its code",
+    );
+    assert_has(
+        &squash(body(&glue, "pub unsafe fn key(")),
+        "c_verdict(app.hardware_key(action, key_command, usage, modifier_flags, &typed, &base))",
+        "frust_key answers through the mapping",
+    );
+    assert_has(
+        &squash(body(&glue, "pub unsafe fn soft_backspace(")),
+        "c_verdict(app.soft_backspace())",
+        "frust_soft_backspace answers through the mapping",
+    );
+    let common = code(&read("../frust-shell-common/src/hardware_key.rs"));
+    let verdicts = squash(body(&common, "pub enum KeyVerdict"));
+    assert_has(&verdicts, "Delivered = 1,", "the delivered code");
+    assert_has(&verdicts, "LeftToPlatform = 3,", "the left code");
+    let ctl = swift("FrustViewController.swift");
+    assert_has(
+        &squash(body(&ctl, "override func pressesBegan(")),
+        "if sendKey(handle, phase: 0, key: key) == 2 {",
+        "Swift keeps only a handled (2) press from UIKit",
     );
 }
 
@@ -431,23 +471,22 @@ fn the_macro_exports_frust_soft_backspace() {
 }
 
 #[test]
-fn hardware_key_passes_the_focus_kind_to_resolve_key() {
+fn hardware_key_passes_no_focus_and_press_has_no_route_check() {
     let input = code(&read("src/app/input.rs"));
     let hardware_key = squash(body(&input, "pub(crate) fn hardware_key("));
     assert_has(
         &hardware_key,
-        "let focus = editable_focus(&*self.app);",
-        "the caller derives the focus kind through the shared helper",
+        "KeyAction::Down => resolve_key(named_from_hid_usage(usage), typed, base, mods),",
+        "the caller hands resolve_key only the key data and the modifiers",
     );
-    assert_has(
-        &hardware_key,
-        "resolve_key(named_from_hid_usage(usage), typed, base, mods, focus)",
-        "the caller hands resolve_key the focus kind",
+    assert!(
+        !hardware_key.contains("focus"),
+        "the caller reads nothing about focus: {hardware_key}"
     );
     let common = code(&read("../frust-shell-common/src/hardware_key.rs"));
-    assert_has(
-        &squash(body(&common, "fn press(")),
-        "route_press(&key, mods, focus, platform)",
-        "the router reads the focus kind itself on press",
+    let press = squash(body(&common, "fn press("));
+    assert!(
+        !press.contains("route_press"),
+        "every resolved press is delivered, with no route check: {press}"
     );
 }

@@ -21,7 +21,7 @@ Each module is a row in the Module Structure section of the topic file for its s
 - [shell-common.md](shells/shell-common.md) — app driver, frame gate, render split, resampler,
   signal-poll, devtools and GPU seams. Read when changing shared plumbing.
 - [hardware-keyboard.md](shells/hardware-keyboard.md) — `pressed_keys`, `hardware_key`,
-  `shortcut_publish`. Read when changing mobile key routing or the published shortcut set.
+  `shortcut_publish`. Read when changing mobile hardware-key delivery or the published shortcut set.
 - [input-and-pointer.md](shells/input-and-pointer.md) — `mouse_pointer`. Read when changing mobile
   mouse and trackpad routing.
 - [native-view-hosting.md](shells/native-view-hosting.md) — the platform-view differ and the overlay
@@ -63,7 +63,7 @@ Flows sit in the Data Flow section of the topic file that owns the subject:
   hosts.
 - [input-and-pointer.md](shells/input-and-pointer.md) — event pass, touch contacts, scale gestures,
   modifiers, key release, file drop, cursor.
-- [hardware-keyboard.md](shells/hardware-keyboard.md) — Android and iOS hardware keyboard routing.
+- [hardware-keyboard.md](shells/hardware-keyboard.md) — Android and iOS hardware keys, offered to the tree first.
 - [lifecycle-and-signals.md](shells/lifecycle-and-signals.md) — app lifecycle, window metrics,
   edge-to-edge, surface mode, devtools hop, kill switches.
 - [appearance-and-text-input.md](shells/appearance-and-text-input.md) — theme, accessibility,

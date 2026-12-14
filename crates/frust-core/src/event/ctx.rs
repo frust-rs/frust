@@ -10,8 +10,9 @@ use super::contact::{
     under_contact_captor,
 };
 use super::ime::ImeState;
+use super::ime::PlatformTextInput;
 use super::key::{EditCommand, Modifiers};
-use super::pass::{current_input_time, current_modifiers};
+use super::pass::{current_input_time, current_modifiers, current_platform_text_input};
 use super::pointer::{CursorIcon, PointerId};
 use crate::anim::FrameTime;
 use crate::overlay::OverlayKey;
@@ -216,6 +217,22 @@ impl<'a> EventCtx<'a> {
     /// shell pushed ([`RenderRoot::set_modifiers`](crate::RenderRoot::set_modifiers)). `NONE` outside a pass.
     pub fn modifiers(&self) -> Modifiers {
         current_modifiers()
+    }
+
+    /// The host text system behind the tree; [`PlatformTextInput::None`] outside a pass.
+    pub fn platform_text_input(&self) -> PlatformTextInput {
+        current_platform_text_input()
+    }
+
+    /// On a `Key`/`KeyUp`, then return `Ignored`: the press is the platform text system's, so no
+    /// ancestor, shortcut, menu item or traversal acts on it and the dispatch stays unhandled.
+    pub fn leave_key_to_platform(&mut self) {
+        thread_state::with(|t| t.key_left_to_platform.set(true));
+    }
+
+    /// Whether a widget called [`EventCtx::leave_key_to_platform`] in the running pass.
+    pub(crate) fn is_key_left_to_platform(&self) -> bool {
+        thread_state::with(|t| t.key_left_to_platform.get())
     }
 
     /// The raw, never-scaled input clock of the dispatching root. Difference it only against

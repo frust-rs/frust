@@ -1,11 +1,12 @@
-//! Pass-scoped per-thread request slots (cursor, clipboard, paste, edit commands) and the
-//! save/restore guards that bracket them; the slots are [`CoreLocals`] fields. The cursor is a
+//! Pass-scoped per-thread request slots (cursor, clipboard, paste, edit commands, a key left to
+//! the platform) and the save/restore guards that bracket them; the slots are [`CoreLocals`] fields. The cursor is a
 //! slot, not a per-pod field: no container between the widget and the root reads it. The root
 //! never reads the edit-command queue; one left undrained is cleared with its pass so a stale
 //! `Cut` can never re-fire.
 
 use std::cell::Cell;
 
+use super::ime::PlatformTextInput;
 use super::key::{EditCommand, Modifiers};
 use super::pointer::CursorIcon;
 use crate::anim::FrameTime;
@@ -97,6 +98,8 @@ pub(crate) struct RequestPass {
     paste_request: PassSlot<bool>,
     /// Bracketed only to bound the queue's lifetime; never reported to the root.
     edit_commands: PassSlot<Vec<EditCommand>>,
+    /// Kept for its restore on drop; read live (`EventCtx::is_key_left_to_platform`).
+    _key_left: PassSlot<bool>,
     was_open: bool,
 }
 
@@ -109,6 +112,7 @@ impl RequestPass {
             clipboard_write: PassSlot::enter(|t| &t.clipboard_write, was_open),
             paste_request: PassSlot::enter(|t| &t.paste_request, was_open),
             edit_commands: PassSlot::enter(|t| &t.edit_command_queue, was_open),
+            _key_left: PassSlot::enter(|t| &t.key_left_to_platform, was_open),
             was_open,
         }
     }
@@ -175,6 +179,39 @@ impl Drop for ModifiersPass {
 /// The modifiers the running pass reads; [`Modifiers::NONE`] outside any pass.
 pub(crate) fn current_modifiers() -> Modifiers {
     thread_state::with(|t| t.modifiers_pass.get()).unwrap_or(Modifiers::NONE)
+}
+
+/// The bracket around one root dispatch's host text system, nested like [`ModifiersPass`].
+pub(crate) struct PlatformTextInputPass {
+    owns: bool,
+}
+
+impl PlatformTextInputPass {
+    /// Open a pass reading `value`, unless one is already open (then the guard is inert).
+    pub(crate) fn enter(value: PlatformTextInput) -> Self {
+        let owns = thread_state::with(|t| {
+            if t.platform_text_input_pass.get().is_some() {
+                false
+            } else {
+                t.platform_text_input_pass.set(Some(value));
+                true
+            }
+        });
+        Self { owns }
+    }
+}
+
+impl Drop for PlatformTextInputPass {
+    fn drop(&mut self) {
+        if self.owns {
+            thread_state::with(|t| t.platform_text_input_pass.set(None));
+        }
+    }
+}
+
+/// The host text system the running pass reads; [`PlatformTextInput::None`] outside any pass.
+pub(crate) fn current_platform_text_input() -> PlatformTextInput {
+    thread_state::with(|t| t.platform_text_input_pass.get()).unwrap_or_default()
 }
 
 /// The bracket around one root dispatch's input clock. Unlike [`ModifiersPass`] it always replaces

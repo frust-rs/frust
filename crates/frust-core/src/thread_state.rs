@@ -10,7 +10,8 @@ use reactive_graph::signal::ArcTrigger;
 use crate::anim::FrameTime;
 use crate::app::FocusRingPolicy;
 use crate::event::{
-    ContactFrameState, ContactPassState, CursorIcon, EditCommand, Modifiers, SecondaryWalkFrame,
+    ContactFrameState, ContactPassState, CursorIcon, EditCommand, Modifiers, PlatformTextInput,
+    SecondaryWalkFrame,
 };
 use crate::focus_handle::{Binding, Press};
 use crate::focus_scope::FocusScopeKey;
@@ -99,6 +100,9 @@ pub(crate) struct CoreLocals {
     /// drained through `RequestPass` into `RenderRoot::take_paste_request`.
     pub(crate) paste_request: Cell<bool>,
 
+    /// Whether a widget left this pass's key to the platform (`EventCtx::leave_key_to_platform`).
+    pub(crate) key_left_to_platform: Cell<bool>,
+
     /// Whether a request pass is open on this thread; read and written only by `RequestPass`.
     pub(crate) request_pass_open: Cell<bool>,
 
@@ -115,6 +119,9 @@ pub(crate) struct CoreLocals {
 
     /// The held modifiers of the root dispatch in flight; `None` with no pass open.
     pub(crate) modifiers_pass: Cell<Option<Modifiers>>,
+
+    /// The host text system of the root dispatch in flight; `None` with no pass open.
+    pub(crate) platform_text_input_pass: Cell<Option<PlatformTextInput>>,
 
     /// The innermost widget dispatch's opt-in bookkeeping, bracketed by `ContactFrame`.
     pub(crate) contact_frame: Cell<ContactFrameState>,
@@ -193,11 +200,13 @@ impl CoreLocals {
             scope_pass_open: Cell::new(false),
             cursor_request: Cell::new(None),
             paste_request: Cell::new(false),
+            key_left_to_platform: Cell::new(false),
             request_pass_open: Cell::new(false),
             pointer_hit_area: Cell::new(None),
             contact_pass: Cell::new(ContactPassState::IDLE),
             pointer_press_seq: Cell::new(0),
             modifiers_pass: Cell::new(None),
+            platform_text_input_pass: Cell::new(None),
             contact_frame: Cell::new(ContactFrameState::IDLE),
             event_input_time: Cell::new(FrameTime::ZERO),
             secondary_walk_key: Cell::new(None),

@@ -3009,7 +3009,9 @@ fn native_edit_command(mut env: EnvUnowned, handle: jlong, cmd: jint, text: JStr
 /// `FrustSurfaceView`'s `onKeyPreIme`/`onKeyDown`/`onKeyUp` (or a modifier-only
 /// push from `onTouchEvent`), answered with a
 /// [`KeyVerdict`](frust_shell_common::hardware_key::KeyVerdict) code the view
-/// reads to decide whether the platform still sees the event.
+/// reads to decide whether the platform still sees the event. Every code passes
+/// through unchanged (0 not delivered, 1 delivered, 2 handled, 3 left to the
+/// platform), so the view can tell a declined press from a left one.
 ///
 /// `action` is the fixed `KeyAction` ABI (0 down, 1 up, 2 modifiers, 3 cancel)
 /// shared with the Kotlin `KEY_ACTION_*` constants; `unicode_char`/`base_char`

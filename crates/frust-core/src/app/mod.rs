@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use kurbo::{Rect, Size};
 
 use crate::anim::{AnimationClock, FrameTime};
-use crate::event::{CursorIcon, EventOutcome, ImeState, Modifiers, PointerId};
+use crate::event::{CursorIcon, EventOutcome, ImeState, Modifiers, PlatformTextInput, PointerId};
 use crate::focus_scope::FocusReturns;
 use crate::insets::WindowInsets;
 use crate::overlay::{OverlayHit, OverlayKey};
@@ -112,6 +112,11 @@ pub struct RenderRoot<State: 'static, V: View<State>> {
     keyboard_focus: bool,
     /// Shell-pushed held modifiers.
     modifiers: Modifiers,
+    /// Shell-pushed host text system.
+    platform_text_input: PlatformTextInput,
+    /// The last key dispatch's readback, and a left press's release armed for the next pass.
+    key_left_to_platform: bool,
+    release_left_to_platform: bool,
     /// The keys delivered as pressed and not yet released.
     held_keys: HeldKeys,
     focus_ring_policy: FocusRingPolicy,
@@ -230,6 +235,9 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             focus_grant: ShortcutId::next(),
             keyboard_focus: false,
             modifiers: Modifiers::NONE,
+            platform_text_input: PlatformTextInput::None,
+            key_left_to_platform: false,
+            release_left_to_platform: false,
             held_keys: HeldKeys::default(),
             focus_ring_policy: FocusRingPolicy::KeyboardOnly,
             focus_handles: Vec::new(),

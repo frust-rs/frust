@@ -56,8 +56,9 @@ The repository already contains substantial non-pixel coverage:
   `crates/frust-shell-ios/tests/hardware_keys_contract.rs`: source scans of the mobile hardware-key
   path no cargo gate compiles (Kotlin, Swift, the C header, the hand-written JNI export): both
   export signatures, the `KeyAction`/`KeyVerdict` codes against `frust_shell_common::hardware_key`,
-  the Android offer order and gating (edit chords first, the pre-IME stage only with no editable,
-  system keys never offered, the text fallback), that only the iOS view controller overrides presses
+  the Android offer order and gating (every press offered before the IME, the declined and left
+  Enter and Escape rules, system keys never offered, the text fallback), the iOS answer for a left
+  press, that only the iOS view controller overrides presses
   and each override reaches `super`, and every site that releases held keys. The mapping and routing
   are unit tests in `frust-shell-common`. Run `cargo test -p frust-shell-android --test
   hardware_keys` and `cargo test -p frust-shell-ios --test hardware_keys_contract`.

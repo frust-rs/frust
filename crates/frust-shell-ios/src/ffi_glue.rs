@@ -1932,6 +1932,17 @@ pub unsafe fn edit_command(handle: *mut c_void, cmd: u8, text: *const c_char) {
 /// Swift `performShortcutCommand` compiles the literal in, **do not renumber**.
 pub const KEY_COMMAND_PRESS_PHASE: u8 = 4;
 
+/// The C answer for a [`KeyVerdict`]: its own code, except that
+/// [`KeyVerdict::LeftToPlatform`] answers the delivered code (`1`), which the
+/// Swift side already reads as "pass the press on to UIKit". Only `0`, `1` and
+/// `2` cross this ABI.
+fn c_verdict(verdict: KeyVerdict) -> u8 {
+    match verdict {
+        KeyVerdict::LeftToPlatform => KeyVerdict::Delivered.code(),
+        other => other.code(),
+    }
+}
+
 /// `frust_key`: one hardware-keyboard callback from the Swift
 /// `FrustViewController`'s `pressesBegan`/`pressesEnded`/`pressesCancelled`,
 /// fed to [`IosAppHandle::hardware_key`].
@@ -1942,8 +1953,9 @@ pub const KEY_COMMAND_PRESS_PHASE: u8 = 4;
 /// action sends for the chord it delivers, which records no text echo; an
 /// unknown code is dropped with a warning and reports `0`. `usage` is `UIKey.keyCode` (a USB HID
 /// usage), `modifier_flags` the raw `UIKeyModifierFlags`. The return is the
-/// [`KeyVerdict`] code: `0` not delivered, `1` delivered, `2` handled (the
-/// controller must not pass the press on to `super`). A null handle or a
+/// [`KeyVerdict`] code through [`c_verdict`]: `0` not delivered, `1` delivered
+/// or left to the platform, `2` handled (the controller must not pass the press
+/// on to `super`). A null handle or a
 /// caught panic reports `0`, so the press stays with UIKit.
 ///
 /// # Safety
@@ -1980,16 +1992,16 @@ pub unsafe fn key(
         let typed = unsafe { cstr_to_string(characters) };
         // SAFETY: as above.
         let base = unsafe { cstr_to_string(characters_ignoring_modifiers) };
-        app.hardware_key(action, key_command, usage, modifier_flags, &typed, &base)
-            .code()
+        c_verdict(app.hardware_key(action, key_command, usage, modifier_flags, &typed, &base))
     })
 }
 
 /// `frust_soft_backspace`: the soft keyboard's `deleteBackward` had nothing to
 /// delete, so the text buffer did not change; deliver a Backspace press and
 /// release to the focused widget through [`IosAppHandle::soft_backspace`].
-/// Returns the [`KeyVerdict`] code: `0` not delivered (nothing focused), `1`
-/// delivered, `2` handled. A null handle or a caught panic reports `0`.
+/// Returns the [`KeyVerdict`] code through [`c_verdict`]: `0` not delivered
+/// (nothing focused), `1` delivered or left to the platform, `2` handled. A null
+/// handle or a caught panic reports `0`.
 ///
 /// # Safety
 ///
@@ -2004,7 +2016,7 @@ pub unsafe fn soft_backspace(handle: *mut c_void) -> u8 {
         let Some(app) = (unsafe { handle_mut(handle) }) else {
             return KeyVerdict::NotDelivered.code();
         };
-        app.soft_backspace().code()
+        c_verdict(app.soft_backspace())
     })
 }
 
@@ -3796,5 +3808,21 @@ mod ime_content_type_wire {
         };
         let json = ime_state_to_json(Some(state), 5);
         assert!(json.contains(r#""contentType":"terminal""#));
+    }
+}
+
+/// The C verdict answer. Compiled on the iOS target only, like the module above.
+#[cfg(test)]
+mod c_verdict_codes {
+    use frust_shell_common::hardware_key::KeyVerdict;
+
+    use super::c_verdict;
+
+    #[test]
+    fn a_press_left_to_the_platform_answers_the_delivered_code() {
+        assert_eq!(c_verdict(KeyVerdict::NotDelivered), 0);
+        assert_eq!(c_verdict(KeyVerdict::Delivered), 1);
+        assert_eq!(c_verdict(KeyVerdict::Handled), 2);
+        assert_eq!(c_verdict(KeyVerdict::LeftToPlatform), 1);
     }
 }

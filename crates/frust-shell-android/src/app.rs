@@ -710,6 +710,7 @@ impl AndroidAppHandle {
         // scale is applied over it, never assigned over it.
         let authored_type_scale = theme.authored_type_scale();
 
+        app.set_platform_text_input(frust_core::event::PlatformTextInput::Android);
         app.set_theme(Box::new(theme.clone()));
         // Seed both translucency consumers — the render root and the app-facing
         // RESOLVED slot — from the flag as it stands right now, before the first
