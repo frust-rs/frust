@@ -221,8 +221,8 @@ final class FrustView: UIView {
     var keyboardAppearance: UIKeyboardAppearance = .default
 
     // UITextInputTraits: the security/suggestion knobs the published
-    // `ImeState.content_type` hint drives (see
-    // `FrustViewController.applyImeContentType`, called from `syncImeFocus`
+    // `ImeState` hint flags drive (see
+    // `FrustViewController.applyImeHints`, called from `syncImeFocus`
     // right before `becomeFirstResponder`, so the keyboard is configured
     // correctly from the first character rather than being reconfigured
     // mid-session). `isSecureTextEntry` is the load-bearing one — it is what
@@ -234,20 +234,20 @@ final class FrustView: UIView {
     var textContentType: UITextContentType?
 
     // UITextInputTraits: smart-punctuation + autocapitalization knobs (task
-    // F1), driven by `applyImeContentType` the same way as the properties
+    // F1), driven by `applyImeHints` the same way as the properties
     // above. `UITextInputTraits` members are `@objc optional`, so unlike a
     // stock `UITextField`/`UITextView` this custom `UITextInput` gets no
     // automatic suppression from `isSecureTextEntry` alone — each trait needs
-    // its own stored property here or `applyImeContentType`'s assignment to
+    // its own stored property here or `applyImeHints`'s assignment to
     // it does not compile.
     //
     // The initial values below are pre-first-classification placeholders
     // only, not a contract: nothing reads them before `syncImeFocus`'s first
     // call classifies the field (before `becomeFirstResponder()`), and
-    // `applyImeContentType` (task F2) assigns all eight of the traits it
+    // `applyImeHints` (task F2) assigns all eight of the traits it
     // manages — this pair plus `isSecureTextEntry`/`textContentType`/
-    // `autocorrectionType`/`spellCheckingType` above — explicitly in every
-    // one of its switch arms, so whatever is stored here is overwritten
+    // `autocorrectionType`/`spellCheckingType` above — explicitly on
+    // every call, so whatever is stored here is overwritten
     // unconditionally the moment a content type is known. (`autocorrectionType`
     // above is itself stored as `.yes`, not `UITextAutocorrectionType.default`
     // — proof these starting values were never meant to read as "Apple's
@@ -400,11 +400,11 @@ final class FrustView: UIView {
     /// live handle; a closure for the same reason as `onEditCommand`.
     var onSoftBackspace: (() -> [String: Any]?)?
 
-    /// Whether the content type applied to this view is Terminal, whose
-    /// content is not the platform text buffer. Read by `hasText`. Written
-    /// only by the controller's `lastAppliedContentType` observer, so it can
-    /// never disagree with the content type the controller last applied.
-    var isTerminalInput: Bool = false
+    /// Whether the flags applied to this view ask for a Backspace to be reported
+    /// even when the field is empty. Read by `hasText`. Written only by the
+    /// controller's `lastAppliedHints` observer, so it can never disagree with
+    /// the flags the controller last applied.
+    var reportsEmptyBackspace: Bool = false
 
     /// The iOS 16+ `UIEditMenuInteraction`, stored type-erased.
     ///

@@ -219,8 +219,9 @@ extension FrustView {
 
 extension FrustView {
     // UIKit may skip `deleteBackward` while `hasText` is false, and a
-    // terminal's content is not the platform buffer, so it always has text.
-    var hasText: Bool { isTerminalInput || mirror.length > 0 }
+    // field that reports an empty Backspace has content that is not the
+    // platform buffer, so it always has text.
+    var hasText: Bool { reportsEmptyBackspace || mirror.length > 0 }
 
     /// Send the Return key to Rust and reconcile the mirror with what it
     /// publishes. Shared by a lone Return from the keyboard and the Done bar

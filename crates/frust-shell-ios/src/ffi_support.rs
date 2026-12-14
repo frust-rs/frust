@@ -215,13 +215,37 @@ pub(crate) struct CaretRect {
     pub h: f32,
 }
 
+/// The seven keyboard-behaviour flags the IME-state JSON carries. A plain copy
+/// of `frust_core::event::ImeHints`, which this host-testable module cannot
+/// name: the one place that reads the core type is
+/// `ffi_glue::ime_hint_flags`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ImeHintFlags {
+    /// Secure entry.
+    pub secret: bool,
+    /// The keyboard may correct what is typed.
+    pub autocorrect: bool,
+    /// The keyboard may show word suggestions.
+    pub suggestions: bool,
+    /// The keyboard may learn from the text.
+    pub learning: bool,
+    /// Smart quotes, dashes and insert/delete spacing.
+    pub smart_punctuation: bool,
+    /// Sentence capitalisation.
+    pub autocapitalize: bool,
+    /// A Backspace is reported even when the field is empty.
+    pub empty_backspace: bool,
+}
+
 /// Serialize the focused field's IME surface into the Flutter-canonical JSON the
 /// Swift `UITextInput` bridge consumes (the same shape the Android bridge's
 /// `nativeImeState` emits):
 ///
 /// ```text
 /// {"active":bool,"text":"...","selBase":n,"selExt":n,"compBase":n,"compExt":n,
-///  "caretX":f,"caretY":f,"caretW":f,"caretH":f,"contentType":"normal",
+///  "caretX":f,"caretY":f,"caretW":f,"caretH":f,"secret":bool,"autocorrect":bool,
+///  "suggestions":bool,"learning":bool,"smartPunctuation":bool,
+///  "autocapitalize":bool,"emptyBackspace":bool,
 ///  "suppressSoftKeyboard":bool,"keyboardType":"text"}
 /// ```
 ///
@@ -232,25 +256,17 @@ pub(crate) struct CaretRect {
 /// fields as `null`. JSON is hand-rolled (no `serde` in the shell) with a tiny
 /// escaper — see [`json_escape_into`].
 ///
-/// `content_type` is a **stable, explicitly-encoded wire string** — one of
-/// `"normal"` / `"password"` / `"noSuggestions"` — never a `Debug` rendering
-/// of `frust_core::event::ImeContentType` (that type's `Debug` impl exists on
-/// `ImeState`, not here, but the discipline is the same one that motivated
-/// it: a secret field's classification must never ride on a format that could
-/// silently change shape). The caller ([`crate::ffi_glue::ime_state_to_json`])
-/// maps the enum to this string; unrecognized/future strings on the Swift side
-/// must fail closed to the most restrictive (`"password"`-equivalent)
-/// handling, never fall through to `"normal"`.
+/// `hints` rides as seven separate booleans in the slot the content-type string
+/// once held, each spelled as its [`ImeHintFlags`] field in camel case. The
+/// Swift side reads a missing `secret` as `true` and every other missing flag
+/// as `false`, so a malformed object lands on the most restrictive handling,
+/// never a looser one.
 ///
-/// `suppress_soft_keyboard` is appended **last**, so every field before it
-/// keeps the position it already had and the Android bridge — which spells
-/// the key `"suppressSoftKeyboard"` and places it in the same slot — stays a
-/// byte-for-byte mirror (the claim both `content_type_wire` docs make). It
-/// defaults to `false`, so a field publishing no hint reads exactly as it
-/// always did. Set, it asks the Swift side to keep the first responder — the
-/// route `copy:` and the system edit menu travel — while handing UIKit an
-/// empty `inputView`, so a field whose text cannot be typed into raises no
-/// on-screen keyboard.
+/// `suppress_soft_keyboard` follows the flags and defaults to `false`, so a
+/// field publishing no hint reads exactly as it always did. Set, it asks the
+/// Swift side to keep the first responder — the route `copy:` and the system
+/// edit menu travel — while handing UIKit an empty `inputView`, so a field
+/// whose text cannot be typed into raises no on-screen keyboard.
 ///
 /// `keyboard_type` is appended after `suppressSoftKeyboard`, last of all, for
 /// the same reason: it is one of `"text"` / `"number"` / `"signedNumber"` /
@@ -274,7 +290,7 @@ pub(crate) fn ime_state_json(
     comp_base: i32,
     comp_ext: i32,
     caret: Option<CaretRect>,
-    content_type: &str,
+    hints: ImeHintFlags,
     suppress_soft_keyboard: bool,
     keyboard_type: &str,
     focus_holder_epoch: u64,
@@ -304,9 +320,18 @@ pub(crate) fn ime_state_json(
     push_num_or_null(&mut out, cw);
     out.push_str(",\"caretH\":");
     push_num_or_null(&mut out, ch);
-    out.push_str(",\"contentType\":\"");
-    json_escape_into(content_type, &mut out);
-    out.push_str("\",\"suppressSoftKeyboard\":");
+    for (key, on) in [
+        ("secret", hints.secret),
+        ("autocorrect", hints.autocorrect),
+        ("suggestions", hints.suggestions),
+        ("learning", hints.learning),
+        ("smartPunctuation", hints.smart_punctuation),
+        ("autocapitalize", hints.autocapitalize),
+        ("emptyBackspace", hints.empty_backspace),
+    ] {
+        let _ = write!(out, ",\"{key}\":{on}");
+    }
+    out.push_str(",\"suppressSoftKeyboard\":");
     out.push_str(if suppress_soft_keyboard {
         "true"
     } else {
@@ -1294,30 +1319,30 @@ mod tests {
                 w: 2.0,
                 h: 16.0,
             }),
-            "normal",
+            NORMAL,
             false,
             "text",
             7,
         );
         assert_eq!(
             json,
-            r#"{"active":true,"text":"hi","selBase":0,"selExt":2,"compBase":-1,"compExt":-1,"caretX":4,"caretY":8,"caretW":2,"caretH":16,"contentType":"normal","suppressSoftKeyboard":false,"keyboardType":"text","focusEpoch":7}"#
+            r#"{"active":true,"text":"hi","selBase":0,"selExt":2,"compBase":-1,"compExt":-1,"caretX":4,"caretY":8,"caretW":2,"caretH":16,"secret":false,"autocorrect":true,"suggestions":true,"learning":true,"smartPunctuation":true,"autocapitalize":true,"emptyBackspace":false,"suppressSoftKeyboard":false,"keyboardType":"text","focusEpoch":7}"#
         );
     }
 
     #[test]
     fn ime_json_without_caret_emits_nulls() {
-        let json = ime_state_json(false, "", -1, -1, -1, -1, None, "normal", false, "text", 7);
+        let json = ime_state_json(false, "", -1, -1, -1, -1, None, NORMAL, false, "text", 7);
         assert_eq!(
             json,
-            r#"{"active":false,"text":"","selBase":-1,"selExt":-1,"compBase":-1,"compExt":-1,"caretX":null,"caretY":null,"caretW":null,"caretH":null,"contentType":"normal","suppressSoftKeyboard":false,"keyboardType":"text","focusEpoch":7}"#
+            r#"{"active":false,"text":"","selBase":-1,"selExt":-1,"compBase":-1,"compExt":-1,"caretX":null,"caretY":null,"caretW":null,"caretH":null,"secret":false,"autocorrect":true,"suggestions":true,"learning":true,"smartPunctuation":true,"autocapitalize":true,"emptyBackspace":false,"suppressSoftKeyboard":false,"keyboardType":"text","focusEpoch":7}"#
         );
     }
 
     #[test]
     fn ime_json_escapes_text_and_keeps_utf16_indices() {
         // Text with a quote is escaped; composing indices survive verbatim.
-        let json = ime_state_json(true, "a\"b", 1, 1, 0, 3, None, "normal", false, "text", 7);
+        let json = ime_state_json(true, "a\"b", 1, 1, 0, 3, None, NORMAL, false, "text", 7);
         assert!(json.contains(r#""text":"a\"b""#));
         assert!(json.contains(r#""compBase":0,"compExt":3"#));
     }
@@ -1416,7 +1441,7 @@ mod tests {
                 w: 2.0,
                 h: 10.0,
             }),
-            "normal",
+            NORMAL,
             false,
             "text",
             7,
@@ -1426,30 +1451,79 @@ mod tests {
         assert!(json.contains(r#""caretX":null,"caretY":null,"caretW":2,"caretH":10"#));
     }
 
-    #[test]
-    fn ime_json_encodes_content_type_password() {
-        let json = ime_state_json(
-            true, "hunter2", 7, 7, -1, -1, None, "password", false, "text", 7,
-        );
-        assert!(json.contains(r#""contentType":"password""#));
+    /// The flags `ImeContentType::Normal` stands for.
+    const NORMAL: ImeHintFlags = ImeHintFlags {
+        secret: false,
+        autocorrect: true,
+        suggestions: true,
+        learning: true,
+        smart_punctuation: true,
+        autocapitalize: true,
+        empty_backspace: false,
+    };
+    /// The flags `ImeContentType::Password` stands for.
+    const SECRET: ImeHintFlags = ImeHintFlags {
+        secret: true,
+        autocorrect: false,
+        suggestions: false,
+        learning: false,
+        smart_punctuation: false,
+        autocapitalize: false,
+        empty_backspace: false,
+    };
+    /// The flags `ImeContentType::NoSuggestions` stands for.
+    const NO_SUGGESTIONS: ImeHintFlags = ImeHintFlags {
+        autocorrect: false,
+        suggestions: false,
+        learning: false,
+        ..NORMAL
+    };
+    /// The flags `ImeContentType::Terminal` stands for.
+    const EXACT: ImeHintFlags = ImeHintFlags {
+        secret: false,
+        autocorrect: false,
+        suggestions: false,
+        learning: false,
+        smart_punctuation: false,
+        autocapitalize: false,
+        empty_backspace: true,
+    };
+
+    fn flags_json(flags: ImeHintFlags) -> String {
+        ime_state_json(true, "", 0, 0, -1, -1, None, flags, false, "text", 7)
     }
 
     #[test]
-    fn ime_json_encodes_content_type_no_suggestions() {
-        let json = ime_state_json(
-            true,
-            "ABC-123",
-            7,
-            7,
-            -1,
-            -1,
-            None,
-            "noSuggestions",
-            false,
-            "text",
-            7,
-        );
-        assert!(json.contains(r#""contentType":"noSuggestions""#));
+    fn ime_json_carries_no_content_type_string() {
+        assert!(!flags_json(NORMAL).contains("contentType"));
+    }
+
+    #[test]
+    fn ime_json_encodes_the_normal_flags() {
+        assert!(flags_json(NORMAL).contains(
+            r#""secret":false,"autocorrect":true,"suggestions":true,"learning":true,"smartPunctuation":true,"autocapitalize":true,"emptyBackspace":false,"suppressSoftKeyboard""#
+        ));
+    }
+
+    #[test]
+    fn ime_json_encodes_the_secret_flags() {
+        assert!(flags_json(SECRET).contains(
+            r#""secret":true,"autocorrect":false,"suggestions":false,"learning":false,"smartPunctuation":false,"autocapitalize":false,"emptyBackspace":false,"suppressSoftKeyboard""#
+        ));
+    }
+
+    #[test]
+    fn ime_json_encodes_the_no_suggestions_flags() {
+        assert!(flags_json(NO_SUGGESTIONS).contains(
+            r#""secret":false,"autocorrect":false,"suggestions":false,"learning":false,"smartPunctuation":true,"autocapitalize":true,"emptyBackspace":false,"suppressSoftKeyboard""#
+        ));
+    }
+
+    #[test]
+    fn ime_json_encodes_the_exact_flags() {
+        assert!(flags_json(EXACT).contains(
+            r#""secret":false,"autocorrect":false,"suggestions":false,"learning":false,"smartPunctuation":false,"autocapitalize":false,"emptyBackspace":true,"suppressSoftKeyboard""#
+        ));
     }
 
     #[test]
@@ -1467,20 +1541,20 @@ mod tests {
             -1,
             -1,
             None,
-            "normal",
+            NORMAL,
             true,
             "text",
             7,
         );
         assert_eq!(
             json,
-            r#"{"active":true,"text":"read-only","selBase":0,"selExt":9,"compBase":-1,"compExt":-1,"caretX":null,"caretY":null,"caretW":null,"caretH":null,"contentType":"normal","suppressSoftKeyboard":true,"keyboardType":"text","focusEpoch":7}"#
+            r#"{"active":true,"text":"read-only","selBase":0,"selExt":9,"compBase":-1,"compExt":-1,"caretX":null,"caretY":null,"caretW":null,"caretH":null,"secret":false,"autocorrect":true,"suggestions":true,"learning":true,"smartPunctuation":true,"autocapitalize":true,"emptyBackspace":false,"suppressSoftKeyboard":true,"keyboardType":"text","focusEpoch":7}"#
         );
     }
 
     #[test]
     fn ime_json_appends_keyboard_type_last() {
-        let json = ime_state_json(true, "", 0, 0, -1, -1, None, "normal", false, "phone", 7);
+        let json = ime_state_json(true, "", 0, 0, -1, -1, None, NORMAL, false, "phone", 7);
         assert!(
             json.ends_with(
                 r#""suppressSoftKeyboard":false,"keyboardType":"phone","focusEpoch":7}"#
@@ -1490,11 +1564,11 @@ mod tests {
 
     #[test]
     fn ime_json_carries_the_focus_holder_epoch_last() {
-        let live = ime_state_json(true, "", 0, 0, -1, -1, None, "normal", false, "text", 42);
+        let live = ime_state_json(true, "", 0, 0, -1, -1, None, NORMAL, false, "text", 42);
         assert!(live.ends_with(r#""keyboardType":"text","focusEpoch":42}"#));
         // The inactive sentinel carries the fixed value `0`, which a live
         // session never has.
-        let inactive = ime_state_json(false, "", -1, -1, -1, -1, None, "normal", false, "text", 0);
+        let inactive = ime_state_json(false, "", -1, -1, -1, -1, None, NORMAL, false, "text", 0);
         assert!(inactive.ends_with(r#""focusEpoch":0}"#));
     }
 
@@ -1510,7 +1584,7 @@ mod tests {
             "email",
             "url",
         ] {
-            let json = ime_state_json(true, "", 0, 0, -1, -1, None, "normal", false, wire, 7);
+            let json = ime_state_json(true, "", 0, 0, -1, -1, None, NORMAL, false, wire, 7);
             assert!(json.contains(&format!(r#""keyboardType":"{wire}""#)));
         }
     }
