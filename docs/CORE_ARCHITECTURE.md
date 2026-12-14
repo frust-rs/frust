@@ -71,12 +71,8 @@ Flows sit beside the module they drive, in the Data Flow section of:
 
 [shortcuts-and-traversal.md](core/shortcuts-and-traversal.md) — declaration, the declined-key chain, menu commands, traversal, host stops, focus ring. Read when changing keyboard routing.
 
-A widget on a mobile shell (`EventCtx::platform_text_input()`: `None`, `Android` or `Ios`, set on
-the render root by the shell) can call `EventCtx::leave_key_to_platform()` while handling a `Key` or
-`KeyUp` and return `Ignored`. The pod then reports the key taken to its ancestors, and the root
-skips the whole declined-key chain (forward pod, modal Escape, shortcut tiers, menu item, Tab
-traversal) and reports the press unhandled; `RenderRoot::key_left_to_platform()` reads that back,
-and the release of a held key left this way is left too.
+A widget on any host can call `EventCtx::leave_key_to_platform()` to keep a key out of the
+declined-key chain; the detail is in the topic doc's "Keys left to the platform".
 
 ## Held Modifiers and Key Release
 
