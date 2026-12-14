@@ -10,7 +10,7 @@ Read when: changing `frust-beui` components, its motion layer, `gpu_fx` or its o
 
 | Module | Responsibility |
 |--------|-----------------|
-| `plugins/beui` | The beUI design-system plugin (`frust-beui`), the tier's second external-origin catalog: a port of beUI v2 (81 upstream registry slugs — 42 `components`, 17 `agents`, 22 `blocks`, module-family-prefixed rather than flat re-exported) plus six phone-content parts authored in this repository (`components::{alert, avatar, card, chip, grouped_list, key_value}`), its own `BeuiTokens` and `BeuiMetrics` (per-`Density` sizes; `theme_with_density`/`install_with_density`) extensions over an oklch-transcribed palette, three glass recipes, and catalog motion tokens (`SPRING_*`/`EASE_*`), an `overlay` hosting seam mirroring shadcn's (see *Design-System Plugins* below), a dedicated per-character text-cell substrate (`motion::chars`) and stagger/pointer/scroll-effect drivers making motion the catalog's distinguishing layer, its own bundled Geist + Geist Mono variable fonts (`plugins/beui/fonts`, OFL), and (behind the non-default `gpu-effects` feature) the `gpu_fx` perspective-quad substrate five components opt into (see *Design-System Plugins* below) |
+| `plugins/beui` | The beUI design-system plugin (`frust-beui`), the tier's second external-origin catalog: a port of beUI v2 (81 upstream registry slugs — 42 `components`, 17 `agents`, 22 `blocks`, module-family-prefixed rather than flat re-exported) plus eight phone-content parts authored in this repository (`components::{alert, avatar, card, chip, choice_group, disclosure, grouped_list, key_value}`), its own `BeuiTokens` and `BeuiMetrics` (per-`Density` sizes; `theme_with_density`/`install_with_density`, or an app's own set through `theme_with_metrics`/`install_with_metrics`) extensions over an oklch-transcribed palette, three glass recipes, and catalog motion tokens (`SPRING_*`/`EASE_*`), an `overlay` hosting seam mirroring shadcn's (see *Design-System Plugins* below), a dedicated per-character text-cell substrate (`motion::chars`) and stagger/pointer/scroll-effect drivers making motion the catalog's distinguishing layer, its own bundled Geist + Geist Mono variable fonts (`plugins/beui/fonts`, OFL), and (behind the non-default `gpu-effects` feature) the `gpu_fx` perspective-quad substrate five components opt into (see *Design-System Plugins* below) |
 
 ## Design-System Plugins
 
@@ -32,9 +32,42 @@ Read when: changing `frust-beui` components, its motion layer, `gpu_fx` or its o
   and the page can never be dragged back up. Android's default physics clamps at the edge, so
   there the pull comes from the direct drag.
 
+- **Metrics are an app-attachable theme extension.** `theme_with_density`/`install_with_density`
+  pick the `Comfortable` or `Touch` set; `theme_with_metrics(BeuiMetrics)` and
+  `install_with_metrics(BeuiMetrics)` attach any set, so an app on a large desktop display starts
+  from `BeuiMetrics::comfortable()`, raises rungs (`height_md`, `height_lg`, `height_input`,
+  `text_sm`, `text_base`, `min_touch_target`) and installs the result (the recipe is in
+  `install_with_metrics`'s rustdoc). `BeuiMetrics::resolve` answers the comfortable set for a theme
+  that carries none. Text steps are the fields `text_xs`, `text_sm`, `text_base`, `text_lg`,
+  `text_xl`, `text_2xl` and `text_3xl` (comfortable 12/14/16/18/20/24/30, touch
+  13/15/17/19/22/26/32). Parts that follow the metrics: `alert`,
+  `animated_badge`, `animated_toast_stack`, `avatar`, `button`, `card`, `checkbox`, `chip`,
+  `choice_group`, `combobox`, `disclosure`, `grouped_list`, `input` (and `textarea`), `key_value`,
+  `multi_select`, `radio`, `range_slider`, `select`, `switch`, `tabs` and `theme_toggle`, and the
+  agents `message`, `message_bubble` and `prompt_input`; the rest keep their `style` constants
+  (`beui-density-partial-coverage` in [LIMITATIONS.md](../LIMITATIONS.md)).
+- **Status tints.** `tint(theme, StatusTone)` returns a `Tint { fill, border, ink }` for
+  `Neutral`, `Info`, `Success`, `Warning` and `Danger`; `alert`, `status_badge` and `animated_badge`
+  paint it, and an app's own notice row can call it to match. The fill is opaque (the tone's hue
+  mixed into `surface` at 14 %), the border is the hue at 34 %, and the ink steps from the hue
+  toward `on_surface` until it reaches 4.5:1 against the fill; if `on_surface` itself falls short
+  (a custom scheme) the ink is black or white, whichever contrasts more. `Info` follows the
+  scheme's `primary_container`, the accent.
+- **Phone-content forms.** `input::textarea` is `input`'s multi-line form (rows grow between
+  `TEXTAREA_MIN_ROWS` and `TEXTAREA_MAX_ROWS`, then scroll; Enter inserts a line break and
+  Shift+Enter submits, flipped by `submit_on_enter`). `disclosure` is a header that shows or hides
+  its content, Plain or Card, uncontrolled by default or driven with `.open(..)`; the header is
+  the Tab stop (Enter, Space or a press toggles) and publishes a button with its expanded state.
+  `choice_group` of `choice_card`s is a controlled single-select: one Tab stop, arrows move focus
+  and select (wrapping, skipping disabled cards), Space and Enter select, `.columns_min_width(w)`
+  lays cards in `grid()` columns, and it publishes a radio group with the selected card marked.
+  `key_value::timeline` runs vertically by default or in a row with `.horizontal()`; a
+  `TimelineStep` may carry `leading` (vertical only) and `trailing` views, and publishes its label,
+  its state as the value and its `detail` line as the description.
+
 - **`frust-beui`'s three catalogs (`components`/`agents`/`blocks`) mirror upstream beUI's own
   registry split** — 42 `components` (incl. `shader_background`'s five WGSL variants), 17 `agents`,
-  22 `blocks`, 81 slugs total; `components` also holds the six parts authored here (48 modules in
+  22 `blocks`, 81 slugs total; `components` also holds the eight parts authored here (50 modules in
   all; `components/mod.rs` names them); public symbols stay module-prefixed (`ButtonVariant`, not a
   bare `Variant`) since the families cover overlapping upstream ground. Motion is the catalog's
   distinguishing layer: `motion::chars` (per-character shaped text cells), `motion::stagger`/

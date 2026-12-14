@@ -8,10 +8,15 @@
 //! ([`install_with_density`](crate::install_with_density)) instead of forking
 //! components; a component reads it through [`BeuiMetrics::resolve`].
 //!
-//! Only the parts that read it follow the density: today the alert, button,
-//! card, chip, grouped list, input and key-value parts. Every other part still lays out from [`crate::style`]'s constants,
-//! so it keeps the comfortable sizes under a touch theme until it is moved
-//! onto these metrics.
+//! Only the parts that read it follow the density: the components alert,
+//! animated badge, animated toast stack, avatar, button, card, checkbox, chip,
+//! choice group, combobox, disclosure, grouped list, input (and textarea), key
+//! value, multi-select, radio, range slider, select, switch, tabs and theme
+//! toggle, and the agents message, message bubble and prompt input. Every other
+//! part still lays out from [`crate::style`]'s constants, so it keeps the
+//! comfortable sizes under a touch theme until it is moved onto these metrics.
+//! A checkbox, radio and switch meet the touch floor by growing their hit box
+//! only; their painted size stays the comfortable one.
 //!
 //! **Sources** for the touch set, retrieved 2026-11-16: Apple's Human Interface
 //! Guidelines (*Accessibility*: a 44×44 pt minimum hit target; *Typography*:
