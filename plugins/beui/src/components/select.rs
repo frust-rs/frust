@@ -173,6 +173,7 @@ use crate::overlay::anchored::{
 use crate::press::{Lane, inside, is_activation_key, presses};
 use crate::style;
 use crate::text::{LabelRun, ThemeTextType, label_style};
+use crate::tokens::BeuiMetrics;
 use crate::tokens::motion::{EASE_OUT, SPRING_LAYOUT, SPRING_PANEL};
 
 // ---- Metrics ---------------------------------------------------------------
@@ -227,6 +228,21 @@ pub const ITEM_PADDING_Y: f64 = 6.0;
 
 /// An item's height, in logical px — `py-1.5` around a `text-sm` line.
 pub const ITEM_HEIGHT: f64 = style::TEXT_SM * 1.5 + ITEM_PADDING_Y * 2.0;
+
+/// A horizontal padding `base` (the comfortable value) under `m`: scaled by the
+/// ratio of the metrics' input padding to [`style::PADDING_X_INPUT`], so the
+/// comfortable set reproduces `base` exactly.
+pub(crate) fn padding_x(base: f64, m: &BeuiMetrics) -> f64 {
+    base * m.padding_x_input / style::PADDING_X_INPUT
+}
+
+/// A list row's height under `m`: a `text_sm` line plus `padding_y` above and
+/// below, never below `base` (the comfortable row) nor the touch floor.
+pub(crate) fn row_height(base: f64, padding_y: f64, m: &BeuiMetrics) -> f64 {
+    (m.text_sm * 1.5 + padding_y * 2.0)
+        .max(base)
+        .max(m.min_touch_target)
+}
 
 /// The selected item's check, in logical px (`h-3.5 w-3.5`).
 pub const CHECK_SIZE: f64 = 14.0;
@@ -592,6 +608,8 @@ pub struct SelectTriggerWidget {
     hovered: bool,
     captured: bool,
     on_open_change: ErasedArgCallback<bool>,
+    /// The metrics resolved at the last layout.
+    metrics: BeuiMetrics,
 }
 
 impl SelectTriggerWidget {
@@ -657,6 +675,7 @@ impl<State: 'static> View<State> for SelectTriggerView<State> {
             hovered: false,
             captured: false,
             on_open_change: erase_callback_arg(&self.on_open_change),
+            metrics: BeuiMetrics::comfortable(),
         }
     }
 
@@ -707,18 +726,21 @@ impl<State: 'static> View<State> for SelectTriggerView<State> {
 
 impl Widget for SelectTriggerWidget {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let m = BeuiMetrics::resolve(Theme::from_layout_ctx(ctx));
+        self.metrics = m;
         let text = self
             .text
-            .layout_themed(ctx, &label_style(style::TEXT_SM), LABEL_ROLE);
+            .layout_themed(ctx, &label_style(m.text_sm), LABEL_ROLE);
         // `w-full` upstream: the trigger takes the width it is offered, and
         // falls back to its own content when that is unbounded.
-        let natural = text.width + TRIGGER_PADDING_X * 2.0 + TRIGGER_GAP + CHEVRON_BOX;
+        let natural =
+            text.width + padding_x(TRIGGER_PADDING_X, &m) * 2.0 + TRIGGER_GAP + CHEVRON_BOX;
         let width = if bc.max().width.is_finite() {
             bc.max().width
         } else {
             natural
         };
-        bc.constrain(Size::new(width, TRIGGER_HEIGHT))
+        bc.constrain(Size::new(width, m.height_md))
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
@@ -728,8 +750,14 @@ impl Widget for SelectTriggerWidget {
             self.hovered = false;
         }
         let theme = Theme::from_paint_ctx(ctx);
+        // A metrics change since the last layout owes a relayout.
+        let stale = BeuiMetrics::resolve(theme) != self.metrics;
+        let pad_x = padding_x(TRIGGER_PADDING_X, &self.metrics);
         let colors = panel_colors(theme);
         let reduce = theme.is_some_and(|t| t.motion.reduce_motion);
+        if stale {
+            ctx.request_layout();
+        }
         let now = ctx.frame_time();
         let size = ctx.size();
         let origin = ctx.origin();
@@ -800,7 +828,7 @@ impl Widget for SelectTriggerWidget {
         };
         self.text.paint(
             Point::new(
-                origin.x + TRIGGER_PADDING_X,
+                origin.x + pad_x,
                 origin.y + (size.height - text.height) / 2.0,
             ),
             tint(ink),
@@ -810,7 +838,7 @@ impl Widget for SelectTriggerWidget {
         draw_chevron(
             scene,
             Point::new(
-                origin.x + size.width - TRIGGER_PADDING_X - CHEVRON_BOX / 2.0,
+                origin.x + size.width - pad_x - CHEVRON_BOX / 2.0,
                 origin.y + size.height / 2.0,
             ),
             self.spin.value().clamp(0.0, 1.0) * CHEVRON_SPIN,
@@ -1135,6 +1163,8 @@ pub struct SelectPanelWidget {
     /// compare them against the live values and ask for a relayout on a
     /// difference (`docs/REVIEW_FOCUS.md`'s layout-skip pattern).
     laid: (SelectVariant, f64),
+    /// The metrics resolved at the last layout.
+    metrics: BeuiMetrics,
 }
 
 impl SelectPanelWidget {
@@ -1161,8 +1191,13 @@ impl SelectPanelWidget {
     fn header_height(&self) -> f64 {
         match self.variant() {
             SelectVariant::Default => 0.0,
-            SelectVariant::Morph => TRIGGER_HEIGHT + style::BORDER_WIDTH,
+            SelectVariant::Morph => self.metrics.height_md + style::BORDER_WIDTH,
         }
+    }
+
+    /// One row's height under the metrics laid out with.
+    fn item_height(&self) -> f64 {
+        row_height(ITEM_HEIGHT, ITEM_PADDING_Y, &self.metrics)
     }
 
     /// Row `index`'s box in the panel's own space.
@@ -1173,11 +1208,11 @@ impl SelectPanelWidget {
         Some(Rect::from_origin_size(
             Point::new(
                 PANEL_PADDING,
-                self.header_height() + PANEL_PADDING + index as f64 * ITEM_HEIGHT,
+                self.header_height() + PANEL_PADDING + index as f64 * self.item_height(),
             ),
             Size::new(
                 (self.content.width - PANEL_PADDING * 2.0).max(0.0),
-                ITEM_HEIGHT,
+                self.item_height(),
             ),
         ))
     }
@@ -1256,6 +1291,7 @@ impl<State: 'static> View<State> for SelectPanelView<State> {
             captured: None,
             on_select: erase_callback_arg(&self.on_select),
             laid: (SelectVariant::default(), 0.0),
+            metrics: BeuiMetrics::comfortable(),
         }
     }
 
@@ -1313,7 +1349,9 @@ fn rows_for(options: &[SelectOption]) -> Vec<Row> {
 
 impl Widget for SelectPanelWidget {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
-        let style = label_style(style::TEXT_SM);
+        let m = BeuiMetrics::resolve(Theme::from_layout_ctx(ctx));
+        self.metrics = m;
+        let style = label_style(m.text_sm);
         let mut widest: f64 = 0.0;
         for row in &mut self.rows {
             widest = widest.max(row.text.layout_themed(ctx, &style, LABEL_ROLE).width);
@@ -1326,15 +1364,16 @@ impl Widget for SelectPanelWidget {
         self.laid = self.layout_inputs();
         let anchor_width = self.laid.1;
         let natural = widest
-            + (ITEM_PADDING_X + PANEL_PADDING) * 2.0
+            + (padding_x(ITEM_PADDING_X, &m) + PANEL_PADDING) * 2.0
             + TRIGGER_GAP
             + CHECK_SIZE
             + style::BORDER_WIDTH * 2.0;
         let width = natural.max(anchor_width).min(bc.max().width);
-        let height =
-            (self.header_height() + PANEL_PADDING * 2.0 + self.rows.len() as f64 * ITEM_HEIGHT)
-                .min(SELECT_MAX_HEIGHT)
-                .min(bc.max().height);
+        let height = (self.header_height()
+            + PANEL_PADDING * 2.0
+            + self.rows.len() as f64 * self.item_height())
+        .min(SELECT_MAX_HEIGHT)
+        .min(bc.max().height);
         self.content = Size::new(width, height);
         bc.constrain(self.content)
     }
@@ -1349,8 +1388,15 @@ impl Widget for SelectPanelWidget {
             ctx.request_layout();
         }
         let theme = Theme::from_paint_ctx(ctx);
+        let stale = BeuiMetrics::resolve(theme) != self.metrics;
+        let m = self.metrics;
+        let trigger_h = m.height_md;
+        let pad_x = padding_x(TRIGGER_PADDING_X, &m);
         let colors = panel_colors(theme);
         let reduce = theme.is_some_and(|t| t.motion.reduce_motion);
+        if stale {
+            ctx.request_layout();
+        }
         let now = ctx.frame_time();
         let origin = ctx.origin();
         let size = ctx.size();
@@ -1391,8 +1437,8 @@ impl Widget for SelectPanelWidget {
             let text = self.header.size();
             self.header.paint(
                 Point::new(
-                    surface.x0 + TRIGGER_PADDING_X,
-                    surface.y0 + (TRIGGER_HEIGHT - text.height) / 2.0,
+                    surface.x0 + pad_x,
+                    surface.y0 + (trigger_h - text.height) / 2.0,
                 ),
                 if selected { colors.ink } else { colors.muted },
                 scene,
@@ -1400,15 +1446,15 @@ impl Widget for SelectPanelWidget {
             draw_chevron(
                 scene,
                 Point::new(
-                    surface.x1 - TRIGGER_PADDING_X - CHEVRON_BOX / 2.0,
-                    surface.y0 + TRIGGER_HEIGHT / 2.0,
+                    surface.x1 - pad_x - CHEVRON_BOX / 2.0,
+                    surface.y0 + trigger_h / 2.0,
                 ),
                 CHEVRON_SPIN,
                 colors.muted,
                 CHEVRON_BOX,
             );
             scene.fill_rect(
-                Point::new(surface.x0, surface.y0 + TRIGGER_HEIGHT),
+                Point::new(surface.x0, surface.y0 + trigger_h),
                 Size::new(surface.width(), style::BORDER_WIDTH),
                 colors.border,
             );
@@ -1473,7 +1519,7 @@ impl Widget for SelectPanelWidget {
             let text = self.rows[index].text.size();
             self.rows[index].text.paint(
                 Point::new(
-                    row_origin.x + ITEM_PADDING_X,
+                    row_origin.x + padding_x(ITEM_PADDING_X, &m),
                     row_origin.y + (rect.height() - text.height) / 2.0,
                 ),
                 ink,
@@ -1483,7 +1529,7 @@ impl Widget for SelectPanelWidget {
                 draw_check(
                     scene,
                     Point::new(
-                        row_origin.x + rect.width() - ITEM_PADDING_X - CHECK_SIZE,
+                        row_origin.x + rect.width() - padding_x(ITEM_PADDING_X, &m) - CHECK_SIZE,
                         row_origin.y + (rect.height() - CHECK_SIZE) / 2.0,
                     ),
                     CHECK_SIZE,
@@ -1760,6 +1806,71 @@ pub(crate) mod tests {
         // Out-of-range samples clamp rather than extrapolate.
         assert_eq!(near_radius(true, 5.0), TRIGGER_RADIUS);
         assert_eq!(near_radius(false, -1.0), TRIGGER_RADIUS);
+    }
+
+    // ---- Density ----------------------------------------------------------
+
+    /// Lay `w` out under the theme carrying `density`.
+    fn layout_density<W: Widget>(
+        w: &mut W,
+        density: crate::tokens::Density,
+        bc: &BoxConstraints,
+    ) -> Size {
+        let theme = crate::tokens::theme_with_density(density);
+        let mut tcx = TextContext::new();
+        let mut lctx =
+            LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), Some(&theme as &dyn Any));
+        w.layout(&mut lctx, bc)
+    }
+
+    #[test]
+    fn comfortable_and_unthemed_triggers_keep_todays_sizes() {
+        use crate::tokens::Density;
+        let bc = BoxConstraints::loose(Size::new(220.0, 200.0));
+        let mut plain = build::<App, _>(&trigger_view(false, None));
+        assert_eq!(layout(&mut plain, &bc).height, 40.0);
+        let mut comfortable = build::<App, _>(&trigger_view(false, None));
+        let size = layout_density(&mut comfortable, Density::Comfortable, &bc);
+        assert_eq!(size.height, TRIGGER_HEIGHT);
+        assert_eq!(
+            padding_x(TRIGGER_PADDING_X, &BeuiMetrics::comfortable()),
+            12.0
+        );
+        assert_eq!(
+            row_height(ITEM_HEIGHT, ITEM_PADDING_Y, &BeuiMetrics::comfortable()),
+            ITEM_HEIGHT
+        );
+        let view = panel_view(true, None, SelectVariant::Default, None);
+        let mut panel = build::<App, _>(&view);
+        let size = layout_density(
+            &mut panel,
+            Density::Comfortable,
+            &BoxConstraints::loose(Size::new(400.0, 600.0)),
+        );
+        assert_eq!(size.height, PANEL_PADDING * 2.0 + 3.0 * ITEM_HEIGHT);
+    }
+
+    #[test]
+    fn the_touch_trigger_is_the_floor_plus_a_step_and_rows_clear_the_floor() {
+        use crate::tokens::Density;
+        let m = BeuiMetrics::touch();
+        let bc = BoxConstraints::loose(Size::new(220.0, 200.0));
+        let mut w = build::<App, _>(&trigger_view(false, None));
+        let size = layout_density(&mut w, Density::Touch, &bc);
+        assert_eq!(size.height, m.min_touch_target + 4.0);
+        assert!(size.height == 48.0 || size.height == 52.0);
+
+        let view = panel_view(true, None, SelectVariant::Default, None);
+        let mut panel = build::<App, _>(&view);
+        layout_density(
+            &mut panel,
+            Density::Touch,
+            &BoxConstraints::loose(Size::new(400.0, 600.0)),
+        );
+        for index in 0..3 {
+            let rect = panel.row_rect(index).expect("row");
+            assert!(rect.height() >= m.min_touch_target, "row {index}");
+        }
     }
 
     // ---- The trigger ------------------------------------------------------

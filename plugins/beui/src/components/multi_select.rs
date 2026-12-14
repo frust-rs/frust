@@ -130,6 +130,7 @@ use crate::overlay::anchored::{
 use crate::press::{Lane, inside_inclusive, presses};
 use crate::style;
 use crate::text::{LabelRun, ThemeTextType, label_style};
+use crate::tokens::BeuiMetrics;
 use crate::tokens::motion::{EASE_OUT, SPRING_LAYOUT, SPRING_SWAP};
 
 // ---- Metrics ---------------------------------------------------------------
@@ -467,6 +468,8 @@ pub struct MultiSelectTriggerWidget {
     size: Size,
     on_remove: Option<ErasedArgCallback<usize>>,
     on_open_change: ErasedArgCallback<bool>,
+    /// The metrics resolved at the last layout.
+    metrics: BeuiMetrics,
 }
 
 impl MultiSelectTriggerWidget {
@@ -551,6 +554,7 @@ impl<State: 'static> View<State> for MultiSelectTriggerView<State> {
             size: Size::ZERO,
             on_remove: self.on_remove.as_ref().map(erase_callback_arg),
             on_open_change: erase_callback_arg(&self.on_open_change),
+            metrics: BeuiMetrics::comfortable(),
         };
         element.reconcile(&self.chips(), true);
         element
@@ -588,6 +592,9 @@ impl<State: 'static> View<State> for MultiSelectTriggerView<State> {
 
 impl Widget for MultiSelectTriggerWidget {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let m = BeuiMetrics::resolve(Theme::from_layout_ctx(ctx));
+        self.metrics = m;
+        let pad_x = select::padding_x(TRIGGER_PADDING_X, &m);
         let style = label_style(style::TEXT_XS);
         for chip in &mut self.chips {
             chip.text.layout_themed(ctx, &style, CHIP_ROLE);
@@ -600,8 +607,8 @@ impl Widget for MultiSelectTriggerWidget {
         };
         // The chevrons are `shrink-0` at the trailing end, outside the wrapping
         // token area.
-        let field_left = TRIGGER_PADDING_X;
-        let field_right = width - TRIGGER_PADDING_X - select::CHEVRON_BOX - TRIGGER_GAP;
+        let field_left = pad_x;
+        let field_right = width - pad_x - select::CHEVRON_BOX - TRIGGER_GAP;
         let field_width = (field_right - field_left).max(0.0);
 
         // `flex-wrap`: fill a row, then drop to the next.
@@ -646,7 +653,22 @@ impl Widget for MultiSelectTriggerWidget {
         self.field.set_origin(slot.origin());
 
         let content = TRIGGER_PADDING_Y * 2.0 + rows * CHIP_HEIGHT + (rows - 1.0) * CHIP_GAP;
-        self.size = Size::new(width, content.max(TRIGGER_MIN_HEIGHT));
+        let height = content.max(m.height_input);
+        // Height the metrics add beyond the comfortable minimum is split above
+        // and below the chips, so a taller field keeps them centred; the
+        // comfortable set adds none.
+        let lift = (height - content.max(TRIGGER_MIN_HEIGHT)) / 2.0;
+        if lift > 0.0 {
+            for chip in &mut self.chips {
+                chip.rect = Rect::from_origin_size(
+                    Point::new(chip.rect.x0, chip.rect.y0 + lift),
+                    chip.rect.size(),
+                );
+            }
+            self.field
+                .set_origin(Point::new(slot.origin().x, slot.origin().y + lift));
+        }
+        self.size = Size::new(width, height);
         bc.constrain(self.size)
     }
 
@@ -659,6 +681,9 @@ impl Widget for MultiSelectTriggerWidget {
         }
 
         let theme = Theme::from_paint_ctx(ctx);
+        // A metrics change since the last layout owes a relayout.
+        let stale = BeuiMetrics::resolve(theme) != self.metrics;
+        let pad_x = select::padding_x(TRIGGER_PADDING_X, &self.metrics);
         let colors = panel_colors(theme);
         let reduce = theme.is_some_and(|t| t.motion.reduce_motion);
         let now = ctx.frame_time();
@@ -697,6 +722,10 @@ impl Widget for MultiSelectTriggerWidget {
             self.focus.value().clamp(0.0, 1.0),
             0.0,
         );
+
+        if stale {
+            ctx.request_layout();
+        }
 
         self.field.paint_child(ctx, scene);
 
@@ -770,7 +799,7 @@ impl Widget for MultiSelectTriggerWidget {
 
         // `ChevronsUpDown`, `shrink-0` at the trailing edge.
         let centre = Point::new(
-            origin.x + size.width - TRIGGER_PADDING_X - select::CHEVRON_BOX / 2.0,
+            origin.x + size.width - pad_x - select::CHEVRON_BOX / 2.0,
             origin.y + size.height / 2.0,
         );
         let half = select::CHEVRON_BOX / 4.0;
@@ -1101,6 +1130,8 @@ pub struct MultiSelectPanelWidget {
     /// `rebuild`) compares them against the live values and asks for a
     /// relayout on a difference (`docs/REVIEW_FOCUS.md`'s layout-skip pattern).
     laid: (f64, f64),
+    /// The metrics resolved at the last layout.
+    metrics: BeuiMetrics,
 }
 
 /// The retained rows for `options`, each resting at its visibility under `query`.
@@ -1124,6 +1155,15 @@ fn visible_count(options: &[MultiSelectOption], query: &str) -> usize {
 }
 
 impl MultiSelectPanelWidget {
+    /// One row's full height under the metrics laid out with.
+    fn item_height(&self) -> f64 {
+        select::row_height(
+            combobox::ITEM_HEIGHT,
+            combobox::ITEM_PADDING_Y,
+            &self.metrics,
+        )
+    }
+
     /// The trigger's current width, `0.0` without an anchor.
     fn anchor_width(&self) -> f64 {
         self.config
@@ -1136,7 +1176,7 @@ impl MultiSelectPanelWidget {
     /// Row `index`'s current height, in logical px.
     fn row_height(&self, index: usize) -> f64 {
         self.rows.get(index).map_or(0.0, |row| {
-            combobox::ITEM_HEIGHT * row.presence.value().clamp(0.0, 1.0)
+            self.item_height() * row.presence.value().clamp(0.0, 1.0)
         })
     }
 
@@ -1172,7 +1212,7 @@ impl MultiSelectPanelWidget {
     /// The list's own height, in logical px, before the panel's cap.
     fn list_height(&self) -> f64 {
         let rows: f64 = (0..self.rows.len()).map(|i| self.row_height(i)).sum();
-        rows + combobox::EMPTY_HEIGHT * self.empty_presence.value().clamp(0.0, 1.0)
+        rows + combobox::empty_height(&self.metrics) * self.empty_presence.value().clamp(0.0, 1.0)
     }
 
     /// Whether option `index` is one of the checked ones.
@@ -1194,6 +1234,7 @@ impl<State: 'static> View<State> for MultiSelectPanelView<State> {
             empty_presence: Lane::at_rest(Ramp::spring(SPRING_LAYOUT), f64::from(u8::from(empty))),
             content: Size::ZERO,
             laid: (0.0, 0.0),
+            metrics: BeuiMetrics::comfortable(),
             hovered: None,
             captured: None,
             on_toggle: erase_callback_arg(&self.on_toggle),
@@ -1248,7 +1289,9 @@ impl<State: 'static> View<State> for MultiSelectPanelView<State> {
 
 impl Widget for MultiSelectPanelWidget {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
-        let style = label_style(style::TEXT_SM);
+        let m = BeuiMetrics::resolve(Theme::from_layout_ctx(ctx));
+        self.metrics = m;
+        let style = label_style(m.text_sm);
         let mut widest: f64 = 0.0;
         for row in &mut self.rows {
             widest = widest.max(
@@ -1266,7 +1309,7 @@ impl Widget for MultiSelectPanelWidget {
         let anchor_width = self.anchor_width();
         self.laid = (anchor_width, self.list_height());
         let natural = widest
-            + (combobox::ITEM_PADDING_X + combobox::LIST_PADDING) * 2.0
+            + (select::padding_x(combobox::ITEM_PADDING_X, &m) + combobox::LIST_PADDING) * 2.0
             + select::TRIGGER_GAP
             + select::CHECK_SIZE
             + style::BORDER_WIDTH * 2.0;
@@ -1283,8 +1326,13 @@ impl Widget for MultiSelectPanelWidget {
             self.hovered = None;
         }
         let theme = Theme::from_paint_ctx(ctx);
+        let stale = BeuiMetrics::resolve(theme) != self.metrics;
+        let item_pad_x = select::padding_x(combobox::ITEM_PADDING_X, &self.metrics);
         let colors = panel_colors(theme);
         let reduce = theme.is_some_and(|t| t.motion.reduce_motion);
+        if stale {
+            ctx.request_layout();
+        }
         let now = ctx.frame_time();
         let origin = ctx.origin();
         let size = ctx.size();
@@ -1343,7 +1391,7 @@ impl Widget for MultiSelectPanelWidget {
             let text = self.rows[index].text.size();
             self.rows[index].text.paint(
                 Point::new(
-                    rect.x0 + combobox::ITEM_PADDING_X,
+                    rect.x0 + item_pad_x,
                     rect.y0 + (rect.height() - text.height) / 2.0,
                 ),
                 ink,
@@ -1353,7 +1401,7 @@ impl Widget for MultiSelectPanelWidget {
                 draw_check(
                     scene,
                     Point::new(
-                        rect.x1 - combobox::ITEM_PADDING_X - select::CHECK_SIZE,
+                        rect.x1 - item_pad_x - select::CHECK_SIZE,
                         rect.y0 + (rect.height() - select::CHECK_SIZE) / 2.0,
                     ),
                     select::CHECK_SIZE,
@@ -1376,7 +1424,7 @@ impl Widget for MultiSelectPanelWidget {
                 ),
                 Size::new(
                     (size.width - combobox::LIST_PADDING * 2.0).max(0.0),
-                    combobox::EMPTY_HEIGHT * presence,
+                    combobox::empty_height(&self.metrics) * presence,
                 ),
             );
             let layered = presence < 1.0;
@@ -1607,6 +1655,59 @@ mod tests {
             })),
             on_toggle: Rc::new(|s: &mut App, i| s.toggled.push(i)),
         }
+    }
+
+    // ---- Density ----------------------------------------------------------
+
+    /// Lay `w` out under the theme carrying `density`.
+    fn layout_density<W: Widget>(
+        w: &mut W,
+        density: crate::tokens::Density,
+        bc: &BoxConstraints,
+    ) -> Size {
+        let theme = crate::tokens::theme_with_density(density);
+        let mut tcx = TextContext::new();
+        let mut lctx =
+            LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), Some(&theme as &dyn Any));
+        w.layout(&mut lctx, bc)
+    }
+
+    #[test]
+    fn the_trigger_and_rows_follow_the_metrics() {
+        use crate::tokens::Density;
+        let bc = BoxConstraints::loose(Size::new(300.0, 300.0));
+        let mut w = build::<App, _>(&trigger_view(vec![]));
+        assert_eq!(
+            layout_density(&mut w, Density::Comfortable, &bc).height,
+            TRIGGER_MIN_HEIGHT
+        );
+        let mut w = build::<App, _>(&trigger_view(vec![0]));
+        let size = layout_density(&mut w, Density::Touch, &bc);
+        assert_eq!(size.height, BeuiMetrics::touch().height_input);
+        let chip = w.chips[0].rect;
+        assert!(
+            chip.y0 > TRIGGER_PADDING_Y,
+            "chips are centred in the taller field"
+        );
+        assert!(chip.y1 < size.height);
+
+        let mut panel = build::<App, _>(&panel_view(vec![], ""));
+        layout_density(
+            &mut panel,
+            Density::Comfortable,
+            &BoxConstraints::loose(Size::new(400.0, 600.0)),
+        );
+        assert_eq!(
+            panel.row_rect(0).expect("row").height(),
+            combobox::ITEM_HEIGHT
+        );
+        let mut panel = build::<App, _>(&panel_view(vec![], ""));
+        layout_density(
+            &mut panel,
+            Density::Touch,
+            &BoxConstraints::loose(Size::new(400.0, 600.0)),
+        );
+        assert!(panel.row_rect(0).expect("row").height() >= BeuiMetrics::touch().min_touch_target);
     }
 
     // ---- Metrics ----------------------------------------------------------

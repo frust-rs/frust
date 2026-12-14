@@ -104,6 +104,7 @@ use crate::overlay::anchored::{
 use crate::press::{Lane, inside_inclusive, presses};
 use crate::style;
 use crate::text::{LabelRun, ThemeTextType, label_style};
+use crate::tokens::BeuiMetrics;
 use crate::tokens::motion::SPRING_LAYOUT;
 
 // ---- Metrics ---------------------------------------------------------------
@@ -133,6 +134,11 @@ pub const EMPTY_PADDING_Y: f64 = 32.0;
 
 /// The empty-state row's full height, in logical px.
 pub const EMPTY_HEIGHT: f64 = style::TEXT_SM * 1.5 + EMPTY_PADDING_Y * 2.0;
+
+/// The empty-state row's height under `m`, never below [`EMPTY_HEIGHT`].
+pub(crate) fn empty_height(m: &BeuiMetrics) -> f64 {
+    (m.text_sm * 1.5 + EMPTY_PADDING_Y * 2.0).max(EMPTY_HEIGHT)
+}
 
 /// The list viewport's cap, in logical px (`max-h-64`).
 pub const COMBOBOX_MAX_HEIGHT: f64 = 256.0;
@@ -391,6 +397,7 @@ impl Widget for ComboboxTriggerWidget {
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let theme = Theme::from_paint_ctx(ctx);
+        let m = BeuiMetrics::resolve(theme);
         let colors = panel_colors(theme);
         let origin = ctx.origin();
         let size = ctx.size();
@@ -405,7 +412,7 @@ impl Widget for ComboboxTriggerWidget {
         // `ChevronsUpDown`: two chevrons back to back, in the field's trailing
         // padding (see the module docs' padding note).
         let centre = Point::new(
-            origin.x + size.width - style::PADDING_X_INPUT - select::CHEVRON_BOX / 2.0,
+            origin.x + size.width - m.padding_x_input - select::CHEVRON_BOX / 2.0,
             origin.y + size.height / 2.0,
         );
         let ink = style::disabled_tint(colors.muted, self.disabled, style::DISABLED_OPACITY_INPUT);
@@ -623,9 +630,21 @@ pub struct ComboboxPanelWidget {
     /// `rebuild`) compares them against the live values and asks for a
     /// relayout on a difference (`docs/REVIEW_FOCUS.md`'s layout-skip pattern).
     laid: (f64, f64),
+    /// The metrics resolved at the last layout.
+    metrics: BeuiMetrics,
 }
 
 impl ComboboxPanelWidget {
+    /// One row's full height under the metrics laid out with.
+    fn item_height(&self) -> f64 {
+        select::row_height(ITEM_HEIGHT, ITEM_PADDING_Y, &self.metrics)
+    }
+
+    /// The empty-state row's full height under the metrics laid out with.
+    fn empty_height(&self) -> f64 {
+        empty_height(&self.metrics)
+    }
+
     /// The trigger's current width, `0.0` without an anchor.
     fn anchor_width(&self) -> f64 {
         self.config
@@ -638,7 +657,7 @@ impl ComboboxPanelWidget {
     /// Row `index`'s current height, in logical px.
     fn row_height(&self, index: usize) -> f64 {
         self.rows.get(index).map_or(0.0, |row| {
-            ITEM_HEIGHT * row.presence.value().clamp(0.0, 1.0)
+            self.item_height() * row.presence.value().clamp(0.0, 1.0)
         })
     }
 
@@ -672,12 +691,12 @@ impl ComboboxPanelWidget {
     /// The list's own height, in logical px, before the panel's cap.
     fn list_height(&self) -> f64 {
         let rows: f64 = (0..self.rows.len()).map(|i| self.row_height(i)).sum();
-        rows + EMPTY_HEIGHT * self.empty_presence.value().clamp(0.0, 1.0)
+        rows + self.empty_height() * self.empty_presence.value().clamp(0.0, 1.0)
     }
 
     /// The empty row's box in the panel's own space, if it has any extent.
     fn empty_rect(&self) -> Option<Rect> {
-        let height = EMPTY_HEIGHT * self.empty_presence.value().clamp(0.0, 1.0);
+        let height = self.empty_height() * self.empty_presence.value().clamp(0.0, 1.0);
         if height <= 0.0 {
             return None;
         }
@@ -748,6 +767,7 @@ impl<State: 'static> View<State> for ComboboxPanelView<State> {
             empty_presence: Lane::at_rest(Ramp::spring(SPRING_LAYOUT), f64::from(u8::from(empty))),
             content: Size::ZERO,
             laid: (0.0, 0.0),
+            metrics: BeuiMetrics::comfortable(),
             hovered: None,
             captured: None,
             on_select: erase_callback_arg(&self.on_select),
@@ -796,7 +816,9 @@ impl<State: 'static> View<State> for ComboboxPanelView<State> {
 
 impl Widget for ComboboxPanelWidget {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
-        let style = label_style(style::TEXT_SM);
+        let m = BeuiMetrics::resolve(Theme::from_layout_ctx(ctx));
+        self.metrics = m;
+        let style = label_style(m.text_sm);
         let mut widest: f64 = 0.0;
         for row in &mut self.rows {
             widest = widest.max(
@@ -810,7 +832,7 @@ impl Widget for ComboboxPanelWidget {
         let anchor_width = self.anchor_width();
         self.laid = (anchor_width, self.list_height());
         let natural = widest
-            + (ITEM_PADDING_X + LIST_PADDING) * 2.0
+            + (select::padding_x(ITEM_PADDING_X, &m) + LIST_PADDING) * 2.0
             + select::TRIGGER_GAP
             + select::CHECK_SIZE
             + style::BORDER_WIDTH * 2.0;
@@ -827,8 +849,13 @@ impl Widget for ComboboxPanelWidget {
             self.hovered = None;
         }
         let theme = Theme::from_paint_ctx(ctx);
+        let stale = BeuiMetrics::resolve(theme) != self.metrics;
+        let item_pad_x = select::padding_x(ITEM_PADDING_X, &self.metrics);
         let colors = panel_colors(theme);
         let reduce = theme.is_some_and(|t| t.motion.reduce_motion);
+        if stale {
+            ctx.request_layout();
+        }
         let now = ctx.frame_time();
         let origin = ctx.origin();
         let size = ctx.size();
@@ -887,7 +914,7 @@ impl Widget for ComboboxPanelWidget {
             let text = self.rows[index].text.size();
             self.rows[index].text.paint(
                 Point::new(
-                    rect.x0 + ITEM_PADDING_X,
+                    rect.x0 + item_pad_x,
                     rect.y0 + (rect.height() - text.height) / 2.0,
                 ),
                 ink,
@@ -897,7 +924,7 @@ impl Widget for ComboboxPanelWidget {
                 draw_check(
                     scene,
                     Point::new(
-                        rect.x1 - ITEM_PADDING_X - select::CHECK_SIZE,
+                        rect.x1 - item_pad_x - select::CHECK_SIZE,
                         rect.y0 + (rect.height() - select::CHECK_SIZE) / 2.0,
                     ),
                     select::CHECK_SIZE,
@@ -1430,6 +1457,56 @@ mod tests {
         let mut ctx = PaintCtx::for_test(Point::ZERO, size, ft_ms(16.0)).with_theme(&theme);
         w.paint(&mut ctx, &mut Recorder::default());
         assert!(!ctx.needs_layout(), "re-laid, nothing more is owed");
+    }
+
+    // ---- Density ----------------------------------------------------------
+
+    /// Lay `w` out under the theme carrying `density`.
+    fn layout_density<W: Widget>(
+        w: &mut W,
+        density: crate::tokens::Density,
+        bc: &BoxConstraints,
+    ) -> Size {
+        let theme = crate::tokens::theme_with_density(density);
+        let mut tcx = TextContext::new();
+        let mut lctx =
+            LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), Some(&theme as &dyn Any));
+        w.layout(&mut lctx, bc)
+    }
+
+    #[test]
+    fn the_trigger_and_rows_follow_the_metrics() {
+        use crate::tokens::Density;
+        let bc = BoxConstraints::loose(Size::new(260.0, 200.0));
+        let anchor = OverlayAnchor::new();
+        for (density, height) in [
+            (Density::Comfortable, TRIGGER_HEIGHT),
+            (Density::Touch, BeuiMetrics::touch().height_input),
+        ] {
+            let view = combobox_trigger::<App, _>(&anchor, "", |_: &mut App, _| {});
+            let mut w = build::<App, _>(&view);
+            assert_eq!(
+                layout_density(&mut w, density, &bc).height,
+                height,
+                "{density:?}"
+            );
+        }
+
+        let mut panel = build::<App, _>(&panel_view("", None));
+        layout_density(
+            &mut panel,
+            Density::Comfortable,
+            &BoxConstraints::loose(Size::new(400.0, 600.0)),
+        );
+        assert_eq!(panel.row_rect(0).expect("row").height(), ITEM_HEIGHT);
+        let mut panel = build::<App, _>(&panel_view("", None));
+        layout_density(
+            &mut panel,
+            Density::Touch,
+            &BoxConstraints::loose(Size::new(400.0, 600.0)),
+        );
+        let floor = BeuiMetrics::touch().min_touch_target;
+        assert!(panel.row_rect(0).expect("row").height() >= floor);
     }
 
     // ---- The trigger ------------------------------------------------------
