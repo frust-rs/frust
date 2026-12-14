@@ -257,6 +257,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   the slop begins a gesture and `ScaleEvent::rotation_delta` reports it. `pan_zoom` ignores it.
 - The desktop shell maps the macOS trackpad rotate gesture to a `Scale` event carrying
   `rotation_delta` and a neutral scale.
+- `TextLayout::aligned_to(width)`, a copy of a layout with its lines aligned across `width`
+  instead of the break width.
 
 ### Changed
 
@@ -314,6 +316,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Fixed
 
+- An aligned `text` or `rich_text` (End, Right or Center) no longer paints outside its box in a
+  parent that lets it shrink. Its lines were aligned across the offered maximum width, not the box
+  it reports. An aligned text in such a parent now hugs its content; give it a width or align it
+  with the parent to place it. `Justify` lines are stretched across the box as well.
 - A Glyph long press on `tab_chips` and `glyph_list_row` fires at its threshold on desktop, not on
   the next input.
 - A chorded right-click during a held primary press no longer selects a Glyph tab chip or presses

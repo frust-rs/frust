@@ -685,7 +685,10 @@ impl TextContext {
     /// a line table to glyph runs; later paints of the same table add
     /// nothing. That holds for a retained layout, for layouts rebuilt from a
     /// shape-cache hit (they share the entry's runs until a width change
-    /// re-breaks it) and for an editor between edits. Whitespace, controls
+    /// re-breaks it) and for an editor between edits. A copy made by
+    /// [`TextLayout::aligned_to`] that re-aligned its lines is a separate line
+    /// table with its own runs, so it is walked and counted on its own (the
+    /// cheap copy that shares the original's table adds nothing). Whitespace, controls
     /// and zero-width format characters are not counted. The first such glyph
     /// for a (face, script) pair also logs one warning per process naming the
     /// face, the script and the cluster count, never the text.
