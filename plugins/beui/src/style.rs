@@ -134,7 +134,7 @@ pub const ICON_SIZE_LG: f64 = 20.0;
 // ---- Text ------------------------------------------------------------------
 //
 // Superseded per density by `BeuiMetrics::{text_xs, text_sm, text_base,
-// line_height_input}`.
+// text_lg, text_xl, text_2xl, text_3xl, line_height_input}`.
 
 /// `text-xs`: `sm`-button and badge text.
 pub const TEXT_XS: f64 = 12.0;
@@ -142,6 +142,14 @@ pub const TEXT_XS: f64 = 12.0;
 pub const TEXT_SM: f64 = 14.0;
 /// `text-base`: `lg`-button and input text.
 pub const TEXT_BASE: f64 = 16.0;
+/// `text-lg`: the first named step above [`TEXT_BASE`].
+pub const TEXT_LG: f64 = 18.0;
+/// `text-xl`.
+pub const TEXT_XL: f64 = 20.0;
+/// `text-2xl`.
+pub const TEXT_2XL: f64 = 24.0;
+/// `text-3xl`.
+pub const TEXT_3XL: f64 = 30.0;
 /// `leading-6`: the input field's line height, the one line-height value the
 /// representative controls state outright.
 pub const LINE_HEIGHT_INPUT: f64 = 24.0;
