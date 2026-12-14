@@ -13,7 +13,8 @@
 //!   module from the start, so porting one never touches this file or `lib.rs`.
 //!   The parts added in this repository for phone content have no upstream
 //!   component behind them: [`alert`], [`avatar`], [`card`], [`chip`],
-//!   [`grouped_list`] and [`key_value`]. A new one of those adds its module here.
+//!   [`choice_group`], [`disclosure`], [`grouped_list`] and [`key_value`]. A new
+//!   one of those adds its module here.
 //!
 //! [`agents`]: crate::agents
 //! [`blocks`]: crate::blocks
@@ -33,9 +34,11 @@ pub mod card;
 pub mod center_morph_modal;
 pub mod checkbox;
 pub mod chip;
+pub mod choice_group;
 pub mod combobox;
 pub mod context_menu;
 pub mod cylinder_carousel;
+pub mod disclosure;
 pub mod dock;
 pub mod drawer;
 pub mod expandable_control;
