@@ -3,8 +3,9 @@
 //! Alignment (derived from parley 0.11.1's `align`, with overflowing lines
 //! never re-aligned):
 //!
-//! - the alignment width is the layout's `max_width`, or the widest line's
-//!   width when unbounded;
+//! - the alignment width is the layout's `max_width` (the break width), or
+//!   the widest line's width when unbounded, until `TextLayout::aligned_to`
+//!   re-aligns the lines across another width;
 //! - a right-to-left paragraph starts every line at minus its hanging
 //!   advance, so the trailing whitespace hangs off the left edge;
 //! - a line with no free space keeps the start position (a right-to-left one

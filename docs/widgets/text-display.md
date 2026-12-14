@@ -18,6 +18,15 @@ scale.
 
 ## Text Widget Alignment
 
+`align` positions lines inside the widget's own box, which is as wide as its widest line unless the
+parent forces a width. A single short line in a loose parent therefore hugs its content and `align`
+shows no effect until the parent gives the box a width (a tight constraint, a stretch cross axis,
+`expanded`) or places the box with its own alignment. The lines of a wrapped paragraph align among
+themselves across its widest line. `Text` and `rich_text` align across the box they report
+(`TextLayout::aligned_to`), so no glyph paints outside it. `Justify` stretches lines across the
+box, which for a wrapped paragraph in a loose parent is its widest line rather than the offered
+width.
+
 `TextInput` honours `TextStyle::align` within the wrap width on a multi-line field; a single-line
 field aligns by the free-space offset described in [text-input.md](text-input.md). `TextView` honors
 `align`, `.max_lines` and `.overflow(TextOverflow)`, `.overflow_wrap(OverflowWrap)`, `.locale(..)`

@@ -35,7 +35,7 @@ use frust_scene::GlyphRun;
 
 use crate::convert::RunMemo;
 use crate::shape::{Shaped, ShapedCluster, ShapedRun};
-use crate::style::{OverflowWrap, TextStyle};
+use crate::style::{OverflowWrap, TextAlign, TextStyle};
 use r#break::{BreakReason, BrokenLine, break_lines};
 pub use decoration::{DecorationKind, DecorationRect};
 pub use geometry::{TextAffinity, TextPosition};
@@ -400,6 +400,10 @@ pub(crate) struct Truncation {
 /// Produced by [`crate::TextContext::layout`]. It borrows nothing from the
 /// context, so it can outlive the layout pass and be measured or converted to
 /// scene runs on demand.
+///
+/// Lines are aligned across the width the layout was broken at (the widest
+/// line when unbounded) until [`aligned_to`](Self::aligned_to) re-aligns a
+/// copy across another width.
 pub struct TextLayout {
     text: Arc<str>,
     shaped: Arc<Shaped>,
@@ -409,6 +413,9 @@ pub struct TextLayout {
     ellipsis: Option<Ellipsis>,
     size: Size,
     truncation: Truncation,
+    /// The width the lines are currently aligned across: the break width (the
+    /// widest line when unbounded) until [`Self::aligned_to`] re-aligns them.
+    aligned_width: f32,
     /// Memoized origin-independent glyph runs, built lazily on the first
     /// [`to_scene_runs`](Self::to_scene_runs) call and reused across every
     /// later call while this layout is retained. The only
@@ -455,6 +462,7 @@ impl TextLayout {
         base_runs: RunMemo,
     ) -> Self {
         let size = Size::new(f64::from(lines.width), f64::from(lines.height));
+        let aligned_width = max_width.unwrap_or(lines.width);
         Self {
             text,
             shaped,
@@ -464,6 +472,7 @@ impl TextLayout {
             ellipsis,
             size,
             truncation: Truncation::default(),
+            aligned_width,
             base_runs,
             geometry: OnceLock::new(),
         }
@@ -498,6 +507,74 @@ impl TextLayout {
             ellipsis,
             self.base_runs.fresh(),
         )
+    }
+
+    /// A copy of this layout with every line aligned (and justified, for
+    /// [`TextAlign::Justify`]) across `width` instead of the width it is
+    /// currently aligned across.
+    ///
+    /// The alignment width is the break width by default (the widest line
+    /// when unbounded); this moves it, so a widget whose box is narrower than
+    /// the offered width can align its lines to the box. Only line offsets
+    /// and justification change: [`size`](Self::size),
+    /// [`line_count`](Self::line_count), [`max_width`](Self::max_width) and
+    /// [`first_baseline`](Self::first_baseline) are as before, and `self` and
+    /// anything it shares with the shape cache are untouched. A non-finite or
+    /// negative `width` counts as 0.0; a line wider than `width` stays at the
+    /// start.
+    ///
+    /// When no offset can change (the same width, or start alignment of a
+    /// left-to-right paragraph) the copy shares this layout's line table and
+    /// glyph-run memo.
+    #[must_use]
+    pub fn aligned_to(&self, width: f32) -> TextLayout {
+        let width = if width.is_finite() {
+            width.max(0.0)
+        } else {
+            0.0
+        };
+        let paragraph = Paragraph::new(&self.shaped, &self.styles, self.ellipsis.as_ref());
+        let align = paragraph
+            .styles
+            .first()
+            .map(|s| s.align)
+            .unwrap_or_default();
+        let at_start = !paragraph.is_rtl() && matches!(align, TextAlign::Left | TextAlign::Start);
+        if width == self.aligned_width || at_start {
+            return self.clone_shared();
+        }
+        let mut table = (*self.lines).clone();
+        align::align(&paragraph, &mut table.lines, &table.items, align, width);
+        let mut out = Self::with_ellipsis(
+            Arc::clone(&self.text),
+            Arc::clone(&self.shaped),
+            Arc::clone(&self.styles),
+            self.max_width,
+            Arc::new(table),
+            self.ellipsis.clone(),
+            self.base_runs.fresh(),
+        );
+        out.size = self.size;
+        out.truncation = self.truncation;
+        out.aligned_width = width;
+        out
+    }
+
+    /// A copy sharing the line table and run memo, with its own caret model.
+    fn clone_shared(&self) -> TextLayout {
+        TextLayout {
+            text: Arc::clone(&self.text),
+            shaped: Arc::clone(&self.shaped),
+            styles: Arc::clone(&self.styles),
+            max_width: self.max_width,
+            lines: Arc::clone(&self.lines),
+            ellipsis: self.ellipsis.clone(),
+            size: self.size,
+            truncation: self.truncation,
+            aligned_width: self.aligned_width,
+            base_runs: self.base_runs.clone(),
+            geometry: OnceLock::new(),
+        }
     }
 
     /// The shaped paragraph this layout breaks.
@@ -609,7 +686,7 @@ mod tests {
     use crate::oracle::synthetic::SyntheticBackend;
     use crate::oracle::{Oracle, RenderCapabilities};
     use crate::shape::ShapeContext;
-    use crate::style::{GenericSlot, LineHeight, TextAlign};
+    use crate::style::{GenericSlot, LineHeight};
     use peniko::{Blob, Color};
 
     const NOTO_SANS: &[u8] = include_bytes!("../../../../testing/fonts/NotoSans-Subset.ttf");
@@ -849,5 +926,199 @@ mod tests {
         let last = &cut.lines.items[line.items.end - 1];
         assert_eq!(last.source, Source::Ellipsis);
         assert!(line.metrics.width() <= 60.0);
+    }
+
+    fn first_offset(layout: &TextLayout) -> f32 {
+        layout.lines.lines[0].metrics.offset
+    }
+
+    fn min_x(layout: &TextLayout) -> f32 {
+        layout
+            .to_scene_runs(Point::ZERO)
+            .iter()
+            .flat_map(|r| r.glyphs.iter().map(|g| g.x))
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    fn aligned_style(align: TextAlign) -> TextStyle {
+        TextStyle {
+            align,
+            ..style(16.0)
+        }
+    }
+
+    /// The first line's offset for `align` given `free` space.
+    fn expected(align: TextAlign, free: f32) -> f32 {
+        match align {
+            TextAlign::Center => free * 0.5,
+            _ => free,
+        }
+    }
+
+    const SHIFTING: [TextAlign; 3] = [TextAlign::End, TextAlign::Right, TextAlign::Center];
+
+    #[test]
+    fn aligned_to_moves_a_single_line_across_the_new_width() {
+        for align in SHIFTING {
+            let layout = laid_out("Hello", &aligned_style(align), Some(400.0));
+            let advance = layout.lines.lines[0].metrics.advance;
+            let want = expected(align, 400.0 - advance);
+            assert!((first_offset(&layout) - want).abs() < 0.01, "{align:?}");
+            let tight = layout.aligned_to(advance);
+            assert!(first_offset(&tight).abs() < 0.01, "{align:?}");
+            let mid = layout.aligned_to(200.0);
+            let want = expected(align, 200.0 - advance);
+            assert!((first_offset(&mid) - want).abs() < 0.01, "{align:?}");
+            let again = mid.aligned_to(400.0);
+            let want = expected(align, 400.0 - advance);
+            assert!((first_offset(&again) - want).abs() < 0.01, "{align:?}");
+        }
+    }
+
+    #[test]
+    fn aligned_to_aligns_each_line_of_a_two_line_text_to_the_widest() {
+        for align in SHIFTING {
+            let layout = laid_out("Hello Hello\nHi", &aligned_style(align), None);
+            let width = layout.size().width as f32;
+            let moved = layout.aligned_to(width);
+            let lines = &moved.lines.lines;
+            assert_eq!(lines.len(), 2);
+            assert!(lines[0].metrics.offset.abs() < 0.01, "{align:?}");
+            let want = expected(align, width - lines[1].metrics.advance);
+            assert!((lines[1].metrics.offset - want).abs() < 0.01, "{align:?}");
+        }
+    }
+
+    #[test]
+    fn aligned_to_keeps_the_measurements_and_leaves_the_original_alone() {
+        let mut cx = crate::TextContext::new();
+        let s = aligned_style(TextAlign::End);
+        let first = cx.layout("Hello\nHi", &s, Some(300.0));
+        let second = cx.layout("Hello\nHi", &s, Some(300.0));
+        let offsets = |l: &TextLayout| -> Vec<f32> {
+            l.lines.lines.iter().map(|x| x.metrics.offset).collect()
+        };
+        let before_offsets = offsets(&second);
+        let before_x = min_x(&second);
+        let moved = first.aligned_to(120.0);
+        assert_eq!(moved.size(), first.size());
+        assert_eq!(moved.line_count(), first.line_count());
+        assert_eq!(moved.max_width(), Some(300.0));
+        assert_eq!(moved.first_baseline(), first.first_baseline());
+        assert_eq!(offsets(&second), before_offsets);
+        assert_eq!(min_x(&second), before_x);
+        assert_eq!(offsets(&first), before_offsets);
+        assert!((min_x(&first) - before_x).abs() < 1e-4);
+        assert!((min_x(&moved) - (before_x - 180.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn aligned_to_rebuilds_painted_runs_and_geometry() {
+        let layout = laid_out("Hello", &aligned_style(TextAlign::End), Some(400.0));
+        let before = layout.range_rects(0..5);
+        let _ = layout.to_scene_runs(Point::ZERO);
+        let moved = layout.aligned_to(250.0);
+        assert!((min_x(&layout) - min_x(&moved) - 150.0).abs() < 0.01);
+        let after = moved.range_rects(0..5);
+        assert_eq!(before.len(), after.len());
+        assert!((before[0].x0 - after[0].x0 - 150.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn aligned_to_is_a_no_op_for_start_alignment_and_an_unchanged_width() {
+        let same = |a: &TextLayout, b: &TextLayout| {
+            let (a, b) = (a.to_scene_runs(Point::ZERO), b.to_scene_runs(Point::ZERO));
+            assert_eq!(a.len(), b.len());
+            for (a, b) in a.iter().zip(&b) {
+                assert_eq!(a.glyphs.len(), b.glyphs.len());
+                for (a, b) in a.glyphs.iter().zip(&b.glyphs) {
+                    assert_eq!((a.x, a.y), (b.x, b.y));
+                }
+            }
+        };
+        let start = laid_out("Hello", &aligned_style(TextAlign::Start), Some(400.0));
+        same(&start, &start.aligned_to(100.0));
+        let end = laid_out("Hello", &aligned_style(TextAlign::End), Some(400.0));
+        same(&end, &end.aligned_to(400.0));
+        let unbounded = laid_out("Hello", &aligned_style(TextAlign::End), None);
+        same(&unbounded, &unbounded.aligned_to(unbounded.lines.width));
+        assert!(Arc::ptr_eq(&end.lines, &end.aligned_to(400.0).lines));
+    }
+
+    #[test]
+    fn aligned_to_keeps_a_truncated_layout_and_moves_its_runs() {
+        let s = aligned_style(TextAlign::End);
+        let full = laid_out("Hello hello Hello hello", &s, Some(60.0));
+        let mut oracle = cover_all_oracle();
+        let ellipsis = Ellipsis {
+            shaped: Arc::new(ShapeContext::default().shape(&mut oracle, "\u{2026}", &s)),
+            style_index: 0,
+        };
+        let cut = full
+            .truncated(1, Some(ellipsis))
+            .with_truncation(Truncation {
+                exceeded_max_lines: true,
+                ..Truncation::default()
+            });
+        let moved = cut.aligned_to(160.0);
+
+        assert_eq!(moved.size(), cut.size());
+        assert_eq!(moved.line_count(), 1);
+        assert_eq!(moved.line_count(), cut.line_count());
+        assert!(cut.did_exceed_max_lines());
+        assert_eq!(moved.did_exceed_max_lines(), cut.did_exceed_max_lines());
+        assert!(moved.is_ellipsized());
+        let line = &moved.lines.lines[0];
+        assert_eq!(
+            moved.lines.items[line.items.end - 1].source,
+            Source::Ellipsis
+        );
+
+        let glyphs = |l: &TextLayout| -> usize {
+            l.to_scene_runs(Point::ZERO)
+                .iter()
+                .map(|r| r.glyphs.len())
+                .sum()
+        };
+        assert_eq!(glyphs(&moved), glyphs(&cut));
+        assert!((min_x(&moved) - min_x(&cut) - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn aligned_to_treats_a_bad_width_as_zero() {
+        let layout = laid_out("Hello", &aligned_style(TextAlign::End), Some(400.0));
+        for bad in [-5.0, f32::NAN, f32::INFINITY] {
+            assert!(first_offset(&layout.aligned_to(bad)).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn aligned_to_keeps_a_right_to_left_line_inside_the_width() {
+        let layout = laid_out(
+            "\u{5d0}\u{5d1} \u{5d2}\u{5d3}\nabc",
+            &aligned_style(TextAlign::Start),
+            Some(400.0),
+        );
+        assert_eq!(layout.shaped.paragraph_level, 1);
+        let width = layout.size().width as f32;
+        let moved = layout.aligned_to(width);
+        let runs = moved.to_scene_runs(Point::ZERO);
+        for g in runs.iter().flat_map(|r| r.glyphs.iter()) {
+            assert!(g.x >= -0.01 && g.x <= width + 0.01, "{} in {width}", g.x);
+        }
+    }
+
+    #[test]
+    fn aligned_to_justifies_a_non_final_line_across_the_new_width() {
+        let s = aligned_style(TextAlign::Justify);
+        let layout = laid_out("Hello hello Hello hello Hello hello", &s, Some(200.0));
+        let target = layout.lines.lines[0].metrics.width() + 12.0;
+        assert!(target < 200.0);
+        let moved = layout.aligned_to(target);
+        let line = &moved.lines.lines[0];
+        assert!(moved.lines.lines.len() > 1);
+        let stretched = line.metrics.width() + line.justify * line.num_spaces as f32;
+        assert!((stretched - target).abs() < 1e-3, "{stretched}");
+        assert_eq!(line.stretched.len(), line.num_spaces);
     }
 }

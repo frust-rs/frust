@@ -480,6 +480,7 @@ impl<State: 'static> View<State> for TextView {
             heading: self.heading,
             layout: None,
             laid_out_max_width: None,
+            laid_out_box_width: 0.0,
             inspect: None,
             laid_out_style: None,
             laid_out_locale_stamp: LocaleStamp::default(),
@@ -577,6 +578,9 @@ pub struct TextWidget {
     /// verified defect where `layout` re-shaped unconditionally
     /// every pass (see [`Widget::layout`]).
     laid_out_max_width: Option<f32>,
+    /// The box width `layout`'s lines are aligned across. The shaped lines
+    /// are reused when only this changes: they are re-aligned, not re-shaped.
+    laid_out_box_width: f32,
     /// Layout report from the last real layout, served by `inspect_detail`.
     inspect: Option<TextInspect>,
     /// The effective (themed-color- and themed-family-resolved) style the
@@ -739,7 +743,13 @@ impl Widget for TextWidget {
             && self.laid_out_style.as_ref() == Some(&style)
             && self.laid_out_locale_stamp == locale_stamp
         {
-            return bc.constrain(cached.size());
+            let size = bc.constrain(cached.size());
+            let box_width = size.width as f32;
+            if self.laid_out_box_width != box_width {
+                self.layout = Some(cached.aligned_to(box_width));
+                self.laid_out_box_width = box_width;
+            }
+            return size;
         }
 
         let text_ctx = ctx.text_context::<TextContext>();
@@ -751,8 +761,12 @@ impl Widget for TextWidget {
             self.overflow,
         );
         let size = bc.constrain(layout.size());
+        // Lines are aligned across the break width; paint them across the
+        // box this widget reports instead, so none lands outside it.
+        let box_width = size.width as f32;
         self.inspect = Some(text_inspect(&self.content, &layout, self.max_lines));
-        self.layout = Some(layout);
+        self.layout = Some(layout.aligned_to(box_width));
+        self.laid_out_box_width = box_width;
         self.laid_out_max_width = max_width;
         self.laid_out_style = Some(style);
         self.laid_out_locale_stamp = locale_stamp;
@@ -1416,6 +1430,224 @@ mod tests {
             right_x[0] > right_x[1] + 1.0,
             "the shorter line's right-aligned left edge must sit further right: {right_x:?}"
         );
+    }
+
+    // --- Alignment is relative to the widget's reported box ---
+
+    fn lay_out_widget(widget: &mut TextWidget, tcx: &mut TextContext, bc: BoxConstraints) -> Size {
+        let mut lctx = LayoutCtx::with_resources(Some(tcx as &mut dyn Any), None);
+        widget.layout(&mut lctx, &bc)
+    }
+
+    fn paint_widget(widget: &mut TextWidget, size: Size) -> Vec<GlyphRun> {
+        let mut rec = GlyphRunRecorder::default();
+        let mut pctx = PaintCtx::new(Point::ZERO, size);
+        widget.paint(&mut pctx, &mut rec);
+        rec.runs
+    }
+
+    /// The painted glyphs' smallest and largest pen x, run transform included.
+    fn x_extent(runs: &[GlyphRun]) -> (f32, f32) {
+        let mut lo = f32::INFINITY;
+        let mut hi = f32::NEG_INFINITY;
+        for run in runs {
+            let dx = run.transform.translation().x as f32;
+            for g in &run.glyphs {
+                lo = lo.min(dx + g.x);
+                hi = hi.max(dx + g.x);
+            }
+        }
+        (lo, hi)
+    }
+
+    const SHIFTED: [TextAlign; 3] = [TextAlign::End, TextAlign::Right, TextAlign::Center];
+
+    fn loose_400() -> BoxConstraints {
+        BoxConstraints::loose(Size::new(400.0, 200.0))
+    }
+
+    fn tight_400() -> BoxConstraints {
+        BoxConstraints::tight(Size::new(400.0, 200.0))
+    }
+
+    #[test]
+    fn shifted_alignment_paints_inside_the_reported_box_under_loose_constraints() {
+        for align in SHIFTED {
+            let mut widget = built(&text("short").align(align));
+            let mut tcx = TextContext::new();
+            let size = lay_out_widget(&mut widget, &mut tcx, loose_400());
+            assert!(size.width < 200.0, "{align:?}: box {size:?}");
+            let (lo, hi) = x_extent(&paint_widget(&mut widget, size));
+            assert!(lo >= -0.5, "{align:?}: glyphs start at {lo}");
+            assert!(
+                hi <= size.width as f32 + 0.5,
+                "{align:?}: glyphs reach {hi}, box {}",
+                size.width
+            );
+        }
+    }
+
+    #[test]
+    fn shifted_alignment_under_tight_width_aligns_across_the_tight_width() {
+        for align in SHIFTED {
+            let mut tcx = TextContext::new();
+            let mut probe = built(&text("short"));
+            let line = lay_out_widget(&mut probe, &mut tcx, loose_400()).width as f32;
+
+            let mut widget = built(&text("short").align(align));
+            let size = lay_out_widget(&mut widget, &mut tcx, tight_400());
+            assert_eq!(size.width, 400.0);
+            let (lo, _) = x_extent(&paint_widget(&mut widget, size));
+            let want = match align {
+                TextAlign::Center => (400.0 - line) / 2.0,
+                _ => 400.0 - line,
+            };
+            assert!((lo - want).abs() < 0.5, "{align:?}: {lo} vs {want}");
+        }
+    }
+
+    #[test]
+    fn end_alignment_of_two_lines_under_loose_constraints_meets_the_box_edges() {
+        let mut widget = built(&text("A\nBBBBBBBBBB").align(TextAlign::End));
+        let mut tcx = TextContext::new();
+        let size = lay_out_widget(&mut widget, &mut tcx, loose_400());
+        let runs = paint_widget(&mut widget, size);
+        let starts = line_min_x(&runs);
+        assert_eq!(starts.len(), 2);
+        assert!(starts[1].abs() < 0.5, "widest line starts at 0: {starts:?}");
+        assert!(starts[0] > 1.0, "the short line sits right: {starts:?}");
+
+        let a_width = {
+            let mut one = built(&text("A"));
+            lay_out_widget(&mut one, &mut tcx, loose_400()).width as f32
+        };
+        assert!(
+            (starts[0] + a_width - size.width as f32).abs() < 0.5,
+            "the short line ends at the right edge {}: {starts:?}",
+            size.width
+        );
+    }
+
+    #[test]
+    fn justify_under_loose_constraints_stretches_lines_across_the_box() {
+        let content = "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi \
+                       omicron pi rho sigma tau upsilon phi chi psi omega alpha beta gamma delta \
+                       epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma";
+        let mut widget = built(&text(content).align(TextAlign::Justify));
+        let mut tcx = TextContext::new();
+        let size = lay_out_widget(&mut widget, &mut tcx, loose_400());
+        let box_w = size.width as f32;
+        assert!(box_w <= 400.0, "box {box_w}");
+
+        let runs = paint_widget(&mut widget, size);
+        let mut lines: Vec<(f32, f32, f32)> = Vec::new();
+        for run in &runs {
+            let dx = run.transform.translation().x as f32;
+            for g in &run.glyphs {
+                let x = dx + g.x;
+                match lines.iter_mut().find(|(y, ..)| (*y - g.y).abs() < 0.01) {
+                    Some((_, lo, hi)) => {
+                        *lo = lo.min(x);
+                        *hi = hi.max(x);
+                    }
+                    None => lines.push((g.y, x, x)),
+                }
+            }
+        }
+        lines.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        assert!(lines.len() >= 3, "expected a wrapped paragraph: {lines:?}");
+
+        // The box is the widest line, not the offered width.
+        let mut probe = built(&text(content));
+        let natural = lay_out_widget(&mut probe, &mut tcx, loose_400()).width as f32;
+        assert!(
+            (box_w - natural).abs() < 0.5,
+            "box {box_w} vs widest {natural}"
+        );
+
+        let (last, body) = lines.split_last().unwrap();
+        for (y, lo, hi) in body {
+            assert!(
+                *lo >= -0.5 && *hi <= box_w + 0.5,
+                "line {y}: {lo}..{hi} in {box_w}"
+            );
+        }
+        let tail = |hi: f32| box_w - hi;
+        for (y, _, hi) in body {
+            // The last glyph's pen x sits one glyph advance inside the edge.
+            assert!(
+                tail(*hi) < 20.0,
+                "line {y} stops {} short of {box_w}",
+                tail(*hi)
+            );
+        }
+        assert!(
+            tail(last.2) > tail(body[0].2) + 1.0,
+            "the final line stays unstretched: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_loose_then_tight_pass_realigns_without_serving_stale_offsets() {
+        for align in SHIFTED {
+            let mut tcx = TextContext::new();
+            let mut widget = built(&text("short").align(align));
+            let loose = lay_out_widget(&mut widget, &mut tcx, loose_400());
+            let (lo, _) = x_extent(&paint_widget(&mut widget, loose));
+            assert!(lo.abs() < 0.5, "{align:?}: loose start {lo}");
+
+            let tight = lay_out_widget(&mut widget, &mut tcx, tight_400());
+            let (lo, _) = x_extent(&paint_widget(&mut widget, tight));
+            let mut fresh = built(&text("short").align(align));
+            let fresh_size = lay_out_widget(&mut fresh, &mut tcx, tight_400());
+            let (want, _) = x_extent(&paint_widget(&mut fresh, fresh_size));
+            assert!(lo > 1.0, "{align:?}: tight pass painted at {lo}");
+            assert!((lo - want).abs() < 0.01, "{align:?}: {lo} vs {want}");
+        }
+    }
+
+    #[test]
+    fn a_tight_then_loose_pass_realigns_without_serving_stale_offsets() {
+        for align in SHIFTED {
+            let mut tcx = TextContext::new();
+            let mut widget = built(&text("short").align(align));
+            lay_out_widget(&mut widget, &mut tcx, tight_400());
+            let loose = lay_out_widget(&mut widget, &mut tcx, loose_400());
+            let (lo, hi) = x_extent(&paint_widget(&mut widget, loose));
+            assert!(lo >= -0.5, "{align:?}: {lo}");
+            assert!(hi <= loose.width as f32 + 0.5, "{align:?}: {hi}");
+        }
+    }
+
+    #[test]
+    fn start_alignment_under_loose_constraints_hugs_the_left_edge() {
+        let mut widget = built(&text("short"));
+        let mut tcx = TextContext::new();
+        let size = lay_out_widget(&mut widget, &mut tcx, loose_400());
+        let (lo, _) = x_extent(&paint_widget(&mut widget, size));
+        assert!(lo.abs() < 0.01, "{lo}");
+    }
+
+    #[test]
+    fn end_aligned_text_in_an_end_aligned_wrap_paints_inside_its_own_rect() {
+        use crate::{WrapAlignment, wrap};
+        let view = wrap::<()>()
+            .alignment(WrapAlignment::End)
+            .child(text("caption").align(TextAlign::End));
+        let mut w = View::<()>::build(&view, &mut frust_core::BuildCtx::new(&mut 0u64));
+        let mut tcx = TextContext::new();
+        let bc = tight_400();
+        let size = {
+            let mut lctx = LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), None);
+            w.layout(&mut lctx, &bc)
+        };
+        let mut rec = GlyphRunRecorder::default();
+        w.paint(&mut PaintCtx::new(Point::ZERO, size), &mut rec);
+        let (lo, hi) = x_extent(&rec.runs);
+        // The text is narrower than the wrap and sits at its right edge: its
+        // glyphs must stay inside that box rather than run past 400.
+        assert!(lo > 100.0 && lo < 400.0, "{lo}");
+        assert!(hi <= 400.5, "glyphs run past the parent: {hi}");
     }
 
     #[test]
