@@ -2382,8 +2382,8 @@ class FrustSurfaceView(
      * field wants no on-screen keyboard); newly-inactive ⇒ hide it.
      *
      * A **steady-active** field whose [ImeWireState.hints] changed since
-     * the last poll (e.g. a field that starts `"normal"` and flips to
-     * `"password"` while still focused, without ever losing/regaining focus)
+     * the last poll (e.g. a field that starts with every assistance flag on and
+     * turns `secret` while still focused, without ever losing/regaining focus)
      * also forces [InputMethodManager.restartInput]: `EditorInfo`/`InputType`
      * are fixed at [onCreateInputConnection] time and Android never re-queries
      * them on an already-bound `InputConnection`, so without this restart a
@@ -2891,6 +2891,11 @@ class FrustSurfaceView(
         onSystemUiModeChanged?.invoke(decodeSystemUiMode(encoded and 0xFFL))
     }
 
+    /**
+     * Parse `nativeImeState`'s JSON, or `null` when it is absent or malformed.
+     * The hint flags parse fail-closed (see [wireFlag]): an unclassified state
+     * must become stricter, never looser.
+     */
     private fun parseImeState(json: String?): ImeWireState? {
         if (json == null) return null
         return try {
@@ -2902,14 +2907,17 @@ class FrustSurfaceView(
                 selExt = obj.optInt("selExt", -1),
                 compBase = obj.optInt("compBase", -1),
                 compExt = obj.optInt("compExt", -1),
+                // Fail closed, as the Swift bridge does: a missing or
+                // non-boolean `secret` reads as true and every other missing
+                // flag as false, so an unclassified state lands stricter.
                 hints = ImeWireHints(
-                    secret = obj.optBoolean("secret", false),
-                    autocorrect = obj.optBoolean("autocorrect", true),
-                    suggestions = obj.optBoolean("suggestions", true),
-                    learning = obj.optBoolean("learning", true),
-                    smartPunctuation = obj.optBoolean("smartPunctuation", true),
-                    autocapitalize = obj.optBoolean("autocapitalize", true),
-                    emptyBackspace = obj.optBoolean("emptyBackspace", false),
+                    secret = wireFlag(obj, "secret", missing = true),
+                    autocorrect = wireFlag(obj, "autocorrect", missing = false),
+                    suggestions = wireFlag(obj, "suggestions", missing = false),
+                    learning = wireFlag(obj, "learning", missing = false),
+                    smartPunctuation = wireFlag(obj, "smartPunctuation", missing = false),
+                    autocapitalize = wireFlag(obj, "autocapitalize", missing = false),
+                    emptyBackspace = wireFlag(obj, "emptyBackspace", missing = false),
                 ),
                 suppressSoftKeyboard = obj.optBoolean("suppressSoftKeyboard", false),
                 keyboardType = obj.optString("keyboardType", KEYBOARD_TYPE_TEXT),
@@ -2920,9 +2928,20 @@ class FrustSurfaceView(
     }
 
     /**
-     * The seven keyboard-behaviour booleans `nativeImeState` carries. The
-     * defaults are `frust_core::event::ImeHints::DEFAULT`: assistance on, not
-     * secret, no empty-field Backspace.
+     * One hint flag off the IME-state JSON: the value when it is a real JSON
+     * boolean, [missing] otherwise (absent, null, a string or a number), with
+     * no `optBoolean` string coercion.
+     */
+    private fun wireFlag(obj: JSONObject, name: String, missing: Boolean): Boolean =
+        obj.opt(name) as? Boolean ?: missing
+
+    /**
+     * The seven keyboard-behaviour booleans `nativeImeState` carries.
+     * [DEFAULT] is `frust_core::event::ImeHints::DEFAULT` (assistance on, not
+     * secret, no empty-field Backspace), used only before any state has
+     * arrived, when no field is focused. A parsed state never falls back to
+     * it: [parseImeState] reads a missing flag fail-closed, so an unclassified
+     * state becomes stricter, never looser.
      */
     private data class ImeWireHints(
         val secret: Boolean,

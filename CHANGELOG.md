@@ -57,7 +57,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `ImeHints::DEFAULT`; `Password` is `ImeHints::SECRET`; `NoSuggestions` is `ImeHints::DEFAULT`
   with `autocorrect`, `suggestions` and `learning` false; `Terminal` is `ImeHints::EXACT`. A
   `text_input` publishes these through its setters (see Added), and `obscured(true)` still makes
-  a secret field.
+  a secret field. `secret` turns every assistance flag off on every platform, whatever the other
+  flags say (`ImeHints::effective` gives the flags a shell applies).
 - `TransitionSpec` is `#[non_exhaustive]` and gains the public field `pop_timing: Option<Timing>`.
   A struct literal or struct-update of it no longer compiles outside the crate. Migration: build
   specs with `TransitionSpec::new` and the other constructors, and set a pop timing with
@@ -86,7 +87,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 - `text_input` setters `autocorrect`, `suggestions`, `keyboard_learning`, `smart_punctuation` and
   `autocapitalize` (each takes a bool, default `true`) and `ime_hints(ImeHints)`, which sets every
-  keyboard-behaviour flag at once. `obscured(true)` makes the field secret and overrides them.
+  keyboard-behaviour flag at once. `obscured(true)` makes the field secret and overrides them;
+  `ime_hints` never does, since an unobscured field publishes `secret` false.
 - `EventCtx::leave_key_to_platform`: a widget handling a `Key` or `KeyUp` marks the press as the
   platform text system's before returning `Ignored`. No ancestor, shortcut, menu item or focus
   traversal then acts on it, its release is left too, the dispatch stays unhandled, and

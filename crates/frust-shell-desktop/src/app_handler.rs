@@ -1906,8 +1906,9 @@ impl ComposeLatch {
 /// shells — the same limit applies here, just with a much smaller platform
 /// footprint that actually honours it).
 ///
-/// `ImePurpose` distinguishes exactly `Normal`/`Password`/`Terminal`. A secret
-/// field is `Password`. A non-secret field with autocorrect, suggestions and
+/// `ImePurpose` distinguishes exactly `Normal`/`Password`/`Terminal`. The caller
+/// passes the effective hints ([`ImeHints::effective`]). A secret field is
+/// `Password`. A non-secret field with autocorrect, suggestions and
 /// smart punctuation all off is `Terminal` (winit's own name for exact
 /// entry, "input into a terminal"). Anything else, including a field that
 /// refuses only some assistance, is `Normal`: desktop has no channel to ask a
@@ -1916,7 +1917,7 @@ impl ComposeLatch {
 ///
 /// Recorded in `docs/SHELLS_ARCHITECTURE.md`'s IME section.
 fn ime_purpose_for(hints: ImeHints) -> ImePurpose {
-    if hints.secret {
+    if hints.is_secret() {
         ImePurpose::Password
     } else if !hints.autocorrect && !hints.suggestions && !hints.smart_punctuation {
         ImePurpose::Terminal
@@ -2557,7 +2558,7 @@ where
         let active = ime_state.as_ref().is_some_and(|s| s.active);
         let purpose = ime_state
             .as_ref()
-            .map_or(ImePurpose::Normal, |s| ime_purpose_for(s.hints));
+            .map_or(ImePurpose::Normal, |s| ime_purpose_for(s.hints.effective()));
 
         if active != self.ime_sync.allowed {
             window.set_ime_allowed(active);
@@ -6063,6 +6064,15 @@ mod tests {
     #[test]
     fn ime_purpose_maps_password_to_the_winit_password_purpose() {
         assert_eq!(ime_purpose_for(ImeHints::SECRET), ImePurpose::Password);
+    }
+
+    #[test]
+    fn a_secret_flag_with_assistance_on_maps_to_the_password_purpose() {
+        let mixed = ImeHints {
+            secret: true,
+            ..ImeHints::DEFAULT
+        };
+        assert_eq!(ime_purpose_for(mixed.effective()), ImePurpose::Password);
     }
 
     #[test]

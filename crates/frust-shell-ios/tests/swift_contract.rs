@@ -561,10 +561,41 @@ fn each_trait_is_set_from_its_own_flag() {
         "forgeView.smartDashesType = hints.smartPunctuation ? .default : .no",
         "forgeView.smartInsertDeleteType = hints.smartPunctuation ? .default : .no",
         "forgeView.autocapitalizationType = hints.autocapitalize ? .sentences : .none",
-        "if !hints.secret && !hints.suggestions {",
+        "if hints.secret || !hints.suggestions {",
     ] {
         assert!(b.contains(line), "{line}: {b}");
     }
+    assert!(
+        !b.contains("!hints.secret &&"),
+        "secret never exempts a field: {b}"
+    );
+}
+
+#[test]
+fn a_secret_field_has_every_assistance_trait_off() {
+    let controller = code(&read(CONTROLLER));
+    let b = body(
+        &controller,
+        "private func applyImeHints(_ hints: ImeHintFlags)",
+    );
+    let condition = "if hints.secret || !hints.suggestions {";
+    let at = b
+        .find(condition)
+        .unwrap_or_else(|| panic!("the full-suppression branch covers secret: {b}"));
+    let branch = body(&b[at..], condition);
+    for line in [
+        "forgeView.autocorrectionType = .no",
+        "forgeView.spellCheckingType = .no",
+        "forgeView.smartQuotesType = .no",
+        "forgeView.smartDashesType = .no",
+        "forgeView.smartInsertDeleteType = .no",
+        "forgeView.autocapitalizationType = .none",
+    ] {
+        assert!(branch.contains(line), "{line}: {branch}");
+    }
+    // The branch is the last write: nothing after it turns a trait back on.
+    let after = &b[at + condition.len() + branch.len() - 1..];
+    assert_eq!(after.trim(), "}", "{after}");
 }
 
 #[test]

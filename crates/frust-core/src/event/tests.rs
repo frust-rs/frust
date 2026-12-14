@@ -348,6 +348,41 @@ fn hints_predicates_follow_the_flags() {
 }
 
 #[test]
+fn effective_secret_turns_every_assistance_flag_off() {
+    assert_eq!(ImeHints::SECRET.effective(), ImeHints::SECRET);
+    let mixed_secret = ImeHints {
+        secret: true,
+        ..ImeHints::DEFAULT
+    };
+    assert_eq!(mixed_secret.effective(), ImeHints::SECRET);
+    let secret_backspace = ImeHints {
+        secret: true,
+        empty_backspace: true,
+        ..ImeHints::DEFAULT
+    };
+    assert_eq!(
+        secret_backspace.effective(),
+        ImeHints {
+            empty_backspace: true,
+            ..ImeHints::SECRET
+        }
+    );
+}
+
+#[test]
+fn effective_leaves_a_non_secret_value_unchanged() {
+    assert_eq!(ImeHints::DEFAULT.effective(), ImeHints::DEFAULT);
+    assert_eq!(ImeHints::EXACT.effective(), ImeHints::EXACT);
+    let mixed = ImeHints {
+        autocorrect: false,
+        learning: false,
+        empty_backspace: true,
+        ..ImeHints::DEFAULT
+    };
+    assert_eq!(mixed.effective(), mixed);
+}
+
+#[test]
 fn default_ime_state_is_cleared_and_unhinted() {
     let s = ImeState::default();
     assert!(!s.active);
@@ -1002,7 +1037,7 @@ fn a_nested_pass_hands_the_enclosing_passs_edit_commands_back() {
 
 #[test]
 fn debug_redacts_a_pasted_payload() {
-    // The clipboard has no content-type hint to key a decision off (see the
+    // The clipboard has no `secret` hint flag to key a decision off (see the
     // `Debug` impl), so the payload is redacted unconditionally.
     let rendered = format!("{:?}", EditCommand::Paste("hunter2".to_string()));
     assert!(

@@ -102,9 +102,11 @@ both builders, and the shadcn textarea forwards `text_align`.
 A field publishes an `ImeHints` on its `ImeState` (default `ImeHints::DEFAULT`, every assistance
 on). The setters `autocorrect`, `suggestions`, `keyboard_learning`, `smart_punctuation` and
 `autocapitalize` each take a bool and set one flag; `ime_hints(ImeHints)` sets all of them at once.
-`obscured(true)` makes the field secret (`ImeHints::SECRET`) and wins over every one of them. What
-each flag does on each shell is the table in
-[appearance-and-text-input.md](../shells/appearance-and-text-input.md). A field for exact entry:
+`obscured(true)` makes the field secret (`ImeHints::SECRET`) and wins over every one of them.
+`ime_hints` never makes a field secret: an unobscured field publishes `secret` false whatever the
+value passed, so use `obscured(true)` for a secret field. What each flag does on each shell is the
+table in [appearance-and-text-input.md](../shells/appearance-and-text-input.md). A field for exact
+entry:
 
 ```rust
 text_input(&state.code, |state, text| state.code = text)

@@ -426,7 +426,9 @@
 //! from seeing it — **a guarantee only as good as the shells honouring the
 //! hint**, which this widget can ask for but never prove. `obscured` always
 //! wins: a secret field ignores the assistance setters
-//! ([`autocorrect`](TextInputView::autocorrect) and its siblings).
+//! ([`autocorrect`](TextInputView::autocorrect) and its siblings). It is also
+//! the only way in: an unobscured field publishes `secret` false whatever
+//! [`ime_hints`](TextInputView::ime_hints) was given.
 //!
 //! # Chrome
 //!
@@ -1279,6 +1281,7 @@ impl<State: 'static> TextInputView<State> {
     }
 
     /// Set every keyboard-behaviour flag at once (default [`ImeHints::DEFAULT`]).
+    /// `secret` is ignored here: use [`obscured(true)`](Self::obscured) for a secret field.
     pub fn ime_hints(mut self, hints: ImeHints) -> Self {
         self.ime_hints = hints;
         self
@@ -2201,10 +2204,15 @@ impl TextInputWidget {
             // `SECRET`, which is what actually closes the suggestion-strip leak
             // (a field that starts non-secret and flips a frame later has
             // already leaked to the IME).
+            // Secrecy comes from `obscured` alone: an unobscured field never
+            // publishes `secret`, whatever `.ime_hints` was given.
             hints: if self.obscured {
                 ImeHints::SECRET
             } else {
-                self.ime_hints
+                ImeHints {
+                    secret: false,
+                    ..self.ime_hints
+                }
             },
             // A read-only field publishes an *active* surface like any other —
             // the shells' clipboard routes (the web overlay's DOM `copy`
@@ -9036,7 +9044,7 @@ mod tests {
     #[test]
     fn read_only_obscured_field_stays_password_role_and_copies_nothing() {
         // Orthogonality: `read_only` never touches masking or the IME
-        // content-type hint. The two refusals compose rather than cancel — the
+        // hint flags. The two refusals compose rather than cancel — the
         // field focuses like any read-only one, and hands out neither the
         // secret nor its bullets.
         let mut state = AppState {
@@ -9855,6 +9863,34 @@ mod tests {
         );
         assert_eq!(
             published_hints(|v| v.ime_hints(ImeHints::EXACT).obscured(true)),
+            ImeHints::SECRET
+        );
+    }
+
+    #[test]
+    fn ime_hints_never_make_an_unobscured_field_secret() {
+        assert_eq!(
+            published_hints(|v| v.ime_hints(ImeHints::SECRET)),
+            ImeHints {
+                secret: false,
+                ..ImeHints::SECRET
+            }
+        );
+        let mixed = ImeHints {
+            secret: true,
+            autocorrect: false,
+            empty_backspace: true,
+            ..ImeHints::DEFAULT
+        };
+        assert_eq!(
+            published_hints(move |v| v.ime_hints(mixed)),
+            ImeHints {
+                secret: false,
+                ..mixed
+            }
+        );
+        assert_eq!(
+            published_hints(|v| v.ime_hints(ImeHints::SECRET).obscured(true)),
             ImeHints::SECRET
         );
     }

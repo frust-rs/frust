@@ -2226,8 +2226,11 @@ unsafe fn cstr_to_string(ptr: *const c_char) -> String {
 }
 
 /// The one place the published hints are read into wire flags: the seven
-/// booleans of [`ImeHints`], copied field for field.
+/// booleans of the effective [`ImeHints`] ([`ImeHints::effective`]), copied
+/// field for field, so the wire never carries `secret` together with an
+/// assistance flag.
 fn ime_hint_flags(hints: ImeHints) -> ImeHintFlags {
+    let hints = hints.effective();
     ImeHintFlags {
         secret: hints.secret,
         autocorrect: hints.autocorrect,
@@ -3602,6 +3605,7 @@ mod ime_hint_wire {
     use frust_core::event::{EditingState, ImeHints, ImeState};
 
     use super::{ime_hint_flags, ime_state_to_json};
+    use crate::ffi_support::ImeHintFlags;
 
     #[test]
     fn every_preset_maps_to_its_flags() {
@@ -3638,6 +3642,22 @@ mod ime_hint_wire {
             flags(ImeHints::EXACT),
             (false, false, false, false, false, false, true)
         );
+    }
+
+    #[test]
+    fn a_secret_flag_with_assistance_on_reaches_the_wire_as_secret() {
+        let mixed = ImeHints {
+            secret: true,
+            ..ImeHints::DEFAULT
+        };
+        assert_eq!(ime_hint_flags(mixed), ImeHintFlags::SECRET);
+    }
+
+    #[test]
+    fn the_wire_mirrors_match_the_core_presets() {
+        assert_eq!(ime_hint_flags(ImeHints::DEFAULT), ImeHintFlags::DEFAULT);
+        assert_eq!(ime_hint_flags(ImeHints::SECRET), ImeHintFlags::SECRET);
+        assert_eq!(ime_hint_flags(ImeHints::EXACT), ImeHintFlags::EXACT);
     }
 
     #[test]

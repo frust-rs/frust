@@ -3785,9 +3785,11 @@ pub fn native_a11y_perform_custom_action(handle: jlong, android_action_id: jint)
 /// The hint flags a published [`ImeState`] asks for, copied field for field into
 /// the plain [`ImeJsonHints`] the JSON builder serialises.
 ///
-/// This is the one place the wire reads [`ImeState::hints`].
+/// This is the one place the wire reads [`ImeState::hints`], and it reads the
+/// effective value ([`frust_core::event::ImeHints::effective`]), so the wire
+/// never carries `secret` together with an assistance flag.
 fn ime_hints_wire(state: &ImeState) -> ImeJsonHints {
-    let hints = state.hints;
+    let hints = state.hints.effective();
     ImeJsonHints {
         secret: hints.secret,
         autocorrect: hints.autocorrect,
@@ -3805,7 +3807,7 @@ fn ime_hints_wire(state: &ImeState) -> ImeJsonHints {
 /// `KeyboardType` is `#[non_exhaustive]`, so a wildcard arm is mandatory. It
 /// maps to `"text"`: the keyboard type is a layout hint, not a security
 /// classification, so an unknown variant safely falls back to the plain
-/// keyboard (secrecy rides on the content type alone).
+/// keyboard (secrecy rides on the `secret` hint flag alone).
 fn keyboard_type_wire(keyboard_type: KeyboardType) -> &'static str {
     match keyboard_type {
         KeyboardType::Text => "text",
@@ -3942,7 +3944,7 @@ mod ime_hint_wire {
     use frust_core::event::{EditingState, ImeHints, ImeState, KeyboardType};
 
     use super::{ime_hints_wire, ime_state_to_json, keyboard_type_wire};
-    use crate::ffi_support::build_ime_state_json;
+    use crate::ffi_support::{ImeJsonHints, build_ime_state_json};
 
     #[test]
     fn every_preset_maps_to_its_flags() {
@@ -3968,6 +3970,24 @@ mod ime_hint_wire {
             (false, false, false, false, false)
         );
         assert_eq!(flags(ImeHints::EXACT), (false, false, false, false, true));
+    }
+
+    #[test]
+    fn a_secret_flag_with_assistance_on_reaches_the_wire_as_secret() {
+        let mixed = ImeHints {
+            secret: true,
+            ..ImeHints::DEFAULT
+        };
+        let wire = ime_hints_wire(&state_with(mixed, KeyboardType::Text));
+        assert_eq!(wire, ImeJsonHints::SECRET);
+    }
+
+    #[test]
+    fn the_wire_mirrors_match_the_core_presets() {
+        let wire = |h| ime_hints_wire(&state_with(h, KeyboardType::Text));
+        assert_eq!(wire(ImeHints::DEFAULT), ImeJsonHints::default());
+        assert_eq!(wire(ImeHints::SECRET), ImeJsonHints::SECRET);
+        assert_eq!(wire(ImeHints::EXACT), ImeJsonHints::EXACT);
     }
 
     #[test]

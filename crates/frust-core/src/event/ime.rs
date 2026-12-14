@@ -36,7 +36,7 @@ pub enum PlatformTextInput {
 /// Independent keyboard-behaviour flags; the default leaves every assistance on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ImeHints {
-    /// Secure entry; the platform must not show, suggest, learn or log the text.
+    /// Secure entry, never shown, suggested, learned or logged; overrides every assistance flag.
     pub secret: bool,
     /// The keyboard may correct what is typed.
     pub autocorrect: bool,
@@ -94,6 +94,22 @@ impl ImeHints {
     /// Whether the platform must suppress the suggestion strip.
     pub const fn suppresses_suggestions(self) -> bool {
         self.secret || !self.suggestions
+    }
+
+    /// The flags a platform must apply: `secret` turns every assistance flag off.
+    pub const fn effective(self) -> ImeHints {
+        if self.secret {
+            Self {
+                autocorrect: false,
+                suggestions: false,
+                learning: false,
+                smart_punctuation: false,
+                autocapitalize: false,
+                ..self
+            }
+        } else {
+            self
+        }
     }
 }
 

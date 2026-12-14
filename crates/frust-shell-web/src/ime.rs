@@ -104,7 +104,7 @@
 //!   hand it whatever the element itself holds, which is not reliably nothing
 //!   — the value is emptied only while no composition owns it, and a
 //!   `type="password"` element can still carry a preedit. The refusal reads
-//!   the content-type hint rather than matching a variant, for
+//!   the `secret` hint flag rather than matching a preset, for
 //!   [`overlay_attributes`]'s fail-closed reason. A handed-off write carries
 //!   no such refusal, and must not: it is a widget's own answer, and a widget
 //!   that means to withhold an obscured field's text withholds it there.
@@ -210,7 +210,7 @@
 //!   `copy`/`cut` listeners, but no mobile browser summons a keyboard for it.
 //!   A field that flips this hint while it keeps focus — editable turning
 //!   read-only, or the reverse — is the same kind of stale element as a
-//!   content-type move: [`overlay_needs_rebuild`]/[`stale_overlay_action`]
+//!   hint-flag move: [`overlay_needs_rebuild`]/[`stale_overlay_action`]
 //!   compare both hints together ([`OverlayHint`]), so a change in either one
 //!   rebuilds the element the browser already classified wrong.
 //! * **A composition cancelled with Escape.** Browsers disagree about whether
@@ -382,7 +382,7 @@ pub enum OverlayAction {
 /// What one `ImeOverlay::sync` pass did, for the caller that has to keep the
 /// compose latch consistent with it.
 ///
-/// The action alone is not enough: a content-type change removes and re-creates
+/// The action alone is not enough: a hint-flag change removes and re-creates
 /// the element inside an [`OverlayAction::Update`], which ends the DOM's
 /// composition exactly as a close does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -713,7 +713,7 @@ pub fn displaced_composition_signal(
     (clipboard && session_open).then_some(DomEditEvent::Cancel)
 }
 
-/// The attributes the overlay element is created with for one content type.
+/// The attributes the overlay element is created with for one set of hints.
 ///
 /// The list is fixed except for what the focused field's hint decides, and it
 /// is computed per `ImeOverlay::build` rather than held as a constant because
@@ -917,10 +917,12 @@ pub fn stale_overlay_action(
     }
 }
 
-/// The hint flags a published surface asks for, defaulting to
-/// [`ImeHints::DEFAULT`] when there is no surface to read them from.
+/// The effective hint flags a published surface asks for
+/// ([`ImeHints::effective`]: a secret field carries no assistance flag),
+/// defaulting to [`ImeHints::DEFAULT`] when there is no surface to read them
+/// from. The one place this shell reads [`ImeState::hints`].
 pub fn published_hints(ime: Option<&ImeState>) -> ImeHints {
-    ime.map(|state| state.hints).unwrap_or_default()
+    ime.map(|state| state.hints.effective()).unwrap_or_default()
 }
 
 /// Whether a keystroke should cancel the composition in progress instead of
@@ -971,6 +973,7 @@ pub fn session_is_active(ime: Option<&ImeState>) -> bool {
 ///   mask is a paint-time affair), so this is the guard that keeps a password
 ///   off the host clipboard, and it is the widget's own refusal made a second
 ///   time at the one boundary that cannot ask it. Read through
+///   [`published_hints`], the same value the element is built from, and
 ///   [`ImeHints::is_secret`] for [`overlay_attributes`]'s fail-closed reason:
 ///   a secret flag set upstream is refused the day it exists.
 /// * **A collapsed or absent selection** — copying nothing is not a copy, so
@@ -981,7 +984,7 @@ pub fn session_is_active(ime: Option<&ImeState>) -> bool {
 ///   [`ClipboardWriteAction::cancel`]).
 pub fn clipboard_selection(ime: Option<&ImeState>) -> Option<&str> {
     let state = ime?;
-    if state.hints.is_secret() {
+    if published_hints(Some(state)).is_secret() {
         return None;
     }
     let editing = &state.editing;
@@ -1377,7 +1380,7 @@ mod browser {
         ///
         /// The returned [`OverlaySync::detached`] is what the caller feeds to
         /// [`teardown_signal`](super::teardown_signal): both a close and the
-        /// rebuild a content-type change forces remove a live element, and a
+        /// rebuild a hint-flag change forces remove a live element, and a
         /// composition the latch still holds has to be ended with it.
         pub fn sync(
             &mut self,
@@ -1407,7 +1410,7 @@ mod browser {
             match action {
                 OverlayAction::Idle => {}
                 OverlayAction::Open => {
-                    // No content-type check is owed here: every path that
+                    // No hint-flag check is owed here: every path that
                     // leaves the policy closed (a blur, a failed create, a
                     // close) removes the element first, so an opening session
                     // never inherits one built for a different hint.
@@ -1430,7 +1433,7 @@ mod browser {
                     self.focus();
                 }
                 OverlayAction::Update { refocus } => {
-                    // A field that changed its content type or its
+                    // A field that changed its hint flags or its
                     // suppression hint needs the browser to re-read it, which
                     // it only does for an element it has not classified yet.
                     // The replacement always takes focus back, `refocus` or
@@ -1475,7 +1478,7 @@ mod browser {
         }
 
         /// The frame loop's half of the hint contract: replace an element
-        /// built for a content-type or suppression hint the focused field no
+        /// built for hint flags or a suppression hint the focused field no
         /// longer publishes, or close it when it no longer holds focus — see
         /// [`stale_overlay_action`](super::stale_overlay_action). Returns
         /// whether a live element was removed, for
@@ -1554,7 +1557,7 @@ mod browser {
         /// Create the element, style it, install its listeners and append it to
         /// the document body.
         ///
-        /// The attributes come from the focused field's own content-type and
+        /// The attributes come from the focused field's own hint flags and
         /// soft-keyboard-suppression hints ([`overlay_attributes`]) rather than
         /// from a constant, which is why the published surface is threaded in
         /// here: `type="password"` and `inputmode` are only read by a browser
@@ -1883,7 +1886,7 @@ mod browser {
         }
 
         /// Remove the element and every listener on it, and forget the placed
-        /// box and the content type it was built with so a later session
+        /// box and the hints it was built with so a later session
         /// re-writes both from scratch.
         ///
         /// Listeners come off **before** the element does, so detaching a
@@ -2386,7 +2389,7 @@ mod tests {
         assert_eq!(teardown_signal(false, false), None);
     }
 
-    // --- the content-type hint ---
+    // --- the hint flags ---
 
     #[test]
     fn an_obscured_fields_overlay_is_secret_typed_and_a_plain_fields_is_not() {
@@ -2489,9 +2492,9 @@ mod tests {
 
     #[test]
     fn a_suppressed_keyboard_wins_inputmode_over_every_hint_set() {
-        // `inputmode="none"` must win over a content type's own
-        // `inputmode="text"` (Password/NoSuggestions/Terminal) and over
-        // Normal's lack of one — exactly one `inputmode` entry either way.
+        // `inputmode="none"` must win over the hints' own
+        // `inputmode="text"` (secret, no suggestions, exact entry) and over
+        // the default hints' lack of one — exactly one `inputmode` entry either way.
         for hint in [
             ImeHints::DEFAULT,
             ImeHints::SECRET,
@@ -2531,7 +2534,7 @@ mod tests {
                 "{keyboard:?} on an ordinary field"
             );
         }
-        // The content type's own `inputmode="text"` still applies to the plain
+        // The hints' own `inputmode="text"` still applies to the plain
         // text layout, and a typed layout is never downgraded to it.
         assert_eq!(
             attribute_for(ImeHints::SECRET, false, KeyboardType::Text, "inputmode"),
@@ -2632,7 +2635,7 @@ mod tests {
     fn a_hint_change_requests_a_rebuild() {
         // A browser classifies the element it has; the hint that moved has to
         // reach it as a new one. Suppression stays unchanged (false on both
-        // sides) throughout — this is the pre-existing content-type-only
+        // sides) throughout — this is the pre-existing hint-flag-only
         // behaviour, which must not regress now that the check also compares
         // suppression.
         assert!(overlay_needs_rebuild(
@@ -2654,9 +2657,9 @@ mod tests {
 
     #[test]
     fn a_suppression_only_change_also_requests_a_rebuild() {
-        // Same content type on both sides, suppression flips either way: a
+        // Same hint flags on both sides, suppression flips either way: a
         // field turning read-only (or back) while it keeps focus is answered
-        // exactly like a content-type move — the browser has already
+        // exactly like a hint-flag move — the browser has already
         // classified the `inputmode` it has, and it will not re-read it
         // without a fresh element.
         assert!(overlay_needs_rebuild(
@@ -2673,7 +2676,7 @@ mod tests {
             hint(ImeHints::DEFAULT, true)
         ));
         // Both dimensions move at once (a field that turns read-only while
-        // also changing its content type): still one rebuild signal, not
+        // also changing its hint flags): still one rebuild signal, not
         // two — a plain equality check cannot double-fire no matter how many
         // fields of the pair differ.
         assert!(overlay_needs_rebuild(
@@ -2720,7 +2723,7 @@ mod tests {
             StaleOverlay::Keep
         );
         // A suppression-only move is replaced/closed on the same focus rule
-        // as a content-type move.
+        // as a hint-flag move.
         assert_eq!(
             stale_overlay_action(
                 Some(hint(ImeHints::DEFAULT, false)),
@@ -2749,6 +2752,24 @@ mod tests {
         assert_eq!(
             published_hints(Some(&surface_with(ImeHints::SECRET))),
             ImeHints::SECRET
+        );
+    }
+
+    #[test]
+    fn a_secret_flag_with_assistance_on_builds_the_secret_element() {
+        let mixed = ImeHints {
+            secret: true,
+            ..ImeHints::DEFAULT
+        };
+        let published = published_hints(Some(&surface_with(mixed)));
+        assert_eq!(published, ImeHints::SECRET);
+        assert_eq!(
+            overlay_attributes(published, false, KeyboardType::Text),
+            overlay_attributes(ImeHints::SECRET, false, KeyboardType::Text)
+        );
+        assert_eq!(
+            clipboard_selection(Some(&selected("hunter2", 0, 7, mixed))),
+            None
         );
     }
 

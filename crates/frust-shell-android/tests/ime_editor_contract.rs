@@ -372,15 +372,38 @@ fn editor_configuration_reads_hint_flags_not_a_content_type_string() {
     ] {
         assert!(apply.contains(needle), "applyImeHints lost `{needle}`");
     }
-    for key in [
-        "secret",
-        "autocorrect",
-        "suggestions",
-        "learning",
-        "smartPunctuation",
-        "autocapitalize",
-        "emptyBackspace",
+}
+
+#[test]
+fn hint_flags_parse_fail_closed() {
+    let src = view();
+    let parse = block(&src, "private fun parseImeState");
+    // A missing or non-boolean `secret` reads as secret.
+    assert!(
+        parse.contains("secret = wireFlag(obj, \"secret\", missing = true)"),
+        "{parse}"
+    );
+    // Every assistance flag, and the empty-field Backspace, reads as off.
+    for (field, key) in [
+        ("autocorrect", "autocorrect"),
+        ("suggestions", "suggestions"),
+        ("learning", "learning"),
+        ("smartPunctuation", "smartPunctuation"),
+        ("autocapitalize", "autocapitalize"),
+        ("emptyBackspace", "emptyBackspace"),
     ] {
-        assert!(src.contains(&format!("obj.optBoolean(\"{key}\"")), "{key}");
+        let needle = format!("{field} = wireFlag(obj, \"{key}\", missing = false)");
+        assert!(parse.contains(&needle), "parseImeState lost `{needle}`");
     }
+    // No hint flag goes through `optBoolean`'s lenient string coercion.
+    for key in ["secret", "autocorrect", "suggestions", "learning"] {
+        assert!(!parse.contains(&format!("optBoolean(\"{key}\"")), "{key}");
+    }
+    assert!(
+        src.contains(
+            "private fun wireFlag(obj: JSONObject, name: String, missing: Boolean): Boolean = \
+             obj.opt(name) as? Boolean ?: missing"
+        ),
+        "wireFlag must take only a real JSON boolean"
+    );
 }

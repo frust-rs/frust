@@ -349,6 +349,31 @@ impl Default for ImeJsonHints {
     }
 }
 
+#[cfg(test)]
+impl ImeJsonHints {
+    /// The flags `ImeHints::SECRET` holds.
+    pub(crate) const SECRET: Self = Self {
+        secret: true,
+        autocorrect: false,
+        suggestions: false,
+        learning: false,
+        smart_punctuation: false,
+        autocapitalize: false,
+        empty_backspace: false,
+    };
+
+    /// The flags `ImeHints::EXACT` holds.
+    pub(crate) const EXACT: Self = Self {
+        secret: false,
+        autocorrect: false,
+        suggestions: false,
+        learning: false,
+        smart_punctuation: false,
+        autocapitalize: false,
+        empty_backspace: true,
+    };
+}
+
 /// A plain, `jni`/`frust-core`-free view of the IME surface, ready to be
 /// serialised into the `nativeImeState` JSON the Kotlin side parses.
 ///
@@ -1666,6 +1691,22 @@ mod tests {
             assert!(json.contains(flag), "{flag} missing from {json}");
         }
         assert!(!json.contains("contentType"), "{json}");
+    }
+
+    #[test]
+    fn build_ime_state_json_encodes_the_secret_and_exact_mirrors() {
+        let json = |hints| {
+            build_ime_state_json(&ImeJsonState {
+                hints,
+                ..ImeJsonState::default()
+            })
+        };
+        assert!(json(ImeJsonHints::SECRET).contains(
+            "\"secret\":true,\"autocorrect\":false,\"suggestions\":false,\"learning\":false,\"smartPunctuation\":false,\"autocapitalize\":false,\"emptyBackspace\":false,"
+        ));
+        assert!(json(ImeJsonHints::EXACT).contains(
+            "\"secret\":false,\"autocorrect\":false,\"suggestions\":false,\"learning\":false,\"smartPunctuation\":false,\"autocapitalize\":false,\"emptyBackspace\":true,"
+        ));
     }
 
     #[test]

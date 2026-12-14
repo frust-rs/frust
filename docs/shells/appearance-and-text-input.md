@@ -76,10 +76,14 @@ sensor, the OS text-scale push, `ImeHints` mapping, the clipboard worker or a pa
   | `autocapitalize` | none | sentence capitals | none | none |
   | `empty_backspace` | no-extract-UI flag | Backspace on empty | none | none |
 
-  `secret` also implies the no-suggestions and no-learning flags on Android, the password text
-  content type on iOS and `autocomplete=new-password` on web. On iOS a non-secret field with
-  `suggestions` off gets the whole suppression set (autocorrect, spell check, smart punctuation
-  and capitalisation off) whatever its other flags say; `empty_backspace` keeps `hasText` true so
+  `secret` turns every assistance flag off on every platform: each shell reads
+  `ImeHints::effective` at its one read site, so the wire never carries `secret` beside an
+  assistance flag, and both mobile layers enforce it again; their parsers read a missing `secret`
+  as on and any other missing flag as off. `secret` also implies the no-suggestions and
+  no-learning flags on Android, the password text content type on iOS and
+  `autocomplete=new-password` on web. On iOS a secret field, or one with `suggestions` off, gets
+  the whole suppression set (autocorrect, spell check, smart punctuation and capitalisation off)
+  whatever its other flags say; `empty_backspace` keeps `hasText` true so
   UIKit reports Backspace on an empty field. On web `autocorrect`, `autocapitalize` and
   `spellcheck` are always off, and `inputmode=text` is set only when no keyboard type chooses
   one. Desktop reads `Password` from `secret`, `Terminal` (winit's name) when `autocorrect`,

@@ -237,6 +237,42 @@ pub(crate) struct ImeHintFlags {
     pub empty_backspace: bool,
 }
 
+#[cfg(test)]
+impl ImeHintFlags {
+    /// The flags `ImeHints::DEFAULT` holds.
+    pub(crate) const DEFAULT: Self = Self {
+        secret: false,
+        autocorrect: true,
+        suggestions: true,
+        learning: true,
+        smart_punctuation: true,
+        autocapitalize: true,
+        empty_backspace: false,
+    };
+
+    /// The flags `ImeHints::SECRET` holds.
+    pub(crate) const SECRET: Self = Self {
+        secret: true,
+        autocorrect: false,
+        suggestions: false,
+        learning: false,
+        smart_punctuation: false,
+        autocapitalize: false,
+        empty_backspace: false,
+    };
+
+    /// The flags `ImeHints::EXACT` holds.
+    pub(crate) const EXACT: Self = Self {
+        secret: false,
+        autocorrect: false,
+        suggestions: false,
+        learning: false,
+        smart_punctuation: false,
+        autocapitalize: false,
+        empty_backspace: true,
+    };
+}
+
 /// Serialize the focused field's IME surface into the Flutter-canonical JSON the
 /// Swift `UITextInput` bridge consumes (the same shape the Android bridge's
 /// `nativeImeState` emits):
@@ -1452,25 +1488,9 @@ mod tests {
     }
 
     /// The flags `ImeHints::DEFAULT` holds.
-    const NORMAL: ImeHintFlags = ImeHintFlags {
-        secret: false,
-        autocorrect: true,
-        suggestions: true,
-        learning: true,
-        smart_punctuation: true,
-        autocapitalize: true,
-        empty_backspace: false,
-    };
+    const NORMAL: ImeHintFlags = ImeHintFlags::DEFAULT;
     /// The flags `ImeHints::SECRET` holds.
-    const SECRET: ImeHintFlags = ImeHintFlags {
-        secret: true,
-        autocorrect: false,
-        suggestions: false,
-        learning: false,
-        smart_punctuation: false,
-        autocapitalize: false,
-        empty_backspace: false,
-    };
+    const SECRET: ImeHintFlags = ImeHintFlags::SECRET;
     /// Assistance off, otherwise the defaults.
     const NO_SUGGESTIONS: ImeHintFlags = ImeHintFlags {
         autocorrect: false,
@@ -1479,15 +1499,7 @@ mod tests {
         ..NORMAL
     };
     /// The flags `ImeHints::EXACT` holds.
-    const EXACT: ImeHintFlags = ImeHintFlags {
-        secret: false,
-        autocorrect: false,
-        suggestions: false,
-        learning: false,
-        smart_punctuation: false,
-        autocapitalize: false,
-        empty_backspace: true,
-    };
+    const EXACT: ImeHintFlags = ImeHintFlags::EXACT;
 
     fn flags_json(flags: ImeHintFlags) -> String {
         ime_state_json(true, "", 0, 0, -1, -1, None, flags, false, "text", 7)

@@ -128,7 +128,7 @@ open class FrustViewController: UIViewController {
     /// differently-classified one while `forgeView` — the single shared
     /// responder for the whole tree — never actually leaves first-responder
     /// status) and re-apply the traits **plus re-seed the mirror**, mirroring Android's
-    /// `FrustSurfaceView.pollImeAfterDispatch`/`lastKnownState.contentType`
+    /// `FrustSurfaceView.pollImeAfterDispatch`/`lastKnownState.hints`
     /// comparison. Without this, the *previous* field's traits — in
     /// particular `isSecureTextEntry` — stay live for the rest of the
     /// session (FINDINGS #31, reintroduced on this exact edge).
@@ -1496,7 +1496,7 @@ open class FrustViewController: UIViewController {
     /// Reconcile keyboard/first-responder state **and the platform text
     /// mirror** with the tree: a newly-focused field seeds the mirror and shows
     /// the keyboard; a blurred field resigns; a **steady-active** field (still
-    /// first responder, no focus edge) whose `hint flags
+    /// first responder, no focus edge) whose hint flags
     /// or `"suppressSoftKeyboard"` hint changed re-seeds the mirror,
     /// re-applies both and cycles the responder so UIKit actually picks them
     /// up (see `applyImeHints`'s doc for why a cycle, not just an
@@ -1508,7 +1508,7 @@ open class FrustViewController: UIViewController {
     /// The two steady-active branches are the fix for the case a
     /// per-focus-edge-only application misses entirely: `forgeView` is the
     /// *one* shared responder for the whole tree, so focus moving from field A
-    /// to field B — with the same *or* a different content type — never trips
+    /// to field B — with the same *or* different hint flags — never trips
     /// `!forgeView.isFirstResponder`, because the responder never actually
     /// stops being first responder in between. Two distinct defects follow
     /// from that, and both are handled here:
@@ -1534,7 +1534,7 @@ open class FrustViewController: UIViewController {
     /// focus: the first responder is what carries `copy:` and the system edit
     /// menu, which is precisely what a focused read-only field must keep.
     ///
-    /// The re-seed on the content-type branch deliberately happens **before**
+    /// The re-seed on the hint-change branch deliberately happens **before**
     /// `resignFirstResponder()`: a resign can commit an open composition via
     /// `unmarkText()`, which itself calls `syncToRust()` — pushing whatever the
     /// mirror holds into the newly-focused widget. Seeding first means that
@@ -1546,7 +1546,7 @@ open class FrustViewController: UIViewController {
     ///
     /// Mirrors Android's `FrustSurfaceView.pollImeAfterDispatch` branch for
     /// branch: show/hide edge → `requestFocus`/`restartInput`/`showSoftInput`;
-    /// content-type change → `restartInput` (which re-invokes
+    /// hint change → `restartInput` (which re-invokes
     /// `onCreateInputConnection`, recomputing `EditorInfo` *and* re-seeding the
     /// connection's mirror from `lastKnownState` — the pairing this function's
     /// `seedMirror` + `applyImeHints` reproduces); otherwise steady
@@ -1642,7 +1642,7 @@ open class FrustViewController: UIViewController {
             // 🛑 The `!isFirstResponder` half is load-bearing; do not drop it
             // back to a bare `if userInitiated`. `imeFocusSatisfied` is set
             // back to `true` ONLY inside the `!isFirstResponder` branch
-            // below — neither the content-type-change branch nor the
+            // below — neither the hint-change branch nor the
             // steady-active branch restores it. So re-arming while the field
             // is ALREADY first responder (a tap or drag inside the focused
             // field — caret positioning, selection, or scrolling elsewhere
@@ -1699,7 +1699,7 @@ open class FrustViewController: UIViewController {
             // spending the bounded budget below.
             guard forgeView.window != nil else { return }
             forgeView.seedMirror(from: state)
-            // Content-type traits (secure entry, autocorrect,
+            // Hint traits (secure entry, autocorrect,
             // spell-check) must land BEFORE `becomeFirstResponder()` —
             // UIKit reads them when it stands up the keyboard for this
             // responder, not continuously afterward, so setting them
@@ -1804,10 +1804,13 @@ open class FrustViewController: UIViewController {
     /// persisting them into the personalized-learning dictionary. `textContentType
     /// = .password` layers the system's password-manager heuristics on top.
     ///
-    /// iOS has no separate suggestions switch, so a field that is not secret and
-    /// has `suggestions` off gets the full suppression set (no autocorrect, no
-    /// spell check, no smart punctuation, no autocapitalization) on top of what
-    /// its other flags ask for. `learning` has no iOS effect: the keyboard's
+    /// A secret field gets the full suppression set (no autocorrect, no spell
+    /// check, no smart punctuation, no autocapitalization) whatever its other
+    /// flags say, exactly as the Rust side's `ImeHints::effective` already
+    /// publishes it; enforced here too so a payload carrying `secret` with an
+    /// assistance flag on is still safe. iOS has no separate suggestions
+    /// switch, so a field with `suggestions` off gets the same set on top of
+    /// what its other flags ask for. `learning` has no iOS effect: the keyboard's
     /// learning is governed by `isSecureTextEntry` and the traits above.
     ///
     /// `forgeView` is a custom `UITextInput`, not a `UITextField`/`UITextView`,
@@ -1841,8 +1844,11 @@ open class FrustViewController: UIViewController {
         forgeView.smartDashesType = hints.smartPunctuation ? .default : .no
         forgeView.smartInsertDeleteType = hints.smartPunctuation ? .default : .no
         forgeView.autocapitalizationType = hints.autocapitalize ? .sentences : .none
-        if !hints.secret && !hints.suggestions {
-            // No suggestions switch on iOS: take the full suppression set.
+        if hints.secret || !hints.suggestions {
+            // A secret field has every assistance trait off whatever its other
+            // flags say: the custom `UITextInput` gets none of the automatic
+            // suppression `isSecureTextEntry` gives a native secure field.
+            // No suggestions switch on iOS either: take the full suppression set.
             forgeView.autocorrectionType = .no
             forgeView.spellCheckingType = .no
             forgeView.smartQuotesType = .no
@@ -2124,7 +2130,7 @@ open class FrustViewController: UIViewController {
         guard dark != appIsDark else { return }
         appIsDark = dark
         setNeedsStatusBarAppearanceUpdate()
-        // Not followed by a resign/become cycle (unlike the content-type and
+        // Not followed by a resign/become cycle (unlike the hint-flag and
         // keyboard-type changes in `syncImeFocus`): a keyboard already on
         // screen keeps its appearance until it is next raised, because
         // cycling the responder would drop composing text.
