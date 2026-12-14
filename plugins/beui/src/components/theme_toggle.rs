@@ -39,6 +39,13 @@
 //! [`ThemeToggleView::drive_app_theme`] and does the work in
 //! [`ThemeToggleView::on_toggle`].
 //!
+//! # Density
+//!
+//! Unless the app sets a [`size`](ThemeToggleView::size), the toggle's edge is
+//! [`BeuiMetrics::size_icon_button`] (32 px comfortable, the touch floor under
+//! the touch set) and its icon follows [`BeuiMetrics::icon_size`] at the
+//! comfortable icon's proportion, so the comfortable look is unchanged.
+//!
 //! # Degradations against upstream
 //!
 //! - **No page-wide reveal** — see above. The clip-path animation plays inside
@@ -225,7 +232,8 @@ impl ThemeToggleStart {
 pub struct ThemeToggleView<State: 'static> {
     variant: ThemeToggleVariant,
     start: ThemeToggleStart,
-    size: f64,
+    /// The app's explicit edge; `None` follows the density.
+    size: Option<f64>,
     brightness: Option<Brightness>,
     drive_app_theme: bool,
     on_toggle: TypedArgCallback<State, Brightness>,
@@ -238,7 +246,7 @@ pub fn theme_toggle<State: 'static>() -> ThemeToggleView<State> {
     ThemeToggleView {
         variant: ThemeToggleVariant::default(),
         start: ThemeToggleStart::default(),
-        size: SIZE_ICON_BUTTON,
+        size: None,
         brightness: None,
         drive_app_theme: true,
         on_toggle: Rc::new(|_, _| {}),
@@ -258,10 +266,11 @@ impl<State: 'static> ThemeToggleView<State> {
         self
     }
 
-    /// Set the square edge, in logical px (default [`SIZE_ICON_BUTTON`], the
-    /// catalog's icon-button metric).
+    /// Set the square edge, in logical px. Unset, the edge is
+    /// [`BeuiMetrics::size_icon_button`] (32 px comfortable); a size set here
+    /// wins over the density.
     pub fn size(mut self, size: f64) -> Self {
-        self.size = size.max(0.0);
+        self.size = Some(size.max(0.0));
         self
     }
 
@@ -348,7 +357,11 @@ impl Sprung {
 pub struct ThemeToggleWidget {
     variant: ThemeToggleVariant,
     start: ThemeToggleStart,
-    size: f64,
+    /// The app's explicit edge; `None` follows the density.
+    size: Option<f64>,
+    /// The icon's edge as a fraction of the box's, resolved at the last layout
+    /// (`1.0` in the comfortable set and for an explicit size).
+    icon_scale: f64,
     /// The caller's pinned brightness, when the toggle is controlled.
     pinned: Option<Brightness>,
     /// The brightness the last paint resolved — what `event` toggles away from.
@@ -462,6 +475,7 @@ impl<State: 'static> View<State> for ThemeToggleView<State> {
             variant: self.variant,
             start: self.start,
             size: self.size,
+            icon_scale: 1.0,
             pinned: self.brightness,
             resolved: self.brightness.unwrap_or(Brightness::Light),
             outgoing: None,
@@ -515,8 +529,19 @@ impl<State: 'static> View<State> for ThemeToggleView<State> {
 }
 
 impl Widget for ThemeToggleWidget {
-    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
-        bc.constrain(Size::new(self.size, self.size))
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let m = BeuiMetrics::resolve(Theme::from_layout_ctx(ctx));
+        let edge = self.size.unwrap_or(m.size_icon_button);
+        // The icon is drawn from fractions of an edge. The comfortable icon
+        // fills the 32 px button, which is twice `style::ICON_SIZE`; the live
+        // set's `icon_size` keeps that proportion. An explicit edge is the
+        // icon's edge, as before.
+        self.icon_scale = match self.size {
+            Some(_) => 1.0,
+            None if edge > 0.0 => m.icon_size * (SIZE_ICON_BUTTON / crate::style::ICON_SIZE) / edge,
+            None => 1.0,
+        };
+        bc.constrain(Size::new(edge, edge))
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
@@ -572,12 +597,12 @@ impl Widget for ThemeToggleWidget {
         );
 
         match progress {
-            None => draw_icon(scene, origin, size, self.brightness(), ink),
+            None => draw_icon(scene, origin, size, self.icon_scale, self.brightness(), ink),
             Some(progress) => {
                 // The old icon is whole underneath; the new one is revealed over
                 // it through the variant's own clip.
                 if let Some(previous) = self.outgoing {
-                    draw_icon(scene, origin, size, previous, ink);
+                    draw_icon(scene, origin, size, self.icon_scale, previous, ink);
                 }
                 let alpha = if self.variant == ThemeToggleVariant::CircleBlur {
                     // The stand-in for upstream's blur half.
@@ -592,7 +617,14 @@ impl Widget for ThemeToggleWidget {
                         region.size,
                         region.radius,
                     );
-                    draw_icon(scene, origin, size, self.brightness(), incoming);
+                    draw_icon(
+                        scene,
+                        origin,
+                        size,
+                        self.icon_scale,
+                        self.brightness(),
+                        incoming,
+                    );
                     scene.pop_clip();
                 }
             }
@@ -743,10 +775,11 @@ fn draw_icon(
     scene: &mut dyn PaintScene,
     origin: Point,
     size: Size,
+    icon_scale: f64,
     brightness: Brightness,
     ink: Color,
 ) {
-    let edge = size.width.min(size.height);
+    let edge = size.width.min(size.height) * icon_scale;
     if edge <= 0.0 {
         return;
     }
@@ -1326,6 +1359,53 @@ mod tests {
         // The push is a process-global override; hand the slot back so it does
         // not outlive this test.
         frust::clear_app_theme();
+    }
+
+    /// Lay `view` out under `theme` (none: no theme at all).
+    fn laid_under(
+        view: &ThemeToggleView<Toggles>,
+        theme: Option<&Theme>,
+    ) -> (ThemeToggleWidget, Size) {
+        let mut next_id = 0u64;
+        let mut widget = View::<Toggles>::build(view, &mut BuildCtx::new(&mut next_id));
+        let mut layout = LayoutCtx::new();
+        if let Some(theme) = theme {
+            layout = layout.with_theme(theme);
+        }
+        let size = widget.layout(&mut layout, &BoxConstraints::loose(Size::new(200.0, 200.0)));
+        (widget, size)
+    }
+
+    /// No extension and the comfortable set reproduce today's 32 px toggle and
+    /// icon exactly; the touch set makes it the touch floor, square.
+    #[test]
+    fn the_default_edge_follows_the_density() {
+        use crate::tokens::{Density, theme_with_density};
+        let (plain, size) = laid_under(&recording(), None);
+        assert_eq!(size, Size::new(32.0, 32.0));
+        assert_eq!(plain.icon_scale, 1.0);
+        let comfortable = theme_with_density(Density::Comfortable);
+        let (widget, size) = laid_under(&recording(), Some(&comfortable));
+        assert_eq!(size, Size::new(32.0, 32.0));
+        assert_eq!(widget.icon_scale, 1.0);
+
+        let touch = theme_with_density(Density::Touch);
+        let m = BeuiMetrics::resolve(Some(&touch));
+        let (widget, size) = laid_under(&recording(), Some(&touch));
+        assert_eq!(size, Size::new(m.min_touch_target, m.min_touch_target));
+        assert!(m.min_touch_target >= 44.0);
+        // The icon is `icon_size` at the comfortable proportion.
+        assert!((widget.icon_scale * size.width - m.icon_size * 2.0).abs() < 1e-9);
+    }
+
+    /// An explicit size wins over the density.
+    #[test]
+    fn an_explicit_size_wins_over_the_density() {
+        use crate::tokens::{Density, theme_with_density};
+        let touch = theme_with_density(Density::Touch);
+        let (widget, size) = laid_under(&recording().size(24.0), Some(&touch));
+        assert_eq!(size, Size::new(24.0, 24.0));
+        assert_eq!(widget.icon_scale, 1.0);
     }
 
     /// The crescent is a real closed path with both of its arcs, not a disc —
