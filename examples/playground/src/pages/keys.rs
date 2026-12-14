@@ -643,7 +643,10 @@ pub fn sentinel_ime_state(active: bool, caret: Option<Rect>) -> ImeState {
         active,
         editing: sentinel_editing_state(),
         caret,
-        hints: ImeHints::DEFAULT.with_autocorrect(false).with_suggestions(false).with_learning(false),
+        hints: ImeHints::DEFAULT
+            .with_autocorrect(false)
+            .with_suggestions(false)
+            .with_learning(false),
         suppress_soft_keyboard: false,
         keyboard_type: KeyboardType::Text,
     }
