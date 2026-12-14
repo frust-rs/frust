@@ -771,20 +771,24 @@ fn an_alert_relays_out_its_dismiss_control_and_message_coming_and_going() {
 #[derive(Clone)]
 struct Person {
     initials: String,
-    size: AvatarSize,
+    /// `None` is the density-following default size.
+    size: Option<AvatarSize>,
 }
 
 fn person() -> Person {
     Person {
         initials: "A".to_string(),
-        size: AvatarSize::Md,
+        size: None,
     }
 }
 
 fn person_view(state: &mut Person) -> AnyView<Person> {
-    any(column()
-        .child(avatar(state.initials.clone()).size(state.size))
-        .child(block(100.0, 20.0)))
+    let part = avatar(state.initials.clone());
+    let part = match state.size {
+        Some(size) => part.size(size),
+        None => part,
+    };
+    any(column().child(part).child(block(100.0, 20.0)))
 }
 
 #[test]
@@ -813,7 +817,7 @@ fn an_avatar_relays_out_new_initials_and_a_new_size() {
     // The initials sit inside a fixed circle: the edge holds.
     assert_eq!(size_of(&audit, "AvatarWidget"), Size::new(28.0, 28.0));
     let larger = Person {
-        size: AvatarSize::Lg,
+        size: Some(AvatarSize::Lg),
         ..initials
     };
     step(
@@ -830,8 +834,16 @@ fn an_avatar_relays_out_new_initials_and_a_new_size() {
 #[test]
 fn an_avatar_relays_out_under_density_and_text_scale() {
     let [density, scale] = theme_changes(&person(), person_view, "AvatarWidget", "avatar");
-    // An avatar is not a touch target: its edge does not follow the density.
-    assert_eq!(density.before, density.after, "avatar, {}", density.change);
+    // An avatar with no explicit size takes the density's `md` height ratio.
+    let m = frust_beui::BeuiMetrics::for_density(Density::Touch);
+    let edge = 28.0 * m.height_md / 40.0;
+    assert_eq!(density.before, vec![Size::new(28.0, 28.0)]);
+    assert_eq!(
+        density.after,
+        vec![Size::new(edge, edge)],
+        "avatar, {}",
+        density.change
+    );
     // The edge follows the OS text scale with the initials.
     assert_eq!(
         scale.after,
