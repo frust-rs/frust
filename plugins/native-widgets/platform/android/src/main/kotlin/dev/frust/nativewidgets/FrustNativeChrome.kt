@@ -22,9 +22,11 @@
 //   Leading:  leading = "none" | "back" | "image" | "icon"   LargeTitle: largeTitle (true = collapsing bar)
 //   Actions:  actionCount, action<i>Title, action<i>HasIcon, action<i>MenuCount,
 //             action<i>Badge (absent/null = none, "" = dot), action<i>Prominent (absent = false),
+//             action<i>Avatar = "image" | "initials" (absent = none), action<i>AvatarText (with "initials"),
 //             menu<i>_<j>Title, menu<i>_<j>Destructive, menu<i>_<j>Enabled,
 //             toolbarCount, toolbarPrimary (the last entry is the primary),
 //             toolbar<i>Title, toolbar<i>HasIcon, toolbar<i>MenuCount, toolbar<i>Badge, toolbar<i>Prominent,
+//             toolbar<i>Avatar, toolbar<i>AvatarText,
 //             toolbarMenu<i>_<j>Title, toolbarMenu<i>_<j>Destructive, toolbarMenu<i>_<j>Enabled,
 //             toolbarStyle = "buttons" | "floating" (absent = "buttons"), toolbarPrimaryLabel (absent = false)
 //   Brightness: dark
@@ -38,6 +40,8 @@
 // "floating" gathers the items into one Material floating toolbar beside the primary;
 // toolbarPrimaryLabel shows an icon primary's title too (the class doc's Toolbar).
 // "image" is a round avatar, "icon" a plain navigation icon; both read ICON_SLOT_LEADING.
+// An avatar action (HasIcon false) is a round avatar: "image" reads its own ICON_SLOT_ACTION
+// entry, "initials" draws AvatarText; a toolbar entry's avatar is not drawn (its title shows).
 // Icon bytes never travel as JSON: `setIcon(slot, index, png)` caches one
 // bitmap per (slot, index) until `dispose`, before or after the call naming it.
 package dev.frust.nativewidgets
@@ -49,8 +53,12 @@ import android.content.res.ColorStateList
 import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Looper
 import android.text.SpannableString
@@ -248,6 +256,16 @@ object FrustNativeChrome {
     private const val TOOLBAR_STYLE_BUTTONS = "buttons"
     private const val TOOLBAR_STYLE_FLOATING = "floating"
 
+    // `action<i>Avatar` spellings (Rust's `android_wire::put_action`); absent = no avatar.
+    private const val AVATAR_IMAGE = "image"
+    private const val AVATAR_INITIALS = "initials"
+
+    /** An avatar's initials' size, as a share of its diameter. */
+    private const val AVATAR_TEXT_SCALE = 0.42f
+
+    /** An avatar circle's fill without a Material 3 `colorSecondaryContainer`: `colorOnSurface` at this alpha. */
+    private const val AVATAR_FALLBACK_FILL_ALPHA = 0x1F
+
     /** Material's toolbar action icon box (Material 3 spec: 24dp). */
     private const val ACTION_ICON_DP = 24
 
@@ -327,6 +345,10 @@ object FrustNativeChrome {
         val menu: List<MenuEntry>,
         val badge: String? = null,
         val prominent: Boolean = false,
+        /** [AVATAR_IMAGE], [AVATAR_INITIALS], or `null` for no avatar. */
+        val avatar: String? = null,
+        /** The initials an [AVATAR_INITIALS] avatar draws. */
+        val avatarText: String = "",
     )
 
     /** The retained spec, merged field by field by [apply]. */
@@ -736,6 +758,8 @@ object FrustNativeChrome {
             },
             optStringOrNull(json, "$prefix${a}Badge"),
             json.optBoolean("$prefix${a}Prominent", false),
+            optStringOrNull(json, "$prefix${a}Avatar"),
+            json.optString("$prefix${a}AvatarText", ""),
         )
     }
 
@@ -1298,12 +1322,56 @@ object FrustNativeChrome {
             item.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
             item.contentDescription = action.title
             val bitmap = icons[iconKey(ICON_SLOT_ACTION, index)]
-            if (action.hasIcon && bitmap != null) {
+            val avatar = action.avatar?.let { avatarIcon(bars, it, action.avatarText, bitmap) }
+            if (avatar != null) {
+                // Drawn in its own colours: no tint list, so the toolbar tints nothing.
+                item.icon = avatar
+            } else if (action.hasIcon && bitmap != null) {
                 item.icon = BitmapDrawable(bars.context.resources, fitScaled(bitmap, dp(bars.context, ACTION_ICON_DP)))
                 item.iconTintList = if (action.prominent) ColorStateList.valueOf(primary) else tint
             }
         }
         applyActionBadges(installed)
+    }
+
+    /**
+     * An avatar action's face at [AVATAR_DP] (the leading avatar's
+     * diameter), a drawable at the screen density that nothing tints: the
+     * [AVATAR_IMAGE] `bitmap` centre-cropped into a circle, or the
+     * [AVATAR_INITIALS] `text` in `colorOnSecondaryContainer` on a
+     * `colorSecondaryContainer` circle. `null` while an image has not
+     * arrived, or for a kind this object does not know: the title shows.
+     */
+    private fun avatarIcon(bars: Bars, kind: String, text: String, bitmap: Bitmap?): Drawable? {
+        val context = bars.context
+        val size = dp(context, AVATAR_DP)
+        return when (kind) {
+            AVATAR_IMAGE -> bitmap?.let {
+                RoundedBitmapDrawableFactory.create(context.resources, squareScaled(it, size)).apply { isCircular = true }
+            }
+            AVATAR_INITIALS -> BitmapDrawable(context.resources, initialsBitmap(bars.toolbar, text, size))
+            else -> null
+        }
+    }
+
+    /** `text` centred on a filled circle, `size` px square, in `anchor`'s theme colours. */
+    private fun initialsBitmap(anchor: View, text: String, size: Int): Bitmap {
+        val onSurface = MaterialColors.getColor(anchor, com.google.android.material.R.attr.colorOnSurface)
+        val fallbackFill = (onSurface and 0x00FFFFFF) or (AVATAR_FALLBACK_FILL_ALPHA shl 24)
+        val fill = MaterialColors.getColor(anchor, com.google.android.material.R.attr.colorSecondaryContainer, fallbackFill)
+        val ink = MaterialColors.getColor(anchor, com.google.android.material.R.attr.colorOnSecondaryContainer, onSurface)
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val half = size / 2f
+        canvas.drawCircle(half, half, half, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fill })
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ink
+            textAlign = Paint.Align.CENTER
+            textSize = size * AVATAR_TEXT_SCALE
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        canvas.drawText(text, half, half - (paint.descent() + paint.ascent()) / 2f, paint)
+        return bitmap
     }
 
     // --- search --------------------------------------------------------------

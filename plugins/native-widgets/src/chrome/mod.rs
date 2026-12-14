@@ -343,11 +343,76 @@ pub struct ActionItem {
     pub(crate) menu: Option<Vec<MenuItem>>,
     pub(crate) badge: Option<String>,
     pub(crate) prominent: bool,
+    pub(crate) avatar: Option<ActionAvatar>,
+}
+
+/// What an avatar action ([`ActionItem::avatar`]) shows in its circle, the
+/// leading avatar's diameter on each platform.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ActionAvatar {
+    /// Up to two grapheme clusters (more are cut), drawn as given — upper-case
+    /// them yourself — in the bar's content colour on a low-alpha tint
+    /// circle.
+    Initials(String),
+    /// Encoded image bytes, drawn in their own colours, centre-cropped into
+    /// the circle; compared by content.
+    Image(Arc<[u8]>),
+}
+
+impl ActionAvatar {
+    /// The initials an `Initials` avatar draws (at most two grapheme
+    /// clusters, [`avatar_initials`]); `None` for an image.
+    pub(crate) fn initials(&self) -> Option<&str> {
+        match self {
+            Self::Initials(text) => Some(avatar_initials(text)),
+            Self::Image(_) => None,
+        }
+    }
+}
+
+/// `text` cut to its first two grapheme clusters. Without a segmentation
+/// table this is the common approximation: a cluster is a base character
+/// with the combining marks, variation selectors, emoji modifiers and tag
+/// characters after it, a zero-width joiner gluing the next character on,
+/// and a regional-indicator pair (a flag) counting once.
+pub(crate) fn avatar_initials(text: &str) -> &str {
+    fn extends(c: char) -> bool {
+        matches!(
+            u32::from(c),
+            0x0300..=0x036F
+                | 0x1AB0..=0x1AFF
+                | 0x1DC0..=0x1DFF
+                | 0x20D0..=0x20FF
+                | 0xFE20..=0xFE2F
+                | 0x200C..=0x200D
+                | 0xFE00..=0xFE0F
+                | 0xE0100..=0xE01EF
+                | 0x1F3FB..=0x1F3FF
+                | 0xE0020..=0xE007F
+        )
+    }
+    let mut clusters = 0;
+    let mut after_joiner = false;
+    let mut open_flag = false;
+    for (at, c) in text.char_indices() {
+        let regional = ('\u{1F1E6}'..='\u{1F1FF}').contains(&c);
+        let pairs = regional && open_flag;
+        if !(after_joiner || extends(c) || pairs) {
+            if clusters == 2 {
+                return &text[..at];
+            }
+            clusters += 1;
+        }
+        open_flag = regional && !pairs;
+        after_joiner = c == '\u{200D}';
+    }
+    text
 }
 
 impl ActionItem {
-    /// An action `id` titled `title`, with no icon, no menu, no badge and
-    /// the plain style.
+    /// An action `id` titled `title`, with no icon, no menu, no badge, no
+    /// avatar and the plain style.
     pub fn new(id: impl Into<ActionId>, title: impl Into<String>) -> Self {
         Self {
             id: id.into(),
@@ -356,6 +421,7 @@ impl ActionItem {
             menu: None,
             badge: None,
             prominent: false,
+            avatar: None,
         }
     }
 
@@ -363,6 +429,34 @@ impl ActionItem {
     pub fn icon(mut self, icon: TabIcon) -> Self {
         self.icon = Some(icon);
         self
+    }
+
+    /// Draw the action as a round avatar — initials or an image in a circle
+    /// the size of the leading avatar — instead of its icon, which is then
+    /// ignored for drawing. The title stays its accessibility label, and a
+    /// [`Self::menu`] and [`Self::badge`] work as on an icon action where
+    /// the platform shows them. Shown on top-bar actions everywhere and on
+    /// toolbar entries in the frust-drawn chrome and on iOS; an Android
+    /// toolbar entry with an avatar shows its title.
+    pub fn avatar(mut self, avatar: ActionAvatar) -> Self {
+        self.avatar = Some(avatar);
+        self
+    }
+
+    /// The icon the action draws: none for an avatar action.
+    pub(crate) fn drawn_icon(&self) -> Option<&TabIcon> {
+        self.icon.as_ref().filter(|_| self.avatar.is_none())
+    }
+
+    /// The image bytes the action draws: an image avatar's, else its drawn
+    /// icon's ([`TabIcon::bytes`]).
+    #[cfg_attr(not(any(test, target_os = "android")), allow(dead_code))]
+    pub(crate) fn drawn_bytes(&self) -> Option<&Arc<[u8]>> {
+        match &self.avatar {
+            Some(ActionAvatar::Image(bytes)) => Some(bytes),
+            Some(ActionAvatar::Initials(_)) => None,
+            None => self.icon.as_ref().and_then(TabIcon::bytes),
+        }
     }
 
     /// Make this action a pull-down over `items`.
@@ -402,6 +496,7 @@ impl ActionItem {
             && self.icon == other.icon
             && self.menu == other.menu
             && self.prominent == other.prominent
+            && self.avatar == other.avatar
     }
 }
 
@@ -1449,6 +1544,13 @@ fn hand_over(routed: Option<(ChromeEvent, ChromeSink)>) -> bool {
 /// than [`ToolbarStyle::Buttons`] and `toolbarPrimaryLabel` only when `true`;
 /// Kotlin reads them absent as `"buttons"`/`false`.
 ///
+/// An avatar action ([`ActionItem::avatar`]) appends `action<i>Avatar`
+/// (`toolbar<i>Avatar`) = `"image"` | `"initials"` and, for initials,
+/// `action<i>AvatarText` (at most two grapheme clusters); its icon is not
+/// drawn, so `HasIcon` is `false` and an image avatar's bytes ride the
+/// action's own icon slot ([`ICON_SLOT_ACTION`]/[`ICON_SLOT_TOOLBAR`]). A
+/// Kotlin side that does not know the keys therefore shows the title.
+///
 /// # Search
 ///
 /// [`SEARCH_FIELDS`] ride an install only when the spec has a search item:
@@ -1703,7 +1805,7 @@ pub(crate) mod android_wire {
         );
         put(
             format!("{prefix}{a}HasIcon"),
-            Value::Bool(action.icon.as_ref().and_then(TabIcon::bytes).is_some()),
+            Value::Bool(action.drawn_icon().and_then(TabIcon::bytes).is_some()),
         );
         put(
             format!("{prefix}{a}MenuCount"),
@@ -1715,6 +1817,21 @@ pub(crate) mod android_wire {
         }
         if action.prominent {
             put(format!("{prefix}{a}Prominent"), Value::Bool(true));
+        }
+        if let Some(avatar) = &action.avatar {
+            let initials = avatar.initials();
+            let kind = if initials.is_some() {
+                "initials"
+            } else {
+                "image"
+            };
+            put(format!("{prefix}{a}Avatar"), Value::Str(kind.into()));
+            if let Some(initials) = initials {
+                put(
+                    format!("{prefix}{a}AvatarText"),
+                    Value::Str(initials.into()),
+                );
+            }
         }
         for (m, item) in menu.iter().enumerate() {
             let key = |field: &str| format!("{menu_prefix}{a}_{m}{field}");
@@ -1907,7 +2024,8 @@ pub(crate) mod android_wire {
     /// Every byte icon `spec` shows, as `(slot, index, bytes)`: tab icons
     /// (the unselected one — Kotlin's bottom bar has one icon per item),
     /// action icons, the leading image or icon and toolbar entry icons. Each
-    /// is an icon's bytes ([`TabIcon::bytes`]).
+    /// is an icon's bytes ([`TabIcon::bytes`]), or for an action or toolbar
+    /// entry what it draws ([`ActionItem::drawn_bytes`]: an image avatar's).
     fn wanted_icons(spec: &ChromeSpec) -> Vec<(i32, usize, &Arc<[u8]>)> {
         let mut wanted = Vec::new();
         for (i, tab) in spec.tabs.iter().enumerate() {
@@ -1917,7 +2035,7 @@ pub(crate) mod android_wire {
         }
         if let Some(top) = &spec.top {
             for (a, action) in top.actions.iter().enumerate() {
-                if let Some(bytes) = action.icon.as_ref().and_then(TabIcon::bytes) {
+                if let Some(bytes) = action.drawn_bytes() {
                     wanted.push((ICON_SLOT_ACTION, a, bytes));
                 }
             }
@@ -1932,7 +2050,7 @@ pub(crate) mod android_wire {
         }
         let entries = spec.toolbar.iter().flat_map(ToolbarSpec::entries);
         for (t, entry) in entries.enumerate() {
-            if let Some(bytes) = entry.icon.as_ref().and_then(TabIcon::bytes) {
+            if let Some(bytes) = entry.drawn_bytes() {
                 wanted.push((ICON_SLOT_TOOLBAR, t, bytes));
             }
         }
@@ -1945,7 +2063,7 @@ pub(crate) mod android_wire {
 
         use super::*;
         use crate::api::{TabId, TabItem};
-        use crate::chrome::{ActionItem, MenuItem, SearchSpec};
+        use crate::chrome::{ActionAvatar, ActionItem, MenuItem, SearchSpec};
 
         /// `FrustNativeChrome.kt`'s key table, copied verbatim from its file
         /// header (`tests/kotlin_conformance.rs` fails if the two drift).
@@ -1957,9 +2075,11 @@ pub(crate) mod android_wire {
 //   Leading:  leading = "none" | "back" | "image" | "icon"   LargeTitle: largeTitle (true = collapsing bar)
 //   Actions:  actionCount, action<i>Title, action<i>HasIcon, action<i>MenuCount,
 //             action<i>Badge (absent/null = none, "" = dot), action<i>Prominent (absent = false),
+//             action<i>Avatar = "image" | "initials" (absent = none), action<i>AvatarText (with "initials"),
 //             menu<i>_<j>Title, menu<i>_<j>Destructive, menu<i>_<j>Enabled,
 //             toolbarCount, toolbarPrimary (the last entry is the primary),
 //             toolbar<i>Title, toolbar<i>HasIcon, toolbar<i>MenuCount, toolbar<i>Badge, toolbar<i>Prominent,
+//             toolbar<i>Avatar, toolbar<i>AvatarText,
 //             toolbarMenu<i>_<j>Title, toolbarMenu<i>_<j>Destructive, toolbarMenu<i>_<j>Enabled,
 //             toolbarStyle = "buttons" | "floating" (absent = "buttons"), toolbarPrimaryLabel (absent = false)
 //   Brightness: dark
@@ -1970,7 +2090,7 @@ pub(crate) mod android_wire {
 "#;
 
         /// Every key template [`KOTLIN_KEY_HEADER`] names.
-        const KEY_TEMPLATES: [&str; 38] = [
+        const KEY_TEMPLATES: [&str; 42] = [
             "tabCount",
             "tab<i>Title",
             "tab<i>Enabled",
@@ -1988,6 +2108,8 @@ pub(crate) mod android_wire {
             "action<i>MenuCount",
             "action<i>Badge",
             "action<i>Prominent",
+            "action<i>Avatar",
+            "action<i>AvatarText",
             "menu<i>_<j>Title",
             "menu<i>_<j>Destructive",
             "menu<i>_<j>Enabled",
@@ -1998,6 +2120,8 @@ pub(crate) mod android_wire {
             "toolbar<i>MenuCount",
             "toolbar<i>Badge",
             "toolbar<i>Prominent",
+            "toolbar<i>Avatar",
+            "toolbar<i>AvatarText",
             "toolbarMenu<i>_<j>Title",
             "toolbarMenu<i>_<j>Destructive",
             "toolbarMenu<i>_<j>Enabled",
@@ -2059,7 +2183,8 @@ pub(crate) mod android_wire {
         }
 
         /// A spec exercising every key: [`old_shape_spec`] with a badged,
-        /// prominent top-bar action, a prominent toolbar item, a dot-badged
+        /// prominent top-bar action, an initials avatar on the menu action
+        /// and on the toolbar item, a prominent toolbar item, a dot-badged
         /// primary, the floating style, a labelled primary and an active
         /// search item.
         fn full_spec() -> ChromeSpec {
@@ -2072,9 +2197,15 @@ pub(crate) mod android_wire {
             );
             let top = spec.top.as_mut().unwrap();
             top.actions[0] = top.actions[0].clone().badge("4").prominent(true);
+            top.actions[1] = top.actions[1]
+                .clone()
+                .avatar(ActionAvatar::Initials("JD".into()));
             let toolbar = spec.toolbar.take().unwrap();
             let mut toolbar = toolbar.style(ToolbarStyle::Floating).primary_label(true);
-            toolbar.items[0] = toolbar.items[0].clone().prominent(true);
+            toolbar.items[0] = toolbar.items[0]
+                .clone()
+                .prominent(true)
+                .avatar(ActionAvatar::Initials("XYZ".into()));
             toolbar.primary = toolbar.primary.take().map(|primary| primary.badge(""));
             spec.toolbar = Some(toolbar);
             spec
@@ -2365,10 +2496,14 @@ pub(crate) mod android_wire {
                 [
                     "action0Badge",
                     "action0Prominent",
+                    "action1Avatar",
+                    "action1AvatarText",
                     "hasSearch",
                     "searchActive",
                     "searchPlaceholder",
                     "searchText",
+                    "toolbar0Avatar",
+                    "toolbar0AvatarText",
                     "toolbar0Prominent",
                     "toolbar1Badge",
                     "toolbarPrimaryLabel",
@@ -2376,6 +2511,70 @@ pub(crate) mod android_wire {
                 ]
             );
             assert!(old.is_subset(&new));
+        }
+
+        #[test]
+        fn an_avatar_action_encodes_its_avatar_and_omits_its_icon() {
+            let mut spec = old_shape_spec();
+            let top = spec.top.as_mut().unwrap();
+            // An image avatar over an icon: the avatar's bytes ride the
+            // action's slot, the icon is not drawn.
+            top.actions[0] = top.actions[0]
+                .clone()
+                .avatar(ActionAvatar::Image(bytes(&[8])));
+            // Initials cut to two clusters, case kept.
+            top.actions.push(
+                ActionItem::new("me", "Account").avatar(ActionAvatar::Initials("jdx".into())),
+            );
+            let mut icons = IconTable::new();
+            let uploads = icons.sync(&spec);
+            assert!(uploads.contains(&IconUpload {
+                slot: ICON_SLOT_ACTION,
+                index: 0,
+                bytes: Some(bytes(&[8]))
+            }));
+            assert!(
+                !uploads
+                    .iter()
+                    .any(|up| up.slot == ICON_SLOT_ACTION && up.index == 2),
+                "initials send no bytes"
+            );
+            let json = install_json(&spec, &icons);
+            for needle in [
+                r#""action0HasIcon":false,"action0MenuCount":0,"action0Avatar":"image","#,
+                r#""action2Title":"Account","action2HasIcon":false,"action2MenuCount":0,"#,
+                r#""action2Avatar":"initials","action2AvatarText":"jd","#,
+            ] {
+                assert!(json.contains(needle), "{needle} missing from {json}");
+            }
+            assert!(!json.contains("action0AvatarText"), "an image has no text");
+            assert!(!json.contains("action1Avatar"), "an unset avatar is no key");
+        }
+
+        #[test]
+        fn avatar_initials_keep_at_most_two_grapheme_clusters() {
+            for (text, kept) in [
+                ("", ""),
+                ("J", "J"),
+                ("JD", "JD"),
+                ("JDX", "JD"),
+                ("e\u{301}a\u{301}b", "e\u{301}a\u{301}"),
+                (
+                    "\u{1F44B}\u{1F3FD}\u{1F642}!",
+                    "\u{1F44B}\u{1F3FD}\u{1F642}",
+                ),
+                (
+                    "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}AB",
+                    "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}A",
+                ),
+                (
+                    "\u{1F1EB}\u{1F1F7}\u{1F1E9}\u{1F1EA}\u{1F1EC}\u{1F1E7}",
+                    "\u{1F1EB}\u{1F1F7}\u{1F1E9}\u{1F1EA}",
+                ),
+                ("\u{2764}\u{FE0F}x\u{2764}", "\u{2764}\u{FE0F}x"),
+            ] {
+                assert_eq!(crate::chrome::avatar_initials(text), kept, "{text:?}");
+            }
         }
 
         #[test]
@@ -3198,6 +3397,55 @@ mod tests {
         toolbar.items[0] = toolbar.items[0].clone().badge("1");
         both.toolbar = Some(toolbar);
         assert_eq!(diff_specs(&shown, &both).changed, [ChromeField::Actions]);
+    }
+
+    #[test]
+    fn an_avatar_change_is_an_actions_change() {
+        let shown = with_toolbar();
+        let with_avatar = |spec: &ChromeSpec, avatar: Option<ActionAvatar>| {
+            let mut next = spec.clone();
+            let actions = &mut next.top.as_mut().unwrap().actions;
+            actions[0].avatar = avatar;
+            next
+        };
+        let initials = |text: &str| Some(ActionAvatar::Initials(text.into()));
+        let image = |content: &[u8]| Some(ActionAvatar::Image(Arc::from(content)));
+        let jd = with_avatar(&shown, initials("JD"));
+        for (from, to, why) in [
+            (&shown, jd.clone(), "an avatar appearing"),
+            (&jd, shown.clone(), "an avatar going"),
+            (&jd, with_avatar(&shown, initials("JK")), "other initials"),
+            (
+                &jd,
+                with_avatar(&shown, image(&[1])),
+                "initials to an image",
+            ),
+        ] {
+            assert_eq!(
+                diff_specs(from, &to).changed,
+                [ChromeField::Actions],
+                "{why}"
+            );
+        }
+        let pic = with_avatar(&shown, image(&[1, 2]));
+        assert_eq!(
+            diff_specs(&pic, &with_avatar(&shown, image(&[1, 3]))).changed,
+            [ChromeField::Actions],
+            "other image bytes"
+        );
+        assert!(
+            diff_specs(&pic, &with_avatar(&shown, image(&[1, 2]))).is_empty(),
+            "the same bytes in a fresh Arc are no change"
+        );
+        // On a toolbar entry too, and never as a badge-only change.
+        let mut entry = shown.clone();
+        let mut toolbar = entry.toolbar.take().unwrap();
+        toolbar.items[0] = toolbar.items[0]
+            .clone()
+            .badge("2")
+            .avatar(ActionAvatar::Initials("A".into()));
+        entry.toolbar = Some(toolbar);
+        assert_eq!(diff_specs(&shown, &entry).changed, [ChromeField::Actions]);
     }
 
     #[test]

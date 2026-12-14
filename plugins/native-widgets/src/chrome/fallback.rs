@@ -26,6 +26,9 @@
 //! - SF Symbol names exist only on Apple platforms, so a symbol icon draws the
 //!   first letters of its name in a circle; byte icons, and the bytes of a
 //!   symbol-with-bytes icon, draw untinted.
+//! - An avatar action is a circle of the leading avatar's side: its image
+//!   centre-cropped, or its initials on the letters' `secondary_container`
+//!   circle; its title stays its label.
 //! - An action's badge is the tab badge's `error` pill (a dot for `""`) on
 //!   its icon's or label's top-trailing corner, and its node's description;
 //!   a prominent action sits on a `primary` pill, as the toolbar's primary
@@ -51,8 +54,8 @@ use frust_core::{
 use kurbo::{Affine, BezPath, Point, Rect, Size};
 
 use super::{
-    ActionItem, ChromeEvent, ChromeGeneration, ChromeSpec, Leading, SearchEvent, ToolbarSpec,
-    ToolbarStyle, TopBarSpec, deliver, deliver_event, encode_event, search_field,
+    ActionAvatar, ActionItem, ChromeEvent, ChromeGeneration, ChromeSpec, Leading, SearchEvent,
+    ToolbarSpec, ToolbarStyle, TopBarSpec, deliver, deliver_event, encode_event, search_field,
 };
 use crate::api::{TabIcon, TabItem};
 
@@ -323,7 +326,23 @@ impl BadgeCell {
 fn action_anchor(face: &ActionFace, slot: Rect) -> Rect {
     match face {
         ActionFace::Icon(_) => Rect::from_center_size(slot.center(), (ICON, ICON)),
+        ActionFace::Avatar(_) => Rect::from_center_size(slot.center(), (AVATAR, AVATAR)),
         ActionFace::Text(run) => Rect::from_center_size(slot.center(), run.size()),
+    }
+}
+
+/// `action`'s face: its avatar where it has one (the icon is then not
+/// drawn), else its icon, else its title.
+fn action_face(action: &ActionItem, decoded: &mut Decoded, previous: &Decoded) -> ActionFace {
+    match (&action.avatar, &action.icon) {
+        (Some(ActionAvatar::Image(bytes)), _) => {
+            ActionFace::Avatar(AvatarFace::Image(decoded.image(previous, bytes)))
+        }
+        (Some(avatar @ ActionAvatar::Initials(_)), _) => ActionFace::Avatar(AvatarFace::Initials(
+            Run::new(avatar.initials().unwrap_or_default()),
+        )),
+        (None, Some(icon)) => ActionFace::Icon(IconFace::of(icon, decoded, previous)),
+        (None, None) => ActionFace::Text(Run::new(action.title.clone())),
     }
 }
 
@@ -334,6 +353,13 @@ fn paint_action(face: &ActionFace, rect: Rect, scheme: &ColorScheme, scene: &mut
             let side = icon.painted_side(ICON);
             icon.paint(
                 Rect::from_center_size(rect.center(), (side, side)),
+                scheme,
+                scene,
+            );
+        }
+        ActionFace::Avatar(avatar) => {
+            avatar.paint(
+                Rect::from_center_size(rect.center(), (AVATAR, AVATAR)),
                 scheme,
                 scene,
             );
@@ -349,6 +375,18 @@ fn paint_image(image: &ImageSource, rect: Rect, scene: &mut dyn PaintScene) {
         return;
     }
     let scale = (rect.width() / natural.width).min(rect.height() / natural.height);
+    let dest = Rect::from_center_size(rect.center(), natural * scale);
+    scene.draw_image(image.image_data(), dest);
+}
+
+/// `image` scaled to cover `rect`, centred: under a clip to `rect`, its
+/// centre crop.
+fn paint_image_cover(image: &ImageSource, rect: Rect, scene: &mut dyn PaintScene) {
+    let natural = image.natural_size();
+    if natural.width <= 0.0 || natural.height <= 0.0 {
+        return;
+    }
+    let scale = (rect.width() / natural.width).max(rect.height() / natural.height);
     let dest = Rect::from_center_size(rect.center(), natural * scale);
     scene.draw_image(image.image_data(), dest);
 }
@@ -595,7 +633,53 @@ enum LeadingFace {
 
 enum ActionFace {
     Icon(IconFace),
+    /// An avatar action ([`ActionItem::avatar`]), a circle of [`AVATAR`].
+    Avatar(AvatarFace),
     Text(Run),
+}
+
+/// How an avatar action's circle draws.
+enum AvatarFace {
+    /// Encoded bytes, centre-cropped; `None` when they did not decode (an
+    /// empty circle, as the leading avatar's).
+    Image(Option<ImageSource>),
+    /// Its initials on the letters' circle.
+    Initials(Run),
+}
+
+impl AvatarFace {
+    fn shape(&mut self, ctx: &mut LayoutCtx, style: &TextStyle) {
+        if let Self::Initials(run) = self {
+            run.shape(ctx, style.clone());
+        }
+    }
+
+    /// Paint into `circle` (scene space, square).
+    fn paint(&self, circle: Rect, scheme: &ColorScheme, scene: &mut dyn PaintScene) {
+        let radius = circle.width() / 2.0;
+        match self {
+            Self::Image(Some(image)) => {
+                scene.push_clip_rounded(circle.origin(), circle.size(), radius);
+                paint_image_cover(image, circle, scene);
+                scene.pop_clip();
+            }
+            Self::Image(None) => scene.fill_rounded_rect(
+                circle.origin(),
+                circle.size(),
+                radius,
+                scheme.surface_container_highest,
+            ),
+            Self::Initials(run) => {
+                scene.fill_rounded_rect(
+                    circle.origin(),
+                    circle.size(),
+                    radius,
+                    scheme.secondary_container,
+                );
+                run.paint_centered(circle, scene);
+            }
+        }
+    }
 }
 
 struct TopBarWidget {
@@ -673,10 +757,7 @@ impl TopBarWidget {
         self.subtitle = top.subtitle.as_deref().map(Run::new);
         let mut actions = Vec::with_capacity(top.actions.len());
         for action in &top.actions {
-            actions.push(match &action.icon {
-                Some(icon) => ActionFace::Icon(IconFace::of(icon, &mut self.decoded, &previous)),
-                None => ActionFace::Text(Run::new(action.title.clone())),
-            });
+            actions.push(action_face(action, &mut self.decoded, &previous));
         }
         self.actions = actions;
         self.badges = top.actions.iter().map(BadgeCell::of).collect();
@@ -786,6 +867,8 @@ struct TopStyles {
     /// A text action on its emphasis pill.
     prominent: TextStyle,
     letters: TextStyle,
+    /// An avatar action's initials: the letters' colour at label size.
+    avatar: TextStyle,
     badge: TextStyle,
     menu: TextStyle,
     menu_destructive: TextStyle,
@@ -807,6 +890,8 @@ impl TopStyles {
             action: styled(&t.label_large, s.primary),
             prominent: styled(&t.label_large, s.on_primary),
             letters: letters_style(theme),
+            avatar: styled(&t.label_large, s.on_secondary_container)
+                .with_weight(FontWeight::SEMI_BOLD),
             badge: badge_style(theme),
             menu: styled(&t.label_large, s.on_surface),
             menu_destructive: styled(&t.label_large, s.error),
@@ -884,6 +969,10 @@ impl Widget for TopBarWidget {
             let w = match face {
                 ActionFace::Icon(icon) => {
                     icon.shape(ctx, &styles.letters);
+                    SLOT
+                }
+                ActionFace::Avatar(avatar) => {
+                    avatar.shape(ctx, &styles.avatar);
                     SLOT
                 }
                 ActionFace::Text(run) => {
@@ -1176,10 +1265,7 @@ impl ToolbarRowWidget {
         let previous = std::mem::take(&mut self.decoded);
         self.faces = toolbar
             .entries()
-            .map(|entry| match &entry.icon {
-                Some(icon) => ActionFace::Icon(IconFace::of(icon, &mut self.decoded, &previous)),
-                None => ActionFace::Text(Run::new(entry.title.clone())),
-            })
+            .map(|entry| action_face(entry, &mut self.decoded, &previous))
             .collect();
         self.badges = toolbar.entries().map(BadgeCell::of).collect();
         self.toolbar = toolbar.clone();
@@ -1329,6 +1415,10 @@ impl Widget for ToolbarRowWidget {
                 let w = match face {
                     ActionFace::Icon(icon) => {
                         icon.shape(ctx, &styles.letters);
+                        SLOT
+                    }
+                    ActionFace::Avatar(avatar) => {
+                        avatar.shape(ctx, &styles.avatar);
                         SLOT
                     }
                     ActionFace::Text(run) => {
@@ -2493,6 +2583,87 @@ mod tests {
             count.x0 > bell.center().x && count.y0 < bell.center().y,
             "on the icon's top-trailing corner"
         );
+    }
+
+    #[test]
+    fn an_avatar_action_paints_its_initials_in_a_circle() {
+        let bar = |action: ActionItem| TopBarSpec {
+            title: "Inbox".into(),
+            actions: vec![action],
+            ..TopBarSpec::default()
+        };
+        let bell = ActionItem::new("me", "Account").icon(TabIcon::AppleSymbol("bell".into()));
+        let (plain, theme) = lay_out_and_paint(&mut top_bar(bar(ActionItem::new("me", "Account"))));
+        let container = theme.scheme().secondary_container;
+        assert_eq!(count_color(&plain, container), 0);
+
+        // The icon is ignored for drawing: initials, cut to two clusters.
+        let avatar = bell.avatar(ActionAvatar::Initials("JDX".into()));
+        let mut shown = top_bar(bar(avatar.badge("2")));
+        let (rec, _) = lay_out_and_paint(&mut shown);
+        let ActionFace::Avatar(AvatarFace::Initials(run)) = &shown.actions[0] else {
+            panic!("an initials face");
+        };
+        assert_eq!(run.content, "JD");
+        assert_eq!(count_color(&rec, container), 1, "one circle");
+        assert_eq!(
+            count_color(&rec, theme.scheme().on_secondary_container),
+            1,
+            "the initials, in the letters' colour"
+        );
+        assert_eq!(rec.glyph_runs, 3, "the title, the initials and the badge");
+        assert_eq!(rec.images, 0);
+        let slot = shown.action_rects[0];
+        assert_eq!(slot.width(), SLOT);
+        let badge = shown.badges[0].as_ref().expect("the badge").rect;
+        assert!(
+            badge.x0 > slot.center().x && badge.y0 < slot.center().y - AVATAR / 2.0 + 4.0,
+            "on the circle's top-trailing corner"
+        );
+
+        // Bytes that do not decode draw the empty circle, no letters.
+        let broken =
+            ActionItem::new("me", "Account").avatar(ActionAvatar::Image(Arc::from(&b"no"[..])));
+        let mut image = top_bar(bar(broken));
+        let (rec, _) = lay_out_and_paint(&mut image);
+        assert!(matches!(
+            image.actions[0],
+            ActionFace::Avatar(AvatarFace::Image(None))
+        ));
+        assert_eq!(rec.glyph_runs, 1, "the title alone");
+        assert_eq!(count_color(&rec, container), 0);
+
+        // The title stays the accessibility label; a tap reports the action.
+        let toolbar = ToolbarSpec::new()
+            .item(ActionItem::new("who", "Who").avatar(ActionAvatar::Initials("W".into())));
+        let view = ToolbarRowView {
+            toolbar,
+            generation: ChromeGeneration(1),
+        };
+        let mut counter = 0;
+        let mut row = <ToolbarRowView as View<()>>::build(&view, &mut BuildCtx::new(&mut counter));
+        let (rec, _) = lay_out_and_paint(&mut row);
+        assert_eq!(count_color(&rec, container), 1, "the toolbar draws it too");
+        assert_eq!(row.label(Hit::Action(0)), (Role::Button, "Who"));
+    }
+
+    #[test]
+    fn an_avatar_action_is_labelled_by_its_title_and_reports_its_tap() {
+        let _guard = slot_test_guard();
+        let mut app = App::new(SIZES[0], Brightness::Light, WindowInsets::default()).with_toolbar(
+            ToolbarSpec::new()
+                .primary(ActionItem::new("who", "Who").avatar(ActionAvatar::Initials("W".into()))),
+            false,
+        );
+        app.frame();
+        let who = app
+            .nodes(Role::Button)
+            .into_iter()
+            .find(|(_, node)| node.label() == Some("Who"))
+            .expect("the avatar action, by its title");
+        let bounds = who.1.bounds().expect("bounds");
+        app.tap((bounds.x0 + bounds.x1) / 2.0, (bounds.y0 + bounds.y1) / 2.0);
+        assert_eq!(app.take_log(), ["action:who"]);
     }
 
     #[test]
