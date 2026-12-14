@@ -558,7 +558,17 @@ impl TabsWidget {
     /// metrics' touch-target floor on both axes. Where grown boxes overlap, the
     /// trigger whose centre is nearest wins.
     fn hit_trigger(&self, pos: Point) -> Option<usize> {
+        // A press inside a trigger's painted box is that trigger's, disabled
+        // or not; only the grown margins are shared, and there the nearest
+        // enabled trigger wins, so a narrow or disabled neighbour never takes
+        // a press from an enabled one.
+        if let Some(index) = (0..self.triggers.len())
+            .find(|index| self.trigger_rect(*index).is_some_and(|r| r.contains(pos)))
+        {
+            return Some(index);
+        }
         (0..self.triggers.len())
+            .filter(|index| self.enabled(*index))
             .filter_map(|index| {
                 let r = self.hit_rect(index)?;
                 r.contains(pos)
@@ -1184,6 +1194,40 @@ mod tests {
                 w.triggers[0].run.size().height > bare.triggers[0].run.size().height,
                 "15 px labels are taller than 14 px ones"
             );
+        }
+    }
+
+    /// Grown hit boxes overlap their neighbours: a press inside a trigger's
+    /// painted box is still that trigger's, and in a shared margin a disabled
+    /// trigger never takes the press from an enabled one.
+    #[test]
+    fn grown_hit_boxes_never_steal_a_press_from_the_painted_box() {
+        use crate::tokens::{Density, theme_with_density};
+        let touch = theme_with_density(Density::Touch);
+        for variant in VARIANTS {
+            let mut w = laid_out_in(variant, &touch);
+            // Grow every box past the whole strip so all of them overlap.
+            w.min_touch_target = 1000.0;
+            for i in 0..2 {
+                let (left, right) = (w.trigger_rect(i).unwrap(), w.trigger_rect(i + 1).unwrap());
+                let y = left.center().y;
+                assert_eq!(
+                    w.hit_trigger(Point::new(left.x1 - 0.5, y)),
+                    Some(i),
+                    "{variant:?}"
+                );
+                assert_eq!(
+                    w.hit_trigger(Point::new(right.x0 + 0.5, y)),
+                    Some(i + 1),
+                    "{variant:?}"
+                );
+            }
+            w.triggers[1].disabled = true;
+            let middle = w.trigger_rect(1).unwrap();
+            // Outside every painted box (below the strip), nearest to the
+            // disabled middle trigger.
+            let hit = w.hit_trigger(Point::new(middle.center().x, w.strip_height + 2.0));
+            assert!(hit.is_some_and(|i| w.enabled(i)), "{variant:?}: {hit:?}");
         }
     }
 
