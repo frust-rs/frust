@@ -33,6 +33,15 @@
 //!   drag, resisted by [`resisted_distance`], for a container that is not inside
 //!   a scroll surface at all.
 //!
+//! **A `ScrollView` child must pipe [`PullToRefreshView::scroll_offset`].** A
+//! captured pointer routes parent-first, so without the offset the direct drag
+//! sees every downward drag before the scroller does and hijacks it: the page
+//! can never be dragged back toward the top. With the offset set (the same
+//! `ScrollInfo::offset` that feeds `overscroll`), the direct drag arms only at
+//! the top (`offset <= `[`TOP_EPSILON`]) and every other event goes to the child
+//! unchanged. A drag that starts at the top still pulls. Left unset — a
+//! container that is not in a scroll surface — the route is always armed.
+//!
 //! **What this actually does on desktop**, stated plainly: a mouse wheel only
 //! reaches the overscroll route when the platform and the enclosing `ScrollView`
 //! deliver past-edge wheel travel, which is a physics-and-platform question this
@@ -117,6 +126,10 @@ pub const MAX_PULL_HEADROOM: f64 = 24.0;
 /// Where the content rests while a refresh runs, in logical px — upstream's
 /// `holdDistance = 68`, clamped to at most the threshold.
 pub const DEFAULT_HOLD_DISTANCE: f64 = 68.0;
+
+/// How far from zero a piped scroll offset may be and still count as the top,
+/// in logical px.
+pub const TOP_EPSILON: f64 = 0.5;
 
 /// The indicator band's height in logical px — upstream's `h-[4.25rem]`.
 pub const INDICATOR_BAND: f64 = 68.0;
@@ -233,6 +246,7 @@ pub struct PullToRefreshView<State: 'static> {
     max_pull: f64,
     hold_distance: f64,
     overscroll: f64,
+    scroll_offset: Option<f64>,
     pulling_label: String,
     release_label: String,
     refreshing_label: String,
@@ -253,6 +267,7 @@ pub fn pull_to_refresh<State: 'static, V: View<State>, F: Fn(&mut State) + 'stat
         max_pull: DEFAULT_MAX_PULL,
         hold_distance: DEFAULT_HOLD_DISTANCE,
         overscroll: 0.0,
+        scroll_offset: None,
         pulling_label: "Pull to refresh".to_string(),
         release_label: "Release to refresh".to_string(),
         refreshing_label: "Refreshing".to_string(),
@@ -300,6 +315,17 @@ impl<State: 'static> PullToRefreshView<State> {
     /// [module docs](self).
     pub fn overscroll(mut self, overscroll: f64) -> Self {
         self.overscroll = overscroll;
+        self
+    }
+
+    /// Feed the child scroller's current offset — `ScrollInfo::offset`, the same
+    /// `ScrollInfo` piped to [`overscroll`](Self::overscroll). When set, the
+    /// direct-drag route arms only while the offset is at the top
+    /// (`<= `[`TOP_EPSILON`]), so a drag over a scrolled-down `ScrollView`
+    /// scrolls it instead of pulling. Never set, the route is always armed. See
+    /// the [module docs](self).
+    pub fn scroll_offset(mut self, offset: f64) -> Self {
+        self.scroll_offset = Some(offset);
         self
     }
 
@@ -356,6 +382,8 @@ pub struct PullToRefreshWidget {
     resting: f64,
     /// The last overscroll the app reported, negative past the top.
     overscroll: f64,
+    /// The child scroller's last reported offset, if the app pipes one.
+    scroll_offset: Option<f64>,
     /// The three status labels, shaped once.
     labels: [LabelRun; 3],
     /// The status the indicator is showing.
@@ -381,6 +409,13 @@ pub struct PullToRefreshWidget {
 }
 
 impl PullToRefreshWidget {
+    /// Whether the direct-drag route may arm: always without a piped scroll
+    /// offset, otherwise only with the child scroller at its top.
+    fn at_top(&self) -> bool {
+        self.scroll_offset
+            .is_none_or(|offset| offset <= TOP_EPSILON)
+    }
+
     /// The status the indicator is showing.
     pub fn status(&self) -> PullToRefreshStatus {
         self.status
@@ -585,6 +620,7 @@ impl<State: 'static> View<State> for PullToRefreshView<State> {
             limit: self.pull_limit(),
             resting: self.resting_distance(),
             overscroll: self.overscroll,
+            scroll_offset: self.scroll_offset,
             labels: [
                 LabelRun::new(self.pulling_label.clone()),
                 LabelRun::new(self.release_label.clone()),
@@ -653,6 +689,8 @@ impl<State: 'static> View<State> for PullToRefreshView<State> {
             flags |= ChangeFlags::PAINT;
         }
         element.sync_refreshing();
+
+        element.scroll_offset = self.scroll_offset;
 
         if prev.overscroll != self.overscroll {
             element.overscroll = self.overscroll;
@@ -775,7 +813,11 @@ impl Widget for PullToRefreshWidget {
         };
         match pointer.phase {
             PointerPhase::Down => {
-                if !presses(pointer) || !inside(pointer.position, size) || self.is_refreshing() {
+                if !presses(pointer)
+                    || !inside(pointer.position, size)
+                    || self.is_refreshing()
+                    || !self.at_top()
+                {
                     return route_event_single(&mut self.child, ctx, event);
                 }
                 self.gesture = Some(PullGesture {
@@ -1161,6 +1203,102 @@ mod tests {
                 button: PointerButton::Primary,
             }),
         )
+    }
+
+    /// A child that counts the pointer events that reach it.
+    struct ProbeView(Rc<std::cell::Cell<usize>>);
+
+    struct ProbeWidget(Rc<std::cell::Cell<usize>>);
+
+    impl Widget for ProbeWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(BOX)
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+        fn event(&mut self, _ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            if matches!(event, InputEvent::Pointer(_)) {
+                self.0.set(self.0.get() + 1);
+            }
+            EventResult::Ignored
+        }
+    }
+
+    impl View<Refreshes> for ProbeView {
+        type Element = ProbeWidget;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> ProbeWidget {
+            ProbeWidget(self.0.clone())
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _element: &mut ProbeWidget,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+
+    fn probed(
+        seen: &Rc<std::cell::Cell<usize>>,
+        offset: Option<f64>,
+    ) -> PullToRefreshView<Refreshes> {
+        let v = pull_to_refresh(ProbeView(seen.clone()), |state: &mut Refreshes| {
+            state.count += 1
+        });
+        match offset {
+            Some(offset) => v.scroll_offset(offset),
+            None => v,
+        }
+    }
+
+    fn drag_down(widget: &mut PullToRefreshWidget, state: &mut Refreshes) {
+        send(widget, state, PointerPhase::Down, 100.0, 10.0);
+        send(widget, state, PointerPhase::Move, 100.0, 60.0);
+        send(widget, state, PointerPhase::Move, 100.0, 250.0);
+        send(widget, state, PointerPhase::Up, 100.0, 250.0);
+    }
+
+    /// Scrolled down, a direct drag is the child's: no pull, no refresh.
+    #[test]
+    fn a_scrolled_down_child_keeps_the_drag() {
+        let seen = Rc::new(std::cell::Cell::new(0));
+        let mut widget = laid_out(&probed(&seen, Some(800.0)));
+        let mut state = Refreshes::default();
+        drag_down(&mut widget, &mut state);
+        assert_eq!(widget.pull(), 0.0);
+        assert_eq!(widget.status(), PullToRefreshStatus::Idle);
+        assert_eq!(state.count, 0, "a scrolled-down drag refreshed");
+        assert_eq!(seen.get(), 4, "every event reached the child");
+    }
+
+    /// At the top the same drag pulls and refreshes, offset set or not.
+    #[test]
+    fn a_drag_from_the_top_still_pulls() {
+        for offset in [Some(0.0), Some(0.4), None] {
+            let seen = Rc::new(std::cell::Cell::new(0));
+            let mut widget = laid_out(&probed(&seen, offset));
+            let mut state = Refreshes::default();
+            drag_down(&mut widget, &mut state);
+            assert_eq!(
+                widget.status(),
+                PullToRefreshStatus::Refreshing,
+                "{offset:?}"
+            );
+            assert_eq!(state.count, 1, "{offset:?}");
+        }
+    }
+
+    /// The piped offset follows rebuilds.
+    #[test]
+    fn the_piped_offset_follows_rebuilds() {
+        let seen = Rc::new(std::cell::Cell::new(0));
+        let top = probed(&seen, Some(0.0));
+        let down = probed(&seen, Some(500.0));
+        let mut widget = laid_out(&top);
+        rebuilt(&top, &down, &mut widget);
+        let mut state = Refreshes::default();
+        drag_down(&mut widget, &mut state);
+        assert_eq!(state.count, 0);
     }
 
     fn reduced() -> Theme {
