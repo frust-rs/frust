@@ -1109,7 +1109,7 @@ pub mod authoring {
     /// the input-purpose hint an editable widget publishes on its `ImeState` so
     /// a shell can lock a secret field's keyboard down.
     pub use frust_core::{
-        EditingState, ImeContentType, ImeEvent, ImeState, KeyboardType, PlatformTextInput,
+        EditingState, ImeContentType, ImeEvent, ImeHints, ImeState, KeyboardType, PlatformTextInput,
     };
 
     /// The inset vocabulary [`LayoutCtx::window_insets`]/[`PaintCtx::window_insets`]

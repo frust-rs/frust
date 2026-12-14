@@ -321,6 +321,57 @@ fn content_type_defaults_to_no_hint() {
 }
 
 #[test]
+fn hints_default_and_presets() {
+    let d = ImeHints::default();
+    assert_eq!(d, ImeHints::DEFAULT);
+    assert!(!d.secret && !d.empty_backspace);
+    assert!(d.autocorrect && d.suggestions && d.learning);
+    assert!(d.smart_punctuation && d.autocapitalize);
+
+    let s = ImeHints::SECRET;
+    assert!(s.secret && !s.empty_backspace);
+    assert!(!s.autocorrect && !s.suggestions && !s.learning);
+    assert!(!s.smart_punctuation && !s.autocapitalize);
+
+    let e = ImeHints::EXACT;
+    assert!(!e.secret && e.empty_backspace);
+    assert!(!e.autocorrect && !e.suggestions && !e.learning);
+    assert!(!e.smart_punctuation && !e.autocapitalize);
+}
+
+#[test]
+fn hints_from_content_type_maps_every_variant() {
+    assert_eq!(ImeHints::from(ImeContentType::Normal), ImeHints::DEFAULT);
+    assert_eq!(ImeContentType::Password.hints(), ImeHints::SECRET);
+    assert_eq!(ImeContentType::Terminal.hints(), ImeHints::EXACT);
+    assert_eq!(
+        ImeContentType::NoSuggestions.hints(),
+        ImeHints {
+            autocorrect: false,
+            suggestions: false,
+            learning: false,
+            ..ImeHints::DEFAULT
+        }
+    );
+}
+
+#[test]
+fn hints_predicates_agree_with_content_type() {
+    for ct in [
+        ImeContentType::Normal,
+        ImeContentType::Password,
+        ImeContentType::NoSuggestions,
+        ImeContentType::Terminal,
+    ] {
+        assert_eq!(ct.hints().is_secret(), ct.is_secret());
+        assert_eq!(
+            ct.hints().suppresses_suggestions(),
+            ct.suppresses_suggestions()
+        );
+    }
+}
+
+#[test]
 fn content_type_predicates_classify_every_variant() {
     // `is_secret` gates secure entry; `suppresses_suggestions` gates the suggestion strip and
     // learning. A shell branches on these, never on a `_` arm (the enum is non-exhaustive).

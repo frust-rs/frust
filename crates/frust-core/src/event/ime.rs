@@ -76,6 +76,99 @@ impl ImeContentType {
     }
 }
 
+/// Independent keyboard-behaviour flags; the default leaves every assistance on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ImeHints {
+    /// Secure entry; the platform must not show, suggest, learn or log the text.
+    pub secret: bool,
+    /// The keyboard may correct what is typed.
+    pub autocorrect: bool,
+    /// The keyboard may show word suggestions.
+    pub suggestions: bool,
+    /// The keyboard may learn from the text (Android personalized learning; no effect elsewhere).
+    pub learning: bool,
+    /// Smart quotes, dashes and insert/delete spacing.
+    pub smart_punctuation: bool,
+    /// Sentence capitalisation.
+    pub autocapitalize: bool,
+    /// Report a Backspace even when the field is empty (iOS keeps calling deleteBackward).
+    pub empty_backspace: bool,
+}
+
+impl ImeHints {
+    /// Assistance on, not secret, no empty-field Backspace.
+    pub const DEFAULT: Self = Self {
+        secret: false,
+        autocorrect: true,
+        suggestions: true,
+        learning: true,
+        smart_punctuation: true,
+        autocapitalize: true,
+        empty_backspace: false,
+    };
+
+    /// Secret entry with every assistance flag off.
+    pub const SECRET: Self = Self {
+        secret: true,
+        autocorrect: false,
+        suggestions: false,
+        learning: false,
+        smart_punctuation: false,
+        autocapitalize: false,
+        empty_backspace: false,
+    };
+
+    /// Byte-exact entry: every assistance flag off and empty-field Backspace reported.
+    pub const EXACT: Self = Self {
+        secret: false,
+        autocorrect: false,
+        suggestions: false,
+        learning: false,
+        smart_punctuation: false,
+        autocapitalize: false,
+        empty_backspace: true,
+    };
+
+    /// Whether the platform must treat the field as secret.
+    pub const fn is_secret(self) -> bool {
+        self.secret
+    }
+
+    /// Whether the platform must suppress the suggestion strip.
+    pub const fn suppresses_suggestions(self) -> bool {
+        self.secret || !self.suggestions
+    }
+}
+
+impl Default for ImeHints {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl From<ImeContentType> for ImeHints {
+    fn from(content_type: ImeContentType) -> Self {
+        match content_type {
+            ImeContentType::Password => Self::SECRET,
+            ImeContentType::NoSuggestions => Self {
+                autocorrect: false,
+                suggestions: false,
+                learning: false,
+                ..Self::DEFAULT
+            },
+            ImeContentType::Terminal => Self::EXACT,
+            ImeContentType::Normal => Self::DEFAULT,
+        }
+    }
+}
+
+impl ImeContentType {
+    /// The hint flags this content type stands for.
+    pub fn hints(self) -> ImeHints {
+        ImeHints::from(self)
+    }
+}
+
 /// Soft-keyboard layout hint; never filters input and is independent of [`ImeContentType`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
