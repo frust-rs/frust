@@ -1291,8 +1291,9 @@ impl<State: 'static> TextInputView<State> {
     /// a token). Masking, secure entry and every other secret behaviour stay;
     /// the field publishes [`ImeHints::SECRET`] with
     /// [`password_autofill`](ImeHints::password_autofill) cleared. A hint the
-    /// platform may ignore: iOS drops the password text content type, web uses
-    /// `autocomplete=off`, Android and desktop have nothing to change.
+    /// platform may ignore: iOS drops the password text content type, web keeps
+    /// `autocomplete=new-password` and adds the `data-1p-ignore` / `data-lpignore`
+    /// opt-outs, Android and desktop have nothing to change.
     pub fn password_autofill(mut self, on: bool) -> Self {
         self.ime_hints.password_autofill = on;
         self
