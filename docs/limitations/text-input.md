@@ -5,8 +5,8 @@ IME, keyboard avoidance, text fields, selection toolbar, shortcuts and text scal
 ### `ime-ios-content-type-unverified` — on iOS, a Return-key focus move and the Mode B sibling case of the IME path are not device-verified
 
 **Observed**: `FrustViewController.swift`'s IME reconcile path is Swift-only,
-so no workspace gate compiles or runs it: the content-type traits for a
-`"password"` field, the per-frame
+so no workspace gate compiles or runs it: the traits of a secret field (secure
+entry, and the password content type while `password_autofill` is on), the per-frame
 `syncImeFocus()` call from `renderFrame`, and the bounded
 `becomeFirstResponder()` retry (`imeFocusSatisfied`). A device run covers
 most of it (2026-11-28, iPhone 13 mini, iOS 27.2, the playground Forms page

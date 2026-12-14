@@ -244,3 +244,47 @@ later attach replaces it or the view is destroyed.
 `plugins/native-widgets/src/android/ctx.rs`'s `disarm_listener` and `unwind_partial_attach`;
 `plugins/native-widgets/platform/android/src/main/kotlin/dev/frust/nativewidgets/FrustNativeListener.kt`'s
 class doc, `armed`, and `disarm()`.
+
+### `native-controls-frust-modal-under-native-views` — a frust-drawn modal over native controls shows them through it unless `FRUST_OVERLAYS` is on
+
+**Observed**: a beUI `bottom_sheet`, dialog or scrim is frust paint, and a native control (a
+`native_switch`, a field) is a platform view above the frust surface in Mode A. Frust paint recorded
+after a slot reaches the screen above that slot's view only through overlay surfaces, which
+`FRUST_OVERLAYS` turns on and which is off by default. With it off the controls stay drawn on top of
+the modal's scrim, and a tap on one still reaches the control. On the 2026-12-14 Frust parts page
+(OnePlus 9, Android 15) the eight native switches stayed on top of the open bottom sheet's scrim.
+
+**Applies to**: any frust-drawn modal, popover or scrim opened over a page that holds native
+controls, on every host that realises overlays only behind `FRUST_OVERLAYS` (Android, iOS, macOS).
+
+**Why accepted**: the overlay path is the one mechanism that can paint frust content above a native
+view, and it is opt-in while its cost and the Android ordering limit
+(`android-overlays-cover-later-slots`) are open. Apps avoid the case by presenting a native alert
+or sheet, a pushed page, or a modal over a page with no native controls.
+
+**Trigger for removal**: overlays on by default, or a modal path that hides the slots under it.
+
+**Evidence**: `examples/native-widgets-demo/README.md`, the 2026-12-14 Frust parts table, row 5
+(and its re-check paragraph, which leaves row 5 unchanged); `docs/native-widgets/composition-modes.md`
+(Overlays).
+
+### `native-views-under-paint-transform` — native views, input shields and IME rects inside content drawn under a paint-only scene transform publish untransformed rects
+
+**Observed**: `ChildPod::set_transform` places a child under an `Affine` for paint, hit tests and
+events, but window-space rects reported from `paint` are not mapped. A native view slot, an input
+shield or an IME rect inside such content is therefore published where the content would sit
+untransformed, so it does not follow the transform (a Hero flight, a `Switcher` transition, an
+`Animated` offset, any `push_transform` around content). beUI `pull_to_refresh` no longer has this
+gap: native views inside the pulled content follow the pull.
+
+**Applies to**: native controls, platform views and text fields inside content moved by a
+paint-only transform.
+
+**Why accepted**: mapping reported rects needs the accumulated transform at every publisher; the
+pull-to-refresh case was fixed on its own and the general path has not been.
+
+**Trigger for removal**: window-space rects reported from `paint` are mapped through the
+accumulated transform.
+
+**Evidence**: `crates/frust-core/src/widget.rs`, the `ChildPod::set_transform` doc;
+`examples/native-widgets-demo/README.md`, the re-check of rows 1 and 4 (the switches track the pull).

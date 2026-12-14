@@ -68,6 +68,21 @@ slot or an outcome.
   plugin's chrome and the keyboard and below a presented dialog or sheet: Android's `Snackbar` in
   its own `ToastLayer`, iOS's capsule in the key window above the root view controller's view.
 
+## Sheets with Frust Content
+
+The native sheet takes a title, a message, an image and action rows, nothing else. A prototype that
+hosts frust content in the Android sheet exists on an unmerged branch and is not shipped: its
+keyboard and accessibility did not work, and iOS is unproven. What to use today:
+
+- **The native sheet for confirmations.** The message may carry composed text.
+- **beUI `bottom_sheet` inside the scaffold body.** It is frust-drawn, so it cannot cover the
+  native bars, and over native controls it shows them through its scrim unless `FRUST_OVERLAYS` is
+  on (`native-controls-frust-modal-under-native-views`). Mounted in a `Stack` it gets no back press
+  of its own: give the page a `back_fallback` that closes it. The demo's Frust parts page is the
+  worked example (OnePlus 9, Android 15, 2026-12-14, row 5 of the Frust parts
+  table in `examples/native-widgets-demo/README.md`).
+- **A pushed page** when the content needs the whole screen, a keyboard or accessibility.
+
 ## Key Types
 
 | Type | Purpose |

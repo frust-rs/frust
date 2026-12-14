@@ -68,13 +68,25 @@ chrome host.
   - *Elsewhere* the scaffold lays out the fallback bars beside its body and feeds their taps through
     the same `deliver` path; the fallback search row ends on its close button or Escape.
 
+## Avatar Actions
+
+`ActionItem::avatar(ActionAvatar)` makes a top-bar action a circle instead of an icon:
+`ActionAvatar::Initials` (at most two grapheme clusters, drawn as given in the bar's content colour
+on a low-alpha tint circle) or `ActionAvatar::Image` (encoded bytes, centre-cropped, compared by
+content). The circle takes the leading avatar's diameter on each platform and the action keeps its
+id and accessibility label. An avatar shows on top-bar actions everywhere and on toolbar
+entries in the frust-drawn chrome and on iOS; an Android toolbar entry with an avatar shows its
+title. Device evidence: OnePlus 9, Android 15, 2026-12-14, row 7 of the Frust parts table in
+`examples/native-widgets-demo/README.md` (untinted in dark and light, the tap reports, labelled
+"Account"; TalkBack speech not run).
+
 ## Key Types
 
 | Type | Purpose |
 |------|---------|
 | `native_scaffold` / `NativeScaffoldView` | The one-per-app chrome builder: `.tabs`/`.title`/`.subtitle`/`.leading`/`.actions`/`.large_title`/`.search`/`.toolbar`/`.scroll`, `on_*` handlers or `.events_into`, `.edge_fade`/`.no_edge_fade`, `.resize_to_avoid_keyboard` (default on) |
 | `ChromeEvent` | `TabSelected`/`TabReselected`/`ActionTapped`/`MenuItemChosen`/`BackPressed`/`Search(SearchEvent)`: requests decoded against the live spec, never indices |
-| `ActionItem` / `MenuItem` / `Leading` / `ScrollState` | A top-bar or toolbar action (stable `ActionId`, optional icon, pull-down menu, `badge` and `prominent`); a menu entry (`MenuItemId`, destructive/enabled); the leading item (`None`/`Back`/`Image`/`Symbol`/`Icon`); the body's scroll offset/max/viewport |
+| `ActionItem` / `MenuItem` / `Leading` / `ScrollState` | A top-bar or toolbar action (stable `ActionId`, optional icon, pull-down menu, `badge`, `prominent` and `avatar`); a menu entry (`MenuItemId`, destructive/enabled); the leading item (`None`/`Back`/`Image`/`Symbol`/`Icon`); the body's scroll offset/max/viewport |
 | `ToolbarSpec` / `ToolbarStyle` | Bottom toolbar `{ items, primary }` plus `style` (`Buttons`/`Floating`) and `primary_label`: iOS navigation-controller toolbar items (both ignored), Android FABs or a floating toolbar, a fallback trailing row or pill |
 | `SearchSpec` / `SearchPlacement` / `SearchEvent` | The scaffold's search item (placeholder, the app's text and expanded state, an iOS placement hint) and what the field reports: `Changed`/`Submitted`/`Began`/`Ended` |
 | `EdgeFade` | Frust-drawn fade under the floating iOS bars (default 0.92/0.6, `EdgeFade::strong()`, colour/alpha/tail setters) |
