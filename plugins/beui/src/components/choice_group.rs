@@ -460,6 +460,17 @@ impl ChoiceGroupWidget {
             .collect()
     }
 
+    /// The leading pods of enabled cards: the only ones that take a press, a
+    /// focus-routed event or an accessibility action. A disabled card's
+    /// leading view is dimmed with it and is just as inert.
+    fn enabled_pods_mut(&mut self) -> Vec<&mut ChildPod> {
+        self.cards
+            .iter_mut()
+            .filter(|card| !card.disabled)
+            .filter_map(|card| card.leading.as_mut())
+            .collect()
+    }
+
     fn child_holds_focus(&self) -> bool {
         self.cards
             .iter()
@@ -470,7 +481,7 @@ impl ChoiceGroupWidget {
     /// Hit-route a positional event to the leading pods; a claim through one
     /// ends every other pod's focus link.
     fn route_pods(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-        let mut pods = self.pods_mut();
+        let mut pods = self.enabled_pods_mut();
         retire_stale_focus_links(pods.iter_mut().map(|pod| &mut **pod));
         if let Some(pod) = pods.iter_mut().find(|pod| pod.is_active()) {
             return route_event_single(pod, ctx, event);
@@ -890,7 +901,7 @@ impl Widget for ChoiceGroupWidget {
             return EventResult::Ignored;
         }
         if event.is_focus_routed() {
-            let mut pods = self.pods_mut();
+            let mut pods = self.enabled_pods_mut();
             retire_stale_focus_links(pods.iter_mut().map(|pod| &mut **pod));
             if let Some(pod) = pods.into_iter().find(|pod| pod.holds_live_focus()) {
                 return pod.event_child(ctx, event);
@@ -958,7 +969,9 @@ impl Widget for ChoiceGroupWidget {
                             }
                         },
                         |ctx| {
-                            if let Some(pod) = &card.leading {
+                            // A disabled card's leading view publishes no
+                            // actions: its whole card is inert.
+                            if let Some(pod) = card.leading.as_ref().filter(|_| !card.disabled) {
                                 pod.semantics_child(ctx);
                             }
                         },
@@ -979,6 +992,18 @@ impl Widget for ChoiceGroupWidget {
 
     fn visit_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
         for pod in self.cards.iter().filter_map(|card| card.leading.as_ref()) {
+            visitor(pod);
+        }
+    }
+
+    /// Focus traversal skips a disabled card's leading view.
+    fn visit_focus_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
+        for pod in self
+            .cards
+            .iter()
+            .filter(|card| !card.disabled)
+            .filter_map(|card| card.leading.as_ref())
+        {
             visitor(pod);
         }
     }
@@ -1356,6 +1381,61 @@ mod tests {
         assert_eq!(rig.state.log, vec!["y", "y"]);
         rig.key(Key::Named(NamedKey::ArrowLeft));
         assert_eq!(rig.state.log, vec!["y", "y", "z"], "X is skipped");
+    }
+
+    fn info(s: &mut App) {
+        s.log.push("info");
+    }
+
+    fn disabled_with_info(s: &mut App) -> impl View<App> + use<> {
+        frust::column().children((
+            choice_group(s.selected, pick)
+                .option(
+                    "a",
+                    choice_card("Alpha")
+                        .leading(frust::button::<App, _>("Info", info))
+                        .disabled(true),
+                )
+                .option("b", choice_card("Beta")),
+            frust::button::<App, _>("After", |s: &mut App| s.log.push("after")),
+        ))
+    }
+
+    #[test]
+    fn a_disabled_cards_leading_view_takes_no_press_focus_or_action() {
+        let theme = comfortable();
+        let view = choice_group(None, pick).option(
+            "a",
+            choice_card("Alpha")
+                .leading(frust::button::<App, _>("Info", info))
+                .disabled(true),
+        );
+        let mut w = build(&view);
+        let size = layout_at(&mut w, &theme, 320.0);
+        let pod = w.cards[0].leading.as_ref().expect("a leading pod");
+        let at = pod.origin() + Vec2::new(4.0, 4.0);
+        let mut state = App::default();
+        tap(&mut w, &mut state, size, at);
+        assert!(state.log.is_empty(), "the dimmed button stays inert");
+
+        let mut rig = Rig::mount(disabled_with_info, None);
+        rig.key(Key::Named(NamedKey::Tab));
+        assert_eq!(
+            rig.focused(),
+            Some((Role::RadioButton, Some("Beta".to_owned())))
+        );
+        rig.key(Key::Named(NamedKey::Tab));
+        assert_eq!(
+            rig.focused().map(|(_, label)| label),
+            Some(Some("After".to_owned())),
+            "Tab skips the disabled card's button"
+        );
+        let update = rig.root.semantics();
+        assert!(
+            !update.nodes.iter().any(|(_, n)| n.label() == Some("Info")),
+            "the disabled card publishes no action for its leading view"
+        );
+        assert!(rig.state.log.is_empty());
     }
 
     #[test]
