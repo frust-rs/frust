@@ -333,6 +333,7 @@ pub(crate) struct ImeJsonHints {
     pub smart_punctuation: bool,
     pub autocapitalize: bool,
     pub empty_backspace: bool,
+    pub password_autofill: bool,
 }
 
 impl Default for ImeJsonHints {
@@ -345,6 +346,7 @@ impl Default for ImeJsonHints {
             smart_punctuation: true,
             autocapitalize: true,
             empty_backspace: false,
+            password_autofill: true,
         }
     }
 }
@@ -360,6 +362,7 @@ impl ImeJsonHints {
         smart_punctuation: false,
         autocapitalize: false,
         empty_backspace: false,
+        password_autofill: true,
     };
 
     /// The flags `ImeHints::EXACT` holds.
@@ -371,6 +374,7 @@ impl ImeJsonHints {
         smart_punctuation: false,
         autocapitalize: false,
         empty_backspace: true,
+        password_autofill: true,
     };
 }
 
@@ -385,7 +389,7 @@ impl ImeJsonHints {
 /// logical-pixel caret rectangle `(x, y, width, height)` for future IME candidate
 /// placement, absent when no caret was published.
 ///
-/// `hints` carries the seven keyboard-behaviour booleans as plain `bool`s;
+/// `hints` carries the eight keyboard-behaviour booleans as plain `bool`s;
 /// [`crate::jni_glue`]'s `ime_hints_wire` copies them from
 /// `frust_core::event::ImeHints` at the one Android-only call site (`frust_core`
 /// is Android-gated in this crate's `Cargo.toml`, so this host-testable type
@@ -479,7 +483,7 @@ fn json_number(v: f32) -> String {
 /// `"compExt":n,"caretX":f,"caretY":f,"caretW":f,"caretH":f,"secret":bool,`
 /// `"autocorrect":bool,"suggestions":bool,"learning":bool,`
 /// `"smartPunctuation":bool,"autocapitalize":bool,"emptyBackspace":bool,`
-/// `"suppressSoftKeyboard":bool,"keyboardType":"..."}`.
+/// `"passwordAutofill":bool,"suppressSoftKeyboard":bool,"keyboardType":"..."}`.
 pub(crate) fn build_ime_state_json(state: &ImeJsonState) -> String {
     let (caret_x, caret_y, caret_w, caret_h) = match state.caret {
         Some((x, y, w, h)) => (
@@ -496,7 +500,7 @@ pub(crate) fn build_ime_state_json(state: &ImeJsonState) -> String {
         ),
     };
     format!(
-        "{{\"active\":{},\"text\":\"{}\",\"selBase\":{},\"selExt\":{},\"compBase\":{},\"compExt\":{},\"caretX\":{},\"caretY\":{},\"caretW\":{},\"caretH\":{},\"secret\":{},\"autocorrect\":{},\"suggestions\":{},\"learning\":{},\"smartPunctuation\":{},\"autocapitalize\":{},\"emptyBackspace\":{},\"suppressSoftKeyboard\":{},\"keyboardType\":\"{}\"}}",
+        "{{\"active\":{},\"text\":\"{}\",\"selBase\":{},\"selExt\":{},\"compBase\":{},\"compExt\":{},\"caretX\":{},\"caretY\":{},\"caretW\":{},\"caretH\":{},\"secret\":{},\"autocorrect\":{},\"suggestions\":{},\"learning\":{},\"smartPunctuation\":{},\"autocapitalize\":{},\"emptyBackspace\":{},\"passwordAutofill\":{},\"suppressSoftKeyboard\":{},\"keyboardType\":\"{}\"}}",
         state.active,
         json_escape(&state.text),
         state.sel_base,
@@ -514,6 +518,7 @@ pub(crate) fn build_ime_state_json(state: &ImeJsonState) -> String {
         state.hints.smart_punctuation,
         state.hints.autocapitalize,
         state.hints.empty_backspace,
+        state.hints.password_autofill,
         state.suppress_soft_keyboard,
         json_escape(state.keyboard_type),
     )
@@ -1596,7 +1601,7 @@ mod tests {
         };
         assert_eq!(
             build_ime_state_json(&state),
-            "{\"active\":true,\"text\":\"hi\",\"selBase\":2,\"selExt\":2,\"compBase\":-1,\"compExt\":-1,\"caretX\":1.5,\"caretY\":2,\"caretW\":0,\"caretH\":10,\"secret\":false,\"autocorrect\":true,\"suggestions\":true,\"learning\":true,\"smartPunctuation\":true,\"autocapitalize\":true,\"emptyBackspace\":false,\"suppressSoftKeyboard\":false,\"keyboardType\":\"text\"}"
+            "{\"active\":true,\"text\":\"hi\",\"selBase\":2,\"selExt\":2,\"compBase\":-1,\"compExt\":-1,\"caretX\":1.5,\"caretY\":2,\"caretW\":0,\"caretH\":10,\"secret\":false,\"autocorrect\":true,\"suggestions\":true,\"learning\":true,\"smartPunctuation\":true,\"autocapitalize\":true,\"emptyBackspace\":false,\"passwordAutofill\":true,\"suppressSoftKeyboard\":false,\"keyboardType\":\"text\"}"
         );
     }
 
@@ -1616,7 +1621,7 @@ mod tests {
         };
         assert_eq!(
             build_ime_state_json(&state),
-            "{\"active\":false,\"text\":\"a\\\"b\",\"selBase\":-1,\"selExt\":-1,\"compBase\":-1,\"compExt\":-1,\"caretX\":null,\"caretY\":null,\"caretW\":null,\"caretH\":null,\"secret\":false,\"autocorrect\":true,\"suggestions\":true,\"learning\":true,\"smartPunctuation\":true,\"autocapitalize\":true,\"emptyBackspace\":false,\"suppressSoftKeyboard\":false,\"keyboardType\":\"text\"}"
+            "{\"active\":false,\"text\":\"a\\\"b\",\"selBase\":-1,\"selExt\":-1,\"compBase\":-1,\"compExt\":-1,\"caretX\":null,\"caretY\":null,\"caretW\":null,\"caretH\":null,\"secret\":false,\"autocorrect\":true,\"suggestions\":true,\"learning\":true,\"smartPunctuation\":true,\"autocapitalize\":true,\"emptyBackspace\":false,\"passwordAutofill\":true,\"suppressSoftKeyboard\":false,\"keyboardType\":\"text\"}"
         );
     }
 
@@ -1624,7 +1629,7 @@ mod tests {
     fn build_ime_state_json_default_is_inactive_empty() {
         assert_eq!(
             build_ime_state_json(&ImeJsonState::default()),
-            "{\"active\":false,\"text\":\"\",\"selBase\":-1,\"selExt\":-1,\"compBase\":-1,\"compExt\":-1,\"caretX\":null,\"caretY\":null,\"caretW\":null,\"caretH\":null,\"secret\":false,\"autocorrect\":true,\"suggestions\":true,\"learning\":true,\"smartPunctuation\":true,\"autocapitalize\":true,\"emptyBackspace\":false,\"suppressSoftKeyboard\":false,\"keyboardType\":\"text\"}"
+            "{\"active\":false,\"text\":\"\",\"selBase\":-1,\"selExt\":-1,\"compBase\":-1,\"compExt\":-1,\"caretX\":null,\"caretY\":null,\"caretW\":null,\"caretH\":null,\"secret\":false,\"autocorrect\":true,\"suggestions\":true,\"learning\":true,\"smartPunctuation\":true,\"autocapitalize\":true,\"emptyBackspace\":false,\"passwordAutofill\":true,\"suppressSoftKeyboard\":false,\"keyboardType\":\"text\"}"
         );
     }
 
@@ -1675,6 +1680,7 @@ mod tests {
                 smart_punctuation: false,
                 autocapitalize: false,
                 empty_backspace: true,
+                password_autofill: false,
             },
             ..ImeJsonState::default()
         };
@@ -1687,6 +1693,7 @@ mod tests {
             "\"smartPunctuation\":false",
             "\"autocapitalize\":false",
             "\"emptyBackspace\":true",
+            "\"passwordAutofill\":false",
         ] {
             assert!(json.contains(flag), "{flag} missing from {json}");
         }
@@ -1702,10 +1709,10 @@ mod tests {
             })
         };
         assert!(json(ImeJsonHints::SECRET).contains(
-            "\"secret\":true,\"autocorrect\":false,\"suggestions\":false,\"learning\":false,\"smartPunctuation\":false,\"autocapitalize\":false,\"emptyBackspace\":false,"
+            "\"secret\":true,\"autocorrect\":false,\"suggestions\":false,\"learning\":false,\"smartPunctuation\":false,\"autocapitalize\":false,\"emptyBackspace\":false,\"passwordAutofill\":true,"
         ));
         assert!(json(ImeJsonHints::EXACT).contains(
-            "\"secret\":false,\"autocorrect\":false,\"suggestions\":false,\"learning\":false,\"smartPunctuation\":false,\"autocapitalize\":false,\"emptyBackspace\":true,"
+            "\"secret\":false,\"autocorrect\":false,\"suggestions\":false,\"learning\":false,\"smartPunctuation\":false,\"autocapitalize\":false,\"emptyBackspace\":true,\"passwordAutofill\":true,"
         ));
     }
 
@@ -1715,6 +1722,31 @@ mod tests {
         assert!(json.contains("\"secret\":false"), "{json}");
         assert!(json.contains("\"suggestions\":true"), "{json}");
         assert!(json.contains("\"emptyBackspace\":false"), "{json}");
+        assert!(json.contains("\"passwordAutofill\":true"), "{json}");
+    }
+
+    #[test]
+    fn build_ime_state_json_encodes_password_autofill_true_and_false() {
+        let json = |password_autofill| {
+            build_ime_state_json(&ImeJsonState {
+                hints: ImeJsonHints {
+                    password_autofill,
+                    ..ImeJsonHints::SECRET
+                },
+                ..ImeJsonState::default()
+            })
+        };
+        let on = json(true);
+        assert!(
+            on.contains("\"emptyBackspace\":false,\"passwordAutofill\":true,"),
+            "{on}"
+        );
+        let off = json(false);
+        assert!(
+            off.contains("\"emptyBackspace\":false,\"passwordAutofill\":false,"),
+            "{off}"
+        );
+        assert!(off.contains("\"secret\":true"), "{off}");
     }
 
     #[test]

@@ -2295,6 +2295,13 @@ class FrustSurfaceView(
      * the byte-exact entry surface free of the extract UI
      * (`IME_FLAG_NO_EXTRACT_UI`), as the raw-entry configuration always was.
      *
+     * `passwordAutofill` changes nothing here: a secret field keeps the
+     * password input type and both flags above either way, because this
+     * surface publishes no autofill structure (no `onProvideAutofillStructure`
+     * node for the field), so the autofill framework has no password field to
+     * offer to fill or save. The flag is parsed for symmetry with iOS and for
+     * a future autofill structure.
+     *
      * Deliberately does **not** add `TYPE_TEXT_VARIATION_VISIBLE_PASSWORD`: it
      * can disable swipe typing on some IMEs, and zero-composing was verified
      * without it.
@@ -2918,6 +2925,7 @@ class FrustSurfaceView(
                     smartPunctuation = wireFlag(obj, "smartPunctuation", missing = false),
                     autocapitalize = wireFlag(obj, "autocapitalize", missing = false),
                     emptyBackspace = wireFlag(obj, "emptyBackspace", missing = false),
+                    passwordAutofill = wireFlag(obj, "passwordAutofill", missing = false),
                 ),
                 suppressSoftKeyboard = obj.optBoolean("suppressSoftKeyboard", false),
                 keyboardType = obj.optString("keyboardType", KEYBOARD_TYPE_TEXT),
@@ -2936,7 +2944,7 @@ class FrustSurfaceView(
         obj.opt(name) as? Boolean ?: missing
 
     /**
-     * The seven keyboard-behaviour booleans `nativeImeState` carries.
+     * The eight keyboard-behaviour booleans `nativeImeState` carries.
      * [DEFAULT] is `frust_core::event::ImeHints::DEFAULT` (assistance on, not
      * secret, no empty-field Backspace), used only before any state has
      * arrived, when no field is focused. A parsed state never falls back to
@@ -2951,6 +2959,7 @@ class FrustSurfaceView(
         val smartPunctuation: Boolean,
         val autocapitalize: Boolean,
         val emptyBackspace: Boolean,
+        val passwordAutofill: Boolean,
     ) {
         companion object {
             val DEFAULT = ImeWireHints(
@@ -2961,6 +2970,7 @@ class FrustSurfaceView(
                 smartPunctuation = true,
                 autocapitalize = true,
                 emptyBackspace = false,
+                passwordAutofill = true,
             )
         }
     }

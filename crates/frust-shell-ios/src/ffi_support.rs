@@ -215,7 +215,7 @@ pub(crate) struct CaretRect {
     pub h: f32,
 }
 
-/// The seven keyboard-behaviour flags the IME-state JSON carries. A plain copy
+/// The eight keyboard-behaviour flags the IME-state JSON carries. A plain copy
 /// of `frust_core::event::ImeHints`, which this host-testable module cannot
 /// name: the one place that reads the core type is
 /// `ffi_glue::ime_hint_flags`.
@@ -235,6 +235,9 @@ pub(crate) struct ImeHintFlags {
     pub autocapitalize: bool,
     /// A Backspace is reported even when the field is empty.
     pub empty_backspace: bool,
+    /// A secret field may be offered to the password manager as an account
+    /// password (the password text content type).
+    pub password_autofill: bool,
 }
 
 #[cfg(test)]
@@ -248,6 +251,7 @@ impl ImeHintFlags {
         smart_punctuation: true,
         autocapitalize: true,
         empty_backspace: false,
+        password_autofill: true,
     };
 
     /// The flags `ImeHints::SECRET` holds.
@@ -259,6 +263,7 @@ impl ImeHintFlags {
         smart_punctuation: false,
         autocapitalize: false,
         empty_backspace: false,
+        password_autofill: true,
     };
 
     /// The flags `ImeHints::EXACT` holds.
@@ -270,6 +275,7 @@ impl ImeHintFlags {
         smart_punctuation: false,
         autocapitalize: false,
         empty_backspace: true,
+        password_autofill: true,
     };
 }
 
@@ -281,7 +287,7 @@ impl ImeHintFlags {
 /// {"active":bool,"text":"...","selBase":n,"selExt":n,"compBase":n,"compExt":n,
 ///  "caretX":f,"caretY":f,"caretW":f,"caretH":f,"secret":bool,"autocorrect":bool,
 ///  "suggestions":bool,"learning":bool,"smartPunctuation":bool,
-///  "autocapitalize":bool,"emptyBackspace":bool,
+///  "autocapitalize":bool,"emptyBackspace":bool,"passwordAutofill":bool,
 ///  "suppressSoftKeyboard":bool,"keyboardType":"text"}
 /// ```
 ///
@@ -292,7 +298,7 @@ impl ImeHintFlags {
 /// fields as `null`. JSON is hand-rolled (no `serde` in the shell) with a tiny
 /// escaper — see [`json_escape_into`].
 ///
-/// `hints` rides as seven separate booleans in the slot the content-type string
+/// `hints` rides as eight separate booleans in the slot the content-type string
 /// once held, each spelled as its [`ImeHintFlags`] field in camel case. The
 /// Swift side reads a missing `secret` as `true` and every other missing flag
 /// as `false`, so a malformed object lands on the most restrictive handling,
@@ -364,6 +370,7 @@ pub(crate) fn ime_state_json(
         ("smartPunctuation", hints.smart_punctuation),
         ("autocapitalize", hints.autocapitalize),
         ("emptyBackspace", hints.empty_backspace),
+        ("passwordAutofill", hints.password_autofill),
     ] {
         let _ = write!(out, ",\"{key}\":{on}");
     }
@@ -1362,7 +1369,7 @@ mod tests {
         );
         assert_eq!(
             json,
-            r#"{"active":true,"text":"hi","selBase":0,"selExt":2,"compBase":-1,"compExt":-1,"caretX":4,"caretY":8,"caretW":2,"caretH":16,"secret":false,"autocorrect":true,"suggestions":true,"learning":true,"smartPunctuation":true,"autocapitalize":true,"emptyBackspace":false,"suppressSoftKeyboard":false,"keyboardType":"text","focusEpoch":7}"#
+            r#"{"active":true,"text":"hi","selBase":0,"selExt":2,"compBase":-1,"compExt":-1,"caretX":4,"caretY":8,"caretW":2,"caretH":16,"secret":false,"autocorrect":true,"suggestions":true,"learning":true,"smartPunctuation":true,"autocapitalize":true,"emptyBackspace":false,"passwordAutofill":true,"suppressSoftKeyboard":false,"keyboardType":"text","focusEpoch":7}"#
         );
     }
 
@@ -1371,7 +1378,7 @@ mod tests {
         let json = ime_state_json(false, "", -1, -1, -1, -1, None, NORMAL, false, "text", 7);
         assert_eq!(
             json,
-            r#"{"active":false,"text":"","selBase":-1,"selExt":-1,"compBase":-1,"compExt":-1,"caretX":null,"caretY":null,"caretW":null,"caretH":null,"secret":false,"autocorrect":true,"suggestions":true,"learning":true,"smartPunctuation":true,"autocapitalize":true,"emptyBackspace":false,"suppressSoftKeyboard":false,"keyboardType":"text","focusEpoch":7}"#
+            r#"{"active":false,"text":"","selBase":-1,"selExt":-1,"compBase":-1,"compExt":-1,"caretX":null,"caretY":null,"caretW":null,"caretH":null,"secret":false,"autocorrect":true,"suggestions":true,"learning":true,"smartPunctuation":true,"autocapitalize":true,"emptyBackspace":false,"passwordAutofill":true,"suppressSoftKeyboard":false,"keyboardType":"text","focusEpoch":7}"#
         );
     }
 
@@ -1513,29 +1520,47 @@ mod tests {
     #[test]
     fn ime_json_encodes_the_normal_flags() {
         assert!(flags_json(NORMAL).contains(
-            r#""secret":false,"autocorrect":true,"suggestions":true,"learning":true,"smartPunctuation":true,"autocapitalize":true,"emptyBackspace":false,"suppressSoftKeyboard""#
+            r#""secret":false,"autocorrect":true,"suggestions":true,"learning":true,"smartPunctuation":true,"autocapitalize":true,"emptyBackspace":false,"passwordAutofill":true,"suppressSoftKeyboard""#
         ));
     }
 
     #[test]
     fn ime_json_encodes_the_secret_flags() {
         assert!(flags_json(SECRET).contains(
-            r#""secret":true,"autocorrect":false,"suggestions":false,"learning":false,"smartPunctuation":false,"autocapitalize":false,"emptyBackspace":false,"suppressSoftKeyboard""#
+            r#""secret":true,"autocorrect":false,"suggestions":false,"learning":false,"smartPunctuation":false,"autocapitalize":false,"emptyBackspace":false,"passwordAutofill":true,"suppressSoftKeyboard""#
         ));
     }
 
     #[test]
     fn ime_json_encodes_the_no_suggestions_flags() {
         assert!(flags_json(NO_SUGGESTIONS).contains(
-            r#""secret":false,"autocorrect":false,"suggestions":false,"learning":false,"smartPunctuation":true,"autocapitalize":true,"emptyBackspace":false,"suppressSoftKeyboard""#
+            r#""secret":false,"autocorrect":false,"suggestions":false,"learning":false,"smartPunctuation":true,"autocapitalize":true,"emptyBackspace":false,"passwordAutofill":true,"suppressSoftKeyboard""#
         ));
     }
 
     #[test]
     fn ime_json_encodes_the_exact_flags() {
         assert!(flags_json(EXACT).contains(
-            r#""secret":false,"autocorrect":false,"suggestions":false,"learning":false,"smartPunctuation":false,"autocapitalize":false,"emptyBackspace":true,"suppressSoftKeyboard""#
+            r#""secret":false,"autocorrect":false,"suggestions":false,"learning":false,"smartPunctuation":false,"autocapitalize":false,"emptyBackspace":true,"passwordAutofill":true,"suppressSoftKeyboard""#
         ));
+    }
+
+    #[test]
+    fn ime_json_encodes_password_autofill_true_and_false() {
+        assert!(
+            flags_json(SECRET).contains(r#""emptyBackspace":false,"passwordAutofill":true,"#),
+            "{}",
+            flags_json(SECRET)
+        );
+        let off = flags_json(ImeHintFlags {
+            password_autofill: false,
+            ..SECRET
+        });
+        assert!(
+            off.contains(r#""emptyBackspace":false,"passwordAutofill":false,"#),
+            "{off}"
+        );
+        assert!(off.contains(r#""secret":true"#), "{off}");
     }
 
     #[test]
@@ -1560,7 +1585,7 @@ mod tests {
         );
         assert_eq!(
             json,
-            r#"{"active":true,"text":"read-only","selBase":0,"selExt":9,"compBase":-1,"compExt":-1,"caretX":null,"caretY":null,"caretW":null,"caretH":null,"secret":false,"autocorrect":true,"suggestions":true,"learning":true,"smartPunctuation":true,"autocapitalize":true,"emptyBackspace":false,"suppressSoftKeyboard":true,"keyboardType":"text","focusEpoch":7}"#
+            r#"{"active":true,"text":"read-only","selBase":0,"selExt":9,"compBase":-1,"compExt":-1,"caretX":null,"caretY":null,"caretW":null,"caretH":null,"secret":false,"autocorrect":true,"suggestions":true,"learning":true,"smartPunctuation":true,"autocapitalize":true,"emptyBackspace":false,"passwordAutofill":true,"suppressSoftKeyboard":true,"keyboardType":"text","focusEpoch":7}"#
         );
     }
 

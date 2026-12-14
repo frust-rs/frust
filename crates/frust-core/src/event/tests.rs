@@ -329,6 +329,13 @@ fn hints_default_and_presets() {
     assert!(!e.secret && e.empty_backspace);
     assert!(!e.autocorrect && !e.suggestions && !e.learning);
     assert!(!e.smart_punctuation && !e.autocapitalize);
+
+    for preset in [d, s, e] {
+        assert!(
+            preset.password_autofill,
+            "every preset allows password autofill"
+        );
+    }
 }
 
 #[test]
@@ -351,7 +358,7 @@ fn hints_predicates_follow_the_flags() {
 fn each_builder_flips_only_its_own_flag() {
     type Builder = fn(ImeHints, bool) -> ImeHints;
     type Field = fn(&ImeHints) -> bool;
-    let cases: [(Builder, Field); 7] = [
+    let cases: [(Builder, Field); 8] = [
         (ImeHints::with_secret, |h| h.secret),
         (ImeHints::with_autocorrect, |h| h.autocorrect),
         (ImeHints::with_suggestions, |h| h.suggestions),
@@ -359,6 +366,7 @@ fn each_builder_flips_only_its_own_flag() {
         (ImeHints::with_smart_punctuation, |h| h.smart_punctuation),
         (ImeHints::with_autocapitalize, |h| h.autocapitalize),
         (ImeHints::with_empty_backspace, |h| h.empty_backspace),
+        (ImeHints::with_password_autofill, |h| h.password_autofill),
     ];
     for base in [ImeHints::DEFAULT, ImeHints::SECRET] {
         for (i, (build, read)) in cases.iter().enumerate() {
@@ -406,6 +414,29 @@ fn effective_secret_turns_every_assistance_flag_off() {
             ..ImeHints::SECRET
         }
     );
+}
+
+#[test]
+fn password_autofill_builder_clears_it_and_effective_keeps_it() {
+    const NO_AUTOFILL: ImeHints = ImeHints::SECRET.with_password_autofill(false);
+    let no_autofill = NO_AUTOFILL;
+    assert!(!no_autofill.password_autofill && no_autofill.secret);
+    assert_eq!(
+        NO_AUTOFILL,
+        ImeHints {
+            password_autofill: false,
+            ..ImeHints::SECRET
+        }
+    );
+    assert_eq!(NO_AUTOFILL.effective(), NO_AUTOFILL);
+    let mixed_secret = ImeHints::DEFAULT
+        .with_secret(true)
+        .with_password_autofill(false);
+    assert!(!mixed_secret.effective().password_autofill);
+    assert_eq!(mixed_secret.effective(), NO_AUTOFILL);
+    let visible = ImeHints::DEFAULT.with_password_autofill(false);
+    assert_eq!(visible.effective(), visible);
+    assert!(ImeHints::SECRET.effective().password_autofill);
 }
 
 #[test]
