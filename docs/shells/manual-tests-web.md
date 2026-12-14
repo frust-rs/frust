@@ -43,7 +43,7 @@ passing-by-analogy with a browser that was checked. Check:
 - [ ] Safari predictive commit: compose CJK text and let Safari's predictive text commit it instead
   of Enter — expect exactly one commit and no lost or duplicated text (exercises the compose latch's
   empty-`compositionend` grace window, `PendingEmptyEnd`).
-- [ ] Password field: focus a field publishing `ImeContentType::Password` (an obscured `TextInput`)
+- [ ] Password field: focus a field publishing `ImeHints::SECRET` (an obscured `TextInput`)
   — expect the overlay element to be `type="password"` and the on-screen keyboard to offer no
   suggestions; note whether CJK composition is available on it at all (it may not be — see
   [LIMITATIONS.md](../LIMITATIONS.md) `web-ime-residual-gaps`). Then land focus on it by a signal
@@ -59,7 +59,7 @@ passing-by-analogy with a browser that was checked. Check:
   `copy` event follows — the write goes out through `navigator.clipboard.writeText`, which is
   undefined outside a secure context, so serve over `localhost`/`https` for this leg and expect a
   plain-`http://` origin to refuse the copy rather than lose it silently.
-- [ ] Clipboard, obscured field: with a field publishing `ImeContentType::Password` focused, copy
+- [ ] Clipboard, obscured field: with a field publishing `ImeHints::SECRET` focused, copy
   and cut must leave the host clipboard untouched — the field refuses the verb, and the DOM callback
   refuses to derive a write of its own from a secret field, so neither the real text nor whatever
   the overlay element happens to hold can reach the clipboard.

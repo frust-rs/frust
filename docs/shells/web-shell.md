@@ -45,11 +45,12 @@ evidence.
 - **Web IME bridge:** winit's web backend never emits `WindowEvent::Ime` (upstream issue 4424 is
   open), so `frust-shell-web::ime` bypasses it with one hidden `<input id="frust-ime-overlay">`
   under `document.body`, opened when the focused widget publishes an active `ImeState` and removed
-  when it stops. Its attributes come from the field's `ImeContentType` (a secret field gets
-  `type="password"`); a hint that moves rebuilds the element, since a browser reads `type` only when
-  it first classifies one. The `inputmode` is `none` when the soft keyboard is suppressed, else
-  numeric, decimal, tel, email or url by `KeyboardType`; the two signed kinds use `text`, since the
-  numeric and decimal pads have no minus key. `type` and `autocomplete` do not change.
+  when it stops. Its attributes come from the field's `ImeHints` (a secret field gets
+  `type="password"`; `autocorrect`, `autocapitalize` and `spellcheck` are always off); a hint that
+  moves rebuilds the element, since a browser reads `type` only when it first classifies one.
+  The `inputmode` is `none` when the soft keyboard is suppressed, else numeric, decimal, tel, email
+  or url by `KeyboardType`; the two signed kinds use `text`, since the numeric and decimal pads
+  have no minus key. `type` and `autocomplete` do not change.
   Composition is an explicit three-state session, because an *empty*
   `compositionend` is not reliably a cancel: the preedit is held one signal longer and resolved as a
   commit when an `input` follows, as a clear otherwise. winit's key listeners stay on the canvas, so
