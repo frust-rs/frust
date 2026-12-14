@@ -143,6 +143,17 @@
 //! its bytes for a name the system does not know; `Leading::Icon` is a plain,
 //! untappable bar item like `Leading::Symbol`.
 //!
+//! # Avatar actions
+//!
+//! An action with an avatar is a custom-view item: a 32pt round `UIButton`
+//! (the leading avatar's size) showing its image centre-cropped in original
+//! colours, or its initials in `label` on `tertiarySystemFill`, labelled
+//! with the title. A custom view never fires its item's target, so the
+//! button's `UIAction` reports the tap through the same [`action_tapped`]
+//! path, or opens the action's menu as its primary action. The item keeps
+//! its tag, style and badge (whether UIKit draws a badge over a custom view
+//! is its call).
+//!
 //! # Events
 //!
 //! One `FrustNativeControlTarget` per install, held in the chrome state, is
@@ -228,12 +239,13 @@ use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolOb
 use objc2::{
     ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel,
 };
-use objc2_core_foundation::{CGFloat, CGRect};
+use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSArray, NSData, NSString, ns_string};
 use objc2_ui_kit::{
     NSObjectUIAccessibility, UIAction, UIApplication, UIBarButtonItem, UIBarButtonItemStyle,
-    UIBarPositioningDelegate, UIColor, UIImage, UIImageView, UIMenu, UIMenuElement,
-    UIMenuElementAttributes, UINavigationController, UINavigationItemLargeTitleDisplayMode,
+    UIBarPositioningDelegate, UIButton, UIButtonType, UIColor, UIControlEvents, UIControlState,
+    UIFont, UIImage, UIImageView, UIMenu, UIMenuElement, UIMenuElementAttributes,
+    UINavigationController, UINavigationItemLargeTitleDisplayMode,
     UINavigationItemSearchBarPlacement, UIResponder, UISceneActivationState, UISearchBar,
     UISearchBarDelegate, UISearchController, UISearchControllerDelegate, UISearchResultsUpdating,
     UITabBarController, UITraitCollection, UIUserInterfaceStyle, UIView, UIViewAutoresizing,
@@ -245,9 +257,9 @@ use super::theme::apply_user_interface_style;
 use crate::api::{TabIcon, TabId, TabItem};
 use crate::chrome::host::ChromeField;
 use crate::chrome::{
-    self, ActionItem, ChromeDiff, ChromeError, ChromeEvent, ChromeGeneration, ChromeHost,
-    ChromeSpec, ChromeTap, Leading, MenuItem, SearchEvent, SearchPlacement, SearchSpec, TopBarSpec,
-    resolve_tap, shown_toolbar, toolbar_offset,
+    self, ActionAvatar, ActionItem, ChromeDiff, ChromeError, ChromeEvent, ChromeGeneration,
+    ChromeHost, ChromeSpec, ChromeTap, Leading, MenuItem, SearchEvent, SearchPlacement, SearchSpec,
+    TopBarSpec, resolve_tap, shown_toolbar, toolbar_offset,
 };
 use crate::controls::tab_bar::icon_decode_scale;
 
@@ -1646,8 +1658,20 @@ fn action_item(
     action: &ActionItem,
     target: &FrustNativeControlTarget,
 ) -> Retained<UIBarButtonItem> {
-    let image = action.icon.as_ref().and_then(ui_image);
     let title = NSString::from_str(&action.title);
+    if let Some(avatar) = &action.avatar {
+        let item = avatar_item(mtm, index, action, avatar, &title);
+        item.setAccessibilityLabel(Some(&title), mtm);
+        if action.prominent {
+            item.setStyle(UIBarButtonItemStyle::Prominent);
+        }
+        if action.badge.is_some() {
+            set_badge(&item, action.badge.as_deref());
+        }
+        item.setTag(index as isize);
+        return item;
+    }
+    let image = action.icon.as_ref().and_then(ui_image);
     let item = match (&action.menu, &image) {
         (Some(entries), Some(image)) => UIBarButtonItem::initWithImage_menu(
             UIBarButtonItem::alloc(mtm),
@@ -1680,6 +1704,81 @@ fn action_item(
     // Action indices are small (the top bar's and toolbar's); the tag maps a tap back.
     item.setTag(index as isize);
     item
+}
+
+/// An avatar action's item (module doc, *Avatar actions*): a custom view, a
+/// [`AVATAR_POINTS`] circle — a `UIButton` showing the image centre-cropped
+/// in its own colours, or the initials in `label` on `tertiarySystemFill` —
+/// labelled with the title. A tap reports like any action's
+/// ([`action_tapped`], through a `UIAction`: a custom view never fires its
+/// item's target); a menu opens as the button's primary action.
+fn avatar_item(
+    mtm: MainThreadMarker,
+    index: usize,
+    action: &ActionItem,
+    avatar: &ActionAvatar,
+    title: &NSString,
+) -> Retained<UIBarButtonItem> {
+    let button = UIButton::buttonWithType(UIButtonType::Custom, mtm);
+    button.setClipsToBounds(true);
+    button.layer().setCornerRadius(AVATAR_POINTS / 2.0);
+    button.setTranslatesAutoresizingMaskIntoConstraints(false);
+    button
+        .widthAnchor()
+        .constraintEqualToConstant(AVATAR_POINTS)
+        .setActive(true);
+    button
+        .heightAnchor()
+        .constraintEqualToConstant(AVATAR_POINTS)
+        .setActive(true);
+    match avatar.initials() {
+        Some(initials) => {
+            button.setBackgroundColor(Some(&UIColor::tertiarySystemFillColor()));
+            button.setTitle_forState(Some(&NSString::from_str(initials)), UIControlState::Normal);
+            button.setTitleColor_forState(Some(&UIColor::labelColor()), UIControlState::Normal);
+            if let Some(label) = button.titleLabel() {
+                // SAFETY: a non-nil system font for the button's own label,
+                // on the main thread.
+                unsafe { label.setFont(Some(&UIFont::boldSystemFontOfSize(13.0))) };
+            }
+        }
+        None => {
+            if let ActionAvatar::Image(bytes) = avatar {
+                let image = UIImage::imageWithData(&NSData::with_bytes(bytes));
+                let view = UIImageView::initWithImage(UIImageView::alloc(mtm), image.as_deref());
+                view.setContentMode(UIViewContentMode::ScaleAspectFill);
+                view.setUserInteractionEnabled(false);
+                view.setFrame(CGRect::new(
+                    CGPoint::new(0.0, 0.0),
+                    CGSize::new(AVATAR_POINTS, AVATAR_POINTS),
+                ));
+                view.setAutoresizingMask(
+                    UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
+                );
+                button.addSubview(&view);
+            }
+        }
+    }
+    button.setAccessibilityLabel(Some(title), mtm);
+    match &action.menu {
+        Some(entries) => {
+            button.setMenu(Some(&menu(mtm, index, entries)));
+            button.setShowsMenuAsPrimaryAction(true);
+        }
+        None => {
+            let tag = index as isize;
+            let handler = RcBlock::new(move |_: NonNull<UIAction>| {
+                if catch_unwind(AssertUnwindSafe(|| action_tapped(tag))).is_err() {
+                    log::warn!("frust-native-widgets: panic caught in a chrome avatar handler");
+                }
+            });
+            // SAFETY: `handler` is a live heap block for the whole call, and
+            // UIKit copies (retains) the handler it is given.
+            let tap = unsafe { UIAction::actionWithHandler(RcBlock::as_ptr(&handler), mtm) };
+            button.addAction_forControlEvents(&tap, UIControlEvents::TouchUpInside);
+        }
+    }
+    UIBarButtonItem::initWithCustomView(UIBarButtonItem::alloc(mtm), &button)
 }
 
 /// The pull-down menu over action `action`'s `entries`.

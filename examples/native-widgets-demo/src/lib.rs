@@ -41,8 +41,9 @@ use frust::{
 };
 use frust_glyph::{baseline, toast_host};
 use frust_native_widgets::{
-    ActionId, ActionItem, ChromeEvent, Leading, MenuItem, MenuItemId, NativeScaffoldView,
-    SearchEvent, SearchSpec, TabIcon, TabId, TabItem, ToolbarSpec, ToolbarStyle, native_scaffold,
+    ActionAvatar, ActionId, ActionItem, ChromeEvent, Leading, MenuItem, MenuItemId,
+    NativeScaffoldView, SearchEvent, SearchSpec, TabIcon, TabId, TabItem, ToolbarSpec,
+    ToolbarStyle, native_scaffold,
 };
 
 // ---------------------------------------------------------------------------
@@ -731,6 +732,10 @@ const SEARCH_PLACEHOLDER: &str = "Search your work";
 const BELL: &str = "bell";
 /// Every tab root's overflow pull-down.
 const MORE: &str = "more";
+/// Home's trailing account avatar (initials in a circle).
+const ACCOUNT: &str = "account";
+/// The account avatar's initials, upper-cased here: the plugin draws them as given.
+const ACCOUNT_INITIALS: &str = "FD";
 /// A pushed detail page's pull-down.
 const DETAIL_MORE: &str = "detail-more";
 /// The detail toolbar's primary action.
@@ -969,8 +974,9 @@ impl NativeWidgetsDemoApp {
 
     /// Above a root: the page's Share/Copy link menu. At a root: Home's
     /// prominent '+' menu and the bell (badged with `unread`; `None` while
-    /// hidden), then every tab's overflow menu. Home's search is its search
-    /// item, not an action.
+    /// hidden), then every tab's overflow menu, then Home's account avatar
+    /// at the trailing edge. Home's search is its search item, not an
+    /// action.
     fn actions(tab: Tab, pushed: bool, unread: Option<u32>) -> Vec<ActionItem> {
         if pushed {
             return vec![
@@ -998,7 +1004,14 @@ impl NativeWidgetsDemoApp {
                     MenuItem::new("about", "About"),
                 ]),
             ))
+            .chain((tab == Tab::Home).then(Self::account))
             .collect()
+    }
+
+    /// Home's account avatar: initials in a circle, its title the
+    /// accessibility label. A tap shows only in the chrome-event readout.
+    fn account() -> ActionItem {
+        ActionItem::new(ACCOUNT, "Account").avatar(ActionAvatar::Initials(ACCOUNT_INITIALS.into()))
     }
 
     /// The Comment/Info toolbar while Home shows a detail page with its
@@ -1063,12 +1076,13 @@ impl NativeWidgetsDemoApp {
         }
     }
 
-    /// Plain actions: the detail toolbar's Comment and Info. The bell's tap
-    /// shows only in the Home page's chrome-event readout.
+    /// Plain actions: the detail toolbar's Comment and Info. The bell's and
+    /// the account avatar's taps show only in the Home page's chrome-event
+    /// readout.
     fn on_action(state: &NativeWidgetsDemoState) -> impl Fn(ActionId) + Send + Sync + 'static {
         let (toasts, composer_open) = (state.toasts, state.composer_open);
         move |id: ActionId| match id.as_str() {
-            BELL => {}
+            BELL | ACCOUNT => {}
             COMMENT => composer_open.update(|open| *open = !*open),
             INFO => push_toast(toasts, "Pull request info".to_string()),
             _ => {}
@@ -1671,7 +1685,7 @@ mod chrome_action_tests {
     fn home_shows_a_prominent_new_the_bell_and_more() {
         let actions = NativeWidgetsDemoApp::actions(Tab::Home, false, Some(2));
         let ids: Vec<&str> = actions.iter().map(|a| a.id().as_str()).collect();
-        assert_eq!(ids, [ADD, BELL, MORE]);
+        assert_eq!(ids, [ADD, BELL, MORE, ACCOUNT]);
         assert_ne!(
             actions[0],
             actions[0].clone().prominent(false),
@@ -1680,10 +1694,31 @@ mod chrome_action_tests {
         assert_eq!(actions[1], NativeWidgetsDemoApp::bell(2));
         let others = NativeWidgetsDemoApp::actions(Tab::Lab, false, Some(2));
         let ids: Vec<&str> = others.iter().map(|a| a.id().as_str()).collect();
-        assert_eq!(ids, [MORE], "the bell is Home's alone");
+        assert_eq!(ids, [MORE], "the bell and the avatar are Home's alone");
         let hidden = NativeWidgetsDemoApp::actions(Tab::Home, false, None);
         let ids: Vec<&str> = hidden.iter().map(|a| a.id().as_str()).collect();
-        assert_eq!(ids, [ADD, MORE], "a hidden bell rebuilds Home's actions");
+        assert_eq!(
+            ids,
+            [ADD, MORE, ACCOUNT],
+            "a hidden bell rebuilds Home's actions"
+        );
+        let pushed = NativeWidgetsDemoApp::actions(Tab::Home, true, Some(2));
+        assert!(
+            pushed.iter().all(|a| a.id().as_str() != ACCOUNT),
+            "the avatar shows at Home's root only"
+        );
+    }
+
+    #[test]
+    fn home_trails_an_initials_avatar_reported_as_an_action() {
+        let account = NativeWidgetsDemoApp::account();
+        assert_eq!(account.id().as_str(), ACCOUNT);
+        assert_eq!(
+            account,
+            ActionItem::new(ACCOUNT, "Account").avatar(ActionAvatar::Initials("FD".into()))
+        );
+        let actions = NativeWidgetsDemoApp::actions(Tab::Home, false, Some(0));
+        assert_eq!(actions.last(), Some(&account), "at the trailing edge");
     }
 
     #[test]

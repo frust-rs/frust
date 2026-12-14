@@ -39,6 +39,9 @@ pub(crate) enum ChromeField {
     Title,
     Subtitle,
     Leading,
+    /// An action (top bar or toolbar) was added, removed, moved or changed
+    /// beyond its badge — its title, icon, avatar, menu or prominence: an
+    /// arm rebuilds the items.
     Actions,
     LargeTitle,
     Scroll,
