@@ -114,8 +114,11 @@ sees them, the press and its release stay unhandled, and the platform types or e
   On Android the field moves the caret itself.
 - Every key, whatever it is, while a composition is live.
 
-The field handles hardware Enter itself at the first offer (submit, or a newline in a multi-line
-field per `submit_on_enter`), so a platform fallback never submits it again. Tab, Escape, Insert
+Outside a composition the field handles hardware Enter itself at the first offer (submit, or a
+newline in a multi-line field per `submit_on_enter`), so a platform fallback never submits it
+again. While a composition is live the field leaves every key to the platform, Enter included. On
+Android an Enter the keyboard app does not consume then ends the composition, keeping its text,
+and submits (or inserts a newline in a multi-line field). Outside a composition Tab, Escape, Insert
 and the function keys are never the platform's here. An `on_key` hook that returns `Handled` wins
 over all of the above.
 
@@ -123,8 +126,8 @@ over all of the above.
 
 - **Composition and submit.** While an editor-owned preedit is live, Enter confirms the IME
   candidate: no `on_submit`, no newline. A composing range the platform keyboard owns (Android, iOS)
-  does not hold Enter: Enter ends the range, keeping its text, and then submits or inserts a
-  newline. `on_composing_change(state, bool)` reports each transition once: `true` before the
+  leaves Enter to the platform like every other key (Hardware Keys on Android and iOS gives what
+  follows). `on_composing_change(state, bool)` reports each transition once: `true` before the
   `on_change` of the first preedit update, `false` after the `on_change` of the text that ended it
   (a desktop empty preedit followed by the commit counts as one ending). A cancelled composition
   reports `false` with the next event the field handles; a callback replaced

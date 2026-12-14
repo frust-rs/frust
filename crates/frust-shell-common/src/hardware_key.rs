@@ -7,7 +7,8 @@
 //! either into a frust [`Key`] and [`Modifiers`], and [`HardwareKeys`] delivers
 //! every press that resolves to a key to the tree first, whatever is focused.
 //! The focused widget decides what it takes: a press it declines (the verdict
-//! is [`KeyVerdict::Delivered`]) goes on to the platform text system, which
+//! is [`KeyVerdict::Delivered`]) or leaves to the platform
+//! ([`KeyVerdict::LeftToPlatform`]) goes on to the platform text system, which
 //! types or edits and syncs the result back as IME state. A character under
 //! Ctrl, Meta or Alt is a chord carrying its base character, so a widget that
 //! declines Alt+B lets the platform type the layout's composed character.
@@ -61,6 +62,10 @@ pub enum KeyVerdict {
     Delivered = 1,
     /// A widget took the key; the platform must not act on it again.
     Handled = 2,
+    /// The tree saw the key and the focused widget left it to the platform text
+    /// system ([`AppTree::key_left_to_platform`]), as for a key typed during a
+    /// composition. Like [`Self::Delivered`], the platform still acts on it.
+    LeftToPlatform = 3,
 }
 
 impl KeyVerdict {
@@ -233,6 +238,9 @@ impl TextEcho {
 #[derive(Debug)]
 pub struct HardwareKeys {
     held: PressedKeys<u32>,
+    /// The codes of held keys whose press the tree left to the platform, noted
+    /// at the press so the release's log line never reads it back afterwards.
+    left_presses: Vec<u32>,
     modifiers: Modifiers,
     text_echoes: Vec<TextEcho>,
     clock: fn() -> Instant,
@@ -255,6 +263,7 @@ impl HardwareKeys {
     pub fn with_clock(clock: fn() -> Instant) -> Self {
         Self {
             held: PressedKeys::default(),
+            left_presses: Vec::new(),
             modifiers: Modifiers::NONE,
             text_echoes: Vec::new(),
             clock,
@@ -268,8 +277,9 @@ impl HardwareKeys {
     /// for a delivered press, carrying the key recorded at the press. A bare Escape with an
     /// editable focused reports [`KeyVerdict::Handled`] even when the field declines it, so the
     /// platform never also reads that press as Back. A press the tree left to the platform
-    /// ([`AppTree::key_left_to_platform`]) is [`KeyVerdict::Delivered`], that Escape included,
-    /// and its log lines name no key code. [`KeyAction::Modifiers`] reports
+    /// ([`AppTree::key_left_to_platform`]) is [`KeyVerdict::LeftToPlatform`], that Escape
+    /// included; its log lines name no key code, the release's decided by what the press
+    /// recorded. A release reports [`KeyVerdict::Delivered`]. [`KeyAction::Modifiers`] reports
     /// [`KeyVerdict::NotDelivered`]; [`KeyAction::Cancel`] [`KeyVerdict::Delivered`].
     #[allow(clippy::too_many_arguments)]
     pub fn dispatch(
@@ -285,6 +295,7 @@ impl HardwareKeys {
         if action == KeyAction::Cancel {
             app.cancel_held_keys();
             self.held.clear();
+            self.left_presses.clear();
             self.text_echoes.clear();
             self.modifiers = Modifiers::NONE;
             app.set_modifiers(Modifiers::NONE);
@@ -385,8 +396,9 @@ impl HardwareKeys {
     /// the key itself. The press is never recorded as held, so no Backspace
     /// outlives the release. With nothing focused, or when it echoes a delivered hardware
     /// Backspace ([`Self::take_text_echo`]), it delivers nothing and reports
-    /// [`KeyVerdict::NotDelivered`]; otherwise [`KeyVerdict::Handled`] when the
-    /// tree took the press and [`KeyVerdict::Delivered`] when it did not.
+    /// [`KeyVerdict::NotDelivered`]; otherwise [`KeyVerdict::LeftToPlatform`] when
+    /// the focused widget left the press to the platform, [`KeyVerdict::Handled`]
+    /// when the tree took it and [`KeyVerdict::Delivered`] when it did not.
     pub fn soft_backspace(&mut self, app: &mut dyn AppTree) -> KeyVerdict {
         if self.take_text_echo(&*app, NamedKey::Backspace) {
             log::debug!("frust-keys SoftBackspace echo dropped");
@@ -402,8 +414,11 @@ impl HardwareKeys {
             repeat: false,
         };
         let outcome = app.event(&InputEvent::Key(key.clone()));
+        let left = app.key_left_to_platform();
         app.event(&InputEvent::KeyUp(key));
-        let verdict = if outcome.handled {
+        let verdict = if left {
+            KeyVerdict::LeftToPlatform
+        } else if outcome.handled {
             KeyVerdict::Handled
         } else {
             KeyVerdict::Delivered
@@ -414,6 +429,7 @@ impl HardwareKeys {
 
     fn release(&mut self, app: &mut dyn AppTree, code: u32, mods: Modifiers) -> KeyVerdict {
         self.release_echoes(|echo| echo.code == code);
+        let names_code = self.release_names_code(code);
         let Some(key) = self.held.release(&code) else {
             log::debug!("frust-keys Up {:?}", KeyVerdict::NotDelivered);
             return KeyVerdict::NotDelivered;
@@ -423,15 +439,37 @@ impl HardwareKeys {
             modifiers: mods,
             repeat: false,
         }));
-        if app.key_left_to_platform() {
+        if names_code {
+            log::debug!("frust-keys Up {:?} code={code}", KeyVerdict::Delivered);
+        } else {
             log::debug!(
                 "frust-keys Up {:?} left to the platform",
                 KeyVerdict::Delivered
             );
-        } else {
-            log::debug!("frust-keys Up {:?} code={code}", KeyVerdict::Delivered);
         }
         KeyVerdict::Delivered
+    }
+
+    /// Note whether the press of `code` just dispatched was `left` to the
+    /// platform. A repeat that was not left keeps what its first press noted.
+    fn note_left_press(&mut self, code: u32, left: bool, repeat: bool) {
+        let noted = self.left_presses.contains(&code);
+        if left && !noted {
+            if self.left_presses.len() >= PressedKeys::<u32>::CAPACITY {
+                self.left_presses.remove(0);
+            }
+            self.left_presses.push(code);
+        } else if !left && !repeat && noted {
+            self.left_presses.retain(|&held| held != code);
+        }
+    }
+
+    /// Whether the release of `code` may log its key code: only when its press
+    /// was not left to the platform, as noted at the press. Forgets the note.
+    fn release_names_code(&mut self, code: u32) -> bool {
+        let noted = self.left_presses.contains(&code);
+        self.left_presses.retain(|&held| held != code);
+        !noted
     }
 
     /// Deliver a press. `record_echo` is `false` for a press the platform text
@@ -470,7 +508,10 @@ impl HardwareKeys {
         }));
         // A press left to the platform is the platform's, a composition's Escape included.
         let left = app.key_left_to_platform();
-        let verdict = if !left && (outcome.handled || (bare_escape && editing)) {
+        self.note_left_press(code, left, repeat);
+        let verdict = if left {
+            KeyVerdict::LeftToPlatform
+        } else if outcome.handled || (bare_escape && editing) {
             KeyVerdict::Handled
         } else {
             KeyVerdict::Delivered
@@ -482,7 +523,7 @@ impl HardwareKeys {
             record_echo
                 && platform == MobilePlatform::Ios
                 && editing
-                && verdict == KeyVerdict::Delivered
+                && matches!(verdict, KeyVerdict::Delivered | KeyVerdict::LeftToPlatform)
         }) {
             self.text_echoes.push(TextEcho {
                 key,
@@ -1845,10 +1886,11 @@ mod tests {
         assert_eq!(KeyVerdict::NotDelivered.code(), 0);
         assert_eq!(KeyVerdict::Delivered.code(), 1);
         assert_eq!(KeyVerdict::Handled.code(), 2);
+        assert_eq!(KeyVerdict::LeftToPlatform.code(), 3);
     }
 
     #[test]
-    fn a_bare_escape_left_to_the_platform_is_delivered() {
+    fn a_bare_escape_left_to_the_platform_answers_left_to_platform() {
         let escape = named(NamedKey::Escape);
         for platform in [MobilePlatform::Android, MobilePlatform::Ios] {
             let mut app = FakeAppTree {
@@ -1864,7 +1906,11 @@ mod tests {
                 Modifiers::NONE,
                 platform,
             );
-            assert_eq!(verdict, KeyVerdict::Delivered, "the keyboard app gets it");
+            assert_eq!(
+                verdict,
+                KeyVerdict::LeftToPlatform,
+                "the keyboard app gets it"
+            );
             let verdict = up(&mut keys, &mut app, 111, Modifiers::NONE, platform);
             assert_eq!(verdict, KeyVerdict::Delivered);
 
@@ -1886,7 +1932,7 @@ mod tests {
     }
 
     #[test]
-    fn a_press_left_to_the_platform_is_delivered_even_if_reported_handled() {
+    fn a_press_left_to_the_platform_answers_left_even_if_reported_handled() {
         let mut app = FakeAppTree {
             left_to_platform: true,
             handled: true,
@@ -1901,7 +1947,153 @@ mod tests {
             Modifiers::NONE,
             MobilePlatform::Android,
         );
-        assert_eq!(verdict, KeyVerdict::Delivered);
+        assert_eq!(verdict, KeyVerdict::LeftToPlatform);
+    }
+
+    #[test]
+    fn a_declined_press_still_answers_delivered() {
+        for platform in [MobilePlatform::Android, MobilePlatform::Ios] {
+            for mut app in [FakeAppTree::editing(), FakeAppTree::default()] {
+                let mut keys = HardwareKeys::new();
+                for (code, key) in [(66, named(NamedKey::Enter)), (0x04, ch("a"))] {
+                    let verdict = down(&mut keys, &mut app, code, key, Modifiers::NONE, platform);
+                    assert_eq!(verdict, KeyVerdict::Delivered, "{platform:?}");
+                    up(&mut keys, &mut app, code, Modifiers::NONE, platform);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_soft_backspace_the_field_leaves_answers_left_to_platform() {
+        let mut app = FakeAppTree {
+            left_to_platform: true,
+            ..FakeAppTree::editing()
+        };
+        let mut keys = HardwareKeys::new();
+        assert_eq!(keys.soft_backspace(&mut app), KeyVerdict::LeftToPlatform);
+        assert_eq!(app.events.len(), 2, "the press and its release");
+    }
+
+    #[test]
+    fn a_key_command_press_the_field_leaves_answers_left_to_platform() {
+        let mut app = FakeAppTree {
+            left_to_platform: true,
+            ..FakeAppTree::editing()
+        };
+        let mut keys = echo_keys();
+        let verdict =
+            keys.dispatch_command_press(&mut app, 0x06, Some(ch("c")), META, MobilePlatform::Ios);
+        assert_eq!(verdict, KeyVerdict::LeftToPlatform);
+    }
+
+    #[test]
+    fn the_up_log_reads_the_record_the_press_left() {
+        let android = MobilePlatform::Android;
+        let mut app = FakeAppTree {
+            left_to_platform: true,
+            ..FakeAppTree::editing()
+        };
+        let mut keys = HardwareKeys::new();
+        down(
+            &mut keys,
+            &mut app,
+            66,
+            named(NamedKey::Enter),
+            Modifiers::NONE,
+            android,
+        );
+        // The release's own dispatch no longer reports the key as left.
+        app.left_to_platform = false;
+        assert!(
+            !keys.release_names_code(66),
+            "the press was left, so its release names no code"
+        );
+        assert!(keys.release_names_code(66), "the record is spent");
+
+        down(
+            &mut keys,
+            &mut app,
+            66,
+            named(NamedKey::Enter),
+            Modifiers::NONE,
+            android,
+        );
+        // A release whose own dispatch reports left still names the code of a press that was not.
+        app.left_to_platform = true;
+        assert!(keys.release_names_code(66));
+    }
+
+    #[test]
+    fn a_left_press_record_ends_at_its_release_a_fresh_press_or_a_cancel() {
+        let android = MobilePlatform::Android;
+        let enter = named(NamedKey::Enter);
+        let mut app = FakeAppTree {
+            left_to_platform: true,
+            ..FakeAppTree::editing()
+        };
+        let mut keys = HardwareKeys::new();
+        down(
+            &mut keys,
+            &mut app,
+            66,
+            enter.clone(),
+            Modifiers::NONE,
+            android,
+        );
+        assert_eq!(keys.left_presses, [66]);
+        up(&mut keys, &mut app, 66, Modifiers::NONE, android);
+        assert!(keys.left_presses.is_empty(), "the release spends it");
+
+        down(
+            &mut keys,
+            &mut app,
+            66,
+            enter.clone(),
+            Modifiers::NONE,
+            android,
+        );
+        app.left_to_platform = false;
+        let repeat = keys.dispatch(
+            &mut app,
+            KeyAction::Down,
+            66,
+            Some(enter.clone()),
+            Modifiers::NONE,
+            true,
+            android,
+        );
+        assert_eq!(repeat, KeyVerdict::Delivered);
+        assert_eq!(
+            keys.left_presses,
+            [66],
+            "a repeat keeps the first press's record"
+        );
+        down(
+            &mut keys,
+            &mut app,
+            66,
+            enter.clone(),
+            Modifiers::NONE,
+            android,
+        );
+        assert!(
+            keys.left_presses.is_empty(),
+            "a fresh press that is not left ends it"
+        );
+
+        app.left_to_platform = true;
+        down(&mut keys, &mut app, 66, enter, Modifiers::NONE, android);
+        keys.dispatch(
+            &mut app,
+            KeyAction::Cancel,
+            0,
+            None,
+            Modifiers::NONE,
+            false,
+            android,
+        );
+        assert!(keys.left_presses.is_empty(), "a cancel ends it");
     }
 
     #[test]
@@ -1921,7 +2113,7 @@ mod tests {
             Modifiers::NONE,
             ios,
         );
-        assert_eq!(verdict, KeyVerdict::Delivered);
+        assert_eq!(verdict, KeyVerdict::LeftToPlatform);
         assert!(
             keys.take_text_echo(&app, NamedKey::Enter),
             "UIKit's Return is that press"

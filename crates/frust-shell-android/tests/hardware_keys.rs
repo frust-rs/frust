@@ -175,6 +175,7 @@ fn action_and_verdict_codes_match_shell_common() {
         ("KEY_VERDICT_NOT_DELIVERED", "NotDelivered"),
         ("KEY_VERDICT_DELIVERED", "Delivered"),
         ("KEY_VERDICT_HANDLED", "Handled"),
+        ("KEY_VERDICT_LEFT", "LeftToPlatform"),
     ] {
         assert_eq!(
             number_after(&kotlin, k),
@@ -182,6 +183,146 @@ fn action_and_verdict_codes_match_shell_common() {
             "{k} must equal KeyVerdict::{r}"
         );
     }
+}
+
+/// Guarantee: a press the field left to the platform crosses as its own code,
+/// 3, on both sides: `KEY_VERDICT_LEFT` in the view and
+/// `KeyVerdict::LeftToPlatform` in Rust, and the JNI export returns the code
+/// unchanged. The trace names it.
+#[test]
+fn the_left_verdict_is_three_on_both_sides() {
+    let kotlin = code(KOTLIN);
+    assert_eq!(number_after(&kotlin, "KEY_VERDICT_LEFT"), 3);
+    let common = code(COMMON);
+    assert_eq!(
+        number_after(block(&common, "pub enum KeyVerdict"), "LeftToPlatform"),
+        3
+    );
+    let export = squash(block(&code(GLUE), "fn native_on_key("));
+    assert_has(
+        &export,
+        "jint::from(verdict.code())",
+        "the verdict code crosses unchanged",
+    );
+    assert!(
+        !export.contains("match verdict") && !export.contains(".min("),
+        "nothing clamps or remaps the verdict: {export}"
+    );
+    assert_has(
+        &squash(block(&kotlin, "private fun traceKey(")),
+        "KEY_VERDICT_LEFT -> \"left\"",
+        "the trace names the left verdict",
+    );
+}
+
+/// Guarantee: the pre-IME stage treats a left press like a declined one: it is
+/// not consumed and goes to the keyboard app through `super`. Only a handled
+/// down is consumed there.
+#[test]
+fn a_left_pre_ime_press_is_not_consumed() {
+    let kotlin = code(KOTLIN);
+    let pre = squash(block(&kotlin, "override fun onKeyPreIme("));
+    assert!(
+        !pre.contains("KEY_VERDICT_LEFT"),
+        "the pre-IME stage has no rule of its own for a left press: {pre}"
+    );
+    assert_eq!(
+        pre.matches("verdict == KEY_VERDICT_HANDLED").count(),
+        2,
+        "a down is consumed only when handled"
+    );
+    assert_has(
+        &pre,
+        "preImeVerdict = verdict",
+        "the verdict is kept for onKeyDown",
+    );
+}
+
+/// Guarantee: in `onKeyDown`, a left Enter or numpad Enter on a focused field,
+/// bare or modified, finishes the keyboard app's composition, then runs the
+/// editor action once as the soft keyboard does, reconciles the IME and is
+/// consumed (its up too). The field, no longer composing, gets that Enter once.
+#[test]
+fn a_left_enter_in_a_field_ends_the_composition_then_runs_the_editor_action() {
+    let kotlin = code(KOTLIN);
+    let helper = squash(block(&kotlin, "private fun leftKeyInField("));
+    let gate = at(
+        &helper,
+        "if (!imeActive || verdict != KEY_VERDICT_LEFT) { return null }",
+    );
+    let enter = at(&helper, "if (isEnterKey(keyCode)) {");
+    let finish = at(&helper, "activeConnection?.finishComposingForKey()");
+    let action = at(
+        &helper,
+        "nativeImeAction(handle, EditorInfo.IME_ACTION_DONE)",
+    );
+    let poll = at(&helper, "pollImeAfterDispatch()");
+    let consumed = at(&helper, "return \"left-enter\"");
+    assert!(
+        gate < enter && enter < finish && finish < action && action < poll && poll < consumed,
+        "gate, Enter, finish the composition, the editor action, the reconcile, consumed: {helper}"
+    );
+    assert_eq!(helper.matches("nativeImeAction(").count(), 1, "once");
+    for narrowing in [
+        "isShiftPressed",
+        "isCtrlPressed",
+        "isAltPressed",
+        "isMetaPressed",
+    ] {
+        let enter_branch = &helper[enter..consumed];
+        assert!(
+            !enter_branch.contains(narrowing),
+            "every left Enter, bare or modified: `{narrowing}`"
+        );
+    }
+    let finish_body = squash(block(&kotlin, "fun finishComposingForKey("));
+    assert!(
+        at(&finish_body, "finishComposingText()") < at(&finish_body, "pushMirror()"),
+        "the composition ends on the mirror, then the mirror is pushed past any batch edit"
+    );
+    let down = squash(block(&kotlin, "override fun onKeyDown("));
+    assert_has(
+        &down,
+        "val leftRoute = leftKeyInField(keyCode, event, verdict) if (leftRoute != null) \
+         { consumedDownKeys.add(keyCode) traceKey(\"post-ime\", leftRoute, event, verdict) \
+         return true }",
+        "a press the left rules took is consumed, its up too",
+    );
+    assert!(
+        at(&down, "if (verdict == KEY_VERDICT_HANDLED") < at(&down, "leftKeyInField(")
+            && at(&down, "leftKeyInField(") < at(&down, "declinedKeyFallback(keyCode, event)"),
+        "the left rules run after the handled return and before any fallback"
+    );
+}
+
+/// Guarantee: a left bare Escape on a focused field is consumed and reaches
+/// neither a fallback nor `super`, so Android never reads it as Back. Only a
+/// bare one: a modified Escape goes on like any other press.
+#[test]
+fn a_left_bare_escape_in_a_field_is_consumed() {
+    let kotlin = code(KOTLIN);
+    let helper = squash(block(&kotlin, "private fun leftKeyInField("));
+    assert_has(
+        &helper,
+        "if (keyCode == KeyEvent.KEYCODE_ESCAPE && event.hasNoModifiers()) \
+         { return \"left-escape\" }",
+        "a bare Escape is consumed with nothing else",
+    );
+    for other in [
+        "declinedKeyFallback(",
+        "super.",
+        "dispatchEditCommand(",
+        "hardwareTextFallback(",
+    ] {
+        assert!(
+            !helper.contains(other),
+            "the left rules reach no fallback and not super: `{other}`"
+        );
+    }
+    assert!(
+        helper.ends_with("return null }"),
+        "any other left press goes on to declinedKeyFallback: {helper}"
+    );
 }
 
 /// Guarantee: a press reaches the tree before any platform fallback. Every
@@ -280,10 +421,11 @@ fn a_handled_press_reaches_no_fallback() {
     }
 }
 
-/// Guarantee: an Enter or numpad Enter the tree received and declined while
-/// a field is focused, bare or modified, is consumed in `onKeyDown` (its up
-/// too, through `consumedDownKeys`) and reaches no fallback, whatever the
-/// field's content type. The field gets that Enter once. With no field
+/// Guarantee: an Enter or numpad Enter the tree received and declined
+/// (`KEY_VERDICT_DELIVERED`, not left) while a field is focused, bare or
+/// modified, is consumed in `onKeyDown` (its up too, through
+/// `consumedDownKeys`) and reaches no fallback and no editor action, whatever
+/// the field's content type. The field gets that Enter once. With no field
 /// focused the rule does not apply and the press goes to `super`.
 #[test]
 fn a_declined_enter_is_consumed_for_every_field() {
@@ -322,22 +464,37 @@ fn a_declined_enter_is_consumed_for_every_field() {
         "a declined Enter in a field returns before any fallback"
     );
     assert!(
+        consumed < at(&down, "leftKeyInField("),
+        "a declined Enter returns before the left rules, so no editor action follows it"
+    );
+    assert!(
+        !down.contains("nativeImeAction("),
+        "onKeyDown itself never runs the editor action"
+    );
+    assert!(
         down.ends_with("return super.onKeyDown(keyCode, event) }"),
         "with no field focused a declined Enter still reaches super: {down}"
     );
 }
 
-/// Guarantee: no hardware Enter the tree was offered is followed by the
-/// editor action. `nativeImeAction` is called from one place only, the soft
-/// keyboard's `performEditorAction`, and no stage of the hardware key path
-/// reaches it.
+/// Guarantee: of the hardware Enters the tree was offered, only one the field
+/// left to the platform (`KEY_VERDICT_LEFT`) on a focused field is followed by
+/// the editor action. `nativeImeAction` is called from two places only, the
+/// soft keyboard's `performEditorAction` and the left Enter rule in
+/// `leftKeyInField`, and no other stage of the hardware key path reaches it.
 #[test]
 fn no_hardware_enter_reaches_the_editor_action() {
     let kotlin = code(KOTLIN);
     assert_eq!(
         kotlin.matches("nativeImeAction(").count(),
-        2,
-        "the external declaration and the call in performEditorAction only"
+        3,
+        "the external declaration, performEditorAction and leftKeyInField only"
+    );
+    let helper = squash(block(&kotlin, "private fun leftKeyInField("));
+    assert!(
+        at(&helper, "verdict != KEY_VERDICT_LEFT") < at(&helper, "nativeImeAction(")
+            && at(&helper, "isEnterKey(keyCode)") < at(&helper, "nativeImeAction("),
+        "the left rule runs the editor action only for a left Enter"
     );
     for sig in [
         "override fun onKeyPreIme(",

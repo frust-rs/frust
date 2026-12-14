@@ -204,8 +204,9 @@ impl IosAppHandle {
     /// [`HardwareKeys`](frust_shell_common::hardware_key::HardwareKeys) router,
     /// which owns the mapping and delivers every press that resolves to a key to
     /// the tree first, whatever is focused; a Ctrl, Command or Option chord reads
-    /// the base character. A press the tree declines goes on to UIKit's text
-    /// routes, which type or edit and sync back as IME state.
+    /// the base character. A press the tree declines or leaves to the platform
+    /// goes on to UIKit's text routes, which type or edit and sync back as IME
+    /// state; `frust_key` answers both with the delivered code.
     ///
     /// `usage` is `UIKey.keyCode` (a USB HID usage), `flags` the raw
     /// `UIKeyModifierFlags`, `typed`/`base` `characters` and

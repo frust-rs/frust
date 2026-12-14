@@ -278,11 +278,17 @@ class FrustSurfaceView(
          */
         private const val KEY_VERDICT_NOT_DELIVERED = 0
 
-        /** The tree saw the key but no widget took it. */
+        /** The tree saw the key and a widget declined it ([onKeyDown]'s declined rules). */
         private const val KEY_VERDICT_DELIVERED = 1
 
         /** A widget took the key: the platform must not act on it again. */
         private const val KEY_VERDICT_HANDLED = 2
+
+        /**
+         * The tree saw the key and the focused field left it to the platform text
+         * system, as during a composition ([onKeyDown]'s left rules, [leftKeyInField]).
+         */
+        private const val KEY_VERDICT_LEFT = 3
 
         /** Trace-only verdict: the key was typed without being offered to the framework. */
         private const val KEY_VERDICT_NOT_OFFERED = -1
@@ -1912,13 +1918,20 @@ class FrustSurfaceView(
      * one stage offers each event.
      *
      * A press the tree handled is consumed (its up too) and reaches no
-     * fallback. An Enter the tree received and declined while a field is
-     * focused is consumed the same way, with or without modifiers
-     * ([declinedEnterInField]): the tree already had that Enter, so the
-     * field gets it once and no editor action follows. Any other declined
-     * press takes at most one platform fallback ([declinedKeyFallback]),
-     * only while a field is focused. Anything else, a declined Enter with
-     * no field focused included, falls through to the default handling.
+     * fallback. While a field is focused the two unhandled verdicts differ:
+     *
+     * - [KEY_VERDICT_DELIVERED], a widget saw the press and declined it: an
+     *   Enter, bare or modified, is consumed ([declinedEnterInField]); the
+     *   field already had it, so no editor action follows.
+     * - [KEY_VERDICT_LEFT], the field left the press to the platform (during
+     *   a composition) and the keyboard app passed it through: an Enter ends
+     *   the composition and runs the editor action, a bare Escape is consumed
+     *   so it never becomes Back ([leftKeyInField]).
+     *
+     * Any other press takes at most one platform fallback
+     * ([declinedKeyFallback]), only while a field is focused. Anything else,
+     * any press with no field focused included, falls through to the default
+     * handling.
      */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (handle == 0L || !offerable(event)) {
@@ -1928,6 +1941,12 @@ class FrustSurfaceView(
         if (verdict == KEY_VERDICT_HANDLED || declinedEnterInField(keyCode, verdict)) {
             consumedDownKeys.add(keyCode)
             traceKey("post-ime", "core", event, verdict)
+            return true
+        }
+        val leftRoute = leftKeyInField(keyCode, event, verdict)
+        if (leftRoute != null) {
+            consumedDownKeys.add(keyCode)
+            traceKey("post-ime", leftRoute, event, verdict)
             return true
         }
         // The platform sees this down, so it must see its up too.
@@ -1947,27 +1966,60 @@ class FrustSurfaceView(
 
     /**
      * Whether a key is Enter or numpad Enter, with or without modifiers, that
-     * the tree received and declined while a field is focused. Such a press
-     * is consumed and nothing else acts on it: the field already had this
-     * Enter, and the editor action would hand it a second one.
+     * the tree received and declined ([KEY_VERDICT_DELIVERED]) while a field
+     * is focused. Such a press is consumed and nothing else acts on it: the
+     * field already had this Enter, and the editor action would hand it a
+     * second one.
      */
     private fun declinedEnterInField(keyCode: Int, verdict: Int): Boolean =
         imeActive && verdict == KEY_VERDICT_DELIVERED && isEnterKey(keyCode)
 
     /**
-     * The platform's handling of a down the tree declined, in this order and
-     * only while a field is focused ([imeActive]):
+     * The platform's handling of a down the focused field left to it
+     * ([KEY_VERDICT_LEFT]) and the keyboard app passed through, only while a
+     * field is focused ([imeActive]):
+     *
+     * - Enter or numpad Enter, bare or modified: the keyboard app's composing
+     *   text is finished ([FrustInputConnection.finishComposingForKey]), then
+     *   the editor action runs as the soft keyboard's does
+     *   ([FrustInputConnection.performEditorAction]). The field, no longer
+     *   composing, gets that Enter once: it submits or inserts a newline.
+     * - A bare Escape: nothing acts, and the press is consumed so it never
+     *   becomes Back.
+     *
+     * Returns the trace route when it consumed the press, `null` for any
+     * other press, which goes on to [declinedKeyFallback].
+     */
+    private fun leftKeyInField(keyCode: Int, event: KeyEvent, verdict: Int): String? {
+        if (!imeActive || verdict != KEY_VERDICT_LEFT) {
+            return null
+        }
+        if (isEnterKey(keyCode)) {
+            activeConnection?.finishComposingForKey()
+            nativeImeAction(handle, EditorInfo.IME_ACTION_DONE)
+            pollImeAfterDispatch()
+            return "left-enter"
+        }
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE && event.hasNoModifiers()) {
+            return "left-escape"
+        }
+        return null
+    }
+
+    /**
+     * The platform's handling of a down the tree declined or the field left
+     * to it, in this order and only while a field is focused ([imeActive]):
      *
      * 1. Ctrl+C/X/V/A runs the matching edit command ([dispatchEditCommand]).
      *    A soft keyboard never sends these chords; a physical keyboard and an
      *    injected key do.
      * 2. Anything else is typed or deleted by [hardwareTextFallback].
      *
-     * Enter never gets here while a field is focused ([declinedEnterInField]),
-     * so a hardware Enter never runs the editor action. With no field focused
-     * nothing could answer an edit command, so nothing acts and the press
-     * stays the host's. Returns the trace route when a fallback acted, `null`
-     * when none did.
+     * Enter never gets here while a field is focused ([declinedEnterInField],
+     * [leftKeyInField]), so this fallback never runs the editor action. With
+     * no field focused nothing could answer an edit command, so nothing acts
+     * and the press stays the host's. Returns the trace route when a fallback
+     * acted, `null` when none did.
      */
     private fun declinedKeyFallback(keyCode: Int, event: KeyEvent): String? {
         if (!imeActive) {
@@ -2012,8 +2064,10 @@ class FrustSurfaceView(
      * [offerable] press is offered to the framework before the IME sees it,
      * with or without a focused field. A down the tree handled is consumed,
      * so the IME never sees it, and so is the up of a consumed down. Anything
-     * else goes to the IME through `super`; if the IME passes it through,
-     * [onKeyDown] applies the platform fallback without offering it again.
+     * else, a press declined ([KEY_VERDICT_DELIVERED]) or left to the platform
+     * ([KEY_VERDICT_LEFT]) alike, goes to the IME through `super`, so the
+     * keyboard app gets it first; if the IME passes it through, [onKeyDown]
+     * applies the platform rules for its verdict without offering it again.
      * The event and its verdict are recorded for [offeredPreIme].
      */
     override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
@@ -2169,6 +2223,7 @@ class FrustSurfaceView(
         val answer = when (verdict) {
             KEY_VERDICT_HANDLED -> "handled"
             KEY_VERDICT_DELIVERED -> "delivered"
+            KEY_VERDICT_LEFT -> "left"
             KEY_VERDICT_NOT_OFFERED -> "not-offered"
             else -> "not-delivered"
         }
@@ -3299,6 +3354,18 @@ class FrustSurfaceView(
             return handled
         }
 
+        /**
+         * End the keyboard app's composition for a hardware key it passed
+         * through ([leftKeyInField]): [finishComposingText], then push the
+         * mirror even inside an open batch edit, as [reportSoftBackspace]
+         * does, so the field knows its composition ended before the key
+         * reaches it. The push tells the keyboard app it ended too.
+         */
+        fun finishComposingForKey() {
+            finishComposingText()
+            pushMirror()
+        }
+
         override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
             val nothingToDelete = beforeLength > 0 && afterLength == 0 && caretAtStart()
             val handled = super.deleteSurroundingText(beforeLength, afterLength)
@@ -3561,7 +3628,9 @@ class FrustSurfaceView(
          * Forward an editor action (Gboard's Done key /
          * `EditorInfo.imeOptions = IME_ACTION_DONE`) to Rust as a submit, then
          * reconcile the mirror synchronously. Only the soft keyboard takes
-         * this path; a hardware Enter goes to the tree as a key instead.
+         * this path; a hardware Enter goes to the tree as a key instead, and
+         * runs the same action pair only when the field left it to the
+         * platform during a composition ([leftKeyInField]).
          *
          * The synchronous [pollImeAfterDispatch] call catches a focused widget
          * that republishes its IME surface *during this very event pass*

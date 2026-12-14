@@ -372,6 +372,43 @@ fn every_key_dispatch_resets_the_readback() {
 }
 
 #[test]
+fn a_re_press_reads_back_its_own_pass_not_the_release_before_it() {
+    let mut tree = Tree::new(true);
+    tree.send(&press(k()));
+    tree.seen();
+    tree.log.borrow_mut().leave = false;
+    let outcome = tree.send(&press(k()));
+    assert!(outcome.handled, "the shortcut answered the new press");
+    assert!(!tree.root.key_left_to_platform());
+    assert_eq!(
+        tree.seen(),
+        [
+            "field up Character(\"k\")",
+            "field Character(\"k\")",
+            "ancestor Character(\"k\")",
+            "shortcut k"
+        ]
+    );
+}
+
+#[test]
+fn a_key_pass_that_returns_early_reads_back_false() {
+    let mut tree = Tree::new(true);
+    tree.send(&press(k()));
+    assert!(tree.root.key_left_to_platform());
+    // Unreachable through `event` (a built root stays built, and `event` resets first).
+    tree.root.root_id = None;
+    let key = KeyEvent {
+        key: k(),
+        modifiers: Modifiers::NONE,
+        repeat: false,
+    };
+    tree.root
+        .press_key(&mut (), &InputEvent::Key(key.clone()), &key);
+    assert!(!tree.root.key_left_to_platform());
+}
+
+#[test]
 fn a_tab_left_to_the_platform_does_not_traverse_focus() {
     let mut tree = Tree::new(true);
     let tab = Key::Named(NamedKey::Tab);

@@ -108,6 +108,14 @@ move by Tab or a runtime-added binding.
   the caret once, on Android the field moves it; Enter submits once, and Shift+Enter in a
   multi-line field follows `submit_on_enter` inverted. During a composition every key stays with
   the keyboard. Other chords (Ctrl+B) reach shortcut bindings, not the text.
+- **Enter during a composition, hardware keyboard (not run yet):** start a composition in a stock
+  field (a composing span on Android, marked text on iOS) and press Enter, then Shift+Enter in a
+  multi-line field. Where the keyboard app does not take the Enter, the composition ends with its
+  text kept and the field submits once, or inserts one newline; no text is lost and no second
+  Enter follows. On Android the `frust-keys` line reads `verdict=left` with route `left-enter`.
+- **Escape during a composition, hardware keyboard (not run yet):** compose as above and press a
+  bare Escape. The keyboard app gets it first; on Android the app never navigates back and the
+  field keeps focus (route `left-escape` when the keyboard app passes it on).
 - **Focus move during composition:** compose text (marked text on iOS, a composing span on
   Android), then focus a second field by tap or Tab. The composition ends without being pushed into
   the second field, the second field's text is intact, and the next edit lands in it only.

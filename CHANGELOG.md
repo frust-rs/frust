@@ -69,6 +69,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - The `frust_shell_common::AppTree` trait gains two required methods, `set_platform_text_input`
   and `key_left_to_platform`. A custom implementation no longer compiles. Migration: delegate both
   to the `RenderRoot` methods of the same names.
+- `frust_shell_common::hardware_key::KeyVerdict` gains the variant `LeftToPlatform` (code 3): the
+  tree saw the press and the focused widget left it to the platform text system. An exhaustive
+  `match` on it no longer compiles. Migration: add an arm, handled like `Delivered` unless the host
+  has a rule of its own for it.
 
 ### Added
 
@@ -260,12 +264,14 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   system. A handled press is consumed; a declined one falls back to the keyboard app or UIKit (on
   Android, after that, to the edit command for Ctrl+C/X/V/A or the text fallback), and a declined
   Enter in a focused field, bare or modified, reaches the field once (on Android it is consumed
-  and no editor action follows). The stock `text_input` declines typing, Backspace and Delete, the
-  platform edit chords and (on iOS) the caret keys, declines every key during a composition, and
-  handles hardware Enter itself at the first offer; an `on_key` hook that returns `Handled` wins.
-  Widgets read the host through `EventCtx::platform_text_input()`. A press the field leaves to the
-  platform reaches no binding, menu item, modal Escape or Tab traversal around it and answers
-  `Delivered`, a bare Escape during a composition included, so the keyboard app gets it.
+  and no editor action follows). The stock `text_input` leaves typing, Backspace and Delete, the
+  platform edit chords and (on iOS) the caret keys to the platform, and handles hardware Enter
+  itself at the first offer; an `on_key` hook that returns `Handled` wins. While a composition is
+  live it leaves every key to the platform: on Android an Enter the keyboard app does not consume
+  ends the composition and then submits (or inserts a newline in a multi-line field), and a bare
+  Escape the keyboard app passes on is consumed, never read as Back. Widgets read the host through
+  `EventCtx::platform_text_input()`. A press the field leaves to the platform reaches no binding,
+  menu item, modal Escape or Tab traversal around it and answers `KeyVerdict::LeftToPlatform`.
 - With two or more groups the Glyph command palette now takes Tab and Shift+Tab to jump between
   groups, where before it left them to focus traversal.
 - Under a detector that opted in with `defer_to_nested_drags()`, a scroll whose content fits (and

@@ -353,8 +353,9 @@ impl AndroidAppHandle {
     /// resolves to a key, whatever is focused. `unicode_char`/`base_char` are
     /// code points, `0` for none; a Ctrl, Meta or Alt chord reads the base
     /// character. The verdict tells the view whether the platform may still act
-    /// on the event: a press the tree declined is left to the platform's text
-    /// handling.
+    /// on the event: a press the tree declined ([`KeyVerdict::Delivered`]) or the
+    /// focused field left to the platform ([`KeyVerdict::LeftToPlatform`]) goes on
+    /// to the platform's text handling, and the view tells the two apart.
     pub(crate) fn hardware_key(
         &mut self,
         action: KeyAction,

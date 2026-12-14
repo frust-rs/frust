@@ -235,8 +235,48 @@ fn a_return_echoing_a_delivered_enter_is_dropped_before_the_key() {
     );
     assert_has(
         &squash(body(&common, "fn press(")),
-        "record_echo && platform == MobilePlatform::Ios && editing && verdict == KeyVerdict::Delivered",
-        "only an iOS press delivered to a focused field and declined is echoed",
+        "record_echo && platform == MobilePlatform::Ios && editing \
+         && matches!(verdict, KeyVerdict::Delivered | KeyVerdict::LeftToPlatform)",
+        "only an iOS press delivered to a focused field and declined or left is echoed",
+    );
+}
+
+/// Guarantee: a press left to the platform answers Swift the delivered code (1),
+/// so the controller passes it on to UIKit as before and no Swift file changes.
+/// Both C answers go through the one mapping.
+#[test]
+fn a_press_left_to_the_platform_answers_the_delivered_code() {
+    let glue = code(&read("src/ffi_glue.rs"));
+    let mapping = squash(body(&glue, "fn c_verdict(verdict: KeyVerdict) -> u8"));
+    assert_has(
+        &mapping,
+        "KeyVerdict::LeftToPlatform => KeyVerdict::Delivered.code(),",
+        "LeftToPlatform answers the delivered code",
+    );
+    assert_has(
+        &mapping,
+        "other => other.code(),",
+        "every other verdict keeps its code",
+    );
+    assert_has(
+        &squash(body(&glue, "pub unsafe fn key(")),
+        "c_verdict(app.hardware_key(action, key_command, usage, modifier_flags, &typed, &base))",
+        "frust_key answers through the mapping",
+    );
+    assert_has(
+        &squash(body(&glue, "pub unsafe fn soft_backspace(")),
+        "c_verdict(app.soft_backspace())",
+        "frust_soft_backspace answers through the mapping",
+    );
+    let common = code(&read("../frust-shell-common/src/hardware_key.rs"));
+    let verdicts = squash(body(&common, "pub enum KeyVerdict"));
+    assert_has(&verdicts, "Delivered = 1,", "the delivered code");
+    assert_has(&verdicts, "LeftToPlatform = 3,", "the left code");
+    let ctl = swift("FrustViewController.swift");
+    assert_has(
+        &squash(body(&ctl, "override func pressesBegan(")),
+        "if sendKey(handle, phase: 0, key: key) == 2 {",
+        "Swift keeps only a handled (2) press from UIKit",
     );
 }
 

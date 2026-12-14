@@ -341,6 +341,10 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         grant: Option<bool>,
     ) -> (EventOutcome, bool) {
         let release_left = std::mem::take(&mut self.release_left_to_platform);
+        // The readback describes the last key pass that ran: false when this one returns early.
+        if matches!(event, InputEvent::Key(_) | InputEvent::KeyUp(_)) {
+            self.key_left_to_platform = false;
+        }
         let Some(root_id) = self.root_id else {
             return (EventOutcome::default(), false);
         };
