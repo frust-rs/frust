@@ -385,7 +385,8 @@ fn pull_to_refreshes(state: &State) -> impl View<State> {
             |s: &mut State| s.overscroll_refreshing = true,
         )
         .refreshing(state.overscroll_refreshing)
-        .overscroll(state.pull_fx.overscroll()),
+        .overscroll(state.pull_fx.overscroll())
+        .scroll_offset(state.pull_fx.offset()),
     );
 
     demo(

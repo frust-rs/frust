@@ -372,6 +372,12 @@ fn editor_configuration_reads_hint_flags_not_a_content_type_string() {
     ] {
         assert!(apply.contains(needle), "applyImeHints lost `{needle}`");
     }
+    // A secret field keeps its input type and IME flags whatever
+    // `passwordAutofill` says: the surface publishes no autofill structure.
+    assert!(
+        !apply.contains("hints.passwordAutofill"),
+        "applyImeHints must not branch on passwordAutofill: {apply}"
+    );
 }
 
 #[test]
@@ -383,7 +389,8 @@ fn hint_flags_parse_fail_closed() {
         parse.contains("secret = wireFlag(obj, \"secret\", missing = true)"),
         "{parse}"
     );
-    // Every assistance flag, and the empty-field Backspace, reads as off.
+    // Every assistance flag, the empty-field Backspace and password autofill
+    // read as off.
     for (field, key) in [
         ("autocorrect", "autocorrect"),
         ("suggestions", "suggestions"),
@@ -391,12 +398,19 @@ fn hint_flags_parse_fail_closed() {
         ("smartPunctuation", "smartPunctuation"),
         ("autocapitalize", "autocapitalize"),
         ("emptyBackspace", "emptyBackspace"),
+        ("passwordAutofill", "passwordAutofill"),
     ] {
         let needle = format!("{field} = wireFlag(obj, \"{key}\", missing = false)");
         assert!(parse.contains(&needle), "parseImeState lost `{needle}`");
     }
     // No hint flag goes through `optBoolean`'s lenient string coercion.
-    for key in ["secret", "autocorrect", "suggestions", "learning"] {
+    for key in [
+        "secret",
+        "autocorrect",
+        "suggestions",
+        "learning",
+        "passwordAutofill",
+    ] {
         assert!(!parse.contains(&format!("optBoolean(\"{key}\"")), "{key}");
     }
     assert!(

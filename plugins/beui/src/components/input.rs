@@ -316,6 +316,7 @@ pub struct InputView<State: 'static> {
     success: bool,
     disabled: bool,
     password: bool,
+    password_autofill: bool,
     on_change: OnText<State>,
     on_submit: Option<OnText<State>>,
     on_key: Option<OnKey<State>>,
@@ -347,6 +348,7 @@ pub fn input<State: 'static, F: Fn(&mut State, String) + 'static>(
         success: false,
         disabled: false,
         password: false,
+        password_autofill: true,
         on_change: Rc::new(on_change),
         on_submit: None,
         on_key: None,
@@ -483,12 +485,23 @@ impl<State: 'static> InputView<State> {
         self
     }
 
+    /// Let the platform password manager treat a [`password`](Self::password)
+    /// field as an account password (default `true`). Pass `false` for a masked
+    /// value that is not one (an API key, a token): the masking stays. Forwards
+    /// to the wrapped field's `password_autofill`; meaningful only with
+    /// `password(true)`.
+    pub fn password_autofill(mut self, on: bool) -> Self {
+        self.password_autofill = on;
+        self
+    }
+
     /// The wrapped field's configuration, recording edits into `seen`.
     fn spec(&self, seen: &Rc<RefCell<String>>) -> FieldSpec<State> {
         FieldSpec {
             placeholder: self.placeholder.clone(),
             disabled: self.disabled,
             password: self.password,
+            password_autofill: self.password_autofill,
             on_change: self.on_change.clone(),
             on_submit: self.on_submit.clone(),
             on_key: self.on_key.clone(),
@@ -512,6 +525,7 @@ struct FieldSpec<State: 'static> {
     placeholder: String,
     disabled: bool,
     password: bool,
+    password_autofill: bool,
     on_change: OnText<State>,
     on_submit: Option<OnText<State>>,
     on_key: Option<OnKey<State>>,
@@ -547,6 +561,7 @@ impl<State: 'static> FieldSpec<State> {
         .themed_family(FIELD_ROLE)
         .enabled(!self.disabled)
         .obscured(self.password)
+        .password_autofill(self.password_autofill)
         .padding(
             m.padding_x_input,
             (m.height_input - m.line_height_input) / 2.0,
@@ -2235,6 +2250,17 @@ mod tests {
         );
         let ime = focused_ime("", |v| v.keyboard_type(KeyboardType::Number), false);
         assert_eq!(ime.keyboard_type, KeyboardType::Number);
+    }
+
+    #[test]
+    fn password_autofill_reaches_the_wrapped_field() {
+        let masked = focused_ime("", |v| v.password(true), false);
+        assert!(masked.hints.secret && masked.hints.password_autofill);
+        let key = focused_ime("", |v| v.password(true).password_autofill(false), false);
+        assert!(key.hints.secret, "the field stays masked");
+        assert!(!key.hints.password_autofill);
+        let restyled = focused_ime("", |v| v.password(true).password_autofill(false), true);
+        assert!(restyled.hints.secret && !restyled.hints.password_autofill);
     }
 
     #[test]

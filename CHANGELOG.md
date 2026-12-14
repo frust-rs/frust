@@ -88,6 +88,16 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Added
 
+- The `password_autofill` keyboard hint flag (`ImeHints::password_autofill`, default on, with
+  `with_password_autofill`) and its setters on `text_input` and the beUI input: `false` marks an
+  obscured field as a masked value that is not an account password. iOS then drops the password
+  content type; web keeps `autocomplete=new-password` and adds `data-1p-ignore` and `data-lpignore`;
+  Android and desktop ignore it.
+- `ActionAvatar` (`Initials` or `Image`) and `ActionItem::avatar`: a native-scaffold action drawn
+  as a circle at the leading avatar's size.
+- `PullToRefreshView::scroll_offset`, and the native-widgets demo's Frust parts page, which puts
+  pull-to-refresh, native switches, a bottom sheet, a masked field and a bottom action bar inside
+  `native_scaffold`.
 - `text_input` setters `autocorrect`, `suggestions`, `keyboard_learning`, `smart_punctuation` and
   `autocapitalize` (each takes a bool, default `true`) and `ime_hints(ImeHints)`, which sets every
   keyboard-behaviour flag at once. `obscured(true)` makes the field secret and overrides them;
@@ -332,6 +342,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Fixed
 
+- beUI `pull_to_refresh`: a downward drag over a scrolled-down `ScrollView` now scrolls when
+  `scroll_offset` is piped, instead of starting a refresh. Native views inside the pulled content
+  follow the pull.
 - An aligned `text` or `rich_text` (End, Right or Center) no longer paints outside its box in a
   parent that lets it shrink. Its lines were aligned across the offered maximum width, not the box
   it reports. An aligned text in such a parent now hugs its content; give it a width or align it

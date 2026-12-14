@@ -453,6 +453,7 @@ fn a_declined_enter_is_consumed_for_every_field() {
         "isMetaPressed",
         "contentType",
         "ImeWireHints",
+        "passwordAutofill",
         ".hints",
         "lastKnownState.hints",
     ] {
@@ -594,6 +595,7 @@ fn pre_ime_offer_is_gated_only_on_the_handle_and_offerable() {
         "lastKnownState",
         "contentType",
         "ImeWireHints",
+        "passwordAutofill",
         ".hints",
         "lastKnownState.hints",
     ] {
@@ -669,6 +671,7 @@ fn terminal_key_helpers_are_gone() {
             "CONTENT_TYPE_TERMINAL",
             "contentType",
             "ImeWireHints",
+            "passwordAutofill",
             ".hints",
             "lastKnownState.hints",
         ] {

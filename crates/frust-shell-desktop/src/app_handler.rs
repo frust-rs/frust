@@ -1915,6 +1915,10 @@ impl ComposeLatch {
 /// platform IME to suppress a single kind of assistance without also claiming
 /// secure entry it cannot deliver on this backend.
 ///
+/// `password_autofill` does not change the purpose: winit has no password-manager
+/// channel, so a secret field that is not an account password is still `Password`
+/// (masking and the other secret behaviour stay).
+///
 /// Recorded in `docs/SHELLS_ARCHITECTURE.md`'s IME section.
 fn ime_purpose_for(hints: ImeHints) -> ImePurpose {
     if hints.is_secret() {
@@ -6064,6 +6068,23 @@ mod tests {
     #[test]
     fn ime_purpose_maps_password_to_the_winit_password_purpose() {
         assert_eq!(ime_purpose_for(ImeHints::SECRET), ImePurpose::Password);
+    }
+
+    #[test]
+    fn password_autofill_never_changes_the_purpose() {
+        let no_autofill = ImeHints::SECRET.with_password_autofill(false);
+        assert_eq!(
+            ime_purpose_for(no_autofill.effective()),
+            ImePurpose::Password
+        );
+        assert_eq!(
+            ime_purpose_for(ImeHints::EXACT.with_password_autofill(false)),
+            ImePurpose::Terminal
+        );
+        assert_eq!(
+            ime_purpose_for(ImeHints::DEFAULT.with_password_autofill(false)),
+            ImePurpose::Normal
+        );
     }
 
     #[test]

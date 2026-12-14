@@ -26,6 +26,12 @@ Read when: changing `frust-beui` components, its motion layer, `gpu_fx` or its o
   option panel into the root overlay layer, so it works inside a modal or a clipping container at
   the costs listed in `overlay/anchored.rs` (*What floating still costs*).
 
+- **`pull_to_refresh(..)` takes the pull from two routes**: `overscroll(..)` (the scroll view's own
+  past-edge travel) and a direct drag at the top. A `ScrollView` child must also pipe
+  `scroll_offset(..)` (its `ScrollInfo::offset`), or the direct drag sees every downward drag first
+  and the page can never be dragged back up. Android's default physics clamps at the edge, so
+  there the pull comes from the direct drag.
+
 - **`frust-beui`'s three catalogs (`components`/`agents`/`blocks`) mirror upstream beUI's own
   registry split** — 42 `components` (incl. `shader_background`'s five WGSL variants), 17 `agents`,
   22 `blocks`, 81 slugs total; `components` also holds the six parts authored here (48 modules in

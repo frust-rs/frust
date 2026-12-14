@@ -2225,7 +2225,7 @@ unsafe fn cstr_to_string(ptr: *const c_char) -> String {
         .into_owned()
 }
 
-/// The one place the published hints are read into wire flags: the seven
+/// The one place the published hints are read into wire flags: the eight
 /// booleans of the effective [`ImeHints`] ([`ImeHints::effective`]), copied
 /// field for field, so the wire never carries `secret` together with an
 /// assistance flag.
@@ -2239,6 +2239,7 @@ fn ime_hint_flags(hints: ImeHints) -> ImeHintFlags {
         smart_punctuation: hints.smart_punctuation,
         autocapitalize: hints.autocapitalize,
         empty_backspace: hints.empty_backspace,
+        password_autofill: hints.password_autofill,
     }
 }
 
@@ -2262,7 +2263,7 @@ fn keyboard_type_wire(keyboard_type: KeyboardType) -> &'static str {
 
 /// Convert the focused widget's published [`ImeState`] (or its absence) into the
 /// bridge JSON, mapping the logical-pixel caret rect into the flat
-/// caretX/Y/W/H the Swift side expects and [`ImeState::hints`] into the seven
+/// caretX/Y/W/H the Swift side expects and [`ImeState::hints`] into the eight
 /// hint flags (see [`ime_hint_flags`]).
 ///
 /// [`ImeState::suppress_soft_keyboard`] rides across as
@@ -3655,6 +3656,37 @@ mod ime_hint_wire {
         assert_eq!(ime_hint_flags(ImeHints::DEFAULT), ImeHintFlags::DEFAULT);
         assert_eq!(ime_hint_flags(ImeHints::SECRET), ImeHintFlags::SECRET);
         assert_eq!(ime_hint_flags(ImeHints::EXACT), ImeHintFlags::EXACT);
+    }
+
+    #[test]
+    fn password_autofill_reaches_the_wire_true_and_false() {
+        assert!(ime_hint_flags(ImeHints::SECRET).password_autofill);
+        assert_eq!(
+            ime_hint_flags(ImeHints::SECRET.with_password_autofill(false)),
+            ImeHintFlags {
+                password_autofill: false,
+                ..ImeHintFlags::SECRET
+            }
+        );
+        let state = |hints| ImeState {
+            active: true,
+            editing: EditingState::default(),
+            caret: None,
+            hints,
+            suppress_soft_keyboard: false,
+            keyboard_type: frust_core::event::KeyboardType::Text,
+        };
+        assert!(
+            ime_state_to_json(Some(state(ImeHints::SECRET)), 5)
+                .contains(r#""passwordAutofill":true"#)
+        );
+        assert!(
+            ime_state_to_json(
+                Some(state(ImeHints::SECRET.with_password_autofill(false))),
+                5
+            )
+            .contains(r#""passwordAutofill":false"#)
+        );
     }
 
     #[test]

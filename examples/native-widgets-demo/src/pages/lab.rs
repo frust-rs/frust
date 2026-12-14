@@ -1,8 +1,9 @@
 //! The Lab tab's root page: the tab header, the at-rest slot table, then the
-//! Stress, Sandwich, macOS and TabBar sections, each under its own section
-//! header, in one scroll on the tab's shared
-//! [`ScrollController`](frust::ScrollController). Anchors work as on the
-//! Controls tab (see [`controls_tab`](super::controls_tab)).
+//! list of pages this tab pushes ([`frust_parts`]), then the Stress, Sandwich,
+//! macOS and TabBar sections, each under its own section header, in one
+//! scroll on the tab's shared [`ScrollController`](frust::ScrollController).
+//! Anchors work as on the Controls tab (see
+//! [`controls_tab`](super::controls_tab)).
 //!
 //! The Lab is the gate harness: it holds what is not a design pattern to copy
 //! but a measurement or a reference — the slot accounting, the mount/unmount
@@ -13,11 +14,11 @@
 use frust::{AnyView, FlexChild, inflexible};
 
 use super::common::{
-    AT_REST_SLOTS, S, anchor_probe, block, caption, gap, label, page_column, page_header, readout,
-    tab_body,
+    AT_REST_SLOTS, S, anchor_probe, block, caption, chip, gap, label, page_column, page_header,
+    readout, tab_body,
 };
 use super::controls_tab::{scroll_on_request, titled};
-use super::{SECTION_SUMMARIES, macos, sandwich, stress, tab_bar};
+use super::{SECTION_SUMMARIES, frust_parts, macos, sandwich, stress, tab_bar};
 use crate::{SANDWICH_LABEL, SECTION_LABELS, Tab};
 
 /// The [`anchor_probe`](super::common::anchor_probe) key of this tab's header.
@@ -53,6 +54,11 @@ fn at_rest_table() -> FlexChild<S> {
         ))));
     }
     rows.extend([
+        inflexible(readout(format!(
+            "{} (pushed from this tab): {}",
+            frust_parts::TITLE,
+            frust_parts::SLOTS_AT_REST
+        ))),
         inflexible(readout("Chrome (bars and toolbar): 0")),
         gap(4.0),
         inflexible(caption(
@@ -70,6 +76,27 @@ fn at_rest_table() -> FlexChild<S> {
     block(rows)
 }
 
+/// The pages this tab pushes as detail pages, each with its deep-link slug
+/// (`native-widgets-demo://section/<slug>`). Frust-drawn chips, so the list
+/// adds no native slot to the tab's at-rest count.
+fn page_list() -> FlexChild<S> {
+    block(vec![
+        inflexible(label("Pages")),
+        gap(4.0),
+        inflexible(caption(
+            "Pushed as detail pages with a large title; each slug deep-links to its page.",
+        )),
+        gap(6.0),
+        inflexible(chip(frust_parts::TITLE, |s: &mut S| frust_parts::open(s))),
+        gap(4.0),
+        inflexible(caption(format!(
+            "{} \u{b7} section/{}",
+            frust_parts::SUMMARY,
+            frust_parts::SLUG
+        ))),
+    ])
+}
+
 /// See the page-fn contract in [`crate::pages`].
 pub fn page(state: &S) -> AnyView<S> {
     scroll_on_request(state, Tab::Lab, TOP, ANCHORS);
@@ -79,6 +106,7 @@ pub fn page(state: &S) -> AnyView<S> {
         vec![
             inflexible(anchor_probe(TOP, page_column(vec![page_header(Tab::Lab)]))),
             at_rest_table(),
+            page_list(),
             titled(
                 stress::ANCHOR,
                 SECTION_LABELS[7],

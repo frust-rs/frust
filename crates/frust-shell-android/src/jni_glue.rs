@@ -3798,6 +3798,7 @@ fn ime_hints_wire(state: &ImeState) -> ImeJsonHints {
         smart_punctuation: hints.smart_punctuation,
         autocapitalize: hints.autocapitalize,
         empty_backspace: hints.empty_backspace,
+        password_autofill: hints.password_autofill,
     }
 }
 
@@ -3985,6 +3986,27 @@ mod ime_hint_wire {
         assert_eq!(wire(ImeHints::DEFAULT), ImeJsonHints::default());
         assert_eq!(wire(ImeHints::SECRET), ImeJsonHints::SECRET);
         assert_eq!(wire(ImeHints::EXACT), ImeJsonHints::EXACT);
+    }
+
+    #[test]
+    fn password_autofill_reaches_the_wire_true_and_false() {
+        let wire = |h| ime_hints_wire(&state_with(h, KeyboardType::Text));
+        assert!(wire(ImeHints::SECRET).password_autofill);
+        let off = wire(ImeHints::SECRET.with_password_autofill(false));
+        assert_eq!(
+            off,
+            ImeJsonHints {
+                password_autofill: false,
+                ..ImeJsonHints::SECRET
+            }
+        );
+        let json =
+            |h| build_ime_state_json(&ime_state_to_json(Some(state_with(h, KeyboardType::Text))));
+        assert!(json(ImeHints::SECRET).contains(r#""passwordAutofill":true"#));
+        assert!(
+            json(ImeHints::SECRET.with_password_autofill(false))
+                .contains(r#""passwordAutofill":false"#)
+        );
     }
 
     #[test]

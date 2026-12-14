@@ -428,7 +428,10 @@
 //! wins: a secret field ignores the assistance setters
 //! ([`autocorrect`](TextInputView::autocorrect) and its siblings). It is also
 //! the only way in: an unobscured field publishes `secret` false whatever
-//! [`ime_hints`](TextInputView::ime_hints) was given.
+//! [`ime_hints`](TextInputView::ime_hints) was given. The one flag a secret
+//! field keeps from the setters is
+//! [`password_autofill`](TextInputView::password_autofill): masking stays, and
+//! only the platform's account-password treatment is dropped.
 //!
 //! # Chrome
 //!
@@ -1277,6 +1280,22 @@ impl<State: 'static> TextInputView<State> {
     /// Let the keyboard capitalise sentences (default `true`).
     pub fn autocapitalize(mut self, on: bool) -> Self {
         self.ime_hints.autocapitalize = on;
+        self
+    }
+
+    /// Let the platform password manager treat an obscured field as an account
+    /// password it may offer to fill and save (default `true`).
+    ///
+    /// Meaningful only together with [`obscured(true)`](Self::obscured): pass
+    /// `false` for a masked value that is not an account password (an API key,
+    /// a token). Masking, secure entry and every other secret behaviour stay;
+    /// the field publishes [`ImeHints::SECRET`] with
+    /// [`password_autofill`](ImeHints::password_autofill) cleared. A hint the
+    /// platform may ignore: iOS drops the password text content type, web keeps
+    /// `autocomplete=new-password` and adds the `data-1p-ignore` / `data-lpignore`
+    /// opt-outs, Android and desktop have nothing to change.
+    pub fn password_autofill(mut self, on: bool) -> Self {
+        self.ime_hints.password_autofill = on;
         self
     }
 
@@ -2207,8 +2226,11 @@ impl TextInputWidget {
             // Secrecy comes from `obscured` alone: an unobscured field never
             // publishes `secret`, whatever `.ime_hints` was given. A caller that
             // asked for `secret` still gets the assistance that flag turns off.
+            // `password_autofill` is the one flag a secret field keeps from the
+            // setters: it changes the platform's password treatment, never the
+            // masking or the assistance a secret field turns off.
             hints: if self.obscured {
-                ImeHints::SECRET
+                ImeHints::SECRET.with_password_autofill(self.ime_hints.password_autofill)
             } else {
                 self.ime_hints.effective().with_secret(false)
             },
@@ -9843,6 +9865,59 @@ mod tests {
             published_hints(|v| v.ime_hints(ImeHints::EXACT).obscured(true)),
             ImeHints::SECRET
         );
+    }
+
+    #[test]
+    fn obscured_alone_publishes_secret_hints_with_password_autofill() {
+        let hints = published_hints(|v| v.obscured(true));
+        assert_eq!(hints, ImeHints::SECRET);
+        assert!(hints.secret && hints.password_autofill);
+    }
+
+    #[test]
+    fn password_autofill_false_keeps_an_obscured_field_secret() {
+        let expected = ImeHints::SECRET.with_password_autofill(false);
+        assert_eq!(
+            published_hints(|v| v.obscured(true).password_autofill(false)),
+            expected
+        );
+        assert_eq!(
+            published_hints(|v| v.password_autofill(false).obscured(true)),
+            expected,
+            "the setter order does not matter"
+        );
+        let all_on = |v: TextInputView<AppState>| {
+            v.autocorrect(true)
+                .suggestions(true)
+                .keyboard_learning(true)
+                .smart_punctuation(true)
+                .autocapitalize(true)
+        };
+        assert_eq!(
+            published_hints(move |v| all_on(v).obscured(true).password_autofill(false)),
+            expected,
+            "the flag never brings back an assistance flag"
+        );
+        assert_eq!(
+            published_hints(|v| v
+                .obscured(true)
+                .password_autofill(false)
+                .password_autofill(true)),
+            ImeHints::SECRET
+        );
+    }
+
+    #[test]
+    fn password_autofill_leaves_a_visible_fields_other_hints_alone() {
+        assert_eq!(
+            published_hints(|v| v.password_autofill(false)),
+            ImeHints::DEFAULT.with_password_autofill(false)
+        );
+        assert_eq!(
+            published_hints(|v| v.ime_hints(ImeHints::EXACT).password_autofill(false)),
+            ImeHints::EXACT.with_password_autofill(false)
+        );
+        assert!(!published_hints(|v| v.password_autofill(false)).secret);
     }
 
     #[test]

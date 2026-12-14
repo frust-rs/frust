@@ -52,6 +52,15 @@ pub struct ImeHints {
     pub autocapitalize: bool,
     /// Report a Backspace even when the field is empty (iOS keeps calling deleteBackward).
     pub empty_backspace: bool,
+    /// A secret field is an account password the platform password manager may offer to fill and
+    /// save; clear it for a masked value that is not one (an API key, a token). Only meaningful
+    /// with `secret`: masking and every other secret behaviour stay. A hint the platform may
+    /// ignore: iOS drops the password text content type when it is off; Android publishes no
+    /// autofill structure either way; desktop has nothing to map it to; web keeps
+    /// `autocomplete=new-password` on every secret field (a plain `off` is ignored on
+    /// password inputs) and, when this is off, adds the `data-1p-ignore` and
+    /// `data-lpignore` opt-outs that common password-manager extensions honour.
+    pub password_autofill: bool,
 }
 
 impl ImeHints {
@@ -64,6 +73,7 @@ impl ImeHints {
         smart_punctuation: true,
         autocapitalize: true,
         empty_backspace: false,
+        password_autofill: true,
     };
 
     /// Secret entry with every assistance flag off.
@@ -75,6 +85,7 @@ impl ImeHints {
         smart_punctuation: false,
         autocapitalize: false,
         empty_backspace: false,
+        password_autofill: true,
     };
 
     /// Byte-exact entry: every assistance flag off and empty-field Backspace reported.
@@ -86,6 +97,7 @@ impl ImeHints {
         smart_punctuation: false,
         autocapitalize: false,
         empty_backspace: true,
+        password_autofill: true,
     };
 
     /// Set `secret`.
@@ -137,6 +149,13 @@ impl ImeHints {
         self
     }
 
+    /// Set `password_autofill`.
+    #[must_use]
+    pub const fn with_password_autofill(mut self, password_autofill: bool) -> Self {
+        self.password_autofill = password_autofill;
+        self
+    }
+
     /// Whether the platform must treat the field as secret.
     pub const fn is_secret(self) -> bool {
         self.secret
@@ -147,7 +166,8 @@ impl ImeHints {
         self.secret || !self.suggestions
     }
 
-    /// The flags a platform must apply: `secret` turns every assistance flag off.
+    /// The flags a platform must apply: `secret` turns every assistance flag off; `secret`,
+    /// `empty_backspace` and `password_autofill` pass through unchanged.
     pub const fn effective(self) -> ImeHints {
         if self.secret {
             Self {

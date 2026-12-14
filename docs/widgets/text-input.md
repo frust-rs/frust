@@ -118,6 +118,15 @@ text_input(&state.code, |state, text| state.code = text)
 `ImeHints` is non-exhaustive and is built from a preset with the `with_*` methods, for example
 `ImeHints::EXACT.with_smart_punctuation(true)`.
 
+`password_autofill(false)` marks an obscured field as a masked value that is not an account
+password (an API key, a token): masking, secure entry and every other secret behaviour stay, and
+only the platform's password-manager treatment is dropped. It is the one flag a secret field keeps
+from the setters, and it means nothing on a field that is not obscured. It is a hint the platform
+may ignore. iOS drops the password text content type; web keeps `autocomplete=new-password` and
+adds the `data-1p-ignore` and `data-lpignore` opt-outs that common password-manager extensions
+honour (an extension that ignores them can still offer to fill); Android and desktop have nothing
+to change. The beUI input forwards the same setter.
+
 ## Hardware Keys on Android and iOS
 
 Both mobile shells offer every hardware key to the tree before the platform text system (see

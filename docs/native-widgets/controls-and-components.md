@@ -75,6 +75,34 @@ theme folding.
   ([LIMITATIONS.md](../LIMITATIONS.md)'s `native-typeface-first-publish-latch`); the two Apple
   halves share `coretext.rs`.
 
+## Frust Parts Inside `native_scaffold`
+
+The demo's Frust parts page (`examples/native-widgets-demo/src/pages/frust_parts.rs`) walks these
+on a OnePlus 9, Android 15, 2026-12-14 (the README's Frust parts table and its re-check); no
+iPhone row exists.
+
+- **Native controls in scrolling rows.** A `native_switch` inside a scrolling list tracked its row
+  at rest and through a scroll, toggled and reported, and survived ten navigation rounds. On the
+  first frames of a slow scroll that collapsed the title, a native view trailed its row text by
+  about a third of a row before it caught up. Where that lag matters, prefer a drawn switch from
+  the active design system; keep the native one where the platform look is the point. A native
+  control also shows through a frust-drawn modal over it
+  (`native-controls-frust-modal-under-native-views`), and inside content moved by a paint-only
+  transform it keeps its untransformed place (`native-views-under-paint-transform`).
+- **Pull-to-refresh under a large title.** Pipe the scroll view's `ScrollInfo::overscroll` into
+  beUI `pull_to_refresh(..).overscroll(..)` and its `ScrollInfo::offset` into `.scroll_offset(..)`;
+  without the offset a downward drag over a scrolled-down page starts a refresh instead of
+  scrolling. `default_physics()` clamps on Android, so there the pull comes from the direct drag
+  at the top, not from overscroll. Native controls in the pulled content move with the pull.
+- **A bottom action bar.** Wrap the bar in `safe_area(..).top(false).keyboard(true)`. Inside
+  `native_scaffold` the body is already resized above the keyboard
+  (`resize_to_avoid_keyboard`, on by default), so on Android the bar read bottom padding 0 and
+  keyboard 0 and sat on the bottom navigation, and on the keyboard while it was up (gesture and
+  three-button navigation). On iOS the body runs under the bars, so `safe_area` pads by the bottom
+  inset at rest (not device-checked here). Read `window_insets()` to print the live values.
+- **Landscape.** A pinned two-button bar under the title and tabs left a phone in landscape no
+  body (Android, row 6): on a short screen hide the bar or let it scroll with the body.
+
 ## Key Types
 
 | Type | Purpose |

@@ -18,7 +18,9 @@
 //!
 //! **Deep links.** `native-widgets-demo://section/<label>` opens the tab an old
 //! section label now lives on and asks it to scroll to that section
-//! ([`AnchorRequest`]); `native-widgets-demo://tab/<slug>` opens a tab.
+//! ([`AnchorRequest`]); the same `section/<slug>` route also pushes a
+//! [`PushedPage`] on its tab (`section/frust-parts`);
+//! `native-widgets-demo://tab/<slug>` opens a tab.
 //!
 //! **Mode B.** Under the iOS translucent surface every unpainted pixel shows
 //! through, so the body's bottom layer is a surface-coloured [`AppBackground`].
@@ -41,8 +43,9 @@ use frust::{
 };
 use frust_glyph::{baseline, toast_host};
 use frust_native_widgets::{
-    ActionId, ActionItem, ChromeEvent, Leading, MenuItem, MenuItemId, NativeScaffoldView,
-    SearchEvent, SearchSpec, TabIcon, TabId, TabItem, ToolbarSpec, ToolbarStyle, native_scaffold,
+    ActionAvatar, ActionId, ActionItem, ChromeEvent, Leading, MenuItem, MenuItemId,
+    NativeScaffoldView, SearchEvent, SearchSpec, TabIcon, TabId, TabItem, ToolbarSpec,
+    ToolbarStyle, native_scaffold,
 };
 
 // ---------------------------------------------------------------------------
@@ -249,28 +252,84 @@ pub fn section_index_for(label: &str) -> Option<usize> {
     section_labels().position(|s| s.eq_ignore_ascii_case(label))
 }
 
-/// Where a deep link or a launch value lands: a tab, and the section anchor
-/// (the canonical section label) its body scrolls to, if any.
+/// A page a `section/<slug>` link pushes past its tab's root, as a detail
+/// page: routed like a section, without joining the per-family tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushedPage {
+    /// The Lab's [`pages::frust_parts`] page.
+    FrustParts,
+}
+
+impl PushedPage {
+    /// Every pushed page.
+    pub const ALL: [PushedPage; 1] = [PushedPage::FrustParts];
+
+    /// The page's `section/<slug>` deep-link slug.
+    pub const fn slug(self) -> &'static str {
+        match self {
+            PushedPage::FrustParts => pages::frust_parts::SLUG,
+        }
+    }
+
+    /// The tab whose navigator the page is pushed on.
+    pub const fn tab(self) -> Tab {
+        match self {
+            PushedPage::FrustParts => Tab::Lab,
+        }
+    }
+
+    /// The page whose slug is `slug`, case-insensitively.
+    pub fn from_slug(slug: &str) -> Option<PushedPage> {
+        PushedPage::ALL
+            .into_iter()
+            .find(|page| page.slug().eq_ignore_ascii_case(slug))
+    }
+
+    /// Push the page on its tab's navigator, unless it already shows there.
+    fn open(self, state: &NativeWidgetsDemoState) {
+        match self {
+            PushedPage::FrustParts => pages::frust_parts::open(state),
+        }
+    }
+}
+
+/// Where a deep link or a launch value lands: a tab, the section anchor (the
+/// canonical section label) its body scrolls to, if any, and the page pushed
+/// on it, if any.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Destination {
     /// The tab to select.
     pub tab: Tab,
     /// The section label to scroll to; `None` leaves the tab where it is.
     pub anchor: Option<&'static str>,
+    /// The page to push on the tab; `None` pushes nothing.
+    pub page: Option<PushedPage>,
 }
 
-/// The destination of a `section/<label>` link: the section's tab and anchor.
+/// The destination of a `section/<label>` link: the section's tab and
+/// anchor, or a [`PushedPage`]'s tab and page.
 pub fn section_destination(label: &str) -> Option<Destination> {
-    let index = section_index_for(label)?;
-    Some(Destination {
-        tab: SECTION_TABS[index],
-        anchor: section_labels().nth(index),
+    if let Some(index) = section_index_for(label) {
+        return Some(Destination {
+            tab: SECTION_TABS[index],
+            anchor: section_labels().nth(index),
+            page: None,
+        });
+    }
+    PushedPage::from_slug(label).map(|page| Destination {
+        tab: page.tab(),
+        anchor: None,
+        page: Some(page),
     })
 }
 
 /// The destination of a `tab/<slug>` link: the tab, no anchor.
 pub fn tab_destination(slug: &str) -> Option<Destination> {
-    Tab::from_slug(slug).map(|tab| Destination { tab, anchor: None })
+    Tab::from_slug(slug).map(|tab| Destination {
+        tab,
+        anchor: None,
+        page: None,
+    })
 }
 
 /// A request for a tab body to scroll to the section `anchor`, stamped with a
@@ -291,7 +350,7 @@ pub struct AnchorRequest {
 pub const SECTION_ENV_VAR: &str = "FRUST_DEMO_SECTION";
 
 /// The destination a [`SECTION_ENV_VAR`] value selects (surrounding whitespace
-/// ignored): a section label first, then a tab slug.
+/// ignored): a section label or [`PushedPage`] slug first, then a tab slug.
 pub fn destination_from_env_value(value: Option<&str>) -> Option<Destination> {
     let label = value?.trim();
     if label.is_empty() {
@@ -656,7 +715,7 @@ impl NativeWidgetsDemoState {
     }
 
     /// Select `destination`'s tab and, with an anchor, ask its body to scroll
-    /// there. Event-handler or router writes only.
+    /// there; with a page, push it there. Event-handler or router writes only.
     pub fn go(&self, destination: Destination) {
         if destination.tab != self.tab.get_untracked() {
             self.end_search();
@@ -667,6 +726,9 @@ impl NativeWidgetsDemoState {
             self.anchor_sequence.set(sequence);
             self.pending_anchor
                 .set(Some(AnchorRequest { anchor, sequence }));
+        }
+        if let Some(page) = destination.page {
+            page.open(self);
         }
     }
 }
@@ -731,6 +793,10 @@ const SEARCH_PLACEHOLDER: &str = "Search your work";
 const BELL: &str = "bell";
 /// Every tab root's overflow pull-down.
 const MORE: &str = "more";
+/// Home's trailing account avatar (initials in a circle).
+const ACCOUNT: &str = "account";
+/// The account avatar's initials, upper-cased here: the plugin draws them as given.
+const ACCOUNT_INITIALS: &str = "FD";
 /// A pushed detail page's pull-down.
 const DETAIL_MORE: &str = "detail-more";
 /// The detail toolbar's primary action.
@@ -969,8 +1035,9 @@ impl NativeWidgetsDemoApp {
 
     /// Above a root: the page's Share/Copy link menu. At a root: Home's
     /// prominent '+' menu and the bell (badged with `unread`; `None` while
-    /// hidden), then every tab's overflow menu. Home's search is its search
-    /// item, not an action.
+    /// hidden), then every tab's overflow menu, then Home's account avatar
+    /// at the trailing edge. Home's search is its search item, not an
+    /// action.
     fn actions(tab: Tab, pushed: bool, unread: Option<u32>) -> Vec<ActionItem> {
         if pushed {
             return vec![
@@ -998,7 +1065,14 @@ impl NativeWidgetsDemoApp {
                     MenuItem::new("about", "About"),
                 ]),
             ))
+            .chain((tab == Tab::Home).then(Self::account))
             .collect()
+    }
+
+    /// Home's account avatar: initials in a circle, its title the
+    /// accessibility label. A tap shows only in the chrome-event readout.
+    fn account() -> ActionItem {
+        ActionItem::new(ACCOUNT, "Account").avatar(ActionAvatar::Initials(ACCOUNT_INITIALS.into()))
     }
 
     /// The Comment/Info toolbar while Home shows a detail page with its
@@ -1063,12 +1137,13 @@ impl NativeWidgetsDemoApp {
         }
     }
 
-    /// Plain actions: the detail toolbar's Comment and Info. The bell's tap
-    /// shows only in the Home page's chrome-event readout.
+    /// Plain actions: the detail toolbar's Comment and Info. The bell's and
+    /// the account avatar's taps show only in the Home page's chrome-event
+    /// readout.
     fn on_action(state: &NativeWidgetsDemoState) -> impl Fn(ActionId) + Send + Sync + 'static {
         let (toasts, composer_open) = (state.toasts, state.composer_open);
         move |id: ActionId| match id.as_str() {
-            BELL => {}
+            BELL | ACCOUNT => {}
             COMMENT => composer_open.update(|open| *open = !*open),
             INFO => push_toast(toasts, "Pull request info".to_string()),
             _ => {}
@@ -1285,7 +1360,11 @@ mod deep_link_tests {
     }
 
     fn go(tab: Tab, anchor: Option<&'static str>) -> Option<DeepLinkAction> {
-        Some(DeepLinkAction::Go(Destination { tab, anchor }))
+        Some(DeepLinkAction::Go(Destination {
+            tab,
+            anchor,
+            page: None,
+        }))
     }
 
     #[test]
@@ -1315,6 +1394,32 @@ mod deep_link_tests {
                     "{url}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_frust_parts_slug_pushes_its_page_on_lab_case_insensitively() {
+        let pushed = Some(DeepLinkAction::Go(Destination {
+            tab: Tab::Lab,
+            anchor: None,
+            page: Some(PushedPage::FrustParts),
+        }));
+        for spelled in ["frust-parts", "Frust-Parts", "FRUST-PARTS"] {
+            let url = format!("native-widgets-demo://section/{spelled}");
+            assert_eq!(plan_deep_link(&link(&url, 1), None), pushed, "{url}");
+        }
+        assert_eq!(
+            plan_deep_link(&link("native-widgets-demo://tab/frust-parts", 1), None),
+            Some(DeepLinkAction::UnknownLabel("frust-parts".to_string())),
+            "a pushed page is not a tab"
+        );
+        for page in PushedPage::ALL {
+            assert_eq!(PushedPage::from_slug(page.slug()), Some(page));
+            assert_eq!(
+                section_index_for(page.slug()),
+                None,
+                "a page slug is no section label"
+            );
         }
     }
 
@@ -1414,6 +1519,7 @@ mod deep_link_tests {
         let stress = Some(Destination {
             tab: Tab::Lab,
             anchor: Some("Stress"),
+            page: None,
         });
         assert_eq!(destination_from_env_value(Some("stress")), stress);
         assert_eq!(destination_from_env_value(Some("  Stress\n")), stress);
@@ -1422,6 +1528,7 @@ mod deep_link_tests {
             Some(Destination {
                 tab: Tab::Controls,
                 anchor: Some("Controls"),
+                page: None,
             }),
             "a section label wins over the tab slug it shares"
         );
@@ -1430,6 +1537,15 @@ mod deep_link_tests {
             Some(Destination {
                 tab: Tab::Dialogs,
                 anchor: None,
+                page: None,
+            })
+        );
+        assert_eq!(
+            destination_from_env_value(Some("frust-parts")),
+            Some(Destination {
+                tab: Tab::Lab,
+                anchor: None,
+                page: Some(PushedPage::FrustParts),
             })
         );
         assert_eq!(destination_from_env_value(Some("nope")), None);
@@ -1671,7 +1787,7 @@ mod chrome_action_tests {
     fn home_shows_a_prominent_new_the_bell_and_more() {
         let actions = NativeWidgetsDemoApp::actions(Tab::Home, false, Some(2));
         let ids: Vec<&str> = actions.iter().map(|a| a.id().as_str()).collect();
-        assert_eq!(ids, [ADD, BELL, MORE]);
+        assert_eq!(ids, [ADD, BELL, MORE, ACCOUNT]);
         assert_ne!(
             actions[0],
             actions[0].clone().prominent(false),
@@ -1680,10 +1796,31 @@ mod chrome_action_tests {
         assert_eq!(actions[1], NativeWidgetsDemoApp::bell(2));
         let others = NativeWidgetsDemoApp::actions(Tab::Lab, false, Some(2));
         let ids: Vec<&str> = others.iter().map(|a| a.id().as_str()).collect();
-        assert_eq!(ids, [MORE], "the bell is Home's alone");
+        assert_eq!(ids, [MORE], "the bell and the avatar are Home's alone");
         let hidden = NativeWidgetsDemoApp::actions(Tab::Home, false, None);
         let ids: Vec<&str> = hidden.iter().map(|a| a.id().as_str()).collect();
-        assert_eq!(ids, [ADD, MORE], "a hidden bell rebuilds Home's actions");
+        assert_eq!(
+            ids,
+            [ADD, MORE, ACCOUNT],
+            "a hidden bell rebuilds Home's actions"
+        );
+        let pushed = NativeWidgetsDemoApp::actions(Tab::Home, true, Some(2));
+        assert!(
+            pushed.iter().all(|a| a.id().as_str() != ACCOUNT),
+            "the avatar shows at Home's root only"
+        );
+    }
+
+    #[test]
+    fn home_trails_an_initials_avatar_reported_as_an_action() {
+        let account = NativeWidgetsDemoApp::account();
+        assert_eq!(account.id().as_str(), ACCOUNT);
+        assert_eq!(
+            account,
+            ActionItem::new(ACCOUNT, "Account").avatar(ActionAvatar::Initials("FD".into()))
+        );
+        let actions = NativeWidgetsDemoApp::actions(Tab::Home, false, Some(0));
+        assert_eq!(actions.last(), Some(&account), "at the trailing edge");
     }
 
     #[test]
