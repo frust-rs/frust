@@ -744,11 +744,13 @@ pub fn displaced_composition_signal(
 /// treat the element as secure entry, which is also what stops a mobile
 /// keyboard offering the field's text as a suggestion or learning it. The
 /// paired `autocomplete="new-password"` refuses autofill on a secret field,
-/// where a plain `off` is widely ignored. A secret field whose
-/// [`ImeHints::password_autofill`] is off (a masked value that is not an account
-/// password) gets `autocomplete="off"` instead, so the browser's password manager
-/// is not invited to offer or save a password for it; the element stays
-/// `type="password"`. A hint the browser may ignore. `inputmode="text"` pins the plain
+/// where a plain `off` is widely ignored, so every secret field keeps it,
+/// whatever [`ImeHints::password_autofill`] says: at worst a browser offers to
+/// save or generate a password, never to fill a saved one. A secret field whose
+/// `password_autofill` is off (a masked value that is not an account password)
+/// also carries `data-1p-ignore` and `data-lpignore`, the opt-out attributes the
+/// common password-manager extensions honour. A hint they may ignore.
+/// `inputmode="text"` pins the plain
 /// text keyboard for a field that refuses suggestions, so a browser cannot pick
 /// a layout from the element type and bring its own suggestion strip with it.
 /// The rest are the baseline that keeps the browser's text services off *every*
@@ -787,19 +789,16 @@ pub fn overlay_attributes(
     let mut attributes = vec![
         ("id", OVERLAY_ID),
         ("type", if secret { "password" } else { "text" }),
-        (
-            "autocomplete",
-            if secret && hints.password_autofill {
-                "new-password"
-            } else {
-                "off"
-            },
-        ),
+        ("autocomplete", if secret { "new-password" } else { "off" }),
         ("autocorrect", "off"),
         ("autocapitalize", "off"),
         ("spellcheck", "false"),
         ("tabindex", "-1"),
     ];
+    if secret && !hints.password_autofill {
+        attributes.push(("data-1p-ignore", "true"));
+        attributes.push(("data-lpignore", "true"));
+    }
     if suppress_soft_keyboard {
         attributes.push(("inputmode", "none"));
     } else if let Some(mode) = keyboard_inputmode(keyboard_type) {
@@ -2447,19 +2446,26 @@ mod tests {
     }
 
     #[test]
-    fn a_secret_without_password_autofill_keeps_the_password_type_and_turns_autocomplete_off() {
+    fn a_secret_without_password_autofill_still_refuses_fill_and_opts_out_of_managers() {
         let no_autofill = ImeHints::SECRET.with_password_autofill(false);
         assert_eq!(attribute(no_autofill, false, "type"), Some("password"));
-        assert_eq!(attribute(no_autofill, false, "autocomplete"), Some("off"));
-        assert_eq!(attribute(no_autofill, false, "inputmode"), Some("text"));
+        // `off` is ignored on a password input; `new-password` is what keeps a
+        // saved password from being filled, so the opt-out must not drop it.
         assert_eq!(
-            attribute(
-                ImeHints::DEFAULT.with_password_autofill(false),
-                false,
-                "autocomplete"
-            ),
-            Some("off")
+            attribute(no_autofill, false, "autocomplete"),
+            Some("new-password")
         );
+        assert_eq!(
+            attribute(no_autofill, false, "data-1p-ignore"),
+            Some("true")
+        );
+        assert_eq!(attribute(no_autofill, false, "data-lpignore"), Some("true"));
+        assert_eq!(attribute(no_autofill, false, "inputmode"), Some("text"));
+        // A plain secret field carries no opt-out; a visible field is unchanged.
+        assert_eq!(attribute(ImeHints::SECRET, false, "data-1p-ignore"), None);
+        let visible = ImeHints::DEFAULT.with_password_autofill(false);
+        assert_eq!(attribute(visible, false, "autocomplete"), Some("off"));
+        assert_eq!(attribute(visible, false, "data-lpignore"), None);
         // The flag moving on a live secret element is a rebuild, like any other.
         assert!(overlay_needs_rebuild(
             Some(hint(ImeHints::SECRET, false)),
