@@ -395,7 +395,7 @@
 //! (`docs/CODE_STANDARDS.md` Semantics: a node with something to say keeps it).
 //!
 //! Read-only is orthogonal to [`obscured`](TextInputView::obscured) — never
-//! touching masking, the mirror or the published `ImeContentType` hint, so a
+//! touching masking, the mirror or the published `ImeHints` flags, so a
 //! read-only obscured field still reports `Role::PasswordInput` with a masked
 //! a11y value — and to the *Chrome* geometry setters. The two refusals compose
 //! rather than cancel: an obscured field hands out neither its secret nor its
@@ -416,17 +416,19 @@
 //! grapheme masks to exactly one bullet.
 //!
 //! **Scope boundary.** Obscuring is visual masking plus a [`Role::PasswordInput`]
-//! semantics node plus an IME content-type hint: `obscured(true)` publishes
-//! [`ImeContentType::Password`] on [`ImeState::content_type`], computed live on
+//! semantics node plus IME hint flags: `obscured(true)` publishes
+//! [`ImeHints::SECRET`] on [`ImeState::hints`], computed live on
 //! every publication (event pass, paint-pass republish, disabled-while-focused
 //! release), so a newly focused obscured field never has a window where it
-//! publishes `Normal`. The published [`ImeState`] still carries the **real** text
+//! publishes a non-secret surface. The published [`ImeState`] still carries the **real** text
 //! (the platform IME mirror requires it), and the hint, not redaction, is what is
 //! supposed to keep the platform's suggestion strip and learned-word dictionary
 //! from seeing it — **a guarantee only as good as the shells honouring the
-//! hint**, which this widget can ask for but never prove. `obscured` is the
-//! field's sole content-type signal (see [`ImeContentType`] on why a shell must
-//! not fall back to non-secret behaviour for an unrecognized variant).
+//! hint**, which this widget can ask for but never prove. `obscured` always
+//! wins: a secret field ignores the assistance setters
+//! ([`autocorrect`](TextInputView::autocorrect) and its siblings). It is also
+//! the only way in: an unobscured field publishes `secret` false whatever
+//! [`ime_hints`](TextInputView::ime_hints) was given.
 //!
 //! # Chrome
 //!
@@ -458,8 +460,8 @@ use frust_core::accesskit::{Action, CustomAction, Role};
 use frust_core::event::PointerSource;
 use frust_core::{
     AnyView, BoxConstraints, BuildCtx, ChangeFlags, CornerRadii, EditCommand, EditingState,
-    EventCtx, EventResult, FocusHandle, FrameTime, ImeContentType, ImeEvent, ImeState, InputEvent,
-    Key, KeyEvent, KeyboardType, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerPhase,
+    EventCtx, EventResult, FocusHandle, FrameTime, ImeEvent, ImeHints, ImeState, InputEvent, Key,
+    KeyEvent, KeyboardType, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerPhase,
     SelectionToolbarActions, SelectionToolbarPolicy, SelectionToolbarRequest, SemanticsCtx,
     TOUCH_SLOP, View, Widget, selection_toolbar_builder, selection_toolbar_policy,
 };
@@ -767,6 +769,8 @@ pub struct TextInputView<State: 'static> {
     /// Whether the rendered glyphs are masked (password mode) — see
     /// [`TextInputView::obscured`].
     obscured: bool,
+    /// Keyboard-behaviour flags — see [`TextInputView::ime_hints`].
+    ime_hints: ImeHints,
     /// Soft-keyboard layout hint — see [`TextInputView::keyboard_type`].
     keyboard_type: KeyboardType,
     /// Text alignment override — see [`TextInputView::text_align`].
@@ -833,6 +837,7 @@ pub fn text_input<State: 'static, F: Fn(&mut State, String) + 'static>(
         enabled: true,
         read_only: false,
         obscured: false,
+        ime_hints: ImeHints::DEFAULT,
         keyboard_type: KeyboardType::Text,
         text_align: None,
         pad_x: PAD_X,
@@ -1237,10 +1242,48 @@ impl<State: 'static> TextInputView<State> {
     /// field reports itself to accessibility as
     /// [`Role::PasswordInput`]. See the [module docs](self) for what obscuring
     /// deliberately does *not* do (no autofill, no redaction of the published
-    /// text). The field publishes a password content type, which Android maps
-    /// onto a password input type and iOS onto secure text entry.
+    /// text). The field publishes [`ImeHints::SECRET`], which Android maps
+    /// onto a password input type and iOS onto secure text entry; it overrides
+    /// every assistance setter below.
     pub fn obscured(mut self, obscured: bool) -> Self {
         self.obscured = obscured;
+        self
+    }
+
+    /// Let the keyboard correct what is typed (default `true`).
+    pub fn autocorrect(mut self, on: bool) -> Self {
+        self.ime_hints.autocorrect = on;
+        self
+    }
+
+    /// Let the keyboard show word suggestions (default `true`).
+    pub fn suggestions(mut self, on: bool) -> Self {
+        self.ime_hints.suggestions = on;
+        self
+    }
+
+    /// Let the keyboard learn words from the text (default `true`).
+    pub fn keyboard_learning(mut self, on: bool) -> Self {
+        self.ime_hints.learning = on;
+        self
+    }
+
+    /// Let the keyboard insert smart quotes, dashes and spacing (default `true`).
+    pub fn smart_punctuation(mut self, on: bool) -> Self {
+        self.ime_hints.smart_punctuation = on;
+        self
+    }
+
+    /// Let the keyboard capitalise sentences (default `true`).
+    pub fn autocapitalize(mut self, on: bool) -> Self {
+        self.ime_hints.autocapitalize = on;
+        self
+    }
+
+    /// Set every keyboard-behaviour flag at once (default [`ImeHints::DEFAULT`]).
+    /// `secret` only turns assistance off here; [`obscured(true)`](Self::obscured) makes it secret.
+    pub fn ime_hints(mut self, hints: ImeHints) -> Self {
+        self.ime_hints = hints;
         self
     }
 
@@ -1496,6 +1539,9 @@ pub struct TextInputWidget {
     /// Kept alongside `mask_editor` (which it decides) so `rebuild` can compare
     /// it and `semantics` can pick its role without inspecting the mirror.
     obscured: bool,
+    /// The keyboard-behaviour flags published unless obscured — see
+    /// [`TextInputView::ime_hints`].
+    ime_hints: ImeHints,
     /// The soft-keyboard layout hint published on the IME surface — see
     /// [`TextInputView::keyboard_type`].
     keyboard_type: KeyboardType,
@@ -2151,18 +2197,20 @@ impl TextInputWidget {
             active: true,
             editing,
             caret,
-            // `obscured` is the field's *only* content-type signal for now (no
-            // builder exposes an override — see the module docs' rationale).
-            // Computed live from `self.obscured` on every call, so there is no
-            // window where a masked field publishes `Normal`: the very first
+            // `obscured` always wins over the assistance setters. Computed live
+            // from `self.obscured` on every call, so there is no window where a
+            // masked field publishes a non-secret surface: the very first
             // `ImeState` a newly focused obscured field emits already carries
-            // `Password`, which is what actually closes the suggestion-strip
-            // leak (a field that starts `Normal` and flips a frame later has
+            // `SECRET`, which is what actually closes the suggestion-strip leak
+            // (a field that starts non-secret and flips a frame later has
             // already leaked to the IME).
-            content_type: if self.obscured {
-                ImeContentType::Password
+            // Secrecy comes from `obscured` alone: an unobscured field never
+            // publishes `secret`, whatever `.ime_hints` was given. A caller that
+            // asked for `secret` still gets the assistance that flag turns off.
+            hints: if self.obscured {
+                ImeHints::SECRET
             } else {
-                ImeContentType::Normal
+                self.ime_hints.effective().with_secret(false)
             },
             // A read-only field publishes an *active* surface like any other —
             // the shells' clipboard routes (the web overlay's DOM `copy`
@@ -2171,7 +2219,6 @@ impl TextInputWidget {
             // having nothing to type into.
             suppress_soft_keyboard: !self.editable(),
             keyboard_type: self.keyboard_type,
-            alt_is_meta: false,
         }
     }
 
@@ -2928,6 +2975,7 @@ impl<State: 'static> View<State> for TextInputView<State> {
             enabled: self.enabled,
             read_only: self.read_only,
             obscured: self.obscured,
+            ime_hints: self.ime_hints,
             keyboard_type: self.keyboard_type,
             text_align: self.text_align,
             release_focus_pending: false,
@@ -3104,6 +3152,12 @@ impl<State: 'static> View<State> for TextInputView<State> {
             element.obscured = self.obscured;
             element.rebuild_mask_editor();
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        // Hint-flag reconcile: carried on the IME surface that paint
+        // republishes, so a repaint reaches the shell; no size depends on it.
+        if prev.ime_hints != self.ime_hints {
+            element.ime_hints = self.ime_hints;
+            flags |= ChangeFlags::PAINT;
         }
         // Keyboard-layout hint reconcile: it is carried on the IME surface that
         // paint republishes, so a repaint reaches the shell; no size depends on it.
@@ -8988,7 +9042,7 @@ mod tests {
     #[test]
     fn read_only_obscured_field_stays_password_role_and_copies_nothing() {
         // Orthogonality: `read_only` never touches masking or the IME
-        // content-type hint. The two refusals compose rather than cancel — the
+        // hint flags. The two refusals compose rather than cancel — the
         // field focuses like any read-only one, and hands out neither the
         // secret nor its bullets.
         let mut state = AppState {
@@ -9019,9 +9073,9 @@ mod tests {
 
         let ime = root.ime_state().expect("focused");
         assert_eq!(
-            ime.content_type,
-            ImeContentType::Password,
-            "the content-type hint is read-only's business to leave alone"
+            ime.hints,
+            ImeHints::SECRET,
+            "the hint flags are not read-only's business to touch"
         );
         assert!(ime.suppress_soft_keyboard);
 
@@ -9574,7 +9628,7 @@ mod tests {
     }
 
     #[test]
-    fn an_obscured_numeric_field_publishes_password_and_number_together() {
+    fn an_obscured_numeric_field_publishes_secret_and_number_together() {
         let kb = std::cell::Cell::new(KeyboardType::Number);
         let mut state = AppState {
             value: "1234".to_string(),
@@ -9586,7 +9640,7 @@ mod tests {
         root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
 
         let ime = root.ime_state().expect("focused");
-        assert_eq!(ime.content_type, ImeContentType::Password);
+        assert_eq!(ime.hints, ImeHints::SECRET);
         assert_eq!(ime.keyboard_type, KeyboardType::Number);
     }
 
@@ -9608,15 +9662,14 @@ mod tests {
         assert_eq!(ime.keyboard_type, KeyboardType::Decimal);
     }
 
-    // --- content_type (widget half) ---
+    // --- hints (widget half) ---
     //
-    // These lock the widget's IME content-type mapping only — the leak this
-    // closes lives at the platform seam, and no widget-level test can observe
-    // whether a shell actually honours the hint. See the module docs' scope
-    // boundary and `ImeContentType`'s own docs.
+    // These lock the widget's IME hint mapping only — the leak this closes
+    // lives at the platform seam, and no widget-level test can observe whether
+    // a shell actually honours the flags. See the module docs' scope boundary.
 
     #[test]
-    fn obscured_publishes_password_content_type_across_focus_edit_and_refocus() {
+    fn obscured_publishes_secret_hints_across_focus_edit_and_refocus() {
         let mut state = AppState {
             value: "hunter2".to_string(),
             ..AppState::default()
@@ -9627,18 +9680,18 @@ mod tests {
         // Focus.
         root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
         assert_eq!(
-            root.ime_state().expect("focused").content_type,
-            ImeContentType::Password,
+            root.ime_state().expect("focused").hints,
+            ImeHints::SECRET,
             "an obscured field's very first published IME surface must already \
-             be Password"
+             be secret"
         );
 
         // Edit.
         root.event(&mut state, &ch("x"));
         assert_eq!(
-            root.ime_state().expect("still focused").content_type,
-            ImeContentType::Password,
-            "content type must not drop on edit"
+            root.ime_state().expect("still focused").hints,
+            ImeHints::SECRET,
+            "the secret flags must not drop on edit"
         );
 
         // Blur, then re-focus.
@@ -9646,36 +9699,33 @@ mod tests {
         assert!(root.ime_state().is_none(), "blur unpublishes the surface");
         root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
         assert_eq!(
-            root.ime_state().expect("re-focused").content_type,
-            ImeContentType::Password,
-            "content type must be correct again on re-focus, not just the first time"
+            root.ime_state().expect("re-focused").hints,
+            ImeHints::SECRET,
+            "the secret flags must be correct again on re-focus, not just the first time"
         );
     }
 
     #[test]
-    fn unobscured_field_publishes_the_default_no_hint_content_type() {
+    fn unobscured_field_publishes_the_default_hints() {
         // No behaviour change for the common case: a plain field's published
-        // surface keeps the `Normal` default it always had.
+        // surface keeps the default flags it always had.
         let mut state = AppState::default();
         let mut root = harness(&mut state);
 
         root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
-        assert_eq!(
-            root.ime_state().expect("focused").content_type,
-            ImeContentType::Normal
-        );
+        assert_eq!(root.ime_state().expect("focused").hints, ImeHints::DEFAULT);
 
         root.event(&mut state, &ch("h"));
         assert_eq!(
-            root.ime_state().expect("still focused").content_type,
-            ImeContentType::Normal
+            root.ime_state().expect("still focused").hints,
+            ImeHints::DEFAULT
         );
     }
 
     #[test]
-    fn obscured_content_type_is_correct_on_the_first_publication_after_focus() {
+    fn obscured_hints_are_correct_on_the_first_publication_after_focus() {
         // The ordering guarantee the security fix rests on: a field that starts
-        // `Normal` and flips to `Password` a frame later has already leaked to
+        // non-secret and flips to secret a frame later has already leaked to
         // the platform IME (see the module docs). Assert there is no such
         // window by checking the *very first* `ImeState` a freshly built,
         // never-before-focused obscured field emits — a single `Down` event,
@@ -9697,15 +9747,145 @@ mod tests {
             .ime_state()
             .expect("focusing publishes the first IME surface");
         assert_eq!(
-            ime.content_type,
-            ImeContentType::Password,
+            ime.hints,
+            ImeHints::SECRET,
             "the first-ever publication for an obscured field must already \
-             carry Password"
+             carry the secret flags"
         );
         assert_eq!(
             ime.editing.text, "hunter2",
             "sanity: this is the real first publication, not a stale one"
         );
+    }
+
+    /// Focus a field built by `shape` over the fixture and return its published hints.
+    fn published_hints(
+        shape: impl Fn(TextInputView<AppState>) -> TextInputView<AppState>,
+    ) -> ImeHints {
+        let mut state = AppState::default();
+        let mut logic = move |state: &mut AppState| {
+            shape(text_input(
+                state.value.clone(),
+                |s: &mut AppState, v: String| s.value = v,
+            ))
+        };
+        let mut root = options_root(&mut logic, &mut state);
+        root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
+        root.ime_state().expect("focused").hints
+    }
+
+    #[test]
+    fn a_default_field_publishes_the_default_hints() {
+        assert_eq!(published_hints(|v| v), ImeHints::DEFAULT);
+    }
+
+    #[test]
+    fn each_assistance_setter_flips_only_its_flag() {
+        let d = ImeHints::DEFAULT;
+        assert_eq!(
+            published_hints(|v| v.autocorrect(false)),
+            d.with_autocorrect(false)
+        );
+        assert_eq!(
+            published_hints(|v| v.suggestions(false)),
+            d.with_suggestions(false)
+        );
+        assert_eq!(
+            published_hints(|v| v.keyboard_learning(false)),
+            d.with_learning(false)
+        );
+        assert_eq!(
+            published_hints(|v| v.smart_punctuation(false)),
+            d.with_smart_punctuation(false)
+        );
+        assert_eq!(
+            published_hints(|v| v.autocapitalize(false)),
+            d.with_autocapitalize(false)
+        );
+        assert_eq!(
+            published_hints(|v| v.ime_hints(ImeHints::EXACT)),
+            ImeHints::EXACT
+        );
+    }
+
+    #[test]
+    fn the_setters_compose_with_each_other_and_with_ime_hints() {
+        assert_eq!(
+            published_hints(|v| v.autocorrect(false).suggestions(false)),
+            ImeHints::DEFAULT
+                .with_autocorrect(false)
+                .with_suggestions(false)
+        );
+        assert_eq!(
+            published_hints(|v| v.ime_hints(ImeHints::EXACT).autocapitalize(true)),
+            ImeHints::EXACT.with_autocapitalize(true)
+        );
+    }
+
+    #[test]
+    fn obscured_overrides_every_assistance_setter() {
+        let all_on = |v: TextInputView<AppState>| {
+            v.autocorrect(true)
+                .suggestions(true)
+                .keyboard_learning(true)
+                .smart_punctuation(true)
+                .autocapitalize(true)
+        };
+        assert_eq!(
+            published_hints(move |v| all_on(v).obscured(true)),
+            ImeHints::SECRET
+        );
+        assert_eq!(
+            published_hints(move |v| all_on(v.obscured(true))),
+            ImeHints::SECRET
+        );
+        assert_eq!(
+            published_hints(|v| v.ime_hints(ImeHints::EXACT).obscured(true)),
+            ImeHints::SECRET
+        );
+    }
+
+    #[test]
+    fn ime_hints_never_make_an_unobscured_field_secret() {
+        assert_eq!(
+            published_hints(|v| v.ime_hints(ImeHints::SECRET)),
+            ImeHints::SECRET.with_secret(false)
+        );
+        let mixed = ImeHints::DEFAULT
+            .with_secret(true)
+            .with_autocorrect(false)
+            .with_empty_backspace(true);
+        assert_eq!(
+            published_hints(move |v| v.ime_hints(mixed)),
+            ImeHints::SECRET
+                .with_secret(false)
+                .with_empty_backspace(true),
+            "a requested secret keeps assistance off and the other behaviour flags"
+        );
+        assert_eq!(
+            published_hints(|v| v.ime_hints(ImeHints::SECRET).obscured(true)),
+            ImeHints::SECRET
+        );
+    }
+
+    #[test]
+    fn a_rebuild_that_changes_the_hints_republishes_them() {
+        let on = std::cell::Cell::new(true);
+        let mut state = AppState::default();
+        let mut logic = |state: &mut AppState| {
+            text_input(state.value.clone(), |s: &mut AppState, v: String| {
+                s.value = v
+            })
+            .autocorrect(on.get())
+        };
+        let mut root = options_root(&mut logic, &mut state);
+        root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
+        assert!(root.ime_state().expect("focused").hints.autocorrect);
+
+        on.set(false);
+        root.rebuild(&mut logic, &mut state);
+        root.paint(&mut NullScene, FrameTime::ZERO);
+        assert!(!root.ime_state().expect("still focused").hints.autocorrect);
     }
 
     // --- Clipboard and selection commands ---

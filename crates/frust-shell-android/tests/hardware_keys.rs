@@ -430,7 +430,7 @@ fn a_handled_press_reaches_no_fallback() {
 /// (`KEY_VERDICT_DELIVERED`, not left) while a field is focused, bare or
 /// modified, is consumed in `onKeyDown` (its up too, through
 /// `consumedDownKeys`) and reaches no fallback and no editor action, whatever
-/// the field's content type. The field gets that Enter once. With no field
+/// the field's hint flags. The field gets that Enter once. With no field
 /// focused the rule does not apply and the press goes to `super`.
 #[test]
 fn a_declined_enter_is_consumed_for_every_field() {
@@ -452,6 +452,9 @@ fn a_declined_enter_is_consumed_for_every_field() {
         "isAltPressed",
         "isMetaPressed",
         "contentType",
+        "ImeWireHints",
+        ".hints",
+        "lastKnownState.hints",
     ] {
         assert!(
             !helper.contains(narrowing),
@@ -586,7 +589,14 @@ fn pre_ime_offer_is_gated_only_on_the_handle_and_offerable() {
         "if (handle == 0L || !offerable(event)) { return super.onKeyPreIme(keyCode, event) }",
         "only a missing handle or an unofferable event skips the pre-IME offer",
     );
-    for focus in ["imeActive", "lastKnownState", "contentType"] {
+    for focus in [
+        "imeActive",
+        "lastKnownState",
+        "contentType",
+        "ImeWireHints",
+        ".hints",
+        "lastKnownState.hints",
+    ] {
         assert!(
             !body.contains(focus),
             "the pre-IME offer does not depend on the focused field: `{focus}`"
@@ -633,7 +643,7 @@ fn a_declined_pre_ime_press_is_recorded_and_returns_super() {
 }
 
 /// Guarantee: the Terminal-specific key helpers are gone, and the key path
-/// treats every field alike. The content type itself still maps to an input
+/// treats every field alike. The hint flags themselves still map to an input
 /// type outside the key path.
 #[test]
 fn terminal_key_helpers_are_gone() {
@@ -655,10 +665,15 @@ fn terminal_key_helpers_are_gone() {
         "private fun offerKey(",
     ] {
         let body = block(&kotlin, sig);
-        assert!(
-            !body.contains("CONTENT_TYPE_TERMINAL") && !body.contains("contentType"),
-            "{sig} reads no content type"
-        );
+        for hint in [
+            "CONTENT_TYPE_TERMINAL",
+            "contentType",
+            "ImeWireHints",
+            ".hints",
+            "lastKnownState.hints",
+        ] {
+            assert!(!body.contains(hint), "{sig} reads no hint state: `{hint}`");
+        }
     }
 }
 

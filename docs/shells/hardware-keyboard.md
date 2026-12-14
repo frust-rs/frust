@@ -77,11 +77,11 @@ ABI, an offer stage on either mobile view or the published shortcut set.
   modifiers. It exists for a widget whose content is not the platform buffer, such as a terminal,
   which would otherwise never see the key. After the key the host reads Rust's editing state back
   instead of re-applying its own mirror. On iOS `hasText` stays true while the focused field's
-  content type is Terminal, so UIKit keeps calling `deleteBackward`. **Intentional platform
+  `empty_backspace` hint is set, so UIKit keeps calling `deleteBackward`. **Intentional platform
   difference:** on iOS a hardware Backspace at caret 0 is also reported, because UIKit routes it
   through `deleteBackward`; on Android only the soft keyboard's delete is reported and the hardware
-  path is unchanged. An empty field on iOS (not a Terminal one) may not report if UIKit skips
-  `deleteBackward` while `hasText` is false. On Android a delete the keyboard app itself
+  path is unchanged. An empty field on iOS (one without `empty_backspace`) may not report if
+  UIKit skips `deleteBackward` while `hasText` is false. On Android a delete the keyboard app itself
   sends through the input connection counts as soft, whatever produced it, and a held key
   arrives as a burst of separate presses, none marked as a repeat.
 

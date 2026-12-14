@@ -92,31 +92,49 @@ page's Key capture widgets (`capture-handles`, `capture-declines` and the two st
 below them; log lines `frust-gate key-capture <n> <entry>`, see the playground README) and a page
 registering a few `shortcuts(..)` chords, some under `.group(..)`. **Results:** Android (a phone on
 Android 14 with a virtual hardware keyboard, 2026-12-09): focus move by tap passed and the shortcut
-helper listed its groups; on an iPhone focus move by tap passed too. The Key capture and stock-field
-legs below have not yet run on a device, nor the iOS overlay, iOS keys on a physical keyboard, focus
-move by Tab or a runtime-added binding.
+helper listed its groups; on an iPhone focus move by tap passed too. Android (a phone on Android
+14, Gboard, a virtual hardware keyboard and injected keys, 2026-12-14): `capture-handles`,
+`capture-declines` and the stock field passed, and during a Japanese-layout composition the
+keyboard took Enter, Shift+Enter and Escape itself (details in each leg). Command and Meta chords
+were not tested. Not covered on Android: a keyboard that passes Enter or Escape through while
+composing (routes `left-enter`, `left-escape`), since the English layout did not compose in the
+stock field and the Japanese layout consumed both keys. Not run yet: the iOS Key capture and
+stock-field legs, the iOS overlay, iOS keys on a physical keyboard, focus move by Tab and a
+runtime-added binding.
 
 - **`capture-handles`:** every key, bare and under Shift, Ctrl, Alt and Command, logs one `kd` (and
   one `ku` on release) and nothing else happens: no text, no editor action, no clipboard (Android's
-  Ctrl+C does not copy), and nothing reaches the platform.
+  Ctrl+C does not copy), and nothing reaches the platform. Android passed (Command/Meta not tested);
+  iOS not run yet.
 - **`capture-declines`:** each key logs one `kd`, then the platform acts as for any editable: typed
   characters and Backspace/Delete reach it as `ime` entries once; on Android Ctrl+C/X/V/A run the
   edit command; Enter, bare or under Shift, Ctrl, Alt or Command, logs once and nothing follows (no
-  editor action, no second Enter, on iOS no inserted Return).
+  editor action, no second Enter, on iOS no inserted Return). Android passed (typed characters and
+  Backspace once as `ime` entries, Ctrl+A and Ctrl+C ran the edit command, Enter logged once bare
+  and under Shift, Ctrl and Alt); iOS not run yet.
 - **Stock field:** plain and Shift letters, Alt+letter (the layout's character), Backspace, Delete
   and the platform edit chords act once, with no duplicate; on iOS the arrows, Home and End move
   the caret once, on Android the field moves it; Enter submits once, and Shift+Enter in a
   multi-line field follows `submit_on_enter` inverted. During a composition every key stays with
-  the keyboard. Other chords (Ctrl+B) reach shortcut bindings, not the text.
-- **Enter during a composition, hardware keyboard (not run yet):** start a composition in a stock
+  the keyboard. Other chords (Ctrl+B) reach shortcut bindings, not the text. Android passed: each
+  of those keys acted once, Ctrl+A, Ctrl+C and Ctrl+V selected, copied and pasted, Ctrl+B typed
+  nothing, Tab moved focus, Enter submitted once, and in a multi-line field Enter inserted a
+  newline and Shift+Enter submitted. iOS not run yet.
+- **Enter during a composition, hardware keyboard (Android: only the consumed case ran; iOS not
+  run yet):** start a composition in a stock
   field (a composing span on Android, marked text on iOS) and press Enter, then Shift+Enter in a
   multi-line field. Where the keyboard app does not take the Enter, the composition ends with its
   text kept and the field submits once, or inserts one newline; no text is lost and no second
   Enter follows. Shift+Enter gives the same result as Shift+Enter outside a composition. On
-  Android the `frust-keys` line reads `verdict=left` with route `left-enter`.
-- **Escape during a composition, hardware keyboard (not run yet):** compose as above and press a
-  bare Escape. The keyboard app gets it first; on Android the app never navigates back and the
-  field keeps focus (route `left-escape` when the keyboard app passes it on).
+  Android the `frust-keys` line reads `verdict=left` with route `left-enter`. Android with a
+  Japanese layout: the keyboard took Enter and Shift+Enter and committed the composition, with no
+  submit and no newline; the pass-through route is untested.
+- **Escape during a composition, hardware keyboard (Android: only the consumed case ran; iOS not
+  run yet):** compose as above and press a bare Escape. The keyboard app gets it first; on Android
+  the app never navigates back and the field keeps focus (route `left-escape` when the keyboard
+  app passes it on). Android with a Japanese layout: the keyboard took Escape and cancelled the
+  composition, the app did not navigate back and the field kept focus; the pass-through route is
+  untested.
 - **Focus move during composition:** compose text (marked text on iOS, a composing span on
   Android), then focus a second field by tap or Tab. The composition ends without being pushed into
   the second field, the second field's text is intact, and the next edit lands in it only.
@@ -132,6 +150,30 @@ move by Tab or a runtime-added binding.
 - **Android shortcut helper:** Meta+/ lists the shortcuts, one section per group and the rest
   under the app label; F13 and above and multi-code-unit keys are absent; a binding added at
   runtime appears the next time the helper opens.
+
+## Keyboard hint flags manual test (Android and iOS)
+
+A device gate for the `ImeHints` flags ([appearance-and-text-input.md](appearance-and-text-input.md)
+holds the per-flag table). Needs a text field per flag, built with `text_input(..)` and the setter
+named below. **Not run yet on either platform.** On Android, `adb shell dumpsys input_method` names
+the focused field's `inputType` and `imeOptions`; on iOS the flags are judged by behaviour. Legs,
+per device:
+
+- **`obscured(true)` (secret):** Android shows the password input type and the no-suggestions and
+  no-personalised-learning flags; iOS echoes bullets, offers no suggestion bar and drops typed
+  text from the accessibility tree. An assistance setter on the same field changes nothing.
+- **`.suggestions(false)`:** Android sets the no-suggestions flag in `inputType`; iOS shows no
+  suggestion bar and also stops autocorrect, smart punctuation and capitalisation, whatever the
+  other setters say on that field.
+- **`.keyboard_learning(false)`:** Android sets the no-personalised-learning flag in `imeOptions`;
+  iOS behaves as with the default.
+- **`.autocorrect(false)`, `.smart_punctuation(false)`, `.autocapitalize(false)`:** Android shows
+  no change in `dumpsys`; iOS stops correcting a misspelling, stops turning `--` or straight
+  quotes into typographic ones, and leaves the first letter of a sentence lower case.
+- **`.ime_hints(ImeHints::EXACT)`:** Android adds the no-extract-UI flag to `imeOptions`;
+  on iOS a Backspace on an empty field still reaches the app.
+- **Changing a flag under a focused field:** the keyboard restarts (Android) or blinks once
+  (iOS) with the new behaviour, and the field keeps its text and caret.
 
 ## Keyboard type and field alignment manual test (Android and iOS)
 

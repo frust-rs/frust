@@ -1,13 +1,13 @@
 # Appearance, Accessibility and Text Input Delivery
 
 How theme and brightness, the accessibility tree and its actions, reduced motion, the OS text scale,
-the IME content type and the clipboard slots reach the framework from each shell.
+the IME hint flags and the clipboard slots reach the framework from each shell.
 
 Owning crates: `frust-shell-common`, `frust-shell-desktop`, `frust-shell-android`,
 `frust-shell-ios`, `frust-shell-web`
 
 Read when: changing theme or brightness delivery, accessibility tree assembly, the reduce-motion
-sensor, the OS text-scale push, `ImeContentType` mapping, the clipboard worker or a paste route.
+sensor, the OS text-scale push, `ImeHints` mapping, the clipboard worker or a paste route.
 
 ## Data Flow
 
@@ -56,23 +56,51 @@ sensor, the OS text-scale push, `ImeContentType` mapping, the clipboard worker o
   report none (1.0). Both mobile shells compose `Theme::with_text_scale` over
   `Theme::authored_type_scale`, dedupe on their stored, clamped `os_text_scale`, and re-apply it on
   every whole-theme install beside the reduce-motion floor.
-- **IME content type:** each focused widget publishes a content type (Normal/Password/
-  NoSuggestions/Terminal) and each shell destructures the editing state into its platform's payload
-  — Android into `EditorInfo` input-type and IME flags (restarting the connection when the type
-  changes on a steady-focused field), iOS into the `UITextInputTraits` matrix over its shared
-  responder (every managed trait assigned in every arm), desktop into winit's `ImePurpose`, a
-  cosmetic hint on Wayland only and never a secure-text-entry boundary. Both mobile shells reconcile
-  the platform's IME mirror on a per-frame poll behind a divergence guard. The iOS text-input view
-  reports no text to accessibility (the field's node, masked for a password, is the source). The
-  Swift half is device-checked for password-field traits and a programmatic focus move; a Return-key
-  focus move is not — [LIMITATIONS.md](../LIMITATIONS.md) `ime-ios-content-type-unverified`.
+- **IME hints:** each focused widget publishes `ImeState::hints`, an `ImeHints` of independent
+  bool flags (presets `DEFAULT`, `SECRET`, `EXACT`; [focus-and-ime.md](../core/focus-and-ime.md);
+  non-exhaustive, built from a preset with the `with_*` methods),
+  and each shell destructures the editing state into its platform's payload. Both mobile shells
+  send the flags as booleans and derive every platform setting from them: Android into
+  `EditorInfo` input-type and IME flags (restarting the connection when a flag changes on a
+  steady-focused field), iOS into the `UITextInputTraits` matrix over its shared responder (every
+  managed trait assigned on every call), desktop into winit's `ImePurpose`, a cosmetic hint on
+  Wayland only and never a secure-text-entry boundary, web into the hidden input's attributes.
+  Effect of each flag (`secret` and `empty_backspace` when on, the rest when off):
+
+  | Flag | Android | iOS | Desktop | Web |
+  |------|---------|-----|---------|-----|
+  | `secret` | password type | secure entry | `Password` | `type=password` |
+  | `autocorrect` | none | autocorrect, spell check | none | none |
+  | `suggestions` | no-suggestions flag | full suppression | none | `inputmode=text` |
+  | `learning` | no-learning flag | none | none | none |
+  | `smart_punctuation` | none | smart quotes, dashes | none | none |
+  | `autocapitalize` | none | sentence capitals | none | none |
+  | `empty_backspace` | no-extract-UI flag | Backspace on empty | none | none |
+
+  `secret` turns every assistance flag off on every platform: each shell reads
+  `ImeHints::effective` at its one read site, so the wire never carries `secret` beside an
+  assistance flag, and both mobile layers enforce it again; their parsers read a missing `secret`
+  as on and any other missing flag as off. `secret` also implies the no-suggestions and
+  no-learning flags on Android, the password text content type on iOS and
+  `autocomplete=new-password` on web. On iOS a secret field, or one with `suggestions` off, gets
+  the whole suppression set (autocorrect, spell check, smart punctuation and capitalisation off)
+  whatever its other flags say; `empty_backspace` keeps `hasText` true so
+  UIKit reports Backspace on an empty field. On web `autocorrect`, `autocapitalize` and
+  `spellcheck` are always off, and `inputmode=text` is set only when no keyboard type chooses
+  one. Desktop reads `Password` from `secret`, `Terminal` (winit's name) when `autocorrect`,
+  `suggestions` and `smart_punctuation` are all off, and `Normal` otherwise. Both mobile shells
+  reconcile the platform's IME mirror on a per-frame poll behind a divergence guard. The iOS
+  text-input view reports no text to accessibility (the field's node, masked for a password, is
+  the source). The Swift half is device-checked for password-field traits and a programmatic focus
+  move; a Return-key focus move is not —
+  [LIMITATIONS.md](../LIMITATIONS.md) `ime-ios-content-type-unverified`.
 - **Android editor report:** `FrustSurfaceView.onCheckIsTextEditor()` returns whether a frust field
   is active (`imeActive`, set by the IME poll before the connection restarts), not `true`. The view
   keeps Android focus at all times for hardware keys, and an idle view reporting as an editor makes
   the system auto-show the soft keyboard on every window-focus gain (cold launch, return from Home)
   in an `adjustResize` window. A field still focused when the app returns gets the keyboard back
   from the system, as a native field does.
-- **IME keyboard type:** the `KeyboardType` layout hint crosses beside the content type (a
+- **IME keyboard type:** the `KeyboardType` layout hint crosses beside the hint flags (a
   `keyboardType` JSON key on both mobile shells, appended last) and never filters input.
 
   | Kind | Android `inputType` | iOS `UIKeyboardType` | Web `inputmode` |
@@ -84,9 +112,9 @@ sensor, the OS text-scale push, `ImeContentType` mapping, the clipboard worker o
   | Phone | `0x3` | phone pad | `tel` |
   | Email, Url | `0x21`, `0x11` | email, URL | `email`, `url` |
 
-  Android applies it in `FrustSurfaceView.kt` after the content type: an obscured numeric field is
-  a number password (`0x12`), while password and terminal content types keep their own rules; a
-  change under a focused field restarts input. iOS applies it after both content-type applications,
+  Android applies it in `FrustSurfaceView.kt` after the hint flags: an obscured numeric field is
+  a number password (`0x12`), and a secret email or URL field keeps the password text type; a
+  change under a focused field restarts input. iOS applies it after the hint traits,
   cycles the responder on a change, and shows a system Done bar (an input accessory toolbar) on the
   pads with no Return key (number, decimal, phone) that runs the same path as Return. Desktop
   ignores the hint. Android: a printable key an IME sends as a key event (the AOSP number pad sends

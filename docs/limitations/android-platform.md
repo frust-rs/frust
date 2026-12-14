@@ -382,19 +382,25 @@ shader modules re-measure (2026-10-20)" under the OnePlus 9 and Pixel 5 S7 secti
 
 ### `tablet-input-device-checks-owed` — the tablet input work has not been walked on a device in full
 
-**Observed**: the contract tests pin the Swift and Kotlin source and the Rust routing, but these
-device checks are owed: the physical-keyboard key matrix on iPadOS (the iPad simulator covered part)
-and on Android; a focus move during a composition on both; mouse and trackpad hover, secondary
-click and scroll on both; the iPadOS hold-Command overlay (a chord fires once, a held chord
-auto-repeats, keypad Enter); and the Android keyboard-shortcut helper.
+**Observed**: the contract tests pin the Swift and Kotlin source and the Rust routing. The Android
+key-first legs have run on a phone with a virtual hardware keyboard and injected keys (Android 14,
+Gboard, 2026-12-14): key capture, a declining capture and the stock field passed, and a Japanese
+layout took Enter and Escape during a composition. These device checks are still owed: the
+physical-keyboard key matrix on iPadOS (the iPad simulator covered part) and on a physical Android
+keyboard, including Command and Meta chords; a keyboard that passes Enter or Escape through while
+composing (the `left-enter` and `left-escape` routes); a focus move during a composition on both;
+mouse and trackpad hover, secondary click and scroll on both; the iPadOS hold-Command overlay (a
+chord fires once, a held chord auto-repeats, keypad Enter); and an Android shortcut-helper binding
+added at runtime.
 
 **Applies to**: the iOS and Android hardware-keyboard, mouse, focus-move and shortcut-list paths.
 
 **Why accepted**: no iPad with a keyboard and trackpad, or Android tablet with the same, has run
-them yet.
+them yet, and no Android keyboard that passes those keys through while composing has been found.
 
 **Trigger for removal**: the checks above run on an iPad and an Android device.
 
 **Evidence**: `crates/frust-shell-ios/tests/hardware_keys_contract.rs`,
 `mouse_pointer_contract.rs` and `shortcut_publish_contract.rs`;
-`crates/frust-shell-android/tests/mouse_pointer.rs` and `shortcut_publish.rs`.
+`crates/frust-shell-android/tests/mouse_pointer.rs` and `shortcut_publish.rs`; the gate record in
+[manual-tests-clipboard-keyboard.md](../shells/manual-tests-clipboard-keyboard.md).

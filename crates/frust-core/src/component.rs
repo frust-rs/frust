@@ -1363,10 +1363,9 @@ mod tests {
                                 composing_extent: -1,
                             },
                             caret: Some(Rect::new(0.0, 0.0, 1.0, 12.0)),
-                            content_type: Default::default(),
+                            hints: Default::default(),
                             suppress_soft_keyboard: false,
                             keyboard_type: crate::event::KeyboardType::Text,
-                            alt_is_meta: false,
                         });
                     }
                     EventResult::Handled

@@ -67,7 +67,7 @@ Flows sit in the Data Flow section of the topic file that owns the subject:
 - [lifecycle-and-signals.md](shells/lifecycle-and-signals.md) — app lifecycle, window metrics,
   edge-to-edge, surface mode, devtools hop, kill switches.
 - [appearance-and-text-input.md](shells/appearance-and-text-input.md) — theme, accessibility,
-  reduced motion, text scale, IME content type, clipboard.
+  reduced motion, text scale, IME hint flags, clipboard.
 
 ## Key Types
 

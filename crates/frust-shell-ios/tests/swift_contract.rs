@@ -151,9 +151,9 @@ fn controller_reads_the_keyboard_type_key() {
     assert_eq!(
         sync.matches("applyImeKeyboardType(").count(),
         2,
-        "every applyImeContentType call is followed by the keyboard type"
+        "every applyImeHints call is followed by the keyboard type"
     );
-    assert_eq!(sync.matches("applyImeContentType(").count(), 2);
+    assert_eq!(sync.matches("applyImeHints(").count(), 2);
 }
 
 #[test]
@@ -472,14 +472,14 @@ fn trait_change_pushes_the_bar_edge_only_with_a_loaded_view() {
 }
 
 #[test]
-fn view_declares_the_soft_backspace_closure_and_terminal_flag() {
+fn view_declares_the_soft_backspace_closure_and_empty_backspace_flag() {
     let view = code(&read(VIEW));
     assert!(
         view.contains("var onSoftBackspace: (() -> [String: Any]?)?"),
         "closure property returns the post-key editing state"
     );
     assert!(
-        view.contains("var isTerminalInput: Bool = false"),
+        view.contains("var reportsEmptyBackspace: Bool = false"),
         "stored flag defaults to false"
     );
 }
@@ -498,24 +498,104 @@ fn controller_wires_soft_backspace_and_reads_the_state_back() {
 }
 
 #[test]
-fn terminal_flag_derives_from_the_last_applied_content_type() {
+fn empty_backspace_flag_derives_from_the_last_applied_hints() {
     let controller = code(&read(CONTROLLER));
-    let record = body(&controller, "private var lastAppliedContentType: String?");
+    let record = body(&controller, "private var lastAppliedHints: ImeHintFlags?");
     assert!(
-        record.contains("forgeView.isTerminalInput = (lastAppliedContentType == \"terminal\")"),
+        record.contains(
+            "forgeView.reportsEmptyBackspace = lastAppliedHints?.emptyBackspace ?? false"
+        ),
         "{record}"
     );
     assert_eq!(
-        controller.matches("isTerminalInput = ").count(),
+        controller.matches("reportsEmptyBackspace = ").count(),
         1,
         "the record's observer is the flag's only writer"
     );
     let sync = body(&controller, "func syncImeFocus(userInitiated: Bool)");
-    assert!(sync.contains("lastAppliedContentType = nil"));
-    assert_eq!(
-        sync.matches("lastAppliedContentType = contentType").count(),
-        2
+    assert!(sync.contains("lastAppliedHints = nil"));
+    assert_eq!(sync.matches("lastAppliedHints = hints").count(), 2);
+}
+
+#[test]
+fn hint_flags_are_read_from_the_wire_and_fail_closed() {
+    let controller = code(&read(CONTROLLER));
+    let sync = body(&controller, "func syncImeFocus(userInitiated: Bool)");
+    assert!(
+        !sync.contains("contentType"),
+        "no content-type string is read"
     );
+    for flag in [
+        "secret",
+        "autocorrect",
+        "suggestions",
+        "learning",
+        "smartPunctuation",
+        "autocapitalize",
+        "emptyBackspace",
+    ] {
+        assert!(
+            sync.contains(&format!("state[\"{flag}\"] as? Bool")),
+            "{flag}"
+        );
+    }
+    assert!(
+        sync.contains("secret: (state[\"secret\"] as? Bool) ?? true"),
+        "a missing secret flag reads as secret"
+    );
+}
+
+#[test]
+fn each_trait_is_set_from_its_own_flag() {
+    let controller = code(&read(CONTROLLER));
+    let b = body(
+        &controller,
+        "private func applyImeHints(_ hints: ImeHintFlags)",
+    );
+    for line in [
+        "forgeView.isSecureTextEntry = hints.secret",
+        "forgeView.textContentType = hints.secret ? .password : nil",
+        "forgeView.autocorrectionType = hints.autocorrect ? .yes : .no",
+        "forgeView.spellCheckingType = hints.autocorrect ? .default : .no",
+        "forgeView.smartQuotesType = hints.smartPunctuation ? .default : .no",
+        "forgeView.smartDashesType = hints.smartPunctuation ? .default : .no",
+        "forgeView.smartInsertDeleteType = hints.smartPunctuation ? .default : .no",
+        "forgeView.autocapitalizationType = hints.autocapitalize ? .sentences : .none",
+        "if hints.secret || !hints.suggestions {",
+    ] {
+        assert!(b.contains(line), "{line}: {b}");
+    }
+    assert!(
+        !b.contains("!hints.secret &&"),
+        "secret never exempts a field: {b}"
+    );
+}
+
+#[test]
+fn a_secret_field_has_every_assistance_trait_off() {
+    let controller = code(&read(CONTROLLER));
+    let b = body(
+        &controller,
+        "private func applyImeHints(_ hints: ImeHintFlags)",
+    );
+    let condition = "if hints.secret || !hints.suggestions {";
+    let at = b
+        .find(condition)
+        .unwrap_or_else(|| panic!("the full-suppression branch covers secret: {b}"));
+    let branch = body(&b[at..], condition);
+    for line in [
+        "forgeView.autocorrectionType = .no",
+        "forgeView.spellCheckingType = .no",
+        "forgeView.smartQuotesType = .no",
+        "forgeView.smartDashesType = .no",
+        "forgeView.smartInsertDeleteType = .no",
+        "forgeView.autocapitalizationType = .none",
+    ] {
+        assert!(branch.contains(line), "{line}: {branch}");
+    }
+    // The branch is the last write: nothing after it turns a trait back on.
+    let after = &b[at + condition.len() + branch.len() - 1..];
+    assert_eq!(after.trim(), "}", "{after}");
 }
 
 #[test]
@@ -573,10 +653,10 @@ fn empty_marked_text_leaves_no_marked_range() {
 }
 
 #[test]
-fn has_text_consults_the_terminal_flag() {
+fn has_text_consults_the_empty_backspace_flag() {
     let input = code(&read(INPUT));
     assert!(
-        input.contains("var hasText: Bool { isTerminalInput || mirror.length > 0 }"),
+        input.contains("var hasText: Bool { reportsEmptyBackspace || mirror.length > 0 }"),
         "hasText"
     );
 }

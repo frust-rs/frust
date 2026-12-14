@@ -126,7 +126,7 @@ pub trait AppTree {
     /// * **Focus moving from one field to another moves this one and can leave
     ///   the neighbour completely still.** Claiming focus while some field is
     ///   already focused writes `true` over `true`, and `ImeState` is
-    ///   `{active, editing, caret, content_type}` — it names no widget, so two
+    ///   `{active, editing, caret, hints}` — it names no widget, so two
     ///   fields can publish equal surfaces, and a field that takes focus and
     ///   publishes nothing leaves the *previous* field's surface standing.
     /// * **An edit, a caret move, or the field being repositioned under the

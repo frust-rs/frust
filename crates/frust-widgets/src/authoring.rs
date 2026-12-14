@@ -2756,10 +2756,9 @@ mod focus_tests {
                                 composing_extent: -1,
                             },
                             caret: Some(Rect::new(0.0, 0.0, 1.0, 10.0)),
-                            content_type: Default::default(),
+                            hints: Default::default(),
                             suppress_soft_keyboard: false,
                             keyboard_type: frust_core::KeyboardType::Text,
-                            alt_is_meta: false,
                         });
                     }
                     EventResult::Handled

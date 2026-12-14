@@ -68,8 +68,8 @@ the app must draw its own focus cue; the other two setters are ignored while it 
 
 ## Read-only Text Fields
 
-`TextInput::read_only(true)` makes a field uneditable without dimming it (`content_type` is the
-separate IME hint, [CORE_ARCHITECTURE.md](../CORE_ARCHITECTURE.md) `ImeContentType`): dimming stays
+`TextInput::read_only(true)` makes a field uneditable without dimming it (the IME hint flags are
+separate, see Keyboard Hints below): dimming stays
 keyed to `enabled` alone, so a live-styled static mock does not pop to full alpha when it goes live.
 Focus and mutation answer separate questions: a read-only field is still **focusable and copyable**
 (visible text is text a user can select). It takes focus on a press, drag-selects, long-presses to a
@@ -87,7 +87,7 @@ outright regardless of `read_only`.
 `keyboard_type(KeyboardType)` publishes a soft-keyboard layout hint on the field's `ImeState`
 (default `Text`; [CORE_ARCHITECTURE.md](../CORE_ARCHITECTURE.md) Key Types). It is a hint only:
 nothing typed or pasted is filtered, so validate in `on_change`. It is independent of `obscured`,
-which alone sets the password content type, and Android and iOS keep a numeric secret on a secure
+which alone makes the field secret, and Android and iOS keep a numeric secret on a secure
 numeric entry. `text_align(TextAlign)` wins over an alignment given in `.text_style(..)`. A
 multi-line field aligns each line through the layout. A single-line field offsets its content
 origin by the free space in the content box (Center half, End and Right all; Start, Left and
@@ -96,6 +96,27 @@ caret scrolling never both apply; the placeholder follows it. Single-line Start 
 follow the paragraph direction (`textinput-single-line-align-direction-blind`). A single-line field
 given a centred text style, inert before, now centres. The shadcn, Material and beUI fields forward
 both builders, and the shadcn textarea forwards `text_align`.
+
+## Keyboard Hints
+
+A field publishes an `ImeHints` on its `ImeState` (default `ImeHints::DEFAULT`, every assistance
+on). The setters `autocorrect`, `suggestions`, `keyboard_learning`, `smart_punctuation` and
+`autocapitalize` each take a bool and set one flag; `ime_hints(ImeHints)` sets all of them at once.
+`obscured(true)` makes the field secret (`ImeHints::SECRET`) and wins over every one of them.
+`ime_hints` never makes a field secret: an unobscured field publishes `secret` false whatever the
+value passed (a value with `secret` set still turns every assistance flag off), so use
+`obscured(true)` for a secret field. What each flag does on each shell is the
+table in [appearance-and-text-input.md](../shells/appearance-and-text-input.md). A field for exact
+entry:
+
+```rust
+text_input(&state.code, |state, text| state.code = text)
+    .placeholder("Code")
+    .ime_hints(ImeHints::EXACT)
+```
+
+`ImeHints` is non-exhaustive and is built from a preset with the `with_*` methods, for example
+`ImeHints::EXACT.with_smart_punctuation(true)`.
 
 ## Hardware Keys on Android and iOS
 

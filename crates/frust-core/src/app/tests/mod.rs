@@ -41,7 +41,7 @@ use kurbo::{Point, Rect, Size};
 use crate::anim::FrameTime;
 use crate::event::{
     CursorIcon, EditCommand, EventCtx, EventOutcome, EventResult, FileDropEvent, FileDropPhase,
-    ImeContentType, ImeState, InputEvent, Key, KeyEvent, Modifiers, NamedKey, OverlayEventKind,
+    ImeHints, ImeState, InputEvent, Key, KeyEvent, Modifiers, NamedKey, OverlayEventKind,
     PointerButton, PointerEvent, PointerId, PointerPhase, ScrollDelta,
 };
 use crate::layout::BoxConstraints;
@@ -250,7 +250,7 @@ impl OverlayContentWidget {
     fn surface() -> ImeState {
         ImeState {
             active: true,
-            content_type: ImeContentType::Normal,
+            hints: ImeHints::DEFAULT,
             ..Default::default()
         }
     }
@@ -455,7 +455,7 @@ impl crate::widget::Widget for OverlayOwnerWidget {
 
 /// The main-tree sibling: painted AFTER the owner, claims focus on a `Down` inside
 /// it, and records what it sees. It stands in for a secure text field, republishing
-/// an [`ImeContentType::Password`] surface on every paint while seeded focused.
+/// an [`ImeHints::SECRET`] surface on every paint while seeded focused.
 pub(super) struct SiblingLeafWidget {
     log: Log,
     /// The selection-toolbar request to publish each paint, if any.
@@ -467,7 +467,7 @@ impl SiblingLeafWidget {
     fn surface() -> ImeState {
         ImeState {
             active: true,
-            content_type: ImeContentType::Password,
+            hints: ImeHints::SECRET,
             ..Default::default()
         }
     }

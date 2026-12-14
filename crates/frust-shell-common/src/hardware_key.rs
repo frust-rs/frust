@@ -552,19 +552,17 @@ mod tests {
     use frust_core::anim::FrameTime;
     use frust_core::event::{EditingState, EventOutcome, ImeState, PlatformTextInput};
     use frust_core::view::ChangeFlags;
-    use frust_core::{ImeContentType, PaintOutcome, PaintScene, SemanticsUpdate};
+    use frust_core::{ImeHints, PaintOutcome, PaintScene, SemanticsUpdate};
     use kurbo::Size;
 
     use super::*;
 
     /// Records every event and modifier push; `editable` drives `ime_state`,
-    /// `terminal` makes the focused editable a Terminal one, and `alt_is_meta`
-    /// is the Terminal's Alt choice.
+    /// and `exact` makes the focused editable publish [`ImeHints::EXACT`].
     #[derive(Default)]
     struct FakeAppTree {
         editable: bool,
-        terminal: bool,
-        alt_is_meta: bool,
+        exact: bool,
         handled: bool,
         /// What `key_left_to_platform` reports after every event.
         left_to_platform: bool,
@@ -584,18 +582,11 @@ mod tests {
             }
         }
 
-        fn terminal() -> Self {
+        fn exact() -> Self {
             Self {
                 editable: true,
-                terminal: true,
+                exact: true,
                 ..Self::default()
-            }
-        }
-
-        fn terminal_alt_meta(alt_is_meta: bool) -> Self {
-            Self {
-                alt_is_meta,
-                ..Self::terminal()
             }
         }
     }
@@ -648,12 +639,11 @@ mod tests {
         fn ime_state(&self) -> Option<ImeState> {
             self.editable.then(|| ImeState {
                 active: true,
-                content_type: if self.terminal {
-                    ImeContentType::Terminal
+                hints: if self.exact {
+                    ImeHints::EXACT
                 } else {
-                    ImeContentType::Normal
+                    ImeHints::DEFAULT
                 },
-                alt_is_meta: self.alt_is_meta,
                 ..ImeState::default()
             })
         }
@@ -978,14 +968,13 @@ mod tests {
             .collect()
     }
 
-    /// The fakes a press may meet: nothing focused, a text field, and Terminal
-    /// fields with either Alt choice, which the router never reads.
-    fn every_focus() -> [FakeAppTree; 4] {
+    /// The fakes a press may meet: nothing focused, a text field, and an
+    /// exact-entry field, whose hints the router never reads.
+    fn every_focus() -> [FakeAppTree; 3] {
         [
             FakeAppTree::default(),
             FakeAppTree::editing(),
-            FakeAppTree::terminal_alt_meta(false),
-            FakeAppTree::terminal_alt_meta(true),
+            FakeAppTree::exact(),
         ]
     }
 
@@ -1041,7 +1030,7 @@ mod tests {
     fn typing_editing_and_caret_keys_reach_a_focused_field() {
         let shift_alt = mods(true, false, true, false);
         for platform in [MobilePlatform::Android, MobilePlatform::Ios] {
-            for mut app in [FakeAppTree::editing(), FakeAppTree::terminal()] {
+            for mut app in [FakeAppTree::editing(), FakeAppTree::exact()] {
                 let mut keys = HardwareKeys::new();
                 for (code, key, m) in [
                     (29, ch("a"), Modifiers::NONE),
@@ -1290,7 +1279,7 @@ mod tests {
     #[test]
     fn soft_backspace_delivers_a_press_and_release_to_any_focused_field() {
         let backspace = named(NamedKey::Backspace);
-        for mut app in [FakeAppTree::editing(), FakeAppTree::terminal()] {
+        for mut app in [FakeAppTree::editing(), FakeAppTree::exact()] {
             let mut keys = HardwareKeys::new();
             assert_eq!(keys.soft_backspace(&mut app), KeyVerdict::Delivered);
             assert_eq!(
@@ -1348,12 +1337,12 @@ mod tests {
         let ios = MobilePlatform::Ios;
         let enter = named(NamedKey::Enter);
         for chord in [Modifiers::SHIFT, ALT, CTRL, META] {
-            let mut app = FakeAppTree::terminal();
+            let mut app = FakeAppTree::exact();
             let mut keys = echo_keys();
             assert_eq!(
                 down(&mut keys, &mut app, ENTER_USAGE, enter.clone(), chord, ios),
                 KeyVerdict::Delivered,
-                "{chord:?}: the chord reaches the declining Terminal"
+                "{chord:?}: the chord reaches the declining exact-entry field"
             );
             up(&mut keys, &mut app, ENTER_USAGE, Modifiers::NONE, ios);
             assert!(
@@ -1382,7 +1371,7 @@ mod tests {
     #[test]
     fn a_declined_bare_enter_or_backspace_leaves_an_echo_on_every_field() {
         let ios = MobilePlatform::Ios;
-        for mut app in [FakeAppTree::editing(), FakeAppTree::terminal()] {
+        for mut app in [FakeAppTree::editing(), FakeAppTree::exact()] {
             let mut keys = echo_keys();
             for (usage, key) in [
                 (ENTER_USAGE, NamedKey::Enter),
@@ -1404,7 +1393,7 @@ mod tests {
     #[test]
     fn no_return_echo_without_a_declined_delivered_press() {
         let enter = named(NamedKey::Enter);
-        let mut app = FakeAppTree::terminal();
+        let mut app = FakeAppTree::exact();
         let mut keys = echo_keys();
         let ios = MobilePlatform::Ios;
         // A handled press never reaches UIKit, so nothing can echo.
@@ -1442,7 +1431,7 @@ mod tests {
         );
         assert!(!keys.take_text_echo(&app, NamedKey::Enter));
         // Android records none.
-        let mut app = FakeAppTree::terminal();
+        let mut app = FakeAppTree::exact();
         let android = MobilePlatform::Android;
         assert_eq!(
             down(&mut keys, &mut app, 66, enter, Modifiers::SHIFT, android),
@@ -1455,7 +1444,7 @@ mod tests {
     fn a_return_echo_is_forgotten_by_a_new_press_a_cancel_or_a_focus_change() {
         let ios = MobilePlatform::Ios;
         let enter = named(NamedKey::Enter);
-        let mut app = FakeAppTree::terminal();
+        let mut app = FakeAppTree::exact();
         let mut keys = echo_keys();
         let shift_enter = |keys: &mut HardwareKeys, app: &mut FakeAppTree| {
             down(keys, app, ENTER_USAGE, enter.clone(), Modifiers::SHIFT, ios);
@@ -1508,7 +1497,7 @@ mod tests {
     fn a_declined_modified_backspace_drops_its_soft_backspace_echo_on_ios() {
         let ios = MobilePlatform::Ios;
         let backspace = named(NamedKey::Backspace);
-        let mut app = FakeAppTree::terminal();
+        let mut app = FakeAppTree::exact();
         let mut keys = echo_keys();
         assert_eq!(
             down(
@@ -1554,7 +1543,7 @@ mod tests {
     fn an_echo_is_consumed_only_inside_its_window() {
         let ios = MobilePlatform::Ios;
         let enter = named(NamedKey::Enter);
-        let mut app = FakeAppTree::terminal();
+        let mut app = FakeAppTree::exact();
         let mut keys = echo_keys();
         // Released inside the window: text input within 250 ms of the key-down is the echo.
         down(&mut keys, &mut app, ENTER_USAGE, enter.clone(), CTRL, ios);
@@ -1585,7 +1574,7 @@ mod tests {
     fn a_held_key_extends_its_echo_window_to_the_key_up() {
         let ios = MobilePlatform::Ios;
         let backspace = named(NamedKey::Backspace);
-        let mut app = FakeAppTree::terminal();
+        let mut app = FakeAppTree::exact();
         let mut keys = echo_keys();
         down(
             &mut keys,
@@ -1618,7 +1607,7 @@ mod tests {
     fn a_release_inside_the_window_keeps_the_echo_until_the_window_closes() {
         let ios = MobilePlatform::Ios;
         let enter = named(NamedKey::Enter);
-        let mut app = FakeAppTree::terminal();
+        let mut app = FakeAppTree::exact();
         let mut keys = echo_keys();
         down(
             &mut keys,
@@ -1658,7 +1647,7 @@ mod tests {
                 ios,
             );
         };
-        let mut app = FakeAppTree::terminal();
+        let mut app = FakeAppTree::exact();
         let mut keys = echo_keys();
         // UIKit sends no key-up for Command+Enter; Command lifts after the window.
         down(&mut keys, &mut app, ENTER_USAGE, enter.clone(), META, ios);
@@ -1681,12 +1670,12 @@ mod tests {
         let ios = MobilePlatform::Ios;
         let enter = named(NamedKey::Enter);
         let backspace = named(NamedKey::Backspace);
-        let mut app = FakeAppTree::terminal();
+        let mut app = FakeAppTree::exact();
         let mut keys = echo_keys();
         assert_eq!(
             keys.dispatch_command_press(&mut app, ENTER_USAGE, Some(enter.clone()), META, ios),
             KeyVerdict::Delivered,
-            "the key command's chord reaches the declining Terminal"
+            "the key command's chord reaches the declining exact-entry field"
         );
         up(&mut keys, &mut app, ENTER_USAGE, META, ios);
         assert!(
@@ -1754,7 +1743,7 @@ mod tests {
         let mut app = FakeAppTree {
             handled: true,
             key_moves_focus: true,
-            ..FakeAppTree::terminal()
+            ..FakeAppTree::exact()
         };
         let mut keys = HardwareKeys::new();
         assert_eq!(
@@ -1822,13 +1811,13 @@ mod tests {
     }
 
     #[test]
-    fn press_and_release_pair_across_a_focus_or_content_type_change() {
+    fn press_and_release_pair_across_a_focus_or_hint_change() {
         let left = named(NamedKey::ArrowLeft);
         let ios = MobilePlatform::Ios;
         let android = MobilePlatform::Android;
 
-        // Delivered to a Terminal, released after the field became plain text.
-        let mut app = FakeAppTree::terminal();
+        // Delivered to an exact-entry field, released after it became plain text.
+        let mut app = FakeAppTree::exact();
         let mut keys = HardwareKeys::new();
         assert_eq!(
             down(
@@ -1841,7 +1830,7 @@ mod tests {
             ),
             KeyVerdict::Delivered
         );
-        app.terminal = false;
+        app.exact = false;
         assert_eq!(
             up(&mut keys, &mut app, 0x50, Modifiers::NONE, ios),
             KeyVerdict::Delivered
@@ -1860,13 +1849,13 @@ mod tests {
         );
         assert_eq!(app.events.last(), Some(&key_up(ch("a"), Modifiers::NONE)));
 
-        // An Alt chord delivered with the Alt choice on, released after the field dropped it.
-        let mut app = FakeAppTree::terminal_alt_meta(true);
+        // An Alt chord delivered to an exact-entry field, released after it became plain text.
+        let mut app = FakeAppTree::exact();
         assert_eq!(
             down(&mut keys, &mut app, 51, ch("q"), ALT, android),
             KeyVerdict::Delivered
         );
-        app.alt_is_meta = false;
+        app.exact = false;
         assert_eq!(
             up(&mut keys, &mut app, 51, ALT, android),
             KeyVerdict::Delivered

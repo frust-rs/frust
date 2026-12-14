@@ -45,11 +45,23 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `ShortcutsView::group` under Added).
 - The `Terminal` hardware-key mode is removed: on Android and iOS every hardware key is offered to
   the widget tree first, so a widget that wants hardware keys handles them. No key is left to the
-  platform by content type, and an Alt (Option) character press is a chord carrying its base
-  character on every shell (`Alt+B` reads as `b`). `ImeState` gains the public field
-  `alt_is_meta: bool`, which is ignored and will be removed; a struct literal of `ImeState` no
-  longer compiles. Migration: add `alt_is_meta: false`, or `..Default::default()`, and stop setting
-  it; a field that wants the platform to type an Alt character must decline that chord.
+  platform by IME hints, and an Alt (Option) character press is a chord carrying its base
+  character on every shell (`Alt+B` reads as `b`). `ImeState::alt_is_meta` is removed; a field
+  that wants the platform to type an Alt character must decline that chord. Migration: drop
+  `alt_is_meta` from every `ImeState` literal.
+- `ImeContentType` is replaced by `ImeHints`, carried on `ImeState::hints` (the field
+  `content_type` is gone). `ImeHints` is a set of independent bool flags (`secret`, `autocorrect`,
+  `suggestions`, `learning`, `smart_punctuation`, `autocapitalize`, `empty_backspace`) with the
+  presets `ImeHints::DEFAULT`, `ImeHints::SECRET` and `ImeHints::EXACT`. `ImeHints` is
+  non-exhaustive and is built from a preset with the `with_*` methods, so a struct expression of
+  it does not compile outside the crate. A match on `ImeContentType` or a struct literal of
+  `ImeState` no longer compiles. Migration: `Normal` is `ImeHints::DEFAULT`; `Password` is
+  `ImeHints::SECRET`; `NoSuggestions` is
+  `ImeHints::DEFAULT.with_autocorrect(false).with_suggestions(false).with_learning(false)`;
+  `Terminal` is `ImeHints::EXACT`. A
+  `text_input` publishes these through its setters (see Added), and `obscured(true)` still makes
+  a secret field. `secret` turns every assistance flag off on every platform, whatever the other
+  flags say (`ImeHints::effective` gives the flags a shell applies).
 - `TransitionSpec` is `#[non_exhaustive]` and gains the public field `pop_timing: Option<Timing>`.
   A struct literal or struct-update of it no longer compiles outside the crate. Migration: build
   specs with `TransitionSpec::new` and the other constructors, and set a pop timing with
@@ -76,6 +88,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Added
 
+- `text_input` setters `autocorrect`, `suggestions`, `keyboard_learning`, `smart_punctuation` and
+  `autocapitalize` (each takes a bool, default `true`) and `ime_hints(ImeHints)`, which sets every
+  keyboard-behaviour flag at once. `obscured(true)` makes the field secret and overrides them;
+  `ime_hints` never does, since an unobscured field publishes `secret` false.
 - `EventCtx::leave_key_to_platform`: a widget handling a `Key` or `KeyUp` marks the press as the
   platform text system's before returning `Ignored`. No ancestor, shortcut, menu item or focus
   traversal then acts on it, its release is left too, the dispatch stays unhandled, and
@@ -193,7 +209,7 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   it sits in the stack when the pop is applied.
 - A soft-keyboard backspace with nothing to delete (no selection, no composing or marked text, caret
   at 0) is delivered to the focused widget as a Backspace key press and release on iOS and Android,
-  and `hasText` stays true for a Terminal field on iOS.
+  and `hasText` stays true for a field with `ImeHints::empty_backspace` on iOS.
 - `ScrollView::shrink_wrap`, `FlexChild::loose` and `ContainerView::fill_brush`.
 - Glyph `glyph_list_row` and `GlyphListItem::selected`; accordion `leading`, `count` and `trailing`;
   tag `leading` and `secondary`; dialog `title_trailing` and `semantics_label`; stat_card

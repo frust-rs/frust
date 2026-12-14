@@ -189,18 +189,6 @@ class FrustSurfaceView(
         }
 
         /**
-         * Wire values `nativeImeState`'s `"contentType"` field carries
-         * (encoded on the Rust side by
-         * `frust_shell_android::jni_glue::content_type_wire` from
-         * `frust_core::event::ImeContentType`). `"password"` has no named
-         * constant here — every unrecognized/unhandled value, including it,
-         * falls through to [applyImeContentType]'s fail-closed `else` arm.
-         */
-        private const val CONTENT_TYPE_NORMAL = "normal"
-        private const val CONTENT_TYPE_NO_SUGGESTIONS = "noSuggestions"
-        private const val CONTENT_TYPE_TERMINAL = "terminal"
-
-        /**
          * Wire values `nativeImeState`'s `"keyboardType"` field carries
          * (encoded on the Rust side by
          * `frust_shell_android::jni_glue::keyboard_type_wire` from
@@ -2277,12 +2265,9 @@ class FrustSurfaceView(
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
         val state = lastKnownState
-        applyImeContentType(outAttrs, state?.contentType ?: CONTENT_TYPE_NORMAL)
-        applyImeKeyboardType(
-            outAttrs,
-            state?.contentType ?: CONTENT_TYPE_NORMAL,
-            state?.keyboardType ?: KEYBOARD_TYPE_TEXT,
-        )
+        val hints = state?.hints ?: ImeWireHints.DEFAULT
+        applyImeHints(outAttrs, hints)
+        applyImeKeyboardType(outAttrs, hints, state?.keyboardType ?: KEYBOARD_TYPE_TEXT)
         outAttrs.initialSelStart = state?.selBase ?: -1
         outAttrs.initialSelEnd = state?.selExt ?: -1
         return FrustInputConnection().also {
@@ -2292,84 +2277,56 @@ class FrustSurfaceView(
     }
 
     /**
-     * Map the wire `"contentType"` string (`"normal"` / `"password"` /
-     * `"noSuggestions"` / `"terminal"` — encoded on the Rust side by
-     * `frust_shell_android::jni_glue::content_type_wire` from
-     * `frust_core::event::ImeContentType`) onto the `EditorInfo`/`InputType`
-     * flags that actually close FINDINGS #31: typing into a `Password` field
-     * must not surface the composed text in Gboard's suggestion strip, nor
-     * let Gboard commit it to its learned-word dictionary.
+     * Map the wire hint flags onto the `EditorInfo`/`InputType` configuration.
      *
-     * `TYPE_TEXT_VARIATION_PASSWORD` is what switches to secure entry;
-     * `TYPE_TEXT_FLAG_NO_SUGGESTIONS` and `IME_FLAG_NO_PERSONALIZED_LEARNING`
-     * are set alongside it, never omitted — the former suppresses the
-     * suggestion strip, the latter stops the IME persisting the secret into
-     * its learned word list, the *persistent* half of the leak.
-     * `"noSuggestions"` is the non-secret sibling: entry stays visible, but
-     * `TYPE_TEXT_FLAG_NO_SUGGESTIONS` still switches off the suggestion strip
-     * and autocorrect, and `IME_FLAG_NO_PERSONALIZED_LEARNING` still stops
-     * the typed text feeding the IME's learned-word dictionary (no secure-
-     * entry masking — this is not a secret field).
+     * `secret` switches to secure entry (`TYPE_TEXT_VARIATION_PASSWORD`) and
+     * always implies `TYPE_TEXT_FLAG_NO_SUGGESTIONS` and
+     * `IME_FLAG_NO_PERSONALIZED_LEARNING`: typing into a secret field must not
+     * surface the composed text in the suggestion strip, nor let the IME commit
+     * it to its learned-word dictionary. `!suggestions` sets
+     * `TYPE_TEXT_FLAG_NO_SUGGESTIONS` (which also switches off autocorrect) and
+     * `!learning` sets `IME_FLAG_NO_PERSONALIZED_LEARNING`, each without
+     * masking entry.
      *
-     * `"terminal"` (task F1) is a raw byte-entry surface: same non-secret
-     * flags as `"noSuggestions"` (`TYPE_TEXT_FLAG_NO_SUGGESTIONS` +
-     * `IME_FLAG_NO_PERSONALIZED_LEARNING`) — Android's `InputType`/`EditorInfo`
-     * vocabulary has no separate "no smart punctuation" bit the way iOS's
-     * `UITextInputTraits` does (`smartQuotesType`/`smartDashesType`), so
-     * `TYPE_TEXT_FLAG_NO_SUGGESTIONS` is already the whole available lever.
-     * Deliberately does **not** add `TYPE_TEXT_VARIATION_VISIBLE_PASSWORD`: an
-     * S2-spike device check found it can disable swipe typing on some IMEs,
-     * and zero-composing was already verified without it — reach for that
-     * variation as a per-IME fallback only if a specific keyboard is still
-     * seen suggesting into a `"terminal"` field on a device gate.
+     * `autocorrect` and `autocapitalize` add no flag: the plain text field has
+     * never set `TYPE_TEXT_FLAG_AUTO_CORRECT` or `TYPE_TEXT_FLAG_CAP_SENTENCES`,
+     * so their only Android effect is the one `suggestions` already carries.
+     * `smartPunctuation` has no Android effect. `emptyBackspace` only keeps
+     * the byte-exact entry surface free of the extract UI
+     * (`IME_FLAG_NO_EXTRACT_UI`), as the raw-entry configuration always was.
      *
-     * Any wire value this `when` doesn't recognize — including an absent
-     * `lastKnownState` (nothing focused/published yet) — falls through to
-     * the `"password"` arm: the same fail-closed rule
-     * `content_type_wire`'s Rust-side doc comment states, applied here at the
-     * boundary that actually renders it. A field state-sync forgot to
-     * classify becomes stricter than intended, never a secret field that got
-     * de-classified into a plaintext keyboard. `onCreateInputConnection`
-     * passes [CONTENT_TYPE_NORMAL] explicitly for the "nothing published
-     * yet" case instead, since no field is even focused there.
+     * Deliberately does **not** add `TYPE_TEXT_VARIATION_VISIBLE_PASSWORD`: it
+     * can disable swipe typing on some IMEs, and zero-composing was verified
+     * without it.
+     *
+     * [onCreateInputConnection] passes [ImeWireHints.DEFAULT] for the "nothing
+     * published yet" case, since no field is even focused there.
      */
-    private fun applyImeContentType(outAttrs: EditorInfo, contentType: String) {
-        when (contentType) {
-            CONTENT_TYPE_NORMAL -> {
-                outAttrs.inputType = InputType.TYPE_CLASS_TEXT
-                outAttrs.imeOptions = EditorInfo.IME_ACTION_DONE
-            }
-            CONTENT_TYPE_NO_SUGGESTIONS -> {
-                outAttrs.inputType =
-                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-                outAttrs.imeOptions =
-                    EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-            }
-            CONTENT_TYPE_TERMINAL -> {
-                outAttrs.inputType =
-                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-                outAttrs.imeOptions =
-                    EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or
-                        EditorInfo.IME_FLAG_NO_EXTRACT_UI
-            }
-            else -> { // "password", or any unrecognized/future value — fail closed.
-                outAttrs.inputType =
-                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or
-                        InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-                outAttrs.imeOptions =
-                    EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-            }
+    private fun applyImeHints(outAttrs: EditorInfo, hints: ImeWireHints) {
+        var inputType = InputType.TYPE_CLASS_TEXT
+        var imeOptions = EditorInfo.IME_ACTION_DONE
+        if (hints.secret) {
+            inputType = inputType or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
+        if (hints.secret || !hints.suggestions) {
+            inputType = inputType or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        if (hints.secret || !hints.learning) {
+            imeOptions = imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        }
+        if (hints.emptyBackspace) {
+            imeOptions = imeOptions or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        }
+        outAttrs.inputType = inputType
+        outAttrs.imeOptions = imeOptions
     }
 
     /**
      * Map the wire `"keyboardType"` string onto `EditorInfo.inputType`, after
-     * [applyImeContentType] has set the content-type baseline. Only
-     * `inputType` is rewritten; `imeOptions` stay as the content type set them.
+     * [applyImeHints] has set the hint baseline. Only `inputType` is
+     * rewritten; `imeOptions` stay as the hints set them.
      *
-     * "Secret" is any content type other than normal / noSuggestions /
-     * terminal (the same fail-closed reading as [applyImeContentType]'s `else`
-     * arm). A secret numeric field gets `TYPE_NUMBER_VARIATION_PASSWORD`, and a
+     * A secret numeric field gets `TYPE_NUMBER_VARIATION_PASSWORD`, and a
      * secret phone field falls back to the numeric password class, so the
      * keypad never offers suggestions. A secret email/url field keeps the
      * password text input type unchanged. Text-class flags are never OR-ed
@@ -2377,18 +2334,15 @@ class FrustSurfaceView(
      */
     private fun applyImeKeyboardType(
         outAttrs: EditorInfo,
-        contentType: String,
+        hints: ImeWireHints,
         keyboardType: String,
     ) {
-        val secret =
-            contentType != CONTENT_TYPE_NORMAL &&
-                contentType != CONTENT_TYPE_NO_SUGGESTIONS &&
-                contentType != CONTENT_TYPE_TERMINAL
+        val secret = hints.secret
         val numberClass = InputType.TYPE_CLASS_NUMBER
         val numberBase =
             if (secret) numberClass or InputType.TYPE_NUMBER_VARIATION_PASSWORD else numberClass
         val noSuggestions =
-            if (contentType == CONTENT_TYPE_NO_SUGGESTIONS || contentType == CONTENT_TYPE_TERMINAL) {
+            if (!secret && !hints.suggestions) {
                 InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             } else {
                 0
@@ -2417,7 +2371,7 @@ class FrustSurfaceView(
                         InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or
                             noSuggestions
                 }
-            else -> Unit // "text" or unknown: the content-type baseline stands.
+            else -> Unit // "text" or unknown: the hint baseline stands.
         }
     }
 
@@ -2427,9 +2381,9 @@ class FrustSurfaceView(
      * show the keyboard, unless [ImeWireState.suppressSoftKeyboard] says the
      * field wants no on-screen keyboard); newly-inactive ⇒ hide it.
      *
-     * A **steady-active** field whose [ImeWireState.contentType] changed since
-     * the last poll (e.g. a field that starts `"normal"` and flips to
-     * `"password"` while still focused, without ever losing/regaining focus)
+     * A **steady-active** field whose [ImeWireState.hints] changed since
+     * the last poll (e.g. a field that starts with every assistance flag on and
+     * turns `secret` while still focused, without ever losing/regaining focus)
      * also forces [InputMethodManager.restartInput]: `EditorInfo`/`InputType`
      * are fixed at [onCreateInputConnection] time and Android never re-queries
      * them on an already-bound `InputConnection`, so without this restart a
@@ -2462,7 +2416,7 @@ class FrustSurfaceView(
         val state = parseImeState(nativeImeState(handle)) ?: return
         val previous = lastKnownState
         lastKnownState = state
-        val contentTypeChanged = previous != null && previous.contentType != state.contentType
+        val hintsChanged = previous != null && previous.hints != state.hints
         val keyboardTypeChanged = previous != null && previous.keyboardType != state.keyboardType
         val suppressSoftKeyboardChanged =
             previous != null && previous.suppressSoftKeyboard != state.suppressSoftKeyboard
@@ -2505,8 +2459,8 @@ class FrustSurfaceView(
             if (state.suppressSoftKeyboard) {
                 imm.hideSoftInputFromWindow(windowToken, 0)
             }
-        } else if (state.active && (contentTypeChanged || keyboardTypeChanged)) {
-            // Same field, no show/hide edge, but the content-type hint
+        } else if (state.active && (hintsChanged || keyboardTypeChanged)) {
+            // Same field, no show/hide edge, but the hint flags
             // (or the keyboard-type hint) changed under it — force a fresh EditorInfo/InputType (see this
             // function's doc). `restartInput` re-invokes
             // `onCreateInputConnection`, which reseeds the mirror from the
@@ -2515,13 +2469,13 @@ class FrustSurfaceView(
             imm.restartInput(this)
         } else if (state.active && suppressSoftKeyboardChanged && state.suppressSoftKeyboard) {
             // The focused field itself didn't change (no show/hide edge, no
-            // content-type change) but it just became suppressed while the
+            // hint change) but it just became suppressed while the
             // keyboard was already showing — e.g. an editable field went
             // read-only under the same focus. The connection carries copy and
             // stays exactly as it is; only the keyboard needs to go away.
             imm.hideSoftInputFromWindow(windowToken, 0)
         } else if (state.active) {
-            // Steady active (no show/hide edge, same content type, same
+            // Steady active (no show/hide edge, same hints, same
             // suppression): reconcile the live mirror to the focused field's
             // published state — a caret moved by a tap, or a whole-field text
             // change from a field switch or a submit-clear. `reconcileTo`
@@ -2937,6 +2891,11 @@ class FrustSurfaceView(
         onSystemUiModeChanged?.invoke(decodeSystemUiMode(encoded and 0xFFL))
     }
 
+    /**
+     * Parse `nativeImeState`'s JSON, or `null` when it is absent or malformed.
+     * The hint flags parse fail-closed (see [wireFlag]): an unclassified state
+     * must become stricter, never looser.
+     */
     private fun parseImeState(json: String?): ImeWireState? {
         if (json == null) return null
         return try {
@@ -2948,12 +2907,61 @@ class FrustSurfaceView(
                 selExt = obj.optInt("selExt", -1),
                 compBase = obj.optInt("compBase", -1),
                 compExt = obj.optInt("compExt", -1),
-                contentType = obj.optString("contentType", CONTENT_TYPE_NORMAL),
+                // Fail closed, as the Swift bridge does: a missing or
+                // non-boolean `secret` reads as true and every other missing
+                // flag as false, so an unclassified state lands stricter.
+                hints = ImeWireHints(
+                    secret = wireFlag(obj, "secret", missing = true),
+                    autocorrect = wireFlag(obj, "autocorrect", missing = false),
+                    suggestions = wireFlag(obj, "suggestions", missing = false),
+                    learning = wireFlag(obj, "learning", missing = false),
+                    smartPunctuation = wireFlag(obj, "smartPunctuation", missing = false),
+                    autocapitalize = wireFlag(obj, "autocapitalize", missing = false),
+                    emptyBackspace = wireFlag(obj, "emptyBackspace", missing = false),
+                ),
                 suppressSoftKeyboard = obj.optBoolean("suppressSoftKeyboard", false),
                 keyboardType = obj.optString("keyboardType", KEYBOARD_TYPE_TEXT),
             )
         } catch (e: JSONException) {
             null
+        }
+    }
+
+    /**
+     * One hint flag off the IME-state JSON: the value when it is a real JSON
+     * boolean, [missing] otherwise (absent, null, a string or a number), with
+     * no `optBoolean` string coercion.
+     */
+    private fun wireFlag(obj: JSONObject, name: String, missing: Boolean): Boolean =
+        obj.opt(name) as? Boolean ?: missing
+
+    /**
+     * The seven keyboard-behaviour booleans `nativeImeState` carries.
+     * [DEFAULT] is `frust_core::event::ImeHints::DEFAULT` (assistance on, not
+     * secret, no empty-field Backspace), used only before any state has
+     * arrived, when no field is focused. A parsed state never falls back to
+     * it: [parseImeState] reads a missing flag fail-closed, so an unclassified
+     * state becomes stricter, never looser.
+     */
+    private data class ImeWireHints(
+        val secret: Boolean,
+        val autocorrect: Boolean,
+        val suggestions: Boolean,
+        val learning: Boolean,
+        val smartPunctuation: Boolean,
+        val autocapitalize: Boolean,
+        val emptyBackspace: Boolean,
+    ) {
+        companion object {
+            val DEFAULT = ImeWireHints(
+                secret = false,
+                autocorrect = true,
+                suggestions = true,
+                learning = true,
+                smartPunctuation = true,
+                autocapitalize = true,
+                emptyBackspace = false,
+            )
         }
     }
 
@@ -2966,13 +2974,12 @@ class FrustSurfaceView(
         val compBase: Int,
         val compExt: Int,
         /**
-         * The wire `"contentType"` string (`"normal"` / `"password"` /
-         * `"noSuggestions"`) `nativeImeState` encodes from
-         * `frust_core::event::ImeContentType`. Drives
-         * [applyImeContentType]'s `EditorInfo`/`InputType` mapping and
-         * [pollImeAfterDispatch]'s content-type-change restart.
+         * The wire hint flags `nativeImeState` encodes from
+         * `frust_core::event::ImeHints`. Drives [applyImeHints]'s
+         * `EditorInfo`/`InputType` mapping and [pollImeAfterDispatch]'s
+         * hints-change restart.
          */
-        val contentType: String,
+        val hints: ImeWireHints,
         /**
          * The wire `"suppressSoftKeyboard"` flag `nativeImeState` encodes from
          * `frust_core::event::ImeState::suppress_soft_keyboard`. A read-only
@@ -3661,7 +3668,7 @@ class FrustSurfaceView(
          * The mirror's whole editing state, as [sync]'s dedup snapshot (and the
          * value [reportSoftBackspace] records as already pushed).
          *
-         * `contentType`/`suppressSoftKeyboard`/`keyboardType` are irrelevant to
+         * `hints`/`suppressSoftKeyboard`/`keyboardType` are irrelevant to
          * this snapshot — it never compares against `lastKnownState`, only
          * against a prior snapshot — so fixed placeholders are correct here.
          */
@@ -3673,7 +3680,7 @@ class FrustSurfaceView(
                 Selection.getSelectionEnd(editable),
                 getComposingSpanStart(editable),
                 getComposingSpanEnd(editable),
-                CONTENT_TYPE_NORMAL,
+                ImeWireHints.DEFAULT,
                 false,
                 KEYBOARD_TYPE_TEXT,
             )
@@ -3703,7 +3710,7 @@ class FrustSurfaceView(
         private fun pushMirror() {
             if (handle == 0L) return
             // A superseded connection must never push. `restartInput` (a field
-            // switch, a content-type change, a wholesale reseed) makes this
+            // switch, a hint change, a wholesale reseed) makes this
             // instance stale the moment `onCreateInputConnection` installs its
             // successor, but the input manager still delivers one last
             // `finishComposingText()` to the PREVIOUS connection from inside

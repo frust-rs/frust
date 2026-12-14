@@ -84,9 +84,8 @@ pub(crate) fn cleared_ime_state() -> ImeState {
             composing_extent: -1,
         },
         caret: None,
-        content_type: Default::default(),
+        hints: Default::default(),
         suppress_soft_keyboard: false,
         keyboard_type: KeyboardType::Text,
-        alt_is_meta: false,
     }
 }

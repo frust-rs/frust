@@ -1047,10 +1047,10 @@ mod tests {
                 .collect()
         }
 
-        /// The keyboard type and content type the focused field publishes.
-        fn published(&self) -> (frust::KeyboardType, frust::authoring::ImeContentType) {
+        /// The keyboard type and hint flags the focused field publishes.
+        fn published(&self) -> (frust::KeyboardType, frust::authoring::ImeHints) {
             let ime = self.root.ime_state().expect("a focused field publishes");
-            (ime.keyboard_type, ime.content_type)
+            (ime.keyboard_type, ime.hints)
         }
     }
 
@@ -1105,14 +1105,14 @@ mod tests {
         ];
         for (n, keyboard) in expected.into_iter().enumerate() {
             h.tap(numeric_bounds(&h, n).center());
-            let (published, content) = h.published();
+            let (published, hints) = h.published();
             assert_eq!(published, keyboard, "N{} keyboard type", n + 1);
             let want = if n == 6 {
-                frust::authoring::ImeContentType::Password
+                frust::authoring::ImeHints::SECRET
             } else {
-                frust::authoring::ImeContentType::Normal
+                frust::authoring::ImeHints::DEFAULT
             };
-            assert_eq!(content, want, "N{} content type", n + 1);
+            assert_eq!(hints, want, "N{} hints", n + 1);
         }
     }
 
