@@ -150,6 +150,36 @@ fn unbounded_width_is_one_row() {
 }
 
 #[test]
+fn unbounded_width_honours_max_columns_and_equal_columns() {
+    let bc = BoxConstraints::new(Size::ZERO, Size::new(f64::INFINITY, 100.0));
+    // Four children capped at two columns wrap into two rows.
+    let v = n_leaves(grid().max_columns(2).gap(5.0), 4, 10.0);
+    let (size, r) = run(&v, bc);
+    assert_eq!(
+        origins(&r),
+        vec![(0.0, 0.0), (15.0, 0.0), (0.0, 15.0), (15.0, 15.0)]
+    );
+    assert_eq!(size, Size::new(25.0, 25.0));
+    // With no minimum width every column takes the widest child's width.
+    let v: GridView<()> = grid().child(leaf(10.0, 5.0)).child(leaf(30.0, 5.0));
+    let (size, r) = run(&v, bc);
+    assert_eq!(r[0].1.width, 30.0);
+    assert_eq!(r[1].0.x, 30.0);
+    assert_eq!(size, Size::new(60.0, 5.0));
+}
+
+#[test]
+fn empty_grid_has_no_height() {
+    let v: GridView<()> = grid().min_column_width(50.0).gap(8.0);
+    let (size, r) = run(&v, loose(200.0, 100.0));
+    assert!(r.is_empty());
+    assert_eq!(size.height, 0.0);
+    let bc = BoxConstraints::new(Size::ZERO, Size::new(f64::INFINITY, 100.0));
+    let (size, _) = run(&v, bc);
+    assert_eq!(size, Size::ZERO);
+}
+
+#[test]
 fn keyed_reorder_preserves_child_state() {
     let mut counter = 0u64;
     let before: GridView<()> = grid().keyed(1, leaf(10.0, 5.0)).keyed(2, leaf(10.0, 7.0));

@@ -7,8 +7,11 @@
 //! a card grid lines up with the rows above it. The column count is
 //! `floor((W + column_gap) / (min_column_width + column_gap))` (at least one,
 //! at most `max_columns`) and is never reduced to the child count, so an
-//! underfull last row keeps empty cells. For a lazy, scrolling grid use
-//! `sliver_grid` instead.
+//! underfull last row keeps empty cells. Under an unbounded width (an
+//! inflexible child of a `row()`, a horizontal scroll) there is no width to
+//! divide: the columns are `min_column_width` wide (or as wide as the widest
+//! child when that is 0), and there are `max_columns` of them (every child in
+//! one row when unset). For a lazy, scrolling grid use `sliver_grid` instead.
 //!
 //! ```
 //! use frust_widgets::{GridView, grid, text};
@@ -221,60 +224,43 @@ impl<State: 'static> View<State> for GridView<State> {
 }
 
 impl GridWidget {
-    /// Lay out as a single row (unbounded width).
+    /// Unbounded width (for example an inflexible child of a `row()`): the
+    /// same equal-column rule with no width to divide. The column width is
+    /// `min_column_width`, or the widest child's natural width when that is 0;
+    /// the column count is `max_columns` (or one row of every child when
+    /// unset), never more than the child count.
     fn layout_unbounded(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let count = self.children.len();
         let max_h = bc.max().height;
-        let child_bc = if self.min_column_width > 0.0 {
-            BoxConstraints::new(
-                Size::new(self.min_column_width, 0.0),
-                Size::new(self.min_column_width, max_h),
-            )
+        let col_w = if self.min_column_width > 0.0 {
+            self.min_column_width
         } else {
-            BoxConstraints::new(Size::ZERO, Size::new(f64::INFINITY, max_h))
+            let loose = BoxConstraints::new(Size::ZERO, Size::new(f64::INFINITY, max_h));
+            self.children
+                .iter_mut()
+                .map(|pod| pod.layout_child(ctx, &loose).width)
+                .fold(0.0, f64::max)
         };
-        let sizes: Vec<Size> = self
-            .children
-            .iter_mut()
-            .map(|pod| pod.layout_child(ctx, &child_bc))
-            .collect();
-        let row_h = sizes.iter().map(|s| s.height).fold(0.0, f64::max);
-        let mut x = 0.0;
-        for (pod, size) in self.children.iter_mut().zip(&sizes) {
-            let size = if self.stretch_rows && size.height != row_h {
-                let tight = BoxConstraints::tight(Size::new(size.width, row_h));
-                pod.layout_child(ctx, &tight)
-            } else {
-                *size
-            };
-            pod.set_origin(Point::new(x, 0.0));
-            x += size.width + self.column_gap;
-        }
-        let width = (x - self.column_gap).max(0.0);
-        bc.constrain(Size::new(width, row_h))
+        let cols = self
+            .max_columns
+            .map_or(count, |cap| cap.max(1))
+            .min(count)
+            .max(1);
+        let height = self.place_rows(ctx, cols, col_w, max_h);
+        let width = if count == 0 {
+            0.0
+        } else {
+            cols as f64 * col_w + (cols - 1) as f64 * self.column_gap
+        };
+        bc.constrain(Size::new(width, height))
     }
-}
 
-impl Widget for GridWidget {
-    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
-        let width = bc.max().width;
-        if !width.is_finite() {
-            return self.layout_unbounded(ctx, bc);
-        }
+    /// Lay the children out row by row in `cols` columns of `col_w`, each
+    /// child tight to the column width and loose in height; returns the total
+    /// height (rows plus row gaps).
+    fn place_rows(&mut self, ctx: &mut LayoutCtx, cols: usize, col_w: f64, max_h: f64) -> f64 {
         let gap = self.column_gap;
-        let mut cols = if self.min_column_width > 0.0 {
-            ((width + gap) / (self.min_column_width + gap))
-                .floor()
-                .max(1.0) as usize
-        } else {
-            self.children.len().max(1)
-        };
-        if let Some(cap) = self.max_columns {
-            cols = cols.min(cap.max(1));
-        }
-        let col_w = ((width - (cols - 1) as f64 * gap) / cols as f64).max(0.0);
-
-        let child_bc =
-            BoxConstraints::new(Size::new(col_w, 0.0), Size::new(col_w, bc.max().height));
+        let child_bc = BoxConstraints::new(Size::new(col_w, 0.0), Size::new(col_w, max_h));
         let count = self.children.len();
         let mut y = 0.0;
         let mut start = 0;
@@ -298,6 +284,29 @@ impl Widget for GridWidget {
                 y += self.row_gap;
             }
         }
+        y
+    }
+}
+
+impl Widget for GridWidget {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let width = bc.max().width;
+        if !width.is_finite() {
+            return self.layout_unbounded(ctx, bc);
+        }
+        let gap = self.column_gap;
+        let mut cols = if self.min_column_width > 0.0 {
+            ((width + gap) / (self.min_column_width + gap))
+                .floor()
+                .max(1.0) as usize
+        } else {
+            self.children.len().max(1)
+        };
+        if let Some(cap) = self.max_columns {
+            cols = cols.min(cap.max(1));
+        }
+        let col_w = ((width - (cols - 1) as f64 * gap) / cols as f64).max(0.0);
+        let y = self.place_rows(ctx, cols, col_w, bc.max().height);
         bc.constrain(Size::new(width, y))
     }
 
