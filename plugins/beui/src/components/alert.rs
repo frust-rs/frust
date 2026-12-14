@@ -131,7 +131,13 @@ struct ToneIconView {
 /// The ink depends on the theme, which a view does not have at build time, so
 /// the inner icon is re-coloured at paint time whenever the resolved ink
 /// changes; an icon rebuild that only changes the colour keeps its parsed path.
-pub struct ToneIconWidget {
+///
+/// That paint-time re-colour runs a `View` rebuild under a throwaway
+/// [`BuildCtx`]. It is sound only because a colour-only icon rebuild allocates
+/// no widget ids and never asks for layout; [`Self::paint`] asserts both in
+/// debug builds, so a future icon change that breaks either fails the tests
+/// instead of colliding ids with the render root's counter.
+struct ToneIconWidget {
     tone: AlertTone,
     icon: frust::IconWidget,
     ink: Option<Color>,
@@ -191,7 +197,15 @@ impl Widget for ToneIconWidget {
         let ink = tint(Theme::from_paint_ctx(ctx), self.tone.status_tone()).ink;
         if self.ink != Some(ink) {
             let mut next_id = 0u64;
-            self.recolour(self.tone, Some(ink), &mut BuildCtx::new(&mut next_id));
+            let flags = self.recolour(self.tone, Some(ink), &mut BuildCtx::new(&mut next_id));
+            debug_assert_eq!(
+                next_id, 0,
+                "a colour-only icon rebuild allocated widget ids"
+            );
+            debug_assert!(
+                !flags.needs_layout(),
+                "a colour-only icon rebuild asked for layout during paint"
+            );
         }
         self.icon.paint(ctx, scene);
     }
