@@ -314,6 +314,11 @@ impl DisclosureWidget {
     }
 
     fn set_open(&mut self, open: bool) {
+        if self.open != open {
+            // The header's expanded flag and the published content change with
+            // no rebuild of the uncontrolled part: ask the shells to republish.
+            frust::request_semantics_refresh();
+        }
         self.open = open;
         self.reveal.retarget(open);
     }
@@ -582,6 +587,11 @@ impl Widget for DisclosureWidget {
         }
         if running {
             ctx.request_frame();
+        }
+        // The landing moves everything below the part with no rebuild: republish
+        // once the geometry is final, as a scroll view does when it comes to rest.
+        if !running && self.reveal.value != before {
+            frust::request_semantics_refresh();
         }
     }
 
@@ -983,6 +993,28 @@ mod tests {
         assert!(rig.state.rebuilds > rebuilds, "the parent rebuilt");
         assert_eq!(rig.expanded(), vec![("Details".to_owned(), Some(true))]);
         assert!(rig.publishes("Inner"), "open content is published");
+    }
+
+    #[test]
+    fn a_toggle_asks_the_shells_to_republish_semantics() {
+        // An uncontrolled toggle rebuilds nothing and only changes layout, which
+        // does not republish the accessibility tree by itself: without a refresh
+        // request the shells keep the old tree (no revealed content, stale
+        // expanded flag) until something else republishes.
+        let mut rig = Rig::mount(uncontrolled);
+        let at = rig.header(0);
+        let before = frust_core::semantics_refresh_generation();
+        rig.tap(at);
+        assert!(
+            frust_core::semantics_refresh_generation() > before,
+            "opening requests a semantics refresh"
+        );
+        let opened = frust_core::semantics_refresh_generation();
+        rig.tap(at);
+        assert!(
+            frust_core::semantics_refresh_generation() > opened,
+            "closing requests a semantics refresh"
+        );
     }
 
     #[test]
