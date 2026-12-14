@@ -32,7 +32,7 @@ use native_widgets_demo::pages::controls_tab::{ANCHORS, AnchorStep, anchor_scrol
 use peniko::{Brush, Color};
 use reactive_graph::owner::Owner;
 
-use native_widgets_demo::pages::{self, detail};
+use native_widgets_demo::pages::{self, detail, frust_parts};
 use native_widgets_demo::{
     DetailRoute, NativeWidgetsDemoApp, NativeWidgetsDemoState, Tab, section_destination,
 };
@@ -659,4 +659,322 @@ fn an_anchor_follows_a_changed_top_inset_between_requests() {
     rig.pump(2);
     rig.scroll_to(2500.0);
     rig.assert_lands("New", 20.0);
+}
+
+// ---------------------------------------------------------------------------
+// The Lab's Frust parts page
+// ---------------------------------------------------------------------------
+
+/// Whether any node of the last-painted tree carries `needle` in its label or
+/// its value (a static text run is a Label node with its text in `value`).
+fn has_text<St: 'static, V: View<St>>(root: &RenderRoot<St, V>, needle: &str) -> bool {
+    root.semantics().nodes.into_iter().any(|(_, node)| {
+        node.label().is_some_and(|label| label.contains(needle))
+            || node.value().is_some_and(|value| value.contains(needle))
+    })
+}
+
+/// The centre of the button labelled `label` in the last-painted tree.
+fn button_centre<St: 'static, V: View<St>>(root: &RenderRoot<St, V>, label: &str) -> Point {
+    let bounds = root
+        .semantics()
+        .nodes
+        .into_iter()
+        .filter(|(_, node)| node.role() == Role::Button && node.label() == Some(label))
+        .find_map(|(_, node)| node.bounds())
+        .unwrap_or_else(|| panic!("a {label:?} button is painted"));
+    Point::new((bounds.x0 + bounds.x1) / 2.0, (bounds.y0 + bounds.y1) / 2.0)
+}
+
+/// A primary tap (press and release) at `at`.
+fn tap_at<St: 'static, V: View<St>>(root: &mut RenderRoot<St, V>, state: &mut St, at: Point) {
+    use frust_core::{InputEvent, PointerButton, PointerEvent, PointerPhase};
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        root.event(
+            state,
+            &InputEvent::Pointer(PointerEvent {
+                phase,
+                position: at,
+                button: PointerButton::Primary,
+            }),
+        );
+    }
+}
+
+/// Window insets with `bottom` system padding and a `keyboard` inset.
+fn bottom_insets(bottom: f64, keyboard: f64) -> WindowInsets {
+    WindowInsets::new(
+        WindowEdgeInsets::new(0.0, 0.0, 0.0, bottom),
+        WindowEdgeInsets::new(0.0, 0.0, 0.0, keyboard),
+    )
+}
+
+/// `count` frames of `size` from `*t_ms` on, 16 ms apart.
+fn pump<St: 'static, V: View<St>>(
+    root: &mut RenderRoot<St, V>,
+    logic: &mut impl FnMut(&mut St) -> V,
+    state: &mut St,
+    tcx: &mut TextContext,
+    size: Size,
+    t_ms: &mut u64,
+    count: usize,
+) {
+    for _ in 0..count {
+        *t_ms += 16;
+        frame_at_size(root, logic, state, tcx, size, *t_ms);
+    }
+}
+
+/// The `section/frust-parts` destination selects Lab and pushes the page with
+/// its large title, once: a repeat does not push it twice.
+#[test]
+fn the_frust_parts_slug_deep_links_to_its_page() {
+    let _guard = shell_guard();
+    let (_owner, theme, mut state, mut tcx) = shell_parts(Brightness::Dark);
+    let mut root = root_with(theme);
+    let held = state.clone();
+    let mut logic = |_: &mut S| component(ShellOver(held.clone()));
+    let size = Size::new(390.0, 844.0);
+    let mut t_ms = 0;
+    pump(
+        &mut root, &mut logic, &mut state, &mut tcx, size, &mut t_ms, 2,
+    );
+    assert_eq!(labels(&root, Role::Heading), [Tab::Home.title()]);
+
+    let destination = section_destination(frust_parts::SLUG).expect("frust-parts routes");
+    state.go(destination);
+    pump(
+        &mut root, &mut logic, &mut state, &mut tcx, size, &mut t_ms, 4,
+    );
+    assert_eq!(state.tab.get_untracked(), Tab::Lab, "the link selects Lab");
+    assert_eq!(state.nav(Tab::Lab).depth(), 2, "the page is pushed on Lab");
+    assert_eq!(
+        labels(&root, Role::Heading),
+        [frust_parts::TITLE],
+        "the bar carries the page's title",
+    );
+    assert!(
+        has_text(&root, frust_parts::OPEN_SHEET),
+        "the page is drawn"
+    );
+
+    state.go(destination);
+    pump(
+        &mut root, &mut logic, &mut state, &mut tcx, size, &mut t_ms, 4,
+    );
+    assert_eq!(
+        state.nav(Tab::Lab).depth(),
+        2,
+        "a repeat link pushes nothing"
+    );
+}
+
+/// The page builds, lays out and paints at a phone size and the desktop size
+/// under both brightnesses, with nothing wider than the viewport and the
+/// pinned bar inside it.
+#[test]
+fn the_frust_parts_page_lays_out_without_overflow() {
+    for brightness in BRIGHTNESSES {
+        for (w, h) in SIZES {
+            let (_owner, theme) = setup_with_theme(brightness);
+            let mut tcx = TextContext::new();
+            let mut root: RenderRoot<S, AnyView<S>> = root_with(theme);
+            let mut state = S::new();
+            let mut logic = |s: &mut S| frust_parts::page(s);
+            let size = Size::new(w, h);
+            for t_ms in [0, 16] {
+                let (scene, _outcome) =
+                    frame_at_size(&mut root, &mut logic, &mut state, &mut tcx, size, t_ms);
+                assert!(scene.text_runs > 0, "text at {w}x{h} under {brightness:?}");
+            }
+            for (_, node) in root.semantics().nodes {
+                if let Some(bounds) = node.bounds() {
+                    assert!(
+                        bounds.x0 >= -0.5 && bounds.x1 <= w + 0.5,
+                        "{:?} {:?} overflows {w} px: {bounds:?}",
+                        node.role(),
+                        node.label().or(node.value()),
+                    );
+                }
+            }
+            for frame in root.platform_view_frames() {
+                assert!(
+                    frame.rect.x0 >= -0.5 && frame.rect.x1 <= w + 0.5,
+                    "a native switch overflows {w} px: {:?}",
+                    frame.rect,
+                );
+            }
+            let bar = pages::common::anchor_rect(frust_parts::BAR_KEY).expect("the bar painted");
+            assert!(
+                bar.x >= -0.5 && bar.x + bar.width <= w + 0.5 && bar.y >= 0.0,
+                "the bar sits inside {w}x{h}: {bar:?}",
+            );
+            assert!(
+                (bar.y + bar.height - h).abs() < 0.5,
+                "with no insets the bar ends at the viewport's bottom: {bar:?}",
+            );
+        }
+    }
+}
+
+/// At rest the page publishes one native slot per switch row, eight.
+#[test]
+fn the_frust_parts_page_publishes_eight_native_slots_at_rest() {
+    let (_owner, theme) = setup_with_theme(Brightness::Dark);
+    let mut tcx = TextContext::new();
+    let mut root: RenderRoot<S, AnyView<S>> = root_with(theme);
+    let mut state = S::new();
+    let mut logic = |s: &mut S| frust_parts::page(s);
+    assert_eq!(frust_parts::SLOTS_AT_REST, 8);
+    for t_ms in [0, 16] {
+        frame_at_size(&mut root, &mut logic, &mut state, &mut tcx, TALL, t_ms);
+        assert_eq!(
+            root.platform_view_frames().len(),
+            frust_parts::SLOTS_AT_REST,
+            "frame at {t_ms} ms: one native switch per row",
+        );
+    }
+}
+
+/// "Open sheet" mounts the sheet over the pushed page; a back press closes it
+/// and leaves the page; the next back press pops the page.
+#[test]
+fn back_closes_the_frust_parts_sheet_without_popping_the_page() {
+    let _guard = shell_guard();
+    let (_owner, theme, mut state, mut tcx) = shell_parts(Brightness::Light);
+    let mut root = root_with(theme);
+    let held = state.clone();
+    let mut logic = |_: &mut S| component(ShellOver(held.clone()));
+    // Tall enough that the button and the sheet's text are all painted.
+    let size = Size::new(390.0, 2000.0);
+    let mut t_ms = 0;
+    pump(
+        &mut root, &mut logic, &mut state, &mut tcx, size, &mut t_ms, 2,
+    );
+    state.go(section_destination(frust_parts::SLUG).expect("frust-parts routes"));
+    pump(
+        &mut root, &mut logic, &mut state, &mut tcx, size, &mut t_ms, 40,
+    );
+    assert_eq!(state.nav(Tab::Lab).depth(), 2);
+    assert!(
+        !has_text(&root, frust_parts::SHEET_SENTENCE),
+        "the sheet starts closed"
+    );
+
+    let at = button_centre(&root, frust_parts::OPEN_SHEET);
+    tap_at(&mut root, &mut state, at);
+    pump(
+        &mut root, &mut logic, &mut state, &mut tcx, size, &mut t_ms, 40,
+    );
+    assert!(
+        has_text(&root, frust_parts::SHEET_SENTENCE),
+        "Open sheet mounts the sheet"
+    );
+
+    frust::push_back_press();
+    pump(
+        &mut root, &mut logic, &mut state, &mut tcx, size, &mut t_ms, 60,
+    );
+    assert!(
+        !has_text(&root, frust_parts::SHEET_SENTENCE),
+        "back closes the sheet"
+    );
+    assert_eq!(state.nav(Tab::Lab).depth(), 2, "back did not pop the page");
+    assert_eq!(labels(&root, Role::Heading), [frust_parts::TITLE]);
+
+    frust::push_back_press();
+    pump(
+        &mut root, &mut logic, &mut state, &mut tcx, size, &mut t_ms, 40,
+    );
+    assert_eq!(
+        state.nav(Tab::Lab).depth(),
+        1,
+        "with the sheet closed, back pops the page"
+    );
+}
+
+/// With a 300 px keyboard the bar's bottom edge sits on the keyboard's top,
+/// the bar prints both insets, and the focused masked field (the last row)
+/// is revealed above the bar.
+#[test]
+fn the_bar_rides_the_keyboard_and_the_masked_field_is_revealed_above_it() {
+    const SIZE: Size = Size::new(390.0, 844.0);
+    const HOME_INDICATOR: f64 = 34.0;
+    const KEYBOARD: f64 = 300.0;
+    let (_owner, theme) = setup_with_theme(Brightness::Dark);
+    let mut tcx = TextContext::new();
+    let mut root: RenderRoot<S, AnyView<S>> = root_with(theme);
+    let mut state = S::new();
+    let mut logic = |s: &mut S| frust_parts::page(s);
+    let mut t_ms = 0;
+    root.set_insets(bottom_insets(HOME_INDICATOR, 0.0));
+    pump(
+        &mut root, &mut logic, &mut state, &mut tcx, SIZE, &mut t_ms, 3,
+    );
+
+    let bar = pages::common::anchor_rect(frust_parts::BAR_KEY).expect("the bar painted");
+    assert!(
+        (bar.y + bar.height - (SIZE.height - HOME_INDICATOR)).abs() < 0.5,
+        "at rest the bar ends on the bottom inset: {bar:?}",
+    );
+    assert!(has_text(
+        &root,
+        &frust_parts::inset_line(HOME_INDICATOR, 0.0)
+    ));
+
+    // Bring the last row into view and focus it.
+    let scroll = state.detail_scroll.clone();
+    assert!(
+        scroll.max_offset() > 0.0,
+        "the body scrolls at a phone size"
+    );
+    scroll.jump_to(scroll.max_offset());
+    pump(
+        &mut root, &mut logic, &mut state, &mut tcx, SIZE, &mut t_ms, 3,
+    );
+    let field = pages::common::anchor_rect(frust_parts::API_KEY_KEY).expect("the field painted");
+    let at = Point::new(field.x + field.width / 2.0, field.y + field.height - 20.0);
+    tap_at(&mut root, &mut state, at);
+    assert!(root.is_focus_active(), "the tap focused the masked field");
+    pump(
+        &mut root, &mut logic, &mut state, &mut tcx, SIZE, &mut t_ms, 3,
+    );
+
+    // The keyboard opens.
+    root.set_insets(bottom_insets(HOME_INDICATOR, KEYBOARD));
+    pump(
+        &mut root, &mut logic, &mut state, &mut tcx, SIZE, &mut t_ms, 8,
+    );
+
+    let bar = pages::common::anchor_rect(frust_parts::BAR_KEY).expect("the bar painted");
+    let keyboard_top = SIZE.height - KEYBOARD;
+    assert!(
+        bar.y + bar.height <= keyboard_top + 0.5,
+        "the bar's bottom edge {} sits at or above the keyboard top {keyboard_top}",
+        bar.y + bar.height,
+    );
+    assert!(
+        (bar.y + bar.height - keyboard_top).abs() < 0.5,
+        "and on it, not padded twice: {bar:?}",
+    );
+    assert!(has_text(
+        &root,
+        &frust_parts::inset_line(HOME_INDICATOR, KEYBOARD)
+    ));
+
+    let caret = root
+        .ime_state()
+        .and_then(|ime| ime.caret)
+        .expect("the focused field publishes a caret");
+    assert!(
+        caret.y0 >= 0.0 && caret.y1 <= bar.y + 0.5,
+        "the caret {caret:?} is revealed above the bar at {}",
+        bar.y,
+    );
+    let field = pages::common::anchor_rect(frust_parts::API_KEY_KEY).expect("the field painted");
+    assert!(
+        field.y >= 0.0 && field.y < bar.y,
+        "the masked field {field:?} shows above the bar at {}",
+        bar.y,
+    );
 }

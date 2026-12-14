@@ -18,7 +18,9 @@
 //!
 //! **Deep links.** `native-widgets-demo://section/<label>` opens the tab an old
 //! section label now lives on and asks it to scroll to that section
-//! ([`AnchorRequest`]); `native-widgets-demo://tab/<slug>` opens a tab.
+//! ([`AnchorRequest`]); the same `section/<slug>` route also pushes a
+//! [`PushedPage`] on its tab (`section/frust-parts`);
+//! `native-widgets-demo://tab/<slug>` opens a tab.
 //!
 //! **Mode B.** Under the iOS translucent surface every unpainted pixel shows
 //! through, so the body's bottom layer is a surface-coloured [`AppBackground`].
@@ -250,28 +252,84 @@ pub fn section_index_for(label: &str) -> Option<usize> {
     section_labels().position(|s| s.eq_ignore_ascii_case(label))
 }
 
-/// Where a deep link or a launch value lands: a tab, and the section anchor
-/// (the canonical section label) its body scrolls to, if any.
+/// A page a `section/<slug>` link pushes past its tab's root, as a detail
+/// page: routed like a section, without joining the per-family tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushedPage {
+    /// The Lab's [`pages::frust_parts`] page.
+    FrustParts,
+}
+
+impl PushedPage {
+    /// Every pushed page.
+    pub const ALL: [PushedPage; 1] = [PushedPage::FrustParts];
+
+    /// The page's `section/<slug>` deep-link slug.
+    pub const fn slug(self) -> &'static str {
+        match self {
+            PushedPage::FrustParts => pages::frust_parts::SLUG,
+        }
+    }
+
+    /// The tab whose navigator the page is pushed on.
+    pub const fn tab(self) -> Tab {
+        match self {
+            PushedPage::FrustParts => Tab::Lab,
+        }
+    }
+
+    /// The page whose slug is `slug`, case-insensitively.
+    pub fn from_slug(slug: &str) -> Option<PushedPage> {
+        PushedPage::ALL
+            .into_iter()
+            .find(|page| page.slug().eq_ignore_ascii_case(slug))
+    }
+
+    /// Push the page on its tab's navigator, unless it already shows there.
+    fn open(self, state: &NativeWidgetsDemoState) {
+        match self {
+            PushedPage::FrustParts => pages::frust_parts::open(state),
+        }
+    }
+}
+
+/// Where a deep link or a launch value lands: a tab, the section anchor (the
+/// canonical section label) its body scrolls to, if any, and the page pushed
+/// on it, if any.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Destination {
     /// The tab to select.
     pub tab: Tab,
     /// The section label to scroll to; `None` leaves the tab where it is.
     pub anchor: Option<&'static str>,
+    /// The page to push on the tab; `None` pushes nothing.
+    pub page: Option<PushedPage>,
 }
 
-/// The destination of a `section/<label>` link: the section's tab and anchor.
+/// The destination of a `section/<label>` link: the section's tab and
+/// anchor, or a [`PushedPage`]'s tab and page.
 pub fn section_destination(label: &str) -> Option<Destination> {
-    let index = section_index_for(label)?;
-    Some(Destination {
-        tab: SECTION_TABS[index],
-        anchor: section_labels().nth(index),
+    if let Some(index) = section_index_for(label) {
+        return Some(Destination {
+            tab: SECTION_TABS[index],
+            anchor: section_labels().nth(index),
+            page: None,
+        });
+    }
+    PushedPage::from_slug(label).map(|page| Destination {
+        tab: page.tab(),
+        anchor: None,
+        page: Some(page),
     })
 }
 
 /// The destination of a `tab/<slug>` link: the tab, no anchor.
 pub fn tab_destination(slug: &str) -> Option<Destination> {
-    Tab::from_slug(slug).map(|tab| Destination { tab, anchor: None })
+    Tab::from_slug(slug).map(|tab| Destination {
+        tab,
+        anchor: None,
+        page: None,
+    })
 }
 
 /// A request for a tab body to scroll to the section `anchor`, stamped with a
@@ -292,7 +350,7 @@ pub struct AnchorRequest {
 pub const SECTION_ENV_VAR: &str = "FRUST_DEMO_SECTION";
 
 /// The destination a [`SECTION_ENV_VAR`] value selects (surrounding whitespace
-/// ignored): a section label first, then a tab slug.
+/// ignored): a section label or [`PushedPage`] slug first, then a tab slug.
 pub fn destination_from_env_value(value: Option<&str>) -> Option<Destination> {
     let label = value?.trim();
     if label.is_empty() {
@@ -657,7 +715,7 @@ impl NativeWidgetsDemoState {
     }
 
     /// Select `destination`'s tab and, with an anchor, ask its body to scroll
-    /// there. Event-handler or router writes only.
+    /// there; with a page, push it there. Event-handler or router writes only.
     pub fn go(&self, destination: Destination) {
         if destination.tab != self.tab.get_untracked() {
             self.end_search();
@@ -668,6 +726,9 @@ impl NativeWidgetsDemoState {
             self.anchor_sequence.set(sequence);
             self.pending_anchor
                 .set(Some(AnchorRequest { anchor, sequence }));
+        }
+        if let Some(page) = destination.page {
+            page.open(self);
         }
     }
 }
@@ -1299,7 +1360,11 @@ mod deep_link_tests {
     }
 
     fn go(tab: Tab, anchor: Option<&'static str>) -> Option<DeepLinkAction> {
-        Some(DeepLinkAction::Go(Destination { tab, anchor }))
+        Some(DeepLinkAction::Go(Destination {
+            tab,
+            anchor,
+            page: None,
+        }))
     }
 
     #[test]
@@ -1329,6 +1394,32 @@ mod deep_link_tests {
                     "{url}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_frust_parts_slug_pushes_its_page_on_lab_case_insensitively() {
+        let pushed = Some(DeepLinkAction::Go(Destination {
+            tab: Tab::Lab,
+            anchor: None,
+            page: Some(PushedPage::FrustParts),
+        }));
+        for spelled in ["frust-parts", "Frust-Parts", "FRUST-PARTS"] {
+            let url = format!("native-widgets-demo://section/{spelled}");
+            assert_eq!(plan_deep_link(&link(&url, 1), None), pushed, "{url}");
+        }
+        assert_eq!(
+            plan_deep_link(&link("native-widgets-demo://tab/frust-parts", 1), None),
+            Some(DeepLinkAction::UnknownLabel("frust-parts".to_string())),
+            "a pushed page is not a tab"
+        );
+        for page in PushedPage::ALL {
+            assert_eq!(PushedPage::from_slug(page.slug()), Some(page));
+            assert_eq!(
+                section_index_for(page.slug()),
+                None,
+                "a page slug is no section label"
+            );
         }
     }
 
@@ -1428,6 +1519,7 @@ mod deep_link_tests {
         let stress = Some(Destination {
             tab: Tab::Lab,
             anchor: Some("Stress"),
+            page: None,
         });
         assert_eq!(destination_from_env_value(Some("stress")), stress);
         assert_eq!(destination_from_env_value(Some("  Stress\n")), stress);
@@ -1436,6 +1528,7 @@ mod deep_link_tests {
             Some(Destination {
                 tab: Tab::Controls,
                 anchor: Some("Controls"),
+                page: None,
             }),
             "a section label wins over the tab slug it shares"
         );
@@ -1444,6 +1537,15 @@ mod deep_link_tests {
             Some(Destination {
                 tab: Tab::Dialogs,
                 anchor: None,
+                page: None,
+            })
+        );
+        assert_eq!(
+            destination_from_env_value(Some("frust-parts")),
+            Some(Destination {
+                tab: Tab::Lab,
+                anchor: None,
+                page: Some(PushedPage::FrustParts),
             })
         );
         assert_eq!(destination_from_env_value(Some("nope")), None);
