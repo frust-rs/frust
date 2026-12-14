@@ -1105,11 +1105,11 @@ pub mod authoring {
 
     /// The event-pass/IME-surface `EditingState` — see this module's own docs
     /// for the split against [`text::EditingState`](self::text::EditingState),
-    /// `frust_text::editor`'s distinct, byte-indexed type. `ImeContentType` is
-    /// the input-purpose hint an editable widget publishes on its `ImeState` so
-    /// a shell can lock a secret field's keyboard down.
+    /// `frust_text::editor`'s distinct, byte-indexed type. `ImeHints` are the
+    /// keyboard-behaviour flags an editable widget publishes on its `ImeState`
+    /// so a shell can lock a secret field's keyboard down.
     pub use frust_core::{
-        EditingState, ImeContentType, ImeEvent, ImeHints, ImeState, KeyboardType, PlatformTextInput,
+        EditingState, ImeEvent, ImeHints, ImeState, KeyboardType, PlatformTextInput,
     };
 
     /// The inset vocabulary [`LayoutCtx::window_insets`]/[`PaintCtx::window_insets`]

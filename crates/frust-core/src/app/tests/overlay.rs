@@ -380,8 +380,8 @@ fn a_pod_focus_claim_retires_the_branch_it_supersedes() {
         "only the field's own branch reads focused while it holds the session"
     );
     assert_eq!(
-        h.root.ime_state().map(|ime| ime.content_type),
-        Some(ImeContentType::Password),
+        h.root.ime_state().map(|ime| ime.hints),
+        Some(ImeHints::SECRET),
         "and the surface the shell configures its keyboard from is the \
          secure one that field published"
     );
@@ -453,8 +453,8 @@ fn a_hit_tested_claim_takes_the_session_back_from_a_floated_surface() {
         "the session is the field's again and the surface's link is retired"
     );
     assert_eq!(
-        h.root.ime_state().map(|ime| ime.content_type),
-        Some(ImeContentType::Password),
+        h.root.ime_state().map(|ime| ime.hints),
+        Some(ImeHints::SECRET),
         "and the secure surface that field publishes reaches the shell"
     );
 }
@@ -488,8 +488,8 @@ fn a_keyboard_class_claim_in_the_tree_retires_a_surfaces_link() {
          link just the same"
     );
     assert_eq!(
-        h.root.ime_state().map(|ime| ime.content_type),
-        Some(ImeContentType::Password),
+        h.root.ime_state().map(|ime| ime.hints),
+        Some(ImeHints::SECRET),
     );
 }
 
@@ -527,8 +527,8 @@ fn a_pod_dropped_while_it_holds_the_link_ends_the_session_it_owned() {
         "a field in the tree takes the session as if no surface had existed"
     );
     assert_eq!(
-        h.root.ime_state().map(|ime| ime.content_type),
-        Some(ImeContentType::Password),
+        h.root.ime_state().map(|ime| ime.hints),
+        Some(ImeHints::SECRET),
     );
 }
 
@@ -546,8 +546,8 @@ fn a_pod_publish_from_an_event_cannot_overwrite_a_field_it_does_not_own() {
 
     h.down(30.0, 120.0);
     assert_eq!(
-        h.root.ime_state().map(|ime| ime.content_type),
-        Some(ImeContentType::Password),
+        h.root.ime_state().map(|ime| ime.hints),
+        Some(ImeHints::SECRET),
         "the focused field's own surface"
     );
 
@@ -556,8 +556,8 @@ fn a_pod_publish_from_an_event_cannot_overwrite_a_field_it_does_not_own() {
     h.down(150.0, 30.0);
 
     assert_eq!(
-        h.root.ime_state().map(|ime| ime.content_type),
-        Some(ImeContentType::Password),
+        h.root.ime_state().map(|ime| ime.hints),
+        Some(ImeHints::SECRET),
         "a publish from a branch that owns no session describes nobody's"
     );
     assert!(
@@ -579,8 +579,8 @@ fn a_pod_publish_cannot_overwrite_the_surface_of_a_field_it_does_not_own() {
 
     h.down(30.0, 120.0);
     assert_eq!(
-        h.root.ime_state().map(|ime| ime.content_type),
-        Some(ImeContentType::Password),
+        h.root.ime_state().map(|ime| ime.hints),
+        Some(ImeHints::SECRET),
         "the focused field's own surface"
     );
 
@@ -591,8 +591,8 @@ fn a_pod_publish_cannot_overwrite_the_surface_of_a_field_it_does_not_own() {
         "the field still holds the session"
     );
     assert_eq!(
-        h.root.ime_state().map(|ime| ime.content_type),
-        Some(ImeContentType::Password),
+        h.root.ime_state().map(|ime| ime.hints),
+        Some(ImeHints::SECRET),
         "and it still describes it: the publishing pod holds no focus link, \
          so its surface is not the session's"
     );
@@ -613,8 +613,8 @@ fn a_pod_that_holds_the_focus_path_publishes_its_own_surface() {
 
     assert!(h.root.is_focus_active());
     assert_eq!(
-        h.root.ime_state().map(|ime| ime.content_type),
-        Some(ImeContentType::Normal),
+        h.root.ime_state().map(|ime| ime.hints),
+        Some(ImeHints::DEFAULT),
         "the surface published by the branch that owns the session"
     );
 }

@@ -70,7 +70,7 @@ use std::sync::{Arc, Mutex, Once};
 
 use anyhow::{Context, Result, bail};
 
-use frust_core::event::{EditCommand, EditingState, ImeContentType, ImeState, KeyboardType};
+use frust_core::event::{EditCommand, EditingState, ImeHints, ImeState, KeyboardType};
 use frust_core::selection_toolbar::{SelectionToolbarPolicy, lock_selection_toolbar_policy};
 use frust_reactive::thread_policy::{ThreadClass, ThreadClassOutcome, set_current_thread_class};
 use frust_reactive::{
@@ -2225,10 +2225,9 @@ unsafe fn cstr_to_string(ptr: *const c_char) -> String {
         .into_owned()
 }
 
-/// The one place the published content type is read into wire flags: the seven
-/// booleans of its [`frust_core::event::ImeHints`], copied field for field.
-fn ime_hint_flags(content_type: ImeContentType) -> ImeHintFlags {
-    let hints = content_type.hints();
+/// The one place the published hints are read into wire flags: the seven
+/// booleans of [`ImeHints`], copied field for field.
+fn ime_hint_flags(hints: ImeHints) -> ImeHintFlags {
     ImeHintFlags {
         secret: hints.secret,
         autocorrect: hints.autocorrect,
@@ -2260,7 +2259,7 @@ fn keyboard_type_wire(keyboard_type: KeyboardType) -> &'static str {
 
 /// Convert the focused widget's published [`ImeState`] (or its absence) into the
 /// bridge JSON, mapping the logical-pixel caret rect into the flat
-/// caretX/Y/W/H the Swift side expects and [`ImeContentType`] into the seven
+/// caretX/Y/W/H the Swift side expects and [`ImeState::hints`] into the seven
 /// hint flags (see [`ime_hint_flags`]).
 ///
 /// [`ImeState::suppress_soft_keyboard`] rides across as
@@ -2287,7 +2286,7 @@ fn ime_state_to_json(state: Option<ImeState>, focus_holder_epoch: u64) -> String
                 s.editing.composing_base,
                 s.editing.composing_extent,
                 caret,
-                ime_hint_flags(s.content_type),
+                ime_hint_flags(s.hints),
                 s.suppress_soft_keyboard,
                 keyboard_type_wire(s.keyboard_type),
                 focus_holder_epoch,
@@ -2302,7 +2301,7 @@ fn ime_state_to_json(state: Option<ImeState>, focus_holder_epoch: u64) -> String
             -1,
             -1,
             None,
-            ime_hint_flags(ImeContentType::Normal),
+            ime_hint_flags(ImeHints::DEFAULT),
             false,
             keyboard_type_wire(KeyboardType::Text),
             0,
@@ -3600,12 +3599,12 @@ mod macro_expansion_state_factory {
 /// frust-shell-ios` (compiles, does not run) until an iOS test runner exists.
 #[cfg(test)]
 mod ime_hint_wire {
-    use frust_core::event::{EditingState, ImeContentType, ImeState};
+    use frust_core::event::{EditingState, ImeHints, ImeState};
 
     use super::{ime_hint_flags, ime_state_to_json};
 
     #[test]
-    fn every_variant_maps_to_its_flags() {
+    fn every_preset_maps_to_its_flags() {
         let flags = |c| {
             let f = ime_hint_flags(c);
             (
@@ -3619,19 +3618,24 @@ mod ime_hint_wire {
             )
         };
         assert_eq!(
-            flags(ImeContentType::Normal),
+            flags(ImeHints::DEFAULT),
             (false, true, true, true, true, true, false)
         );
         assert_eq!(
-            flags(ImeContentType::Password),
+            flags(ImeHints::SECRET),
             (true, false, false, false, false, false, false)
         );
         assert_eq!(
-            flags(ImeContentType::NoSuggestions),
+            flags(ImeHints {
+                autocorrect: false,
+                suggestions: false,
+                learning: false,
+                ..ImeHints::DEFAULT
+            }),
             (false, false, false, false, true, true, false)
         );
         assert_eq!(
-            flags(ImeContentType::Terminal),
+            flags(ImeHints::EXACT),
             (false, false, false, false, false, false, true)
         );
     }
@@ -3658,10 +3662,9 @@ mod ime_hint_wire {
                 composing_extent: -1,
             },
             caret: None,
-            content_type: ImeContentType::Password,
+            hints: ImeHints::SECRET,
             suppress_soft_keyboard: false,
             keyboard_type: frust_core::event::KeyboardType::Text,
-            alt_is_meta: false,
         };
         let json = ime_state_to_json(Some(state), 5);
         assert!(json.contains(r#""secret":true"#));
@@ -3684,10 +3687,14 @@ mod ime_hint_wire {
                 composing_extent: -1,
             },
             caret: None,
-            content_type: ImeContentType::NoSuggestions,
+            hints: ImeHints {
+                autocorrect: false,
+                suggestions: false,
+                learning: false,
+                ..ImeHints::DEFAULT
+            },
             suppress_soft_keyboard: false,
             keyboard_type: frust_core::event::KeyboardType::Text,
-            alt_is_meta: false,
         };
         let json = ime_state_to_json(Some(state), 5);
         assert!(json.contains(r#""secret":false,"autocorrect":false,"suggestions":false"#));
@@ -3708,10 +3715,9 @@ mod ime_hint_wire {
                 composing_extent: -1,
             },
             caret: None,
-            content_type: ImeContentType::Normal,
+            hints: ImeHints::DEFAULT,
             suppress_soft_keyboard: true,
             keyboard_type: frust_core::event::KeyboardType::Text,
-            alt_is_meta: false,
         };
         let json = ime_state_to_json(Some(state), 5);
         assert!(json.contains(r#""suppressSoftKeyboard":true"#));
@@ -3720,10 +3726,7 @@ mod ime_hint_wire {
         assert!(json.contains(r#""secret":false,"autocorrect":true"#));
     }
 
-    fn state_with(
-        content_type: ImeContentType,
-        keyboard_type: frust_core::event::KeyboardType,
-    ) -> ImeState {
+    fn state_with(hints: ImeHints, keyboard_type: frust_core::event::KeyboardType) -> ImeState {
         ImeState {
             active: true,
             editing: EditingState {
@@ -3734,10 +3737,9 @@ mod ime_hint_wire {
                 composing_extent: -1,
             },
             caret: None,
-            content_type,
+            hints,
             suppress_soft_keyboard: false,
             keyboard_type,
-            alt_is_meta: false,
         }
     }
 
@@ -3761,7 +3763,7 @@ mod ime_hint_wire {
         ];
         for (kind, wire) in all {
             assert_eq!(super::keyboard_type_wire(kind), wire);
-            let json = ime_state_to_json(Some(state_with(ImeContentType::Normal, kind)), 5);
+            let json = ime_state_to_json(Some(state_with(ImeHints::DEFAULT, kind)), 5);
             assert!(json.contains(&format!(r#""keyboardType":"{wire}""#)));
         }
     }
@@ -3775,7 +3777,7 @@ mod ime_hint_wire {
     fn a_numeric_password_keeps_both_hints() {
         let json = ime_state_to_json(
             Some(state_with(
-                ImeContentType::Password,
+                ImeHints::SECRET,
                 frust_core::event::KeyboardType::Number,
             )),
             5,
@@ -3803,10 +3805,9 @@ mod ime_hint_wire {
                 composing_extent: -1,
             },
             caret: None,
-            content_type: ImeContentType::Terminal,
+            hints: ImeHints::EXACT,
             suppress_soft_keyboard: false,
             keyboard_type: frust_core::event::KeyboardType::Text,
-            alt_is_meta: false,
         };
         let json = ime_state_to_json(Some(state), 5);
         assert!(json.contains(r#""emptyBackspace":true"#));

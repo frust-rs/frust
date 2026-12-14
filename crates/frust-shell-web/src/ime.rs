@@ -194,7 +194,7 @@
 //!   the frame loop as well as from a dispatched event, so a paste or a last
 //!   keystroke that no further event follows cannot linger in the DOM value.
 //! * **A field that holds a secret or refuses suggestions.** The focused
-//!   widget's [`ImeState::content_type`](frust_core::event::ImeState) picks the
+//!   widget's [`ImeState::hints`](frust_core::event::ImeState) picks the
 //!   element's attributes ([`overlay_attributes`]): a secret field is a real
 //!   `type="password"` element, so the browser applies its own secure-entry
 //!   handling and no keyboard mines the text for suggestions or word learning.
@@ -920,8 +920,7 @@ pub fn stale_overlay_action(
 /// The hint flags a published surface asks for, defaulting to
 /// [`ImeHints::DEFAULT`] when there is no surface to read them from.
 pub fn published_hints(ime: Option<&ImeState>) -> ImeHints {
-    ime.map(|state| state.content_type.hints())
-        .unwrap_or_default()
+    ime.map(|state| state.hints).unwrap_or_default()
 }
 
 /// Whether a keystroke should cancel the composition in progress instead of
@@ -982,7 +981,7 @@ pub fn session_is_active(ime: Option<&ImeState>) -> bool {
 ///   [`ClipboardWriteAction::cancel`]).
 pub fn clipboard_selection(ime: Option<&ImeState>) -> Option<&str> {
     let state = ime?;
-    if state.content_type.hints().is_secret() {
+    if state.hints.is_secret() {
         return None;
     }
     let editing = &state.editing;
@@ -2129,10 +2128,16 @@ mod tests {
         overlay_box_moved, overlay_needs_rebuild, published_hints, published_overlay_hint,
         session_is_active, stale_overlay_action, teardown_signal, withheld_from_key_path,
     };
-    use frust_core::event::{
-        EditCommand, EditingState, ImeContentType, ImeHints, ImeState, KeyboardType,
-    };
+    use frust_core::event::{EditCommand, EditingState, ImeHints, ImeState, KeyboardType};
     use kurbo::Rect;
+
+    /// Suggestions, autocorrect and learning off; everything else default.
+    const NO_SUGGESTIONS: ImeHints = ImeHints {
+        autocorrect: false,
+        suggestions: false,
+        learning: false,
+        ..ImeHints::DEFAULT
+    };
 
     fn active_surface(caret: Option<Rect>) -> ImeState {
         ImeState {
@@ -2143,15 +2148,15 @@ mod tests {
         }
     }
 
-    fn surface_with(content_type: ImeContentType) -> ImeState {
+    fn surface_with(hints: ImeHints) -> ImeState {
         ImeState {
             active: true,
-            content_type,
+            hints,
             ..ImeState::default()
         }
     }
 
-    fn selected(text: &str, base: i32, extent: i32, content_type: ImeContentType) -> ImeState {
+    fn selected(text: &str, base: i32, extent: i32, hints: ImeHints) -> ImeState {
         ImeState {
             active: true,
             editing: EditingState {
@@ -2160,47 +2165,42 @@ mod tests {
                 selection_extent: extent,
                 ..EditingState::default()
             },
-            content_type,
+            hints,
             ..ImeState::default()
         }
     }
 
     fn attribute(
-        content_type: ImeContentType,
+        hints: ImeHints,
         suppress_soft_keyboard: bool,
         name: &str,
     ) -> Option<&'static str> {
-        attribute_for(
-            content_type,
-            suppress_soft_keyboard,
-            KeyboardType::Text,
-            name,
-        )
+        attribute_for(hints, suppress_soft_keyboard, KeyboardType::Text, name)
     }
 
     fn attribute_for(
-        content_type: ImeContentType,
+        hints: ImeHints,
         suppress_soft_keyboard: bool,
         keyboard_type: KeyboardType,
         name: &str,
     ) -> Option<&'static str> {
-        overlay_attributes(content_type.hints(), suppress_soft_keyboard, keyboard_type)
+        overlay_attributes(hints, suppress_soft_keyboard, keyboard_type)
             .into_iter()
             .find(|(key, _)| *key == name)
             .map(|(_, value)| value)
     }
 
-    fn hint(content_type: ImeContentType, suppress_soft_keyboard: bool) -> OverlayHint {
-        typed_hint(content_type, suppress_soft_keyboard, KeyboardType::Text)
+    fn hint(hints: ImeHints, suppress_soft_keyboard: bool) -> OverlayHint {
+        typed_hint(hints, suppress_soft_keyboard, KeyboardType::Text)
     }
 
     fn typed_hint(
-        content_type: ImeContentType,
+        hints: ImeHints,
         suppress_soft_keyboard: bool,
         keyboard_type: KeyboardType,
     ) -> OverlayHint {
         OverlayHint {
-            hints: content_type.hints(),
+            hints,
             suppress_soft_keyboard,
             keyboard_type,
         }
@@ -2390,60 +2390,42 @@ mod tests {
 
     #[test]
     fn an_obscured_fields_overlay_is_secret_typed_and_a_plain_fields_is_not() {
+        assert_eq!(attribute(ImeHints::SECRET, false, "type"), Some("password"));
         assert_eq!(
-            attribute(ImeContentType::Password, false, "type"),
-            Some("password")
-        );
-        assert_eq!(
-            attribute(ImeContentType::Password, false, "autocomplete"),
+            attribute(ImeHints::SECRET, false, "autocomplete"),
             Some("new-password"),
             "a secret field must refuse autofill, which a plain `off` does not"
         );
         assert_eq!(
-            attribute(ImeContentType::Password, false, "inputmode"),
+            attribute(ImeHints::SECRET, false, "inputmode"),
             Some("text")
         );
 
+        assert_eq!(attribute(ImeHints::DEFAULT, false, "type"), Some("text"));
         assert_eq!(
-            attribute(ImeContentType::Normal, false, "type"),
-            Some("text")
-        );
-        assert_eq!(
-            attribute(ImeContentType::Normal, false, "autocomplete"),
+            attribute(ImeHints::DEFAULT, false, "autocomplete"),
             Some("off")
         );
         assert_eq!(
-            attribute(ImeContentType::Normal, false, "inputmode"),
+            attribute(ImeHints::DEFAULT, false, "inputmode"),
             None,
             "an ordinary field leaves the keyboard choice to the browser"
         );
 
         // Non-secret but suggestion-refusing: a plain-text element, pinned to
         // the plain-text keyboard.
-        assert_eq!(
-            attribute(ImeContentType::NoSuggestions, false, "type"),
-            Some("text")
-        );
-        assert_eq!(
-            attribute(ImeContentType::NoSuggestions, false, "inputmode"),
-            Some("text")
-        );
-        assert_eq!(
-            attribute(ImeContentType::Terminal, false, "type"),
-            Some("text")
-        );
-        assert_eq!(
-            attribute(ImeContentType::Terminal, false, "inputmode"),
-            Some("text")
-        );
+        assert_eq!(attribute(NO_SUGGESTIONS, false, "type"), Some("text"));
+        assert_eq!(attribute(NO_SUGGESTIONS, false, "inputmode"), Some("text"));
+        assert_eq!(attribute(ImeHints::EXACT, false, "type"), Some("text"));
+        assert_eq!(attribute(ImeHints::EXACT, false, "inputmode"), Some("text"));
 
         // The baseline that keeps the browser's text services off every
         // overlay is unconditional.
         for hint in [
-            ImeContentType::Normal,
-            ImeContentType::Password,
-            ImeContentType::NoSuggestions,
-            ImeContentType::Terminal,
+            ImeHints::DEFAULT,
+            ImeHints::SECRET,
+            NO_SUGGESTIONS,
+            ImeHints::EXACT,
         ] {
             assert_eq!(attribute(hint, false, "spellcheck"), Some("false"));
             assert_eq!(attribute(hint, false, "autocorrect"), Some("off"));
@@ -2494,7 +2476,7 @@ mod tests {
         assert_eq!(find(&attributes, "inputmode"), None);
 
         // A change in any flag is a rebuild.
-        let base = hint(ImeContentType::Normal, false);
+        let base = hint(ImeHints::DEFAULT, false);
         let changed = OverlayHint {
             hints: ImeHints {
                 suggestions: false,
@@ -2506,17 +2488,17 @@ mod tests {
     }
 
     #[test]
-    fn a_suppressed_keyboard_wins_inputmode_over_every_content_type() {
+    fn a_suppressed_keyboard_wins_inputmode_over_every_hint_set() {
         // `inputmode="none"` must win over a content type's own
         // `inputmode="text"` (Password/NoSuggestions/Terminal) and over
         // Normal's lack of one — exactly one `inputmode` entry either way.
         for hint in [
-            ImeContentType::Normal,
-            ImeContentType::Password,
-            ImeContentType::NoSuggestions,
-            ImeContentType::Terminal,
+            ImeHints::DEFAULT,
+            ImeHints::SECRET,
+            NO_SUGGESTIONS,
+            ImeHints::EXACT,
         ] {
-            let attributes = overlay_attributes(hint.hints(), true, KeyboardType::Text);
+            let attributes = overlay_attributes(hint, true, KeyboardType::Text);
             let inputmodes: Vec<_> = attributes
                 .iter()
                 .filter(|(key, _)| *key == "inputmode")
@@ -2544,7 +2526,7 @@ mod tests {
         ];
         for (keyboard, expected) in mapped {
             assert_eq!(
-                attribute_for(ImeContentType::Normal, false, keyboard, "inputmode"),
+                attribute_for(ImeHints::DEFAULT, false, keyboard, "inputmode"),
                 expected,
                 "{keyboard:?} on an ordinary field"
             );
@@ -2552,21 +2534,11 @@ mod tests {
         // The content type's own `inputmode="text"` still applies to the plain
         // text layout, and a typed layout is never downgraded to it.
         assert_eq!(
-            attribute_for(
-                ImeContentType::Password,
-                false,
-                KeyboardType::Text,
-                "inputmode"
-            ),
+            attribute_for(ImeHints::SECRET, false, KeyboardType::Text, "inputmode"),
             Some("text")
         );
         assert_eq!(
-            attribute_for(
-                ImeContentType::Password,
-                false,
-                KeyboardType::Number,
-                "inputmode"
-            ),
+            attribute_for(ImeHints::SECRET, false, KeyboardType::Number, "inputmode"),
             Some("numeric")
         );
     }
@@ -2574,18 +2546,13 @@ mod tests {
     #[test]
     fn a_numeric_secret_field_is_a_password_element_with_a_numeric_inputmode() {
         assert_eq!(
-            attribute_for(
-                ImeContentType::Password,
-                false,
-                KeyboardType::Number,
-                "type"
-            ),
+            attribute_for(ImeHints::SECRET, false, KeyboardType::Number, "type"),
             Some("password"),
             "a numeric secret keeps the secure-entry element type"
         );
         assert_eq!(
             attribute_for(
-                ImeContentType::Password,
+                ImeHints::SECRET,
                 false,
                 KeyboardType::Number,
                 "autocomplete"
@@ -2593,12 +2560,7 @@ mod tests {
             Some("new-password")
         );
         assert_eq!(
-            attribute_for(
-                ImeContentType::Password,
-                false,
-                KeyboardType::Number,
-                "inputmode"
-            ),
+            attribute_for(ImeHints::SECRET, false, KeyboardType::Number, "inputmode"),
             Some("numeric")
         );
     }
@@ -2615,8 +2577,8 @@ mod tests {
             KeyboardType::Email,
             KeyboardType::Url,
         ] {
-            for content in [ImeContentType::Normal, ImeContentType::Password] {
-                let inputmodes: Vec<_> = overlay_attributes(content.hints(), true, keyboard)
+            for content in [ImeHints::DEFAULT, ImeHints::SECRET] {
+                let inputmodes: Vec<_> = overlay_attributes(content, true, keyboard)
                     .into_iter()
                     .filter(|(key, _)| *key == "inputmode")
                     .collect();
@@ -2632,8 +2594,8 @@ mod tests {
 
     #[test]
     fn a_keyboard_type_change_rebuilds_the_overlay() {
-        let text = typed_hint(ImeContentType::Normal, false, KeyboardType::Text);
-        let number = typed_hint(ImeContentType::Normal, false, KeyboardType::Number);
+        let text = typed_hint(ImeHints::DEFAULT, false, KeyboardType::Text);
+        let number = typed_hint(ImeHints::DEFAULT, false, KeyboardType::Number);
         assert!(
             overlay_needs_rebuild(Some(text), number),
             "the browser picks the layout from the element it has, so a new \
@@ -2648,7 +2610,7 @@ mod tests {
         // field must get the plain text keyboard, which does.
         assert_eq!(
             attribute_for(
-                ImeContentType::Normal,
+                ImeHints::DEFAULT,
                 false,
                 KeyboardType::SignedNumber,
                 "inputmode"
@@ -2657,7 +2619,7 @@ mod tests {
         );
         assert_eq!(
             attribute_for(
-                ImeContentType::Normal,
+                ImeHints::DEFAULT,
                 false,
                 KeyboardType::SignedDecimal,
                 "inputmode"
@@ -2667,30 +2629,27 @@ mod tests {
     }
 
     #[test]
-    fn a_content_type_change_requests_a_rebuild() {
+    fn a_hint_change_requests_a_rebuild() {
         // A browser classifies the element it has; the hint that moved has to
         // reach it as a new one. Suppression stays unchanged (false on both
         // sides) throughout — this is the pre-existing content-type-only
         // behaviour, which must not regress now that the check also compares
         // suppression.
         assert!(overlay_needs_rebuild(
-            Some(hint(ImeContentType::Normal, false)),
-            hint(ImeContentType::Password, false)
+            Some(hint(ImeHints::DEFAULT, false)),
+            hint(ImeHints::SECRET, false)
         ));
         assert!(overlay_needs_rebuild(
-            Some(hint(ImeContentType::Password, false)),
-            hint(ImeContentType::Normal, false)
+            Some(hint(ImeHints::SECRET, false)),
+            hint(ImeHints::DEFAULT, false)
         ));
         // Neither dimension moved: the live element (and its DOM focus) stays.
         assert!(!overlay_needs_rebuild(
-            Some(hint(ImeContentType::Password, false)),
-            hint(ImeContentType::Password, false)
+            Some(hint(ImeHints::SECRET, false)),
+            hint(ImeHints::SECRET, false)
         ));
         // Nothing built yet is an open, not a rebuild.
-        assert!(!overlay_needs_rebuild(
-            None,
-            hint(ImeContentType::Password, false)
-        ));
+        assert!(!overlay_needs_rebuild(None, hint(ImeHints::SECRET, false)));
     }
 
     #[test]
@@ -2701,25 +2660,25 @@ mod tests {
         // classified the `inputmode` it has, and it will not re-read it
         // without a fresh element.
         assert!(overlay_needs_rebuild(
-            Some(hint(ImeContentType::Normal, false)),
-            hint(ImeContentType::Normal, true)
+            Some(hint(ImeHints::DEFAULT, false)),
+            hint(ImeHints::DEFAULT, true)
         ));
         assert!(overlay_needs_rebuild(
-            Some(hint(ImeContentType::Normal, true)),
-            hint(ImeContentType::Normal, false)
+            Some(hint(ImeHints::DEFAULT, true)),
+            hint(ImeHints::DEFAULT, false)
         ));
         // Neither dimension moved: no rebuild.
         assert!(!overlay_needs_rebuild(
-            Some(hint(ImeContentType::Normal, true)),
-            hint(ImeContentType::Normal, true)
+            Some(hint(ImeHints::DEFAULT, true)),
+            hint(ImeHints::DEFAULT, true)
         ));
         // Both dimensions move at once (a field that turns read-only while
         // also changing its content type): still one rebuild signal, not
         // two — a plain equality check cannot double-fire no matter how many
         // fields of the pair differ.
         assert!(overlay_needs_rebuild(
-            Some(hint(ImeContentType::Normal, false)),
-            hint(ImeContentType::Password, true)
+            Some(hint(ImeHints::DEFAULT, false)),
+            hint(ImeHints::SECRET, true)
         ));
     }
 
@@ -2730,8 +2689,8 @@ mod tests {
         // any further input arrives.
         assert_eq!(
             stale_overlay_action(
-                Some(hint(ImeContentType::Normal, false)),
-                hint(ImeContentType::Password, false),
+                Some(hint(ImeHints::DEFAULT, false)),
+                hint(ImeHints::SECRET, false),
                 true
             ),
             StaleOverlay::Replace
@@ -2740,8 +2699,8 @@ mod tests {
         // takes focus for the user, so the session closes instead.
         assert_eq!(
             stale_overlay_action(
-                Some(hint(ImeContentType::Normal, false)),
-                hint(ImeContentType::Password, false),
+                Some(hint(ImeHints::DEFAULT, false)),
+                hint(ImeHints::SECRET, false),
                 false
             ),
             StaleOverlay::Close
@@ -2749,31 +2708,31 @@ mod tests {
         // An unchanged hint keeps the element whether or not it holds focus.
         assert_eq!(
             stale_overlay_action(
-                Some(hint(ImeContentType::Password, false)),
-                hint(ImeContentType::Password, false),
+                Some(hint(ImeHints::SECRET, false)),
+                hint(ImeHints::SECRET, false),
                 false
             ),
             StaleOverlay::Keep
         );
         // No element is nothing to replace: opening is the dispatch path's.
         assert_eq!(
-            stale_overlay_action(None, hint(ImeContentType::Password, false), true),
+            stale_overlay_action(None, hint(ImeHints::SECRET, false), true),
             StaleOverlay::Keep
         );
         // A suppression-only move is replaced/closed on the same focus rule
         // as a content-type move.
         assert_eq!(
             stale_overlay_action(
-                Some(hint(ImeContentType::Normal, false)),
-                hint(ImeContentType::Normal, true),
+                Some(hint(ImeHints::DEFAULT, false)),
+                hint(ImeHints::DEFAULT, true),
                 true
             ),
             StaleOverlay::Replace
         );
         assert_eq!(
             stale_overlay_action(
-                Some(hint(ImeContentType::Normal, false)),
-                hint(ImeContentType::Normal, true),
+                Some(hint(ImeHints::DEFAULT, false)),
+                hint(ImeHints::DEFAULT, true),
                 false
             ),
             StaleOverlay::Close
@@ -2788,29 +2747,26 @@ mod tests {
             ImeHints::DEFAULT
         );
         assert_eq!(
-            published_hints(Some(&surface_with(ImeContentType::Password))),
+            published_hints(Some(&surface_with(ImeHints::SECRET))),
             ImeHints::SECRET
         );
     }
 
     #[test]
-    fn a_published_hint_pairs_content_type_with_suppression() {
-        assert_eq!(
-            published_overlay_hint(None),
-            hint(ImeContentType::Normal, false)
-        );
+    fn a_published_hint_pairs_the_flags_with_suppression() {
+        assert_eq!(published_overlay_hint(None), hint(ImeHints::DEFAULT, false));
         assert_eq!(
             published_overlay_hint(Some(&active_surface(None))),
-            hint(ImeContentType::Normal, false)
+            hint(ImeHints::DEFAULT, false)
         );
         let read_only_secret = ImeState {
-            content_type: ImeContentType::Password,
+            hints: ImeHints::SECRET,
             suppress_soft_keyboard: true,
             ..active_surface(None)
         };
         assert_eq!(
             published_overlay_hint(Some(&read_only_secret)),
-            hint(ImeContentType::Password, true)
+            hint(ImeHints::SECRET, true)
         );
         let numeric = ImeState {
             keyboard_type: KeyboardType::Number,
@@ -2818,7 +2774,7 @@ mod tests {
         };
         assert_eq!(
             published_overlay_hint(Some(&numeric)),
-            typed_hint(ImeContentType::Normal, false, KeyboardType::Number)
+            typed_hint(ImeHints::DEFAULT, false, KeyboardType::Number)
         );
         assert_eq!(
             published_overlay_hint(None).keyboard_type,
@@ -2972,7 +2928,7 @@ mod tests {
         // What the `copy`/`cut` listener decides, from the snapshot
         // `publish_selection` left it — the secret case end to end, not just
         // `clipboard_selection` in isolation.
-        let secret = selected("hunter2", 0, 7, ImeContentType::Password);
+        let secret = selected("hunter2", 0, 7, ImeHints::SECRET);
         let refusal = clipboard_write_action(None, clipboard_selection(Some(&secret)));
         assert_eq!(refusal.write, None, "a secret field hands out nothing");
         assert!(
@@ -2990,7 +2946,7 @@ mod tests {
         );
 
         // The same refusal for a collapsed selection and for no field at all.
-        let caret = selected("abc", 2, 2, ImeContentType::Normal);
+        let caret = selected("abc", 2, 2, ImeHints::DEFAULT);
         assert_eq!(
             clipboard_write_action(None, clipboard_selection(Some(&caret))).write,
             None
@@ -3000,7 +2956,7 @@ mod tests {
 
         // An ordinary field writes, cancels, and owes the drain that takes its
         // mark.
-        let plain = selected("hunter2", 0, 7, ImeContentType::Normal);
+        let plain = selected("hunter2", 0, 7, ImeHints::DEFAULT);
         let write = clipboard_write_action(None, clipboard_selection(Some(&plain)));
         assert_eq!(write.write, Some("hunter2"));
         assert!(write.cancel);
@@ -3014,7 +2970,7 @@ mod tests {
         // tree's slot (the shell holds it as a handoff) and already deleted the
         // selection, so the surface the shell last published carries a
         // collapsed one and `clipboard_selection` answers nothing.
-        let after_delete = selected("", 0, 0, ImeContentType::Normal);
+        let after_delete = selected("", 0, 0, ImeHints::DEFAULT);
         let snapshot = clipboard_selection(Some(&after_delete));
         assert_eq!(snapshot, None, "the cut collapsed its own selection");
 
@@ -3037,7 +2993,7 @@ mod tests {
         // A copy is the same shape minus the deletion: both sources agree, and
         // the handoff still wins, so there is one write rather than one per
         // source.
-        let copied = selected("abc", 0, 3, ImeContentType::Normal);
+        let copied = selected("abc", 0, 3, ImeHints::DEFAULT);
         let copy = clipboard_write_action(Some("abc"), clipboard_selection(Some(&copied)));
         assert_eq!(copy.write, Some("abc"));
         assert!(!copy.delete_owed);
@@ -3048,7 +3004,7 @@ mod tests {
         // No handoff: nothing reached the tree, so this is a gesture the
         // browser resolved on its own — an edit menu's cut, a touch callout —
         // and the published selection is the only description of it there is.
-        let selection = selected("abc", 0, 3, ImeContentType::Normal);
+        let selection = selected("abc", 0, 3, ImeHints::DEFAULT);
         let action = clipboard_write_action(None, clipboard_selection(Some(&selection)));
         assert_eq!(action.write, Some("abc"));
         assert!(
@@ -3101,20 +3057,20 @@ mod tests {
         // "a😀bc" is 5 UTF-16 units and 7 bytes: the emoji is one unit pair and
         // four bytes, so a byte-indexed slice of the same numbers would cut it
         // in half (and panic).
-        let surface = selected("a😀bc", 1, 4, ImeContentType::Normal);
+        let surface = selected("a😀bc", 1, 4, ImeHints::DEFAULT);
         assert_eq!(clipboard_selection(Some(&surface)), Some("😀b"));
 
         // A selection dragged backwards reports its anchors reversed; the
         // clipboard wants the run of text, which has no direction.
-        let backwards = selected("a😀bc", 4, 1, ImeContentType::Normal);
+        let backwards = selected("a😀bc", 4, 1, ImeHints::DEFAULT);
         assert_eq!(clipboard_selection(Some(&backwards)), Some("😀b"));
 
         // The whole field, and a selection that ends past the text it was
         // published for (a surface racing its own edit) — clamped, never
         // panicking.
-        let whole = selected("a😀bc", 0, 5, ImeContentType::Normal);
+        let whole = selected("a😀bc", 0, 5, ImeHints::DEFAULT);
         assert_eq!(clipboard_selection(Some(&whole)), Some("a😀bc"));
-        let overrun = selected("a😀bc", 0, 99, ImeContentType::Normal);
+        let overrun = selected("a😀bc", 0, 99, ImeHints::DEFAULT);
         assert_eq!(clipboard_selection(Some(&overrun)), Some("a😀bc"));
     }
 
@@ -3123,10 +3079,10 @@ mod tests {
         // An obscured widget publishes its *real* text here — the mask is a
         // paint-time affair — so this refusal is the whole of what keeps a
         // password off the host clipboard on this shell.
-        let secret = selected("hunter2", 0, 7, ImeContentType::Password);
+        let secret = selected("hunter2", 0, 7, ImeHints::SECRET);
         assert_eq!(clipboard_selection(Some(&secret)), None);
         // The same text in an ordinary field is an ordinary copy.
-        let plain = selected("hunter2", 0, 7, ImeContentType::Normal);
+        let plain = selected("hunter2", 0, 7, ImeHints::DEFAULT);
         assert_eq!(clipboard_selection(Some(&plain)), Some("hunter2"));
     }
 
@@ -3134,10 +3090,10 @@ mod tests {
     fn a_collapsed_selection_or_no_field_at_all_is_not_a_copy() {
         // A caret is not a selection: copying nothing must not overwrite what
         // the clipboard already holds.
-        let caret = selected("abc", 2, 2, ImeContentType::Normal);
+        let caret = selected("abc", 2, 2, ImeHints::DEFAULT);
         assert_eq!(clipboard_selection(Some(&caret)), None);
         // The `-1` sentinel is "no selection at all".
-        let none = selected("abc", -1, -1, ImeContentType::Normal);
+        let none = selected("abc", -1, -1, ImeHints::DEFAULT);
         assert_eq!(clipboard_selection(Some(&none)), None);
         // Nothing focused.
         assert_eq!(clipboard_selection(None), None);

@@ -2544,20 +2544,20 @@ where
     /// Query [`RenderRoot::ime_state`] and push any *changed* IME-relevant
     /// state to winit: `set_ime_allowed` on an active-transition,
     /// `set_ime_cursor_area` (logical caret rect) when active and the caret
-    /// moved, and `set_ime_purpose` when [`ImeState::content_type`] changes
+    /// moved, and `set_ime_purpose` when [`ImeState::hints`] changes
     /// (see [`ime_purpose_for`] for exactly how little that last call reaches
     /// — pinned winit honours it on Wayland only, and even there it is a
     /// cosmetic hint, not secure entry). All three calls are gated behind
     /// [`ImeSync`]'s cache so a steady-state focused field with an unmoving
-    /// caret and unchanged content type doesn't re-issue them every event.
+    /// caret and unchanged hints doesn't re-issue them every event.
     ///
-    /// [`ImeState::content_type`]: frust_core::event::ImeState::content_type
+    /// [`ImeState::hints`]: frust_core::event::ImeState::hints
     fn sync_ime(&mut self, window: &Window) {
         let ime_state = self.root.ime_state();
         let active = ime_state.as_ref().is_some_and(|s| s.active);
-        let purpose = ime_state.as_ref().map_or(ImePurpose::Normal, |s| {
-            ime_purpose_for(s.content_type.hints())
-        });
+        let purpose = ime_state
+            .as_ref()
+            .map_or(ImePurpose::Normal, |s| ime_purpose_for(s.hints));
 
         if active != self.ime_sync.allowed {
             window.set_ime_allowed(active);
@@ -4606,8 +4606,8 @@ mod tests {
     // `InputEvent` is deliberately absent: the event-dispatch section further
     // down already imports it from `super`, and this module is one scope.
     use frust_core::event::{
-        CursorIcon, EditCommand, ImeContentType, ImeEvent, ImeHints, Key, KeyEvent, Modifiers,
-        NamedKey, PointerButton, ScalePhase, ScrollDelta,
+        CursorIcon, EditCommand, ImeEvent, ImeHints, Key, KeyEvent, Modifiers, NamedKey,
+        PointerButton, ScalePhase, ScrollDelta,
     };
     use frust_theme::{Brightness, DesignLanguage, Theme};
     use kurbo::Point;
@@ -6053,38 +6053,33 @@ mod tests {
     // --- ime_purpose_for ---
     //
     // Pins the desktop shell's (deliberately thin) response to the
-    // content-type hint: this is the honest "winit offers almost nothing"
+    // hint flags: this is the honest "winit offers almost nothing"
     // outcome the task anticipated, recorded here so a later reader finds a
     // considered decision rather than a silently missed field. See
-    // `ime_purpose_for`'s doc comment for why `Password` and `Terminal` are
-    // the only variants that map to anything but `Normal`, and why even the
+    // `ime_purpose_for`'s doc comment for why secret and exact entry are
+    // the only flag sets that map to anything but `Normal`, and why even the
     // `Password` mapping only reaches Wayland.
 
     #[test]
     fn ime_purpose_maps_password_to_the_winit_password_purpose() {
-        assert_eq!(
-            ime_purpose_for(ImeContentType::Password.hints()),
-            ImePurpose::Password
-        );
+        assert_eq!(ime_purpose_for(ImeHints::SECRET), ImePurpose::Password);
     }
 
     #[test]
     fn ime_purpose_maps_exact_entry_to_the_winit_terminal_purpose() {
-        assert_eq!(
-            ime_purpose_for(ImeContentType::Terminal.hints()),
-            ImePurpose::Terminal
-        );
         assert_eq!(ime_purpose_for(ImeHints::EXACT), ImePurpose::Terminal);
     }
 
     #[test]
     fn ime_purpose_has_no_distinct_mapping_for_normal_or_no_suggestions() {
+        assert_eq!(ime_purpose_for(ImeHints::DEFAULT), ImePurpose::Normal);
         assert_eq!(
-            ime_purpose_for(ImeContentType::Normal.hints()),
-            ImePurpose::Normal
-        );
-        assert_eq!(
-            ime_purpose_for(ImeContentType::NoSuggestions.hints()),
+            ime_purpose_for(ImeHints {
+                autocorrect: false,
+                suggestions: false,
+                learning: false,
+                ..ImeHints::DEFAULT
+            }),
             ImePurpose::Normal
         );
     }

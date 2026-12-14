@@ -146,8 +146,8 @@ use frust::authoring::text::{
 };
 use frust::authoring::{
     BoxConstraints, BuildCtx, ChangeFlags, EditCommand, EditingState, EventCtx, EventResult,
-    ImeContentType, ImeEvent, ImeState, InputEvent, Key, KeyboardType, LayoutCtx, Modifiers,
-    NamedKey, PaintCtx, PaintScene, Point, PointerPhase, Rect, Size, View, Widget,
+    ImeEvent, ImeHints, ImeState, InputEvent, Key, KeyboardType, LayoutCtx, Modifiers, NamedKey,
+    PaintCtx, PaintScene, Point, PointerPhase, Rect, Size, View, Widget,
 };
 use frust::{
     Axis, Color, Component, EdgeInsets, FlexChild, FlexView, Get, Padding, RwSignal, Set, SizedBox,
@@ -633,20 +633,24 @@ pub fn sentinel_editing_state() -> EditingState {
 
 /// The [`ImeState`] this widget publishes: always the sentinel buffer, with
 /// `active` the only thing that ever varies (the toggle zone's lever — the OS
-/// keyboard shows/hides while focus is untouched). `content_type` is
-/// [`ImeContentType::NoSuggestions`] — the probe's sentinel buffer must never be
+/// keyboard shows/hides while focus is untouched). `hints` turn autocorrect,
+/// suggestions and learning off — the probe's sentinel buffer must never be
 /// autocorrected, suggested, or learned (the same reasoning as the
 /// sentinel-character choice above), and a terminal integration is not a secret
-/// field, so [`ImeContentType::Password`] would be the wrong hint.
+/// field, so [`ImeHints::SECRET`] would be the wrong hint.
 pub fn sentinel_ime_state(active: bool, caret: Option<Rect>) -> ImeState {
     ImeState {
         active,
         editing: sentinel_editing_state(),
         caret,
-        content_type: ImeContentType::NoSuggestions,
+        hints: ImeHints {
+            autocorrect: false,
+            suggestions: false,
+            learning: false,
+            ..ImeHints::DEFAULT
+        },
         suppress_soft_keyboard: false,
         keyboard_type: KeyboardType::Text,
-        alt_is_meta: false,
     }
 }
 

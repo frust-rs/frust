@@ -62,7 +62,7 @@ use jni::sys::{JNI_VERSION_1_6, jboolean, jfloat, jint, jlong, jobjectArray, jst
 use jni::{Env, jni_sig, jni_str};
 use ndk::native_window::NativeWindow;
 
-use frust_core::event::{EditCommand, EditingState, ImeContentType, ImeState, KeyboardType};
+use frust_core::event::{EditCommand, EditingState, ImeState, KeyboardType};
 use frust_reactive::thread_policy::{
     self, ThreadClass, ThreadClassOutcome, set_current_thread_class,
 };
@@ -3785,11 +3785,9 @@ pub fn native_a11y_perform_custom_action(handle: jlong, android_action_id: jint)
 /// The hint flags a published [`ImeState`] asks for, copied field for field into
 /// the plain [`ImeJsonHints`] the JSON builder serialises.
 ///
-/// This is the one place the wire reads the source of the hints, so moving the
-/// source (today [`ImeState::content_type`]'s [`hints`](ImeContentType::hints))
-/// is a one-line change here.
+/// This is the one place the wire reads [`ImeState::hints`].
 fn ime_hints_wire(state: &ImeState) -> ImeJsonHints {
-    let hints = state.content_type.hints();
+    let hints = state.hints;
     ImeJsonHints {
         secret: hints.secret,
         autocorrect: hints.autocorrect,
@@ -3937,17 +3935,17 @@ mod macro_expansion_pre_init {
 /// Linux host `cargo test --workspace` runs on; it is verified only by
 /// `cargo check --all-targets --target aarch64-linux-android -p
 /// frust-shell-android` (compiles, does not run) until an Android test runner
-/// exists. Mirrors `frust_shell_ios::ffi_glue`'s `ime_content_type_wire`
+/// exists. Mirrors `frust_shell_ios::ffi_glue`'s `ime_hint_wire`
 /// module.
 #[cfg(test)]
-mod ime_content_type_wire {
-    use frust_core::event::{EditingState, ImeContentType, ImeState, KeyboardType};
+mod ime_hint_wire {
+    use frust_core::event::{EditingState, ImeHints, ImeState, KeyboardType};
 
     use super::{ime_hints_wire, ime_state_to_json, keyboard_type_wire};
     use crate::ffi_support::build_ime_state_json;
 
     #[test]
-    fn every_old_variant_maps_to_its_flags() {
+    fn every_preset_maps_to_its_flags() {
         let flags = |c| {
             let h = ime_hints_wire(&state_with(c, KeyboardType::Text));
             (
@@ -3958,22 +3956,18 @@ mod ime_content_type_wire {
                 h.empty_backspace,
             )
         };
+        assert_eq!(flags(ImeHints::DEFAULT), (false, true, true, true, false));
+        assert_eq!(flags(ImeHints::SECRET), (true, false, false, false, false));
         assert_eq!(
-            flags(ImeContentType::Normal),
-            (false, true, true, true, false)
-        );
-        assert_eq!(
-            flags(ImeContentType::Password),
-            (true, false, false, false, false)
-        );
-        assert_eq!(
-            flags(ImeContentType::NoSuggestions),
+            flags(ImeHints {
+                autocorrect: false,
+                suggestions: false,
+                learning: false,
+                ..ImeHints::DEFAULT
+            }),
             (false, false, false, false, false)
         );
-        assert_eq!(
-            flags(ImeContentType::Terminal),
-            (false, false, false, false, true)
-        );
+        assert_eq!(flags(ImeHints::EXACT), (false, false, false, false, true));
     }
 
     #[test]
@@ -4000,10 +3994,9 @@ mod ime_content_type_wire {
                 composing_extent: -1,
             },
             caret: None,
-            content_type: ImeContentType::Normal,
+            hints: ImeHints::DEFAULT,
             suppress_soft_keyboard: true,
             keyboard_type: frust_core::event::KeyboardType::Text,
-            alt_is_meta: false,
         };
         let json = build_ime_state_json(&ime_state_to_json(Some(state)));
         assert!(json.contains(r#""suppressSoftKeyboard":true"#));
@@ -4021,10 +4014,9 @@ mod ime_content_type_wire {
                 composing_extent: -1,
             },
             caret: None,
-            content_type: ImeContentType::Password,
+            hints: ImeHints::SECRET,
             suppress_soft_keyboard: false,
             keyboard_type: frust_core::event::KeyboardType::Text,
-            alt_is_meta: false,
         };
         let json = build_ime_state_json(&ime_state_to_json(Some(state)));
         assert!(json.contains(r#""secret":true"#));
@@ -4048,10 +4040,14 @@ mod ime_content_type_wire {
                 composing_extent: -1,
             },
             caret: None,
-            content_type: ImeContentType::NoSuggestions,
+            hints: ImeHints {
+                autocorrect: false,
+                suggestions: false,
+                learning: false,
+                ..ImeHints::DEFAULT
+            },
             suppress_soft_keyboard: false,
             keyboard_type: frust_core::event::KeyboardType::Text,
-            alt_is_meta: false,
         };
         let json = build_ime_state_json(&ime_state_to_json(Some(state)));
         assert!(json.contains(r#""secret":false"#));
@@ -4071,10 +4067,9 @@ mod ime_content_type_wire {
                 composing_extent: -1,
             },
             caret: None,
-            content_type: ImeContentType::Terminal,
+            hints: ImeHints::EXACT,
             suppress_soft_keyboard: false,
             keyboard_type: frust_core::event::KeyboardType::Text,
-            alt_is_meta: false,
         };
         let json = build_ime_state_json(&ime_state_to_json(Some(state)));
         assert!(json.contains(r#""suggestions":false"#));
@@ -4099,7 +4094,7 @@ mod ime_content_type_wire {
         assert_eq!(keyboard_type_wire(KeyboardType::Url), "url");
     }
 
-    fn state_with(content_type: ImeContentType, keyboard_type: KeyboardType) -> ImeState {
+    fn state_with(hints: ImeHints, keyboard_type: KeyboardType) -> ImeState {
         ImeState {
             active: true,
             editing: EditingState {
@@ -4110,16 +4105,15 @@ mod ime_content_type_wire {
                 composing_extent: -1,
             },
             caret: None,
-            content_type,
+            hints,
             suppress_soft_keyboard: false,
             keyboard_type,
-            alt_is_meta: false,
         }
     }
 
     #[test]
     fn published_keyboard_type_carries_through_to_json() {
-        let state = state_with(ImeContentType::Normal, KeyboardType::SignedDecimal);
+        let state = state_with(ImeHints::DEFAULT, KeyboardType::SignedDecimal);
         let json = build_ime_state_json(&ime_state_to_json(Some(state)));
         assert!(json.contains(r#""keyboardType":"signedDecimal""#), "{json}");
     }
@@ -4132,7 +4126,7 @@ mod ime_content_type_wire {
 
     #[test]
     fn a_numeric_password_keeps_both_hints() {
-        let state = state_with(ImeContentType::Password, KeyboardType::Number);
+        let state = state_with(ImeHints::SECRET, KeyboardType::Number);
         let json = build_ime_state_json(&ime_state_to_json(Some(state)));
         assert!(json.contains(r#""secret":true"#), "{json}");
         assert!(json.contains(r#""keyboardType":"number""#), "{json}");

@@ -244,10 +244,9 @@ fn absorb_child_folds_focus_and_ime_upward() {
             composing_extent: -1,
         },
         caret: Some(Rect::new(0.0, 0.0, 1.0, 10.0)),
-        content_type: ImeContentType::Normal,
+        hints: ImeHints::DEFAULT,
         suppress_soft_keyboard: false,
         keyboard_type: KeyboardType::Text,
-        alt_is_meta: false,
     };
     {
         let mut child = ctx.child_ctx(Point::ZERO, Size::ZERO, false, false, false);
@@ -314,13 +313,6 @@ fn child_ctx_seeds_hover_and_absorb_bubbles_a_claim() {
 }
 
 #[test]
-fn content_type_defaults_to_no_hint() {
-    assert_eq!(ImeContentType::default(), ImeContentType::Normal);
-    assert!(!ImeContentType::default().is_secret());
-    assert!(!ImeContentType::default().suppresses_suggestions());
-}
-
-#[test]
 fn hints_default_and_presets() {
     let d = ImeHints::default();
     assert_eq!(d, ImeHints::DEFAULT);
@@ -340,52 +332,19 @@ fn hints_default_and_presets() {
 }
 
 #[test]
-fn hints_from_content_type_maps_every_variant() {
-    assert_eq!(ImeHints::from(ImeContentType::Normal), ImeHints::DEFAULT);
-    assert_eq!(ImeContentType::Password.hints(), ImeHints::SECRET);
-    assert_eq!(ImeContentType::Terminal.hints(), ImeHints::EXACT);
-    assert_eq!(
-        ImeContentType::NoSuggestions.hints(),
-        ImeHints {
-            autocorrect: false,
-            suggestions: false,
-            learning: false,
-            ..ImeHints::DEFAULT
-        }
-    );
-}
-
-#[test]
-fn hints_predicates_agree_with_content_type() {
-    for ct in [
-        ImeContentType::Normal,
-        ImeContentType::Password,
-        ImeContentType::NoSuggestions,
-        ImeContentType::Terminal,
-    ] {
-        assert_eq!(ct.hints().is_secret(), ct.is_secret());
-        assert_eq!(
-            ct.hints().suppresses_suggestions(),
-            ct.suppresses_suggestions()
-        );
-    }
-}
-
-#[test]
-fn content_type_predicates_classify_every_variant() {
-    // `is_secret` gates secure entry; `suppresses_suggestions` gates the suggestion strip and
-    // learning. A shell branches on these, never on a `_` arm (the enum is non-exhaustive).
-    assert!(ImeContentType::Password.is_secret());
-    assert!(ImeContentType::Password.suppresses_suggestions());
-
-    assert!(!ImeContentType::NoSuggestions.is_secret());
-    assert!(ImeContentType::NoSuggestions.suppresses_suggestions());
-
-    assert!(!ImeContentType::Terminal.is_secret());
-    assert!(ImeContentType::Terminal.suppresses_suggestions());
-
-    assert!(!ImeContentType::Normal.is_secret());
-    assert!(!ImeContentType::Normal.suppresses_suggestions());
+fn hints_predicates_follow_the_flags() {
+    assert!(ImeHints::SECRET.is_secret());
+    assert!(ImeHints::SECRET.suppresses_suggestions());
+    assert!(!ImeHints::EXACT.is_secret());
+    assert!(ImeHints::EXACT.suppresses_suggestions());
+    assert!(!ImeHints::DEFAULT.is_secret());
+    assert!(!ImeHints::DEFAULT.suppresses_suggestions());
+    let no_strip = ImeHints {
+        suggestions: false,
+        ..ImeHints::DEFAULT
+    };
+    assert!(!no_strip.is_secret());
+    assert!(no_strip.suppresses_suggestions());
 }
 
 #[test]
@@ -393,7 +352,7 @@ fn default_ime_state_is_cleared_and_unhinted() {
     let s = ImeState::default();
     assert!(!s.active);
     assert!(s.caret.is_none());
-    assert_eq!(s.content_type, ImeContentType::Normal);
+    assert_eq!(s.hints, ImeHints::DEFAULT);
     // `−1` sentinels, not the derived zeros: no selection, no composition.
     assert_eq!(
         s.editing,
@@ -407,10 +366,10 @@ fn default_ime_state_is_cleared_and_unhinted() {
     );
 }
 
-/// The content-type hint must survive core's opaque passthrough untouched —
-/// core never inspects or rewrites it, it only carries it to the shell.
+/// The hint flags must survive core's opaque passthrough untouched —
+/// core never inspects or rewrites them, it only carries them to the shell.
 #[test]
-fn publish_ime_state_round_trips_the_content_type() {
+fn publish_ime_state_round_trips_the_hints() {
     let mut count = 0u32;
     let mut ctx = EventCtx::new(&mut count, Point::ZERO, Size::ZERO);
     let published = ImeState {
@@ -423,15 +382,14 @@ fn publish_ime_state_round_trips_the_content_type() {
             composing_extent: -1,
         },
         caret: Some(Rect::new(0.0, 0.0, 1.0, 10.0)),
-        content_type: ImeContentType::Password,
+        hints: ImeHints::SECRET,
         suppress_soft_keyboard: false,
         keyboard_type: KeyboardType::Text,
-        alt_is_meta: false,
     };
     ctx.publish_ime_state(published.clone());
     let taken = ctx.take_ime_state().expect("published state");
     assert_eq!(taken, published);
-    assert_eq!(taken.content_type, ImeContentType::Password);
+    assert_eq!(taken.hints, ImeHints::SECRET);
     // The secret's text is published verbatim (the platform IME mirror needs it); the hint,
     // not redaction, tells the shell to lock the keyboard down.
     assert_eq!(taken.editing.text, "hunter2");
@@ -439,11 +397,16 @@ fn publish_ime_state_round_trips_the_content_type() {
 
 /// …and it survives the focus-chain bubble a real widget publication takes.
 #[test]
-fn content_type_bubbles_up_the_focus_chain() {
+fn hints_bubble_up_the_focus_chain() {
     let mut count = 0u32;
     let mut ctx = EventCtx::new(&mut count, Point::ZERO, Size::ZERO);
     let published = ImeState {
-        content_type: ImeContentType::NoSuggestions,
+        hints: ImeHints {
+            autocorrect: false,
+            suggestions: false,
+            learning: false,
+            ..ImeHints::DEFAULT
+        },
         ..ImeState::default()
     };
     {
@@ -489,10 +452,9 @@ fn debug_redacts_a_secret_field_but_not_a_normal_one() {
             ..EditingState::default()
         },
         caret: None,
-        content_type: ImeContentType::Password,
+        hints: ImeHints::SECRET,
         suppress_soft_keyboard: false,
         keyboard_type: KeyboardType::Text,
-        alt_is_meta: false,
     };
     let rendered = format!("{secret:?}");
     assert!(
@@ -500,25 +462,13 @@ fn debug_redacts_a_secret_field_but_not_a_normal_one() {
         "secret text leaked: {rendered}"
     );
     assert!(rendered.contains("<redacted>"));
-    assert!(rendered.contains("Password"));
+    assert!(rendered.contains("secret: true"));
 
     let plain = ImeState {
-        content_type: ImeContentType::Normal,
+        hints: ImeHints::DEFAULT,
         ..secret
     };
     assert!(format!("{plain:?}").contains("hunter2"));
-}
-
-#[test]
-fn alt_is_meta_defaults_to_false_and_shows_in_debug() {
-    let state = ImeState::default();
-    assert!(!state.alt_is_meta);
-    assert!(format!("{state:?}").contains("alt_is_meta: false"));
-    let meta = ImeState {
-        alt_is_meta: true,
-        ..state
-    };
-    assert!(format!("{meta:?}").contains("alt_is_meta: true"));
 }
 
 #[test]
@@ -1291,7 +1241,7 @@ fn publish_ime_state_round_trips_the_keyboard_type() {
 #[test]
 fn keyboard_type_is_independent_of_the_secret_classification() {
     let s = ImeState {
-        content_type: ImeContentType::Password,
+        hints: ImeHints::SECRET,
         keyboard_type: KeyboardType::Number,
         editing: EditingState {
             text: "1234".to_string(),

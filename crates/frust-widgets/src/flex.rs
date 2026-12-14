@@ -1263,10 +1263,9 @@ mod tests {
                     composing_extent: -1,
                 },
                 caret: None,
-                content_type: Default::default(),
+                hints: Default::default(),
                 suppress_soft_keyboard: false,
                 keyboard_type: frust_core::KeyboardType::Text,
-                alt_is_meta: false,
             });
         }
     }

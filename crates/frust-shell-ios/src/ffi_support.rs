@@ -1451,7 +1451,7 @@ mod tests {
         assert!(json.contains(r#""caretX":null,"caretY":null,"caretW":2,"caretH":10"#));
     }
 
-    /// The flags `ImeContentType::Normal` stands for.
+    /// The flags `ImeHints::DEFAULT` holds.
     const NORMAL: ImeHintFlags = ImeHintFlags {
         secret: false,
         autocorrect: true,
@@ -1461,7 +1461,7 @@ mod tests {
         autocapitalize: true,
         empty_backspace: false,
     };
-    /// The flags `ImeContentType::Password` stands for.
+    /// The flags `ImeHints::SECRET` holds.
     const SECRET: ImeHintFlags = ImeHintFlags {
         secret: true,
         autocorrect: false,
@@ -1471,14 +1471,14 @@ mod tests {
         autocapitalize: false,
         empty_backspace: false,
     };
-    /// The flags `ImeContentType::NoSuggestions` stands for.
+    /// Assistance off, otherwise the defaults.
     const NO_SUGGESTIONS: ImeHintFlags = ImeHintFlags {
         autocorrect: false,
         suggestions: false,
         learning: false,
         ..NORMAL
     };
-    /// The flags `ImeContentType::Terminal` stands for.
+    /// The flags `ImeHints::EXACT` holds.
     const EXACT: ImeHintFlags = ImeHintFlags {
         secret: false,
         autocorrect: false,
@@ -1494,7 +1494,7 @@ mod tests {
     }
 
     #[test]
-    fn ime_json_carries_no_content_type_string() {
+    fn ime_json_carries_no_legacy_type_string() {
         assert!(!flags_json(NORMAL).contains("contentType"));
     }
 
