@@ -49,9 +49,10 @@ ABI, an offer stage on either mobile view or the published shortcut set.
   IME posts through its input connection is offered there instead) and, while a field is focused,
   applies these rules. A declined Enter or numpad Enter, bare or modified, is consumed: the tree got
   it once and no editor action follows. A left Enter or numpad Enter, bare or modified, ends the
-  keyboard app's composition and then runs the editor action as the soft keyboard's Done key does,
-  so the field submits or inserts a newline once. A left bare Escape is consumed, so it never
-  becomes Back. Any other press takes at most one fallback: Ctrl+C/X/V/A runs the matching edit
+  keyboard app's composition and is then offered to the tree again with its modifiers, so the
+  field submits or inserts a newline once, as outside a composition. A left bare Escape is
+  consumed, so it never becomes Back. Any other press takes at most one fallback: Ctrl+C/X/V/A
+  runs the matching edit
   command, anything else is typed or deleted through the input connection. With no field focused a
   declined or left press falls through to default handling. Never offered: system and gamepad
   keys, a cancelled event other than

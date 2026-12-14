@@ -112,7 +112,8 @@ move by Tab or a runtime-added binding.
   field (a composing span on Android, marked text on iOS) and press Enter, then Shift+Enter in a
   multi-line field. Where the keyboard app does not take the Enter, the composition ends with its
   text kept and the field submits once, or inserts one newline; no text is lost and no second
-  Enter follows. On Android the `frust-keys` line reads `verdict=left` with route `left-enter`.
+  Enter follows. Shift+Enter gives the same result as Shift+Enter outside a composition. On
+  Android the `frust-keys` line reads `verdict=left` with route `left-enter`.
 - **Escape during a composition, hardware keyboard (not run yet):** compose as above and press a
   bare Escape. The keyboard app gets it first; on Android the app never navigates back and the
   field keeps focus (route `left-escape` when the keyboard app passes it on).

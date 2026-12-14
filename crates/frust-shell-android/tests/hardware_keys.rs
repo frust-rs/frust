@@ -239,11 +239,11 @@ fn a_left_pre_ime_press_is_not_consumed() {
 }
 
 /// Guarantee: in `onKeyDown`, a left Enter or numpad Enter on a focused field,
-/// bare or modified, finishes the keyboard app's composition, then runs the
-/// editor action once as the soft keyboard does, reconciles the IME and is
-/// consumed (its up too). The field, no longer composing, gets that Enter once.
+/// bare or modified, finishes the keyboard app's composition, then offers the
+/// same key event to the tree again, so its modifiers reach the field, and is
+/// consumed (its up too). No editor action runs: that would replay a bare Enter.
 #[test]
-fn a_left_enter_in_a_field_ends_the_composition_then_runs_the_editor_action() {
+fn a_left_enter_in_a_field_ends_the_composition_then_is_offered_again() {
     let kotlin = code(KOTLIN);
     let helper = squash(block(&kotlin, "private fun leftKeyInField("));
     let gate = at(
@@ -252,17 +252,22 @@ fn a_left_enter_in_a_field_ends_the_composition_then_runs_the_editor_action() {
     );
     let enter = at(&helper, "if (isEnterKey(keyCode)) {");
     let finish = at(&helper, "activeConnection?.finishComposingForKey()");
-    let action = at(
-        &helper,
-        "nativeImeAction(handle, EditorInfo.IME_ACTION_DONE)",
-    );
-    let poll = at(&helper, "pollImeAfterDispatch()");
+    let again = at(&helper, "offerKey(event)");
     let consumed = at(&helper, "return \"left-enter\"");
     assert!(
-        gate < enter && enter < finish && finish < action && action < poll && poll < consumed,
-        "gate, Enter, finish the composition, the editor action, the reconcile, consumed: {helper}"
+        gate < enter && enter < finish && finish < again && again < consumed,
+        "gate, Enter, finish the composition, the second offer, consumed: {helper}"
     );
-    assert_eq!(helper.matches("nativeImeAction(").count(), 1, "once");
+    assert_eq!(helper.matches("offerKey(").count(), 1, "offered again once");
+    assert!(
+        !helper.contains("nativeImeAction("),
+        "the editor action would replay the Enter without its modifiers: {helper}"
+    );
+    assert_has(
+        &squash(block(&kotlin, "private fun offerKey(")),
+        "event.metaState, event.repeatCount, ) pollImeAfterDispatch() return verdict",
+        "the second offer carries the event's modifiers and reconciles the IME",
+    );
     for narrowing in [
         "isShiftPressed",
         "isCtrlPressed",
@@ -477,26 +482,19 @@ fn a_declined_enter_is_consumed_for_every_field() {
     );
 }
 
-/// Guarantee: of the hardware Enters the tree was offered, only one the field
-/// left to the platform (`KEY_VERDICT_LEFT`) on a focused field is followed by
-/// the editor action. `nativeImeAction` is called from two places only, the
-/// soft keyboard's `performEditorAction` and the left Enter rule in
-/// `leftKeyInField`, and no other stage of the hardware key path reaches it.
+/// Guarantee: no hardware Enter is followed by the editor action.
+/// `nativeImeAction` is called from one place only, the soft keyboard's
+/// `performEditorAction`, and no stage of the hardware key path reaches it.
 #[test]
 fn no_hardware_enter_reaches_the_editor_action() {
     let kotlin = code(KOTLIN);
     assert_eq!(
         kotlin.matches("nativeImeAction(").count(),
-        3,
-        "the external declaration, performEditorAction and leftKeyInField only"
-    );
-    let helper = squash(block(&kotlin, "private fun leftKeyInField("));
-    assert!(
-        at(&helper, "verdict != KEY_VERDICT_LEFT") < at(&helper, "nativeImeAction(")
-            && at(&helper, "isEnterKey(keyCode)") < at(&helper, "nativeImeAction("),
-        "the left rule runs the editor action only for a left Enter"
+        2,
+        "the external declaration and performEditorAction only"
     );
     for sig in [
+        "private fun leftKeyInField(",
         "override fun onKeyPreIme(",
         "override fun onKeyDown(",
         "override fun onKeyUp(",

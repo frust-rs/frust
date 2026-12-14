@@ -1925,8 +1925,8 @@ class FrustSurfaceView(
      *   field already had it, so no editor action follows.
      * - [KEY_VERDICT_LEFT], the field left the press to the platform (during
      *   a composition) and the keyboard app passed it through: an Enter ends
-     *   the composition and runs the editor action, a bare Escape is consumed
-     *   so it never becomes Back ([leftKeyInField]).
+     *   the composition and is offered to the tree again, a bare Escape is
+     *   consumed so it never becomes Back ([leftKeyInField]).
      *
      * Any other press takes at most one platform fallback
      * ([declinedKeyFallback]), only while a field is focused. Anything else,
@@ -1981,9 +1981,10 @@ class FrustSurfaceView(
      *
      * - Enter or numpad Enter, bare or modified: the keyboard app's composing
      *   text is finished ([FrustInputConnection.finishComposingForKey]), then
-     *   the editor action runs as the soft keyboard's does
-     *   ([FrustInputConnection.performEditorAction]). The field, no longer
-     *   composing, gets that Enter once: it submits or inserts a newline.
+     *   the same key event is offered to the tree again ([offerKey]), with
+     *   its modifiers. The field, no longer composing, handles that Enter as
+     *   it would outside a composition: it submits or inserts a newline. The
+     *   press is consumed whatever the second offer answers.
      * - A bare Escape: nothing acts, and the press is consumed so it never
      *   becomes Back.
      *
@@ -1996,8 +1997,7 @@ class FrustSurfaceView(
         }
         if (isEnterKey(keyCode)) {
             activeConnection?.finishComposingForKey()
-            nativeImeAction(handle, EditorInfo.IME_ACTION_DONE)
-            pollImeAfterDispatch()
+            offerKey(event)
             return "left-enter"
         }
         if (keyCode == KeyEvent.KEYCODE_ESCAPE && event.hasNoModifiers()) {
@@ -3628,9 +3628,7 @@ class FrustSurfaceView(
          * Forward an editor action (Gboard's Done key /
          * `EditorInfo.imeOptions = IME_ACTION_DONE`) to Rust as a submit, then
          * reconcile the mirror synchronously. Only the soft keyboard takes
-         * this path; a hardware Enter goes to the tree as a key instead, and
-         * runs the same action pair only when the field left it to the
-         * platform during a composition ([leftKeyInField]).
+         * this path; a hardware Enter goes to the tree as a key instead.
          *
          * The synchronous [pollImeAfterDispatch] call catches a focused widget
          * that republishes its IME surface *during this very event pass*
