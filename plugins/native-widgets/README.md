@@ -413,6 +413,33 @@ native_scaffold(results(query.get()))
 There is no bottom search placement. Nothing in the iOS column has been run on
 a device yet.
 
+An action can be an avatar instead of an icon: `ActionItem::avatar(ActionAvatar::Initials(..))`
+(at most two grapheme clusters on a low-alpha tint circle) or `ActionAvatar::Image(bytes)`,
+drawn at the leading avatar's size. It shows on top-bar actions everywhere and on iOS and
+frust-drawn toolbar entries; an Android toolbar entry with an avatar shows its title (OnePlus 9,
+Android 15, 2026-12-14: untinted in dark and light, tap reports, labelled "Account").
+
+### Frust parts inside the scaffold
+
+The demo's **Frust parts** page (`native-widgets-demo://section/frust-parts`, source
+`examples/native-widgets-demo/src/pages/frust_parts.rs`, gate table in its README) answers four
+questions; all device statements are from a OnePlus 9, Android 15, 2026-12-14, and no iPhone row
+exists.
+
+- **Native controls in scrolling rows** work: they track their rows, but on the first frames of
+  a slow scroll they can trail by a fraction of a row. Prefer a drawn switch where that matters.
+- **Pull-to-refresh under a large title**: beUI `pull_to_refresh(..)` with the scroll view's
+  overscroll piped to `.overscroll(..)` and its offset to `.scroll_offset(..)`. Android's default
+  physics clamps, so the pull there is the direct drag at the top. Native controls in the pulled
+  content follow the pull.
+- **A bottom action bar**: `safe_area(..).top(false).keyboard(true)` around the bar. In the
+  scaffold the body is already resized above the keyboard, so on Android both insets read 0 and
+  the bar sits on the bottom navigation or the keyboard. A pinned two-button bar left a phone in
+  landscape no body.
+- **A frust-drawn bottom sheet** (beUI `bottom_sheet` in a `Stack`, with a `back_fallback`)
+  cannot cover the native bars, and native controls show through its scrim unless
+  `FRUST_OVERLAYS` is on. The native sheet stays title, message, image and rows.
+
 ---
 
 ## 1b. Native presentations (alerts, sheets, toasts)
@@ -661,7 +688,7 @@ frust-drawn (`frust-widgets` or a design-system plugin) on every platform:
   field is native.
 - **Context menus.** Only the top bar's and toolbar's pull-down menus
   (`ActionItem::menu`) are native.
-- **Pull-to-refresh.**
+- **Pull-to-refresh.** beUI's, with the scaffold: see *Frust parts inside the scaffold*.
 - **Sheet content beyond the schema.** A native sheet shows a title, a
   message, an image and up to three rows; anything else is a frust-drawn
   sheet. Hosting frust-drawn content inside a native sheet has been explored,

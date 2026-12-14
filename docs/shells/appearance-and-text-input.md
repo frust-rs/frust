@@ -65,7 +65,8 @@ sensor, the OS text-scale push, `ImeHints` mapping, the clipboard worker or a pa
   steady-focused field), iOS into the `UITextInputTraits` matrix over its shared responder (every
   managed trait assigned on every call), desktop into winit's `ImePurpose`, a cosmetic hint on
   Wayland only and never a secure-text-entry boundary, web into the hidden input's attributes.
-  Effect of each flag (`secret` and `empty_backspace` when on, the rest when off):
+  Effect of each flag (`secret` and `empty_backspace` when on, the rest when off, and
+  `password_autofill` only when off on a secret field):
 
   | Flag | Android | iOS | Desktop | Web |
   |------|---------|-----|---------|-----|
@@ -76,13 +77,17 @@ sensor, the OS text-scale push, `ImeHints` mapping, the clipboard worker or a pa
   | `smart_punctuation` | none | smart quotes, dashes | none | none |
   | `autocapitalize` | none | sentence capitals | none | none |
   | `empty_backspace` | no-extract-UI flag | Backspace on empty | none | none |
+  | `password_autofill` (secret, when off) | none | no password content type | none | adds `data-1p-ignore`, `data-lpignore` |
 
   `secret` turns every assistance flag off on every platform: each shell reads
   `ImeHints::effective` at its one read site, so the wire never carries `secret` beside an
   assistance flag, and both mobile layers enforce it again; their parsers read a missing `secret`
   as on and any other missing flag as off. `secret` also implies the no-suggestions and
-  no-learning flags on Android, the password text content type on iOS and
-  `autocomplete=new-password` on web. On iOS a secret field, or one with `suggestions` off, gets
+  no-learning flags on Android. The iOS password text content type is set only when
+  `password_autofill` is on (nil otherwise); web sets `autocomplete=new-password` on every secret
+  overlay (a plain `off` is ignored on password inputs) and adds `data-1p-ignore` and
+  `data-lpignore` when the flag is off; Android and desktop ignore it. It is a hint the platform
+  may ignore. On iOS a secret field, or one with `suggestions` off, gets
   the whole suppression set (autocorrect, spell check, smart punctuation and capitalisation off)
   whatever its other flags say; `empty_backspace` keeps `hasText` true so
   UIKit reports Backspace on an empty field. On web `autocorrect`, `autocapitalize` and
