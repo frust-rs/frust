@@ -348,6 +348,45 @@ fn hints_predicates_follow_the_flags() {
 }
 
 #[test]
+fn each_builder_flips_only_its_own_flag() {
+    type Builder = fn(ImeHints, bool) -> ImeHints;
+    type Field = fn(&ImeHints) -> bool;
+    let cases: [(Builder, Field); 7] = [
+        (ImeHints::with_secret, |h| h.secret),
+        (ImeHints::with_autocorrect, |h| h.autocorrect),
+        (ImeHints::with_suggestions, |h| h.suggestions),
+        (ImeHints::with_learning, |h| h.learning),
+        (ImeHints::with_smart_punctuation, |h| h.smart_punctuation),
+        (ImeHints::with_autocapitalize, |h| h.autocapitalize),
+        (ImeHints::with_empty_backspace, |h| h.empty_backspace),
+    ];
+    for base in [ImeHints::DEFAULT, ImeHints::SECRET] {
+        for (i, (build, read)) in cases.iter().enumerate() {
+            for value in [false, true] {
+                let built = build(base, value);
+                assert_eq!(read(&built), value);
+                for (j, (_, other)) in cases.iter().enumerate() {
+                    if i != j {
+                        assert_eq!(other(&built), other(&base));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn builders_work_in_a_const_context() {
+    const NO_STRIP: ImeHints = ImeHints::DEFAULT.with_suggestions(false);
+    const CHAIN: ImeHints = ImeHints::SECRET
+        .with_secret(false)
+        .with_empty_backspace(true);
+    let (no_strip, chain) = (NO_STRIP, CHAIN);
+    assert!(!no_strip.suggestions && no_strip.autocorrect);
+    assert!(!chain.secret && chain.empty_backspace && !chain.autocorrect);
+}
+
+#[test]
 fn effective_secret_turns_every_assistance_flag_off() {
     assert_eq!(ImeHints::SECRET.effective(), ImeHints::SECRET);
     let mixed_secret = ImeHints {

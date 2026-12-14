@@ -34,7 +34,9 @@ pub enum PlatformTextInput {
 }
 
 /// Independent keyboard-behaviour flags; the default leaves every assistance on.
+/// Build a value from a preset with the `with_*` methods.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct ImeHints {
     /// Secure entry, never shown, suggested, learned or logged; overrides every assistance flag.
     pub secret: bool,
@@ -85,6 +87,55 @@ impl ImeHints {
         autocapitalize: false,
         empty_backspace: true,
     };
+
+    /// Set `secret`.
+    #[must_use]
+    pub const fn with_secret(mut self, secret: bool) -> Self {
+        self.secret = secret;
+        self
+    }
+
+    /// Set `autocorrect`.
+    #[must_use]
+    pub const fn with_autocorrect(mut self, autocorrect: bool) -> Self {
+        self.autocorrect = autocorrect;
+        self
+    }
+
+    /// Set `suggestions`.
+    #[must_use]
+    pub const fn with_suggestions(mut self, suggestions: bool) -> Self {
+        self.suggestions = suggestions;
+        self
+    }
+
+    /// Set `learning`.
+    #[must_use]
+    pub const fn with_learning(mut self, learning: bool) -> Self {
+        self.learning = learning;
+        self
+    }
+
+    /// Set `smart_punctuation`.
+    #[must_use]
+    pub const fn with_smart_punctuation(mut self, smart_punctuation: bool) -> Self {
+        self.smart_punctuation = smart_punctuation;
+        self
+    }
+
+    /// Set `autocapitalize`.
+    #[must_use]
+    pub const fn with_autocapitalize(mut self, autocapitalize: bool) -> Self {
+        self.autocapitalize = autocapitalize;
+        self
+    }
+
+    /// Set `empty_backspace`.
+    #[must_use]
+    pub const fn with_empty_backspace(mut self, empty_backspace: bool) -> Self {
+        self.empty_backspace = empty_backspace;
+        self
+    }
 
     /// Whether the platform must treat the field as secret.
     pub const fn is_secret(self) -> bool {

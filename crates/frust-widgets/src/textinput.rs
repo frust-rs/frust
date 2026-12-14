@@ -2210,10 +2210,7 @@ impl TextInputWidget {
             hints: if self.obscured {
                 ImeHints::SECRET
             } else {
-                ImeHints {
-                    secret: false,
-                    ..self.ime_hints.effective()
-                }
+                self.ime_hints.effective().with_secret(false)
             },
             // A read-only field publishes an *active* surface like any other —
             // the shells' clipboard routes (the web overlay's DOM `copy`
@@ -9787,38 +9784,23 @@ mod tests {
         let d = ImeHints::DEFAULT;
         assert_eq!(
             published_hints(|v| v.autocorrect(false)),
-            ImeHints {
-                autocorrect: false,
-                ..d
-            }
+            d.with_autocorrect(false)
         );
         assert_eq!(
             published_hints(|v| v.suggestions(false)),
-            ImeHints {
-                suggestions: false,
-                ..d
-            }
+            d.with_suggestions(false)
         );
         assert_eq!(
             published_hints(|v| v.keyboard_learning(false)),
-            ImeHints {
-                learning: false,
-                ..d
-            }
+            d.with_learning(false)
         );
         assert_eq!(
             published_hints(|v| v.smart_punctuation(false)),
-            ImeHints {
-                smart_punctuation: false,
-                ..d
-            }
+            d.with_smart_punctuation(false)
         );
         assert_eq!(
             published_hints(|v| v.autocapitalize(false)),
-            ImeHints {
-                autocapitalize: false,
-                ..d
-            }
+            d.with_autocapitalize(false)
         );
         assert_eq!(
             published_hints(|v| v.ime_hints(ImeHints::EXACT)),
@@ -9830,18 +9812,13 @@ mod tests {
     fn the_setters_compose_with_each_other_and_with_ime_hints() {
         assert_eq!(
             published_hints(|v| v.autocorrect(false).suggestions(false)),
-            ImeHints {
-                autocorrect: false,
-                suggestions: false,
-                ..ImeHints::DEFAULT
-            }
+            ImeHints::DEFAULT
+                .with_autocorrect(false)
+                .with_suggestions(false)
         );
         assert_eq!(
             published_hints(|v| v.ime_hints(ImeHints::EXACT).autocapitalize(true)),
-            ImeHints {
-                autocapitalize: true,
-                ..ImeHints::EXACT
-            }
+            ImeHints::EXACT.with_autocapitalize(true)
         );
     }
 
@@ -9872,24 +9849,17 @@ mod tests {
     fn ime_hints_never_make_an_unobscured_field_secret() {
         assert_eq!(
             published_hints(|v| v.ime_hints(ImeHints::SECRET)),
-            ImeHints {
-                secret: false,
-                ..ImeHints::SECRET
-            }
+            ImeHints::SECRET.with_secret(false)
         );
-        let mixed = ImeHints {
-            secret: true,
-            autocorrect: false,
-            empty_backspace: true,
-            ..ImeHints::DEFAULT
-        };
+        let mixed = ImeHints::DEFAULT
+            .with_secret(true)
+            .with_autocorrect(false)
+            .with_empty_backspace(true);
         assert_eq!(
             published_hints(move |v| v.ime_hints(mixed)),
-            ImeHints {
-                secret: false,
-                empty_backspace: true,
-                ..ImeHints::SECRET
-            },
+            ImeHints::SECRET
+                .with_secret(false)
+                .with_empty_backspace(true),
             "a requested secret keeps assistance off and the other behaviour flags"
         );
         assert_eq!(

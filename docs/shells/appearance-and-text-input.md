@@ -57,7 +57,8 @@ sensor, the OS text-scale push, `ImeHints` mapping, the clipboard worker or a pa
   `Theme::authored_type_scale`, dedupe on their stored, clamped `os_text_scale`, and re-apply it on
   every whole-theme install beside the reduce-motion floor.
 - **IME hints:** each focused widget publishes `ImeState::hints`, an `ImeHints` of independent
-  bool flags (presets `DEFAULT`, `SECRET`, `EXACT`; [focus-and-ime.md](../core/focus-and-ime.md)),
+  bool flags (presets `DEFAULT`, `SECRET`, `EXACT`; [focus-and-ime.md](../core/focus-and-ime.md);
+  non-exhaustive, built from a preset with the `with_*` methods),
   and each shell destructures the editing state into its platform's payload. Both mobile shells
   send the flags as booleans and derive every platform setting from them: Android into
   `EditorInfo` input-type and IME flags (restarting the connection when a flag changes on a

@@ -115,6 +115,9 @@ text_input(&state.code, |state, text| state.code = text)
     .ime_hints(ImeHints::EXACT)
 ```
 
+`ImeHints` is non-exhaustive and is built from a preset with the `with_*` methods, for example
+`ImeHints::EXACT.with_smart_punctuation(true)`.
+
 ## Hardware Keys on Android and iOS
 
 Both mobile shells offer every hardware key to the tree before the platform text system (see

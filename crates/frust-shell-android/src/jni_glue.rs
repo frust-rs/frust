@@ -3961,12 +3961,12 @@ mod ime_hint_wire {
         assert_eq!(flags(ImeHints::DEFAULT), (false, true, true, true, false));
         assert_eq!(flags(ImeHints::SECRET), (true, false, false, false, false));
         assert_eq!(
-            flags(ImeHints {
-                autocorrect: false,
-                suggestions: false,
-                learning: false,
-                ..ImeHints::DEFAULT
-            }),
+            flags(
+                ImeHints::DEFAULT
+                    .with_autocorrect(false)
+                    .with_suggestions(false)
+                    .with_learning(false)
+            ),
             (false, false, false, false, false)
         );
         assert_eq!(flags(ImeHints::EXACT), (false, false, false, false, true));
@@ -3974,10 +3974,7 @@ mod ime_hint_wire {
 
     #[test]
     fn a_secret_flag_with_assistance_on_reaches_the_wire_as_secret() {
-        let mixed = ImeHints {
-            secret: true,
-            ..ImeHints::DEFAULT
-        };
+        let mixed = ImeHints::DEFAULT.with_secret(true);
         let wire = ime_hints_wire(&state_with(mixed, KeyboardType::Text));
         assert_eq!(wire, ImeJsonHints::SECRET);
     }
@@ -4060,12 +4057,10 @@ mod ime_hint_wire {
                 composing_extent: -1,
             },
             caret: None,
-            hints: ImeHints {
-                autocorrect: false,
-                suggestions: false,
-                learning: false,
-                ..ImeHints::DEFAULT
-            },
+            hints: ImeHints::DEFAULT
+                .with_autocorrect(false)
+                .with_suggestions(false)
+                .with_learning(false),
             suppress_soft_keyboard: false,
             keyboard_type: frust_core::event::KeyboardType::Text,
         };

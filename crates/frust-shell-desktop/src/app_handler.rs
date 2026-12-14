@@ -6068,10 +6068,7 @@ mod tests {
 
     #[test]
     fn a_secret_flag_with_assistance_on_maps_to_the_password_purpose() {
-        let mixed = ImeHints {
-            secret: true,
-            ..ImeHints::DEFAULT
-        };
+        let mixed = ImeHints::DEFAULT.with_secret(true);
         assert_eq!(ime_purpose_for(mixed.effective()), ImePurpose::Password);
     }
 
@@ -6084,12 +6081,12 @@ mod tests {
     fn ime_purpose_has_no_distinct_mapping_for_normal_or_no_suggestions() {
         assert_eq!(ime_purpose_for(ImeHints::DEFAULT), ImePurpose::Normal);
         assert_eq!(
-            ime_purpose_for(ImeHints {
-                autocorrect: false,
-                suggestions: false,
-                learning: false,
-                ..ImeHints::DEFAULT
-            }),
+            ime_purpose_for(
+                ImeHints::DEFAULT
+                    .with_autocorrect(false)
+                    .with_suggestions(false)
+                    .with_learning(false)
+            ),
             ImePurpose::Normal
         );
     }
@@ -6098,35 +6095,26 @@ mod tests {
     fn ime_purpose_follows_the_flags_for_mixed_combinations() {
         // Suggestions off but autocorrect on is not exact entry.
         assert_eq!(
-            ime_purpose_for(ImeHints {
-                suggestions: false,
-                ..ImeHints::DEFAULT
-            }),
+            ime_purpose_for(ImeHints::DEFAULT.with_suggestions(false)),
             ImePurpose::Normal
         );
         // Smart punctuation still on keeps it out of exact entry.
         assert_eq!(
-            ime_purpose_for(ImeHints {
-                smart_punctuation: true,
-                ..ImeHints::EXACT
-            }),
+            ime_purpose_for(ImeHints::EXACT.with_smart_punctuation(true)),
             ImePurpose::Normal
         );
         // Secret wins over every other flag.
         assert_eq!(
-            ime_purpose_for(ImeHints {
-                secret: true,
-                ..ImeHints::EXACT
-            }),
+            ime_purpose_for(ImeHints::EXACT.with_secret(true)),
             ImePurpose::Password
         );
         // Autocapitalize and learning do not affect the purpose.
         assert_eq!(
-            ime_purpose_for(ImeHints {
-                autocapitalize: true,
-                learning: true,
-                ..ImeHints::EXACT
-            }),
+            ime_purpose_for(
+                ImeHints::EXACT
+                    .with_autocapitalize(true)
+                    .with_learning(true)
+            ),
             ImePurpose::Terminal
         );
     }

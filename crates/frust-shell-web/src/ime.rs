@@ -2135,12 +2135,10 @@ mod tests {
     use kurbo::Rect;
 
     /// Suggestions, autocorrect and learning off; everything else default.
-    const NO_SUGGESTIONS: ImeHints = ImeHints {
-        autocorrect: false,
-        suggestions: false,
-        learning: false,
-        ..ImeHints::DEFAULT
-    };
+    const NO_SUGGESTIONS: ImeHints = ImeHints::DEFAULT
+        .with_autocorrect(false)
+        .with_suggestions(false)
+        .with_learning(false);
 
     fn active_surface(caret: Option<Rect>) -> ImeState {
         ImeState {
@@ -2451,40 +2449,31 @@ mod tests {
 
         // Suggestions off but autocorrect on: not secret, yet still pinned to
         // the plain-text keyboard.
-        let attributes = mixed(ImeHints {
-            suggestions: false,
-            ..ImeHints::DEFAULT
-        });
+        let attributes = mixed(ImeHints::DEFAULT.with_suggestions(false));
         assert_eq!(find(&attributes, "type"), Some("text"));
         assert_eq!(find(&attributes, "autocomplete"), Some("off"));
         assert_eq!(find(&attributes, "inputmode"), Some("text"));
         assert_eq!(find(&attributes, "autocorrect"), Some("off"));
 
         // Secret with every other flag left on: still a password element.
-        let attributes = mixed(ImeHints {
-            secret: true,
-            ..ImeHints::DEFAULT
-        });
+        let attributes = mixed(ImeHints::DEFAULT.with_secret(true));
         assert_eq!(find(&attributes, "type"), Some("password"));
         assert_eq!(find(&attributes, "autocomplete"), Some("new-password"));
         assert_eq!(find(&attributes, "inputmode"), Some("text"));
 
         // Only autocorrect and capitalisation off leaves suggestions alone.
-        let attributes = mixed(ImeHints {
-            autocorrect: false,
-            autocapitalize: false,
-            ..ImeHints::DEFAULT
-        });
+        let attributes = mixed(
+            ImeHints::DEFAULT
+                .with_autocorrect(false)
+                .with_autocapitalize(false),
+        );
         assert_eq!(find(&attributes, "type"), Some("text"));
         assert_eq!(find(&attributes, "inputmode"), None);
 
         // A change in any flag is a rebuild.
         let base = hint(ImeHints::DEFAULT, false);
         let changed = OverlayHint {
-            hints: ImeHints {
-                suggestions: false,
-                ..ImeHints::DEFAULT
-            },
+            hints: ImeHints::DEFAULT.with_suggestions(false),
             ..base
         };
         assert!(overlay_needs_rebuild(Some(base), changed));
@@ -2757,10 +2746,7 @@ mod tests {
 
     #[test]
     fn a_secret_flag_with_assistance_on_builds_the_secret_element() {
-        let mixed = ImeHints {
-            secret: true,
-            ..ImeHints::DEFAULT
-        };
+        let mixed = ImeHints::DEFAULT.with_secret(true);
         let published = published_hints(Some(&surface_with(mixed)));
         assert_eq!(published, ImeHints::SECRET);
         assert_eq!(

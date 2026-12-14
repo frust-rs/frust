@@ -52,10 +52,13 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `ImeContentType` is replaced by `ImeHints`, carried on `ImeState::hints` (the field
   `content_type` is gone). `ImeHints` is a set of independent bool flags (`secret`, `autocorrect`,
   `suggestions`, `learning`, `smart_punctuation`, `autocapitalize`, `empty_backspace`) with the
-  presets `ImeHints::DEFAULT`, `ImeHints::SECRET` and `ImeHints::EXACT`. A match on
-  `ImeContentType` or a struct literal of `ImeState` no longer compiles. Migration: `Normal` is
-  `ImeHints::DEFAULT`; `Password` is `ImeHints::SECRET`; `NoSuggestions` is `ImeHints::DEFAULT`
-  with `autocorrect`, `suggestions` and `learning` false; `Terminal` is `ImeHints::EXACT`. A
+  presets `ImeHints::DEFAULT`, `ImeHints::SECRET` and `ImeHints::EXACT`. `ImeHints` is
+  non-exhaustive and is built from a preset with the `with_*` methods, so a struct expression of
+  it does not compile outside the crate. A match on `ImeContentType` or a struct literal of
+  `ImeState` no longer compiles. Migration: `Normal` is `ImeHints::DEFAULT`; `Password` is
+  `ImeHints::SECRET`; `NoSuggestions` is
+  `ImeHints::DEFAULT.with_autocorrect(false).with_suggestions(false).with_learning(false)`;
+  `Terminal` is `ImeHints::EXACT`. A
   `text_input` publishes these through its setters (see Added), and `obscured(true)` still makes
   a secret field. `secret` turns every assistance flag off on every platform, whatever the other
   flags say (`ImeHints::effective` gives the flags a shell applies).

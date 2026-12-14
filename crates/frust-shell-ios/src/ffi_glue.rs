@@ -3630,12 +3630,12 @@ mod ime_hint_wire {
             (true, false, false, false, false, false, false)
         );
         assert_eq!(
-            flags(ImeHints {
-                autocorrect: false,
-                suggestions: false,
-                learning: false,
-                ..ImeHints::DEFAULT
-            }),
+            flags(
+                ImeHints::DEFAULT
+                    .with_autocorrect(false)
+                    .with_suggestions(false)
+                    .with_learning(false)
+            ),
             (false, false, false, false, true, true, false)
         );
         assert_eq!(
@@ -3646,10 +3646,7 @@ mod ime_hint_wire {
 
     #[test]
     fn a_secret_flag_with_assistance_on_reaches_the_wire_as_secret() {
-        let mixed = ImeHints {
-            secret: true,
-            ..ImeHints::DEFAULT
-        };
+        let mixed = ImeHints::DEFAULT.with_secret(true);
         assert_eq!(ime_hint_flags(mixed), ImeHintFlags::SECRET);
     }
 
@@ -3707,12 +3704,10 @@ mod ime_hint_wire {
                 composing_extent: -1,
             },
             caret: None,
-            hints: ImeHints {
-                autocorrect: false,
-                suggestions: false,
-                learning: false,
-                ..ImeHints::DEFAULT
-            },
+            hints: ImeHints::DEFAULT
+                .with_autocorrect(false)
+                .with_suggestions(false)
+                .with_learning(false),
             suppress_soft_keyboard: false,
             keyboard_type: frust_core::event::KeyboardType::Text,
         };
