@@ -57,6 +57,15 @@
 //! [`field_radius`] is the pill resolution, [`ShapedText`] the shaped-run cache
 //! this catalog's text-bearing controls share. All five are crate-internal.
 //!
+//! # The multi-line form
+//!
+//! [`textarea`] is the same view with the wrapped field in its multi-line
+//! mode. The box grows a row per line between [`InputView::rows`]' bounds and
+//! then scrolls, rows being [`BeuiMetrics::line_height_input`] under the OS
+//! text scale; the one-line vertical padding and a fixed
+//! [`BeuiMetrics::radius_list`] corner replace the pill. Chrome, label,
+//! message row and callbacks are shared with [`input`].
+//!
 //! # Premise correction: the label does not float
 //!
 //! Upstream's label is a **static row above the field** (`<label className="px-1
@@ -89,7 +98,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use frust::authoring::text::{FontWeight, TextStyle};
+use frust::authoring::text::{FontWeight, LineHeight, TextStyle};
 use frust::authoring::{
     Affine, BoxConstraints, Brush, BuildCtx, ChangeFlags, ChildPod, Color, CursorIcon, EventCtx,
     EventResult, InputEvent, LayoutCtx, PaintCtx, PaintScene, Point, PointerPhase, Rect,
@@ -159,6 +168,11 @@ pub const SUCCESS_POINTS: [Point; 3] = [
 /// How long the success check draws itself in, in milliseconds
 /// (`transition={{ duration: 0.35, ease: "easeOut" }}`).
 pub const SUCCESS_DRAW_MS: f64 = 350.0;
+
+/// The rows a [`textarea`] reserves while empty, by default.
+pub const TEXTAREA_MIN_ROWS: usize = 3;
+/// The rows a [`textarea`] grows to before it scrolls, by default.
+pub const TEXTAREA_MAX_ROWS: usize = 8;
 
 /// The message row's fade ramp.
 const MESSAGE_RAMP: Ramp = Ramp::eased(Duration::from_millis(200), crate::tokens::motion::EASE_OUT);
@@ -269,7 +283,18 @@ pub(crate) fn paint_field_frame(
     size: Size,
     paint: FieldPaint,
 ) {
-    let radius = field_radius(size);
+    paint_field_frame_rounded(scene, origin, size, field_radius(size), paint);
+}
+
+/// [`paint_field_frame`] at an explicit, already-resolved corner `radius`
+/// rather than the pill.
+fn paint_field_frame_rounded(
+    scene: &mut dyn PaintScene,
+    origin: Point,
+    size: Size,
+    radius: f64,
+    paint: FieldPaint,
+) {
     let inset = style::BORDER_WIDTH / 2.0;
     let border = RoundedRect::from_rect(
         Rect::from_origin_size(Point::ORIGIN, size).inset(-inset),
@@ -326,6 +351,10 @@ pub struct InputView<State: 'static> {
     autofocus: bool,
     on_focus_change: Option<OnFlag<State>>,
     on_composing_change: Option<OnFlag<State>>,
+    /// `Some((min, max))` rows in the multi-line form; `None` is one line.
+    rows: Option<(usize, usize)>,
+    /// Whether Enter submits in the multi-line form (Shift+Enter inverts it).
+    submit_on_enter: bool,
 }
 
 /// Create a controlled beUI text field showing `value`, reporting each edit
@@ -358,10 +387,77 @@ pub fn input<State: 'static, F: Fn(&mut State, String) + 'static>(
         autofocus: false,
         on_focus_change: None,
         on_composing_change: None,
+        rows: None,
+        submit_on_enter: false,
+    }
+}
+
+/// Create a controlled multi-line beUI field: [`input`]'s chrome, label,
+/// message row and callbacks around a box that grows a row per line from
+/// [`TEXTAREA_MIN_ROWS`] to [`TEXTAREA_MAX_ROWS`] and then scrolls. Enter
+/// inserts a line break and Shift+Enter submits, unless
+/// [`submit_on_enter`](InputView::submit_on_enter) flips the pair.
+///
+/// ```
+/// use frust_beui::components::input::textarea;
+///
+/// struct Form {
+///     notes: String,
+/// }
+///
+/// let notes = textarea("", |form: &mut Form, text| form.notes = text)
+///     .label("Notes")
+///     .placeholder("Anything we should know?")
+///     .rows(4, 10);
+/// # let _ = notes;
+/// ```
+pub fn textarea<State: 'static, F: Fn(&mut State, String) + 'static>(
+    value: impl Into<String>,
+    on_change: F,
+) -> InputView<State> {
+    InputView {
+        rows: Some((TEXTAREA_MIN_ROWS, TEXTAREA_MAX_ROWS)),
+        ..input(value, on_change)
     }
 }
 
 impl<State: 'static> InputView<State> {
+    /// Bound a [`textarea`]'s height to `min..=max` rows: `min` are reserved
+    /// while it is empty, and past `max` it stops growing and scrolls (default
+    /// [`TEXTAREA_MIN_ROWS`] and [`TEXTAREA_MAX_ROWS`]). `min` is floored at
+    /// one and `max` at `min`. A one-line [`input`] has no rows to bound.
+    ///
+    /// ```
+    /// use frust_beui::components::input::textarea;
+    ///
+    /// let bio = textarea("", |bio: &mut String, text| *bio = text).rows(2, 5);
+    /// # let _ = bio;
+    /// ```
+    pub fn rows(mut self, min: usize, max: usize) -> Self {
+        if self.rows.is_some() {
+            let min = min.max(1);
+            self.rows = Some((min, max.max(min)));
+        }
+        self
+    }
+
+    /// Make Enter submit a [`textarea`] and Shift+Enter insert the line break
+    /// (default `false`: Enter breaks the line, Shift+Enter submits). A
+    /// one-line [`input`] always submits on Enter.
+    ///
+    /// ```
+    /// use frust_beui::components::input::textarea;
+    ///
+    /// let reply = textarea("", |draft: &mut String, text| *draft = text)
+    ///     .submit_on_enter(true)
+    ///     .on_submit(|draft: &mut String, _sent| draft.clear());
+    /// # let _ = reply;
+    /// ```
+    pub fn submit_on_enter(mut self, submit: bool) -> Self {
+        self.submit_on_enter = submit;
+        self
+    }
+
     /// Set the static label row above the field (`label`). It does not float —
     /// see the [module docs](self).
     pub fn label(mut self, label: impl Into<String>) -> Self {
@@ -480,7 +576,13 @@ impl<State: 'static> InputView<State> {
 
     /// Mask the rendered glyphs (`type="password"` upstream; the baseline
     /// field's `obscured` mode, which also publishes the secret IME hint).
+    /// A [`textarea`] cannot mask its text: there it is ignored, and a debug
+    /// build asserts.
     pub fn password(mut self, password: bool) -> Self {
+        debug_assert!(
+            !(password && self.rows.is_some()),
+            "`password(true)` on a textarea is ignored: a multi-line field cannot be masked"
+        );
         self.password = password;
         self
     }
@@ -500,7 +602,9 @@ impl<State: 'static> InputView<State> {
         FieldSpec {
             placeholder: self.placeholder.clone(),
             disabled: self.disabled,
-            password: self.password,
+            password: self.password && self.rows.is_none(),
+            max_rows: self.rows.map(|(_, max)| max),
+            submit_on_enter: self.submit_on_enter,
             password_autofill: self.password_autofill,
             on_change: self.on_change.clone(),
             on_submit: self.on_submit.clone(),
@@ -525,6 +629,9 @@ struct FieldSpec<State: 'static> {
     placeholder: String,
     disabled: bool,
     password: bool,
+    /// The multi-line form's row cap; `None` is one line.
+    max_rows: Option<usize>,
+    submit_on_enter: bool,
     password_autofill: bool,
     on_change: OnText<State>,
     on_submit: Option<OnText<State>>,
@@ -541,6 +648,49 @@ struct FieldSpec<State: 'static> {
     seen: Rc<RefCell<String>>,
 }
 
+/// The typed text's look the multi-line form bakes into the wrapped field: its
+/// ink and the OS text scale. The rows are a fixed line height, which only an
+/// explicit text style can set, and an explicit style follows neither the
+/// theme's ink nor its scale on its own. A one-line field bakes neither and is
+/// always [`TextLook::ONE_LINE`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TextLook {
+    ink: Color,
+    factor: f64,
+}
+
+impl TextLook {
+    /// The look a one-line field (and an unthemed multi-line one) is built on.
+    const ONE_LINE: Self = Self {
+        ink: FALLBACK_FOREGROUND,
+        factor: 1.0,
+    };
+
+    /// The multi-line look under `theme`: its `on_surface` ink (the baseline
+    /// field's own themed default) and its text scale.
+    fn resolve(theme: Option<&Theme>) -> Self {
+        Self {
+            ink: theme.map_or(FALLBACK_FOREGROUND, |t| t.scheme().on_surface),
+            factor: f64::from(theme.map_or(1.0, Theme::text_scale)),
+        }
+    }
+
+    /// The height of one multi-line row under `m`.
+    fn row(self, m: &BeuiMetrics) -> f64 {
+        m.line_height_input * self.factor
+    }
+
+    /// The multi-line field's text style: the baseline's default size at a
+    /// [`row`](Self::row)-tall absolute line, both scaled, in this ink.
+    fn style(self, m: &BeuiMetrics) -> TextStyle {
+        let base = TextStyle::default();
+        base.clone()
+            .with_size(base.size * self.factor as f32)
+            .with_line_height(LineHeight::Absolute(self.row(m) as f32))
+            .with_color(self.ink)
+    }
+}
+
 impl<State: 'static> FieldSpec<State> {
     /// The wrapped baseline field showing `value`, configured with its own
     /// chrome suppressed and its padding and corner radius taken from `m`.
@@ -549,6 +699,7 @@ impl<State: 'static> FieldSpec<State> {
         value: String,
         m: &BeuiMetrics,
         placeholder: Color,
+        look: TextLook,
     ) -> impl View<State> + use<State> {
         let on_change = self.on_change.clone();
         let seen = self.seen.clone();
@@ -566,8 +717,15 @@ impl<State: 'static> FieldSpec<State> {
             m.padding_x_input,
             (m.height_input - m.line_height_input) / 2.0,
         )
-        .border_width(0.0)
-        .corner_radius(m.height_input / 2.0);
+        .border_width(0.0);
+        field = match self.max_rows {
+            None => field.corner_radius(m.height_input / 2.0),
+            Some(max_rows) => field
+                .multiline(max_rows)
+                .submit_on_enter(self.submit_on_enter)
+                .text_style(look.style(m))
+                .corner_radius(m.radius_list),
+        };
         if let Some(on_submit) = self.on_submit.clone() {
             field = field.on_submit(move |state: &mut State, text| on_submit(state, text));
         }
@@ -599,8 +757,8 @@ trait Restyle {
     fn restyle(
         &self,
         child: &mut ChildPod,
-        built: (&BeuiMetrics, Color),
-        next: (&BeuiMetrics, Color),
+        built: (&BeuiMetrics, Color, TextLook),
+        next: (&BeuiMetrics, Color, TextLook),
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags;
 }
@@ -609,8 +767,8 @@ impl<State: 'static> Restyle for FieldSpec<State> {
     fn restyle(
         &self,
         child: &mut ChildPod,
-        built: (&BeuiMetrics, Color),
-        next: (&BeuiMetrics, Color),
+        built: (&BeuiMetrics, Color, TextLook),
+        next: (&BeuiMetrics, Color, TextLook),
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
         // The editor's own text on both sides: the controlled reconcile
@@ -619,8 +777,8 @@ impl<State: 'static> Restyle for FieldSpec<State> {
         // move the caret).
         let value = self.seen.borrow().clone();
         rebuild_child(
-            &self.control(value.clone(), built.0, built.1),
-            &self.control(value, next.0, next.1),
+            &self.control(value.clone(), built.0, built.1, built.2),
+            &self.control(value, next.0, next.1, next.2),
             child,
             ctx,
         )
@@ -701,6 +859,12 @@ pub struct InputWidget {
     /// The placeholder colour the wrapped field was last built with; moved
     /// with [`Self::built_metrics`] when the live theme resolves another.
     built_placeholder: Color,
+    /// The text look the wrapped field was last built with, moved the same way.
+    built_look: TextLook,
+    /// `Some((min, max))` rows in the multi-line form; `None` is one line.
+    rows: Option<(usize, usize)>,
+    /// One multi-line row's height, resolved by the last `layout`.
+    row: f64,
     /// The latest view's field configuration, for that re-style.
     spec: Box<dyn Restyle>,
     /// The text the wrapped editor holds — see [`FieldSpec::seen`].
@@ -727,6 +891,7 @@ impl<State: 'static> View<State> for InputView<State> {
                 self.value.clone(),
                 &BeuiMetrics::comfortable(),
                 placeholder_ink(None),
+                TextLook::ONE_LINE,
             ),
             ctx,
         );
@@ -757,6 +922,9 @@ impl<State: 'static> View<State> for InputView<State> {
             metrics: BeuiMetrics::comfortable(),
             built_metrics: BeuiMetrics::comfortable(),
             built_placeholder: placeholder_ink(None),
+            built_look: TextLook::ONE_LINE,
+            rows: self.rows,
+            row: BeuiMetrics::comfortable().line_height_input,
             spec: Box::new(spec),
             seen,
             restyle_ids: 0,
@@ -774,12 +942,13 @@ impl<State: 'static> View<State> for InputView<State> {
         // The chrome stays on the set it was built from; `layout` owns moving it.
         let built = element.built_metrics;
         let placeholder = element.built_placeholder;
+        let look = element.built_look;
         let spec = self.spec(&element.seen);
         let mut flags = rebuild_child(
             &prev
                 .spec(&element.seen)
-                .control(prev.value.clone(), &built, placeholder),
-            &spec.control(self.value.clone(), &built, placeholder),
+                .control(prev.value.clone(), &built, placeholder, look),
+            &spec.control(self.value.clone(), &built, placeholder, look),
             &mut element.child,
             ctx,
         );
@@ -846,6 +1015,11 @@ impl<State: 'static> View<State> for InputView<State> {
             flags |= ChangeFlags::PAINT;
         }
 
+        if prev.rows != self.rows {
+            element.rows = self.rows;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+
         flags
     }
 
@@ -855,6 +1029,7 @@ impl<State: 'static> View<State> for InputView<State> {
                 self.value.clone(),
                 &element.built_metrics,
                 element.built_placeholder,
+                element.built_look,
             ),
             &mut element.child,
             ctx,
@@ -867,8 +1042,11 @@ impl InputWidget {
     /// a chrome-only rebuild of the field, run only when `m` differs from the
     /// set the chrome was built from, so it converges after one run and costs
     /// nothing while the theme agrees with the build.
-    fn follow_metrics(&mut self, m: BeuiMetrics, placeholder: Color) {
-        if m == self.built_metrics && placeholder == self.built_placeholder {
+    fn follow_metrics(&mut self, m: BeuiMetrics, placeholder: Color, look: TextLook) {
+        if m == self.built_metrics
+            && placeholder == self.built_placeholder
+            && look == self.built_look
+        {
             return;
         }
         let mut ctx = BuildCtx::new(&mut self.restyle_ids);
@@ -879,12 +1057,13 @@ impl InputWidget {
         // dirties its layout), and the pod is laid out right after this.
         self.spec.restyle(
             &mut self.child,
-            (&self.built_metrics, self.built_placeholder),
-            (&m, placeholder),
+            (&self.built_metrics, self.built_placeholder, self.built_look),
+            (&m, placeholder, look),
             &mut ctx,
         );
         self.built_metrics = m;
         self.built_placeholder = placeholder;
+        self.built_look = look;
         #[cfg(test)]
         {
             self.restyles += 1;
@@ -922,6 +1101,28 @@ impl InputWidget {
         (Curve::EaseOut.transform(elapsed / SUCCESS_DRAW_MS), true)
     }
 
+    /// The field box's corner: the pill on one line, a fixed
+    /// [`BeuiMetrics::radius_list`] on several.
+    fn frame_radius(&self) -> f64 {
+        let size = self.field.size();
+        match self.rows {
+            None => field_radius(size),
+            Some(_) => style::resolve_radius(self.metrics.radius_list, size.width, size.height),
+        }
+    }
+
+    /// The top of an in-field icon `edge` px tall, relative to the field box:
+    /// centred on one line, centred on the first row on several.
+    fn icon_top(&self, edge: f64) -> f64 {
+        match self.rows {
+            None => (self.field.height() - edge) / 2.0,
+            Some(_) => {
+                let pad = (self.metrics.height_input - self.metrics.line_height_input) / 2.0;
+                pad + (self.row - edge) / 2.0
+            }
+        }
+    }
+
     /// The message row's height at the current presence — reserved, measured,
     /// or nothing.
     fn message_height(&self) -> f64 {
@@ -943,7 +1144,11 @@ impl Widget for InputWidget {
         let theme = Theme::from_layout_ctx(ctx);
         let m = BeuiMetrics::resolve(theme);
         self.metrics = m;
-        self.follow_metrics(m, placeholder_ink(theme));
+        let look = match self.rows {
+            None => TextLook::ONE_LINE,
+            Some(_) => TextLook::resolve(theme),
+        };
+        self.follow_metrics(m, placeholder_ink(theme), look);
         let (ink, destructive) = match theme {
             Some(theme) => (theme.scheme().on_surface, theme.scheme().error),
             None => (FALLBACK_FOREGROUND, FALLBACK_DESTRUCTIVE),
@@ -968,14 +1173,40 @@ impl Widget for InputWidget {
         if self.label.is_some() {
             y += label_size.height + ROW_GAP;
         }
-        self.field = Rect::from_origin_size(Point::new(0.0, y), Size::new(width, m.height_input));
-        // Tight constraints are what pin the wrapped field to `h-11`: the
-        // baseline would otherwise report its own text-derived height, leaving
-        // its opaque background smaller than this field's border box.
-        self.child
-            .layout_child(ctx, &BoxConstraints::tight(self.field.size()));
+        let height = match self.rows {
+            None => {
+                // Tight constraints are what pin the wrapped field to `h-11`:
+                // the baseline would otherwise report its own text-derived
+                // height, leaving its opaque background smaller than this
+                // field's border box.
+                self.child.layout_child(
+                    ctx,
+                    &BoxConstraints::tight(Size::new(width, m.height_input)),
+                );
+                m.height_input
+            }
+            Some((min, max)) => {
+                // The wrapped field grows a row per line and caps itself at
+                // `max`; the minimum height is what reserves `min` rows while
+                // it is empty. Its rows are this row, so the two agree.
+                let row = look.row(&m);
+                self.row = row;
+                let pad = m.height_input - m.line_height_input;
+                let rows = |n: usize| n as f64 * row + pad;
+                self.child
+                    .layout_child(
+                        ctx,
+                        &BoxConstraints::new(
+                            Size::new(width, rows(min)),
+                            Size::new(width, rows(max)),
+                        ),
+                    )
+                    .height
+            }
+        };
+        self.field = Rect::from_origin_size(Point::new(0.0, y), Size::new(width, height));
         self.child.set_origin(self.field.origin());
-        y += m.height_input;
+        y += height;
 
         let message_height = self.message_height();
         self.laid_message_height = message_height;
@@ -1060,14 +1291,20 @@ impl Widget for InputWidget {
         let field_origin = origin + self.field.origin().to_vec2();
         scene.push_transform(Affine::translate((shake, 0.0)));
         self.child.paint_child(ctx, scene);
-        paint_field_frame(scene, field_origin, self.field.size(), paint);
+        paint_field_frame_rounded(
+            scene,
+            field_origin,
+            self.field.size(),
+            self.frame_radius(),
+            paint,
+        );
 
         if self.success && drawn > 0.0 {
             let icon_size = self.metrics.icon_size_lg;
             let path = mark_path(&SUCCESS_POINTS, icon_size, drawn);
             let icon = Point::new(
                 field_origin.x + self.field.width() - self.metrics.padding_x_input - icon_size,
-                field_origin.y + (self.field.height() - icon_size) / 2.0,
+                field_origin.y + self.icon_top(icon_size),
             );
             scene.stroke_path(
                 icon,
@@ -2285,5 +2522,358 @@ mod tests {
             ime.caret.expect("caret").x0 > plain.caret.expect("caret").x0 + 50.0,
             "the restyled field is still end-aligned"
         );
+    }
+
+    // ---- Textarea: the multi-line form ------------------------------------
+
+    use frust::authoring::{Key, KeyEvent, Modifiers, NamedKey};
+
+    /// What a textarea's app state records.
+    #[derive(Default)]
+    struct Draft {
+        text: String,
+        submits: Vec<String>,
+    }
+
+    /// A textarea driven through a real `RenderRoot`, shaped by `shape`.
+    struct Area {
+        root: RenderRoot<Draft, InputView<Draft>>,
+        state: Draft,
+        tcx: TextContext,
+        shape: fn(InputView<Draft>) -> InputView<Draft>,
+    }
+
+    impl Area {
+        fn mount(
+            theme: Theme,
+            value: &str,
+            shape: fn(InputView<Draft>) -> InputView<Draft>,
+        ) -> Self {
+            let mut a = Area {
+                root: RenderRoot::new(),
+                state: Draft {
+                    text: value.to_string(),
+                    submits: Vec::new(),
+                },
+                tcx: TextContext::new(),
+                shape,
+            };
+            a.root.set_theme(Box::new(theme));
+            a.pass();
+            a
+        }
+
+        fn pass(&mut self) {
+            let shape = self.shape;
+            let mut logic = move |state: &mut Draft| {
+                shape(
+                    textarea::<Draft, _>(state.text.clone(), |s: &mut Draft, t| s.text = t)
+                        .on_submit(|s: &mut Draft, t| s.submits.push(t)),
+                )
+            };
+            self.root.rebuild(&mut logic, &mut self.state);
+            self.root
+                .layout_with_text(WINDOW_TALL, &mut self.tcx as &mut dyn Any);
+        }
+
+        fn paint_at(&mut self, millis: f64) -> Recorder {
+            let mut rec = Recorder::default();
+            self.root.paint(&mut rec, ft_ms(millis));
+            rec
+        }
+
+        fn widget(&self) -> &InputWidget {
+            let id = self.root.root_id().expect("root built");
+            let w = self.root.tree().pod(id).expect("root pod").widget();
+            (w as &dyn Any)
+                .downcast_ref::<InputWidget>()
+                .expect("root is an InputWidget")
+        }
+
+        fn focus(&mut self) {
+            for phase in [PointerPhase::Down, PointerPhase::Up] {
+                self.root.event(
+                    &mut self.state,
+                    &InputEvent::Pointer(PointerEvent {
+                        phase,
+                        position: Point::new(40.0, 20.0),
+                        button: PointerButton::Primary,
+                    }),
+                );
+            }
+        }
+
+        fn key(&mut self, key: Key, shift: bool) {
+            self.root.event(
+                &mut self.state,
+                &InputEvent::Key(KeyEvent {
+                    key,
+                    modifiers: Modifiers {
+                        shift,
+                        ..Modifiers::default()
+                    },
+                    repeat: false,
+                }),
+            );
+        }
+
+        fn type_text(&mut self, text: &str) {
+            for ch in text.chars() {
+                self.key(Key::Character(ch.to_string()), false);
+            }
+        }
+    }
+
+    /// A window tall enough for eight rows, a label and a message.
+    const WINDOW_TALL: Size = Size::new(260.0, 400.0);
+
+    /// The comfortable vertical padding of a field box.
+    const PAD_Y: f64 = (style::HEIGHT_INPUT - style::LINE_HEIGHT_INPUT) / 2.0;
+
+    /// The height of a comfortable textarea box showing `rows` rows.
+    fn rows_tall(rows: usize) -> f64 {
+        rows as f64 * style::LINE_HEIGHT_INPUT + 2.0 * PAD_Y
+    }
+
+    fn three_to_eight(v: InputView<Draft>) -> InputView<Draft> {
+        v.rows(3, 8)
+    }
+
+    fn lines(n: usize) -> String {
+        (1..=n)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn an_empty_textarea_reserves_its_min_rows_at_the_list_radius() {
+        let mut a = Area::mount(crate::theme(), "", three_to_eight);
+        let rec = a.paint_at(0.0);
+        let w = a.widget();
+        assert!(
+            (w.field.height() - rows_tall(3)).abs() < 1e-6,
+            "{}",
+            w.field.height()
+        );
+        assert_eq!(
+            w.child.size(),
+            w.field.size(),
+            "the wrapped field fills the box"
+        );
+        assert_eq!(w.frame_radius(), BeuiMetrics::comfortable().radius_list);
+        assert_eq!(w.frame_radius(), style::RADIUS_XL);
+        assert_eq!(
+            background_radius(&rec),
+            style::RADIUS_XL,
+            "the wrapped field's fill is not the pill either"
+        );
+        let (bbox, _, _) = rec.border();
+        assert!((bbox.height() - rows_tall(3)).abs() < 2.0 * style::BORDER_WIDTH);
+    }
+
+    #[test]
+    fn a_textarea_grows_a_row_per_line_and_stops_at_its_max() {
+        let five = Area::mount(crate::theme(), &lines(5), three_to_eight);
+        let h = five.widget().field.height();
+        assert!((h - rows_tall(5)).abs() < 1e-3, "five lines: {h}");
+
+        let twelve = Area::mount(crate::theme(), &lines(12), three_to_eight);
+        let h = twelve.widget().field.height();
+        assert!((h - rows_tall(8)).abs() < 1e-3, "capped at eight rows: {h}");
+    }
+
+    #[test]
+    fn the_rows_builder_clamps_its_bounds() {
+        let view = textarea::<String, _>("", |_s: &mut String, _t| {}).rows(0, 0);
+        assert_eq!(view.rows, Some((1, 1)));
+        let view = textarea::<String, _>("", |_s: &mut String, _t| {}).rows(4, 2);
+        assert_eq!(view.rows, Some((4, 4)));
+        let view = textarea::<String, _>("", |_s: &mut String, _t| {});
+        assert_eq!(view.rows, Some((TEXTAREA_MIN_ROWS, TEXTAREA_MAX_ROWS)));
+        let one_line = input::<String, _>("", |_s: &mut String, _t| {}).rows(3, 8);
+        assert_eq!(one_line.rows, None, "an input stays one line");
+    }
+
+    #[test]
+    fn textarea_text_starts_at_the_top_left_of_the_padded_box() {
+        let mut a = Area::mount(crate::theme(), "hi", three_to_eight);
+        let rec = a.paint_at(0.0);
+        assert_eq!(
+            text_origin(&rec),
+            Point::new(style::PADDING_X_INPUT, PAD_Y),
+            "top-left, not centred in the three-row box"
+        );
+    }
+
+    #[test]
+    fn enter_breaks_the_line_and_shift_enter_submits() {
+        let mut a = Area::mount(crate::theme(), "", three_to_eight);
+        a.focus();
+        a.type_text("a");
+        a.key(Key::Named(NamedKey::Enter), false);
+        a.type_text("b");
+        assert_eq!(a.state.text, "a\nb", "Enter added a line");
+        assert!(a.state.submits.is_empty(), "and did not submit");
+
+        a.key(Key::Named(NamedKey::Enter), true);
+        assert_eq!(a.state.submits, ["a\nb"], "Shift+Enter submits");
+        assert_eq!(a.state.text, "a\nb");
+    }
+
+    #[test]
+    fn submit_on_enter_makes_enter_submit() {
+        let mut a = Area::mount(crate::theme(), "", |v| v.submit_on_enter(true));
+        a.focus();
+        a.type_text("hi");
+        a.key(Key::Named(NamedKey::Enter), false);
+        assert_eq!(a.state.submits, ["hi"], "Enter submits");
+        assert_eq!(a.state.text, "hi", "and adds no line");
+
+        a.key(Key::Named(NamedKey::Enter), true);
+        assert_eq!(a.state.text, "hi\n", "Shift+Enter breaks the line");
+        assert_eq!(a.state.submits.len(), 1);
+    }
+
+    #[test]
+    fn a_label_pushes_a_textarea_down_by_its_height_plus_the_gap() {
+        let view: InputView<String> = textarea("", |_s: &mut String, _t| {}).label("Notes");
+        let mut w = build(&view);
+        let size = layout(&mut w, 200.0);
+        let label_height = w.label.as_ref().expect("a label").size().height;
+        assert!(label_height > 0.0);
+        assert!((w.field.y0 - (label_height + ROW_GAP)).abs() < 1e-9);
+        let expected = label_height + ROW_GAP + rows_tall(TEXTAREA_MIN_ROWS);
+        assert!((size.height - expected).abs() < 1e-9, "{}", size.height);
+        assert_eq!(w.child.origin(), w.field.origin());
+    }
+
+    #[test]
+    fn a_textarea_message_adds_a_row_and_a_reserved_line_holds_it() {
+        let with_message: InputView<String> =
+            textarea("", |_s: &mut String, _t| {}).error("Required");
+        let mut w = build(&with_message);
+        let tall = layout(&mut w, 200.0);
+        let message_height = w.message.as_ref().expect("a message").size().height;
+        let field = rows_tall(TEXTAREA_MIN_ROWS);
+        assert!((tall.height - (field + ROW_GAP + message_height)).abs() < 1e-9);
+
+        let reserved: InputView<String> =
+            textarea("", |_s: &mut String, _t| {}).reserve_message_line(true);
+        let mut w = build(&reserved);
+        let held = layout(&mut w, 200.0);
+        assert!((held.height - (field + ROW_GAP + MESSAGE_RESERVED_HEIGHT)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_textarea_error_paints_the_destructive_border_and_ring() {
+        let mut a = Area::mount(crate::theme(), "", |v| v.invalid(true));
+        let rec = a.paint_at(3_000.0);
+        let theme = crate::theme();
+        assert_eq!(rec.border().2, theme.scheme().error);
+        let ring = rec.ring().expect("ring-destructive/25");
+        assert_eq!(
+            ring.2,
+            style::with_alpha(theme.scheme().error, style::ERROR_RING_OPACITY)
+        );
+    }
+
+    #[test]
+    fn a_disabled_textarea_dims_its_chrome_and_refuses_focus() {
+        let mut a = Area::mount(crate::theme(), "", |v| v.disabled(true));
+        let idle = a.paint_at(0.0);
+        let enabled = crate::theme().scheme().outline_variant;
+        assert!(
+            (idle.border().2.components[3] - enabled.components[3] * DISABLED_OPACITY).abs() < 1e-6,
+            "opacity-60 on the chrome"
+        );
+        a.focus();
+        assert!(a.paint_at(3_000.0).ring().is_none(), "inert, so no ring");
+        a.type_text("x");
+        assert_eq!(a.state.text, "", "and no edit reaches it");
+    }
+
+    #[test]
+    fn a_focused_textarea_shows_the_ring() {
+        let mut a = Area::mount(crate::theme(), "", three_to_eight);
+        a.focus();
+        a.paint_at(0.0);
+        assert!(a.paint_at(3_000.0).ring().is_some());
+    }
+
+    #[test]
+    fn under_touch_one_textarea_row_is_the_input_height() {
+        use crate::tokens::{Density, theme_with_density};
+        let touch = theme_with_density(Density::Touch);
+        let m = BeuiMetrics::resolve(Some(&touch));
+        let a = Area::mount(touch, "", |v| v.rows(1, 8));
+        let h = a.widget().field.height();
+        assert!((h - m.height_input).abs() < 1e-9, "{h}");
+        assert!(h >= 44.0);
+    }
+
+    #[test]
+    fn textarea_rows_follow_the_text_scale() {
+        let authored = crate::theme().type_scale.clone();
+        let scaled = crate::theme().with_text_scale(&authored, 1.5);
+        let factor = f64::from(scaled.text_scale());
+        let a = Area::mount(scaled, "", three_to_eight);
+        let expected = 3.0 * style::LINE_HEIGHT_INPUT * factor + 2.0 * PAD_Y;
+        let h = a.widget().field.height();
+        assert!((h - expected).abs() < 1e-3, "{h} vs {expected}");
+
+        let five = {
+            let authored = crate::theme().type_scale.clone();
+            Area::mount(
+                crate::theme().with_text_scale(&authored, 1.5),
+                &lines(5),
+                three_to_eight,
+            )
+        };
+        let expected = 5.0 * style::LINE_HEIGHT_INPUT * factor + 2.0 * PAD_Y;
+        let h = five.widget().field.height();
+        assert!(
+            (h - expected).abs() < 1e-3,
+            "scaled rows hold scaled lines: {h}"
+        );
+    }
+
+    #[test]
+    fn the_textarea_success_check_sits_on_the_first_row() {
+        let mut a = Area::mount(crate::theme(), "", |v| v.success(true));
+        let (bbox, _, _) = a.paint_at(0.0).check().expect("a mounted check is drawn");
+        assert!(
+            bbox.y0 >= PAD_Y && bbox.y1 <= PAD_Y + style::LINE_HEIGHT_INPUT,
+            "{bbox:?} lies on the first row"
+        );
+    }
+
+    #[test]
+    fn a_textarea_settles_without_extra_layouts() {
+        let mut a = Area::mount(crate::theme(), "hi", three_to_eight);
+        let outcome = a.root.paint(&mut Recorder::default(), ft_ms(0.0));
+        assert!(!outcome.needs_layout, "the first layout settled the field");
+        assert_eq!(
+            a.widget().restyles,
+            0,
+            "the light theme's ink is the build's"
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "multi-line field cannot be masked")]
+    fn password_on_a_textarea_asserts() {
+        let _ = textarea::<String, _>("", |_s: &mut String, _t| {}).password(true);
+    }
+
+    #[test]
+    fn a_textarea_is_never_masked() {
+        let view = InputView {
+            password: true,
+            ..textarea::<String, _>("", |_s: &mut String, _t| {})
+        };
+        let seen = Rc::new(RefCell::new(String::new()));
+        assert!(!view.spec(&seen).password, "the mask is dropped");
     }
 }
