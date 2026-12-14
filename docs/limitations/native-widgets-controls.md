@@ -251,7 +251,8 @@ class doc, `armed`, and `disarm()`.
 `native_switch`, a field) is a platform view above the frust surface in Mode A. Frust paint recorded
 after a slot reaches the screen above that slot's view only through overlay surfaces, which
 `FRUST_OVERLAYS` turns on and which is off by default. With it off the controls stay drawn on top of
-the modal's scrim, and a tap on one still reaches the control. On the 2026-12-14 Frust parts page
+the modal's scrim (whether a tap on one reaches the control was not checked). On the 2026-12-14
+Frust parts page
 (OnePlus 9, Android 15) the eight native switches stayed on top of the open bottom sheet's scrim.
 
 **Applies to**: any frust-drawn modal, popover or scrim opened over a page that holds native

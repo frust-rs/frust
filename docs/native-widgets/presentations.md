@@ -78,7 +78,10 @@ keyboard and accessibility did not work, and iOS is unproven. What to use today:
 - **beUI `bottom_sheet` inside the scaffold body.** It is frust-drawn, so it cannot cover the
   native bars, and over native controls it shows them through its scrim unless `FRUST_OVERLAYS` is
   on (`native-controls-frust-modal-under-native-views`). Mounted in a `Stack` it gets no back press
-  of its own: give the page a `back_fallback` that closes it. The demo's Frust parts page is the
+  of its own. On a page pushed onto a navigator a `back_fallback` alone is not enough, because the
+  navigator takes Back first: push the page with `PushOptions::can_pop` (false while the sheet is
+  up) and `dismiss_signal`, and keep a `back_fallback` for a page with no navigator. The demo's
+  Frust parts page is the
   worked example (OnePlus 9, Android 15, 2026-12-14, row 5 of the Frust parts
   table in `examples/native-widgets-demo/README.md`).
 - **A pushed page** when the content needs the whole screen, a keyboard or accessibility.
