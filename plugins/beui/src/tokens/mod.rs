@@ -23,12 +23,16 @@
 //!   every animated component drives itself with.
 //! - The [`fonts`] module — the bundled face bytes [`install`](crate::install)
 //!   registers.
+//! - The [`tint`](mod@tint) module — [`tint()`](fn@tint::tint), the opaque
+//!   fill, border and legible ink each [`StatusTone`] paints with, shared by
+//!   the alert, the status badge and the animated badge.
 
 pub mod fonts;
 pub mod metrics;
 pub mod motion;
 pub mod palette;
 pub mod theme;
+pub mod tint;
 
 pub use fonts::font_data;
 pub use metrics::{BeuiMetrics, Density};
@@ -42,3 +46,4 @@ pub use theme::{
     color_scheme_dark, color_scheme_light, glass_scale, mono_family, native_typefaces, sans_family,
     shape_scale, theme, theme_with_density, theme_with_metrics, type_scale,
 };
+pub use tint::{StatusTone, Tint, tint};

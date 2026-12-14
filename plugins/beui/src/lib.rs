@@ -13,8 +13,9 @@
 //! per-brightness tables, the 46-role `ColorScheme` fold, the [`BeuiTokens`]
 //! extension, the [`BeuiMetrics`] size extension, the three glass recipes, the
 //! easing/spring constants, the bundled Geist + Geist Mono faces, the assembled
-//! [`theme()`](fn@theme)), the shared [`style`] vocabulary every component
-//! paints from, and the component catalog itself.
+//! [`theme()`](fn@theme), the per-[`StatusTone`] [`tint()`](fn@tint)), the
+//! shared [`style`] vocabulary every component paints from, and the component
+//! catalog itself.
 //!
 //! # Charter
 //!
@@ -189,6 +190,9 @@ pub use tokens::{
 // in separate namespaces), and a single-name re-export would lift *both* to the
 // crate root, publishing a second path to everything behind `tokens::theme`.
 pub use tokens::theme::{theme, theme_with_density, theme_with_metrics};
+// The status tints, named through their module for the same reason: the
+// `tokens::tint` module and the function share a name.
+pub use tokens::tint::{StatusTone, Tint, tint};
 
 /// Make beUI this app's starting point.
 ///
@@ -307,6 +311,12 @@ mod tests {
         let _: fn(crate::Density) = crate::install_with_density;
         let _: fn(crate::BeuiMetrics) -> frust::Theme = crate::theme_with_metrics;
         let _: fn(crate::BeuiMetrics) = crate::install_with_metrics;
+        // The status tints, reachable flat.
+        let _: fn(Option<&frust::Theme>, crate::StatusTone) -> crate::Tint = crate::tint;
+        assert_eq!(
+            crate::tint(Some(&theme), crate::StatusTone::Info),
+            crate::tokens::tint(Some(&theme), crate::tokens::StatusTone::Info)
+        );
         assert_eq!(crate::style::TEXT_LG, 18.0);
         assert_eq!(crate::style::TEXT_3XL, 30.0);
 

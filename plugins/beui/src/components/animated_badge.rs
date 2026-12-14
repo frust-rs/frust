@@ -16,7 +16,7 @@
 //! | `rounded-full border font-medium tabular-nums` | [`BeuiMetrics::radius_control`] + [`BeuiMetrics::border_width`] |
 //! | `h-6 gap-1.5 px-2 text-[11px]` | [`AnimatedBadgeSize::Sm`] |
 //! | `h-8 gap-2 px-3 text-xs` | [`AnimatedBadgeSize::Md`] |
-//! | `border-*/30 bg-*/10` | [`BORDER_ALPHA`] / [`FILL_ALPHA`] |
+//! | `border-*/30 bg-*/10` | the status [`tint`](fn@tint) (see *Degradations*) |
 //! | `bg-current opacity-10`, `scale: [0.94, 1.08, 0.94]` | the pulse |
 //! | `overflow-hidden` on both slots | the roll clips |
 //!
@@ -50,8 +50,14 @@
 //!   own "content swapping inside a control" spring, i.e. exactly this.
 //! - **The status hues are beUI's own.** Upstream hardcodes Tailwind's
 //!   `emerald-500`/`amber-500` for success/warning; this port reads
-//!   [`BeuiTokens`]' authored `--success`/`--warning` instead, because the
-//!   catalog resolves colour from tokens only.
+//!   [`BeuiTokens`](crate::BeuiTokens)' authored `--success`/`--warning`
+//!   instead, because the catalog resolves colour from tokens only.
+//! - **The status colours are the catalog's shared tint.** Upstream washes the
+//!   hue at `/10` with a `/30` border and paints the bare hue as ink; here every
+//!   status paints the [`tint`](fn@tint) of its [`StatusTone`] — an opaque
+//!   fill, a border and an ink stepped to 4.5:1 against that fill — the colours
+//!   the alert and the status badge paint too. `info` takes the accent the tint gives
+//!   [`StatusTone::Info`], and `loading` the same.
 //! - **No layout spring on the pill.** Upstream wraps the badge in
 //!   `motion.span layout`, so a width change glides. Here the pill takes its new
 //!   width immediately and only its *contents* roll; a layout-animating
@@ -76,13 +82,7 @@ use crate::motion::Ramp;
 use crate::style::{PATH_TOLERANCE, TEXT_XS, resolve_radius, scale_alpha, spacing, with_alpha};
 use crate::text::{LabelRun, ThemeTextType, themed_style};
 use crate::tokens::motion::SPRING_SWAP;
-use crate::tokens::{BEUI_LIGHT, BeuiMetrics, BeuiTokens};
-
-/// Alpha a status hue's border is painted at — `border-*/30`.
-pub const BORDER_ALPHA: f32 = 0.30;
-
-/// Alpha a status hue's fill is painted at — `bg-*/10`.
-pub const FILL_ALPHA: f32 = 0.10;
+use crate::tokens::{BeuiMetrics, StatusTone, Tint, tint};
 
 /// How far a rolling label or icon travels, as a fraction of its slot —
 /// `y: "85%"` on the text roll, `"80%"` on the icon roll; the port uses the
@@ -109,20 +109,13 @@ const PULSE_ALPHA: (f32, f32) = (0.08, 0.16);
 /// `LoaderCircle` glyph resolves to.
 const SPINNER_SWEEP: f64 = PI * 1.5;
 
-/// Unthemed fallback ink (beUI light `--foreground`).
-const FALLBACK_INK: Color = BEUI_LIGHT.muted_foreground;
-/// Unthemed fallback surface (beUI light `--card`).
-const FALLBACK_SURFACE: Color = BEUI_LIGHT.card;
-/// Unthemed fallback hairline (beUI light `--border`).
-const FALLBACK_BORDER: Color = BEUI_LIGHT.border;
-
 /// The badge's tone — upstream's `AnimatedBadgeStatus`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AnimatedBadgeStatus {
     /// `neutral`: the card surface with a plain hairline and dimmed ink.
     #[default]
     Neutral,
-    /// `info`: the primary hue.
+    /// `info`: the accent.
     Info,
     /// `success`: beUI's `--success`.
     Success,
@@ -130,7 +123,7 @@ pub enum AnimatedBadgeStatus {
     Warning,
     /// `danger`: the destructive hue.
     Danger,
-    /// `loading`: the primary hue, with a spinning icon and a pulse.
+    /// `loading`: `info`'s accent, with a spinning icon and a pulse.
     Loading,
 }
 
@@ -149,6 +142,18 @@ impl AnimatedBadgeStatus {
     /// `pulse = status === "loading"`.
     pub fn pulses_by_default(self) -> bool {
         self == AnimatedBadgeStatus::Loading
+    }
+
+    /// The shared status tone this badge tone paints the tint of; `Loading`
+    /// shares `Info`'s.
+    fn status_tone(self) -> StatusTone {
+        match self {
+            AnimatedBadgeStatus::Neutral => StatusTone::Neutral,
+            AnimatedBadgeStatus::Info | AnimatedBadgeStatus::Loading => StatusTone::Info,
+            AnimatedBadgeStatus::Success => StatusTone::Success,
+            AnimatedBadgeStatus::Warning => StatusTone::Warning,
+            AnimatedBadgeStatus::Danger => StatusTone::Danger,
+        }
     }
 }
 
@@ -364,45 +369,11 @@ impl AnimatedBadgeWidget {
         themed_style(style, ThemeTextType::LabelSmall, theme)
     }
 
-    /// The fill, border and ink `status` paints with.
+    /// The fill, border and ink `status` paints with: its status tone's
+    /// [`tint`](fn@tint).
     fn colors(&self, status: AnimatedBadgeStatus, theme: Option<&Theme>) -> BadgeColors {
-        let tokens = BeuiTokens::resolve(theme);
-        let scheme = theme.map(Theme::scheme);
-        let hue =
-            |pick: fn(&frust::ColorScheme) -> Color, fallback: Color| scheme.map_or(fallback, pick);
-        match status {
-            AnimatedBadgeStatus::Neutral => BadgeColors {
-                fill: hue(|s| s.surface_container, FALLBACK_SURFACE),
-                border: hue(|s| s.outline_variant, FALLBACK_BORDER),
-                ink: hue(|s| s.on_surface_variant, FALLBACK_INK),
-            },
-            AnimatedBadgeStatus::Info | AnimatedBadgeStatus::Loading => {
-                let hue = hue(|s| s.primary, BEUI_LIGHT.primary);
-                BadgeColors {
-                    fill: with_alpha(hue, FILL_ALPHA),
-                    border: with_alpha(hue, BORDER_ALPHA),
-                    ink: hue,
-                }
-            }
-            AnimatedBadgeStatus::Success => BadgeColors {
-                fill: with_alpha(tokens.success, FILL_ALPHA),
-                border: with_alpha(tokens.success, BORDER_ALPHA),
-                ink: tokens.success,
-            },
-            AnimatedBadgeStatus::Warning => BadgeColors {
-                fill: with_alpha(tokens.warning, FILL_ALPHA),
-                border: with_alpha(tokens.warning, BORDER_ALPHA),
-                ink: tokens.warning,
-            },
-            AnimatedBadgeStatus::Danger => {
-                let hue = hue(|s| s.error, BEUI_LIGHT.danger);
-                BadgeColors {
-                    fill: with_alpha(hue, FILL_ALPHA),
-                    border: with_alpha(hue, BORDER_ALPHA),
-                    ink: hue,
-                }
-            }
-        }
+        let Tint { fill, border, ink } = tint(theme, status.status_tone());
+        BadgeColors { fill, border, ink }
     }
 }
 
@@ -831,6 +802,7 @@ mod tests {
     struct Recorder {
         rrects: Vec<Color>,
         strokes: usize,
+        stroke_colors: Vec<Color>,
         label_alphas: Vec<f32>,
         clips: usize,
     }
@@ -841,8 +813,11 @@ mod tests {
         fn fill_rounded_rect(&mut self, _o: Point, _s: Size, _r: f64, color: Color) {
             self.rrects.push(color);
         }
-        fn stroke_path(&mut self, _o: Point, _p: &BezPath, _w: f64, _brush: &Brush) {
+        fn stroke_path(&mut self, _o: Point, _p: &BezPath, _w: f64, brush: &Brush) {
             self.strokes += 1;
+            if let Brush::Solid(color) = brush {
+                self.stroke_colors.push(*color);
+            }
         }
         fn push_clip(&mut self, _origin: Point, _size: Size) {
             self.clips += 1;
@@ -1134,34 +1109,58 @@ mod tests {
         assert_eq!(recorder.rrects.len(), 1, "no pulse wash");
     }
 
-    /// The status hues come from the token tables, at the class list's own
-    /// alphas — not from upstream's hardcoded Tailwind literals.
+    /// The status hues come from the token tables through the shared status
+    /// tint — not from upstream's hardcoded Tailwind literals — and every status
+    /// paints exactly its status tone's fill and border.
     #[test]
-    fn the_status_hues_resolve_from_the_token_tables() {
-        let theme = crate::theme();
+    fn every_status_paints_exactly_its_status_tint() {
+        for brightness in [frust::Brightness::Light, frust::Brightness::Dark] {
+            let mut theme = Theme::builder(crate::theme())
+                .brightness(brightness)
+                .build();
+            // No pulse wash ahead of the pill, so the first fill is the pill.
+            theme.motion.reduce_motion = true;
+            for status in AnimatedBadgeStatus::ALL {
+                let expected = tint(Some(&theme), status.status_tone());
+                let mut widget = laid_out(&animated_badge::<()>("Ready").status(status));
+                assert_eq!(widget.colors(status, Some(&theme)).ink, expected.ink);
+                let (recorder, _, _) = painted(&mut widget, 0, Some(&theme));
+                assert_eq!(
+                    recorder.rrects[0], expected.fill,
+                    "{status:?} {brightness:?}"
+                );
+                assert_eq!(
+                    recorder.stroke_colors[0], expected.border,
+                    "{status:?} {brightness:?}"
+                );
+            }
+        }
+
+        assert_eq!(
+            AnimatedBadgeStatus::Neutral.status_tone(),
+            StatusTone::Neutral
+        );
+        assert_eq!(AnimatedBadgeStatus::Info.status_tone(), StatusTone::Info);
+        assert_eq!(AnimatedBadgeStatus::Loading.status_tone(), StatusTone::Info);
+        assert_eq!(
+            AnimatedBadgeStatus::Success.status_tone(),
+            StatusTone::Success
+        );
+        assert_eq!(
+            AnimatedBadgeStatus::Warning.status_tone(),
+            StatusTone::Warning
+        );
+        assert_eq!(
+            AnimatedBadgeStatus::Danger.status_tone(),
+            StatusTone::Danger
+        );
+
+        // Unthemed, every tone still resolves from the light tables rather
+        // than painting nothing.
         let widget = laid_out(&animated_badge::<()>("x"));
-        let tokens = BeuiTokens::beui();
-
-        let success = widget.colors(AnimatedBadgeStatus::Success, Some(&theme));
-        assert_eq!(success.ink, tokens.success);
-        assert_eq!(success.fill, with_alpha(tokens.success, FILL_ALPHA));
-        assert_eq!(success.border, with_alpha(tokens.success, BORDER_ALPHA));
-
-        let warning = widget.colors(AnimatedBadgeStatus::Warning, Some(&theme));
-        assert_eq!(warning.ink, tokens.warning);
-
-        let danger = widget.colors(AnimatedBadgeStatus::Danger, Some(&theme));
-        assert_eq!(danger.ink, theme.scheme().error);
-
-        // Neutral is the only tone painting an opaque surface rather than a
-        // wash of its own hue.
-        let neutral = widget.colors(AnimatedBadgeStatus::Neutral, Some(&theme));
-        assert_eq!(neutral.fill, theme.scheme().surface_container);
-        assert_eq!(neutral.ink, theme.scheme().on_surface_variant);
-
-        // Unthemed, every tone still resolves rather than painting nothing.
         for status in AnimatedBadgeStatus::ALL {
             let colors = widget.colors(status, None);
+            assert_eq!(colors.fill, tint(None, status.status_tone()).fill);
             assert!(colors.ink.components[3] > 0.0, "{status:?}");
         }
     }
