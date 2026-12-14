@@ -45,6 +45,7 @@ pub mod either;
 mod flex;
 mod gesture;
 mod glass_surface;
+mod grid;
 mod icon;
 mod icon_button;
 pub mod icons;
@@ -132,6 +133,7 @@ pub use gesture::{
     LongPressMoveDetails, SecondaryTapDetails, TapDownDetails, TapUpDetails,
 };
 pub use glass_surface::{GlassSurfaceView, GlassSurfaceWidget, glass_surface};
+pub use grid::{GridView, GridWidget, grid};
 pub use icon::{
     Icon, IconData, IconElement, IconElementStyle, IconPaint, IconShape, IconSource, IconView,
     IconWidget, StrokedIconSource, icon,

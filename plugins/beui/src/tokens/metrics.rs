@@ -65,6 +65,14 @@ pub struct BeuiMetrics {
     pub text_sm: f64,
     /// `lg` button and input text. Supersedes [`style::TEXT_BASE`].
     pub text_base: f64,
+    /// `text-lg` step. Supersedes [`style::TEXT_LG`].
+    pub text_lg: f64,
+    /// `text-xl` step. Supersedes [`style::TEXT_XL`].
+    pub text_xl: f64,
+    /// `text-2xl` step. Supersedes [`style::TEXT_2XL`].
+    pub text_2xl: f64,
+    /// `text-3xl` step. Supersedes [`style::TEXT_3XL`].
+    pub text_3xl: f64,
     /// Input field line height. Supersedes [`style::LINE_HEIGHT_INPUT`].
     pub line_height_input: f64,
     /// `sm` button horizontal padding. Supersedes [`style::PADDING_X_SM`].
@@ -145,6 +153,10 @@ impl BeuiMetrics {
             text_xs: style::TEXT_XS,
             text_sm: style::TEXT_SM,
             text_base: style::TEXT_BASE,
+            text_lg: style::TEXT_LG,
+            text_xl: style::TEXT_XL,
+            text_2xl: style::TEXT_2XL,
+            text_3xl: style::TEXT_3XL,
             line_height_input: style::LINE_HEIGHT_INPUT,
             padding_x_sm: style::PADDING_X_SM,
             padding_x_md: style::PADDING_X_MD,
@@ -191,6 +203,10 @@ impl BeuiMetrics {
             text_xs: 13.0,
             text_sm: 15.0,
             text_base: 17.0,
+            text_lg: 19.0,
+            text_xl: 22.0,
+            text_2xl: 26.0,
+            text_3xl: 32.0,
             line_height_input: comfortable.line_height_input,
             // Paddings grow to `px-4` / `px-11` around the 20px (`size-5`)
             // icon; `md`/`lg` padding and the `md` gap are already roomy.
@@ -230,7 +246,7 @@ impl BeuiMetrics {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tokens::{BeuiTokens, theme, theme_with_density};
+    use crate::tokens::{BeuiTokens, theme, theme_with_density, theme_with_metrics};
     use frust::{MonospaceFamily, NativeTypefaces};
 
     /// Every control height in `m`, named, in ladder order.
@@ -257,6 +273,14 @@ mod tests {
         assert_eq!(m.text_xs, style::TEXT_XS);
         assert_eq!(m.text_sm, style::TEXT_SM);
         assert_eq!(m.text_base, style::TEXT_BASE);
+        assert_eq!(m.text_lg, style::TEXT_LG);
+        assert_eq!(m.text_xl, style::TEXT_XL);
+        assert_eq!(m.text_2xl, style::TEXT_2XL);
+        assert_eq!(m.text_3xl, style::TEXT_3XL);
+        assert_eq!(
+            [m.text_lg, m.text_xl, m.text_2xl, m.text_3xl],
+            [18.0, 20.0, 24.0, 30.0]
+        );
         assert_eq!(m.line_height_input, style::LINE_HEIGHT_INPUT);
         assert_eq!(m.padding_x_sm, style::PADDING_X_SM);
         assert_eq!(m.padding_x_md, style::PADDING_X_MD);
@@ -307,6 +331,10 @@ mod tests {
                 ("text_xs", c.text_xs, t.text_xs),
                 ("text_sm", c.text_sm, t.text_sm),
                 ("text_base", c.text_base, t.text_base),
+                ("text_lg", c.text_lg, t.text_lg),
+                ("text_xl", c.text_xl, t.text_xl),
+                ("text_2xl", c.text_2xl, t.text_2xl),
+                ("text_3xl", c.text_3xl, t.text_3xl),
                 (
                     "line_height_input",
                     c.line_height_input,
@@ -356,6 +384,19 @@ mod tests {
             BeuiMetrics::resolve(Some(&theme_with_density(Density::Comfortable))),
             BeuiMetrics::comfortable()
         );
+    }
+
+    #[test]
+    fn theme_with_metrics_matches_density_and_round_trips_an_edited_set() {
+        assert_eq!(
+            theme_with_metrics(BeuiMetrics::for_density(Density::Touch)),
+            theme_with_density(Density::Touch)
+        );
+        let mut m = BeuiMetrics::comfortable();
+        m.height_md = 44.0;
+        m.text_base = 17.0;
+        m.text_3xl = 36.0;
+        assert_eq!(BeuiMetrics::resolve(Some(&theme_with_metrics(m))), m);
     }
 
     /// `theme_with_density` adds the metrics extension and changes nothing

@@ -386,11 +386,11 @@ fn toggled_theme(live: Option<&Theme>, next: Brightness) -> Theme {
 
 /// [`toggled_theme`] over an already-resolved extension.
 fn theme_with_metrics(metrics: Option<BeuiMetrics>, next: Brightness) -> Theme {
-    let builder = Theme::builder(crate::theme()).brightness(next);
-    match metrics {
-        Some(metrics) => builder.extension(metrics).build(),
-        None => builder.build(),
-    }
+    let base = match metrics {
+        Some(metrics) => crate::theme_with_metrics(metrics),
+        None => crate::theme(),
+    };
+    Theme::builder(base).brightness(next).build()
 }
 
 impl ThemeToggleWidget {
