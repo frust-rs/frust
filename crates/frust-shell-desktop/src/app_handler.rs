@@ -52,7 +52,7 @@ use frust_core::RenderRoot;
 use frust_core::SemanticsUpdate;
 use frust_core::accesskit::{Action, Node, TreeUpdate};
 use frust_core::event::{
-    CursorIcon, EditCommand, EventOutcome, FileDropEvent, FileDropPhase, ImeContentType, ImeEvent,
+    CursorIcon, EditCommand, EventOutcome, FileDropEvent, FileDropPhase, ImeEvent, ImeHints,
     InputEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton, PointerEvent, PointerPhase,
     ScaleEvent, ScalePhase, ScrollDelta,
 };
@@ -1892,7 +1892,7 @@ impl ComposeLatch {
     }
 }
 
-/// Map a published [`ImeContentType`] onto the nearest winit [`ImePurpose`].
+/// Map a published [`ImeHints`] onto the nearest winit [`ImePurpose`].
 ///
 /// **This is the full extent of what pinned winit 0.30.13 offers for this
 /// hint, and it is a weak one.** [`Window::set_ime_purpose`] docs itself as
@@ -1906,22 +1906,22 @@ impl ComposeLatch {
 /// shells — the same limit applies here, just with a much smaller platform
 /// footprint that actually honours it).
 ///
-/// `ImePurpose` distinguishes exactly `Normal`/`Password`/`Terminal`, so
-/// [`NoSuggestions`](ImeContentType::NoSuggestions) has nothing more precise
-/// to map onto than `Normal` — desktop has no channel to ask a platform IME
-/// to suppress suggestions/learning without also claiming secure entry it
-/// can't actually deliver on this backend. [`Terminal`](ImeContentType::Terminal)
-/// is the one variant this backend can map exactly: winit's own `Terminal`
-/// purpose exists for precisely this raw byte-entry case ("input into a
-/// terminal" per its doc comment), so unlike `NoSuggestions` it does not fall
-/// back to `Normal`.
+/// `ImePurpose` distinguishes exactly `Normal`/`Password`/`Terminal`. A secret
+/// field is `Password`. A non-secret field with autocorrect, suggestions and
+/// smart punctuation all off is `Terminal` (winit's own name for exact
+/// entry, "input into a terminal"). Anything else, including a field that
+/// refuses only some assistance, is `Normal`: desktop has no channel to ask a
+/// platform IME to suppress a single kind of assistance without also claiming
+/// secure entry it cannot deliver on this backend.
 ///
 /// Recorded in `docs/SHELLS_ARCHITECTURE.md`'s IME section.
-fn ime_purpose_for(content_type: ImeContentType) -> ImePurpose {
-    match content_type {
-        ImeContentType::Terminal => ImePurpose::Terminal,
-        other if other.is_secret() => ImePurpose::Password,
-        _ => ImePurpose::Normal,
+fn ime_purpose_for(hints: ImeHints) -> ImePurpose {
+    if hints.secret {
+        ImePurpose::Password
+    } else if !hints.autocorrect && !hints.suggestions && !hints.smart_punctuation {
+        ImePurpose::Terminal
+    } else {
+        ImePurpose::Normal
     }
 }
 
@@ -2555,9 +2555,9 @@ where
     fn sync_ime(&mut self, window: &Window) {
         let ime_state = self.root.ime_state();
         let active = ime_state.as_ref().is_some_and(|s| s.active);
-        let purpose = ime_state
-            .as_ref()
-            .map_or(ImePurpose::Normal, |s| ime_purpose_for(s.content_type));
+        let purpose = ime_state.as_ref().map_or(ImePurpose::Normal, |s| {
+            ime_purpose_for(s.content_type.hints())
+        });
 
         if active != self.ime_sync.allowed {
             window.set_ime_allowed(active);
@@ -4606,8 +4606,8 @@ mod tests {
     // `InputEvent` is deliberately absent: the event-dispatch section further
     // down already imports it from `super`, and this module is one scope.
     use frust_core::event::{
-        CursorIcon, EditCommand, ImeContentType, ImeEvent, Key, KeyEvent, Modifiers, NamedKey,
-        PointerButton, ScalePhase, ScrollDelta,
+        CursorIcon, EditCommand, ImeContentType, ImeEvent, ImeHints, Key, KeyEvent, Modifiers,
+        NamedKey, PointerButton, ScalePhase, ScrollDelta,
     };
     use frust_theme::{Brightness, DesignLanguage, Theme};
     use kurbo::Point;
@@ -6063,28 +6063,66 @@ mod tests {
     #[test]
     fn ime_purpose_maps_password_to_the_winit_password_purpose() {
         assert_eq!(
-            ime_purpose_for(ImeContentType::Password),
+            ime_purpose_for(ImeContentType::Password.hints()),
             ImePurpose::Password
         );
     }
 
     #[test]
-    fn ime_purpose_maps_terminal_to_the_winit_terminal_purpose() {
+    fn ime_purpose_maps_exact_entry_to_the_winit_terminal_purpose() {
         assert_eq!(
-            ime_purpose_for(ImeContentType::Terminal),
+            ime_purpose_for(ImeContentType::Terminal.hints()),
             ImePurpose::Terminal
         );
+        assert_eq!(ime_purpose_for(ImeHints::EXACT), ImePurpose::Terminal);
     }
 
     #[test]
     fn ime_purpose_has_no_distinct_mapping_for_normal_or_no_suggestions() {
-        // `ImePurpose` has no "suppress suggestions" variant, so `NoSuggestions`
-        // falls back to `Normal` just like `Normal` itself — only the secret
-        // and terminal content types change the winit call.
-        assert_eq!(ime_purpose_for(ImeContentType::Normal), ImePurpose::Normal);
         assert_eq!(
-            ime_purpose_for(ImeContentType::NoSuggestions),
+            ime_purpose_for(ImeContentType::Normal.hints()),
             ImePurpose::Normal
+        );
+        assert_eq!(
+            ime_purpose_for(ImeContentType::NoSuggestions.hints()),
+            ImePurpose::Normal
+        );
+    }
+
+    #[test]
+    fn ime_purpose_follows_the_flags_for_mixed_combinations() {
+        // Suggestions off but autocorrect on is not exact entry.
+        assert_eq!(
+            ime_purpose_for(ImeHints {
+                suggestions: false,
+                ..ImeHints::DEFAULT
+            }),
+            ImePurpose::Normal
+        );
+        // Smart punctuation still on keeps it out of exact entry.
+        assert_eq!(
+            ime_purpose_for(ImeHints {
+                smart_punctuation: true,
+                ..ImeHints::EXACT
+            }),
+            ImePurpose::Normal
+        );
+        // Secret wins over every other flag.
+        assert_eq!(
+            ime_purpose_for(ImeHints {
+                secret: true,
+                ..ImeHints::EXACT
+            }),
+            ImePurpose::Password
+        );
+        // Autocapitalize and learning do not affect the purpose.
+        assert_eq!(
+            ime_purpose_for(ImeHints {
+                autocapitalize: true,
+                learning: true,
+                ..ImeHints::EXACT
+            }),
+            ImePurpose::Terminal
         );
     }
 
