@@ -693,8 +693,8 @@ mod tests {
     }
 
     #[test]
-    fn the_content_page_is_the_twentieth_and_reachable_from_the_rail() {
-        assert_eq!(Page::ALL.len(), 20);
+    fn the_content_page_is_among_the_pages_and_reachable_from_the_rail() {
+        assert_eq!(Page::ALL.len(), 21);
         for (i, page) in Page::ALL.iter().enumerate() {
             assert!(!Page::ALL[i + 1..].contains(page), "{page:?} appears twice");
         }

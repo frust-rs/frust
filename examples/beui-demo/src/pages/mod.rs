@@ -1,5 +1,8 @@
 //! One module per gallery page.
 //!
+//! [`simple`] is the Simple screens page: the parts the simplified-UI work
+//! added, with page-local state like [`content`].
+//!
 //! [`home`] and [`theming`] carry their interactive state on
 //! [`crate::AppState`]; [`content`] and every section page under [`motion`],
 //! [`agents`], and [`blocks`] host their own state in a page-local
@@ -14,4 +17,5 @@ pub mod content;
 pub mod gpu_effects;
 pub mod home;
 pub mod motion;
+pub mod simple;
 pub mod theming;

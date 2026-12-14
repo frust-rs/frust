@@ -89,11 +89,12 @@ pub const fn start_density() -> Density {
 }
 
 /// Resolve the active page's content view.
-// erasure: keep 20-arm page match, one concrete view type per page
+// erasure: keep 21-arm page match, one concrete view type per page
 fn page_body(page: Page, state: &mut AppState) -> AnyView<AppState> {
     match page {
         Page::Home => any(pages::home::page(&mut state.home)),
         Page::Content => any(pages::content::page()),
+        Page::Simple => any(pages::simple::page()),
         Page::Theming => any(pages::theming::page(&mut state.theming)),
         Page::MotionText => any(pages::motion::text::page()),
         Page::MotionButtons => any(pages::motion::buttons::page()),
@@ -564,5 +565,169 @@ mod shell_tests {
             }
         }
         assert_eq!(wide, WIDER_THAN_A_PHONE);
+    }
+}
+
+#[cfg(test)]
+mod simple_tests {
+    use std::time::Duration;
+
+    use frust::authoring::{Role, Size};
+    use frust::testing::{Tester, TesterOptions, find};
+    use frust::{Brightness, CrossAxisAlignment, IconWidget, Theme, View, row};
+    use frust_beui::components::tabs::TabsWidget;
+    use frust_beui::{BeuiMetrics, theme_with_density};
+
+    use super::nav::{Page, scroll_slot, shell_sidebar};
+    use super::pages::simple::{MAX_CONTENT_WIDTH, large_metrics, metrics_theme, page};
+    use super::{AppState, page_body};
+
+    const PHONE: Size = Size::new(390.0, 844.0);
+    const DESKTOP: Size = Size::new(1280.0, 800.0);
+    /// Tall enough to hold the whole page, so every tap lands inside the
+    /// window.
+    const TALL_PHONE: Size = Size::new(390.0, 6000.0);
+    const FRAME: Duration = Duration::from_millis(16);
+    const SETTLE: Duration = Duration::from_millis(600);
+    const EPSILON: f64 = 0.5;
+
+    /// The page in the gallery's own scrolling slot, under `theme`.
+    fn page_tester(theme: Theme, size: Size) -> Tester<AppState, impl View<AppState>> {
+        Tester::new_with(size, &TesterOptions::default().theme(theme), || {
+            (AppState::default(), |_: &mut AppState| scroll_slot(page()))
+        })
+    }
+
+    fn comfortable() -> Theme {
+        metrics_theme(BeuiMetrics::comfortable(), Brightness::Light)
+    }
+
+    #[test]
+    fn the_simple_page_is_the_twenty_first_and_reachable_from_the_rail() {
+        assert_eq!(Page::ALL.len(), 21);
+        assert_eq!(Page::Simple.label(), "Simple screens");
+        assert_eq!(Page::ALL[2], Page::Simple);
+        assert!(Page::ALL.contains(&Page::Simple));
+
+        let mut app = Tester::new_with(DESKTOP, &TesterOptions::default(), || {
+            let build = |s: &mut AppState| {
+                let body = page_body(s.page, s);
+                row()
+                    .child(shell_sidebar(s))
+                    .flex(1, scroll_slot(body))
+                    .cross_axis(CrossAxisAlignment::Stretch)
+            };
+            (AppState::default(), build)
+        });
+        let icons = app.find(&find::by_type::<IconWidget>());
+        let index = Page::ALL.iter().position(|&p| p == Page::Simple).unwrap();
+        app.tap(icons[index].bounds.center());
+        app.pump(FRAME);
+        assert_eq!(app.state().page, Page::Simple);
+        app.pump(SETTLE);
+        assert!(
+            !app.find(&find::value("Delivery: not chosen")).is_empty(),
+            "the Simple screens page is showing: {:?}",
+            app.texts()
+        );
+    }
+
+    #[test]
+    fn the_page_lays_out_at_a_phone_width_and_a_desktop_width() {
+        for size in [PHONE, DESKTOP] {
+            let tester = page_tester(comfortable(), size);
+            let past: Vec<String> = tester
+                .inspect()
+                .into_iter()
+                .filter(|n| n.bounds.x0 < -EPSILON || n.bounds.x1 > size.width + EPSILON)
+                .map(|n| format!("{} {:?}", n.type_name, n.bounds))
+                .collect();
+            assert!(past.is_empty(), "{size:?}: {past:#?}");
+            tester.assert_no_text_overflow();
+        }
+        // The column is capped, so a desktop window leaves the rest empty.
+        let tester = page_tester(comfortable(), DESKTOP);
+        let heading = tester.bounds(&find::value("Simple screens"));
+        assert!(heading.x0 < 24.0 + EPSILON, "start-aligned: {heading:?}");
+        let right = tester
+            .text_runs()
+            .into_iter()
+            .map(|run| run.bounds.x1)
+            .fold(0.0, f64::max);
+        assert!(
+            right <= MAX_CONTENT_WIDTH + 24.0 + EPSILON,
+            "text ends at {right}"
+        );
+    }
+
+    #[test]
+    fn pressing_the_second_choice_card_updates_the_readout() {
+        let mut tester = page_tester(comfortable(), TALL_PHONE);
+        assert_eq!(tester.find(&find::value("Delivery: not chosen")).len(), 1);
+        tester.tap(find::label(Role::RadioButton, "Express"));
+        tester.pump(FRAME);
+        assert_eq!(tester.find(&find::value("Delivery: Express")).len(), 1);
+        assert!(tester.find(&find::value("Delivery: not chosen")).is_empty());
+    }
+
+    #[test]
+    fn a_disclosure_header_reveals_its_content_while_the_other_stays_closed() {
+        const DETAILS: &str = "Build 42, rendered by the strip pipeline.";
+        let mut tester = page_tester(comfortable(), TALL_PHONE);
+        tester.pump(SETTLE);
+        // The card disclosure holds the page's only field past the form's own.
+        let fields = |tester: &Tester<AppState, _>| tester.find(&find::role(Role::TextInput)).len();
+        let closed = fields(&tester);
+        assert!(tester.find(&find::value(DETAILS)).is_empty());
+
+        tester.tap(find::label(Role::Button, "Technical details"));
+        tester.pump(SETTLE);
+        assert_eq!(tester.find(&find::value(DETAILS)).len(), 1);
+        assert_eq!(
+            fields(&tester),
+            closed,
+            "the other disclosure stayed closed"
+        );
+
+        tester.tap(find::label(Role::Button, "More options"));
+        tester.pump(SETTLE);
+        assert_eq!(fields(&tester), closed + 1, "the card revealed its field");
+        assert_eq!(tester.find(&find::value(DETAILS)).len(), 1);
+    }
+
+    #[test]
+    fn large_metrics_make_the_tab_bar_taller_than_comfortable() {
+        let tab_height = |theme| {
+            page_tester(theme, TALL_PHONE)
+                .bounds(&find::by_type::<TabsWidget>())
+                .height()
+        };
+        let comfortable_height = tab_height(comfortable());
+        let large_height = tab_height(metrics_theme(large_metrics(), Brightness::Light));
+        assert!(
+            large_height > comfortable_height + EPSILON,
+            "{large_height} vs {comfortable_height}"
+        );
+    }
+
+    #[test]
+    fn the_large_set_is_comfortable_with_taller_controls_and_keeps_brightness() {
+        let large = large_metrics();
+        assert_eq!(large.density, BeuiMetrics::comfortable().density);
+        assert_eq!(
+            (large.height_md, large.height_lg, large.height_input),
+            (44.0, 48.0, 48.0)
+        );
+        assert_eq!(
+            (large.text_sm, large.text_base, large.min_touch_target),
+            (15.0, 17.0, 44.0)
+        );
+        let theme = metrics_theme(large, Brightness::Dark);
+        assert_eq!(theme.brightness, Brightness::Dark);
+        assert_eq!(BeuiMetrics::resolve(Some(&theme)), large);
+        assert_ne!(
+            BeuiMetrics::resolve(Some(&theme_with_density(frust_beui::Density::Touch))),
+            large
+        );
     }
 }
