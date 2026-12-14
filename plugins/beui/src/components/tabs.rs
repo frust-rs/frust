@@ -87,6 +87,7 @@ use crate::motion::Ramp;
 use crate::press::{is_activation_key, presses};
 use crate::style;
 use crate::text::{LabelRun, ThemeTextType, themed_style};
+use crate::tokens::BeuiMetrics;
 use crate::tokens::motion::EASE_OUT;
 
 /// The gap between triggers, in logical px (`gap-1`; the segment variant packs
@@ -167,11 +168,15 @@ impl TabsVariant {
     }
 
     /// A trigger's horizontal padding.
-    const fn trigger_padding_x(self) -> f64 {
-        match self {
+    ///
+    /// Scales with `m.padding_x_sm` relative to its comfortable value, so the
+    /// comfortable set answers the constants exactly.
+    fn trigger_padding_x(self, m: &BeuiMetrics) -> f64 {
+        let base = match self {
             TabsVariant::Pill | TabsVariant::Segment => TABS_TRIGGER_PADDING_X,
             TabsVariant::Underline => TABS_UNDERLINE_PADDING_X,
-        }
+        };
+        base * (m.padding_x_sm / style::PADDING_X_SM)
     }
 
     /// The corner radius of this variant's strip and indicator.
@@ -311,8 +316,8 @@ fn resolve_colors(theme: Option<&Theme>) -> TabsColors {
 
 /// The trigger label style: `text-sm`/`font-medium` in the theme's
 /// `label_large` family.
-fn label_style(theme: Option<&Theme>) -> TextStyle {
-    let style = TextStyle::new(style::TEXT_SM as f32, Color::BLACK).with_weight(FontWeight::MEDIUM);
+fn label_style(theme: Option<&Theme>, m: &BeuiMetrics) -> TextStyle {
+    let style = TextStyle::new(m.text_sm as f32, Color::BLACK).with_weight(FontWeight::MEDIUM);
     themed_style(style, ThemeTextType::LabelLarge, theme)
 }
 
@@ -380,6 +385,7 @@ impl<State: 'static> View<State> for TabsView<State> {
             captured: None,
             trigger_height: 0.0,
             strip_height: 0.0,
+            min_touch_target: 0.0,
             indicator_from: None,
             indicator_shown: None,
             indicator_started: None,
@@ -482,6 +488,8 @@ pub struct TabsWidget {
     trigger_height: f64,
     /// The whole strip's height layout resolved.
     strip_height: f64,
+    /// The smallest hit-box edge of a trigger, from the metrics at layout.
+    min_touch_target: f64,
     /// The rect the indicator's current travel started from.
     indicator_from: Option<Rect>,
     /// The rect the indicator painted last frame — the retarget origin.
@@ -545,9 +553,32 @@ impl TabsWidget {
     }
 
     /// The trigger under a widget-local `pos`, if any (the strip band only).
+    ///
+    /// The hit box is the painted trigger grown, centred, to at least the
+    /// metrics' touch-target floor on both axes. Where grown boxes overlap, the
+    /// trigger whose centre is nearest wins.
     fn hit_trigger(&self, pos: Point) -> Option<usize> {
         (0..self.triggers.len())
-            .find(|index| self.trigger_rect(*index).is_some_and(|r| r.contains(pos)))
+            .filter_map(|index| {
+                let r = self.hit_rect(index)?;
+                r.contains(pos)
+                    .then(|| (index, (r.center().x - pos.x).abs()))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(index, _)| index)
+    }
+
+    /// Trigger `index`'s hit box: its painted box grown to the touch floor.
+    fn hit_rect(&self, index: usize) -> Option<Rect> {
+        let r = self.trigger_rect(index)?;
+        let grow_x = ((self.min_touch_target - r.width()) / 2.0).max(0.0);
+        let grow_y = ((self.min_touch_target - r.height()) / 2.0).max(0.0);
+        Some(Rect::new(
+            r.x0 - grow_x,
+            r.y0 - grow_y,
+            r.x1 + grow_x,
+            r.y1 + grow_y,
+        ))
     }
 
     /// The next enabled trigger `step` places from `from`, wrapping.
@@ -657,10 +688,13 @@ impl TabsWidget {
 
 impl Widget for TabsWidget {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
-        let text_style = label_style(Theme::from_layout_ctx(ctx));
+        let theme = Theme::from_layout_ctx(ctx);
+        let m = BeuiMetrics::resolve(theme);
+        self.min_touch_target = m.min_touch_target;
+        let text_style = label_style(theme, &m);
         let padding = self.variant.padding();
         let gap = self.variant.gap();
-        let padding_x = self.variant.trigger_padding_x();
+        let padding_x = self.variant.trigger_padding_x(&m);
 
         let mut label_height: f64 = 0.0;
         let mut x = padding;
@@ -674,11 +708,19 @@ impl Widget for TabsWidget {
 
         match self.variant {
             TabsVariant::Pill | TabsVariant::Segment => {
-                self.trigger_height = label_height + TABS_TRIGGER_PADDING_Y * 2.0;
-                self.strip_height = self.trigger_height + padding * 2.0;
+                let natural = label_height + TABS_TRIGGER_PADDING_Y * 2.0 + padding * 2.0;
+                // The filled bar is content-sized (a hair under `h-10` at
+                // comfortable), so `height_md` only floors it once a set
+                // raises it above the comfortable value.
+                self.strip_height = if m.height_md > style::HEIGHT_MD {
+                    natural.max(m.height_md)
+                } else {
+                    natural
+                };
+                self.trigger_height = self.strip_height - padding * 2.0;
             }
             TabsVariant::Underline => {
-                self.trigger_height = label_height.max(TABS_UNDERLINE_MIN_HEIGHT);
+                self.trigger_height = label_height.max(TABS_UNDERLINE_MIN_HEIGHT).max(m.height_md);
                 self.strip_height = self.trigger_height;
             }
         }
@@ -1069,6 +1111,95 @@ mod tests {
         let bar = w.indicator_rect_for(0).unwrap();
         assert_eq!(bar.height(), TABS_INDICATOR_THICKNESS);
         assert_eq!(bar.y1, w.strip_height);
+    }
+
+    fn laid_out_in(variant: TabsVariant, theme: &Theme) -> TabsWidget {
+        let mut w = build("overview", variant);
+        let mut tcx = TextContext::new();
+        let mut ctx =
+            LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), Some(theme as &dyn Any));
+        w.layout(
+            &mut ctx,
+            &BoxConstraints::new(Size::ZERO, Size::new(600.0, 400.0)),
+        );
+        w
+    }
+
+    const VARIANTS: [TabsVariant; 3] = [
+        TabsVariant::Pill,
+        TabsVariant::Underline,
+        TabsVariant::Segment,
+    ];
+
+    /// No extension and the comfortable set lay out identically, at today's sizes.
+    #[test]
+    fn the_comfortable_set_keeps_todays_sizes() {
+        use crate::tokens::{Density, theme_with_density};
+        let comfortable = theme_with_density(Density::Comfortable);
+        for variant in VARIANTS {
+            let (bare, _) = laid_out("overview", variant);
+            let with = laid_out_in(variant, &comfortable);
+            assert_eq!(bare.strip_height, with.strip_height);
+            assert_eq!(bare.trigger_height, with.trigger_height);
+            for i in 0..3 {
+                assert_eq!(bare.trigger_rect(i), with.trigger_rect(i));
+            }
+            match variant {
+                TabsVariant::Underline => {
+                    assert_eq!(bare.trigger_height, TABS_UNDERLINE_MIN_HEIGHT)
+                }
+                _ => {
+                    assert_eq!(
+                        bare.trigger_height,
+                        bare.triggers[0].run.size().height.max(
+                            bare.triggers
+                                .iter()
+                                .map(|t| t.run.size().height)
+                                .fold(0.0, f64::max)
+                        ) + TABS_TRIGGER_PADDING_Y * 2.0
+                    );
+                }
+            }
+        }
+    }
+
+    /// Under the touch set a trigger and its hit box clear the touch floor and
+    /// the labels grow to the metrics' text size.
+    #[test]
+    fn the_touch_set_grows_the_triggers_and_their_hit_boxes() {
+        use crate::tokens::{Density, theme_with_density};
+        let touch = theme_with_density(Density::Touch);
+        let floor = BeuiMetrics::for_density(Density::Touch).min_touch_target;
+        assert_eq!(BeuiMetrics::for_density(Density::Touch).text_sm, 15.0);
+        for variant in VARIANTS {
+            let (bare, _) = laid_out("overview", variant);
+            let w = laid_out_in(variant, &touch);
+            assert!(w.strip_height >= floor, "{variant:?}");
+            for i in 0..3 {
+                let hit = w.hit_rect(i).unwrap();
+                assert!(hit.width() >= floor && hit.height() >= floor, "{variant:?}");
+                assert!(hit.contains(w.trigger_rect(i).unwrap().center()));
+            }
+            assert!(
+                w.triggers[0].run.size().height > bare.triggers[0].run.size().height,
+                "15 px labels are taller than 14 px ones"
+            );
+        }
+    }
+
+    /// An edited `height_md` sets the bar height.
+    #[test]
+    fn an_edited_height_md_sets_the_bar_height() {
+        let mut m = BeuiMetrics::comfortable();
+        m.height_md = 52.0;
+        let theme = crate::tokens::theme_with_metrics(m);
+        for variant in VARIANTS {
+            assert_eq!(
+                laid_out_in(variant, &theme).strip_height,
+                52.0,
+                "{variant:?}"
+            );
+        }
     }
 
     /// At rest the indicator sits exactly on the active trigger, and no frame is

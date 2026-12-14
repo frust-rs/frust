@@ -67,8 +67,8 @@ use crate::press::{
     Lane, draw_focus_ring, inside_inclusive, is_activation_key, keyframes_at, lerp_color, presses,
 };
 use crate::style;
-use crate::tokens::BeuiTokens;
 use crate::tokens::motion::{EASE_OUT, SPRING_PRESS};
+use crate::tokens::{BeuiMetrics, BeuiTokens};
 
 /// Track width, in logical px (`w-12`).
 pub const SWITCH_TRACK_WIDTH: f64 = 48.0;
@@ -358,8 +358,14 @@ impl SwitchWidget {
 }
 
 impl Widget for SwitchWidget {
-    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
-        bc.constrain(Size::new(SWITCH_TRACK_WIDTH, SWITCH_TRACK_HEIGHT))
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        // The painted track keeps its size; the box (and so the hit area) grows
+        // to the metrics' touch floor, with the track centred in it.
+        let floor = BeuiMetrics::resolve(Theme::from_layout_ctx(ctx)).min_touch_target;
+        bc.constrain(Size::new(
+            SWITCH_TRACK_WIDTH.max(floor),
+            SWITCH_TRACK_HEIGHT.max(floor),
+        ))
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
@@ -396,7 +402,13 @@ impl Widget for SwitchWidget {
 
         let track = Size::new(SWITCH_TRACK_WIDTH, SWITCH_TRACK_HEIGHT);
         let radius = style::resolve_radius(style::RADIUS_CONTROL, track.width, track.height);
-        let origin = ctx.origin();
+        // Centre the track in a box grown past it by the touch floor.
+        let outer = ctx.size();
+        let base = ctx.origin();
+        let origin = Point::new(
+            base.x + ((outer.width - track.width) / 2.0).max(0.0),
+            base.y + ((outer.height - track.height) / 2.0).max(0.0),
+        );
         let tint = |color: Color| style::disabled_tint(color, self.disabled, DISABLED_OPACITY);
 
         scene.fill_rounded_rect(
@@ -660,6 +672,36 @@ mod tests {
     // module now.
 
     // ---- Metrics / paint --------------------------------------------------
+
+    fn layout_in(theme: Option<&Theme>) -> Size {
+        let mut w = widget(false, false);
+        let mut tcx = frust::authoring::text::TextContext::new();
+        let mut ctx = match theme {
+            Some(t) => {
+                LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), Some(t as &dyn Any))
+            }
+            None => LayoutCtx::with_text_context(&mut tcx as &mut dyn Any),
+        };
+        w.layout(
+            &mut ctx,
+            &BoxConstraints::new(Size::ZERO, Size::new(200.0, 200.0)),
+        )
+    }
+
+    #[test]
+    fn the_box_keeps_the_track_size_without_a_floor_and_grows_under_touch() {
+        use crate::tokens::{Density, theme_with_density};
+        assert_eq!(layout_in(None), TRACK);
+        assert_eq!(
+            layout_in(Some(&theme_with_density(Density::Comfortable))),
+            TRACK
+        );
+        let touch = theme_with_density(Density::Touch);
+        let floor = BeuiMetrics::resolve(Some(&touch)).min_touch_target;
+        let size = layout_in(Some(&touch));
+        assert_eq!(size.height, floor);
+        assert!(size.width >= floor && size.width >= SWITCH_TRACK_WIDTH);
+    }
 
     #[test]
     fn the_track_carries_the_authored_metrics_and_a_contained_travel() {
