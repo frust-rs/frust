@@ -155,6 +155,7 @@ local_sig!(switches_sig, [bool; SWITCH_ROWS.len()], SEEDED_SWITCHES);
 local_sig!(refreshing_sig, bool, false);
 local_sig!(refresh_count_sig, u32, 0);
 local_sig!(overscroll_sig, f64, 0.0);
+local_sig!(scroll_offset_sig, f64, 0.0);
 local_sig!(sheet_open_sig, bool, false);
 local_sig!(notes_sig, String, String::new());
 local_sig!(api_key_sig, String, String::new());
@@ -293,10 +294,16 @@ pub fn page(state: &S) -> AnyView<S> {
         if pull.get_untracked() != info.overscroll {
             pull.set(info.overscroll);
         }
+        // The pull's direct-drag route arms only at the top of the page.
+        let offset = scroll_offset_sig();
+        if offset.get_untracked() != info.offset {
+            offset.set(info.offset);
+        }
     });
     let pulled = pull_to_refresh(scroller, |_: &mut S| start_refresh())
         .refreshing(refreshing_sig().get())
-        .overscroll(overscroll_sig().get());
+        .overscroll(overscroll_sig().get())
+        .scroll_offset(scroll_offset_sig().get());
 
     let layout = column()
         .push(flexible(1, pulled))

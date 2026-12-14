@@ -893,6 +893,115 @@ fn back_closes_the_frust_parts_sheet_without_popping_the_page() {
     );
 }
 
+/// A primary drag from `from` to `to` in `steps` moves, a frame after each, then
+/// the release.
+#[allow(clippy::too_many_arguments)]
+fn drag_between<St: 'static, V: View<St>>(
+    root: &mut RenderRoot<St, V>,
+    logic: &mut impl FnMut(&mut St) -> V,
+    state: &mut St,
+    tcx: &mut TextContext,
+    size: Size,
+    t_ms: &mut u64,
+    from: Point,
+    to: Point,
+    steps: usize,
+) {
+    use frust_core::{InputEvent, PointerButton, PointerEvent, PointerPhase};
+    let send = |root: &mut RenderRoot<St, V>, state: &mut St, phase, at| {
+        root.event(
+            state,
+            &InputEvent::Pointer(PointerEvent {
+                phase,
+                position: at,
+                button: PointerButton::Primary,
+            }),
+        );
+    };
+    send(root, state, PointerPhase::Down, from);
+    for step in 1..=steps {
+        let at = from + (to - from) * (step as f64 / steps as f64);
+        send(root, state, PointerPhase::Move, at);
+        pump(root, logic, state, tcx, size, t_ms, 1);
+    }
+    send(root, state, PointerPhase::Up, to);
+    pump(root, logic, state, tcx, size, t_ms, 2);
+}
+
+/// A downward drag over a scrolled-down page scrolls it back toward the top and
+/// does not pull-to-refresh; a downward drag from the top still refreshes.
+#[test]
+fn a_drag_down_over_the_scrolled_frust_parts_page_scrolls_instead_of_refreshing() {
+    let _guard = shell_guard();
+    let (_owner, theme, mut state, mut tcx) = shell_parts(Brightness::Light);
+    let mut root = root_with(theme);
+    let held = state.clone();
+    let mut logic = |_: &mut S| component(ShellOver(held.clone()));
+    let size = Size::new(390.0, 844.0);
+    let mut t_ms = 0;
+    pump(
+        &mut root, &mut logic, &mut state, &mut tcx, size, &mut t_ms, 2,
+    );
+    state.go(section_destination(frust_parts::SLUG).expect("frust-parts routes"));
+    pump(
+        &mut root, &mut logic, &mut state, &mut tcx, size, &mut t_ms, 40,
+    );
+    assert_eq!(state.nav(Tab::Lab).depth(), 2);
+    assert!(has_text(&root, "Refreshed 0 times"));
+
+    // Scroll the body to its end.
+    let scroller = state.detail_scroll.clone();
+    assert!(scroller.max_offset() > 300.0, "the page scrolls");
+    scroller.jump_to(scroller.max_offset());
+    pump(
+        &mut root, &mut logic, &mut state, &mut tcx, size, &mut t_ms, 4,
+    );
+    let end = scroller.offset();
+    assert!(end > 300.0, "scrolled to the end: {end}");
+
+    drag_between(
+        &mut root,
+        &mut logic,
+        &mut state,
+        &mut tcx,
+        size,
+        &mut t_ms,
+        Point::new(195.0, 250.0),
+        Point::new(195.0, 550.0),
+        15,
+    );
+    assert!(
+        scroller.offset() < end - 50.0,
+        "the drag scrolled the page: {} from {end}",
+        scroller.offset()
+    );
+    assert!(
+        has_text(&root, "Refreshed 0 times"),
+        "a scrolling drag refreshed"
+    );
+
+    // From the top the same drag still pulls.
+    scroller.jump_to(0.0);
+    pump(
+        &mut root, &mut logic, &mut state, &mut tcx, size, &mut t_ms, 4,
+    );
+    drag_between(
+        &mut root,
+        &mut logic,
+        &mut state,
+        &mut tcx,
+        size,
+        &mut t_ms,
+        Point::new(195.0, 250.0),
+        Point::new(195.0, 550.0),
+        15,
+    );
+    assert!(
+        has_text(&root, "Refreshed 1 times"),
+        "a drag from the top refreshes"
+    );
+}
+
 /// With a 300 px keyboard the bar's bottom edge sits on the keyboard's top,
 /// the bar prints both insets, and the focused masked field (the last row)
 /// is revealed above the bar.
