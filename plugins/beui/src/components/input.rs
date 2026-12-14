@@ -575,14 +575,10 @@ impl<State: 'static> InputView<State> {
     }
 
     /// Mask the rendered glyphs (`type="password"` upstream; the baseline
-    /// field's `obscured` mode, which also publishes the secret IME hint).
-    /// A [`textarea`] cannot mask its text: there it is ignored, and a debug
-    /// build asserts.
+    /// field's `obscured` mode, which also publishes the secret IME hint and
+    /// the password role). A [`textarea`] masks too: every character but a
+    /// line break becomes a bullet, so its rows still follow the real lines.
     pub fn password(mut self, password: bool) -> Self {
-        debug_assert!(
-            !(password && self.rows.is_some()),
-            "`password(true)` on a textarea is ignored: a multi-line field cannot be masked"
-        );
         self.password = password;
         self
     }
@@ -602,7 +598,7 @@ impl<State: 'static> InputView<State> {
         FieldSpec {
             placeholder: self.placeholder.clone(),
             disabled: self.disabled,
-            password: self.password && self.rows.is_none(),
+            password: self.password,
             max_rows: self.rows.map(|(_, max)| max),
             submit_on_enter: self.submit_on_enter,
             password_autofill: self.password_autofill,
@@ -2860,20 +2856,40 @@ mod tests {
         );
     }
 
-    #[cfg(debug_assertions)]
+    /// A secret marked on a textarea fails closed: the wrapped field is
+    /// obscured and the keyboard gets the secret hint, in every build, whether
+    /// `password` comes before or after `rows`.
     #[test]
-    #[should_panic(expected = "multi-line field cannot be masked")]
-    fn password_on_a_textarea_asserts() {
-        let _ = textarea::<String, _>("", |_s: &mut String, _t| {}).password(true);
-    }
-
-    #[test]
-    fn a_textarea_is_never_masked() {
-        let view = InputView {
-            password: true,
-            ..textarea::<String, _>("", |_s: &mut String, _t| {})
-        };
+    fn a_password_textarea_stays_masked_and_secret() {
         let seen = Rc::new(RefCell::new(String::new()));
-        assert!(!view.spec(&seen).password, "the mask is dropped");
+        let after = textarea::<String, _>("a\nb", |_s: &mut String, _t| {})
+            .rows(2, 4)
+            .password(true);
+        assert!(after.spec(&seen).password, "masked when set after rows");
+        let before = InputView {
+            rows: None,
+            ..textarea::<String, _>("", |_s: &mut String, _t| {})
+        }
+        .password(true);
+        let before = InputView {
+            rows: Some((2, 4)),
+            ..before
+        };
+        assert!(before.spec(&seen).password, "masked when set before rows");
+        let ime = focused_ime(
+            "",
+            |v| {
+                InputView {
+                    rows: Some((3, 8)),
+                    ..v
+                }
+                .password(true)
+            },
+            false,
+        );
+        assert!(
+            ime.hints.secret,
+            "a password textarea publishes the secret hint"
+        );
     }
 }
