@@ -659,7 +659,11 @@ impl Widget for MultiSelectTriggerWidget {
         // comfortable set adds none.
         let lift = (height - content.max(TRIGGER_MIN_HEIGHT)) / 2.0;
         if lift > 0.0 {
-            for chip in &mut self.chips {
+            // Only the chips placed above: a leaving chip keeps the rect its
+            // last layout gave it, which already includes that pass's lift, so
+            // lifting it again would push it further down on every pass of its
+            // exit.
+            for chip in self.chips.iter_mut().filter(|chip| !chip.leaving) {
                 chip.rect = Rect::from_origin_size(
                     Point::new(chip.rect.x0, chip.rect.y0 + lift),
                     chip.rect.size(),
@@ -1708,6 +1712,22 @@ mod tests {
             &BoxConstraints::loose(Size::new(400.0, 600.0)),
         );
         assert!(panel.row_rect(0).expect("row").height() >= BeuiMetrics::touch().min_touch_target);
+    }
+
+    #[test]
+    fn a_leaving_chip_keeps_its_place_across_layouts_under_touch() {
+        use crate::tokens::Density;
+        let bc = BoxConstraints::loose(Size::new(300.0, 300.0));
+        let mut w = build::<App, _>(&trigger_view(vec![0, 1]));
+        layout_density(&mut w, Density::Touch, &bc);
+        let placed = w.chips[0].rect;
+        w.chips[0].leave();
+        // Every pass during the exit (a keystroke, the settle, an audit
+        // re-run) must leave the wiping chip where its last layout put it.
+        for _ in 0..3 {
+            layout_density(&mut w, Density::Touch, &bc);
+            assert_eq!(w.chips[0].rect, placed);
+        }
     }
 
     // ---- Metrics ----------------------------------------------------------
