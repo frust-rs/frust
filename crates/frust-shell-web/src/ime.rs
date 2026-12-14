@@ -263,7 +263,7 @@
 //! * **Multiple simultaneous editable fields.** One session at a time, matching
 //!   what [`ImeState`] itself publishes.
 
-use frust_core::event::{EditCommand, ImeContentType, ImeState, KeyboardType};
+use frust_core::event::{EditCommand, ImeHints, ImeState, KeyboardType};
 use frust_text::utf16_to_byte;
 use kurbo::Rect;
 
@@ -719,16 +719,13 @@ pub fn displaced_composition_signal(
 /// is computed per `ImeOverlay::build` rather than held as a constant because
 /// that hint is per-session state, not a property of the bridge.
 ///
-/// # Why the hint is read through its predicates only
+/// # Why the hint is read through its flags only
 ///
-/// [`ImeContentType`] is `#[non_exhaustive]` and its own docs require security
-/// behaviour to branch on [`ImeContentType::is_secret`] /
-/// [`ImeContentType::suppresses_suggestions`] rather than on a variant match: a
-/// `_` arm would silently hand a future secret variant a plain-text element.
-/// Nothing here matches a variant at all, so a variant added upstream is
-/// classified by its own predicates the moment it exists — the same fail-closed
-/// rule the iOS and Android bridges apply to their wire strings, reached here by
-/// having no fallback arm to get wrong.
+/// [`ImeHints`] is a plain set of independent flags, so the attributes follow
+/// from [`ImeHints::is_secret`] and [`ImeHints::suppresses_suggestions`] and
+/// nothing here names a preset. A secret field is a `password` element; a
+/// field that refuses suggestions, in any combination of the other flags, is
+/// pinned to the plain-text keyboard.
 ///
 /// # Why the suppression hint is its own parameter, not a read off `ImeState`
 ///
@@ -736,7 +733,7 @@ pub fn displaced_composition_signal(
 /// field's published surface rather than the whole [`ImeState`] — its editing
 /// text, selection and caret have nothing to say about the element's
 /// attributes. [`ImeState::suppress_soft_keyboard`] is the same shape of fact
-/// as `content_type`, so it joins it as a plain parameter, and the keyboard
+/// as `hints`, so it joins it as a plain parameter, and the keyboard
 /// layout joins them, instead of widening the signature to the struct; the one
 /// call site (`ImeOverlay::build`) already destructures all three off the same
 /// `Option<&ImeState>` before calling in.
@@ -766,23 +763,23 @@ pub fn displaced_composition_signal(
 ///    field needs — the element still carries every listener below, so the DOM
 ///    `copy`/`cut` route still serves it, but a mobile browser raises no
 ///    keyboard for it. It wins over every keyboard type and over
-///    `content_type`'s own `inputmode="text"`, since an element may carry only
+///    the hints' own `inputmode="text"`, since an element may carry only
 ///    one `inputmode` value.
 /// 2. Otherwise a non-text `keyboard_type` names its layout — see
 ///    [`keyboard_inputmode`]. A signed numeric layout is `inputmode="text"`
 ///    because iOS Safari's numeric and decimal pads have no minus key.
 /// 3. Otherwise (plain text, or a variant this crate does not yet know) the
-///    content type decides: `inputmode="text"` when it suppresses suggestions,
+///    hints decide: `inputmode="text"` when it suppresses suggestions,
 ///    no attribute when it does not.
 ///
 /// A numeric secret is still `type="password"`: the element type carries the
 /// secure-entry classification, and `inputmode` only chooses the layout.
 pub fn overlay_attributes(
-    content_type: ImeContentType,
+    hints: ImeHints,
     suppress_soft_keyboard: bool,
     keyboard_type: KeyboardType,
 ) -> Vec<(&'static str, &'static str)> {
-    let secret = content_type.is_secret();
+    let secret = hints.is_secret();
     let mut attributes = vec![
         ("id", OVERLAY_ID),
         ("type", if secret { "password" } else { "text" }),
@@ -796,19 +793,19 @@ pub fn overlay_attributes(
         attributes.push(("inputmode", "none"));
     } else if let Some(mode) = keyboard_inputmode(keyboard_type) {
         attributes.push(("inputmode", mode));
-    } else if content_type.suppresses_suggestions() {
+    } else if hints.suppresses_suggestions() {
         attributes.push(("inputmode", "text"));
     }
     attributes
 }
 
 /// The `inputmode` value for a keyboard layout, or `None` when the layout is
-/// plain text and the content type decides.
+/// plain text and the hints decide.
 ///
 /// Only `inputmode` is used, never `type`: `type="number"`, `"email"`, `"tel"`
 /// and `"url"` reject `setSelectionRange`, which the text mirror depends on.
 /// The `_` arm covers variants added to the non-exhaustive [`KeyboardType`]
-/// later; it falls back to the content type's rule rather than guessing a
+/// later; it falls back to the hints' rule rather than guessing a
 /// layout.
 fn keyboard_inputmode(keyboard_type: KeyboardType) -> Option<&'static str> {
     match keyboard_type {
@@ -823,9 +820,9 @@ fn keyboard_inputmode(keyboard_type: KeyboardType) -> Option<&'static str> {
     }
 }
 
-/// The two published hints that together decide whether a live overlay
-/// element still fits the focused field: its content-type hint and its
-/// soft-keyboard-suppression hint.
+/// The published hints that together decide whether a live overlay element
+/// still fits the focused field: its keyboard-behaviour flags, its
+/// soft-keyboard-suppression hint and its keyboard layout.
 ///
 /// Bundled into one value rather than kept as two independent parameters
 /// because there is one element, built once from one hint pair, so "built"
@@ -835,8 +832,8 @@ fn keyboard_inputmode(keyboard_type: KeyboardType) -> Option<&'static str> {
 /// is a rebuild, no change in either is not" rule for free.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OverlayHint {
-    /// What kind of content the field holds — see [`ImeContentType`].
-    pub content_type: ImeContentType,
+    /// The keyboard-behaviour flags the field asks for — see [`ImeHints`].
+    pub hints: ImeHints,
     /// Whether the field wants the platform input surface without an
     /// on-screen keyboard — see [`ImeState::suppress_soft_keyboard`].
     pub suppress_soft_keyboard: bool,
@@ -845,13 +842,13 @@ pub struct OverlayHint {
 }
 
 /// The hint triple a published surface asks for, defaulting to
-/// [`ImeContentType::Normal`], no suppression and [`KeyboardType::Text`] when
+/// [`ImeHints::DEFAULT`], no suppression and [`KeyboardType::Text`] when
 /// there is no surface to read them from — the grouped form of
-/// [`published_content_type`], for the call sites that need every dimension of
-/// the same hint rather than the content type alone.
+/// [`published_hints`], for the call sites that need every dimension of the
+/// same hint rather than the flags alone.
 pub fn published_overlay_hint(ime: Option<&ImeState>) -> OverlayHint {
     OverlayHint {
-        content_type: published_content_type(ime),
+        hints: published_hints(ime),
         suppress_soft_keyboard: ime.is_some_and(|state| state.suppress_soft_keyboard),
         keyboard_type: ime.map(|state| state.keyboard_type).unwrap_or_default(),
     }
@@ -920,10 +917,11 @@ pub fn stale_overlay_action(
     }
 }
 
-/// The content type a published surface asks for, defaulting to
-/// [`ImeContentType::Normal`] when there is no surface to read one from.
-pub fn published_content_type(ime: Option<&ImeState>) -> ImeContentType {
-    ime.map(|state| state.content_type).unwrap_or_default()
+/// The hint flags a published surface asks for, defaulting to
+/// [`ImeHints::DEFAULT`] when there is no surface to read them from.
+pub fn published_hints(ime: Option<&ImeState>) -> ImeHints {
+    ime.map(|state| state.content_type.hints())
+        .unwrap_or_default()
 }
 
 /// Whether a keystroke should cancel the composition in progress instead of
@@ -974,8 +972,8 @@ pub fn session_is_active(ime: Option<&ImeState>) -> bool {
 ///   mask is a paint-time affair), so this is the guard that keeps a password
 ///   off the host clipboard, and it is the widget's own refusal made a second
 ///   time at the one boundary that cannot ask it. Read through
-///   [`ImeContentType::is_secret`] for [`overlay_attributes`]'s fail-closed
-///   reason: a secret variant added upstream is refused the day it exists.
+///   [`ImeHints::is_secret`] for [`overlay_attributes`]'s fail-closed reason:
+///   a secret flag set upstream is refused the day it exists.
 /// * **A collapsed or absent selection** — copying nothing is not a copy, so
 ///   nothing is handed to `setData` and whatever the clipboard already held
 ///   stays there. The event is still cancelled, exactly as it is for a write
@@ -984,7 +982,7 @@ pub fn session_is_active(ime: Option<&ImeState>) -> bool {
 ///   [`ClipboardWriteAction::cancel`]).
 pub fn clipboard_selection(ime: Option<&ImeState>) -> Option<&str> {
     let state = ime?;
-    if state.content_type.is_secret() {
+    if state.content_type.hints().is_secret() {
         return None;
     }
     let editing = &state.editing;
@@ -1586,11 +1584,9 @@ mod browser {
             };
 
             let hint = published_overlay_hint(ime);
-            for (name, value) in overlay_attributes(
-                hint.content_type,
-                hint.suppress_soft_keyboard,
-                hint.keyboard_type,
-            ) {
+            for (name, value) in
+                overlay_attributes(hint.hints, hint.suppress_soft_keyboard, hint.keyboard_type)
+            {
                 let _ = element.set_attribute(name, value);
             }
             let style = element.style();
@@ -2130,10 +2126,12 @@ mod tests {
         OverlayHint, OverlayPolicy, StaleOverlay, cancels_composition, clipboard_selection,
         clipboard_verb, clipboard_write_action, displaced_composition_signal, forwards_to_canvas,
         hands_write_to_dom_event, key_path_dropped, overlay_attributes, overlay_box,
-        overlay_box_moved, overlay_needs_rebuild, published_content_type, published_overlay_hint,
+        overlay_box_moved, overlay_needs_rebuild, published_hints, published_overlay_hint,
         session_is_active, stale_overlay_action, teardown_signal, withheld_from_key_path,
     };
-    use frust_core::event::{EditCommand, EditingState, ImeContentType, ImeState, KeyboardType};
+    use frust_core::event::{
+        EditCommand, EditingState, ImeContentType, ImeHints, ImeState, KeyboardType,
+    };
     use kurbo::Rect;
 
     fn active_surface(caret: Option<Rect>) -> ImeState {
@@ -2186,7 +2184,7 @@ mod tests {
         keyboard_type: KeyboardType,
         name: &str,
     ) -> Option<&'static str> {
-        overlay_attributes(content_type, suppress_soft_keyboard, keyboard_type)
+        overlay_attributes(content_type.hints(), suppress_soft_keyboard, keyboard_type)
             .into_iter()
             .find(|(key, _)| *key == name)
             .map(|(_, value)| value)
@@ -2202,7 +2200,7 @@ mod tests {
         keyboard_type: KeyboardType,
     ) -> OverlayHint {
         OverlayHint {
-            content_type,
+            hints: content_type.hints(),
             suppress_soft_keyboard,
             keyboard_type,
         }
@@ -2455,6 +2453,59 @@ mod tests {
     }
 
     #[test]
+    fn mixed_flags_decide_the_overlay_attributes_flag_by_flag() {
+        let mixed = |hints: ImeHints| -> Vec<(&'static str, &'static str)> {
+            overlay_attributes(hints, false, KeyboardType::Text)
+        };
+        let find = |attributes: &[(&'static str, &'static str)], name: &str| {
+            attributes
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| *value)
+        };
+
+        // Suggestions off but autocorrect on: not secret, yet still pinned to
+        // the plain-text keyboard.
+        let attributes = mixed(ImeHints {
+            suggestions: false,
+            ..ImeHints::DEFAULT
+        });
+        assert_eq!(find(&attributes, "type"), Some("text"));
+        assert_eq!(find(&attributes, "autocomplete"), Some("off"));
+        assert_eq!(find(&attributes, "inputmode"), Some("text"));
+        assert_eq!(find(&attributes, "autocorrect"), Some("off"));
+
+        // Secret with every other flag left on: still a password element.
+        let attributes = mixed(ImeHints {
+            secret: true,
+            ..ImeHints::DEFAULT
+        });
+        assert_eq!(find(&attributes, "type"), Some("password"));
+        assert_eq!(find(&attributes, "autocomplete"), Some("new-password"));
+        assert_eq!(find(&attributes, "inputmode"), Some("text"));
+
+        // Only autocorrect and capitalisation off leaves suggestions alone.
+        let attributes = mixed(ImeHints {
+            autocorrect: false,
+            autocapitalize: false,
+            ..ImeHints::DEFAULT
+        });
+        assert_eq!(find(&attributes, "type"), Some("text"));
+        assert_eq!(find(&attributes, "inputmode"), None);
+
+        // A change in any flag is a rebuild.
+        let base = hint(ImeContentType::Normal, false);
+        let changed = OverlayHint {
+            hints: ImeHints {
+                suggestions: false,
+                ..ImeHints::DEFAULT
+            },
+            ..base
+        };
+        assert!(overlay_needs_rebuild(Some(base), changed));
+    }
+
+    #[test]
     fn a_suppressed_keyboard_wins_inputmode_over_every_content_type() {
         // `inputmode="none"` must win over a content type's own
         // `inputmode="text"` (Password/NoSuggestions/Terminal) and over
@@ -2465,7 +2516,7 @@ mod tests {
             ImeContentType::NoSuggestions,
             ImeContentType::Terminal,
         ] {
-            let attributes = overlay_attributes(hint, true, KeyboardType::Text);
+            let attributes = overlay_attributes(hint.hints(), true, KeyboardType::Text);
             let inputmodes: Vec<_> = attributes
                 .iter()
                 .filter(|(key, _)| *key == "inputmode")
@@ -2565,7 +2616,7 @@ mod tests {
             KeyboardType::Url,
         ] {
             for content in [ImeContentType::Normal, ImeContentType::Password] {
-                let inputmodes: Vec<_> = overlay_attributes(content, true, keyboard)
+                let inputmodes: Vec<_> = overlay_attributes(content.hints(), true, keyboard)
                     .into_iter()
                     .filter(|(key, _)| *key == "inputmode")
                     .collect();
@@ -2731,14 +2782,14 @@ mod tests {
 
     #[test]
     fn a_field_that_published_no_hint_reads_as_ordinary_text() {
-        assert_eq!(published_content_type(None), ImeContentType::Normal);
+        assert_eq!(published_hints(None), ImeHints::DEFAULT);
         assert_eq!(
-            published_content_type(Some(&active_surface(None))),
-            ImeContentType::Normal
+            published_hints(Some(&active_surface(None))),
+            ImeHints::DEFAULT
         );
         assert_eq!(
-            published_content_type(Some(&surface_with(ImeContentType::Password))),
-            ImeContentType::Password
+            published_hints(Some(&surface_with(ImeContentType::Password))),
+            ImeHints::SECRET
         );
     }
 
