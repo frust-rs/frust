@@ -22,12 +22,12 @@
 //!
 //! # Colour roles
 //!
-//! The tone-to-role choice repeats `animated_badge`'s (its mapping is private,
-//! so the roles, not literal colours, are repeated here): `Success` and
-//! `Warning` read [`BeuiTokens`]' `success` / `warning`, `Danger` reads the
-//! scheme's `error`, and `Info` reads the scheme's `primary` (the role
-//! `animated_badge`'s `info` tone uses; the palette has no info role).
-//! `Neutral` reads the muted roles (`surface_container` fill,
+//! A badge paints the [`tint`](fn@tint) of its tone's [`StatusTone`] — the
+//! opaque fill, border and legible ink the alert and the animated badge share,
+//! so the three read alike. Each [`StatusBadgeTone`] maps onto the status tone of the same
+//! name: `Info` takes the accent, `Success` and `Warning` read
+//! [`BeuiTokens`]' `success` / `warning`, `Danger` reads the scheme's `error`,
+//! and `Neutral` reads the muted roles (`surface_container` fill,
 //! `on_surface_variant` ink, `outline_variant` border).
 //!
 //! The badge's label is the semantics label of a [`Role::Status`] node; a chip
@@ -51,12 +51,8 @@ use peniko::Brush;
 use crate::press::{draw_focus_ring, inside, is_activation_key, presses, stroke_outline};
 use crate::style::{RADIUS_CONTROL, resolve_radius, spacing, with_alpha};
 use crate::text::{LabelRun, ThemeTextType, label_style};
-use crate::tokens::{BEUI_LIGHT, BeuiMetrics, BeuiTokens};
+use crate::tokens::{BEUI_LIGHT, BeuiMetrics, BeuiTokens, StatusTone, Tint, tint};
 
-/// Alpha a tone's soft fill is painted at.
-const TONE_FILL_ALPHA: f32 = 0.14;
-/// Alpha a tone's border is painted at.
-const TONE_BORDER_ALPHA: f32 = 0.30;
 /// Alpha a selected chip's fill is painted at.
 const SELECTED_FILL_ALPHA: f32 = 0.14;
 /// Alpha of the ink overlay on a pressed chip.
@@ -181,29 +177,10 @@ struct ToneColors {
     ink: Color,
 }
 
-/// The fill, border and ink `tone` paints with; roles as the
-/// [module docs](self) state.
+/// The fill, border and ink `tone` paints with: its status tone's [`tint`](fn@tint).
 fn tone_colors(tone: StatusBadgeTone, theme: Option<&Theme>) -> ToneColors {
-    let tokens = BeuiTokens::resolve(theme);
-    let scheme = theme.map(Theme::scheme);
-    let hue =
-        |pick: fn(&frust::ColorScheme) -> Color, fallback: Color| scheme.map_or(fallback, pick);
-    let soft = |hue: Color| ToneColors {
-        fill: with_alpha(hue, TONE_FILL_ALPHA),
-        border: with_alpha(hue, TONE_BORDER_ALPHA),
-        ink: hue,
-    };
-    match tone {
-        StatusBadgeTone::Info => soft(hue(|s| s.primary, BEUI_LIGHT.primary)),
-        StatusBadgeTone::Success => soft(tokens.success),
-        StatusBadgeTone::Warning => soft(tokens.warning),
-        StatusBadgeTone::Danger => soft(hue(|s| s.error, BEUI_LIGHT.danger)),
-        StatusBadgeTone::Neutral => ToneColors {
-            fill: hue(|s| s.surface_container, BEUI_LIGHT.card),
-            border: hue(|s| s.outline_variant, BEUI_LIGHT.border),
-            ink: hue(|s| s.on_surface_variant, BEUI_LIGHT.muted_foreground),
-        },
-    }
+    let Tint { fill, border, ink } = tint(theme, tone.status_tone());
+    ToneColors { fill, border, ink }
 }
 
 /// The colours a chip paints with.
@@ -533,6 +510,19 @@ pub enum StatusBadgeTone {
     Danger,
 }
 
+impl StatusBadgeTone {
+    /// The shared status tone this badge tone paints the tint of.
+    fn status_tone(self) -> StatusTone {
+        match self {
+            StatusBadgeTone::Neutral => StatusTone::Neutral,
+            StatusBadgeTone::Info => StatusTone::Info,
+            StatusBadgeTone::Success => StatusTone::Success,
+            StatusBadgeTone::Warning => StatusTone::Warning,
+            StatusBadgeTone::Danger => StatusTone::Danger,
+        }
+    }
+}
+
 /// A stored `Fn(&mut State)` callback.
 type Handler<State> = Rc<dyn Fn(&mut State)>;
 
@@ -818,6 +808,58 @@ mod tests {
             LayoutCtx::with_resources(Some(&mut text_ctx as &mut dyn Any), Some(theme as &dyn Any));
         let size = widget.layout(&mut layout, &BoxConstraints::loose(Size::new(400.0, 400.0)));
         (widget, size)
+    }
+
+    /// The colours a paint pass used, by primitive, in paint order.
+    #[derive(Default)]
+    struct Recorder {
+        rrects: Vec<Color>,
+        strokes: Vec<Color>,
+        glyphs: Vec<Color>,
+    }
+
+    impl PaintScene for Recorder {
+        fn fill_rect(&mut self, _o: Point, _s: Size, _c: Color) {}
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+        fn fill_rounded_rect(&mut self, _o: Point, _s: Size, _r: f64, color: Color) {
+            self.rrects.push(color);
+        }
+        fn stroke_path(&mut self, _o: Point, _p: &BezPath, _w: f64, brush: &Brush) {
+            if let Brush::Solid(c) = brush {
+                self.strokes.push(*c);
+            }
+        }
+        fn draw_glyph_run(&mut self, run: frust::authoring::scene::GlyphRun) {
+            if let Brush::Solid(c) = run.brush {
+                self.glyphs.push(c);
+            }
+        }
+    }
+
+    #[test]
+    fn a_status_badge_paints_exactly_its_status_tint() {
+        for brightness in [Brightness::Light, Brightness::Dark] {
+            let theme = Theme::builder(crate::theme())
+                .brightness(brightness)
+                .build();
+            for tone in TONES {
+                let expected = tint(Some(&theme), tone.status_tone());
+                let (mut w, size) = laid_out_in_badge(tone, &theme);
+                let mut ctx =
+                    PaintCtx::for_test(Point::ORIGIN, size, frust::FrameTime::from_nanos(0))
+                        .with_theme(&theme);
+                let mut rec = Recorder::default();
+                w.paint(&mut ctx, &mut rec);
+                assert_eq!(rec.rrects[0], expected.fill, "{tone:?} {brightness:?}");
+                assert_eq!(rec.strokes[0], expected.border, "{tone:?} {brightness:?}");
+                assert_eq!(rec.rrects[1], expected.ink, "{tone:?} {brightness:?} dot");
+                assert!(!rec.glyphs.is_empty(), "{tone:?} paints its label");
+                assert!(
+                    rec.glyphs.iter().all(|c| *c == expected.ink),
+                    "{tone:?} {brightness:?} label"
+                );
+            }
+        }
     }
 
     #[test]

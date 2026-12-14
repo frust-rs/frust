@@ -7,20 +7,24 @@
 //!
 //! # Tone, tint and icon
 //!
-//! | Tone | Tint role | Icon |
-//! |------|-----------|------|
-//! | [`Info`](AlertTone::Info) | the scheme's `primary_container`, which beUI fills with its cyan accent | `INFO` |
-//! | [`Success`](AlertTone::Success) | [`BeuiTokens::success`] | `CHECK` |
-//! | [`Warning`](AlertTone::Warning) | [`BeuiTokens::warning`] | `WARNING` |
-//! | [`Danger`](AlertTone::Danger) | the scheme's `error` | `WARNING` |
+//! Each tone paints the [`tint`](fn@tint) of its [`StatusTone`]: the opaque fill,
+//! the border and, for the default icon, the ink every beUI status surface shares.
+//!
+//! | Tone | Status tone (hue) | Icon |
+//! |------|-------------------|------|
+//! | [`Info`](AlertTone::Info) | [`StatusTone::Info`] (the accent) | `INFO` |
+//! | [`Success`](AlertTone::Success) | [`StatusTone::Success`] (`success`) | `CHECK` |
+//! | [`Warning`](AlertTone::Warning) | [`StatusTone::Warning`] (`warning`) | `WARNING` |
+//! | [`Danger`](AlertTone::Danger) | [`StatusTone::Danger`] (the scheme's `error`) | `WARNING` |
 //!
 //! beUI authors no info hue, so Info reuses the accent role and the palette gains no
 //! field. Danger takes `WARNING` rather than `SHIELD`: the sign reads as "something
 //! went wrong" on a failed save as well as on a security notice, and it keeps Danger
-//! visibly distinct from Info's circle. The icon is the baseline icon from the
-//! facade, drawn in the theme's ink: a view has no theme at build time, so the tone
-//! reads through the tinted surface and border, and
-//! [`icon`](AlertView::icon) swaps in any view.
+//! visibly distinct from Info's circle. The default icon is the baseline icon from
+//! the facade, painted in the tint's ink, resolved at paint time since a view has no
+//! theme at build time. The title stays in the theme's `on_surface` and the message
+//! in `on_surface_variant`. [`icon`](AlertView::icon) swaps in any view, which then
+//! paints in its own colours.
 //!
 //! # Layout
 //!
@@ -49,7 +53,7 @@ use frust::icons;
 use crate::press::{inside, presses, stroke_outline};
 use crate::style::{HOVER_WASH_ALPHA, with_alpha};
 use crate::text::{ThemeTextType, label_style, themed_style};
-use crate::tokens::{BeuiMetrics, BeuiTokens, color_scheme_light};
+use crate::tokens::{BeuiMetrics, StatusTone, color_scheme_light, tint};
 
 /// Horizontal padding of a surface.
 const PAD_X: f64 = 14.0;
@@ -73,10 +77,6 @@ const DISMISS_STROKE: f64 = 1.75;
 const ICON_EDGE: f64 = 20.0;
 /// Width an unbounded parent gets.
 const DEFAULT_WIDTH: f64 = 320.0;
-/// Alpha of the tone wash over the parent surface.
-const TINT_ALPHA: f32 = 0.12;
-/// Alpha of the tone border.
-const BORDER_ALPHA: f32 = 0.40;
 
 /// How an [`alert`] reads at a glance.
 #[non_exhaustive]
@@ -94,28 +94,110 @@ pub enum AlertTone {
 }
 
 impl AlertTone {
-    /// The hue the surface tint and border derive from.
-    fn hue(self, theme: Option<&Theme>) -> Color {
-        let tokens = BeuiTokens::resolve(theme);
-        let scheme = |pick: fn(&frust::ColorScheme) -> Color| {
-            theme.map_or_else(|| pick(&color_scheme_light()), |t| pick(t.scheme()))
-        };
+    /// The shared status tone this alert tone paints the tint of.
+    fn status_tone(self) -> StatusTone {
         match self {
-            AlertTone::Info => scheme(|s| s.primary_container),
-            AlertTone::Success => tokens.success,
-            AlertTone::Warning => tokens.warning,
-            AlertTone::Danger => scheme(|s| s.error),
+            AlertTone::Info => StatusTone::Info,
+            AlertTone::Success => StatusTone::Success,
+            AlertTone::Warning => StatusTone::Warning,
+            AlertTone::Danger => StatusTone::Danger,
         }
     }
 
-    /// The default leading icon.
-    fn default_icon(self) -> frust::IconView {
+    /// The baseline icon this tone leads with, in `ink` when given.
+    fn icon_view(self, ink: Option<Color>) -> frust::IconView {
         let source = match self {
             AlertTone::Info => icons::INFO,
             AlertTone::Success => icons::CHECK,
             AlertTone::Warning | AlertTone::Danger => icons::WARNING,
         };
-        frust::icon(source).size(ICON_EDGE)
+        let icon = frust::icon(source).size(ICON_EDGE);
+        match ink {
+            Some(ink) => icon.color(ink),
+            None => icon,
+        }
+    }
+}
+
+// ---- Default icon ----------------------------------------------------------
+
+/// The default leading icon: the tone's baseline icon in the tint's ink.
+struct ToneIconView {
+    tone: AlertTone,
+}
+
+/// The retained widget behind the default leading icon.
+///
+/// The ink depends on the theme, which a view does not have at build time, so
+/// the inner icon is re-coloured at paint time whenever the resolved ink
+/// changes; an icon rebuild that only changes the colour keeps its parsed path.
+pub struct ToneIconWidget {
+    tone: AlertTone,
+    icon: frust::IconWidget,
+    ink: Option<Color>,
+}
+
+impl ToneIconWidget {
+    /// Point the inner icon at `tone` in `ink`, from what it shows now.
+    fn recolour(
+        &mut self,
+        tone: AlertTone,
+        ink: Option<Color>,
+        ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        let flags = View::<()>::rebuild(
+            &tone.icon_view(ink),
+            &self.tone.icon_view(self.ink),
+            &mut self.icon,
+            ctx,
+        );
+        self.tone = tone;
+        self.ink = ink;
+        flags
+    }
+}
+
+impl<State: 'static> View<State> for ToneIconView {
+    type Element = ToneIconWidget;
+
+    fn build(&self, ctx: &mut BuildCtx<'_>) -> ToneIconWidget {
+        ToneIconWidget {
+            tone: self.tone,
+            icon: View::<()>::build(&self.tone.icon_view(None), ctx),
+            ink: None,
+        }
+    }
+
+    fn rebuild(
+        &self,
+        _prev: &Self,
+        element: &mut ToneIconWidget,
+        ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        if element.tone == self.tone {
+            return ChangeFlags::NONE;
+        }
+        // The ink belongs to the old tone; the next paint resolves the new one.
+        element.recolour(self.tone, None, ctx) | ChangeFlags::PAINT
+    }
+}
+
+impl Widget for ToneIconWidget {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        self.icon.layout(ctx, bc)
+    }
+
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        let ink = tint(Theme::from_paint_ctx(ctx), self.tone.status_tone()).ink;
+        if self.ink != Some(ink) {
+            let mut next_id = 0u64;
+            self.recolour(self.tone, Some(ink), &mut BuildCtx::new(&mut next_id));
+        }
+        self.icon.paint(ctx, scene);
+    }
+
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.icon.semantics(ctx);
     }
 }
 
@@ -310,7 +392,7 @@ pub fn alert<State: 'static>(tone: AlertTone, title: impl Into<String>) -> Alert
         title: title.into(),
         message: None,
         banner: false,
-        icon: any(tone.default_icon()),
+        icon: any(ToneIconView { tone }),
         dismiss: None,
         actions: Vec::new(),
     }
@@ -604,7 +686,7 @@ impl Widget for AlertWidget {
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let theme = Theme::from_paint_ctx(ctx);
-        let hue = self.tone.hue(theme);
+        let tone_tint = tint(theme, self.tone.status_tone());
         let (ink, soft) = theme.map_or_else(
             || {
                 let s = color_scheme_light();
@@ -615,18 +697,17 @@ impl Widget for AlertWidget {
         let m = BeuiMetrics::resolve(theme);
         let origin = ctx.origin();
         let size = self.size;
-        let border = with_alpha(hue, BORDER_ALPHA);
         if self.banner {
-            scene.fill_rounded_rect(origin, size, 0.0, with_alpha(hue, TINT_ALPHA));
+            scene.fill_rounded_rect(origin, size, 0.0, tone_tint.fill);
             scene.fill_rounded_rect(
                 Point::new(origin.x, origin.y + size.height - 1.0),
                 Size::new(size.width, 1.0),
                 0.0,
-                border,
+                tone_tint.border,
             );
         } else {
-            scene.fill_rounded_rect(origin, size, m.radius_list, with_alpha(hue, TINT_ALPHA));
-            stroke_outline(scene, origin, size, m.radius_list, border);
+            scene.fill_rounded_rect(origin, size, m.radius_list, tone_tint.fill);
+            stroke_outline(scene, origin, size, m.radius_list, tone_tint.border);
         }
 
         for pod in &mut self.pods {
@@ -698,6 +779,10 @@ mod tests {
     #[derive(Default)]
     struct Recorder {
         fills: Vec<(Point, Size, f64, Color)>,
+        /// The solid colour of every stroked path, in paint order.
+        strokes: Vec<Color>,
+        /// The solid colour of every filled path, in paint order.
+        paths: Vec<Color>,
         glyphs: usize,
     }
 
@@ -706,6 +791,16 @@ mod tests {
         fn draw_text(&mut self, _o: Point, _t: &str) {}
         fn fill_rounded_rect(&mut self, o: Point, s: Size, radius: f64, color: Color) {
             self.fills.push((o, s, radius, color));
+        }
+        fn fill_path(&mut self, _o: Point, _p: &BezPath, brush: &Brush) {
+            if let Brush::Solid(c) = brush {
+                self.paths.push(*c);
+            }
+        }
+        fn stroke_path(&mut self, _o: Point, _p: &BezPath, _w: f64, brush: &Brush) {
+            if let Brush::Solid(c) = brush {
+                self.strokes.push(*c);
+            }
         }
         fn draw_glyph_run(&mut self, _run: GlyphRun) {
             self.glyphs += 1;
@@ -764,6 +859,72 @@ mod tests {
                 }
             }
         }
+    }
+
+    const TONES: [AlertTone; 4] = [
+        AlertTone::Info,
+        AlertTone::Success,
+        AlertTone::Warning,
+        AlertTone::Danger,
+    ];
+
+    #[test]
+    fn each_tone_paints_exactly_its_status_tint() {
+        for brightness in [frust::Brightness::Light, frust::Brightness::Dark] {
+            let theme = Theme::builder(crate::theme())
+                .brightness(brightness)
+                .build();
+            for tone in TONES {
+                let expected = tint(Some(&theme), tone.status_tone());
+
+                // A card: the fill, then the outline, then the icon in the ink.
+                let mut card = build(&alert::<Counter>(tone, "Heads up"));
+                lay(&mut card, Some(&theme), 320.0);
+                let rec = paint(&mut card, &theme);
+                assert_eq!(rec.fills[0].3, expected.fill, "{tone:?} {brightness:?}");
+                assert_eq!(rec.strokes[0], expected.border, "{tone:?} {brightness:?}");
+                let icon: Vec<Color> = rec.paths.iter().chain(&rec.strokes[1..]).copied().collect();
+                assert!(!icon.is_empty(), "{tone:?} paints its icon");
+                assert!(
+                    icon.iter().all(|c| *c == expected.ink),
+                    "{tone:?} {brightness:?}: the icon takes the tint's ink"
+                );
+
+                // A banner: the fill, then the bottom rule in the border.
+                let mut banner = build(&alert::<Counter>(tone, "Heads up").banner(true));
+                lay(&mut banner, Some(&theme), 320.0);
+                let rec = paint(&mut banner, &theme);
+                assert_eq!(rec.fills[0].3, expected.fill, "{tone:?} {brightness:?}");
+                assert_eq!(rec.fills[1].3, expected.border, "{tone:?} {brightness:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_custom_icon_keeps_its_own_colour_and_a_tone_change_recolours_the_default() {
+        let theme = crate::theme();
+        let red = Color::from_rgb8(0xFF, 0x00, 0x00);
+        let mut w = build(
+            &alert::<Counter>(AlertTone::Info, "Hi").icon(frust::icon(icons::INFO).color(red)),
+        );
+        lay(&mut w, Some(&theme), 320.0);
+        let rec = paint(&mut w, &theme);
+        assert!(rec.paths.iter().chain(&rec.strokes[1..]).all(|c| *c == red));
+
+        let info = alert::<Counter>(AlertTone::Info, "Hi");
+        let danger = alert::<Counter>(AlertTone::Danger, "Hi");
+        let mut w = build(&info);
+        lay(&mut w, Some(&theme), 320.0);
+        paint(&mut w, &theme);
+        let mut next_id = 0u64;
+        let flags =
+            View::<Counter>::rebuild(&danger, &info, &mut w, &mut BuildCtx::new(&mut next_id));
+        assert!(flags.contains(ChangeFlags::PAINT));
+        lay(&mut w, Some(&theme), 320.0);
+        let rec = paint(&mut w, &theme);
+        let ink = tint(Some(&theme), StatusTone::Danger).ink;
+        assert!(rec.paths.iter().chain(&rec.strokes[1..]).all(|c| *c == ink));
+        assert_eq!(rec.fills[0].3, tint(Some(&theme), StatusTone::Danger).fill);
     }
 
     #[test]
