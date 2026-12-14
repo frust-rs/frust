@@ -24,11 +24,14 @@ yourself (for example through `frust::set_app_theme`). `install()` and
 
 - **Which parts follow it.** The density is carried as a `BeuiMetrics` theme
   extension, and only the parts that read it change size: the components
-  `alert`, `animated_badge`, `animated_toast_stack`, `button`, `card`, `chip`,
-  `grouped_list`, `input` and `key_value`, and the agents `message`,
-  `message_bubble` and `prompt_input`. Under `Touch` their controls keep a
-  minimum target of 44 px on Apple targets and 48 px elsewhere, and their text
-  steps grow. Every other part keeps its comfortable size.
+  `alert`, `animated_badge`, `animated_toast_stack`, `avatar`, `button`, `card`,
+  `checkbox`, `chip`, `choice_group`, `combobox`, `disclosure`, `grouped_list`,
+  `input` (and `textarea`), `key_value`, `multi_select`, `radio`,
+  `range_slider`, `select`, `switch`, `tabs` and `theme_toggle`, and the agents
+  `message`, `message_bubble` and `prompt_input`. Under `Touch` their controls
+  keep a minimum target of 44 px on Apple targets and 48 px elsewhere, and
+  their text steps grow. `checkbox`, `radio` and `switch` grow only their hit
+  box and keep their painted size. Every other part keeps its comfortable size.
 - **Text scale.** beUI text follows the OS text-size setting
   (`Theme::text_scale`) in both densities; nothing changes where the scale is
   1.0.
@@ -45,8 +48,8 @@ yourself (for example through `frust::set_app_theme`). `install()` and
 Limitations that matter on a phone, by their id in the repository's
 [docs/LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md):
 
-- `beui-density-partial-coverage`: the parts outside the list above, the
-  button's state icon and `theme_toggle` keep comfortable sizes.
+- `beui-density-partial-coverage`: the parts outside the list above and the
+  button's state icon keep comfortable sizes.
 - `beui-overlay-seam`: the default inline panel needs bounded constraints, so
   a select inside a modal needs `.floating(true)`.
 - `overlay-portal-v1-scope` (item 3): what a floated panel costs.
@@ -54,6 +57,26 @@ Limitations that matter on a phone, by their id in the repository's
   phone navigation layout is the app's.
 - `beui-stack-modal-no-back-press`: a modal, drawer or sheet mounted in a
   `Stack` does not receive the system back press; wire a `frust::BackFallback`.
+
+## Larger desktop sizes
+
+The comfortable set is sized for a dense desktop window. An app on a large
+display can attach its own set: start from `BeuiMetrics::comfortable()`, raise
+the rungs you want and install it with `frust_beui::install_with_metrics(m)`
+(or build the theme with `frust_beui::theme_with_metrics(m)`).
+
+```rust,no_run
+let mut m = frust_beui::BeuiMetrics::comfortable();
+m.height_md = 44.0;
+m.height_lg = 48.0;
+m.height_input = 48.0;
+m.text_sm = 15.0;
+m.text_base = 17.0;
+m.min_touch_target = 44.0;
+frust_beui::install_with_metrics(m);
+```
+
+The same parts follow a custom set as follow `Density::Touch`.
 
 ## License
 

@@ -107,6 +107,18 @@ or `overlay_portal`.
   box-local (the container translates them to scene space); an image brush is passed through
   unchanged, in scene space. A brush paints with the largest corner radius as one uniform radius.
 
+- Choosing a wrapping or capped layout: `wrap()` keeps every child at its natural width, so rows
+  of unequal cells are ragged. `grid()` (`GridView`) gives every child one column width, chosen as
+  `floor((W + column_gap) / (min_column_width + column_gap))` columns (at least one, at most
+  `max_columns`) under box layout, so a last row lines up with the rows above and an underfull
+  one keeps empty cells. Under an unbounded width (an inflexible child of a `row()`, a horizontal
+  scroll) there is nothing to divide: the columns stay `min_column_width` wide, or as wide as the
+  widest child when that is 0, and wrap at `max_columns` (one row when unset). `sliver_grid` is
+  the lazy form, for a long list inside a custom scroll view. For a content column that should not
+  stretch across a wide window, `ConstrainedBox().max_width(w)` caps the child's width and the
+  parent's cross alignment places the capped column (`.cross_axis(CrossAxisAlignment::Center)` on
+  the enclosing flex centres it).
+
 ## Key Types
 
 | Type | Purpose |

@@ -66,11 +66,13 @@ as a built-in does. `examples/design-system-sample` is the reference proof for a
 crate (a themed catalog plus installer on `frust`'s public API alone; see ARCHITECTURE.md's Examples
 table); its one finding, that `Widget::semantics` cannot be exercised from out of tree, is
 registered in LIMITATIONS.md. `plugins/shadcn` (55 components) and `plugins/beui` (81 motion-first
-upstream ports plus six phone-content parts authored here) are production-scale external-origin
+upstream ports plus eight phone-content parts authored here) are production-scale external-origin
 ports on the same seam (PLUGINS_ARCHITECTURE.md's Design-System Plugins). beUI takes its sizes from
 a `BeuiMetrics` theme extension selected by a `Density`: `Touch` gives a 44 pt (Apple) / 48 dp
 (elsewhere) minimum target on the parts that read the metrics, the rest keep the comfortable sizes,
-and beUI text follows the OS text scale.
+and beUI text follows the OS text scale. An app may attach its own metrics instead of a preset:
+`theme_with_metrics` builds the theme and `install_with_metrics` seeds it (see
+[plugins/beui.md](../plugins/beui.md)).
 
 Three more seams are part of the same public authoring surface: opt-in hover claiming
 (`EventCtx::claim_hover`/`PaintCtx::is_hovered`) for state-layer-style interaction chrome, cursor

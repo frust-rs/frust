@@ -285,6 +285,27 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `rotation_delta` and a neutral scale.
 - `TextLayout::aligned_to(width)`, a copy of a layout with its lines aligned across `width`
   instead of the break width.
+- `grid()` (`GridView`) in `frust-widgets`: a non-scrolling grid of equal columns chosen from
+  `min_column_width`, with `max_columns`, `gap`, `column_gap`, `row_gap` and `stretch_rows`. Under an
+  unbounded width it keeps columns of `min_column_width` (or the widest child) and wraps at
+  `max_columns`.
+- `frust_beui::theme_with_metrics` and `install_with_metrics`: attach an app's own `BeuiMetrics`
+  instead of a `Density` preset, for example larger sizes on a large desktop display.
+- `BeuiMetrics` gains the text steps `text_xs`, `text_sm`, `text_base`, `text_lg`, `text_xl`,
+  `text_2xl` and `text_3xl` (comfortable 12/14/16/18/20/24/30, touch 13/15/17/19/22/26/32).
+- `frust_beui` tint tokens: `StatusTone`, `Tint` and `tint(theme, tone)`, an opaque fill, a border
+  and an ink per tone whose ink reaches a 4.5:1 contrast against the fill (black or white when
+  `on_surface` cannot).
+- `frust_beui::components::input::textarea`: a multi-line form of the beUI input.
+- `frust_beui::components::disclosure`: a header that shows or hides its content, with its own open
+  flag or a controlled one.
+- `frust_beui::components::choice_group` with `choice_card`: a single-select group of described
+  cards, with radio-group arrow keys and optional equal columns.
+- `frust_beui` timeline: `TimelineView::horizontal`, `TimelineStep::leading` and
+  `TimelineStep::trailing`, and a step's detail line published as its accessibility description.
+- `frust_beui` `tabs`, `switch`, `select`, `combobox`, `multi_select`, `checkbox`, `radio`,
+  `avatar`, `range_slider` and `theme_toggle` follow `BeuiMetrics`, so a touch or custom set sizes
+  them (`checkbox`, `radio` and `switch` grow their hit box and keep their painted size).
 
 ### Changed
 
@@ -339,6 +360,19 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - A backdrop inside a layer below full opacity no longer counts toward the per-frame backdrop cap,
   as the engine already drops it. The count can still run high, and refuse the frame, when a
   retained body's layer brackets are unbalanced.
+- The beUI `alert`, `status_badge` and `animated_badge` paint from the shared status tint. Their
+  fills are now solid mixes of the tone's hue into the surface (14 %) and their borders a 34 % mix,
+  where before they were alpha washes of the hue over whatever lay behind. Their ink steps toward
+  `on_surface` until it reaches 4.5:1 against the fill. The badges' Info hue now follows the
+  accent (`primary_container`), as the alert's already did, where it was `primary`.
+- `frust_beui::components::key_value::TimelineStep` and `TimelineView` gain a defaulted `State`
+  type parameter, and `TimelineStep` no longer implements `Clone`, `PartialEq` or `Eq`, because it
+  can hold views.
+
+### Removed
+
+- `frust_beui::components::animated_badge::FILL_ALPHA` and `BORDER_ALPHA`; the animated badge's
+  fill and border come from `tint`.
 
 ### Fixed
 
