@@ -2263,7 +2263,7 @@ fn keyboard_type_wire(keyboard_type: KeyboardType) -> &'static str {
 
 /// Convert the focused widget's published [`ImeState`] (or its absence) into the
 /// bridge JSON, mapping the logical-pixel caret rect into the flat
-/// caretX/Y/W/H the Swift side expects and [`ImeState::hints`] into the seven
+/// caretX/Y/W/H the Swift side expects and [`ImeState::hints`] into the eight
 /// hint flags (see [`ime_hint_flags`]).
 ///
 /// [`ImeState::suppress_soft_keyboard`] rides across as
