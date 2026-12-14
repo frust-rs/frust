@@ -761,13 +761,7 @@ impl Widget for PullToRefreshWidget {
 
         // The content, displaced by the pull (`z-10`, under the indicator).
         let shift = if reduce { 0.0 } else { self.pull() };
-        if shift > 0.0 {
-            scene.push_transform(Affine::translate(Vec2::new(0.0, shift)));
-            self.child.paint_child(ctx, scene);
-            scene.pop_transform();
-        } else {
-            self.child.paint_child(ctx, scene);
-        }
+        self.paint_content(ctx, scene, shift);
 
         // The refreshing loop's clock is latched here, where `&mut self` is
         // available; the paint helper below only reads it.
@@ -895,6 +889,28 @@ impl Widget for PullToRefreshWidget {
 }
 
 impl PullToRefreshWidget {
+    /// Paint the content `shift` px below its layout origin.
+    ///
+    /// The shift is a paint-time **origin**, not a scene transform: a
+    /// descendant's `ctx.origin()` carries it, so every window-space rect
+    /// reported from paint — a platform view's frame, an input shield, the
+    /// IME caret, a visible-rect cull — lands where the content is drawn. A
+    /// scene transform moves only the drawing, and a native view inside the
+    /// content would stay at rest while the frust rows around it slid down.
+    ///
+    /// The layout origin is restored before returning, so the shift exists
+    /// only for this paint: layout stays authoritative, painting twice gives
+    /// the same result, and event routing keeps localizing against the
+    /// unshifted origin — a drag that drives the pull, or the scroll surface's
+    /// own drag under it, sees the same coordinates as before, with no
+    /// feedback from the pull it is producing.
+    fn paint_content(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene, shift: f64) {
+        let rest = self.child.origin();
+        self.child.set_origin(rest + Vec2::new(0.0, shift));
+        self.child.paint_child(ctx, scene);
+        self.child.set_origin(rest);
+    }
+
     /// Paint the indicator: upstream's `RefreshBuddy` plus the swapping label,
     /// centred in the band.
     #[allow(clippy::too_many_arguments)]
@@ -1103,6 +1119,7 @@ mod tests {
     use frust::authoring::text::TextContext;
     use frust::authoring::{BezPath, PointerButton, PointerEvent};
     use frust_core::{BuildCtx, EventCtx, PaintCtx};
+    use kurbo::Rect;
     use std::any::Any;
 
     /// The container every test lays out.
@@ -1112,6 +1129,11 @@ mod tests {
     #[derive(Default)]
     struct Recorder {
         transforms: Vec<Affine>,
+        /// The transforms live right now, outermost first.
+        stack: Vec<Affine>,
+        /// Every `fill_rect`: where it lands under the live transforms, its
+        /// size, and how many transforms were live when it was drawn.
+        fills: Vec<(Point, Size, usize)>,
         layers: Vec<f32>,
         rounded: usize,
         strokes: usize,
@@ -1120,7 +1142,13 @@ mod tests {
     }
 
     impl PaintScene for Recorder {
-        fn fill_rect(&mut self, _origin: Point, _size: Size, _color: Color) {}
+        fn fill_rect(&mut self, origin: Point, size: Size, _color: Color) {
+            let live = self
+                .stack
+                .iter()
+                .fold(Affine::IDENTITY, |acc, transform| acc * *transform);
+            self.fills.push((live * origin, size, self.stack.len()));
+        }
         fn draw_text(&mut self, _origin: Point, _text: &str) {}
         fn fill_rounded_rect(&mut self, _o: Point, _s: Size, _r: f64, _c: Color) {
             self.rounded += 1;
@@ -1133,6 +1161,10 @@ mod tests {
         }
         fn push_transform(&mut self, transform: Affine) {
             self.transforms.push(transform);
+            self.stack.push(transform);
+        }
+        fn pop_transform(&mut self) {
+            self.stack.pop();
         }
         fn push_layer(&mut self, _o: Point, _s: Size, alpha: f32) {
             self.layers.push(alpha);
@@ -1520,13 +1552,14 @@ mod tests {
         assert_eq!(map_stops(76.0, &[0.0, 10.0, 76.0], &[0.0, 0.45, 1.0]), 1.0);
         assert_eq!(map_stops(999.0, &[0.0, 10.0, 76.0], &[0.0, 0.45, 1.0]), 1.0);
 
-        let mut widget = laid_out(&view());
+        let mut widget = laid_out(&inked());
         let mut state = Refreshes::default();
         let (recorder, _) = painted(&mut widget, 0, None);
         assert!(
             recorder.layers.is_empty(),
             "an idle container drew an indicator"
         );
+        assert_eq!(ink(&recorder), (Point::ORIGIN, 0), "idle content moved");
 
         send(&mut widget, &mut state, PointerPhase::Down, 100.0, 10.0);
         send(&mut widget, &mut state, PointerPhase::Move, 100.0, 300.0);
@@ -1542,9 +1575,21 @@ mod tests {
         assert!(recorder.strokes >= 2);
         assert_eq!(recorder.lines, 0);
 
-        // The content is displaced by the pull.
-        let shift = recorder.transforms[0].as_coeffs()[5];
-        assert!(shift > 0.0, "the content did not move: {shift}");
+        // The content is displaced by the pull, landing exactly where the old
+        // scene translate put it — but drawn at a shifted origin under no
+        // transform at all, so its own `ctx.origin()` carries the pull.
+        let shift = widget.pull();
+        assert!(shift > 0.0, "the pull did not move");
+        assert_eq!(
+            ink(&recorder),
+            (Point::new(0.0, shift), 0),
+            "the content did not land on the pull"
+        );
+        assert_eq!(
+            widget.child.origin(),
+            Point::ORIGIN,
+            "the paint-time shift outlived the paint"
+        );
     }
 
     /// `reduce_motion` holds the content still and drops the character's orbit,
@@ -1552,14 +1597,16 @@ mod tests {
     #[test]
     fn reduce_motion_holds_the_content_still() {
         let theme = reduced();
-        let mut widget = laid_out(&view());
+        let mut widget = laid_out(&inked());
         let mut state = Refreshes::default();
         send(&mut widget, &mut state, PointerPhase::Down, 100.0, 10.0);
         send(&mut widget, &mut state, PointerPhase::Move, 100.0, 300.0);
 
         let (recorder, _) = painted(&mut widget, 0, Some(&theme));
-        // The first transform is the character's, not the content's — the
-        // content is painted untranslated.
+        // The content is painted where it rests, and the first transform is
+        // the character's, not the content's.
+        assert!(widget.pull() > 0.0, "the gesture did not pull");
+        assert_eq!(ink(&recorder), (Point::ORIGIN, 0), "the content moved");
         assert_eq!(recorder.layers, vec![1.0], "the indicator vanished");
         let coeffs = recorder.transforms[0].as_coeffs();
         assert!(
@@ -1581,6 +1628,329 @@ mod tests {
         assert!(PullToRefreshStatus::Refreshing.is_refreshing());
         assert!(!PullToRefreshStatus::Pulling.is_ready());
         assert_eq!(PullToRefreshStatus::default(), PullToRefreshStatus::Idle);
+    }
+
+    // ---- Native views and window-space rects follow the pull ---------------
+
+    /// A child that fills its own box, so a test can see where content lands.
+    struct InkView;
+
+    struct InkWidget;
+
+    impl Widget for InkWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(BOX)
+        }
+        fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+            scene.fill_rect(ctx.origin(), ctx.size(), FALLBACK_FOREGROUND);
+        }
+        fn event(&mut self, _ctx: &mut EventCtx, _event: &InputEvent) -> EventResult {
+            EventResult::Ignored
+        }
+    }
+
+    impl View<Refreshes> for InkView {
+        type Element = InkWidget;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> InkWidget {
+            InkWidget
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _element: &mut InkWidget,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+
+    fn inked() -> PullToRefreshView<Refreshes> {
+        pull_to_refresh(InkView, |state: &mut Refreshes| state.count += 1)
+    }
+
+    /// Where the ink child's box landed (under the live transforms) and how
+    /// many transforms were live when it was drawn.
+    fn ink(recorder: &Recorder) -> (Point, usize) {
+        let inks: Vec<_> = recorder
+            .fills
+            .iter()
+            .filter(|(_, size, _)| *size == BOX)
+            .collect();
+        assert_eq!(inks.len(), 1, "the content painted {} times", inks.len());
+        (inks[0].0, inks[0].2)
+    }
+
+    /// The shielded header row above the native slot.
+    const ROW: f64 = 40.0;
+
+    /// A child with a native slot in it: a shielded frust row (the z-shield a
+    /// button over a native view reports) above a platform view filling the
+    /// rest of the box — the shape of a `native_switch` row in a feed.
+    fn native_view() -> PullToRefreshView<Refreshes> {
+        pull_to_refresh(
+            frust::column::<Refreshes>()
+                .child(frust::shield(SizedBox::<Refreshes>(
+                    Some(BOX.width),
+                    Some(ROW),
+                )))
+                .child(
+                    frust::platform_view("dev.frust.SwitchFactory")
+                        .size(BOX.width, BOX.height - ROW),
+                ),
+            |state: &mut Refreshes| state.count += 1,
+        )
+    }
+
+    /// Paint at `ms` and return the native slot's published top edge and the
+    /// shield's, both in window space.
+    fn published(widget: &mut PullToRefreshWidget, ms: u64, theme: Option<&Theme>) -> (f64, f64) {
+        let mut ctx = PaintCtx::for_test(Point::ORIGIN, BOX, FrameTime::from_nanos(ms * 1_000_000));
+        if let Some(theme) = theme {
+            ctx = ctx.with_theme(theme);
+        }
+        widget.paint(&mut ctx, &mut Recorder::default());
+        let frames = ctx.take_platform_views();
+        let shields = ctx.take_input_shields();
+        assert_eq!(frames.len(), 1, "one native slot, one frame");
+        assert_eq!(shields.len(), 1, "one shielded row, one shield");
+        (frames[0].rect.y0, shields[0].y0)
+    }
+
+    /// Paint until the pull's spring rests, returning the last publication.
+    fn settled(widget: &mut PullToRefreshWidget, from_ms: u64) -> (f64, f64) {
+        let mut last = published(widget, from_ms, None);
+        for step in 1..200 {
+            if !widget.pull.is_animating() {
+                return last;
+            }
+            last = published(widget, from_ms + step * 16, None);
+        }
+        panic!("the pull never settled: {}", widget.pull());
+    }
+
+    /// The finger travel `resisted_distance` needs to put the pull at `pull`.
+    fn travel_for(pull: f64) -> f64 {
+        -DEFAULT_MAX_PULL * (1.0 - pull / DEFAULT_MAX_PULL).ln()
+    }
+
+    /// A ~40 px pull through the overscroll route moves the native slot and
+    /// the shield with the frust rows, and settling brings them home.
+    #[test]
+    fn a_native_view_follows_an_overscroll_pull() {
+        let idle = native_view();
+        let mut widget = laid_out(&idle);
+        assert_eq!(published(&mut widget, 0, None), (ROW, 0.0), "at rest");
+
+        let pulled = native_view().overscroll(-travel_for(40.0));
+        rebuilt(&idle, &pulled, &mut widget);
+        let pull = widget.pull();
+        assert!((pull - 40.0).abs() < 1e-9, "a ~40 px pull, got {pull}");
+        let (slot, shield) = published(&mut widget, 0, None);
+        assert!((slot - (ROW + pull)).abs() < 1e-9, "slot at {slot}");
+        assert!((shield - pull).abs() < 1e-9, "shield at {shield}");
+
+        // The surface comes back in range: the pull springs home, and so do
+        // the published rects.
+        rebuilt(&pulled, &native_view().overscroll(0.0), &mut widget);
+        assert_eq!(settled(&mut widget, 16), (ROW, 0.0), "after the settle");
+    }
+
+    /// The same through the direct route: the drag that drives the pull moves
+    /// the native slot, and the short release settles it back to rest.
+    #[test]
+    fn a_native_view_follows_a_direct_pull() {
+        let mut widget = laid_out(&native_view());
+        let mut state = Refreshes::default();
+        send(&mut widget, &mut state, PointerPhase::Down, 100.0, 10.0);
+        send(
+            &mut widget,
+            &mut state,
+            PointerPhase::Move,
+            100.0,
+            10.0 + travel_for(40.0),
+        );
+        let pull = widget.pull();
+        assert!((pull - 40.0).abs() < 1e-9, "a ~40 px pull, got {pull}");
+        let (slot, shield) = published(&mut widget, 0, None);
+        assert!((slot - (ROW + pull)).abs() < 1e-9, "slot at {slot}");
+        assert!((shield - pull).abs() < 1e-9, "shield at {shield}");
+
+        send(
+            &mut widget,
+            &mut state,
+            PointerPhase::Up,
+            100.0,
+            10.0 + travel_for(40.0),
+        );
+        assert_eq!(state.count, 0, "a short pull refreshed");
+        assert_eq!(settled(&mut widget, 16), (ROW, 0.0), "after the release");
+    }
+
+    /// Painting the shift between every move changes nothing about the
+    /// gesture: the pull tracks the finger sample for sample, and arms at the
+    /// same finger distance, as a container that is never painted.
+    #[test]
+    fn the_shift_does_not_feed_back_into_the_direct_drag() {
+        let mut shown = laid_out(&native_view());
+        let mut unpainted = laid_out(&native_view());
+        let mut state = Refreshes::default();
+        send(&mut shown, &mut state, PointerPhase::Down, 100.0, 10.0);
+        send(&mut unpainted, &mut state, PointerPhase::Down, 100.0, 10.0);
+
+        let mut armed_at = (None, None);
+        for travel in 1..=200u32 {
+            let y = 10.0 + f64::from(travel);
+            send(&mut shown, &mut state, PointerPhase::Move, 100.0, y);
+            send(&mut unpainted, &mut state, PointerPhase::Move, 100.0, y);
+            assert_eq!(shown.pull(), unpainted.pull(), "diverged at {travel}");
+            let (slot, _) = published(&mut shown, u64::from(travel), None);
+            assert!((slot - (ROW + shown.pull())).abs() < 1e-9);
+            if shown.status().is_ready() && armed_at.0.is_none() {
+                armed_at.0 = Some(travel);
+            }
+            if unpainted.status().is_ready() && armed_at.1.is_none() {
+                armed_at.1 = Some(travel);
+            }
+        }
+        assert_eq!(armed_at.0, armed_at.1, "the threshold moved");
+        // And it is the resistance curve's own distance, to the pixel.
+        let expected = travel_for(DEFAULT_THRESHOLD).ceil() as u32;
+        assert_eq!(armed_at.0, Some(expected));
+    }
+
+    /// A child that records where the pointer events reaching it landed.
+    struct WhereView(Rc<std::cell::RefCell<Vec<Point>>>);
+
+    struct WhereWidget(Rc<std::cell::RefCell<Vec<Point>>>);
+
+    impl Widget for WhereWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(BOX)
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+        fn event(&mut self, _ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            if let InputEvent::Pointer(pointer) = event {
+                self.0.borrow_mut().push(pointer.position);
+            }
+            EventResult::Ignored
+        }
+    }
+
+    impl View<Refreshes> for WhereView {
+        type Element = WhereWidget;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> WhereWidget {
+            WhereWidget(self.0.clone())
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _element: &mut WhereWidget,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+
+    /// Mid-pull, the content still receives pointer events at the unshifted
+    /// origin — what the scroll surface's own drag sees on the overscroll
+    /// route is exactly what it saw before the pull was painted.
+    #[test]
+    fn content_events_stay_at_the_unshifted_origin_mid_pull() {
+        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let idle = pull_to_refresh(WhereView(seen.clone()), |state: &mut Refreshes| {
+            state.count += 1
+        });
+        let pulled = pull_to_refresh(WhereView(seen.clone()), |state: &mut Refreshes| {
+            state.count += 1
+        })
+        .overscroll(-travel_for(40.0));
+        let mut widget = laid_out(&idle);
+        rebuilt(&idle, &pulled, &mut widget);
+        painted(&mut widget, 0, None);
+        assert!(widget.pull() > 0.0);
+        assert_eq!(widget.child.origin(), Point::ORIGIN);
+
+        let mut state = Refreshes::default();
+        send(&mut widget, &mut state, PointerPhase::Down, 100.0, 120.0);
+        painted(&mut widget, 16, None);
+        // Upward: never a pull, so the content gets it.
+        send(&mut widget, &mut state, PointerPhase::Move, 100.0, 90.0);
+        assert_eq!(
+            *seen.borrow(),
+            vec![Point::new(100.0, 120.0), Point::new(100.0, 90.0)],
+            "the pull leaked into the content's coordinates"
+        );
+    }
+
+    /// Inside a scroll surface, a row at the bottom edge is not culled by the
+    /// shifted viewport: with room in the window below the container, the
+    /// pulled-down native slot still publishes, visible and unclipped.
+    #[test]
+    fn a_bottom_row_survives_the_cull_mid_pull() {
+        let feed = || {
+            pull_to_refresh(
+                frust::scroll_view(
+                    frust::column::<Refreshes>()
+                        .child(SizedBox::<Refreshes>(
+                            Some(BOX.width),
+                            Some(BOX.height - ROW),
+                        ))
+                        .child(
+                            frust::platform_view("dev.frust.SwitchFactory").size(BOX.width, ROW),
+                        ),
+                ),
+                |state: &mut Refreshes| state.count += 1,
+            )
+        };
+        let idle = feed();
+        let pulled = feed().overscroll(-travel_for(40.0));
+        let mut widget = laid_out(&idle);
+        rebuilt(&idle, &pulled, &mut widget);
+        let pull = widget.pull();
+
+        let mut ctx = PaintCtx::for_test(Point::ORIGIN, BOX, FrameTime::from_nanos(0));
+        let window =
+            Rect::from_origin_size(Point::ORIGIN, Size::new(BOX.width, BOX.height + 100.0));
+        ctx.constrain_visible_rect(window);
+        widget.paint(&mut ctx, &mut Recorder::default());
+        let frames = ctx.take_platform_views();
+        assert_eq!(frames.len(), 1, "the bottom row was culled");
+        let expected = Rect::from_origin_size(
+            Point::new(0.0, BOX.height - ROW + pull),
+            Size::new(BOX.width, ROW),
+        );
+        assert_eq!(frames[0].rect, expected);
+        assert!(frames[0].visible, "the bottom row reads as hidden");
+        assert_eq!(frames[0].clip, Some(expected), "the bottom row was clipped");
+    }
+
+    /// Two paints in one frame publish the same rects, and neither leaves the
+    /// shift behind on the content.
+    #[test]
+    fn painting_twice_is_idempotent() {
+        let idle = native_view();
+        let pulled = native_view().overscroll(-travel_for(40.0));
+        let mut widget = laid_out(&idle);
+        rebuilt(&idle, &pulled, &mut widget);
+        let first = published(&mut widget, 0, None);
+        assert_eq!(widget.child.origin(), Point::ORIGIN);
+        let second = published(&mut widget, 0, None);
+        assert_eq!(widget.child.origin(), Point::ORIGIN);
+        assert_eq!(first, second);
+        assert!(first.1 > 0.0, "nothing was pulled");
+    }
+
+    /// Under reduced motion the content does not move, so neither does the
+    /// native slot.
+    #[test]
+    fn reduce_motion_publishes_the_unshifted_frame() {
+        let theme = reduced();
+        let mut widget = laid_out(&native_view());
+        let mut state = Refreshes::default();
+        send(&mut widget, &mut state, PointerPhase::Down, 100.0, 10.0);
+        send(&mut widget, &mut state, PointerPhase::Move, 100.0, 60.0);
+        assert!(widget.pull() > 0.0, "the gesture did not pull");
+        assert_eq!(published(&mut widget, 0, Some(&theme)), (ROW, 0.0));
     }
 
     // ---- Typeface: the status label follows the live theme -----------------
