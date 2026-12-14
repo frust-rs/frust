@@ -55,8 +55,8 @@ use crate::press::{
     presses,
 };
 use crate::style;
-use crate::tokens::BeuiTokens;
 use crate::tokens::motion::{SPRING_LAYOUT, SPRING_PRESS};
+use crate::tokens::{BeuiMetrics, BeuiTokens};
 
 /// Ring edge, in logical px (`h-5 w-5`).
 pub const RADIO_SIZE: f64 = 20.0;
@@ -179,6 +179,7 @@ impl<State: 'static> View<State> for RadioView<State> {
             press: Lane::at_rest(Ramp::spring(SPRING_PRESS), 0.0),
             hovered: false,
             captured: false,
+            touch_floor: 0.0,
             on_select: erase_callback(&self.on_select),
         }
     }
@@ -238,6 +239,8 @@ pub struct RadioWidget {
     hovered: bool,
     /// Armed by a `Down` inside, cleared on `Up`/`Cancel`.
     captured: bool,
+    /// The theme's `min_touch_target` as of the last layout or paint.
+    touch_floor: f64,
     on_select: frust::authoring::ErasedCallback,
 }
 
@@ -253,8 +256,13 @@ impl RadioWidget {
 }
 
 impl Widget for RadioWidget {
-    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
-        bc.constrain(Size::new(RADIO_SIZE, RADIO_SIZE))
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        // The painted box keeps its size; the laid-out rect (and so the hit
+        // box) grows to the touch floor, which is zero without a density.
+        let floor = BeuiMetrics::resolve(Theme::from_layout_ctx(ctx)).min_touch_target;
+        self.touch_floor = floor;
+        let edge = RADIO_SIZE.max(floor);
+        bc.constrain(Size::new(edge, edge))
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
@@ -283,7 +291,18 @@ impl Widget for RadioWidget {
 
         let ring = Size::new(RADIO_SIZE, RADIO_SIZE);
         let radius = style::resolve_radius(style::RADIUS_CONTROL, ring.width, ring.height);
-        let origin = ctx.origin();
+        // The box is centred in the laid-out rect, which is larger under a
+        // touch floor.
+        let laid = ctx.size();
+        let origin = Point::new(
+            ctx.origin().x + ((laid.width - RADIO_SIZE) / 2.0).max(0.0),
+            ctx.origin().y + ((laid.height - RADIO_SIZE) / 2.0).max(0.0),
+        );
+        let floor = BeuiMetrics::resolve(theme).min_touch_target;
+        if floor != self.touch_floor {
+            self.touch_floor = floor;
+            ctx.request_layout();
+        }
         let tint = |color: Color| style::disabled_tint(color, self.disabled, DISABLED_OPACITY);
         let blend = self.blend.value().clamp(0.0, 1.0);
 
@@ -873,5 +892,54 @@ mod tests {
         assert_eq!(node.label(), Some("weekly"));
         assert!(!node.is_selected().unwrap_or(false));
         assert!(node.supports_action(Action::Click));
+    }
+
+    // ---- Touch floor -------------------------------------------------------
+
+    fn laid_out(w: &mut RadioWidget, theme: Option<&Theme>) -> Size {
+        let mut layout = LayoutCtx::with_resources(None, theme.map(|t| t as &dyn Any));
+        w.layout(&mut layout, &BoxConstraints::loose(Size::new(400.0, 400.0)))
+    }
+
+    #[test]
+    fn without_an_extension_or_under_comfortable_the_size_is_unchanged() {
+        let mut bare = widget(false, false);
+        assert_eq!(laid_out(&mut bare, None), RING);
+        let comfortable = crate::tokens::theme_with_density(crate::tokens::Density::Comfortable);
+        assert_eq!(
+            BeuiMetrics::resolve(Some(&comfortable)).min_touch_target,
+            0.0
+        );
+        let mut w = widget(false, false);
+        assert_eq!(laid_out(&mut w, Some(&comfortable)), RING);
+    }
+
+    #[test]
+    fn under_touch_the_rect_reaches_the_floor_with_the_box_centred_and_hit_anywhere() {
+        let theme = crate::tokens::theme_with_density(crate::tokens::Density::Touch);
+        let floor = BeuiMetrics::resolve(Some(&theme)).min_touch_target;
+        assert!(floor >= 44.0);
+        let mut w = widget(true, false);
+        let size = laid_out(&mut w, Some(&theme));
+        assert_eq!(size, Size::new(floor, floor));
+
+        let mut rec = Recorder::default();
+        let mut ctx = PaintCtx::for_test(Point::ZERO, size, ft_ms(0.0)).with_theme(&theme);
+        w.paint(&mut ctx, &mut rec);
+        let first = rec.rrects.first().expect("a fill was painted").0;
+        let want = (floor - RADIO_SIZE) / 2.0 + RADIO_DOT_INSET;
+        assert!(
+            (first.x - want).abs() < 1e-9 && (first.y - want).abs() < 1e-9,
+            "the box is centred: {first:?} vs {want}"
+        );
+
+        let mut state = Picks::default();
+        let any: &mut dyn Any = &mut state;
+        let mut ectx = EventCtx::new(any, Point::ZERO, size);
+        for (x, y) in [(1.0, 1.0), (floor - 1.0, floor - 1.0)] {
+            w.event(&mut ectx, &pointer(PointerPhase::Down, x, y));
+            w.event(&mut ectx, &pointer(PointerPhase::Up, x, y));
+        }
+        assert_eq!(state.count, 2, "a press anywhere in the rect reports");
     }
 }
