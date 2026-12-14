@@ -533,6 +533,7 @@ fn hint_flags_are_read_from_the_wire_and_fail_closed() {
         "smartPunctuation",
         "autocapitalize",
         "emptyBackspace",
+        "passwordAutofill",
     ] {
         assert!(
             sync.contains(&format!("state[\"{flag}\"] as? Bool")),
@@ -543,6 +544,20 @@ fn hint_flags_are_read_from_the_wire_and_fail_closed() {
         sync.contains("secret: (state[\"secret\"] as? Bool) ?? true"),
         "a missing secret flag reads as secret"
     );
+    assert!(
+        sync.contains("passwordAutofill: (state[\"passwordAutofill\"] as? Bool) ?? false"),
+        "a missing passwordAutofill flag reads as no password autofill"
+    );
+}
+
+#[test]
+fn password_autofill_is_part_of_the_compared_hints() {
+    let controller = code(&read(CONTROLLER));
+    let flags = body(&controller, "fileprivate struct ImeHintFlags: Equatable");
+    assert!(flags.contains("var passwordAutofill: Bool"), "{flags}");
+    // A change re-arms through the whole-struct compare, like any other flag.
+    let sync = body(&controller, "func syncImeFocus(userInitiated: Bool)");
+    assert!(sync.contains("hints != lastAppliedHints"), "{sync}");
 }
 
 #[test]
@@ -554,7 +569,7 @@ fn each_trait_is_set_from_its_own_flag() {
     );
     for line in [
         "forgeView.isSecureTextEntry = hints.secret",
-        "forgeView.textContentType = hints.secret ? .password : nil",
+        "forgeView.textContentType = hints.secret && hints.passwordAutofill ? .password : nil",
         "forgeView.autocorrectionType = hints.autocorrect ? .yes : .no",
         "forgeView.spellCheckingType = hints.autocorrect ? .default : .no",
         "forgeView.smartQuotesType = hints.smartPunctuation ? .default : .no",
