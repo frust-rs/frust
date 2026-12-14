@@ -83,12 +83,13 @@ use crate::app::{
     AndroidAppHandle, FrameExecutor, InlineExecutor, PaintedScene, RenderSignals, SplitExecutor,
 };
 use crate::ffi_support::{
-    EditCommandWire, FRAME_SYNC_ALL_BITS, FrameObservation, FrameSyncLatch, ImeJsonState,
-    OnDiskCache, PlatformViewCommandJson, build_ime_state_json, build_platform_view_commands_json,
-    differs_from_on_disk, edit_command_from_code, frame_sync_gating_enabled, load_pipeline_cache,
-    next_pipeline_cache_generation, normalize_ime_indices, on_disk_cache, pipeline_cache_differs,
-    pipeline_cache_path, platform_view_commands_up_to_date, publish_resolved_translucency,
-    spawn_pipeline_cache_writer, write_pipeline_cache_in_order, write_pipeline_cache_recording,
+    EditCommandWire, FRAME_SYNC_ALL_BITS, FrameObservation, FrameSyncLatch, ImeJsonHints,
+    ImeJsonState, OnDiskCache, PlatformViewCommandJson, build_ime_state_json,
+    build_platform_view_commands_json, differs_from_on_disk, edit_command_from_code,
+    frame_sync_gating_enabled, load_pipeline_cache, next_pipeline_cache_generation,
+    normalize_ime_indices, on_disk_cache, pipeline_cache_differs, pipeline_cache_path,
+    platform_view_commands_up_to_date, publish_resolved_translucency, spawn_pipeline_cache_writer,
+    write_pipeline_cache_in_order, write_pipeline_cache_recording,
 };
 use crate::overlay_state::{OverlayCutSpec, OverlayLedger, OverlayMode, pair_cuts};
 use frust_shell_common::overlay::{
@@ -3781,36 +3782,22 @@ pub fn native_a11y_perform_custom_action(handle: jlong, android_action_id: jint)
     })
 }
 
-/// Map [`ImeContentType`] onto the stable wire string [`ImeJsonState::content_type`]
-/// carries into `build_ime_state_json`'s `"contentType"` field.
+/// The hint flags a published [`ImeState`] asks for, copied field for field into
+/// the plain [`ImeJsonHints`] the JSON builder serialises.
 ///
-/// `ImeContentType` is `#[non_exhaustive]`, and this crate is not the crate
-/// that defines it, so (unlike `ImeContentType::is_secret`/
-/// `suppresses_suggestions`, defined alongside the enum) a wildcard arm is
-/// mandatory here — `rustc` will not let this bridge compile against a future
-/// variant it hasn't seen. Rather than let that wildcard silently default to
-/// `"normal"` (exactly the downgrade the type's own docs warn about), it fails
-/// closed using the same [`ImeContentType::is_secret`]/
-/// [`ImeContentType::suppresses_suggestions`] predicates the enum's docs
-/// mandate matching on for this reason: an unrecognized variant becomes the
-/// *strictest* wire string its own predicates justify, never the loosest.
-/// Mirrors `frust_shell_ios::ffi_glue::content_type_wire` byte-for-byte (same
-/// four wire strings, same fail-closed rule).
-fn content_type_wire(content_type: ImeContentType) -> &'static str {
-    match content_type {
-        ImeContentType::Normal => "normal",
-        ImeContentType::Password => "password",
-        ImeContentType::NoSuggestions => "noSuggestions",
-        ImeContentType::Terminal => "terminal",
-        other => {
-            if other.is_secret() {
-                "password"
-            } else if other.suppresses_suggestions() {
-                "noSuggestions"
-            } else {
-                "normal"
-            }
-        }
+/// This is the one place the wire reads the source of the hints, so moving the
+/// source (today [`ImeState::content_type`]'s [`hints`](ImeContentType::hints))
+/// is a one-line change here.
+fn ime_hints_wire(state: &ImeState) -> ImeJsonHints {
+    let hints = state.content_type.hints();
+    ImeJsonHints {
+        secret: hints.secret,
+        autocorrect: hints.autocorrect,
+        suggestions: hints.suggestions,
+        learning: hints.learning,
+        smart_punctuation: hints.smart_punctuation,
+        autocapitalize: hints.autocapitalize,
+        empty_backspace: hints.empty_backspace,
     }
 }
 
@@ -3841,9 +3828,9 @@ fn keyboard_type_wire(keyboard_type: KeyboardType) -> &'static str {
 /// `None` (nothing focused / no surface published) becomes the inactive default.
 /// The caret [`kurbo::Rect`] flattens to `(x, y, width, height)` logical pixels,
 /// dropped when any component is non-finite (it would not serialise as JSON).
-/// [`ImeState::content_type`] maps through [`content_type_wire`] onto the
-/// explicitly-encoded wire string — never a `Debug` rendering, which is exactly
-/// what [`ImeState`]'s own hand-written `Debug` impl redacts for a secret field.
+/// The hint flags map through [`ime_hints_wire`] onto explicit booleans — never a
+/// `Debug` rendering, which is exactly what [`ImeState`]'s own hand-written
+/// `Debug` impl redacts for a secret field.
 /// [`ImeState::suppress_soft_keyboard`] rides straight through unchanged —
 /// `FrustSurfaceView`'s `pollImeAfterDispatch` is what turns it into "keep the
 /// `InputConnection`, skip `showSoftInput`" behaviour.
@@ -3860,6 +3847,7 @@ fn ime_state_to_json(state: Option<ImeState>) -> ImeJsonState {
         );
         (x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()).then_some((x, y, w, h))
     });
+    let hints = ime_hints_wire(&state);
     ImeJsonState {
         active: state.active,
         text: state.editing.text,
@@ -3868,7 +3856,7 @@ fn ime_state_to_json(state: Option<ImeState>) -> ImeJsonState {
         comp_base: state.editing.composing_base,
         comp_ext: state.editing.composing_extent,
         caret,
-        content_type: content_type_wire(state.content_type),
+        hints,
         suppress_soft_keyboard: state.suppress_soft_keyboard,
         keyboard_type: keyboard_type_wire(state.keyboard_type),
     }
@@ -3942,7 +3930,7 @@ mod macro_expansion_pre_init {
     crate::android_app!(@pre_init pre_init_hook(); TestState, test_logic);
 }
 
-/// `content_type_wire`/`ime_state_to_json` coverage. Compiled (and would run)
+/// `ime_hints_wire`/`ime_state_to_json` coverage. Compiled (and would run)
 /// only under `#[cfg(target_os = "android")]` — this crate's JNI/`frust-core`
 /// dependency is Android-target-gated (see the crate's `Cargo.toml`), so
 /// unlike [`crate::ffi_support`]'s tests this module never executes on the
@@ -3955,18 +3943,37 @@ mod macro_expansion_pre_init {
 mod ime_content_type_wire {
     use frust_core::event::{EditingState, ImeContentType, ImeState, KeyboardType};
 
-    use super::{content_type_wire, ime_state_to_json, keyboard_type_wire};
+    use super::{ime_hints_wire, ime_state_to_json, keyboard_type_wire};
     use crate::ffi_support::build_ime_state_json;
 
     #[test]
-    fn every_variant_maps_to_its_stable_wire_string() {
-        assert_eq!(content_type_wire(ImeContentType::Normal), "normal");
-        assert_eq!(content_type_wire(ImeContentType::Password), "password");
+    fn every_old_variant_maps_to_its_flags() {
+        let flags = |c| {
+            let h = ime_hints_wire(&state_with(c, KeyboardType::Text));
+            (
+                h.secret,
+                h.autocorrect,
+                h.suggestions,
+                h.learning,
+                h.empty_backspace,
+            )
+        };
         assert_eq!(
-            content_type_wire(ImeContentType::NoSuggestions),
-            "noSuggestions"
+            flags(ImeContentType::Normal),
+            (false, true, true, true, false)
         );
-        assert_eq!(content_type_wire(ImeContentType::Terminal), "terminal");
+        assert_eq!(
+            flags(ImeContentType::Password),
+            (true, false, false, false, false)
+        );
+        assert_eq!(
+            flags(ImeContentType::NoSuggestions),
+            (false, false, false, false, false)
+        );
+        assert_eq!(
+            flags(ImeContentType::Terminal),
+            (false, false, false, false, true)
+        );
     }
 
     #[test]
@@ -3975,7 +3982,8 @@ mod ime_content_type_wire {
         // secret classification (that would be over-restrictive, not a leak,
         // but it's still the wrong default — "normal" is what "no field" is).
         let json = build_ime_state_json(&ime_state_to_json(None));
-        assert!(json.contains(r#""contentType":"normal""#));
+        assert!(json.contains(r#""secret":false"#));
+        assert!(json.contains(r#""suggestions":true"#));
         // Nothing focused means nothing to suppress; the hint must not default on.
         assert!(json.contains(r#""suppressSoftKeyboard":false"#));
     }
@@ -4019,7 +4027,8 @@ mod ime_content_type_wire {
             alt_is_meta: false,
         };
         let json = build_ime_state_json(&ime_state_to_json(Some(state)));
-        assert!(json.contains(r#""contentType":"password""#));
+        assert!(json.contains(r#""secret":true"#));
+        assert!(json.contains(r#""suggestions":false"#));
         // The leak this finding closes is the suggestion strip, not the
         // published text — the core deliberately still carries the real text
         // for the platform mirror (see `ImeState` docs); confirm this bridge
@@ -4045,7 +4054,9 @@ mod ime_content_type_wire {
             alt_is_meta: false,
         };
         let json = build_ime_state_json(&ime_state_to_json(Some(state)));
-        assert!(json.contains(r#""contentType":"noSuggestions""#));
+        assert!(json.contains(r#""secret":false"#));
+        assert!(json.contains(r#""suggestions":false"#));
+        assert!(json.contains(r#""learning":false"#));
     }
 
     #[test]
@@ -4066,7 +4077,8 @@ mod ime_content_type_wire {
             alt_is_meta: false,
         };
         let json = build_ime_state_json(&ime_state_to_json(Some(state)));
-        assert!(json.contains(r#""contentType":"terminal""#));
+        assert!(json.contains(r#""suggestions":false"#));
+        assert!(json.contains(r#""emptyBackspace":true"#));
     }
 
     #[test]
@@ -4122,7 +4134,7 @@ mod ime_content_type_wire {
     fn a_numeric_password_keeps_both_hints() {
         let state = state_with(ImeContentType::Password, KeyboardType::Number);
         let json = build_ime_state_json(&ime_state_to_json(Some(state)));
-        assert!(json.contains(r#""contentType":"password""#), "{json}");
+        assert!(json.contains(r#""secret":true"#), "{json}");
         assert!(json.contains(r#""keyboardType":"number""#), "{json}");
     }
 }

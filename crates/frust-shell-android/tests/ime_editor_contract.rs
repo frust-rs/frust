@@ -261,7 +261,7 @@ fn type_change_restarts_input_without_hiding() {
     let poll = block(&src, "private fun pollImeAfterDispatch");
     let branch = at(
         poll,
-        "state.active && (contentTypeChanged || keyboardTypeChanged)",
+        "state.active && (hintsChanged || keyboardTypeChanged)",
     );
     let body = &poll[branch..];
     let end = at(body, "} else if");
@@ -277,7 +277,7 @@ fn type_change_restarts_input_without_hiding() {
 fn focus_move_branch(poll: &str) -> &str {
     let branch = at(poll, "state.active && imeActive && focusMoved");
     let body = &poll[branch..];
-    let end = at(body, "} else if (state.active && (contentTypeChanged");
+    let end = at(body, "} else if (state.active && (hintsChanged");
     &body[..end]
 }
 
@@ -358,4 +358,29 @@ fn drop_composition_clears_spans_and_the_dedup_snapshot() {
         !drop.contains("sync()"),
         "dropping must not push the stale mirror"
     );
+}
+
+#[test]
+fn editor_configuration_reads_hint_flags_not_a_content_type_string() {
+    let src = view();
+    assert!(!src.contains("CONTENT_TYPE_") && !src.contains("\"contentType\""));
+    let apply = block(&src, "private fun applyImeHints");
+    for needle in [
+        "TYPE_TEXT_VARIATION_PASSWORD",
+        "hints.secret || !hints.suggestions",
+        "hints.secret || !hints.learning",
+    ] {
+        assert!(apply.contains(needle), "applyImeHints lost `{needle}`");
+    }
+    for key in [
+        "secret",
+        "autocorrect",
+        "suggestions",
+        "learning",
+        "smartPunctuation",
+        "autocapitalize",
+        "emptyBackspace",
+    ] {
+        assert!(src.contains(&format!("obj.optBoolean(\"{key}\"")), "{key}");
+    }
 }

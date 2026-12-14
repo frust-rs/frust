@@ -322,6 +322,33 @@ pub(crate) fn edit_command_from_code(cmd: i32) -> Option<EditCommandWire> {
     }
 }
 
+/// The keyboard-behaviour flags, mirroring `frust_core::event::ImeHints` field
+/// for field. The default is the core default: assistance on, not secret.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ImeJsonHints {
+    pub secret: bool,
+    pub autocorrect: bool,
+    pub suggestions: bool,
+    pub learning: bool,
+    pub smart_punctuation: bool,
+    pub autocapitalize: bool,
+    pub empty_backspace: bool,
+}
+
+impl Default for ImeJsonHints {
+    fn default() -> Self {
+        Self {
+            secret: false,
+            autocorrect: true,
+            suggestions: true,
+            learning: true,
+            smart_punctuation: true,
+            autocapitalize: true,
+            empty_backspace: false,
+        }
+    }
+}
+
 /// A plain, `jni`/`frust-core`-free view of the IME surface, ready to be
 /// serialised into the `nativeImeState` JSON the Kotlin side parses.
 ///
@@ -333,17 +360,12 @@ pub(crate) fn edit_command_from_code(cmd: i32) -> Option<EditCommandWire> {
 /// logical-pixel caret rectangle `(x, y, width, height)` for future IME candidate
 /// placement, absent when no caret was published.
 ///
-/// `content_type` is a **stable, explicitly-encoded wire string** — one of
-/// `"normal"` / `"password"` / `"noSuggestions"` — never a `Debug` rendering of
-/// `frust_core::event::ImeContentType` (that type's `Debug` impl exists on
-/// `ImeState`, not here, but the discipline is the same one that motivated it:
-/// a secret field's classification must never ride on a format that could
-/// silently change shape). [`crate::jni_glue`]'s `content_type_wire` maps the
-/// enum to this string at the one Android-only call site — the same split
-/// [`ImeJsonState`] itself exists for (`frust_core` is Android-gated in this
-/// crate's `Cargo.toml`, so this host-testable type cannot name the enum
-/// directly). This is the same wire shape the iOS bridge's `ime_state_json`
-/// emits under `"contentType"`.
+/// `hints` carries the seven keyboard-behaviour booleans as plain `bool`s;
+/// [`crate::jni_glue`]'s `ime_hints_wire` copies them from
+/// `frust_core::event::ImeHints` at the one Android-only call site (`frust_core`
+/// is Android-gated in this crate's `Cargo.toml`, so this host-testable type
+/// cannot name the struct directly). They ride as real JSON booleans, never a
+/// `Debug` rendering.
 ///
 /// `suppress_soft_keyboard` mirrors [`frust_core::event::ImeState::suppress_soft_keyboard`]
 /// unchanged (a plain `bool`, no wire-string translation needed) into the
@@ -359,7 +381,7 @@ pub(crate) struct ImeJsonState {
     pub comp_base: i32,
     pub comp_ext: i32,
     pub caret: Option<(f32, f32, f32, f32)>,
-    pub content_type: &'static str,
+    pub hints: ImeJsonHints,
     pub suppress_soft_keyboard: bool,
     /// Wire string for the published keyboard-type layout hint (`"text"`,
     /// `"number"`, `"signedNumber"`, `"decimal"`, `"signedDecimal"`,
@@ -369,7 +391,7 @@ pub(crate) struct ImeJsonState {
 
 impl Default for ImeJsonState {
     /// The "no focused editable" surface: inactive, empty, no selection/composing,
-    /// `"normal"` content type (no hint), keyboard not suppressed (nothing to
+    /// default hints (assistance on, not secret), keyboard not suppressed (nothing to
     /// suppress with no field focused).
     fn default() -> Self {
         Self {
@@ -380,7 +402,7 @@ impl Default for ImeJsonState {
             comp_base: -1,
             comp_ext: -1,
             caret: None,
-            content_type: "normal",
+            hints: ImeJsonHints::default(),
             suppress_soft_keyboard: false,
             keyboard_type: "text",
         }
@@ -429,7 +451,9 @@ fn json_number(v: f32) -> String {
 /// Shape (indices UTF-16, caret logical px; absent caret ⇒ `null` components;
 /// `suppressSoftKeyboard` a real JSON boolean, not a string):
 /// `{"active":bool,"text":"...","selBase":n,"selExt":n,"compBase":n,`
-/// `"compExt":n,"caretX":f,"caretY":f,"caretW":f,"caretH":f,"contentType":"...",`
+/// `"compExt":n,"caretX":f,"caretY":f,"caretW":f,"caretH":f,"secret":bool,`
+/// `"autocorrect":bool,"suggestions":bool,"learning":bool,`
+/// `"smartPunctuation":bool,"autocapitalize":bool,"emptyBackspace":bool,`
 /// `"suppressSoftKeyboard":bool,"keyboardType":"..."}`.
 pub(crate) fn build_ime_state_json(state: &ImeJsonState) -> String {
     let (caret_x, caret_y, caret_w, caret_h) = match state.caret {
@@ -447,7 +471,7 @@ pub(crate) fn build_ime_state_json(state: &ImeJsonState) -> String {
         ),
     };
     format!(
-        "{{\"active\":{},\"text\":\"{}\",\"selBase\":{},\"selExt\":{},\"compBase\":{},\"compExt\":{},\"caretX\":{},\"caretY\":{},\"caretW\":{},\"caretH\":{},\"contentType\":\"{}\",\"suppressSoftKeyboard\":{},\"keyboardType\":\"{}\"}}",
+        "{{\"active\":{},\"text\":\"{}\",\"selBase\":{},\"selExt\":{},\"compBase\":{},\"compExt\":{},\"caretX\":{},\"caretY\":{},\"caretW\":{},\"caretH\":{},\"secret\":{},\"autocorrect\":{},\"suggestions\":{},\"learning\":{},\"smartPunctuation\":{},\"autocapitalize\":{},\"emptyBackspace\":{},\"suppressSoftKeyboard\":{},\"keyboardType\":\"{}\"}}",
         state.active,
         json_escape(&state.text),
         state.sel_base,
@@ -458,7 +482,13 @@ pub(crate) fn build_ime_state_json(state: &ImeJsonState) -> String {
         caret_y,
         caret_w,
         caret_h,
-        json_escape(state.content_type),
+        state.hints.secret,
+        state.hints.autocorrect,
+        state.hints.suggestions,
+        state.hints.learning,
+        state.hints.smart_punctuation,
+        state.hints.autocapitalize,
+        state.hints.empty_backspace,
         state.suppress_soft_keyboard,
         json_escape(state.keyboard_type),
     )
@@ -1535,13 +1565,13 @@ mod tests {
             comp_base: -1,
             comp_ext: -1,
             caret: Some((1.5, 2.0, 0.0, 10.0)),
-            content_type: "normal",
+            hints: ImeJsonHints::default(),
             suppress_soft_keyboard: false,
             keyboard_type: "text",
         };
         assert_eq!(
             build_ime_state_json(&state),
-            "{\"active\":true,\"text\":\"hi\",\"selBase\":2,\"selExt\":2,\"compBase\":-1,\"compExt\":-1,\"caretX\":1.5,\"caretY\":2,\"caretW\":0,\"caretH\":10,\"contentType\":\"normal\",\"suppressSoftKeyboard\":false,\"keyboardType\":\"text\"}"
+            "{\"active\":true,\"text\":\"hi\",\"selBase\":2,\"selExt\":2,\"compBase\":-1,\"compExt\":-1,\"caretX\":1.5,\"caretY\":2,\"caretW\":0,\"caretH\":10,\"secret\":false,\"autocorrect\":true,\"suggestions\":true,\"learning\":true,\"smartPunctuation\":true,\"autocapitalize\":true,\"emptyBackspace\":false,\"suppressSoftKeyboard\":false,\"keyboardType\":\"text\"}"
         );
     }
 
@@ -1555,13 +1585,13 @@ mod tests {
             comp_base: -1,
             comp_ext: -1,
             caret: None,
-            content_type: "normal",
+            hints: ImeJsonHints::default(),
             suppress_soft_keyboard: false,
             keyboard_type: "text",
         };
         assert_eq!(
             build_ime_state_json(&state),
-            "{\"active\":false,\"text\":\"a\\\"b\",\"selBase\":-1,\"selExt\":-1,\"compBase\":-1,\"compExt\":-1,\"caretX\":null,\"caretY\":null,\"caretW\":null,\"caretH\":null,\"contentType\":\"normal\",\"suppressSoftKeyboard\":false,\"keyboardType\":\"text\"}"
+            "{\"active\":false,\"text\":\"a\\\"b\",\"selBase\":-1,\"selExt\":-1,\"compBase\":-1,\"compExt\":-1,\"caretX\":null,\"caretY\":null,\"caretW\":null,\"caretH\":null,\"secret\":false,\"autocorrect\":true,\"suggestions\":true,\"learning\":true,\"smartPunctuation\":true,\"autocapitalize\":true,\"emptyBackspace\":false,\"suppressSoftKeyboard\":false,\"keyboardType\":\"text\"}"
         );
     }
 
@@ -1569,7 +1599,7 @@ mod tests {
     fn build_ime_state_json_default_is_inactive_empty() {
         assert_eq!(
             build_ime_state_json(&ImeJsonState::default()),
-            "{\"active\":false,\"text\":\"\",\"selBase\":-1,\"selExt\":-1,\"compBase\":-1,\"compExt\":-1,\"caretX\":null,\"caretY\":null,\"caretW\":null,\"caretH\":null,\"contentType\":\"normal\",\"suppressSoftKeyboard\":false,\"keyboardType\":\"text\"}"
+            "{\"active\":false,\"text\":\"\",\"selBase\":-1,\"selExt\":-1,\"compBase\":-1,\"compExt\":-1,\"caretX\":null,\"caretY\":null,\"caretW\":null,\"caretH\":null,\"secret\":false,\"autocorrect\":true,\"suggestions\":true,\"learning\":true,\"smartPunctuation\":true,\"autocapitalize\":true,\"emptyBackspace\":false,\"suppressSoftKeyboard\":false,\"keyboardType\":\"text\"}"
         );
     }
 
@@ -1610,33 +1640,40 @@ mod tests {
     }
 
     #[test]
-    fn build_ime_state_json_encodes_content_type_password() {
+    fn build_ime_state_json_encodes_every_hint_flag() {
         let state = ImeJsonState {
-            content_type: "password",
+            hints: ImeJsonHints {
+                secret: true,
+                autocorrect: false,
+                suggestions: false,
+                learning: false,
+                smart_punctuation: false,
+                autocapitalize: false,
+                empty_backspace: true,
+            },
             ..ImeJsonState::default()
         };
-        assert!(
-            build_ime_state_json(&state).contains("\"contentType\":\"password\""),
-            "password content type must ride the JSON DTO explicitly, not via Debug"
-        );
+        let json = build_ime_state_json(&state);
+        for flag in [
+            "\"secret\":true",
+            "\"autocorrect\":false",
+            "\"suggestions\":false",
+            "\"learning\":false",
+            "\"smartPunctuation\":false",
+            "\"autocapitalize\":false",
+            "\"emptyBackspace\":true",
+        ] {
+            assert!(json.contains(flag), "{flag} missing from {json}");
+        }
+        assert!(!json.contains("contentType"), "{json}");
     }
 
     #[test]
-    fn build_ime_state_json_encodes_content_type_no_suggestions() {
-        let state = ImeJsonState {
-            content_type: "noSuggestions",
-            ..ImeJsonState::default()
-        };
-        assert!(build_ime_state_json(&state).contains("\"contentType\":\"noSuggestions\""));
-    }
-
-    #[test]
-    fn build_ime_state_json_encodes_content_type_normal() {
-        let state = ImeJsonState {
-            content_type: "normal",
-            ..ImeJsonState::default()
-        };
-        assert!(build_ime_state_json(&state).contains("\"contentType\":\"normal\""));
+    fn build_ime_state_json_default_hints_leave_assistance_on() {
+        let json = build_ime_state_json(&ImeJsonState::default());
+        assert!(json.contains("\"secret\":false"), "{json}");
+        assert!(json.contains("\"suggestions\":true"), "{json}");
+        assert!(json.contains("\"emptyBackspace\":false"), "{json}");
     }
 
     #[test]
