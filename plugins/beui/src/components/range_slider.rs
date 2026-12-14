@@ -87,7 +87,7 @@ use crate::press::{Lane, inside_inclusive as inside, presses};
 use crate::style;
 use crate::text::{Label as ShapedText, ThemeTextType};
 use crate::tokens::motion::{SPRING_GLIDE, SPRING_PANEL, SPRING_PRESS};
-use crate::tokens::sans_family;
+use crate::tokens::{BeuiMetrics, sans_family};
 
 /// Width used when the incoming constraints are horizontally unbounded — every
 /// variant is `w-full`, which has no intrinsic width.
@@ -1150,6 +1150,7 @@ impl Widget for RangeSliderWidget {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         let theme = Theme::from_layout_ctx(ctx);
         let colors = resolve_colors(theme);
+        let floor = BeuiMetrics::resolve(theme).min_touch_target;
         let disabled = self.disabled;
         let tint =
             move |color: Color| style::disabled_tint(color, disabled, style::DISABLED_OPACITY);
@@ -1214,7 +1215,10 @@ impl Widget for RangeSliderWidget {
                 .layout_themed(ctx, &bubble_style(tint(colors.page)), BUBBLE_ROLE);
         }
 
-        self.size = bc.constrain(Size::new(width, height));
+        // The laid-out box is the hit box, so it clears the density's touch
+        // floor (`0.0` in the comfortable set). The default variant paints its
+        // slab and thumb at their authored size, centred in the taller box.
+        self.size = bc.constrain(Size::new(width, height.max(floor)));
         self.size
     }
 
@@ -1484,6 +1488,11 @@ impl RangeSliderWidget {
         ink: &Ink<'_>,
         focused: bool,
     ) {
+        // The box can be taller than the slab (a touch floor); the slab, ticks
+        // and thumb stay at their authored size, centred in it.
+        let slab = Size::new(size.width, size.height.min(DEFAULT_TRACK_HEIGHT));
+        let origin = Point::new(origin.x, origin.y + (size.height - slab.height) / 2.0);
+        let size = slab;
         let fraction = self.fraction();
         scene.fill_rounded_rect(origin, size, style::RADIUS_LG, ink.tint(ink.colors.muted));
 
@@ -2125,6 +2134,37 @@ mod tests {
     }
 
     // ---- Layout: every variant is constructible ---------------------------
+
+    #[test]
+    fn the_hit_height_clears_the_touch_floor_and_the_comfortable_set_is_unchanged() {
+        use crate::tokens::{Density, theme_with_density};
+        let layout_under = |theme: Option<&Theme>| {
+            let mut counter = 0u64;
+            let mut w = View::<Values>::build(
+                &view(50.0, RangeSliderVariant::Default),
+                &mut BuildCtx::new(&mut counter),
+            );
+            let mut tcx = TextContext::new();
+            let mut ctx = LayoutCtx::with_resources(
+                Some(&mut tcx as &mut dyn Any),
+                theme.map(|t| t as &dyn Any),
+            );
+            w.layout(
+                &mut ctx,
+                &BoxConstraints::new(Size::ZERO, Size::new(WIDTH, 400.0)),
+            )
+        };
+        assert_eq!(layout_under(None).height, DEFAULT_TRACK_HEIGHT);
+        let comfortable = theme_with_density(Density::Comfortable);
+        assert_eq!(
+            layout_under(Some(&comfortable)).height,
+            DEFAULT_TRACK_HEIGHT
+        );
+        let touch = theme_with_density(Density::Touch);
+        let floor = BeuiMetrics::resolve(Some(&touch)).min_touch_target;
+        assert!(floor >= 44.0);
+        assert!(layout_under(Some(&touch)).height >= floor);
+    }
 
     #[test]
     fn every_variant_lays_itself_out_at_its_own_authored_height() {

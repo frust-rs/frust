@@ -17,8 +17,13 @@
 //! this part does **not** take the opt-out. The initials follow the OS text
 //! scale and the circle's edge is multiplied by the same factor, so the glyphs
 //! never outgrow the circle and the proportions hold. At scale `1.0` (every
-//! theme without a text scale) the edge is the plain base size. The edge does
-//! not follow the density: an avatar is not a touch target.
+//! theme without a text scale) the edge is the plain base size.
+//!
+//! An avatar given an explicit [`size`](AvatarView::size) keeps that edge under
+//! every density. One with no explicit size is the default [`AvatarSize::Md`]
+//! scaled by [`BeuiMetrics::height_md`] over the comfortable `md` height, so it
+//! keeps pace with the controls beside it (28 px comfortable); its initials
+//! scale with the edge.
 //!
 //! # Differences from the web part
 //!
@@ -40,7 +45,7 @@ use kurbo::Vec2;
 use std::marker::PhantomData;
 
 use crate::text::{LabelRun, ThemeTextType};
-use crate::tokens::{BEUI_LIGHT, sans_family};
+use crate::tokens::{BEUI_LIGHT, BeuiMetrics, sans_family};
 
 /// The type-scale role the initials take their family from at layout (the
 /// message row's avatar uses the same one).
@@ -96,11 +101,11 @@ pub enum AvatarTone {
 
 /// The initials style: `font-medium` at the size's text size. The family here is
 /// the unthemed base; layout shapes in [`AVATAR_ROLE`]'s family.
-fn initials_style(size: AvatarSize) -> TextStyle {
+fn initials_style(size: AvatarSize, scale: f64) -> TextStyle {
     TextStyle::default()
         .with_family(sans_family())
         .with_weight(FontWeight::MEDIUM)
-        .with_size(size.text_size() as f32)
+        .with_size((size.text_size() * scale) as f32)
         .with_color(Color::BLACK)
 }
 
@@ -197,7 +202,8 @@ impl AvatarPaint {
 /// The retained widget behind the avatar.
 pub struct AvatarWidget {
     initials: LabelRun,
-    size: AvatarSize,
+    /// The caller's explicit size; `None` is the density-following default.
+    size: Option<AvatarSize>,
     tone: AvatarTone,
     label: Option<String>,
     child: Option<ChildPod>,
@@ -206,6 +212,21 @@ pub struct AvatarWidget {
 }
 
 impl AvatarWidget {
+    /// The size the edge is based on.
+    fn base(&self) -> AvatarSize {
+        self.size.unwrap_or_default()
+    }
+
+    /// How much the density scales the base edge: only an avatar with no
+    /// explicit size follows [`BeuiMetrics::height_md`].
+    fn density_scale(&self, m: &BeuiMetrics) -> f64 {
+        if self.size.is_none() {
+            m.height_md / crate::style::HEIGHT_MD
+        } else {
+            1.0
+        }
+    }
+
     /// The initials this widget shows (already upper-cased and cut).
     pub fn initials(&self) -> &str {
         self.initials.content()
@@ -230,7 +251,8 @@ impl AvatarWidget {
 impl Widget for AvatarWidget {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         let scale = Theme::from_layout_ctx(ctx).map_or(1.0, |t| f64::from(t.text_scale()));
-        let edge = self.size.edge() * scale;
+        let density = self.density_scale(&BeuiMetrics::resolve(Theme::from_layout_ctx(ctx)));
+        let edge = self.base().edge() * density * scale;
         let size = bc.constrain(Size::new(edge, edge));
         self.edge = size.width.min(size.height);
         match &mut self.child {
@@ -239,8 +261,11 @@ impl Widget for AvatarWidget {
                 child.set_origin(Point::ORIGIN);
             }
             None => {
-                self.initials
-                    .layout_themed(ctx, &initials_style(self.size), AVATAR_ROLE);
+                self.initials.layout_themed(
+                    ctx,
+                    &initials_style(self.base(), density),
+                    AVATAR_ROLE,
+                );
             }
         }
         size
@@ -293,7 +318,7 @@ impl Widget for AvatarWidget {
 /// A circular initials avatar. See the [module docs](self).
 pub struct AvatarView<State: 'static = ()> {
     initials: String,
-    size: AvatarSize,
+    size: Option<AvatarSize>,
     tone: AvatarTone,
     label: Option<String>,
     image: Option<AnyView<State>>,
@@ -304,7 +329,7 @@ pub struct AvatarView<State: 'static = ()> {
 pub fn avatar<State: 'static>(initials: impl Into<String>) -> AvatarView<State> {
     AvatarView {
         initials: normalize_initials(&initials.into()),
-        size: AvatarSize::default(),
+        size: None,
         tone: AvatarTone::default(),
         label: None,
         image: None,
@@ -313,9 +338,10 @@ pub fn avatar<State: 'static>(initials: impl Into<String>) -> AvatarView<State> 
 }
 
 impl<State: 'static> AvatarView<State> {
-    /// Pick the edge ([`AvatarSize::Md`] by default).
+    /// Pick the edge. Unset, the avatar is [`AvatarSize::Md`] scaled by the
+    /// density (see the [module docs](self)); a size set here is fixed.
     pub fn size(mut self, size: AvatarSize) -> Self {
-        self.size = size;
+        self.size = Some(size);
         self
     }
 
@@ -350,7 +376,7 @@ impl<State: 'static> View<State> for AvatarView<State> {
             tone: self.tone,
             label: self.label.clone(),
             child: self.image.as_ref().map(|view| build_child(view, ctx)),
-            edge: self.size.edge(),
+            edge: self.size.unwrap_or_default().edge(),
         }
     }
 
@@ -462,6 +488,45 @@ mod tests {
             AvatarSize::Md.edge(),
             crate::agents::message::MESSAGE_AVATAR_SIZE
         );
+    }
+
+    /// Lay `view` out under `theme`.
+    fn laid_out_under<V: View<()>>(view: &V, theme: &Theme) -> Size {
+        let mut next_id = 0u64;
+        let mut widget = view.build(&mut BuildCtx::new(&mut next_id));
+        let mut text_ctx = TextContext::new();
+        let mut layout =
+            LayoutCtx::with_resources(Some(&mut text_ctx as &mut dyn Any), Some(theme as &dyn Any));
+        widget.layout(&mut layout, &BoxConstraints::loose(Size::new(400.0, 400.0)))
+    }
+
+    #[test]
+    fn the_default_edge_follows_the_density_and_an_explicit_size_does_not() {
+        use crate::tokens::{Density, theme_with_density};
+        // No extension and the comfortable set: today's 28 px.
+        assert_eq!(laid_out(&avatar_of("ab")).1, Size::new(28.0, 28.0));
+        let comfortable = theme_with_density(Density::Comfortable);
+        assert_eq!(
+            laid_out_under(&avatar_of("ab"), &comfortable),
+            Size::new(28.0, 28.0)
+        );
+
+        let touch = theme_with_density(Density::Touch);
+        let m = BeuiMetrics::resolve(Some(&touch));
+        let edge = 28.0 * m.height_md / 40.0;
+        assert!(edge > 28.0);
+        assert_eq!(
+            laid_out_under(&avatar_of("ab"), &touch),
+            Size::new(edge, edge)
+        );
+        // An explicit size is untouched, even when it is the default's value.
+        for size in [AvatarSize::Sm, AvatarSize::Md, AvatarSize::Lg] {
+            assert_eq!(
+                laid_out_under(&avatar_of("ab").size(size), &touch),
+                Size::new(size.edge(), size.edge()),
+                "{size:?}"
+            );
+        }
     }
 
     #[test]
