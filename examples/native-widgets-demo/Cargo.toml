@@ -22,6 +22,10 @@ frust = { package = "frust-ui", path = "../../crates/frust" }
 # its own typefaces so native controls exercise a design system's font on every page.
 frust-glyph = { path = "../../plugins/glyph" }
 
+# beUI parts on the Lab's Frust parts page (pull-to-refresh, grouped list, bottom sheet,
+# masked input), used without `frust_beui::install`, so Glyph stays this app's theme.
+frust-beui = { path = "../../plugins/beui" }
+
 # Present so the release-only `lean` feature can cap the log level. Never make
 # the cap unconditional: `profile` builds must keep `frust-perf` output.
 log = "0.4"

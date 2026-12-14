@@ -7,7 +7,7 @@
 //! | Home | [`home`] | work rows pushing [`detail`] pages |
 //! | Controls | [`controls_tab`] | [`controls`], [`new_controls`], [`composite`] |
 //! | Dialogs | [`dialogs`] | [`alerts`], [`sheet`] and the chrome's menus |
-//! | Lab | [`lab`] | [`macos`], [`tab_bar`], [`stress`], [`sandwich`] |
+//! | Lab | [`lab`] | [`macos`], [`tab_bar`], [`stress`], [`sandwich`]; pushes [`frust_parts`] |
 //!
 //! # Page-fn contract
 //!
@@ -29,6 +29,7 @@ pub mod controls;
 pub mod controls_tab;
 pub mod detail;
 pub mod dialogs;
+pub mod frust_parts;
 pub mod home;
 pub mod lab;
 pub mod macos;
@@ -49,7 +50,8 @@ pub const TAB_SUMMARIES: [&str; Tab::COUNT] = [
     "Native chrome around a frust-drawn home: rows push detail pages.",
     "Every native control beside its frust-drawn peer, one signal each.",
     "Native alerts, sheets and the chrome's own pull-down menus.",
-    "Slot accounting, the stress harness, sandwich paint and the macOS reference.",
+    "Slot accounting, the stress harness, sandwich paint, the macOS reference and the Frust \
+     parts page.",
 ];
 
 /// One-line summary per section, index-aligned with
