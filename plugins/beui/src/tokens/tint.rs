@@ -24,7 +24,9 @@
 //!   surface sits on.
 //! - **`border`** is the hue mixed into `surface` at 34 %.
 //! - **`ink`** starts at the hue and steps toward `on_surface` until its WCAG
-//!   contrast ratio against `fill` reaches 4.5:1, the normal-text floor.
+//!   contrast ratio against `fill` reaches 4.5:1, the normal-text floor. If
+//!   even `on_surface` falls short (a custom scheme), the ink is black or
+//!   white, whichever contrasts more, so the floor holds for any theme.
 //!
 //! Neutral's fill is `surface_container` (flattened onto `surface` when a scheme
 //! makes it translucent), its border is `outline_variant`, and its ink starts at
@@ -124,13 +126,23 @@ fn hue(theme: Option<&Theme>, scheme: &ColorScheme, tone: StatusTone) -> Option<
     Some(opaque(hue))
 }
 
-/// The first of `start`'s even steps toward `toward` that reads on `fill` at
-/// [`MIN_INK_CONTRAST`]; `toward` itself when none does sooner.
+/// The first of `start`'s even steps toward `toward` (`toward` itself last)
+/// that reads on `fill` at [`MIN_INK_CONTRAST`]. When even `toward` does not —
+/// a custom scheme whose `on_surface` is too close to its surface — black or
+/// white, whichever contrasts more: one of the two always reaches at least
+/// √21 ≈ 4.58:1 against any opaque colour, so the floor holds for every scheme.
 fn legible_ink(start: Color, toward: Color, fill: Color) -> Color {
-    (0..INK_STEPS)
+    (0..=INK_STEPS)
         .map(|step| mix(start, toward, f32::from(step) / f32::from(INK_STEPS)))
         .find(|ink| contrast_ratio(*ink, fill) >= MIN_INK_CONTRAST)
-        .unwrap_or(toward)
+        .unwrap_or_else(|| {
+            let (black, white) = (Color::BLACK, Color::WHITE);
+            if contrast_ratio(black, fill) >= contrast_ratio(white, fill) {
+                black
+            } else {
+                white
+            }
+        })
 }
 
 /// `color` with its alpha forced to 1.
@@ -300,6 +312,31 @@ mod tests {
                     "{tone:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_floor_holds_when_on_surface_itself_is_too_weak() {
+        // A custom scheme whose on_surface is a mid grey close to its surface:
+        // stepping toward it cannot reach 4.5:1, so the ink falls back to the
+        // better of black and white.
+        let grey = Color::from_rgb8(0x9a, 0x9a, 0x9a);
+        let surface = Color::from_rgb8(0x80, 0x80, 0x80);
+        let theme = Theme::builder(crate::theme())
+            .brightness(Brightness::Light)
+            .map_colors_light(|mut s| {
+                s.surface = surface;
+                s.on_surface = grey;
+                s.on_surface_variant = grey;
+                s
+            })
+            .build();
+        for tone in TONES {
+            let t = tint(Some(&theme), tone);
+            assert!(
+                contrast_ratio(t.ink, t.fill) >= MIN_INK_CONTRAST,
+                "{tone:?}"
+            );
         }
     }
 
