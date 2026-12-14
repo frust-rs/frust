@@ -682,9 +682,17 @@ pub fn theme() -> Theme {
 ///
 /// This is what [`install_with_density`](crate::install_with_density) seeds.
 pub fn theme_with_density(density: Density) -> Theme {
-    ThemeBuilder::new(theme())
-        .extension(BeuiMetrics::for_density(density))
-        .build()
+    theme_with_metrics(BeuiMetrics::for_density(density))
+}
+
+/// The beUI theme with `metrics` attached as the [`BeuiMetrics`] extension —
+/// [`theme()`](fn@theme) otherwise unchanged.
+///
+/// The general form of [`theme_with_density`]: start from a resolved set,
+/// adjust fields, attach. This is what
+/// [`install_with_metrics`](crate::install_with_metrics) seeds.
+pub fn theme_with_metrics(metrics: BeuiMetrics) -> Theme {
+    ThemeBuilder::new(theme()).extension(metrics).build()
 }
 
 #[cfg(test)]

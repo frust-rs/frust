@@ -40,5 +40,5 @@ pub use palette::{BEUI_DARK, BEUI_LIGHT, BeuiGlass, BeuiGradient, BeuiPalette, p
 pub use theme::{
     BEUI_DESIGN_LANGUAGE, BeuiTokens, FALLBACK_RING, GEIST_FAMILY, GEIST_MONO_FAMILY, color_scheme,
     color_scheme_dark, color_scheme_light, glass_scale, mono_family, native_typefaces, sans_family,
-    shape_scale, theme, theme_with_density, type_scale,
+    shape_scale, theme, theme_with_density, theme_with_metrics, type_scale,
 };

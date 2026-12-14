@@ -188,7 +188,7 @@ pub use tokens::{
 // bare `tokens::theme` names both the module and the function (Rust keeps them
 // in separate namespaces), and a single-name re-export would lift *both* to the
 // crate root, publishing a second path to everything behind `tokens::theme`.
-pub use tokens::theme::{theme, theme_with_density};
+pub use tokens::theme::{theme, theme_with_density, theme_with_metrics};
 
 /// Make beUI this app's starting point.
 ///
@@ -241,6 +241,30 @@ pub fn install_with_density(density: Density) {
     }
 }
 
+/// [`install`], seeding [`theme_with_metrics`]`(metrics)` — the same two
+/// pushes, timing and thread contract as [`install_with_density`], for an app
+/// that runs on its own size set.
+///
+/// The large-desktop recipe: start from [`BeuiMetrics::comfortable`], raise the
+/// rungs, attach.
+///
+/// ```no_run
+/// let mut m = frust_beui::BeuiMetrics::comfortable();
+/// m.height_md = 44.0;
+/// m.height_lg = 48.0;
+/// m.height_input = 48.0;
+/// m.text_sm = 15.0;
+/// m.text_base = 17.0;
+/// m.min_touch_target = 44.0;
+/// frust_beui::install_with_metrics(m);
+/// ```
+pub fn install_with_metrics(metrics: BeuiMetrics) {
+    frust::set_default_theme(theme_with_metrics(metrics));
+    for bytes in font_data() {
+        frust::register_app_fonts(bytes.to_vec());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use frust::{Brightness, DesignLanguage, NativeTypefaces};
@@ -281,6 +305,10 @@ mod tests {
             crate::BeuiMetrics::touch()
         );
         let _: fn(crate::Density) = crate::install_with_density;
+        let _: fn(crate::BeuiMetrics) -> frust::Theme = crate::theme_with_metrics;
+        let _: fn(crate::BeuiMetrics) = crate::install_with_metrics;
+        assert_eq!(crate::style::TEXT_LG, 18.0);
+        assert_eq!(crate::style::TEXT_3XL, 30.0);
 
         // ...and the module paths the components consume read-only.
         assert_eq!(crate::style::HEIGHT_MD, 40.0);
