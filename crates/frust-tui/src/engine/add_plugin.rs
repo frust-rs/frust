@@ -34,8 +34,9 @@ pub use frust_drive::plugin::AddReport;
 /// retries or steps back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddPluginStep {
-    /// The plugin selection cards, enumerated from the built-in
-    /// [`PluginCatalog`].
+    /// The plugin selection cards, enumerated from the dialog's
+    /// [`PluginCatalog`] (built-in, plus the project's declared plugins once
+    /// discovery returns).
     Select,
     /// The selected plugin's optional-feature checkboxes.
     Options,
@@ -109,6 +110,12 @@ pub struct AddPluginDialog {
     pub step: AddPluginStep,
     /// The generated project the contributions are applied to.
     pub project_root: PathBuf,
+    /// The catalog the cards are built from and the apply step resolves ids
+    /// against: the built-in registry at first, then the project's catalog
+    /// once discovery returns ([`AddPluginDialog::merge_discovered`]).
+    pub catalog: PluginCatalog,
+    /// The discovery warnings, shown on the select step.
+    pub warnings: Vec<String>,
     /// The selectable plugin cards.
     pub entries: Vec<PluginEntry>,
     /// The highlighted selection card (`↑`/`↓` move it, wrapping); a disabled
@@ -130,10 +137,13 @@ impl AddPluginDialog {
     /// cards start disabled pending the off-thread probe (see
     /// [`set_sibling_available`](AddPluginDialog::set_sibling_available)).
     pub fn new(project_root: PathBuf) -> Self {
+        let catalog = PluginCatalog::built_in();
         Self {
             step: AddPluginStep::Select,
             project_root,
-            entries: build_entries(),
+            entries: build_entries(&catalog),
+            catalog,
+            warnings: Vec::new(),
             cursor: 0,
             features: Vec::new(),
             feature_cursor: 0,
@@ -268,6 +278,27 @@ impl AddPluginDialog {
         }
     }
 
+    /// Adopt the project's discovered `catalog` and its `warnings`: the cards
+    /// are rebuilt from it, a card already present keeps its state, and the
+    /// cursor stays on the entry it was on (by id), so a selection made while
+    /// discovery ran survives. The step, the live features and the report are
+    /// untouched.
+    pub fn merge_discovered(&mut self, catalog: PluginCatalog, warnings: Vec<String>) {
+        let highlighted = self.selected_entry().map(|e| e.id.clone());
+        let mut entries = build_entries(&catalog);
+        for entry in &mut entries {
+            if let Some(old) = self.entries.iter().find(|old| old.id == entry.id) {
+                *entry = old.clone();
+            }
+        }
+        self.cursor = highlighted
+            .and_then(|id| entries.iter().position(|e| e.id == id))
+            .unwrap_or_else(|| self.cursor.min(entries.len().saturating_sub(1)));
+        self.entries = entries;
+        self.catalog = catalog;
+        self.warnings = warnings;
+    }
+
     /// Move to the report step with a successful per-edit `report`.
     pub fn succeed(&mut self, report: AddReport) {
         self.report = Some(report);
@@ -290,11 +321,10 @@ const SIBLING_ABSENT: &str = "needs a sibling checkout";
 /// probe resolves.
 const SIBLING_PENDING: &str = "checking for the required sibling checkout…";
 
-/// Build the selection cards from the built-in plugin catalog
-/// ([`PluginCatalog::built_in`]). A card that requires a sibling checkout starts disabled
+/// Build the selection cards from `catalog`. A card that requires a sibling checkout starts disabled
 /// pending the probe; every other card is immediately selectable.
-fn build_entries() -> Vec<PluginEntry> {
-    PluginCatalog::built_in()
+fn build_entries(catalog: &PluginCatalog) -> Vec<PluginEntry> {
+    catalog
         .specs()
         .map(|spec| {
             let sibling_gated = spec.requires_sibling.is_some();

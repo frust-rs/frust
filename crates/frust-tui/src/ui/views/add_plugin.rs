@@ -108,7 +108,7 @@ pub fn render(
             // The scroll window is derived from this frame's geometry rather
             // than persisted (matching the rest of this view), so the engine's
             // wrapping cursor stays the single source of truth.
-            let visible = visible_entries(inner.height);
+            let visible = visible_entries(inner.height, dialog.warnings.len().min(1));
             let offset = scroll_offset(dialog.cursor, dialog.entries.len(), visible);
             let mut header = vec![Span::styled(
                 "Choose a plugin to add to this project",
@@ -128,6 +128,20 @@ pub fn render(
             }
             frame.render_widget(Paragraph::new(Line::from(header)), row_rect(y));
             advance(&mut y);
+            if let Some(first) = dialog.warnings.first() {
+                // One row: the first discovery warning, and how many more.
+                let more = dialog.warnings.len() - 1;
+                let text = if more == 0 {
+                    first.clone()
+                } else {
+                    format!("{first} (+{more} more)")
+                };
+                frame.render_widget(
+                    Paragraph::new(Line::styled(text, Style::default().fg(theme.warn()))),
+                    row_rect(y),
+                );
+                advance(&mut y);
+            }
             for (i, entry) in dialog.entries.iter().enumerate().skip(offset).take(visible) {
                 // Reserve the trailing 2 rows for the button row + hint line
                 // unconditionally force-appended after this loop (the "Pad
@@ -257,7 +271,9 @@ pub fn render(
 /// plus the border and top padding.
 fn inner_rows(dialog: &AddPluginDialog) -> u16 {
     let body = match dialog.step {
-        AddPluginStep::Select => 1 + dialog.entries.len() as u16 * 2,
+        AddPluginStep::Select => {
+            1 + dialog.warnings.len().min(1) as u16 + dialog.entries.len() as u16 * 2
+        }
         AddPluginStep::Options => {
             1 + (dialog.features.len().max(1) as u16)
                 * if dialog.features.is_empty() { 1 } else { 2 }
@@ -275,13 +291,14 @@ fn inner_rows(dialog: &AddPluginDialog) -> u16 {
 }
 
 /// How many two-row selection cards fit in an `inner_height`-row modal body:
-/// the "Choose a plugin…" header row plus the two rows the button/hint block
+/// the "Choose a plugin…" header row, `warning_rows` rows of discovery warning,
+/// plus the two rows the button/hint block
 /// reserves at the bottom come off first, and what is left splits in two.
 ///
 /// Floored at 1 so a degenerate box still tries to draw the focused card — the
 /// paint loop's own bottom guard drops it when even that does not fit.
-fn visible_entries(inner_height: u16) -> usize {
-    (usize::from(inner_height.saturating_sub(3)) / 2).max(1)
+fn visible_entries(inner_height: u16, warning_rows: usize) -> usize {
+    (usize::from(inner_height.saturating_sub(3)).saturating_sub(warning_rows) / 2).max(1)
 }
 
 /// The absolute index of the first entry drawn, for a list of `len` entries
@@ -637,10 +654,12 @@ mod tests {
     #[test]
     fn visible_entries_reserves_the_header_and_footer_rows() {
         // The 100x30 workbench case: a 22-row inner box shows 9 cards.
-        assert_eq!(visible_entries(22), 9);
-        assert_eq!(visible_entries(5), 1);
-        assert_eq!(visible_entries(3), 1);
-        assert_eq!(visible_entries(0), 1);
+        assert_eq!(visible_entries(22, 0), 9);
+        assert_eq!(visible_entries(5, 0), 1);
+        assert_eq!(visible_entries(3, 0), 1);
+        assert_eq!(visible_entries(0, 0), 1);
+        assert_eq!(visible_entries(22, 1), 9);
+        assert_eq!(visible_entries(23, 1), 9);
     }
 
     /// The report step renders a distinct `»` glyph for

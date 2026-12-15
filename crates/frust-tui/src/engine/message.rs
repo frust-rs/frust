@@ -727,6 +727,17 @@ pub enum Message {
     /// Step the dialog back (Esc / the Back button); closes it on the first or
     /// report step.
     AddPluginBack,
+    /// The off-thread plugin discovery for `project_root` returned the
+    /// project's catalog and its warnings. Dropped unless the Add Plugin
+    /// dialog is still open on that project.
+    AddPluginDiscovered {
+        /// The project the discovery ran against.
+        project_root: PathBuf,
+        /// The built-in registry plus the plugins the project declares.
+        catalog: frust_drive::plugin::PluginCatalog,
+        /// One line per discovery warning.
+        warnings: Vec<String>,
+    },
     /// The off-thread apply succeeded; the dialog shows the per-edit report.
     AddPluginSucceeded(AddReport),
     /// The off-thread apply failed; the dialog shows the error and offers a
