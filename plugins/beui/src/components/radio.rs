@@ -275,7 +275,7 @@ impl Widget for RadioWidget {
         let theme = Theme::from_paint_ctx(ctx);
         let colors = resolve_colors(theme, self.hovered && !self.selected);
         let reduce = theme.is_some_and(|t| t.motion.reduce_motion);
-        let focused = ctx.has_focus();
+        let focused = ctx.is_focused_for_ring() && !self.disabled;
         let now = ctx.frame_time();
 
         let mut owes_frame = false;
@@ -441,7 +441,7 @@ impl Widget for RadioWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
-        ctx.push_node(Role::RadioButton, |node| {
+        let id = ctx.push_node(Role::RadioButton, |node| {
             if let Some(label) = &self.label {
                 node.set_label(label.as_str());
             }
@@ -452,12 +452,20 @@ impl Widget for RadioWidget {
                 node.add_action(Action::Click);
             }
         });
+        if ctx.has_focus() && !self.disabled {
+            ctx.set_focused(id);
+        }
+    }
+
+    fn is_focusable(&self) -> bool {
+        !self.disabled
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::button::key_rig::{self, Rig};
     use frust::FrameTime;
     use frust::authoring::{
         BezPath, EventOutcome, Key, KeyEvent, Modifiers, NamedKey, PointerButton, PointerEvent,
@@ -854,11 +862,16 @@ mod tests {
     }
 
     #[test]
-    fn focus_paints_the_offset_ring_in_the_beui_ring_token() {
+    fn keyboard_focus_paints_the_offset_ring_in_the_beui_ring_token() {
         let mut h = Harness::new(false);
         assert_eq!(h.paint().strokes.len(), 1, "the border only, at rest");
 
         h.dispatch(&pointer(PointerPhase::Down, 10.0, 10.0));
+        assert!(h.root.is_focus_active());
+        assert_eq!(h.paint().strokes.len(), 1, "a press focus paints no ring");
+
+        let mut h = Harness::new(false);
+        h.dispatch(&key_rig::key(Key::Named(NamedKey::Tab), false));
         assert!(h.root.is_focus_active());
         let rec = h.paint();
         assert_eq!(rec.strokes.len(), 2, "border + ring");
@@ -867,6 +880,29 @@ mod tests {
         assert_eq!(color, BeuiTokens::resolve_ring(None, Some(&crate::theme())));
         assert!(bbox.x0 <= -RADIO_RING_OFFSET);
         assert!(bbox.x1 >= RADIO_SIZE + RADIO_RING_OFFSET);
+    }
+
+    /// A disabled item ahead of two enabled ones.
+    fn items(_: &mut Picks) -> frust::FlexView<Picks> {
+        frust::column::<Picks>()
+            .child(view(false, true).label("never"))
+            .child(view(false, false).label("daily"))
+            .child(view(true, false).label("weekly"))
+    }
+
+    #[test]
+    fn tab_skips_a_disabled_item_lands_selects_with_space_and_moves_on() {
+        let mut rig = Rig::new(Picks::default(), items);
+        rig.tab();
+        assert_eq!(rig.focused().as_deref(), Some("daily"));
+        // An item binds no arrow, after a press or a Tab alike.
+        rig.press(Key::Named(NamedKey::ArrowDown));
+        assert_eq!(rig.state.count, 0);
+        rig.press(key_rig::space());
+        assert_eq!(rig.state.count, 1);
+        rig.tab();
+        assert_eq!(rig.focused().as_deref(), Some("weekly"));
+        assert!(!widget(false, true).is_focusable());
     }
 
     #[test]

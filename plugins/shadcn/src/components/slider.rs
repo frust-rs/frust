@@ -476,7 +476,7 @@ impl Widget for SliderWidget {
         let theme = Theme::from_paint_ctx(ctx);
         let colors = resolve_colors(theme);
         let ring = style::with_alpha(style::ring_color(None, theme), style::FOCUS_RING_OPACITY);
-        let focused = ctx.has_focus();
+        let focused = ctx.is_focused_for_ring();
         let origin = ctx.origin();
         let size = ctx.size();
         let tint = |color: Color| style::disabled_tint(color, self.disabled);
@@ -687,8 +687,8 @@ impl Widget for SliderWidget {
     fn semantics(&self, ctx: &mut SemanticsCtx) {
         // One thumb is one `Role::Slider` node; a multi-thumb slider wraps its
         // thumbs in a group, since accesskit has no multi-value slider.
-        let push_thumb = |ctx: &mut SemanticsCtx, value: f64| {
-            ctx.push_node(Role::Slider, |node| {
+        let push_thumb = |ctx: &mut SemanticsCtx, index: usize, value: f64| {
+            let id = ctx.push_node(Role::Slider, |node| {
                 if let Some(label) = &self.label {
                     node.set_label(label.as_str());
                 }
@@ -706,9 +706,13 @@ impl Widget for SliderWidget {
                     node.add_action(Action::SetValue);
                 }
             });
+            // The thumb the arrow keys move (`focused_thumb`) is the focused node.
+            if ctx.has_focus() && !self.disabled && index == self.focused_thumb {
+                ctx.set_focused(id);
+            }
         };
         match self.values.len() {
-            1 => push_thumb(ctx, self.values[0]),
+            1 => push_thumb(ctx, 0, self.values[0]),
             _ => {
                 ctx.push_container(
                     Role::Group,
@@ -721,13 +725,18 @@ impl Widget for SliderWidget {
                         }
                     },
                     |ctx| {
-                        for value in &self.values {
-                            push_thumb(ctx, *value);
+                        for (index, value) in self.values.iter().enumerate() {
+                            push_thumb(ctx, index, *value);
                         }
                     },
                 );
             }
         }
+    }
+
+    /// A Tab stop unless disabled; the arrow keys move within it.
+    fn is_focusable(&self) -> bool {
+        !self.disabled
     }
 }
 
@@ -1350,13 +1359,17 @@ mod tests {
     }
 
     #[test]
-    fn focus_paints_the_thumbs_ring_after_a_press() {
+    fn focus_paints_the_thumbs_ring_after_tab_and_not_after_a_press() {
         let mut h = Harness::new(vec![50.0]);
         assert_eq!(h.paint().strokes.len(), 1, "hairline only at rest");
         h.dispatch(&pointer(PointerPhase::Down, WIDTH / 2.0, 8.0));
         assert!(h.root.is_focus_active());
         // Release so the capture-driven ring is not what is being observed.
         h.dispatch(&pointer(PointerPhase::Up, WIDTH / 2.0, 8.0));
+        assert_eq!(h.paint().strokes.len(), 1, "no focus ring for a press");
+
+        let mut h = Harness::new(vec![50.0]);
+        h.dispatch(&tab_key(false));
         let rec = h.paint();
         assert_eq!(rec.strokes.len(), 2, "focus ring + hairline");
         assert_eq!(rec.strokes[0].1, SLIDER_THUMB_RING_WIDTH);
@@ -1610,5 +1623,142 @@ mod tests {
             assert_eq!(log.outer_starts, 1);
             assert_eq!(log.changes, 0);
         }
+    }
+
+    // ---- Tab traversal -----------------------------------------------------
+
+    fn tab_key(shift: bool) -> InputEvent {
+        InputEvent::Key(KeyEvent {
+            key: Key::Named(NamedKey::Tab),
+            modifiers: Modifiers {
+                shift,
+                ..Modifiers::default()
+            },
+            repeat: false,
+        })
+    }
+
+    /// Two sliders in a column under a real root, to drive Tab.
+    struct TabRig {
+        root: frust_core::RenderRoot<Values, frust::FlexView<Values>>,
+        state: Values,
+    }
+
+    impl TabRig {
+        fn new(first_disabled: bool) -> Self {
+            let mut rig = TabRig {
+                root: frust_core::RenderRoot::new(),
+                state: Values::default(),
+            };
+            rig.root.set_theme(Box::new(crate::theme()));
+            let mut logic = move |_s: &mut Values| {
+                frust::column()
+                    .child(
+                        view(vec![50.0])
+                            .step(5.0)
+                            .disabled(first_disabled)
+                            .label("a"),
+                    )
+                    .child(view(vec![50.0]).step(5.0).label("b"))
+            };
+            rig.root.rebuild(&mut logic, &mut rig.state);
+            rig.root.layout(Size::new(300.0, 300.0));
+            rig
+        }
+
+        fn tab(&mut self, shift: bool) -> EventOutcome {
+            self.root.event(&mut self.state, &tab_key(shift))
+        }
+
+        fn send(&mut self, event: InputEvent) {
+            self.root.event(&mut self.state, &event);
+        }
+
+        /// The focus-bearing node of each slider, in tree order, and the semantics focus.
+        fn nodes(
+            &self,
+        ) -> (
+            Vec<frust::accesskit::NodeId>,
+            Option<frust::accesskit::NodeId>,
+        ) {
+            let update = self.root.semantics();
+            let ids = update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == Role::Slider)
+                .map(|(id, _)| *id)
+                .collect();
+            (ids, update.focus)
+        }
+    }
+
+    #[test]
+    fn tab_lands_on_the_slider_and_a_second_tab_moves_on() {
+        let mut rig = TabRig::new(false);
+        assert_eq!(rig.nodes().1, None, "nothing is focused before Tab");
+        rig.tab(false);
+        let (ids, focus) = rig.nodes();
+        assert_eq!(
+            focus,
+            Some(ids[0]),
+            "Tab from no focus names the first node"
+        );
+        rig.tab(false);
+        let (ids, focus) = rig.nodes();
+        assert_eq!(focus, Some(ids[1]), "the focused slider declines Tab");
+        rig.tab(true);
+        let (ids, focus) = rig.nodes();
+        assert_eq!(focus, Some(ids[0]), "Shift+Tab walks back");
+    }
+
+    #[test]
+    fn a_disabled_slider_is_skipped_by_tab() {
+        let mut rig = TabRig::new(true);
+        rig.tab(false);
+        let (ids, focus) = rig.nodes();
+        assert_eq!(focus, Some(ids[1]), "Tab skips the disabled first slider");
+    }
+
+    #[test]
+    fn arrows_work_after_arriving_by_tab() {
+        let mut rig = TabRig::new(false);
+        rig.tab(false);
+        rig.send(key(Key::Named(NamedKey::ArrowRight)));
+        assert_eq!(rig.state.last, Some(vec![55.0]));
+        rig.send(key(Key::Named(NamedKey::Home)));
+        assert_eq!(rig.state.last, Some(vec![0.0]));
+    }
+
+    #[test]
+    fn a_two_thumb_slider_reports_the_thumb_the_keys_move() {
+        let mut root = frust_core::RenderRoot::<Values, frust::FlexView<Values>>::new();
+        let mut state = Values::default();
+        root.set_theme(Box::new(crate::theme()));
+        let mut logic = |_s: &mut Values| frust::column().child(view(vec![20.0, 80.0]));
+        root.rebuild(&mut logic, &mut state);
+        root.layout(Size::new(WIDTH, 100.0));
+        let thumbs = |root: &frust_core::RenderRoot<Values, frust::FlexView<Values>>| {
+            let update = root.semantics();
+            let ids: Vec<_> = update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == Role::Slider)
+                .map(|(id, _)| *id)
+                .collect();
+            (ids, update.focus)
+        };
+        root.event(&mut state, &tab_key(false));
+        let (ids, focus) = thumbs(&root);
+        assert_eq!(
+            focus,
+            Some(ids[0]),
+            "a Tab-reached slider keys the first thumb"
+        );
+        // A press on the second thumb moves the keys, and the focus node, to it.
+        let x = WIDTH * 0.8;
+        root.event(&mut state, &pointer(PointerPhase::Down, x, 8.0));
+        root.event(&mut state, &pointer(PointerPhase::Up, x, 8.0));
+        let (ids, focus) = thumbs(&root);
+        assert_eq!(focus, Some(ids[1]));
     }
 }

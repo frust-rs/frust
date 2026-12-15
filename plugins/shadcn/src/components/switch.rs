@@ -20,7 +20,8 @@
 //! insets the thumb by 1px on every edge, which is exactly what makes the
 //! `calc(100%-2px)` travel land the thumb flush against the track's inner right
 //! edge. It is therefore modelled as an inset, and only *painted* (in the ring
-//! color) when the control has focus.
+//! color) when the control shows its focus ring (keyboard focus, see
+//! [`PaintCtx::is_focused_for_ring`]). An enabled switch is a Tab stop.
 //!
 //! # Controlled, never self-mutating
 //!
@@ -394,7 +395,7 @@ impl Widget for SwitchWidget {
         let theme = Theme::from_paint_ctx(ctx);
         let colors = resolve_colors(theme);
         let reduce_motion = theme.is_some_and(|t| t.motion.reduce_motion);
-        let focused = ctx.has_focus();
+        let focused = ctx.is_focused_for_ring();
 
         // Advance now, ask for the next frame at the very end of the pass: the
         // theme borrow taken above lives until the last token read, and
@@ -521,7 +522,7 @@ impl Widget for SwitchWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
-        ctx.push_node(Role::Switch, |node| {
+        let id = ctx.push_node(Role::Switch, |node| {
             if let Some(label) = &self.label {
                 node.set_label(label.as_str());
             }
@@ -532,6 +533,14 @@ impl Widget for SwitchWidget {
                 node.add_action(Action::Click);
             }
         });
+        if ctx.has_focus() && !self.disabled {
+            ctx.set_focused(id);
+        }
+    }
+
+    /// A Tab stop unless disabled.
+    fn is_focusable(&self) -> bool {
+        !self.disabled
     }
 }
 
@@ -541,7 +550,7 @@ mod tests {
     use frust::authoring::{
         BezPath, EventOutcome, Modifiers, PointerButton, PointerEvent, SemanticsUpdate,
     };
-    use frust::authoring::{Key, KeyEvent};
+    use frust::authoring::{Key, KeyEvent, NamedKey};
     use std::any::Any;
 
     /// Records the rounded-rect fills (track, then thumb), stroked paths and
@@ -917,7 +926,14 @@ mod tests {
         let mut h = Harness::new(false);
         assert!(h.paint().strokes.is_empty(), "nothing stroked at rest");
 
+        // A press takes focus but, under the default policy, paints no ring.
         h.dispatch(&pointer(PointerPhase::Down, 8.0, 9.0));
+        h.dispatch(&pointer(PointerPhase::Up, 8.0, 9.0));
+        assert!(h.root.is_focus_active());
+        assert!(h.paint().strokes.is_empty(), "no ring for a press");
+
+        let mut h = Harness::new(false);
+        h.dispatch(&tab_key(false));
         assert!(h.root.is_focus_active());
         let rec = h.paint();
         assert_eq!(rec.strokes.len(), 2, "border + focus ring");
@@ -958,5 +974,115 @@ mod tests {
             (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0),
             (SWITCH_TRACK_WIDTH, SWITCH_TRACK_HEIGHT)
         );
+    }
+
+    // ---- Tab traversal -----------------------------------------------------
+
+    fn tab_key(shift: bool) -> InputEvent {
+        InputEvent::Key(KeyEvent {
+            key: Key::Named(NamedKey::Tab),
+            modifiers: Modifiers {
+                shift,
+                ..Modifiers::default()
+            },
+            repeat: false,
+        })
+    }
+
+    /// Two switches in a column under a real root, to drive Tab.
+    struct TabRig {
+        root: frust_core::RenderRoot<Toggles, frust::FlexView<Toggles>>,
+        state: Toggles,
+    }
+
+    impl TabRig {
+        fn new(first_disabled: bool) -> Self {
+            let mut rig = TabRig {
+                root: frust_core::RenderRoot::new(),
+                state: Toggles::default(),
+            };
+            rig.root.set_theme(Box::new(crate::theme()));
+            let mut logic = move |_s: &mut Toggles| {
+                frust::column()
+                    .child(
+                        switch::<Toggles, _>(false, |s: &mut Toggles, v: bool| {
+                            s.last = Some(v);
+                            s.count += 1;
+                        })
+                        .disabled(first_disabled)
+                        .label("a"),
+                    )
+                    .child(
+                        switch::<Toggles, _>(false, |s: &mut Toggles, v: bool| {
+                            s.last = Some(v);
+                            s.count += 1;
+                        })
+                        .label("b"),
+                    )
+            };
+            rig.root.rebuild(&mut logic, &mut rig.state);
+            rig.root.layout(Size::new(300.0, 300.0));
+            rig
+        }
+
+        fn tab(&mut self, shift: bool) -> EventOutcome {
+            self.root.event(&mut self.state, &tab_key(shift))
+        }
+
+        fn send(&mut self, event: InputEvent) {
+            self.root.event(&mut self.state, &event);
+        }
+
+        /// The focus-bearing node of each switch, in tree order, and the semantics focus.
+        fn nodes(
+            &self,
+        ) -> (
+            Vec<frust::accesskit::NodeId>,
+            Option<frust::accesskit::NodeId>,
+        ) {
+            let update = self.root.semantics();
+            let ids = update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == Role::Switch)
+                .map(|(id, _)| *id)
+                .collect();
+            (ids, update.focus)
+        }
+    }
+
+    #[test]
+    fn tab_lands_on_the_switch_and_a_second_tab_moves_on() {
+        let mut rig = TabRig::new(false);
+        assert_eq!(rig.nodes().1, None, "nothing is focused before Tab");
+        rig.tab(false);
+        let (ids, focus) = rig.nodes();
+        assert_eq!(
+            focus,
+            Some(ids[0]),
+            "Tab from no focus names the first node"
+        );
+        rig.tab(false);
+        let (ids, focus) = rig.nodes();
+        assert_eq!(focus, Some(ids[1]), "the focused switch declines Tab");
+        rig.tab(true);
+        let (ids, focus) = rig.nodes();
+        assert_eq!(focus, Some(ids[0]), "Shift+Tab walks back");
+    }
+
+    #[test]
+    fn a_disabled_switch_is_skipped_by_tab() {
+        let mut rig = TabRig::new(true);
+        rig.tab(false);
+        let (ids, focus) = rig.nodes();
+        assert_eq!(focus, Some(ids[1]), "Tab skips the disabled first switch");
+    }
+
+    #[test]
+    fn space_works_after_arriving_by_tab() {
+        let mut rig = TabRig::new(false);
+        rig.tab(false);
+        rig.send(space());
+        assert_eq!((rig.state.count, rig.state.last), (1, Some(true)));
     }
 }

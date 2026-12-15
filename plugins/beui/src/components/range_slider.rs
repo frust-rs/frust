@@ -30,6 +30,7 @@
 //! −1 step, `Home`/`End` the ends. Its `PageUp`/`PageDown` (±10 steps) are
 //! **not bound here**: every value those two would reach is reachable by the
 //! arrows.
+//! An enabled slider is a Tab stop, and its ring paints on keyboard focus only.
 //!
 //! # Premise corrections
 //!
@@ -1226,7 +1227,7 @@ impl Widget for RangeSliderWidget {
         let theme = Theme::from_paint_ctx(ctx);
         let colors = resolve_colors(theme);
         let reduce = theme.is_some_and(|t| t.motion.reduce_motion);
-        let focused = ctx.has_focus();
+        let focused = ctx.is_focused_for_ring() && !self.disabled;
         let now = ctx.frame_time();
 
         let mut owes_frame = false;
@@ -1453,7 +1454,7 @@ impl Widget for RangeSliderWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
-        ctx.push_node(Role::Slider, |node| {
+        let id = ctx.push_node(Role::Slider, |node| {
             if let Some(label) = &self.label {
                 node.set_label(label.as_str());
             }
@@ -1472,6 +1473,14 @@ impl Widget for RangeSliderWidget {
                 node.add_action(Action::SetValue);
             }
         });
+        // The one thumb's node takes the arrows, so it carries the focus.
+        if ctx.has_focus() && !self.disabled {
+            ctx.set_focused(id);
+        }
+    }
+
+    fn is_focusable(&self) -> bool {
+        !self.disabled
     }
 }
 
@@ -1944,6 +1953,7 @@ impl RangeSliderWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::button::key_rig::{self, Rig};
     use frust::authoring::text::TextContext;
     use frust::authoring::{
         BezPath, EventOutcome, KeyEvent, Modifiers, PointerButton, PointerEvent, SemanticsUpdate,
@@ -2765,7 +2775,7 @@ mod tests {
     }
 
     #[test]
-    fn every_variant_paints_its_own_focus_ring() {
+    fn every_variant_paints_its_own_ring_on_keyboard_focus_only() {
         for variant in [
             RangeSliderVariant::Default,
             RangeSliderVariant::Bubble,
@@ -2777,6 +2787,11 @@ mod tests {
             assert!(h.paint().ring().is_none(), "{variant:?} at rest");
             h.dispatch(&pointer(PointerPhase::Down, 120.0, 20.0));
             assert!(h.root.is_focus_active(), "{variant:?} takes focus");
+            assert!(h.paint().ring().is_none(), "{variant:?} press focus");
+
+            let mut h = Harness::new(variant);
+            h.dispatch(&key_rig::key(Key::Named(NamedKey::Tab), false));
+            assert!(h.root.is_focus_active(), "{variant:?} is a Tab stop");
             let rec = h.paint();
             let (_, width, color) = rec.ring().unwrap_or_else(|| panic!("{variant:?} rings"));
             assert_eq!(width, SLIDER_RING_WIDTH);
@@ -2787,6 +2802,34 @@ mod tests {
             };
             assert_eq!(color.components[3], alpha, "{variant:?}");
         }
+    }
+
+    /// A disabled slider ahead of two enabled ones.
+    fn sliders(_: &mut Values) -> frust::FlexView<Values> {
+        let variant = RangeSliderVariant::Default;
+        frust::column::<Values>()
+            .child(view(50.0, variant).label("off").disabled(true))
+            .child(view(50.0, variant))
+            .child(view(50.0, variant).label("balance"))
+    }
+
+    #[test]
+    fn tab_skips_a_disabled_slider_lands_steps_with_the_arrows_and_moves_on() {
+        let mut rig = Rig::new(Values::default(), sliders);
+        rig.tab();
+        assert_eq!(rig.focused().as_deref(), Some("volume"));
+        rig.press(Key::Named(NamedKey::ArrowRight));
+        assert_eq!(rig.state.last, Some(51.0));
+        rig.press(Key::Named(NamedKey::ArrowLeft));
+        assert_eq!(
+            rig.state.last,
+            Some(49.0),
+            "the confirmed value is still 50"
+        );
+        rig.tab();
+        assert_eq!(rig.focused().as_deref(), Some("balance"));
+        let (off, _) = laid_out(&view(50.0, RangeSliderVariant::Default).disabled(true));
+        assert!(!off.is_focusable());
     }
 
     #[test]
