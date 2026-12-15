@@ -348,6 +348,26 @@ pub enum DatabaseError {
         /// What was wrong with the list or the database's version.
         message: String,
     },
+
+    /// This handle's connection is stuck inside a failed transaction: a
+    /// [`Database::transaction`] failed and the recovery `ROLLBACK` failed
+    /// too, so the engine still has the transaction open.
+    ///
+    /// Reported by every later call on the handle (and on every clone of an
+    /// `Arc` around it, since they all share the one connection) instead of
+    /// letting a bare `execute`/`query` silently join the orphaned
+    /// transaction and lose its writes. Before reporting this, each call
+    /// first retries the `ROLLBACK` once; the error means that retry failed
+    /// as well and the call ran nothing. Drop the handle and reopen the
+    /// database.
+    #[error(
+        "the connection is stuck in a failed transaction (its ROLLBACK failed); \
+         drop this handle and reopen the database: {message}"
+    )]
+    FailedTransaction {
+        /// The engine's message from the failed `ROLLBACK` retry.
+        message: String,
+    },
 }
 
 /// The compiled SQL engine backend a [`Database`] routes through.
@@ -400,7 +420,7 @@ impl OpenOptions {
 /// see the module doc's *UI-thread discipline* section before calling one
 /// from the platform UI thread.
 pub struct Database {
-    conn: Mutex<Box<dyn EngineConn>>,
+    conn: Mutex<ConnState>,
     /// The [`thread_token`] of whichever thread currently holds `conn`, or
     /// `0` when it's unheld — the whole state behind [`Self::lock_conn`]'s
     /// reentrancy check. Written only while the lock is held.
@@ -410,7 +430,10 @@ pub struct Database {
 impl Database {
     fn from_conn(conn: Box<dyn EngineConn>) -> Self {
         Self {
-            conn: Mutex::new(conn),
+            conn: Mutex::new(ConnState {
+                conn,
+                rollback_failed: false,
+            }),
             holder: AtomicU64::new(UNHELD),
         }
     }
@@ -440,27 +463,35 @@ impl Database {
     /// on the way out. So — **assuming that best-effort `ROLLBACK` itself
     /// succeeds** — the connection a later caller recovers here is not left
     /// mid-transaction. If the `ROLLBACK` statement itself fails (I/O error
-    /// mid-rollback, disk full), the transaction can remain open with no
-    /// taint recorded — an accepted, narrow residual documented in
-    /// `docs/LIMITATIONS.md` (`db-rollback-failure-residual`). Were the
-    /// guard removed entirely, recovering a poisoned lock would hand out a
-    /// connection with an orphaned transaction still open — a silent
-    /// data-loss path, not a mere lost error.
+    /// mid-rollback, disk full), the guard records that on the shared
+    /// [`ConnState`] (which survives the poison), and this method, before
+    /// handing the connection to any caller, retries one `ROLLBACK`: on
+    /// success (or when the engine reports no open transaction) the mark is
+    /// cleared; otherwise the call gets [`DatabaseError::FailedTransaction`]
+    /// and nothing runs. Were the guard removed entirely, recovering a
+    /// poisoned lock would hand out a connection with an orphaned
+    /// transaction still open — a silent data-loss path, not a mere lost
+    /// error.
     ///
     /// # Errors
     /// [`DatabaseError::Reentrant`] if the calling thread already holds this
-    /// handle's connection.
+    /// handle's connection; [`DatabaseError::FailedTransaction`] if an
+    /// earlier recovery `ROLLBACK` failed and the retry fails too.
     fn lock_conn(&self) -> Result<ConnGuard<'_>, DatabaseError> {
         let me = thread_token();
         if self.holder.load(Ordering::Acquire) == me {
             return Err(DatabaseError::Reentrant);
         }
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         self.holder.store(me, Ordering::Release);
-        Ok(ConnGuard {
-            conn,
+        // Built before the recovery so an `Err` return drops it and clears
+        // `holder` again.
+        let mut guard = ConnGuard {
+            conn: state,
             holder: &self.holder,
-        })
+        };
+        guard.recover_failed_rollback()?;
+        Ok(guard)
     }
 
     /// Open (creating if absent) the named database at this crate's
@@ -593,20 +624,25 @@ impl Database {
     /// # Errors
     /// `f`'s own error, if it returns `Err` (after rolling back). A
     /// `BEGIN`/`COMMIT`/`ROLLBACK` statement itself failing also surfaces
-    /// as [`DatabaseError::Sql`] (again after rolling back).
+    /// as [`DatabaseError::Sql`] (again after rolling back). If that
+    /// recovery `ROLLBACK` fails too, the caller still gets the original
+    /// error, and the handle then answers every call with
+    /// [`DatabaseError::FailedTransaction`] until a retried `ROLLBACK`
+    /// succeeds.
     /// [`DatabaseError::Reentrant`] if the calling thread already holds this
-    /// handle's connection.
+    /// handle's connection; [`DatabaseError::FailedTransaction`] as above.
     pub fn transaction<T>(
         &self,
         f: impl FnOnce(&Transaction) -> Result<T, DatabaseError>,
     ) -> Result<T, DatabaseError> {
         let mut locked = self.lock_conn()?;
         locked.conn().execute("BEGIN", &[])?;
+        let state = &mut *locked.conn;
         // Armed the moment BEGIN succeeds: from here on, *every* exit but a
         // successful COMMIT rolls back through this guard's `Drop` — `f`
         // returning `Err`, the COMMIT itself failing, and the case no match
         // arm can reach, `f` panicking (see [`RollbackGuard`]).
-        let mut guard = RollbackGuard::new(locked.conn());
+        let mut guard = RollbackGuard::new(state);
         // Scoped so `txn`'s borrow of the connection ends before the COMMIT
         // below — `Transaction` holds no resource of its own to release,
         // only this borrow.
@@ -880,8 +916,19 @@ fn parse_user_version(rows: &[Row]) -> Result<u32, DatabaseError> {
 /// `MutexGuard` field is dropped, so the owner is always cleared *before*
 /// the mutex opens to the next thread.
 struct ConnGuard<'a> {
-    conn: MutexGuard<'a, Box<dyn EngineConn>>,
+    conn: MutexGuard<'a, ConnState>,
     holder: &'a AtomicU64,
+}
+
+/// What the connection mutex protects: the engine connection plus the one
+/// fact that must outlive any single call or panic on it. It lives under the
+/// mutex (not on a handle clone) because every clone shares the connection.
+struct ConnState {
+    conn: Box<dyn EngineConn>,
+    /// Set by [`RollbackGuard`] when its recovery `ROLLBACK` failed and the
+    /// engine may still hold the transaction open. Cleared only by
+    /// [`ConnGuard::recover_failed_rollback`].
+    rollback_failed: bool,
 }
 
 impl ConnGuard<'_> {
@@ -889,7 +936,42 @@ impl ConnGuard<'_> {
     /// because every caller wants the unboxed `&mut dyn EngineConn`, not
     /// the `Box`.
     fn conn(&mut self) -> &mut dyn EngineConn {
-        &mut **self.conn
+        &mut *self.conn.conn
+    }
+
+    /// If an earlier recovery `ROLLBACK` failed, try once more before any
+    /// caller touches the connection. The mark clears when the engine
+    /// reports no open transaction (asked directly through
+    /// [`EngineConn::in_transaction`], not inferred from error text) or the
+    /// retried `ROLLBACK` succeeds; otherwise the connection is still stuck.
+    ///
+    /// # Errors
+    /// [`DatabaseError::FailedTransaction`] if the transaction could not be
+    /// rolled back; nothing has run on the connection.
+    fn recover_failed_rollback(&mut self) -> Result<(), DatabaseError> {
+        let state = &mut *self.conn;
+        if !state.rollback_failed {
+            return Ok(());
+        }
+        if matches!(state.conn.in_transaction(), Ok(false)) {
+            state.rollback_failed = false;
+            return Ok(());
+        }
+        match state.conn.execute("ROLLBACK", &[]) {
+            Ok(_) => {
+                state.rollback_failed = false;
+                Ok(())
+            }
+            // The statement failed, but the engine may still say nothing is
+            // open (e.g. the transaction was already gone).
+            Err(_) if matches!(state.conn.in_transaction(), Ok(false)) => {
+                state.rollback_failed = false;
+                Ok(())
+            }
+            Err(e) => Err(DatabaseError::FailedTransaction {
+                message: e.to_string(),
+            }),
+        }
     }
 }
 
@@ -911,25 +993,29 @@ impl Drop for ConnGuard<'_> {
 /// writes when the handle is dropped. [`Database::lock_conn`]'s poison
 /// policy rests on this guard, too.
 ///
-/// The rollback is best-effort (`let _ =`): an already-broken connection
+/// The rollback's own error is not returned (an already-broken connection
 /// must not hide the caller's real error, and a `Drop` running during an
-/// unwind has nowhere to report to anyway.
+/// unwind has nowhere to report to anyway). It is **recorded** instead: when
+/// the `ROLLBACK` fails and the engine does not report the transaction gone,
+/// `ConnState::rollback_failed` is set, and the next call on the handle
+/// retries the rollback or reports [`DatabaseError::FailedTransaction`]
+/// (see [`ConnGuard::recover_failed_rollback`]).
 struct RollbackGuard<'a> {
-    conn: &'a mut dyn EngineConn,
+    state: &'a mut ConnState,
     armed: bool,
 }
 
 impl<'a> RollbackGuard<'a> {
-    /// Arm the guard over `conn` — the caller must already have run a
-    /// successful `BEGIN` on it.
-    fn new(conn: &'a mut dyn EngineConn) -> Self {
-        Self { conn, armed: true }
+    /// Arm the guard over `state` — the caller must already have run a
+    /// successful `BEGIN` on its connection.
+    fn new(state: &'a mut ConnState) -> Self {
+        Self { state, armed: true }
     }
 
     /// The guarded connection, reborrowed for as long as the caller holds
     /// `&mut self`.
     fn conn(&mut self) -> &mut dyn EngineConn {
-        &mut *self.conn
+        &mut *self.state.conn
     }
 
     /// Disarm: the transaction ended on its own terms (a successful
@@ -942,7 +1028,12 @@ impl<'a> RollbackGuard<'a> {
 impl Drop for RollbackGuard<'_> {
     fn drop(&mut self) {
         if self.armed {
-            let _ = self.conn.execute("ROLLBACK", &[]);
+            let state = &mut *self.state;
+            if state.conn.execute("ROLLBACK", &[]).is_err()
+                && !matches!(state.conn.in_transaction(), Ok(false))
+            {
+                state.rollback_failed = true;
+            }
         }
     }
 }
@@ -1411,5 +1502,230 @@ mod tests {
             UNRESOLVED_DATA_DIR,
             "could not resolve a user data directory (HOME/APPDATA unset)"
         );
+    }
+
+    // --- Failed recovery ROLLBACK ------------------------------------------
+
+    /// An [`EngineConn`] double with an injectable `ROLLBACK` failure and a
+    /// statement log. State is shared so a test can steer and inspect it
+    /// while the [`Database`] owns the connection.
+    #[derive(Default)]
+    struct Fake {
+        /// Every statement issued, in order.
+        log: Vec<String>,
+        /// Whether the double currently has a transaction open.
+        in_txn: bool,
+        /// While set, `ROLLBACK` fails and leaves the transaction open.
+        rollback_fails: bool,
+        /// While set, `COMMIT` fails and leaves the transaction open.
+        commit_fails: bool,
+        /// Writes that landed outside any transaction (durable).
+        durable: Vec<String>,
+    }
+
+    struct FakeConn(std::sync::Arc<Mutex<Fake>>);
+
+    impl EngineConn for FakeConn {
+        fn execute(&mut self, sql: &str, _params: &[Value]) -> Result<u64, DatabaseError> {
+            let mut f = self.0.lock().unwrap();
+            f.log.push(sql.to_string());
+            let fail = |m: &str| Err(DatabaseError::Sql { message: m.into() });
+            match sql {
+                "BEGIN" if f.in_txn => fail("cannot start a transaction within a transaction"),
+                "BEGIN" => {
+                    f.in_txn = true;
+                    Ok(0)
+                }
+                "COMMIT" if f.commit_fails => fail("commit failed"),
+                "COMMIT" => {
+                    f.in_txn = false;
+                    Ok(0)
+                }
+                "ROLLBACK" if f.rollback_fails => fail("disk I/O error"),
+                "ROLLBACK" => {
+                    f.in_txn = false;
+                    Ok(0)
+                }
+                write => {
+                    if !f.in_txn {
+                        f.durable.push(write.to_string());
+                    }
+                    Ok(1)
+                }
+            }
+        }
+
+        fn query(&mut self, sql: &str, _params: &[Value]) -> Result<Vec<Row>, DatabaseError> {
+            self.0.lock().unwrap().log.push(sql.to_string());
+            Ok(Vec::new())
+        }
+
+        fn in_transaction(&mut self) -> Result<bool, DatabaseError> {
+            Ok(self.0.lock().unwrap().in_txn)
+        }
+    }
+
+    fn fake_db() -> (Database, std::sync::Arc<Mutex<Fake>>) {
+        let fake = std::sync::Arc::new(Mutex::new(Fake::default()));
+        let db = Database::from_conn(Box::new(FakeConn(fake.clone())));
+        (db, fake)
+    }
+
+    fn failing_txn(db: &Database) -> DatabaseError {
+        db.transaction(|txn| {
+            txn.execute("INSERT inside", ())?;
+            Err::<(), _>(DatabaseError::Sql {
+                message: "caller error".into(),
+            })
+        })
+        .unwrap_err()
+    }
+
+    fn assert_stuck(r: Result<u64, DatabaseError>) {
+        assert!(
+            matches!(r, Err(DatabaseError::FailedTransaction { .. })),
+            "expected FailedTransaction, got {r:?}"
+        );
+    }
+
+    #[test]
+    fn normal_transactions_issue_exactly_their_own_statements() {
+        let (db, fake) = fake_db();
+        db.transaction(|txn| txn.execute("INSERT a", ())).unwrap();
+        assert_eq!(fake.lock().unwrap().log, ["BEGIN", "INSERT a", "COMMIT"]);
+
+        fake.lock().unwrap().log.clear();
+        let err = failing_txn(&db);
+        assert!(matches!(err, DatabaseError::Sql { ref message } if message == "caller error"));
+        assert_eq!(
+            fake.lock().unwrap().log,
+            ["BEGIN", "INSERT inside", "ROLLBACK"]
+        );
+
+        fake.lock().unwrap().log.clear();
+        db.execute("INSERT bare", ()).unwrap();
+        assert_eq!(fake.lock().unwrap().log, ["INSERT bare"]);
+    }
+
+    #[test]
+    fn failed_rollback_blocks_bare_execute_from_joining_the_transaction() {
+        let (db, fake) = fake_db();
+        fake.lock().unwrap().rollback_fails = true;
+        // The caller still sees its own error, not the rollback's.
+        let err = failing_txn(&db);
+        assert!(matches!(err, DatabaseError::Sql { ref message } if message == "caller error"));
+        assert!(
+            fake.lock().unwrap().in_txn,
+            "double is stuck mid-transaction"
+        );
+
+        fake.lock().unwrap().log.clear();
+        assert_stuck(db.execute("INSERT bare", ()));
+        let f = fake.lock().unwrap();
+        assert!(f.durable.is_empty() && f.in_txn);
+        assert!(!f.log.contains(&"INSERT bare".to_string()), "nothing ran");
+    }
+
+    #[test]
+    fn a_later_successful_rollback_recovers_the_handle() {
+        let (db, fake) = fake_db();
+        fake.lock().unwrap().rollback_fails = true;
+        failing_txn(&db);
+        assert_stuck(db.execute("INSERT bare", ()));
+
+        fake.lock().unwrap().rollback_fails = false;
+        db.execute("INSERT bare", ()).unwrap();
+        let f = fake.lock().unwrap();
+        assert!(!f.in_txn);
+        assert_eq!(f.durable, ["INSERT bare"]);
+        drop(f);
+        db.transaction(|txn| txn.execute("INSERT again", ()))
+            .unwrap();
+    }
+
+    #[test]
+    fn engine_reporting_no_open_transaction_clears_the_mark_without_rollback() {
+        let (db, fake) = fake_db();
+        fake.lock().unwrap().rollback_fails = true;
+        failing_txn(&db);
+        // The transaction ended on its own (rollback still "fails").
+        fake.lock().unwrap().in_txn = false;
+        fake.lock().unwrap().log.clear();
+        db.execute("INSERT bare", ()).unwrap();
+        assert_eq!(fake.lock().unwrap().log, ["INSERT bare"]);
+    }
+
+    #[test]
+    fn a_permanent_rollback_failure_errors_every_call() {
+        let (db, fake) = fake_db();
+        fake.lock().unwrap().rollback_fails = true;
+        failing_txn(&db);
+        for _ in 0..3 {
+            assert_stuck(db.execute("INSERT bare", ()));
+            assert!(matches!(
+                db.query("SELECT 1", ()),
+                Err(DatabaseError::FailedTransaction { .. })
+            ));
+            assert!(matches!(
+                db.transaction(|_| Ok(())),
+                Err(DatabaseError::FailedTransaction { .. })
+            ));
+            assert!(matches!(
+                db.schema_version(),
+                Err(DatabaseError::FailedTransaction { .. })
+            ));
+        }
+        // No BEGIN was ever re-issued on the stuck connection.
+        let begins = fake
+            .lock()
+            .unwrap()
+            .log
+            .iter()
+            .filter(|s| *s == "BEGIN")
+            .count();
+        assert_eq!(begins, 1);
+    }
+
+    #[test]
+    fn a_failing_commit_with_a_failing_rollback_marks_the_handle() {
+        let (db, fake) = fake_db();
+        {
+            let mut f = fake.lock().unwrap();
+            f.commit_fails = true;
+            f.rollback_fails = true;
+        }
+        let err = db.transaction(|_| Ok(())).unwrap_err();
+        assert!(matches!(err, DatabaseError::Sql { ref message } if message == "commit failed"));
+        assert_stuck(db.execute("INSERT bare", ()));
+    }
+
+    #[test]
+    fn a_panic_in_the_closure_with_a_failing_rollback_behaves_the_same() {
+        let (db, fake) = fake_db();
+        fake.lock().unwrap().rollback_fails = true;
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = db.transaction::<()>(|txn| {
+                txn.execute("INSERT inside", ())?;
+                panic!("closure panic");
+            });
+        }));
+        assert!(panicked.is_err());
+        // The mutex is poisoned; the mark survives the recovery.
+        assert_stuck(db.execute("INSERT bare", ()));
+        assert!(fake.lock().unwrap().durable.is_empty());
+
+        fake.lock().unwrap().rollback_fails = false;
+        db.execute("INSERT bare", ()).unwrap();
+        assert_eq!(fake.lock().unwrap().durable, ["INSERT bare"]);
+    }
+
+    #[test]
+    fn a_shared_handle_sees_the_mark_from_every_clone() {
+        let (db, fake) = fake_db();
+        let db = std::sync::Arc::new(db);
+        let other = db.clone();
+        fake.lock().unwrap().rollback_fails = true;
+        failing_txn(&db);
+        assert_stuck(other.execute("INSERT bare", ()));
     }
 }
