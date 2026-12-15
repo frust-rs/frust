@@ -18,16 +18,23 @@
 //!
 //! A press fires on pointer-up inside the painted shape; releasing outside, or
 //! a cancel, fires nothing (`docs/CODE_STANDARDS.md` § Interaction Semantics).
+//!
+//! An enabled fab is one Tab stop: Enter or Space (a fresh press, not an
+//! auto-repeat) runs the same callback a tap does, once per press; Tab is
+//! left unhandled so traversal moves on. Focus is reported on its semantics
+//! node, and a keyboard focus ring (an inset `on_primary` stroke, so it stays
+//! inside the widget's box) is drawn under `PaintCtx::is_focused_for_ring`.
+//! A disabled fab is skipped by Tab.
 //! The Glyph component set is indexed in `docs/PLUGINS_ARCHITECTURE.md`.
 
 use std::rc::Rc;
 
 use frust::authoring::{
-    Action, BoxConstraints, BuildCtx, ChangeFlags, EventCtx, EventResult, InputEvent, LayoutCtx,
-    PaintCtx, PaintScene, PointerPhase, Role, SemanticsCtx, View, Widget,
+    Action, BoxConstraints, BuildCtx, ChangeFlags, EventCtx, EventResult, InputEvent, KeyEvent,
+    LayoutCtx, PaintCtx, PaintScene, PointerPhase, Role, SemanticsCtx, View, Widget,
 };
 use frust::{IconData, Theme};
-use kurbo::{Affine, BezPath, Point, Size};
+use kurbo::{Affine, BezPath, Point, Rect, RoundedRect, Shape, Size};
 use peniko::{Brush, Color};
 
 use crate::press::presses;
@@ -44,6 +51,12 @@ const PRESSED_TINT: f32 = 0.14;
 const DISABLED_FILL_ALPHA: f32 = 0.12;
 /// Disabled icon opacity (`on_surface`).
 const DISABLED_INK_ALPHA: f32 = 0.38;
+/// Keyboard focus ring stroke width, logical px.
+const FOCUS_RING_W: f64 = 2.0;
+/// Gap between the painted edge and the ring's outer edge, logical px.
+const FOCUS_RING_INSET: f64 = 2.0;
+/// Curve flattening tolerance for the ring path.
+const PATH_TOLERANCE: f64 = 0.1;
 
 // ---- Unthemed fallback constants (Glyph **dark** values) -------------------
 
@@ -229,6 +242,19 @@ impl FabWidget {
     }
 }
 
+impl FabWidget {
+    /// A key while the fab holds focus: a fresh Enter or Space is a press.
+    /// Everything else, Tab included, is left for traversal.
+    fn key(&mut self, ctx: &mut EventCtx, key: &KeyEvent) -> EventResult {
+        if !ctx.has_focus() || !key.is_activation() {
+            return EventResult::Ignored;
+        }
+        (self.on_press)(ctx);
+        ctx.request_redraw();
+        EventResult::Handled
+    }
+}
+
 impl Widget for FabWidget {
     fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         bc.constrain(Size::new(self.diameter(), self.diameter()))
@@ -253,6 +279,18 @@ impl Widget for FabWidget {
         }
         scene.fill_rounded_rect(origin, size, radius, fill);
 
+        if ctx.is_focused_for_ring() && !self.disabled {
+            let inset = FOCUS_RING_INSET + FOCUS_RING_W / 2.0;
+            let rect = Rect::from_origin_size(Point::ORIGIN, size).inset(-inset);
+            let outline = RoundedRect::from_rect(rect, (radius - inset).max(0.0));
+            scene.stroke_path(
+                origin,
+                &outline.to_path(PATH_TOLERANCE),
+                FOCUS_RING_W,
+                &Brush::Solid(ink),
+            );
+        }
+
         let dx = (size.width - ICON_SIZE) / 2.0;
         let dy = (size.height - ICON_SIZE) / 2.0;
         scene.fill_path(
@@ -266,8 +304,10 @@ impl Widget for FabWidget {
         if self.disabled {
             return EventResult::Ignored;
         }
-        let InputEvent::Pointer(p) = event else {
-            return EventResult::Ignored;
+        let p = match event {
+            InputEvent::Pointer(p) => p,
+            InputEvent::Key(key) => return self.key(ctx, key),
+            _ => return EventResult::Ignored,
         };
         match p.phase {
             PointerPhase::Down => {
@@ -317,7 +357,7 @@ impl Widget for FabWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
-        ctx.push_node(Role::Button, |node| {
+        let id = ctx.push_node(Role::Button, |node| {
             if let Some(label) = &self.label {
                 node.set_label(label.as_str());
             }
@@ -327,6 +367,14 @@ impl Widget for FabWidget {
                 node.add_action(Action::Click);
             }
         });
+        if ctx.has_focus() && !self.disabled {
+            ctx.set_focused(id);
+        }
+    }
+
+    /// One Tab stop while enabled; a disabled fab is skipped.
+    fn is_focusable(&self) -> bool {
+        !self.disabled
     }
 }
 
@@ -381,6 +429,7 @@ mod tests {
     #[derive(Default)]
     struct Recorder {
         ops: Vec<Op>,
+        strokes: usize,
     }
 
     impl PaintScene for Recorder {
@@ -391,6 +440,9 @@ mod tests {
         }
         fn draw_shadow(&mut self, _o: Point, s: Size, _r: f64, _std: f64, _c: Color) {
             self.ops.push(Op::Shadow(s));
+        }
+        fn stroke_path(&mut self, _o: Point, _p: &BezPath, _w: f64, _b: &Brush) {
+            self.strokes += 1;
         }
         fn fill_path(&mut self, _o: Point, _p: &BezPath, brush: &Brush) {
             if let Brush::Solid(c) = brush {
@@ -676,5 +728,117 @@ mod tests {
         w.event(&mut ctx, &ev(PointerPhase::Down, 50.0, 28.0));
         w.event(&mut ctx, &ev(PointerPhase::Up, 50.0, 28.0));
         assert_eq!(taps.count, 1);
+    }
+
+    // ---- Keyboard ----
+
+    use frust::authoring::{Key, Modifiers, NamedKey};
+
+    fn key(named: NamedKey) -> InputEvent {
+        InputEvent::Key(KeyEvent {
+            key: Key::Named(named),
+            modifiers: Modifiers::default(),
+            repeat: false,
+        })
+    }
+
+    fn space() -> InputEvent {
+        InputEvent::Key(KeyEvent {
+            key: Key::Character(" ".into()),
+            modifiers: Modifiers::default(),
+            repeat: false,
+        })
+    }
+
+    type KeyRoot = frust_core::RenderRoot<Taps, frust::authoring::AnyView<Taps>>;
+
+    /// A fab in a column: a focused pod is what sets `has_focus`.
+    fn keyboard_root(disabled: bool) -> (KeyRoot, Taps) {
+        let mut logic =
+            |_s: &mut Taps| frust::authoring::any(frust::column().child(view().disabled(disabled)));
+        let mut root: KeyRoot = frust_core::RenderRoot::new();
+        let mut state = Taps::default();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(200.0, 200.0), &mut tcx as &mut dyn Any);
+        (root, state)
+    }
+
+    #[test]
+    fn tab_reaches_the_fab_and_enter_and_space_fire_once_each() {
+        let (mut root, mut state) = keyboard_root(false);
+        root.event(&mut state, &key(NamedKey::Tab));
+        assert!(root.is_focus_active(), "the fab is a Tab stop");
+        root.event(&mut state, &key(NamedKey::Enter));
+        assert_eq!(state.count, 1);
+        root.event(&mut state, &space());
+        assert_eq!(state.count, 2);
+        // An auto-repeat is not a fresh press.
+        root.event(
+            &mut state,
+            &InputEvent::Key(KeyEvent {
+                key: Key::Named(NamedKey::Enter),
+                modifiers: Modifiers::default(),
+                repeat: true,
+            }),
+        );
+        assert_eq!(state.count, 2);
+    }
+
+    #[test]
+    fn a_focused_fab_leaves_tab_to_traversal() {
+        let (mut root, mut state) = keyboard_root(false);
+        root.event(&mut state, &key(NamedKey::Tab));
+        assert!(root.is_focus_active());
+        // A second Tab is traversal's: it never presses the fab.
+        root.event(&mut state, &key(NamedKey::Tab));
+        assert_eq!(state.count, 0);
+    }
+
+    #[test]
+    fn keys_do_nothing_without_focus() {
+        let (mut root, mut state) = keyboard_root(false);
+        root.event(&mut state, &key(NamedKey::Enter));
+        root.event(&mut state, &space());
+        assert_eq!(state.count, 0);
+    }
+
+    #[test]
+    fn a_disabled_fab_is_not_a_tab_stop_and_fires_nothing() {
+        assert!(build(&view()).is_focusable());
+        assert!(!build(&view().disabled(true)).is_focusable());
+        let (mut root, mut state) = keyboard_root(true);
+        root.event(&mut state, &key(NamedKey::Tab));
+        assert!(!root.is_focus_active());
+        root.event(&mut state, &key(NamedKey::Enter));
+        assert_eq!(state.count, 0);
+    }
+
+    #[test]
+    fn focus_is_reported_on_the_semantics_node() {
+        let (mut root, mut state) = keyboard_root(false);
+        root.paint(&mut Recorder::default(), frust::FrameTime::ZERO);
+        assert_eq!(root.semantics().focus, None, "unfocused: no focused node");
+        root.event(&mut state, &key(NamedKey::Tab));
+        root.paint(&mut Recorder::default(), frust::FrameTime::ZERO);
+        let update = root.semantics();
+        let (id, _) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button)
+            .expect("a Button node");
+        assert_eq!(update.focus, Some(*id));
+    }
+
+    #[test]
+    fn the_focus_ring_is_drawn_only_while_focused() {
+        let (mut root, mut state) = keyboard_root(false);
+        let mut rec = Recorder::default();
+        root.paint(&mut rec, frust::FrameTime::ZERO);
+        assert_eq!(rec.strokes, 0, "unfocused picture is unchanged");
+        root.event(&mut state, &key(NamedKey::Tab));
+        let mut rec = Recorder::default();
+        root.paint(&mut rec, frust::FrameTime::ZERO);
+        assert_eq!(rec.strokes, 1, "one ring stroke while focused");
     }
 }
