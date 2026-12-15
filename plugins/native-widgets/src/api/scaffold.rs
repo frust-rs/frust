@@ -714,6 +714,15 @@ pub struct ScaffoldWidget {
     bottom_hidden: bool,
     /// Whether a native arm holds the bars (not the fallback, not refused).
     native: bool,
+    /// Whether the bars float over the body (iOS); a field so tests can set it.
+    floats: bool,
+    /// Whether the top bar asks for a large title.
+    large_title: bool,
+    /// The largest top padding seen since the large title began floating
+    /// over the body, held so the body does not jump as the title collapses.
+    held_top: f64,
+    /// The layout width `held_top` was recorded at.
+    held_width: f64,
 }
 
 /// Whether `outcome` leaves the bars to frust: always without an arm, and on
@@ -857,6 +866,11 @@ impl<V> NativeScaffoldView<V> {
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
         element.resize = self.resize_to_avoid_keyboard;
+        let large_title = self.top.as_ref().is_some_and(|top| top.large_title);
+        if element.large_title != large_title {
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        element.large_title = large_title;
         element.native = native;
         element.fade = self.fade;
         self.sync_scroll(element, generation, spec);
@@ -951,6 +965,10 @@ impl<V> NativeScaffoldView<V> {
             resize: self.resize_to_avoid_keyboard,
             bottom_hidden: false,
             native: false,
+            floats: BARS_FLOAT_OVER_BODY,
+            large_title: false,
+            held_top: 0.0,
+            held_width: 0.0,
         };
         let (_, outcome) = self.sync::<Outer>(&mut element, ctx);
         (element, outcome)
@@ -1082,12 +1100,34 @@ impl ScaffoldWidget {
         )
     }
 
+    /// Whether the body's top padding is held: a native large title over a
+    /// body the bars float above.
+    fn holds_top(&self) -> bool {
+        self.floats && self.native && self.large_title
+    }
+
+    /// Record the raw top padding at layout `width`. While held, the largest
+    /// value seen wins; leaving the held state or a width change (rotation)
+    /// starts over.
+    fn hold_top(&mut self, raw_top: f64, width: f64) {
+        if !self.holds_top() || width != self.held_width {
+            self.held_top = 0.0;
+        }
+        self.held_width = width;
+        if self.holds_top() {
+            self.held_top = self.held_top.max(raw_top);
+        }
+    }
+
     /// The insets the body sees: the edges the fallback bars took, consumed;
     /// when shrunk by the keyboard, no IME inset and no bottom padding the
-    /// keyboard already covers.
+    /// keyboard already covers; a large title's collapsing top padding held.
     fn body_insets(&self, insets: WindowInsets) -> WindowInsets {
         let below = self.bottom.is_some() || self.toolbar.is_some();
         let mut body = insets.consuming(false, self.top.is_some(), false, below);
+        if self.holds_top() {
+            body.view_padding.top = body.view_padding.top.max(self.held_top);
+        }
         let ime = self.keyboard(insets);
         if ime > 0.0 {
             body.view_insets.bottom = 0.0;
@@ -1165,6 +1205,12 @@ impl Widget for ScaffoldWidget {
             None => 0.0,
         };
         let window = ctx.window_insets();
+        let width = if bc.max().width.is_finite() {
+            bc.max().width
+        } else {
+            bc.min().width
+        };
+        self.hold_top(window.view_padding.top, width);
         let ime = self.keyboard(window);
         self.bottom_hidden = ime > 0.0 && self.bottom.is_some();
         if !self.has_bars() {
@@ -1180,11 +1226,6 @@ impl Widget for ScaffoldWidget {
             return bc.constrain(Size::new(body.width, body.height + banner_height));
         }
         // Column: banner, top bar, body (flexible), toolbar row, tab row — bars full width.
-        let width = if bc.max().width.is_finite() {
-            bc.max().width
-        } else {
-            bc.min().width
-        };
         let bar_bc = BoxConstraints::new(Size::new(width, 0.0), Size::new(width, bc.max().height));
         let mut bar_height = |bar: &mut Option<ChildPod>| {
             bar.as_mut()
@@ -1253,7 +1294,7 @@ impl Widget for ScaffoldWidget {
         ctx.with_window_insets(insets, |ctx| body.paint_child(ctx, scene));
         self.paint_edge_fade(
             scene,
-            BARS_FLOAT_OVER_BODY,
+            self.floats,
             ctx.origin(),
             ctx.size(),
             self.fade_insets(window),
@@ -2215,6 +2256,95 @@ mod tests {
         assert_eq!(seen.insets.view_padding.bottom, 40.0);
         assert_eq!(seen.insets.view_insets.bottom, 0.0);
         teardown(&view, &mut element);
+    }
+
+    fn top_insets(top: f64) -> WindowInsets {
+        let mut insets = WindowInsets::default();
+        insets.view_padding.top = top;
+        insets
+    }
+
+    /// A native, floating-bar scaffold with a probe body, laid out again per call.
+    struct FloatingTitle {
+        view: NativeScaffoldView<frust::TextView>,
+        element: ScaffoldWidget,
+        seen: Rc<RefCell<Seen>>,
+    }
+
+    impl FloatingTitle {
+        fn new(large: bool) -> Self {
+            let view = bare().large_title(large);
+            let (mut element, _) = build(&view);
+            let seen = Rc::new(RefCell::new(Seen::default()));
+            element.body = ChildPod::new(Box::new(ProbeBody(seen.clone())));
+            // The arm holds the bars: no fallback bar consumes the top inset.
+            element.top = None;
+            element.native = true;
+            element.floats = true;
+            Self {
+                view,
+                element,
+                seen,
+            }
+        }
+
+        /// The body's top padding after laying out at `width` under raw `top`.
+        fn top_at(&mut self, width: f64, top: f64) -> f64 {
+            let mut text_ctx = frust_text::TextContext::new();
+            let mut lctx = LayoutCtx::with_text_context(&mut text_ctx as &mut dyn std::any::Any);
+            let bc = BoxConstraints::loose(Size::new(width, 800.0));
+            lctx.with_window_insets(top_insets(top), |ctx| self.element.layout(ctx, &bc));
+            self.seen.borrow().insets.view_padding.top
+        }
+    }
+
+    #[test]
+    fn a_collapsing_large_title_holds_the_body_top_padding() {
+        let _guard = chrome::slot_test_guard();
+        let mut page = FloatingTitle::new(true);
+        assert_eq!(page.top_at(300.0, 140.0), 140.0);
+        assert_eq!(page.top_at(300.0, 96.0), 140.0, "held while collapsing");
+        assert_eq!(page.top_at(300.0, 140.0), 140.0);
+        assert_eq!(page.top_at(300.0, 200.0), 200.0, "a larger value wins");
+        assert_eq!(page.top_at(300.0, 96.0), 200.0);
+        // A rotation starts over from the raw value.
+        assert_eq!(page.top_at(500.0, 96.0), 96.0);
+        assert_eq!(page.top_at(500.0, 60.0), 96.0);
+        teardown(&page.view, &mut page.element);
+    }
+
+    #[test]
+    fn the_top_padding_follows_the_raw_value_without_the_hold() {
+        let _guard = chrome::slot_test_guard();
+        let mut plain = FloatingTitle::new(false);
+        assert_eq!(plain.top_at(300.0, 140.0), 140.0);
+        assert_eq!(plain.top_at(300.0, 96.0), 96.0);
+        teardown(&plain.view, &mut plain.element);
+
+        let mut page = FloatingTitle::new(true);
+        assert_eq!(page.top_at(300.0, 140.0), 140.0);
+        page.element.large_title = false;
+        assert_eq!(page.top_at(300.0, 96.0), 96.0, "large title off");
+        page.element.large_title = true;
+        assert_eq!(page.top_at(300.0, 60.0), 60.0, "restarts after the reset");
+        page.element.floats = false;
+        assert_eq!(page.top_at(300.0, 140.0), 140.0);
+        assert_eq!(page.top_at(300.0, 96.0), 96.0, "bars beside the body");
+        page.element.floats = true;
+        page.element.native = false;
+        assert_eq!(page.top_at(300.0, 140.0), 140.0);
+        assert_eq!(page.top_at(300.0, 96.0), 96.0, "fallback bars");
+        teardown(&page.view, &mut page.element);
+    }
+
+    #[test]
+    fn the_edge_fade_keeps_the_raw_top_padding_while_held() {
+        let _guard = chrome::slot_test_guard();
+        let mut page = FloatingTitle::new(true);
+        page.top_at(300.0, 140.0);
+        assert_eq!(page.top_at(300.0, 96.0), 140.0);
+        assert_eq!(page.element.fade_insets(top_insets(96.0)).0, 96.0);
+        teardown(&page.view, &mut page.element);
     }
 
     #[test]
