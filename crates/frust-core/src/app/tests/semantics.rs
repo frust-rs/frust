@@ -2036,3 +2036,184 @@ fn no_refresh_request_leaves_the_generation_alone() {
     root.paint(&mut RecordingScene::default(), FrameTime::ZERO);
     assert_eq!(root.semantics_generation(), generation);
 }
+
+// The generation moves with the focus holder, and only then.
+
+/// Take the update for a change since `seen`, advancing `seen` to the generation read.
+fn pulled(root: &RenderRoot<(), FocusStackView>, seen: &mut u64) -> Option<SemanticsUpdate> {
+    let update = root.semantics_if_changed(*seen);
+    *seen = root.semantics_generation();
+    update
+}
+
+#[test]
+fn a_pointer_claim_moves_the_generation_and_names_the_leaf() {
+    let mut root = focus_root();
+    let mut seen = root.semantics_generation();
+    press_at(&mut root, 10.0, 30.0);
+    paint_frame(&mut root);
+    let update = pulled(&root, &mut seen).expect("a focus claim is told");
+    assert_eq!(update.focus, Some(labelled_node(&update, "Second")));
+    assert!(pulled(&root, &mut seen).is_none(), "nothing changed since");
+}
+
+#[test]
+fn a_tab_step_moves_the_generation_to_the_new_node() {
+    let mut root = focus_root();
+    root.event(&mut (), &focus_key(NamedKey::Tab));
+    paint_frame(&mut root);
+    let mut seen = root.semantics_generation();
+    root.event(&mut (), &focus_key(NamedKey::Tab));
+    paint_frame(&mut root);
+    let update = pulled(&root, &mut seen).expect("the step is told");
+    assert_eq!(update.focus, Some(labelled_node(&update, "Second")));
+}
+
+#[test]
+fn a_release_moves_the_generation_and_drops_the_focus() {
+    let mut root = focus_root();
+    root.event(&mut (), &focus_key(NamedKey::Tab));
+    paint_frame(&mut root);
+    let mut seen = root.semantics_generation();
+    root.event(&mut (), &focus_key(NamedKey::Escape));
+    paint_frame(&mut root);
+    let update = pulled(&root, &mut seen).expect("the release is told");
+    assert_eq!(update.focus, None);
+    assert!(pulled(&root, &mut seen).is_none());
+}
+
+#[test]
+fn a_press_that_changes_no_session_leaves_the_generation() {
+    let mut root = focus_root();
+    let mut seen = root.semantics_generation();
+    // No paint follows in the negative tests: a paint reads process-wide repaint counters that
+    // other tests move. Below both leaves: no claim, no session.
+    press_at(&mut root, 10.0, 150.0);
+    assert!(pulled(&root, &mut seen).is_none());
+}
+
+#[test]
+fn a_reclaim_by_the_holder_leaves_the_generation() {
+    let mut root = focus_root();
+    press_at(&mut root, 10.0, 30.0);
+    paint_frame(&mut root);
+    let mut seen = root.semantics_generation();
+    press_at(&mut root, 10.0, 30.0);
+    assert!(pulled(&root, &mut seen).is_none(), "the same holder");
+}
+
+#[test]
+fn a_key_to_the_holder_leaves_the_generation() {
+    let mut root = focus_root();
+    press_at(&mut root, 10.0, 30.0);
+    paint_frame(&mut root);
+    let mut seen = root.semantics_generation();
+    for _ in 0..3 {
+        root.event(&mut (), &focus_key(NamedKey::ArrowLeft));
+    }
+    assert!(pulled(&root, &mut seen).is_none());
+}
+
+/// A focusable root widget publishing a node, focused when it holds the session.
+struct FocusRootWidget;
+
+impl crate::widget::Widget for FocusRootWidget {
+    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.constrain(Size::new(200.0, 200.0))
+    }
+    fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if let InputEvent::Pointer(p) = event
+            && p.phase == PointerPhase::Down
+        {
+            ctx.request_focus();
+            return EventResult::Handled;
+        }
+        EventResult::Ignored
+    }
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        let id = ctx.push_node(Role::Button, |n| n.set_label("Root"));
+        if ctx.has_focus() {
+            ctx.set_focused(id);
+        }
+    }
+    fn is_focusable(&self) -> bool {
+        true
+    }
+}
+
+struct FocusRootView;
+
+impl View<()> for FocusRootView {
+    type Element = FocusRootWidget;
+    fn build(&self, _ctx: &mut BuildCtx<'_>) -> FocusRootWidget {
+        FocusRootWidget
+    }
+    fn rebuild(&self, _p: &Self, _e: &mut FocusRootWidget, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+        ChangeFlags::NONE
+    }
+}
+
+#[test]
+fn a_focusable_root_widget_reports_its_own_focus() {
+    let mut root: RenderRoot<(), FocusRootView> = RenderRoot::new();
+    root.rebuild(&mut |_: &mut ()| FocusRootView, &mut ());
+    root.layout(Size::new(200.0, 200.0));
+    root.paint(&mut RecordingScene::default(), FrameTime::ZERO);
+    let mut seen = root.semantics_generation();
+    root.event(
+        &mut (),
+        &InputEvent::Pointer(PointerEvent {
+            phase: PointerPhase::Down,
+            position: Point::new(10.0, 10.0),
+            button: PointerButton::Primary,
+        }),
+    );
+    root.paint(&mut RecordingScene::default(), FrameTime::ZERO);
+    assert!(root.is_focus_active());
+    let update = root.semantics_if_changed(seen).expect("the claim is told");
+    seen = root.semantics_generation();
+    let node = update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some("Root"))
+        .map(|(id, _)| *id)
+        .expect("the root node");
+    assert_eq!(update.focus, Some(node));
+    assert!(root.semantics_if_changed(seen).is_none());
+}
+
+/// A `FocusStack` holding a single `FocusLeaf`.
+struct OneLeafView;
+
+impl View<()> for OneLeafView {
+    type Element = FocusStack;
+    fn build(&self, _ctx: &mut BuildCtx<'_>) -> FocusStack {
+        FocusStack {
+            children: vec![crate::widget::ChildPod::new(Box::new(FocusLeaf {
+                label: "Only",
+            }))],
+        }
+    }
+    fn rebuild(&self, _p: &Self, _e: &mut FocusStack, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+        ChangeFlags::NONE
+    }
+}
+
+#[test]
+fn a_tab_that_lands_on_the_only_stop_again_leaves_the_generation() {
+    let mut root: RenderRoot<(), OneLeafView> = RenderRoot::new();
+    root.rebuild(&mut |_: &mut ()| OneLeafView, &mut ());
+    root.layout(Size::new(200.0, 200.0));
+    root.paint(&mut RecordingScene::default(), FrameTime::ZERO);
+    root.event(&mut (), &focus_key(NamedKey::Tab));
+    root.paint(&mut RecordingScene::default(), FrameTime::ZERO);
+    assert!(root.is_focus_active());
+    let seen = root.semantics_generation();
+    let epoch = root.focus_holder_epoch();
+    // The grant releases the session and the same widget claims it again: no net change.
+    root.event(&mut (), &focus_key(NamedKey::Tab));
+    assert!(root.is_focus_active());
+    assert_eq!(root.focus_holder_epoch(), epoch);
+    assert!(root.semantics_if_changed(seen).is_none());
+}
