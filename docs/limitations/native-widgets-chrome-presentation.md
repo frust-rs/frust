@@ -277,7 +277,7 @@ It does not track the scroll offset, so the bar snaps rather than following the 
 `.scroll(..)` it stays expanded.
 
 **Applies to**: `native_scaffold(..).large_title(true)` on Android. iOS's large title is the
-navigation bar's own; it has not yet been run on a device.
+navigation bar's own and follows the finger (see `native-chrome-ios-large-title-content-jump`).
 
 **Why accepted**: the frust body is not an Android scrolling view, so the `CoordinatorLayout`
 scroll behaviour that tracks the finger has nothing to follow; the mirrored state is what the arm
@@ -285,3 +285,24 @@ has.
 
 **Evidence**: `plugins/native-widgets/src/android/chrome.rs`'s *Large title*; the OnePlus 9 (Android 15) chrome-additions row of `examples/native-widgets-demo/README.md` ("the bar
 collapses on scroll").
+### `native-chrome-ios-large-title-content-jump` — on iOS, the body's content jumps up by the large title's height when the title collapses
+
+**Observed**: UIKit collapses a large title only for a scroll view it tracks, and the frust body is
+not one. While the top bar asks for a large title, each page carries an empty `UIScrollView` named
+with `setContentScrollView:forEdge:` whose offset follows `ChromeSpec::scroll`, so the title
+stretches, collapses to the inline title and returns at the top. As it collapses the safe area's
+top inset shrinks by the title's height, and a body that pads its content by that inset (a
+`safe_area` inside the scroll view) jumps up by that much at the threshold.
+
+**Applies to**: `native_scaffold(..).large_title(true).scroll(..)` on iOS. Without `.scroll(..)`
+the title stays large and the body scrolls under it. Run on iOS 27.3 only; not run below iOS 26,
+in rotation, with search and a large title on one page, or on iPad.
+
+**Why accepted**: holding the body's top padding steady across the collapse is a scaffold change
+not yet made.
+
+**Workaround**: use an inline title (`large_title(false)`) over frust content that must not jump.
+
+**Evidence**: `plugins/native-widgets/src/apple/chrome.rs`'s *Large title*; the Frust parts
+iPhone re-check in `examples/native-widgets-demo/README.md` (row 1, large title).
+

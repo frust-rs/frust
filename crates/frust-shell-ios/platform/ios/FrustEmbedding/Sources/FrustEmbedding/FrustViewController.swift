@@ -1807,10 +1807,16 @@ open class FrustViewController: UIViewController {
     /// UIKit from echoing typed characters into the suggestion strip and from
     /// persisting them into the personalized-learning dictionary. `textContentType
     /// = .password` layers the system's password-manager heuristics on top, and
-    /// only when `passwordAutofill` is set: a secret that is not an account
+    /// only when `passwordAutofill` is set. A secret that is not an account
     /// password (an API key, a token) keeps secure entry and every suppressed
-    /// trait but gets a `nil` content type. A flag change re-arms like any
-    /// other, since `syncImeFocus` compares the whole `ImeHintFlags`.
+    /// trait and gets `.oneTimeCode` instead: with a `nil` content type iOS
+    /// still treats any secure field as a password and shows the "Passwords"
+    /// QuickType button, on that field and on the next plain field focused
+    /// after it (seen on iOS 27.3). `.oneTimeCode` switches that off here;
+    /// it is not a documented use of that type, and iOS may
+    /// offer a code from an incoming message while such a field is focused.
+    /// A flag change re-arms like any other, since `syncImeFocus` compares
+    /// the whole `ImeHintFlags`.
     ///
     /// A secret field gets the full suppression set (no autocorrect, no spell
     /// check, no smart punctuation, no autocapitalization) whatever its other
@@ -1843,7 +1849,8 @@ open class FrustViewController: UIViewController {
     /// `selectedRange` and `markedRange` live on the view and survive it.
     private func applyImeHints(_ hints: ImeHintFlags) {
         forgeView.isSecureTextEntry = hints.secret
-        forgeView.textContentType = hints.secret && hints.passwordAutofill ? .password : nil
+        let secretContentType: UITextContentType = hints.passwordAutofill ? .password : .oneTimeCode
+        forgeView.textContentType = hints.secret ? secretContentType : nil
         forgeView.autocorrectionType = hints.autocorrect ? .yes : .no
         forgeView.spellCheckingType = hints.autocorrect ? .default : .no
         // `.default` defers to system settings rather than forcing smart

@@ -51,6 +51,16 @@
 //! and pull down. On touch, either route works, and the overscroll one is the
 //! one that feels native because it is the surface's own rubber band.
 //!
+//! # The indicator stays below the top inset
+//!
+//! The band and indicator are painted from the container's own origin, which
+//! under a translucent status bar or floating bar is the top of the screen. The
+//! paint therefore offsets them by the top window padding that reaches the
+//! container (`ctx.window_insets().padding().top`, the value an inner
+//! `safe_area` would consume there). It is zero wherever an enclosing
+//! `safe_area` or a non-floating native bar already consumed it, so such trees
+//! paint exactly as before. The content shift during the pull is unchanged.
+//!
 //! # Degradation: `async onRefresh` becomes a controlled flag
 //!
 //! Upstream awaits `onRefresh()` and holds the indicator up for the length of
@@ -775,11 +785,16 @@ impl Widget for PullToRefreshWidget {
         let pull = self.pull();
         let band_alpha = map_stops(pull, &[0.0, 10.0, self.threshold], &[0.0, 0.45, 1.0]) as f32;
         if band_alpha > 0.0 {
-            let band = Size::new(size.width, INDICATOR_BAND.min(size.height));
+            // The band starts below the top inset that reaches this widget
+            // (a status bar or floating bar over a full-bleed child); zero
+            // wherever an enclosing safe area already consumed it.
+            let inset = ctx.window_insets().padding().top.max(0.0).min(size.height);
+            let band_origin = Point::new(origin.x, origin.y + inset);
+            let band = Size::new(size.width, INDICATOR_BAND.min(size.height - inset));
             let scale = map_stops(pull, &[0.0, self.threshold], &[0.86, 1.0]);
-            scene.push_layer(origin, band, band_alpha);
-            paint_band(scene, origin, band, colors.surface);
-            self.paint_indicator(scene, origin, band, &colors, now, reduce, scale);
+            scene.push_layer(band_origin, band, band_alpha);
+            paint_band(scene, band_origin, band, colors.surface);
+            self.paint_indicator(scene, band_origin, band, &colors, now, reduce, scale);
             scene.pop_layer();
         }
 
@@ -1135,6 +1150,8 @@ mod tests {
         /// size, and how many transforms were live when it was drawn.
         fills: Vec<(Point, Size, usize)>,
         layers: Vec<f32>,
+        /// Where each layer (the indicator band) was pushed.
+        band_origins: Vec<Point>,
         rounded: usize,
         strokes: usize,
         lines: usize,
@@ -1166,7 +1183,8 @@ mod tests {
         fn pop_transform(&mut self) {
             self.stack.pop();
         }
-        fn push_layer(&mut self, _o: Point, _s: Size, alpha: f32) {
+        fn push_layer(&mut self, o: Point, _s: Size, alpha: f32) {
+            self.band_origins.push(o);
             self.layers.push(alpha);
         }
         fn fill_rect_brush(&mut self, _o: Point, _s: Size, _b: &Brush) {
@@ -1922,6 +1940,43 @@ mod tests {
         assert_eq!(frames[0].rect, expected);
         assert!(frames[0].visible, "the bottom row reads as hidden");
         assert_eq!(frames[0].clip, Some(expected), "the bottom row was clipped");
+    }
+
+    /// The indicator band starts below the top window inset.
+    #[test]
+    fn band_paints_below_the_top_inset() {
+        use frust::authoring::{WindowEdgeInsets as EdgeInsets, WindowInsets};
+        let mut widget = laid_out(&view());
+        let mut state = Refreshes::default();
+        send(&mut widget, &mut state, PointerPhase::Down, 100.0, 10.0);
+        send(&mut widget, &mut state, PointerPhase::Move, 100.0, 300.0);
+        let mut ctx = PaintCtx::for_test(Point::ORIGIN, BOX, FrameTime::from_nanos(1_000_000));
+        let insets = WindowInsets::new(
+            EdgeInsets {
+                top: 100.0,
+                ..EdgeInsets::ZERO
+            },
+            EdgeInsets::ZERO,
+        );
+        let mut recorder = Recorder::default();
+        ctx.with_window_insets(insets, |ctx| widget.paint(ctx, &mut recorder));
+        assert!(!recorder.layers.is_empty(), "the band painted");
+        assert!(
+            recorder.band_origins.iter().all(|p| p.y >= 100.0),
+            "{:?}",
+            recorder.band_origins
+        );
+    }
+
+    #[test]
+    fn band_is_at_the_origin_without_an_inset() {
+        let mut widget = laid_out(&view());
+        let mut state = Refreshes::default();
+        send(&mut widget, &mut state, PointerPhase::Down, 100.0, 10.0);
+        send(&mut widget, &mut state, PointerPhase::Move, 100.0, 300.0);
+        let (recorder, _) = painted(&mut widget, 1, None);
+        assert!(!recorder.layers.is_empty());
+        assert!(recorder.band_origins.iter().all(|p| p.y == 0.0));
     }
 
     /// Two paints in one frame publish the same rects, and neither leaves the

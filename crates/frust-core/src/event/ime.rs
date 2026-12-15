@@ -55,8 +55,9 @@ pub struct ImeHints {
     /// A secret field is an account password the platform password manager may offer to fill and
     /// save; clear it for a masked value that is not one (an API key, a token). Only meaningful
     /// with `secret`: masking and every other secret behaviour stay. A hint the platform may
-    /// ignore: iOS drops the password text content type when it is off; Android publishes no
-    /// autofill structure either way; desktop has nothing to map it to; web keeps
+    /// ignore: iOS gives the field the one-time-code content type when it is off, which removes
+    /// the Passwords QuickType button (a secure field otherwise always shows it); Android
+    /// publishes no autofill structure either way; desktop has nothing to map it to; web keeps
     /// `autocomplete=new-password` on every secret field (a plain `off` is ignored on
     /// password inputs) and, when this is off, adds the `data-1p-ignore` and
     /// `data-lpignore` opt-outs that common password-manager extensions honour.

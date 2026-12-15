@@ -90,8 +90,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 - The `password_autofill` keyboard hint flag (`ImeHints::password_autofill`, default on, with
   `with_password_autofill`) and its setters on `text_input` and the beUI input: `false` marks an
-  obscured field as a masked value that is not an account password. iOS then drops the password
-  content type; web keeps `autocomplete=new-password` and adds `data-1p-ignore` and `data-lpignore`;
+  obscured field as a masked value that is not an account password. iOS then gives the field the
+  one-time-code content type, which removes the Passwords QuickType button; web keeps `autocomplete=new-password` and adds `data-1p-ignore` and `data-lpignore`;
   Android and desktop ignore it.
 - `ActionAvatar` (`Initials` or `Image`) and `ActionItem::avatar`: a native-scaffold action drawn
   as a circle at the leading avatar's size.
@@ -379,6 +379,15 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - beUI `pull_to_refresh`: a downward drag over a scrolled-down `ScrollView` now scrolls when
   `scroll_offset` is piped, instead of starting a refresh. Native views inside the pulled content
   follow the pull.
+- beUI `pull_to_refresh` keeps its indicator below the top window inset that reaches it, so over a
+  full-bleed scroller under floating bars or a status bar it is no longer drawn under them.
+- `native_scaffold`'s bottom edge fade no longer covers a frust bar pinned above the keyboard: while
+  the body is resized for the keyboard, the fade uses the body's keyboard-adjusted bottom inset.
+- A beUI `disclosure` header answers an accessibility Click itself instead of relying on a
+  synthesized tap, so a VoiceOver double tap on a plain header opens and closes it.
+- On iOS, `native_scaffold(..).large_title(true)` with `.scroll(..)` now stretches, collapses to the
+  inline title and returns at the top as the frust body scrolls. Before, it stayed large and the
+  body scrolled under it.
 - An aligned `text` or `rich_text` (End, Right or Center) no longer paints outside its box in a
   parent that lets it shrink. Its lines were aligned across the offered maximum width, not the box
   it reports. An aligned text in such a parent now hugs its content; give it a width or align it

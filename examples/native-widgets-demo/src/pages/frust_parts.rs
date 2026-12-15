@@ -273,7 +273,8 @@ pub fn open(state: &S) {
 // ---------------------------------------------------------------------------
 
 /// The page body, without its route: see the module docs. Its scroll view is
-/// the shell's detail scroll, which the large title collapses with.
+/// the shell's detail scroll, which the scaffold mirrors; on iOS the large
+/// title collapses with it.
 // erasure: keep page-fn contract: a pushed page is an AnyView, mounted as one by the smoke tests
 pub fn page(state: &S) -> AnyView<S> {
     let gate = gate();

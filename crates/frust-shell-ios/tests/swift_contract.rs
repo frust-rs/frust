@@ -569,7 +569,8 @@ fn each_trait_is_set_from_its_own_flag() {
     );
     for line in [
         "forgeView.isSecureTextEntry = hints.secret",
-        "forgeView.textContentType = hints.secret && hints.passwordAutofill ? .password : nil",
+        "let secretContentType: UITextContentType = hints.passwordAutofill ? .password : .oneTimeCode",
+        "forgeView.textContentType = hints.secret ? secretContentType : nil",
         "forgeView.autocorrectionType = hints.autocorrect ? .yes : .no",
         "forgeView.spellCheckingType = hints.autocorrect ? .default : .no",
         "forgeView.smartQuotesType = hints.smartPunctuation ? .default : .no",
