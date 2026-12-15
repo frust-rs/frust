@@ -448,9 +448,14 @@ pub enum Contribution {
     /// anything; an app without `android/` skips it.
     ///
     /// A manifest-described plugin sets it with the `theme-parent` key of its
-    /// `android` table. When two installed plugins declare different parents
-    /// the first in listing order (built-ins, then by id) is kept and the
-    /// other is reported pending, naming both.
+    /// `android` table. When installed plugins declare different parents the
+    /// kept one is the installed plugin whose parent `FrustAppTheme` already
+    /// has in `themes.xml` (whichever was applied first); each other is
+    /// reported pending, naming both. A parent no installed plugin declares
+    /// (the app's own choice), or an activity theme that is itself an
+    /// accepted Material theme, is no conflict. While none is applied yet
+    /// the first installed manifest-described plugin by id decides, the
+    /// order `sync_plugins` applies in (it never applies a built-in).
     AndroidThemeParent {
         /// The parent style, as the `parent` attribute writes it, e.g.
         /// `"Theme.Material3.DayNight.NoActionBar"`.
