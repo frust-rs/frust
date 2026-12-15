@@ -198,6 +198,7 @@ impl Widget for CheckboxWidget {
             scene.stroke_line(p0, p1, CHECK_WIDTH, check);
             scene.stroke_line(p1, p2, CHECK_WIDTH, check);
         }
+        crate::focus_ring::paint(ctx, scene, box_origin, Size::new(BOX, BOX), RADIUS);
         self.label.paint_child(ctx, scene);
     }
 
@@ -737,6 +738,15 @@ mod tests {
             Role::CheckBox,
             |_: &mut ()| crate::column().child(checkbox(false, "agree", |_: &mut (), _| {})),
         );
+    }
+
+    #[test]
+    fn keyboard_focus_draws_a_ring_that_a_press_does_not() {
+        crate::focus_test_support::assert_ring_follows_keyboard_focus(|_: &mut ()| {
+            crate::column()
+                .child(checkbox(false, "agree", |_: &mut (), _| {}))
+                .child(crate::text_input("", |_: &mut (), _| {}))
+        });
     }
 
     fn laid_out(label: &str) -> CheckboxWidget {
