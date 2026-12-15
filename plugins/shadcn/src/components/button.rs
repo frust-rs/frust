@@ -484,7 +484,7 @@ impl Widget for ButtonWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
-        ctx.push_node(Role::Button, |node| {
+        let id = ctx.push_node(Role::Button, |node| {
             node.set_label(self.label_text.as_str());
             if self.disabled {
                 node.set_disabled();
@@ -492,6 +492,9 @@ impl Widget for ButtonWidget {
                 node.add_action(Action::Click);
             }
         });
+        if ctx.has_focus() && !self.disabled {
+            ctx.set_focused(id);
+        }
     }
 
     /// A Tab stop unless disabled (`disabled:pointer-events-none` takes it out).
@@ -889,6 +892,21 @@ mod tests {
         let view = button::<Counter>("Go", |_| {});
         assert!(build(&view).is_focusable());
         assert!(!build(&view.disabled(true)).is_focusable());
+    }
+
+    #[test]
+    fn a_tab_reached_button_is_the_semantics_focus() {
+        let mut h = FocusHarness::new();
+        assert_eq!(h.root.semantics().focus, None, "nothing focused at rest");
+        h.send(key(Key::Named(NamedKey::Tab)));
+        let update = h.root.semantics();
+        let button = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button)
+            .map(|(id, _)| *id);
+        assert!(button.is_some());
+        assert_eq!(update.focus, button, "Tab names the button's node");
     }
 
     // ---- Typeface: the label follows the live theme ----------------------
