@@ -151,6 +151,10 @@ impl EngineConn for SqliteConn {
         }
         Ok(out)
     }
+
+    fn in_transaction(&mut self) -> Result<bool, DatabaseError> {
+        Ok(!self.0.is_autocommit())
+    }
 }
 
 #[cfg(test)]

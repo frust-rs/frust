@@ -334,6 +334,13 @@ impl EngineConn for TursoConn {
         })?
         .map_err(sql_err)
     }
+
+    fn in_transaction(&mut self) -> Result<bool, DatabaseError> {
+        self.conn
+            .is_autocommit()
+            .map(|autocommit| !autocommit)
+            .map_err(sql_err)
+    }
 }
 
 #[cfg(test)]

@@ -23,6 +23,12 @@ pub(crate) trait EngineConn: Send {
     /// Run a row-returning statement (`SELECT`), returning every resulting
     /// row.
     fn query(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Row>, DatabaseError>;
+    /// Whether the engine itself reports an open transaction on this
+    /// connection (the inverse of the C API's autocommit flag). Read
+    /// straight from the engine, never inferred from error text: it is how
+    /// [`crate::Database`] tells a failed recovery `ROLLBACK` that left the
+    /// transaction open from one that found nothing to roll back.
+    fn in_transaction(&mut self) -> Result<bool, DatabaseError>;
 }
 
 /// Where an [`EngineConn`] opens against.
