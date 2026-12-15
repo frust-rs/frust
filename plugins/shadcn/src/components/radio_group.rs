@@ -233,9 +233,7 @@ impl<State: 'static> View<State> for RadioGroupView<State> {
             // The app is the source of truth: adopt the confirmed value, and let
             // the roving focus follow it (that is where a keyboard user is).
             element.value = self.value.clone();
-            if let Some(index) = selected_index(&element.items, &element.value) {
-                element.focused_item = index;
-            }
+            element.focused_item = seed_focus(&element.items, &element.value);
             flags |= ChangeFlags::PAINT;
         }
         if prev.disabled != self.disabled {
@@ -248,14 +246,18 @@ impl<State: 'static> View<State> for RadioGroupView<State> {
         element.focused_item = element
             .focused_item
             .min(element.items.len().saturating_sub(1));
-        // A rebuild that disables the item the focus sits on re-seeds it.
+        // A rebuild that disables the item the focus sits on re-seeds it; only a
+        // real move owes a frame.
         if element
             .items
             .get(element.focused_item)
             .is_some_and(|i| i.disabled)
         {
-            element.focused_item = seed_focus(&element.items, &element.value);
-            flags |= ChangeFlags::PAINT;
+            let seeded = seed_focus(&element.items, &element.value);
+            if seeded != element.focused_item {
+                element.focused_item = seeded;
+                flags |= ChangeFlags::PAINT;
+            }
         }
         flags
     }
@@ -266,11 +268,14 @@ fn selected_index(items: &[RadioGroupItem], value: &str) -> Option<usize> {
     items.iter().position(|item| item.value == value)
 }
 
-/// Where the roving focus starts: the selected item, else the first enabled
-/// one, else 0.
+/// Where the roving focus starts: the selected item if enabled, else the first
+/// enabled one, else the selected item or 0.
 fn seed_focus(items: &[RadioGroupItem], value: &str) -> usize {
-    selected_index(items, value)
+    let selected = selected_index(items, value);
+    selected
+        .filter(|index| !items[*index].disabled)
         .or_else(|| items.iter().position(|item| !item.disabled))
+        .or(selected)
         .unwrap_or(0)
 }
 
@@ -373,7 +378,7 @@ impl Widget for RadioGroupWidget {
             let tint = |color: Color| style::disabled_tint(color, dimmed);
             let rect = Self::item_rect(index);
             let item_origin = Point::new(origin.x + rect.x0, origin.y + rect.y0);
-            let focused = group_focused && index == self.focused_item;
+            let focused = group_focused && index == self.focused_item && self.enabled(index);
 
             style::draw_shadow(
                 scene,
@@ -529,7 +534,7 @@ impl Widget for RadioGroupWidget {
 
     /// One Tab stop for the whole group unless disabled; arrows move within it.
     fn is_focusable(&self) -> bool {
-        !self.disabled
+        !self.disabled && self.items.iter().any(|item| !item.disabled)
     }
 }
 
@@ -1193,6 +1198,83 @@ mod tests {
         let update = root.semantics();
         let ids = radio_ids(&update);
         assert_eq!(update.focus, Some(ids[1]));
+    }
+
+    fn off_first() -> Vec<RadioGroupItem> {
+        vec![
+            radio_group_item("a").disabled(true),
+            radio_group_item("b"),
+            radio_group_item("c"),
+        ]
+    }
+
+    #[test]
+    fn a_disabled_selected_item_seeds_the_first_enabled_for_ring_semantics_and_space() {
+        let (mut root, mut state) = single_group_root(off_first(), "a");
+        root.event(&mut state, &tab_key(false));
+        let update = root.semantics();
+        let ids = radio_ids(&update);
+        assert_eq!(update.focus, Some(ids[1]), "focus node is item 1");
+        let mut rec = Recorder::default();
+        root.paint(&mut rec, FrameTime::ZERO);
+        assert_eq!(rec.strokes.len(), 4, "three borders and one ring");
+        let item_top = RADIO_SIZE + RADIO_GAP;
+        let (bbox, width, _) = rec.strokes[2];
+        assert_eq!(width, style::FOCUS_RING_WIDTH);
+        assert!(bbox.y0 < item_top && bbox.y1 > item_top + RADIO_SIZE);
+        root.event(&mut state, &key(Key::Character(" ".into())));
+        assert_eq!(state.last.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn an_unchanged_rebuild_with_a_disabled_selected_item_reports_no_change() {
+        let mut counter = 0u64;
+        let mk = || radio_group::<Picked, _>("a", off_first(), |_s: &mut Picked, _v: String| {});
+        let (prev, next) = (mk(), mk());
+        let mut w = View::<Picked>::build(&prev, &mut BuildCtx::new(&mut counter));
+        assert_eq!(w.focused_item, 1);
+        let flags = View::<Picked>::rebuild(&next, &prev, &mut w, &mut BuildCtx::new(&mut counter));
+        assert_eq!(flags, ChangeFlags::NONE);
+        assert_eq!(w.focused_item, 1);
+    }
+
+    #[test]
+    fn a_value_change_to_a_disabled_item_lands_the_focus_on_an_enabled_one() {
+        let mut counter = 0u64;
+        let prev = radio_group::<Picked, _>("c", off_first(), |_s: &mut Picked, _v: String| {});
+        let next = radio_group::<Picked, _>("a", off_first(), |_s: &mut Picked, _v: String| {});
+        let mut w = View::<Picked>::build(&prev, &mut BuildCtx::new(&mut counter));
+        assert_eq!(w.focused_item, 2);
+        View::<Picked>::rebuild(&next, &prev, &mut w, &mut BuildCtx::new(&mut counter));
+        assert_eq!(
+            w.focused_item, 1,
+            "the first enabled item, not the disabled one"
+        );
+    }
+
+    fn all_off() -> Vec<RadioGroupItem> {
+        vec![
+            radio_group_item("a").disabled(true),
+            radio_group_item("b").disabled(true),
+        ]
+    }
+
+    #[test]
+    fn with_every_item_disabled_the_group_is_no_tab_stop_and_paints_no_ring() {
+        let mut counter = 0u64;
+        let mk = || radio_group::<Picked, _>("a", all_off(), |_s: &mut Picked, _v: String| {});
+        let (prev, next) = (mk(), mk());
+        let mut w = View::<Picked>::build(&prev, &mut BuildCtx::new(&mut counter));
+        assert!(!Widget::is_focusable(&w));
+        let flags = View::<Picked>::rebuild(&next, &prev, &mut w, &mut BuildCtx::new(&mut counter));
+        assert_eq!(flags, ChangeFlags::NONE);
+
+        let (mut root, mut state) = single_group_root(all_off(), "a");
+        root.event(&mut state, &tab_key(false));
+        assert_eq!(root.semantics().focus, None);
+        let mut rec = Recorder::default();
+        root.paint(&mut rec, FrameTime::ZERO);
+        assert_eq!(rec.strokes.len(), 2, "borders only, no ring");
     }
 
     #[test]
