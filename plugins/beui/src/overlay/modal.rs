@@ -3322,22 +3322,51 @@ mod tests {
         );
     }
 
-    /// A beUI button takes focus on its press without being a traversal stop;
-    /// the dialog it opens still returns focus to the field the user left.
+    /// The label of the node the root's semantics report focused, as a shell
+    /// reads it; unlike [`typed_into`] it is `None` when nothing has focus.
+    fn semantics_focus<S: 'static, V: View<S>>(root: &RenderRoot<S, V>) -> Option<String> {
+        crate::components::button::key_rig::focused_label(&root.semantics())
+    }
+
+    /// Press Enter, which activates a focused button.
+    fn press_enter(h: &mut FieldStack) {
+        h.root.event(
+            &mut h.state,
+            &InputEvent::Key(KeyEvent {
+                key: Key::Named(NamedKey::Enter),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            }),
+        );
+    }
+
+    /// Click down the column until the "Open" button takes the press and
+    /// opens the host.
+    fn open_by_pressing_the_button(h: &mut FieldStack) {
+        let mut y = 12.0;
+        while !h.state.open {
+            y += 6.0;
+            assert!(y < 200.0, "the button is under the field");
+            h.click(Point::new(20.0, y));
+        }
+    }
+
+    /// A beUI button is a Tab stop that takes focus on its press, so it is the
+    /// focus-return target of the dialog it opens, not the field before it.
     #[test]
-    fn a_host_opened_by_pressing_a_button_returns_focus_to_the_field_before_it() {
+    fn a_host_opened_by_pressing_a_button_returns_focus_to_that_button() {
         for press_inside in [false, true] {
             let mut h = FieldStack::new(true);
             h.click(Point::new(10.0, 10.0));
             h.frame(10);
             assert_eq!(focused_label(&h.root).as_deref(), Some("below"));
-            let mut y = 12.0;
-            while !h.state.open {
-                y += 6.0;
-                assert!(y < 200.0, "the button is under the field");
-                h.click(Point::new(20.0, y));
-            }
+            open_by_pressing_the_button(&mut h);
             h.frame(20);
+            assert_eq!(
+                semantics_focus(&h.root).as_deref(),
+                Some("Open"),
+                "the press focused the button"
+            );
             assert_eq!(typed_into(&mut h.root, &mut h.state), None, "it left");
             h.frame(SETTLED);
             if press_inside {
@@ -3355,10 +3384,23 @@ mod tests {
             h.frame(SETTLED + EXIT_SPAN);
             h.frame(SETTLED + EXIT_SPAN * 2);
             h.pass();
+            h.frame(SETTLED + EXIT_SPAN * 3);
+            assert_eq!(
+                semantics_focus(&h.root).as_deref(),
+                Some("Open"),
+                "press inside: {press_inside}"
+            );
             assert_eq!(
                 typed_into(&mut h.root, &mut h.state),
-                Some("below"),
-                "press inside: {press_inside}"
+                None,
+                "the field did not get it back, press inside: {press_inside}"
+            );
+            // The focus is live: the activation key reopens the modal.
+            assert!(!h.state.open);
+            press_enter(&mut h);
+            assert!(
+                h.state.open,
+                "Enter reopened it, press inside: {press_inside}"
             );
         }
     }
@@ -3370,27 +3412,34 @@ mod tests {
         let mut h = FieldStack::new(true);
         h.click(Point::new(10.0, 10.0));
         h.frame(10);
-        let mut y = 12.0;
-        while !h.state.open {
-            y += 6.0;
-            assert!(y < 200.0, "the button is under the field");
-            h.click(Point::new(20.0, y));
-        }
+        open_by_pressing_the_button(&mut h);
         h.frame(SETTLED);
         h.state.open = false;
         let mut ms = SETTLED + 2;
-        for painted in 0.. {
+        let mut painted = 0;
+        loop {
             assert!(painted < 1000, "the exit settles");
+            painted += 1;
             h.pass();
             let at = FrameTime::from_nanos(ms * 1_000_000);
             let outcome = h.root.paint(&mut Recorder::default(), at);
-            if !outcome.needs_frame || typed_into(&mut h.root, &mut h.state).is_some() {
+            if !outcome.needs_frame {
                 break;
             }
+            // Focus has not come back while the host still asks for frames.
+            assert_ne!(
+                semantics_focus(&h.root).as_deref(),
+                Some("Open"),
+                "focus returned before the scope closed"
+            );
             ms += 16;
         }
+        assert!(painted > 1, "the exit took more than one paint");
+        // A rebuild only: an unrequested paint here would hide a missing request.
         h.pass();
-        assert_eq!(typed_into(&mut h.root, &mut h.state), Some("below"));
+        assert_eq!(semantics_focus(&h.root).as_deref(), Some("Open"));
+        press_enter(&mut h);
+        assert!(h.state.open, "the returned focus activates the button");
     }
 
     /// A press the panel takes on the frame before its exit settles is still

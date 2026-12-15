@@ -2048,7 +2048,7 @@ mod tests {
     }
 
     /// Every control this catalog makes a Tab stop, plus a text input, in a
-    /// column; the input's own semantics focus is not asserted.
+    /// column; the input reports its focus through semantics like the rest.
     struct Form {
         anchor: crate::overlay::anchored::OverlayAnchor,
     }
@@ -2077,19 +2077,29 @@ mod tests {
         let order = ["Go", "terms", "pick", "wifi", "volume", "Select", "Alpha"];
         let anchor = crate::overlay::anchored::OverlayAnchor::new();
         let mut rig = Rig::new(Form { anchor }, form);
+        // The beUI input is the wrapped text field, which has no label of its
+        // own; its focus shows as the focused node's role.
+        let input_focused = |rig: &Rig<Form>| {
+            let update = rig.root.semantics();
+            let focus = update.focus;
+            update
+                .nodes
+                .iter()
+                .any(|(id, n)| Some(*id) == focus && n.role() == frust::authoring::Role::TextInput)
+        };
         for expected in order {
             rig.tab();
             assert_eq!(rig.focused().as_deref(), Some(expected));
         }
-        // The input is the last stop; the Tab after it wraps to the first.
+        // The input is the last stop.
         rig.tab();
+        assert!(input_focused(&rig), "Tab reached the input");
+        // The Tab after it wraps to the first.
         rig.tab();
-        assert_eq!(
-            rig.focused().as_deref(),
-            Some("Go"),
-            "Tab moved on from the input"
-        );
+        assert_eq!(rig.focused().as_deref(), Some("Go"), "Tab wrapped");
+        // Shift+Tab from the first wraps back onto the input.
         rig.shift_tab();
+        assert!(input_focused(&rig), "Shift+Tab re-entered the input");
         for expected in order.iter().rev() {
             rig.shift_tab();
             assert_eq!(rig.focused().as_deref(), Some(*expected));
@@ -2111,7 +2121,7 @@ pub(crate) mod key_rig {
     };
     use frust_core::RenderRoot;
 
-    /// A scene that records nothing: the rig paints only to settle focus.
+    /// A scene that records nothing: the rig paints only because a shell paints after an event.
     struct Blank;
 
     impl PaintScene for Blank {
