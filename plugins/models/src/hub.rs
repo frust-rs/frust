@@ -413,8 +413,10 @@ impl HubClient {
     ///
     /// `if_range` is `(origin, validator)`: the validator goes only on hops whose origin is
     /// `origin`, because it came from a response of that origin and means nothing, and leaks
-    /// a little, anywhere else. The returned string is the origin (`scheme://host:port`) of the
-    /// response that was returned, the one that serves the bytes.
+    /// a little, anywhere else. When no hop was on it (a CDN host that changed), that is logged
+    /// once at debug level; the expected digest is then what guards the resume. The returned
+    /// string is the origin (`scheme://host:port`) of the response that was returned, the one
+    /// that serves the bytes.
     pub(crate) fn get_with_validator(
         &self,
         url: &str,
@@ -430,15 +432,25 @@ impl HubClient {
         let mut current = url.to_owned();
         let mut query = query;
         let mut hops = 0;
+        let mut validator_sent = false;
         loop {
             check_hop(&first, &current)?;
             let attach = bearer && self.same_origin_as_base(&current);
             let validator = if_range
                 .filter(|(origin, _)| Origin::parse(&current).is_some_and(|o| o.key() == *origin))
                 .map(|(_, value)| value);
+            validator_sent |= validator.is_some();
             let response = self.send(&current, query, range_from, validator, attach)?;
             let Some(location) = redirect_location(&response) else {
                 let origin = Origin::parse(&current).map(|o| o.key()).unwrap_or_default();
+                if let Some((stored, _)) = if_range
+                    && !validator_sent
+                {
+                    log::debug!(
+                        "If-Range not sent: the validator came from {stored}, the file is now \
+                         served by {origin}; the expected digest guards this resume"
+                    );
+                }
                 return Ok((response, origin));
             };
             if hops == MAX_REDIRECTS {

@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,43 @@ const PART_SUFFIX: &str = ".part";
 const MANIFEST_SUFFIX: &str = ".frust-meta.json";
 /// Resume sidecar of a partial download: the validator that `If-Range` needs.
 const RESUME_SUFFIX: &str = ".part.frust-resume.json";
+
+/// Final paths of every file a running download or an import owns.
+static ACTIVE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Exclusive ownership of the final paths of one download or one import, released on drop
+/// (and so on every return and on a panic). The `.part` and resume sidecar of a claimed path
+/// belong to its holder.
+pub(crate) struct Claim(Vec<PathBuf>);
+
+impl Claim {
+    /// Claims every path, or none: [`ModelsError::Busy`] when one is held or named twice.
+    pub(crate) fn acquire(paths: impl Iterator<Item = PathBuf>) -> Result<Self, ModelsError> {
+        let paths: Vec<PathBuf> = paths.collect();
+        let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        for (i, path) in paths.iter().enumerate() {
+            if active.contains(path) || paths[..i].contains(path) {
+                return Err(ModelsError::Busy);
+            }
+        }
+        active.extend(paths.iter().cloned());
+        Ok(Self(paths))
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        active.retain(|p| !self.0.contains(p));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs once inside the next import on this thread, after the copy and before hashing.
+    static AFTER_COPY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 /// Where a stored file came from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,12 +321,16 @@ impl ModelStore {
     /// With the `hub` feature the manifest also records the SHA-256 of the copied bytes, with
     /// `verified` still `false`: nothing published was compared. Use
     /// [`import_verified`](Self::import_verified) to check a digest you hold.
+    ///
+    /// Fails with [`ModelsError::Busy`], touching nothing, while a download or another import
+    /// targets `id`; the import holds `id` the same way until the file is stored.
     pub fn import(
         &self,
         source: &Path,
         id: &ModelId,
         licence: Option<String>,
     ) -> Result<LocalModel, ModelsError> {
+        let _claim = Claim::acquire(std::iter::once(self.path_for(id)))?;
         let (size_bytes, sha256) = self.copy_to_part(source, id)?;
         self.finalize_import(source, id, licence, size_bytes, sha256, false)
     }
@@ -300,7 +342,9 @@ impl ModelStore {
     /// The copy is hashed, not the source, which can change while it is read. A malformed digest
     /// is [`ModelsError::Storage`] before anything is copied. A mismatch deletes the copy, leaves
     /// any model already stored as `id` untouched, and is [`HubError::Integrity`] (the error a
-    /// download with a wrong digest returns), so this method needs the `hub` feature.
+    /// download with a wrong digest returns), so this method needs the `hub` feature. While a
+    /// download or another import targets `id` it fails with [`ModelsError::Busy`], like
+    /// [`import`](Self::import).
     #[cfg(feature = "hub")]
     pub fn import_verified(
         &self,
@@ -315,6 +359,7 @@ impl ModelStore {
                 "expected sha256 must be 64 hex characters".into(),
             ));
         }
+        let _claim = Claim::acquire(std::iter::once(self.path_for(id)))?;
         let (size_bytes, sha256) = self.copy_to_part(source, id)?;
         let actual = sha256.unwrap_or_default();
         if actual != expected {
@@ -325,6 +370,7 @@ impl ModelStore {
     }
 
     /// Copies `source` to the part file of `id`; returns its size and, with `hub`, its digest.
+    /// The caller holds the [`Claim`] on `id`.
     fn copy_to_part(
         &self,
         source: &Path,
@@ -337,6 +383,10 @@ impl ModelStore {
         // An earlier download's validator describes bytes this copy replaces.
         self.remove_resume(id);
         let copied = fs::copy(source, &part).and_then(|_| {
+            #[cfg(test)]
+            if let Some(hook) = AFTER_COPY.with(|h| h.borrow_mut().take()) {
+                hook();
+            }
             let size = fs::metadata(&part)?.len();
             #[cfg(feature = "hub")]
             let digest = Some(hash_file(&part)?);
@@ -505,5 +555,144 @@ mod import_tests {
         let manifest = store.import(&source, &id, None).unwrap().manifest.unwrap();
         assert_eq!(manifest.sha256.as_deref(), Some(ABC));
         assert!(!manifest.verified);
+    }
+}
+
+#[cfg(test)]
+mod claim_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::rc::Rc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new() -> Self {
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir =
+                std::env::temp_dir().join(format!("frust-models-claim-{}-{n}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn setup(content: &[u8]) -> (Temp, ModelStore, PathBuf, ModelId) {
+        let tmp = Temp::new();
+        let store = ModelStore::with_root(tmp.0.join("store")).unwrap();
+        let source = tmp.0.join("source.onnx");
+        fs::write(&source, content).unwrap();
+        (tmp, store, source, "ns/repo/m.onnx".parse().unwrap())
+    }
+
+    /// Runs `hook` inside the next import on this thread, while it holds its claim.
+    fn during_next_import(hook: impl FnOnce() + 'static) {
+        AFTER_COPY.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    fn is_free(store: &ModelStore, id: &ModelId) -> bool {
+        Claim::acquire(std::iter::once(store.path_for(id))).is_ok()
+    }
+
+    #[test]
+    fn a_second_import_of_one_id_during_an_import_is_busy() {
+        let (_tmp, store, source, id) = setup(b"first");
+        let other = source.with_file_name("other.onnx");
+        fs::write(&other, b"second").unwrap();
+        let inner: Rc<RefCell<Option<Result<LocalModel, ModelsError>>>> = Rc::default();
+        let (s, i, out) = (store.clone(), id.clone(), inner.clone());
+        during_next_import(move || {
+            *out.borrow_mut() = Some(s.import(&other, &i, None));
+        });
+        let model = store.import(&source, &id, None).unwrap();
+        assert!(
+            matches!(*inner.borrow(), Some(Err(ModelsError::Busy))),
+            "{:?}",
+            inner.borrow()
+        );
+        assert_eq!(fs::read(&model.path).unwrap(), b"first");
+        assert_eq!(model.size_bytes, 5);
+        assert!(is_free(&store, &id));
+    }
+
+    #[test]
+    fn the_claim_is_free_after_success_a_copy_error_and_a_panic() {
+        let (tmp, store, source, id) = setup(b"abc");
+        store.import(&source, &id, None).unwrap();
+        assert!(is_free(&store, &id));
+
+        let missing = tmp.0.join("missing.onnx");
+        assert!(matches!(
+            store.import(&missing, &id, None),
+            Err(ModelsError::Io(_))
+        ));
+        assert!(is_free(&store, &id));
+
+        during_next_import(|| panic!("hook panics inside the import"));
+        let panicked = catch_unwind(AssertUnwindSafe(|| store.import(&source, &id, None)));
+        assert!(panicked.is_err());
+        assert!(is_free(&store, &id));
+        assert_eq!(
+            fs::read(store.import(&source, &id, None).unwrap().path).unwrap(),
+            b"abc"
+        );
+    }
+
+    #[cfg(feature = "hub")]
+    #[test]
+    fn the_claim_is_free_after_a_digest_mismatch() {
+        let (_tmp, store, source, id) = setup(b"abc");
+        let err = store
+            .import_verified(&source, &id, None, &"0".repeat(64))
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            ModelsError::Hub(crate::error::HubError::Integrity { .. })
+        ));
+        assert!(is_free(&store, &id));
+    }
+
+    #[cfg(feature = "hub")]
+    #[test]
+    fn a_download_started_during_an_import_is_busy() {
+        use crate::download::{DownloadRequest, DownloadSink, Downloader};
+        use crate::hub::HubClient;
+
+        /// SHA-256 of the ASCII bytes `abc`.
+        const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        for verified in [false, true] {
+            let (_tmp, store, source, id) = setup(b"abc");
+            let started: Rc<RefCell<Option<bool>>> = Rc::default();
+            let (s, i, out) = (store.clone(), id.clone(), started.clone());
+            during_next_import(move || {
+                // Refused before any connection: nothing listens on this loopback port.
+                let request =
+                    DownloadRequest::from_url("http://127.0.0.1:9/m.onnx", i, None, None).unwrap();
+                let sink: DownloadSink = std::sync::Arc::new(|_| {});
+                let client = HubClient::new().unwrap();
+                let busy = matches!(
+                    Downloader::start(&client, &s, request, sink),
+                    Err(ModelsError::Busy)
+                );
+                *out.borrow_mut() = Some(busy);
+            });
+            let model = if verified {
+                store.import_verified(&source, &id, None, ABC).unwrap()
+            } else {
+                store.import(&source, &id, None).unwrap()
+            };
+            assert_eq!(*started.borrow(), Some(true), "verified={verified}");
+            assert_eq!(fs::read(&model.path).unwrap(), b"abc");
+            assert!(is_free(&store, &id));
+        }
     }
 }

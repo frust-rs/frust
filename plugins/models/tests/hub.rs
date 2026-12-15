@@ -655,6 +655,55 @@ fn second_download_of_the_same_file_is_busy() {
 }
 
 #[test]
+fn an_import_during_a_download_of_the_same_id_is_busy_and_leaves_the_part() {
+    let fx = Fixture::start();
+    let tmp = Temp::new();
+    let store = tmp.store();
+    let client = client(&fx);
+    let req = client.request_for_main(REPO, &[BLOB]).unwrap();
+    let id = ModelId::hub(REPO, BLOB).unwrap();
+    let expected = fx.file(BLOB);
+    let prefix = &expected.bytes[..4096];
+    let part = store.part_path_for(&id);
+    fs::create_dir_all(part.parent().unwrap()).unwrap();
+    fs::write(&part, prefix).unwrap();
+    let source = tmp.0.join("local.gguf");
+    fs::write(&source, b"local bytes").unwrap();
+
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    let (gate_tx, gate_rx) = mpsc::channel::<()>();
+    let gate = Mutex::new(Some((started_tx, gate_rx)));
+    let sink: DownloadSink = Arc::new(move |e| {
+        if matches!(e, DownloadEvent::Started { .. })
+            && let Some((tx, rx)) = gate.lock().unwrap().take()
+        {
+            tx.send(()).unwrap();
+            rx.recv().unwrap();
+        }
+    });
+    let handle = Downloader::start(&client, &store, req, sink).unwrap();
+    started_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(matches!(
+        store.import(&source, &id, None),
+        Err(ModelsError::Busy)
+    ));
+    assert!(matches!(
+        store.import_verified(&source, &id, None, &expected.sha256),
+        Err(ModelsError::Busy)
+    ));
+    assert_eq!(fs::read(&part).unwrap(), prefix);
+    assert!(store.get(&id).is_none());
+    gate_tx.send(()).unwrap();
+    let models = handle.wait().unwrap();
+    assert_eq!(fs::read(&models[0].path).unwrap(), expected.bytes);
+    assert!(models[0].manifest.as_ref().unwrap().verified);
+
+    // The download's claim is gone: an import of the same id now goes through.
+    let imported = store.import(&source, &id, None).unwrap();
+    assert_eq!(fs::read(&imported.path).unwrap(), b"local bytes");
+}
+
+#[test]
 fn search_parses_live_shapes_and_sends_the_query() {
     let fx = Fixture::start();
     let client = client(&fx);
