@@ -19,7 +19,9 @@
 #         LEGACY list, so a split can be tested before the list is edited.
 
 set -u
-LC_ALL=C.UTF-8
+# Byte semantics everywhere: no UTF-8 locale name is assumed (it differs per OS). Wrap widths
+# are counted in characters by dropping UTF-8 continuation bytes (see char_len).
+LC_ALL=C
 export LC_ALL
 
 # ---------------------------------------------------------------- cap table (bytes)
@@ -75,6 +77,9 @@ cap_for() {
   esac
 }
 
+# Characters in $1: bytes minus UTF-8 continuation bytes (0x80-0xBF); the same on every OS.
+char_len() { printf '%s' "$1" | LC_ALL=C tr -d '\200-\277' | wc -c | tr -d ' '; }
+
 run_checks() {
   cd "$(git rev-parse --show-toplevel)" || exit 2
   local files=() topics=() f
@@ -89,7 +94,7 @@ run_checks() {
   # 1 + 2: size and the LEGACY allowlist
   local size cap
   for f in "${files[@]+"${files[@]}"}"; do
-    size=$(wc -c < "$f")
+    size=$(wc -c < "$f" | tr -d " ")
     cap=$(cap_for "$f")
     if in_legacy "$f" && ! is_strict "$f"; then
       [ "$size" -le "$cap" ] && fail "$f" "is $size B, under its $cap B cap: remove it from LEGACY"
@@ -130,19 +135,20 @@ run_checks() {
         print FILENAME "\t" norm(dir, t)
       }
     }' "${files[@]+"${files[@]}"}")
-  declare -A inbound=()
+  # No associative array (bash 3.2 on macOS has none): "target<TAB>index" lines, grepped later.
+  local inbound=""
   while IFS=$'\t' read -r src tgt; do
     [ -n "$src" ] || continue
     if [ ! -e "$tgt" ]; then
       fail "$src" "broken link to $tgt"
     else
-      case "$src" in docs/*/*) ;; *) inbound["$tgt"]="${inbound[$tgt]-} $src" ;; esac
+      case "$src" in docs/*/*) ;; *) inbound="$inbound$tgt"$'\t'"$src"$'\n' ;; esac
     fi
   done <<< "$links"
   local linkers n
   for f in "${topics[@]+"${topics[@]}"}"; do
     # distinct indexes linking to this topic file
-    linkers=$(printf '%s\n' ${inbound[$f]-} | sort -u | grep -c . || true)
+    linkers=$(printf '%s' "$inbound" | awk -F'\t' -v t="$f" '$1 == t { print $2 }' | sort -u | grep -c . || true)
     n=$linkers
     [ "$n" -eq 1 ] || fail "$f" "linked from $n indexes (want exactly 1)"
   done
@@ -153,16 +159,22 @@ run_checks() {
   for f in "${topics[@]+"${topics[@]}"}"; do
     case "$f" in docs/limitations/*) ;; *) wrapped+=("$f") ;; esac
   done
+  # awk is only a prefilter: length() counts bytes on BSD awk, and bytes are never fewer than
+  # characters, so every real offender is a candidate. Each candidate is then re-counted in characters.
   out=$(awk -v max="$WRAP_COLS" '
     FNR == 1 { fence = 0 }
     /^[ \t]*(```|~~~)/ { fence = !fence; next }
     fence || /^[ \t]*\|/ || /https?:\/\// { next }
     /^[ \t]*([-*+][ \t]+)?\[[^]]*\]\([^)]*\)[ \t]*$/ { next }
     /^[ \t]*[^ \t]+[ \t]*$/ { next }
-    length($0) > max { printf "%s:%d: line is %d columns (max %d)\n", FILENAME, FNR, length($0), max }
+    length($0) > max { printf "%s\t%d\t%s\n", FILENAME, FNR, $0 }
   ' "${wrapped[@]+"${wrapped[@]}"}" < /dev/null)
   if [ -n "$out" ]; then
-    while IFS= read -r line; do fail "${line%%:*}" "${line#*:}"; done <<< "$out"
+    local lno text cols
+    while IFS=$'\t' read -r f lno text; do
+      cols=$(char_len "$text")
+      [ "$cols" -gt "$WRAP_COLS" ] && fail "$f" "$lno: line is $cols columns (max $WRAP_COLS)"
+    done <<< "$out"
   fi
 
   # 6: limitations register (inert until docs/limitations/ has files)
@@ -248,6 +260,11 @@ self_test() {
                                                                   expect "two links from one index pass" 0
   fixture wrap; { printf 'word %.0s' $(seq 1 21); echo; } >> "$fx/docs/core/t.md"
                                                                   expect "long topic line fails" 1 "core/t.md.*105 columns"
+  # 99 characters but 101 bytes (two 2-byte "é"): passes; 101 characters: fails
+  fixture wrapmb; { printf 'a '; printf 'é%.0s' 1 2; printf 'x%.0s' $(seq 1 95); echo; } >> "$fx/docs/core/t.md"
+                                                                  expect "99 characters over 100 bytes pass wrap" 0
+  fixture wrapmb101; { printf 'a '; printf 'é%.0s' 1 2; printf 'x%.0s' $(seq 1 97); echo; } >> "$fx/docs/core/t.md"
+                                                                  expect "101 characters fail wrap" 1 "core/t.md.*101 columns"
   fixture wraptoken; { printf 'x%.0s' $(seq 1 150); echo; } >> "$fx/docs/core/t.md"
                                                                   expect "a line that is one unbreakable token skips wrap" 0
   fixture wrapok

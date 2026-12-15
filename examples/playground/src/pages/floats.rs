@@ -401,10 +401,21 @@ mod tests {
         fn pop_transform(&mut self) {}
     }
 
-    /// Where a float's chip row sits: above its band, in the room the page
-    /// reserves there (the F1 and F2 bands start at y 115 and 216).
-    const F1_SPOT: Point = Point::new(93.0, 95.0);
-    const F2_SPOT: Point = Point::new(93.0, 196.0);
+    /// The centre of the published node labelled `label`, read from its bounds so
+    /// the tap lands on the chip whatever the platform's font metrics.
+    fn centre_of(
+        root: &RenderRoot<PlaygroundState, impl View<PlaygroundState>>,
+        label: &str,
+    ) -> Point {
+        let update = root.semantics();
+        let (_, node) = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(label))
+            .unwrap_or_else(|| panic!("a node labelled {label}"));
+        let b = node.bounds().expect("the node has bounds");
+        Point::new((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0)
+    }
 
     /// Whether `fills` holds a rect with its origin in `[from, to)` vertically,
     /// which only a float paints there (the rooms hold no page content).
@@ -446,8 +457,11 @@ mod tests {
         let open = frame(&mut root, &mut state);
         assert!(painted_between(&open, 60.0, 112.0), "F1 is painted");
         assert!(painted_between(&open, 161.0, 213.0), "F2 is painted");
-        tap(&mut root, F1_SPOT);
-        tap(&mut root, F2_SPOT);
+        // Where a float's first chip sits, read while both rows are published.
+        let f1_spot = centre_of(&root, "F1 chip A");
+        let f2_spot = centre_of(&root, "F2 chip A");
+        tap(&mut root, f1_spot);
+        tap(&mut root, f2_spot);
         frame(&mut root, &mut state);
         assert_eq!(taps(&root), "Taps: F1 row 1, F2 row 1");
         assert!(
@@ -465,7 +479,7 @@ mod tests {
         assert!(painted_between(&covered, 161.0, 213.0), "F2 is painted");
         assert_eq!(chips(&root, "F2"), 3, "F2's chips are read above the sheet");
         assert_eq!(chips(&root, "F1"), 0, "F1's are not");
-        tap(&mut root, F1_SPOT);
+        tap(&mut root, f1_spot);
 
         nav.pop();
         frame(&mut root, &mut state);
@@ -478,7 +492,7 @@ mod tests {
             "the tap on the covered F1 was not counted"
         );
 
-        tap(&mut root, F1_SPOT);
+        tap(&mut root, f1_spot);
         frame(&mut root, &mut state);
         assert_eq!(
             taps(&root),
@@ -493,7 +507,7 @@ mod tests {
         frame(&mut root, &mut state);
         let covered = frame(&mut root, &mut state);
         assert!(painted_between(&covered, 161.0, 213.0), "F2 is painted");
-        tap(&mut root, F2_SPOT);
+        tap(&mut root, f2_spot);
         frame(&mut root, &mut state);
         assert!(!root.is_pointer_captured(), "the tap's release ends it");
         nav.pop();
