@@ -466,7 +466,7 @@ impl Widget for CheckboxWidget {
         let theme = Theme::from_paint_ctx(ctx);
         let colors = resolve_colors(theme, self.hovered && !self.marked());
         let reduce = theme.is_some_and(|t| t.motion.reduce_motion);
-        let focused = ctx.has_focus();
+        let focused = ctx.is_focused_for_ring() && !self.disabled;
         let now = ctx.frame_time();
 
         let mut owes_frame = false;
@@ -660,7 +660,7 @@ impl Widget for CheckboxWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
-        ctx.push_node(Role::CheckBox, |node| {
+        let id = ctx.push_node(Role::CheckBox, |node| {
             if let Some(label) = &self.label {
                 node.set_label(label.as_str());
             }
@@ -675,14 +675,23 @@ impl Widget for CheckboxWidget {
                 node.add_action(Action::Click);
             }
         });
+        if ctx.has_focus() && !self.disabled {
+            ctx.set_focused(id);
+        }
+    }
+
+    fn is_focusable(&self) -> bool {
+        !self.disabled
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::button::key_rig::{self, Rig};
     use frust::authoring::{
-        EventOutcome, Key, KeyEvent, Modifiers, PointerButton, PointerEvent, SemanticsUpdate,
+        EventOutcome, Key, KeyEvent, Modifiers, NamedKey, PointerButton, PointerEvent,
+        SemanticsUpdate,
     };
     use std::any::Any;
 
@@ -1198,11 +1207,16 @@ mod tests {
     }
 
     #[test]
-    fn focus_paints_the_offset_ring_in_the_beui_ring_token() {
+    fn keyboard_focus_paints_the_offset_ring_in_the_beui_ring_token() {
         let mut h = Harness::new(false);
         assert_eq!(h.paint().strokes.len(), 1, "the border only, at rest");
 
         h.dispatch(&pointer(PointerPhase::Down, 10.0, 10.0));
+        assert!(h.root.is_focus_active());
+        assert_eq!(h.paint().strokes.len(), 1, "a press focus paints no ring");
+
+        let mut h = Harness::new(false);
+        h.dispatch(&key_rig::key(Key::Named(NamedKey::Tab), false));
         assert!(h.root.is_focus_active());
         let rec = h.paint();
         assert_eq!(rec.strokes.len(), 2, "border + ring");
@@ -1211,6 +1225,26 @@ mod tests {
         assert_eq!(color, BeuiTokens::resolve_ring(None, Some(&crate::theme())));
         assert!(bbox.x0 <= -CHECKBOX_RING_OFFSET);
         assert!(bbox.x1 >= CHECKBOX_SIZE + CHECKBOX_RING_OFFSET);
+    }
+
+    /// A disabled box ahead of two enabled ones.
+    fn boxes(_: &mut Toggles) -> frust::FlexView<Toggles> {
+        frust::column::<Toggles>()
+            .child(view(false, true).label("off"))
+            .child(view(false, false).label("first"))
+            .child(view(true, false).label("second"))
+    }
+
+    #[test]
+    fn tab_skips_a_disabled_box_lands_toggles_with_space_and_moves_on() {
+        let mut rig = Rig::new(Toggles::default(), boxes);
+        rig.tab();
+        assert_eq!(rig.focused().as_deref(), Some("first"));
+        rig.press(key_rig::space());
+        assert_eq!((rig.state.last, rig.state.count), (Some(true), 1));
+        rig.tab();
+        assert_eq!(rig.focused().as_deref(), Some("second"));
+        assert!(!widget(false, true).is_focusable());
     }
 
     #[test]

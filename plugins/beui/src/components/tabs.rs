@@ -53,6 +53,10 @@
 //! activate, matching upstream's click-to-`setValue` and the automatic-activation
 //! convention the sibling catalogs keep.
 //!
+//! The strip is one Tab stop while any trigger is enabled; keyboard focus rings
+//! the roving trigger. Traversal enters only the active panel, and keys reach
+//! the strip only while no panel descendant holds focus.
+//!
 //! # Degradations against the web original
 //!
 //! - **Hidden panels are built but not laid out.** Upstream renders every
@@ -84,11 +88,11 @@ use frust::authoring::{
 use frust::{ChildKey, FrameTime, SpringDescription, Theme};
 
 use crate::motion::Ramp;
-use crate::press::{is_activation_key, presses};
+use crate::press::{draw_focus_ring, is_activation_key, presses};
 use crate::style;
 use crate::text::{LabelRun, ThemeTextType, themed_style};
-use crate::tokens::BeuiMetrics;
 use crate::tokens::motion::EASE_OUT;
+use crate::tokens::{BeuiMetrics, BeuiTokens};
 
 /// The gap between triggers, in logical px (`gap-1`; the segment variant packs
 /// them flush at `gap-0`).
@@ -118,6 +122,9 @@ pub const TABS_INDICATOR_THICKNESS: f64 = 1.0;
 
 /// The gap between the strip and the panel, in logical px (`mt-4`).
 pub const TABS_CONTENT_GAP: f64 = 16.0;
+
+/// Gap between the roving trigger and its keyboard focus ring.
+const RING_OFFSET: f64 = 2.0;
 
 /// How far below its resting place an entering panel starts, in logical px
 /// (`initial={{ y: 4 }}`).
@@ -514,6 +521,11 @@ impl TabsWidget {
         self.triggers.get(index).is_some_and(|t| !t.disabled)
     }
 
+    /// Whether a panel descendant, rather than the strip, holds focus.
+    fn panel_focused(&self) -> bool {
+        self.panels.iter().any(ChildPod::holds_live_focus)
+    }
+
     /// Trigger `index`'s local box.
     fn trigger_rect(&self, index: usize) -> Option<Rect> {
         self.triggers.get(index).map(|t| {
@@ -768,6 +780,7 @@ impl Widget for TabsWidget {
 
         let theme = Theme::from_paint_ctx(ctx);
         let colors = resolve_colors(theme);
+        let ring = BeuiTokens::resolve_ring(None, theme);
         let reduce_motion = theme.is_some_and(|t| t.motion.reduce_motion);
         let origin = ctx.origin();
         let active = self.active();
@@ -818,6 +831,15 @@ impl Widget for TabsWidget {
 
         self.paint_labels(origin, &colors, scene);
 
+        if ctx.is_focused_for_ring()
+            && !self.panel_focused()
+            && let Some(rect) = self.trigger_rect(self.focused_tab)
+        {
+            let radius = style::resolve_radius(self.variant.radius(), rect.width(), rect.height());
+            let at = Point::new(origin.x + rect.x0, origin.y + rect.y0);
+            draw_focus_ring(scene, at, rect.size(), radius, RING_OFFSET, ring);
+        }
+
         // The panel last, so its content sits above the strip chrome, staged by
         // the entrance ramp (opacity plus a short rise).
         if let Some(pod) = active.and_then(|index| self.panels.get_mut(index)) {
@@ -859,6 +881,8 @@ impl Widget for TabsWidget {
         }
 
         match event {
+            // A focused panel descendant keeps the keys it declines.
+            InputEvent::Key(_) if self.panel_focused() => EventResult::Ignored,
             InputEvent::Key(key) => {
                 if let Some(step) = arrow_step(key) {
                     let Some(next) = self.step_enabled(self.focused_tab, step) else {
@@ -932,12 +956,13 @@ impl Widget for TabsWidget {
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
         let active = self.active();
+        let strip_focused = ctx.has_focus() && !self.panel_focused();
         ctx.push_container(
             Role::TabList,
             |_| {},
             |ctx| {
                 for (index, trigger) in self.triggers.iter().enumerate() {
-                    ctx.push_node(Role::Tab, |node| {
+                    let id = ctx.push_node(Role::Tab, |node| {
                         node.set_label(trigger.label.as_str());
                         node.set_selected(active == Some(index));
                         if trigger.disabled {
@@ -946,6 +971,10 @@ impl Widget for TabsWidget {
                             node.add_action(Action::Click);
                         }
                     });
+                    // The roving trigger's node is the one the arrows move.
+                    if strip_focused && index == self.focused_tab && self.enabled(index) {
+                        ctx.set_focused(id);
+                    }
                 }
             },
         );
@@ -956,12 +985,24 @@ impl Widget for TabsWidget {
         }
     }
 
+    fn is_focusable(&self) -> bool {
+        (0..self.triggers.len()).any(|index| self.enabled(index))
+    }
+
+    // Traversal enters only the panel that is laid out and routed to.
+    fn visit_focus_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
+        if let Some(pod) = self.active().and_then(|index| self.panels.get(index)) {
+            visitor(pod);
+        }
+    }
+
     visit_children!(panels);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::button::{button, key_rig::Rig};
     use frust::authoring::text::TextContext;
     use frust::authoring::{
         BezPath, Brush, Modifiers, PointerButton, PointerEvent, SemanticsUpdate,
@@ -977,6 +1018,7 @@ mod tests {
         inks: Vec<Color>,
         layers: Vec<f32>,
         transforms: Vec<Affine>,
+        strokes: Vec<Color>,
     }
 
     impl PaintScene for Recorder {
@@ -987,7 +1029,11 @@ mod tests {
         fn fill_rounded_rect(&mut self, o: Point, s: Size, radius: f64, color: Color) {
             self.rrects.push((o, s, radius, color));
         }
-        fn stroke_path(&mut self, _o: Point, _p: &BezPath, _w: f64, _b: &Brush) {}
+        fn stroke_path(&mut self, _o: Point, _p: &BezPath, _w: f64, brush: &Brush) {
+            if let Brush::Solid(color) = brush {
+                self.strokes.push(*color);
+            }
+        }
         fn push_layer(&mut self, _o: Point, _s: Size, alpha: f32) {
             self.layers.push(alpha);
         }
@@ -1498,6 +1544,81 @@ mod tests {
             1,
             "exactly one selected tab"
         );
+    }
+
+    // ---- Keyboard: one Tab stop, the roving trigger, the active panel --------
+
+    /// A set whose every trigger is disabled, the three-tab set, and a second
+    /// set after it.
+    fn sets(_: &mut Picked) -> frust::FlexView<Picked> {
+        let dead = vec![tabs_tab("x", "Dead", text("dead panel")).disabled(true)];
+        let later = vec![tabs_tab("later", "Later", text("later panel"))];
+        frust::column::<Picked>()
+            .child(tabs::<Picked, _>("x", dead, |_, _| {}))
+            .child(view("overview", TabsVariant::Pill))
+            .child(tabs::<Picked, _>("later", later, |_, _| {}))
+    }
+
+    #[test]
+    fn tab_skips_an_all_disabled_set_lands_on_the_active_trigger_and_moves_on() {
+        let mut rig = Rig::new(Picked::default(), sets);
+        rig.tab();
+        assert_eq!(rig.focused().as_deref(), Some("Overview"));
+        rig.press(Key::Named(NamedKey::ArrowRight));
+        assert_eq!(
+            rig.state.last.as_deref(),
+            Some("activity"),
+            "as after a click"
+        );
+        rig.press(Key::Named(NamedKey::ArrowRight));
+        assert_eq!(
+            rig.state.last.as_deref(),
+            Some("overview"),
+            "wraps past Settings"
+        );
+        rig.tab();
+        assert_eq!(rig.focused().as_deref(), Some("Later"));
+    }
+
+    #[test]
+    fn keyboard_focus_rings_the_roving_trigger() {
+        let ring = crate::tokens::BeuiTokens::resolve_ring(None, Some(&crate::theme()));
+        let mut rig = Rig::new(Picked::default(), sets);
+        let mut rec = Recorder::default();
+        rig.root.paint(&mut rec, FrameTime::ZERO);
+        assert!(rec.strokes.is_empty(), "no ring at rest");
+        rig.tab();
+        let mut rec = Recorder::default();
+        rig.root.paint(&mut rec, FrameTime::ZERO);
+        assert_eq!(rec.strokes, vec![ring]);
+    }
+
+    /// One set whose two panels each hold a button.
+    fn panels_with_buttons(_: &mut Picked) -> frust::FlexView<Picked> {
+        frust::column::<Picked>().child(tabs::<Picked, _>(
+            "one",
+            vec![
+                tabs_tab("one", "One", button::<Picked>("In one", |_| {})),
+                tabs_tab("two", "Two", button::<Picked>("In two", |_| {})),
+            ],
+            |s: &mut Picked, v: String| s.last = Some(v),
+        ))
+    }
+
+    #[test]
+    fn traversal_enters_only_the_active_panel_which_keeps_its_keys() {
+        let mut rig = Rig::new(Picked::default(), panels_with_buttons);
+        rig.tab();
+        assert_eq!(rig.focused().as_deref(), Some("One"));
+        rig.tab();
+        assert_eq!(rig.focused().as_deref(), Some("In one"));
+        rig.press(Key::Named(NamedKey::ArrowRight));
+        assert_eq!(
+            rig.state.last, None,
+            "the strip leaves a focused panel's keys"
+        );
+        rig.tab();
+        assert_ne!(rig.focused().as_deref(), Some("In two"), "a hidden panel");
     }
 
     // ---- Typeface: the trigger labels follow the live theme ------------------

@@ -53,28 +53,37 @@
 //! - **The metallic sheen does not skew.** Upstream's travelling highlight is a
 //!   `-skew-x-12` band; this paints an unskewed gradient band with the same
 //!   travel and timing.
+//!
+//! # Keyboard
+//!
+//! An enabled, idle button is a Tab stop. While it holds focus, `Enter` and
+//! `Space` fire `on_press` once per press (a held key's repeats are swallowed),
+//! refused exactly as a press is while disabled or busy, and a keyboard focus
+//! paints a ring around the pill.
 
 use std::rc::Rc;
 use std::time::Duration;
 
 use frust::authoring::{
     Action, Affine, BezPath, BoxConstraints, Brush, BuildCtx, ChangeFlags, Color, ErasedCallback,
-    EventCtx, EventResult, InputEvent, LayoutCtx, PaintCtx, PaintScene, Point, PointerPhase, Role,
-    SemanticsCtx, Size, Vec2, View, Widget, erase_callback, scene::arc_path,
+    EventCtx, EventResult, InputEvent, LayoutCtx, Modifiers, PaintCtx, PaintScene, Point,
+    PointerPhase, Role, SemanticsCtx, Size, Vec2, View, Widget, erase_callback, scene::arc_path,
 };
 use frust::{FrameTime, Theme};
 use peniko::{ColorStop, Gradient, color::DynamicColor};
 
 use crate::motion::{PointerTracker, Ramp};
-use crate::press::{SpringScalar, inside, presses, stroke_outline};
+use crate::press::{
+    SpringScalar, draw_focus_ring, inside, is_activation_key, presses, stroke_outline,
+};
 use crate::style::{
     ACTIVE_CURSOR, DISABLED_OPACITY, HOVER_SCALE, HOVER_SOLID_ALPHA, HOVER_WASH_ALPHA, ICON_SIZE,
     PRESS_SCALE, disabled_tint, resolve_radius, scale_alpha, with_alpha,
 };
 use crate::text::{LabelRun, ThemeTextType, label_style};
-use crate::tokens::BeuiMetrics;
 use crate::tokens::color_scheme_light;
 use crate::tokens::motion::{EASE_IN_OUT, EASE_OUT, SPRING_MOUSE, SPRING_PRESS, SPRING_SWAP};
+use crate::tokens::{BeuiMetrics, BeuiTokens};
 
 // ---- Public axes -----------------------------------------------------------
 
@@ -216,6 +225,9 @@ pub const MAGNETIC_STRENGTH: f64 = 0.25;
 /// The width the stateful icon slot opens to: `width: "1.5rem"`
 /// (`button/stateful.tsx`'s `ICON_VARIANTS`).
 const ICON_SLOT_WIDTH: f64 = 24.0;
+
+/// Gap between the painted pill and its keyboard focus ring.
+const RING_OFFSET: f64 = 2.0;
 
 /// The type-scale role every state label's family resolves from at layout —
 /// a control label. [`label_style`]'s own family is the unthemed base.
@@ -700,6 +712,7 @@ impl Widget for ButtonWidget {
         let reduce = theme.is_some_and(|t| t.motion.reduce_motion);
         let tone = self.tone.resolve(theme);
         let metallic = MetallicPaint::resolve(theme);
+        let ring = BeuiTokens::resolve_ring(None, theme);
         let now = ctx.frame_time();
         let hit = ctx.size();
         // The pill is centred in the hit area; with no touch growth they match.
@@ -779,6 +792,9 @@ impl Widget for ButtonWidget {
         if transformed {
             scene.pop_transform();
         }
+        if !disabled && ctx.is_focused_for_ring() {
+            draw_focus_ring(scene, origin, size, radius, RING_OFFSET, ring);
+        }
 
         let springs_running =
             self.scale.is_animating() || self.pull.0.is_animating() || self.pull.1.is_animating();
@@ -791,8 +807,18 @@ impl Widget for ButtonWidget {
         if self.inert() {
             return EventResult::Ignored;
         }
-        let InputEvent::Pointer(p) = event else {
-            return EventResult::Ignored;
+        let p = match event {
+            InputEvent::Pointer(p) => p,
+            // Tab and every other key are declined so traversal moves on.
+            InputEvent::Key(key)
+                if is_activation_key(key) && key.modifiers == Modifiers::default() =>
+            {
+                if !key.repeat {
+                    (self.on_press)(ctx);
+                }
+                return EventResult::Handled;
+            }
+            _ => return EventResult::Ignored,
         };
         let size = ctx.size();
         let magnetic = self.variant == ButtonVariant::Magnetic;
@@ -867,7 +893,7 @@ impl Widget for ButtonWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
-        ctx.push_node(Role::Button, |node| {
+        let id = ctx.push_node(Role::Button, |node| {
             node.set_label(self.label(self.shown_state()).content());
             if self.inert() {
                 node.set_disabled();
@@ -875,6 +901,13 @@ impl Widget for ButtonWidget {
                 node.add_action(Action::Click);
             }
         });
+        if ctx.has_focus() && !self.disabled {
+            ctx.set_focused(id);
+        }
+    }
+
+    fn is_focusable(&self) -> bool {
+        !self.inert()
     }
 }
 
@@ -1940,5 +1973,232 @@ mod tests {
     #[test]
     fn labels_follow_a_live_theme_family_swap() {
         assert_follows_a_live_family_swap("the button labels", probe_view, PROBE_WINDOW);
+    }
+
+    // ---- Keyboard: Tab stop, activation, ring ---------------------------------
+
+    use super::key_rig::{Rig, repeat_of, space};
+    use crate::components::{checkbox, input, radio, range_slider, select, switch, tabs};
+    use frust::authoring::{Key, NamedKey};
+
+    /// A disabled button between two enabled ones, each press counted.
+    fn button_column(_: &mut Counter) -> frust::FlexView<Counter> {
+        frust::column::<Counter>()
+            .child(button::<Counter>("Go", |c| c.presses += 1))
+            .child(button::<Counter>("Off", |c| c.presses += 100).disabled(true))
+            .child(button::<Counter>("Next", |c| c.presses += 10))
+    }
+
+    #[test]
+    fn tab_lands_on_a_button_skips_a_disabled_one_and_moves_on() {
+        let mut rig = Rig::new(Counter::default(), button_column);
+        assert_eq!(rig.focused(), None);
+        rig.tab();
+        assert_eq!(rig.focused().as_deref(), Some("Go"));
+        rig.tab();
+        assert_eq!(rig.focused().as_deref(), Some("Next"), "Off is skipped");
+    }
+
+    #[test]
+    fn enter_and_space_each_fire_once_per_press_after_tab() {
+        for key in [Key::Named(NamedKey::Enter), space()] {
+            let mut rig = Rig::new(Counter::default(), button_column);
+            rig.tab();
+            rig.press(key.clone());
+            assert_eq!(rig.state.presses, 1, "{key:?} fires once");
+            rig.send(repeat_of(key.clone()));
+            assert_eq!(rig.state.presses, 1, "a held {key:?} does not repeat");
+            rig.press(key.clone());
+            assert_eq!(rig.state.presses, 2, "the next press of {key:?} fires");
+        }
+    }
+
+    #[test]
+    fn a_disabled_or_busy_button_is_no_tab_stop() {
+        assert!(build(&button::<Counter>("Go", |_| {})).is_focusable());
+        assert!(!build(&button::<Counter>("Go", |_| {}).disabled(true)).is_focusable());
+        let busy = button::<Counter>("Go", |_| {})
+            .variant(ButtonVariant::Stateful)
+            .state(ButtonState::Loading);
+        assert!(!build(&busy).is_focusable());
+    }
+
+    #[test]
+    fn keyboard_focus_paints_the_ring_and_a_press_focus_does_not() {
+        let ring = crate::tokens::BeuiTokens::resolve_ring(None, Some(&crate::theme()));
+        let mut keyed = HoverHarness::new(ButtonVariant::Base);
+        assert!(
+            keyed.painted(0).strokes.is_empty(),
+            "a primary pill strokes nothing"
+        );
+        keyed.root.event(
+            &mut keyed.state,
+            &super::key_rig::key(Key::Named(NamedKey::Tab), false),
+        );
+        assert_eq!(keyed.painted(0).strokes, vec![ring]);
+
+        let mut pressed = HoverHarness::new(ButtonVariant::Base);
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            pressed
+                .root
+                .event(&mut pressed.state, &ev(phase, 10.0, 10.0));
+        }
+        assert!(pressed.root.is_focus_active());
+        assert!(pressed.painted(0).strokes.is_empty(), "no ring for a press");
+    }
+
+    /// Every control this catalog makes a Tab stop, plus a text input, in a
+    /// column; the input's own semantics focus is not asserted.
+    struct Form {
+        anchor: crate::overlay::anchored::OverlayAnchor,
+    }
+
+    fn form(f: &mut Form) -> frust::FlexView<Form> {
+        frust::column::<Form>()
+            .child(button::<Form>("Go", |_| {}))
+            .child(checkbox::checkbox::<Form, _>(false, |_, _| {}).label("terms"))
+            .child(radio::radio::<Form, _>(false, |_| {}).label("pick"))
+            .child(switch::switch::<Form, _>(false, |_, _| {}).label("wifi"))
+            .child(range_slider::range_slider::<Form, _>(50.0, |_, _| {}).label("volume"))
+            .child(select::select_trigger::<Form>(&f.anchor, None))
+            .child(tabs::tabs::<Form, _>(
+                "a",
+                vec![
+                    tabs::tabs_tab("a", "Alpha", frust::text("alpha panel")),
+                    tabs::tabs_tab("b", "Beta", frust::text("beta panel")),
+                ],
+                |_, _| {},
+            ))
+            .child(input::input::<Form, _>("", |_, _| {}))
+    }
+
+    #[test]
+    fn tab_walks_every_control_in_order_and_shift_tab_walks_back() {
+        let order = ["Go", "terms", "pick", "wifi", "volume", "Select", "Alpha"];
+        let anchor = crate::overlay::anchored::OverlayAnchor::new();
+        let mut rig = Rig::new(Form { anchor }, form);
+        for expected in order {
+            rig.tab();
+            assert_eq!(rig.focused().as_deref(), Some(expected));
+        }
+        // The input is the last stop; the Tab after it wraps to the first.
+        rig.tab();
+        rig.tab();
+        assert_eq!(
+            rig.focused().as_deref(),
+            Some("Go"),
+            "Tab moved on from the input"
+        );
+        rig.shift_tab();
+        for expected in order.iter().rev() {
+            rig.shift_tab();
+            assert_eq!(rig.focused().as_deref(), Some(*expected));
+        }
+    }
+}
+
+/// A root-driven keyboard rig the catalog's control tests share: a column under
+/// a real `RenderRoot`, key delivery, and the node semantics reports focused.
+#[cfg(test)]
+pub(crate) mod key_rig {
+    use std::any::Any;
+
+    use frust::FrameTime;
+    use frust::authoring::text::TextContext;
+    use frust::authoring::{
+        Color, InputEvent, Key, KeyEvent, Modifiers, NamedKey, PaintScene, Point, SemanticsUpdate,
+        Size,
+    };
+    use frust_core::RenderRoot;
+
+    /// A scene that records nothing: the rig paints only to settle focus.
+    struct Blank;
+
+    impl PaintScene for Blank {
+        fn fill_rect(&mut self, _o: Point, _s: Size, _c: Color) {}
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+        fn fill_rounded_rect(&mut self, _o: Point, _s: Size, _r: f64, _c: Color) {}
+    }
+
+    /// A column view under a themed `RenderRoot`, laid out with text.
+    pub(crate) struct Rig<S: 'static> {
+        pub(crate) root: RenderRoot<S, frust::FlexView<S>>,
+        pub(crate) state: S,
+    }
+
+    impl<S: 'static> Rig<S> {
+        pub(crate) fn new(
+            mut state: S,
+            mut column: impl FnMut(&mut S) -> frust::FlexView<S>,
+        ) -> Self {
+            let mut root = RenderRoot::new();
+            root.set_theme(Box::new(crate::theme()));
+            root.rebuild(&mut column, &mut state);
+            root.layout_with_text(
+                Size::new(480.0, 900.0),
+                &mut TextContext::new() as &mut dyn Any,
+            );
+            Self { root, state }
+        }
+
+        /// Deliver `event` to the root, then paint once, as a shell does.
+        pub(crate) fn send(&mut self, event: InputEvent) {
+            self.root.event(&mut self.state, &event);
+            self.root.paint(&mut Blank, FrameTime::ZERO);
+        }
+
+        /// A bare, non-repeat press of `key`.
+        pub(crate) fn press(&mut self, key: Key) {
+            self.send(self::key(key, false));
+        }
+
+        pub(crate) fn tab(&mut self) {
+            self.send(self::key(Key::Named(NamedKey::Tab), false));
+        }
+
+        pub(crate) fn shift_tab(&mut self) {
+            self.send(self::key(Key::Named(NamedKey::Tab), true));
+        }
+
+        /// The label of the node semantics reports focused, if any.
+        pub(crate) fn focused(&self) -> Option<String> {
+            focused_label(&self.root.semantics())
+        }
+    }
+
+    /// The label of `update`'s focused node, if any.
+    pub(crate) fn focused_label(update: &SemanticsUpdate) -> Option<String> {
+        let focus = update.focus?;
+        update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == focus)
+            .and_then(|(_, node)| node.label().map(str::to_owned))
+    }
+
+    /// A non-repeat press of `key`, with Shift when `shift`.
+    pub(crate) fn key(key: Key, shift: bool) -> InputEvent {
+        InputEvent::Key(KeyEvent {
+            key,
+            modifiers: Modifiers {
+                shift,
+                ..Modifiers::default()
+            },
+            repeat: false,
+        })
+    }
+
+    /// An auto-repeat of a held `key`.
+    pub(crate) fn repeat_of(key: Key) -> InputEvent {
+        InputEvent::Key(KeyEvent {
+            key,
+            modifiers: Modifiers::default(),
+            repeat: true,
+        })
+    }
+
+    /// Space, which arrives as typed text.
+    pub(crate) fn space() -> Key {
+        Key::Character(" ".into())
     }
 }
