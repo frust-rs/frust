@@ -30,8 +30,8 @@ use std::rc::Rc;
 
 use frust::authoring::{DismissCause, DismissDecision};
 use frust::{
-    Column, EdgeInsets, NavigatorController, Padding, PopResult, SizedBox, View, column, navigator,
-    row, scroll_view, text,
+    Column, Component, EdgeInsets, NavigatorController, Padding, PopResult, SizedBox, View, column,
+    component, navigator, row, scroll_view, text,
 };
 use frust_shadcn::{
     ButtonVariant, DrawerSide, SheetSide, alert_dialog, alert_dialog_action, alert_dialog_cancel,
@@ -44,9 +44,30 @@ use frust_shadcn::{
 
 use crate::AppState;
 
+/// The values the page's root view shows, which the page, its toggles and the
+/// pushed dialogs all write.
+#[derive(Clone)]
+pub struct Live {
+    pub last_result: String,
+    /// The page-side Composer field, which holds focus before the draft
+    /// dialog opens.
+    pub composer: String,
+    pub veto_on: bool,
+    pub escape_first: bool,
+    pub return_focus: bool,
+    /// The last dismiss attempt, as the readout prints it.
+    pub last_dismiss: String,
+}
+
+/// [`Live`] behind a shared cell. The navigator calls its root builder once and
+/// never refreshes it, so the root page is a [`Component`] whose own state is
+/// this handle and whose `build` re-reads it on every rebuild; the dialogs
+/// (which write through `&mut AppState`) hold the same cell via
+/// [`State::live`].
+pub type Shared = Rc<RefCell<Live>>;
+
 pub struct State {
     pub controller: NavigatorController<AppState>,
-    pub last_result: String,
     /// The command palette's search text, held behind a shared cell (not a
     /// plain `String`) because the pushed dialog page's builder — an
     /// `impl Fn() -> AnyView<AppState>` the navigator re-invokes on every
@@ -56,31 +77,27 @@ pub struct State {
     /// next pass. Cleared when an item is selected and when the dialog is
     /// dismissed, so the next open starts blank.
     pub command_query: Rc<RefCell<String>>,
-    /// The page-side Composer field, which holds focus before the draft
-    /// dialog opens.
-    pub composer: String,
     /// The draft dialog's text, behind a shared cell for the same reason as
     /// `command_query`: the dialog builder never receives `&State`.
     pub draft: Rc<RefCell<String>>,
-    pub veto_on: bool,
-    pub escape_first: bool,
-    pub return_focus: bool,
-    /// The last dismiss attempt, as the readout prints it.
-    pub last_dismiss: String,
+    /// What the root page shows: the toggles, the Composer, the readouts.
+    pub live: Shared,
 }
 
 impl Default for State {
     fn default() -> Self {
         Self {
             controller: NavigatorController::new(),
-            last_result: "(nothing dismissed yet)".to_string(),
             command_query: Rc::new(RefCell::new(String::new())),
-            composer: String::new(),
             draft: Rc::new(RefCell::new(String::new())),
-            veto_on: true,
-            escape_first: false,
-            return_focus: true,
-            last_dismiss: "last: none yet".to_string(),
+            live: Rc::new(RefCell::new(Live {
+                last_result: "(nothing dismissed yet)".to_string(),
+                composer: String::new(),
+                veto_on: true,
+                escape_first: false,
+                return_focus: true,
+                last_dismiss: "last: none yet".to_string(),
+            })),
         }
     }
 }
@@ -102,11 +119,11 @@ fn clear_command_query(handle: &Rc<RefCell<String>>) {
     handle.borrow_mut().clear();
 }
 
-fn gap() -> impl View<AppState> {
+fn gap<S: 'static>() -> impl View<S> {
     SizedBox(None, Some(12.0))
 }
 
-fn hgap() -> impl View<AppState> {
+fn hgap<S: 'static>() -> impl View<S> {
     SizedBox(Some(8.0), None)
 }
 
@@ -116,7 +133,7 @@ fn hgap() -> impl View<AppState> {
 fn record(label: &'static str) -> impl Fn(&mut AppState, PopResult) {
     move |s: &mut AppState, result: PopResult| {
         let confirmed = result.take::<bool>();
-        s.overlays.last_result = format!("{label}: {confirmed:?}");
+        s.overlays.live.borrow_mut().last_result = format!("{label}: {confirmed:?}");
     }
 }
 
@@ -140,26 +157,15 @@ fn dismiss_readout(cause: DismissCause, decision: DismissDecision) -> String {
 }
 
 /// A labelled toggle: the switch, named for assistive tech, and its text.
-fn toggle(
+fn toggle<S: 'static>(
     text_label: &'static str,
     checked: bool,
-    on_change: impl Fn(&mut AppState, bool) + 'static,
-) -> impl View<AppState> {
+    on_change: impl Fn(&mut S, bool) + 'static,
+) -> impl View<S> {
     row()
         .child(switch(checked, on_change).label(text_label))
         .child(hgap())
         .child(text(text_label).size(14.0))
-}
-
-/// The draft section's values as of this page build, cloned into the
-/// navigator's re-invoked root builder.
-#[derive(Clone)]
-struct DraftSnapshot {
-    composer: String,
-    veto_on: bool,
-    escape_first: bool,
-    return_focus: bool,
-    last_dismiss: String,
 }
 
 /// The draft dialog section: a Composer field and an `Open dialog` button on
@@ -167,9 +173,11 @@ struct DraftSnapshot {
 /// the last dismiss attempt.
 fn draft_section(
     controller: &NavigatorController<AppState>,
-    state: &DraftSnapshot,
-) -> impl View<AppState> {
+    draft: &Rc<RefCell<String>>,
+    state: &Live,
+) -> impl View<Shared> {
     let controller = controller.clone();
+    let draft = draft.clone();
     column()
         .child(text("Draft dialog").size(16.0))
         .child(SizedBox(None, Some(8.0)))
@@ -183,19 +191,19 @@ fn draft_section(
         .child(toggle(
             "Veto while draft is non-empty",
             state.veto_on,
-            |s: &mut AppState, on| s.overlays.veto_on = on,
+            |s: &mut Shared, on| s.borrow_mut().veto_on = on,
         ))
         .child(SizedBox(None, Some(6.0)))
         .child(toggle(
             "Escape leaves the field first",
             state.escape_first,
-            |s: &mut AppState, on| s.overlays.escape_first = on,
+            |s: &mut Shared, on| s.borrow_mut().escape_first = on,
         ))
         .child(SizedBox(None, Some(6.0)))
         .child(toggle(
             "Return focus on close",
             state.return_focus,
-            |s: &mut AppState, on| s.overlays.return_focus = on,
+            |s: &mut Shared, on| s.borrow_mut().return_focus = on,
         ))
         .child(gap())
         .child(label("Composer"))
@@ -204,14 +212,15 @@ fn draft_section(
             row()
                 .child(SizedBox(Some(260.0), None).child(input(
                     state.composer.clone(),
-                    |s: &mut AppState, v: String| s.overlays.composer = v,
+                    |s: &mut Shared, v: String| s.borrow_mut().composer = v,
                 )))
                 .child(hgap())
-                .child(button("Open dialog", move |s: &mut AppState| {
-                    let veto_on = s.overlays.veto_on;
-                    let escape_first = s.overlays.escape_first;
-                    let return_focus = s.overlays.return_focus;
-                    let read_handle = s.overlays.draft.clone();
+                .child(button("Open dialog", move |s: &mut Shared| {
+                    let (veto_on, escape_first, return_focus) = {
+                        let live = s.borrow();
+                        (live.veto_on, live.escape_first, live.return_focus)
+                    };
+                    let read_handle = draft.clone();
                     let discard_ctrl = controller.clone();
                     show_dialog(
                         &controller,
@@ -237,7 +246,8 @@ fn draft_section(
                             ))
                             .on_dismiss_request(move |s: &mut AppState, cause| {
                                 let decision = draft_decision(veto_on, &s.overlays.draft.borrow());
-                                s.overlays.last_dismiss = dismiss_readout(cause, decision);
+                                s.overlays.live.borrow_mut().last_dismiss =
+                                    dismiss_readout(cause, decision);
                                 decision
                             })
                             .escape_leaves_field_first(escape_first)
@@ -256,9 +266,9 @@ fn sheet_trigger(
     label: &'static str,
     controller: &NavigatorController<AppState>,
     side: SheetSide,
-) -> impl View<AppState> {
+) -> impl View<Shared> {
     let controller = controller.clone();
-    button(label, move |_: &mut AppState| {
+    button(label, move |_: &mut Shared| {
         show_sheet(
             &controller,
             move || {
@@ -285,9 +295,9 @@ fn drawer_trigger(
     label: &'static str,
     controller: &NavigatorController<AppState>,
     side: DrawerSide,
-) -> impl View<AppState> {
+) -> impl View<Shared> {
     let controller = controller.clone();
-    button(label, move |_: &mut AppState| {
+    button(label, move |_: &mut Shared| {
         show_drawer(
             &controller,
             move || {
@@ -317,34 +327,56 @@ fn drawer_trigger(
 
 pub fn page(state: &mut State) -> impl View<AppState> + use<> {
     let controller = state.controller.clone();
-    let last_result = state.last_result.clone();
     let command_query = state.command_query.clone();
-    let draft_snapshot = DraftSnapshot {
-        composer: state.composer.clone(),
-        veto_on: state.veto_on,
-        escape_first: state.escape_first,
-        return_focus: state.return_focus,
-        last_dismiss: state.last_dismiss.clone(),
-    };
-
+    let draft = state.draft.clone();
+    let live = state.live.clone();
     let root_controller = controller.clone();
     navigator(&controller, move || {
+        component(OverlaysPage {
+            controller: root_controller.clone(),
+            command_query: command_query.clone(),
+            draft: draft.clone(),
+            live: live.clone(),
+        })
+    })
+}
+
+/// The root page: every trigger and the draft section, as a [`Component`] over
+/// the shared [`Live`] cell so each rebuild reads current values.
+struct OverlaysPage {
+    controller: NavigatorController<AppState>,
+    command_query: Rc<RefCell<String>>,
+    draft: Rc<RefCell<String>>,
+    live: Shared,
+}
+
+impl Component for OverlaysPage {
+    type State = Shared;
+
+    fn init(&self) -> Shared {
+        self.live.clone()
+    }
+
+    fn build(&self, live: &mut Shared) -> impl View<Shared> {
+        let root_controller = self.controller.clone();
         let dialog_ctrl = root_controller.clone();
         let alert_ctrl = root_controller.clone();
         let command_ctrl = root_controller.clone();
         let scroll_sheet_ctrl = root_controller.clone();
         let bare_sheet_ctrl = root_controller.clone();
         let snap_ctrl = root_controller.clone();
-        let command_query = command_query.clone();
-        let draft_snapshot = draft_snapshot.clone();
+        let command_query = self.command_query.clone();
+        let snapshot = live.borrow().clone();
+        let last_result = snapshot.last_result.clone();
 
         // The scroll slot is *inside* the navigator's root page, never around
         // the navigator: a pushed modal page is laid out under the navigator's
         // own constraints, and a scroll view's infinite max height would
         // collapse every panel it hosts to nothing.
-        crate::scroll_slot(
+        scroll_view(Padding(
+            EdgeInsets::all(24.0),
             column()
-                .child(crate::nav::heading("Overlays"))
+                .child(row().child(text("Overlays").size(24.0)))
                 .child(SizedBox(None, Some(16.0)))
                 .child(text(format!("Last result: {last_result}")).size(14.0))
                 .child(SizedBox(None, Some(8.0)))
@@ -361,7 +393,7 @@ pub fn page(state: &mut State) -> impl View<AppState> + use<> {
                 .child(SizedBox(None, Some(8.0)))
                 .child(
                     row()
-                        .child(button("Open Dialog", move |_: &mut AppState| {
+                        .child(button("Open Dialog", move |_: &mut Shared| {
                             let cancel_ctrl = dialog_ctrl.clone();
                             show_dialog(
                                 &dialog_ctrl,
@@ -384,7 +416,7 @@ pub fn page(state: &mut State) -> impl View<AppState> + use<> {
                             );
                         }))
                         .child(hgap())
-                        .child(button("Open Alert Dialog", move |_: &mut AppState| {
+                        .child(button("Open Alert Dialog", move |_: &mut Shared| {
                             let action_ctrl = alert_ctrl.clone();
                             let cancel_ctrl = alert_ctrl.clone();
                             show_alert_dialog(
@@ -421,7 +453,7 @@ pub fn page(state: &mut State) -> impl View<AppState> + use<> {
                             );
                         }))
                         .child(hgap())
-                        .child(button("Open Command Palette", move |_: &mut AppState| {
+                        .child(button("Open Command Palette", move |_: &mut Shared| {
                             let select_ctrl = command_ctrl.clone();
                             let read_handle = command_query.clone();
                             show_command_dialog(
@@ -459,7 +491,7 @@ pub fn page(state: &mut State) -> impl View<AppState> + use<> {
                                             *s.overlays.command_query.borrow_mut() = text;
                                         },
                                         move |s: &mut AppState, index: usize| {
-                                            s.overlays.last_result =
+                                            s.overlays.live.borrow_mut().last_result =
                                                 format!("command: selected index {index}");
                                             clear_command_query(&s.overlays.command_query);
                                             select_ctrl.pop();
@@ -504,7 +536,7 @@ pub fn page(state: &mut State) -> impl View<AppState> + use<> {
                     row()
                         .child(button(
                             "Sheet with scrolling content",
-                            move |_: &mut AppState| {
+                            move |_: &mut Shared| {
                                 show_sheet(
                                     &scroll_sheet_ctrl,
                                     || {
@@ -535,7 +567,7 @@ pub fn page(state: &mut State) -> impl View<AppState> + use<> {
                         .child(hgap())
                         .child(button(
                             "Sheet without a close button",
-                            move |_: &mut AppState| {
+                            move |_: &mut Shared| {
                                 show_sheet(
                                     &bare_sheet_ctrl,
                                     || {
@@ -588,7 +620,7 @@ pub fn page(state: &mut State) -> impl View<AppState> + use<> {
                 .child(SizedBox(None, Some(8.0)))
                 .child(row().child(button(
                     "Drawer with snap points (40% / 100%)",
-                    move |_: &mut AppState| {
+                    move |_: &mut Shared| {
                         show_drawer(
                             &snap_ctrl,
                             || {
@@ -620,10 +652,10 @@ pub fn page(state: &mut State) -> impl View<AppState> + use<> {
                 .child(gap())
                 .child(frust_shadcn::separator())
                 .child(gap())
-                .child(draft_section(&root_controller, &draft_snapshot))
+                .child(draft_section(&root_controller, &self.draft, &snapshot))
                 .child(SizedBox(None, Some(24.0))),
-        )
-    })
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -695,12 +727,158 @@ mod tests {
     #[test]
     fn the_toggles_default_to_veto_on_escape_first_off_return_on() {
         let state = State::default();
-        assert!(state.veto_on && !state.escape_first && state.return_focus);
+        let live = state.live.borrow();
+        assert!(live.veto_on && !live.escape_first && live.return_focus);
     }
 
     #[test]
     fn state_default_starts_with_an_empty_shared_query() {
         let state = State::default();
         assert_eq!(current_command_query(&state.command_query), "");
+    }
+
+    // The live-page tests: the real `page` over the real `AppState`, in a
+    // tester, with no page revisit between a change and its check.
+
+    use std::time::Duration;
+
+    use frust::accesskit::Toggled;
+    use frust::authoring::{ImeEvent, InputEvent, Role, Size};
+    use frust::testing::{Tester, find};
+
+    /// Tall enough that the whole page, draft section included, is on screen.
+    const PAGE: Size = Size::new(900.0, 2400.0);
+
+    fn page_tester() -> Tester<AppState, impl View<AppState>> {
+        Tester::new(
+            AppState::default(),
+            |s: &mut AppState| page(&mut s.overlays),
+            PAGE,
+        )
+    }
+
+    fn run(tester: &mut Tester<AppState, impl View<AppState>>) {
+        for _ in 0..40 {
+            tester.pump(Duration::from_millis(16));
+        }
+    }
+
+    fn toggled(tester: &Tester<AppState, impl View<AppState>>, name: &str) -> Option<Toggled> {
+        let found = tester.get_semantics(&find::label(Role::Switch, name));
+        let update = tester.semantics();
+        let node = update
+            .nodes
+            .iter()
+            .find(|(id, _)| Some(*id) == found.node)
+            .map(|(_, n)| n)
+            .expect("the switch node is in the tree");
+        node.toggled()
+    }
+
+    fn flips(name: &str, before: Toggled, after: Toggled) {
+        let mut tester = page_tester();
+        assert_eq!(toggled(&tester, name), Some(before));
+        tester.tap(find::label(Role::Switch, name));
+        run(&mut tester);
+        assert_eq!(
+            toggled(&tester, name),
+            Some(after),
+            "the switch must show the flipped value without a page revisit"
+        );
+    }
+
+    #[test]
+    fn tapping_return_focus_flips_its_switch() {
+        flips("Return focus on close", Toggled::True, Toggled::False);
+    }
+
+    #[test]
+    fn tapping_the_veto_switch_flips_it() {
+        flips(
+            "Veto while draft is non-empty",
+            Toggled::True,
+            Toggled::False,
+        );
+    }
+
+    #[test]
+    fn tapping_escape_first_flips_its_switch() {
+        flips(
+            "Escape leaves the field first",
+            Toggled::False,
+            Toggled::True,
+        );
+    }
+
+    #[test]
+    fn a_kept_dismiss_attempt_updates_the_readout() {
+        let mut tester = page_tester();
+        assert!(tester.texts().iter().any(|t| t == "last: none yet"));
+
+        tester.tap(find::label(Role::Button, "Open dialog"));
+        run(&mut tester);
+        // Text in the shared draft cell, so the veto has something to keep.
+        tester
+            .state_mut()
+            .overlays
+            .draft
+            .borrow_mut()
+            .push_str("hi");
+        run(&mut tester);
+        tester.key("Escape");
+        run(&mut tester);
+        assert!(
+            tester.find(&find::label(Role::Button, "Discard")).len() == 1,
+            "the veto kept the dialog open"
+        );
+        // Close it (Discard leaves the readout alone) so the page's own
+        // text is the tree again.
+        tester.tap(find::label(Role::Button, "Discard"));
+        run(&mut tester);
+
+        assert!(
+            tester.texts().iter().any(|t| t == "last: Escape, kept"),
+            "the readout on the page must show the new attempt: {:?}",
+            tester.texts()
+        );
+    }
+
+    #[test]
+    fn text_typed_into_the_composer_is_the_fields_value() {
+        let mut tester = page_tester();
+        tester.tap(find::role(Role::TextInput));
+        run(&mut tester);
+        tester.send(&InputEvent::Ime(ImeEvent::Commit("hello".to_string())));
+        run(&mut tester);
+        assert_eq!(tester.state().overlays.live.borrow().composer, "hello");
+        assert!(
+            tester
+                .find(&find::role(Role::TextInput))
+                .iter()
+                .any(|m| m.text.as_deref() == Some("hello")),
+            "the field must show what was typed: {:?}",
+            tester.texts()
+        );
+    }
+
+    #[test]
+    fn the_last_result_line_follows_a_dialog_result() {
+        let mut tester = page_tester();
+        tester.tap(find::label(Role::Button, "Open dialog"));
+        run(&mut tester);
+        tester.tap(find::label(Role::Button, "Discard"));
+        run(&mut tester);
+        assert_eq!(
+            tester.state().overlays.live.borrow().last_result,
+            "draft_dialog: Some(true)"
+        );
+        assert!(
+            tester
+                .texts()
+                .iter()
+                .any(|t| t == "Last result: draft_dialog: Some(true)"),
+            "{:?}",
+            tester.texts()
+        );
     }
 }
