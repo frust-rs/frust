@@ -39,6 +39,8 @@ struct DispatchFrame {
     live_focus_epoch: u64,
     candidate_focus_epoch: u64,
     live_holder_epoch: u64,
+    /// `semantics_gen` as the pass opened (see `resolve_focus_session`).
+    semantics_gen_before: u64,
     focus_active_before: bool,
     /// Only an uncaptured `Move` may claim hover.
     hover_pass: bool,
@@ -480,6 +482,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             live_focus_epoch,
             candidate_focus_epoch,
             live_holder_epoch: self.focus_holder_epoch,
+            semantics_gen_before: self.semantics_gen,
             focus_active_before: self.focus_active,
             hover_pass: is_move && self.capture_claimant.is_none(),
             hover_ends,
@@ -909,9 +912,15 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             let live = frame.live_holder_epoch;
             if from_live {
                 // The pass's own release (a grant's) does not move a holder that claims again.
-                self.focus_holder_epoch = live;
+                self.set_focus_holder_epoch(live);
+                // A net-zero round trip (the pass released, the same widget claimed again) is no
+                // change. Nothing else writes the generation during a dispatch, so the pass's
+                // own bumps are all the holder's: take them back.
+                if self.focus_holder_epoch == frame.live_holder_epoch {
+                    self.semantics_gen = frame.semantics_gen_before;
+                }
             } else if self.focus_holder_epoch == live {
-                self.focus_holder_epoch = advance_focus_epoch(live);
+                self.set_focus_holder_epoch(advance_focus_epoch(live));
             }
         }
         self.focus_epoch = if session_ended {
@@ -1394,7 +1403,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         let honoured = self.dispatch_pass(state, &delivery, Some(root_is_target)).1;
         // An ancestor of the holder claims from the live chain, yet takes the session from it.
         if honoured && !stop.holder && self.focus_holder_epoch == holder_epoch {
-            self.focus_holder_epoch = advance_focus_epoch(holder_epoch);
+            self.set_focus_holder_epoch(advance_focus_epoch(holder_epoch));
         }
         honoured
     }
