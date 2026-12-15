@@ -28,7 +28,7 @@ use frust::accesskit::Rect as AccessRect;
 use frust::authoring::{
     Action, Affine, AnyView, BezPath, BoxConstraints, Brush, BuildCtx, ChangeFlags, ChildPod,
     Color, ErasedArgCallback, EventCtx, EventResult, InputEvent, LayoutCtx, PaintCtx, PaintScene,
-    Point, PointerPhase, Role, SemanticsCtx, Size, View, Widget, any, build_child,
+    Point, PointerPhase, Role, SemanticsAction, SemanticsCtx, Size, View, Widget, any, build_child,
     erase_callback_arg, event_child_reporting_claim, rebuild_child, route_event_single,
     teardown_child,
     text::{FontWeight, TextStyle},
@@ -349,6 +349,15 @@ impl DisclosureWidget {
         }
     }
 
+    /// Answer an action aimed at the header node: slot 0 is the widget's own.
+    fn answer_semantics(&mut self, ctx: &mut EventCtx, action: &SemanticsAction) -> EventResult {
+        if ctx.semantics_slot() != Some(0) || action.action != Action::Click || self.disabled {
+            return EventResult::Ignored;
+        }
+        self.request_toggle(ctx);
+        EventResult::Handled
+    }
+
     /// The content's routing for a pointer event, ahead of the header's own.
     fn route_content(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> Option<EventResult> {
         self.content.retire_stale_focus_link();
@@ -596,6 +605,11 @@ impl Widget for DisclosureWidget {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        // An accessibility Click on the header node (the widget's own node, slot
+        // 0) is answered here rather than left to a synthesized tap.
+        if let InputEvent::Semantics(action) = event {
+            return self.answer_semantics(ctx, action);
+        }
         if event.is_broadcast() {
             return route_event_single(&mut self.content, ctx, event);
         }
@@ -1151,5 +1165,56 @@ mod tests {
         assert!(rig.state.toggles.is_empty());
         assert_ne!(rig.focused().as_deref(), Some("Details"));
         assert_eq!(rig.expanded(), vec![("Details".to_owned(), Some(false))]);
+    }
+
+    // ---- Accessibility Click ------------------------------------------------
+
+    fn a11y_click(w: &mut DisclosureWidget, size: Size, state: &mut App) -> EventResult {
+        let action = SemanticsAction {
+            target: frust::accesskit::NodeId(0),
+            action: Action::Click,
+            data: None,
+        };
+        let mut ctx =
+            EventCtx::new(state as &mut dyn Any, Point::ZERO, size).with_semantics_slot(0);
+        w.event(&mut ctx, &InputEvent::Semantics(action))
+    }
+
+    #[test]
+    fn an_accessibility_click_toggles_an_uncontrolled_part() {
+        let theme = theme(Density::Comfortable, true);
+        let mut w = build(&disclosure("Details", body()));
+        let size = layout(&mut w, &theme);
+        let mut state = App::default();
+        let before = frust_core::semantics_refresh_generation();
+        assert_eq!(a11y_click(&mut w, size, &mut state), EventResult::Handled);
+        assert!(w.is_open());
+        assert!(frust_core::semantics_refresh_generation() > before);
+        assert_eq!(a11y_click(&mut w, size, &mut state), EventResult::Handled);
+        assert!(!w.is_open());
+    }
+
+    #[test]
+    fn an_accessibility_click_is_ignored_when_disabled() {
+        let theme = theme(Density::Comfortable, true);
+        let mut w = build(&disclosure("Details", body()).disabled(true));
+        let size = layout(&mut w, &theme);
+        let mut state = App::default();
+        assert_eq!(a11y_click(&mut w, size, &mut state), EventResult::Ignored);
+        assert!(!w.is_open());
+    }
+
+    #[test]
+    fn an_accessibility_click_on_a_controlled_part_reports_and_waits() {
+        let theme = theme(Density::Comfortable, true);
+        let view = disclosure("Details", body())
+            .open(false)
+            .on_toggle(|s: &mut App, open| s.toggles.push(open));
+        let mut w = build(&view);
+        let size = layout(&mut w, &theme);
+        let mut state = App::default();
+        assert_eq!(a11y_click(&mut w, size, &mut state), EventResult::Handled);
+        assert_eq!(state.toggles, vec![true]);
+        assert!(!w.is_open(), "the app owns the value");
     }
 }
