@@ -1919,7 +1919,7 @@ impl ComposeLatch {
 /// channel, so a secret field that is not an account password is still `Password`
 /// (masking and the other secret behaviour stay).
 ///
-/// Recorded in `docs/SHELLS_ARCHITECTURE.md`'s IME section.
+/// Recorded in `docs/shells/appearance-and-text-input.md`.
 fn ime_purpose_for(hints: ImeHints) -> ImePurpose {
     if hints.is_secret() {
         ImePurpose::Password

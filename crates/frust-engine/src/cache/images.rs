@@ -637,8 +637,9 @@ pub enum AdapterFamily {
 /// table does not name keeps the capability read ([`is_mobile_tier`]), so a
 /// family missing here costs the old behaviour rather than a wrong one.
 ///
-/// Apple is listed whole: Apple-silicon Macs already took the mobile budget
-/// through `transient_saves_memory`, so naming them changes nothing there.
+/// Apple is listed whole as mobile: iOS and iPadOS devices take the mobile
+/// budget. Apple-silicon Macs are the exception, and [`choose_tier_for_os`]
+/// gives them the desktop tier.
 pub const ADAPTER_FAMILIES: &[(&str, AdapterFamily)] = &[
     ("adreno", AdapterFamily::Mobile),
     ("mali", AdapterFamily::Mobile),
