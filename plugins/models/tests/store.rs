@@ -230,6 +230,7 @@ fn model_id_rejects_bad_input() {
         ("a", "b", "dir/.hidden"),
         ("a", "b", "m.bin.part"),
         ("a", "b", "m.bin.frust-meta.json"),
+        ("a", "b", "m.bin.part.frust-resume.json"),
         ("a", "b", "x\\y"),
         ("a", "b", "c:d"),
         ("a", "b", "x\0y"),

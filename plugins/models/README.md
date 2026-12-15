@@ -53,16 +53,19 @@ model is identified by `namespace/name/path`; for Hugging Face files that is `au
 The file sits at `<root>/<namespace>/<name>/<path>`, and `path` may nest, for example
 `onnx/model.onnx`.
 
-Two sidecars sit next to each file:
+Up to three sidecars sit next to each file:
 
 - `<file>.part` is a download in progress. `ModelStore::in_progress` reports its size so a
   download can resume. Finishing renames it to the final name.
+- `<file>.part.frust-resume.json` records which version of the file a download in progress belongs
+  to, so a resume can tell that it changed upstream. It goes away with the `.part` file.
 - `<file>.frust-meta.json` is the manifest: source (Hub repo and revision, URL, or local import), size,
   optional SHA-256, store time, licence and whether the content was verified. A manifest that
   cannot be parsed is logged and treated as absent.
 
-Identifier components may not be empty, start with a dot, end in `.part` or `.frust-meta.json`, or contain
-`\`, `:` or control characters, so no identifier can name a sidecar or leave the root.
+Identifier components may not be empty, start with a dot, end in `.part`, `.frust-meta.json` or
+`.part.frust-resume.json`, or contain `\`, `:` or control characters, so no identifier can name a
+sidecar or leave the root.
 
 On iOS and macOS the root and every finished file are excluded from device backups, since models
 are large and can be fetched again. This is best effort: a failure is logged and the file still
