@@ -185,6 +185,19 @@
 //! backdrop colour, not a page override). The bars are restyled on install,
 //! for every new page, and on any apply whose spec flips it.
 //!
+//! # Large title
+//!
+//! UIKit collapses a large title only for a scroll view it tracks, and the
+//! frust body is not one. While the top bar asks for a large title each page
+//! carries an empty `UIScrollView` (no touches, no indicators), named with
+//! `setContentScrollView:forEdge:` for the top edge, whose content offset
+//! follows `ChromeSpec::scroll`: the title scrolls away with the body,
+//! becomes the inline title with the bar's own background, and returns at
+//! the top. iOS 26 draws the large title inside that scroll view, so it sits
+//! above the host view. Without `ChromeSpec::scroll` the title stays large.
+//! The safe area the body pads by shrinks by the title's height as it
+//! collapses, so the body's content jumps up by that much at the threshold.
+//!
 //! # Search
 //!
 //! `ChromeSpec::search` is global, like the toolbar, so every page carries
@@ -701,6 +714,9 @@ struct Page {
     page: Retained<FrustChromePageController>,
     /// The page's search controller while the spec has a search item.
     search: Option<Retained<UISearchController>>,
+    /// The title mirror's top inset with the large title expanded, once
+    /// read; zero before ([`apply_title_mirror`]).
+    title_rest: Cell<CGFloat>,
 }
 
 /// Everything the installed chrome owns.
@@ -789,8 +805,9 @@ impl Chrome {
         chrome
     }
 
-    /// `ChromeField::Scroll` is ignored here: the iOS bars do not react to the
-    /// body's scroll (the scaffold draws the edge fade instead).
+    /// `ChromeField::Scroll` drives only a large title ([`apply_title_mirror`]);
+    /// the bars do not otherwise react to the body's scroll (the scaffold
+    /// draws the edge fade instead).
     fn apply(&mut self, mtm: MainThreadMarker, diff: &ChromeDiff<'_>) {
         let spec = diff.spec;
         let restyle = self.spec.dark != spec.dark;
@@ -825,6 +842,23 @@ impl Chrome {
                 apply_toolbar(mtm, page, &self.spec, &self.target);
             } else if diff.contains(ChromeField::ActionBadges) {
                 rebadge_toolbar(page, &self.spec);
+            }
+        }
+        if diff.contains(ChromeField::Scroll)
+            || diff.contains(ChromeField::LargeTitle)
+            || diff.contains(ChromeField::Title)
+            || diff.contains(ChromeField::Search)
+            || diff.contains(ChromeField::Selected)
+            || diff.contains(ChromeField::Tabs)
+        {
+            let large = self.spec.top.as_ref().is_some_and(|top| top.large_title);
+            let settling = diff.contains(ChromeField::LargeTitle)
+                || diff.contains(ChromeField::Selected)
+                || diff.contains(ChromeField::Tabs)
+                || diff.contains(ChromeField::Title)
+                || diff.contains(ChromeField::Search);
+            for page in &self.pages {
+                apply_title_mirror(page, self.spec.scroll, large, settling);
             }
         }
         let (pages, search) = (&mut self.pages, &self.search);
@@ -1467,6 +1501,116 @@ fn paint_backdrop(view: Option<Retained<UIView>>, dark: bool) {
     view.setBackgroundColor(Some(&color));
 }
 
+/// `UIEdgeInsets`, as `adjustedContentInset` returns it.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct EdgeInsets {
+    top: CGFloat,
+    left: CGFloat,
+    bottom: CGFloat,
+    right: CGFloat,
+}
+
+// SAFETY: the layout and the encoding of `UIEdgeInsets`: four `CGFloat`s.
+unsafe impl objc2::Encode for EdgeInsets {
+    const ENCODING: objc2::Encoding = objc2::Encoding::Struct(
+        "UIEdgeInsets",
+        &[
+            CGFloat::ENCODING,
+            CGFloat::ENCODING,
+            CGFloat::ENCODING,
+            CGFloat::ENCODING,
+        ],
+    );
+}
+
+/// The tag a page's title mirror carries, so [`FrustChromePageController`]
+/// can find it without holding it.
+const TITLE_MIRROR_TAG: isize = 0x4652_5354;
+
+/// Keep `page`'s large title in step with the body's scroll (module doc,
+/// Large title): with `large`, an empty `UIScrollView` named as the page's
+/// content scroll view for the top edge takes the body's offset; without,
+/// the mirror is removed. `settling` marks an apply that also changed what
+/// the bar shows, whose inset reading is not final yet.
+fn apply_title_mirror(
+    page: &Page,
+    scroll: Option<chrome::ScrollState>,
+    large: bool,
+    settling: bool,
+) {
+    let Some(view) = page.page.view() else {
+        return;
+    };
+    let existing = view.viewWithTag(TITLE_MIRROR_TAG);
+    if !large {
+        if let Some(mirror) = existing {
+            let none: Option<&UIView> = None;
+            // SAFETY: `setContentScrollView:forEdge:` (iOS 15, the deployment
+            // target) takes a nullable scroll view and an `NSDirectionalRectEdge`.
+            let _: () =
+                unsafe { msg_send![&*page.page, setContentScrollView: none, forEdge: 1usize] };
+            mirror.removeFromSuperview();
+        }
+        page.title_rest.set(0.0);
+        return;
+    }
+    let mirror = match existing {
+        Some(mirror) => mirror,
+        None => {
+            let Some(class) = AnyClass::get(c"UIScrollView") else {
+                return;
+            };
+            // SAFETY: `UIScrollView` is a `UIView` subclass; `alloc`/`init`
+            // return an owned instance, and the setters below take a `BOOL`
+            // and a `UIScrollViewContentInsetAdjustmentBehavior` (`Always`).
+            let mirror: Retained<UIView> = unsafe { msg_send![msg_send![class, alloc], init] };
+            mirror.setTag(TITLE_MIRROR_TAG);
+            mirror.setUserInteractionEnabled(false);
+            let _: () = unsafe { msg_send![&*mirror, setScrollsToTop: false] };
+            let _: () = unsafe { msg_send![&*mirror, setShowsVerticalScrollIndicator: false] };
+            let _: () = unsafe { msg_send![&*mirror, setContentInsetAdjustmentBehavior: 3isize] };
+            mirror.setFrame(view.bounds());
+            mirror.setAutoresizingMask(
+                UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
+            );
+            view.addSubview(&mirror);
+            // SAFETY: as above; the mirror is a `UIScrollView`.
+            let _: () =
+                unsafe { msg_send![&*page.page, setContentScrollView: &*mirror, forEdge: 1usize] };
+            mirror
+        }
+    };
+    // iOS 26 draws the large title inside the tracked scroll view, so the
+    // mirror stays above the host; it is empty and takes no touches.
+    view.bringSubviewToFront(&mirror);
+    let state = scroll.unwrap_or_default();
+    let bounds = view.bounds();
+    let content = CGSize::new(
+        bounds.size.width,
+        bounds.size.height + state.max_offset.max(0.0) as CGFloat,
+    );
+    // SAFETY: `setContentSize:` takes a `CGSize`, `adjustedContentInset`
+    // returns a `UIEdgeInsets`, `setContentOffset:` takes a `CGPoint`.
+    let _: () = unsafe { msg_send![&*mirror, setContentSize: content] };
+    let inset: EdgeInsets = unsafe { msg_send![&*mirror, adjustedContentInset] };
+    if settling {
+        page.title_rest.set(0.0);
+    }
+    // The inset with the title expanded is where offset zero rests. UIKit
+    // shrinks it as the title collapses, so it is read once, at the top.
+    let rest = if page.title_rest.get() > 0.0 {
+        page.title_rest.get()
+    } else {
+        if !settling && state.offset <= 0.5 && inset.top > 0.0 {
+            page.title_rest.set(inset.top);
+        }
+        inset.top
+    };
+    let offset = CGPoint::new(0.0, state.offset as CGFloat - rest);
+    let _: () = unsafe { msg_send![&*mirror, setContentOffset: offset] };
+}
+
 impl Page {
     fn new(mtm: MainThreadMarker, id: Option<TabId>) -> Self {
         let page = FrustChromePageController::new(mtm);
@@ -1479,6 +1623,7 @@ impl Page {
             nav,
             page,
             search: None,
+            title_rest: Cell::new(0.0),
         }
     }
 
@@ -2438,6 +2583,9 @@ impl FrustChromePageController {
         }
         view.addSubview(&host);
         host.setFrame(view.bounds());
+        if let Some(mirror) = view.viewWithTag(TITLE_MIRROR_TAG) {
+            view.bringSubviewToFront(&mirror);
+        }
         remove_cover(None);
         true
     }
