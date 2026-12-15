@@ -21,8 +21,9 @@
 //! - `border_width(0.0)` + `focus_ring_width(0.0)` — the baseline draws its
 //!   frame as a border-colored rounded rect with the background inset by the
 //!   border width, so a zero width on both leaves only the background fill.
-//!   That fill is opaque, which is why every piece of Material chrome here is
-//!   painted **after** the child rather than under it.
+//!   That fill is opaque, which is why the stroke and text chrome here are
+//!   painted **after** the child rather than under it (the filled variant
+//!   suppresses the fill with `chromeless` and paints its own wash first).
 //! - `corner_radius(RADIUS)` — the extra-small (4dp) M3 corner, baked as a
 //!   constant because the seam is a view-time builder value and no `Theme` is
 //!   threaded into `View::build`.
@@ -59,18 +60,18 @@
 //!   refuses focus while disabled; the `&& self.enabled` guard here only
 //!   makes that explicit for the frame on which a live field is disabled.
 //!
-//! # Container fill: a documented fidelity gap
+//! # Container fill
 //!
 //! M3's filled variant fills its container with `surfaceContainerHighest`.
-//! This port **does not paint that wash**, and the container fill an app sees
-//! is the baseline's own background — the theme's `surface` role. The
-//! baseline resolves that background itself and exposes no seam to override
-//! or suppress it, so any wash painted here would be covered across the
-//! field's interior; painting it only in the gutters the child's rounded rect
-//! misses would leave a visible two-tone seam instead. The two variants
-//! therefore differ by their stroke — a bottom indicator versus a full
-//! outline — and not by their fill. This is the same class of gap
-//! `frust_shadcn::input` records for its own `dark:bg-input/30` wash.
+//! The wrapped baseline would paint its own opaque `surface` background over
+//! any wash, so the filled variant builds it
+//! [`chromeless`](frust::TextInputView::chromeless) (no border, no
+//! background; the box model and so the text position are unchanged) and this
+//! widget paints the one container fill itself, under the child, from the
+//! theme resolved at paint time — a theme change recolours it on the next
+//! frame. A disabled field fills at the spec's 4% `onSurface`
+//! ([`DISABLED_FILLED_CONTAINER_OPACITY`]). The outlined variant keeps the
+//! baseline's own background and is unchanged.
 //!
 //! # Floating label
 //!
@@ -103,7 +104,7 @@
 //!   `PlainEditor` exposes no alignment hook). This widget cannot work around
 //!   it, and offers no alignment knob that would imply otherwise.
 //! - **A long value runs under the trailing slot.** The wrapped field spans
-//!   the whole decoration box so its opaque background is the container fill;
+//!   the whole decoration box so its background (outlined) or the wash under it (filled) is the container;
 //!   the baseline offers a left inset (`padding`) but no right one, so an
 //!   overflowing single-line value passes beneath a trailing icon.
 //! - **The label is not notched into the outline.** M3 proper cuts the
@@ -193,6 +194,11 @@ const UNBOUNDED_WIDTH: f64 = 200.0;
 
 /// Unthemed fallback for the `primary` role (M3 baseline light `#6750A4`).
 const PRIMARY: Color = Color::from_rgb8(0x67, 0x50, 0xA4);
+/// Unthemed fallback for the `surface_container_highest` role (M3 baseline
+/// light `#E6E0E9`).
+const SURFACE_CONTAINER_HIGHEST: Color = Color::from_rgb8(0xE6, 0xE0, 0xE9);
+/// Disabled filled container opacity over `onSurface` (M3 text field spec).
+const DISABLED_FILLED_CONTAINER_OPACITY: f32 = 0.04;
 /// Unthemed fallback for the `error` role (M3 baseline light `#B3261E`).
 const ERROR: Color = Color::from_rgb8(0xB3, 0x26, 0x1E);
 /// Unthemed fallback for the `on_surface` role (M3 baseline light `#1D1B20`).
@@ -469,6 +475,9 @@ impl<State: 'static> TextFieldView<State> {
         .border_width(0.0)
         .focus_ring_width(0.0)
         .corner_radius(RADIUS);
+        if self.variant == TextFieldVariant::Filled {
+            field = field.chromeless();
+        }
         if let Some(on_submit) = self.on_submit.clone() {
             field = field.on_submit(move |state: &mut State, text| on_submit(state, text));
         }
@@ -592,6 +601,8 @@ fn body_small(theme: Option<&Theme>) -> TextStyle {
 /// The resolved decoration inks for one paint pass.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Colors {
+    /// The filled variant's container wash; `None` for outlined.
+    container: Option<Color>,
     /// The bottom indicator (filled) or the outline (outlined).
     stroke: Color,
     /// The label in its floated state.
@@ -624,7 +635,7 @@ fn resolve_colors(
     has_error: bool,
     focused: bool,
 ) -> Colors {
-    let (primary, error, on_surface, on_surface_variant, outline) = match theme {
+    let (primary, error, on_surface, on_surface_variant, outline, highest) = match theme {
         Some(theme) => {
             let s = theme.scheme();
             (
@@ -633,14 +644,24 @@ fn resolve_colors(
                 s.on_surface,
                 s.on_surface_variant,
                 s.outline,
+                s.surface_container_highest,
             )
         }
-        None => (PRIMARY, ERROR, ON_SURFACE, ON_SURFACE_VARIANT, OUTLINE),
+        None => (
+            PRIMARY,
+            ERROR,
+            ON_SURFACE,
+            ON_SURFACE_VARIANT,
+            OUTLINE,
+            SURFACE_CONTAINER_HIGHEST,
+        ),
     };
+    let filled = variant == TextFieldVariant::Filled;
     if !enabled {
         let container = on_surface.multiply_alpha(DISABLED_CONTAINER_OPACITY);
         let content = on_surface.multiply_alpha(DISABLED_CONTENT_OPACITY);
         return Colors {
+            container: filled.then(|| on_surface.multiply_alpha(DISABLED_FILLED_CONTAINER_OPACITY)),
             stroke: container,
             label_float: content,
             label_rest: content,
@@ -653,6 +674,7 @@ fn resolve_colors(
         TextFieldVariant::Outlined => outline,
     };
     Colors {
+        container: filled.then_some(highest),
         stroke: if focused || has_error { accent } else { idle },
         label_float: accent,
         label_rest: on_surface_variant,
@@ -994,8 +1016,16 @@ impl Widget for TextFieldWidget {
             }
         };
 
-        // The wrapped field first: its opaque background is this field's
-        // container fill, so every piece of chrome below is painted over it.
+        // The filled wash goes under the (chromeless) field; an outlined
+        // field's container is the baseline's own background.
+        if let Some(container) = colors.container {
+            scene.fill_rounded_rect(
+                origin,
+                Size::new(width, DECORATION_HEIGHT),
+                RADIUS,
+                container,
+            );
+        }
         self.children[self.slots.field].paint_child(ctx, scene);
         if let Some(idx) = self.slots.leading {
             self.children[idx].paint_child(ctx, scene);
@@ -1641,12 +1671,12 @@ mod tests {
             "an idle filled indicator is onSurfaceVariant"
         );
         assert!(rec.strokes.is_empty(), "the filled variant strokes nothing");
-        // The wrapped baseline field still paints the container fill.
-        assert!(
-            rec.rrects
-                .iter()
-                .any(|(_, _, _, c)| *c == theme.scheme().surface),
-            "the wrapped field painted its background"
+        // One container fill in the surfaceContainerHighest role, and no
+        // baseline `surface` background under it.
+        assert_eq!(
+            rec.rrects.iter().map(|r| r.3).collect::<Vec<_>>(),
+            vec![theme.scheme().surface_container_highest],
+            "one container fill"
         );
 
         let mut outlined = Harness::new(TextFieldVariant::Outlined);
@@ -1664,6 +1694,17 @@ mod tests {
         assert!(
             rec.rects.is_empty(),
             "the outlined variant fills no indicator"
+        );
+        assert!(
+            rec.rrects
+                .iter()
+                .any(|(_, _, _, c)| *c == theme.scheme().surface),
+            "the outlined field keeps the baseline's surface background"
+        );
+        assert!(
+            rec.rrects
+                .iter()
+                .all(|(_, _, _, c)| *c != theme.scheme().surface_container_highest)
         );
     }
 
@@ -1752,6 +1793,47 @@ mod tests {
             };
             assert_eq!(width, STROKE_REST);
         }
+    }
+
+    #[test]
+    fn the_filled_container_follows_brightness_and_a_theme_change() {
+        let mut h = Harness::new(TextFieldVariant::Filled);
+        for brightness in [Brightness::Light, Brightness::Dark, Brightness::Light] {
+            let theme = h.theme(brightness);
+            let rec = h.paint();
+            assert_eq!(
+                rec.rrects.iter().map(|r| r.3).collect::<Vec<_>>(),
+                vec![theme.scheme().surface_container_highest],
+                "{brightness:?}"
+            );
+            let (origin, size, radius, _) = rec.rrects[0];
+            assert_eq!(origin, Point::ORIGIN);
+            assert_eq!(size, Size::new(WINDOW.width, DECORATION_HEIGHT));
+            assert_eq!(radius, RADIUS);
+        }
+        let light = crate::baseline().with_brightness(Brightness::Light);
+        let dark = crate::baseline().with_brightness(Brightness::Dark);
+        assert_ne!(
+            light.scheme().surface_container_highest,
+            dark.scheme().surface_container_highest
+        );
+    }
+
+    #[test]
+    fn a_disabled_filled_container_is_four_percent_on_surface() {
+        let mut h = Harness::new(TextFieldVariant::Filled);
+        h.enabled = false;
+        let theme = h.theme(Brightness::Dark);
+        let rec = h.paint();
+        assert_eq!(
+            rec.rrects.iter().map(|r| r.3).collect::<Vec<_>>(),
+            vec![
+                theme
+                    .scheme()
+                    .on_surface
+                    .multiply_alpha(DISABLED_FILLED_CONTAINER_OPACITY)
+            ]
+        );
     }
 
     #[test]
