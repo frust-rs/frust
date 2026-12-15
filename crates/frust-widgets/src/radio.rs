@@ -236,6 +236,17 @@ impl Widget for RadioWidget {
             let dot_path = arc_path(center, DOT_RADIUS, 0.0, std::f64::consts::TAU);
             scene.fill_path(Point::ZERO, &dot_path, &brush);
         }
+        let box_origin = Point::new(
+            ctx.origin().x,
+            ctx.origin().y + (ctx.size().height - DIAMETER) / 2.0,
+        );
+        crate::focus_ring::paint(
+            ctx,
+            scene,
+            box_origin,
+            Size::new(DIAMETER, DIAMETER),
+            DIAMETER / 2.0,
+        );
         self.label.paint_child(ctx, scene);
     }
 
@@ -804,6 +815,15 @@ mod tests {
             Role::RadioButton,
             |_: &mut ()| crate::column().child(radio::<()>(false, "daily")),
         );
+    }
+
+    #[test]
+    fn keyboard_focus_draws_a_ring_that_a_press_does_not() {
+        crate::focus_test_support::assert_ring_follows_keyboard_focus(|_: &mut ()| {
+            crate::column()
+                .child(radio::<()>(false, "daily"))
+                .child(crate::text_input("", |_: &mut (), _| {}))
+        });
     }
 
     #[test]

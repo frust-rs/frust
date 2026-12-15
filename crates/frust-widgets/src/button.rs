@@ -875,6 +875,9 @@ impl Widget for ButtonWidget {
         }
 
         scene.pop_transform();
+        if !self.disabled {
+            crate::focus_ring::paint(ctx, scene, origin, size, radius);
+        }
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
@@ -1833,6 +1836,15 @@ mod tests {
             Role::Button,
             |_: &mut ()| crate::column().child(button("go", |_: &mut ()| {})),
         );
+    }
+
+    #[test]
+    fn keyboard_focus_draws_a_ring_that_a_press_does_not() {
+        crate::focus_test_support::assert_ring_follows_keyboard_focus(|_: &mut ()| {
+            crate::column()
+                .child(button("go", |_: &mut ()| {}))
+                .child(crate::text_input("", |_: &mut (), _| {}))
+        });
     }
 
     #[test]
