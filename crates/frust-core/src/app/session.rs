@@ -154,8 +154,13 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     pub(super) fn release_focus_session(&mut self) {
         self.set_keyboard_focus(false);
         if self.focus_active || self.ime_state.is_some() {
-            self.set_focus_holder_epoch(advance_focus_epoch(self.focus_holder_epoch));
+            // Inside a dispatch the pass end moves the holder once (`resolve_focus_session`).
+            match self.holder_release.as_mut() {
+                Some(released) => *released = true,
+                None => self.set_focus_holder_epoch(advance_focus_epoch(self.focus_holder_epoch)),
+            }
         }
+        self.focus_holder = None;
         release_focus_session_in(
             &mut self.focus_active,
             &mut self.ime_state,

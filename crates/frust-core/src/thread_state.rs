@@ -151,8 +151,9 @@ pub(crate) struct CoreLocals {
     /// The inspect id of the pod that recorded this dispatch's hover claim.
     pub(crate) hover_claimant: Cell<Option<u64>>,
 
-    /// Whether the first pod to record this dispatch's focus claim already held a live link.
-    pub(crate) focus_req_from_live: Cell<Option<bool>>,
+    /// The first pod to record this dispatch's focus claim: its inspect id and whether it held a
+    /// live link as the pass opened.
+    pub(crate) focus_claimant: Cell<Option<(u64, bool)>>,
 
     /// The focus session as `(root, live epoch, claim epoch)`; the claim epoch is a dispatch's
     /// candidate session. `(0, 0, 0)` until a root publishes, which a real root never does.
@@ -216,7 +217,7 @@ impl CoreLocals {
             live_hover_link: Cell::new((0, 0)),
             next_inspect_id: Cell::new(ChildPod::INSPECT_ID_BASE),
             hover_claimant: Cell::new(None),
-            focus_req_from_live: Cell::new(None),
+            focus_claimant: Cell::new(None),
             live_focus_session: Cell::new((0, 0, 0)),
             focus_grant: Cell::new(None),
             ambient_hints: RefCell::new(None),
