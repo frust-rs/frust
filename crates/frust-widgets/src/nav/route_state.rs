@@ -50,28 +50,16 @@
 //! - **A queued-but-undrained op is not in it.** The op queue is *intent*
 //!   (`RouteNavigator::location`, the router's own request queue); this
 //!   observable is *fact*. Both stay — the split is deliberate.
-//! - **One bounded staleness window: an in-flight interactive edge swipe —
-//!   and the two halves diverge, not agree.** `begin_interactive_pop` pops
-//!   the page out of `self.pages` immediately, at steal, before the drag
-//!   paints a single frame. `NavigatorView::rebuild`'s trailing
-//!   `publish_state()` call is UNCONDITIONAL, so every drag frame
-//!   republishes `depth()`/`can_pop()`/`back_interest()` against that
-//!   already-popped count — EAGER, ahead of the commit. This observable's
-//!   own publish (`publish_route_stack`, called from inside `publish_state`)
-//!   is gated on `self.transition` being `Some` and `interactive` and
-//!   returns early while that holds, so it keeps reporting the *pre-swipe*
-//!   stack — CONSERVATIVE, behind the commit — until the settle-frame
-//!   publish (after `finalize_transition` clears the flag). Depth leads, the
-//!   stack lags, for the whole drag — unbounded in wall time because a
-//!   finger can hold. A cancelled swipe makes the lagging observable read
-//!   retroactively correct rather than something to retract.
-//!   **Consequence**: at depth 2, a held swipe already publishes
-//!   `compute_back_interest(1, Pop) == false` — a back press read mid-drag
-//!   claims no interest and escapes to the platform (activity finish on
-//!   Android), even though releasing below the commit point restores the
-//!   page. Frame-accurate drag chrome already has
-//!   `NavigatorController::transition()` (`is_pop`/`progress`/`interactive`)
-//!   for exactly this window — this observable is not it.
+//! - **One held window: an undecided interactive edge swipe.**
+//!   `begin_interactive_pop` takes the dragged page out of the stack at the
+//!   steal, but nothing published moves until the swipe is decided: this
+//!   observable, `depth()`, `can_pop()` and `back_interest()` all keep the
+//!   pre-swipe stack through the drag and the release's settle, on the same
+//!   condition (the transition is interactive). The publish after
+//!   `finalize_transition` moves them together on a commit; a cancel never
+//!   moves them. A back press in the window is claimed and pops only the
+//!   dragged page. Drag chrome that needs the live progress reads
+//!   `NavigatorController::transition()` (`is_pop`/`progress`/`interactive`).
 
 use super::path::Location;
 

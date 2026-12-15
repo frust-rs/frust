@@ -270,7 +270,9 @@ pub(super) struct PageEntry<State: 'static> {
     /// Carried in the page's [`PageReach`] link beside
     /// [`reach`](Self::reach), so a float gated on the page, or on a page of a
     /// navigator nested in it, waits for the reveal to finish. Reach itself
-    /// does not wait: back arbitration and input routing follow the stack.
+    /// waits only for an undecided swipe (see
+    /// [`publish_reach`](NavigatorWidget::publish_reach)); otherwise back
+    /// arbitration and input routing follow the stack.
     pub(super) revealing: Rc<Cell<bool>>,
     /// This page's retained-page boundary: every paint of [`pod`](Self::pod)
     /// goes through it. Its key is minted once when the page is constructed and
@@ -674,33 +676,57 @@ fn unmount_cell(mounted: &Cell<usize>) {
 }
 
 impl<State: 'static> NavigatorWidget<State> {
-    /// Publish the current page-stack depth **and** back-interest to the shared
-    /// controller slots, refresh the published [`TransitionState`]'s depths,
-    /// fire any page-visibility changes, and republish the route-state
-    /// snapshot via [`publish_route_stack`](Self::publish_route_stack).
-    /// Called after every **committed** stack mutation — at the end of
-    /// `apply_ops`, after a transition finalize, and at the end of
-    /// `build`/`rebuild` — so `NavigatorController::depth`/`can_pop`/
-    /// `back_interest`/`transition`/`route_stack` read authoritative values.
-    /// Deliberately **not** called from
-    /// [`begin_interactive_pop`](Self::begin_interactive_pop): an in-flight
-    /// interactive edge-swipe pop is uncommitted (see `route_state`'s module
-    /// docs' staleness contract).
+    /// Whether an interactive edge-swipe pop is in flight and undecided: from
+    /// the steal until [`finalize_transition`](Self::finalize_transition), the
+    /// release's settle included. Its page is out of `pages` but may still be
+    /// restored, so every published read treats it as still on top.
+    fn swipe_undecided(&self) -> bool {
+        self.transition.as_ref().is_some_and(|t| t.interactive)
+    }
+
+    /// The page an undecided swipe drags (see
+    /// [`swipe_undecided`](Self::swipe_undecided)), `None` otherwise.
+    fn swiped_page(&self) -> Option<&PageEntry<State>> {
+        self.transition
+            .as_ref()
+            .filter(|t| t.interactive)
+            .and_then(|t| t.stashed.as_ref())
+    }
+
+    /// The page a back press or pop applies to: the dragged page while a swipe
+    /// is undecided, else the top of the stack.
+    fn back_top(&self) -> Option<&PageEntry<State>> {
+        self.swiped_page().or(self.pages.last())
+    }
+
+    /// Publish depth, back interest and the top page's `can_pop` cell,
+    /// refresh the published [`TransitionState`]'s depths, fire page-visibility
+    /// changes, and republish the route stack. Called after every stack
+    /// mutation, after a finalize, and at the end of `build`/`rebuild`, but
+    /// not from [`begin_interactive_pop`](Self::begin_interactive_pop).
+    ///
+    /// While a swipe is undecided, depth, back interest and `can_pop` count
+    /// the dragged page, the values they had before the swipe: a commit moves
+    /// them at its finalize, a cancel never moves them. So a back press made
+    /// while the finger holds the swipe is claimed, not sent to the platform.
+    /// The route stack waits on the same condition (see `route_state`'s
+    /// staleness contract); the published transition holds the destination.
     fn publish_state(&mut self) {
-        self.depth.set(self.pages.len());
-        let top_policy = self.pages.last().map(|p| p.back).unwrap_or(BackPolicy::Pop);
+        let top = self.back_top();
+        let depth = self.pages.len() + usize::from(self.swiped_page().is_some());
+        let top_policy = top.map(|p| p.back).unwrap_or(BackPolicy::Pop);
+        // The cell, not its value: the controller reads it live, so a flip
+        // from an event handler claims the next press with no rebuild.
+        let top_can_pop = top
+            .filter(|top| top.back == BackPolicy::Pop)
+            .and_then(|top| top.can_pop.clone());
+        self.depth.set(depth);
         // Reach first: every page's cell must be current before a nested
         // navigator on one of them reconciles below (R23).
         self.publish_reach();
         self.back_interest
-            .set(compute_back_interest(self.pages.len(), top_policy));
-        // The cell, not its value: the controller reads it live, so a flip
-        // from an event handler claims the next press with no rebuild.
-        *self.top_can_pop.borrow_mut() = self
-            .pages
-            .last()
-            .filter(|top| top.back == BackPolicy::Pop)
-            .and_then(|top| top.can_pop.clone());
+            .set(compute_back_interest(depth, top_policy));
+        *self.top_can_pop.borrow_mut() = top_can_pop;
         // Keep the published transition's depths coherent even for a stack
         // mutation that started no transition at all (an instant push/pop): the
         // stack is always the transition's *destination*, and with nothing in
@@ -716,31 +742,17 @@ impl<State: 'static> NavigatorWidget<State> {
     }
 
     /// Recompute the route-state snapshot from the current page stack and
-    /// publish it iff it actually changed — an unchanged stack costs only the
-    /// O(depth) comparison below, no allocation (see `route_state`'s module
-    /// docs' derivation note). Called from
-    /// [`publish_state`](Self::publish_state), so it runs at build, at the
-    /// end of `apply_ops`, after a transition finalize, and at the end of
-    /// `rebuild` — **never** from [`begin_interactive_pop`](Self::begin_interactive_pop)
-    /// itself, which is the deliberate uncommitted-swipe gap `route_state`'s
-    /// staleness contract documents.
+    /// publish it iff it changed; an unchanged stack costs only the O(depth)
+    /// comparison below, no allocation. Called only from
+    /// [`publish_state`](Self::publish_state).
     ///
-    /// **The interactive guard.** `rebuild`'s trailing `publish_state` call is
-    /// unconditional (it also refreshes `depth`/`back_interest` every pass),
-    /// so it still runs on every settle-spring frame between release and
-    /// finalize — not just at steal. `self.pages` has already lost the
-    /// stashed page for that whole window (popped at steal, restored or torn
-    /// down only at [`finalize_transition`](Self::finalize_transition), which
-    /// clears `self.transition` first thing), so this checks the transition
-    /// itself rather than trying to keep every OTHER call site from ever
-    /// running during the drag: while `self.transition` is `Some` and
-    /// `interactive`, the stack is still provisional and this returns without
-    /// touching the published snapshot at all — not even the unchanged-check
-    /// below runs. The settle-frame publish (`finalize_transition` already
-    /// cleared `self.transition`) is what finally sees the real diff, in one
-    /// step, whichever way the drag resolved.
+    /// While a swipe is undecided ([`swipe_undecided`](Self::swipe_undecided))
+    /// this returns without touching the snapshot, so the stack the drag
+    /// started from stays published through the drag and the release's
+    /// settle. The publish after [`finalize_transition`](Self::finalize_transition)
+    /// sees the real diff in one step, whichever way the swipe resolved.
     fn publish_route_stack(&mut self) {
-        if self.transition.as_ref().is_some_and(|t| t.interactive) {
+        if self.swipe_undecided() {
             return;
         }
         let unchanged = {
@@ -813,9 +825,18 @@ impl<State: 'static> NavigatorWidget<State> {
     /// overlay is still `Visible` but is routed no input, and R23 tracks input
     /// routing exactly (the same divergence [`semantics`](Widget::semantics)
     /// documents).
+    ///
+    /// An undecided swipe routes no page: the dragged page left input at the
+    /// steal, and the page it reveals stays unreachable, as before the swipe,
+    /// until the commit. So a nested navigator on either claims no back press
+    /// while this navigator's published state still counts the dragged page.
     fn publish_reach(&mut self) {
         let own = self.reachable();
-        let routed = self.input_routed_pages();
+        let routed = if self.swipe_undecided() {
+            0..0
+        } else {
+            self.input_routed_pages()
+        };
         for (index, page) in self.pages.iter().enumerate() {
             page.reach.set(own && routed.contains(&index));
         }
@@ -1030,7 +1051,9 @@ impl<State: 'static> NavigatorWidget<State> {
     /// pop, the [`finalize_transition`](Self::finalize_transition) call here
     /// **completes** it (tears down the stashed page and queues its result
     /// callback) rather than cancelling it — a programmatic op wins over an
-    /// in-flight drag, and the drag's page does not spring back.
+    /// in-flight drag, and the drag's page does not spring back. A pop or a
+    /// back press never gets here mid-swipe: it pops the dragged page itself
+    /// ([`complete_swipe`](Self::complete_swipe)).
     fn start_transition(
         &mut self,
         spec: TransitionSpec,
@@ -1515,8 +1538,7 @@ impl<State: 'static> NavigatorWidget<State> {
             return ChangeFlags::NONE;
         };
         if !self
-            .pages
-            .last()
+            .back_top()
             .is_some_and(|top| Rc::ptr_eq(&top.reach, &page))
         {
             return ChangeFlags::NONE;
@@ -1532,7 +1554,14 @@ impl<State: 'static> NavigatorWidget<State> {
     /// no-op (the navigator always keeps one page; the result payload is
     /// dropped). Transitions are preserved: an animated page animates out and is
     /// torn down on settle. Returns the accumulated dirtiness.
+    ///
+    /// While a swipe is undecided the top is the dragged page, the one
+    /// `can_pop` counted, so the pop completes the swipe and nothing beneath
+    /// it is popped.
     fn apply_pop(&mut self, result: PopResult, ctx: &mut BuildCtx<'_>) -> ChangeFlags {
+        if self.swipe_undecided() {
+            return self.complete_swipe(result, ctx);
+        }
         let mut flags = ChangeFlags::NONE;
         if self.pages.len() > 1 {
             // The outgoing page's own focus link, read before `cancel_top` drops
@@ -1610,20 +1639,9 @@ impl<State: 'static> NavigatorWidget<State> {
         result: PopResult,
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
-        let swiping = self.transition.as_ref().is_some_and(|t| t.interactive);
-        if swiping
-            && let Some(t) = self.transition.as_mut()
-            && let Some(dragged) = t.stashed.as_mut().filter(|page| page.holds(token))
-        {
-            dragged.token = None;
-            if let Some(callback) = dragged.on_result.take() {
-                self.pending_results.push((callback, result));
-                frust_core::mark_pending_result_flush();
-            }
-            // Completing, not cancelling: finalize tears the page down.
-            t.restore_on_finalize = false;
-            self.finalize_transition(ctx);
-            return ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        let swiping = self.swipe_undecided();
+        if self.swiped_page().is_some_and(|page| page.holds(token)) {
+            return self.complete_swipe(result, ctx);
         }
         let Some(index) = self.pages.iter().position(|page| page.holds(token)) else {
             return ChangeFlags::NONE;
@@ -1635,6 +1653,24 @@ impl<State: 'static> NavigatorWidget<State> {
             return self.apply_pop(result, ctx);
         }
         self.remove_covered(index, result, ctx)
+    }
+
+    /// Commit an undecided swipe now, handing `result` to the dragged page's
+    /// result callback; finalize tears the page down. Nothing else is popped.
+    fn complete_swipe(&mut self, result: PopResult, ctx: &mut BuildCtx<'_>) -> ChangeFlags {
+        let Some(t) = self.transition.as_mut().filter(|t| t.interactive) else {
+            return ChangeFlags::NONE;
+        };
+        if let Some(dragged) = t.stashed.as_mut() {
+            dragged.token = None;
+            if let Some(callback) = dragged.on_result.take() {
+                self.pending_results.push((callback, result));
+                frust_core::mark_pending_result_flush();
+            }
+        }
+        t.restore_on_finalize = false;
+        self.finalize_transition(ctx);
+        ChangeFlags::LAYOUT | ChangeFlags::PAINT
     }
 
     /// Remove the page at `index`, which is not the top of the stack, with no
@@ -1706,15 +1742,20 @@ impl<State: 'static> NavigatorWidget<State> {
     /// - [`Veto`](BackPolicy::Veto) → the press is *consumed* (the page claimed
     ///   it via `back_interest`, so it never reached the platform) but nothing
     ///   happens — no signal, no stack change, no dirtiness.
+    ///
+    /// While a swipe is undecided the press applies to the dragged page, the
+    /// top the published state reports: it completes the swipe, or, when the
+    /// page's `can_pop` cell now reads `false`, bumps its signal and leaves
+    /// the swipe to its own outcome. It never pops a page beneath the swipe.
     fn apply_request_back(&mut self, ctx: &mut BuildCtx<'_>) -> ChangeFlags {
-        let policy = self.pages.last().map(|p| p.back).unwrap_or(BackPolicy::Pop);
+        let policy = self.back_top().map(|p| p.back).unwrap_or(BackPolicy::Pop);
         // The `can_pop` cell is read now, as the press is applied, not when it
         // was queued.
-        let blocked = self.pages.last().is_some_and(PageEntry::pop_blocked);
+        let blocked = self.back_top().is_some_and(PageEntry::pop_blocked);
         match policy {
             BackPolicy::Pop if !blocked => self.apply_pop(PopResult::empty(), ctx),
             BackPolicy::Pop | BackPolicy::DismissAnimated => {
-                if let Some(top) = self.pages.last()
+                if let Some(top) = self.back_top()
                     && let Some(signal) = &top.dismiss_signal
                 {
                     // Bump exactly once per request — the page compares the shared
