@@ -1942,8 +1942,6 @@ mod tests {
         assert_eq!(frames[0].clip, Some(expected), "the bottom row was clipped");
     }
 
-    /// Two paints in one frame publish the same rects, and neither leaves the
-    /// shift behind on the content.
     /// The indicator band starts below the top window inset.
     #[test]
     fn band_paints_below_the_top_inset() {
@@ -1981,6 +1979,8 @@ mod tests {
         assert!(recorder.band_origins.iter().all(|p| p.y == 0.0));
     }
 
+    /// Two paints in one frame publish the same rects, and neither leaves the
+    /// shift behind on the content.
     #[test]
     fn painting_twice_is_idempotent() {
         let idle = native_view();
