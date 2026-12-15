@@ -606,8 +606,12 @@ impl Widget for DisclosureWidget {
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
         // An accessibility Click on the header node (the widget's own node, slot
-        // 0) is answered here rather than left to a synthesized tap.
-        if let InputEvent::Semantics(action) = event {
+        // 0) is answered here rather than left to a synthesized tap. An action
+        // aimed at a node in the content carries no slot here: it is a broadcast
+        // and falls through to the content below.
+        if let InputEvent::Semantics(action) = event
+            && ctx.semantics_slot().is_some()
+        {
             return self.answer_semantics(ctx, action);
         }
         if event.is_broadcast() {
@@ -1192,6 +1196,44 @@ mod tests {
         assert!(frust_core::semantics_refresh_generation() > before);
         assert_eq!(a11y_click(&mut w, size, &mut state), EventResult::Handled);
         assert!(!w.is_open());
+    }
+
+    fn slider_inside(_: &mut App) -> DisclosureView<App> {
+        disclosure(
+            "Details",
+            crate::components::range_slider::range_slider(50.0, |s: &mut App, _| {
+                s.log.push("slid")
+            }),
+        )
+        .default_open(true)
+    }
+
+    #[test]
+    fn an_action_aimed_at_the_content_still_reaches_it() {
+        let mut rig = Rig::mount(slider_inside);
+        let node = |rig: &Rig<DisclosureView<App>>, role: Role| {
+            rig.root
+                .semantics()
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == role)
+                .map(|(id, _)| *id)
+                .expect("node published")
+        };
+        let slider = node(&rig, Role::Slider);
+        rig.root
+            .perform_accessibility_action(&mut rig.state, slider, Action::Increment);
+        assert_eq!(
+            rig.state.log,
+            vec!["slid"],
+            "the content's own action is routed to it"
+        );
+
+        let header = node(&rig, Role::Button);
+        rig.root
+            .perform_accessibility_action(&mut rig.state, header, Action::Click);
+        rig.frame();
+        assert_eq!(rig.expanded(), vec![("Details".to_owned(), Some(false))]);
     }
 
     #[test]
