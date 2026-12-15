@@ -1071,6 +1071,17 @@ impl ScaffoldWidget {
         }
     }
 
+    /// The (top, bottom) insets the edge fade bands are sized from: the raw
+    /// top padding, and the bottom padding less the keyboard the scaffold is
+    /// shrunk by, so no bottom band is drawn over a bar sitting on the keyboard.
+    fn fade_insets(&self, insets: WindowInsets) -> (f64, f64) {
+        let padding = insets.view_padding;
+        (
+            padding.top,
+            (padding.bottom - self.keyboard(insets)).max(0.0),
+        )
+    }
+
     /// The insets the body sees: the edges the fallback bars took, consumed;
     /// when shrunk by the keyboard, no IME inset and no bottom padding the
     /// keyboard already covers.
@@ -1240,13 +1251,12 @@ impl Widget for ScaffoldWidget {
         let insets = self.body_insets(window);
         let body = &mut self.body;
         ctx.with_window_insets(insets, |ctx| body.paint_child(ctx, scene));
-        let padding = window.view_padding;
         self.paint_edge_fade(
             scene,
             BARS_FLOAT_OVER_BODY,
             ctx.origin(),
             ctx.size(),
-            (padding.top, padding.bottom),
+            self.fade_insets(window),
         );
         let bottom = if self.bottom_hidden {
             None
@@ -2332,6 +2342,39 @@ mod tests {
             paint_fade(&element, true).0.is_empty(),
             "fallback or refused"
         );
+        teardown(&view, &mut element);
+    }
+
+    #[test]
+    fn the_bottom_fade_inset_follows_the_keyboard() {
+        let _guard = chrome::slot_test_guard();
+        let view = scaffold();
+        let mut element = faded(&view, true);
+        let with = |p: f64, ime: f64| {
+            let mut insets = keyboard_insets(p, ime);
+            insets.view_padding.top = 74.0;
+            insets
+        };
+        assert_eq!(element.fade_insets(with(34.0, 0.0)), (74.0, 34.0));
+        assert_eq!(element.fade_insets(with(34.0, 300.0)), (74.0, 0.0));
+        assert_eq!(element.fade_insets(with(340.0, 300.0)), (74.0, 40.0));
+        element.resize = false;
+        assert_eq!(element.fade_insets(with(34.0, 300.0)), (74.0, 34.0));
+        element.resize = true;
+        let mut scene = FadeScene::default();
+        element.paint_edge_fade(
+            &mut scene,
+            true,
+            Point::ORIGIN,
+            Size::new(375.0, 667.0),
+            element.fade_insets(with(34.0, 300.0)),
+        );
+        assert_eq!(
+            scene.0.len(),
+            1,
+            "only the top band while the keyboard is up"
+        );
+        assert_eq!(scene.0[0].0, Point::new(0.0, 0.0));
         teardown(&view, &mut element);
     }
 
