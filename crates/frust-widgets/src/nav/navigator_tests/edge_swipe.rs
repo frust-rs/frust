@@ -1650,3 +1650,294 @@ fn tabs_options_do_not_arm_when_the_platform_slot_is_off() {
     assert_eq!(depth, 3, "no level popped off iOS");
     assert_eq!(controller.depth(), 3);
 }
+
+// ---------------------------------------------------------------------
+// Published depth, can_pop and back interest across an undecided swipe:
+// the page the swipe drags still counts until the swipe commits.
+// ---------------------------------------------------------------------
+
+/// `(depth, can_pop, back_interest)` as the controller publishes them.
+fn published<S: 'static>(controller: &NavigatorController<S>) -> (usize, bool, bool) {
+    (
+        controller.depth(),
+        controller.can_pop(),
+        controller.back_interest(),
+    )
+}
+
+/// [`swipe_rig`]'s controller, root, app closure and route-change call count.
+type SwipeRig = (
+    NavigatorController<()>,
+    RenderRoot<(), NavigatorView<()>>,
+    AppLogic,
+    Rc<Cell<u32>>,
+);
+
+/// A swipe-enabled navigator with `pushed` instant pages over its root,
+/// counting route-change observer calls, built, laid out and painted once.
+fn swipe_rig(pushed: usize) -> SwipeRig {
+    let controller: NavigatorController<()> = NavigatorController::new();
+    let changes = Rc::new(Cell::new(0u32));
+    let mut app: AppLogic = {
+        let (ctrl, changes) = (controller.clone(), Rc::clone(&changes));
+        Box::new(move |_: &mut ()| {
+            let changes = Rc::clone(&changes);
+            navigator(&ctrl, || sized_page(100.0, 100.0))
+                .pop_swipe(true)
+                .on_route_change(move |_| changes.set(changes.get() + 1))
+        })
+    };
+    for _ in 0..pushed {
+        controller.push(|| sized_page(100.0, 60.0));
+    }
+    let mut root = RenderRoot::new();
+    full_frame(&mut root, &mut app, &mut (), ft(0));
+    (controller, root, app, changes)
+}
+
+/// Steal an edge swipe at progress 0.35 (slowly, so a release there cancels)
+/// and run a full frame, so a rebuild lands while the finger holds.
+fn hold_swipe(root: &mut RenderRoot<(), NavigatorView<()>>, app: &mut AppLogic) {
+    root.event(&mut (), &down(5.0, 50.0));
+    root.paint(&mut TransitionScene::default(), ft(100));
+    root.event(&mut (), &move_to(40.0, 50.0));
+    assert!(nav_widget(root).edge.active, "the swipe stole the gesture");
+    full_frame(root, app, &mut (), ft(116));
+}
+
+/// Run frames until none is requested, handing `watch` the published state
+/// after each one.
+fn settle_watching(
+    root: &mut RenderRoot<(), NavigatorView<()>>,
+    app: &mut AppLogic,
+    controller: &NavigatorController<()>,
+    mut watch: impl FnMut((usize, bool, bool)),
+) {
+    for frame in 0..10_000u64 {
+        let (_, needs_frame) = full_frame(root, app, &mut (), ft(200 + frame * 16));
+        watch(published(controller));
+        if !needs_frame {
+            return;
+        }
+    }
+    panic!("the swipe never settled");
+}
+
+#[test]
+fn a_rebuild_mid_drag_keeps_the_pre_swipe_depth_can_pop_and_back_interest() {
+    let (controller, mut root, mut app, _) = swipe_rig(1);
+    assert_eq!(published(&controller), (2, true, true));
+
+    hold_swipe(&mut root, &mut app);
+    assert_eq!(
+        nav_widget(&root).pages.len(),
+        1,
+        "the steal took the page out of the stack"
+    );
+    assert_eq!(
+        published(&controller),
+        (2, true, true),
+        "the dragged page still counts, so a Back press is claimed"
+    );
+
+    root.event(&mut (), &move_to(60.0, 50.0));
+    full_frame(&mut root, &mut app, &mut (), ft(132));
+    assert_eq!(published(&controller), (2, true, true), "every drag frame");
+}
+
+#[test]
+fn a_cancelled_swipe_never_moves_the_published_state() {
+    let (controller, mut root, mut app, changes) = swipe_rig(1);
+    let generation = controller.route_generation();
+    let calls = changes.get();
+
+    hold_swipe(&mut root, &mut app);
+    root.event(&mut (), &up(40.0, 50.0));
+    settle_watching(&mut root, &mut app, &controller, |state| {
+        assert_eq!(state, (2, true, true), "held through the cancel's settle");
+    });
+
+    assert!(nav_widget(&root).transition.is_none(), "finalized");
+    assert_eq!(nav_widget(&root).pages.len(), 2, "the page was restored");
+    assert_eq!(controller.route_generation(), generation, "no publish");
+    assert_eq!(changes.get(), calls, "no route-change call");
+}
+
+#[test]
+fn a_committed_swipe_moves_the_published_state_once_at_finalize() {
+    let (controller, mut root, mut app, changes) = swipe_rig(1);
+    let calls = changes.get();
+
+    hold_swipe(&mut root, &mut app);
+    root.event(&mut (), &move_to(80.0, 50.0));
+    root.paint(&mut TransitionScene::default(), ft(150));
+    root.event(&mut (), &up(80.0, 50.0));
+    let mut seen = Vec::new();
+    settle_watching(&mut root, &mut app, &controller, |state| {
+        if seen.last() != Some(&state) {
+            seen.push(state);
+        }
+    });
+
+    assert_eq!(
+        seen,
+        [(2, true, true), (1, false, false)],
+        "pre-swipe values through the settle, then the new stack"
+    );
+    assert_eq!(changes.get(), calls + 1, "one route-change call");
+}
+
+#[test]
+fn a_back_press_mid_drag_is_claimed_and_pops_only_the_dragged_page() {
+    for pushed in [1, 2] {
+        let (controller, mut root, mut app, _) = swipe_rig(pushed);
+        let before = pushed + 1;
+        hold_swipe(&mut root, &mut app);
+        assert_eq!(published(&controller), (before, true, true));
+
+        // What the facade does with a claimed press.
+        controller.request_back();
+        full_frame(&mut root, &mut app, &mut (), ft(132));
+        assert_eq!(
+            controller.depth(),
+            before - 1,
+            "the press completed the swipe and popped nothing beneath it"
+        );
+        let widget = nav_widget(&root);
+        assert!(widget.transition.is_none() && !widget.edge.active);
+
+        // The finger finishing its drag pops nothing more.
+        root.event(&mut (), &move_to(90.0, 50.0));
+        root.event(&mut (), &up(90.0, 50.0));
+        run_until_settled(&mut root, &mut app, &mut (), 148);
+        assert_eq!(controller.depth(), before - 1, "one page in total");
+        assert_eq!(nav_widget(&root).pages.len(), before - 1);
+    }
+}
+
+#[test]
+fn a_pop_mid_drag_completes_the_swipe_and_nothing_else() {
+    let (controller, mut root, mut app, _) = swipe_rig(2);
+    hold_swipe(&mut root, &mut app);
+    controller.pop();
+    full_frame(&mut root, &mut app, &mut (), ft(132));
+    assert_eq!(
+        controller.depth(),
+        2,
+        "can_pop said a pop would land; it did"
+    );
+    assert!(nav_widget(&root).transition.is_none());
+}
+
+#[test]
+fn a_back_press_mid_drag_on_a_page_that_refuses_keeps_the_swipe() {
+    let controller: NavigatorController<()> = NavigatorController::new();
+    let mut app: AppLogic = {
+        let ctrl = controller.clone();
+        Box::new(move |_: &mut ()| navigator(&ctrl, || sized_page(100.0, 100.0)).pop_swipe(true))
+    };
+    let can_pop = Rc::new(Cell::new(true));
+    let refused = Rc::new(Cell::new(0u64));
+    controller.push_with_options(
+        || sized_page(100.0, 60.0),
+        PushOptions::opaque()
+            .can_pop(Rc::clone(&can_pop))
+            .dismiss_signal(Rc::clone(&refused)),
+    );
+    let mut root = RenderRoot::new();
+    full_frame(&mut root, &mut app, &mut (), ft(0));
+    hold_swipe(&mut root, &mut app);
+
+    can_pop.set(false);
+    assert!(
+        controller.back_interest(),
+        "the dragged page's cell is live"
+    );
+    controller.request_back();
+    full_frame(&mut root, &mut app, &mut (), ft(132));
+    assert_eq!(refused.get(), 1, "the page kept the press");
+    assert!(
+        nav_widget(&root).edge.active,
+        "the swipe's own outcome stands"
+    );
+    assert_eq!(published(&controller), (2, true, true));
+}
+
+/// A two-level rig: `outer` with page B pushed over its root, and `inner`
+/// (no edge swipe of its own) at depth 2 on B when `on_leaving`, else on the
+/// root page under B.
+fn nested_swipe_rig(
+    on_leaving: bool,
+) -> (
+    NavigatorController<()>,
+    NavigatorController<()>,
+    RenderRoot<(), NavigatorView<()>>,
+    AppLogic,
+) {
+    let outer: NavigatorController<()> = NavigatorController::new();
+    let inner: NavigatorController<()> = NavigatorController::new();
+    let inner_page = {
+        let inner = inner.clone();
+        move || navigator(&inner, || sized_page(100.0, 100.0)).pop_swipe(false)
+    };
+    let ctrl = outer.clone();
+    let mut app: AppLogic = if on_leaving {
+        outer.push(inner_page);
+        Box::new(move |_: &mut ()| navigator(&ctrl, || sized_page(100.0, 100.0)).pop_swipe(true))
+    } else {
+        outer.push(|| sized_page(100.0, 60.0));
+        Box::new(move |_: &mut ()| navigator(&ctrl, inner_page.clone()).pop_swipe(true))
+    };
+    inner.push(|| sized_page(100.0, 100.0));
+    let mut root = RenderRoot::new();
+    full_frame(&mut root, &mut app, &mut (), ft(0));
+    full_frame(&mut root, &mut app, &mut (), ft(16));
+    (outer, inner, root, app)
+}
+
+#[test]
+fn a_nested_navigator_inside_the_dragged_page_hands_the_press_to_the_swipe() {
+    let (outer, inner, mut root, mut app) = nested_swipe_rig(true);
+    assert_eq!(inner.depth(), 2);
+    assert!(inner.back_interest(), "before the swipe the inner claims");
+
+    hold_swipe(&mut root, &mut app);
+    assert_eq!(published(&outer), (2, true, true));
+    assert!(
+        !inner.back_interest(),
+        "the dragged page takes no input, so the outer is the one claimant"
+    );
+
+    outer.request_back();
+    full_frame(&mut root, &mut app, &mut (), ft(132));
+    assert_eq!(outer.depth(), 1, "the swipe completed");
+    assert!(!inner.is_mounted(), "the inner left with its page");
+    assert_eq!(inner.depth(), 2, "and popped nothing of its own");
+}
+
+#[test]
+fn a_nested_navigator_on_the_revealed_page_claims_nothing_until_commit() {
+    for commit in [false, true] {
+        let (outer, inner, mut root, mut app) = nested_swipe_rig(false);
+        assert!(!inner.back_interest(), "covered before the swipe");
+
+        hold_swipe(&mut root, &mut app);
+        assert_eq!(published(&outer), (2, true, true));
+        assert!(
+            !inner.back_interest(),
+            "the revealed page is not reachable while the swipe is undecided"
+        );
+
+        let x = if commit { 90.0 } else { 40.0 };
+        root.event(&mut (), &move_to(x, 50.0));
+        root.event(&mut (), &up(x, 50.0));
+        settle_watching(&mut root, &mut app, &outer, |(depth, ..)| {
+            assert!(
+                !inner.back_interest() || depth == 1,
+                "nor through the settle, until the commit lands"
+            );
+        });
+        assert_eq!(outer.depth(), if commit { 1 } else { 2 });
+        assert_eq!(inner.back_interest(), commit, "reachable once revealed");
+    }
+}

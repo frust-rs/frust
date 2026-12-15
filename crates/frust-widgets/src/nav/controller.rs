@@ -135,7 +135,7 @@ pub struct NavigatorController<State: 'static> {
     /// beside `depth`/`back_interest`/`transition`, written by
     /// [`NavigatorWidget::publish_state`] after every committed stack
     /// mutation (see `route_state`'s module docs for the staleness contract
-    /// and why an in-flight interactive edge swipe does not publish here).
+    /// and why an undecided interactive edge swipe publishes nothing here).
     ///
     /// `RefCell`, not `Cell`: the payload (`RouteStack`) is not `Copy` —
     /// precedented on this same type by [`ops`](Self::ops) and
@@ -247,6 +247,10 @@ impl<State: 'static> NavigatorController<State> {
     /// racing a same-frame stack change sees the previous value (the
     /// rebuild-time refresh contract — see [`can_pop`](Self::can_pop) and
     /// `frust-reactive::back`'s timing note).
+    ///
+    /// The page an interactive edge swipe is dragging counts until the swipe
+    /// is decided: a committed swipe moves this at its settle frame, a
+    /// cancelled one never moves it (see `route_state`'s staleness contract).
     pub fn depth(&self) -> usize {
         self.depth.get()
     }
@@ -260,7 +264,9 @@ impl<State: 'static> NavigatorController<State> {
     /// `frust-reactive::set_handles_back`. The authoritative guard stays the
     /// widget's own `len > 1` check in [`apply_ops`](NavigatorWidget) — a pop at
     /// the root remains a safe no-op even if this raced stale, so a
-    /// mis-predicted root-level back never removes the last page.
+    /// mis-predicted root-level back never removes the last page. Like
+    /// [`depth`](Self::depth) it counts the page an undecided edge swipe drags,
+    /// and a pop applied in that window pops exactly that page.
     pub fn can_pop(&self) -> bool {
         self.depth.get() > 1
     }
@@ -300,6 +306,10 @@ impl<State: 'static> NavigatorController<State> {
     /// a query racing a same-frame stack change sees the previous value; the
     /// navigator's own [`request_back`](Self::request_back) routing stays
     /// authoritative regardless (see `frust-reactive::back`'s timing note).
+    /// While an edge swipe is undecided it answers for the stack before the
+    /// swipe, the dragged page's `can_pop` cell included, so a press made
+    /// while the finger holds the swipe is claimed instead of reaching the
+    /// platform.
     pub fn back_interest(&self) -> bool {
         // The published cell answers for this navigator's own stack; the reach
         // gate is ANDed HERE (live) rather than baked into the cell, because the
@@ -514,6 +524,8 @@ impl<State: 'static> NavigatorController<State> {
 
     /// Pop the top page with no result payload (a plain back-navigation). A pop
     /// of the last/root page is ignored (a navigator always keeps one page).
+    /// Applied while an interactive edge swipe is undecided, the top is the
+    /// dragged page: the pop completes the swipe and pops nothing else.
     pub fn pop(&self) {
         self.enqueue(NavOp::Pop {
             result: PopResult::empty(),
@@ -603,6 +615,12 @@ impl<State: 'static> NavigatorController<State> {
     /// Recorded like every other op and applied at the next rebuild (never
     /// self-mutating mid-event). Whether this call *would* claim the press is
     /// [`back_interest`](Self::back_interest).
+    ///
+    /// Applied while an interactive edge swipe is undecided, the press targets
+    /// the dragged page: a `Pop` completes the swipe (the page leaves, its
+    /// result callback fires empty) and nothing beneath it is popped; a page
+    /// whose `can_pop` cell reads `false` keeps it as above and the swipe
+    /// settles by its own release.
     pub fn request_back(&self) {
         self.enqueue(NavOp::RequestBack);
     }

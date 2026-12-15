@@ -110,7 +110,10 @@ impl<State: 'static> NavigatorWidget<State> {
     ///
     /// The pusher's result callback is intentionally *not* queued here — a swipe
     /// may still cancel; it fires only if the pop later completes (see
-    /// [`finalize_transition`](Self::finalize_transition)).
+    /// [`finalize_transition`](Self::finalize_transition)). Nothing is
+    /// published here either: until the swipe is decided, `publish_state`
+    /// keeps counting the dragged page, so depth, back interest and the route
+    /// stack hold their pre-swipe values.
     pub(super) fn begin_interactive_pop(&mut self, initial_progress: f64) {
         debug_assert!(self.pages.len() > 1, "steal requires a poppable stack");
         debug_assert!(
