@@ -218,6 +218,28 @@ panel and changed the select's label.
 | 12. Rows of a block have their own accessibility frame | iPhone 13 mini, iOS 27.2, 2026-12-04 | PASS | Debug build at `7abc70ddc`, XCUITest dump, VoiceOver on. Blocks · Showcase: no child reports its block's frame (at `94c411cca` all did). Masonry cards 3 to 16 share one zero-height frame at the list's bottom edge. The bracket tree has `Quarter-finals`, four cards, two `Semi-finals` cards clipped to 45 pt and the third place card; it has no `Next round`, `Semi-finals` title or `Grand final` node, and no chevron is drawn at this width. The folder button exposes no children in the dump. The `Max` chip is 7 pt past the ticket's right edge, as drawn. Floating select on Content: opened by a double tap, options at the drawn panel, `Vite` reads disabled, a double tap on `Astro` set the trigger. Not run: speech, a real finger. |
 | 12. Rows of a block have their own accessibility frame | macOS 27.2.1 (Apple M4), 2026-12-04 | PASS | Debug build at `7abc70ddc`, accessibility API, windows 1000 and 1400 pt wide. No child of the masonry, folder, bracket, swap, trade ticket, wallet or not found block reports the block's frame (at `94c411cca` all did); child frames lie inside their block and no two share one, except masonry cards 7 to 16, outside the window, which have zero-height frames at the list's bottom edge. At 1000 pt the bracket has no `Next round` node and `Grand final` is clipped to 18 pt; at 1400 pt `Next round` is a 44×44 pt node. Selects: the default one's options are at the drawn panel and AXPress on `Remix` set the trigger; the morph one's are at the drawn rows and VO-Space on `Astro` set the trigger. Seen and not addressed: on Motion · Selection the multi-select's `Remove` chips and the stepper's `Decrease` and `Increase` buttons report their parent's frame. Not run: speech (captions read from the VoiceOver caption panel). |
 
+### Simple screens
+
+2026-12-14, Android: OnePlus 9 (LE2115), Android 15, 1080×2400 at 450 dpi (1 dp = 2.81 px);
+`frust build apk --debug --target-platform android-arm64` at `411d53efa`, rows 6 and 9 again at
+`fd5df8f21` (the disclosure fix). The phone starts on the Touch set. Sizes are node heights from an
+accessibility client over adb; TalkBack was off and nobody listened. Taps and keys were injected
+with adb, not a finger.
+
+| Check | Device and OS | Result | Note |
+|-------|---------------|--------|------|
+| 1. Card grid | OnePlus 9, Android 15 | PASS | Six cards in one column, each the column's full width. |
+| 2. Metrics switch | OnePlus 9, Android 15 | PASS | Input, select, tabs, switch, checkbox in dp. Comfortable: 44, 40, 38, 28, 20. Large: 48, 44, 44, 44, 44. Touch: 52, 52, 52, 48, 48. The caption reads 40, 44 and 52 px for a medium button. |
+| 3. Text steps | OnePlus 9, Android 15 | PASS | Touch: 13, 15, 17, 19, 22, 26, 32 px, each line visibly larger. |
+| 4. Textarea | OnePlus 9, Android 15 | PASS | Empty: 3 lines, 100 dp. After ten lines typed with Enter: 8 lines, 220 dp, the first three scrolled out; the field's bottom edge sits on the keyboard's top. Seen and already filed: a drag that starts on any field (also the older Content page) focuses it and opens the keyboard (act_000001a2322af4cbhzMoPZl6). |
+| 5. Choice group | OnePlus 9, Android 15 | PASS | A tap on Express selects it and the readout follows; the three cards keep their rectangles. Hardware Up keys move the selection and wrap. |
+| 6. Disclosures | OnePlus 9, Android 15 | PASS at `fd5df8f21` | The two open and close independently. At `411d53efa` the accessibility tree did not follow a toggle until the page scrolled (act_000001a2761ca3aeSHyLOKYb, fixed). |
+| 7. Timelines | OnePlus 9, Android 15 | PASS | Vertical: avatars leading, `Paid` and `On time` badges trailing. The three-step horizontal one fits at this width, so it stays a row; the vertical fallback was not triggered. |
+| 8. Tints | OnePlus 9, Android 15 | PASS | Light and dark: each notice row matches the alert and badge beside it. |
+| 9. Accessibility tree | OnePlus 9, Android 15 | PASS with two minors | Choice cards: `RadioButton` in a `RadioGroup`, checked follows, a Click selects. Disclosure header: a `Button` whose Click toggles; no expanded state reaches Android (act_000001a2761ca3b3LEb6VaiZ). Textarea: an editable `EditText`, but named by its placeholder, not `Notes`; the `Nickname` field has no name (act_000001a2761caad9wjWzw8hc). Not run: TalkBack speech. |
+| 10. OS font size 1.3 | OnePlus 9, Android 15 | PASS | Nothing clipped. beUI parts grow; the page's own headings, captions and card text keep their size. |
+| 1 to 8 on desktop, keyboard rows 5 and 6 | Linux desktop | NOT RUN | No display on the Linux host and the desktop rig is gone; the in-process tests cover layout at 390 and 1280 px, the choice readout and the disclosure reveal. |
+
 ## GPU Effects
 
 ```bash

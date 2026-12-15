@@ -16,7 +16,7 @@
 //! label instead (`"Motion \u{b7} Text"`). The drawer's list is grouped,
 //! because grouped lists with section headers are beUI parts.
 //!
-//! [`Page::Content`] and [`Page::GpuEffects`] join `Home` and `Theming` as
+//! [`Page::Content`], [`Page::Simple`] and [`Page::GpuEffects`] join `Home` and `Theming` as
 //! pages standing outside every section. GPU Effects is always listed,
 //! whether or not the crate was built with the `gpu-effects` feature; the page
 //! itself explains what is on when the feature is off.
@@ -55,6 +55,7 @@ const PHONE_PAGE_PADDING: f64 = 16.0;
 pub enum Page {
     Home,
     Content,
+    Simple,
     MotionText,
     MotionButtons,
     MotionControls,
@@ -78,9 +79,10 @@ pub enum Page {
 impl Page {
     /// Every page, in nav order — the rail's item list, and the array the
     /// rail's `on_select` index looks back into.
-    pub const ALL: [Page; 20] = [
+    pub const ALL: [Page; 21] = [
         Page::Home,
         Page::Content,
+        Page::Simple,
         Page::MotionText,
         Page::MotionButtons,
         Page::MotionControls,
@@ -109,11 +111,11 @@ impl Page {
         matches!(self, Page::AgentsChat)
     }
 
-    /// The section this page belongs to, or `None` for the four pages that
+    /// The section this page belongs to, or `None` for the five pages that
     /// stand outside every section.
     pub fn section(self) -> Option<&'static str> {
         match self {
-            Page::Home | Page::Content | Page::Theming | Page::GpuEffects => None,
+            Page::Home | Page::Content | Page::Simple | Page::Theming | Page::GpuEffects => None,
             Page::MotionText
             | Page::MotionButtons
             | Page::MotionControls
@@ -135,6 +137,7 @@ impl Page {
         match self {
             Page::Home => "Home",
             Page::Content => "Content",
+            Page::Simple => "Simple screens",
             Page::MotionText => "Text",
             Page::MotionButtons => "Buttons",
             Page::MotionControls => "Controls",
@@ -171,6 +174,7 @@ impl Page {
         match self {
             Page::Home => icons::HOME,
             Page::Content => icons::PERSON,
+            Page::Simple => icons::PALETTE,
             Page::MotionText => icons::FORMAT_SIZE,
             Page::MotionButtons => icons::TAG,
             Page::MotionControls => icons::SETTINGS,

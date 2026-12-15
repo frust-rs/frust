@@ -64,7 +64,7 @@ section documenting `tooltip`'s move off this host onto the framework overlay po
    the exit plays from there).
 5. **No Tab stops, so no focus return.** The framework's root Tab/Shift+Tab traversal exists, but
    no beUI control answers `Widget::is_focusable` except a pressable `card`, `chip` or `grouped_list`
-   row, so Tab stops nowhere else in the catalog and no other control activates from the keyboard
+   row, a `disclosure` and a `choice_group`, so Tab stops nowhere else in the catalog and no other control activates from the keyboard
    through it. An overlay host returns focus on close only to an opener that is a Tab stop, so after
    the centre modal, a dialog or a sheet opened from a beUI button closes, focus lands nowhere (seen
    at a macOS gate with synthetic input).
@@ -218,30 +218,32 @@ its own module doc, not a regression found later.
 
 **Observed**: `frust_beui::theme_with_density(Density::Touch)` and `install_with_density` attach a
 `BeuiMetrics` touch set (a 44 px minimum target on Apple targets, 48 px elsewhere, and larger type
-steps), but only the parts that resolve it follow the density: the components `alert`,
-`animated_badge`, `animated_toast_stack`, `button`, `card`, `chip`, `grouped_list`, `input` and
-`key_value`, and the agents `message`, `message_bubble` and `prompt_input`. Every other beUI part
-lays out from `frust_beui::style`'s constants and keeps the comfortable sizes under a touch theme.
-Two narrower gaps sit beside that list: the button follows the density but still paints its
-stateful variant's state icon (spinner, check, cross) at the fixed `ICON_SIZE`, and `theme_toggle`
-keeps its fixed `SIZE_ICON_BUTTON` edge — it carries the live density across a light/dark flip but
-does not size itself from it. The device gates of `examples/beui-demo` (2026-11-16 and 2026-11-17, a
-Pixel 5 on Android 14 and an iPhone 13 mini on iOS 27.2) passed and saw this gap: a `select` at
-40 px and an inline toggle at 32 px under the touch theme.
+steps), and an app can attach its own set with `theme_with_metrics` and `install_with_metrics`.
+Only the parts that resolve the metrics follow them: the components `alert`, `animated_badge`,
+`animated_toast_stack`, `avatar`, `button`, `card`, `checkbox`, `chip`, `choice_group`, `combobox`,
+`disclosure`, `grouped_list`, `input` (and `textarea`), `key_value`, `multi_select`, `radio`,
+`range_slider`, `select`, `switch`, `tabs` and `theme_toggle`, and the agents `message`,
+`message_bubble` and `prompt_input`. Every other beUI part (the remaining components, the agents
+and the blocks) lays out from `frust_beui::style`'s constants and keeps the comfortable sizes
+under a touch theme. Two narrower gaps sit beside that list. The button follows the density but
+still paints its stateful variant's state icon (spinner, check, cross) at the fixed `ICON_SIZE`.
+`checkbox`, `radio` and `switch` meet the touch minimum by growing their hit box only: the painted
+box, ring or track keeps its comfortable size, so under a touch theme the control sits visibly
+inset from its laid-out edge rather than filling it.
 
-**Applies to**: `frust_beui` under `Density::Touch` — every part not listed above, the button's state
-icon and `theme_toggle`.
+**Applies to**: `frust_beui` under a touch (or any custom-metrics) theme: every part not listed
+above and the button's state icon; the painted size of `checkbox`, `radio` and `switch`.
 
 **Why accepted**: moving a part onto the metrics is per-part opt-in work (`style.rs`'s "Density"
 section: a part still reading a constant paints the comfortable size), and the listed parts are the
-ones a phone content screen is built from.
+ones a phone content screen is built from. Growing only the hit box keeps the painted control the
+size its design draws while still clearing the touch minimum.
 
-**Evidence**: `plugins/beui/src/tokens/metrics.rs` module docs ("Only the parts that read it follow
-the density"; its own list omits the toast, badge and agents parts) and every
-`BeuiMetrics::resolve` call site outside a test module under `plugins/beui/src`;
+**Evidence**: `plugins/beui/src/tokens/metrics.rs` module docs and every `BeuiMetrics::resolve`
+call site outside a test module under `plugins/beui/src`;
 `plugins/beui/src/components/button.rs`'s `paint_state_icon` (`ICON_SIZE`);
-`plugins/beui/src/components/theme_toggle.rs` (`SIZE_ICON_BUTTON`, `theme_with_metrics`);
-`examples/beui-demo/README.md` ("Phones", "Device gates").
+`plugins/beui/src/components/{checkbox,radio,switch}.rs` (the laid-out rect against the painted
+box); `examples/beui-demo/README.md` ("Phones", "Device gates").
 
 **Trigger for removal**: each part leaves the list as it moves onto `BeuiMetrics`.
 

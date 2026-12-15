@@ -41,9 +41,14 @@
 //!   [`Density::Comfortable`]: [`style::HEIGHT_MD`] is `h-10` = 40px and
 //!   [`style::HEIGHT_INPUT`] is `h-11` = 44px. [`Density::Touch`] is the phone
 //!   set, carried on the theme as [`BeuiMetrics`] and chosen with
-//!   [`install_with_density`]. Today the alert, button, card, chip, grouped
-//!   list, input and key-value parts follow it; every other part still lays
-//!   out at the comfortable sizes until it is moved onto the metrics.
+//!   [`install_with_density`]; an app's own set is attached with
+//!   [`theme_with_metrics`] or [`install_with_metrics`]. The components alert,
+//!   animated badge, animated toast stack, avatar, button, card, checkbox, chip,
+//!   choice group, combobox, disclosure, grouped list, input (and textarea),
+//!   key value, multi-select, radio, range slider, select, switch, tabs and
+//!   theme toggle follow it, as do the agents message, message bubble and
+//!   prompt input; every other part still lays out at the comfortable sizes
+//!   until it is moved onto the metrics.
 //!
 //! # Installing it
 //!
