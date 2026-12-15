@@ -405,6 +405,23 @@ impl HubClient {
         query: &[(&str, String)],
         range_from: Option<u64>,
     ) -> Result<Response<Body>, HubError> {
+        self.get_with_validator(url, query, range_from, None)
+            .map(|(response, _)| response)
+    }
+
+    /// [`get`](Self::get) that can also send `If-Range`, and says which origin answered.
+    ///
+    /// `if_range` is `(origin, validator)`: the validator goes only on hops whose origin is
+    /// `origin`, because it came from a response of that origin and means nothing, and leaks
+    /// a little, anywhere else. The returned string is the origin (`scheme://host:port`) of the
+    /// response that was returned, the one that serves the bytes.
+    pub(crate) fn get_with_validator(
+        &self,
+        url: &str,
+        query: &[(&str, String)],
+        range_from: Option<u64>,
+        if_range: Option<(&str, &str)>,
+    ) -> Result<(Response<Body>, String), HubError> {
         if self.token.is_some() {
             check_url(&self.base_url)?;
         }
@@ -416,9 +433,13 @@ impl HubClient {
         loop {
             check_hop(&first, &current)?;
             let attach = bearer && self.same_origin_as_base(&current);
-            let response = self.send(&current, query, range_from, attach)?;
+            let validator = if_range
+                .filter(|(origin, _)| Origin::parse(&current).is_some_and(|o| o.key() == *origin))
+                .map(|(_, value)| value);
+            let response = self.send(&current, query, range_from, validator, attach)?;
             let Some(location) = redirect_location(&response) else {
-                return Ok(response);
+                let origin = Origin::parse(&current).map(|o| o.key()).unwrap_or_default();
+                return Ok((response, origin));
             };
             if hops == MAX_REDIRECTS {
                 return Err(HubError::TooManyRedirects);
@@ -436,6 +457,7 @@ impl HubClient {
         url: &str,
         query: &[(&str, String)],
         range_from: Option<u64>,
+        if_range: Option<&str>,
         attach: bool,
     ) -> Result<Response<Body>, HubError> {
         let mut request = self.agent.get(url);
@@ -444,6 +466,9 @@ impl HubClient {
         }
         if let Some(from) = range_from {
             request = request.header("Range", format!("bytes={from}-"));
+            if let Some(validator) = if_range {
+                request = request.header("If-Range", validator);
+            }
         }
         if let Some(token) = &self.token
             && attach
@@ -610,6 +635,11 @@ impl Origin {
             host: host.to_ascii_lowercase(),
             port,
         })
+    }
+
+    /// `scheme://host:port`, the form a resume sidecar stores to say where a validator came from.
+    pub(crate) fn key(&self) -> String {
+        format!("{}://{}:{}", self.scheme, self.host, self.port)
     }
 
     pub(crate) fn is_loopback(&self) -> bool {

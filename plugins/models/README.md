@@ -139,8 +139,9 @@ let request = DownloadRequest::from_url("https://example.com/model.onnx", id, So
   `ModelsError::Cancelled`; it blocks, so call it off the UI thread. Only one job at a time may
   target a given file (`ModelsError::Busy`).
 - **Resume and verification.** A file already stored with the expected SHA-256 is skipped. An
-  existing `.part` is hashed and the rest requested with `Range`; a server that ignores the
-  range sends the whole file and the download restarts from zero. Each file is hashed while it
+  existing `.part` is hashed and the rest requested with `Range`, plus `If-Range` when a
+  validator was stored (see below); a server that ignores the range, or that finds the file
+  changed, sends the whole file and the download restarts from zero. Each file is hashed while it
   is written, then its size and SHA-256 are checked before it is moved into place. A mismatch
   deletes the part and reports `HubError::SizeMismatch` or `HubError::Integrity`; a cancel or a
   network failure keeps it for the next attempt. When a later file of a bundle fails, the files
@@ -171,6 +172,28 @@ let request = DownloadRequest::from_url("https://example.com/model.onnx", id, So
   stay on `https://`, and a hop to plain `http://` is `HubError::InsecureUrl` unless the first URL
   and the hop are both on a loopback address. A listing's next page must be on the base URL's
   scheme, host and port, or the call fails with `HubError::CrossOriginPage`.
+
+### Resuming a file that changed upstream
+
+When a download writes a `.part` file it also writes `<file>.part.frust-resume.json` beside it:
+the URL, the origin that answered, and the strong `ETag` of that response, or its
+`Last-Modified` when there is no strong tag (a weak `W/` tag is never used). A resume sends it as
+`If-Range`, so a file replaced between attempts comes back whole and the download restarts from
+zero instead of splicing two versions together. After a redirect (a Hub file served from a CDN) the
+validator is the one the serving origin sent, and it is sent only to that origin. With no stored
+validator, resume works as before. The sidecar is deleted when the file is stored or the part is
+discarded, belongs to its URL (another URL drops it), and is not listed as a model.
+
+## Importing a file
+
+`ModelStore::import` copies a local file in. The manifest records the SHA-256 of the copy and
+stays `verified: false`, because nothing published was compared. When you hold the expected
+digest, `ModelStore::import_verified(source, id, licence, expected_sha256)` hashes the copied
+bytes (not the source, which can change), compares case-insensitively, and on a match stores the
+file with `verified: true`. A mismatch deletes the copy, leaves any model already stored under
+that id untouched, and returns `HubError::Integrity`; a digest that is not 64 hex characters is
+refused before anything is copied. Both the recorded digest on `import` and `import_verified`
+need the default `hub` feature (it carries `sha2`); without it `import` records no digest.
 
 ## In a component
 

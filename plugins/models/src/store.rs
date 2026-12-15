@@ -12,6 +12,8 @@ use crate::id::ModelId;
 
 const PART_SUFFIX: &str = ".part";
 const MANIFEST_SUFFIX: &str = ".frust-meta.json";
+/// Resume sidecar of a partial download: the validator that `If-Range` needs.
+const RESUME_SUFFIX: &str = ".part.frust-resume.json";
 
 /// Where a stored file came from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +86,25 @@ fn now_unix() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Lowercase hex SHA-256 of the file at `path`, read in chunks.
+#[cfg(feature = "hub")]
+fn hash_file(path: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1024 * 1024];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(crate::download::to_hex(&hasher.finalize()))
+}
+
 impl ModelStore {
     /// Opens the store under the app data directory, creating it when missing.
     ///
@@ -127,6 +148,21 @@ impl ModelStore {
     /// Where the sidecar manifest of `id` lives.
     pub fn manifest_path_for(&self, id: &ModelId) -> PathBuf {
         with_suffix(self.path_for(id), MANIFEST_SUFFIX)
+    }
+
+    /// Where the resume sidecar of `id` lives: the validator of the response that started the
+    /// partial download. It is never a model, and `list` and `in_progress` skip it.
+    pub(crate) fn resume_path_for(&self, id: &ModelId) -> PathBuf {
+        with_suffix(self.path_for(id), RESUME_SUFFIX)
+    }
+
+    /// Deletes the resume sidecar of `id`. Missing is not an error.
+    pub(crate) fn remove_resume(&self, id: &ModelId) {
+        if let Err(err) = fs::remove_file(self.resume_path_for(id))
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("cannot remove resume sidecar of {}: {err}", id.path());
+        }
     }
 
     fn read_manifest(&self, id: &ModelId) -> Option<ModelManifest> {
@@ -176,7 +212,7 @@ impl ModelStore {
                 };
                 let Some(rel) = rel.to_str() else { continue };
                 let rel = rel.replace(std::path::MAIN_SEPARATOR, "/");
-                if rel.ends_with(MANIFEST_SUFFIX) {
+                if rel.ends_with(MANIFEST_SUFFIX) || rel.ends_with(RESUME_SUFFIX) {
                     continue;
                 }
                 let (rel, is_part) = match rel.strip_suffix(PART_SUFFIX) {
@@ -225,6 +261,7 @@ impl ModelStore {
             self.path_for(id),
             self.part_path_for(id),
             self.manifest_path_for(id),
+            self.resume_path_for(id),
         ] {
             match fs::remove_file(&path) {
                 Ok(()) => {}
@@ -242,30 +279,95 @@ impl ModelStore {
     }
 
     /// Copies `source` into the store as `id` and records an `Imported` manifest.
+    ///
+    /// With the `hub` feature the manifest also records the SHA-256 of the copied bytes, with
+    /// `verified` still `false`: nothing published was compared. Use
+    /// [`import_verified`](Self::import_verified) to check a digest you hold.
     pub fn import(
         &self,
         source: &Path,
         id: &ModelId,
         licence: Option<String>,
     ) -> Result<LocalModel, ModelsError> {
+        let (size_bytes, sha256) = self.copy_to_part(source, id)?;
+        self.finalize_import(source, id, licence, size_bytes, sha256, false)
+    }
+
+    /// Copies `source` into the store as `id` only when the copied bytes hash to
+    /// `expected_sha256` (64 hex characters, either case), and records the digest with
+    /// `verified = true`.
+    ///
+    /// The copy is hashed, not the source, which can change while it is read. A malformed digest
+    /// is [`ModelsError::Storage`] before anything is copied. A mismatch deletes the copy, leaves
+    /// any model already stored as `id` untouched, and is [`HubError::Integrity`] (the error a
+    /// download with a wrong digest returns), so this method needs the `hub` feature.
+    #[cfg(feature = "hub")]
+    pub fn import_verified(
+        &self,
+        source: &Path,
+        id: &ModelId,
+        licence: Option<String>,
+        expected_sha256: &str,
+    ) -> Result<LocalModel, ModelsError> {
+        let expected = expected_sha256.trim().to_ascii_lowercase();
+        if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ModelsError::Storage(
+                "expected sha256 must be 64 hex characters".into(),
+            ));
+        }
+        let (size_bytes, sha256) = self.copy_to_part(source, id)?;
+        let actual = sha256.unwrap_or_default();
+        if actual != expected {
+            let _ = fs::remove_file(self.part_path_for(id));
+            return Err(crate::error::HubError::Integrity { expected, actual }.into());
+        }
+        self.finalize_import(source, id, licence, size_bytes, Some(actual), true)
+    }
+
+    /// Copies `source` to the part file of `id`; returns its size and, with `hub`, its digest.
+    fn copy_to_part(
+        &self,
+        source: &Path,
+        id: &ModelId,
+    ) -> Result<(u64, Option<String>), ModelsError> {
         let part = self.part_path_for(id);
         if let Some(parent) = part.parent() {
             fs::create_dir_all(parent)?;
         }
-        if let Err(err) = fs::copy(source, &part) {
+        // An earlier download's validator describes bytes this copy replaces.
+        self.remove_resume(id);
+        let copied = fs::copy(source, &part).and_then(|_| {
+            let size = fs::metadata(&part)?.len();
+            #[cfg(feature = "hub")]
+            let digest = Some(hash_file(&part)?);
+            #[cfg(not(feature = "hub"))]
+            let digest = None;
+            Ok((size, digest))
+        });
+        copied.map_err(|err| {
             let _ = fs::remove_file(&part);
-            return Err(err.into());
-        }
-        let size_bytes = fs::metadata(&part)?.len();
+            err.into()
+        })
+    }
+
+    fn finalize_import(
+        &self,
+        source: &Path,
+        id: &ModelId,
+        licence: Option<String>,
+        size_bytes: u64,
+        sha256: Option<String>,
+        verified: bool,
+    ) -> Result<LocalModel, ModelsError> {
         let manifest = ModelManifest {
             source: ModelSource::Imported {
                 original_path: source.to_str().map(str::to_owned),
             },
             size_bytes,
-            sha256: None,
+            sha256,
             downloaded_at_unix: now_unix(),
             licence,
-            verified: false,
+            verified,
         };
         self.finalize_file(id, &manifest)
     }
@@ -301,6 +403,7 @@ impl ModelStore {
     ) -> Result<LocalModel, ModelsError> {
         let path = self.path_for(id);
         fs::rename(self.part_path_for(id), &path)?;
+        self.remove_resume(id);
         exclude_from_backup(&path);
         let json = serde_json::to_vec_pretty(manifest)
             .map_err(|err| ModelsError::Storage(format!("cannot encode manifest: {err}")))?;
@@ -312,5 +415,95 @@ impl ModelStore {
             size_bytes: size,
             manifest: Some(manifest.clone()),
         })
+    }
+}
+
+#[cfg(all(test, feature = "hub"))]
+mod import_tests {
+    use super::*;
+    use crate::error::HubError;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new() -> Self {
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir()
+                .join(format!("frust-models-import-{}-{n}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// SHA-256 of the ASCII bytes `abc`.
+    const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    fn setup(content: &[u8]) -> (Temp, ModelStore, PathBuf, ModelId) {
+        let tmp = Temp::new();
+        let store = ModelStore::with_root(tmp.0.join("store")).unwrap();
+        let source = tmp.0.join("source.onnx");
+        fs::write(&source, content).unwrap();
+        (tmp, store, source, "ns/repo/m.onnx".parse().unwrap())
+    }
+
+    #[test]
+    fn matching_digest_is_stored_verified_in_either_case() {
+        for digest in [ABC.to_owned(), ABC.to_ascii_uppercase()] {
+            let (_tmp, store, source, id) = setup(b"abc");
+            let model = store
+                .import_verified(&source, &id, Some("mit".into()), &digest)
+                .unwrap();
+            let manifest = model.manifest.unwrap();
+            assert_eq!(manifest.sha256.as_deref(), Some(ABC));
+            assert!(manifest.verified);
+            assert_eq!(manifest.licence.as_deref(), Some("mit"));
+            assert_eq!(fs::read(&model.path).unwrap(), b"abc");
+            assert!(store.in_progress().is_empty());
+        }
+    }
+
+    #[test]
+    fn mismatch_is_integrity_and_keeps_the_existing_model() {
+        let (_tmp, store, source, id) = setup(b"abc");
+        store.import(&source, &id, None).unwrap();
+        let other = source.with_file_name("other.onnx");
+        fs::write(&other, b"different").unwrap();
+        let err = store.import_verified(&other, &id, None, ABC).unwrap_err();
+        assert!(
+            matches!(err, ModelsError::Hub(HubError::Integrity { ref expected, .. }) if expected == ABC),
+            "{err:?}"
+        );
+        assert!(store.in_progress().is_empty());
+        let kept = store.get(&id).unwrap();
+        assert_eq!(fs::read(&kept.path).unwrap(), b"abc");
+        assert_eq!(kept.manifest.unwrap().sha256.as_deref(), Some(ABC));
+    }
+
+    #[test]
+    fn malformed_digest_is_refused_before_copying() {
+        let (_tmp, store, source, id) = setup(b"abc");
+        for bad in ["", "abc", &"g".repeat(64), &format!("{ABC}0")] {
+            let err = store.import_verified(&source, &id, None, bad).unwrap_err();
+            assert!(matches!(err, ModelsError::Storage(_)), "{bad}: {err:?}");
+        }
+        assert!(!store.part_path_for(&id).exists());
+        assert!(store.get(&id).is_none());
+    }
+
+    #[test]
+    fn plain_import_records_the_digest_but_stays_unverified() {
+        let (_tmp, store, source, id) = setup(b"abc");
+        let manifest = store.import(&source, &id, None).unwrap().manifest.unwrap();
+        assert_eq!(manifest.sha256.as_deref(), Some(ABC));
+        assert!(!manifest.verified);
     }
 }
