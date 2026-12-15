@@ -64,6 +64,13 @@ Read when: changing `frust-beui` components, its motion layer, `gpu_fx` or its o
   `key_value::timeline` runs vertically by default or in a row with `.horizontal()`; a
   `TimelineStep` may carry `leading` (vertical only) and `trailing` views, and publishes its label,
   its state as the value and its `detail` line as the description.
+- **Tab stops.** `button` (not while a stateful button is busy), `checkbox`, `radio`, `switch`,
+  `range_slider`, the `select` trigger and `tabs` are Tab stops while enabled, as are a pressable
+  `card`, `chip` or `grouped_list` row, `disclosure` and `choice_group`. Each reports its focused
+  node and paints its ring for keyboard focus only; `button` fires on Enter and Space. The `tabs`
+  strip is one stop whose roving trigger stays on an enabled tab, and Tab enters only the active
+  panel. An overlay opened from a Tab stop returns focus to it on close; the catalog's other
+  controls are no stop (`beui-focus-and-keys` in [LIMITATIONS.md](../LIMITATIONS.md)).
 
 - **`frust-beui`'s three catalogs (`components`/`agents`/`blocks`) mirror upstream beUI's own
   registry split** — 42 `components` (incl. `shader_background`'s five WGSL variants), 17 `agents`,

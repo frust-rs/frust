@@ -62,23 +62,27 @@ section documenting `tooltip`'s move off this host onto the framework overlay po
    countdown expiring in `paint` has no route to `&mut State` and `frust::time::Timer`'s callback
    carries none either. The app owns the schedule (its own `Timer` or signal drops the entry, and
    the exit plays from there).
-5. **No Tab stops, so no focus return.** The framework's root Tab/Shift+Tab traversal exists, but
-   no beUI control answers `Widget::is_focusable` except a pressable `card`, `chip` or `grouped_list`
-   row, a `disclosure` and a `choice_group`, so Tab stops nowhere else in the catalog and no other control activates from the keyboard
-   through it. An overlay host returns focus on close only to an opener that is a Tab stop, so after
-   the centre modal, a dialog or a sheet opened from a beUI button closes, focus lands nowhere (seen
-   at a macOS gate with synthetic input).
+5. **Controls that hit-test their own presses are no Tab stops.** The root Tab/Shift+Tab traversal
+   stops on `button`, `checkbox`, `radio`, `switch`, `range_slider`, the `select` trigger and `tabs`
+   while enabled, and on a pressable `card`, `chip` or `grouped_list` row, a `disclosure` and a
+   `choice_group`. No other control answers `Widget::is_focusable`, so Tab skips it and it does not
+   activate from the keyboard: for example `theme_toggle`, `adaptive_stepper`, `wheel_picker`,
+   `file_tree`, `table`'s sortable headers, `bouncy_accordion`, `dock`, both
+   `expanding_arrow_button` controls, and the presses the `agents` and `blocks` parts hit-test
+   themselves. An overlay host returns focus on close to an opener that is a Tab stop; after an
+   overlay opened from one of these controls closes, focus goes to the last Tab stop that held it
+   before, if any.
 
 **Applies to**: `frust_beui::components::select`/`combobox`/`multi_select`,
 `frust_beui::blocks::feedback_widget`, `frust_beui::components::expanding_arrow_button` (both
 `hold_action_button` and `slide_action_button`), `frust_beui::components::animated_toast_stack`;
-(5) every interactive `frust_beui` control.
+(5) every interactive `frust_beui` control not named as a Tab stop in item 5.
 
 **Why accepted**: (1) mirrors an already-accepted shadcn boundary; (2) and (3) are framework-level
 gaps with no plugin-tier fix available, already accepted for their originating catalogs/entries;
 (4) is a correct reading of what a widget can own versus what only the app's own clock can drive;
-(5) is per-control opt-in work (`is_focusable`, Space/Enter activation, a ring read through
-`PaintCtx::is_focused_for_ring`) not yet done for this catalog.
+(5) is per-control opt-in work (`is_focusable`, Space/Enter activation, `SemanticsCtx::set_focused`,
+a ring read through `PaintCtx::is_focused_for_ring`) done so far only for the controls item 5 names.
 
 **Evidence**: `plugins/beui/src/components/select.rs`, `combobox.rs`, `multi_select.rs` module docs
 ("No type-ahead"/"No type-ahead, and no keyboard list navigation");
@@ -86,10 +90,11 @@ gaps with no plugin-tier fix available, already accepted for their originating c
 field", "It reserves its open box and paints inside it" — the morph is pure paint, no rebuild);
 `plugins/beui/src/components/expanding_arrow_button.rs` module docs ("fires on the next
 event pass", "Keyboard activation is not ported"); `plugins/beui/src/components/animated_toast_stack.rs`
-module docs ("No timer"); no `is_focusable` implementation under `plugins/beui/src` outside
-`components/card.rs`, `chip.rs` and `grouped_list.rs` (for item 5), and a macOS 27.2.1 gate driven
-by synthetic CGEvent keys and mouse, where focus returned after shadcn and Glyph overlays closed but
-not after beUI's (Windows and Linux not checked).
+module docs ("No timer"); for item 5, no `is_focusable` implementation under
+`plugins/beui/src` outside tests except in `components/{button,card,checkbox,chip,choice_group,disclosure,grouped_list,radio,range_slider,select,switch,tabs}.rs`,
+the Tab-order test `tab_walks_every_control_in_order_and_shift_tab_walks_back` in
+`components/button.rs`, and `a_host_opened_by_pressing_a_button_returns_focus_to_that_button` in
+`overlay/modal.rs`.
 
 ### `beui-no-file-drop` — `file_upload`'s dropzone does not accept an OS file drop on its own
 

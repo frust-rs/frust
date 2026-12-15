@@ -48,10 +48,14 @@ Read when: changing `perform_accessibility_action`, `SemanticsAction`, `WidgetTr
 
 - **Republishing semantics.** The semantics generation moves on a rebuild, on `request_repaint()`
   (with a whole-tree repaint) and on `request_semantics_refresh()` (semantics only, no repaint; see
-  [paint-and-frames.md](paint-and-frames.md)). A widget whose published geometry moves in paint or
-  events, outside a rebuild, raises the refresh when that motion comes to rest, not per frame:
-  `DetentController` does when a drag, settle or placement ends, and the scroll surfaces when a
-  drag, fling or controller motion stops.
+  [paint-and-frames.md](paint-and-frames.md)). It also moves when the focus holder changes: another
+  widget takes the session, a session starts or ends, or a focus return lands (an edit or the
+  holder's own re-claim does not; see [focus-and-ime.md](focus-and-ime.md)), so a shell pushes the
+  newly focused node to assistive technology at once. The root widget's semantics read `has_focus`
+  while a session is active, so a focusable root widget can report its own focus. A widget whose
+  published geometry moves in paint or events, outside a rebuild, raises the refresh when that
+  motion comes to rest, not per frame: `DetentController` does when a drag, settle or placement
+  ends, and the scroll surfaces when a drag, fling or controller motion stops.
 
 ## Key Types
 
