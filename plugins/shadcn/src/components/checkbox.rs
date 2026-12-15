@@ -1245,36 +1245,23 @@ mod tests {
             Role::Switch,
             Role::Slider,
             Role::RadioButton,
+            Role::TextInput,
         ];
         let ids: Vec<_> = roles.iter().map(|r| role_id(&root, *r)).collect();
         for id in &ids {
             root.event(&mut state, &tab_key(false));
             assert_eq!(root.semantics().focus, Some(*id), "forward order");
         }
-        // The input is the sixth stop. At this base it publishes no semantics focus
-        // (and its own stop sits oddly in the cycle), so assert only that Tab
-        // moves on from the radio group into it.
-        root.event(&mut state, &tab_key(false));
-        assert!(root.is_focus_active());
-        assert_ne!(
-            root.semantics().focus,
-            Some(ids[4]),
-            "Tab leaves the radio group"
-        );
-
-        // Shift+Tab from the radio group walks the same order back.
-        let mut back = frust_core::RenderRoot::<Toggles, frust::FlexView<Toggles>>::new();
-        let mut back_state = Toggles::default();
-        back.set_theme(Box::new(crate::theme()));
-        back.rebuild(&mut logic, &mut back_state);
-        back.layout_with_text(Size::new(300.0, 400.0), &mut tcx as &mut dyn Any);
-        for _ in 0..5 {
-            back.event(&mut back_state, &tab_key(false));
+        // Shift+Tab from the input, the last stop, visits every control back to
+        // the first, on the same root.
+        for id in ids[..5].iter().rev() {
+            root.event(&mut state, &tab_key(true));
+            assert_eq!(root.semantics().focus, Some(*id), "backward order");
         }
-        assert_eq!(back.semantics().focus, Some(ids[4]));
-        for id in ids[..4].iter().rev() {
-            back.event(&mut back_state, &tab_key(true));
-            assert_eq!(back.semantics().focus, Some(*id), "backward order");
+        // And forward again reaches the input.
+        for id in &ids[1..] {
+            root.event(&mut state, &tab_key(false));
+            assert_eq!(root.semantics().focus, Some(*id), "forward again");
         }
     }
 }
