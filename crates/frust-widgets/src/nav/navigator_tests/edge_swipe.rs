@@ -8,7 +8,7 @@ use crate::nav::edge_swipe::EDGE_SWIPE_COMMIT_PROGRESS;
 use crate::nav::transition::{PageTransition, Timing, TransitionSpec};
 use crate::test_support::RecordingScene;
 use frust_core::Curve;
-use frust_core::{FrameTime, PointerPhase, RenderRoot, any};
+use frust_core::{FrameTime, PointerButton, PointerEvent, PointerPhase, RenderRoot, any};
 use frust_theme::Theme;
 use std::any::Any;
 use std::cell::Cell;
@@ -1939,5 +1939,171 @@ fn a_nested_navigator_on_the_revealed_page_claims_nothing_until_commit() {
         });
         assert_eq!(outer.depth(), if commit { 1 } else { 2 });
         assert_eq!(inner.back_interest(), commit, "reachable once revealed");
+    }
+}
+
+// ---------------------------------------------------------------------
+// Every way an undecided swipe ends leaves depth, can_pop and back interest
+// matching the pages really present.
+// ---------------------------------------------------------------------
+
+/// The stack is at rest with `depth` pages and every published read agrees.
+fn assert_at_rest(
+    controller: &NavigatorController<()>,
+    root: &RenderRoot<(), NavigatorView<()>>,
+    depth: usize,
+) {
+    let widget = nav_widget(root);
+    assert!(widget.transition.is_none(), "the transition finalized");
+    assert!(!widget.edge.active && !widget.edge.armed, "no drive left");
+    assert_eq!(widget.pages.len(), depth, "pages really present");
+    assert_eq!(published(controller), (depth, depth > 1, depth > 1));
+}
+
+#[test]
+fn a_pointer_cancel_mid_drag_restores_the_page_and_the_published_state() {
+    for x in [40.0, 90.0] {
+        let (controller, mut root, mut app, changes) = swipe_rig(1);
+        let calls = changes.get();
+        hold_swipe(&mut root, &mut app);
+        root.event(&mut (), &move_to(x, 50.0));
+        root.event(&mut (), &cancel_ev(x, 50.0));
+        settle_watching(&mut root, &mut app, &controller, |state| {
+            assert_eq!(state, (2, true, true), "held through the cancel's settle");
+        });
+        assert_at_rest(&controller, &root, 2);
+        assert_eq!(changes.get(), calls, "a cancel publishes nothing");
+    }
+}
+
+#[test]
+fn a_gesture_that_never_ends_settles_as_a_cancel_on_the_next_press() {
+    // A shell that sends neither `Up` nor `Cancel` when the app is backgrounded
+    // mid-drag: the next primary press ends the old gesture.
+    let (controller, mut root, mut app, changes) = swipe_rig(1);
+    let calls = changes.get();
+    hold_swipe(&mut root, &mut app);
+    root.event(&mut (), &move_to(90.0, 50.0));
+
+    root.event(&mut (), &down(60.0, 50.0));
+    assert!(!nav_widget(&root).edge.active, "the old drive released");
+    settle_watching(&mut root, &mut app, &controller, |state| {
+        assert_eq!(state, (2, true, true));
+    });
+    assert_at_rest(&controller, &root, 2);
+    assert_eq!(changes.get(), calls);
+
+    // The swallowed press left the navigator ready for a real swipe.
+    root.event(&mut (), &up(60.0, 50.0));
+    hold_swipe(&mut root, &mut app);
+    root.event(&mut (), &move_to(90.0, 50.0));
+    root.event(&mut (), &up(90.0, 50.0));
+    settle_watching(&mut root, &mut app, &controller, |_| {});
+    assert_at_rest(&controller, &root, 1);
+}
+
+#[test]
+fn a_secondary_press_mid_drag_does_not_end_the_swipe() {
+    let (controller, mut root, mut app, _) = swipe_rig(1);
+    hold_swipe(&mut root, &mut app);
+    let secondary = InputEvent::Pointer(PointerEvent {
+        phase: PointerPhase::Down,
+        position: Point::new(30.0, 50.0),
+        button: PointerButton::Secondary,
+    });
+    root.event(&mut (), &secondary);
+    assert!(nav_widget(&root).edge.active, "the drag goes on");
+    assert_eq!(published(&controller), (2, true, true));
+}
+
+#[test]
+fn a_rebuild_with_the_swipe_off_mid_drag_still_settles_on_release() {
+    for commit in [false, true] {
+        let controller: NavigatorController<()> = NavigatorController::new();
+        let enabled = Rc::new(Cell::new(true));
+        let mut app: AppLogic = {
+            let (ctrl, enabled) = (controller.clone(), Rc::clone(&enabled));
+            Box::new(move |_: &mut ()| {
+                navigator(&ctrl, || sized_page(100.0, 100.0)).pop_swipe(enabled.get())
+            })
+        };
+        controller.push(|| sized_page(100.0, 60.0));
+        let mut root = RenderRoot::new();
+        full_frame(&mut root, &mut app, &mut (), ft(0));
+        hold_swipe(&mut root, &mut app);
+
+        enabled.set(false);
+        full_frame(&mut root, &mut app, &mut (), ft(132));
+        assert!(!nav_widget(&root).pop_swipe_enabled, "the swipe is now off");
+        assert_eq!(published(&controller), (2, true, true), "still undecided");
+
+        let x = if commit { 90.0 } else { 40.0 };
+        root.event(&mut (), &move_to(x, 50.0));
+        root.event(&mut (), &up(x, 50.0));
+        settle_watching(&mut root, &mut app, &controller, |_| {});
+        assert_at_rest(&controller, &root, if commit { 1 } else { 2 });
+    }
+}
+
+#[test]
+fn removing_the_dragged_page_by_token_completes_the_swipe() {
+    let controller: NavigatorController<()> = NavigatorController::new();
+    let mut app: AppLogic = {
+        let ctrl = controller.clone();
+        Box::new(move |_: &mut ()| navigator(&ctrl, || sized_page(100.0, 100.0)).pop_swipe(true))
+    };
+    let token = PageToken::new();
+    controller.push_with_options(
+        || sized_page(100.0, 60.0),
+        PushOptions::opaque().token(token.clone()),
+    );
+    let mut root = RenderRoot::new();
+    full_frame(&mut root, &mut app, &mut (), ft(0));
+    hold_swipe(&mut root, &mut app);
+
+    controller.pop_page(&token);
+    full_frame(&mut root, &mut app, &mut (), ft(132));
+    assert_at_rest(&controller, &root, 1);
+
+    // The finger finishing its drag finds nothing left to settle.
+    root.event(&mut (), &up(40.0, 50.0));
+    run_until_settled(&mut root, &mut app, &mut (), 148);
+    assert_at_rest(&controller, &root, 1);
+}
+
+/// The published reads agree with the pages present once everything settled,
+/// whatever the stack's depth turned out to be.
+fn assert_published_matches_pages(
+    controller: &NavigatorController<()>,
+    root: &RenderRoot<(), NavigatorView<()>>,
+) {
+    let widget = nav_widget(root);
+    let depth = widget.pages.len();
+    assert!(widget.transition.is_none(), "the transition finalized");
+    assert!(!widget.edge.active && !widget.edge.armed, "no drive left");
+    assert_eq!(published(controller), (depth, depth > 1, depth > 1));
+}
+
+#[test]
+fn a_push_or_replace_mid_drag_still_settles_to_a_consistent_stack() {
+    // An instant op leaves the swipe held back (see the router's placement
+    // test); the release then decides it, and the published reads follow.
+    for replace in [false, true] {
+        for commit in [false, true] {
+            let (controller, mut root, mut app, _) = swipe_rig(1);
+            hold_swipe(&mut root, &mut app);
+            if replace {
+                controller.replace(|| sized_page(100.0, 40.0));
+            } else {
+                controller.push(|| sized_page(100.0, 40.0));
+            }
+            full_frame(&mut root, &mut app, &mut (), ft(132));
+
+            let x = if commit { 90.0 } else { 40.0 };
+            root.event(&mut (), &move_to(x, 50.0));
+            root.event(&mut (), &up(x, 50.0));
+            settle_watching(&mut root, &mut app, &controller, |_| {});
+            assert_published_matches_pages(&controller, &root);
+        }
     }
 }

@@ -267,7 +267,9 @@ later call (`execute`, `query`, `transaction`, `schema_version`, `migrate`,
 `execute_batch`) first retries one `ROLLBACK`. If that succeeds, or the
 engine reports no open transaction, the mark clears and the call proceeds.
 If it fails too, the call runs nothing and returns
-`DatabaseError::FailedTransaction`; drop the handle and open a fresh one.
+`DatabaseError::FailedTransaction`. A handle in this state refuses every call
+until a retried `ROLLBACK` succeeds or the app opens the database again; drop
+the handle and open a fresh one.
 Bare calls never silently join the orphaned transaction, so no writes are
 lost that way.
 
