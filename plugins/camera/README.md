@@ -257,6 +257,14 @@ detach runs afterwards.
 `take_picture` correlates each attempt with its own completion, so `Ok(())`
 means *that* call's photo was written to the path you passed.
 
+On Android a session runs one capture at a time. A second `take_picture` on
+the same session while an earlier one is still waiting returns
+`CameraError::CaptureInFlight` immediately and leaves the first call alone, so
+a double-tap on a capture button cannot make the first photo report a
+timeout. Ignore or debounce the second tap; the slot is free again as soon as
+the first call returns (success, failure or timeout). Apple allows
+overlapping captures, so there the second call proceeds.
+
 ### Close-deadline contract (image stream)
 
 `CameraSession::start_image_stream`'s frame callback runs on a plugin-owned
