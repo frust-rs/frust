@@ -114,6 +114,15 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         self.focus_epoch
     }
 
+    /// The single writer of `focus_holder_epoch`: a value that really changed also bumps
+    /// `semantics_gen`, since a screen reader owes a focus move even when no node changed.
+    pub(super) fn set_focus_holder_epoch(&mut self, epoch: u64) {
+        if self.focus_holder_epoch != epoch {
+            self.focus_holder_epoch = epoch;
+            self.semantics_gen = self.semantics_gen.wrapping_add(1);
+        }
+    }
+
     /// The focus holder's generation: it moves when a different widget takes the session or the
     /// session ends, never on an edit or the holder's own re-claim. Never `0`.
     pub fn focus_holder_epoch(&self) -> u64 {
@@ -145,7 +154,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     pub(super) fn release_focus_session(&mut self) {
         self.set_keyboard_focus(false);
         if self.focus_active || self.ime_state.is_some() {
-            self.focus_holder_epoch = advance_focus_epoch(self.focus_holder_epoch);
+            self.set_focus_holder_epoch(advance_focus_epoch(self.focus_holder_epoch));
         }
         release_focus_session_in(
             &mut self.focus_active,
