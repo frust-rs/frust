@@ -240,6 +240,25 @@ with adb, not a finger.
 | 10. OS font size 1.3 | OnePlus 9, Android 15 | PASS | Nothing clipped. beUI parts grow; the page's own headings, captions and card text keep their size. |
 | 1 to 8 on desktop, keyboard rows 5 and 6 | Linux desktop | NOT RUN | No display on the Linux host and the desktop rig is gone; the in-process tests cover layout at 390 and 1280 px, the choice readout and the disclosure reveal. |
 
+2026-12-15, iPhone: iPhone 13 mini, iOS 27.3, 375 x 812 pt; debug build from `676280b2b`
+(`frust run -d`), driven by an XCUITest runner, not a finger. The phone starts on the Touch set.
+Sizes are element frames from the accessibility tree, in points. VoiceOver was switched on for
+row 9 and nobody listened.
+
+| Check | Device and OS | Result | Note |
+|-------|---------------|--------|------|
+| 1. Card grid | iPhone 13 mini, iOS 27.3 | PASS | Six cards in one column in portrait. In landscape the menu becomes a side rail and the column beside it is about 390 pt wide, so the grid stays at one column. |
+| 2. Metrics switch | iPhone 13 mini, iOS 27.3 | PASS | Touch: input 48, select 48, tabs 48, switch 48 x 44, checkbox 44 x 44, theme toggle 44 x 44, metric chips 44. The caption reads 48 px for a medium button and 17 px body text. |
+| 3. Textarea | iPhone 13 mini, iOS 27.3 | PASS | Empty: 3 lines, 96 pt. After ten lines: 8 lines, 216 pt, the first lines scrolled out, and the field's bottom edge sits on the keyboard's top. The on-screen Return key adds a line. Copy and paste work with Command-A, Command-C and Command-V key events (the phone's clipboard held the copied text); a double tap raised no edit menu, and no other on-screen route to paste was tried. A scroll drag that starts on a field focuses it (act_000001a2322af4cbhzMoPZl6). |
+| 4. Choice group | iPhone 13 mini, iOS 27.3 | PASS | A tap selects the card and the readout follows; the three cards keep their frames. |
+| 5. Disclosures | iPhone 13 mini, iOS 27.3 | PASS | The two open and close independently, and the revealed content is in the accessibility tree at once, without a scroll. |
+| 6. Timelines | iPhone 13 mini, iOS 27.3 | PASS | Vertical: avatars leading, `Paid` and `On time` badges at the trailing edge. The three-step horizontal one fits at 343 pt and stays a row; the vertical fallback was not triggered. |
+| 7. Tints | iPhone 13 mini, iOS 27.3 | PASS | Light and dark: each notice row matches the alert and badge beside it. |
+| 8. Accessibility tree | iPhone 13 mini, iOS 27.3 | PASS with minors | Choice cards are buttons with the selected trait; iOS has no radio role. The three tabs each report the whole tab row as their frame, and so do the timeline steps (act_000001a278b51eff2Wul7DRR). Disclosure headers carry no expanded state (act_000001a2761ca3b3LEb6VaiZ); the textarea is named by its placeholder (act_000001a2761caad9wjWzw8hc). |
+| 9. VoiceOver | iPhone 13 mini, iOS 27.3 | FAIL | Touch to focus, then double tap: a choice card is selected and the theme switch flips once. The same gesture leaves both disclosure headers closed (act_000001a278b51efdXYTUujBf), so reaching revealed content under VoiceOver was not tested. The textarea is in the tree; its activation under VoiceOver was inconclusive. Speech NOT RUN. |
+| 10. Largest standard text size | iPhone 13 mini, iOS 27.3 | PASS | Nothing clipped. beUI buttons and chips grow (Menu 79 to 91 pt wide); the page's own headings, captions, card text and the text steps keep their size, as on Android. |
+| 11. Reduce Motion | iPhone 13 mini, iOS 27.3 | PASS | On: a frame 0.1 s after the tap shows the disclosure fully open. Off: a frame 0.4 s after the tap is still mid-reveal. Frames are 0.3 s apart, so a very short animation would not be seen. |
+
 ## GPU Effects
 
 ```bash
