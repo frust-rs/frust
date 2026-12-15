@@ -386,8 +386,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - A beUI `disclosure` header answers an accessibility Click itself instead of relying on a
   synthesized tap, so a VoiceOver double tap on a plain header opens and closes it.
 - On iOS, `native_scaffold(..).large_title(true)` with `.scroll(..)` now stretches, collapses to the
-  inline title and returns at the top as the frust body scrolls. Before, it stayed large and the
-  body scrolled under it.
+  inline title and returns at the top as the frust body scrolls, and the scaffold holds the body's
+  top padding while it collapses so the content does not jump. Before, the title stayed large and
+  the body scrolled under it.
 - An aligned `text` or `rich_text` (End, Right or Center) no longer paints outside its box in a
   parent that lets it shrink. Its lines were aligned across the offered maximum width, not the box
   it reports. An aligned text in such a parent now hugs its content; give it a width or align it

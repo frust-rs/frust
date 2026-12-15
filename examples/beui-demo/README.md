@@ -268,6 +268,15 @@ activate. Not run: reaching revealed content by swiping, because a horizontal fl
 opens the gallery's side drawer, and under VoiceOver touches then go through the open drawer to the
 page behind (act_000001a278f623abwDiOj0d9). Speech NOT RUN.
 
+Second re-check of row 9 (iPhone 13 mini, iOS 27.3, debug build from `99b696d5a`, 2026-12-15, same
+method): **PASS, and the card-style failure above is withdrawn.** Both headers open and close on a
+VoiceOver double tap, five toggles each, checked in screenshots and in the accessibility tree; each
+double tap arrives in frust as one Click on the header's node and is handled. The earlier "stays
+closed" result was a wrong check: the tree was searched for the revealed field by the name
+"Nickname", and that field is published with no name (act_000001a2761caad9wjWzw8hc), so an open card
+looked closed. Not run: reaching revealed content by swiping (act_000001a278f623abwDiOj0d9), and
+whether a double tap on the revealed field starts editing (not established). Speech NOT RUN.
+
 ## GPU Effects
 
 ```bash
