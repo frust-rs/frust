@@ -447,12 +447,14 @@ pub enum Contribution {
     /// [`PluginAddError::AndroidAppThemeMissing`] before `add_plugin` writes
     /// anything; an app without `android/` skips it.
     ///
-    /// Built-in plugins only: a `'static` parent no package manifest can
-    /// spell.
+    /// A manifest-described plugin sets it with the `theme-parent` key of its
+    /// `android` table. When two installed plugins declare different parents
+    /// the first in listing order (built-ins, then by id) is kept and the
+    /// other is reported pending, naming both.
     AndroidThemeParent {
         /// The parent style, as the `parent` attribute writes it, e.g.
         /// `"Theme.Material3.DayNight.NoActionBar"`.
-        parent: &'static str,
+        parent: Cow<'static, str>,
     },
     /// A macro invocation appended to the app crate's `src/lib.rs`.
     ///
@@ -880,7 +882,7 @@ pub enum PluginAddError {
         /// The plugin's id.
         plugin: Box<str>,
         /// The parent the plugin sets.
-        parent: &'static str,
+        parent: Box<str>,
     },
 }
 
@@ -972,7 +974,7 @@ mod tests {
     fn android_theme_parent_describe_names_the_style_and_parent() {
         assert_eq!(
             Contribution::AndroidThemeParent {
-                parent: "Theme.Material3.DayNight.NoActionBar",
+                parent: Cow::Borrowed("Theme.Material3.DayNight.NoActionBar"),
             }
             .describe(),
             "Android theme `FrustAppTheme` parent `Theme.Material3.DayNight.NoActionBar`"

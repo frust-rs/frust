@@ -13,6 +13,7 @@
 //! permissions = ["android.permission.BLUETOOTH_CONNECT"]
 //! maven-repositories = [{ url = "https://maven.example.com", groups = ["com.example.acme"] }]
 //! link-libcxx-shared = true      # optional, default false: package libc++_shared.so
+//! theme-parent = "Theme.Material3.DayNight.NoActionBar"  # optional parent of FrustAppTheme
 //! [package.metadata.frust.plugin.ios]
 //! swift-package = { name = "FrustAcmeBle", path = "platform/ios" }
 //! frameworks = ["CoreBluetooth"]
@@ -328,6 +329,8 @@ struct AndroidTable {
     maven_repositories: Vec<MavenRepository>,
     #[serde(default)]
     link_libcxx_shared: bool,
+    #[serde(default)]
+    theme_parent: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -519,6 +522,12 @@ fn platform(
         if table.link_libcxx_shared {
             out.push(Contribution::AndroidLibcxxShared);
         }
+        if let Some(parent) = table.theme_parent {
+            let parent = theme_parent_name(ctx, &format!("{key}.theme-parent"), parent)?;
+            out.push(Contribution::AndroidThemeParent {
+                parent: Cow::Owned(parent),
+            });
+        }
     }
     if let Some(ios) = ios {
         let key = format!("{prefix}.ios");
@@ -662,6 +671,27 @@ fn dotted_name(ctx: &Ctx<'_>, key: &str, name: String) -> Result<String, Manifes
         Err(ctx.err(
             key,
             format!("has `{name}`, which is not of `[A-Za-z0-9_.]+`"),
+        ))
+    }
+}
+
+/// An Android style reference for the app theme's `parent` attribute:
+/// `[A-Za-z0-9_.]+`, with at most one leading `@style/`, `@android:style/` or
+/// `android:` — it is written into the app's `themes.xml`.
+fn theme_parent_name(ctx: &Ctx<'_>, key: &str, name: String) -> Result<String, ManifestError> {
+    let bare = ["@style/", "@android:style/", "android:"]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
+        .unwrap_or(&name);
+    if matches_charset(bare, |c| c.is_ascii_alphanumeric() || "_.".contains(c)) {
+        Ok(name)
+    } else {
+        Err(ctx.err(
+            key,
+            format!(
+                "has `{name}`, which is not a style name: `[A-Za-z0-9_.]+`, optionally \
+                 prefixed `@style/`, `@android:style/` or `android:`"
+            ),
         ))
     }
 }
@@ -1170,6 +1200,62 @@ mod tests {
             }]
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn theme_parent_becomes_an_android_theme_parent_contribution() {
+        let dir = temp_dir("theme-parent");
+        for parent in [
+            "Theme.Material3.DayNight.NoActionBar",
+            "@style/Theme.Acme_1",
+            "@android:style/Theme.Material.NoActionBar",
+            "android:Theme.Material",
+        ] {
+            let entry = parse(
+                &dir,
+                &format!(
+                    "[package.metadata.frust.plugin]\nid = \"acme-ble\"\nsummary = \"Acme\"\n\
+                     [package.metadata.frust.plugin.android]\ntheme-parent = \"{parent}\"\n"
+                ),
+            )
+            .unwrap();
+            assert_eq!(
+                entry.spec.base[1],
+                Contribution::AndroidThemeParent {
+                    parent: Cow::Owned(parent.to_string())
+                }
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn theme_parent_must_be_a_style_name() {
+        for (tag, value) in [
+            ("empty", "\"\""),
+            ("quote", "'a\\\"b'"),
+            ("angle", "\"A<B\""),
+            ("space", "\"A B\""),
+            ("dash", "\"A-B\""),
+            ("bare-prefix", "\"@style/\""),
+            ("double-prefix", "\"@style/@style/A\""),
+        ] {
+            assert_rejected(
+                tag,
+                &format!("[package.metadata.frust.plugin.android]\ntheme-parent = {value}\n"),
+                ".android.theme-parent",
+            );
+        }
+        assert_rejected(
+            "integer",
+            "[package.metadata.frust.plugin.android]\ntheme-parent = 1\n",
+            ".android",
+        );
+        assert_rejected(
+            "unknown-key",
+            "[package.metadata.frust.plugin.android]\ntheme-parnt = \"A\"\n",
+            ".android",
+        );
     }
 
     #[test]
