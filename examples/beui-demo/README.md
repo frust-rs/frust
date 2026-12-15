@@ -259,6 +259,15 @@ row 9 and nobody listened.
 | 10. Largest standard text size | iPhone 13 mini, iOS 27.3 | PASS | Nothing clipped. beUI buttons and chips grow (Menu 79 to 91 pt wide); the page's own headings, captions, card text and the text steps keep their size, as on Android. |
 | 11. Reduce Motion | iPhone 13 mini, iOS 27.3 | PASS | On: a frame 0.1 s after the tap shows the disclosure fully open. Off: a frame 0.4 s after the tap is still mid-reveal. Frames are 0.3 s apart, so a very short animation would not be seen. |
 
+Re-check of row 9 after the disclosure fix (iPhone 13 mini, iOS 27.3, debug build from `8c23a507e`,
+2026-12-15; VoiceOver switched on in Settings and read back there): **partly fixed.** Touch to focus,
+then double tap: the plain header ("Technical details") opens and closes, five times in a row, and
+its revealed line is in the accessibility tree at once. The card-style header ("More options") stays
+closed in three attempts (act_000001a278f623a697N6SRLl). Choice cards and the theme switch still
+activate. Not run: reaching revealed content by swiping, because a horizontal flick from the runner
+opens the gallery's side drawer, and under VoiceOver touches then go through the open drawer to the
+page behind (act_000001a278f623abwDiOj0d9). Speech NOT RUN.
+
 ## GPU Effects
 
 ```bash
