@@ -2327,10 +2327,10 @@ pub(super) fn android_theme_parent(
 }
 
 /// The refusal of a [`ThemeParent::NoAppTheme`] app, naming plugin `plugin`.
-pub(super) fn android_app_theme_missing(plugin: &str, parent: &'static str) -> PluginAddError {
+pub(super) fn android_app_theme_missing(plugin: &str, parent: &str) -> PluginAddError {
     PluginAddError::AndroidAppThemeMissing {
         plugin: plugin.into(),
-        parent,
+        parent: parent.into(),
     }
 }
 
@@ -2339,7 +2339,7 @@ pub(super) fn android_app_theme_missing(plugin: &str, parent: &'static str) -> P
 fn apply_android_theme_parent(
     project_root: &Path,
     plugin: &str,
-    parent: &'static str,
+    parent: &str,
 ) -> Result<AddOutcome, PluginAddError> {
     match android_theme_parent(project_root, parent)? {
         ThemeParent::Satisfied => Ok(AddOutcome::AlreadyPresent),
@@ -8357,7 +8357,7 @@ mod tests {
             matches!(
                 &err,
                 PluginAddError::AndroidAppThemeMissing { plugin, parent }
-                    if &**plugin == "native-widgets" && *parent == M3_PARENT
+                    if &**plugin == "native-widgets" && **parent == *M3_PARENT
             ),
             "{err:?}"
         );
