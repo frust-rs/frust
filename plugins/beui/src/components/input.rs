@@ -587,7 +587,8 @@ impl<State: 'static> InputView<State> {
     /// field as an account password (default `true`). Pass `false` for a masked
     /// value that is not one (an API key, a token): the masking stays. Forwards
     /// to the wrapped field's `password_autofill`; meaningful only with
-    /// `password(true)`.
+    /// `password(true)`. On iOS `false` marks the field as a one-time code,
+    /// which is what removes the keyboard's Passwords button.
     pub fn password_autofill(mut self, on: bool) -> Self {
         self.password_autofill = on;
         self

@@ -45,10 +45,11 @@ chrome host.
     UIKit selects on the tap, the app has a ~250 ms settle window to confirm, else the bar converges
     to the spec's tab; app-driven changes run under `performWithoutAnimation`. Bars float over the
     body (`BARS_FLOAT_OVER_BODY`), under a frust-drawn `EdgeFade`; a shown toolbar hides the tab
-    bar. The toolbar is the navigation controller's own, so `ToolbarStyle` and `primary_label` are
-    ignored. Search is one `UISearchController` per page's navigation item (`SearchPlacement` picks
-    the placement on iOS 16+); only the shown page's controller is active and carries the slot's
-    state.
+    bar. A `.large_title` follows `.scroll` through an empty per-page `UIScrollView` named as the
+    page's top content scroll view. The toolbar is the navigation controller's own, so
+    `ToolbarStyle` and `primary_label` are ignored. Search is one `UISearchController` per page's
+    navigation item (`SearchPlacement` picks the placement on iOS 16+); only the shown page's
+    controller is active and carries the slot's state.
   - *Android* does not re-root: the top bar and a `BottomNavigationView` are siblings of the frust
     root in `android.R.id.content`, the root's padding shrinking the surface between them
     (re-parenting the `FrustSurfaceView` is forbidden — it fires `surfaceDestroyed` mid-frame). The

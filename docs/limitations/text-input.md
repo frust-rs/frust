@@ -6,7 +6,7 @@ IME, keyboard avoidance, text fields, selection toolbar, shortcuts and text scal
 
 **Observed**: `FrustViewController.swift`'s IME reconcile path is Swift-only,
 so no workspace gate compiles or runs it: the traits of a secret field (secure
-entry, and the password content type while `password_autofill` is on), the per-frame
+entry, and the password or one-time-code content type that `password_autofill` picks), the per-frame
 `syncImeFocus()` call from `renderFrame`, and the bounded
 `becomeFirstResponder()` retry (`imeFocusSatisfied`). A device run covers
 most of it (2026-11-28, iPhone 13 mini, iOS 27.2, the playground Forms page
@@ -413,3 +413,27 @@ nests editors that way today.
 
 **Evidence**: `crates/frust-core/src/app/session.rs` (`focus_holder_epoch`) and the
 `focus_holder_epoch_*` tests in `crates/frust-core/src/app/tests/focus_ime.rs`.
+
+### `ime-ios-password-autofill-one-time-code` — on iOS, `password_autofill(false)` marks a secret field as a one-time code, the only mapping found to remove the Passwords button
+
+**Observed**: iOS shows its QuickType Passwords button on every secure text field, whatever
+the content type, and a plain `nil` content type does not remove it. With `password_autofill`
+off, `FrustViewController.swift`'s `applyImeHints` therefore sets `.oneTimeCode` on a secret
+field. On an iPhone 13 mini (iOS 27.3, 2026-12-15) the button was then gone from the masked
+field and from the next plain field focused after it; the keyboard stayed the letter layout,
+typing stayed masked, and no strong-password offer appeared. Apple documents no supported
+way to suppress the button, and nothing documents this mapping as one.
+
+**Applies to**: `text_input(..).obscured(true)` and the beUI `input(..).password(true)` with
+`password_autofill(false)`, on iOS. Not tested: iOS offering a code from an incoming message
+on such a field, and whether a focus change into it blinks the keyboard.
+
+**Why accepted**: the field must stay secure; the alternatives (no content type, or a
+non-secure field) either keep the button or give up secure entry.
+
+**Workaround**: leave `password_autofill` on for a real account password, so the password
+manager offers and saves it normally.
+
+**Evidence**: `crates/frust-shell-ios/platform/ios/FrustEmbedding/Sources/FrustEmbedding/FrustViewController.swift`
+`applyImeHints`, pinned by `crates/frust-shell-ios/tests/swift_contract.rs`; row 3 of the
+Frust parts iPhone re-check in `examples/native-widgets-demo/README.md`.

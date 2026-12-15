@@ -14,7 +14,7 @@ code comments can cite. When a limitation is fixed, delete its entry rather
 than marking it resolved-in-place — this file describes current-state gaps
 only.
 
-Entries: 421
+Entries: 423
 
 Entries live in one file per area under `docs/limitations/`, in their original order.
 
@@ -34,7 +34,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/file-dialogs-clipboard.md](limitations/file-dialogs-clipboard.md) | 17 | The file-dialogs and clipboard plugins on every platform. |
 | [limitations/hot-reload-devtools.md](limitations/hot-reload-devtools.md) | 9 | Hot patching, the in-app devtools service, metrics and Windows hot-run constraints. |
 | [limitations/i18n.md](limitations/i18n.md) | 9 | Locale handling, formatting, interval and picker strings. |
-| [limitations/native-widgets-chrome-presentation.md](limitations/native-widgets-chrome-presentation.md) | 15 | Native scaffold chrome, tab bar, search, alerts, sheets and toasts. |
+| [limitations/native-widgets-chrome-presentation.md](limitations/native-widgets-chrome-presentation.md) | 16 | Native scaffold chrome, tab bar, search, alerts, sheets and toasts. |
 | [limitations/native-widgets-controls.md](limitations/native-widgets-controls.md) | 10 | Native controls, typeface publishing, component listeners and platform parity gaps. |
 | [limitations/network-image-models.md](limitations/network-image-models.md) | 21 | The network image view and cache, the ONNX runtime plugin and the model store. |
 | [limitations/overlays-drag-selection.md](limitations/overlays-drag-selection.md) | 15 | Hover, overlay portal, modal dismiss, drag and file drop, selection and its toolbar, and Glyph docked-panel, toast, palette, menu and tooltip limits. |
@@ -45,7 +45,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/scrolling-views-layers.md](limitations/scrolling-views-layers.md) | 15 | Keyed lists, slivers, card switcher, retained pages and backdrop blur. |
 | [limitations/shadcn-material.md](limitations/shadcn-material.md) | 16 | Limits of the shadcn and Material plugin crates. |
 | [limitations/system-services.md](limitations/system-services.md) | 21 | Connectivity, device info, app lifecycle, permissions, background tasks, timers and accessibility wrappers. |
-| [limitations/text-input.md](limitations/text-input.md) | 17 | IME, keyboard avoidance, text fields, selection toolbar, shortcuts and text scale. |
+| [limitations/text-input.md](limitations/text-input.md) | 18 | IME, keyboard avoidance, text fields, selection toolbar, shortcuts and text scale. |
 | [limitations/tui-mcp.md](limitations/tui-mcp.md) | 11 | The terminal workbench and the MCP server. |
 | [limitations/url-launcher-share.md](limitations/url-launcher-share.md) | 13 | The url-launcher, share, secure-storage and IAP plugins and deep-link hand-off. |
 | [limitations/view-reconcile-navigation.md](limitations/view-reconcile-navigation.md) | 21 | Child sequences, focus wrappers, gesture arbitration, navigator back routing and test drivers. |
