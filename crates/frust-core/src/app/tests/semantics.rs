@@ -2217,3 +2217,274 @@ fn a_tab_that_lands_on_the_only_stop_again_leaves_the_generation() {
     assert_eq!(root.focus_holder_epoch(), epoch);
     assert!(root.semantics_if_changed(seen).is_none());
 }
+
+// A claim by an ancestor of the holder: a strip whose panel holds a focused button.
+
+/// A focusable strip over one child pod at its top: a press inside the child goes to it, any
+/// other press claims focus for the strip; focus-routed input follows the live link.
+pub(super) struct Strip {
+    pub(super) child: crate::widget::ChildPod,
+}
+
+impl crate::widget::Widget for Strip {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let loose = BoxConstraints::loose(Size::new(200.0, 200.0));
+        self.child.layout_child(ctx, &loose);
+        self.child.set_origin(Point::ZERO);
+        bc.constrain(Size::new(200.0, 100.0))
+    }
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        self.child.paint_child(ctx, scene);
+    }
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if event.is_broadcast() {
+            self.child.event_child(ctx, event);
+            return EventResult::Ignored;
+        }
+        if event.is_focus_routed() {
+            if self.child.holds_live_focus() {
+                return self.child.event_child(ctx, event);
+            }
+            return EventResult::Ignored;
+        }
+        let InputEvent::Pointer(p) = event else {
+            return EventResult::Ignored;
+        };
+        if self.child.contains(p.position) {
+            return self.child.event_child(ctx, event);
+        }
+        if p.phase == PointerPhase::Down {
+            ctx.request_focus();
+            return EventResult::Handled;
+        }
+        EventResult::Ignored
+    }
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        let id = ctx.push_node(Role::TabList, |n| n.set_label("Strip"));
+        if ctx.has_focus() && !self.child.holds_live_focus() {
+            ctx.set_focused(id);
+        }
+        self.child.semantics_child(ctx);
+    }
+    fn visit_children(&self, visitor: &mut dyn FnMut(&crate::widget::ChildPod)) {
+        visitor(&self.child);
+    }
+    fn is_focusable(&self) -> bool {
+        true
+    }
+}
+
+fn strip_over(child: Box<dyn crate::widget::Widget>) -> Strip {
+    Strip {
+        child: crate::widget::ChildPod::new(child),
+    }
+}
+
+fn button_strip() -> Strip {
+    strip_over(Box::new(FocusLeaf { label: "Button" }))
+}
+
+/// Mount `make`'s widget as the root widget, laid out and painted once.
+fn mounted(
+    make: impl Fn() -> Box<dyn crate::widget::Widget> + 'static,
+) -> RenderRoot<(), RoutedView> {
+    routed_root(RoutedView(Rc::new(move |_ctx| make())))
+}
+
+/// A `FocusStack` (a routing container) holding `widget` in a pod.
+fn in_stack(widget: impl crate::widget::Widget + 'static) -> Box<dyn crate::widget::Widget> {
+    Box::new(FocusStack {
+        children: vec![crate::widget::ChildPod::new(Box::new(widget))],
+    })
+}
+
+fn press<V: View<()>>(root: &mut RenderRoot<(), V>, x: f64, y: f64) {
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        root.event(
+            &mut (),
+            &InputEvent::Pointer(PointerEvent {
+                phase,
+                position: Point::new(x, y),
+                button: PointerButton::Primary,
+            }),
+        );
+    }
+}
+
+/// Press the button, then the strip around it: the strip's claim is told with it as focus.
+fn assert_strip_takes_focus_from_the_button(root: &mut RenderRoot<(), RoutedView>, at: Point) {
+    press(root, at.x + 10.0, at.y + 10.0);
+    root.paint(&mut RecordingScene::default(), FrameTime::ZERO);
+    let update = root.semantics_if_changed(0).expect("a first claim is told");
+    assert_eq!(update.focus, Some(node_labelled(&update, "Button")));
+    let (seen, holder) = (root.semantics_generation(), root.focus_holder_epoch());
+
+    press(root, at.x + 10.0, at.y + 50.0);
+    assert!(root.is_focus_active());
+    assert_ne!(root.focus_holder_epoch(), holder, "the strip holds it now");
+    root.paint(&mut RecordingScene::default(), FrameTime::ZERO);
+    let update = root
+        .semantics_if_changed(seen)
+        .expect("an ancestor's claim is a holder change");
+    assert_eq!(update.focus, Some(node_labelled(&update, "Strip")));
+}
+
+#[test]
+fn an_ancestor_claim_over_the_holder_moves_the_generation_to_the_ancestor() {
+    let mut root = mounted(|| in_stack(button_strip()));
+    assert_strip_takes_focus_from_the_button(&mut root, Point::ZERO);
+}
+
+#[test]
+fn the_root_widget_claiming_over_a_pod_holder_moves_the_generation() {
+    let mut root = mounted(|| Box::new(button_strip()));
+    assert_strip_takes_focus_from_the_button(&mut root, Point::ZERO);
+}
+
+#[test]
+fn a_pod_claiming_under_the_root_widget_holder_moves_the_generation() {
+    let mut root = mounted(|| Box::new(button_strip()));
+    press(&mut root, 10.0, 50.0);
+    let (seen, holder) = (root.semantics_generation(), root.focus_holder_epoch());
+    press(&mut root, 10.0, 10.0);
+    assert_ne!(root.focus_holder_epoch(), holder);
+    assert!(root.semantics_if_changed(seen).is_some());
+    let (seen, holder) = (root.semantics_generation(), root.focus_holder_epoch());
+    press(&mut root, 10.0, 10.0);
+    assert_eq!(root.focus_holder_epoch(), holder, "the button again");
+    assert!(root.semantics_if_changed(seen).is_none());
+}
+
+/// An owner floating a [`Strip`] over a "Button" at `FLOAT_ORIGIN`, routing its pointers in.
+struct StripFloat {
+    key: OverlayKey,
+    pod: crate::overlay::OverlayPod,
+}
+
+const FLOAT_ORIGIN: Point = Point::new(0.0, 100.0);
+
+impl crate::widget::Widget for StripFloat {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let window = BoxConstraints::loose(ctx.window_size());
+        self.pod.borrow_mut().layout_child(ctx, &window);
+        bc.constrain(Size::new(10.0, 10.0))
+    }
+    fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+        ctx.register_overlay(OverlayEntry {
+            key: self.key,
+            band: crate::overlay::OverlayBand::Floating,
+            input: OverlayInput::Interactive,
+            outside_tap: OutsideTap::Ignore,
+            keys: crate::overlay::OverlayKeys::Pass,
+            window_rect: Rect::from_origin_size(FLOAT_ORIGIN, Size::new(200.0, 100.0)),
+            pod: Rc::clone(&self.pod),
+            insets: ctx.window_insets(),
+        });
+    }
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        let InputEvent::Overlay(overlay) = event else {
+            return EventResult::Ignored;
+        };
+        let OverlayEventKind::Pointer(pointer) = &overlay.kind else {
+            return EventResult::Ignored;
+        };
+        if overlay.key != self.key {
+            return EventResult::Ignored;
+        }
+        let local = InputEvent::Pointer(PointerEvent {
+            position: pointer.position - FLOAT_ORIGIN.to_vec2(),
+            ..*pointer
+        });
+        self.pod.borrow_mut().event_child(ctx, &local)
+    }
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.pod.borrow().semantics_child_at(ctx, FLOAT_ORIGIN);
+    }
+}
+
+#[test]
+fn an_ancestor_claim_inside_a_floated_surface_moves_the_generation() {
+    let mut root = mounted(|| {
+        in_stack(StripFloat {
+            key: OverlayKey::next(),
+            pod: Rc::new(RefCell::new(crate::widget::ChildPod::new(Box::new(
+                button_strip(),
+            )))),
+        })
+    });
+    assert_strip_takes_focus_from_the_button(&mut root, FLOAT_ORIGIN);
+}
+
+/// A `FocusStack` over the button strip as the root widget, which the traversal walk enters.
+struct StripStackView;
+
+impl View<()> for StripStackView {
+    type Element = FocusStack;
+    fn build(&self, _ctx: &mut BuildCtx<'_>) -> FocusStack {
+        FocusStack {
+            children: vec![crate::widget::ChildPod::new(Box::new(button_strip()))],
+        }
+    }
+    fn rebuild(&self, _p: &Self, _e: &mut FocusStack, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+        ChangeFlags::NONE
+    }
+}
+
+#[test]
+fn a_grant_from_the_holder_to_its_ancestor_moves_the_holder_once() {
+    let mut root: RenderRoot<(), StripStackView> = RenderRoot::new();
+    root.rebuild(&mut |_: &mut ()| StripStackView, &mut ());
+    root.layout(Size::new(200.0, 200.0));
+    press(&mut root, 10.0, 10.0);
+    root.paint(&mut RecordingScene::default(), FrameTime::ZERO);
+    let (seen, holder) = (root.semantics_generation(), root.focus_holder_epoch());
+    let shift_tab = InputEvent::Key(KeyEvent {
+        key: Key::Named(NamedKey::Tab),
+        modifiers: Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+        repeat: false,
+    });
+    assert!(root.event(&mut (), &shift_tab).handled, "the step landed");
+    assert_eq!(root.focus_holder_epoch(), holder + 1, "one holder change");
+    assert_eq!(root.semantics_generation(), seen + 1, "told once");
+    root.paint(&mut RecordingScene::default(), FrameTime::ZERO);
+    let update = root.semantics_if_changed(seen).expect("the grant is told");
+    assert_eq!(update.focus, Some(node_labelled(&update, "Strip")));
+}
+
+/// A focusable leaf whose press releases focus and claims it again in the one handler.
+struct RoundTripLeaf;
+
+impl crate::widget::Widget for RoundTripLeaf {
+    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.constrain(Size::new(40.0, 20.0))
+    }
+    fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if let InputEvent::Pointer(p) = event
+            && p.phase == PointerPhase::Down
+        {
+            ctx.release_focus();
+            ctx.request_focus();
+            return EventResult::Handled;
+        }
+        EventResult::Ignored
+    }
+    fn is_focusable(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_release_and_reclaim_by_the_holder_in_one_handler_leaves_the_generation() {
+    let mut root = mounted(|| in_stack(RoundTripLeaf));
+    press(&mut root, 10.0, 10.0);
+    assert!(root.is_focus_active());
+    let (seen, holder) = (root.semantics_generation(), root.focus_holder_epoch());
+    press(&mut root, 10.0, 10.0);
+    assert!(root.is_focus_active());
+    assert_eq!(root.focus_holder_epoch(), holder, "the same holder");
+    assert!(root.semantics_if_changed(seen).is_none());
+}

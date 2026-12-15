@@ -1150,3 +1150,114 @@ fn an_outside_tap_whose_up_an_overlay_consumes_does_not_blur() {
         "an outside tap on the main tree blurs"
     );
 }
+
+// A claim by an ancestor of the focused field (a strip around it) is a holder change.
+
+/// A root holding one pod around a [`super::semantics::Strip`] over the field `0` makes.
+struct StripImeView(fn() -> Box<dyn crate::widget::Widget>);
+
+impl View<ClickState> for StripImeView {
+    type Element = ReclaimRoot;
+    fn build(&self, _ctx: &mut BuildCtx<'_>) -> ReclaimRoot {
+        let strip = super::semantics::Strip {
+            child: crate::widget::ChildPod::new((self.0)()),
+        };
+        ReclaimRoot {
+            pod: crate::widget::ChildPod::new(Box::new(strip)),
+        }
+    }
+    fn rebuild(
+        &self,
+        _prev: &Self,
+        _element: &mut ReclaimRoot,
+        _ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        ChangeFlags::NONE
+    }
+}
+
+fn strip_ime_root(
+    field: fn() -> Box<dyn crate::widget::Widget>,
+) -> (RenderRoot<ClickState, StripImeView>, ClickState) {
+    let mut root: RenderRoot<ClickState, StripImeView> = RenderRoot::new();
+    let mut state = ClickState::default();
+    root.rebuild(&mut |_| StripImeView(field), &mut state);
+    root.layout(Size::new(200.0, 200.0));
+    (root, state)
+}
+
+fn tap(root: &mut RenderRoot<ClickState, StripImeView>, state: &mut ClickState, y: f64) {
+    root.event(state, &pointer(PointerPhase::Down, 10.0, y));
+    root.event(state, &pointer(PointerPhase::Up, 10.0, y));
+}
+
+#[test]
+fn an_ancestor_claim_over_a_focused_field_drops_its_surface() {
+    let (mut root, mut state) = strip_ime_root(|| Box::new(ReclaimField { downs: 0 }));
+    tap(&mut root, &mut state, 10.0);
+    let surface = root.ime_state();
+    assert!(surface.is_some(), "the field opened its surface");
+    let (seen, holder) = (root.semantics_generation(), root.focus_holder_epoch());
+
+    // The field's own publish-nothing re-claim keeps everything.
+    tap(&mut root, &mut state, 10.0);
+    assert_eq!(root.ime_state(), surface, "the holder's re-claim keeps it");
+    assert_eq!(root.focus_holder_epoch(), holder);
+    assert!(root.semantics_if_changed(seen).is_none());
+
+    // The strip around it claims and publishes nothing: the field lost focus and its surface.
+    tap(&mut root, &mut state, 50.0);
+    assert!(root.is_focus_active());
+    assert_eq!(
+        root.ime_state(),
+        None,
+        "no surface for a field that lost focus"
+    );
+    assert_ne!(root.focus_holder_epoch(), holder);
+    assert!(root.semantics_if_changed(seen).is_some());
+    root.paint(&mut RecordingScene::default(), FrameTime::ZERO);
+    assert_eq!(root.ime_state(), None, "nor after the paint");
+}
+
+/// A field whose first `Down` claims focus and publishes the surface; a later one publishes an
+/// inactive surface (a whole-session release) and claims focus again in the same handler.
+struct InactiveReclaimField {
+    downs: u32,
+}
+
+impl crate::widget::Widget for InactiveReclaimField {
+    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.constrain(Size::new(100.0, 20.0))
+    }
+    fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        let InputEvent::Pointer(p) = event else {
+            return EventResult::Ignored;
+        };
+        if p.phase != PointerPhase::Down {
+            return EventResult::Ignored;
+        }
+        let mut surface = SessionField::surface(SHARED_FIELD_TEXT);
+        surface.active = self.downs == 0;
+        ctx.publish_ime_state(surface);
+        ctx.request_focus();
+        self.downs += 1;
+        EventResult::Handled
+    }
+}
+
+#[test]
+fn a_release_and_reclaim_by_the_holder_in_one_pass_leaves_the_holder() {
+    let (mut root, mut state) = strip_ime_root(|| Box::new(InactiveReclaimField { downs: 0 }));
+    tap(&mut root, &mut state, 10.0);
+    assert!(root.ime_state().is_some());
+    let (seen, holder) = (root.semantics_generation(), root.focus_holder_epoch());
+    let edge = root.focus_ime_generation();
+
+    // The inactive publish releases the session; the same field's claim opens the next one.
+    tap(&mut root, &mut state, 10.0);
+    assert!(root.is_focus_active(), "the claim reopened the session");
+    assert_ne!(root.focus_ime_generation(), edge, "the surface went");
+    assert_eq!(root.focus_holder_epoch(), holder, "a net-zero round trip");
+    assert!(root.semantics_if_changed(seen).is_none());
+}
