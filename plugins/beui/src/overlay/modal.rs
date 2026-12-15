@@ -3435,7 +3435,8 @@ mod tests {
             ms += 16;
         }
         assert!(painted > 1, "the exit took more than one paint");
-        h.frame(ms + 16);
+        // A rebuild only: an unrequested paint here would hide a missing request.
+        h.pass();
         assert_eq!(semantics_focus(&h.root).as_deref(), Some("Open"));
         press_enter(&mut h);
         assert!(h.state.open, "the returned focus activates the button");
