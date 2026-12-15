@@ -195,8 +195,9 @@
 //! becomes the inline title with the bar's own background, and returns at
 //! the top. iOS 26 draws the large title inside that scroll view, so it sits
 //! above the host view. Without `ChromeSpec::scroll` the title stays large.
-//! The safe area the body pads by shrinks by the title's height as it
-//! collapses, so the body's content jumps up by that much at the threshold.
+//! The safe area shrinks by the title's height as it collapses; the
+//! scaffold holds the body's top padding at its expanded value meanwhile, so
+//! the body's content does not jump.
 //!
 //! # Search
 //!
