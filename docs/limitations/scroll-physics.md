@@ -39,7 +39,7 @@ apply to a surface).
 **Note**: unrelated to this gap, a `ScrollController::scroll_to_item` animated onto a keyed row
 whose rows ahead were never measured can end with a small correction snap once the real extents are
 known — the settle-and-correct pass nudges to the re-resolved position rather than retargeting the
-animation mid-flight (see WIDGETS_ARCHITECTURE.md's *Virtualized ListView*).
+animation mid-flight (see [widgets/list-view.md](../widgets/list-view.md)).
 
 ### `scrollbar-vertical-pointer-only` — the baseline scrollbar is vertical, pointer-driven and invisible to semantics
 
