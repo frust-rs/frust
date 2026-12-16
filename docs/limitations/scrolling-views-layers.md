@@ -159,7 +159,7 @@ layers needs the general scheduler.
 
 **Evidence**: `docs/RENDER_ARCHITECTURE.md` (`schedule::build_frame`); golden `unit-backdrop-blur`
 (cpu, engine-metal-macos and engine-vulkan-nvidia-t400); backdrop-cap device gate, 2026-11-05,
-commit aea75586e (Pixel 5, iPhone 13 mini, Mac M4).
+(Pixel 5, iPhone 13 mini, Mac M4).
 
 ### `cupertino-glass-intent-not-sigma` — the iOS-27 glass scale carries radius-family blur values, not sigma
 

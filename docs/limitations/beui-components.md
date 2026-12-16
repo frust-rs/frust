@@ -18,7 +18,8 @@ whole maximum height and paints under the modal's clip. Floating lifts the contr
 `overlay-portal-v1-scope` item 3 names.
 
 **Applies to**: every component still mounted through `overlay::anchored` — popover, context menu,
-the dropdown panels of select/combobox/multi_select, citations' preview. `tooltip` no longer mounts
+the dropdown panels of select/combobox/multi_select, citations' preview, and
+`blocks::morphing_search`'s panel. `tooltip` no longer mounts
 through this host at all: it rides the framework overlay portal instead (see
 `overlay-portal-v1-scope`), so it carries no gap from this entry.
 
@@ -99,18 +100,19 @@ the Tab-order test `tab_walks_every_control_in_order_and_shift_tab_walks_back` i
 ### `beui-no-file-drop` — `file_upload`'s dropzone does not accept an OS file drop on its own
 
 **Observed**: `blocks::file_upload` wires no `drag_target`. Its dropzone is driven through
-`FileUploadView::on_browse`/`add_files`, and `FileUploadView::dragging` is a prop, never an observed
+the `on_browse` callback `file_upload(items, on_browse)` takes and the free function
+`file_upload::add_files`, and `FileUploadView::dragging` is a prop, never an observed
 drag state, so a file dropped on it does nothing unless the app wires the drop itself.
 
 **Applies to**: `frust_beui::blocks::file_upload` on every platform; Android, iOS and web have no OS
 file-drop signal at all (`file-drop-desktop-only`).
 
-**Why accepted**: on desktop an app wraps the block in `frust::drag::drag_target::<Vec<PathBuf>>`,
+**Why accepted**: on desktop an app wraps the block in `frust::drag::drag_target` with a `Vec<PathBuf>` payload,
 hands the dropped paths to `add_files`, and drives `dragging` from the drag session. The block needs
 no shell access of its own.
 
-**Evidence**: `plugins/beui/src/blocks/file_upload.rs` (`FileUploadView::add_files`/`on_browse`/
-`dragging`); no `drag_target` use under `plugins/beui/src`.
+**Evidence**: `plugins/beui/src/blocks/file_upload.rs` (`file_upload`'s `on_browse`, `add_files`,
+`FileUploadView::dragging`); no `drag_target` use under `plugins/beui/src`.
 
 ### `beui-consent-correlation-is-opt-in` — a decision/action callback only correlates to its request when the caller sets an `id`
 
@@ -183,7 +185,7 @@ a deliberate design choice recorded in its own module doc (the reveal ramp, the 
 **Evidence**: `plugins/beui/src/agents/code_block.rs`, `tool_approval.rs`, `file_diff.rs`,
 `tool_result.rs`, `agent_activity.rs`, `citations.rs`, `streaming_response.rs`, `message.rs`,
 `image_generation.rs`, `ai_sidebar.rs`, `todo_list.rs`, `chat_app.rs` — each module's own
-"Degradations against upstream" section.
+"Degradations against the web original" (or "against upstream") section.
 
 ### `beui-blocks-degradations` — named gaps across the `blocks` catalog
 

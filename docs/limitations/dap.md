@@ -79,7 +79,7 @@ changed port.
 **Applies to**: every `frust-dap` connection, on every platform — there is no other transport (the
 server is embedded-only).
 
-**Why accepted**: the same v1 stance as `frust-mcp`'s (see `mcp-server-unauthenticated-v1` above),
+**Why accepted**: the same v1 stance as `frust-mcp`'s (see `mcp-server-unauthenticated-v1` in [tui-mcp.md](tui-mcp.md)),
 matched to the same threat model — a loopback developer tool not reachable off-host. Server-side
 auth is a named follow-up, not a v1 requirement, for either embedded server. The `project_root`
 confinement above is not part of that follow-up — it ships now, so an unauthenticated client cannot

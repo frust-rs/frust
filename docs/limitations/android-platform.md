@@ -39,7 +39,7 @@ otherwise keep it in one structure (one `thread_local!` holding a struct or a ma
 and a per-crate breakdown, and with a budget exits 1 when the count is over it. The count is an
 upper bound for that library and ignores keys taken by non-Rust code. A debug Android build also logs
 `frust: pthread keys` lines with the keys in use and free at library load and after the first frame,
-and warns when fewer than 24 are free.
+and warns when fewer than 24 are free (the warning is on the after-first-frame line only, not at library load).
 
 **Evidence**: `scripts/ci/tls-key-count.sh`'s header; `examples/native-widgets-demo/src/pages/common.rs`'s
 `local_sig!` (the demo's page signals share one type-keyed map, now `frust::thread_slot!`'s, after which
@@ -89,7 +89,8 @@ compositing path that does not need a surface per cut.
 
 **Observed**: importing an `AHardwareBuffer` as a `wgpu::Texture` needs a hand-opened Vulkan device,
 created only when `FRUST_ANDROID_HWBUFFER_IMPORT=1` or sysprop `debug.frust.hwbuffer_import` is set
-(`TierCaps::hwbuffer_import`). It imports RGBA8 buffers only and needs API 29 or later; with the
+(`TierCaps::hwbuffer_import`). It imports RGBA8 buffers only and needs API 26 or later (the video player hands it hardware
+buffers only on API 29 or later); with the
 knob off, no importer is installed and a native frame is refused, so producers fall back to a CPU
 copy. The `debug.frust.hwbuffer_import` property is honoured in release builds too, because the
 device legs run release builds; setting it needs adb or root and is device-wide. While the knob is
@@ -161,7 +162,7 @@ released only after every surface that bound it has moved on.
 ### `shell-ios-first-frame-above-goal` — the iOS split executor's first frame still lands above the 85 ms goal
 
 **Observed**: overlapping the render thread's GPU bring-up with the UI thread's font-preinit join
-(see [SHELLS_ARCHITECTURE.md](../SHELLS_ARCHITECTURE.md)'s iOS render-thread split) narrowed but did
+(see the iOS render-thread split in [ios-shell.md](../shells/ios-shell.md)) narrowed but did
 not close the gap: the iPhone SE's first frame lands 64-176 ms (median 100) on the published 2026-09-06
 pass in `benchmarks/RESULTS.md`, against a 110 ms pre-overlap baseline and an 85 ms goal (an
 earlier 12-launch probe on the same build read 89-115 ms against a 99 ms baseline). `TextContext::new`'s font preinit is bimodal — 51-65 ms on the fast path,
@@ -285,7 +286,7 @@ view, so interleaved content stays under a later native control, unlike
 **Trigger for removal**: overlay layers sized to their cut, and a `z_index`-aware slot stacking.
 
 **Evidence**: `crates/frust-shell-ios/platform/ios/FrustEmbedding/Sources/FrustEmbedding/FrustViewHost.swift`;
-`crates/frust-shell-macos/src/platform_view.rs`; SHELLS_ARCHITECTURE.md § Native-view hosting.
+`crates/frust-shell-macos/src/platform_view.rs`; `docs/shells/native-view-hosting.md` § Native-view hosting.
 
 ### `nv12-import-unsupported` — the Apple importer takes 32BGRA only
 
@@ -335,8 +336,9 @@ only at the end of its work, and the install follows that moment at once, so the
 before the install whatever thread starts them.
 
 **Applies to**: the Android shell's first frame after every surface install (launch, and a surface
-re-created after a destroy); iOS keeps the install-time pool with the same shape (`adapter_ready` 82
-ms there, not yet re-measured). Every later frame is unaffected; the warm-up worker creates the rest
+re-created after a destroy); iOS keeps the install-time pool with the same shape; there `adapter_ready` fell from 82 to 12
+ms and `first_encode_done → first_frame_presented` went from 6 to 8.5 ms, inside the 25 ms target
+(iPhone SE, re-measured 2026-10-20). Every later frame is unaffected; the warm-up worker creates the rest
 of the modules behind the first frame.
 
 **Why accepted**: the whole first frame is 57 / 106 ms earlier than before the change on the two
