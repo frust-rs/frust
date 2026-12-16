@@ -1301,6 +1301,10 @@ mod tests {
             frust_core::semantics_refresh_generation() > requested,
             "the handled arrow raised a semantics refresh"
         );
+        // Taken before the first frame: a request another test raises after
+        // that frame's paint is owed to the next frame, not to the arrow.
+        let refresh = frust_core::semantics_refresh_generation();
+        let repaint = frust_core::repaint_generation();
         assert_ne!(rig.frame(), ChangeFlags::NONE, "the app adopted the value");
         let update = rig
             .root
@@ -1312,10 +1316,8 @@ mod tests {
 
         // The refresh landed in the frame that adopted the value, so the next
         // frame publishes nothing. Another test may raise a process-wide
-        // request in between; the check only holds when none did.
+        // request since the arrow; the check only holds when none did.
         let seen = rig.root.semantics_generation();
-        let refresh = frust_core::semantics_refresh_generation();
-        let repaint = frust_core::repaint_generation();
         rig.frame();
         if frust_core::semantics_refresh_generation() == refresh
             && frust_core::repaint_generation() == repaint
