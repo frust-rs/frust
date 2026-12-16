@@ -1,23 +1,22 @@
 # PORT.md: a frust-owned patch builder
 
-Card p2-03c (tsk_000001a1169831d4W8yKhj8T), plan fplan_000001a10e032a8eKL91PGxC, written 2026-10-07 on
-`spike/hotpatch` @ 085509c5. Per Ed's Phase 2 direction this document **assumes** the builder is
-frust-owned. It does not argue GO/NO-GO for owning it. It sizes that builder from dx 0.7.10, maps it
-onto frust-drive / frust-cli / frust-tui, designs the five Phase-1 requirements, and ends with a
-card list a follow-up plan can adopt as written.
+Written 2026-10-07 on `spike/hotpatch` @ 085509c5. Per Ed's Phase 2 direction this document
+**assumes** the builder is frust-owned. It does not argue GO/NO-GO for owning it. It sizes that
+builder from dx 0.7.10, maps it onto frust-drive / frust-cli / frust-tui, designs the five Phase-1
+requirements, and ends with a card list a follow-up plan can adopt as written.
 
-**Revision r2-03** (tsk_000001a11723a3cdnNA84QrR, on `spike/hotpatch` @ 5adc7136) answers the
-Phase 2 review round 1: the L2 witness now comes from the image that created the value (2.c), L3
-compares against every live image, not only the base (2.c), Windows is apply-disabled until a PDB
-type-record gate exists (5), and section 7 carries the 493 ms estimate, the milestone-1 risks and
-the security preconditions (also 3.7).
+**Revision r2-03** (on `spike/hotpatch` @ 5adc7136) answers the Phase 2 review round 1: the L2
+witness now comes from the image that created the value (2.c), L3 compares against every live image,
+not only the base (2.c), Windows is apply-disabled until a PDB type-record gate exists (5), and
+section 7 carries the 493 ms estimate, the milestone-1 risks and the security preconditions (also
+3.7).
 
-**Revision r2-04** (tsk_000001a117b592910ov4DT6j, on `spike/hotpatch` @ e4c56f21) answers the
-review of r2-03 (round rvr_000001a11758aeedOYMAqhXK). L2 is narrowed to components hosted in their
-own erased `Box<dyn Widget>`, after an `Either` arm-swap counterexample, and a witness mismatch now
-leaks the state instead of tearing it down (2.c, new H1-11 row D5). A late L2 mismatch makes the
-next apply fail closed (2.c, 3.6, H0-01). A fall-through is judged by its missed key, not a count
-(2.c, 2.d, 3.6). Every citation into the files cards r2-01 and r2-02 changed is re-anchored.
+**Revision r2-04** (on `spike/hotpatch` @ e4c56f21) answers the review of r2-03. L2 is narrowed to
+components hosted in their own erased `Box<dyn Widget>`, after an `Either` arm-swap counterexample,
+and a witness mismatch now leaks the state instead of tearing it down (2.c, new H1-11 row D5). A
+late L2 mismatch makes the next apply fail closed (2.c, 3.6, H0-01). A fall-through is judged by its
+missed key, not a count (2.c, 2.d, 3.6). Every citation into the files cards r2-01 and r2-02 changed
+is re-anchored.
 
 **Citation conventions.**
 
@@ -676,7 +675,7 @@ is not always the caller (the nested-component case under L2 below).
    - Otherwise they print `restart required`.
    - The desktop shell's unconditional `log::info!("frust-hotpatch: applied ...")`
      (`crates/frust-shell-desktop/src/app_handler.rs:2559-2560`) becomes a `debug!`-level probe and
-     is never the success signal (act_000001a11662d3d7REewEc83).
+     is never the success signal.
 
 **Deferred (optional card H5-01, after milestone 1 data).** Replaying path dependencies needs
 three things:
@@ -1089,8 +1088,8 @@ Notation:
 | H0-00 | **Gate on milestone 1.** Row D3: measure a return-type-changing `build` edit (wrap the root `column()` in another container) with dx 0.7.10 on the two-package spike; record whether it no-ops, corrupts or crashes, with a guard-malloc leg. A behaviour the L1 + L3 argument (2.c) does not predict stops the plan at H0 for a redesign | `examples/hotpatch-spike/measure.sh`, `examples/hotpatch-spike/RESULTS.md` | medium | – | `bash -n examples/hotpatch-spike/measure.sh`; `PRE_RUN_PAUSE=20 POST_RUN_PAUSE=15 ./measure.sh --target return-type --runs 3` (GUI session); spike gate from `examples/hotpatch-spike`: `cargo build && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --check` |
 | H0-01 | frust-hotpatch (on top of r2-01): seam hit counter; missed-key recording (each distinct missed `HotFn` key as `(image, link_address)`, image 0 = base, n = n-th loaded patch; `fall_through_count` may stay as a count beside it, 2.c); app-owned ASLR anchor (`set_anchor`; patch anchor by name; apply refuses while no anchor is set), `debug_assertions` gate on `apply_patch`, safe `apply_from_devtools(bytes_path, table)` entry whose path is always the one the app wrote; `report_layout_mismatch(type, stored, own)` records kept until reported, readable for `hotpatch_info`, and the apply entry **refuses while any is unreported** (loads nothing, answers `applied: false` with the records, 2.c "When a mismatch surfaces") | `crates/frust-hotpatch/src/{lib.rs,patch.rs,hot_fn.rs,anchor.rs}`, `crates/frust-hotpatch/README.md` | medium | – | `cargo test -p frust-hotpatch`; `cargo clippy -p frust-hotpatch --all-targets -- -D warnings`; `cargo clippy -p frust-hotpatch --target aarch64-apple-ios-sim -- -D warnings`; `cargo ndk -t arm64-v8a build -p frust-hotpatch` |
 | H0-02 | frust-core seam v2: `build_erased::<C>(c, s, witness)` erasing inside the hot fn (`// erasure: keep`); under the feature `ComponentWidget<C>` is `repr(C)` with `witness: SeamWitness` first and `state: ManuallyDrop<Box<C::State>>`; the witness is written in `ComponentView::build` and checked first in `rebuild`, `teardown` and `Drop`; on a mismatch `rebuild` is skipped, `teardown` does not proceed, `Drop` leaks the state box (no `drop_in_place`, no dealloc) but disposes the owner, and each calls `report_layout_mismatch` (2.c design (ii)); `frust::app!` routes the root build through the seam with the driver's own witness and emits/registers `__frust_hotpatch_anchor` | `crates/frust-core/src/{hotpatch.rs,component.rs,lib.rs}`, `crates/frust/src/lib.rs` | complex | H0-01 | `cargo test -p frust-core --features hotpatch` (incl. a nested-component test: a widget whose stored witness differs from the running code's is never rebuilt, its state is never touched, and a mismatch is reported; an **`Either` arm-swap test** (frust-core cannot depend on frust-widgets, so the test defines a two-arm view whose element holds the live arm inline, `Either`'s shape): a component held inline in one arm, its stored witness overwritten through a test-only hook to simulate another image, is swapped out by that view's rebuild, and its state is neither dropped nor freed (a drop-counting `State` records no drop), its owner is disposed and a mismatch is reported; and a test that `ComponentWidget<C>`'s size and field offsets are equal for two `C` with different `State` sizes); `cargo test -p frust-ui --features hotpatch`; `cargo clippy -p frust-core -p frust-ui --features hotpatch --all-targets -- -D warnings`; `scripts/ci/erasure-check.sh` |
-| H0-03 | `ShellUserEvent` `#[non_exhaustive]` (act_000001a11662c289GdGV5Rpy); `HotPatched` probe demoted to `debug!`, no success wording | `crates/frust-shell-desktop/src/app_handler.rs` | simple | H0-02 | `cargo test -p frust-shell-desktop`; `cargo test -p frust-shell-desktop --features hotpatch`; `cargo clippy -p frust-shell-desktop --features hotpatch --all-targets -- -D warnings` |
-| H0-04 | CI gate compiling and testing the feature-on seam (act_000001a11662c5659hJI8KwH, act_000001a11662d3d4Z8iSAha4, act_000001a11662dc287JopeXfV) | `scripts/ci/hotpatch-feature-gate.sh`, `.github/workflows/ci.yml` | simple | H0-03 | `bash scripts/ci/hotpatch-feature-gate.sh` (runs `cargo test`/`clippy -D warnings` for `-p frust-hotpatch`, `-p frust-core --features hotpatch`, `-p frust-shell-desktop --features hotpatch`, `-p frust-ui --features hotpatch`); `bash -n` on the script |
+| H0-03 | `ShellUserEvent` `#[non_exhaustive]`; `HotPatched` probe demoted to `debug!`, no success wording | `crates/frust-shell-desktop/src/app_handler.rs` | simple | H0-02 | `cargo test -p frust-shell-desktop`; `cargo test -p frust-shell-desktop --features hotpatch`; `cargo clippy -p frust-shell-desktop --features hotpatch --all-targets -- -D warnings` |
+| H0-04 | CI gate compiling and testing the feature-on seam | `scripts/ci/hotpatch-feature-gate.sh`, `.github/workflows/ci.yml` | simple | H0-03 | `bash scripts/ci/hotpatch-feature-gate.sh` (runs `cargo test`/`clippy -D warnings` for `-p frust-hotpatch`, `-p frust-core --features hotpatch`, `-p frust-shell-desktop --features hotpatch`, `-p frust-ui --features hotpatch`); `bash -n` on the script |
 | H0-05 | Publishability of the optional dependency: frust-hotpatch becomes publishable (`publish` removed; `version.workspace`; license files), so `cargo publish -p frust-core` no longer fails on an unpublished optional dep. First crates.io upload stays a hand step (`.github/workflows/release.yml:4`). | `crates/frust-hotpatch/Cargo.toml`, `crates/frust-hotpatch/LICENSE-MIT`, `crates/frust-hotpatch/LICENSE-APACHE` | simple | H0-01 | `cargo publish -p frust-hotpatch --dry-run --locked`; `cargo publish --workspace --locked --dry-run` (the release job's own check, `.github/workflows/release.yml:67-68`) |
 
 #### Phase H1: the desktop builder (macOS + Linux), milestone 1
@@ -1141,7 +1140,7 @@ Notation:
 
 | ID | Title | Write scope | Cx | Deps | Verification |
 |---|---|---|---|---|---|
-| D-01 | **Doc card.** CORE + SHELLS entries for the seam, `set_patch_listener`, the `frust → shell → core` `hotpatch` feature chain and the anchor (act_000001a11662c563ATp0EhAG, act_000001a11662ca36slqbrdcZ) | `docs/CORE_ARCHITECTURE.md`, `docs/SHELLS_ARCHITECTURE.md` | simple | H0-03 | budgets per `docs/DOC_POLICY.md` |
+| D-01 | **Doc card.** CORE + SHELLS entries for the seam, `set_patch_listener`, the `frust → shell → core` `hotpatch` feature chain and the anchor | `docs/CORE_ARCHITECTURE.md`, `docs/SHELLS_ARCHITECTURE.md` | simple | H0-03 | budgets per `docs/DOC_POLICY.md` |
 | D-02 | **Doc card.** DEVTOOLS (three methods, `HotPatch` capability), CLI (`hotpatch` module, wrapper entry), TUI (Watch hot path) | `docs/DEVTOOLS_ARCHITECTURE.md`, `docs/CLI_ARCHITECTURE.md`, `docs/TUI_ARCHITECTURE.md` | simple | H1-10 | budgets |
 | D-03 | **Doc card.** Version-Pin rows: `object`, `ar`, `gimli`, `rustc-demangle`, later `pdb` in CLI_DEVELOPMENT's table (`docs/DEVELOPMENT.md:406` owner), `base64` gaining a SHELLS consumer; toolchain-bump rule gains "and `scripts/ci/hotpatch-canary.sh` passes" (`docs/DEVELOPMENT.md:412-415`); test-gate rows for the feature gate and canary; DOC_POLICY unit row placing `crates/frust-hotpatch` in CORE (`docs/DOC_POLICY.md:22-33`); CODE_STANDARDS sanctioned-unsafe register entry for `crates/frust-hotpatch` (`docs/CODE_STANDARDS.md:14-23`) | `docs/DEVELOPMENT.md`, `docs/CLI_DEVELOPMENT.md`, `docs/TESTING.md`, `docs/DOC_POLICY.md`, `docs/CODE_STANDARDS.md` | medium | H1-00, H1-12, H0-05 | budgets |
 | D-04 | **Doc card.** LIMITATIONS: rewrite `no-hot-reload-restart-is-a-rebuild` (desktop hot patch; restart-required cases (c)-(e); the layout guarantee is DWARF-targets-only; Windows apply-disabled until H3-02/H3-03; iOS device and web out) | `docs/LIMITATIONS.md` | simple | H1-11 | budgets |

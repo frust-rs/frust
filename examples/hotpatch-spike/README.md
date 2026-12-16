@@ -17,7 +17,11 @@ hotpatch-spike/
 ├── Cargo.toml        workspace only: members app + runner, dev-profile opt-level override
 ├── app/              lib package `hotpatch-spike-app`: SpikeApp, HomePage, CounterCard, frust::app!
 ├── runner/           bin package `hotpatch-spike`: dioxus_devtools::connect -> frust_hotpatch::apply_patch (debug only), then __frust_main()
-└── measure.sh        edit-to-frame timing (hot patch or restart)
+├── measure.sh        edit-to-frame timing (hot patch or restart)
+├── android-probe/    Android load probe (own README)
+├── ios-probe/        iOS simulator load probe (own README)
+├── RESULTS.md        the measurements
+└── PORT.md           design of a frust-owned patch builder
 ```
 
 ## Findings
@@ -103,8 +107,9 @@ The first `dx serve` does a cold fat build of frust and wgpu, which takes minute
 ./measure.sh --target state-type            # swaps HomeState for a tuple: State TYPE change (row D)
 ./measure.sh --target state-field           # adds `extra: u32` to struct HomeState: LAYOUT change (row D2)
 STATE_FIELD_WRITE=1 ./measure.sh --target state-field   # ...and the patched build writes it
+./measure.sh --target return-type           # wraps HomePage::build's root in a stack(): return-type change
 ./measure.sh --restart                      # baseline: rebuild + relaunch per edit
-./measure.sh --help
+./measure.sh --help                         # every target, and the --frust-run, device and Windows modes
 ```
 
 Each run rewrites the marked line(s) in place (`// SENTINEL-HOME`, `// SENTINEL-CARD`,
@@ -131,8 +136,8 @@ State change.
 
 ## Results
 
-Measurements are recorded in `RESULTS.md` (p1-03b, plus row D2 and the corrections from review
-round r1-01), not here.
+Measurements, including row D2 and the corrections recorded against it, are in `RESULTS.md`, not
+here. `PORT.md` designs a frust-owned patch builder from them.
 
 ## Gates
 
