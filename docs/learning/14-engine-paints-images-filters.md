@@ -8,26 +8,26 @@ texture, an offscreen shader target). This lab reads each resource and runs its 
 
 ## Where it lives
 
-| Thing | File | Anchor |
-|---|---|---|
-| `LutRequest`, `BrushEncoding`, `ImageEncoding` | `crates/frust-engine/src/compile/paint.rs` | ≈51, ≈58, ≈73 |
-| `encode_brush` / `encode_image_command` / `encode_image` / `resolve_lut_request` | same file | ≈97–136, ≈181, ≈223–261, ≈312 |
-| `GpuEncodedImage` … `GpuEncodedPaint`, `lower_encoded_paint` | `crates/frust-engine/src/gpu/paint_texture.rs` | ≈25–150, ≈282 |
-| `PaintType`, `pack_paint_descriptor` (bits of `paint_and_rect_flag`) | `crates/frust-engine/src/gpu/strips.rs` | ≈50, ≈76 |
-| `pack_paint` / `resolve_paints` — solid inline vs. indexed record | `crates/frust-engine/src/renderer.rs` | ≈6156, ≈6466 |
-| `GradientTextureLayout`, `CachedRamp`, `GradientCache` | `crates/frust-engine/src/cache/gradients.rs` | ≈39, ≈78, ≈106–366 |
-| `ImageResidency`, `ImageSkip`, `AtlasBudget`, `is_mobile_tier` | `crates/frust-engine/src/cache/images.rs` | ≈1131, ≈240, ≈325, ≈615 |
-| `MAX_UNSEEN_FRAMES`, `ATLAS_PADDING`, `MAX_ATLAS_LAYERS` | same file | ≈199, ≈209, ≈222 |
-| `allocate_under_pressure`, `plan_pressure_eviction`, `layer_admits` | same file | ≈1237, ≈1502, ≈1581 |
-| `atlas_texture_descriptor`, `AtlasArray`, `ensure_layers`, `lower_encoded_image` | `crates/frust-engine/src/gpu/atlas.rs` | ≈162, ≈231, ≈331, ≈548 |
-| `inflated_bounds`, `encode_blurred_rounded_rect` | `crates/frust-engine/src/compile/blur_rrect.rs` | ≈100, ≈123 |
-| `LayerFilter`, `served_filter`, `SERVED_EDGE_MODE`, `MAX_BLUR_SIGMA` | `crates/frust-engine/src/filters/mod.rs` | ≈286, ≈477, ≈279, ≈268 |
-| `blur_passes` / `drop_shadow_passes` | `crates/frust-engine/src/filters/blur.rs` / `crates/frust-engine/src/filters/drop_shadow.rs` | ≈403 / ≈183 |
-| `ExternalExtents`, `ExternalSkip`, `encode_scene_texture` | `crates/frust-engine/src/compile/external.rs` | ≈112, ≈197, ≈240 |
-| `ExternalTextures`, `lower_encoded_external` | `crates/frust-engine/src/gpu/bindings.rs` | ≈208, ≈357 |
-| `ShaderQuadPass`, `frame_demands`, `culled_program_ids` | `crates/frust-engine/src/effects/shader_quad.rs` | ≈455, ≈296, ≈387 |
-| `ShaderEffects`, `quantized_target_key`, `MAX_TARGETS_PER_ID` | `crates/frust-gpu/src/effects.rs` | ≈313, ≈207, ≈185 |
-| `atlas_disabled`, `atlas_size`, `shader_effects_disabled` | `crates/frust-engine/src/config.rs` | ≈210, ≈432, ≈343 |
+| Thing | File |
+|---|---|
+| `LutRequest`, `BrushEncoding`, `ImageEncoding` | `crates/frust-engine/src/compile/paint.rs` |
+| `encode_brush` / `encode_image_command` / `encode_image` / `resolve_lut_request` | same file |
+| `GpuEncodedImage` … `GpuEncodedPaint`, `lower_encoded_paint` | `crates/frust-engine/src/gpu/paint_texture.rs` |
+| `PaintType`, `pack_paint_descriptor` (bits of `paint_and_rect_flag`) | `crates/frust-engine/src/gpu/strips.rs` |
+| `pack_paint` / `resolve_paints` — solid inline vs. indexed record | `crates/frust-engine/src/renderer.rs` |
+| `GradientTextureLayout`, `CachedRamp`, `GradientCache` | `crates/frust-engine/src/cache/gradients.rs` |
+| `ImageResidency`, `ImageSkip`, `AtlasBudget`, `choose_tier`, `is_mobile_tier` | `crates/frust-engine/src/cache/images.rs` |
+| `MAX_UNSEEN_FRAMES`, `ATLAS_PADDING`, `MAX_ATLAS_LAYERS` | same file |
+| `allocate_under_pressure`, `plan_pressure_eviction`, `layer_admits` | same file |
+| `atlas_texture_descriptor`, `AtlasArray`, `ensure_layers`, `lower_encoded_image` | `crates/frust-engine/src/gpu/atlas.rs` |
+| `inflated_bounds`, `encode_blurred_rounded_rect` | `crates/frust-engine/src/compile/blur_rrect.rs` |
+| `LayerFilter`, `served_filter`, `SERVED_EDGE_MODE`, `MAX_BLUR_SIGMA` | `crates/frust-engine/src/filters/mod.rs` |
+| `blur_passes` / `drop_shadow_passes` | `crates/frust-engine/src/filters/blur.rs` / `crates/frust-engine/src/filters/drop_shadow.rs` |
+| `ExternalExtents`, `ExternalSkip`, `encode_scene_texture` | `crates/frust-engine/src/compile/external.rs` |
+| `ExternalTextures`, `lower_encoded_external` | `crates/frust-engine/src/gpu/bindings.rs` |
+| `ShaderQuadPass`, `frame_demands`, `culled_program_ids` | `crates/frust-engine/src/effects/shader_quad.rs` |
+| `ShaderEffects`, `quantized_target_key`, `MAX_TARGETS_PER_ID` | `crates/frust-gpu/src/effects.rs` |
+| `atlas_disabled`, `atlas_size`, `shader_effects_disabled` | `crates/frust-engine/src/config.rs` |
 
 ## The five ideas
 
@@ -64,11 +64,16 @@ texture, an offscreen shader target). This lab reads each resource and runs its 
    rectangle on the `peniko::Blob` id behind a `Command::Image`'s `ImageData`, allocating through
    `vello_common`'s `ImageCache` over a `MultiAtlasManager` — pure rectangle packing, no device, so
    all of it is host-testable. The same `ImageCache` is the glyph atlas's allocator too (one id
-   space, one texture array). `AtlasBudget::for_caps` picks `MOBILE` (1024², 4 layers) or `DESKTOP`
-   (2048², 8 layers) via `is_mobile_tier`, which reads **two** `TierCaps` fields:
-   `downlevel_profile != DownlevelProfile::Full` **or** `transient_saves_memory`. (So on a
-   full-profile Vulkan/Metal adapter the choice does come down to `transient_saves_memory` alone;
-   a GLES/WebGL2 adapter takes mobile whatever that flag says.) It then clamps to the adapter's
+   space, one texture array). `AtlasBudget::for_caps` asks `choose_tier` for an `AtlasTier` —
+   `Mobile` (`MOBILE`: 1024²,
+   4 layers), `MobileLarge` (`MOBILE_LARGE_WIDE`: 2048², 4 layers, or `MOBILE_LARGE_DEEP`: 1024²,
+   16 layers when the adapter's texture edge stops short of 2048) or `Desktop` (`DESKTOP`: 2048²,
+   8 layers). `choose_tier` runs in order: a downlevel profile is `Mobile`; an adapter named in
+   `ADAPTER_FAMILIES` takes its family's tier (a mobile family earns `MobileLarge` on a device with
+   at least `mobile_large_min_memory()` of memory, and an Apple adapter on macOS is `Desktop`);
+   any other adapter keeps `is_mobile_tier`'s read of two `TierCaps` fields,
+   `downlevel_profile != DownlevelProfile::Full` **or** `transient_saves_memory`. It then clamps to
+   the adapter's
    `max_texture_dimension_2d`/`max_texture_array_layers` and to `MAX_ATLAS_LAYERS` = 256 (the
    record's `atlas_index` has eight bits). A source larger than one layer is shrunk by
    `fit_extent`/`minify` (box filter) rather than refused. An entry unseen for more than
@@ -107,17 +112,20 @@ texture, an offscreen shader target). This lab reads each resource and runs its 
      `crates/frust-engine/shaders/filters_blur.wgsl` and
      `crates/frust-engine/shaders/filters_drop_shadow.wgsl` prepended) that draws no strips.
    - *External textures:* `Command::SceneTexture` and `Command::ShaderQuad` both end in
-     `draw_external_texture` (`crates/frust-engine/src/compile/mod.rs` ≈1343). `ExternalExtents`
+     `draw_external_texture` (`crates/frust-engine/src/compile/mod.rs`). `ExternalExtents`
      mirrors the texel sizes the host bound via `EngineRenderer::bind_texture`; `bind` refuses a
-     zero or >`u16::MAX` side. `encode_scene_texture` is always `Paint::Indexed`, always
-     `may_have_transparency: true` (so it blends, never occludes); an unbound id is
+     zero or >`u16::MAX` side. `encode_scene_texture` is always `Paint::Indexed`, and
+     `may_have_transparency` is `!hints.opaque` from the registration's `SceneTextureHints` (the
+     default blends, never occludes; `opaque` is the caller's assertion and an untrue one occludes);
+     an unbound id is
      `ExternalSkip::Unregistered`, warned once per id, then debug. The renderer lowers it with
      `lower_encoded_external` into the *image* record with the source-kind bit set, resolving the
      view through `ExternalTextures`.
    - *Shader quads:* `ShaderQuadPass::prepare` runs before the frame, in the same encoder.
      `frame_demands` collapses every quad of one program into one demand (largest extent per axis,
      first quad's time) and, when an extent was supplied with `set_frame_target_extent`, drops
-     quads entirely off-target (`quad_is_culled`, skipped inside a snapshot bracket). frust-render's
+     quads entirely off-target (`quad_is_culled`, skipped inside an open `PushRetained` bracket).
+     frust-render's
      `SurfaceRenderer` builds the pass but never calls that setter today (an open minor finding),
      so on the live path off-screen quads still get targets. The GPU half is
      `frust_gpu::effects::ShaderEffects`: lazy per-program pipeline seeded from the persisted
@@ -141,19 +149,21 @@ From the repo root. Run the crate's tests per file, never bare — see the READM
 cargo test -p frust-engine --test paint_encoding
 ```
 
-15 tests. `solid_brush_encodes_to_a_premultiplied_paint_with_no_side_table_entry` asserts
+`solid_brush_encodes_to_a_premultiplied_paint_with_no_side_table_entry` asserts
 `paints.is_empty()` and `lut_request == None`; `each_gradient_kind_encodes_to_its_encoded_kind`
-puts linear/radial/sweep in the side table; `degenerate_gradient_falls_back_to_a_solid_with_no_lut_request`
-is the exception. The last four tests check record bytes and texel offsets without a device.
+puts linear/radial/sweep in the side table;
+`degenerate_gradient_falls_back_to_a_solid_with_no_lut_request`
+is the exception. The file's last four tests check record bytes and texel offsets without a device.
 
 ### 14.2 — One ramp, two placements
 
 ```bash
-cargo test -p frust-engine --lib cache::gradients   # 2 tests: upload refusal vs. exact fit
+cargo test -p frust-engine --lib cache::gradients   # upload refusal vs. exact fit
 ```
 
 Then write a throwaway integration test (delete it afterwards) that encodes one two-stop linear
-gradient under `Affine::IDENTITY` and under `Affine::rotate(0.7).then_translate((40.0, 90.0).into())`,
+gradient under `Affine::IDENTITY` and under `Affine::rotate(0.7).then_translate((40.0,
+90.0).into())`,
 resolves both `LutRequest`s against a `GradientCache::new(8, Level::new())`, and asserts:
 
 ```rust
@@ -169,12 +179,12 @@ assert_eq!(cache.entry_count(), 1); assert_eq!(ra, rb); // one ramp: {lut_start:
 cargo test -p frust-engine --test images
 ```
 
-32 run (34 declared; the `perf-trace`-gated residency-line tests compile out by default).
 `an_unseen_image_is_reaped_and_its_rectangle_reported_for_clearing` compiles 60 empty frames with
 no eviction, then sees the rectangle come back on the 61st (the reap tests `> MAX_UNSEEN_FRAMES`).
 `a_request_no_eviction_could_satisfy_costs_no_eviction_at_all` draws a 48² image among four 32²
 images in a four-slot atlas for eight frames: one skip per frame, zero uploads and clears after
-frame 0, `pressure_evictions() == 0`. Also try `--test atlas_churn` (47 pass, 2 GPU-ignored).
+frame 0, `pressure_evictions() == 0`. Also try `--test atlas_churn` (host tests; two GPU cases are
+ignored).
 
 ### 14.4 — What filters are served
 
@@ -182,16 +192,18 @@ frame 0, `pressure_evictions() == 0`. Also try `--test atlas_churn` (47 pass, 2 
 cargo test -p frust-engine --test filters
 ```
 
-55 pass, 7 ignored (GPU). Refusals: `every_filter_but_the_blur_or_drop_shadow_is_still_refused_by_name`
-(a flood; the reason must say "Gaussian blur"), `a_drop_shadow_that_composites_the_original_is_refused_by_name`,
+Some cases need a GPU and are ignored. Refusals:
+`every_filter_but_the_blur_or_drop_shadow_is_still_refused_by_name`
+(a flood; the reason must say "Gaussian blur"),
+`a_drop_shadow_that_composites_the_original_is_refused_by_name`,
 `an_edge_mode_the_kernels_do_not_implement_is_refused_by_name`. The pass plan is
-`a_blur_is_its_decimations_a_convolution_and_the_way_back`. `--test blur_rrect` (14) is the shadow.
+`a_blur_is_its_decimations_a_convolution_and_the_way_back`. `--test blur_rrect` is the shadow.
 
 ### 14.5 — Culling and quantisation
 
 ```bash
-cargo test -p frust-engine --lib effects::shader_quad   # 42: clamp_size, requested_size, culling
-cargo test -p frust-gpu --lib quantized_target_key       # 5: the 256 px quantum lives here
+cargo test -p frust-engine --lib effects::shader_quad   # clamp_size, requested_size, culling
+cargo test -p frust-gpu --lib quantized_target_key       # the 256 px quantum lives here
 ```
 
 Read `a_quad_entirely_outside_the_target_extent_demands_nothing` next to
@@ -200,7 +212,7 @@ Read `a_quad_entirely_outside_the_target_extent_demands_nothing` next to
 
 ### 14.6 — Follow one `Command::Image` to a texel (read-only)
 
-`crates/frust-engine/src/compile/mod.rs` `Command::Image` arm (≈1184) → the paint step's
+`crates/frust-engine/src/compile/mod.rs` `Command::Image` arm → the paint step's
 `PaintSource::Image` → `encode_image_command` (`natural_to_dest` maps the natural pixel rect onto
 `dest`) → `encode_image` (inverts the transform, `ImageResidency::resolve`, pushes
 `EncodedPaint::Image`, returns `Paint::Indexed`) → renderer `resolve_paints` → `lower_encoded_image`
@@ -223,5 +235,6 @@ when the source-kind bit is set.
   resident with unwritten texels.
 - The atlas tier is a rule, not a single driver answer: `choose_tier` takes a downlevel adapter as
   mobile, then consults the `ADAPTER_FAMILIES` name table, and only then the `is_mobile_tier`
-  capability read; a mobile family with at least 4 GiB of `MemTotal` earns `mobile_large`. Read
-  the `rule=` field of the `frust-perf atlas` line against that order yourself.
+  capability read; a mobile family with at least 4 GiB of device memory (3 GiB on iOS) earns
+  `mobile_large`, and an Apple adapter on macOS takes the desktop tier. Read the `rule=` field of
+  the `frust-perf atlas` line against that order yourself (the line needs a `perf-trace` build).
