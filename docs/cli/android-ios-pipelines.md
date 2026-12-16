@@ -43,7 +43,8 @@ feature passthrough, `frust clean`, or the devtools client and metrics sampler.
   — never inside `BuildInfo`'s mode/flavor/defines funnel. The app version is separate:
   `build_info::resolve_version` picks `--build-name`/`--build-number`, else `[app]
   version`/`build-number`, else the platform default (a `ResolvedVersion` recording each value's
-  `VersionSource`). On the four release lanes only, `extra_features()`'s output is charset-validated
+  `VersionSource`). On the four `build` lanes only (`apk`, `appbundle`, `ios`, `ipa`, in any build
+  mode), `extra_features()`'s output is charset-validated
   (`feature_token_charset_ok`/ `validate_feature_token_charset`, cargo's own `[A-Za-z0-9_.-]+`,
   optionally `<pkg>/`-prefixed; `crates/frust-cli/src/cli.rs`) and then refused outright if any
   token would enable the in-app devtools listener (`refuse_devtools_features`,
@@ -52,7 +53,7 @@ feature passthrough, `frust clean`, or the devtools client and metrics sampler.
   `cargo_manifest::feature_enables_devtools` under `frust` or the cargo-resolved key, `?/` too,
   failing closed to any key when cargo cannot resolve it) — release artifacts must keep the listener
   compiled out (see [DEVTOOLS_ARCHITECTURE.md](../DEVTOOLS_ARCHITECTURE.md)'s Trust model);
-  debug/profile lanes and `frust run` skip both checks. The surviving list is threaded into
+  `frust run` skips both checks. The surviving list is threaded into
   `frust-drive::cargo_manifest::resolve_release_features(.., extra)`, which appends it
   strictly *after* the build mode's own `frust/perf-trace`+`frust/devtools`/`lean` selection.
   Debug/profile/hot builds spell the mode's features `<key>/perf-trace`, `<key>/devtools`,

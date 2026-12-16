@@ -50,14 +50,16 @@ pending-edit reporting.
   entry in the base, since the system pickers need neither; its optional `library` feature adds the
   Cargo feature, the Android `READ_MEDIA_*` permissions, `NSPhotoLibraryUsageDescription` and the
   `Photos` and `ImageIO` links (the latter for `asset_metadata`, the same value `decode` writes, so
-  both features link it once); its optional `save` feature adds the Cargo feature,
+  both features link it once); `library-images` and `library-videos` do the same for one media
+  kind (the image or the video read permission, with `READ_MEDIA_VISUAL_USER_SELECTED` and
+  `READ_EXTERNAL_STORAGE`); its optional `save` feature adds the Cargo feature,
   `NSPhotoLibraryAddUsageDescription` and the `Photos` link, repeating `permissions`' `photos-add`
   lines so both compose without duplicates, and no Android permission; its optional `decode` feature
   adds the Cargo feature and the `ImageIO` link, with no permission or plist entry), then
-  `permissions` (the plugin's own Gradle module plus five optional features — `photos`,
-  `photos-add`, `camera`, `microphone`, `media-location` — each carrying its app-side
-  `ManifestPermission`s, Info.plist usage strings, framework links and, for camera/microphone, macOS
-  entitlements; an entry the app already has, such as the `camera` plugin's
+  `permissions` (the plugin's own Gradle module plus seven optional features — `photos`,
+  `photos-images`, `photos-videos`, `photos-add`, `camera`, `microphone`, `media-location` — each
+  carrying its app-side `ManifestPermission`s, Info.plist usage strings, framework links and, for
+  camera/microphone, macOS entitlements; an entry the app already has, such as the `camera` plugin's
   `NSCameraUsageDescription`, is left alone), then `device-info` (a Cargo-dependency-only entry),
   then `material-i18n` and `connectivity`, then `share` (the Cargo dependency plus its own Gradle
   module, which carries the `FileProvider` behind `Share::files`; OS-capability entries), `qr`

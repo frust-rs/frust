@@ -49,7 +49,8 @@ resolution, or icon generation.
   app also ships a `.cargo/config.toml` (a verbatim `template_manifest.json` entry) holding the
   Android link flags, byte-identical to the repository root's copy and kept so by `profile_sync` — a
   generated project sits outside any checkout, and with it beyond the reach of the root file Cargo
-  would otherwise have merged in (see [DEVELOPMENT.md](../DEVELOPMENT.md) § Build). The Android
+  would otherwise have merged in (see
+  [build-and-environment.md](../development/build-and-environment.md)). The Android
   template's manifest names the app-owned `@style/FrustAppTheme` on both the application and the
   activity; `res/values/themes.xml` defines it over the platform
   `android:Theme.Material.NoActionBar`, and it is the one style a plugin's theme-parent edit
