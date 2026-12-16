@@ -40,8 +40,8 @@ spans or `TextOverflow`.
   elsewhere); when adjacent spans differ in size, family, weight, width or letter spacing, the
   ellipsis can follow another span's glyph.
 
-- `TextContext::register_fonts` hot-swaps app-supplied fonts and clears the shape cache. It re-shapes nothing
-  retained elsewhere, so the caller must force a layout and paint pass.
+- `TextContext::register_fonts` hot-swaps app-supplied fonts and clears the shape cache. It
+  re-shapes nothing retained elsewhere, so the caller must force a layout and paint pass.
 
 ## Key Types
 

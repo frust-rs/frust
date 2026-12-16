@@ -20,15 +20,17 @@ LAW; re-run the row's tripwire after touching it, and never run a blind `cargo u
 
 `arboard =3.6.1` is the other pin this unit consumes without owning: `frust-shell-desktop`'s
 clipboard route and `frust-clipboard`'s desktop backend resolve one shared row, kept with the plugin
-that owns it ([PLUGINS_DEVELOPMENT.md](../PLUGINS_DEVELOPMENT.md)'s Version Pins) rather than split
-in two here. That row carries a tripwire for each consumer and a bump must clear both — including
-this unit's, since the two hold arboard differently (one long-lived instance on the shell's
+that owns it ([pins-platform-and-os.md](../plugins/pins-platform-and-os.md)) rather than split in
+two here. That row carries a tripwire for each of its three consumers (`frust-clipboard`,
+`frust-shell-desktop`, `frust-tui`) and a bump must clear all of them — including this unit's,
+since the shell and the plugin hold arboard differently (one long-lived instance on the shell's
 clipboard worker thread against the plugin's per-call ones).
 
 `objc2-app-kit 0.3` (the `NSApplication`/`NSResponder` slice `frust-shell-macos` names directly, for
-the Dock-reopen observer, plus `NSWindow`/`NSButton`/`NSControl` for `title_buttons`) joins the
-objc2 pin family owned by [PLUGINS_DEVELOPMENT.md](../PLUGINS_DEVELOPMENT.md) rather than getting a
-row here — see its Version Pins table. `frust-shell-macos`'s own manifest declares it with a literal
+the Dock-reopen observer, plus `NSWindow`/`NSButton`/`NSControl` for `title_buttons` and `NSEvent`,
+`NSScreen`, `NSView` and `NSGraphics`) joins the objc2 pin family owned by the plugins unit
+([pins-platform-and-os.md](../plugins/pins-platform-and-os.md)) rather than getting a row here.
+`frust-shell-macos`'s own manifest declares it with a literal
 version and a trimmed `default-features = false` feature list, not `{ workspace = true }`, because
 Cargo forbids a member from overriding `default-features` on a workspace row that doesn't set it;
 the two must be kept in step (same workaround as `plugins/clipboard`'s `objc2-ui-kit` row). Known
