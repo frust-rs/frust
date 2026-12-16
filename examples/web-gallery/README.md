@@ -16,8 +16,8 @@ installed `wasm-bindgen-cli`.
 
 - `?case=<slug>` (for example `?case=button`, `?case=material/button`) renders that case alone,
   under a small `< Index` header row and title, inside a scroll view. The case is built from the
-  registry's interactive constructor when one exists for the slug (`frust_gallery::find_interactive`),
-  otherwise from the case's own `build`.
+  registry's interactive constructor when one exists for the slug
+  (`frust_gallery::find_interactive`), otherwise from the case's own `build`.
 - No `?case=`, or a slug the registry does not carry, shows the index page: a window-metrics line,
   a filter box (matches slug or title), a virtualized scrollable list of every case, and a ticking
   counter. A background `frust::spawn_local` task writes an `RwSignal` once a second and the page
