@@ -134,11 +134,11 @@ the floating glass bar are `UITabBarController` features");
 
 ### `native-widgets-alert-drop-leaves-platform-ui` — on iOS a successor that displaces a sheet mid-swipe can get `NoHost`, and a cancelled swipe leaves a sheet nobody can answer
 
-**Observed**: dropping a `Presentation` frees its Busy slot but not the platform UI, and a later request takes the abandoned one down first (the public contract, stated in `present/mod.rs`'s module doc and the `show_native_alert` rustdoc). On iOS that hand-off has one accepted race: a successor request arriving while the user's swipe is still animating a displaced sheet away resolves it at once (`DisplacedAction::ResolveAndContinue`, `apple_host.rs`) without waiting for that animation, so the successor's own presentation attempt can find UIKit still mid-transition and resolve `PresentError::NoHost` instead of showing. If the user's swipe is then cancelled, the old sheet is back on screen with no live entry to answer it, and only another swipe removes it: a further programmatic `dismiss` cannot.
+**Observed**: dropping a `Presentation` frees its Busy slot but not the platform UI, and a later request takes the abandoned one down first (stated in `docs/native-widgets/presentations.md` and in the *A displaced presentation* module docs of `apple_alert.rs` and `apple_sheet.rs`). On iOS that hand-off has one accepted race: a successor request arriving while the user's swipe is still animating a displaced sheet away resolves it at once (`DisplacedAction::ResolveAndContinue`, `apple_host.rs`) without waiting for that animation, so the successor's own presentation attempt can find UIKit still mid-transition and resolve `PresentError::NoHost` instead of showing. If the user's swipe is then cancelled, the old sheet is back on screen with no live entry to answer it, and only another swipe removes it: a further programmatic `dismiss` cannot.
 
 **Applies to**: iOS/iPadOS apps that drop a sheet's future (or replace a sheet) while the user may be swiping it away.
 
-**Workaround**: dismiss a sheet through its handle (`dismiss`) before presenting its successor, rather than dropping its future.
+**Workaround**: keep the sheet's `Presentation`, take it down with `dismiss` on its handle, and present the successor only after that future resolves (it resolves `Dismissed(User)` if the user's swipe finishes first). A successor requested before then is refused `Busy` instead of displacing the sheet. Read from the code, not run on a device.
 
 **Why accepted**: waiting for the platform's dismissal animation would block the successor on a transition the user controls; the race is narrow and the common path (dismiss, then present) is unaffected.
 

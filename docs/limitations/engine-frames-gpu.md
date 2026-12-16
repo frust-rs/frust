@@ -20,8 +20,10 @@ stroke width cost ~420 ms/4.8 MB producing zero strips. There is no other
 renderer to fall back to, so a scene that emits non-finite geometry (a `NaN`
 dash pattern included) simply refuses that frame rather than drawing
 anything: one non-finite value from app paint code refuses the whole frame, and the screen
-keeps the previous one (a plan-stage refusal, decided before the swapchain is acquired; see
-`engine-scheduler-skip-on-escalation`).
+keeps the previous one (a plan-stage refusal, decided before the swapchain is acquired). Two
+exceptions: a frame planned again after the acquire (a resize or a changed target) presents a clear
+to the base colour on the direct path (see `engine-scheduler-skip-on-escalation`), and a new surface
+has no previous frame to keep.
 
 **Accepted because**: the inputs a refusal fires on are already erroneous
 (non-finite geometry describes nothing drawable); refusing loudly beats
