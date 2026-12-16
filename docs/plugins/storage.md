@@ -8,8 +8,8 @@ Read when: touching a persistence plugin, its backends, its error enums or the d
 
 ## Overview
 
-Four further crates reach no real OS capability at all: `plugins/database` (`frust-database`), the
-tier's first such, a synchronous embedded SQL API over a swappable SQLite/Turso engine seam;
+`plugins/database` (`frust-database`) reaches no real OS capability at all: it is a synchronous
+embedded SQL API over a swappable SQLite/Turso engine seam, and the tier's first such crate.
 
 ## Module Structure
 
@@ -57,4 +57,4 @@ after `nativeInitPlatform`.
 |------|---------|
 | `SharedPreferences` / `PrefsError` | The KV-store handle and its typed error enum |
 | `SecureStorage` / `SecureStorageError` / `AuthPolicy` / `Accessibility` | The secure-store handle, its error enum, and the biometric-gate/accessibility policy types |
-| `Database` / `Value` / `Engine` / `Migration` / `DatabaseError` | The embedded-SQL entry point (one serialized connection per handle, `Send + Sync`); the five-SQLite-storage-class param/result value; the compiled-engine selector (`Sqlite`/`Turso`, `#[non_exhaustive]`); the typed error enum (`Storage`, `Sql`, `AsyncContext`, `EngineUnavailable`, `Reentrant`, `Migration`); `Migration` is an ordered schema step (`to_version` + `statements`) applied by `Database::migrate`, one transaction per step; `DatabaseError::Migration` flags an out-of-order list or a database newer than the last step |
+| `Database` / `Value` / `Engine` / `Migration` / `DatabaseError` | The embedded-SQL entry point (one serialized connection per handle, `Send + Sync`); the five-SQLite-storage-class param/result value; the compiled-engine selector (`Sqlite`/`Turso`, `#[non_exhaustive]`); the typed error enum (`Storage`, `Sql`, `AsyncContext`, `EngineUnavailable`, `Reentrant`, `Migration`, `FailedTransaction`, the last answering every call on a handle whose recovery `ROLLBACK` failed); `Migration` is an ordered schema step (`to_version` + `statements`) applied by `Database::migrate`, one transaction per step; `DatabaseError::Migration` flags an out-of-order list or a database newer than the last step |
