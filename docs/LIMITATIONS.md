@@ -14,21 +14,21 @@ code comments can cite. When a limitation is fixed, delete its entry rather
 than marking it resolved-in-place — this file describes current-state gaps
 only.
 
-Entries: 422
+Entries: 408
 
 Entries live in one file per area under `docs/limitations/`, in their original order.
 
 | Area file | Entries | Scope |
 |-----------|--------:|-------|
-| [limitations/android-platform.md](limitations/android-platform.md) | 17 | Android thread-local budget, native overlays, texture-bus import and first-frame costs, plus Apple overlay limits. |
-| [limitations/auth-session.md](limitations/auth-session.md) | 9 | The auth-session plugin: Android Custom Tabs, loopback listener and https callbacks. |
+| [limitations/android-platform.md](limitations/android-platform.md) | 15 | Android thread-local budget, native overlays, texture-bus import and first-frame costs, plus Apple overlay limits. |
+| [limitations/auth-session.md](limitations/auth-session.md) | 8 | The auth-session plugin: Android Custom Tabs, loopback listener and https callbacks. |
 | [limitations/beui-components.md](limitations/beui-components.md) | 9 | Named gaps in the beUI component, agents and blocks catalogs: focus, consent, density, sidebar, modal back. |
 | [limitations/beui-gpu-fidelity.md](limitations/beui-gpu-fidelity.md) | 6 | Not-ported components, backdrop blur, per-character text, 3D approximations and gpu_fx fidelity. |
-| [limitations/camera-barcode-video.md](limitations/camera-barcode-video.md) | 13 | The camera, barcode and video plugins and hosted platform views on desktop. |
-| [limitations/cli-scaffolding.md](limitations/cli-scaffolding.md) | 19 | The frust CLI/TUI scaffolding, plugin add and manifest limits, build gaps and release-graph quirks. |
+| [limitations/camera-barcode-video.md](limitations/camera-barcode-video.md) | 12 | The camera, barcode and video plugins and hosted platform views on desktop. |
+| [limitations/cli-scaffolding.md](limitations/cli-scaffolding.md) | 13 | The frust CLI/TUI scaffolding, plugin add and manifest limits, build gaps and release-graph quirks. |
 | [limitations/dap.md](limitations/dap.md) | 7 | The frust-dap debug adapter and its IDE config generation. |
-| [limitations/database.md](limitations/database.md) | 6 | The sqlite and turso engines and their conformance gaps. |
-| [limitations/desktop-shells.md](limitations/desktop-shells.md) | 16 | Window, decoration, menu, installer and lifecycle limits of the macOS, Linux and Windows shells. |
+| [limitations/database.md](limitations/database.md) | 4 | The sqlite and turso engines and their conformance gaps. |
+| [limitations/desktop-shells.md](limitations/desktop-shells.md) | 14 | Window, decoration, menu, installer and lifecycle limits of the macOS, Linux and Windows shells. |
 | [limitations/engine-frames-gpu.md](limitations/engine-frames-gpu.md) | 17 | Frame refusal, scheduling, layers, wgpu backend quirks, external passes and window insets. |
 | [limitations/engine-text-glyphs.md](limitations/engine-text-glyphs.md) | 12 | Glyph and bitmap atlases, hinting, faux styles, hvgl faces, ellipsis and the font cache. |
 | [limitations/file-dialogs-clipboard.md](limitations/file-dialogs-clipboard.md) | 17 | The file-dialogs and clipboard plugins on every platform. |

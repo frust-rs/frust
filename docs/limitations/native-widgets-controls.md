@@ -255,8 +255,8 @@ the modal's scrim (whether a tap on one reaches the control was not checked). On
 Frust parts page
 (OnePlus 9, Android 15) the eight native switches stayed on top of the open bottom sheet's scrim.
 
-**Applies to**: any frust-drawn modal, popover or scrim opened over a page that holds native
-controls, on every host that realises overlays only behind `FRUST_OVERLAYS` (Android, iOS, macOS).
+**Applies to**: any frust paint recorded after a hosted native view's slot (a modal, popover or
+scrim over native controls, or controls drawn over a video or camera picture), on every host that realises overlays only behind `FRUST_OVERLAYS` (Android, iOS, macOS).
 
 **Why accepted**: the overlay path is the one mechanism that can paint frust content above a native
 view, and it is opt-in while its cost and the Android ordering limit

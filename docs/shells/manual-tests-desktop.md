@@ -14,7 +14,7 @@ commands, or modal dismiss and focus return on desktop.
 A hardware gate for the native integration the shared winit core cannot cover, run against an app
 configured with an app name, reverse-DNS id, window icon and menu spec. macOS, Windows, and
 Linux/X11 are closed (Windows 2026-08-19, `examples/shadcn-demo` on MSVC; Linux 2026-09-13 on X11);
-Wayland remains owed (see [LIMITATIONS.md](../LIMITATIONS.md) `desktop-shells-runtime-unverified`).
+the Wayland `app_id` pairing remains owed.
 Per host:
 
 - **macOS:** menu bar shows the app-named application menu; ⌘Q and the menu Quit both exit;
@@ -24,7 +24,11 @@ Per host:
   titlebar brightness follows an app-forced theme flip; the native menu bar and each declared
   accelerator activate their item.
 - **Linux:** `WM_CLASS` matches the app id and the `.desktop` pairing via `StartupWMClass`, plus the
-  X11 window icon — done on X11; the Wayland `app_id` pairing is still owed.
+  X11 window icon — done on X11 (KDE on Xorg, NVIDIA T400, 2026-09-13: `WM_CLASS` matched the app
+  id, the `.desktop` entry paired via `StartupWMClass`, and `_NET_WM_ICON` rendered in the titlebar
+  and taskbar); the Wayland `app_id` pairing is still owed, so whether the compositor groups the
+  window under the app's entry and icon is unconfirmed (the call site was read against vendored
+  winit 0.30.13).
 
 ## Desktop window geometry (macOS + Windows + Linux)
 
@@ -77,11 +81,12 @@ or, with `.resize(edge)`, `BeginResize`.
 - **Push contract:** one desktop window, no window id; push from UI-thread contexts. A push does not
   wake the loop: it runs at the end of the current dispatch or the next frame. Off desktop nothing
   drains the queue.
-- **Per OS:** macOS `BeginResize` is a no-op (`desktop-macos-begin-resize-unsupported`; hide resize
-  strips there and while maximized or fullscreen) and the traffic-light placement is best effort
-  (`desktop-title-buttons-macos-best-effort`); Windows adds the DWM shadow to an undecorated window
-  and warns once about a menu bar on one (`desktop-windows-menu-bar-undecorated-unverified`); Linux
-  uses X11 Motif hints or Wayland client-side mode.
+- **Per OS:** macOS `BeginResize` is a no-op (winit's `drag_resize_window` is unsupported there and
+  AppKit keeps its own edge resizing; hide resize strips there and while maximized or fullscreen)
+  and the traffic-light placement is best effort (`desktop-title-buttons-macos-best-effort`);
+  Windows adds the DWM shadow to an undecorated window and warns once about a menu bar on one
+  (`desktop-windows-menu-bar-undecorated-unverified`); Linux uses X11 Motif hints or Wayland
+  client-side mode.
 - **`WindowState.minimized` is unreliable** on Wayland (always `false`: the compositor reports no
   minimization) and on macOS relies on the `Occluded` event.
 

@@ -69,8 +69,9 @@ playground's default) — see that directory's own README for hosting and the fu
 - **Https callback:** tap `Https callback` (a probe for a domain the app is not associated with, not
   a sign-in). Expected on iOS/macOS: no UI and `Ok(Cancelled)` within about two seconds
   (`auth-session-apple-unassociated-https-reads-as-cancelled-v1`); on Android an Auth Tab opens.
-  Completing an `https` redirect needs a test domain and is not device-verified
-  (`auth-session-https-callback-unverified-v1`).
+  Completing an `https` redirect needs a test domain and has not been run on any device: an open
+  check, not a known degrade. Below iOS 17.4 / macOS 14.4 the request is refused with
+  `HttpsCallbackUnsupported`.
 - **Android double delivery (Custom Tabs fallback only):** the Callback step's `latest deep link:`
   line also updates — the same callback URL additionally arrives as an ordinary deep link
   (`auth-session-android-callback-rides-intent-filter` in [LIMITATIONS.md](../LIMITATIONS.md));

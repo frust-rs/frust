@@ -88,20 +88,6 @@ The auth-session plugin: Android Custom Tabs, loopback listener and https callba
 
 **Evidence**: `plugins/auth-session/platform/android/src/main/kotlin/dev/frust/authsession/FrustAuthSessionHost.kt`'s `cancel` entry point; `plugins/auth-session/src/lib.rs`'s `AuthSessionCancel` rustdoc (*Android* bullet).
 
-### `auth-session-https-callback-unverified-v1` — the `https` callback form is not device-verified, and is refused below iOS 17.4 / macOS 14.4
-
-**Observed**: `AuthCallback::Https` starts only where a backend can catch it: Apple systems with `ASWebAuthenticationSessionCallback` (iOS 17.4, macOS 14.4; a runtime check in `apple.rs`) and Android through Auth Tab (Chrome 137+) with Digital Asset Links. Below those, a custom scheme still works through the older initializer but an `https` callback is refused with `AuthSessionError::HttpsCallbackUnsupported`. No device run has completed an `https` redirect, because no test domain exists: only the two probes in `auth-session-apple-unassociated-https-reads-as-cancelled-v1` and the Android Auth Tab probe (the request is accepted and a tab opens; no redirect was sent) were run.
-
-**Applies to**: any app that uses `AuthSessionRequest::https`; custom-scheme requests are unaffected.
-
-**Workaround**: custom-scheme requests everywhere, or `LoopbackSession` on desktop; test an `https` callback against your own associated domain before shipping it.
-
-**Why accepted**: the correct domain association (`apple-app-site-association`, `assetlinks.json`) is the app owner's to host, so no in-repo gate can run the end-to-end case.
-
-**Trigger for removal**: a device gate completes an `https` callback with a correctly associated domain on iOS and Android.
-
-**Evidence**: `plugins/auth-session/src/apple.rs` and `src/lib.rs` (`AuthCallback::Https`, *The `https` form*); `examples/playground/README.md` Gate checklist (the `Auth: https-callback` and `Sign-in: https-callback request` rows).
-
 ### `auth-session-apple-unassociated-https-reads-as-cancelled-v1` — an `https` callback for an unassociated domain resolves `Ok(Cancelled)` with no UI on Apple
 
 **Observed**: on an iPhone 13 mini (iOS 27.2) and macOS 27.2.1, an `AuthCallback::Https` request for a domain the app is not associated with shows no consent alert and no sheet, and the future resolves `Ok(Cancelled)` within about two seconds, with no platform error. The system reports its refusal with the same error code as a user cancel, so the plugin cannot tell them apart. A correctly associated domain has not been run on any device.

@@ -45,33 +45,6 @@ and warns when fewer than 24 are free.
 `local_sig!` (the demo's page signals share one type-keyed map, now `frust::thread_slot!`'s, after which
 the demo no longer aborted on text-field focus); the OnePlus 9 (Android 15) chrome-additions row and the `Android (pthread keys)` row (2026-11-22) of `examples/native-widgets-demo/README.md` (every number above); `crates/frust/src/thread_slot.rs`; `crates/frust-shell-android/src/tls_keys.rs`; `crates/frust/tests/thread_local_budget.rs` and its per-crate lists (every `thread_local!` static listed, each list held to an Android-linked budget of one).
 
-### `android-overlays-opt-in-pending-device-leg` — Android overlays are off by default although the host passed its Pixel 5 and OnePlus 9 device legs
-
-**Observed**: the Android overlay host (frust paint above a native view on an opaque surface) runs
-only when `FRUST_OVERLAYS` is set (runtime env, compile-time `--define`, or the
-`FRUST_OVERLAY_SPIKE` alias; `media` selects the `setZOrderMediaOverlay` arm). With it unset the
-shell calls plain `ingest`, which never emits overlays, and the frame path is byte-identical to a
-build without them. The host itself passes its device legs: on a Pixel 5 (Android 14) and a
-OnePlus 9 (Android 15) the overlay draws above the native view with correct premultiplied alpha, is
-repainted within one frame of a slot remount or background-to-foreground, lets drags reach the
-native control, and leaves no leaked overlay `SurfaceView` after rapid toggles (present skew about
-0.5 ms average, at most 3.9 ms).
-
-**Applies to**: Android apps that composite frust content over a native view (native-widgets
-popovers and badges, video or camera controls over the picture) with the knob on.
-
-**Why accepted**: the default stays off until the flip is decided on its own. Every host requests
-a frame when an overlay layer or window is attached, resized or withdrawn, and withdrawing an
-overlay does not block the UI thread; the cost is described in
-`android-overlay-withdraw-after-return`.
-
-**Trigger for removal**: the default flips (or the knob is retired); see
-`android-overlay-withdraw-after-return` for the withdraw behaviour that flip depends on.
-
-**Evidence**: `crates/frust-shell-android/src/app/frame.rs`, `jni_glue.rs`, `overlay_state.rs`,
-`crates/frust-shell-common/src/overlay.rs`; SHELLS_ARCHITECTURE.md
-§ Native-view hosting.
-
 ### `android-overlay-withdraw-after-return` — An Android overlay withdrawn mid-frame is released after that frame
 
 **Observed**: with `FRUST_OVERLAYS` on, `surfaceDestroyed` for an overlay never waits on the render
@@ -379,28 +352,3 @@ shader modules re-measure (2026-10-20)" under the OnePlus 9 and Pixel 5 S7 secti
 `crates/frust-gpu/src/shader.rs` (`ShaderLibrary::module`, created on first use),
 `crates/frust-gpu/src/pipeline.rs` (`PipelineCache::warm_up_shaders`),
 `crates/frust-engine/src/renderer.rs` (`first_frame_shaders`).
-
-### `tablet-input-device-checks-owed` — the tablet input work has not been walked on a device in full
-
-**Observed**: the contract tests pin the Swift and Kotlin source and the Rust routing. The Android
-key-first legs have run on a phone with a virtual hardware keyboard and injected keys (Android 14,
-Gboard, 2026-12-14): key capture, a declining capture and the stock field passed, and a Japanese
-layout took Enter and Escape during a composition. These device checks are still owed: the
-physical-keyboard key matrix on iPadOS (the iPad simulator covered part) and on a physical Android
-keyboard, including Command and Meta chords; a keyboard that passes Enter or Escape through while
-composing (the `left-enter` and `left-escape` routes); a focus move during a composition on both;
-mouse and trackpad hover, secondary click and scroll on both; the iPadOS hold-Command overlay (a
-chord fires once, a held chord auto-repeats, keypad Enter); and an Android shortcut-helper binding
-added at runtime.
-
-**Applies to**: the iOS and Android hardware-keyboard, mouse, focus-move and shortcut-list paths.
-
-**Why accepted**: no iPad with a keyboard and trackpad, or Android tablet with the same, has run
-them yet, and no Android keyboard that passes those keys through while composing has been found.
-
-**Trigger for removal**: the checks above run on an iPad and an Android device.
-
-**Evidence**: `crates/frust-shell-ios/tests/hardware_keys_contract.rs`,
-`mouse_pointer_contract.rs` and `shortcut_publish_contract.rs`;
-`crates/frust-shell-android/tests/mouse_pointer.rs` and `shortcut_publish.rs`; the gate record in
-[manual-tests-clipboard-keyboard.md](../shells/manual-tests-clipboard-keyboard.md).

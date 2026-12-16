@@ -143,10 +143,9 @@ request means the domain association is missing or wrong**
 (`auth-session-apple-unassociated-https-reads-as-cancelled-v1`; the
 association itself has not been run on any device). Android (Chrome 159): the
 request is accepted and an Auth Tab opens; nothing is verified until a
-redirect reaches the https callback, which was not run. Below iOS 17.4 /
-macOS 14.4 an `https` callback is refused
-(`auth-session-https-callback-unverified-v1` in
-[LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md)).
+redirect reaches the https callback, which was not run (it is an open device
+check in the playground's gate checklist). Below iOS 17.4 / macOS 14.4 an
+`https` callback is refused with `AuthSessionError::HttpsCallbackUnsupported`.
 
 ### Cancel
 
@@ -246,8 +245,7 @@ The one-live-session slot (the same one [`AuthSession::start`] claims) is claime
   - This crate's deployment floor is iOS 15 (the workspace floor —
     [DEVELOPMENT.md](https://github.com/frust-rs/frust/blob/main/docs/DEVELOPMENT.md)'s Version-Pin Policy table);
     below iOS 17.4 the deprecated `-initWithURL:callbackURLScheme:completionHandler:`
-    initializer serves custom schemes (`auth-session-https-callback-unverified-v1`
-    in [LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md)).
+    initializer serves custom schemes, and an `https` callback is refused.
   - Starting a session before any window exists resolves
     `AuthSessionError::Platform("no window to present the authentication
     session over")` rather than presenting nothing.
@@ -366,7 +364,9 @@ On Linux and macOS, the authorization URL (its state parameter, PKCE code challe
 redirect listener's port) is handed to `xdg-open` or `open` as a command-line argument and is
 readable by other local users via `/proc/<pid>/cmdline` on Linux or `ps` on macOS. The S256 PKCE
 challenge does not reveal the verifier, so the authorization code exchange cannot be completed by
-a reader, but the `state` parameter itself is not secret from other users on a shared host.
+a reader, but the `state` parameter itself is not secret from other users on a shared host
+(`auth-session-loopback-url-in-launcher-argv-v1` in
+[LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md)).
 
 ---
 

@@ -70,7 +70,7 @@ Pins are LAW: never bump one independently. Pin rows live with the owning unit (
 ## Platform-Support Policy
 
 - [platform-support.md](development/platform-support.md) — floors per OS and why Android is 29. Read when adding a module or target.
-- [migrating-scaffolded-apps.md](development/migrating-scaffolded-apps.md) — minSdk bump and `build/` layout recipes. Read when upgrading an older app.
+- [migrating-scaffolded-apps.md](development/migrating-scaffolded-apps.md) — minSdk bump, `build/` layout and yanked-0.5.0 recipes. Read when upgrading an older app.
 
 ### Migrating an already-scaffolded app to the build/ layout
 

@@ -73,7 +73,8 @@ without the anchor is refused rather than guessed at.
 refusal leaves the tree untouched: unknown feature, `Cargo.toml` parse, the platform floors, the
 native-path-inside-package rule, the iOS entitlement plan (when `ios/` exists; the pbxproj Runner
 target and entitlements file are resolved in memory), the Maven repository url, groups and marker
-(when `android/settings.gradle.kts` exists), and a missing sibling checkout. The older kinds
+(when `android/settings.gradle.kts` exists), the shared C++ runtime's build-script reader, the
+theme parent's app theme, and a missing sibling checkout. The older kinds
 (manifest permission, plist entry, Gradle module, scaffold file, Swift package, iOS framework)
 validate only as they apply, after `Cargo.toml` has been written. For example, in a project without
 `ios/` a plugin with an iOS contribution fails with a missing-file error after `Cargo.toml` was
@@ -87,23 +88,6 @@ partial add is completed by a re-run; a project-wide pre-validation of every kin
 
 **Evidence**: `crates/frust-drive/src/plugin/apply.rs`'s `add_spec_with` (the checks precede the
 `Cargo.toml` write; `apply_contribution` runs the rest after it) and `plan_ios_entitlement`.
-
-### `plugin-tui-add-dialog-built-in-only` — the TUI's Add Plugin dialog lists built-in plugins only
-
-**Observed**: the dialog builds its selection cards from the built-in plugin catalog. A plugin that
-a dependency declares in its own package manifest (`[package.metadata.frust.plugin]`) is not
-listed, so it cannot be added or synced from the dialog. `frust plugin list` shows it, and
-`frust plugin add <id>` or `frust plugin sync` applies it from the command line.
-
-**Applies to**: `frust tui`'s Add Plugin flow, in a project that depends on a manifest-declared
-plugin.
-
-**Why accepted**: the dialog was left on the built-in catalog and does not run plugin discovery
-for the project; the command line covers declared plugins.
-
-**Evidence**: `crates/frust-tui/src/engine/add_plugin.rs`'s `build_entries`
-(`PluginCatalog::built_in()`); `crates/frust-cli/src/commands/plugin.rs`'s `add`, `list` and `sync`
-(the project catalog).
 
 ### `plugin-manifest-no-desktop-macro-scaffold` — a manifest-declared plugin cannot contribute desktop entries, an app-crate macro or a scaffold file
 
@@ -153,26 +137,6 @@ an account was signed in and automatic signing created an explicit App ID profil
 landed in Debug, Debug-Dev, Release
 and Profile. `crates/frust-drive/src/plugin/apply.rs`'s `apply_ios_entitlement`.
 
-### `plugin-theme-parent-built-in-only` — only a built-in plugin can set the app's Android theme parent
-
-**Observed**: `Contribution::AndroidThemeParent` (the `FrustAppTheme` parent that
-`frust plugin add native-widgets` writes) takes a `&'static str` parent, unlike the plugin model's
-other string fields, which are `Cow<'static, str>` a manifest can fill, so only an entry of the
-built-in registry can carry it. The `[package.metadata.frust.plugin]` schema has no key for it, and
-an unknown key skips the whole plugin with a warning. A manifest-declared plugin whose Android views
-need a Material theme cannot ask for one.
-
-**Applies to**: a plugin outside the frust repository whose Android views need a theme family the
-platform theme is not.
-
-**Why accepted**: one plugin needs it today, and it is built in. The app author of an out-of-tree
-plugin sets the `FrustAppTheme` parent in `android/app/src/main/res/values/themes.xml` by hand,
-following that plugin's documentation.
-
-**Evidence**: `crates/frust-drive/src/plugin/mod.rs`'s `Contribution::AndroidThemeParent` doc
-("Built-in plugins only"); `crates/frust-drive/src/plugin/manifest.rs`'s `AndroidTable`
-(`deny_unknown_fields`) and its `unknown_keys_are_refused_at_every_level` test.
-
 ### `plugin-theme-parent-unresolved-trusted` — a theme parent the add cannot resolve is trusted, not verified
 
 **Observed**: when the app's `FrustAppTheme` already has a parent, `frust plugin add` follows it
@@ -182,7 +146,9 @@ accepted Material theme (`Theme.Material3`, `Theme.Material3Expressive` or
 `@android:style/…`). Only a missing parent or a platform ending is rewritten. A parent the file does not define (a style
 in another resource file or a library), a cycle, or a chain longer than the walk's limit is treated
 as app-owned and left alone, so the add reports the theme edit as present and `frust doctor` reports
-nothing. If that style is not Material after all, the Material views fail at run time as
+nothing. Plugin status reads it the same way: the plugin's theme parent counts as applied, and when
+two installed plugins declare different parents no conflict is reported, because an app-owned
+parent keeps neither. If that style is not Material after all, the Material views fail at run time as
 `native-chrome-android-material3-theme-required` describes.
 
 **Applies to**: Android apps using native-widgets whose `FrustAppTheme` parent is a style defined
@@ -217,9 +183,6 @@ bypasses the TUI's `ratatui::restore()`/mouse-capture teardown, so a
 SIGTERM'd TUI scrubs the plaintext file correctly but leaves the terminal in
 raw mode/alternate screen afterward (a shell `reset` recovers it).
 
-See also `tui-both-streams-tty-gate` below for a related, deliberate TTY-gate
-narrowing.
-
 **Applies to**: every Android release build launched from a TUI session.
 Keyboard Ctrl-C neither scrubs nor cancels the build, so the plaintext window
 lasts until the build returns on its own; actual leakage still requires
@@ -251,56 +214,6 @@ step — the one documented leak vector; this is plausible, not measured.
 **Evidence**: manual testing on Darwin and Linux (2026-08-04) confirmed crossterm's
 raw-mode ISIG clearing and raw-mode SIGINT immunity, that the CLI path scrubs via
 signal and the TUI path does not, and that Ctrl-C is a no-op for the build launcher.
-
-### `tui-both-streams-tty-gate` — the TUI's default-entry TTY gate requires both stdin and stdout
-
-**Observed**: bare `frust`'s TTY-gated default (see `docs/CLI_ARCHITECTURE.md`'s
-Data Flow) requires **both** stdin and stdout to be real terminals before it
-resolves to `Command::Tui`. stdout is the hard requirement — frames and help
-text render there; stdin is a deliberate conservative narrowing.
-`frust tui </dev/null` (stdin redirected, stdout a real terminal) previously
-worked via crossterm's `/dev/tty` fallback and is now refused by design. A
-pty-allocating automation harness (`ssh -t`, `docker run -it`, an `expect`
-script) still passes the gate by design — its stdin *is* a terminal — so a
-scripted bare `frust` invocation under one of those opens the interactive TUI
-rather than exiting 2.
-
-**Applies to**: any non-interactive or scripted invocation of bare `frust`
-that allocates a pty for stdin (the automation cases above), and any script
-relying on the old `frust tui </dev/null` behavior.
-
-**Why accepted**: chosen as the conservative both-streams gate over attempting
-to support mixed-stream scenarios (see `tui-raw-mode-signing-scrub` above for
-the related signal-handling gap). There is
-deliberately no environment escape valve: `FRUST_NO_TUI` was considered and
-rejected by the maintainers (2026-08-04) — "frust --args for CLI and frust for TUI should
-cover everything."
-
-**Evidence**: `crates/frust-cli/src/main.rs`'s `default_command` (`stdin_tty && stdout_tty`).
-
-### `tui-shimmer-ansi16-degrade` — the build/install phase-line shimmer degrades to flat+BOLD at Ansi16
-
-**Observed**: `themed_shimmer_spans` (`crates/frust-tui/src/ui/anim/shimmer.rs`) sweeps a
-real color ramp at TrueColor (a live RGB lerp) and at Xterm256 (`Theme::SHIMMER_RAMP_X256`,
-a fixed 5-entry palette-index table bucketed per character), but at `ColorDepth::Ansi16`
-there are only the theme's two named ANSI colors to choose from — too coarse a palette for
-a convincing color sweep between them. The head-tracking motion still plays: characters
-near the sweep head get `Modifier::BOLD` against a flat `theme.muted()` foreground
-everywhere else, rather than any color change.
-
-**Applies to**: any Ansi16-depth terminal (`ColorDepth::detect()`'s conservative floor for
-an unrecognized `$TERM`, `TERM=dumb`, or no `TERM` at all) rendering the build/install
-phase-line shimmer.
-
-**Why accepted**: Ansi16 has no intermediate hues between the theme's muted and accent
-tokens to sweep through — a real color ramp needs a palette this depth doesn't have.
-BOLD-only motion is still a visible, cheap sweep at any depth, and keeps the degrade
-decision inside `themed_shimmer_spans` itself (dispatched on `theme.depth()`) rather than
-pushed out to call sites.
-
-**Evidence**: `crates/frust-tui/src/ui/anim/shimmer.rs`'s `themed_shimmer_spans`/
-`shimmer_spans_flat_bold`; `crates/frust-tui/src/ui/theme.rs`'s `ColorDepth`/
-`ThemeColor::resolve`.
 
 ### `windows-scaffold-pdb-filename-collision-warning` — a scaffolded app's Windows build warns about a `.pdb` filename collision
 
@@ -343,36 +256,27 @@ exactly one caller — this size measurement — to date.
 **Observed**: `hashbrown` resolves to two versions on the lean Android release graph —
 0.16.1 and 0.17.1. `parley_engine`, `fontique` and the registry `glifo`
 (exact-pinned in the root `Cargo.toml`) already sit on 0.17.1; the 0.16.1 copy is held down by
-`accesskit_consumer 0.38.0`, `gpu-allocator 0.28.0`, and `tree_arena 0.2.0`. `Cargo.lock` holds a
-third version, 0.15.5, but only `object` (reached through the host-side `frust-drive` tooling) uses
-it, so it is not on the Android graph.
+`gpu-allocator 0.28.0` and `tree_arena 0.2.0` (`accesskit_consumer 0.39.2` already uses 0.17.1). `Cargo.lock` holds a
+third version, 0.15.5, used by `object` (reached through the host-side `frust-drive` tooling, so not
+on the Android graph) and by `imara-diff` (behind `frust-glyph`'s optional `chat` feature, so an
+Android app that enables it carries a third copy).
 
 **Applies to**: every Android release build (lean or full feature set) — the split is on the
 resolved dependency graph, not behind a feature flag.
 
-**Why accepted**: none of the three crates holding the graph at 0.16.1 is a pin this
+**Why accepted**: neither of the two crates holding the graph at 0.16.1 is a pin this
 workspace owns under [DEVELOPMENT.md](../DEVELOPMENT.md)'s Version-Pin Policy, so closing the
-split means bumping `accesskit`/`accesskit_consumer`, `gpu-allocator`, or `tree_arena` on
+split means bumping `gpu-allocator` or `tree_arena` on
 their own schedule rather than frust-text's. Measured cost of the second copy is negligible
 under this workspace's `lto = "fat"`/`codegen-units = 1` release profile plus the Android
 `--icf=all` link flag (`.cargo/config.toml`): two near-identical hashing implementations fold
 heavily under fat LTO's dead-code elimination and identical-code folding, leaving the second
 `hashbrown` monomorphization set well under the noise floor of a full release build.
 
-**Trigger for removal**: `accesskit_consumer`, `gpu-allocator`, or `tree_arena` moving to a
-`hashbrown 0.17` requirement.
+**Trigger for removal**: `gpu-allocator` and `tree_arena` moving to a `hashbrown 0.17`
+requirement.
 
 **Evidence**: `Cargo.lock` (the `hashbrown` entries and their reverse dependencies); the lean Android graph in `benchmarks/frust_bench`.
-
-### `android-legacy-gradle-cache-recreated` — `android/.gradle` can still be recreated by a Gradle run Frust did not launch
-
-**Observed**: `frust build apk`/`frust run` always pass `--project-cache-dir <project>/build/android/.gradle` to `./gradlew`, so their own invocations never write Gradle's per-project cache under `android/`. A hand-run `./gradlew` from the `android/` directory — Android Studio's own build, or a developer invoking Gradle directly — gets Gradle's own default cache location instead and recreates `android/.gradle`.
-
-**Applies to**: any project opened in Android Studio, or any manual `./gradlew` invocation from `android/`.
-
-**Why accepted**: Frust cannot intercept a build it did not launch; `--project-cache-dir` only affects an invocation Frust itself constructs. `android/.gradle` is one of `build_dirs::LEGACY_CLEAN_DIRS`, so `frust clean` removes it wherever it reappears — the fix is cleanup, not prevention.
-
-**Evidence**: `crates/frust-drive/src/build_dirs.rs` (`LEGACY_CLEAN_DIRS`); `crates/frust-drive/src/android_run/gradle.rs` and `android_build/mod.rs` (`--project-cache-dir`).
 
 ### `create-registry-needs-network-once` — registry-mode `frust create` needs the network once before it can write the Android/iOS wiring
 
@@ -385,20 +289,6 @@ heavily under fat LTO's dead-code elimination and identical-code folding, leavin
 **Trigger for removal**: none planned; the wiring depends on the resolved crate directories.
 
 **Evidence**: `crates/frust-drive/src/platform_wiring.rs` and `crates/frust-drive/src/packages.rs` module docs; `cli::CreatePlatformArgs` (`--no-sync`); `crates/frust-tui/src/runner.rs`'s `scaffold_messages`.
-
-### `scaffold-0.5.0-path-dependency` — projects scaffolded by frust-cli/frust-tui 0.5.0 (yanked) carry checkout paths and are not migrated automatically
-
-**Observed**: a project scaffolded by the yanked 0.5.0 `frust-cli`/`frust-tui` depends on `frust` by a path into a framework checkout, and its tracked `android/gradle.properties` (`frust.embedding.dir`) and `ios/Runner.xcodeproj/project.pbxproj` (the `FrustEmbedding` package `relativePath`) hold machine paths into that checkout, as do the `settings.gradle.kts` plugin-module lines (`projectDir = file("<checkout>/…/plugins/<p>/platform/android")`, written by 0.5.0 plugin apply). `frust run`/`frust build` (`platform_wiring::sync_with`) refreshes only an existing `gradle.properties` `frust.embedding.dir`; it never rewrites `Cargo.toml`, those `settings.gradle.kts` lines or the pbxproj `relativePath`.
-
-**Applies to**: projects created by 0.5.0 only; 0.5.1 and later scaffold registry projects with no machine path in a tracked file.
-
-**Why accepted**: the set of affected projects is small (0.5.0 was yanked) and the edit is mechanical; an automatic migration would rewrite user-owned manifests.
-
-**Workaround**: re-scaffold with 0.5.1+ and move the app's sources over, or edit by hand: in `Cargo.toml` replace the `frust` path dependency (and any `frust-*` plugin path dependencies) with the registry form `frust = { package = "frust-ui", version = "<release>" }` and `frust-<plugin> = "<release>"`; in `android/gradle.properties` leave `frust.embedding.dir` to be refreshed by `frust run`/`frust build -d android` (it remains a tracked machine path); in `project.pbxproj` set the `XCLocalSwiftPackageReference "FrustEmbedding"` `relativePath` to `"FrustEmbedding"` so the `ios/FrustEmbedding` symlink that `frust run`/`frust build -d ios` creates resolves it; copy the `frustLocalDir` helper block (the `frustLocalPropertiesFile`/`frustLocalProperties` vals and `fun frustLocalDir(key: String)`) from a freshly scaffolded 0.5.1+ project's `android/settings.gradle.kts` above the plugin blocks, then replace each plugin `projectDir = file("<checkout>/…")` line with `project(":<module>").projectDir = frustLocalDir("frust.plugin.<module>.dir")` (or re-scaffold), add `/ios/Frust*` to `.gitignore`, then run `frust run` once.
-
-**Trigger for removal**: a `frust` migration command, or 0.5.0 projects falling out of use.
-
-**Evidence**: the 0.5.0 templates (`crates/frust-drive/templates/app/` before the platform-wiring change).
 
 ### `android-release-internet-from-plugin-only` — a release scaffold declares `INTERNET` only when a plugin contributes it
 

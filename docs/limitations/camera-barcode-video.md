@@ -48,27 +48,6 @@ remains a scrolling Mode B testbed.
 **Evidence**: on-device measurement (Xiaomi 12); closed and accepted per the maintainers'
 ruling above.
 
-### `cam-single-capture-in-flight` — a second concurrent capture times out (Android)
-
-**Observed**: calling `take_picture` a second time on the same session while
-an earlier call is still in flight (e.g. a double-tap on a capture button)
-makes the **first** call time out at its 15 s deadline and report failure —
-even though its photo may already have been written to disk. The second call
-proceeds normally.
-
-**Applies to**: Android only. Apple is immune — each capture is bound to its
-own delegate and reply channel, so a second call cannot collide with the
-first.
-
-**Why not fixed**: deferred by an explicit maintainer ruling, not by oversight. Two fixes are on the table but the choice between them
-is a contract decision, not a cleanup: (a) `take_picture` typed-refuses a
-call while one is already in flight on the same session, or (b) an app
-disables its capture control while a request is outstanding, leaving the
-crate itself permissive.
-
-**Evidence**: on-device reproduction (Android); deferral ruling recorded
-above.
-
 ### `cam-bgra-apple-only` — `ImageFormat::Bgra` is refused on Android
 
 **Observed**: requesting the image stream with `ImageFormat::Bgra` on
