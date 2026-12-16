@@ -29,7 +29,7 @@ is set. `DROPDOWN_HINT`, `DROPDOWN_EMPTY_TEXT` and `DROPDOWN_SEARCH_HINT` stay p
 are now English-only values that no live read uses.
 
 This crate takes no dependency on another plugin, so it ships the mechanism and the
-English table only. [`frust-material-i18n`](../material-i18n) supplies localized tables
+English table only. [`frust-material-i18n`](https://github.com/frust-rs/frust/tree/main/plugins/material-i18n) supplies localized tables
 that follow the active `frust-i18n` locale. The date picker's typed-entry mode is still
 the fixed `mm/dd/yyyy` form.
 

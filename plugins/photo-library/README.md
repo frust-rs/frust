@@ -42,7 +42,7 @@ Add Plugin `library` option) the crate also lists the user's photos: `PhotoLibra
 - Thumbnails are cached in memory (48 MiB; `set_thumbnail_cache_budget`, `clear_thumbnail_cache`). A hit
   skips the access check. The cache clears when `manage_limited_selection` succeeds and when access is
   denied; after any other selection change, or an edited or deleted asset, call `clear_thumbnail_cache`
-  (`photo-library-thumbnail-cache-staleness` in [LIMITATIONS.md](../../docs/LIMITATIONS.md)).
+  (`photo-library-thumbnail-cache-staleness` in [LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md)).
 - With `library` on iOS, picks carry `PickedItem::asset_id`, and a HEIC pick can be shown through
   `thumbnail`.
 - Every `Asset` carries `modified_unix_ms`, `is_favorite` and `burst_id`. `is_favorite` is `None` below
@@ -218,7 +218,7 @@ device. `size_bytes` stays `None` on iOS.
 `scan_folder` with `MediaFilter::Images` admits `dng`, `cr2`, `cr3`, `nef`, `arw`, `raf`, `orf` and
 `rw2` files, listed as images with their MIME types. The default destination is `<cache_dir>/frust-photo-library/originals`: `clear_pick_cache` leaves it
 alone and the plugin has no cleanup API (`photo-library-originals-no-cleanup` in
-[LIMITATIONS.md](../../docs/LIMITATIONS.md)). Export and save block, refuse the mobile UI thread and
+[LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md)). Export and save block, refuse the mobile UI thread and
 take no pick guard, so they run while a pick does.
 
 `PhotoLibrary::save(&SaveRequest)` (the `save` cargo and registry feature) files a local image or video
@@ -256,7 +256,7 @@ decodes it and deletes the exported file, even when the decode fails, is cancell
 - `DecodeOptions::new(max_dimension)` has no uncapped form: larger images are downscaled to fit, and zero is
   `PhotoError::InvalidRequest`. `.srgb()` converts to sRGB (Display P3 is kept for wide-gamut images otherwise);
   `.cancel(token)` is checked between stages, but a decode already running cannot be interrupted
-  (`photo-library-decode-not-interruptible` in [LIMITATIONS.md](../../docs/LIMITATIONS.md)).
+  (`photo-library-decode-not-interruptible` in [LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md)).
 - iOS and macOS use ImageIO and Android uses `ImageDecoder`; Linux and Windows return `Unsupported`, and so does
   an Android device with no decoder for the format, notably HEIF (`photo-library-decode-unsupported-desktop`,
   `photo-library-android-heif-device-optional`). A file truncated inside its pixel data decodes with the missing
@@ -493,7 +493,7 @@ frust::app!(Gallery);
   call's partial copies. A swipe-down or the picker's own Cancel returns an empty `Vec` instead. On Android
   a token cancelled while the system picker is still open returns at once, but the picker stays until the
   user closes it (`photo-library-android-cancel-cannot-dismiss-picker` in
-  [LIMITATIONS.md](../../docs/LIMITATIONS.md)).
+  [LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md)).
 - One pick runs at a time: a second call returns `PhotoError::Busy`, and so does `clear_pick_cache`
   during a pick. On mobile `pick` refuses the UI thread (`PhotoError::UiThread`).
 - On mobile each pick is a copy (`PickedItem::is_copy`) that grows the cache until

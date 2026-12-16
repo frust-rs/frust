@@ -67,9 +67,9 @@ A markdown source over `MARKDOWN_MAX_SOURCE_BYTES` (256 KiB) is shown as plain t
 
 The module documentation of `src/chat/mod.rs` holds the contract. `tests/chat_api.rs` composes a
 transcript (message, tool-call, plan, approval and notice rows above a composer), and the catalog's
-**Agent chat** page ([`examples/glyph-catalog`](../../examples/glyph-catalog)) plays a scripted turn
+**Agent chat** page ([`examples/glyph-catalog`](https://github.com/frust-rs/frust/tree/main/examples/glyph-catalog)) plays a scripted turn
 through every component. Known limits are in the `glyph-chat-*` entries of
-[`docs/LIMITATIONS.md`](../../docs/LIMITATIONS.md). The family has headless tests and recorded Android walks of the
+[`docs/LIMITATIONS.md`](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md). The family has headless tests and recorded Android walks of the
 catalog page on two phones; no iPhone, macOS or screen-reader run is recorded.
 
 Documentation and project home: <https://frust.dev>. Source: <https://github.com/frust-rs/frust>.

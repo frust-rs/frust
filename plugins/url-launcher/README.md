@@ -499,7 +499,7 @@ Android 11+ package visibility for `geo:` is not yet verified on devices.
 
 Manual-test surface: the playground's URL page
 (`examples/playground/src/pages/url_launcher.rs`), whose Maps buttons exercise the helpers above.
-To share a maps link instead of opening it, see [`frust-share`](../share/README.md).
+To share a maps link instead of opening it, see [`frust-share`](https://github.com/frust-rs/frust/blob/main/plugins/share/README.md).
 
 Documentation: <https://frust.dev>. Source: <https://github.com/frust-rs/frust>.
 
