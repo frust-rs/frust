@@ -2,8 +2,8 @@
 
 A standalone Cargo workspace holding the first Frust design system written
 **outside** the framework: a themed widget catalog plus its installer, built on
-the `frust` facade's public API alone, with every built-in catalog
-(Material/Cupertino/Glyph) compiled off.
+the `frust` facade's public API alone, with none of the built-in catalogs
+(Material/Cupertino/Glyph) in its dependency graph.
 
 | Crate | Is |
 |-------|-----|
@@ -13,11 +13,11 @@ the `frust` facade's public API alone, with every built-in catalog
 ## What this proves
 
 Frust claims a third party can build a design system on the same seam its own
-three catalogs use. Nothing demonstrated that end to end — the built-in
-catalogs live *inside* `frust-widgets` and can reach anything it declares, so
-they cannot detect a gap in the public surface. This workspace can, because a
-missing symbol here is a compile error rather than a private-item access
-somebody didn't notice.
+three catalogs use. Nothing demonstrated that end to end: the built-in
+catalogs sit in the framework's own workspace and take dev-dependencies on
+internal crates (`frust-core`, `frust-widgets`), so they do not by themselves
+show that the facade's public surface is enough. This workspace can, because a
+missing symbol here is a compile error.
 
 Concretely, the build proves all of the following are reachable from a crate
 whose **only** dependency is `frust`:
@@ -85,40 +85,29 @@ unspecified. See the manifests' own comments.
 cargo tree -e features -i frust-ui -p sample-app
 ```
 
-The output must contain **no `frust feature "..."` line at all** — only the two
-crates that depend on it:
+The output must show no catalog feature, and nothing but the one default the workspace entry
+asks for (`complex-scripts`, text segmentation), reached by the two crates:
 
 ```
-frust v0.1.0 (.../crates/frust)
-├── sample-app v0.1.0 (.../sample-app)
-│   └── sample-app feature "default" (command-line)
-└── sample-design v0.1.0 (.../sample-design)
-    └── sample-design feature "default"
-        └── sample-app v0.1.0 (.../sample-app) (*)
+frust-ui v0.6.8 (.../crates/frust)
+└── frust-ui feature "complex-scripts"
+    ├── sample-app v0.1.0 (.../sample-app)
+    │   └── sample-app feature "default" (command-line)
+    └── sample-design v0.1.0 (.../sample-design)
+        └── sample-design feature "default"
+            └── sample-app v0.1.0 (.../sample-app) (*)
 ```
 
-The negative control this check used to have — a catalogs-on dependent
-turning `glyph`/`material`/`cupertino`/`glyph-fonts` back on for `frust` via
-Cargo's feature-additivity (`cargo tree -e features -i frust -p
-frust-native-widgets`, from the framework repo root) — no longer exists to
-demonstrate: `frust` carries no catalog cargo feature at all any more (the
-three built-in catalogs left the tree as `frust-material`/`frust-cupertino`/
-`frust-glyph`, ordinary sibling plugin crates each app opts into beside
-`frust`, the same way this workspace's `sample-app` opts into
-`sample-design`). Printing no catalog-name feature line is therefore not
-this workspace's special property any more — it is true of *every* `frust`
-dependent in the repo now, because there is no catalog-name feature left
-anywhere to print.
+`frust` carries no catalog cargo feature: the three built-in catalogs are the sibling plugin crates
+`frust-material`, `frust-cupertino` and `frust-glyph`, which an app opts into beside `frust`, the
+way `sample-app` opts into `sample-design`. So no `frust` dependent in the repository can switch a
+catalog on through feature additivity.
 
 ### The rule this implies for design-system crates
 
-**A design-system crate enables nothing on `frust` by existing.** The
-Cargo-feature-additivity hazard this section used to warn about — one
-`features = ["glyph"]` line in a design-system crate silently turning
-Material/Cupertino/Glyph back on for *every* app that depends on it, with no
-way to switch them off again — is retired along with the catalog feature
-graph itself: `frust` has nothing named `glyph`/`material`/`cupertino`/
-`glyph-fonts` left to enable. A design-system crate today is shaped exactly
+**A design-system crate enables nothing on `frust` by existing.** `frust` has no
+`glyph`, `material`, `cupertino` or `glyph-fonts` feature to enable, so a
+design-system crate cannot turn another catalog on for the apps that depend on it. It is shaped
 like `sample-design`: a sibling crate an app depends on directly, built on
 `frust::authoring` plus whatever `frust` re-exports by name — the same seam
 the three built-in design systems (`frust-material`/`frust-cupertino`/
@@ -149,8 +138,7 @@ of that are load-bearing:
 - **Fonts ride the same seam** — a system with a bundled typeface pushes its
   bytes through `frust::register_app_fonts` in the same `install()`. Sample
   bundles none on purpose (a megabyte of TTF proves nothing the theme half
-  doesn't); `frust::glyph_theme::install` is the built-in example of both calls
-  together.
+  doesn't); `frust_glyph::install` is the built-in example of both calls together.
 
 ## Gate
 
@@ -170,15 +158,11 @@ showing the badge, chip and lift-and-fade switcher under the Custom-tagged
 theme). It needs a display; like every other rendering change in this repo it
 has no automated pixel-diff counterpart.
 
-**Not run, 2026-12-03 (Android, OnePlus 9, Android 15):** the accessibility listing of the
-shadcn static-text nodes (`label`, bubble, message meta, sidebar group label and menu badge) at
-`94c411cca`. This sample does not use the shadcn crate, and the crates that show those
-components (`examples/shadcn-demo`, `examples/gallery`, `examples/web-gallery`) have no
-`android/` host project, so nothing could be installed on the phone. The playground does not
-depend on the shadcn crate either.
-
-**Not run, 2026-12-03 (iPhone 13 mini, iOS 27.2):** the same listing. No example with an `ios/`
-host project depends on the shadcn crate.
+**Not run, 2026-12-03 (OnePlus 9, Android 15; iPhone 13 mini, iOS 27.2):** the accessibility
+listing of the shadcn static-text nodes (`label`, bubble, message meta, sidebar group label and
+menu badge). This sample does not use the shadcn crate. The examples that show those components
+(`examples/shadcn-demo`, `examples/gallery`, `examples/web-gallery`) have no `android/` or `ios/`
+host project, and the playground does not depend on the shadcn crate, so nothing could be installed.
 
 ## Not a design system worth shipping
 
