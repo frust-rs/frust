@@ -73,8 +73,8 @@ over, or edit by hand:
 2. `android/gradle.properties`: leave `frust.embedding.dir` to be refreshed by `frust run` or
    `frust build apk` (it remains a tracked machine path).
 3. `project.pbxproj`: set the `XCLocalSwiftPackageReference "FrustEmbedding"` `relativePath` to
-   `"FrustEmbedding"`, so the `ios/FrustEmbedding` symlink that `frust run -d <ios device>`/`frust build ios`
-   creates resolves it.
+   `"FrustEmbedding"`, so the `ios/FrustEmbedding` symlink that `frust run -d <ios device>`/`frust
+   build ios` creates resolves it.
 4. `android/settings.gradle.kts`: copy the `frustLocalDir` helper block (the
    `frustLocalPropertiesFile`/`frustLocalProperties` vals and `fun frustLocalDir(key: String)`) from
    a freshly scaffolded 0.5.1+ project above the plugin blocks, then replace each plugin
