@@ -5,16 +5,18 @@
 # that key invariants hold: system-bar insets are non-zero (real geometry, not
 # legacy zeroed), and the database smoke query round-trips cleanly.
 #
-# The workflow is MANUAL + NIGHTLY by design: an x86_64 Android emulator with
-# the NDK + SDK toolchain takes 20-25 minutes of wall-clock runner time per
-# run. The build targets only the x86_64 ABI for the emulator and publishes
-# diagnostics to build/android-smoke/ on failure. Those runner minutes are a
-# real cost, which is why the run is manual and nightly rather than per-push.
-# The owner may enable, edit, or delete this workflow at any time; it is
-# delivered as a template, not a required gate.
+# KNOWN FAILURE: the pinned emulator action (v2.9.0) creates the SDK's
+# cmdline-tools directory without checking for it, and the runner image already
+# has one, so every run stops before the emulator starts. Later versions of the
+# action check first. Until the pin moves and a run passes, this workflow is
+# MANUAL only and proves nothing.
 #
-# GitHub registers a scheduled or manually dispatched workflow from the default
-# branch (main), so this file takes effect there. Artifacts are published to
+# The build targets only the x86_64 ABI for the emulator and publishes
+# diagnostics to build/android-smoke/ on failure. The owner may enable, edit, or
+# delete this workflow at any time; it is a template, not a required gate.
+#
+# GitHub registers a manually dispatched workflow from the default branch
+# (main), so this file takes effect there. Artifacts are published to
 # build/android-smoke/** on failure; the emulator is x86_64, so only one ABI
 # (x86_64-linux-android) is built.
 #
@@ -25,8 +27,6 @@ name: Android Emulator Smoke Test
 
 on:
   workflow_dispatch: {}
-  schedule:
-    - cron: '17 3 * * *'
 
 concurrency:
   group: android-smoke
@@ -69,13 +69,6 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-
-      # The runner image's SDK has a cmdline-tools directory the emulator action cannot
-      # reuse: it tries to create it and stops before adb exists (`spawn adb ENOENT`).
-      # This sets up an SDK of its own, with the command-line tools and adb on PATH.
-      # One repair attempt; if the nightly is still red, drop the schedule and keep dispatch.
-      - name: Set up the Android SDK
-        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
 
       - name: Cache Cargo registry
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
