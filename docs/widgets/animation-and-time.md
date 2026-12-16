@@ -15,12 +15,9 @@ Read when: adding an animation, reading a frame time, requesting frames, or hono
   is the scaled animation clock (`animation_time_scale`) and drives animation controllers;
   `input_time()` is the raw shell clock for gesture timers (long-press, double-tap windows, caret
   blink), velocity timestamps and auto-scroll, so a time scale never stretches the baseline's input
-  timing. Some catalog widgets still time input on `frame_time()`, so under a scale other than 1.0
-  (a devtools `set_animation_time_scale` call or an app's own) their gesture and dwell timing
-  stretches or shrinks with the animation: beUI tooltip hover delay and `otp_input` caret blink,
-  Glyph toast auto-dismiss hold, Material snackbar hold and the slider haptic scheduler, and the
-  fling stamps of Material dismissible, carousel, sheet and overlay/modal, Glyph sheet, shadcn
-  `message_scroller` and overlay/modal, and beUI `message_scroller`; the event pass reads the same
+  timing (some catalog widgets still read `frame_time()` for input, so their gesture and dwell
+  timing follows a non-1.0 scale: `catalog-input-timers-follow-time-scale` in
+  [LIMITATIONS.md](../LIMITATIONS.md)); the event pass reads the same
   raw clock through `EventCtx::input_time()`;
   `DragCoordinator::report_target_bounds` is stamped with `input_time()`, one clock for every
   reporter on a coordinator.

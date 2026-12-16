@@ -98,7 +98,7 @@ for nothing and the next `Move` resolves the cursor.
   the source's focus; semantics advertise a `Role::Button` source and a `Role::Group` target, each
   supporting `Action::Click`: the target's drops a live, accepting KEYBOARD session onto it (a
   pointer session's `Up` belongs to its source), the source's drops (or cancels) its own live
-  keyboard session and is a plain tap otherwise (see `overlay-portal-v1-scope` in
+  keyboard session and is a plain tap otherwise (see `drag-no-custom-accessibility-actions` in
   [LIMITATIONS.md](../LIMITATIONS.md)). `auto_scroll_zone()` drives an attached `ScrollController`
   toward whichever edge the dragged pointer sits inside (`AutoScroll::edge_px`/`max_px_per_s`).
   `reorderable_list()` composes both over keyed rows with `N + 1` gap targets, firing

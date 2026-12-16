@@ -51,6 +51,10 @@ other knobs.
   an axis moves; the child is laid out tight to the extent on animated axes and the parent
   relayouts its siblings. The `animated_size` test records the child laid out at most once per
   frame, exactly once per frame whose extent moved, and never at rest; it records no timing.
+- **A custom layout follows an animation** the same way: the widget advances its own controller in
+  `paint` and calls `PaintCtx::request_layout` while it moves, reading the value in `layout`
+  (`animation-and-time.md`). `PresenceWidget::driver()` hands out the `Presence` for inspection
+  only.
 - **Zero size:** at extent 0 the child stays mounted with its state, laid out at 0 and clipped; the
   box takes no pointer input and is left out of semantics and focus traversal while its area is
   zero, even for a child that overflows.

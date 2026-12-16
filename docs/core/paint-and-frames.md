@@ -41,7 +41,9 @@ pacing.
   paint, so every boundary re-records once per transition (same-claimant moves cost nothing).
 
 - `RenderRoot` keeps a **scaled animation clock**: `PaintCtx::frame_time()` is that clock and
-  `PaintCtx::input_time()` the raw shell clock (gesture timers, velocity stamps, caret blink). The
+  `PaintCtx::input_time()` the raw shell clock (gesture timers, velocity stamps, caret blink; some
+  catalog widgets still read `frame_time()`, `catalog-input-timers-follow-time-scale` in
+  [LIMITATIONS.md](../LIMITATIONS.md)). The
   event pass reads the same raw clock through `EventCtx::input_time()`: paint assigns the root's
   input clock, shells move it forward at event receipt with `RenderRoot::advance_input_time`
   (forward only, so an event never reads a time before the last paint), and it is
