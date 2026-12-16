@@ -7,7 +7,7 @@ The terminal workbench and the MCP server.
 **Observed**: `frust-tui`'s DevTools System/Network tabs, and `frust-mcp`'s `metrics` tool, sample
 process metrics for Android sessions only. `frust-drive::process::StreamHandle` never exposes a
 spawned child's pid, and extending it is out of scope for either feature, so a desktop or iOS
-session's identity (`MetricsIdentity` in `frust-tui`; `Session::metrics_sampling` in `frust-mcp`)
+session's identity (`MetricsIdentity` in `frust-tui`; `SessionSnapshot::metrics_sampling` in `frust-mcp`)
 never resolves past "not Android" — `frust-tui`'s tabs render a permanent "sampling unavailable"
 state, and `frust-mcp`'s `metrics` tool reports `system.available: false` with a reason, never a
 zeroed reading, for the life of the session.
@@ -41,7 +41,8 @@ still protects the app-side service itself. Server-side auth (e.g. a bearer toke
 follow-up, not a v1 requirement.
 
 **Evidence**: `crates/frust-mcp/src/config.rs`'s `McpConfig` doc comment (bind address is never
-configurable); `crates/frust-mcp/src/server.rs`'s module doc (Host-header guard, no other auth);
+configurable); `crates/frust-mcp/src/server.rs`'s `serve_embedded` (the `allowed_hosts`/`allowed_origins` comment and
+the `with_allowed_origins` call);
 `crates/frust-mcp/src/engine.rs`'s `run_app` doc comment (no per-call project override).
 
 ### `mcp-no-headless-entry-point` — the MCP server has no headless/CI entry point
@@ -61,7 +62,8 @@ diverge from it or race it. A standalone headless mode is a named follow-up, not
 
 **Evidence**: `crates/frust-cli/src/commands/mod.rs` and `Cargo.toml` carry no `mcp` command or
 `frust-mcp` dependency; `crates/frust-mcp/src/lib.rs`'s `run`/`serve_embedded` are `pub` with no
-binary consumer in this repo besides `crates/frust-tui/src/runner.rs`.
+binary consumer in this repo besides `crates/frust-tui/src/engine/mod.rs` (its
+`frust_mcp::serve_embedded` spawn).
 
 ### `mcp-embedded-client-registry-coarse` — connected-MCP-client tracking is coarse and can go stale
 
@@ -171,8 +173,10 @@ latter is built from `supervise::DevtoolsBridge`'s already-stringified error
 (`engine::InspectorEvent::Failed`), so the *original* devtools error code (e.g. `unauthorized`) is
 not recoverable by the time it reaches the trait method. A pull that failed because the app's
 devtools token went stale arrives as plain prose rather than the classified error a caller reading
-`devtools_client` directly would get — both `frust-mcp`'s `widget_tree` tool and `frust-dap`'s
-`frustWidgetTree` request see the narrowed version when the host is `frust-tui`'s embedded backend.
+`devtools_client` directly would get — `frust-dap`'s `frustWidgetTree` request sees the narrowed
+version when the host is `frust-tui`'s embedded backend (`frust-mcp`'s own `widget_tree` tool never
+reaches `fetch_widget_tree`: it asks `devtools_client` and gets the embedded-mode refusal, see
+`mcp-embedded-devtools-unavailable`).
 
 **Applies to**: `fetch_widget_tree` calls served through `frust-tui`'s embedded `TuiSessionBackend`
 only — the standalone `frust_mcp::SessionEngine` backend returns the original typed
@@ -212,7 +216,7 @@ dialog exposes no control for it"); `crates/frust-tui/src/engine/dap_settings.rs
 on the device for a physical-iOS session. Android gets a liveness prober (`spawn_liveness_prober`)
 that asks `adb ... pidof` every `LIVENESS_PROBE_INTERVAL`, closing the session with `APP_GONE_NOTE`
 after `LIVENESS_STRIKES` consecutive misses; the iOS Simulator needs no prober because its
-`simctl launch --console-pty` bridge is a child of the app and its console pipe exits with it. A
+`simctl launch --console-pty` bridge exits when the app does, because its console pipe is bound to the app process. A
 physical iOS device has neither: `TerminationTarget` has no variant for it (`devicectl` exposes no
 app-termination call this crate uses), so a workbench-initiated stop is stream-only, and no prober
 exists for it because `devicectl`'s console behavior on app death is unverified on real hardware — a

@@ -82,6 +82,10 @@ seam declines six things, each named in its own source:
    shown, and a hand-written owner that does not call it publishes nothing for its pod. A show,
    hide or move reaches the tree one frame later. The catalogs' tooltip, rich tooltip and hover
    card owners and the beUI floating host all call it.
+   The drag ghost is one such owner: `frust_widgets::drag::draggable()` floats it (`OverlayAnchor::Window`,
+   band `Tooltip`, input `Transparent`) without calling it, so it publishes no node and
+   `inspect()` does not reach it; the drag's semantics live on the in-tree source and target nodes
+   (see `drag-no-custom-accessibility-actions`).
 5. **Every overlay pointer event walks the whole tree.** A hit on a registered rect dispatches
    `InputEvent::Overlay` as a broadcast, and a broadcast is forwarded to every child
    unconditionally — no hit test, no capture fast path, no focus gate — so one press inside a
@@ -118,9 +122,10 @@ in-tree control and iOS (VoiceOver touch exploration) reports the float's contro
 float that the control's frame covers, every platform reports the in-tree control.
 
 **Applies to**: every caller of `frust::overlay_portal` or `frust::authoring::OverlaySlot` — today
-the baseline `TextInput`'s selection toolbar, the `frust_widgets::drag::draggable()` ghost,
-`frust_shadcn::tooltip`/`hover_card`,
-`frust_beui::tooltip`, and `frust_material::tooltip`/`rich_tooltip`. Item (3) applies to the three
+the baseline `TextInput`'s and selectable `rich_text`'s selection toolbars, the
+`frust_widgets::drag::draggable()` ghost, `frust_shadcn::tooltip`/`hover_card`,
+`frust_beui::tooltip`, `frust_material::tooltip`/`rich_tooltip`, and `frust_beui`'s anchored host
+when `floating` is on. Item (3) applies to the three
 catalogs' own hosts, which is where most floated surfaces still live.
 
 **Why accepted**: each is a seam the first callers do not need, and each is cheaper to add once a
@@ -129,11 +134,11 @@ behaviour riding on it — the catalog hosts work, and moving them is a port rat
 (5) is a real cost rather than a correctness gap: the walk happens per overlay pointer event, not
 per frame, and the broadcast is the only route that reaches an owner without knowing where it sits.
 
-**Evidence**: `crates/frust-core/src/overlay.rs`'s "Not in v1" section (focus trap, inspection,
+**Evidence**: `crates/frust-core/src/overlay.rs`'s "Not in v1" section (auto-focus, inspection,
 nesting), its declined-key paragraph and its per-pass registry contract;
 `crates/frust-core/src/app/session.rs`'s `trap_modal_focus` (the structural release a return later undoes);
 `crates/frust-core/src/app/dispatch.rs`'s `dispatch_declined_key` and `focus_stops`; `crates/frust-widgets/src/overlay.rs`'s
-own "Not in v1" section (semantics, hover, IME); `crates/frust-core/src/event/input.rs`'s
+own "Not in v1" section (hover, IME) and its "Semantics" section; `crates/frust-core/src/event/input.rs`'s
 `InputEvent::Overlay` routing contract (the broadcast); `plugins/shadcn/src/components/tooltip.rs`,
 `plugins/beui/src/components/tooltip.rs`, and `plugins/material/src/tooltip.rs` module docs (all
 titled "Riding the framework portal") against the six unported
@@ -148,14 +153,14 @@ edit commands, the catalog hosts
 ported onto `OverlaySlot`, an overlay-aware semantics and inspection path, and a keyed dispatch
 that reaches an owner without a full walk.
 
-### `drag-ghost-pod-no-semantics` — a drag ghost publishes no accessibility node and is invisible to `inspect()`
+### `drag-no-custom-accessibility-actions` — the drag source and target publish no custom `lift`/`drop`/`cancel` actions, and the drag ghost publishes no node
 
 **Observed**: `frust_widgets::drag::draggable()` floats its ghost through the overlay portal
 (`OverlayAnchor::Window`, band `Tooltip`, input `Transparent`), which is v1's floated-pod scope
-exactly: its owner does not call `OverlaySlot::semantics`, so the ghost
+(`overlay-portal-v1-scope` item 4): its owner does not call `OverlaySlot::semantics`, so the ghost
 publishes nothing by choice, and it is not reached by
 `RenderRoot::inspect()`/`WidgetTree::inspect()` unless its owner visits it (see
-`overlay-portal-v1-scope`'s item 4 above). The drag's actual semantics live on the in-tree
+`overlay-portal-v1-scope`'s item 4). The drag's actual semantics live on the in-tree
 `Draggable`/`DragTarget` nodes instead — a `Role::Button` source labelled `"Draggable"` idle,
 `"Dragging"` while a pointer session is live and `"Drop"` while its own keyboard session is, a
 `Role::Group` target labelled `"accepts drop"`/`"drop target"` — so an assistive-technology user
@@ -177,8 +182,9 @@ assistive-technology path through the whole walk; `Click` on the source now reus
 half rather than only ever cancelling.
 
 **Applies to**: every `frust_widgets::drag::draggable()`/`drag_target()` consumer, including
-`reorderable_list()` (built on both) — every platform, since the gap is in the shared overlay and
-accessibility-action seams, not a per-shell one.
+`reorderable_list()` (built on both) — every platform, since the missing actions are in
+`drag/draggable.rs` and `drag/target.rs`, which publish none (the core routes a `CustomAction` and
+`rich_text` already publishes some); nothing is per-shell.
 
 **Why accepted**: the ghost is a visual affordance only; the session's real state already has an
 accessible home on the source/target nodes, so publishing a second, floated accessibility node for
@@ -261,7 +267,7 @@ a floated overlay surface, on the desktop shells (the only shells that publish `
 
 **Why accepted**: a file drop is a hit-tested main-tree event by design, and no shipped floated
 surface hosts a file-drop target: the portal's current callers float tooltips, a hover card, the
-selection toolbar and a drag ghost.
+text selection toolbars, a drag ghost and beUI's opt-in floating panel; none hosts a file-drop target.
 
 **Evidence**: `crates/frust-core/src/app/dispatch.rs`'s file-drop handling and `route_overlay`
 (which passes `FileDrop` straight through); `crates/frust-core/src/event/input.rs`'s `FileDropEvent`.
@@ -288,8 +294,7 @@ Cupertino `alert_dialog` pops on any Escape before its content sees it.
 **Trigger for removal**: one Escape rule across the design systems.
 
 **Evidence**: the Escape arms in `plugins/material/src/sheet.rs` and `plugins/glyph/src/sheet.rs`
-(the `holds_live_focus()` guards); `plugins/cupertino/src/alert_dialog.rs:594-601`
-(unconditional pop); `plugins/beui/src/overlay/modal.rs` and `plugins/shadcn/src/overlay/modal.rs`
+(the `holds_live_focus()` guards); `plugins/cupertino/src/alert_dialog.rs` (the Escape arm of `event`, an unconditional pop); `plugins/beui/src/overlay/modal.rs` and `plugins/shadcn/src/overlay/modal.rs`
 module docs ("One Escape closes the modal", the veto and `escape_leaves_field_first`).
 
 ### `modal-dismiss-veto-scope` — what the dismiss veto and the focus return do not cover
@@ -365,18 +370,6 @@ reports nothing"); `plugins/beui/src/agents/agent_activity.rs` (`collapse_on_com
 
 **Evidence**: (2026-12-09) `plugins/glyph/src/docked_panel.rs` module docs and `key_event`.
 
-### `glyph-toast-twin-absorbed` — an id-less toast pushed in the update that removes an identical one is not shown separately
-
-**Observed**: `toast_host_with` keys an entry without `.id(..)` by its text, so removing one entry and pushing its twin in one update reads as no change: the old toast keeps its card and timer, and the new one is never shown or reported on its own.
-
-**Applies to**: apps replacing a toast with an equal one in a single update.
-
-**Workaround**: give each repeatable toast an `.id(..)`.
-
-**Why accepted**: equal toasts are otherwise indistinguishable to the host, and a text-keyed identity is what keeps a rebuild from restarting a timer.
-
-**Evidence**: (2026-12-09) `plugins/glyph/src/toast.rs` module docs ("Typed host").
-
 ### `glyph-palette-no-highlight-announcement` — the Glyph command palette does not announce highlight moves to a screen reader
 
 **Observed**: focus stays in the query field and the framework has no active-descendant facility, so moving the highlight with the arrow keys publishes a changed selected state on the rows but no announcement.
@@ -388,18 +381,6 @@ reports nothing"); `plugins/beui/src/agents/agent_activity.rs` (`collapse_on_com
 **Trigger for removal**: an active-descendant (or live-region) facility the palette can use.
 
 **Evidence**: (2026-12-09) `plugins/glyph/src/command_palette.rs` module docs ("Semantics").
-
-### `glyph-menu-max-width-unreachable` — `max_width` on the Glyph menu cannot be set through `show_glyph_menu`
-
-**Observed**: `GlyphMenuView::max_width` raises the 280 px panel cap, but `show_glyph_menu` builds the view from an entries closure and exposes no hook for it, so a menu shown that way keeps the default cap and long labels ellipsize.
-
-**Applies to**: wide command menus shown with `show_glyph_menu`.
-
-**Workaround**: push `glyph_menu(..).max_width(..)` as a page yourself.
-
-**Why accepted**: the show helper's signature is the stable surface; an options argument is follow-up work.
-
-**Evidence**: (2026-12-09) `plugins/glyph/src/menu.rs` (`show_glyph_menu`, `GlyphMenuView::max_width`).
 
 ### `glyph-tooltip-no-regrace` — Glyph tooltips have no re-open grace between targets, and Escape closes one only while a descendant has focus
 

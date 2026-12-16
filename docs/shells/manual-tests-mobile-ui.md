@@ -5,8 +5,8 @@ multi-contact pinch and pan-zoom.
 
 Owning crates: `frust-shell-android`, `frust-shell-ios`, `frust-shell-desktop`
 
-Read when: changing insets, keyboard avoidance, back routing, touch contact routing or the desktop
-scale-gesture mapping.
+Read when: changing insets, keyboard avoidance, back routing, touch contact routing, the desktop
+scale-gesture mapping, the iOS IME reconcile or the accessibility wrapper.
 
 ## Safe-area / keyboard / back manual test (Android + iOS)
 
@@ -101,3 +101,44 @@ iOS, a list's scroll direction, a context-menu target, touch exploration speech.
   touch exploration still announces what the finger passes over.
 - **Android surface loss:** hold a button, send the app to the background and return: nothing
   reads pressed and no click fired.
+
+## Accessibility wrapper spoken pass (Android + iOS)
+
+A person-driven check of what a screen reader speaks for `semantics(child)`, `TextView::heading`
+and `ImageView::label` on the playground's A11y page. The accessibility trees are verified on both
+phones (a `uiautomator` dump on a Pixel 4a, Android 16, and a OnePlus 9, Android 15, and an XCUITest
+snapshot on an iPhone 13 mini, iOS 27.2, 2026-11-12, recorded in the playground README);
+neither tool reports what is spoken. Not run, with TalkBack and with VoiceOver:
+
+- **Spoken text:** the heading, the labelled image, the merged cell (label and value), the button
+  tile and the labelled group with its two children each speak as one element, and a hidden subtree
+  speaks nothing.
+- **Hint and heading trait:** the hint is spoken after the label, and the heading is announced as a
+  heading with its level.
+- **Activation:** on Android, activating a tappable wrapper through the accessibility action runs
+  its handler.
+- **Adjustable wrapper:** stepping one (`on_increment` and its siblings) changes the value and
+  announces it.
+
+## iOS IME reconcile legs owed (iOS)
+
+The iOS IME reconcile path (`FrustViewController.swift`) is Swift-only, so no workspace gate
+compiles or runs it. The 2026-11-28 iPhone 13 mini run (secure field traits, focus move from a
+normal field to the password field, a focus request from a button handler, keyboard dismissal by
+drag) is recorded in the playground README's *Forms* rows. Not run, per device:
+
+- **Return or Next focus move:** a focus move made by the keyboard's Return or Next key with no
+  touch on the surface. Needs a fixture with Return-to-next wiring: the Forms page's fields have
+  none (Return on a single-line field submits and focus stays).
+- **Mirror re-seed:** moving focus between two editables ends the composition and reseeds the
+  mirror, so the first field's text cannot reach the second. Implemented and pinned by contract
+  tests; the device check is owed.
+- **Hosted sibling control:** a Mode B sibling native control holding first responder beside an
+  active field, then a touch elsewhere on the surface (see `ime-ios-sibling-control-focus-retake`
+  in [LIMITATIONS.md](../LIMITATIONS.md)). Needs a fixture with a hosted native control beside a
+  field.
+- **Cost:** the per-frame reconcile costs one `frust_ime_state_json` FFI call and one JSON parse per
+  display-link tick; measure it.
+- **Keyboard types:** the Numeric entry fields N1 to N8 and the Done bar for the Return-less pads on
+  an iPhone (built with Xcode on 2026-12-01, not walked; see
+  [manual-tests-clipboard-keyboard.md](manual-tests-clipboard-keyboard.md)).

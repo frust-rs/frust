@@ -39,7 +39,7 @@ apply to a surface).
 **Note**: unrelated to this gap, a `ScrollController::scroll_to_item` animated onto a keyed row
 whose rows ahead were never measured can end with a small correction snap once the real extents are
 known — the settle-and-correct pass nudges to the re-resolved position rather than retargeting the
-animation mid-flight (see WIDGETS_ARCHITECTURE.md's *Virtualized ListView*).
+animation mid-flight (see [widgets/list-view.md](../widgets/list-view.md)).
 
 ### `scrollbar-vertical-pointer-only` — the baseline scrollbar is vertical, pointer-driven and invisible to semantics
 
@@ -60,8 +60,7 @@ about the held edge (`stretch_about_edge`/`stretch_intensity`, `scroll.rs`) — 
 Flutter's own non-Impeller `StretchingOverscrollIndicator` makes of Android 12's overscroll shader,
 not the shader itself. A single affine scale cannot reproduce the shader's per-pixel falloff, and
 release motion rides the widgets' existing settle decay (`SETTLE_DECAY`) rather than Android's own
-release spring (ω = 24.657, ζ = 0.98), which is not ported. Roughly 60-70% visual fidelity to the
-real effect.
+release spring (ω = 24.657, ζ = 0.98), which is not ported.
 
 **Applies to**: any surface painting under `OverscrollEffect::Stretch` — Android's platform-adaptive
 default today; reachable on any platform as an explicit `.overscroll_effect(Stretch)`.
@@ -120,38 +119,32 @@ additive follow-up work on the same crate-private page sliver.
 
 **Evidence**: `crates/frust-widgets/src/page_view.rs` module docs (*v1 limits*).
 
-### `glyph-fab-no-keyboard-activation` — the Glyph `fab` takes no keyboard focus and cannot be activated by key
-
-**Observed**: `frust_glyph::fab` is pointer- and semantics-activatable (`Role::Button`) but is not a Tab
-stop and does not answer Enter/Space; press feedback is an instant fill tint.
-
-**Applies to**: keyboard-only desktop users of `fab`.
-
-**Why accepted**: the fab shipped for the touch switcher flow; focus and key activation are
-follow-up work.
-
-**Evidence**: `plugins/glyph/src/fab.rs` (no focus or key handling in `FabWidget`).
-
-### `scroll-physics-claim-down-snapshot` — nested-scroll arbitration is a `Down`-time snapshot with no mid-gesture handback
+### `scroll-physics-claim-down-snapshot` — nested drag arbitration is decided once per press, with no mid-gesture handback
 
 **Observed**: the ambient inner-scroll claim (`InnerScrollState`, `scroll.rs`) is written once, as a
 nested scrollable reports itself while its host forwards the gesture's `Down`, and the outer's own
 defer decision (`deferring`) is sticky for the rest of that gesture. Content that becomes scrollable
 mid-drag (e.g. new rows load in) or an inner surface reaching an edge it wasn't at on `Down` never
 changes the arbitration outcome; a gesture the outer already took over can never hand it back to a
-newly-eligible inner, and vice versa. `.yield_drag_at_edge()` on `ScrollView`/`ListView` narrows this for one case, an enclosing same-axis `GestureDetector`: it too is decided once at the `Down` (`takes_at_down`), so it hands nothing back mid-gesture either.
+newly-eligible inner, and vice versa. `.yield_drag_at_edge()` on `ScrollView`/`ListView` narrows this for one case, an enclosing same-axis `GestureDetector`: it too is decided once at the `Down` (`takes_at_down`), so it hands nothing back mid-gesture either. The same press-time decision shows up in three ways:
+
+- **A claimant that stops dragging does not hand the press back, and a second contact takes no part.** `GestureDetectorView::defer_to_nested_drags()` reads the `claim_drag` axes collected while the primary `Down` is forwarded. A claimant that claims and then long-presses, or never drags, still keeps the opted-in detector out for that press. A second contact neither claims nor is considered.
+- **A fitting scroll's stand-out is stored at the press.** A scroll whose content fits decides at the primary `Down` whether it leaves the press to its content and stores the answer. A surface whose content grows during the press stays out until the next press, and a control that claims on press and never drags leaves a fitting scroll without its rubber-band for that press. Each press is decided afresh, so the effect lasts one press.
+- **A yielding scroll's `took_drag` mark is not forwarded.** A `yield_drag_at_edge` scroll that takes a drag writes the `took_drag` mark into the press's nearest scroll-claim cell, and a scroll surface between it and a detector does not forward that mark to the detector. In the pinned case (a press at the flagged scroll's top, a drag into its content, then a reversal back past the press point) the detector stays out anyway, because it stood down once at the slop crossing from the press-time report handed up through that surface and stays out for the rest of the press. Whether any reachable gesture lets the missing mark start the detector has neither been found nor ruled out.
 
 **Applies to**: any nested-scrollable layout using the baseline `ScrollView`/`ListView`'s built-in
-arbitration; a single stationary `Down`-time state decides the whole gesture.
+arbitration; a single stationary `Down`-time state decides the whole gesture. The three consequences touch opted-in detectors around controls that claim on press (sliders, custom widgets calling `claim_drag`), fitting scrolls under an opted-in detector whose content changes size mid-press or that hold a control that claims without dragging, and a flagged scroll inside a second scroll surface under a drag detector.
 
 **Why accepted**: the same Down-time-snapshot tradeoff the navigator's own edge-swipe arming already
 lives with (the `swipe_claim` stack of `WidgetLocals`) — arbitrating once at `Down` is what
 keeps the takeover decision a single read rather than a per-`Move` re-evaluation; the fix is a
-strictly larger seam (a live-updating claim), not a bug in the one shipped.
+strictly larger seam (a live-updating claim), not a bug in the one shipped. The `took_drag` mark is written mid-gesture, which a `Down`-time snapshot cannot carry.
+
+**Removal trigger**: retire this entry when the claim becomes a live per-contact cell that a scroll surface and a detector re-read during the gesture, so a claimant that stops dragging hands the press back, a second contact can claim, and the mark reaches the detector.
 
 **Evidence**: `crates/frust-widgets/src/thread_state.rs`'s `scroll_claim` field of `WidgetLocals` and `scroll.rs`'s `InnerScrollState` module docs
 (*Nested scrolling: innermost wins*); the `deferring`/`inner_at_down` fields of `ScrollSurfaceCore`
-in `scroll_core.rs`.
+in `scroll_core.rs`; `crates/frust-widgets/src/drag_claim.rs` module docs; `crates/frust-widgets/src/scroll_core.rs` (`takes_no_drag_at_down`, `pointer_down`); `crates/frust-widgets/src/gesture.rs` (`vertical_defers_to_scroll`); `crates/frust-widgets/tests/nested_drag_stand_down.rs` (`a_fitting_bouncing_scroll_decides_every_press_afresh`); `crates/frust-widgets/tests/scroll_edge_yield.rs` (`a_reversal_through_another_surface_never_starts_the_detector_either`, which pins the stand-down and not the forwarding of the mark).
 
 ### `scroll-physics-rubber-band-legacy-path-and-easeback` — `RubberBand` keeps the pre-seam fling/settle path, and its ease-back is now path-dependent
 
@@ -251,25 +244,13 @@ smaller version of the same tradeoff windowed virtualization already accepts els
 
 ### `detent-sheet-handle-only` — a sheet drags by its content only through a flagged same-axis scroll, with no mid-gesture hand-off
 
-**Observed**: `DetentController` is a headless driver. A sheet whose content is a same-axis `ScrollView`/`ListView` built with `.yield_drag_at_edge()` and wrapped in a `GestureDetector` gets the drags that would only pull the content past its edge: a finger-down drag with the content at its top, or a finger-up drag at its end. What remains: once the scroll has taken a drag (mid-content, moving at the `Down`, or displaced) it keeps the whole gesture, so content scrolled to its top mid-drag does not hand over to the sheet until the next `Down`; the yield is same-axis only; a detector separated from the flagged scroll by another scroll surface sees the flagged scroll's press-time report only when that surface's own report is unregistered (its content fits, or its physics refuses drags), and never sees the flagged scroll's `took_drag` mark (see `scroll-physics-yield-took-drag-not-forwarded`); and an unflagged scroll still takes a same-axis drag before a sheet below or around it keeps it, unless the detector opts in with `defer_to_nested_drags()`, which stands it down for a scroll below that can take a vertical drag. The playground sheet therefore still lives on a full-screen pushed route and moves only by its grab handle.
+**Observed**: `DetentController` is a headless driver. A sheet whose content is a same-axis `ScrollView`/`ListView` built with `.yield_drag_at_edge()` and wrapped in a `GestureDetector` gets the drags that would only pull the content past its edge: a finger-down drag with the content at its top, or a finger-up drag at its end. What remains: once the scroll has taken a drag (mid-content, moving at the `Down`, or displaced) it keeps the whole gesture, so content scrolled to its top mid-drag does not hand over to the sheet until the next `Down`; the yield is same-axis only; a detector separated from the flagged scroll by another scroll surface sees the flagged scroll's press-time report only when that surface's own report is unregistered (its content fits, or its physics refuses drags), and never sees the flagged scroll's `took_drag` mark (see `scroll-physics-claim-down-snapshot`); and an unflagged scroll still takes a same-axis drag before a sheet below or around it keeps it, unless the detector opts in with `defer_to_nested_drags()`, which stands it down for a scroll below that can take a vertical drag. The playground sheet therefore still lives on a full-screen pushed route and moves only by its grab handle.
 
 **Applies to**: draggable sheets built on `DetentController` whose content scrolls and should hand off to the sheet within one gesture, or that sit behind a second scroll surface.
 
 **Why accepted**: the arbitration is the `Down`-time snapshot recorded in `scroll-physics-claim-down-snapshot`; a mid-gesture hand-off needs the larger live-claim seam, not a change to the controller.
 
 **Evidence**: `crates/frust-widgets/src/scroll.rs` module docs (*Yielding at an edge*); `examples/playground/src/pages/sheet.rs` module docs; `examples/playground/tests/resting_sheet.rs`.
-
-### `scroll-physics-nested-drag-claim-press-snapshot` — the nested drag claim is read once at the press, and second contacts do not take part
-
-**Observed**: `GestureDetectorView::defer_to_nested_drags()` reads the `claim_drag` axes collected while the primary `Down` is forwarded. A claimant that claims and then long-presses, or never drags, still keeps the opted-in detector out for that press. A second contact neither claims nor is considered.
-
-**Applies to**: opted-in detectors around controls that claim on press (sliders, custom widgets calling `claim_drag`).
-
-**Why accepted**: a mid-gesture handback needs the live-claim seam recorded in `scroll-physics-claim-down-snapshot`; the press-time claim keeps the opt-in a pure read of the `Down` forward.
-
-**Removal trigger**: retire this entry when the claim becomes a live per-contact cell that a scroll surface and a detector re-read during the gesture, so a claimant that stops dragging hands the press back and a second contact can claim.
-
-**Evidence**: `crates/frust-widgets/src/drag_claim.rs` module docs; `crates/frust-widgets/tests/nested_drag_stand_down.rs`.
 
 ### `scroll-physics-nested-drag-claim-no-opt-in-fitting-scroll` — without an opted-in detector above, a fitting `Bouncing` or `RubberBand` scroll still takes the press from a control inside it
 
@@ -280,46 +261,6 @@ smaller version of the same tradeoff windowed virtualization already accepts els
 **Why accepted**: the stand-down is part of the opt-in's contract, and changing the default would alter rubber-banding for every short scroll in every app.
 
 **Evidence**: `crates/frust-widgets/src/scroll_core.rs` (`leaves_press_to_claimant`); `crates/frust-widgets/tests/nested_drag_stand_down.rs` (`a_fitting_bouncing_scroll_under_a_plain_outer_takes_the_press`).
-
-### `scroll-physics-fitting-scroll-press-decision` — a fitting scroll decides at the press whether it leaves the press to its content
-
-**Observed**: the decision to stand out of a press is taken at the primary `Down` and stored. A surface whose content grows during the press stays out until the next press, and a control that claims on press and never drags leaves a fitting scroll without its rubber-band for that press.
-
-**Applies to**: fitting scrolls under an opted-in detector whose content changes size mid-press, or that hold a control that claims without dragging.
-
-**Why accepted**: same snapshot as `scroll-physics-claim-down-snapshot`; each press is decided afresh, so the effect lasts one press.
-
-**Evidence**: `crates/frust-widgets/src/scroll_core.rs` (`takes_no_drag_at_down`, `pointer_down`); `crates/frust-widgets/tests/nested_drag_stand_down.rs` (`a_fitting_bouncing_scroll_decides_every_press_afresh`).
-
-### `scroll-physics-nested-drag-claim-unopted-middle-detector` — a same-axis detector with no opt-in between an opted-in detector and a fitting scroll drags together with the control inside the scroll
-
-**Observed**: with an opted-in detector above, a same-axis drag detector without the opt-in between it and a fitting scroll, and a same-axis control inside that scroll, the middle detector and the control both start a drag, and the opted-in outer detector stays out.
-
-**Applies to**: nested drag detectors where only the outermost opted in.
-
-**Why accepted**: a detector's default is that it and its child both act; the opt-in is per detector and is not inherited by a detector below it.
-
-**Evidence**: `crates/frust-widgets/tests/nested_drag_stand_down.rs` (`a_non_opted_middle_detector_still_starts_when_the_outer_defers_to_a_nested_claimant`).
-
-### `scroll-physics-nested-scroll-report-hand-up` — a scroll surface whose own report is unregistered hands up the press-time report of a scroll nested inside it
-
-**Observed**: a scroll surface whose own press-time report is unregistered (its content fits on default physics, or its physics refuses the press) hands up the report of a scroll nested inside it, so an enclosing scroll defers to that nested scroll. This holds with no detector involved and changed the default for scroll-in-scroll. A drag over an inner scroll that is mid-content moves only the inner scroll and the outer offset stays 0. A finger-up drag over an inner scroll at its end, a direction it cannot consume, leaves the inner scroll where it is and moves the enclosing scroll.
-
-**Applies to**: a long scroll around a scroll whose content fits (or whose physics refuses the press) around a long scroll; the tests cover `Clamping` physics on all three surfaces only.
-
-**Why accepted**: the hand-up is what lets the innermost scroll that can take a drag win through a surface that has nothing to scroll; a drag the inner scroll cannot consume then passes to the enclosing scroll, which takes it.
-
-**Evidence**: `crates/frust-widgets/src/scroll_core.rs` (`pointer_down`); `crates/frust-widgets/tests/nested_scroll_report.rs` (`a_drag_over_an_inner_scroll_mid_content_moves_only_the_inner_scroll`, `a_drag_the_inner_scroll_cannot_consume_moves_the_outer_scroll`).
-
-### `scroll-physics-yield-took-drag-not-forwarded` — a yielding scroll's `took_drag` mark is not forwarded through a surface between it and the detector
-
-**Observed**: a `yield_drag_at_edge` scroll that takes a drag writes the `took_drag` mark into the press's nearest scroll-claim cell, and a scroll surface between it and a detector does not forward that mark to the detector. In the pinned case (a press at the flagged scroll's top, a drag into its content, then a reversal back past the press point) the detector stays out anyway, because it stood down once at the slop crossing from the press-time report handed up through that surface and stays out for the rest of the press. Whether any reachable gesture lets the missing mark start the detector has neither been found nor ruled out.
-
-**Applies to**: a flagged scroll inside a second scroll surface under a drag detector.
-
-**Why accepted**: forwarding the mark needs the live-claim seam recorded in `scroll-physics-claim-down-snapshot`, because the mark is written mid-gesture and a `Down`-time snapshot cannot carry it.
-
-**Evidence**: `crates/frust-widgets/src/scroll.rs` module docs (*Yielding at an edge*); `crates/frust-widgets/src/gesture.rs` (`vertical_defers_to_scroll`); `crates/frust-widgets/tests/scroll_edge_yield.rs` (`a_reversal_through_another_surface_never_starts_the_detector_either`, which pins the stand-down and not the forwarding of the mark).
 
 ### `scroll-physics-nested-drag-claim-vertical-only` — the opt-in's scroll rule is vertical-only
 
@@ -343,7 +284,7 @@ smaller version of the same tradeoff windowed virtualization already accepts els
 
 ### `scroll-physics-nested-drag-claim-undeclared-drags` — only some drag-taking widgets declare a drag claim
 
-**Observed**: only `GestureDetector`, `pan_zoom`, the core, Material, shadcn and beUI sliders and custom `claim_drag` callers declare a claim; every other drag-taking widget (`edge_pan`, `draggable`, `card_switcher`, a scrollbar thumb and the rest) declares none, so an opted-in detector does not stand down for it.
+**Observed**: only `GestureDetector`, `pan_zoom`, the core, Material, shadcn and beUI sliders and custom `claim_drag` callers declare a claim; every other drag-taking widget (`edge_pan`, `draggable`, `card_switcher`, a scrollbar thumb, the Glyph `side_sheet`'s drag-to-close and the rest) declares none, so an opted-in detector does not stand down for it.
 
 **Applies to**: opted-in detectors around those widgets.
 
@@ -369,24 +310,6 @@ at rest, and an accessibility client acts on a node once the surface has settled
 **Evidence**: `crates/frust-widgets/src/motion/detent.rs` (`request_semantics_refresh` at drag end,
 settle end and placement); `crates/frust-widgets/src/scroll_core.rs` (`ScrollSurface` doc and the
 pump's rest edge); `crates/frust-core/src/repaint.rs`.
-
-### `detent-feel-constants-untuned` — the detent resistance and projection constants are community-approximate and not tuned on a device
-
-**Observed**: a rubber-banded drag resists at the scroll code's `OVERSCROLL_RESISTANCE` (0.5, flat,
-not depth-aware) and a projected release extrapolates over `DEFAULT_FLING_PROJECTION` (about
-0.499 s, the scroll friction asymptote). Both are community approximations of the platform feel. The
-resting sheet is headless-tested, but the by-hand judgement of how a drag and a fling feel on an
-iPhone and an Android phone has not been done.
-
-**Applies to**: authors using `Overdrag::RubberBand` or `ReleaseTargeting::projected()`; a sheet may
-resist or land differently from the platform's own.
-
-**Why accepted**: the constants are shared with the scroll code so the two agree; tuning them
-needs a device judgement that is owed, and `ReleaseTargeting::Projected { seconds }` already lets an
-app choose its own projection time.
-
-**Evidence**: `crates/frust-widgets/src/motion/detent.rs` (`DEFAULT_FLING_PROJECTION` docs,
-`Overdrag::RubberBand`); `examples/playground/README.md` (Sheet section manual checks).
 
 ### `detent-no-baseline-resting-sheet` — the baseline widget set has no resting sheet
 

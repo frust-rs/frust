@@ -402,7 +402,7 @@ pub struct ResizablePanelGroupWidget {
     /// The fractions `layout` last placed the pods with — compared in `paint`
     /// so a drag that moved them can ask for the relayout `EventCtx` cannot.
     laid_out: Vec<f64>,
-    /// The seam arrow keys move (the group is one tab stop, like a slider's
+    /// The seam arrow keys move (the group is one focus target, like a slider's
     /// roving thumb).
     focused_handle: usize,
     /// The seam a `Down` armed, plus the drag's start position and the

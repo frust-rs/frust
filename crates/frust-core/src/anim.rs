@@ -71,7 +71,9 @@ pub(crate) fn is_valid_time_scale(scale: f64) -> bool {
 
 /// Multiply elapsed animation time process-wide: `0.25` runs every animation at
 /// quarter speed, `2.0` at double. Input timers (long-press, double-tap, caret
-/// blink, velocity sampling) keep the shell's raw clock. Returns `false`, leaving
+/// blink, velocity sampling) keep the shell's raw clock in the baseline widgets; some catalog
+/// widgets still time input on the scaled clock (`catalog-input-timers-follow-time-scale` in
+/// `docs/LIMITATIONS.md`). Returns `false`, leaving
 /// the scale unchanged, for a value that is not finite or lies outside
 /// [`MIN_ANIMATION_TIME_SCALE`]`..=`[`MAX_ANIMATION_TIME_SCALE`].
 ///

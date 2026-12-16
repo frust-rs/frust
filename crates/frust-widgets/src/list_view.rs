@@ -180,7 +180,8 @@
 //! position* uncorrected for that one frame (a visible jump), any pending
 //! measured-anchor correction being discarded rather than committed into geometry
 //! it can no longer explain. Both cost accuracy in an already-estimated total,
-//! never a misattached measurement or a leaked entry.
+//! never a misattached measurement; the first leaves a removed row's entry in the
+//! cache.
 //!
 //! # Exact extents (either constructor)
 //!
