@@ -161,7 +161,7 @@ other apps, and a focus move during the wait.
 
 ### `file-dialogs-mobile-open-returns-copies` — mobile `open_file` returns an app-private copy
 
-**Observed**: on Android and iOS `open_file` and `open_files` copy each chosen file into the app's cache and return those paths, not the originals (Android: `<cache>/frust-file-dialogs/<unique>/`, iOS: `Caches/frust-file-dialogs/<unique>/`). The plugin does not remove iOS copies; Android copies stay until the OS clears the cache or the call fails or is cancelled. A cloud file is fetched in full first.
+**Observed**: on Android and iOS `open_file` and `open_files` copy each chosen file into the app's cache and return those paths, not the originals (Android: `<cache>/frust-file-dialogs/<unique>/`, iOS: `Caches/frust-file-dialogs/<unique>/`). On both platforms a call that fails or is cancelled removes its copies; after a successful call the plugin removes nothing, so the copies stay until the app deletes them or the OS clears the cache. A cloud file is fetched in full first.
 
 **Applies to**: Android and iOS; apps that expect the user's original path or write back to it.
 
@@ -261,7 +261,7 @@ other apps, and a focus move during the wait.
 
 **Observed**: an export copies in 64 KiB chunks to a hidden temporary sibling of the destination (mode 0600) and renames it once complete. A failure or cancel removes the sibling; killing the process mid-copy leaves it. On Unix the source's access bits are applied best effort (setuid and setgid are dropped) and a volume with fixed modes keeps the private mode.
 
-**Applies to**: desktop; `export_file` and `FolderEntry::copy_to`.
+**Applies to**: `export_file` on desktop, and `FolderEntry::copy_to` on desktop and iOS (on iOS the pick and export staging copies inside `Caches` go through the same staged copy).
 
 **Workaround**: sweep hidden leftovers beside export destinations after an abnormal exit.
 
@@ -319,7 +319,7 @@ other apps, and a focus move during the wait.
 
 **Applies to**: Windows (observably); every `FileDialog` call.
 
-**Why accepted**: the plugin depends on no `frust-*` crate and has no handle to the shell's window, and the facade exposes no window-handle seam to pass one through. The round trip itself is unaffected.
+**Why accepted**: the plugin's desktop build depends on no `frust-*` crate (only its Android arm takes `frust-plugin`) and has no handle to the shell's window, and the facade exposes no window-handle seam to pass one through. The round trip itself is unaffected.
 
 **Trigger for removal**: a shell-provided window-handle seam the plugin can hand to `rfd::FileDialog::set_parent`.
 
@@ -335,4 +335,4 @@ other apps, and a focus move during the wait.
 
 **Trigger for removal**: `rfd` surfaces backend failures through its synchronous API, or the plugin probes for a backend before showing the dialog.
 
-**Evidence**: `plugins/file-dialogs/src/lib.rs` (threading note, *Cancellation and failure*); `plugins/file-dialogs/README.md` (*Linux runtime requirements*, threading paragraph).
+**Evidence**: `plugins/file-dialogs/src/lib.rs` (*Blocking contract*); `plugins/file-dialogs/README.md` (*Linux runtime requirements*; the threading paragraph under *Blocking contract*).

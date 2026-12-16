@@ -114,18 +114,19 @@ CoreText-decodable records on iOS, or COLR.
 **Trigger for removal**: an engine decoder for `emjc`/BGRA/Mask records, or a measured need for a
 bitmap-strike font on a skewed or oversized run.
 
-### `engine-text-hinting-policy` — hinting is desktop-only and vertical-only; the reference oracle never hints
+### `engine-text-hinting-policy` — hinting is off on a mobile-tier adapter and vertical-only; the reference oracle never hints
 
 **Observed** (evidence: `crates/frust-engine/src/compile/mod.rs`'s
 `hint_text` from `for_caps`, `crates/frust-engine/src/text/mod.rs`'s
 `lower_glyph_run`, glifo 0.3.0 `GlyphRunBuilder::hint`): the engine asks
-glifo to hint only when the device class is desktop
-(`hint_text = !is_mobile_tier(caps)`); glifo then applies vertical-only
+glifo to hint only when the adapter is not mobile-tier
+(`hint_text = !is_mobile_tier(caps)`, and `is_mobile_tier` is true when the downlevel
+profile is not `Full` or the adapter reports `transient_saves_memory`); glifo then applies vertical-only
 autohinting, and only when the run's full transform is a positive uniform
 scale without vertical skew — any other transform falls back to unhinted.
-Mobile stays unhinted (≥2x DPR gains nothing and hinting doubles cache
+A mobile-tier adapter stays unhinted (≥2x DPR gains nothing and hinting doubles cache
 keys), and there is no LCD subpixel rendering on any tier. The `vello_cpu`
-golden oracle never hints, so on a desktop-class adapter the engine's text
+golden oracle never hints, so on a hinting adapter the engine's text
 pixels legitimately differ from the oracle's by a fraction-of-a-pixel grid
 snap per glyph edge; the text goldens carry per-case escalation rows
 measuring exactly that divergence rather than loosening the corpus budget.
@@ -201,8 +202,8 @@ its real weight.
 **Workaround**: use a face with a weight axis (the variable PingFang faces) or a real bold face; on the
 `glifo` route the synthesis is applied.
 
-**Evidence**: `crates/frust-engine/src/text/hvgl/mod.rs` (`glyph_transform`, :243-252, is size / `unitsPerEm` only;
-the outline key in `HvglOutlines::outline`, :428-460, carries face, glyph id and variation instance, no synthesis);
+**Evidence**: `crates/frust-engine/src/text/hvgl/mod.rs` (`glyph_transform`, :250-259, is size / `unitsPerEm` only;
+the outline key in `HvglOutlines::outline`, :465-497, carries face, glyph id and variation instance, no synthesis);
 on the atlas route `classify_hvgl_run` (`crates/frust-engine/src/compile/mod.rs`) keys with embolden 0 and no skew.
 
 ### `text-hvgl-identity-checks-are-samples` — the hvgl face checks prove less than they look like
@@ -231,14 +232,15 @@ test (`PingFangSC` Light and Semibold drawn at their coordinates) pins that the 
 `crates/frust-engine/src/text/hvgl/outline.rs` (`read_back`, `classify_axis`); `crates/frust-engine/tests/hvgl_provider.rs`;
 265aaa068.
 
-### `text-hinted-faux-bold-unhintable-face` — a faux-bold request on a face skrifa cannot hint is almost invisible on the hinted tier
+### `text-hinted-faux-bold-unhintable-face` — a faux-bold request on a face skrifa cannot hint is almost invisible when text is hinted
 
-**Observed**: on the hinted (desktop) tier a face whose hinting program `skrifa` rejects is drawn by `glifo` at
+**Observed**: on the hinted tier (an adapter for which `hint_text = !is_mobile_tier(caps)` holds, see
+`engine-text-hinting-policy`) a face whose hinting program `skrifa` rejects is drawn by `glifo` at
 `unitsPerEm`, while the faux-bold stroke is computed in device pixels, so the stroke comes out about 1/64 of the
 intended width. Every bundled face hints at every engine size; the unhintable set is two macOS system faces.
 
 **Applies to**: `/System/Library/Fonts/Supplemental/Brush Script.ttf` and `/System/Library/Fonts/Courier.ttc`
-member 2, when drawn hinted with a synthetic bold; the probe's `#[ignore]` macOS test pins the set.
+member 2, when drawn hinted (on an adapter that is not mobile-tier) with a synthetic bold; the probe's `#[ignore]` macOS test pins the set.
 
 **Workaround**: use a real bold face or a variable weight axis.
 

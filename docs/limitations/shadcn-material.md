@@ -21,14 +21,15 @@ deferred rather than invented speculatively.
 no hover, so a tooltip never opens on a touch device. Long-press-opens-a-tooltip is not
 modelled.").
 
-### `shadcn-select-no-typeahead-fixed-height` — select/combobox have no type-ahead and a fixed dropdown height
+### `shadcn-select-no-typeahead-fixed-height` — select has no type-ahead and a fixed dropdown height
 
-**Observed**: a v1 gap in `frust-shadcn`'s `select`/`combobox`, named in the component's own source.
+**Observed**: a v1 gap in `frust-shadcn`'s `select`, named in the component's own source.
 Radix's jump-to-typed-match behavior is not ported; `SELECT_MAX_HEIGHT` is a 300px constant rather
 than measured from the host's available space (no such measurement reaches a plugin-tier widget
 today).
 
-**Applies to**: `frust_shadcn::select`/`combobox`.
+**Applies to**: `frust_shadcn::select` (`combobox` filters as typed, and its 300 px list cap is
+upstream's own `max-h-[300px]`).
 
 **Why accepted**: a named, structural v1 boundary at the point in the source it lives (a doc comment
 and a named constant), not a gap found by later testing; deferred interaction work with no
@@ -121,10 +122,12 @@ depended on) hits the identical gap and cites this same id as "the framework-wid
 port of either) hits it too.
 
 **Applies to**: every component built on any of the three catalogs' `overlay::anchored` host —
-shadcn's popover, tooltip, hover-card, dropdown/context menu, select, combobox; material's menu
-(incl. submenu), dropdown, and the search view's docked panel; beUI's popover, context menu,
-citations' preview, and the dropdown panels of select/combobox/multi_select. Neither material's nor
-beUI's tooltip is built on this host any longer — both now float through the framework overlay
+shadcn's popover, dropdown/context menu, select, combobox; material's menu
+(incl. submenu, and the popup menus of button group, split button and toolbar), dropdown, and the
+search view's docked panel; beUI's popover, context menu, citations' preview, morphing search's
+panel, and the dropdown panels of select/combobox/multi_select. shadcn's tooltip and hover-card
+ride `OverlaySlot`, and neither material's nor beUI's tooltip is built on this host any longer — all
+of those float through the framework overlay
 portal instead (see `overlay-portal-v1-scope`). Each catalog's `modal` host is unaffected, since its
 exit is staged through the navigator's own pop-result/back-press machinery (shadcn, material) or
 through `StagedPop`'s own depth-guarded close (beUI) instead of a mount flag.
@@ -372,7 +375,7 @@ dialog, sheet or FAB menu (Windows and Linux not checked).
 counterpart in this workspace; each affected component's own module doc records the descope in
 place rather than silently dropping the behavior.
 
-- **Form-field validation + state restoration** (`dropdown`/`dropdown_menus`): the reference wraps
+- **Form-field validation + state restoration** (`dropdown`): the reference wraps
   its tree in a Flutter `FormField` for `validator`/`autovalidateMode`, rendering an error line and
   recoloring the border through `formState.hasError`; this workspace has no `Form`/`FormField`
   equivalent to register with, and Flutter's state-restoration plumbing has no counterpart at all.
@@ -381,7 +384,7 @@ place rather than silently dropping the behavior.
   (`M3ESplitButtonMenuStyle.native`, Flutter's own `showMenu` platform route) is descoped — this
   framework hosts no platform menu to route to. Only the popup and bottom-sheet styles ship.
 
-**Applies to**: `frust_material::dropdown`/`dropdown_menus` (no validator/autovalidateMode, no
+**Applies to**: `frust_material::dropdown` (no validator/autovalidateMode, no
 restored field state); `split_button` (no native platform menu style — an app on a platform whose
 OS ships one sees the popup or bottom-sheet style instead).
 
