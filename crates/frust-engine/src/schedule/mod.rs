@@ -89,9 +89,11 @@
 //! a second renderer: the engine tier carries none, and which renderer draws a
 //! surface is decided once when the surface is configured, not per frame. What
 //! becomes of a refused frame is the caller's own contract. `frust-render`'s
-//! engine arm drops it — the acquired texture is released unpresented, the
-//! refusal is counted, and the reason is logged rate-limited — so nothing new
-//! reaches the screen and whatever was presented last stays there.
+//! engine arm skips it — a plan-stage refusal returns before the swapchain
+//! is acquired, and one found while recording presents a backstop frame instead
+//! of dropping the texture; the refusal is counted and the reason is logged
+//! rate-limited — so nothing new reaches the screen and whatever was presented
+//! last stays there.
 //!
 //! A shape that refuses on *every* frame therefore freezes a surface rather
 //! than degrading it, which is the reason the refused set is kept to shapes

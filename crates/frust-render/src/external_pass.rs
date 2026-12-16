@@ -52,12 +52,11 @@
 //! (the same trade-off the engine's shader-quad pre-pass makes).
 //!
 //! Binding happens inside `record`, immediately — it does not wait for the
-//! frame to actually submit. So work a pass recorded is submitted only if the
-//! frame is (a refused frame's encoder is dropped unsubmitted, taking every
-//! command a pass recorded with it), but the bind side effect already landed
-//! in the engine's registry and survives the refusal regardless: the next
-//! *accepted* frame composites whatever view was bound, whether or not the
-//! work that was meant to fill it ever ran.
+//! frame to actually submit. A refused frame's encoder is still submitted
+//! (with its refusal backstop), so the work a pass recorded runs and the
+//! registry and the GPU agree; only the scene for that frame is not drawn. A
+//! refusal decided while planning, before the swapchain is acquired, runs no
+//! pass at all that frame.
 //!
 //! On a hand-over (one pass unregisters and a successor registers under the
 //! same id), the binding the predecessor left behind is NOT inherited: every

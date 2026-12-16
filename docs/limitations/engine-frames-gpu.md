@@ -235,8 +235,8 @@ gates, which already anticipate a wasm target for this crate):
 `PipelineCache::warm_up` normally spawns one background OS thread to compile
 a frame's variant descriptors ahead of first use, so a request still queued
 when needed is stolen and built inline rather than waited on (the
-"eager-steal" design `docs/RENDER_ARCHITECTURE.md`'s `frust-gpu::pipeline`
-row describes). `std::thread::Builder::spawn` returns `Err` wherever real OS
+"eager-steal" design the `frust-gpu::shader` + `frust-gpu::pipeline` row of
+`docs/render/gpu-pipelines-and-pools.md` describes). `std::thread::Builder::spawn` returns `Err` wherever real OS
 threads are unavailable — `wasm32-unknown-unknown` without the unstable
 `atomics`/`bulk-memory` target features and a Worker pool — and that path
 already falls back to draining the queue synchronously on the calling
@@ -246,7 +246,7 @@ silently skipping the work. **Measured** (evidence: `examples/web-spike/RESULTS.
 § 16.3, three cold runs per arm in Chrome): the first `submit` after bring-up —
 the one that pays this synchronous fallback — costs 10.2ms median on WebGPU and
 16.7ms median on WebGL2, against a 0.6-1.4ms steady-state `submit` on both
-backends once every variant is compiled — roughly 13-19x, once, not a per-frame
+backends once every variant is compiled — roughly 12-19x, once, not a per-frame
 cost. The console line this fallback prints (`frust-gpu: could not spawn the
 pipeline warm-up thread ...; building the listed variants inline`) is recorded
 verbatim in that section's transcripts.
@@ -313,31 +313,6 @@ app that requests nothing keeps the overlap.
 **Trigger for removal**: building the pre-init device with the request already known (or an
 asynchronous rebuild that does not block the first frame).
 
-### `external-pass-bind-not-transactional-with-frame` — a refused engine frame still keeps every pass's `bind_texture` side effect
-
-**Observed** (evidence: `crates/frust-render/src/renderer.rs`'s `submit_impl`, both
-`RenderPath::EngineDirect` (~1234-1249) and `RenderPath::EngineDirectUnpremultiply` (~1360-1375) arms:
-on `EngineRenderer::encode_traced` returning `Err`, the arm returns `FrameOutcome::Skipped` and drops
-the encoder un-submitted, so nothing that frame's passes recorded ever reaches the GPU): the refusal
-variants are production-reachable, not test-only — `EngineError::AlphaCapacity`/`PaintCapacity` when a
-frame's coverage or paint data outgrows its GPU texture, `EngineError::SchedulerEscalation` when a
-layer shape exceeds what the scheduler serves (`crates/frust-engine/src/error.rs`). `run_external_passes`
-drains every registered pass, including its `ExternalFrame::bind_texture` calls, *before*
-`encode_traced` runs and can still refuse the frame; a bind is applied to the engine's
-`ExternalTextures` registry immediately, and `ExternalFrame::frame_index` has already advanced, so a
-refused frame leaves the registry holding a bind whose recorded GPU work was discarded with the
-dropped encoder — the pass's side effect and the frame it was recorded for are no longer the same
-frame from the registry's point of view.
-
-**Accepted because**: the engine's own shader-quad pre-pass shares this exact non-transactional
-shape (it also binds into the external-texture registry ahead of a frame that can still be refused),
-so this is an existing property of the seam rather than one `ExternalPass` introduces; a refused frame
-is followed by a retry on the next vsync, which re-runs every registered pass and re-applies its
-binds.
-
-**Trigger for removal**: staged binds applied only after a confirmed encode, or a pass-visible
-frame-outcome signal a pass can use to redo work a refusal discarded.
-
 ### `corner-insets-ios-26-only` — `WindowInsets::corner_insets` reports zero on all platforms except iPadOS 26+
 
 **Observed**: `WindowInsets::corner_insets` is non-zero only on iPadOS 26+ under the system window control. Android, desktop, web, and iOS < 26 always report zero (by construction: no other shell reads a corner region), so the Glyph and Material app bar shifts never fire there. The Glyph app bar and the Material `app_bar`/`search_app_bar` add the corner width on top of their side-inset padding (the sliver app bar shifts for corners but consumes no side inset), since corner widths are measured from the safe-area edge. Additionally, a bar hosted in a detail pane, sheet, dialog, or below other content cannot detect its window-space origin and still receives the window-wide corner values, causing over-shift; `corner_shift(false)` is exposed as the author's opt-out. Several bars do not honour corner insets at all: the `frust_cupertino::navbar`, `frust_material::selection_app_bar`'s contextual face, and shadcn/beUI header components.
@@ -364,7 +339,8 @@ frame-outcome signal a pass can use to redo work a refusal discarded.
 
 ### `engine-parallel-walk-power-unmeasured` — the parallel strip walk spawns helper threads per frame; its tails are measured, its power cost is not
 
-**Observed** (evidence: `docs/PERFORMANCE_BASELINES.md` § Engine close-out per device): `frust-engine::compile::parallel` spawns up to two
+**Observed** (evidence: the S1/S6 runs recorded on 2026-10-14, when the parallel walk landed;
+`docs/performance/engine-close-out.md` keeps only the governor drop): `frust-engine::compile::parallel` spawns up to two
 scoped helper threads inside every frame whose planned shape work reaches
 `DEFAULT_PARALLEL_MIN_COST` (8000; a spawn+join costs 127-135 us on the
 Pixel 4a), with no persistent pool. The threshold and the three-thread default
@@ -386,7 +362,7 @@ extra threads per frame on the little cores is unknown.
 goldens run with `FRUST_ENGINE_PARALLEL_MIN_COST=0` and `FRUST_ENGINE_NO_PARALLEL=1`
 alike), the median and the CPU-side tails improve on both phones, and
 `FRUST_ENGINE_NO_PARALLEL` is a one-variable revert documented in
-`RENDER_DEVELOPMENT.md`.
+`docs/render/engine-knobs.md`.
 
 **Trigger for removal**: a power/thermal A/B of the on and off arms (the thread
 policy measured neutral and the ADPF session ships opt-in, `android-adpf-opt-in-measured`, so

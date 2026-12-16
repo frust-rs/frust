@@ -29,9 +29,8 @@
 //!   default) returns `CloseAction::Exit`; the shared core first asks the app
 //!   through `on_exit_requested` and keeps the window open on `Cancel`. On
 //!   `Exit` it leaves its event loop, `run_app` returns, and the frame executor
-//!   drops — the render thread joins after a final present and its best-effort
-//!   pipeline-cache persist. That is the desktop core's own clean-shutdown path,
-//!   unchanged by this crate.
+//!   drops — the render thread joins after a final present. That is the desktop
+//!   core's own clean-shutdown path, unchanged by this crate.
 //! - **The app-menu Quit (⌘Q)** is a frust item, `frust.app.quit`, not AppKit's
 //!   predefined `terminate:`. `muda` runs its handler synchronously on the AppKit
 //!   main thread, so the item still works while this shell's window is hidden and
@@ -40,9 +39,10 @@
 //!   took, so `winit`'s application delegate still turns the termination into a
 //!   `LoopExiting` dispatch. On `Cancel` nothing happens. Dock Quit, logout or
 //!   shutdown and force quit still arrive through that delegate and are not asked.
-//!   The executor's `Drop` does not run on that route (the pipeline-cache write it
-//!   guards is a documented no-op on macOS anyway — Metal exposes no pipeline
-//!   cache; see `frust-shell-desktop`'s `cache` module).
+//!   The executor's `Drop` does not run on that route, so the render thread's
+//!   final present is skipped; it holds no pending cache write (the desktop shell
+//!   persists the pipeline cache once, after the surface install, and Metal
+//!   exposes none anyway; see `frust-shell-desktop`'s `cache` module).
 //!
 //! Neither route calls `std::process::exit`.
 //!

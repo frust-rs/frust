@@ -52,7 +52,7 @@ rewrites when it relocates an image, so the slide always reads 0 and only an ima
 link-time base can be checked. A patch DLL the loader relocates anyway (its base already taken)
 fails the patch-anchor check: the patch is refused and the app restarts. lld-link refuses
 `/DYNAMICBASE:NO` on ARM machines (ARM64, ARM64EC, ARM64X, ARMNT), so an ARM line keeps ASLR and
-its patches are refused: ARM64 Windows never hot-patches. Bases above 4 GiB (patch 15 on) were not
+its patches are refused: ARM64 Windows never hot-patches. Bases at or above 4 GiB (patch 15 on) were not
 exercised.
 
 **Applies to**: Windows debug hot runs only: the fixed-base flags are added only by a hot run's fat
@@ -191,7 +191,7 @@ running app untouched. Anything a patch cannot carry prints `restart required: <
   `examples/hotpatch-spike/RESULTS.md` `## H5-01: path-dependency replay` (a pass-through
   `RUSTC_WRAPPER` rebuilds 0 of 27 canary units) and the canary's non-member crate.
 - *Budget*: patch images are never unloaded, so one process loads at most 64 patches or 96 MiB of
-  patch images by default, set by `frust.toml`'s `[hotpatch]` `patches`/`bytes` (`PatchBudget`).
+  patch images by default, set by `frust.toml`'s `[hotpatch]` `patches`/`bytes` (`Budget`).
 - *Protocol or outcome failure*: no `HotPatch` capability, a non-loopback endpoint, a failed
   devtools call, a refused patch, a reply lost after `apply_patch` (`PatchOutcomeUnknown`: the
   patch may be live), stale code still calling a replaced seam, an unmappable missed seam key, or

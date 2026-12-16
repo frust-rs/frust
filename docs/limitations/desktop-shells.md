@@ -89,26 +89,27 @@ available substitute; the gap's exact shape was confirmed live on real hardware.
 Dock click on the already-active app with the window hidden did not re-show it (gap reproduced
 exactly); the inactive-path reopen works.
 
-### `desktop-macos-quit-skips-executor-drop` — ⌘Q/menu Quit bypasses the whole `ShellHandler` `Drop` chain
+### `desktop-macos-quit-skips-executor-drop` — ⌘Q, menu, Dock and logout Quit bypass the whole `ShellHandler` `Drop` chain
 
-**Observed**: `frust-shell-macos` leaves Quit on muda's predefined AppKit `terminate:` action (both
-⌘Q and the menu item) because it must work while the window is hidden, when no frames are being
-produced to service a pumped quit request. On that route winit dispatches `LoopExiting`, but
+**Observed**: `frust-shell-macos`'s app-menu Quit (⌘Q) is a frust-owned item (`frust.app.quit`)
+answered synchronously on the AppKit main thread, so it works while the window is hidden; it asks
+`frust_reactive::request_app_exit()` and on `Exit` calls `-[NSApplication terminate:]`, the route
+Dock Quit and logout also take. On that route winit dispatches `LoopExiting`, but
 `run_app` never returns — AppKit tears the process down itself instead of returning control to
 Rust, so none of `ShellHandler`'s locals unwind. That skips its entire `Drop` chain, not only the
 frame executor: app `State`, `RenderRoot`, `TextContext`, the accesskit adapter, `FrameExecutor`
-(render-thread join, final present, best-effort pipeline-cache persist), `MacosExtensions`' menu +
+(render-thread join and final present), `MacosExtensions`' menu +
 observer, and anything else reachable from app `State` — including cleanup that would normally ride
 root-`Owner` disposal rather than a hand-rolled `Drop` (see
 [docs/CODE_STANDARDS.md](../CODE_STANDARDS.md) § State & Reactivity Conventions). A window-close
 request under the default policy (`CloseAction::Exit`) is unaffected and does take the full
 drop-chain shutdown.
 
-**Applies to**: macOS apps quitting via ⌘Q or the app menu's Quit item.
+**Applies to**: macOS apps quitting via ⌘Q, the app menu's Quit item, Dock Quit or logout.
 
-**Why accepted**: scoped to the frame executor only — its skipped pipeline-cache persist is a
-documented no-op on macOS already (Metal has no `PIPELINE_CACHE`, per `frust-shell-desktop`'s own
-`cache` module docs), and nothing in the crate calls `std::process::exit`, so nothing observable is
+**Why accepted**: scoped to the frame executor only — it holds no pending cache write (the
+desktop shell persists the pipeline cache once, after the surface install, and Metal has no
+`PIPELINE_CACHE` anyway, per `frust-shell-desktop`'s own `cache` module docs), and nothing in the crate calls `std::process::exit`, so nothing observable is
 lost there specifically. That scoping does **not** extend to the rest of the skipped chain: an app
 holding an OS-resource-owning plugin handle in its `State` gets no chance to release it on this
 route. `frust-camera`'s `AppleSession` (shared by macOS and iOS; its `Drop` releases the capture
@@ -285,7 +286,7 @@ returns from the event loop.
 
 **Workaround**: read the last `exit:` line in the log; the wait that follows it is the slow one.
 
-**Why accepted**: forcing the exit would skip the final present and the cache persist, so the
+**Why accepted**: forcing the exit would skip the render thread's final present, so the
 shell logs and keeps waiting rather than guess which waits are safe to cut.
 
 **Trigger for removal**: a cause is found for the slow wait and fixed, or the waits are bounded.
