@@ -1,22 +1,20 @@
 # PORT.md: a frust-owned patch builder
 
-Written 2026-10-07 on `spike/hotpatch` @ 085509c5. Per Ed's Phase 2 direction this document
-**assumes** the builder is frust-owned. It does not argue GO/NO-GO for owning it. It sizes that
-builder from dx 0.7.10, maps it onto frust-drive / frust-cli / frust-tui, designs the five Phase-1
-requirements, and ends with a card list a follow-up plan can adopt as written.
+Written 2026-10-07. This document **assumes** the builder is frust-owned. It does not argue GO/NO-GO
+for owning it. It sizes that builder from dx 0.7.10, maps it onto frust-drive / frust-cli /
+frust-tui, designs the five Phase-1 requirements, and ends with a work breakdown a follow-up plan
+can adopt as written.
 
-**Revision r2-03** (on `spike/hotpatch` @ 5adc7136) answers the Phase 2 review round 1: the L2
-witness now comes from the image that created the value (2.c), L3 compares against every live image,
-not only the base (2.c), Windows is apply-disabled until a PDB type-record gate exists (5), and
-section 7 carries the 493 ms estimate, the milestone-1 risks and the security preconditions (also
-3.7).
+**Revision r2-03** answers the Phase 2 review: the L2 witness now comes from the image that created
+the value (2.c), L3 compares against every live image, not only the base (2.c), Windows is
+apply-disabled until a PDB type-record gate exists (5), and section 7 carries the 493 ms estimate,
+the milestone-1 risks and the security preconditions (also 3.7).
 
-**Revision r2-04** (on `spike/hotpatch` @ e4c56f21) answers the review of r2-03. L2 is narrowed to
-components hosted in their own erased `Box<dyn Widget>`, after an `Either` arm-swap counterexample,
-and a witness mismatch now leaks the state instead of tearing it down (2.c, new H1-11 row D5). A
-late L2 mismatch makes the next apply fail closed (2.c, 3.6, H0-01). A fall-through is judged by its
-missed key, not a count (2.c, 2.d, 3.6). Every citation into the files cards r2-01 and r2-02 changed
-is re-anchored.
+**Revision r2-04** answers the review of r2-03. L2 is narrowed to components hosted in their own
+erased `Box<dyn Widget>`, after an `Either` arm-swap counterexample, and a witness mismatch now
+leaks the state instead of tearing it down (2.c, new H1-11 row D5). A late L2 mismatch makes the
+next apply fail closed (2.c, 3.6, H0-01). A fall-through is judged by its missed key, not a count
+(2.c, 2.d, 3.6). Every citation into the files the earlier revisions changed is re-anchored.
 
 **Citation conventions.**
 
@@ -1140,7 +1138,7 @@ Notation:
 
 | ID | Title | Write scope | Cx | Deps | Verification |
 |---|---|---|---|---|---|
-| D-01 | **Doc card.** CORE + SHELLS entries for the seam, `set_patch_listener`, the `frust → shell → core` `hotpatch` feature chain and the anchor | `docs/CORE_ARCHITECTURE.md`, `docs/SHELLS_ARCHITECTURE.md` | simple | H0-03 | budgets per `docs/DOC_POLICY.md` |
+| D-01 | **Docs.** CORE + SHELLS entries for the seam, `set_patch_listener`, the `frust → shell → core` `hotpatch` feature chain and the anchor | `docs/CORE_ARCHITECTURE.md`, `docs/SHELLS_ARCHITECTURE.md` | simple | H0-03 | budgets per `docs/DOC_POLICY.md` |
 | D-02 | **Doc card.** DEVTOOLS (three methods, `HotPatch` capability), CLI (`hotpatch` module, wrapper entry), TUI (Watch hot path) | `docs/DEVTOOLS_ARCHITECTURE.md`, `docs/CLI_ARCHITECTURE.md`, `docs/TUI_ARCHITECTURE.md` | simple | H1-10 | budgets |
 | D-03 | **Doc card.** Version-Pin rows: `object`, `ar`, `gimli`, `rustc-demangle`, later `pdb` in CLI_DEVELOPMENT's table (`docs/DEVELOPMENT.md:406` owner), `base64` gaining a SHELLS consumer; toolchain-bump rule gains "and `scripts/ci/hotpatch-canary.sh` passes" (`docs/DEVELOPMENT.md:412-415`); test-gate rows for the feature gate and canary; DOC_POLICY unit row placing `crates/frust-hotpatch` in CORE (`docs/DOC_POLICY.md:22-33`); CODE_STANDARDS sanctioned-unsafe register entry for `crates/frust-hotpatch` (`docs/CODE_STANDARDS.md:14-23`) | `docs/DEVELOPMENT.md`, `docs/CLI_DEVELOPMENT.md`, `docs/TESTING.md`, `docs/DOC_POLICY.md`, `docs/CODE_STANDARDS.md` | medium | H1-00, H1-12, H0-05 | budgets |
 | D-04 | **Doc card.** LIMITATIONS: rewrite `no-hot-reload-restart-is-a-rebuild` (desktop hot patch; restart-required cases (c)-(e); the layout guarantee is DWARF-targets-only; Windows apply-disabled until H3-02/H3-03; iOS device and web out) | `docs/LIMITATIONS.md` | simple | H1-11 | budgets |

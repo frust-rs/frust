@@ -89,7 +89,7 @@ The output must show no catalog feature, and nothing but the one default the wor
 asks for (`complex-scripts`, text segmentation), reached by the two crates:
 
 ```
-frust-ui v0.6.8 (.../crates/frust)
+frust-ui v<version> (.../crates/frust)
 └── frust-ui feature "complex-scripts"
     ├── sample-app v0.1.0 (.../sample-app)
     │   └── sample-app feature "default" (command-line)

@@ -37,7 +37,9 @@ Query parameters, all read in `src/main.rs` or `index.html`:
 | `?arm=webgl` | present / absent | force the WebGL2 backend. Only this directory's own `index.html` reads it (see "Manual recipe"); the page `frust build web` stages ignores it |
 
 `?embed=1` has no tap path back to the index, because the embedded view contains no tappable row.
-A slug the registry does not carry still renders the chromed index page inside the frame.
+A slug the registry does not carry still renders the chromed index page inside the frame. The
+chrome matters for previews: the chromed page's header (about 55 to 60 px) and its 12/16 px
+padding squeeze the widget inside a box the website sizes from the bare CPU poster.
 
 ## Build
 
@@ -53,9 +55,10 @@ From this directory, with a `frust` built from this checkout:
 frust build web
 ```
 
-`frust build web` always builds in release mode; `--release` is accepted and changes nothing, and
-`--features` is refused. In order it runs `cargo build --target wasm32-unknown-unknown --release`,
-`wasm-bindgen --target web` into `build/web/pkg/`, `wasm-opt` (always in release; skipped with a
+`frust build web` defaults to release mode (`--debug` and `--profile` are accepted and skip
+`wasm-opt` unless `frust.toml`'s `[web]` section turns it on), and `--features` is refused. In
+order it runs `cargo build --target wasm32-unknown-unknown` with the mode's profile flag,
+`wasm-bindgen --target web` into `build/web/pkg/`, `wasm-opt` (a release default; skipped with a
 note if the tool is missing or fails), then stages a host page over the result
 (`crates/frust-drive/src/web_build/mod.rs`).
 
@@ -94,7 +97,8 @@ this toolchain's output (`examples/web-spike/RESULTS.md` § 16.1).
 
 ## Serve
 
-Any static server that sends `.wasm` as `application/wasm` works; `python3 -m http.server` does.
+Any static server that sends `.wasm` as `application/wasm` works; `python3 -m http.server` does
+(`.wasm` has been mapped since Python 3.9, and `--directory` needs 3.7 or later).
 
 ```sh
 # primary recipe
@@ -150,11 +154,12 @@ again.
 ## What does not work on the web
 
 - **Text in the `Monospace`, `Serif` and `Emoji` generics resolves no glyph.** `wasm32` has no
-  system fonts, and the web shell maps only `SystemUi` and `SansSerif`, to a bundled Inter
-  Variable face (`crates/frust-shell-web/src/fonts.rs`). A named family in front of a generic is
-  fine once somebody registers its faces. Register entry: `web-generic-family-partial-fallback`
-  in [docs/limitations/web-shell.md](../../docs/limitations/web-shell.md). That file also lists
-  the other web-tier gaps (IME, accessibility, clipboard, plugins).
+  system fonts (`fontique` 0.11.1 ships a dummy backend there), and the web shell maps only
+  `SystemUi` and `SansSerif`, to a bundled Inter Variable face
+  (`crates/frust-shell-web/src/fonts.rs`). A named family in front of a generic is fine once
+  somebody registers its faces. Register entry: `web-generic-family-partial-fallback` in
+  [docs/limitations/web-shell.md](../../docs/limitations/web-shell.md). That file also lists the
+  other web-tier gaps (IME, accessibility, clipboard, plugins).
 - **Design-system faces are not registered by the plugins here.** The registry builds its
   design-system cases without each plugin's `install()`, the only seam that registers fonts, so
   this app registers the bundled faces itself (`register_design_system_fonts` in `src/main.rs`)
@@ -175,7 +180,11 @@ Registering a named face does not map a generic. Text that resolves to a bare `M
 This app's own chrome names `"Inter Variable"` (`LABEL_FONT_BYTES`, `include_bytes!` of
 `plugins/shadcn/fonts/inter/InterVariable.ttf`). The shell's fallback and shadcn's registration
 now cover it; it is kept so the chrome does not depend on a plugin's bundle. Identical
-`include_bytes!` constants merge, so retiring it frees no bytes.
+`include_bytes!` constants merge, so retiring it frees no bytes. Measured by probe: three
+4096-byte samples from 1/4, 1/2 and 3/4 through `InterVariable.ttf` each match exactly once in
+the shipped module (as the single-site `SpaceMono-Regular` control does), and `RobotoMono.ttf`,
+bundled by Material and never registered, matches zero times, which shows the probe tells present
+from absent.
 
 ## Recorded results
 
@@ -193,18 +202,20 @@ history table below is `build/web/pkg/app_bg.wasm` from `frust build web`.
 | after `wasm-opt` | 10,730,018 B | 11,951,777 B (+1,221,759 B, +11.4%) |
 | gzip `-9` of the `wasm-opt` module | 4,467,316 B | 5,027,473 B (+560,157 B, +12.5%) |
 
-Measured on the manual recipe, same host, same base, back to back. The growth is the font bytes
-that were bundled but unlinked: the three plugins bundle 2,543,516 B of TTFs, of which 1,321,172 B
-were already reachable through each plugin's `native_typefaces`, leaving 1,222,344 B. Registering
+Measured on the manual recipe, same host, same base, back to back. The growth is the font bytes that
+were bundled but unlinked: the three plugins bundle 2,543,516 B of TTFs, of which 1,321,172 B were
+already reachable through each plugin's `native_typefaces`, leaving 1,222,344 B, within 585 B of the
+measured growth after `wasm-opt` (about 1.22 MB uncompressed and 0.53 MiB gzipped). Registering
 fewer faces (each family's Regular only) is the lever if that proves too dear; dropping a family
 reopens the blank-text defect for its pages.
 
-Earlier builds of unchanged source through the same pipeline did not produce identical bytes,
-and no cause was found:
+Earlier builds of unchanged source through the same pipeline did not produce identical bytes, and
+no cause was found. The 2026-09-09 row is 846 B larger unoptimized, 929 B larger after `wasm-opt`
+and 105 B larger gzipped than the 2026-09-08 embed-mode row, with no source change between them:
 
 | Date | Build | Unoptimized | `wasm-opt` | gzip |
 |---|---|---|---|---|
-| 2026-09-09 | deployed artifact, before the font registration | 11,524,399 B | 10,724,099 B | 4,466,947 B |
+| 2026-09-09 | deployed artifact, before the font registration | 11,524,399 B (10.99 MiB) | 10,724,099 B (10.23 MiB) | 4,466,947 B (4.26 MiB) |
 | 2026-09-08 | embed-mode branch | 11,523,553 B | 10,723,170 B | 4,466,842 B |
 | 2026-09-08 | the commit before the embed-mode branch | 11,523,550 B | 10,723,407 B | 4,466,224 B |
 | 2026-09-08 | before `?theme=` | 11,535,811 B | 10,730,424 B | 4,465,581 B |
@@ -226,7 +237,8 @@ Real Chrome (Playwright, `channel: "chrome"`, headed, DPR 1, light scheme) loade
 is horizontal-edge density (fraction of pixels whose luminance differs from the next pixel's by
 more than 24/255), for the live capture and for the case's committed CPU poster. It is a fraction
 of the whole canvas, so compare the before/after pair and the ratio, never an absolute across
-viewport sizes. Live and poster are not expected to match: the embed view anchors a case top-left
+viewport sizes: measuring the same cases at 900x700 returns roughly a seventh of these figures.
+Live and poster are not expected to match: the embed view anchors a case top-left
 and the poster centres it, so the `Base` control's own ratio (0.386) is the ceiling.
 
 | Case | Viewport (CSS px) | Live before | Live after | Poster | Live/poster before to after |
@@ -251,18 +263,21 @@ macOS device gate.
 | Check | Result |
 |---|---|
 | WebGPU, `?case=button` | loads; canvas reparented under `#frust-host`; two `{"type":"frust:height","height":700}` messages (canvas-ready, then post-`init()`) equal to the iframe's CSS height; shapes and text render |
-| forced WebGL2, `?case=button&arm=webgl` | loads on the GL arm (`ANGLE (Apple, ANGLE Metal Renderer: Apple M4, ...)`, Naga GLSL in the console under `?log=debug`); canvas adoption and the height pair as above |
+| forced WebGL2, `?case=button&arm=webgl` | loads on the GL arm (`ANGLE (Apple, ANGLE Metal Renderer: Apple M4, ...)`, Naga GLSL in the console under `?log=debug`); canvas adoption and the height pair as above; case labels render legibly, as on WebGPU |
 | `?theme=dark` and `?theme=light` | both load and post height; backgrounds differ (near-black and near-white) with no OS dark-mode emulation |
 | the manual recipe's own `index.html` | posts the same two height messages |
 
 The page `frust build web` stages does not read `?arm=webgl` (see the query table), so reproduce
-the WebGL2 row from the manual recipe.
+the WebGL2 row from the manual recipe. This run exercised only `Base` cases, so it did not show the blank `glyph/*` text fixed later
+(see the edge-density table).
 
 ### Milestones on a Linux rig (2026-09-07)
 
-Headed Chrome 151.0.7922.108 with chromedriver, driven over the raw W3C WebDriver protocol
-(`--no-sandbox --disable-dev-shm-usage --enable-unsafe-webgpu`; headless canvas readback was blank
-on that rig). Screenshots were not committed.
+Headed Chrome 151.0.7922.108 with chromedriver 151.0.7922.108 (port 9517, `DISPLAY=:20`, in a
+container), driven over the raw W3C WebDriver protocol (`--no-sandbox --disable-dev-shm-usage
+--enable-unsafe-webgpu`; headless canvas readback was blank on that rig). A cold page's first
+`navigator.gpu.requestAdapter()` sometimes resolved `null` once; `frust-render`'s
+`SurfaceRenderer` retry absorbed it. Screenshots were not committed.
 
 | Milestone | Result |
 |---|---|
@@ -277,11 +292,11 @@ on that rig). Screenshots were not committed.
 
 Resize finding. The shell's canvas did not track a live window resize on a bare page, though
 `crates/frust-shell-web/src/app_handler.rs` handles `WindowEvent::Resized`. winit sets the canvas's
-inline `style.width`/`style.height` in pixels from `DEFAULT_CANVAS_SIZE`, which no stylesheet rule
-(even `!important`) overrides. Assigning `canvas.style.width = "100vw"` from script replaces the
-inline value, the browser then recomputes it on each resize, and winit's `ResizeObserver` reports
-it. A page-local `MutationObserver` did this first; `mount()` in `frust_web.js` now does the same,
-generalized to an arbitrary host element.
+inline `style.width`/`style.height` in pixels from `DEFAULT_CANVAS_SIZE` (800x600), which no
+stylesheet rule (even `!important`) overrides. Assigning `canvas.style.width = "100vw"` from script
+replaces the inline value, the browser then recomputes it on each resize, and winit's
+`ResizeObserver` reports it. A page-local `MutationObserver` did this first; `mount()` in
+`frust_web.js` now does the same, generalized to an arbitrary host element.
 
 ### WebGL2 text (2026-09-07)
 
@@ -293,13 +308,16 @@ failed on all 8 attempts, Chrome 151.0.7922.108). The page-level switch did: wit
 `index.html` runs `Object.defineProperty(navigator, "gpu", { value: undefined, configurable: true
 })` before the module loads; wgpu's probe finds no WebGPU and falls to the `GL` bit.
 
-On that build the GL arm drew shapes, layout and colours identically to WebGPU but every glyph as
-a solid opaque box, with the console warning that wgpu-hal "assumed that the view dimension will
-be equal to `D2` rather than `D2Array`" (diagnosed in `examples/web-spike/RESULTS.md` § 17). That
-no longer holds at this revision: the engine allocates its atlas array with at least two layers
+On that build the GL arm drew shapes, layout and colours identically to WebGPU but every glyph as a
+solid opaque box, with the console warning that `wgpu-hal` 30.0.1 "assumed that the view dimension
+will be equal to `D2` rather than `D2Array`" (diagnosed in `examples/web-spike/RESULTS.md` § 17).
+That no longer holds at this revision: the engine allocates its atlas array with at least two layers
 as a workaround (`crates/frust-engine/src/gpu/atlas.rs`, `atlas_texture_descriptor`), and
-`docs/render/engine-knobs.md` records WebGL2 text as pixel-correct. This README holds no run of
-the gallery on the GL arm since.
+`docs/render/engine-knobs.md` records WebGL2 text as pixel-correct. The fix landed on 2026-09-08 and
+`frust build web` exists only in builds that contain it, so the macOS run above (recorded later the
+same day, from `frust build web` output) is a run after the fix: case labels render legibly on the
+forced-WebGL2 arm there. `docs/render/browser-gate.md` also records the WebGL2 golden gate (every
+unit-corpus case on a GL adapter) as passed on the Linux rig.
 
 ## Files
 

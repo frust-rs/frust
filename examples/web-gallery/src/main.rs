@@ -1,7 +1,7 @@
 //! `web-gallery`: the browser gallery — the web shell's milestone gate vehicle.
 //!
 //! An ordinary Frust app — authored through the `frust` facade's
-//! [`frust::web_app!`] entry point (w1-05), the same vocabulary a
+//! [`frust::web_app!`] entry point, the same vocabulary a
 //! desktop/Android/iOS app author uses — that renders the shared
 //! `frust-gallery` case registry (`examples/gallery`: 107 cases across the
 //! framework baseline and all five design-system plugins) in the browser.
@@ -44,7 +44,7 @@
 //! Dark/light theme **follow** and resize/DPR handling need no app code at
 //! all when `?theme=` is absent: both are the browser shell's own job
 //! (`crates/frust-shell-web`'s `follow_platform_brightness`/window-metrics
-//! publish, from w1-02/w1-03). `?theme=` is the one exception — this app's
+//! publish). `?theme=` is the one exception — this app's
 //! own [`frust::set_app_theme`] call, made because an embedding host (a
 //! preview iframe, say) may want to force one appearance regardless of what
 //! it or the browser reports; see [`app::AppState::new`]'s call site. The
@@ -60,7 +60,7 @@
 //!
 //! Every text-bearing widget defaults to [`frust_text::FontFamily::SystemUi`]
 //! (`TextStyle::default()`) unless a caller sets `.family(...)` explicitly —
-//! and, as of this task, **no case in the whole `frust-gallery` registry
+//! and **no case in the whole `frust-gallery` registry
 //! does** (`grep -rn '\.family(' examples/gallery/src` is empty). On desktop
 //! that resolves through fontique's real system-font backend; on
 //! `wasm32-unknown-unknown` fontique ships a documented "dummy system font
@@ -111,7 +111,7 @@
 //! redundant per `frust-shell-web`'s own doc comment on
 //! `install_default_fonts` ("once an app ... calls this seam, that hand
 //! registration is redundant and can be dropped in favor of this default")
-//! — left in place since dropping it is outside this task's scope, and a
+//! — left in place, and a
 //! named lookup winning over a generic one makes keeping it harmless. A
 //! hosted [`frust_gallery::Case`] takes that same `SystemUi`/
 //! [`Theme::neutral`] default only when it is a `Design::Base` case:
@@ -120,12 +120,12 @@
 //! shadcn and beUI body text tails `SansSerif` and always rendered;
 //! Cupertino sets `FontFamily::stack(["SF Pro Display" | "SF Pro Text",
 //! "SF Pro"])` on every type role (`plugins/cupertino/src/tokens.rs`'s
-//! `sf_family_for_size`/`apply_type`) — a named stack with **no** generic
-//! tail, so it resolves through parley's own fallback once those names miss
-//! rather than through a mapped generic slot, and its cases render;
+//! `sf_family_for_size`/`apply_type`) — a named stack ending in
+//! `GenericSlot::SystemUi`, which the shell maps, so a miss on the SF Pro
+//! names falls back to the bundled face and its cases render;
 //! Glyph's whole type scale, and the shadcn/beUI mono slots, tail
 //! `Monospace` and render through the named faces registered above — see
-//! README.md's `wasm32` text section for the full writeup and the
+//! README.md's "What does not work on the web" section for the full writeup and the
 //! browser-measured evidence.
 //!
 //! See `README.md` for the build/serve/drive commands and the recorded
@@ -139,13 +139,13 @@
 // empty rather than gated off: this crate exists to run in a browser, not
 // natively, so there is nothing native-side worth probing here (contrast
 // `examples/web-spike/src/main.rs`, which keeps a real native probe body
-// because w0-02's compile check predates any browser bring-up).
+// because it predates any browser bring-up).
 fn main() {}
 
 /// Everything that actually touches a browser API, target-gated on
 /// `wasm32-unknown-unknown` the same way `examples/web-spike/src/main.rs`'s
-/// `mod web` is: a native `cargo check` of this crate (not part of this
-/// task's verify gate, but harmless to keep working) resolves none of the
+/// `mod web` is: a native `cargo check` of this crate (not a gate, but harmless to
+/// keep working) resolves none of the
 /// `web-sys`/`js-sys`/`wasm-bindgen-futures`/`frust-shell-web` rows this
 /// module's functions call into.
 #[cfg(target_arch = "wasm32")]
@@ -205,15 +205,14 @@ mod app {
     /// module is private and its crate root does not re-export
     /// `font_data`, unlike the three below). Cupertino is absent for a
     /// different reason than "no family": it *does* declare one — a named
-    /// `FontFamily::stack(["SF Pro Display" | "SF Pro Text", "SF Pro"])` on
-    /// every type role (`plugins/cupertino/src/tokens.rs`'s
-    /// `sf_family_for_size`, applied by `apply_type` and wired through
-    /// `type_scale` into `baseline`) — but with **no** generic tail and, the
-    /// decisive part, **no bundled font files at all**: that crate has no
-    /// `fonts/` directory, no `include_bytes!` and no `font_data`, so there
-    /// is nothing here to register. Its named stack misses and resolves
-    /// through parley's own fallback instead, which is why its cases render
-    /// without this function's help. Neither plugin can hit the defect this
+    /// stack (SF Pro Display or SF Pro Text, then SF Pro) on every type role
+    /// (`plugins/cupertino/src/tokens.rs`'s `sf_family_for_size`, applied by
+    /// `apply_type` and wired through `type_scale` into `baseline`) that ends
+    /// in `GenericSlot::SystemUi`, which the shell maps — but it has **no
+    /// bundled font files at all**: that crate has no `fonts/` directory, no
+    /// `include_bytes!` and no `font_data`, so there is nothing here to
+    /// register. Its named stack misses and falls back to the mapped
+    /// generic, which is why its cases render without this function's help. Neither plugin can hit the defect this
     /// function fixes; see this crate's `Cargo.toml` for the same note
     /// beside the missing rows.
     ///
@@ -246,7 +245,7 @@ mod app {
     /// other seven as unreachable. Turning them on grew the module by
     /// 1,221,759 B after `wasm-opt` (+11.4%) and 560,157 B gzipped
     /// (+12.5%) — 585 B off the 1,222,344 B those seven faces weigh on
-    /// disk. README.md's `wasm32` text section carries the full before/after
+    /// disk. README.md's recorded results carry the full before/after
     /// table; the lever, if that ever proves too expensive, is registering
     /// each family's Regular only, never dropping a family.
     fn register_design_system_fonts() {
@@ -671,7 +670,7 @@ mod app {
     /// [`case_view`]/[`embedded_case_view`]/[`index_view`] on
     /// [`AppState::case`] and [`AppState::embed`]. `embed` only chooses
     /// between the two case pages — a missing/unknown `?case=` still falls
-    /// back to the index page exactly as before this task, `embed` or not.
+    /// back to the index page, `embed` or not.
     fn view(state: &mut AppState) -> impl View<AppState> + use<> {
         match state.case {
             Some(case) if state.embed => EitherOf3::A(embedded_case_view(case)),

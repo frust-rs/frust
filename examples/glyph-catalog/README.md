@@ -37,8 +37,8 @@ transition:
    and corner badges). Chips open a headed `glyph_menu` on a long press or a secondary click, and
    the rail carries a secondary group.
 5. **Content** — cards, a stat-card grid, a list, section headers over list
-   rows (the first two also open a headed menu on a long press or a secondary click), a
-   sortable data table (`glyph_table`), a two-pane settings scaffold
+   rows, a picker list whose first two rows also open a headed menu on a long press or a
+   secondary click, a sortable data table (`glyph_table`), a two-pane settings scaffold
    (`glyph_two_pane`), an accordion, an empty state, a staggered terminal
    block, and a tooltip that also opens on a mouse hover.
 6. **Overlays** — a confirmation dialog, a live-filtered command palette, a
@@ -67,8 +67,8 @@ transition:
     output, an edit diff, a new-file diff, a failure), three approval cards (one to answer,
     one that expires on its 30 s countdown, one answered elsewhere), a streamed markdown
     reply (a table, a task list, a code fence held open for a moment, a safe link, an unsafe
-    link, raw HTML and an image shown as text), notices, a usage meter and the composer. Controls: **Play turn**
-    sends the demo prompt, **Load 5,000 rows** installs a synthetic transcript to exercise
+    link, raw HTML and an image shown as text), notices, a usage meter and the composer.
+    Controls: **Play turn** sends the demo prompt, **Load 5,000 rows** installs a synthetic transcript to exercise
     the virtualized list, **Restart** resets the transcript. Links and copies only raise a
     toast. Unlike the other sections the page owns its scrolling (the shell gives it the
     bounded body rather than wrapping it in a `scroll_view`) and sits above the soft
@@ -171,8 +171,8 @@ with reason (see each page's own module docs for the full rationale).
 |---|---|
 | Primary / Secondary / Ghost / Danger / Icon | ✓ |
 | `.small()` | ✓ |
-| Loading demo | ✓ (checkbox-driven, not a timed auto-reset — no async-sleep primitive available without an out-of-scope dependency) |
-| Disabled state | N/A as a dedicated builder — `ButtonView` has no `.enabled(false)` seam; a statically-`.loading(true)` button stands in, captioned honestly |
+| Loading demo | ✓ (checkbox-driven, not a timed auto-reset) |
+| Disabled state | ✓ via `ButtonView::disabled(true)`, not yet demoed here; a statically-`.loading(true)` button stands in, captioned honestly |
 | Press feedback (0.96 scale) | ✓ (captioned; built into `Button` itself) |
 | Floating action button | ✓ — `frust_glyph::fab`: regular (46 px), `.mini(true)` (40 px) and `.disabled(true)`, each labelled; no-op presses |
 
@@ -398,5 +398,5 @@ cross-checked against the actual widget source, and
 re-confirmed here against the merged tree). No cross-page code changes were
 needed; the full own-dir gate (`cargo build --locked && cargo
 test && cargo clippy --all-targets -- -D warnings && cargo fmt --check`)
-passes clean against all eleven pages (see `tests/smoke.rs` for the
-automated per-page/per-size/per-brightness sweep).
+passed clean against the seven pages filled at the time (`tests/smoke.rs` now sweeps all eleven
+per size and brightness).

@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Static file server for the w0-03 browser render probe.
+# Static file server for the browser render probe.
 #
 # Serves THIS directory (the spike root), so `/` is `index.html` and
 # `/pkg/web_spike.js` + `/pkg/web_spike_bg.wasm` resolve as the page's module

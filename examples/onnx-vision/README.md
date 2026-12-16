@@ -15,7 +15,8 @@ Two destinations behind a Material 3 navigation bar:
   process with all three sessions loaded, and 499 MB after 30 runs over two photos; the figure
   is that app's total peak RSS, not a per-session cost.
 - **Vision**: the bundled sample (Sample) or a photo picked with the system picker (Pick photo),
-  a Photo only button that clears the overlay, and three actions driven by `VisionHandle`: Subject mask (a tinted alpha layer over the photo), Faces (boxes
+  a Photo only button that shows the photo without an overlay, and three actions driven by
+  `VisionHandle`: Subject mask (a tinted alpha layer over the photo), Faces (boxes
   and the five landmarks drawn over it) and Depth (a grayscale map, near is white). An action
   stays disabled, with a "download the model first" hint, until its model is in the store. The
   status line shows the shown task's `VisionHandle::last_run`: the execution provider that ran

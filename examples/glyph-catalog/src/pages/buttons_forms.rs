@@ -35,22 +35,15 @@
 //! `ButtonView::loading(true)` suppresses its own `on_press` (see
 //! `button.rs`'s module docs) as part of reporting disabled semantics while
 //! shown, so a button can never toggle itself back off by pressing it a
-//! second time — the loading demo is instead driven by a paired checkbox. A
-//! timed 2s auto-reset would be preferable but needs an async sleep
-//! primitive; `examples/huddle`'s toast auto-dismiss uses
-//! `clean_signals::time::sleep` under `frust::spawn`, but that crate is a
-//! sibling-checkout-only dependency this standalone example doesn't carry
-//! (and adding one is out of scope for this page) — so this page falls back
-//! to a manual toggle instead, which still exercises the same `.loading()`
-//! builder path interactively.
+//! second time — the loading demo is instead driven by a paired checkbox. A timed auto-reset
+//! would be possible with `frust::time::sleep`; the manual toggle is kept because it exercises
+//! the same `.loading()` builder path interactively.
 //!
-//! # Disabled state — no dedicated builder
+//! # Disabled state
 //!
-//! `ButtonView` has no `.enabled(false)`/disabled builder (checked directly
-//! against `button.rs`); `.loading(true)` is the *only* seam that suppresses
-//! interaction and reports disabled accessibility semantics, so it doubles as
-//! the disabled-look demo below, captioned honestly rather than presented as
-//! a dedicated disabled API.
+//! `ButtonView::disabled(true)` suppresses `on_press`, blocks focus and dims the button. This page
+//! does not demo it: a statically-`.loading(true)` button stands in as the disabled look, captioned
+//! as such.
 //!
 //! # `TextInputView::enabled(false)` / `.obscured(true)` and stretched button
 //! label alignment
@@ -434,8 +427,8 @@ fn loading_demo_row(loading: bool) -> impl View<ButtonsFormsState> {
 }
 
 /// The disabled-look demo: a Secondary button statically shown with
-/// `.loading(true)` (see the [module docs](self) on why no dedicated
-/// disabled builder exists).
+/// `.loading(true)` (see the [module docs](self); `ButtonView::disabled` exists
+/// but is not demoed here).
 fn disabled_demo_row() -> impl View<ButtonsFormsState> {
     button("Unavailable", |_: &mut ButtonsFormsState| {})
         .style(ButtonStyle::Secondary)

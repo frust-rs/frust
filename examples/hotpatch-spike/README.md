@@ -4,8 +4,9 @@ A throwaway measurement app for the hot-reload spike: can `dx serve --hot-patch`
 0.7.10; subsecond in Phase 1, Frust's own `crates/frust-hotpatch` runtime since Phase 2) patch a
 running Frust desktop app, and how fast is edit-to-frame compared with a
 rebuild and relaunch? It is the `frust create` counter with baseline Frust widgets only (no design
-system), built against `frust-ui` with the opt-in `hotpatch` feature. With that feature, every
-`component(..)` child's `build` runs through the hot-patch seam's jump table (frust-hotpatch), and the desktop shell logs
+system), built against `frust-ui` with the opt-in `hotpatch` feature. With that feature, the root
+component's `build` and every `component(..)` child's `build` run through the hot-patch seam's
+jump table (frust-hotpatch), and the desktop shell logs
 `frust-hotpatch: applied t_unix_ms=<ms>` when a patch lands and `frust-hotpatch: frame t_unix_ms=<ms>`
 after the next frame (also once after the first startup frame).
 
@@ -50,13 +51,16 @@ hotpatch-spike/
 3. **`frust run --watch` does not accept this workspace.** From `runner/`, it passes
    `--features frust/devtools,frust/perf-trace`, and cargo rejects that because the runner has no
    `frust` dependency: `the package 'hotpatch-spike' does not contain these features`. From `app/`,
-   cargo reports `a bin target must be available for cargo run`. It also watches only `<cwd>/src`
-   and `<cwd>/Cargo.toml`, so `app/` edits would go unseen from `runner/`. `measure.sh --restart`
-   therefore kills and relaunches `cargo run -p hotpatch-spike` itself after each edit.
-4. **The sentinels live in child components on purpose.** The desktop root closure that
-   `frust::app!` generates calls the *root* component's `build` directly. Only `component(..)`
-   children go through the hot seam (frust-core `call_build`), so an edit to `SpikeApp::build`
-   would not show.
+   cargo reports `a bin target must be available for cargo run`. Its relaunch loop (`--no-hot`)
+   watches only `<cwd>/src` and `<cwd>/Cargo.toml`, and the default hot session watches the
+   workspace graph's member `src` trees. `measure.sh --restart` therefore kills and relaunches
+   `cargo run -p hotpatch-spike` itself after each edit.
+4. **The sentinels live in child components.** When this spike was measured, the desktop root
+   closure that `frust::app!` generates called the root component's `build` directly, so only
+   `component(..)` children went through the hot seam. With the `hotpatch` feature the root build
+   also goes through the seam (`__frust_root_build` to `frust_core::build_erased`,
+   `crates/frust/src/lib.rs`), so the child placement is no longer required. It is kept because
+   the measured rows used it.
 
 ## Prerequisites
 
