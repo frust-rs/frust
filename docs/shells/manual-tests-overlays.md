@@ -51,6 +51,6 @@ frust card must sit above the native controls it overlaps and, under "Interleave
 native slider. Toggling it, backgrounding and returning, and rotating must all settle with no
 further input. The proving log lines: `overlay surfaces on (one per differ cut, Mode A)`, `overlay N
 view above slot S`, `first segmented frame submitted/presented: main + K overlay(s)`, `frust-overlay
-skew frames=120 … armed=`, `frust-overlay cost overlay=N gpu_main_us=…`, `overlay N refused …` and
+skew frames=120 … armed=`, `frust-overlay cost overlay=N gpu_prepass_us=… gpu_main_us=…`, `overlay N refused …` and
 `content kept on main …`. Outcome: iPhone SE and iOS Simulator pass with 0 uncaptured wgpu errors in
 Mode A and Mode B; macOS passes in both paint orders (a withdraw can stall the UI thread up to 2 s).
