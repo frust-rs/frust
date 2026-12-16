@@ -621,8 +621,8 @@ no separate "restore, then call `set_locale` again" step needed.
 
 ## 6. Platform notes
 
-- **Android** — detection reads `Resources.getSystem().getConfiguration().getLocales()`
-  (`android.os.LocaleList`) through a scoped JNI attach via `frust_plugin::android`, no
+- **Android** — detection reads the application `Context`'s
+  `getResources().getConfiguration().getLocales()` (`android.os.LocaleList`) through a scoped JNI attach via `frust_plugin::android`, no
   Kotlin helper class involved. Every call re-queries this fresh (§4d) — a configuration
   change (the user switches system language while your app is backgrounded) is visible on
   the very next `system_locales()` call, not live-pushed.
@@ -648,7 +648,7 @@ on resume) and calls `I18n::set_locale`. This is a v1 scope line, not a bug — 
 |---|---|---|
 | `frust-api` | on | The reactive `I18n` handle, `provide_i18n`/`use_i18n`/`expect_i18n`/`active_locale` (§4c) — pulls in the `frust` facade. |
 | `persistence` | off | `I18n::with_persistence`, `persisted_locale`, `clear_persisted_locale` (§5) — pulls in `frust-shared-preferences` and implies `frust-api`. |
-| `formatting` | on | `fmt::` — ICU4X decimal/percent/currency/date/time formatting plus the `NUMBER`/`DATETIME` Fluent functions (§4e) — pulls in `icu_decimal`/`icu_datetime`/`icu_plurals`/`icu_experimental` and their support crates. |
+| `formatting` | on | `fmt::` — ICU4X number, currency, date/time, zone, range, relative-day, unit and list formatting plus the `NUMBER`/`DATETIME`/`RELATIVE_DAY`/`LIST` Fluent functions (§4e) — pulls in the ICU4X crates, `jiff` and `iana-time-zone`. |
 
 Independently toggleable — all four combinations (default, `--no-default-features`,
 `--features formatting` alone, `--features frust-api` alone) compile.

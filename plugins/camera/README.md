@@ -384,7 +384,7 @@ matching the `mobile_scanner` package's own default):
 - **`Unrestricted`** — every non-empty decode emits, no throttling or
   deduplication.
 
-`formats: &[]` means "all supported" (empty = all, the same convention
+`formats: Vec::new()` means "all supported" (empty = all, the same convention
 `decode_luma`/`decode_frame` use) — the v1 engine decodes QR only.
 
 A payload that is not valid UTF-8 (a byte-mode QR code carrying binary data
@@ -453,9 +453,9 @@ manual test*.
 
 - **`frust create --overwrite` destroys these additions.** `--overwrite`
   re-renders the generated project wholesale, silently dropping the Gradle
-  include, the Swift package reference and the plist key. All additions are
-  **idempotent** — just re-run the Add Plugin dialog (or re-apply this
-  document) to restore them.
+  include, the Swift package reference, the plist key and the `ios_exports!`
+  line in `src/lib.rs`. All additions are **idempotent** — just re-run the Add
+  Plugin dialog (or re-apply this document) to restore them.
 - **Physical device recommended for preview/capture.** The Android emulator's
   virtual camera and the iOS Simulator's camera are both limited stand-ins;
   a physical device is the only way to verify real preview/capture/stream

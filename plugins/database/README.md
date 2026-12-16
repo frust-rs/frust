@@ -34,7 +34,8 @@ needed** — local SQL storage requires no OS permission on any platform, and
 both the SQLite and turso backends are plain Rust-to-C FFI (or pure Rust, for
 turso) with no Kotlin/Swift glue to wire in. The frust TUI's **Add Plugin**
 dialog still lists this plugin (for a consistent workflow across every
-plugin), but all it applies is the Cargo dependency line above.
+plugin), but all it applies is the Cargo dependency line above, and the
+`engine-turso` feature if you pick it.
 
 ---
 

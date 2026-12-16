@@ -571,13 +571,13 @@ is refused `InvalidSpec`, as are more than three actions or a
 `Detent::Custom(f)` outside `0 < f <= 1`.
 
 ```rust
-use frust::{RwSignal, Set, spawn_local};
+use frust::{RwSignal, Set, Theme, spawn_local};
 use frust_native_widgets::{
     ActionRole, Detent, SheetContent, SheetOutcome, SheetSpec, native_button, show_native_sheet,
     show_native_sheet_into,
 };
 
-fn share_spec() -> SheetSpec {
+fn share_spec(theme: &Theme) -> SheetSpec {
     SheetSpec::new(
         SheetContent::new()
             .with_title("Share draft")
@@ -586,11 +586,13 @@ fn share_spec() -> SheetSpec {
             .with_action("stop", "Stop sharing", ActionRole::Destructive),
     )
     .with_detents([Detent::Medium, Detent::Large])
-    .with_theme(&theme) // tint + light/dark from the active frust theme
+    .with_theme(theme) // tint + light/dark from the active frust theme
 }
 
+// `theme` below is the active `frust::Theme`.
+
 // Awaitable, with the handle taken first (moves it, or takes it down):
-let presentation = show_native_sheet(share_spec().on_detent(move |detent| {
+let presentation = show_native_sheet(share_spec(&theme).on_detent(move |detent| {
     expanded.set(detent == Detent::Large); // user drags stream here; not outcomes
 }));
 let handle = presentation.sheet_handle();
@@ -604,7 +606,7 @@ spawn_local(async move {
 // Into a signal — the same controlled contract as the alert form:
 let outcome: RwSignal<Option<SheetOutcome>> = RwSignal::new(None);
 native_button("Share").on_press(move || {
-    if let Err(err) = show_native_sheet_into(share_spec(), outcome) {
+    if let Err(err) = show_native_sheet_into(share_spec(&theme), outcome) {
         log::warn!("no sheet: {err}"); // Busy, InvalidSpec, Unsupported…
     }
 })
@@ -623,7 +625,7 @@ the sheet:
 
 ```rust
 // `stop_answer` is an app `RwSignal<Option<AlertOutcome>>`.
-let spec = share_spec().on_row_tap("stop", move || {
+let spec = share_spec(&theme).on_row_tap("stop", move || {
     let confirm = AlertSpec::new("Stop sharing?", "The link stops working.")
         .with_action("keep", "Keep", ActionRole::Cancel)
         .with_action("stop", "Stop", ActionRole::Destructive);
@@ -821,8 +823,9 @@ No permission is required: hosting an `android.widget` view needs none.
 resolves it reflectively through the application classloader, which is also
 why the package keeps its `dev.frust.` prefix), and both class names are
 baked into four of this plugin's JNI export symbols
-(`Java_dev_frust_nativewidgets_*`; the presenter and the chrome export more). If the module isn't wired in, the host
-cannot resolve the factory and every native control renders as an empty slot.
+(`Java_dev_frust_nativewidgets_*`; the presenter and the chrome export more).
+If the module isn't wired in, the host cannot resolve the factory and every
+native control renders as an empty slot.
 
 **Integrated this plugin before the module existed?** Both class names and all
 four export symbols changed — see §7 before you rebuild.

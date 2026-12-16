@@ -20,7 +20,7 @@ fallback, persistence recipe) is that README's §9, not repeated here:
 - **Zoned times and ranges:** a booking instant renders in `Asia/Makassar` and in UTC through
   `DATETIME(timeZone: ...)`; time and date ranges read correctly (shared day period once, `～` in
   ja).
-- **Relative day, units, lists:** today / tomorrow / yesterday in th and ja; 90 minutes as `1.5 h`;
+- **Relative day, units, lists:** today / tomorrow / yesterday in th and ja; 90 minutes as `1.5 hr`;
   lists and language endonyms in their own script.
 - **th-TH calendar and compact numbers:** the Buddhist-era year by default (CLDR 49 default for
   `th`, `th-TH` and `en-TH`, kept deliberately) and the Gregorian year with `DateTimeOptions {
