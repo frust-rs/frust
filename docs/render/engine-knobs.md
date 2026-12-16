@@ -43,11 +43,13 @@ above):**
 | `FRUST_ENGINE_RETAINED_BUDGET_MB=<n>` | Whole MiB overriding the adapter-tier budget of the retained-page store (`cache::retained`); unset, empty or non-numeric is no override, `0` refuses every bracket (retains nothing). | Wired |
 | `FRUST_ENGINE_NO_POOL` / `FRUST_ENGINE_MAX_TEX=<n>` | Parsed and cached (`crates/frust-engine/src/config.rs`) but consulted by nothing yet — reserved for the resource-pool/texture-ceiling subsystems that will read them. | Reserved (no effect) |
 
-Every `FRUST_ENGINE_*` knob is read once per process and cached (`config.rs`'s `OnceLock` readers):
-a runtime variable wins over the build-time `option_env!` value a `frust build --define` bakes in,
-and neither can be toggled after the first read — a per-renderer or per-compiler A/B uses the
-programmatic counterpart named in its row. A `--define` left in a build is the trap to check when an
-arm will not switch.
+Every `FRUST_ENGINE_*` knob is read once per process and cached (`config.rs`'s `OnceLock` readers;
+`FRUST_ENGINE_DOWNLEVEL` in `frust-gpu`'s `caps.rs`). A runtime variable wins over the build-time
+`option_env!` value a `frust build --define` bakes in, except for `FRUST_ENGINE_DOWNLEVEL`: it is on
+when either half is set to anything but `0`, so a runtime `0` cannot switch a baked-in value off. No
+knob can be toggled after the first read — a per-renderer or per-compiler A/B uses the programmatic
+counterpart named in its row. A `--define` left in a build is the trap to check when an arm will not
+switch.
 
 Each follows `FRUST_TRACE`'s compile-time-`option_env!`-or-runtime-`std::env::var` shape, runtime
-winning.
+winning (`FRUST_ENGINE_DOWNLEVEL` aside, see above).
