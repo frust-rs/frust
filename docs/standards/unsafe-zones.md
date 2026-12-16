@@ -47,9 +47,9 @@ Read when: adding or touching an `unsafe` block, an `unsafe impl Send`, or a `# 
     `extern` static), `removeObserver` in `Drop`, `Retained::retain` in `window_is_zoomed`, and the
     memory-pressure source's `DispatchSource::new` and `set_event_handler_with_block`; plus
     `title_buttons`.
-  - `frust-shell-windows`'s `win32_glue` module — three `SAFETY`-noted sites:
-    `SetCurrentProcessExplicitAppUserModelID`, `TranslateAcceleratorW` in the accelerator hook, and
-    muda's `Menu::init_for_hwnd`.
+  - `frust-shell-windows`'s `win32_glue` module — four `SAFETY`-noted sites:
+    `SetCurrentProcessExplicitAppUserModelID`, `TranslateAcceleratorW` in the accelerator hook,
+    muda's `Menu::init_for_hwnd`, and `post_close`'s `PostMessageW(WM_CLOSE)`.
   - `frust-plugin`'s `android` module — rebuilds the raw `JavaVM`/`jobject` handles from
     `ndk-context`, scoped `AttachGuard` per call.
   - `frust-shared-preferences`'s `apple` backend — two `setObject:forKey:` calls;
@@ -101,6 +101,9 @@ Read when: adding or touching an `unsafe` block, an `unsafe impl Send`, or a `# 
     checked downcast, `CGPath::apply`'s `extern "C-unwind"` callback, and `unsafe impl Send + Sync
     for CtFace` (read-only; SAFETY names every call, cites Apple's Core Text thread-safety
     statement; `Sync` stays).
+  - `frust-engine`'s `text/apple_raster.rs` (Apple-gated, reached on iOS only) — the CoreText
+    glyph lookup, count and bounds reads, the `CGBitmapContext` draw (`CTFontDrawGlyphs`) and the
+    read of its pixel buffer; each block `SAFETY`-noted.
   - `frust-gpu`'s `create_pipeline_cache` — one call building a `wgpu::PipelineCache` from a
     validated blob.
   - `frust-reactive`'s private `thread_policy::sys` — `gettid`/`getpriority`/`setpriority` (Linux)

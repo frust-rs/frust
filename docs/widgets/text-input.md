@@ -67,8 +67,9 @@ selection, caret and placeholder paint as before, and the box model (padding, bo
 unchanged, so toggling it never moves the text. Chromeless also removes the accent focus ring, so
 the app must draw its own focus cue; the other two setters are ignored while it is set.
 
-`.text_size(px)` sets only the size of the typed text and the placeholder. Ink and family keep
-resolving from the theme, the size follows the theme's text scale, and it wins over a `text_style`
+`.text_size(px)` sets only the size of the typed text and the placeholder. Ink and family resolve as
+they would without the call (the theme's `on_surface` unless a `text_style` sets a colour; the
+declared or themed family), the size follows the theme's text scale, and it wins over a `text_style`
 size in either call order. A non-finite or non-positive value is ignored.
 
 ## Read-only Text Fields

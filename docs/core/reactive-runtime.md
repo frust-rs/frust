@@ -21,13 +21,14 @@ per-thread state.
 
 - Every per-thread mark, registry and id counter is a field of one private struct behind a single
   `thread_local!` static per crate (`CoreLocals` in `frust-core`, `ReactiveLocals` in
-  `frust-reactive`, `WidgetLocals` in `frust-widgets`, `BackLocals` in the facade, `PluginLocals`
-  in native-widgets): on Android each static takes one of the process's 128 pthread keys. Once a
-  thread's teardown starts destroying the struct no field is reachable (`with` panics, `try_with`
-  returns `None`), so a `Drop` path uses `try_with`. App and plugin code that needs per-thread
-  state without a key declares `frust::thread_slot!` statics of `frust::ThreadSlot<T>`. The input
-  clock of the root dispatch in flight is one such field of `CoreLocals` (`event_input_time`),
-  published by a save/restore guard per dispatch and read through `EventCtx::input_time`.
+  `frust-reactive`, `WidgetLocals` in `frust-widgets`, `BackLocals` in the facade, `MarkerQueues` in
+  `frust-shell-common`, `PluginLocals` in native-widgets): on Android each static takes one of the
+  process's 128 pthread keys. Once a thread's teardown starts destroying the struct no field is
+  reachable (`with` panics, `try_with` returns `None`), so a `Drop` path uses `try_with`. App and
+  plugin code that needs per-thread state without a key declares `frust::thread_slot!` statics of
+  `frust::ThreadSlot<T>`. The input clock of the root dispatch in flight is one such field of
+  `CoreLocals` (`event_input_time`), published by a save/restore guard per dispatch and read through
+  `EventCtx::input_time`.
 - A tracked signal write wakes the shell via the process-wide `FrameWaker`, triggering the next
   rebuild.
 

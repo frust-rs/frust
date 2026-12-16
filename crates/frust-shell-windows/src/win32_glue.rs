@@ -4,7 +4,7 @@
 //! Every `unsafe` block in `frust-shell-windows` lives here, mirroring
 //! `frust-shell-android`'s `jni_glue` and `frust-shell-ios`'s `ffi_glue` (see
 //! `docs/SHELLS_ARCHITECTURE.md`'s sanctioned-unsafe-zones convention). There
-//! are exactly three of them, each with its own `SAFETY` note:
+//! are exactly four of them, each with its own `SAFETY` note:
 //!
 //! 1. [`set_app_user_model_id`] — `SetCurrentProcessExplicitAppUserModelID`
 //!    with a NUL-terminated UTF-16 buffer that outlives the call.
@@ -12,9 +12,10 @@
 //!    `EventLoopBuilderExtWindows::with_msg_hook` closure body.
 //! 3. `attach_menu_to_hwnd` — muda's `Menu::init_for_hwnd`, whose contract is
 //!    "`hwnd` must be a valid window HWND".
+//! 4. `post_close` — `PostMessageW` with `WM_CLOSE` to the attached window.
 //!
-//! (The last two are named without a doc link on purpose: they exist only in
-//! the Windows half of this module, so a link to either would dangle in the
+//! (The last three are named without a doc link on purpose: they exist only in
+//! the Windows half of this module, so a link to them would dangle in the
 //! docs an off-target build renders.)
 //!
 //! # Inert off Windows

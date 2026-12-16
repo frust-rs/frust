@@ -112,8 +112,10 @@ relaunch; see
 ### Extensible
 
 Frust apps are plain Rust in the same process as the OS, so an OS-capability plugin calls
-platform APIs directly through FFI (`jni` on Android, `objc2` on Apple) rather than through a
-per-plugin Kotlin/Swift bridge: `frust-shared-preferences`, `frust-secure-storage`,
+platform APIs from Rust through FFI (`jni` on Android, `objc2` on Apple); where a platform API needs
+a Kotlin class or Swift glue, the plugin ships that host in its own Gradle module or Swift package
+(`frust-camera`, `frust-iap`, `frust-file-dialogs` and others). The plugins:
+`frust-shared-preferences`, `frust-secure-storage`,
 `frust-camera`, `frust-clipboard`, `frust-haptics`, `frust-url-launcher`, `frust-auth-session`,
 `frust-iap`, `frust-database`, `frust-i18n`, `frust-video-player`, `frust-background-task`,
 `frust-device-info`, `frust-permissions`, `frust-photo-library`, `frust-connectivity` (network

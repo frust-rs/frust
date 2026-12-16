@@ -9,8 +9,9 @@
    render-thread boundary. A race near surface destroy/recreate is the costliest regression class
    in this codebase — weight any touch to these paths heavily regardless of diff size.
 2. **Feature-flag matrix integrity.** `frust`'s only default feature is `complex-scripts` — the
-   five design systems are ordinary sibling plugin crates (`frust-glyph`/`frust-material`/`frust-cupertino`/`frust-shadcn`/
-   `frust-beui`), not a catalog feature to opt out of. Platform FFI deps are still target-gated, and
+   five design systems are ordinary sibling plugin crates (`frust-glyph`/`frust-material`/
+   `frust-cupertino`/`frust-shadcn`/`frust-beui`), not a catalog feature to opt out of. Platform FFI
+   deps are still target-gated, and
    a workspace-wide build still silently re-unifies any Cargo feature back on across every member —
    the remaining live risk is a *new* cargo feature reintroducing that hazard, not the design-system
    catalogs (which no longer have one). Check any new default-feature wiring against a
