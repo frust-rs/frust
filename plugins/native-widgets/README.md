@@ -14,7 +14,7 @@ circular-style `ProgressBar`/`DatePicker`), UIKit view (`UIButton`/`UILabel`/`UI
 AppKit view on macOS (`NSButton`/`NSTextField`/`NSSwitch`/`NSSlider`/
 `NSProgressIndicator`/`NSImageView`/an `NSProgressIndicator` in its
 `Spinning` style/`NSDatePicker`/`NSSegmentedControl`/`NSStepper`), hosted as a **platform-view slot**
-(`docs/ARCHITECTURE.md`'s Platform-view flow) — frust paints nothing for it,
+(`docs/architecture/data-flow.md`'s Platform-view flow) — frust paints nothing for it,
 the OS composites it in place.
 
 Like every frust **platform plugin**, this crate is added to your app's own
@@ -473,7 +473,7 @@ been run on an Android phone; on iOS it is not yet run on a device.
 | iOS / iPadOS | `UIAlertController` — `AlertStyle::Alert` centered, `AlertStyle::ActionSheet` from the bottom (iPhone) or as a popover pointing at `anchor` (iPad; required there, see below) |
 | macOS | `NSAlert` presented as a window sheet on the key/main window — Return resolves the first action, Escape resolves the `Cancel`-role action; no click-away, so `Cancelled` is never produced; `style`/`anchor` ignored |
 | Android | framework `android.app.AlertDialog` over the resumed `Activity` — the back key / an outside tap resolve `Cancelled`, only when `cancelable`; `style`/`anchor` ignored |
-| desktop preview, web, every other target | `PresentError::Unsupported` |
+| Linux, Windows, web, every other target | `PresentError::Unsupported` |
 
 Up to three actions, each with a unique non-empty `id` and a role —
 `ActionRole::Default`, `Cancel` (at most one; UIKit places it itself) or
@@ -559,12 +559,14 @@ it (the table above).
 |---|---|
 | iOS / iPadOS | a page sheet under `UISheetPresentationController`: detents, grabber, swipe-to-dismiss; an alert over it is presented from the sheet's view controller |
 | Android | Material `BottomSheetDialog` (Material 3 theme required, §3): detents map to half-expanded/expanded states, one half ratio at a time; `largest_undimmed` and `scrolling_expands` are ignored; an alert over it is an alert dialog above the bottom sheet dialog |
-| macOS, desktop preview, web | `PresentError::Unsupported` (an `NSPopover` arm is follow-up work) |
+| macOS, Linux, Windows, web | `PresentError::Unsupported` |
 
 The content is a **constrained native schema**, not frust widgets: an
 optional title, an optional message, optional image bytes and up to three
-action rows (system buttons — `Default` wears the tint, `Destructive` red,
-`Cancel` the secondary label colour), stacked top to bottom. An empty sheet
+action rows, stacked top to bottom. On iOS the rows are system buttons
+(`Default` wears the tint, `Destructive` red, `Cancel` the secondary label colour); on Android
+they are Material buttons (`Default` filled, `Destructive` filled in the error colour, `Cancel`
+outlined). An empty sheet
 is refused `InvalidSpec`, as are more than three actions or a
 `Detent::Custom(f)` outside `0 < f <= 1`.
 
@@ -676,7 +678,7 @@ spawn_local(async move {
 |---|---|
 | Android | a Material `Snackbar` above the plugin's bottom navigation or toolbar when one shows, else above the keyboard and the navigation bar; a toast shown while a sheet or an alert is up draws behind that dialog; `glass` ignored |
 | iOS / iPadOS | a plugin-owned capsule above the tab and tool bars and the keyboard; `.with_glass(true)` asks for Liquid Glass on iOS 26 and a blur before; not yet run on a device |
-| macOS, desktop preview, web | `PresentError::Unsupported` |
+| macOS, Linux, Windows, web | `PresentError::Unsupported` |
 
 ---
 
@@ -818,8 +820,8 @@ No permission is required: hosting an `android.widget` view needs none.
 `viewType` string this crate publishes (the embedding's `FrustViewHost`
 resolves it reflectively through the application classloader, which is also
 why the package keeps its `dev.frust.` prefix), and both class names are
-baked into this plugin's four JNI export symbols
-(`Java_dev_frust_nativewidgets_*`). If the module isn't wired in, the host
+baked into four of this plugin's JNI export symbols
+(`Java_dev_frust_nativewidgets_*`; the presenter and the chrome export more). If the module isn't wired in, the host
 cannot resolve the factory and every native control renders as an empty slot.
 
 **Integrated this plugin before the module existed?** Both class names and all
@@ -856,9 +858,9 @@ Two things differ from the mobile arms, both by design:
   `NSAppearance` is pinned to the active `frust::Theme`'s brightness
   (`DarkAqua`/`Aqua`), re-applied on every update — so a Mac running Dark
   Mode still draws a Light-themed app's controls light, and vice versa.
-- **A handful of AppKit gaps are logged, not papered over**: `Fit::Cover`
+- **A handful of AppKit gaps are logged, not papered over**: `NativeImageFit::Cover`
   has no true fill-and-crop on `NSImageView`, so it letterboxes like
-  `Fit::Contain` rather than cropping; a slider emits no drag-start/drag-end
+  `NativeImageFit::Contain` rather than cropping; a slider emits no drag-start/drag-end
   event (AppKit target-action carries no gesture phase, only the final
   value); `NSSwitch`'s track and `NSProgressIndicator`'s fill have no tint
   API at all, so `thumbTint`/`trackTint`/`progressTint` on `native_switch`/
@@ -869,10 +871,7 @@ Two things differ from the mobile arms, both by design:
   colour) — are silent no-ops
   logged at debug (`NSSwitch`/`NSProgressIndicator` still draw in the system
   accent colour regardless; `NSStepper`'s own `-`/`+` glyphs simply keep
-  their default appearance);
-  `native_image`'s tint marks the image as a template and sets
-  `NSImageView.contentTintColor` — a silhouette in the tint colour, like Android's SRC_IN and iOS's template rendering — and clearing
-  the tint restores the original image; and `native_image` decodes through
+  their default appearance); and `native_image` decodes through
   ImageIO, so a shell environment whose `DYLD_LIBRARY_PATH` shadows one of
   ImageIO's private codec dylibs (e.g. Homebrew's `/opt/homebrew/lib` on a
   machine with `libpng`/`libjpeg` installed) leaves every image slot empty
@@ -912,15 +911,15 @@ Two things differ from the mobile arms, both by design:
 - **Events bypass frust's event pipeline** — see §1. A native control is not
   reachable by frust's pointer capture/focus machinery, and a frust widget
   drawn over an interactive slot needs an explicit input `shield(...)`
-  (`docs/ARCHITECTURE.md`'s Platform-view flow).
+  (`docs/architecture/data-flow.md`'s Platform-view flow).
 - **An app crate cannot implement `NativeComponent` today** (§1's
   `native_component` seam only). `create` has to construct real native views,
   which means naming `jni::objects::JObject` on Android and `objc2-ui-kit`'s
   classes on iOS *in your own crate*; this plugin re-exports neither FFI
-  crate, and `docs/CODE_STANDARDS.md` sanctions a
-  `frust-core`/`kurbo`/`peniko` escape hatch only for an `examples/*` app. So
-  the practical audience today is **plugin authors, not app authors** — the
-  only implementor in this repo is this crate's own non-default
+  crate, and `docs/CODE_STANDARDS.md` has an app crate depend on `frust` and plugin
+  crates only (State & Reactivity Conventions), so it takes no `jni` or `objc2-ui-kit`
+  dependency of its own. So the practical audience today is **plugin authors, not app
+  authors** — the only implementor in this repo is this crate's own non-default
   `demo-components` composite. Closing the gap (re-exporting a curated
   view-construction surface, or the FFI crates themselves) is a separate,
   unscheduled decision. The built-in builders in §1 are unaffected: they are
