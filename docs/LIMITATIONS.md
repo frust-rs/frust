@@ -14,7 +14,7 @@ code comments can cite. When a limitation is fixed, delete its entry rather
 than marking it resolved-in-place — this file describes current-state gaps
 only.
 
-Entries: 394
+Entries: 399
 
 Entries live in one file per area under `docs/limitations/`, in their original order.
 
@@ -29,17 +29,17 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/dap.md](limitations/dap.md) | 7 | The frust-dap debug adapter and its IDE config generation. |
 | [limitations/database.md](limitations/database.md) | 4 | The sqlite and turso engines and their conformance gaps. |
 | [limitations/desktop-shells.md](limitations/desktop-shells.md) | 14 | Window, decoration, menu, installer and lifecycle limits of the macOS, Linux and Windows shells. |
-| [limitations/engine-frames-gpu.md](limitations/engine-frames-gpu.md) | 14 | Frame refusal, scheduling, layers, wgpu backend quirks, external passes and window insets. |
+| [limitations/engine-frames-gpu.md](limitations/engine-frames-gpu.md) | 16 | Frame refusal, scheduling, layers, wgpu backend quirks, external passes and window insets. |
 | [limitations/engine-text-glyphs.md](limitations/engine-text-glyphs.md) | 10 | Glyph and bitmap atlases, hinting, faux styles, hvgl faces, ellipsis and the font cache. |
 | [limitations/file-dialogs-clipboard.md](limitations/file-dialogs-clipboard.md) | 17 | The file-dialogs and clipboard plugins on every platform. |
 | [limitations/hot-reload-devtools.md](limitations/hot-reload-devtools.md) | 8 | Hot patching, the in-app devtools service, metrics and Windows hot-run constraints. |
 | [limitations/i18n.md](limitations/i18n.md) | 8 | Locale handling, formatting, interval and picker strings. |
-| [limitations/native-widgets-chrome-presentation.md](limitations/native-widgets-chrome-presentation.md) | 14 | Native scaffold chrome, tab bar, search, alerts, sheets and toasts. |
+| [limitations/native-widgets-chrome-presentation.md](limitations/native-widgets-chrome-presentation.md) | 15 | Native scaffold chrome, tab bar, search, alerts, sheets and toasts. |
 | [limitations/native-widgets-controls.md](limitations/native-widgets-controls.md) | 9 | Native controls, typeface publishing, component listeners and platform parity gaps. |
 | [limitations/network-image-models.md](limitations/network-image-models.md) | 19 | The network image view and cache, the ONNX runtime plugin and the model store. |
 | [limitations/overlays-drag-selection.md](limitations/overlays-drag-selection.md) | 15 | Hover, overlay portal, modal dismiss, drag and file drop, selection and its toolbar, and Glyph docked-panel, toast, palette, menu and tooltip limits. |
 | [limitations/photo-library.md](limitations/photo-library.md) | 19 | Photo library behavior common to platforms or specific to iOS and desktop. |
-| [limitations/photo-library-android.md](limitations/photo-library-android.md) | 9 | Photo library behavior specific to Android. |
+| [limitations/photo-library-android.md](limitations/photo-library-android.md) | 11 | Photo library behavior specific to Android. |
 | [limitations/rich-text-chat.md](limitations/rich-text-chat.md) | 17 | Rich text links and selection, the Glyph chat components, and the Glyph table and search field. |
 | [limitations/scroll-physics.md](limitations/scroll-physics.md) | 25 | Scroll views, physics, overscroll, paging and nested scroll arbitration. |
 | [limitations/scrolling-views-layers.md](limitations/scrolling-views-layers.md) | 15 | Keyed lists, slivers, card switcher, retained pages and backdrop blur. |

@@ -54,7 +54,7 @@
 //! # No panics
 //!
 //! [`Quad3dRenderer::record`] runs inside an `ExternalPass`, where a panic is
-//! only caught in a build that unwinds (release is `panic = "abort"`; see
+//! only caught in a build that unwinds (a `panic = "abort"` profile, release's included, never unwinds; see
 //! the `frust-render` `external_pass` module docs). Every path here is total: a
 //! non-finite transform is dropped, an empty scene records nothing, and no
 //! indexing is unchecked.

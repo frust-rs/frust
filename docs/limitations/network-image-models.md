@@ -202,19 +202,19 @@ The network image view and cache, the ONNX runtime plugin and the model store.
 
 **Evidence**: `plugins/models/src/download.rs`.
 
-### `models-resume-without-validator` — a model download resume sends no `If-Range` when no validator is stored
+### `models-resume-without-validator` — a model download resume sends no `If-Range` when no validator is stored or the serving origin changed
 
-**Observed**: a resume sends the stored strong `ETag` (else `Last-Modified`) as `If-Range` to the origin that issued it, so a file replaced upstream restarts from zero. Where no validator is stored, the resume continues from the `.part` file with a plain `Range` request and a changed file can be spliced onto the old bytes: when the server sent neither a strong `ETag` nor a `Last-Modified`, or the file is now served from another origin than the one that issued the validator (a CDN host change after a redirect). The final SHA-256 and size checks catch a splice for a model with a known digest, only the size check for one without.
+**Observed**: a resume sends the stored strong `ETag` (else `Last-Modified`) as `If-Range`, but only to the origin that issued it, so a file replaced upstream restarts from zero. No `If-Range` is sent when no validator is stored (the server sent neither a strong `ETag` nor a `Last-Modified`), or when a validator is stored but the file is now served from another origin than the one that issued it (a CDN host change after a redirect): it is withheld and logged once at debug level. The resume then continues with a plain `Range` request and a changed file can be spliced onto the old bytes. For a download with a known SHA-256 the final digest check catches that; for one without, only the size check remains, so a change that keeps the size goes unnoticed.
 
-**Applies to**: interrupted downloads of a file without a digest, from a server that sends no validator or redirects to a different host between attempts.
+**Applies to**: interrupted downloads of a file without a digest, from a server that sends no validator or serves the file from a different host between attempts.
 
 **Workaround**: give the download a SHA-256, and address Hub files by a commit revision.
 
-**Why accepted**: with no validator there is nothing to send, and the checks at the end of a download cover the pinned catalog models.
+**Why accepted**: with no usable validator there is nothing safe to send (a validator must not go to another host), and the checks at the end of a download cover the pinned catalog models.
 
 **Trigger for removal**: none planned; a server that sends no validator cannot be protected by the client.
 
-**Evidence**: `plugins/models/src/download.rs` (`ResumeRecord`, `Validators::preferred`, the `If-Range` pair in `transfer`); `plugins/models/README.md` ("Resuming a file that changed upstream").
+**Evidence**: `plugins/models/src/download.rs` (`ResumeRecord`, `Validators::preferred`, the `If-Range` pair in `transfer`); `plugins/models/src/hub.rs` (`get_with_validator`'s origin filter and its debug log); `plugins/models/README.md` ("Resuming a file that changed upstream").
 
 ### `models-no-split-or-non-https-sources` — `frust-models` does not join split model files, and fetches only HTTPS or loopback HTTP
 

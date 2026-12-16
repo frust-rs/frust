@@ -1442,8 +1442,10 @@ pub mod authoring {
 /// A panic inside `record` is caught in a debug build: the pass is reported
 /// and unregistered, the surface that caught it unbinds it at once (every
 /// other surface on its next frame), and the frame is recorded without it.
-/// The workspace's `release` profile is `panic = "abort"`, so that is a
-/// development net rather than a shipped guarantee — a pass must not panic.
+/// A build whose profile sets `panic = "abort"` (this workspace's `release`
+/// profile and the `frust create` app template's both do) never unwinds, so
+/// there it is a development net rather than a shipped guarantee — a pass
+/// must not panic.
 #[cfg(feature = "gpu")]
 pub mod gpu {
     pub use frust_gpu::{
