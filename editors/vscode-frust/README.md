@@ -1,9 +1,9 @@
 # vscode-frust
 
 A minimal, unpublished VS Code extension that registers the debug type `frust`. It connects to the
-embedded DAP server running in the frust TUI, enabling debugging of Frust apps. Stepping,
-breakpoints, and variable inspection are delegated to native `lldb`-based tooling reached through
-the DAP session, not reimplemented here.
+embedded DAP server running in the frust TUI, so an editor can launch and watch a Frust app
+session. The adapter has no stepping, breakpoints or variable inspection: use native `lldb`
+tooling for those.
 
 ## Install
 
@@ -36,7 +36,8 @@ JavaScript loaded directly by the VS Code extension host.
 
 3. The TUI will auto-generate a `.vscode/launch.json` entry when auto-configure is enabled.
 
-4. Press F5 in VS Code to start debugging.
+4. Press F5 in VS Code to start the app. The server builds the project the TUI has open and
+   ignores a `projectRoot` in the launch configuration.
 
 ## Example `launch.json`
 

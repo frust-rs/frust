@@ -37,8 +37,8 @@ CLI (see [LIMITATIONS.md](../LIMITATIONS.md) for the no-headless/CI consequence)
 Within `frust-drive`, `anyhow` sits at the CLI/pipeline-core boundary while library-contract errors
 use `thiserror` enums; `serde`/`serde_json`/`toml`/`toml_edit` handle manifest and build-report
 serialization plus format-preserving `Cargo.toml` edits; `minijinja` and `include_dir` embed and
-render the `crates/frust-drive/templates/app/` tree at compile time. `notify` is `frust-cli`-only —
-`run --watch`'s filesystem watcher has no reason to live in the shared library. `ctrlc` is a
+render the `crates/frust-drive/templates/app/` tree at compile time. `notify` is not a `frust-drive` dependency —
+`frust-cli`'s `run --watch` and `frust-tui`'s watch view each carry their own filesystem watcher. `ctrlc` is a
 `frust-drive` dependency (`frust-cli` also links it directly for its own `--watch` group-kill
 handler); `frust-drive::interrupt` is the process's single SIGINT/SIGTERM/SIGHUP owner (see Data
 Flow below), and a second `ctrlc::set_handler` anywhere in the same process is a hard error by
