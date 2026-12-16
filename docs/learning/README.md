@@ -18,15 +18,14 @@ the mechanism working in this repo.
    the next uses: 1, 2, 10, 3, 4, 11, 12, 13, 14, 6, 15, 16, 5 (historical),
    7, 8, 9.
 2. Actually run the experiments. The whole premise is that
-   `FRUST_TRACE=1 cargo run --features frust/perf-trace` teaches you more than a chapter
-   of prose.
-3. Symbols are the contract, not the `≈line` numbers next to them: those are
-   hints that **will drift**. Search for the named function/type if a line
-   number misses. The anchors in the "Where it lives" tables were
-   re-checked against the code on 2026-12-16; line numbers inside the prose may be older.
+   `(cd benchmarks/frust_bench && FRUST_TRACE=1 cargo run --features frust/perf-trace)` teaches you
+   more than a chapter of prose.
+3. Symbols are the contract, not line numbers: the chapters name functions and types, and a
+   `≈line` hint that survives in a chapter **will drift**. Search for the named function or type
+   if a line number misses.
 4. Everything desktop-runnable works on this machine today. Device labs
    (chapter 7) need a physical Android/iOS device; the iOS Simulator renders
-   correctly too, under `frust-engine` (`docs/DEVELOPMENT.md` → Known Issues).
+   correctly too, under `frust-engine` (`docs/development/known-issues.md`).
 5. Never run `cargo test -p frust-engine` bare, and never
    `--test proptest_strips` on its own — name a narrower `--test <file>` (or
    `--lib <module>`) target instead, the way the engine chapters (11–15) do (the repository's verify gate is the deliberate exception — see the prerequisite).
@@ -67,7 +66,7 @@ frust_scene::Scene   (renderer-agnostic display list)             ── ch. 1
 frust_engine::SceneCompiler::compile
    (Scene → CompiledFrame: strips, clips, layers, punches)        ── ch. 11, 12
    ▼
-Schedule::build + EngineRenderer::encode
+Schedule::build + EngineRenderer::prepare / encode_prepared
    (compiled strips → rounds → GPU render passes)                 ── ch. 13
    ▼
 SurfaceRenderer::submit
@@ -76,7 +75,7 @@ SurfaceRenderer::submit
 
 Paints, gradients, images and filters feed the strips and passes above as
 indexed records in the encoded-paints texture: chapter 14. Text takes its
-own side road (shape → cache → `GlyphRun` → `draw_glyphs`, then the engine's
+own side road (shape → cache → `GlyphRun` → glifo, then the engine's
 own atlas-vs-outline routing): chapter 6, then chapter 15. On Android/iOS, a
 frame gate decides whether any of this runs at all: chapter 7. Native views
 composite alongside the GPU surface: chapter 9. Measuring all of it is
@@ -107,7 +106,7 @@ First time through: UI track, then Engine, then Platform.
 | [2](02-widget-paint.md) | Paint your own pixels | Modify the S1 bubble-chart's canvas widget; write a custom widget; assert paint output GPU-free |
 | [3](03-frame-loop.md) | Anatomy of a frame | Trace one desktop frame from `RedrawRequested` to `present()`, matching `FRUST_TRACE` output line-by-line to code |
 | [4](04-encode-present.md) | Scene → GPU: the overview | Read the `Command`→GPU-strip compile; watch the adapter capability gate refuse an adapter; read surface lifecycle states |
-| [5](05-vello-internals.md) | Inside vello 0.9 (historical) | Read the actual WGSL compute stages of the renderer this repo used to run, from your local cargo registry; map them to the sort-middle architecture |
+| [5](05-vello-internals.md) | Inside vello 0.9 (historical) | Read the actual WGSL compute stages of the renderer this repo used to run, from the published crates; map them to the sort-middle architecture |
 | [6](06-text-pipeline.md) | Text: string → glyphs | Run the shaping tests; measure the shape cache doing its job |
 | [7](07-mobile-frame-gate.md) | Mobile loops & the frame gate | Flip the gate/resampler kill switches on a device and watch the cost |
 | [8](08-measure-everything.md) | Measurement lab | Drive raw per-frame traces, startup spans, and the S1–S8 benchmark harness |
@@ -115,7 +114,7 @@ First time through: UI track, then Engine, then Platform.
 | [10](10-widget-tree.md) | How the widget tree works | Trace the three layers (`View`, `Widget`, `Tree`) that decide which widget object survives a frame, and why the root is a `Box<dyn Widget>` |
 | [11](11-engine-compiler.md) | The engine compiler | Watch `SceneCompiler::compile` turn a `Scene` into a `CompiledFrame` of strips (or refuse it whole), GPU-free |
 | [12](12-engine-clips-layers-punch.md) | Clips, layers, snapshots & the punch | See clips, layers, snapshots and the clear punch lower without ever allocating an intermediate texture for a clip |
-| [13](13-engine-schedule-and-passes.md) | Schedule and passes | Read `Schedule::build` turn compiled strips into rounds and pages, and `EngineRenderer::encode` record them as GPU render passes |
+| [13](13-engine-schedule-and-passes.md) | Schedule and passes | Read `Schedule::build` turn compiled strips into rounds and pages, and `EngineRenderer::encode_prepared` record them as GPU render passes |
 | [14](14-engine-paints-images-filters.md) | Paints, images & filters | Trace a gradient, image or filter from its indexed-paint record through cache/atlas residency to the GPU |
 | [15](15-engine-text.md) | Text inside the engine | Follow a `GlyphRun` through glifo's atlas-vs-outline routing policy and the engine's own strip generator |
 | [16](16-gpu-substrate.md) | The GPU substrate | Probe `TierCaps`, the surface lifecycle, and the shader/pipeline/texture pools that sit under `frust-engine`, GPU-free where possible |
@@ -170,7 +169,7 @@ Ordered by when they pay off in this curriculum.
 
 | Video | Who / where | Link |
 |---|---|---|
-| *Introducing Impeller — Flutter's new rendering engine* — the engine bubblebench's upstream repro (flutter#180958) runs on | Flutter channel (@flutterdev), around Google I/O 2023 | [youtube.com/watch?v=vd5NqS01rlA](https://www.youtube.com/watch?v=vd5NqS01rlA) |
+| *Introducing Impeller — Flutter's new rendering engine* — the engine the S1 bubble benchmark's upstream Flutter repro runs on | Flutter channel (@flutterdev), around Google I/O 2023 | [youtube.com/watch?v=vd5NqS01rlA](https://www.youtube.com/watch?v=vd5NqS01rlA) |
 | *Life of a Pixel* (Chrome University 2020) — Chrome's whole path through Skia to the compositor; the classic "how a browser renders" talk | BlinkOn channel | [youtube.com/watch?v=PwYxv-43iM4](https://www.youtube.com/watch?v=PwYxv-43iM4) |
 | *Flutter's Rendering Pipeline* — 2016 and still the clearest constraints-down/sizes-up walkthrough; Frust's layout model (lab 2) is this model | Adam Barth, Google TechTalks | [youtube.com/watch?v=UUfXWzp0-DU](https://www.youtube.com/watch?v=UUfXWzp0-DU) |
 

@@ -243,7 +243,7 @@ mod tests {
     /// Linux, an interactive Windows Credential Manager session) — not
     /// available in a headless CI/container run, hence `#[ignore]` (see the
     /// module doc's *Unverified pending a Linux/Windows host* and
-    /// `docs/DEVELOPMENT.md`'s manual/gated tests). Each store name gets a
+    /// `docs/development/compile-and-manual-gates.md`'s manual/gated tests). Each store name gets a
     /// process-unique suffix so repeated runs never collide with stale state
     /// left behind by a previous run.
     #[test]

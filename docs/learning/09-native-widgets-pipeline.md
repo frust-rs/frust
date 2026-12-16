@@ -1,39 +1,40 @@
 # Lab 9 — Native Controls & the Platform-View Pipeline
 
 **Concept:** Every lab so far ended at pixels *frust* drew. This one ends at
-pixels the **OS** drew. `frust-native-widgets` renders six real platform
-controls — `Button`/`Label`/`Switch`/`Slider`/`ProgressBar`/`Image`, a genuine
-`android.widget.Switch`, a genuine `UISwitch` — driven entirely from Rust:
+pixels the **OS** drew. `frust-native-widgets` renders eleven real platform
+controls — `Button`/`Label`/`Switch`/`Slider`/`ProgressBar`/`Image`/`Spinner`/`DatePicker`, plus
+`Segmented`, `Stepper` and `TabBar` where a platform has one — a genuine `android.widget.Switch`,
+a genuine `UISwitch`, an AppKit control on macOS — driven entirely from Rust:
 positioned by frust's layout, themed by frust's `Theme`, reporting taps into
 frust's signals, never entering the engine's scene compiler or `RenderRoot::event`. This
 lab follows one control from a builder call to a tapped native view, then asks
 how React Native and Flutter answer the same question (very differently, and
 both answers cost more).
 
-Half of it runs on your laptop — runtime, differ and theme fold are host-tested
-with zero JNI/ObjC. The *visual* half needs a device (see `docs/DEVELOPMENT.md`
-for the Simulator/emulator caveats). Anchors below are symbols, not line
-numbers: labs 1–8's line anchors drift, names don't.
+Half of it runs on a desktop host: the differ and the theme fold are host-tested everywhere, and the
+runtime on Linux or Windows, all with zero JNI/ObjC. The *visual* half needs a device or a Mac (see
+`docs/development/known-issues.md` for the Simulator/emulator caveats). Anchors below are symbols,
+not line numbers.
 
 ## Where it lives
 
 | Thing | File | Symbols |
 |---|---|---|
-| The six builders + the factory name they publish | `plugins/native-widgets/src/api/builders.rs` | `native_button` … `native_image`, `VIEW_TYPE`, `next_local_slot`, `ParamsBody`, `placeholder` |
+| The builders + the factory name they publish | `plugins/native-widgets/src/api/builders.rs` | `native_button` … `native_image`, `VIEW_TYPE`, `next_local_slot`, `ParamsBody`, `placeholder` |
 | Identity encode — and the iOS registration trigger | `plugins/native-widgets/src/runtime.rs` | `with_identity`, `ensure_platform_factory`, `CONTROL_KEY`, `SLOT_KEY`, `Params` |
 | The type-erased lifecycle engine | same | `NativeRuntime::{create, update_params, on_event, set_callback, take_matching}`, `with_runtime` |
 | Event vocabulary + bit-packed `detail` codec | `plugins/native-widgets/src/events.rs` | `EventPayload`, `EVENT_KIND_*`, `pack_value_changed`/`unpack_value_changed` |
 | Events-as-signals wrappers | `plugins/native-widgets/src/api/signals.rs` | `on_click`, `on_toggled`, `on_value_changed`, `EventCallback` |
 | The iOS factory class (zero Swift) | `plugins/native-widgets/src/apple/factory.rs` | `FACTORY_CLASS_NAME`, `ensure_registered`, `dead_slot_view` |
 | Theme fold L2 (platform-neutral, host-tested) | `plugins/native-widgets/src/api/theme.rs` | `resolve`, `ResolvedTheme` |
-| Theme L1, per platform | `plugins/native-widgets/src/android/theme.rs` · `apple/theme.rs` | `night_qualified_context` · `apply_user_interface_style` |
+| Theme L1, per platform | `plugins/native-widgets/src/android/theme.rs` · `apple/theme.rs` · `appkit/theme.rs` | `night_qualified_context` · `apply_user_interface_style` · `apply_brightness` |
 | The differ (paint frames → commands) | `crates/frust-shell-common/src/platform_view.rs` | `PlatformViewState::ingest`, `ViewCommand`, `EPSILON_PX`, `HIDE_AFTER_MISSING_FRAMES`, `DISPOSE_AFTER_MISSING_FRAMES`, `FramePairing` |
 | Declared vs resolved surface mode | `crates/frust-shell-common/src/surface_mode.rs` | `declare_host_translucent_surface`, `resolved_surface_mode`, `ResolvedSurfaceMode` |
 | Whether a surface actually resolved translucent | `crates/frust-gpu/src/surface.rs` | `resolve_alpha_mode`, `ConfiguredSurface::resolved_translucent` |
 | The hole punch | `crates/frust-widgets/src/platform_view.rs` → `crates/frust-engine/src/compile/clear.rs` → `crates/frust-engine/src/schedule/mod.rs` | `PlatformViewWidget::paint`, `clear::punch_rect`, `schedule::cut_at`, `shield` |
-| Host-side factory resolution | `crates/frust-shell-android/platform/android/frust-embedding/…/FrustViewHost.kt` · `crates/frust-shell-ios/platform/ios/FrustEmbedding/…/FrustViewHost.swift` | `resolveFactory`, `interactiveTargetAt` · `interactiveSlotContains` |
+| Host-side factory resolution (macOS looks the factory up in `frust_plugin::desktop`'s registry instead) | `crates/frust-shell-android/platform/android/frust-embedding/…/FrustViewHost.kt` · `crates/frust-shell-ios/platform/ios/FrustEmbedding/…/FrustViewHost.swift` | `resolveFactory`, `interactiveTargetAt` · `interactiveSlotContains` |
 | A plugin author's own native subtree | `plugins/native-widgets/src/component.rs` | `NativeComponent`, `ComponentCtx`, `register_component`, `native_component` |
-| The device-gate vehicle | `examples/native-widgets-demo/src/pages/stress.rs` | `page`, `STRESS_SLOT_COUNT`, `CYCLE_STEP_MS`, `cycle_phase`, `live_slot_count` |
+| The device-gate vehicle | `examples/native-widgets-demo/src/pages/stress.rs` | `page`, `STRESS_SLOT_COUNT`, `CYCLE_STEP_MS`, `cycle_phase`; `live_slot_count` comes from `plugins/native-widgets/src/api/mod.rs` |
 
 ## The pipeline, in seven stages
 
@@ -52,9 +53,9 @@ the body, `with_identity` prefixes it) carrying two reserved keys:
 `__frustControl` (`CONTROL_KEY`) names the registered control kind, and
 `__frustSlot` (`SLOT_KEY`) carries the slot id — the factory contract has no
 parameter for it. No `serde` at the boundary: that's the repo-wide mobile-FFI
-rule (`docs/CODE_STANDARDS.md`'s Language Idioms), and it keeps the wire
-independent of any Rust-side type change. Six builders, six `platform_view`
-slots — "N controls = N slots".
+rule (`docs/standards/ffi-and-platform-constants.md`), and it keeps the wire
+independent of any Rust-side type change. Eleven builders, one `platform_view`
+slot each — "N controls = N slots".
 
 ### 2. Slot → commands (the differ)
 
@@ -64,10 +65,12 @@ paint pass. `PlatformViewState::ingest` turns that per-pass snapshot into a
 **generation-stamped, idempotent** `ViewCommand` backlog:
 
 - new slot ⇒ `Create` **then** `Update`, in that order, in one batch;
-- rect/clip/shield change past `EPSILON_PX` (0.5 logical px) ⇒ `Update`;
-  smaller ⇒ nothing at all, so sub-pixel scroll jitter is free;
+- rect/clip/shield change past `EPSILON_PX` (0.5 logical px), a visibility flip or (with overlays)
+  a painter-order change ⇒ `Update`; a smaller rect or clip change ⇒ nothing at all, so
+  sub-pixel scroll jitter is free;
 - `params_generation` bump ⇒ `UpdateParams`, independent of geometry;
-- missing for `HIDE_AFTER_MISSING_FRAMES` (2) ingests ⇒ a Hide;
+- a live slot's `view_type` changing ⇒ `Dispose`, then a fresh `Create` + `Update`;
+- missing for `HIDE_AFTER_MISSING_FRAMES` (2) ingests ⇒ `Update { visible: false }`;
 - missing for `DISPOSE_AFTER_MISSING_FRAMES` (**30**) ⇒ `Dispose`.
 
 That 30-frame streak is a *backstop*, not the main path: a torn-down widget
@@ -85,7 +88,8 @@ presented, or a hosted view scrolls visibly ahead of the content it's pinned to.
 `dev.frust.nativewidgets.FrustNativeControlFactory` on Android (a Kotlin class
 in the plugin's own Gradle module), the bare ObjC runtime name
 `FrustNativeControlFactory` on iOS — a Rust `define_class!` class, **zero
-Swift**. Once shipped, both strings are frozen.
+Swift** — and, on macOS, the Android spelling as a key into `frust_plugin::desktop`'s factory
+registry. Once shipped, the strings are frozen. The rest of this stage covers the two mobile hosts.
 
 Both hosts resolve it defensively, and the **order** is the contract:
 
@@ -113,7 +117,7 @@ and every iOS control is silently invisible.
 
 ### 4. Lifecycle: create, update, dispose
 
-`NativeRuntime` is a `thread_local!` (`with_runtime`), not a `Mutex` global: a
+`NativeRuntime` lives in thread-local state (`with_runtime`), not a `Mutex` global: a
 control's state may hold main-thread-only handles (iOS's `Retained<UIView>` is
 `!Send`), and every entry point already runs on the platform main thread.
 `with_runtime` is also re-entrancy *tolerant* — Android's `setChecked` fires
@@ -143,8 +147,9 @@ worth internalizing:
 
 Frust never captures the native view into a texture. The OS composites it as a
 **sibling** of the GPU surface, in one of exactly two arrangements, chosen once
-at surface creation by the generated host glue (`FRUST_TRANSLUCENT_SURFACE` /
-`translucentSurface`):
+at surface creation by the host: `FrustActivity.translucentSurface` on Android and
+`FrustViewController.translucentSurface` on iOS (both default to `false`, the opaque surface), and
+always Mode A on macOS:
 
 - **Mode A** — opaque GPU surface, native siblings inserted *above* it.
   `PlatformViewWidget::paint` deliberately paints **nothing** in the slot: the
@@ -165,11 +170,11 @@ at surface creation by the generated host glue (`FRUST_TRANSLUCENT_SURFACE` /
   the hoisting and the reasoning).
 
 Mode B also arbitrates input. An `interactive()` slot (`Button`, `Switch`,
-`Slider`) hands a touch-DOWN inside its rect to the native sibling — *except*
+`Slider`, `DatePicker`, `Segmented`, `Stepper`, `TabBar`) hands a touch-DOWN inside its rect to the native sibling — *except*
 inside a **z-shield**, a rect reported by frust chrome painted over the slot
 (`frust-widgets`' `shield` wrapper, auto-collected each paint and intersected
 against each slot by the differ). Display-only slots (`Label`, `ProgressBar`,
-`Image`) never set `interactive`, ship an empty shield list, and never take a
+`Spinner`, `Image`) never set `interactive`, ship an empty shield list, and never take a
 touch at all.
 
 **And Mode B can be refused.** The `frust-engine` render path itself never refuses a translucent
@@ -203,12 +208,11 @@ The Apple hosts add a non-opaque `CAMetalLayer` view directly above each slot's 
 (`FrustOverlayView` on iOS, `FrustOverlaySurfaceView` on macOS), so the same content stays under the
 later native control; the frame is still one submit, with main presented first and the overlays
 after it. On iOS with present-sync armed the UI thread presents them together inside one
-`CATransaction`. Device outcomes: Android's overlay works but a new surface gets no frame while the
-app is idle; iOS passes on a phone and the Simulator; macOS passes in both paint orders.
+`CATransaction`. The recorded device outcomes are in `docs/shells/manual-tests-overlays.md`.
 
 ### 6. Events-as-signals
 
-The platform listener (Android's one `FrustNativeListener`, iOS's target-action)
+The platform listener (Android's one `FrustNativeListener`, iOS's and macOS's target-action)
 fires on the platform main thread — the same thread the rest of frust runs on.
 `NativeRuntime::on_event` routes by slot id, the control decodes a raw
 `(kind, detail)` pair into a typed `EventPayload`, `api::signals`' wrapper
@@ -223,7 +227,7 @@ low 32 bits and `fromUser` in bit 32 (`pack_value_changed`). A slider listener
 fires at drag rate, and allocating a JSON string per event on the main thread
 is what the no-JSON-on-the-hot-path rule exists to prevent. The `EVENT_KIND_*`
 constants are pinned against their Kotlin twins by
-`plugins/native-widgets/tests/kotlin_conformance.rs` — drift fails the build.
+`plugins/native-widgets/tests/kotlin_conformance.rs` — drift fails the test run.
 
 ### 7. The theme ladder
 
@@ -234,15 +238,15 @@ control**:
 
 | Token | Folded into |
 |---|---|
-| `dark` | all six controls |
-| corner radius | `Button` only |
+| `dark` | all eleven controls |
+| corner radius | `Button` (the plain style) |
 | text size | `Button`, `Label` |
-| typeface (only under the Glyph design language) | `Button`, `Label`, `Switch` |
-| accent tints | `Button`, `Switch`, `Slider`, `ProgressBar` |
-| explicit background | `Label`, `ProgressBar` only — an explicit fill would replace `Switch`/`Slider`'s ripple drawable |
+| typeface, from the `NativeTypefaces` theme extension a design system attaches (the Glyph baseline does); no extension ⇒ the platform's own face | `Button` (button face), `Label` and `Switch` (body face) |
+| accent ink and fill | `Button` (the fill on the plain style only), `Switch`, `Slider`, `ProgressBar`, plus `Spinner`, `Segmented`, `Stepper`, `DatePicker` and `TabBar` where the platform exposes the property |
+| explicit background | `Label`, `ProgressBar` (and the `TabBar`'s bar) only — an explicit fill would replace `Switch`/`Slider`'s ripple drawable |
 
-`Image` folds `dark` and nothing else: tinting an app-supplied photo would
-corrupt its content.
+The mapping table in `api/theme.rs`'s module docs is canonical. `Image` folds `dark` and nothing
+else: tinting an app-supplied photo would corrupt its content.
 
 Now the asymmetry that is *not* a bug. L1 — the platform's own chrome (ripple
 colour, thumb/track resting colour) — bakes at construction on Android:
@@ -252,7 +256,7 @@ L2's explicit setters but leaves L1 chrome pinned to whichever brightness the
 control was born under. iOS has no such constraint —
 `overrideUserInterfaceStyle` is a plain mutable `UIView` property, so
 `apply_user_interface_style` runs from **both** create and update and iOS
-re-themes live. `docs/CODE_STANDARDS.md` states the rule: *a platform
+re-themes live; macOS re-pins each control's `NSAppearance` on every update the same way. `docs/plugins/native-widgets-and-catalog-conventions.md` states the rule: *a platform
 capability gap is recorded per-platform, never "corrected" onto the platform
 that doesn't have it.* Mirroring one platform's constraint onto the other
 already caused a real device defect — a recreated `UISwitch` pinned to a stale
@@ -270,8 +274,9 @@ a copy and its release waits until the GPU is done with it. On Apple a native fr
 32BGRA IOSurface-backed `CVPixelBuffer` that `MetalImporter` wraps through a `CVMetalTextureCache`
 (NV12 stays on the CPU path). The video player's `VideoOutput::Texture` and the camera's
 `preview_texture` are the two producers; both hand frames on zero-copy on iOS and macOS when the
-importer is installed. The bus is pull-only: a new frame never wakes the frame gate, so a page
-showing a `texture_view` needs a painted frame requester (`texture-bus-no-wake-on-push`).
+importer is installed. A push owes the shell one frame (`frust::texture::request_frame`), which the mobile frame gates and
+the desktop loop take; the web shell does not, so a web page showing a `texture_view` needs a
+painted frame requester of its own (`texture-bus-no-wake-on-push`).
 
 ## How the other two frameworks solve this
 
@@ -338,6 +343,9 @@ one-frame create-timing dance.
 cargo test -p frust-native-widgets --lib
 ```
 
+The runtime's tests compile only on a host with no platform arm (Linux or Windows): on macOS the
+AppKit arm replaces the host stand-ins they need, so run this lab there.
+
 Read two of those with the source open:
 `runtime::tests::unchanged_props_never_reach_the_platform` and
 `changed_props_apply_once_and_rebase_the_gate`. The test `NativeCtx` records
@@ -353,80 +361,67 @@ what a real device would spend an FFI crossing per control per frame on.
 cargo test -p frust-shell-common platform_view
 ```
 
-46 tests, all pure logic. Set `EPSILON_PX` to `0.0` and watch
-`sub_epsilon_rect_change_emits_nothing` fail — that's every sub-pixel scroll
-frame becoming a native-side `Update`. Set `DISPOSE_AFTER_MISSING_FRAMES` to `2`
-and read `a_merely_culled_slot_is_never_disposed_by_the_retire_path`: you just
-made a scrolled-offscreen camera preview tear down and restart. Revert both.
+These are pure logic. Set `EPSILON_PX` to `0.0` and watch `sub_epsilon_rect_change_emits_nothing`
+fail — that's every sub-pixel scroll frame becoming a native-side `Update`. Set
+`DISPOSE_AFTER_MISSING_FRAMES` to `2` and
+`a_merely_culled_slot_is_never_disposed_by_the_retire_path` fails (its loop now runs a single
+missing frame, so the slot is never hidden). In the app, a slot missing for two frames is now hidden
+and disposed in the same batch: you just made a scrolled-offscreen camera preview tear down and
+restart. Revert both.
 
 ### 9.3 — Mode A vs Mode B, on a device
 
-[The Native Widgets section moved again: it no longer lives in
-`examples/playground` either — `examples/native-widgets-demo` is now the
-dedicated device-gate vehicle (its own `README.md`'s charter). `src/lib.rs`
-is its shell (section nav, deep links, the brightness toggle),
-`src/pages/stress.rs` the gate harness (`live_slot_count`, the mount/unmount
-cycler, the 50-slot stress toggle) and `src/pages/composite.rs` the
-composite-`NativeComponent` demo. Substitute `examples/native-widgets-demo`,
-package `it.f0x.native_widgets_demo` (Android) / `it.f0x.nativeWidgetsDemo`
-(iOS — never `it.f0x.nativewidgetsdemo`), and
-`android/app/src/main/kotlin/it/f0x/native_widgets_demo/MainActivity.kt` /
-`ios/Runner/SceneDelegate.swift` under that app's tree when running the
-steps below.]
-
-`examples/glyph-catalog` is the vehicle — a standalone workspace, run from its
-own directory, and it ships in **Mode B**:
+`examples/native-widgets-demo` is the vehicle — a standalone workspace, run from its own directory:
 
 ```bash
-cd examples/glyph-catalog
-frust run -d <device-id>          # → the "Native Widgets" section
+cd examples/native-widgets-demo
+frust run -d <device-id>          # then open the Controls tab
 ```
 
-Six real controls sit beside their frust-drawn twins, same size, same `Theme`,
-same signals. Now flip the mode: `translucentSurface` is `true` in
-`android/app/src/main/kotlin/it/f0x/glyphcatalog/MainActivity.kt` (iOS:
-`ios/Runner/SceneDelegate.swift`). Set it `false`, rebuild, and watch the
-z-order invert — natives composite *above* the frust surface, the slot stops
-emitting `clear_rect` entirely (Mode A paints nothing), and any frust chrome
-you drew over a control vanishes behind it. While you're there, read
-`gate_harness_block`'s live `live_slot_count()`: six at rest, **seven** with
-the composite `NativeComponent` toggled on — one slot for a whole native card,
-however many native children it owns.
+Its Android activity keeps the default opaque surface (Mode A); its iOS `SceneDelegate` ships Mode B
+unless `FRUST_DEMO_OPAQUE` is set. The Controls tab shows the real controls beside their frust-drawn
+twins, same size, same `Theme`, same signals, and the tab header reads `live_slot_count()` back
+against the slots the tab should hold at rest (`AT_REST_SLOTS` in `src/pages/common.rs`). Now flip the
+mode. On Android, a debuggable build accepts one launch-time intent extra (force-stop between modes,
+because the mode latches at the first surface):
 
-**Overlays on Apple:** on macOS run the demo with `FRUST_OVERLAYS=1`; on iOS build with
-`--define FRUST_OVERLAYS=1` and launch with `FRUST_DEMO_OPAQUE=1` (SHELLS_DEVELOPMENT.md has the
-recipe and the proving log lines). Open the `sandwich` page; the card stays under the native
-slider even with "Interleaved" on.
+```bash
+adb shell am force-stop it.f0x.native_widgets_demo
+adb shell am start -a android.intent.action.VIEW -d native-widgets-demo://section/sandwich \
+  --ez dev.frust.translucentSurface true it.f0x.native_widgets_demo
+```
 
-**Overlays on Android:** with the demo in Mode A, build with `frust run --define FRUST_OVERLAYS=1`
-and open the `sandwich` page (`native-widgets-demo://section/sandwich`): the popover and badge now
-show over the native views, and the "Interleaved" checkbox shows the cover-later-slots limit. A
-debuggable build can force the mode per launch with the intent extra
-`--ez dev.frust.translucentSurface false` (force-stop between modes; SHELLS_DEVELOPMENT.md has the
-`adb` line). Device outcome: the overlay itself works; a new overlay surface gets no frame while
-the app is idle.
+On iOS, set `FRUST_DEMO_OPAQUE` in the Xcode scheme for Mode A, or leave it unset for Mode B. In Mode B
+the slot emits `clear_rect` and the natives composite *under* the frust surface; in Mode A the slot
+paints nothing, the natives sit *above* it, and any frust chrome you drew over a control vanishes
+behind it. The Lab tab's Sandwich section paints frust under and over native views, and its Stress
+section mounts and unmounts a group of controls (`CYCLE_STEP_MS`) and toggles
+`STRESS_SLOT_COUNT` slots while the same readout follows `live_slot_count()`. The
+composite `NativeComponent` card on the Controls tab is one slot however many native children it owns.
 
-**Desktop note:** platform views are mobile-only. On the desktop preview
-(`cargo run` in the same directory) there is no host and no factory: the slot
-lays out and publishes a `PlatformViewFrame` every paint that nobody consumes,
-so every native control renders *nothing*. `platform_view(…)`'s `debug_fill()`
-(debug builds only) paints translucent magenta so you can see where it went.
+**Overlays:** on macOS, run `env -u DYLD_LIBRARY_PATH FRUST_OVERLAYS=1 FRUST_DEMO_SECTION=sandwich
+cargo run` inside the demo directory. On Android, build with `frust run --define FRUST_OVERLAYS=1`
+in Mode A and open the sandwich page; the popover and badge show over the native views, and the
+"Interleaved" checkbox shows the cover-later-slots limit. On iOS, build with
+`--define FRUST_OVERLAYS=1` and launch with `FRUST_DEMO_OPAQUE=1`.
+`docs/shells/manual-tests-overlays.md` has the full recipes and the recorded device outcomes.
 
-### 9.4 — (Historical) Forcing the translucency refusal on demand
+**Desktop note:** on macOS the desktop preview (`cargo run` in the demo directory) hosts the controls
+as AppKit views above the surface (Mode A). On Linux and Windows there is no host and no factory: the
+slot lays out and publishes a `PlatformViewFrame` every paint that nobody consumes, so every native
+control renders *nothing*. `platform_view(…).debug_fill()` (debug builds only) paints translucent
+magenta so you can see where it went.
 
-This experiment used to force the deleted `FRUST_NO_DIRECT_SURFACE` render-path knob to make an
-Android surface resolve non-translucent on a capable platform, watch every native control swap to
-the frust-drawn `placeholder` banner, and confirm logcat carried exactly one `translucency
-refused` warning. That knob and the render path it forced are gone — the
-`frust-engine` render path never itself refuses a translucent surface (stage 5 above). Refusal now
-depends only on a real platform fact — whether the compositor advertises a translucent alpha mode
-for the surface — which is not something to force on demand from a build flag; on a Pixel/iPhone
-that supports translucency you will not see `ResolvedSurfaceMode::RefusedTranslucent` fire at all.
-The `placeholder` fallback itself is still live and worth reading
-(`plugins/native-widgets/src/api/builders.rs`'s `placeholder()`) — it is just no longer something
-this lab can reproduce on a normal device.
+### 9.4 — The refusal fallback, and the factory trust check
 
-**The other failure mode**, if you want to watch the trust check: change
+`ResolvedSurfaceMode::RefusedTranslucent` fires only when the platform's compositor offers no
+translucent alpha mode for the surface (stage 5), so on a phone that supports translucency you will
+not see it. Read the fallback instead: `placeholder()` in
+`plugins/native-widgets/src/api/builders.rs`, and the builder tests that drive `build_with_mode` with
+the mode forced. Each builder renders the frust-drawn banner, and logcat or the console carries
+exactly one warning naming `RefusedTranslucent`.
+
+To watch the trust check, change
 Android's `VIEW_TYPE` in `api/builders.rs` to a name outside the `dev.frust.`
 prefix (`com.example.Factory`), rebuild, and read logcat — `resolveFactory`
 rejects it at step (1), before any class is loaded and long before any
@@ -435,8 +430,8 @@ Revert; that constant is frozen for a reason.
 
 ### 9.5 — Feel the theme ladder's platform asymmetry
 
-On the same page, use `theme_toggle_demo`'s local light/dark row. On **both**
-platforms the L2 folds re-theme live through the ordinary `UpdateParams` path —
+On the Controls tab, use `theme_toggle_demo`'s local light/dark row. On **every**
+platform the L2 folds re-theme live through the ordinary `UpdateParams` path —
 text colour, accent tints, corner radius, background — no remount, no flicker
 of a fresh view.
 
@@ -444,8 +439,9 @@ Now watch platform-owned chrome: press-and-hold a native `Switch` or drag the
 `Slider` either side of a flip. On **iOS** the ripple/thumb resting colours
 follow, because `apply_user_interface_style` re-pins on every update. On
 **Android** they stay pinned to the brightness the control was *created* under
-— flip the theme, scroll it off screen and back (forcing a recreate through the
-differ's dispose/create path), and it snaps to the new brightness. That's L1's
+— flip the theme, scroll it off screen for longer than `DISPOSE_AFTER_MISSING_FRAMES` painted
+frames and back (a recreate through the differ's dispose/create path), and it snaps to the new
+brightness. That's L1's
 `Context` consumed once at construction: documented behaviour, not a bug.
 
 ## What to notice before moving on
@@ -460,7 +456,7 @@ differ's dispose/create path), and it snaps to the new brightness. That's L1's
 - The `NativeComponent` seam (`component.rs`) lets a **plugin author** mount a
   whole native subtree through this same runtime as one slot. An app crate
   can't implement it — that means naming raw `jni`/`objc2-ui-kit` types the
-  plugin doesn't re-export — so app code stays on the six builders, the boundary
+  plugin doesn't re-export — so app code stays on the builders, the boundary
   [NATIVE_WIDGETS_ARCHITECTURE.md](../NATIVE_WIDGETS_ARCHITECTURE.md) charters.
 - The comparison cuts both ways: RN's flattening and Flutter's four Android
   modes exist because *their* default made the other case hard. Frust's sibling

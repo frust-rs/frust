@@ -9,21 +9,21 @@ after lab 2 and before lab 3.
 
 ## Where it lives
 
-| Thing | File | Symbol ≈line |
+| Thing | File | Symbols |
 |---|---|---|
-| Declarative layer | `crates/frust-core/src/view.rs` | `View` ≈191, `ChangeFlags` ≈24 (`PAINT` ≈30, `LAYOUT` ≈32), `alloc_id` ≈127, `with_focus_link` ≈176 |
-| Type erasure | `crates/frust-core/src/view.rs` | `ErasedView` ≈227 (blanket impl ≈248), `AnyView` ≈297 (its `View` impl ≈316) |
-| Retained layer | `crates/frust-core/src/widget.rs` | `pub trait Widget: Any` ≈1523, `visit_children` ≈1553, `downcast_mut` ≈1601, `impl Widget for Box<dyn Widget>` ≈1609 |
-| A container's child | `crates/frust-core/src/widget.rs` | `ChildPod` ≈1719, `holds_live_focus` ≈2080, `layout_child` ≈2107, `paint_child` ≈2171, `event_child` ≈2351 |
-| The arena | `crates/frust-core/src/tree.rs` | `WidgetPod` ≈52, `new_typed` ≈90, `WidgetTree` ≈214, `inspect` ≈300 |
+| Declarative layer | `crates/frust-core/src/view.rs` | `View`, `ChangeFlags` (`PAINT`, `LAYOUT`), `BuildCtx::alloc_id`, `with_focus_link` |
+| Type erasure | `crates/frust-core/src/view.rs` | `ErasedView` (blanket impl), `AnyView` and its `View` impl |
+| Retained layer | `crates/frust-core/src/widget.rs` | `pub trait Widget: Any`, `visit_children`, `downcast_mut`, `impl Widget for Box<dyn Widget>` |
+| A container's child | `crates/frust-core/src/widget.rs` | `ChildPod`, `holds_live_focus`, `layout_child`, `paint_child`, `event_child` |
+| The arena | `crates/frust-core/src/tree.rs` | `WidgetPod`, `new_typed`, `WidgetTree`, `inspect` |
 | The driver | `crates/frust-core/src/app/` | `RenderRoot` (`mod.rs`), `RenderRoot::rebuild` and `rebuild_view` (`rebuild.rs`), `layout_with_text` (`layout.rs`), `paint` (`paint.rs`), `event` (`dispatch.rs`) |
 | Focus-orphan side channel | `crates/frust-core/src/event/flags.rs` | `mark_focus_orphaned`, `take_focus_orphaned` (flag: `CoreLocals::focus_orphaned`, `crates/frust-core/src/thread_state.rs`) |
-| Reconcilers | `crates/frust-widgets/src/authoring.rs` | `build_child` ≈327, `rebuild_child` ≈365, `teardown_child` ≈529, `rebuild_children_positional` ≈782 |
-| Routing + introspection | `crates/frust-widgets/src/authoring.rs` | `route_event` ≈1221, `route_event_single` ≈1293, `VisitPods` ≈961, `macro_rules! visit_children` ≈870 |
-| A real container | `crates/frust-widgets/src/flex.rs` | `FlexView` ≈227 (its `rebuild` ≈474) |
-| Components | `crates/frust-core/src/component.rs` | `Component` ≈56, `ComponentWidget` ≈109 |
-| Overlay portal | `crates/frust-core/src/overlay.rs` | `OverlayEntry` ≈100, `register_overlay` (defined in widget.rs ≈1079) |
-| A layout-skip consumer (Android; iOS, desktop and web do the same) | `crates/frust-shell-android/src/app/frame.rs` | `needs_layout` ≈515 |
+| Reconcilers | `crates/frust-widgets/src/authoring.rs` | `build_child`, `rebuild_child`, `teardown_child`, `rebuild_children_positional` |
+| Routing + introspection | `crates/frust-widgets/src/authoring.rs` | `route_event`, `route_event_single`, `VisitPods`, `macro_rules! visit_children` |
+| A real container | `crates/frust-widgets/src/flex.rs` | `FlexView` and its `rebuild` |
+| Components | `crates/frust-core/src/component.rs` | `Component`, `ComponentView` (its `View::teardown`), `ComponentWidget` |
+| Overlay portal | `crates/frust-core/src/overlay.rs` | `OverlayEntry`; `register_overlay` is defined on `PaintCtx` in `widget.rs` |
+| A layout-skip consumer (Android; iOS, desktop and web do the same) | `crates/frust-shell-android/src/app/frame.rs` | `needs_layout` |
 
 ## The five ideas
 
@@ -37,36 +37,39 @@ after lab 2 and before lab 3.
    `layout`/`paint`/`event`/`semantics`, a `visit_children` that visits nothing by default, and
    `type_name`. The **Tree** is `WidgetTree`: a `tree_arena` 0.2.0 `TreeArena<WidgetPod>` plus
    insertion-order indices, because the arena iterates in `HashMap` order. It is
-   **single-root on purpose**. As `ChildPod`'s doc puts it (`widget.rs` ≈2143–2162): *"This is a
-   deliberate divergence from the masonry 'everything in the arena' model: it needs zero
-   global-id plumbing and no disjoint-borrow gymnastics for the container features this crate
-   ships."* Containers own their children as `Vec<ChildPod>` or named fields.
+   **single-root on purpose**. `app/mod.rs` says so in its module doc: *"Single-root: the build closure returns one
+   `impl View<State>` of a fixed type, stored typed."* Only the root is an arena node; containers
+   own their children as `Vec<ChildPod>` or named fields, not as arena nodes.
 
 2. **Why the root is `Box<dyn Widget>`, and where double boxing comes from.** The arena slot and
    every pass driver work on `&mut dyn Widget`. `RenderRoot<State, V>` keeps `prev_view: Option<V>`
-   typed. On the first build it stores the element with `WidgetPod::new_typed(id, element)` (call at `rebuild.rs` ≈205),
-   which records `core::any::type_name::<W>()`. `WidgetPod::new` takes an already-erased box and
-   records `ERASED_TYPE_NAME` instead. On every rebuild, the root gets the concrete element back with
-   `downcast_mut::<V::Element>()` (≈1350). That downcast works because of `Widget: Any`.
-   `AnyView` uses the same trick one level down. `dyn_rebuild` downcasts the *previous view* to
-   `V`. If that succeeds, it rebuilds in place. If not, it tears down through the old view, builds
-   fresh, and returns `LAYOUT | PAINT`. `AnyView::Element` is `Box<dyn Widget>`, which is only
-   legal because of the blanket `impl Widget for Box<dyn Widget>`: it forwards every pass *and*
-   `type_name`. **The catch:** `build_child` (≈327) and `ComponentView::build` store that element
-   as `ChildPod::new(Box::new(element))`, so the pod holds a `Box<Box<dyn Widget>>`. The outer box
-   lets a rebuild recover `&mut Box<dyn Widget>`, the type `AnyView::rebuild` needs to *replace*
-   the widget. The `new_typed` doc warns about the same trap: pass it an already-boxed widget and
-   it double-boxes, which breaks the downcast. To reach a concrete child, you need **two hops**:
+   typed. On the first build it stores the element with `WidgetPod::new_typed(id, element)` (in
+   `rebuild_view`), which records `core::any::type_name::<W>()`. `WidgetPod::new` takes an
+   already-erased box and records `ERASED_TYPE_NAME` instead. On every rebuild, the root gets the
+   concrete element back with `downcast_mut::<V::Element>()`. That downcast works because of
+   `Widget: Any`. `AnyView` uses the same trick one level down. `dyn_rebuild` downcasts the
+   *previous view* to `V`. If that succeeds, it rebuilds in place. If not, it tears down through the
+   old view, builds fresh, and returns `LAYOUT | PAINT`. `AnyView::Element` is `Box<dyn Widget>`,
+   which is only legal because of the blanket `impl Widget for Box<dyn Widget>`: it forwards every
+   pass *and* `type_name`. **The catch:** `build_child` stores
+   `ChildPod::new(Box::new(ctx.with_focus_link(false, |ctx| view.build(ctx))))`. For a typed view
+   that is one box around the concrete widget. For an `AnyView` child, and for the child of a
+   `ComponentWidget` (built through `AnyView::new`), the element is itself a `Box<dyn Widget>`, so
+   the pod holds a `Box<Box<dyn Widget>>`. The outer box lets a rebuild recover `&mut Box<dyn
+   Widget>`, the type `AnyView::rebuild` needs to *replace* the widget. The `new_typed` doc warns
+   about the same trap: pass it an already-boxed widget and it double-boxes, which breaks the
+   downcast. To reach a concrete child behind an `AnyView`, you need **two hops**:
 
    ```rust
-   // component.rs ≈915 `inner_widget`; authoring.rs `nest_in` and
-   // plugins/beui/src/agents/chat_app.rs ≈625 `pod_widget` do the same two hops.
+   // component.rs's test helper `inner_widget` and authoring.rs's test helper `nest_in`
+   // do these two hops.
    w.child.widget_mut()
        .downcast_mut::<Box<dyn Widget>>().expect("double-boxed AnyView element")
        .downcast_mut::<W>().expect("inner concrete widget")
    ```
 
-   `pod_widget` also accepts a single-boxed pod: it falls through when the first hop fails.
+   A pod built from a typed view needs one hop: `plugins/beui/src/agents/chat_app.rs`'s
+   `pod_widget` does `(pod.widget() as &dyn Any).downcast_ref::<T>()`.
    Tooling never sees the extra box, because `type_name` resolves through both layers.
 
 3. **`ChildPod` holds a container's per-child state.** It carries parent-relative `origin`/`size`,
@@ -79,23 +82,26 @@ after lab 2 and before lab 3.
    `self.focused && self.focus_epoch == ctx.focus_epoch() && ctx.has_focus()` and bubbles frame
    requests up by tick class. `event_child` translates, dispatches, and *records*
    `active`/`focused` from what bubbles back. It does **not** route: its doc sends containers to
-   `route_event`/`route_event_single`. In order, they send broadcasts (`InputEvent::is_broadcast`: `Housekeeping`, `Overlay`, shortcuts,
+   `route_event`/`route_event_single`. In order, they retire stale focus links, then send broadcasts (`InputEvent::is_broadcast`: `Housekeeping`, `Overlay`, shortcuts,
    semantics actions, a file drop's end) to every child, focus-routed events (`is_focus_routed`:
    `Key`, `KeyUp`, `Ime`, `EditCommand`) to the child that `holds_live_focus`, and a pointer to the
    `is_active` child with no hit test; only then do they hit-test topmost-first. When a
    hit-tested dispatch records a focus claim through a child, they end every other child's link
    (`set_focused(false)`); a dispatch that claims nothing leaves every link alone, and the root
-   ends the session at a tap's `Up`. `RenderRoot::event` only
-   pre-routes overlays (`route_overlay`, `dispatch.rs` ≈1548), advances the focus epoch, and calls the root widget.
+   ends the session at a tap's `Up`. `RenderRoot::event` does the
+   work no container can: key press and release bookkeeping (held keys, shortcuts, native menu
+   chords), contact gating, overlay routing (`route_overlay`), the focus session (release, commit,
+   epoch) and focus-handle requests around the dispatch. In the middle it calls the root widget,
+   which routes with the helpers above.
 
 4. **`RenderRoot` drives, and `ChangeFlags` are a report, not a skip list.** `rebuild` calls
    the root component's `build` closure. The reactive `TrackedScope`/`Owner` wrap is the *shell's*
-   (`crates/frust-shell-desktop/src/app_handler.rs`, `scope.track(|| root.rebuild` ≈2771). It diffs
-   (idea 2), runs at most `MAX_PENDING_RESULT_FLUSH_PASSES` = 3 (≈163) `Housekeeping` flush/re-diff
-   passes, drains `take_focus_orphaned` into `release_focus_session` (`session.rs` ≈160), then ORs the
+   (`crates/frust-shell-desktop/src/app_handler.rs`, `scope.track(|| root.rebuild(..))`). It diffs
+   (idea 2), runs at most `MAX_PENDING_RESULT_FLUSH_PASSES` = 3 `Housekeeping` flush/re-diff
+   passes, drains `take_focus_orphaned` into `release_focus_session` (`session.rs`), then ORs the
    flags into `pending`. `layout_with_text` passes down loose window `BoxConstraints`, a type-erased
    text context, the theme, and insets. `paint` paints the main tree, then the overlays. `inspect`
-   (≈1151) returns an owned `InspectNode` snapshot.
+   returns an owned `InspectNode` snapshot.
    **The rule people get wrong:** a View rebuild cascades to **every child, every frame that
    rebuilds** (a shell's paint-only frame, lab 3, skips the rebuild altogether).
    `rebuild_children_positional` rebuilds every common-index child whatever the flags say, and
@@ -104,44 +110,46 @@ after lab 2 and before lab 3.
    `RenderRoot::layout`, and only in a shell that reads them — but flags left *undrained* by a
    rebuild are also read a second way, before that decision is even made: mobile's whole-frame gate
    takes pending flags as one of its Run/Skip inputs. `FrameInputs::change_flags_pending`
-   (`crates/frust-shell-common/src/frame_gate.rs` ≈292, ORed into `any_set` ≈343) is filled from
+   (`crates/frust-shell-common/src/frame_gate.rs`, ORed into `any_set`) is filled from
    `RenderRoot::has_pending_change_flags()` (`crates/frust-core/src/app/rebuild.rs`) by both mobile
-   shells (`crates/frust-shell-android/src/app/frame.rs` ≈250,
-   `crates/frust-shell-ios/src/app/frame.rs` ≈203; lab 7 lists it among the gate inputs). So there
+   shells (`crates/frust-shell-android/src/app/frame.rs`,
+   `crates/frust-shell-ios/src/app/frame.rs`; lab 7 lists it among the gate inputs; the desktop shell's
+   `FrameCauses` reads it too, to refuse a paint-only frame). So there
    are two consumers, not one: the frame gate reads pending flags on Android and iOS to decide
    whether the frame runs at all, and, inside a run that does happen, the layout skip reads the
    drained flags in the Android, iOS, desktop and web shells. The contract is rebuild → layout *iff*
    `take_change_flags().needs_layout()` (or first frame/resize) → always paint
-   (`crates/frust-shell-common/src/frame_gate.rs` module doc ≈26–38; `app_tree.rs`'s
-   `drive_frame` ≈1286). Android wires it (`frust-shell-android`'s `frame.rs` ≈515), iOS the same
-   way (`frust-shell-ios`'s `frame.rs` ≈489), desktop in `app_handler.rs` ≈4048 and web in its
-   `app_handler.rs` ≈2198. `LAYOUT` "implies a subsequent paint" (`view.rs` ≈18) only because paint
+   (`crates/frust-shell-common/src/frame_gate.rs` module doc, "The layout-skip seam"; `app_tree.rs`'s
+   test helper `drive_frame`). Android wires it in `frust-shell-android`'s `frame.rs`, iOS the same
+   way in `frust-shell-ios`'s `frame.rs`, desktop and web in their `app_handler.rs`. `LAYOUT`
+   "implies a paint" (`ChangeFlags` doc in `view.rs`) only because paint
    always runs. So a container that changes geometry but reports only `PAINT` goes stale on every
    shell. `FlexView::rebuild` shows the discipline: it
    adds `LAYOUT` when `direction`/`cross`/`main` or the `flex` sidecar changes, and
    `rebuild_children` adds `LAYOUT | PAINT` on any length change.
 
 5. **Reconciliation keeps identity; components add a state boundary.** `rebuild_child` wraps
-   `rebuild_child_tracked`, which rebuilds under `with_focus_link(pod flag)` and detects a swap by
-   `TypeId`. On a swap it drops `active`/`focused` and calls `mark_orphan_if_live` (≈574). That sets
+   `rebuild_child_tracked`, which rebuilds under `with_focus_link(pod flag)` and detects a swap by comparing
+   the widget's `TypeId` before and after (an `Either` arm swap reports through
+   `BuildCtx::mark_element_replaced`). On a swap it drops `active`/`focused` and calls `mark_orphan_if_live`. That sets
    the `focus_orphaned` `Cell<bool>` of the per-thread `CoreLocals` behind `frust_core::mark_focus_orphaned`, but **only if** the link
    was focused *and* the chain above it was live. `teardown_child` first sends a synthetic `Cancel`
    to a captured pod. The positional reconciler classifies each in-place swap (`SlotSwap`) and
-   `cancel_active_children` (≈676) clears by rule. An `Either`/`EitherOfN` arm swap in a list that
+   `cancel_active_children` clears by rule. An `Either`/`EitherOfN` arm swap in a list that
    kept its length clears only that slot, so a press held on a later sibling survives. An `AnyView`
    slot whose concrete type changed clears every surviving child from that slot on (it may be a
    removal that moved the later children up). A swap of either kind plus a length change clears from
    the first swap on; a pure length change clears nothing; use `keyed` for identity. That is
    Flutter's focus-retention invariant.
-   Keyed lists (`ChildKey`, `crates/frust-widgets/src/lib.rs` ≈129) are all-or-nothing per list:
-   a mixed list falls back to positional in `rebuild_children` ≈729. They *move* whole pods, flags
+   Keyed lists (`ChildKey`, `crates/frust-widgets/src/lib.rs`) are all-or-nothing per list:
+   a mixed list falls back to positional in `rebuild_children`. They *move* whole pods, flags
    included. A container exposes its pods with one `visit_children!(fields…)` line over `VisitPods`
    (`ChildPod`/`Option<T>`/`Vec<T>`/`[T]`); a container that skips that line reads as a leaf.
    **Components:** `Component` has exactly `type State`, `init` (once, under its own `Owner`), and
    `build` (every rebuild, returns `impl View<Self::State>`, which the hosting `ComponentWidget` erases with `AnyView::new`). It has no teardown. Teardown is
-   `View<Outer>::teardown` on `ComponentView` (≈62), which disposes the owner. `ComponentWidget`
-   holds `state`, `prev`, `child: ChildPod`, `owner`, `next_id`, and `disposed`, and its rebuild
-   takes the double-box hop from idea 2 (≈208–215).
+   `View<Outer>::teardown` on `ComponentView`, which disposes the owner. `ComponentWidget`
+   holds `state`, `prev`, `child: ChildPod`, `owner`, `next_id`, `effects` and `disposed`, and its
+   rebuild takes the double-box hop from idea 2.
 
 **Case study — the overlay portal (`overlay.rs` module doc).** It is **owner-hosted**: the owner
 builds a plain `ChildPod` and lays it out loosely against `LayoutCtx::window_size`. It is
@@ -150,7 +158,7 @@ builds a plain `ChildPod` and lays it out loosely against `LayoutCtx::window_siz
 main tree), so the owner re-registers every frame. It is **root-routed**: `event` hit-tests overlay
 rects first, then broadcasts `InputEvent::Overlay`. The floated pod sits behind an `Rc` that no
 container's focus-link sweep visits, so the root must ask the pod itself (`holds_live_focus`,
-`retire_stale_focus_link` in `paint_overlays` ≈322). That is why the stamps in idea 3 exist.
+`retire_stale_focus_link` in `paint_overlays`). That is why the stamps in idea 3 exist.
 
 ## Experiments
 
@@ -158,7 +166,7 @@ All GPU-free; run from the repo root.
 
 ### 10.1 — Walk the arena and the pods
 
-`cargo test -p frust-core --lib tree::` → 11 pass. In `tree.rs`, read `insert_root_and_find`,
+`cargo test -p frust-core --lib tree::`. In `tree.rs`, read `insert_root_and_find`,
 then `inspect_walks_pre_order_with_absolute_bounds` (relative origins accumulate:
 `(10,5)+(2,3)` → `Rect::new(12.0, 8.0, …)`), then `inspect_descends_through_child_pods` (only the
 root is in the arena; pod ids start at `ChildPod::INSPECT_ID_BASE` = 2^48), and finally
@@ -173,7 +181,7 @@ cargo test -p frust-widgets --lib -- rebuild_child_clears_active_on_type_swap \
   focus_on_child_survives_append_after
 ```
 
-6 pass. The first four pin the swap and orphan arms; the clearing rule itself is in the last
+The first four pin the swap and orphan arms; the clearing rule itself is in the last
 two. In `a_swap_with_a_grow_clears_the_shifted_pods`, index 0 swaps, so the clearing starts at 0, and
 `assert!(!pods[1].is_focused(), "the shifted pod's focus is cleared")` shows the pods after the
 swap being cleared.
@@ -183,16 +191,17 @@ the same leaf flag with a different outer link and get opposite marks.
 
 ### 10.3 — Routing lives in the container
 
-`cargo test -p frust-widgets --lib -- blur_on_outside_tap_clears_focus_chain
-key_reaches_focused_leaf_through_nested_container capture_and_focus_paths_are_independent` → 3 pass
-(`authoring::focus_tests`). In the last test, a `Move` at `y = 999` still reaches the captured
+`cargo test -p frust-widgets --lib -- an_unclaimed_press_leaves_the_focus_chain_to_the_root
+key_reaches_focused_leaf_through_nested_container capture_and_focus_paths_are_independent`
+(`authoring::focus_tests`). The first shows that a press no child claims leaves every focus link
+alone: ending the session is the root's call. In the last test, a `Move` at `y = 999` still reaches the captured
 child (`vec![201]`), because the capture path has no hit test.
 
 ### 10.4 — Components across the state boundary
 
 `cargo test -p frust-core --lib -- local_state_survives_parent_driven_rebuild
 anyview_type_swap_disposes_component_owner_once component_content_only_rebuild_keeps_focus_and_marks_nothing`
-→ 3 pass. Local state survives a prop change (`count == 3`), a type swap runs `on_cleanup` exactly
+Local state survives a prop change (`count == 3`), a type swap runs `on_cleanup` exactly
 once even after `drop`, and the every-frame same-type rebuild marks no orphan.
 
 ### 10.5 — Write your own: ids are stable across rebuilds

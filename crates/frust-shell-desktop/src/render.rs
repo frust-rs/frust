@@ -1078,7 +1078,7 @@ fn render_frame(
     };
     let acquire_dur = acquire_start.elapsed();
 
-    // Submit span (blit + queue-submit + present).
+    // Submit span (record the planned frame's passes, queue-submit, present).
     let submit_start = Instant::now();
     let render_outcome = match acquire_outcome {
         Ok(AcquireOutcome::Acquired) => match overlays.as_mut() {
