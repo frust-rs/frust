@@ -245,8 +245,8 @@ with reason (see each page's own module docs for the full rationale).
 | Empty state | N/A here — owned by the Content section, not duplicated |
 
 Menu shortcuts (`MenuItem::shortcut`/`shortcut_parts`) are on the AppBar section's
-overflow menu. The menu's `max_width` is not demoed: `show_glyph_menu` builds the
-menu itself and offers no way to set it.
+overflow menu. The menu's `max_width` is not demoed: `show_glyph_menu_with` can set it
+through its `configure` closure.
 
 ### Motion build — 11 demos (`pages/motion.rs`)
 

@@ -63,7 +63,7 @@ loop's cadence.
 
 **Applies to**: Android and iOS — the two shells that feed `FrameInputs` into
 `FrameGate::decide_paced`. Desktop is unaffected: it runs no skip gate and its
-own paced wake (`app_handler`'s `next_paced_wake`) never consults a focus/IME
+own paced wake (`crates/frust-shell-desktop/src/paced_wake.rs`'s `next_paced_wake`) never consults a focus/IME
 input. Within those two shells it needs a paced decorative loop to be running
 with nothing else dirty at the instant of the edge; any concurrent
 input/signal/change-flag/transition dirtiness disqualifies pacing and the frame

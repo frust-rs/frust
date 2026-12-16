@@ -156,7 +156,7 @@ Connectivity, device info, app lifecycle, permissions, background tasks, timers 
 
 **Observed**: the `photos` registry feature (and `photo-library`'s `library` feature, which adds the same `READ_MEDIA_*` set) writes `android.permission.READ_EXTERNAL_STORAGE` into the app manifest with no `maxSdkVersion` attribute, because `Contribution::ManifestPermission` carries only the permission name. Android 13+ ignores it for media (the `READ_MEDIA_*` permissions apply), and the plugin requests it only on API 29-32. A store scan of the manifest may still list the broad storage permission. The API 30 path (`READ_EXTERNAL_STORAGE` as the only photo permission) has not been run on a device.
 
-**Applies to**: Android apps that add the `photos` registry feature (`frust-drive`'s `permissions` plugin entry) or `photo-library`'s `library` feature.
+**Applies to**: Android apps that add the `photos` registry feature (`frust-drive`'s `permissions` plugin entry; its `photos-images` and `photos-videos` variants write the same line too) or `photo-library`'s `library` feature (and `library-images`).
 
 **Workaround**: edit the added manifest line to `android:maxSdkVersion="32"`.
 
@@ -168,7 +168,7 @@ Connectivity, device info, app lifecycle, permissions, background tasks, timers 
 
 ### `permissions-media-location-android-only` — `MediaLocation` needs full photo access on Android and is not a permission elsewhere
 
-**Observed**: `Permission::MediaLocation` is the right to read the location already stored inside photos (`ACCESS_MEDIA_LOCATION`), never the device position. Android grants it only alongside full photo access: with "Allow all" it was granted with no dialog of its own; with partial access ("Select photos") or none, the system refuses it silently (the permission screen opens and closes in about 90 ms, nothing is granted), so the plugin reads `Denied` unless Photos read access is fully granted. It never becomes `Blocked`. It cannot be requested usefully until the user grants full access through the Photos request or system settings. On iOS it has no prompt of its own: it mirrors the Photos read-write status, so it reads `NotDetermined` until Photos is asked, then follows that answer. On macOS it answers `Unsupported`.
+**Observed**: `Permission::MediaLocation` is the right to read the location already stored inside photos (`ACCESS_MEDIA_LOCATION`), never the device position. Android grants it only alongside full photo access: with "Allow all" it was granted with no dialog of its own; with partial access ("Select photos") or none, the system refuses it silently (the permission screen opens and closes in about 90 ms, nothing is granted), so the plugin reads `Denied` unless Photos read access is fully granted. It never becomes `Blocked` while Photos is not fully granted; with Photos fully granted the plugin does not short-circuit it, so a `MediaLocation` that is not granted can then read `Blocked` after an ask (`currentCode`, `mediaLocationCode`). It cannot be requested usefully until the user grants full access through the Photos request or system settings. On iOS it has no prompt of its own: it mirrors the Photos read-write status, so it reads `NotDetermined` until Photos is asked, then follows that answer. On macOS it answers `Unsupported`.
 
 **Applies to**: all platforms; the refusal under partial access is Android 14+.
 

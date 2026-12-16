@@ -15,12 +15,13 @@ composing two browser wake mechanisms (`ControlFlow::WaitUntil` plus
 composes with.
 
 **Accepted because**: every paced frame still lands on a real display
-refresh; the straddle is `raf_quantized` rounding a deadline up to the next
-rAF tick rather than to the exact requested interval.
+refresh; the straddle is the browser servicing each wake's `request_redraw` on the next
+`requestAnimationFrame` tick, and a 30 Hz deadline falls a hair past two 60 Hz ticks. `raf_quantized`
+only predicts the pessimistic side of it; nothing in the shell consults it.
 
-**Trigger for removal**: a pacing computation that rounds to the nearest
-rather than the next-above refresh boundary, if a future measurement shows
-the straddle is visible to users.
+**Trigger for removal**: the shell choosing a paced interval that is a whole number of display
+refreshes (it cannot know the display's refresh period today), if a future measurement shows the
+straddle is visible to users.
 
 ### `web-a11y-devtools` — the web shell has no accessibility tree and no devtools loopback
 
@@ -121,7 +122,7 @@ paying for them in every binary.
 thereby supported, so read that plugin's README. The shared-preferences, secure-storage,
 camera, haptics, iap, database and i18n plugins have no web backend (no `wasm32` implementation in their sources) and
 no entry of their own, and
-neither the native-widgets control plugin (its modules are Android- and iOS-only) nor platform-view
+neither the native-widgets control plugin (its platform arms are Android, iOS and macOS only; nothing is built for `wasm32`) nor platform-view
 embedding (`crates/frust-shell-web/src/` has no `platform_view` module, unlike every concrete shell
 in [SHELLS_ARCHITECTURE.md](../SHELLS_ARCHITECTURE.md)) works there; a plugin answers a typed
 "unsupported" error where it reports one. The plugins with their own web entry are clipboard
