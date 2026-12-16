@@ -19,7 +19,7 @@ packaging).
 |--------|----------------------|--------------|
 | Linux (glibc, x86_64/aarch64) | static, plain archive | host tests of both crates; the example's Linux desktop leg is not run |
 | Apple-silicon macOS | static, `coreml` archive | built and run on an Apple M4; CoreML has run (`onnx-coreml-unverified`) |
-| Windows (MSVC) | static, `directml` archive (DirectML not registered) | never built (`onnx-macos-windows-unverified`) |
+| Windows (MSVC) | static, `directml` archive (DirectML not registered) | never built or run; see [gates.md](gates.md) |
 | Android arm64-v8a | static, `nnapi` archive (NNAPI not registered: CPU only), plus the NDK's `libc++_shared.so` in the APK | the example's Android release leg passed on a phone (`onnx-android-cpu-only`, `onnx-android-binary-size`) |
 | Android x86_64, armeabi-v7a | run-time loading, none shipped | compiles only (`onnx-android-arm64-only`) |
 | iOS arm64 device and arm64 Simulator | static, `coreml` archive; the app's link adds `-lc++`, CoreML and Foundation; iOS 15.1 or later | CoreML has run on an iPhone (`onnx-ios-arm64-from-15-1`) |

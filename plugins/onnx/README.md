@@ -9,7 +9,9 @@ CPU.
 
 **Status:** desktop, arm64 Android and arm64 iOS. Linux (glibc, x86_64/aarch64), Apple-silicon
 macOS, Windows (MSVC), Android arm64-v8a, iOS devices and the arm64 iOS Simulator link ONNX
-Runtime statically from a prebuilt archive fetched at build time. Android also needs the NDK's
+Runtime statically from a prebuilt archive fetched at build time. **Windows (MSVC) has never been
+built or run**: neither this crate, `frust-models` nor `examples/onnx-vision` has been tried
+there, and the DirectML row is unrun. Apple-silicon macOS, Linux and Android have run. Android also needs the NDK's
 `libc++_shared.so` in the APK, which `frust plugin add onnx` arranges (see
 [Android packaging](#6-android-packaging)); iOS needs three extra lines in the Xcode link and a
 deployment target of 15.1 or later, and `frust plugin add onnx` adds the lines (see
