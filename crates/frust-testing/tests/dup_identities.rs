@@ -50,7 +50,7 @@ const HVGL_RESTATEMENT_NOTE: &str = "crates/frust-engine/src/text/hvgl_atlas.rs 
      private raster maths (renderer.rs:591 calculate_raster_metrics, :342 render_outline_to_atlas, \
      :521 render_outline_glyph_from_atlas, :311 render_from_atlas). Re-diff those against the new \
      glifo, run `cargo test -p frust-engine --test hvgl_atlas_parity -- --ignored --test-threads=1` \
-     on macOS Metal, then update HVGL_PARITY_VERIFIED_GLIFO and the docs/RENDER_DEVELOPMENT.md pin row.";
+     on macOS Metal, then update HVGL_PARITY_VERIFIED_GLIFO and the docs/render/version-pins.md pin row.";
 
 /// The repository root, resolved from this crate's manifest dir
 /// (`crates/frust-testing`) so the scan is working-directory-independent —

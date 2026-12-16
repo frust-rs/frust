@@ -23,34 +23,11 @@ class FrustDebugAdapterDescriptorFactory {
 }
 
 /**
- * @implements {vscode.DebugConfigurationProvider}
- */
-class FrustDebugConfigurationProvider {
-  resolveDebugConfiguration(folder, config) {
-    if (!config.projectRoot) {
-      if (folder && folder.uri) {
-        config.projectRoot = folder.uri.fsPath;
-      } else {
-        vscode.window.showErrorMessage(
-          'Frust: no "projectRoot" set and no workspace folder is open — set "projectRoot" ' +
-            'explicitly in launch.json or open a folder.'
-        );
-        return undefined;
-      }
-    }
-    return config;
-  }
-}
-
-/**
  * @param {vscode.ExtensionContext} context
  */
 function activate(context) {
   context.subscriptions.push(
     vscode.debug.registerDebugAdapterDescriptorFactory('frust', new FrustDebugAdapterDescriptorFactory())
-  );
-  context.subscriptions.push(
-    vscode.debug.registerDebugConfigurationProvider('frust', new FrustDebugConfigurationProvider())
   );
 }
 

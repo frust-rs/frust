@@ -36,8 +36,10 @@ JavaScript loaded directly by the VS Code extension host.
 
 3. The TUI will auto-generate a `.vscode/launch.json` entry when auto-configure is enabled.
 
-4. Press F5 in VS Code to start the app. The server builds the project the TUI has open and
-   ignores a `projectRoot` in the launch configuration.
+4. Press F5 in VS Code to start the app. The server builds the project the TUI has open, so a
+   launch configuration names no project root and no workspace folder needs to be open. A
+   `projectRoot` key left in an older `launch.json` is ignored; when it names a different directory
+   the debug console says so.
 
 ## Example `launch.json`
 

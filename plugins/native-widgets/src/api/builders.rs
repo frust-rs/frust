@@ -13,7 +13,7 @@
 //!
 //! Each builder is a plain, `Clone`-able data struct implementing
 //! [`Component`] (`frust-core`'s retained-local-state seam,
-//! `docs/ARCHITECTURE.md`'s Component state boundary): `Component::State` is
+//! `docs/core/view-and-component.md`): `Component::State` is
 //! a bare [`SlotId`], allocated once in `Component::init` and retained across
 //! every rebuild by the `ComponentWidget` frust-core builds around it. That
 //! stable id is what gets injected into `params_json` as `__frustSlot`
@@ -49,9 +49,8 @@
 //! renders [`placeholder`] instead — a frust-drawn box that both *paints*
 //! the refusal as visible warning prose and publishes the same wording to a
 //! screen reader — rather than an invisible, untappable native slot
-//! (`docs/ARCHITECTURE.md`'s Platform-view flow: "App Rust now is told ...
-//! so a plugin can fall back deliberately instead of a dead slot"). The
-//! refusal is logged once, crate-wide, not once per control per frame.
+//! (`docs/architecture/data-flow.md`'s Platform-view flow). The refusal is
+//! logged once, crate-wide, not once per control per frame.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Once};
@@ -117,7 +116,7 @@ use super::theme::{self, ResolvedTheme};
 ///   spelling stands in so the constant is always defined.
 ///
 /// `pub(super)` rather than private: the generic mounting builder
-/// ([`crate::api::mount`]) composes the same one factory these eight do —
+/// ([`crate::api::mount`]) composes the same one factory these builders do —
 /// a public component is served by the same runtime, so it must resolve
 /// through the same class.
 #[cfg(target_os = "android")]
@@ -153,8 +152,8 @@ fn warn_refusal_once() {
         log::warn!(
             "frust-native-widgets: the host declared a translucent surface but the platform \
              refused it (ResolvedSurfaceMode::RefusedTranslucent) — rendering frust-drawn \
-             placeholders instead of native controls; see docs/ARCHITECTURE.md's Platform-view \
-             flow"
+             placeholders instead of native controls; see docs/architecture/data-flow.md's \
+             Platform-view flow"
         );
     });
 }
@@ -588,7 +587,7 @@ fn ambient_theme_tokens() -> Option<ResolvedTheme> {
 /// boundary rather than pulling in `serde` (`docs/CODE_STANDARDS.md`'s
 /// Language Idioms; `crate::runtime::Params`/`with_identity` are the
 /// reader/identity-encoder halves this writes the *body* half for). Only the
-/// handful of primitive field shapes the eight controls need.
+/// handful of primitive field shapes the controls need.
 struct ParamsBody(String);
 
 impl ParamsBody {

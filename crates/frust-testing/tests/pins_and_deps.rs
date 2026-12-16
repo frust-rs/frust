@@ -15,7 +15,7 @@
 //! - **G5**: the root `[workspace.dependencies]` rows for `vello_common`,
 //!   `glifo`, and `vello_cpu_oracle` each carry a
 //!   literal `=` version — the engine-core render stack is exact-pinned,
-//!   pre-1.0 and unstable, per `docs/RENDER_DEVELOPMENT.md`'s Version Pins.
+//!   pre-1.0 and unstable, per `docs/render/version-pins.md`.
 //!   `parley_engine`, `parlance` and `fontique` (frust-text's font stack) are exact too.
 //!   (The legacy `vello_cpu` row — the cpu-tier fallback's own pin — was
 //!   retired alongside `frust-render`'s `cpu-tier` feature.)
@@ -59,7 +59,7 @@ fn parse_manifest(path: &Path) -> toml::Table {
 
 /// Every `[workspace.dependencies]` row this guard requires to carry a
 /// literal `=` version — the engine-core render stack's exact-pinned rows
-/// (`docs/RENDER_DEVELOPMENT.md`'s Version Pins). The legacy `vello_cpu` row
+/// (`docs/render/version-pins.md`). The legacy `vello_cpu` row
 /// (the retired cpu-tier fallback's own pin) is gone, not merely renamed:
 /// `vello_cpu_oracle` predates its retirement and stays the CPU oracle's own
 /// row.
@@ -112,8 +112,7 @@ fn g5_engine_core_pins_carry_a_literal_exact_version() {
             failures.push(format!(
                 "[workspace.dependencies].{name} = \"{version}\" is not exact-pinned — the \
                  engine-core render stack (vello_common/glifo/vello_cpu_oracle) \
-                 must carry a literal `=` version (docs/RENDER_DEVELOPMENT.md's \
-                 Version Pins)"
+                 must carry a literal `=` version (docs/render/version-pins.md)"
             ));
         }
     }
