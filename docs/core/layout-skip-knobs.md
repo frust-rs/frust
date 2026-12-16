@@ -9,7 +9,7 @@ Read when: chasing a stale-geometry report or a retained-layer repaint problem.
 ## Layout-Skip and Retained-Layer Knobs
 
 Read by the mobile/desktop/web shells (`frust-shell-common::frame_gate::LayoutKnobs`), compile-time
-or runtime; each shell logs one info line `layout skip=.. audit=..` at startup. Design:
+or runtime; each shell logs one info line `layout skip=.. audit=.. retained=..` at startup. Design:
 [CORE_ARCHITECTURE.md](../CORE_ARCHITECTURE.md) Data Flow.
 
 | Variable | Effect |
