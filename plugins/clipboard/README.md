@@ -19,7 +19,7 @@ not re-export it.
 
 ```toml
 # app Cargo.toml — [dependencies]
-frust-clipboard = { path = "<frust>/plugins/clipboard" }  # or the crates.io release, e.g. version = "0.6"
+frust-clipboard = "0.6"  # in a checkout of the Frust repository: { path = "<frust>/plugins/clipboard" }
 ```
 
 `<frust>` is the path to your frust checkout — derive it from the `frust = {

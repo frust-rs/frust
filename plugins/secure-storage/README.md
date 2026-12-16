@@ -32,7 +32,7 @@ dependency line:
 
 ```toml
 # app Cargo.toml — [dependencies]
-frust-secure-storage = { path = "<frust>/plugins/secure-storage" }  # or the crates.io release, e.g. version = "0.6"
+frust-secure-storage = "0.6"  # in a checkout of the Frust repository: { path = "<frust>/plugins/secure-storage" }
 ```
 
 `<frust>` is the path to your frust checkout — derive it from the `frust = {

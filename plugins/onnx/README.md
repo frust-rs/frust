@@ -67,7 +67,7 @@ Features, all on by default:
 
 ```toml
 # app Cargo.toml — [dependencies]
-frust-onnx = { path = "<frust>/plugins/onnx" }  # or the crates.io release
+frust-onnx = "0.6"  # in a checkout of the Frust repository: { path = "<frust>/plugins/onnx" }
 ```
 
 ```rust,ignore

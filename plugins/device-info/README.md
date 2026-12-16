@@ -19,7 +19,7 @@ Add `device-info` from the `frust` TUI's Add Plugin dialog, or from a shell with
 
 ```toml
 # app Cargo.toml — [dependencies]
-frust-device-info = { path = "<frust>/plugins/device-info" }  # or the crates.io release, e.g. version = "0.6"
+frust-device-info = "0.6"  # in a checkout of the Frust repository: { path = "<frust>/plugins/device-info" }
 ```
 
 ```rust,ignore

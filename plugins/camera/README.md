@@ -34,7 +34,7 @@ The **only** required Cargo step is the dependency line:
 
 ```toml
 # app Cargo.toml — [dependencies]
-frust-camera = { path = "<frust>/plugins/camera" }  # or the crates.io release, e.g. version = "0.6"
+frust-camera = "0.6"  # in a checkout of the Frust repository: { path = "<frust>/plugins/camera" }
 ```
 
 `<frust>` is the path to your frust checkout — derive it from the `frust = {

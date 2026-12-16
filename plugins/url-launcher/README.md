@@ -18,7 +18,7 @@ not re-export it.
 
 ```toml
 # app Cargo.toml — [dependencies]
-frust-url-launcher = { path = "<frust>/plugins/url-launcher" }  # or the crates.io release, e.g. version = "0.6"
+frust-url-launcher = "0.6"  # in a checkout of the Frust repository: { path = "<frust>/plugins/url-launcher" }
 ```
 
 `<frust>` is the path to your frust checkout — derive it from the `frust = {
