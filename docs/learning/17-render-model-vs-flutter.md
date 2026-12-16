@@ -26,9 +26,9 @@ docs.flutter.dev page. Frust paths are in this repository.
 | `NestedScrollView` | not yet | `LIMITATIONS.md` `sliver-v1-scope` / `widgets/nested_scroll_view.dart` | There is no overlap absorber to coordinate a header with an inner scroller. |
 | Layer tree (`ContainerLayer`, `OffsetLayer`, `EngineLayer`) | `PushRetained` / `DrawRetained` commands plus the engine's resident-key ledger | `crates/frust-scene/src/`, `crates/frust-engine/src/cache/retained.rs`, `crates/frust-engine/src/compile/layers.rs`, `crates/frust-core/src/retained.rs` / `rendering/layer.dart` | Frust has no framework-side layer tree. The scene stays a flat display list; the *renderer* owns a budgeted LRU store of rasterized pages and publishes which keys are resident (the ledger). The widget tree asks "is my page resident at this extent and scale?" and either draws it or paints the body again. A refusal always degrades to a plain paint, never to a missing frame. |
 | `RepaintBoundary` | `repaint_boundary(child)`, `.alpha()`, `AnimatedOpacity::cached` | `crates/frust-widgets/src/repaint_boundary.rs`, `crates/frust-widgets/src/motion/animated.rs` / `rendering/object.dart` (`isRepaintBoundary`), `widgets/basic.dart` | Explicit, like Flutter's widget, but never automatic: nothing inserts boundaries for you. A body that publishes a paint-time side channel is repainted every frame instead of retained. |
-| Relayout boundary | per-pod constraint-equality relayout skipping | `crates/frust-core/src/widget.rs` (`layout_child`), `crates/frust-core/src/app/layout.rs` (`RenderRoot::layout_with_text`) / `rendering/object.dart` (`_relayoutBoundary`) | A pod whose constraints equal last pass's and which is not dirty returns its cached size. Without parent pointers, a parent on a dirty path still runs its own layout; only clean subtrees below it are skipped. |
-| Layout assertions | `FRUST_LAYOUT_AUDIT` | `crates/frust-core/src/app/layout.rs` (`LayoutAudit`, `RenderRoot::set_layout_audit`), `docs/CORE_DEVELOPMENT.md` | After a skipping pass the audit runs a forced full pass and logs every pod whose geometry differs: it finds a widget that changes layout state without saying so. A debug aid; it doubles layout cost. |
-| `ClipPath`, `BackdropFilter` | `PushClipPath`, `BackdropBlur` | `crates/frust-scene/src/`, `crates/frust-engine/src/compile/clip.rs` / `widgets/basic.dart` | Path clips are coverage masks; at most four backdrop blurs render per frame (`backdrop-blur-bound`). |
+| Relayout boundary | per-pod constraint-equality relayout skipping | `crates/frust-core/src/widget.rs` (`layout_child`), `crates/frust-core/src/app/layout.rs` (`RenderRoot::layout_with_text`) / `rendering/object.dart` (`_relayoutBoundary`) | A pod whose constraints, layout epoch and insets equal last pass's, and which is not dirty, returns its cached size. Without parent pointers, a parent on a dirty path still runs its own layout; only clean subtrees below it are skipped. |
+| Layout assertions | `FRUST_LAYOUT_AUDIT` | `crates/frust-core/src/app/layout.rs` (`LayoutAudit`, `RenderRoot::set_layout_audit`), `docs/CORE_DEVELOPMENT.md` | After a skipping pass the audit runs a forced full pass and warns about each pod whose geometry differs (once per 60 audited frames per widget type and label): it finds a widget that changes layout state without saying so. A debug aid; it doubles layout cost. |
+| `ClipPath`, `BackdropFilter` | `PushClipPath`, `BackdropBlur` | `crates/frust-scene/src/`, `crates/frust-engine/src/compile/clip.rs` / `widgets/basic.dart` | Path clips are coverage masks; four backdrop blurs per frame by default, a cap an app can raise to 16, and more refuse the frame (`backdrop-blur-bound`). |
 | Partial repaint / damage | measured, rejected, removed | `docs/RENDER_ARCHITECTURE.md` | Flutter repaints only the damaged region when the embedder reports one (`engine/src/flutter/shell/common/rasterizer.h`, `FrameDamage`); frust re-rasterizes the surface each rendered frame. A scissored partial path was built and measured: it lost on mobile-shaped workloads, so it was removed. |
 | `PlatformView` hybrid composition | overlay surfaces plus the Mode A / Mode B matrix | `crates/frust-shell-common/src/platform_view.rs` (`ingest_scene`), `crates/frust-render/src/overlay.rs` (`# Segments`), `docs/SHELLS_ARCHITECTURE.md`, `docs/NATIVE_WIDGETS_ARCHITECTURE.md` / docs.flutter.dev/platform-integration/android/platform-views | Mode A: opaque frust surface, native view above. Mode B: translucent surface, native view below, hole-punched. To paint frust content *above* a native view the display list is cut at the view's slot and each cut is drawn on its own overlay surface. Android, iOS and macOS ship this behind `FRUST_OVERLAYS` (default off), on one shared overlay table whose withdraw never waits. |
 | `Texture` widget | `texture_view` fed by a `TextureSink` | `crates/frust-widgets/src/texture_view.rs`, `crates/frust-plugin/src/texture.rs`, `crates/frust-render/src/texture_bus.rs`, `frust::texture` / `widgets/texture.dart`, `rendering/texture.dart` | A producer pushes frames into a latest-frame mailbox; the renderer imports them as a scene texture. Producers: video-player `VideoOutput::Texture`, camera `preview_texture`. Android hardware-buffer import (`crates/frust-gpu/src/import/android.rs`) is behind `FRUST_ANDROID_HWBUFFER_IMPORT`. |
@@ -40,7 +40,7 @@ docs.flutter.dev page. Frust paths are in this repository.
 | No partial repaint; each rendered frame re-rasterizes the surface | none (stated in the row) |
 | Residual render-model gaps (a parent on a dirty path still lays out; a non-default `BlendMode` on a layer is refused) | none (stated in the row) |
 | Retained pages are a budgeted, refusable cache; the ledger is process-global; an eviction between publish and the next scene can refuse a frame | `retained-pages-budget-refusals`, `retained-ledger-single-renderer`, `retained-stale-ledger-eviction-thrash` |
-| `BackdropBlur` has five limits; `PushClipPath` re-rasterizes its mask per push | `backdrop-blur-bound` |
+| `BackdropBlur` has five limits | `backdrop-blur-bound` |
 | No `NestedScrollView`, no reverse growth, no snapping or stretching headers | `sliver-v1-scope` |
 | `ScrollView` and `ListView` are not built on the sliver viewport | none (stated in the row) |
 | Overlays are off by default although the hosts pass their device legs | `native-controls-frust-modal-under-native-views` |
@@ -49,7 +49,7 @@ docs.flutter.dev page. Frust paths are in this repository.
 | Desktop hosts a native view in Mode A only | `desktop-platform-view-mode-a-only` |
 | A platform view leads at the start of a scroll on Android | `cam-gesture-onset-lead` |
 | Android hardware-buffer import is opt-in and RGBA8-only | `android-hwbuffer-import-opt-in` |
-| Android video textures copy through GLES; camera preview textures are CPU-copied | `video-texture-android-gles-copy`, `camera-texture-cpu-copy-only` |
+| Android video textures copy through GLES; Android camera preview textures are CPU-copied | `video-texture-android-gles-copy`, `camera-texture-cpu-copy-only` |
 | A native frame's release can lag by a submit; a full backlog drops the newest frame | `texture-bus-native-release-delay` |
 | An external texture joins the opaque depth-writing pass only when its binder asserts opacity | [external-passes-and-texture-bus.md](../render/external-passes-and-texture-bus.md) |
 
@@ -90,7 +90,8 @@ by a forced one, and `a_lying_widget_is_reported_with_its_type_name` finds a `la
 naming the widget. `a_well_behaved_tree_reports_nothing_over_scripted_changes` is the control, and
 `audit_off_is_a_single_pass` shows the cost you pay only when it is on.
 
-**Try:** run any app with `FRUST_LAYOUT_AUDIT=1` and `RUST_LOG=warn`; a clean app prints nothing.
+**Try:** run any app with `FRUST_LAYOUT_AUDIT=1` (warnings print at the desktop logger's default
+level; `FRUST_LOG` changes it); a clean app prints nothing.
 Then turn skipping off with `FRUST_NO_LAYOUT_SKIP=1` to confirm a suspected stale-geometry report.
 
 ## Lab 17.3 — Build a sliver
