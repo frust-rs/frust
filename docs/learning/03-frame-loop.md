@@ -34,11 +34,11 @@ render-thread split" below). Search for the symbol; the line numbers move.
 | Record timings | `frame_stats.record(FramePasses::from_split(ui_spans, RenderSpans {..}))` | `render.rs`, `render_frame` |
 
 A repaint request can be a frame's only cause. Then `paint_only` is true and the frame skips the
-rebuild and the layout: it resets the scene and paints the retained tree again. Any other cause —
-a dirty tracked signal, pending change flags, a deferred result flush, a previous paint that asked
-for another frame, or a changed window size — makes it a full frame. Every table row above runs on
-a full frame; a paint-only frame runs only the paint row onward, and its rebuild and layout spans
-are near zero.
+rebuild and the layout: it resets the scene and paints the retained tree again. Any other cause — a
+dirty tracked signal, pending change flags, a deferred result flush, a previous paint that asked for
+another frame, a changed window size, or any other event since the last frame (input, a theme, font
+or locale change) — makes it a full frame. Every table row above runs on a full frame; a paint-only
+frame runs only the paint row onward, and its rebuild and layout spans are near zero.
 
 `SurfaceRenderer::present` is a combined acquire+submit convenience wrapper, and
 `SurfaceRenderer::render` is `encode` followed by `present`. Both are for a caller (a test, or a

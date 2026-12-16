@@ -134,12 +134,13 @@ seams from above; this lab goes down into the substrate and runs its tests.
    `RenderPathKind::EngineDirect`, unless the mode is straight-translucent and the compositor does
    not expect premultiplied. That case gets `EngineDirectUnpremultiply`: render into an
    intermediate, then run an `UnpremultiplyPass`. Each frame, `SurfaceRenderer::submit_impl` first
-   drains registered `ExternalPass`es (`run_external_passes`), handing each an `ExternalFrame`
-   with the device, queue and the frame's own encoder, and records the scene after them in that
-   same encoder; each engine's `ExternalPassDrain` first unbinds ids that left the registry.
+   drains registered `ExternalPass`es (`run_external_passes`), handing each an `ExternalFrame` with
+   the device, queue and the frame's own encoder, and records the scene after them in that same
+   encoder; each engine's `ExternalPassDrain` first unbinds ids that left the registry.
    `HeadlessRenderer` is the windowless version (`render` drains nothing; passes run only through
    `render_with_passes` or `render_draining_registry`), used by the crate's own pixel tests
-   (`crates/frust-render/tests/gpu_smoke.rs` and `headless_external_pass.rs`). The goldens go
+   (`gpu_smoke.rs`, `headless_external_pass.rs` and `overlay_spike.rs` under
+   `crates/frust-render/tests/`) and by the `widget-snapshots` binary's `--gpu` mode. The goldens go
    through `frust-testing`'s `EngineOracle` instead.
 
 ## Experiments

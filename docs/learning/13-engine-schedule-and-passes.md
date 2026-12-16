@@ -237,7 +237,7 @@ row is the whole of "compositing a page": coverage times opacity times one texel
 |---|---|---|
 | 31 | `RECT_STRIP_FLAG` | rect strip: analytic AA from packed edge fractions; else coverage from `alphas_texture` (1.0 for a solid span) |
 | 29–30 | `color_source` | 0 = `COLOR_SOURCE_PAYLOAD`: use payload and paint type; 1 = `COLOR_SOURCE_LAYER`: `textureLoad` the page |
-| 26–28 | `paint_type` (payload source) | 0 solid (payload is RGBA8), 1 image, 2–4 linear, radial, sweep gradient, 5 blurred rounded rect |
+| 26–28 | `paint_type` (payload source) | 0 solid (payload is RGBA8), 1 image, 2–4 linear, radial, sweep gradient, 5 blurred rounded rect, 6 glyph quad (rect strips only; payload is the atlas texel) |
 | 0–25 | `paint_texture_idx` (`PAINT_TEXTURE_INDEX_MASK`) | record offset into `encoded_paints_texture` for every non-solid paint |
 | 0–7 | opacity (layer source) | a `Composite`'s `opacity`, byte-scaled back to 0–1 |
 

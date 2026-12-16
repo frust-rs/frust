@@ -130,13 +130,12 @@ cargo test -p frust-engine --lib text::atlas_policy
 cargo test -p frust-engine --test atlas_churn          # two GPU cases are ignored
 ```
 
-The lib's own `text::atlas_policy` tests cover the bitmap-strike route. The routing and budget
-rules are tested in atlas_churn, which compiles `atlas_policy.rs` (`pub(crate)` and pure) into
-itself via a `#[path]` attribute. Read
-`the_atlas_route_closes_once_glyph_residency_reaches_its_ceiling`,
+The lib's own `text::atlas_policy` tests cover the resident-run buckets, the synthesis and axis
+keys, the settle window and the bitmap-strike route. The compiler-level routing and the budget rules
+are tested in atlas_churn, which compiles `atlas_policy.rs` (`pub(crate)` and pure) into itself via
+a `#[path]` attribute. Read `the_atlas_route_closes_once_glyph_residency_reaches_its_ceiling`,
 `mixed_sizes_spend_one_shared_texel_budget_in_either_order`,
-`one_admitted_run_cannot_overshoot_the_budget_by_its_whole_self`
-(why `admit_run` exists) and
+`one_admitted_run_cannot_overshoot_the_budget_by_its_whole_self` (why `admit_run` exists) and
 `a_scale_that_moves_reads_as_an_animation_though_the_font_size_never_does`.
 
 ### 15.3 — COLR and hinting

@@ -17,15 +17,15 @@ Read it like any other dependency.
 
 ## Where it lives (external crate sources, not in this repository)
 
-Nothing in this workspace's `Cargo.lock` names the `vello` crate any more, so these sources are
-not fetched by a `frust` build. Download the 0.9.0 crates (`cargo add vello@0.9.0` in a scratch
-directory, or `cargo vendor`) and open the unpacked sources; the paths below are relative to each
-crate's root.
+Nothing in this workspace's `Cargo.lock` names the `vello` crate any more, so these sources are not
+fetched by a `frust` build. Download the 0.9.0 crates: in a scratch package (`cargo new scratch &&
+cd scratch`), run `cargo add vello@0.9.0` and then `cargo vendor`; the unpacked sources are under
+`vendor/`. The paths below are relative to each crate's root.
 
 | Crate | Path | What's in it |
 |---|---|---|
 | `vello-0.9.0` | `vello-0.9.0/` | `src/scene.rs` (the API a vello caller feeds), `src/lib.rs` (`Renderer`, `RenderParams`) |
-| `vello_shaders-0.9.0` | `vello_shaders-0.9.0/shader/` | **33 WGSL files** (stage shaders, `shared/` and `permutations/`) — the entire GPU pipeline, human-readable |
+| `vello_shaders-0.9.0` | `vello_shaders-0.9.0/shader/` | **33 WGSL files** (20 stage shaders plus 13 in `shared/`) — the entire GPU pipeline, human-readable |
 | `vello_encoding-0.9.0` | `vello_encoding-0.9.0/` | The binary scene format (`Encoding`) that `vello::Scene` accumulates |
 
 Verified ground truth worth knowing: `vello::Scene` holds one `Encoding` (plus an optional

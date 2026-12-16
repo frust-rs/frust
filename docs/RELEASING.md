@@ -74,10 +74,10 @@ Members with `publish = false` (`frust-testing`, the demo and gallery packages) 
    (see "First release and Trusted Publishing"). Watch the run; re-run a failed `publish` job.
    If it ends with exit 3 naming new crates, do "New crates" below, then re-run the job.
 7. Edit the GitHub release's generated notes into a summary of the changes since the previous tag.
-   The summary names every entry under the section's Breaking heading.
-   Copy the notes from `CHANGELOG.md`'s section for the tag; the bump commit (step 3) moves the
-   Unreleased heading to the version. The release also carries the section's Known issues block:
-   copy it into the release notes beside the summary.
+   The summary names every entry under the section's Breaking heading. Copy the notes from
+   `CHANGELOG.md`'s section for the tag; the bump commit (step 3) moves the Unreleased heading to
+   the version. When the section has a Known issues block, copy it into the release notes beside the
+   summary.
 8. After tagging, set the website's `SOURCE_REVISION` to the tag's commit
    ([DEVELOPMENT.md](DEVELOPMENT.md) § Website).
 

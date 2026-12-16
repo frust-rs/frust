@@ -94,9 +94,8 @@ crate compiles for, not just the Simulator. Verify instead with the type-check-o
 cargo check --target aarch64-apple-ios-sim -p frust-shell-ios --features perf-trace --tests
 ```
 
-The iOS clippy line below is the same shape — a compile check, not an assertion gate — and currently
-reports known pre-existing errors (`not_unsafe_ptr_arg_deref` on the C-ABI exports and one
-`let_unit_value`); a change must add no new ones:
+The iOS clippy line below is the same shape — a compile check, not an assertion gate — and must stay
+free of warnings:
 
 ```bash
 cargo clippy -p frust-shell-ios --all-targets --features perf-trace --target aarch64-apple-ios -- -D warnings

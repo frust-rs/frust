@@ -18,7 +18,7 @@ Commands, as listed by `frust --help`:
 - `plugin sync`: apply the pending project edits of the plugins the app depends on that a dependency describes; idempotent
 - `tui`: launch the TUI workbench for managing Frust projects
 - `run`: build, install, launch and stream logs on a connected device; with no Android device selected it falls back to `cargo run`, and `-d web` builds for the browser and serves the result
-- `build`: produce a distributable artifact, a release-signed APK/AAB via Gradle or an iOS app/IPA via `xcodebuild`
+- `build`: produce a distributable artifact, a release-signed APK/AAB via Gradle, an iOS app/IPA via `xcodebuild`, a macOS, Windows or Linux desktop build, or a web build
 
 `frust create --frust-path <checkout>` builds the generated project against a checkout of the Frust repository instead of the crates.io release (for framework contributors). `frust create --no-sync` skips the one-time network step that wires the Android and iOS projects to the embeddings; `frust run` and `frust build` do that wiring later.
 

@@ -25,12 +25,13 @@ compile-time (`option_env!`) *or* runtime — so `--define FRUST_TRACE=1` at bui
 
 ## The output formats (so you can parse, not squint)
 
-**Startup**, once, at first presented frame (`StartupSpans::emit_log`, called from `render_frame`
-in the desktop shell's `render.rs`) — milestones are ms-deltas from process begin, named by the
+**Startup**, once, at first presented frame (`StartupSpans::emit_log`, called from `render_frame` in
+the desktop shell's `render.rs`) — milestones are ms-deltas from process begin, named by the
 `SPAN_*` consts in `perf.rs`: `native_lib_load`, `init_entry`, `adapter_ready`, `device_ready`,
 `renderer_ready`, `pipeline_cache_restored` (only on a pipeline-cache hit), `first_rebuild_done`,
-`first_encode_done`, `first_frame_presented`, plus the `*_ms` sub-step spans after
-`adapter_ready` (`engine_surface_ms`, `device_create_ms`, and so on).
+`first_encode_done`, `first_frame_presented`. On Android and iOS the line also carries the `*_ms`
+install sub-step spans after `adapter_ready` (`engine_surface_ms`, `device_create_ms`, and so on);
+the desktop line has neither those nor `native_lib_load`.
 
 **Summary** (default), every ~2s of frames (`FrameStats::emit_log`, with the `FrameSummary`
 shape): p50/p95/p99 totals, per-pass p95s (`rebuild/layout/paint/encode/acquire/submit` —
@@ -46,10 +47,10 @@ frust-perf raw n=<u64> total_us=.. rebuild_us=.. layout_us=.. paint_us=.. encode
 ```
 
 When `gpu_q=1` the line carries real per-pass GPU time —
-`gpu_total_us`/`gpu_prepass_us`/`gpu_main_us`/`gpu_composite_us`/`gpu_blit_us` — omitted
-entirely (not zeroed) when `gpu_q=0`. `refused` is always last: `1` marks a frame the engine
-refused. Each format revision only appended fields, so a parser for an older version reads a newer
-line unchanged.
+`gpu_total_us`/`gpu_prepass_us`/`gpu_main_us`/`gpu_composite_us`/`gpu_blit_us` — omitted entirely
+(not zeroed) when `gpu_q=0`. `refused` is always last: `1` marks a frame the engine refused. v4 and
+v5 only appended fields, so a v3 or v4 parser reads a v5 line unchanged; v2 and v3 split fields (see
+the function's doc comment).
 
 Plus `bench-scenario-start/end <name>` markers (`mark_scenario_start`/`mark_scenario_end`,
 `perf.rs`) and free-form `bench_emit` lines for per-op scenario measurements. A marker is queued
@@ -152,10 +153,10 @@ lines. You now have the same tooling the S1–S8 suite uses, on your own workloa
 
 ## Where to go from here
 
-- The per-pass numbers name their own next chapter: high `paint_us` → your
-  widgets (ch. 2); high `encode_us` → command volume / the engine's compiler
-  and passes (ch. 11, 13); high `rebuild_us` → view diffing and signal graph
-  (ch. 3); `skipped` anomalies → the gate (ch. 7).
+- The per-pass numbers name their own next chapter: high `paint_us` → your widgets (ch. 2); high
+  `encode_us` → command volume / the engine's compiler and schedule (ch. 11, 13); high `submit_us` →
+  the engine's pass recording (ch. 13); high `rebuild_us` → view diffing and signal graph (ch. 3);
+  `skipped` anomalies → the gate (ch. 7).
 - When a question outgrows this repo's instruments (per-shader GPU timings),
   lab 5.4's Metal capture / RenderDoc is the escalation path — and by then
   the external roadmap's profiling section will read as a tool manual, not
