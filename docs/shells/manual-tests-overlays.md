@@ -9,7 +9,7 @@ Read when: verifying an overlay host change, `FRUST_OVERLAYS`, or the surface-mo
 
 ## Overlay and surface-mode manual test (Android)
 
-A device gate for the overlay host ([SHELLS_ARCHITECTURE.md](../SHELLS_ARCHITECTURE.md) §
+A device gate for the overlay host ([native-view-hosting.md](native-view-hosting.md) §
 Native-view hosting) on `examples/native-widgets-demo`'s `sandwich` page. Overlays need the opaque
 (Mode A) surface and `FRUST_OVERLAYS` (default off; knob table in
 [DEVELOPMENT.md](../DEVELOPMENT.md)): build with `frust run -d <device> --define FRUST_OVERLAYS=1`,
@@ -32,7 +32,7 @@ rapid toggles leave no overlay `SurfaceView` behind.
 
 ## Apple overlay manual test (macOS + iOS)
 
-The Apple overlay hosts ([SHELLS_ARCHITECTURE.md](../SHELLS_ARCHITECTURE.md) § Native-view hosting)
+The Apple overlay hosts ([native-view-hosting.md](native-view-hosting.md) § Native-view hosting)
 on `examples/native-widgets-demo`'s `sandwich` page, behind `FRUST_OVERLAYS` (default off). Perf
 lines below need a `perf-trace` build plus `FRUST_TRACE=1`.
 

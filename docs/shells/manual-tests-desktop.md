@@ -34,7 +34,7 @@ Per host:
 
 `DesktopConfig`'s geometry fields — `initial_size`, `min_size`, `max_size` (logical pixels) and the
 opt-in `persist_window_state` — shape the shared core's window
-([SHELLS_ARCHITECTURE.md](../SHELLS_ARCHITECTURE.md) § Configuration vocabulary);
+([desktop-extension-seam.md](desktop-extension-seam.md) § Configuration vocabulary);
 `min_size`/`max_size` are the window's resize limits. Creation geometry resolves lowest to highest
 precedence:
 
