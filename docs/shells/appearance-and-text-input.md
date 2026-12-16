@@ -79,17 +79,18 @@ sensor, the OS text-scale push, `ImeHints` mapping, the clipboard worker or a pa
   | `smart_punctuation` | none | smart quotes, dashes | none | none |
   | `autocapitalize` | none | sentence capitals | none | none |
   | `empty_backspace` | no-extract-UI flag | Backspace on empty | none | none |
-  | `password_autofill` (secret, when off) | none | no password content type | none | adds `data-1p-ignore`, `data-lpignore` |
+  | `password_autofill` (secret, when off) | none | `.oneTimeCode` for `.password` | none | adds `data-1p-ignore`, `data-lpignore` |
 
   `secret` turns every assistance flag off on every platform: each shell reads
   `ImeHints::effective` at its one read site, so the wire never carries `secret` beside an
   assistance flag, and both mobile layers enforce it again; their parsers read a missing `secret`
   as on and any other missing flag as off. `secret` also implies the no-suggestions and
-  no-learning flags on Android. The iOS password text content type is set only when
-  `password_autofill` is on (nil otherwise); web sets `autocomplete=new-password` on every secret
-  overlay (a plain `off` is ignored on password inputs) and adds `data-1p-ignore` and
-  `data-lpignore` when the flag is off; Android and desktop ignore it. It is a hint the platform
-  may ignore. On iOS a secret field, or one with `suggestions` off, gets
+  no-learning flags on Android. On iOS a secret field's text content type is `.password`
+  when `password_autofill` is on and `.oneTimeCode` when it is off (a nil type would still show the
+  Passwords suggestion button); a field that is not secret gets none. Web sets
+  `autocomplete=new-password` on every secret overlay (a plain `off` is ignored on password inputs)
+  and adds `data-1p-ignore` and `data-lpignore` when the flag is off; Android and desktop ignore
+  it. It is a hint the platform may ignore. On iOS a secret field, or one with `suggestions` off, gets
   the whole suppression set (autocorrect, spell check, smart punctuation and capitalisation off)
   whatever its other flags say; `empty_backspace` keeps `hasText` true so
   UIKit reports Backspace on an empty field. On web `autocorrect`, `autocapitalize` and
@@ -110,7 +111,7 @@ sensor, the OS text-scale push, `ImeHints` mapping, the clipboard worker or a pa
   in an `adjustResize` window. A field still focused when the app returns gets the keyboard back
   from the system, as a native field does.
 - **IME keyboard type:** the `KeyboardType` layout hint crosses beside the hint flags (a
-  `keyboardType` JSON key on both mobile shells, appended last) and never filters input.
+  `keyboardType` JSON key on both mobile shells, after the hint flags) and never filters input.
 
   | Kind | Android `inputType` | iOS `UIKeyboardType` | Web `inputmode` |
   |------|---------------------|----------------------|-----------------|
