@@ -11,8 +11,9 @@ the plugin catalog.
 ## Data Flow
 
 - Plugin catalog: `frust-drive`'s `PluginCatalog` is the one list every consumer looks a plugin up
-  in (`frust plugin add`/`list`/`sync`, the machine-local wiring, the desktop-lane scan; the TUI's
-  Add Plugin dialog uses its built-in half only). It holds the built-in registry's entries plus the
+  in (`frust plugin add`/`list`/`sync`, the machine-local wiring, the desktop-lane scan, and the
+  TUI's Add Plugin dialog, which opens on the built-in cards and merges in the discovered ones). It
+  holds the built-in registry's entries plus the
   plugins `project_catalog` discovers: packages in the app's resolved dependency graph that describe
   themselves under `[package.metadata.frust.plugin]`, read through one `cargo metadata` call. Each
   entry carries a `PluginOrigin` (`BuiltIn`, or `Manifest` with the package directory cargo
@@ -20,8 +21,8 @@ the plugin catalog.
   skips that package with a warning, never a failure. A manifest declares the same kinds an
   out-of-tree plugin needs on mobile: Gradle module, permissions, Maven repositories, the NDK's
   shared C++ runtime, Swift package, frameworks, libraries, plist keys, entitlements, optional
-  features. It cannot contribute a desktop-lane entry, an app-crate macro, a scaffold file or an
-  Android theme parent, and trust rules bound its data
+  features, and an optional `theme-parent` (its `android` table). It cannot contribute a
+  desktop-lane entry, an app-crate macro or a scaffold file, and trust rules bound its data
   ([PLUGINS_CODE_STANDARDS.md](../PLUGINS_CODE_STANDARDS.md)). The schema is the `frust-drive`
   `plugin::manifest` module rustdoc; the worked example is
   `crates/frust-drive/tests/fixtures/external-plugin`
@@ -47,7 +48,8 @@ the plugin catalog.
   replaces `com.apple.developer.associated-domains`, so a plugin contributing the same key is
   skipped); `MavenRepository` writes a group-filtered `exclusiveContent` block at the `//
   frust:plugin-repositories` marker of `android/settings.gradle.kts`, idempotent by url;
-  `AndroidThemeParent` (built-in only; `native-widgets`' Material 3 parent) sets the parent of the
+  `AndroidThemeParent` (`native-widgets`' Material 3 parent, or a manifest's `theme-parent`) sets
+  the parent of the
   app-owned `FrustAppTheme` style unless it already leads to a Material theme, and refuses an app
   whose activity uses neither a defined `FrustAppTheme` nor a Material theme
   ([CLI_ARCHITECTURE.md](../CLI_ARCHITECTURE.md)). A `PluginSpec`/`FeatureSpec` may state

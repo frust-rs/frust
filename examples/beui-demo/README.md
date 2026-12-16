@@ -1,8 +1,9 @@
 # beui-demo
 
-The `frust-beui` design-system plugin's gallery: twenty pages that show
+The `frust-beui` design-system plugin's gallery: twenty-one pages that show
 every ported component interactively — a home page with the upstream
-attribution, a Content page for the phone-shaped parts, nine Motion pages (text effects, buttons, controls, selection,
+attribution, a Content page for the phone-shaped parts, a Simple screens page
+for the simplified-UI parts, nine Motion pages (text effects, buttons, controls, selection,
 overlays, navigation, surfaces, data, and the WGSL shader backgrounds), three
 Agents pages (chat primitives, agent-output panels, the assembled chat app
 over a mock streaming driver), four Blocks pages (command surfaces, morphing
@@ -48,17 +49,16 @@ cargo test \
 ## Nav shell
 
 This section is the wide shell, at a layout width of 720 logical px or more;
-"Phones" below covers the narrower one. The rail is `frust_beui::components::animated_sidebar` — the catalog's own
-motion-driven sidebar, collapsible via the top bar's
-Collapse/Expand button. `animated_sidebar` ports upstream's panel-and-menu,
+"Phones" below covers the narrower one. The rail is `frust_beui::components::animated_sidebar`
+— the catalog's own motion-driven sidebar, collapsible via the top bar's Collapse/Expand
+button. `animated_sidebar` ports upstream's panel-and-menu,
 not a labelled-group header slot (see that module's own doc comment), so this
 scaffold keeps the rail as one flat, springing list and folds each grouped
 page's section into its own label (`Motion · Text`, `Agents · Chat`, ...)
 rather than inventing a group-header widget here. `nav.rs`'s module docs carry
-the same note; the upgrade to a genuinely grouped rail is future work for
-whichever task next touches `animated_sidebar` itself.
+the same note.
 
-Twenty pages, in nav order:
+Twenty-one pages, in nav order:
 
 - **Home** — title, upstream attribution (MIT, rev
   `10c283e433a8f4f0ac0736684d4426ab612b9f55`), and a category-overview card
@@ -73,13 +73,16 @@ Twenty pages, in nav order:
   density between Comfortable and Touch (`frust_beui::theme_with_density`,
   pushed through `frust::set_app_theme` with the current brightness kept);
   the light/dark toggle keeps the chosen density.
+- **Simple screens** — the simplified-UI parts on one page that reads on a phone column and on
+  a wide window: a metrics switch (Comfortable, Touch, Large), the text steps, a card grid, a
+  form, a choice group, two disclosures, timelines and the status tints.
 - **Motion** (9 pages: `text`, `buttons`, `controls`, `selection`, `overlays`,
-  `navigation`, `surfaces`, `data`, `shader`) — the 41 motion components with
-  every registry variant, plus the five `shader_background` variants on the
+  `navigation`, `surfaces`, `data`, `shader`) — the motion components with
+  every registry variant, plus the `shader_background` variants on the
   engine's `ShaderQuad` seam.
-- **Agents** (3 pages: `primitives`, `panels`, `chat`) — the 17 agent
+- **Agents** (3 pages: `primitives`, `panels`, `chat`) — the agent
   components, headlined by the chat app over its mock streaming driver.
-- **Blocks** (4 pages: `command`, `morph`, `forms`, `showcase`) — the 22
+- **Blocks** (4 pages: `command`, `morph`, `forms`, `showcase`) — the
   blocks, each with the port's premise corrections in its caption.
 - **Theming** — the beUI palette across both brightnesses (`BEUI_LIGHT`,
   `BEUI_DARK`), a live light/dark toggle via `frust_beui`'s own
@@ -144,10 +147,10 @@ desktop window shows it too.
   theme rather than a state of their own, so they open on whichever density
   the app started with.
 
-Fifteen of the twenty pages still lay out wider than a 390 px phone in
-places (fixed-width stages, rows that do not wrap, wide specimens); the
-shell's own test records which ones. Content, Agents · Primitives,
-Agents · Panels, Blocks · Morph and Theming fit.
+Many pages still lay out wider than a 390 px phone in places (fixed-width
+stages, rows that do not wrap, wide specimens); the shell's own test
+(`WIDER_THAN_A_PHONE` in `src/lib.rs`) lists which ones. Content, Simple
+screens, the three Agents pages, Blocks · Morph and Theming fit.
 
 ## Device gates
 
@@ -231,12 +234,12 @@ with adb, not a finger.
 | 1. Card grid | OnePlus 9, Android 15 | PASS | Six cards in one column, each the column's full width. |
 | 2. Metrics switch | OnePlus 9, Android 15 | PASS | Input, select, tabs, switch, checkbox in dp. Comfortable: 44, 40, 38, 28, 20. Large: 48, 44, 44, 44, 44. Touch: 52, 52, 52, 48, 48. The caption reads 40, 44 and 52 px for a medium button. |
 | 3. Text steps | OnePlus 9, Android 15 | PASS | Touch: 13, 15, 17, 19, 22, 26, 32 px, each line visibly larger. |
-| 4. Textarea | OnePlus 9, Android 15 | PASS | Empty: 3 lines, 100 dp. After ten lines typed with Enter: 8 lines, 220 dp, the first three scrolled out; the field's bottom edge sits on the keyboard's top. Seen and already filed: a drag that starts on any field (also the older Content page) focuses it and opens the keyboard (act_000001a2322af4cbhzMoPZl6). |
+| 4. Textarea | OnePlus 9, Android 15 | PASS | Empty: 3 lines, 100 dp. After ten lines typed with Enter: 8 lines, 220 dp, the first three scrolled out; the field's bottom edge sits on the keyboard's top. Seen and already filed: a drag that starts on any field (also the older Content page) focuses it and opens the keyboard. |
 | 5. Choice group | OnePlus 9, Android 15 | PASS | A tap on Express selects it and the readout follows; the three cards keep their rectangles. Hardware Up keys move the selection and wrap. |
-| 6. Disclosures | OnePlus 9, Android 15 | PASS at `fd5df8f21` | The two open and close independently. At `411d53efa` the accessibility tree did not follow a toggle until the page scrolled (act_000001a2761ca3aeSHyLOKYb, fixed). |
+| 6. Disclosures | OnePlus 9, Android 15 | PASS at `fd5df8f21` | The two open and close independently. At `411d53efa` the accessibility tree did not follow a toggle until the page scrolled (fixed). |
 | 7. Timelines | OnePlus 9, Android 15 | PASS | Vertical: avatars leading, `Paid` and `On time` badges trailing. The three-step horizontal one fits at this width, so it stays a row; the vertical fallback was not triggered. |
 | 8. Tints | OnePlus 9, Android 15 | PASS | Light and dark: each notice row matches the alert and badge beside it. |
-| 9. Accessibility tree | OnePlus 9, Android 15 | PASS with two minors | Choice cards: `RadioButton` in a `RadioGroup`, checked follows, a Click selects. Disclosure header: a `Button` whose Click toggles; no expanded state reaches Android (act_000001a2761ca3b3LEb6VaiZ). Textarea: an editable `EditText`, but named by its placeholder, not `Notes`; the `Nickname` field has no name (act_000001a2761caad9wjWzw8hc). Not run: TalkBack speech. |
+| 9. Accessibility tree | OnePlus 9, Android 15 | PASS with two minors | Choice cards: `RadioButton` in a `RadioGroup`, checked follows, a Click selects. Disclosure header: a `Button` whose Click toggles; no expanded state reaches Android. Textarea: an editable `EditText`, but named by its placeholder, not `Notes`; the `Nickname` field has no name. Not run: TalkBack speech. |
 | 10. OS font size 1.3 | OnePlus 9, Android 15 | PASS | Nothing clipped. beUI parts grow; the page's own headings, captions and card text keep their size. |
 | 1 to 8 on desktop, keyboard rows 5 and 6 | Linux desktop | NOT RUN | No display on the Linux host and the desktop rig is gone; the in-process tests cover layout at 390 and 1280 px, the choice readout and the disclosure reveal. |
 
@@ -249,13 +252,13 @@ row 9 and nobody listened.
 |-------|---------------|--------|------|
 | 1. Card grid | iPhone 13 mini, iOS 27.3 | PASS | Six cards in one column in portrait. In landscape the menu becomes a side rail and the column beside it is about 390 pt wide, so the grid stays at one column. |
 | 2. Metrics switch | iPhone 13 mini, iOS 27.3 | PASS | Touch: input 48, select 48, tabs 48, switch 48 x 44, checkbox 44 x 44, theme toggle 44 x 44, metric chips 44. The caption reads 48 px for a medium button and 17 px body text. |
-| 3. Textarea | iPhone 13 mini, iOS 27.3 | PASS | Empty: 3 lines, 96 pt. After ten lines: 8 lines, 216 pt, the first lines scrolled out, and the field's bottom edge sits on the keyboard's top. The on-screen Return key adds a line. Copy and paste work with Command-A, Command-C and Command-V key events (the phone's clipboard held the copied text); a double tap raised no edit menu, and no other on-screen route to paste was tried. A scroll drag that starts on a field focuses it (act_000001a2322af4cbhzMoPZl6). |
+| 3. Textarea | iPhone 13 mini, iOS 27.3 | PASS | Empty: 3 lines, 96 pt. After ten lines: 8 lines, 216 pt, the first lines scrolled out, and the field's bottom edge sits on the keyboard's top. The on-screen Return key adds a line. Copy and paste work with Command-A, Command-C and Command-V key events (the phone's clipboard held the copied text); a double tap raised no edit menu, and no other on-screen route to paste was tried. A scroll drag that starts on a field focuses it. |
 | 4. Choice group | iPhone 13 mini, iOS 27.3 | PASS | A tap selects the card and the readout follows; the three cards keep their frames. |
 | 5. Disclosures | iPhone 13 mini, iOS 27.3 | PASS | The two open and close independently, and the revealed content is in the accessibility tree at once, without a scroll. |
 | 6. Timelines | iPhone 13 mini, iOS 27.3 | PASS | Vertical: avatars leading, `Paid` and `On time` badges at the trailing edge. The three-step horizontal one fits at 343 pt and stays a row; the vertical fallback was not triggered. |
 | 7. Tints | iPhone 13 mini, iOS 27.3 | PASS | Light and dark: each notice row matches the alert and badge beside it. |
-| 8. Accessibility tree | iPhone 13 mini, iOS 27.3 | PASS with minors | Choice cards are buttons with the selected trait; iOS has no radio role. The three tabs each report the whole tab row as their frame, and so do the timeline steps (act_000001a278b51eff2Wul7DRR). Disclosure headers carry no expanded state (act_000001a2761ca3b3LEb6VaiZ); the textarea is named by its placeholder (act_000001a2761caad9wjWzw8hc). |
-| 9. VoiceOver | iPhone 13 mini, iOS 27.3 | FAIL | Touch to focus, then double tap: a choice card is selected and the theme switch flips once. The same gesture leaves both disclosure headers closed (act_000001a278b51efdXYTUujBf), so reaching revealed content under VoiceOver was not tested. The textarea is in the tree; its activation under VoiceOver was inconclusive. Speech NOT RUN. |
+| 8. Accessibility tree | iPhone 13 mini, iOS 27.3 | PASS with minors | Choice cards are buttons with the selected trait; iOS has no radio role. The three tabs each report the whole tab row as their frame, and so do the timeline steps. Disclosure headers carry no expanded state; the textarea is named by its placeholder. |
+| 9. VoiceOver | iPhone 13 mini, iOS 27.3 | FAIL | Touch to focus, then double tap: a choice card is selected and the theme switch flips once. The same gesture leaves both disclosure headers closed, so reaching revealed content under VoiceOver was not tested. The textarea is in the tree; its activation under VoiceOver was inconclusive. Speech NOT RUN. |
 | 10. Largest standard text size | iPhone 13 mini, iOS 27.3 | PASS | Nothing clipped. beUI buttons and chips grow (Menu 79 to 91 pt wide); the page's own headings, captions, card text and the text steps keep their size, as on Android. |
 | 11. Reduce Motion | iPhone 13 mini, iOS 27.3 | PASS | On: a frame 0.1 s after the tap shows the disclosure fully open. Off: a frame 0.4 s after the tap is still mid-reveal. Frames are 0.3 s apart, so a very short animation would not be seen. |
 
@@ -263,18 +266,18 @@ Re-check of row 9 after the disclosure fix (iPhone 13 mini, iOS 27.3, debug buil
 2026-12-15; VoiceOver switched on in Settings and read back there): **partly fixed.** Touch to focus,
 then double tap: the plain header ("Technical details") opens and closes, five times in a row, and
 its revealed line is in the accessibility tree at once. The card-style header ("More options") stays
-closed in three attempts (act_000001a278f623a697N6SRLl). Choice cards and the theme switch still
+closed in three attempts. Choice cards and the theme switch still
 activate. Not run: reaching revealed content by swiping, because a horizontal flick from the runner
 opens the gallery's side drawer, and under VoiceOver touches then go through the open drawer to the
-page behind (act_000001a278f623abwDiOj0d9). Speech NOT RUN.
+page behind. Speech NOT RUN.
 
 Second re-check of row 9 (iPhone 13 mini, iOS 27.3, debug build from `99b696d5a`, 2026-12-15, same
 method): **PASS, and the card-style failure above is withdrawn.** Both headers open and close on a
 VoiceOver double tap, five toggles each, checked in screenshots and in the accessibility tree; each
 double tap arrives in frust as one Click on the header's node and is handled. The earlier "stays
 closed" result was a wrong check: the tree was searched for the revealed field by the name
-"Nickname", and that field is published with no name (act_000001a2761caad9wjWzw8hc), so an open card
-looked closed. Not run: reaching revealed content by swiping (act_000001a278f623abwDiOj0d9), and
+"Nickname", and that field is published with no name, so an open card
+looked closed. Not run: reaching revealed content by swiping, and
 whether a double tap on the revealed field starts editing (not established). Speech NOT RUN.
 
 ## GPU Effects
@@ -304,7 +307,7 @@ which of the three cases the current run is in.
 The `gpu_fx` substrate itself is GPU-verified on Vulkan against a T400
 (`plugins/beui`'s own `#[ignore]`d cases — see that crate's `gpu_fx` module
 docs). This page's own run is owed: the dockur Linux desktop rig this gallery
-is otherwise verified on (`run-on-desktop.sh`, which runs the release binary
+is otherwise verified on (a script kept outside this repository, which runs the release binary
 headless and captures a screenshot) has not yet run the `--features
 gpu-effects` build. Metal is expected to behave the same once a Mac runs it —
 the substrate reaches the GPU only through `frust::gpu`, which carries no
@@ -316,5 +319,5 @@ This dev rig is headless — the binary is never run here. `cargo build` (from
 this directory) is the runtime check, `cargo check --features gpu-effects`
 covers the feature-gated build compiling, and `cargo ndk -t arm64-v8a check`
 covers the Android compile; a desktop container (dockur linux-native,
-`run-on-desktop.sh`) runs `cargo run` (and, for the GPU Effects page,
+run by that outside script) runs `cargo run` (and, for the GPU Effects page,
 `cargo run --features gpu-effects`) and captures the screenshot separately.

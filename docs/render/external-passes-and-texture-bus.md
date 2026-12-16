@@ -28,17 +28,17 @@ app, or a future 3D-rendering crate sitting beside the facade, can reach the ren
 seam without a direct `frust-render`/`frust-gpu` dependency — nor a direct `wgpu` one, since
 `frust::gpu` also re-exports `wgpu` itself under the same feature, for a crate recording an
 `ExternalPass`. `frust::gpu::with_context` reads back the shell's own live `DeviceHandle` through
-`frust-shell-common`'s replaceable slot (see [SHELLS_ARCHITECTURE.md](../SHELLS_ARCHITECTURE.md))
+`frust-shell-common`'s replaceable slot (see [shell-common.md](../shells/shell-common.md))
 rather than creating a second device; it answers `None` until a shell has published one, and
 otherwise the *current* device, which may differ between calls: never stash device/queue clones
 across frames, and rebuild device-owned resources when `frust::gpu::device_generation()` changes.
 `DeviceHandle::generation()` is process-wide, monotonic, non-zero and shared by clones; `is_lost()`
 latches on wgpu's device-lost callback and never clears (an ordinary drop does not fire it).
 `request_optional_features(Features)` (re-exported flat, with `requested_optional_features`;
-`frust-render` adds `missing_requested_features(&DeviceHandle)`) unions process-wide, never shrinks,
-and is adapter-conditioned: a feature the adapter lacks is left out and none can be required; limits
-are not opt-in. The headless renderer honours it too. Read the outcome with `with_context(|h|
-h.device.features())` or `frame.device().features()` inside a pass.
+`frust-gpu` adds `missing_requested_features(&DeviceHandle)`, re-exported by `frust-render`)
+unions process-wide, never shrinks, and is adapter-conditioned: a feature the adapter lacks is left
+out and none can be required; limits are not opt-in. The headless renderer honours it too. Read the
+outcome with `with_context(|h| h.device.features())` or `frame.device().features()` inside a pass.
 
 A pass records only into attachments it owns, so merely sharing the frame's encoder owes none of
 `frust-gpu::encoder`'s caller rules above; every externally bound texture the engine draws —
@@ -66,8 +66,10 @@ is `PaintScene::draw_scene_texture(id, dest)` (`SceneBuilder` forwards it to `sc
 CORE_ARCHITECTURE.md). `ExternalFrame` exposes only the frame's device, queue, encoder and frame
 index — never its depth view or `set_depth_pre_cleared` — so a pass never shares the frame's depth
 attachment and never owes the depth-clear rule; its composite is blended unless the pass opts in
-with an `opaque` hint, which it alone vouches for (`engine-scene-texture-always-blended` in
-LIMITATIONS.md).
+with an `opaque` hint, which it alone vouches for: the engine never reads the texels, so an
+unhinted texture pays the blend and forgoes depth occlusion of what lies beneath it. A `ShaderQuad`
+and a texture-bus frame have no hint to give and are always blended
+(`engine-scene-texture-always-blended` in LIMITATIONS.md).
 
 The registry is process-wide, but binding state is per engine. Each engine has an
 `ExternalPassDrain` (a `drain_id` from a process counter, the `DeviceHandle` generation as

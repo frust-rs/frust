@@ -56,8 +56,8 @@
 //! 20. "Under the float", a plain in-tree button the float covers, with its own counter: a
 //!     finger on "Float one" must not report it;
 //! 21. a check box "Show float" driving the float through `visible_when`;
-//! 22. a `text_input` prefilled with "select me" under the caption "Select text to raise the
-//!     toolbar";
+//! 22. a `text_input` prefilled with "select me", with the caption "Select text to raise the
+//!     toolbar" below it;
 //! 23. "Cover", a button in an `overlay_portal` float drawn over three baseline controls that
 //!     sit in the page flow: a check box "Covered check", a radio "Covered radio" and an icon
 //!     button "Covered icon". Accessibility Click on each reaches the control and not the

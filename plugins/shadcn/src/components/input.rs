@@ -35,9 +35,9 @@
 //! Two fidelity gaps follow from wrapping rather than forking, both deliberate:
 //!
 //! - **`dark:bg-input/30` is not painted.** The baseline resolves its own
-//!   background from the theme's `surface` role (shadcn `--background`) and offers
-//!   no seam to override it, so the dark-mode `input`-tinted wash cannot show
-//!   through an opaque fill this widget does not own.
+//!   background from the theme's `surface` role (shadcn `--background`), and this
+//!   widget does not pass the dark-mode `input`-tinted wash through
+//!   `TextInputView::background`.
 //! - **Disabled dims by two different factors.** This widget's chrome uses
 //!   shadcn's [`style::DISABLED_OPACITY`] (50%); the child's glyphs/placeholder
 //!   keep the baseline's own M3-derived content multiplier (38%), since

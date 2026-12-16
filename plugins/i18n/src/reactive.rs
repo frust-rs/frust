@@ -176,9 +176,9 @@ impl I18n {
     ///    system**: ICU4X's calendar default is keyed off the *region*, not
     ///    the language, so `en-TH` still renders a Buddhist-era year
     ///    (`"Oct 13, 2569 BE"`, not `"Oct 13, 2026"`) even though every
-    ///    month/weekday name is English. A bare `th` tag (no region) is
-    ///    already Gregorian, so only region-bearing tags such as `th-TH` and
-    ///    `en-TH` are affected. Pass
+    ///    month/weekday name is English. A bare `th` tag (no region)
+    ///    resolves to Thailand, so `th`, `th-TH` and `en-TH` are all Buddhist
+    ///    by default. Pass
     ///    `DateTimeOptions { calendar: Some(Calendar::Gregorian), .. }` to
     ///    `fmt::date_with` (or `calendar: "gregory"` to `DATETIME()`) to pin
     ///    Gregorian years. This branch **never** adopts a requested tag's

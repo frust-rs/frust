@@ -36,6 +36,8 @@ cargo test -p frust-onnx --test catalog -- --ignored     # every catalog pin sti
   8. a relaunch keeps the models; Delete returns the row to not installed.
 
   Only the Android leg has run: it passed on one arm64 phone with the downloads served from a host
-  mirror rather than the internet. The iPhone, macOS and Linux desktop legs have not run, and a face
-  check on a real photograph is owed (`onnx-face-detection-unverified`). A `frust plugin add onnx`
-  app with no hand edit has been built and started on Android.
+  mirror rather than the internet. The iPhone, macOS, Linux and Windows desktop legs have not run.
+  `frust-onnx`, `frust-models` and the example have never been built on Windows (MSVC), where the
+  DirectML row is unrun. A face check on a real photograph is owed
+  (`onnx-face-detection-unverified`). A `frust plugin add onnx` app with no hand edit has been
+  built and started on Android.

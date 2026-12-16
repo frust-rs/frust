@@ -13,7 +13,7 @@ rebuild pass.
 | Module | Responsibility |
 |--------|-----------------|
 | `frust-core::view` / `widget` | `View` (per-frame declarative descriptor) and `Widget` (retained tree element: layout/paint/event) — the core declarative/retained trait pair |
-| `frust-core::app` / `tree` | `RenderRoot` owns the widget tree and theme, driving the rebuild → layout → paint → event pass; `WidgetTree`/`RenderRoot::inspect()` expose a read-only pre-order snapshot for external tooling. `app/` splits into `metrics`, `config`, `session`, `rebuild`, `layout`, `paint`, `semantics` and `dispatch` (tests by family under `app/tests/`); `RenderRoot::event` in `dispatch.rs` is an orchestrator over named steps, the last of which offers a declined `Key` onward (see Keyboard Shortcuts and Traversal) |
+| `frust-core::app` / `tree` | `RenderRoot` owns the widget tree and theme, driving the rebuild → layout → paint → event pass; `WidgetTree`/`RenderRoot::inspect()` expose a read-only pre-order snapshot for external tooling. `app/` splits into `metrics`, `config`, `session`, `rebuild`, `layout`, `paint`, `semantics`, `held_keys` and `dispatch` (tests by family under `app/tests/`); `RenderRoot::event` in `dispatch.rs` is an orchestrator over named steps, the last of which offers a declined `Key` onward (see Keyboard Shortcuts and Traversal) |
 
 ## Data Flow
 

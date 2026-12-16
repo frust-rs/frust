@@ -42,9 +42,6 @@ serde_json = "1"
 `serde_json::Value` payloads (for example the optional connection config
 and purchase options).
 
-`<frust>` is the path to your frust checkout — derive it from the `frust = {
-path = "…" }` line the scaffold already wrote.
-
 ### 1b. Android setup — include this plugin's Gradle module
 
 By hand, exactly the include/projectDir/build-dir-redirect trio every other

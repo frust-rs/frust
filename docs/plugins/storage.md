@@ -8,8 +8,8 @@ Read when: touching a persistence plugin, its backends, its error enums or the d
 
 ## Overview
 
-Four further crates reach no real OS capability at all: `plugins/database` (`frust-database`), the
-tier's first such, a synchronous embedded SQL API over a swappable SQLite/Turso engine seam;
+`plugins/database` (`frust-database`) reaches no real OS capability at all: it is a synchronous
+embedded SQL API over a swappable SQLite/Turso engine seam, and the tier's first such crate.
 
 ## Module Structure
 
@@ -22,15 +22,15 @@ tier's first such, a synchronous embedded SQL API over a swappable SQLite/Turso 
 ## Layer Dependencies
 
 `database` depends on neither `frust-plugin` nor any target-gated FFI crate — its own dependencies
-are `frust-paths` (data directory), `log`, and its two swappable SQLite engines, `rusqlite`
-(default, C via `cc`) and the optional pure-Rust `turso`; both reach storage through plain file IO,
-so the crate needs no platform-handle substrate at all.
+are `frust-paths` (data directory), `log`, `thiserror`, and its two swappable SQLite engines,
+`rusqlite` (default, C via `cc`) and the optional pure-Rust `turso` (with `tokio`); both reach
+storage through plain file IO, so the crate needs no platform-handle substrate at all.
 
 `secure-storage` reaches the `frust-paths` leaf (desktop-gated) for the fallback file.
 
 `database` is the first plugin to need neither `frust-plugin` nor an FFI crate at all — a pure-Rust
 plugin whose "platform" is the filesystem — which the charter accommodates rather than exempts: it
-still depends on nothing but `frust-paths`, `log`, and its engines, never another framework crate.
+still depends on no `frust-*` crate but `frust-paths`.
 On Android its `<data_dir>/databases/<name>.db` resolves under `Context.getFilesDir()` through
 frust-paths' shell-installed slot, so `Database::open` needs no `frust-plugin` handle but must run
 after `nativeInitPlatform`.
@@ -57,4 +57,4 @@ after `nativeInitPlatform`.
 |------|---------|
 | `SharedPreferences` / `PrefsError` | The KV-store handle and its typed error enum |
 | `SecureStorage` / `SecureStorageError` / `AuthPolicy` / `Accessibility` | The secure-store handle, its error enum, and the biometric-gate/accessibility policy types |
-| `Database` / `Value` / `Engine` / `Migration` / `DatabaseError` | The embedded-SQL entry point (one serialized connection per handle, `Send + Sync`); the five-SQLite-storage-class param/result value; the compiled-engine selector (`Sqlite`/`Turso`, `#[non_exhaustive]`); the typed error enum (`Storage`, `Sql`, `AsyncContext`, `EngineUnavailable`, `Reentrant`, `Migration`); `Migration` is an ordered schema step (`to_version` + `statements`) applied by `Database::migrate`, one transaction per step; `DatabaseError::Migration` flags an out-of-order list or a database newer than the last step |
+| `Database` / `Value` / `Engine` / `Migration` / `DatabaseError` | The embedded-SQL entry point (one serialized connection per handle, `Send + Sync`); the five-SQLite-storage-class param/result value; the compiled-engine selector (`Sqlite`/`Turso`, `#[non_exhaustive]`); the typed error enum (`Storage`, `Sql`, `AsyncContext`, `EngineUnavailable`, `Reentrant`, `Migration`, `FailedTransaction`, which a call returns, having run nothing, when an earlier recovery `ROLLBACK` failed and the call's own retried `ROLLBACK` fails too); `Migration` is an ordered schema step (`to_version` + `statements`) applied by `Database::migrate`, one transaction per step; `DatabaseError::Migration` flags an out-of-order list or a database newer than the last step |

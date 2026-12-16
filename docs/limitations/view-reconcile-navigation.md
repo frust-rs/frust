@@ -72,28 +72,6 @@ shifts.
 tuple impls), `crates/frust-widgets/tests/builders.rs` (tuple == `vec![any(..)]`
 == fluent equivalence, `Option` slot drop).
 
-### `viewseq-arity-12` — a flat tuple of more than 12 views is not a child sequence
-
-**Observed**: `ViewSeq<State, M>` is implemented for tuples of 1 to 12
-elements. A 13-element tuple fails to compile with the trait's
-`#[diagnostic::on_unimplemented]` note naming the accepted shapes (a `View`, a
-tuple of up to 12 views, an array, a `Vec`, an `Option`, or `views(iter)`);
-nesting — `((a, b, c), (d, ..))` — flattens in order and has no limit.
-
-**Applies to**: hand-written tuple children and the codemod's rule T6, which
-leaves a fully erased list of more than 12 elements as a `vec![any(..), ..]`
-(listed as `T6-arity`, not rewritten). Two such lists exist in
-`examples/shadcn-demo` (`pages/primitives.rs`, `pages/data_table.rs`).
-
-**Why not fixed**: the impls are macro-generated per arity; 12 matches the
-standard library's tuple-trait convention and keeps compile time flat, while
-nesting already gives unbounded width.
-
-**Workaround**: nest tuples, or use a `Vec<V>` when the elements share a type.
-
-**Evidence**: `crates/frust-core/src/view.rs` (`compile_fail,E0277` doc test
-for the 13-tuple), `scripts/codemod/frust_any_codemod.py` (`T6-arity` bucket).
-
 ### `keyed-list-all-or-nothing-debug-only` — a mixed keyed/unkeyed list is caught by a `debug_assert` only, and the erasure codemod skips some sites
 
 **Observed**: a `FlexView` / `column()` / `row()` child list must be all-keyed
@@ -113,49 +91,18 @@ mixed keyed list; and a closure parameter typed `AnyView` whose `any()` call
 the tool would drop is not rewritten safely, which the compiler catches as a
 type error rather than a silent change.
 
-**Why not fixed**: the rule is a documented contract (CODE_STANDARDS.md's
+**Why not fixed**: the rule is a documented contract (`docs/widgets/child-lists-and-erasure.md`'s
 "Keyed lists are all-or-nothing, and keys must be unique": a mixed or
 duplicate key set `debug_assert!`s and falls back to positional matching in
 release, never panicking live), chosen so a live app never panics on a list
 shape error. Turning it into a compile-time or always-on check needs a
 typestate on the builder or a release-mode diagnostic channel, neither of
-which is in scope. The codemod's skipped sites are reported (exit status 2) and
-fixed by hand, and its one silent-risk case is compiler-caught.
+which is in scope. The codemod's skipped sites are listed in its summary (they change the
+exit status only under `--strict`, which exits 2) and fixed by hand, and its one silent-risk case is compiler-caught.
 
-**Evidence**: `docs/WIDGETS_CODE_STANDARDS.md` (keyed-list rule),
+**Evidence**: `docs/widgets/child-lists-and-erasure.md` (keyed-list rule),
 `crates/frust-widgets/src/authoring.rs` (`rebuild_children`'s `debug_assert`), and
 `scripts/codemod/frust_any_codemod.py` (its skipped sites).
-
-### `nav-swipe-depth-staleness` — `depth()`/`can_pop()`/`back_interest()` run eager, the route-state observable runs conservative, for the same in-flight interactive swipe
-
-**Observed**: from the left-edge steal (`begin_interactive_pop`) to the settle-frame publish,
-`NavigatorController::depth()`/`can_pop()`/`back_interest()` and the route-state observable
-(`route_stack()`/`RouteObserver`) diverge in opposite directions rather than both lagging alike.
-`begin_interactive_pop` pops the page out of the retained stack immediately, at steal, before the
-drag paints a frame; `NavigatorView::rebuild`'s trailing `publish_state()` call is unconditional,
-so every drag frame republishes `depth`/`can_pop`/`back_interest` against that already-popped
-count — EAGER, ahead of the commit. The route-state observable's own publish is gated on the
-transition's `interactive` flag and returns early while the drag holds, so it keeps reporting the
-pre-swipe stack — CONSERVATIVE, behind the commit — until the settle-frame publish. Unbounded in
-wall time because a finger can hold; a cancelled swipe makes the lagging observable's read
-retroactively correct rather than something to retract.
-
-**Applies to**: any consumer reading `depth`/`can_pop`/`back_interest`/the route-state observable
-while an edge-swipe pop is in flight, in any app using the baseline `Navigator`/`Router`.
-
-**Why accepted, not fixed**: the eager side has a real, non-cosmetic cost — at depth 2, a held
-swipe already publishes `compute_back_interest(1, Pop) == false`, so a back press read mid-drag
-claims no interest and escapes to the platform (activity finish on Android) even though releasing
-below the commit point restores the page. A fix needs `depth`/`can_pop`/`back_interest` to also
-gate on the transition's `interactive` flag the way the route-state observable's publish already
-does — real follow-up work, not something dismissed as harmless. The route-state observable
-itself was deliberately designed to publish only on settle (a committed-mutation contract, not a
-live drag readout); frame-accurate drag chrome already has `NavigatorController::transition()`
-(`is_pop`/`progress`/`interactive`) for that window. This is a pre-existing `depth`/`can_pop`/
-`back_interest` gap the new observable documents rather than fixes.
-
-**Evidence**: `crates/frust-widgets/src/nav/route_state.rs` module docs' Staleness contract;
-`crates/frust-widgets/src/nav/navigator.rs`'s `depth`/`can_pop`/`back_interest` doc comments.
 
 ### `nav-back-wiring-order-case9` — an inner navigator's explicit `BackHandler`, wired before its outer host exists, loses the innermost-first tie-break
 
@@ -214,7 +161,7 @@ apps rely on to leave nothing below a finished flow.
 
 **Observed**: `ChildPod::semantics_child` reports a pod under a `set_transform` at the axis-aligned bounding box of the transformed child rect; descendants are offset from that box's corner unscaled and unrotated, so a rotated or non-uniformly-scaled subtree's accessibility bounds are an approximation rather than its true painted shape.
 
-**Applies to**: any widget placed under `ChildPod::set_transform` with a rotation or non-uniform scale — in-tree, `pan_zoom`'s child pod (uniform scale only, so this is exact there in practice) and any future rotating container.
+**Applies to**: any widget placed under `ChildPod::set_transform` with a scale or rotation — in-tree, `pan_zoom`'s child pod and the card switcher's card pods (translate plus uniform scale): the pod's own bounds are exact under a uniform scale, but its descendants are placed unscaled, so they drift once the scale is not 1.
 
 **Why accepted**: v1 scope for the transformed-pod seam — hit-testing and paint already map exactly through the inverse transform; only the semantics tree, which accesskit's own node model expects axis-aligned, takes the approximation.
 
@@ -232,7 +179,7 @@ apps rely on to leave nothing below a finished flow.
 
 **Trigger for removal**: an explicit per-pod secondary-contact route, or a mutable child visitor the root can use to address an arbitrary descendant pod directly instead of riding the broadcast channel.
 
-**Evidence**: `crates/frust-core/src/widget.rs`'s `ChildPod::walk_secondary`/`event_child` doc comments (the "On the path, above the captor" fallback case).
+**Evidence**: `crates/frust-core/src/widget.rs`'s `ChildPod::walk_secondary` (the `None =>` arm that dispatches the real event when the carrier reached no pod) and `crates/frust-core/src/event/contact.rs` (`secondary_walk_carrier`, `run_secondary_walk`).
 
 ### `gesture-second-contact-needs-a-contact-captor` — a bare `GestureDetector` never hears a second finger
 
@@ -240,13 +187,13 @@ apps rely on to leave nothing below a finished flow.
 
 **Applies to**: every platform; the `frust-widgets` `GestureDetector`.
 
-**Why accepted**: the root drops non-claimant contacts unless a widget opts in. The detector cannot safely opt in itself, because an outer opt-in makes it the captor every other contact is delivered to, hiding them from a recogniser below it unless it re-delivers them (the documented forwarding rule). `ComponentWidget` forwards `capture_pointer` but not `capture_contacts`, so a hidden recogniser below a component boundary cannot be detected.
+**Why accepted**: the root drops non-claimant contacts unless a widget opts in. The detector cannot safely opt in itself, because an outer opt-in makes it the captor every other contact is delivered to, hiding them from a recogniser below it unless it re-delivers them (the documented forwarding rule). A captor below is reached across component boundaries too (`a_pinch_behind_a_component_boundary_still_cancels_the_press_and_scales`), so the gap is only a detector with no captor below it at all.
 
-**Evidence**: the forwarding rule is documented in `docs/core/pointer-contacts-and-gestures.md` (*Multi-contact pointer routing*) and pinned by `crates/frust-widgets/tests/contact_forwarding.rs` (the outermost opt-in is the captor and receives other contacts; a captor may re-deliver a secondary contact with its own pointer id). `crates/frust-widgets/src/gesture.rs` tests `a_bare_detector_does_not_hear_a_second_finger`, `a_nested_pinch_keeps_its_second_finger_and_the_press_is_cancelled` and `a_pinch_behind_a_component_boundary_still_cancels_the_press_and_scales`; facade Tester test `a_bare_detector_never_hears_a_second_finger_so_the_press_runs_on` (`crates/frust/src/testing/gesture.rs`). A possible lift, not planned: mirror `contacts_requested` outward in `frust-core` `component.rs` the way `capture_pointer` is.
+**Evidence**: the forwarding rule is documented in `docs/core/pointer-contacts-and-gestures.md` (*Multi-contact pointer routing*) and pinned by `crates/frust-widgets/tests/contact_forwarding.rs` (the outermost opt-in is the captor and receives other contacts; a captor may re-deliver a secondary contact with its own pointer id). `crates/frust-widgets/src/gesture.rs` tests `a_bare_detector_does_not_hear_a_second_finger`, `a_nested_pinch_keeps_its_second_finger_and_the_press_is_cancelled` and `a_pinch_behind_a_component_boundary_still_cancels_the_press_and_scales`; facade Tester test `a_bare_detector_never_hears_a_second_finger_so_the_press_runs_on` (`crates/frust/src/testing/gesture.rs`).
 
 ### `testing-text-runs-engine-clips` — `Tester::text_runs` sees only clips a widget declares, and no text-input runs
 
-**Observed**: `text_runs` and `assert_no_text_overflow` read clips only from widgets that report `InspectDetail::Clip` (scroll, list and page views, viewports and their slivers, pan/zoom, the navigator). A clip pushed by any other widget (a design-system plugin widget, a rounded clip, a custom widget) is not consulted: a run it hides while inside its ancestors' boxes is not reported, and a run it legitimately keeps outside its own box reads as `outside_parent`. A `hidden` run (scrolled fully out of view) is not checked at all, so whether an over-wide or cut run is caught depends on the scroll position. Under `PanZoomWidget` the visibility judgement assumes an identity transform: inspect bounds ignore pan and zoom. `TextInput` now reports its own clip (`InspectDetail::Clip`), so a single-line field's clip is consulted like any other reporting widget's; its own text runs are still not reported.
+**Observed**: `text_runs` and `assert_no_text_overflow` read clips only from widgets that report `InspectDetail::Clip` (scroll, list and page views, viewports and their slivers, item strips, pan/zoom, the navigator, the `clip(child)` view with or without a radius, a clipping `animated_size`, and `TextInput`). A clip pushed by any other widget (a design-system plugin widget, `glass_surface`, a custom widget) is not consulted: a run it hides while inside its ancestors' boxes is not reported, and a run it legitimately keeps outside its own box reads as `outside_parent`. A `hidden` run (scrolled fully out of view) is not checked at all, so whether an over-wide or cut run is caught depends on the scroll position. Under `PanZoomWidget` the visibility judgement assumes an identity transform: inspect bounds ignore pan and zoom. `TextInput` now reports its own clip (`InspectDetail::Clip`), so a single-line field's clip is consulted like any other reporting widget's; its own text runs are still not reported.
 
 **Applies to**: `frust::testing::Tester` text-run diagnostics, all hosts.
 
@@ -254,47 +201,19 @@ apps rely on to leave nothing below a finished flow.
 
 **Evidence**: `crates/frust/src/testing/text.rs` (module docs), `crates/frust-core/src/tree.rs` (`InspectDetail::Clip`).
 
-### `testing-back-press-shared-per-thread` — two Testers on one thread share one Back press
+### `back-press-per-thread-under-test-support` — the `test-support` feature makes the Back source per-thread for the whole build, and two Testers on one thread share it
 
-**Observed**: under the `test-support` feature a Back press is delivered to the back consumers on the thread that pushed it, so parallel tests on separate threads no longer see each other's presses. Two `Tester`s built on one thread still share the counter and the handles-back flag: a press pushed for one is seen by the other.
+**Observed**: with the `test-support` feature of `frust-reactive` enabled, the Back counter and the handles-back flag are thread-local for every consumer in that build, not only for tests. A Back press is delivered to the back consumers on the thread that pushed it, so parallel tests on separate threads no longer see each other's presses. The source is keyed by thread, not by Tester, and a Tester does not own it: two `Tester`s built on one thread still share the counter and the handles-back flag, so a press pushed for one is seen by the other. Cargo feature unification enables the feature for the whole build graph, so a binary built with it on (a test-support dev build of an app) reads a flag a shell thread wrote on another thread as `false`.
 
-**Applies to**: a test that builds more than one `Tester` on a thread and pushes a Back press.
+**Applies to**: a test that builds more than one `Tester` on a thread and pushes a Back press; builds that enable `test-support` outside a test harness, and a shell that pushes a press or polls the flag from a thread other than the UI thread under such a build.
 
-**Workaround**: keep one live Tester per thread when a test pushes a Back press, or drop the first before building the second.
-
-**Why accepted**: the source is keyed by thread, not by Tester, and a Tester does not own it.
-
-**Trigger for removal**: each Tester owns its Back source.
-
-**Evidence**: `crates/frust-reactive/src/back.rs` (`push_back_press` docs and the `test-support` thread-locals).
-
-### `back-press-per-thread-under-test-support` — the `test-support` feature makes the Back source per-thread for the whole build
-
-**Observed**: with the `test-support` feature of `frust-reactive` enabled, the Back counter and the handles-back flag are thread-local for every consumer in that build, not only for tests. Cargo feature unification enables it for the whole build graph, so a binary built with it on (a test-support dev build of an app) reads a flag a shell thread wrote on another thread as `false`.
-
-**Applies to**: builds that enable `test-support` outside a test harness; a shell that pushes a press or polls the flag from a thread other than the UI thread under such a build.
-
-**Workaround**: keep `test-support` to dev-dependencies and test builds.
+**Workaround**: keep one live Tester per thread when a test pushes a Back press, or drop the first before building the second; keep `test-support` to dev-dependencies and test builds.
 
 **Why accepted**: a thread-local source is what makes parallel tests independent; a release build does not enable the feature.
 
-**Trigger for removal**: the per-thread source is selected at runtime rather than by feature.
+**Trigger for removal**: each Tester owns its Back source and the per-thread source is selected at runtime rather than by feature.
 
-**Evidence**: `crates/frust-reactive/src/back.rs` (`COUNTER_HERE`, `HANDLES_BACK_HERE`).
-
-### `animation-driven-custom-layout-unsupported` — no supported way to drive a custom layout from an animation value
-
-**Observed**: a widget that wants its own layout to follow an animation value (a size or offset that animates between layouts) has no supported route to the running driver: `PresenceWidget::driver()` returns the `Presence` for inspection only, and the animation vocabulary animates paint properties (opacity, scale, transform), not a custom `layout` input.
-
-**Applies to**: custom widgets that need a layout driven by an animation value.
-
-**Workaround**: animate a transform of an already laid-out child, or step app state and rebuild.
-
-**Why accepted**: no layout-driving animation seam exists; the driver a `PresenceWidget` holds is exposed for inspection only.
-
-**Trigger for removal**: a layout-driving animation seam is added.
-
-**Evidence**: `crates/frust-widgets/src/motion/presence.rs` (`PresenceWidget::driver`).
+**Evidence**: `crates/frust-reactive/src/back.rs` (`push_back_press` docs, `COUNTER_HERE`, `HANDLES_BACK_HERE` and the `test-support` thread-locals).
 
 ### `long-press-global-position-lag` — a long press's `global_position` can lag an ancestor that moves without repainting the detector
 

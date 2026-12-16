@@ -9,7 +9,9 @@ CPU.
 
 **Status:** desktop, arm64 Android and arm64 iOS. Linux (glibc, x86_64/aarch64), Apple-silicon
 macOS, Windows (MSVC), Android arm64-v8a, iOS devices and the arm64 iOS Simulator link ONNX
-Runtime statically from a prebuilt archive fetched at build time. Android also needs the NDK's
+Runtime statically from a prebuilt archive fetched at build time. **Windows (MSVC) has never been
+built or run**: neither this crate, `frust-models` nor `examples/onnx-vision` has been tried
+there, and the DirectML row is unrun. Apple-silicon macOS, Linux, Android and iOS (the CoreML run on an iPhone) have run. Android also needs the NDK's
 `libc++_shared.so` in the APK, which `frust plugin add onnx` arranges (see
 [Android packaging](#6-android-packaging)); iOS needs three extra lines in the Xcode link and a
 deployment target of 15.1 or later, and `frust plugin add onnx` adds the lines (see
@@ -65,7 +67,7 @@ Features, all on by default:
 
 ```toml
 # app Cargo.toml — [dependencies]
-frust-onnx = { path = "<frust>/plugins/onnx" }  # or the crates.io release
+frust-onnx = "0.6"  # in a checkout of the Frust repository: { path = "<frust>/plugins/onnx" }
 ```
 
 ```rust,ignore
@@ -617,7 +619,8 @@ use frust_onnx::{SessionOptions, VisionModels};
 struct State { vision: VisionHandle, photo: (Arc<[u8]>, u32, u32) }
 
 // in `init`:
-let models = VisionModels::new(frust_models::ModelStore::open()?, SessionOptions::default());
+let store = frust_models::ModelStore::open().expect("the app data directory is available");
+let models = VisionModels::new(store, SessionOptions::default());
 let vision = VisionHandle::new(models);
 
 // in `build`:
@@ -626,13 +629,14 @@ let status = match state.vision.status().get() {
     VisionStatus::Running(task) => format!("{task:?}..."),
     VisionStatus::Failed(message) => message,
 };
-let mask = state.vision.mask().get(); // Option<Arc<Plane>>
+let mask = state.vision.mask().get(); // Option<Arc<Plane>>, `None` until a result is ready
 column()
     .child(button("Cut out", |s: &mut State| {
         let (pixels, w, h) = s.photo.clone();
         s.vision.segment(pixels, w, h);
     }))
     .child(text(status))
+    .child(text(if mask.is_some() { "Mask ready" } else { "No mask yet" }))
 ```
 
 | Request (returns at once) | Result signal | Value |

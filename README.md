@@ -112,8 +112,10 @@ relaunch; see
 ### Extensible
 
 Frust apps are plain Rust in the same process as the OS, so an OS-capability plugin calls
-platform APIs directly through FFI (`jni` on Android, `objc2` on Apple) rather than through a
-per-plugin Kotlin/Swift bridge: `frust-shared-preferences`, `frust-secure-storage`,
+platform APIs from Rust through FFI (`jni` on Android, `objc2` on Apple); where a platform API needs
+a Kotlin class or Swift glue, the plugin ships that host in its own Gradle module or Swift package
+(`frust-camera`, `frust-iap`, `frust-file-dialogs` and others). The plugins:
+`frust-shared-preferences`, `frust-secure-storage`,
 `frust-camera`, `frust-clipboard`, `frust-haptics`, `frust-url-launcher`, `frust-auth-session`,
 `frust-iap`, `frust-database`, `frust-i18n`, `frust-video-player`, `frust-background-task`,
 `frust-device-info`, `frust-permissions`, `frust-photo-library`, `frust-connectivity` (network
@@ -155,8 +157,8 @@ crate, or commit `Cargo.lock` and read the Breaking block before `cargo update`.
 > `frust-engine`, the frust-owned strips-on-wgpu renderer, carries its own
 > named alpha-state gaps, notably:
 >
-> - Bitmap-strike color emoji (PNG/BGRA/Mask — e.g. Android's CBDT strikes)
->   do not render; COLR-format color emoji do.
+> - Some bitmap-strike color emoji do not render: non-PNG `sbix` records off iOS, non-PNG `EBDT`
+>   strikes, and BGRA and Mask strikes. PNG strikes and COLR color emoji do render.
 > - A per-corner blurred shadow/glow rounds to its largest corner rather
 >   than each corner independently.
 > - The glyph atlas is built on a cache upstream itself labels

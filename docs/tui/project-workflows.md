@@ -35,6 +35,8 @@ scaffolding or the add-plugin dialog.
   surfaces as a warning toast, since stderr is invisible under raw mode (`frust run`/`frust build`
   for Android/iOS retry it; see [CLI_ARCHITECTURE.md](../CLI_ARCHITECTURE.md)).
 
-- Add-plugin: a guided dialog drives `frust-drive`'s plugin registry synchronously or via an ad-hoc
-  session (see [CLI_ARCHITECTURE.md](../CLI_ARCHITECTURE.md) and
+- Add-plugin: a guided dialog lists the built-in plugins plus those the project's dependencies
+  declare in their own package manifest (found once discovery returns), and drives `frust-drive`'s
+  plugin registry synchronously or via an ad-hoc session (see
+  [CLI_ARCHITECTURE.md](../CLI_ARCHITECTURE.md) and
   [PLUGINS_ARCHITECTURE.md](../PLUGINS_ARCHITECTURE.md)).

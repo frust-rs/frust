@@ -17,7 +17,7 @@ Frust crates.
 
 ```toml
 [dependencies]
-frust-shared-preferences = "0.5"
+frust-shared-preferences = "0.6"
 ```
 
 On the two OS-shared stores (`NSUserDefaults` and Android `SharedPreferences`)

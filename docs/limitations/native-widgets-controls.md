@@ -135,7 +135,7 @@ request takes that abandoned dialog down first and resolves its abandoned resolv
 the segmented control or the sheet (a macOS `NSPopover` arm is also follow-up); the compile-time
 refusal covers every such target uniformly. The Android embedding ships AndroidX and the plugin's
 Gradle module takes Material Components (`com.google.android.material:material`, the pin row in
-`docs/PLUGINS_DEVELOPMENT.md`), whose theme requirement is
+`docs/plugins/pins-native-widgets.md`), whose theme requirement is
 `native-chrome-android-material3-theme-required`.
 
 **Evidence**: `plugins/native-widgets/src/controls/mod.rs`'s kind tables and their source-scanning
@@ -209,42 +209,6 @@ range.
 
 **Workaround**: keep app-supplied bounds inside 1900-01-01..2100-12-31 where Android matters.
 
-### `native-widgets-android-component-listener-disarm` — releasing a `NativeComponent`'s `ListenerHandle` on Android disarms the listener object, not the view's interface
-
-**Observed**: Android's `View.setOn*Listener` setters each hold exactly one listener, replace it
-outright, and expose no getter — so a release can never confirm it still holds the listener it
-created, and nulling the interface could silently wipe a newer listener a later
-`ComponentCtx::attach_listener` call set on the same view. `ListenerHandle`'s Android `Drop` (and
-the equivalent explicit `ComponentCtx::detach_listener`) therefore never calls a `setOn*Listener`
-setter: it obtains a JNI env from the process VM, checks for a pending Java exception first
-(skipping the disarm and logging if one is pending, since no JNI call is safe with one pending), and
-otherwise calls `FrustNativeListener.disarm()` through `NativeCtx::disarm_listener` — flipping that
-one instance's `@Volatile armed` flag, which every overridden callback checks before reporting —
-then releases both global references regardless of the outcome. A disarmed instance is left set on
-the view: it stays there, inert, until a later `attach_listener` call replaces it or the view itself
-is destroyed. The one place nulling a listener interface remains is `android/ctx.rs`'s
-`unwind_partial_attach`, reached only from inside the same `attach_listener` call that just set
-those interfaces synchronously moments earlier — nothing else can have replaced them in between, so
-nulling is identity-safe there and nowhere else.
-
-**Applies to**: any `NativeComponent` implementor on Android calling `ComponentCtx::attach_listener`
-more than once for the same view, or relying on `detach_listener`/a handle's drop to stop a listener
-from ever firing again on the platform side. The disarm mechanism itself is exercised on a device
-gate, not by a host-only `cargo test` — the host arm's `ListenerInner` stand-in has no `armed` flag
-to disarm.
-
-**Why accepted**: the alternative — nulling the view's interface on release — is exactly the
-regression a review caught: it can wipe a newer listener a later attach already installed. The cost
-of disarming instead is one inert Java listener object per released handle, kept alive by the
-view's listener field — not by any JNI global reference, both of which the drop releases — until a
-later attach replaces it or the view is destroyed.
-
-**Evidence**: `plugins/native-widgets/src/component.rs` — `ListenerHandle`'s doc, the Android
-`ListenerInner` struct, and `impl Drop for ListenerHandle` under `target_os = "android"`;
-`plugins/native-widgets/src/android/ctx.rs`'s `disarm_listener` and `unwind_partial_attach`;
-`plugins/native-widgets/platform/android/src/main/kotlin/dev/frust/nativewidgets/FrustNativeListener.kt`'s
-class doc, `armed`, and `disarm()`.
-
 ### `native-controls-frust-modal-under-native-views` — a frust-drawn modal over native controls shows them through it unless `FRUST_OVERLAYS` is on
 
 **Observed**: a beUI `bottom_sheet`, dialog or scrim is frust paint, and a native control (a
@@ -255,8 +219,9 @@ the modal's scrim (whether a tap on one reaches the control was not checked). On
 Frust parts page
 (OnePlus 9, Android 15) the eight native switches stayed on top of the open bottom sheet's scrim.
 
-**Applies to**: any frust-drawn modal, popover or scrim opened over a page that holds native
-controls, on every host that realises overlays only behind `FRUST_OVERLAYS` (Android, iOS, macOS).
+**Applies to**: any frust paint recorded after a hosted native view's slot (a modal, popover or
+scrim over native controls, or controls drawn over a video or camera picture), on a Mode A surface (macOS always, Android by default, iOS when its host is opaque) while
+`FRUST_OVERLAYS` is off; a Mode B surface already shows frust paint above the native views.
 
 **Why accepted**: the overlay path is the one mechanism that can paint frust content above a native
 view, and it is opt-in while its cost and the Android ordering limit
@@ -266,7 +231,8 @@ or sheet, a pushed page, or a modal over a page with no native controls.
 **Trigger for removal**: overlays on by default, or a modal path that hides the slots under it.
 
 **Evidence**: `examples/native-widgets-demo/README.md`, the 2026-12-14 Frust parts table, row 5
-(and its re-check paragraph, which leaves row 5 unchanged); `docs/native-widgets/composition-modes.md`
+(and its re-check paragraph, which leaves row 5 unchanged) and the iPhone 13 mini Mode B table of
+2026-12-15, row 5, where no native switch is drawn over the sheet; `docs/native-widgets/composition-modes.md`
 (Overlays).
 
 ### `native-views-under-paint-transform` — native views, input shields and IME rects inside content drawn under a paint-only scene transform publish untransformed rects

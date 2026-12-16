@@ -31,16 +31,17 @@ snapshot generator.
   `UpdateRegion` (a partial write, a refused region before any full frame, a format change).
   Verified on Vulkan (NVIDIA T400) and Metal (Apple M4).
 - `crates/frust-testing`: the versioned golden corpus and comparator — a renderer-agnostic
-  `SceneRenderer` pair (`CpuOracle` over the dev-only `vello_cpu` 0.2.0 pin, `EngineOracle` over
-  `frust-gpu`'s `HeadlessTarget`), a 4-channel diff with a separate alpha threshold and 1-px
-  eroded-interior mask, triptych/JSON failure artifacts under `target/frust-testing/`, and the
-  committed `testing/goldens/cpu/` class (unit, adversarial, widget, page, and text cases, incl.
-  `examples/material3-demo`'s standalone page goldens). The adversarial corpus also has an
-  `#[ignore]`d real-GPU arm in `crates/frust-testing/tests/adversarial.rs`: every `adv-*` case
-  through `EngineOracle` (no panic, no validation error, a rendered/refused/CPU-only outcome per
-  case) plus the `adv-5k-layers` bounded-memory assertion on the engine path; it commits no golden.
-  Run it with `WGPU_BACKEND=vulkan WGPU_ADAPTER_NAME=T400 FRUST_GOLDEN_EXPECT_ADAPTER=T400 cargo
-  test -p frust-testing --locked --test adversarial -- --ignored --test-threads=1`.
+  `SceneRenderer` pair (`CpuOracle` over the `vello_cpu` 0.2.0 pin, a normal dependency of
+  `frust-testing`, `EngineOracle` over `frust-gpu`'s `HeadlessTarget`), a 4-channel diff with a
+  separate alpha threshold and 1-px eroded-interior mask, triptych/JSON failure artifacts under
+  `target/frust-testing/`, and the committed `testing/goldens/cpu/` class (unit, adversarial,
+  widget, page, and text cases, incl. `examples/material3-demo`'s standalone page goldens). The
+  adversarial corpus also has an `#[ignore]`d real-GPU arm in
+  `crates/frust-testing/tests/adversarial.rs`: every `adv-*` case through `EngineOracle` (no panic,
+  no validation error, a rendered/refused/CPU-only outcome per case) plus the `adv-5k-layers`
+  bounded-memory assertion on the engine path; it commits no golden. Run it with
+  `WGPU_BACKEND=vulkan WGPU_ADAPTER_NAME=T400 FRUST_GOLDEN_EXPECT_ADAPTER=T400 cargo test -p
+  frust-testing --locked --test adversarial -- --ignored --test-threads=1`.
 - `examples/gallery` (package `frust-gallery`): a hand-authored widget/page case registry, a
   dev-only root workspace member shared by the website's static snapshot generator and the browser
   gallery below. `crates/frust-testing`'s `widget-snapshots` bin walks it through the CPU oracle to
@@ -57,4 +58,5 @@ snapshot generator.
   deliberately not restated here). The job depends on the runner image's Chrome and a
   sha256-verified wasm-bindgen download, so a failure whose logs show neither a panic nor a missing
   `wasm module initialized` line is an environment flake — re-run before investigating. Its sibling
-  gate `scripts/ci/wasm-time-check.sh` is described in [DEVELOPMENT.md](../DEVELOPMENT.md).
+  gate `scripts/ci/wasm-time-check.sh` is described in
+  [compile-and-manual-gates.md](../development/compile-and-manual-gates.md).

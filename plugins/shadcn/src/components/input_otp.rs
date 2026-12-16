@@ -26,9 +26,10 @@
 //! # One control, not N
 //!
 //! Upstream is a single `<input>` with `maxLength`, so the whole group is **one**
-//! tab stop and one focus target: a `Down` anywhere in it claims focus, and every
-//! key arrives focus-routed at this one widget. The boxes are paint, not widgets
-//! — there are no child pods here at all.
+//! focus target (it answers no `is_focusable`, so Tab does not stop on it): a
+//! `Down` anywhere in it claims focus, and every key arrives focus-routed at this
+//! one widget. The boxes are paint, not widgets — there are no child pods here at
+//! all.
 //!
 //! # Editing model
 //!

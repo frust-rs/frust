@@ -29,6 +29,9 @@ keep reaching the child. A cross-axis claim does not block: a horizontal slider 
 drag leaves it to the detector. A vertical or pan winner also stands down for a scroll below that
 can take its vertical direction, flagged or not. A scroll whose content fits leaves the press to a
 control inside it that claimed the scroll's own axis, on any physics, and the detector stands down.
+The opt-in is per detector and is not inherited: with only the outer detector opted in, a same-axis
+detector without it between the outer one and a fitting scroll still starts a drag together with a
+control inside that scroll, and the outer detector stays out.
 
 The claim is a per-press cell. A detector with a drag wired hosts one around its child's primary
 `Down` and claims what it collected, plus its own wired axes, from the host above; `pan_zoom`
@@ -95,7 +98,7 @@ for nothing and the next `Move` resolves the cursor.
   the source's focus; semantics advertise a `Role::Button` source and a `Role::Group` target, each
   supporting `Action::Click`: the target's drops a live, accepting KEYBOARD session onto it (a
   pointer session's `Up` belongs to its source), the source's drops (or cancels) its own live
-  keyboard session and is a plain tap otherwise (see `drag-ghost-pod-no-semantics` in
+  keyboard session and is a plain tap otherwise (see `drag-no-custom-accessibility-actions` in
   [LIMITATIONS.md](../LIMITATIONS.md)). `auto_scroll_zone()` drives an attached `ScrollController`
   toward whichever edge the dragged pointer sits inside (`AutoScroll::edge_px`/`max_px_per_s`).
   `reorderable_list()` composes both over keyed rows with `N + 1` gap targets, firing

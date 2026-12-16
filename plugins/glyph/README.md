@@ -14,7 +14,7 @@ only). The workbench set for editor- and console-style shells adds a navigation 
 a two-pane settings layout (`glyph_two_pane`), key caps (`glyph_kbd`) and menu shortcuts, count
 pills and status dots, an avatar status and corner badge, action alerts (`alert_with`), typed
 toasts (`toast_host_with`), a docked panel (`glyph_docked`), a side sheet that can be a leading
-drawer, a keyboard-first command palette and tooltips that open on hover. The bundled monospace
+drawer, an anchored popover (`glyph_popover`), a keyboard-first command palette and tooltips that open on hover. The bundled monospace
 fonts are behind the default-on `bundled-fonts` feature.
 
 It is built on the `frust` facade's public `authoring` surface only. Applications
@@ -30,7 +30,7 @@ terminal ink is dark under a light scheme by design.
 
 The opt-in `chat` feature adds `frust_glyph::chat`, a family for agent-conversation UIs. It is
 off by default: a default build compiles none of it and gains no dependency. Enable it with
-`frust-glyph = { version = "..", features = ["chat"] }`. The feature turns on three optional
+`frust-glyph = { version = "0.6", features = ["chat"] }`. The feature turns on three optional
 dependencies: `pulldown-cmark` (markdown parsing), `imara-diff` (line diffs) and `web-time`
 (the monotonic clock the countdown and animations read).
 
@@ -67,9 +67,9 @@ A markdown source over `MARKDOWN_MAX_SOURCE_BYTES` (256 KiB) is shown as plain t
 
 The module documentation of `src/chat/mod.rs` holds the contract. `tests/chat_api.rs` composes a
 transcript (message, tool-call, plan, approval and notice rows above a composer), and the catalog's
-**Agent chat** page ([`examples/glyph-catalog`](../../examples/glyph-catalog)) plays a scripted turn
+**Agent chat** page ([`examples/glyph-catalog`](https://github.com/frust-rs/frust/tree/main/examples/glyph-catalog)) plays a scripted turn
 through every component. Known limits are in the `glyph-chat-*` entries of
-[`docs/LIMITATIONS.md`](../../docs/LIMITATIONS.md). The family has headless tests and recorded Android walks of the
+[`docs/LIMITATIONS.md`](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md). The family has headless tests and recorded Android walks of the
 catalog page on two phones; no iPhone, macOS or screen-reader run is recorded.
 
 Documentation and project home: <https://frust.dev>. Source: <https://github.com/frust-rs/frust>.

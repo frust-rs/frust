@@ -73,6 +73,10 @@ phones.
   so focus returns to the last stop that held it, the Composer: after Discard, and after Escape
   following a click inside the panel, a typed letter lands in the Composer, reached by pointer or by
   Tab; with step 6's toggle off nothing holds focus. Windows was not re-walked.
+- **2026-12-16 note:** when these runs were made the beUI `button`, `checkbox`, `radio`, `switch`,
+  `range_slider`, `select` trigger and `tabs`, and the shadcn `checkbox`, `switch`, `slider` and
+  `radio_group`, were not Tab stops. They are now, so the Tab, focus-return and VoiceOver results
+  above for those controls do not describe the current build. A new walk is owed; none has run.
 
 ## Keyboard type and field alignment manual test (Android + iOS)
 

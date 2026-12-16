@@ -45,7 +45,7 @@ Each flow is a bullet in the Data Flow section of the topic file that owns its s
 - [tea-core-and-ui.md](tui/tea-core-and-ui.md) — terminal input to `Message` to `Effect` to repaint.
 - [supervision-and-sessions.md](tui/supervision-and-sessions.md) — session lifecycle, clean session, launch guard, quit, tab closing, build sessions.
 - [session-log-view.md](tui/session-log-view.md) — follow-tail, line selection, copy, clipboard, build-phase labels, log styling, perf, DevTools.
-- [project-workflows.md](tui/project-workflows.md) — recent projects, bootstrap/doctor, scaffold, add-plugin.
+- [project-workflows.md](tui/project-workflows.md) — recent projects, bootstrap/doctor, scaffold, add-plugin (built-in plugins plus those a project dependency declares).
 
 ## Key Types
 

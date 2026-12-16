@@ -411,8 +411,8 @@ const URL_LAUNCHER: PluginSpec = PluginSpec {
 /// `ASWebAuthenticationSessionErrorDomain`, an `extern static` of
 /// `AuthenticationServices.framework`, and the binding's own
 /// `#[link(kind = "framework")]` never reaches Xcode's link of the iOS staticlib
-/// (see [`Contribution::IosFramework`]); the a3-03 device gate's very first Xcode
-/// link of this plugin failed on that symbol. The `<queries>` element for the
+/// (see [`Contribution::IosFramework`]), so without it the Xcode link fails on that
+/// symbol. The `<queries>` element for the
 /// CustomTabsService comes from the module's own manifest via the manifest merger
 /// — the app's manifest is never touched. Desktop (Linux/Windows/macOS) uses the
 /// RFC 8252 loopback backend (`LoopbackSession`); on Linux and Windows a

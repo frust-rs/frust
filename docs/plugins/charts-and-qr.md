@@ -34,4 +34,4 @@ constants.
 
 ## Layer Dependencies
 
-`qr` depends on the `frust` facade only;
+`qr` and `charts` name no framework crate but the `frust` facade (default features off).

@@ -6,7 +6,8 @@ desktop shells: `run_desktop` starts an app with default settings,
 `run_desktop_with` takes a `DesktopConfig` for the app's identity and a
 `DesktopExtensions` implementation for per-OS behaviour. The per-OS crates
 `frust-shell-macos`, `frust-shell-windows` and `frust-shell-linux` implement
-that extension seam. Optional features are `perf-trace`, `devtools` and `gpu`.
+that extension seam. Optional features are `perf-trace`, `devtools`, `gpu`
+and `hotpatch`.
 
 Applications normally reach this crate through the `frust` facade rather than
 depending on it directly.

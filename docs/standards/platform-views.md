@@ -18,7 +18,8 @@ a desktop.
   var`) must drive the window pixel format, the host's native-sibling z-order and the
   `declare_host_translucent_surface` call *together*, in the same branch — splitting them ships
   black rectangles. App Rust has no matching call; only the two mobile shells' own FFI glue may
-  declare it (see `docs/ARCHITECTURE.md`'s Platform-view flow).
+  declare it (see the Platform-view flow in
+  [data-flow.md](../architecture/data-flow.md)).
 - **A desktop host is Mode A: `DesktopExtensions`' platform-view hooks, never an FFI poller.** It
   resolves a slot's `view_type` through `frust_plugin::desktop` rather than naming a plugin crate,
   leaves rects and clips in **logical points**, and treats `on_platform_views_suspended` as

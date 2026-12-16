@@ -5,7 +5,9 @@ The url-launcher, share, secure-storage and IAP plugins and deep-link hand-off.
 ### `iap-desktop-unavailable-v1` — every `frust-iap` call errors on desktop, by deferral not by absence
 
 **Observed**: `Iap`'s desktop (macOS/Linux/Windows) backend reports
-`IapError::NotAvailable(Unavailability::UnsupportedPlatform)` for every call —
+`IapError::NotAvailable(Unavailability::UnsupportedPlatform)` for every store call, and
+`IapError::NotSupportedOnPlatform` for the three platform-specific ones (`acknowledge_purchase`,
+`consume_purchase`, `get_pending_transactions`) —
 there is no in-app-purchase backend on any desktop target in v1.
 
 **Applies to**: macOS, Linux, and Windows, but not uniformly in nature. macOS
@@ -26,7 +28,7 @@ desktop-stanza comment; IAP plugin implementation.
 
 ### `url-launcher-ios-open-failure-unobservable` — an iOS launch failure has nothing left to report back to
 
-**Observed**: `UrlLauncher::open_external` on iOS dispatches the lookup-and-open sequence onto `dispatch_get_main_queue()` asynchronously (`DispatchQueue::exec_async`) and returns `Ok(())` immediately, before that closure has run. The closure's own call, `UIApplication::openURL_options_completionHandler`, passes `None` for the completion handler, so even a successful dispatch reports nothing back into Rust once it runs. A "no handler for this URL" or "app suspended" failure on this path is therefore unobservable to the caller — `open_external` always returns `Ok(())` on iOS regardless of what actually happens.
+**Observed**: `UrlLauncher::open_external` on iOS dispatches the lookup-and-open sequence onto `dispatch_get_main_queue()` asynchronously (`DispatchQueue::exec_async`) and returns `Ok(())` immediately, before that closure has run. The closure's own call, `UIApplication::openURL_options_completionHandler`, passes `None` for the completion handler, so even a successful dispatch reports nothing back into Rust once it runs. A "no handler for this URL" or "app suspended" failure on this path is therefore unobservable to the caller — once a URL passes validation, `open_external` always returns `Ok(())` on iOS regardless of what actually happens; only a URL the validator refuses gets `InvalidUrl`.
 
 **Applies to**: iOS only; every call to `UrlLauncher::open_external` on that platform.
 
@@ -166,7 +168,7 @@ desktop-stanza comment; IAP plugin implementation.
 
 ### `share-android-files-async-staging` — on Android `Share::files` returns `Ok` when the share is enqueued, not when a chooser shows
 
-**Observed**: `Share::files` on Android validates the paths and returns `Ok(Presented)` without blocking on file size; a background thread then copies each file (a snapshot taken at that moment, never a link) into `cacheDir/frust-share/<uuid>/` and starts the chooser. A staging or launch failure is logged under tag `FrustShare` (error class only) and shows no chooser. A chooser Android refuses because the app moved to the background shows nothing and logs nothing. Staging copies persist up to 24 hours, until a later share prunes them, because a receiver may read the content URI late.
+**Observed**: `Share::files` on Android validates the paths and returns `Ok(Presented)` without blocking on file size; a background thread then copies each file (a snapshot taken at that moment, never a link) into `cacheDir/frust-share/<uuid>/` and starts the chooser. A staging or launch failure is logged under tag `FrustShare` (error class only) and shows no chooser. A chooser Android refuses because the app moved to the background shows nothing and logs nothing. Staging copies are kept at least 24 hours, because a receiver may read the content URI late: each later share deletes the staging directories older than 24 hours (`MAX_AGE_MS`) before staging its own, so with no later share they stay until the system clears the app's cache.
 
 **Applies to**: Android; every `Share::files` / `files_anchored` call.
 

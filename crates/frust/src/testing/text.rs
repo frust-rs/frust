@@ -3,9 +3,10 @@
 //!
 //! Runs come from the retained tree, so a label merged into a control (a button's, a checkbox's)
 //! is listed although it has no semantics node. A widget that reports
-//! [`InspectDetail::Clip`] (a scroll or list view, a page view, a viewport, a pan/zoom surface, a
-//! navigator) clips its descendants: the part of a run outside it is hidden, never an overflow.
-//! A `PushClip` by any other widget is not consulted, and a text input's contents are not covered.
+//! [`InspectDetail::Clip`] (a scroll or list view, a page view, a viewport and its slivers, an item
+//! strip, a pan/zoom surface, a navigator, a `clip(child)` view, a clipping `animated_size`, a text
+//! input) clips its descendants: the part of a run outside it is hidden, never an overflow. A
+//! `PushClip` by any other widget is not consulted, and a text input's own runs are not reported.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;

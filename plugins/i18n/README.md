@@ -74,9 +74,6 @@ and formatting are pure Rust, and `src/detect`'s platform reads (Android JNI `Lo
    frust-i18n = "0.6"
    ```
 
-   `<frust>` is the path to your frust checkout — derive it from the `frust = { path = "…" }`
-   line the scaffold already wrote.
-
 2. Create `locales/en/main.ftl` at your project root (alongside `Cargo.toml`):
 
    ```ftl
@@ -198,8 +195,9 @@ wrong.
 
 ### 4a. Dynamic lookup — `t` / `t_args`
 
-The reactive `I18n` handle (§4c) and the headless `ChainResolver` (`Engine::with_chain`) both
-expose:
+The reactive `I18n` handle (§4c) exposes both. The headless `ChainResolver`
+(`Engine::with_chain`) has no `t`: it implements `Resolve::resolve_message`, which returns a
+`Result` instead of softening a miss.
 
 ```rust
 i18n.t("greeting");                                    // no arguments
@@ -329,6 +327,8 @@ When the new tag carries no region itself, `set_locale` retains the region from 
 the new language — so switching from a detected `de-CH` to `set_locale("de")` keeps
 `format_locale()` at `de-CH`, not bare `de`. Pass a region-qualified tag
 (`set_locale("de-AT".parse()?)`) to replace the retained region outright.
+A script-less request keeps the script of the tag it follows in the same way (`zh` after
+`zh-Hans-US` stays `zh-Hans-US`; `I18n::set_locale`'s doc has the full rule).
 
 ### 4d. Detection — `system_locales`
 
@@ -379,9 +379,9 @@ localized-looking number beats no number. `currency`/`date`/`time`/`datetime` re
 `Result<String, I18nError>`, since a bad currency code or an impossible date is a caller
 error worth surfacing.
 
-The same formatters are reachable from inside a `.ftl` message, once you register them —
-call `with_icu_functions` **last**, after every other `LocaleSet` builder call (registering
-your own `NUMBER`/`DATETIME` too fails `Engine::new` with a duplicate-function-id error):
+The same formatters are reachable from inside a `.ftl` message, once you register them with
+`with_icu_functions`, which installs `NUMBER`, `DATETIME`, `RELATIVE_DAY` and `LIST` (registering
+your own function under one of those ids fails `Engine::new` with a duplicate-function-id error):
 
 ```rust
 let engine = frust_i18n::Engine::new(
@@ -456,7 +456,7 @@ Instants render in a venue zone, not the device's, through `jiff`'s bundled tz d
 zone data is read, so DST is identical on every platform):
 
 ```rust
-use frust_i18n::fmt;
+use frust_i18n::fmt::{self, DateLength};
 
 fmt::zoned_civil(1_700_000_000, "Asia/Makassar")?;                    // 2023-11-15 06:13:20
 fmt::datetime_in_zone(&en, 1_700_000_000, "Asia/Makassar", DateLength::Medium)?;
@@ -479,6 +479,7 @@ format both ends and join them with a per-language separator (` – ` for en/es/
 `–` for zh). In a 12-hour locale a shared day period is kept only on the last end:
 
 ```rust
+// `t(h, m)` stands for a `CivilTime { hour: h, minute: m, second: 0 }`; `ja` is a `ja-JP` locale.
 fmt::time_range(&en, t(9, 0), t(11, 0), DateLength::Short)?;   // "9:00 – 11:00\u{202f}AM"
 fmt::time_range(&en, t(11, 0), t(13, 0), DateLength::Short)?;  // "11:00\u{202f}AM – 1:00\u{202f}PM"
 fmt::time_range(&ja, t(9, 0), t(11, 0), DateLength::Short)?;   // "9:00～11:00"
@@ -620,8 +621,8 @@ no separate "restore, then call `set_locale` again" step needed.
 
 ## 6. Platform notes
 
-- **Android** — detection reads `Resources.getSystem().getConfiguration().getLocales()`
-  (`android.os.LocaleList`) through a scoped JNI attach via `frust_plugin::android`, no
+- **Android** — detection reads the application `Context`'s
+  `getResources().getConfiguration().getLocales()` (`android.os.LocaleList`) through a scoped JNI attach via `frust_plugin::android`, no
   Kotlin helper class involved. Every call re-queries this fresh (§4d) — a configuration
   change (the user switches system language while your app is backgrounded) is visible on
   the very next `system_locales()` call, not live-pushed.
@@ -647,7 +648,7 @@ on resume) and calls `I18n::set_locale`. This is a v1 scope line, not a bug — 
 |---|---|---|
 | `frust-api` | on | The reactive `I18n` handle, `provide_i18n`/`use_i18n`/`expect_i18n`/`active_locale` (§4c) — pulls in the `frust` facade. |
 | `persistence` | off | `I18n::with_persistence`, `persisted_locale`, `clear_persisted_locale` (§5) — pulls in `frust-shared-preferences` and implies `frust-api`. |
-| `formatting` | on | `fmt::` — ICU4X decimal/percent/currency/date/time formatting plus the `NUMBER`/`DATETIME` Fluent functions (§4e) — pulls in `icu_decimal`/`icu_datetime`/`icu_plurals`/`icu_experimental` and their support crates. |
+| `formatting` | on | `fmt::` — ICU4X number, currency, date/time, zone, range, relative-day, unit and list formatting plus the `NUMBER`/`DATETIME`/`RELATIVE_DAY`/`LIST` Fluent functions (§4e) — pulls in the ICU4X crates, `jiff` and `iana-time-zone`. |
 
 Independently toggleable — all four combinations (default, `--no-default-features`,
 `--features formatting` alone, `--features frust-api` alone) compile.
@@ -688,7 +689,7 @@ exactly this.
 ## 9. Manual test checklist
 
 A device gate for `frust-i18n`, against an app depending on the plugin per §2 above (the same
-list `docs/PLUGINS_DEVELOPMENT.md`'s i18n section tracks — keep both in sync):
+list `docs/plugins/i18n-gates.md` tracks — keep both in sync):
 
 - **Add Plugin scaffold builds clean.** Apply §2 to a fresh scaffold on all three targets with
   zero hand edits.
@@ -748,10 +749,10 @@ list `docs/PLUGINS_DEVELOPMENT.md`'s i18n section tracks — keep both in sync):
 ## 10. Binary size
 
 The binary size impact of `frust-i18n` at the shipped profile (optimized release build), measured
-with the same build-twice-and-diff procedure `frust-database` §6 uses for its Turso delta — this
-revision also follows §6's *location* instruction (probe out-of-repo), which the previous revision
-of this table did not. **These figures supersede the previous table below**; see *Why the previous
-table was wrong* at the end of this section.
+with the same build-twice-and-diff procedure `frust-database` §6 uses for its Turso delta, with the
+probe kept out of the repository. The figures below are the 2026-08-15 record; they cover the
+formatters the probe calls (step 1) and predate the zone, range, relative-day, unit and list
+formatters of §4e, whose data is not in them.
 
 | Feature set | Binary size | Notes |
 |---|---:|---|
@@ -792,14 +793,13 @@ the table above, the raw figures, date, and toolchain version.
      `fmt::decimal`, `fmt::percent`, `fmt::currency` (a 2-decimal code like `EUR` and a
      0-decimal one like `JPY`), `fmt::date`, `fmt::time`, `fmt::datetime`, a dynamic
      `t`/`t_args` call, a typed `keys::` call, and the `NUMBER()`/`DATETIME()` message
-     resolved through an ICU-function-registered `Engine` (`fmt::with_icu_functions`, called
-     last, over the macro-generated `locale_set()`) — every numeric/date input derived at
+     resolved through an ICU-function-registered `Engine` (`fmt::with_icu_functions`
+     over the macro-generated `locale_set()`) — every numeric/date input derived at
      runtime from `std::env::args().len()`, never a literal, so nothing here is const-foldable.
-     **Baseline revision note**: earlier revisions measured a baseline that declared `frust`
-     but never called it, letting `lto = "fat"` + `strip = "symbols"` dead-strip the facade
-     surface entirely — the messages delta wrongly charged frust's reactive-graph first-use to
-     the plugin instead of to an app already using signals. This revision's baseline fixes that
-     by exercising the same reactive surface every real frust app links.
+     The baseline calls the frust surface on purpose: a baseline that only declares `frust`
+     lets `lto = "fat"` + `strip = "symbols"` dead-strip the facade entirely, and the messages
+     delta would then charge frust's reactive-graph first use to the plugin instead of to an app
+     already using signals.
 
 2. `export CARGO_TARGET_DIR=<probe-dir>/target-<name>` before each build, so the three builds
    neither share nor pollute each other's target directory (nor this repo's own).
@@ -835,14 +835,13 @@ Three independent checks, all against this run's binaries:
 **Plausibility.** ~1.17 MB, not the tens-of-MB the raw `icu_experimental_data`/`icu_datetime_data`
 rlib sizes might suggest, because ICU4X's `compiled_data` feature bakes each data *marker* (one
 static per formatter capability × locale set) separately — only the markers `fmt::decimal`/
-`percent`/`currency`/`date`/`time`/`datetime` actually reference get linked; `icu_experimental`'s
-other formatters (units, person names, list, relative time, …) this crate never calls contribute
-nothing. A low-single-digit-MB delta for exactly this formatter combination is the range this
-task's own acceptance bar called plausible, and is consistent with ICU4X's own published
-baked-data sizing for a similarly-scoped formatter set.
+`percent`/`currency`/`date`/`time`/`datetime` actually reference get linked; the formatters the
+probe does not call (units, lists, relative time, …) contribute nothing to these figures. A
+low-single-digit-MB delta for exactly this formatter combination is consistent with ICU4X's own
+published baked-data sizing for a similarly-scoped formatter set.
 
 **2026-08-15 raw figures** (macOS (darwin-25), release/ship profile, rustc 1.97.1, target
-`aarch64-apple-darwin`, build machine: Apple M4) — baseline revised to exercise frust reactive surface:
+`aarch64-apple-darwin`, build machine: Apple M4), baseline exercising the frust reactive surface:
 
 | Build | Binary size | Bytes |
 |---|---:|---:|
@@ -856,41 +855,6 @@ The probe was scaffolded, built, and deleted entirely outside this repository (a
 directory, never a subdirectory of this checkout, per `frust-database` §6), with a separate
 `CARGO_TARGET_DIR` per build; all three `target-*/` directories were removed afterward — no
 artifact or tracked residue remains from this run.
-
-### Why the previous table was wrong
-
-The table this one replaced reported a **`+49,680`-byte** `formatting` delta and a
-**`+50,144`-byte** `frust-api` delta — both almost certainly measuring nothing. Its own
-302,432-byte ("0.29 MB") *baseline* figure was the tell: a build linking a real `frust` app
-(vello/wgpu and all) cannot plausibly be 0.29 MB, and it wasn't really measuring one — that
-baseline's `frust` dependency was declared but never called into, so `lto = "fat"` +
-`strip = "symbols"` dead-stripped it down to almost nothing, exactly as it must have dead-stripped
-the unreferenced ICU4X data statics in the `formatting` build (whose result also never reached a
-`println!`, or did so only from compile-time-constant inputs). This revision's probe fixes both:
-every call's result is `println!`-ed, every input is runtime-derived, and — per the *Evidence*
-section above — the size jump lands in read-only data, not in dead space. The `messages` delta
-moved for the identical reason: this probe's `messages`-feature build actually resolves a dynamic
-`t`/`t_args` call, a typed `keys::` call, and reads a reactive handle's `.locale()`, none of which
-the previous probe's build exercised either.
-
-One correction from the previous revision beyond the numbers: the probe now lives fully
-**out-of-repo**, matching `frust-database` §6 exactly, so the previous revision's own
-deviation-disclosure paragraph (an in-repo `.tmp/i18n-probe/`) no longer applies and is dropped.
-
-### Baseline revision (2026-08-15, R1-M4)
-
-The 2026-08-15 baseline figures above corrected a measurement defect: the previous baseline arm
-exercised no frust surface at all — it declared `frust` as a dependency but never called it, so
-`lto = "fat"` + `strip = "symbols"` dead-stripped the entire facade/reactive layer before linking,
-charging the ~33KB reactive-graph first-use cost to the messages delta instead of to the
-prerequisite baseline every real app already pays. The revised baseline now exercises the frust
-reactive surface that `I18n` itself uses (`Owner.set()`, `RwSignal::new`/`.set`/`.get()`,
-`provide_context`/`use_context` round-trip), printing all results — the identical "baseline call
-every real frust app makes" that isolates the plugin's own engine/detection/reactive-glue cost.
-The messages and full binaries were rebuilt in the same session to confirm the deltas — both
-drifted 3–4% vs. the prior rebuild, within expected variance from build-system cache effects and
-no cause for re-re-measuring. The prior table's evidence against the old figures (stdout checks,
-data-crate rlib presence, Mach-O section splits) all hold under the new baseline.
 
 ---
 

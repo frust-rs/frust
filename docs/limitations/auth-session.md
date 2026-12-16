@@ -40,7 +40,7 @@ The auth-session plugin: Android Custom Tabs, loopback listener and https callba
 
 ### `auth-session-loopback-first-match-wins-v1` — the loopback listener accepts the first well-formed callback request, not a verified one
 
-**Observed**: `LoopbackSession`'s accept loop resolves on the first request to the reserved path that passes its structural checks (well-formed request line, an exact `Host: 127.0.0.1:<port>` match, `GET`, the reserved path, a URL that passes the crate's validator) — from *any* local client able to reach the loopback interface, another local process or a local web page, not provably the system browser tab this session opened. The listener has no way to tell that tab's own request apart from one any other local process sends to the same port first.
+**Observed**: `LoopbackSession`'s accept loop resolves on the first request to the reserved path that passes its structural checks (well-formed request line, an exact `Host: 127.0.0.1:<port>` match, `GET`, the reserved path, `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document` when those headers are present, a URL that passes the crate's validator) — from *any* local client able to reach the loopback interface, another local process or a local web page, not provably the system browser tab this session opened. The listener has no way to tell that tab's own request apart from one any other local process sends to the same port first.
 
 **Applies to**: every `LoopbackSession`, on Linux, Windows, and macOS alike.
 
@@ -52,7 +52,7 @@ The auth-session plugin: Android Custom Tabs, loopback listener and https callba
 
 ### `auth-session-loopback-local-stall-v1` — a same-user local process can stall acceptance of the real browser redirect
 
-**Observed**: `LoopbackSession`'s accept loop serves one connection at a time; a same-user local process that opens silent or slow connections to the port delays acceptance of the real browser redirect by up to one request-head budget (`CONNECTION_IO_TIMEOUT`, 2 s) per connection it opens, for as long as it keeps doing so. Since commit `5e686576` each connection's read runs in 25 ms polling passes rather than blocking for the full budget, so cancel, a dropped future, and `LoopbackOptions::timeout` still take effect within about one poll interval even mid-connection — the stalling process delays the real callback, it cannot wedge the `Busy` slot past the app's own timeout.
+**Observed**: `LoopbackSession`'s accept loop serves one connection at a time; a same-user local process that opens silent or slow connections to the port delays acceptance of the real browser redirect by up to one request-head budget (`CONNECTION_IO_TIMEOUT`, 2 s) per connection it opens, for as long as it keeps doing so. Each connection's read runs in 25 ms polling passes rather than blocking for the full budget, so cancel, a dropped future, and `LoopbackOptions::timeout` still take effect within about one poll interval even mid-connection — the stalling process delays the real callback, it cannot wedge the `Busy` slot past the app's own timeout.
 
 **Applies to**: every `LoopbackSession`, on Linux, Windows, and macOS alike.
 
@@ -87,20 +87,6 @@ The auth-session plugin: Android Custom Tabs, loopback listener and https callba
 **Trigger for removal**: Custom Tabs gain a supported close or dismiss call, or the Android backend moves to a surface the host can dismiss.
 
 **Evidence**: `plugins/auth-session/platform/android/src/main/kotlin/dev/frust/authsession/FrustAuthSessionHost.kt`'s `cancel` entry point; `plugins/auth-session/src/lib.rs`'s `AuthSessionCancel` rustdoc (*Android* bullet).
-
-### `auth-session-https-callback-unverified-v1` — the `https` callback form is not device-verified, and is refused below iOS 17.4 / macOS 14.4
-
-**Observed**: `AuthCallback::Https` starts only where a backend can catch it: Apple systems with `ASWebAuthenticationSessionCallback` (iOS 17.4, macOS 14.4; a runtime check in `apple.rs`) and Android through Auth Tab (Chrome 137+) with Digital Asset Links. Below those, a custom scheme still works through the older initializer but an `https` callback is refused with `AuthSessionError::HttpsCallbackUnsupported`. No device run has completed an `https` redirect, because no test domain exists: only the two probes in `auth-session-apple-unassociated-https-reads-as-cancelled-v1` and the Android Auth Tab probe (the request is accepted and a tab opens; no redirect was sent) were run.
-
-**Applies to**: any app that uses `AuthSessionRequest::https`; custom-scheme requests are unaffected.
-
-**Workaround**: custom-scheme requests everywhere, or `LoopbackSession` on desktop; test an `https` callback against your own associated domain before shipping it.
-
-**Why accepted**: the correct domain association (`apple-app-site-association`, `assetlinks.json`) is the app owner's to host, so no in-repo gate can run the end-to-end case.
-
-**Trigger for removal**: a device gate completes an `https` callback with a correctly associated domain on iOS and Android.
-
-**Evidence**: `plugins/auth-session/src/apple.rs` and `src/lib.rs` (`AuthCallback::Https`, *The `https` form*); `examples/playground/README.md` Gate checklist (the `Auth: https-callback` and `Sign-in: https-callback request` rows).
 
 ### `auth-session-apple-unassociated-https-reads-as-cancelled-v1` — an `https` callback for an unassociated domain resolves `Ok(Cancelled)` with no UI on Apple
 

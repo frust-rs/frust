@@ -30,7 +30,7 @@ transport.
 
 ## Layer Dependencies
 
-`clean-signals-frust` instead depends on the `frust` facade crate — its sole framework dependency —
+`clean-signals-frust` depends on the `frust` facade crate, its sole framework dependency,
 to bind a `clean_signals` controller into a `Component`'s reactive `Owner`.
 
 `network-image` is a facade-tier plugin like `clean-signals-frust`, with one sanctioned extra edge:

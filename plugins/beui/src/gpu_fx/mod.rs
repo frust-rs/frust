@@ -77,8 +77,8 @@
 //!   render a display list into an offscreen texture, but the widget-facing
 //!   paint trait exposes no route to one — see *The widget side* below.
 //!   Until that exists, a 3D face carries no text and no child widgets.
-//! - **The composite is always blended, never opaque**
-//!   (`docs/LIMITATIONS.md`'s `engine-scene-texture-always-blended`), so a
+//! - **The composite is always blended, never opaque** (the engine cannot read
+//!   the texels to know; see `ExternalFrame::bind_texture_with`), so a
 //!   fully opaque face still pays the blend and never occludes 2D content
 //!   behind it through depth.
 //! - **The 3D path is off on Android and iOS**: every shell publishes a

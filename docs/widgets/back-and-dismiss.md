@@ -18,6 +18,11 @@ Read when: changing back arbitration, `BackPolicy`, `overlay_host()`, edge-swipe
     `reduce_motion` an armed swipe collapses to `ReducedCrossfade` on its first
     paint. **R-B3-inner:** a left-edge `Down` does not capture, so a nested navigator underneath can
     arm too; the outer only defers at the `Move` steal, after reading back the inner's claim.
+  - **While an edge swipe is undecided** (from the steal until its settle finalizes), depth,
+    `can_pop` and back interest keep the pre-swipe values, so a back press is claimed; a `Pop`
+    back completes the swipe and pops nothing beneath it. `PageReach` follows the published depth
+    and may differ from `input_routed_pages()` in that window. A new primary press settles a
+    swipe whose release never came, as a cancel. Detail in [navigation.md](navigation.md).
   - **`PushOptions::can_pop(cell)`** is the counterpart of Flutter's `PopScope(canPop:)`: a live
     `Rc<Cell<bool>>` gate on a `BackPolicy::Pop` page (ignored for `DismissAnimated`/`Veto`). The
     navigator reads it at every decision, so flipping it from an event handler takes effect on the

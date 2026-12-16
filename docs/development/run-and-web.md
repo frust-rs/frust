@@ -55,8 +55,9 @@ device selected it falls back to a streamed `cargo run` (desktop preview, or `--
 Android/iOS builds take a few minutes.
 
 **`--features <spec>` passthrough** (`run`, `build apk|appbundle|ios|ipa`; repeatable/comma-
-splittable; appended after the mode's own feature selection; refused on `build macos|windows|linux`;
-the four release lanes additionally refuse a devtools-enabling token) is detailed in
+splittable; appended after the mode's own feature selection; refused on
+`build macos|windows|linux|web`; the four release lanes additionally refuse a devtools-enabling
+token) is detailed in
 [CLI_ARCHITECTURE.md](../CLI_ARCHITECTURE.md). **High refresh-rate hints.** A generated app's iOS
 `CADisplayLink` requests a 30–120Hz `preferredFrameRateRange`; Android calls
 `Surface.setFrameRate()` (API 30+) — both unverifiable on the iOS Simulator or most Android

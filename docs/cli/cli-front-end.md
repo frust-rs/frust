@@ -37,12 +37,12 @@ CLI (see [LIMITATIONS.md](../LIMITATIONS.md) for the no-headless/CI consequence)
 Within `frust-drive`, `anyhow` sits at the CLI/pipeline-core boundary while library-contract errors
 use `thiserror` enums; `serde`/`serde_json`/`toml`/`toml_edit` handle manifest and build-report
 serialization plus format-preserving `Cargo.toml` edits; `minijinja` and `include_dir` embed and
-render the `crates/frust-drive/templates/app/` tree at compile time. `notify` is `frust-cli`-only —
-`run --watch`'s filesystem watcher has no reason to live in the shared library. `ctrlc` is a
-`frust-drive` dependency (`frust-cli` also links it directly for its own `--watch` group-kill
-handler); `frust-drive::interrupt` is the process's single SIGINT/SIGTERM/SIGHUP owner (see Data
-Flow below), and a second `ctrlc::set_handler` anywhere in the same process is a hard error by
-design.
+render the `crates/frust-drive/templates/app/` tree at compile time. `notify` is not a `frust-drive`
+dependency — `frust-cli`'s `run --watch` and `frust-tui`'s watch view each carry their own
+filesystem watcher. `ctrlc` is a `frust-drive` dependency (`frust-cli` also links it directly for
+its own `--watch` group-kill handler); `frust-drive::interrupt` is the process's single
+SIGINT/SIGTERM/SIGHUP owner (see Data Flow below), and a second `ctrlc::set_handler` anywhere in the
+same process is a hard error by design.
 
 CLI carries several boundary facts as hard contracts rather than style: `frust-drive`'s
 build/run/scaffold/plugin logic is print-free, threading an `on_line` sink or returning values, so
@@ -68,10 +68,12 @@ rather than inheriting the terminal, so raw child output can't garble a caller's
 - `Cli` (`clap`) parses `argv` into an optional `Command`; with none given, `main` resolves a
   TTY-gated default (stdin and stdout must both be terminals) to `Command::Tui`, otherwise it prints
   help and exits 2 (exit code 2 is preserved; help content is unchanged — only the stream moved,
-  from stderr to stdout). The two non-interactive refusals deliberately differ in **exit code**, not
-  just wording — bare `frust` → help on stdout + exit 2; explicit `frust tui` → error on stderr +
-  exit 1. `dispatch` then builds the one `RealProcessRunner` and injects it into every handler — no
-  handler ever shells out directly.
+  from stderr to stdout). The both-streams gate is deliberately conservative: `frust tui
+  </dev/null` is refused, a pty-allocating harness (`ssh -t`, `docker run -it`, `expect`) passes it
+  and opens the interactive TUI, and there is no environment escape valve. The two non-interactive
+  refusals deliberately differ in **exit code**, not just wording — bare `frust` → help on stdout +
+  exit 2; explicit `frust tui` → error on stderr + exit 1. `dispatch` then builds the one
+  `RealProcessRunner` and injects it into every handler — no handler ever shells out directly.
 
 - `tui` (explicit subcommand, or the bare-`frust` default above): `Command::Tui` hands off entirely
   to `frust-tui`'s own async runtime (see [TUI_ARCHITECTURE.md](../TUI_ARCHITECTURE.md)), which may

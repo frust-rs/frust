@@ -38,28 +38,12 @@ nothing stops an app from reaching around `Database` with raw SQL that breaks it
 journal mode or applies encryption.
 
 **Why accepted**: this is the verified intersection of what both engines' SQLite builds
-(bundled `rusqlite` 3.54.1; turso self-reports `sqlite_version()` 3.50.4) actually
+(bundled SQLite 3.54.1 through `rusqlite`; turso self-reports `sqlite_version()` 3.50.4) actually
 support in common — not a narrower promise than necessary, but not a general SQLite-file
 compatibility guarantee either.
 
 **Evidence**: `plugins/database/src/conformance.rs`'s cross-engine round-trip tests and
 module doc; `plugins/database/README.md` §5.3.
-
-### `db-ui-thread-docs-only` — no typed guard against calling `Database` on the platform UI thread
-
-**Observed**: unlike the boundary the `AsyncContext` error covers for turso, there is no
-guard of any kind — typed or otherwise — against calling `Database::execute`/`query`/
-`transaction` synchronously from the platform UI thread. It blocks the UI thread exactly
-like any other blocking call would.
-
-**Applies to**: both engines, on every platform. The documented mitigation is calling
-through `frust_reactive::spawn_blocking`, never directly from `build()`/an event handler.
-
-**Why accepted**: matches the `secure-storage` precedent already established in this
-tier — a code guard would need FFI/thread-identity dependencies this pure-Rust plugin
-deliberately avoids pulling in just to detect a caller mistake the docs already state.
-
-**Evidence**: `plugins/database/src/lib.rs`'s module doc (Threading model); `plugins/database/README.md`'s Threading section.
 
 ### `db-asynccontext-partial-guard` — the turso `AsyncContext` guard cannot see a call from inside a spawned async task
 
@@ -114,27 +98,3 @@ own concurrency policy — and was explicitly ruled out of v1 scope rather than 
 `OnceLock<Result<Handle, String>>` and the one spawned bridge thread);
 `plugins/database/README.md` §4's `engine-turso` qualifier beside the `tokio::join!`
 example.
-
-### `db-rollback-failure-residual` — a failed recovery ROLLBACK can leave a handle silently mid-transaction
-
-**Observed**: `Database::transaction`'s `RollbackGuard` rolls the transaction back on
-every abnormal exit (closure `Err`, failing `COMMIT`, panicking closure), but that
-recovery `ROLLBACK` is itself issued best-effort (`let _ =`). If it also fails — an I/O
-error mid-WAL-rollback, disk full — the connection is handed back with the transaction
-still open and no taint recorded: the next `transaction()` on the handle fails at
-`BEGIN`, and bare `execute`/`query` calls silently join the orphaned transaction, whose
-writes are discarded when the handle drops.
-
-**Applies to**: both engines; only reachable when a `ROLLBACK` statement fails
-immediately after another failure on the same connection (a second-order fault).
-
-**Why accepted**: the primary failure paths are closed — the
-guard makes "no exit without a rollback attempt" structural, and the double-fault
-window is narrow and requires storage-level failure. A `tainted`-handle flag with a
-typed error on subsequent use is the known remedy if this residual is later promoted.
-Apps needing robustness
-against this class drop the handle on any `transaction` error and reopen (README §4a).
-
-**Evidence**: `plugins/database/src/lib.rs` `RollbackGuard::drop` (best-effort
-`ROLLBACK`), the qualified poison-policy doc on `lock_conn`, README §4a's closing
-caveat.

@@ -314,8 +314,8 @@ pub fn datetime_with(
 /// # }
 /// ```
 ///
-/// Call it last, after every `with_locale`/`with_function` call: registering
-/// a `NUMBER` or `DATETIME` of your own as well makes [`Engine::new`](crate::Engine::new)
+/// It may come before or after the other builder calls. Registering a `NUMBER`
+/// or `DATETIME` of your own as well makes [`Engine::new`](crate::Engine::new)
 /// fail with a duplicate-function-id error. See [`fluent_fns`] for the
 /// argument and option contract both functions honor.
 pub fn with_icu_functions(set: LocaleSet) -> LocaleSet {

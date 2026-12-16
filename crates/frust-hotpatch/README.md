@@ -5,9 +5,10 @@ table, so a patch library built from edited code takes effect in a running proce
 restart. It is a frust-owned port of the [subsecond](https://crates.io/crates/subsecond) 0.7.10
 runtime and stays wire-compatible with `dx` (dioxus-cli) 0.7.10, which still builds the patches.
 
-The crate is published with the workspace so that `frust-core`'s optional dependency on it
-resolves from crates.io. It is reached only through `frust-core`'s opt-in `hotpatch` feature and is
-absent from every default dependency graph.
+The crate is published with the workspace so that `frust-core`'s optional dependency on it resolves
+from crates.io. It is reached only through the opt-in `hotpatch` features of `frust-core` (the
+jump-table seam) and `frust-shell-common` (the in-app apply), which the facade's own `hotpatch`
+feature enables, and is absent from every default dependency graph.
 
 ## Scope
 
@@ -21,8 +22,10 @@ absent from every default dependency graph.
   call. `apply_patch`'s contract covers that: the table must be built against this exact
   executable, **and** every mapped function's argument, return and capture types must keep their
   layout between the running image and the patch. Symbol names do not encode layout, so a field
-  added to a component's `State` keeps the entry and breaks the second condition (RESULTS.md row
-  D2 in the spike); checking it is the patch builder's job (the spike's PORT.md, section 2(c)).
+  added to a component's `State` keeps the entry and breaks the second condition (row D2 of the
+  [spike's RESULTS.md](https://github.com/frust-rs/frust/blob/main/examples/hotpatch-spike/RESULTS.md));
+  checking it is the patch builder's job (section 2(c) of the
+  [spike's PORT.md](https://github.com/frust-rs/frust/blob/main/examples/hotpatch-spike/PORT.md)).
 - `apply_patch`, `get_jump_table`, `register_handler`, and `load_patch_library` (the platform
   loader `apply_patch` uses: `libloading` on desktop, memfd + `android_dlopen_ext` on Android).
 - The app-owned anchor: the app defines `#[unsafe(no_mangle)] pub extern "C" fn
@@ -56,8 +59,8 @@ absent from every default dependency graph.
 - The aarch64 Android pointer-tag handling: lookups strip the top byte and re-apply it to the
   patched address (the masking helper is compiled and tested on every host).
 
-A runner hands a table received from `dx` to this crate by a serde round-trip (see
-`examples/hotpatch-spike/runner/src/main.rs`).
+A runner hands a table received from `dx` to this crate by a serde round-trip (see the
+[spike runner](https://github.com/frust-rs/frust/blob/main/examples/hotpatch-spike/runner/src/main.rs)).
 
 ## The patch boundary
 

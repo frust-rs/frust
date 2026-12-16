@@ -2,16 +2,17 @@
 
 ## Overview
 
-RENDER covers two crates that turn a display list and styled text into pixels. `frust-render` is the
+RENDER covers four crates that turn a display list and styled text into pixels: `frust-render` and
+`frust-text` below, plus `frust-gpu` and `frust-engine` (see GPU Substrate). `frust-render` is the
 wgpu GPU backend that presents the renderer-agnostic `frust-scene` display list to a window surface,
 driving the frust-owned `frust-engine` strip renderer (the only renderer this crate contains — see
 GPU Substrate below) and owning the render-path decision, the engine's adapter capability gate, and
 per-surface fragment-shader effects. `frust-text` is frust's own text stack — a font oracle (per-OS
 fallback), a shaping driver over `parley_engine`, frust's line layout and its own editor — behind a
 renderer-agnostic API (`TextContext`/`TextStyle`/`TextLayout`) producing `frust-scene` `GlyphRun`s,
-plus the `TextEditor` engine the platform IME bridges drive. Both crates keep their heavy engine
-dependencies (`wgpu`, `parley_engine`) out of their public surface so the GPU and text backends stay
-swappable.
+plus the `TextEditor` engine the platform IME bridges drive. `frust-render` and `frust-text` keep
+their heavy engine dependencies (`wgpu`, `parley_engine`) out of their public surface so the GPU and
+text backends stay swappable.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how RENDER relates to the other units.
 

@@ -2,22 +2,6 @@
 
 Window, decoration, menu, installer and lifecycle limits of the macOS, Linux and Windows shells.
 
-### `desktop-shells-runtime-unverified` — the Linux desktop shell's Wayland `app_id` pairing is unverified
-
-**Observed**: the Linux desktop shell's window identity has been observed on X11 only (2026-09-13,
-KDE on Xorg, NVIDIA T400: `WM_CLASS` matched the app id, the `.desktop` entry paired via
-`StartupWMClass`, and `_NET_WM_ICON` rendered in the titlebar and taskbar). Under a Wayland session
-the `app_id` pairing with the `.desktop` entry has not been observed, so whether the compositor
-groups the window under the app's entry and icon is unconfirmed.
-
-**Applies to**: a Linux desktop app under a Wayland session.
-
-**Why accepted**: the call site was read against vendored winit source (0.30.13), and Wayland is a
-distinct winit backend for the `app_id` path that has not yet been run for this pairing.
-
-**Evidence**: the Linux row of `docs/SHELLS_DEVELOPMENT.md` § Per-OS desktop shell gate ("the Wayland
-`app_id` pairing is still owed").
-
 ### `desktop-decorations-creation-time-only` — the window frame style is fixed when the window is created
 
 **Observed**: `DesktopConfig::decorations` and `title_buttons` are read once, while the window
@@ -35,21 +19,6 @@ known use picks one style at startup.
 
 **Trigger for removal**: an app that needs a live switch, and a gate showing the switch is sound on
 each OS.
-
-### `desktop-macos-begin-resize-unsupported` — `BeginResize` is a no-op on macOS
-
-**Observed**: winit's `drag_resize_window` returns `NotSupported` on macOS, so the executor logs
-one warning and does nothing. AppKit keeps its own edge resizing on both decoration levels, which
-covers the use (the macOS decorations gate checked both).
-
-**Applies to**: macOS desktop apps using `window_drag_region(..).resize(edge)` or
-`WindowCommand::BeginResize`.
-
-**Why accepted**: the OS already resizes from the window edges; an app hides its resize strips on
-macOS and while maximized or fullscreen.
-
-**Evidence**: `crates/frust-shell-desktop/src/window_control.rs` (`execute`);
-`crates/frust-widgets/src/window_drag_region.rs` module docs.
 
 ### `desktop-title-buttons-macos-best-effort` — traffic-light placement under `NoTitleBar` is best effort
 
@@ -81,8 +50,8 @@ Windows gate saw no menu bar drawn, no space reserved, and nothing opening where
 **Why accepted**: an app that draws its own title bar draws its own menu there; keyboard access to
 the hidden `HMENU` is untested.
 
-**Evidence**: Windows row of the decorations gate (SHELLS_DEVELOPMENT.md § Decorations and window
-commands); `crates/frust-shell-windows/src/lib.rs` (`menu_on_undecorated` and its warning).
+**Evidence**: Windows row of the decorations gate (`docs/shells/manual-tests-desktop.md` § Decorations and
+window commands); `crates/frust-shell-windows/src/lib.rs` (`menu_on_undecorated` and its warning).
 
 **Trigger for removal**: the shell skips the `HMENU` when undecorated, or the combination is
 documented as unsupported in the API.
@@ -97,8 +66,8 @@ compositor hides the surface); restoring is the compositor's, not the app's.
 
 **Why accepted**: a protocol limit, not a frust gap; X11, Windows and macOS report it.
 
-**Evidence**: Linux Wayland row of the decorations gate (SHELLS_DEVELOPMENT.md § Decorations and
-window commands); `crates/frust-shell-desktop/src/window_control.rs` (`is_minimized`).
+**Evidence**: Linux Wayland row of the decorations gate (`docs/shells/manual-tests-desktop.md` § Decorations
+and window commands); `crates/frust-shell-desktop/src/window_control.rs` (`is_minimized`).
 
 ### `desktop-macos-reopen-gap-already-active` — Dock-click reopen does not re-show an already-active hidden window
 
@@ -120,26 +89,27 @@ available substitute; the gap's exact shape was confirmed live on real hardware.
 Dock click on the already-active app with the window hidden did not re-show it (gap reproduced
 exactly); the inactive-path reopen works.
 
-### `desktop-macos-quit-skips-executor-drop` — ⌘Q/menu Quit bypasses the whole `ShellHandler` `Drop` chain
+### `desktop-macos-quit-skips-executor-drop` — ⌘Q, menu, Dock and logout Quit bypass the whole `ShellHandler` `Drop` chain
 
-**Observed**: `frust-shell-macos` leaves Quit on muda's predefined AppKit `terminate:` action (both
-⌘Q and the menu item) because it must work while the window is hidden, when no frames are being
-produced to service a pumped quit request. On that route winit dispatches `LoopExiting`, but
+**Observed**: `frust-shell-macos`'s app-menu Quit (⌘Q) is a frust-owned item (`frust.app.quit`)
+answered synchronously on the AppKit main thread, so it works while the window is hidden; it asks
+`frust_reactive::request_app_exit()` and on `Exit` calls `-[NSApplication terminate:]`, the route
+Dock Quit and logout also take. On that route winit dispatches `LoopExiting`, but
 `run_app` never returns — AppKit tears the process down itself instead of returning control to
 Rust, so none of `ShellHandler`'s locals unwind. That skips its entire `Drop` chain, not only the
 frame executor: app `State`, `RenderRoot`, `TextContext`, the accesskit adapter, `FrameExecutor`
-(render-thread join, final present, best-effort pipeline-cache persist), `MacosExtensions`' menu +
+(render-thread join and final present), `MacosExtensions`' menu +
 observer, and anything else reachable from app `State` — including cleanup that would normally ride
 root-`Owner` disposal rather than a hand-rolled `Drop` (see
 [docs/CODE_STANDARDS.md](../CODE_STANDARDS.md) § State & Reactivity Conventions). A window-close
 request under the default policy (`CloseAction::Exit`) is unaffected and does take the full
 drop-chain shutdown.
 
-**Applies to**: macOS apps quitting via ⌘Q or the app menu's Quit item.
+**Applies to**: macOS apps quitting via ⌘Q, the app menu's Quit item, Dock Quit or logout.
 
-**Why accepted**: scoped to the frame executor only — its skipped pipeline-cache persist is a
-documented no-op on macOS already (Metal has no `PIPELINE_CACHE`, per `frust-shell-desktop`'s own
-`cache` module docs), and nothing in the crate calls `std::process::exit`, so nothing observable is
+**Why accepted**: scoped to the frame executor only — it holds no pending cache write (the
+desktop shell persists the pipeline cache once, after the surface install, and Metal has no
+`PIPELINE_CACHE` anyway, per `frust-shell-desktop`'s own `cache` module docs), and nothing in the crate calls `std::process::exit`, so nothing observable is
 lost there specifically. That scoping does **not** extend to the rest of the skipped chain: an app
 holding an OS-resource-owning plugin handle in its `State` gets no chance to release it on this
 route. `frust-camera`'s `AppleSession` (shared by macOS and iOS; its `Drop` releases the capture
@@ -147,7 +117,8 @@ device) is a real current instance of this, not a hypothetical one — a `Camera
 from app `State` on this quit route leaves the camera device unreleased by any Rust-side cleanup.
 Both routes were observed live on real hardware. A later fix would route termination through
 `appkit_glue`'s `applicationShouldTerminate:` (`NSApplication.TerminateReply.terminateLater`, run
-the graceful shutdown, then `terminateNow`) instead of the current predefined action.
+the graceful shutdown, then `terminateNow`) instead of the current
+immediate `terminate:` call.
 
 **Evidence**: `plugins/camera/src/apple.rs` (`AppleSession`'s `Drop`, module doc's macOS-shares-the-Apple-arm
 note). Runtime confirmation on a MacBook:
@@ -308,15 +279,15 @@ exit that hangs or drags can sit in either with no cause given. Each wait now lo
 `exit: shell returned`; a render thread still running after 2 s adds one `warn`, `exit: still
 waiting for the render thread after 2000 ms`, and the wait carries on. The lines say where the time
 went, not why the render thread or the clipboard manager is slow. They are never written on macOS
-when the app quits through Cmd+Q or the menu's Quit item, which ends the process without returning
-from the loop (see `desktop-macos-quit-skips-executor-drop`).
+when the app quits through Cmd+Q, the menu's Quit item, Dock Quit or logout, which end the process
+without returning from the loop (see `desktop-macos-quit-skips-executor-drop`).
 
 **Applies to**: Linux, Windows and macOS apps that exit by closing the window, or by a quit that
 returns from the event loop.
 
 **Workaround**: read the last `exit:` line in the log; the wait that follows it is the slow one.
 
-**Why accepted**: forcing the exit would skip the final present and the cache persist, so the
+**Why accepted**: forcing the exit would skip the render thread's final present, so the
 shell logs and keeps waiting rather than guess which waits are safe to cut.
 
 **Trigger for removal**: a cause is found for the slow wait and fixed, or the waits are bounded.

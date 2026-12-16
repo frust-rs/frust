@@ -10,9 +10,9 @@ exercising the memory-pressure levels.
 
 ## Deep-link manual test (Android)
 
-A device/emulator gate for `nativeOnDeepLink` ([SHELLS_ARCHITECTURE.md](../SHELLS_ARCHITECTURE.md)'s
-cross-cutting host-signal flow, deep-link) on a project scaffolded with `--deeplink-scheme <scheme>
-[--deeplink-host <host>] [--deeplink-https-host <host>]`, via `frust run -d <device>`:
+A device/emulator gate for `nativeOnDeepLink` (each mobile shell holds one pending link until Rust
+is ready, see [ios-shell.md](ios-shell.md)) on a project scaffolded with `--deeplink-scheme
+<scheme> [--deeplink-host <host>] [--deeplink-https-host <host>]`, via `frust run -d <device>`:
 
 ```bash
 # Cold start (app not running; queues until the native handle exists):
@@ -40,7 +40,7 @@ regardless of the app's theme).
 
 Rebuilding against the current embedding already fixes the bars and the insets even on the legacy
 theme — `FrustActivity.onCreate` adds `FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS` itself on API < 35 (see
-[SHELLS_ARCHITECTURE.md](../SHELLS_ARCHITECTURE.md)'s cross-cutting host-signal flow) — but it keeps
+[lifecycle-and-signals.md](lifecycle-and-signals.md)'s Android edge-to-edge entry) — but it keeps
 logging one `frust`-tagged warning naming this section until the manifest theme actually moves.
 
 **Verify** (against a debug APK — `frust-insets` logs only under `cfg!(debug_assertions)`, at Info,

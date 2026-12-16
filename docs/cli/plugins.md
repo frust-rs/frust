@@ -37,25 +37,28 @@ pending-edit reporting.
   with a `min_ios`) and a registry value that can never apply is `InvalidContribution`. The built-in
   registry's thirty-two top-level entries include the five design-system plugins (`glyph`/
   `material`/`cupertino`/`shadcn`/`beui`) — the TUI's Add Plugin dialog lists the built-in registry
-  only, not manifest-described plugins. The newest are `models` (the Cargo dependency plus the app's
-  own `android.permission.INTERNET`, since the scaffold declares it only in its debug and profile
-  manifests) and `onnx` (the dependency, `AndroidLibcxxShared`, the same permission, and on iOS
-  `-lc++` as an `IosLibrary` plus the CoreML and Foundation frameworks; no Gradle module; it
-  requires iOS 15.1), then `charts` (`CargoDep`-only, like `qr`; live charts over shared data
-  handles that repaint on write), then `beui` (`CargoDep`-only, like the other design systems), then
-  `background-task` (the Cargo dependency plus the plugin's own Gradle module carrying the short
-  foreground service; the iOS assertion needs only the already-linked UIKit), then `photo-library`
-  (the plugin's own Gradle module for the Photo Picker host and the `PhotosUI` framework link; no
-  permission and no plist entry in the base, since the system pickers need neither; its optional
-  `library` feature adds the Cargo feature, the Android `READ_MEDIA_*` permissions,
-  `NSPhotoLibraryUsageDescription` and the `Photos` and `ImageIO` links (the latter for
-  `asset_metadata`, the same value `decode` writes, so both features link it once); its optional
-  `save` feature adds the Cargo feature, `NSPhotoLibraryAddUsageDescription` and the `Photos` link,
-  repeating `permissions`' `photos-add` lines so both compose without duplicates, and no Android
-  permission; its optional `decode` feature adds the Cargo feature and the `ImageIO` link, with no
-  permission or plist entry), then `permissions` (the plugin's own Gradle module plus five optional
-  features — `photos`, `photos-add`, `camera`, `microphone`, `media-location` — each carrying its
-  app-side `ManifestPermission`s, Info.plist usage strings, framework links and, for
+  plus the plugins a project dependency declares in its own package manifest. The newest are
+  `models` (the Cargo dependency plus the app's own `android.permission.INTERNET`, since the
+  scaffold declares it only in its debug and profile manifests) and `onnx` (the dependency,
+  `AndroidLibcxxShared`, the same permission, and on iOS `-lc++` as an `IosLibrary` plus the CoreML
+  and Foundation frameworks; no Gradle module; it requires iOS 15.1), then `charts`
+  (`CargoDep`-only, like `qr`; live charts over shared data handles that repaint on write), then
+  `beui` (`CargoDep`-only, like the other design systems), then `background-task` (the Cargo
+  dependency plus the plugin's own Gradle module carrying the short foreground service; the iOS
+  assertion needs only the already-linked UIKit), then `photo-library` (the plugin's own Gradle
+  module for the Photo Picker host and the `PhotosUI` framework link; no permission and no plist
+  entry in the base, since the system pickers need neither; its optional `library` feature adds the
+  Cargo feature, the Android `READ_MEDIA_*` permissions, `NSPhotoLibraryUsageDescription` and the
+  `Photos` and `ImageIO` links (the latter for `asset_metadata`, the same value `decode` writes, so
+  both features link it once); `library-images` and `library-videos` do the same for one media
+  kind (the image or the video read permission, with `READ_MEDIA_VISUAL_USER_SELECTED` and
+  `READ_EXTERNAL_STORAGE`); its optional `save` feature adds the Cargo feature,
+  `NSPhotoLibraryAddUsageDescription` and the `Photos` link, repeating `permissions`' `photos-add`
+  lines so both compose without duplicates, and no Android permission; its optional `decode` feature
+  adds the Cargo feature and the `ImageIO` link, with no permission or plist entry), then
+  `permissions` (the plugin's own Gradle module plus seven optional features — `photos`,
+  `photos-images`, `photos-videos`, `photos-add`, `camera`, `microphone`, `media-location` — each
+  carrying its app-side `ManifestPermission`s, Info.plist usage strings, framework links and, for
   camera/microphone, macOS entitlements; an entry the app already has, such as the `camera` plugin's
   `NSCameraUsageDescription`, is left alone), then `device-info` (a Cargo-dependency-only entry),
   then `material-i18n` and `connectivity`, then `share` (the Cargo dependency plus its own Gradle
@@ -80,28 +83,32 @@ pending-edit reporting.
   references must be linked by the app. `Contribution::IosLibrary` (first used by `onnx`; a
   manifest's `libraries` key) appends `-l<name>` to the same lists. A manifest `libraries` name
   starting with `-` or `.` is refused. New apps are scaffolded at iOS 15.1.
-  `Contribution::AndroidThemeParent` (built-in only; `native-widgets`, whose three contributions are
-  it, the Cargo dependency and its Gradle module, asks for `Theme.Material3.DayNight.NoActionBar`)
-  is decided by the manifest's activity theme first: a `Theme.Material3`,
-  `Theme.Material3Expressive` or `Theme.MaterialComponents` style is already satisfied; under
-  `@style/FrustAppTheme` the parent is followed through the app's styles and rewritten when it is
-  missing or ends in a platform theme, else (Material, unresolved) kept; any other manifest theme,
-  or `FrustAppTheme` with no style defined, is refused with `PluginAddError::AndroidAppThemeMissing`
-  before any write. `Contribution::AndroidLibcxxShared` (first used by `onnx`; a manifest's
-  `link-libcxx-shared = true` under `[package.metadata.frust.plugin.android]`) sets
-  `frust.cargoNdk.linkLibcxxShared=true` in `android/gradle.properties`, which the template's
-  `cargoNdkBuild` turns into `cargo ndk --link-libcxx-shared` so the APK carries the NDK's
-  `libc++_shared.so`; a build script that never reads the property is refused before any write, with
-  the line to add. A contribution for a platform whose directory (`android/`, `ios/`) the project
-  lacks is neither applied nor listed as already present; the pending report is recomputed from disk
-  on every call, so contributions for a platform added later are reported pending then. A manifest
-  plugin's `.gitignore` line for its iOS package link is its own report row, so `frust plugin sync`
-  counts the same rows. A plugin's three desktop-lane `Contribution`s
-  (`MacosPlistEntry`/`MacosEntitlement`/`LinuxDesktopEntry`) are the one family `add_plugin` never
-  writes into a project file at all — `macos/Info.plist`, `macos/app.entitlements`, and
-  `linux/app.desktop` are user-owned, hand-editable files a pre-desktop-shells project may not even
-  have yet — so adding one only records `AddOutcome::AppliedAtBuild`; a later `frust build <os>`
-  applies it fresh every time (see below).
+  `Contribution::AndroidThemeParent` (`native-widgets` carries one beside its Cargo dependency and
+  Gradle module and asks for `Theme.Material3.DayNight.NoActionBar`; a manifest-described plugin
+  sets it with the `theme-parent` key of its `android` table; when two installed plugins want
+  different parents, the one kept is the installed plugin whose parent `FrustAppTheme` already has,
+  and the other is reported pending naming both; only while `FrustAppTheme` has no parent yet is the
+  first installed manifest-described plugin by id kept; a parent no installed plugin declares is the
+  app's own, so none is kept and no conflict is reported) is decided by the manifest's activity
+  theme first: a `Theme.Material3`, `Theme.Material3Expressive` or `Theme.MaterialComponents` style
+  is already satisfied; under `@style/FrustAppTheme` the parent is followed through the app's styles
+  and rewritten when it is missing or ends in a platform theme, else (Material, unresolved) kept;
+  any other manifest theme, or `FrustAppTheme` with no style defined, is refused with
+  `PluginAddError::AndroidAppThemeMissing` before any write. `Contribution::AndroidLibcxxShared`
+  (first used by `onnx`; a manifest's `link-libcxx-shared = true` under
+  `[package.metadata.frust.plugin.android]`) sets `frust.cargoNdk.linkLibcxxShared=true` in
+  `android/gradle.properties`, which the template's `cargoNdkBuild` turns into `cargo ndk
+  --link-libcxx-shared` so the APK carries the NDK's `libc++_shared.so`; a build script that never
+  reads the property is refused before any write, with the line to add. A contribution for a
+  platform whose directory (`android/`, `ios/`) the project lacks is neither applied nor listed as
+  already present; the pending report is recomputed from disk on every call, so contributions for a
+  platform added later are reported pending then. A manifest plugin's `.gitignore` line for its iOS
+  package link is its own report row, so `frust plugin sync` counts the same rows. A plugin's three
+  desktop-lane `Contribution`s (`MacosPlistEntry`/`MacosEntitlement`/`LinuxDesktopEntry`) are the
+  one family `add_plugin` never writes into a project file at all — `macos/Info.plist`,
+  `macos/app.entitlements`, and `linux/app.desktop` are user-owned, hand-editable files a
+  pre-desktop-shells project may not even have yet — so adding one only records
+  `AddOutcome::AppliedAtBuild`; a later `frust build <os>` applies it fresh every time (see below).
 
 ## Key Types
 

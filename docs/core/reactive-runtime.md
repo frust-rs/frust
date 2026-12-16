@@ -19,15 +19,16 @@ per-thread state.
 
 ## Data Flow
 
-- Every per-thread mark, registry and id counter in this crate is a field of one private
-  `CoreLocals` struct behind a single `thread_local!` static (`thread_state.rs`; the reactive,
-  widgets, facade, shell-common and native-widgets crates each keep one such struct): on Android
-  each static takes one of the process's 128 pthread keys. Once a thread's teardown starts
-  destroying the struct no field is reachable (`with` panics, `try_with` returns `None`), so a
-  `Drop` path uses `try_with`. App and plugin code that needs per-thread state without a key
-  declares `frust::thread_slot!` statics of `frust::ThreadSlot<T>`. The input clock of the root
-  dispatch in flight is one such field (`event_input_time`), published by a save/restore guard per
-  dispatch and read through `EventCtx::input_time`.
+- Every per-thread mark, registry and id counter is a field of one private struct behind a single
+  `thread_local!` static per crate (`CoreLocals` in `frust-core`, `ReactiveLocals` in
+  `frust-reactive`, `WidgetLocals` in `frust-widgets`, `BackLocals` in the facade, `MarkerQueues` in
+  `frust-shell-common`, `PluginLocals` in native-widgets): on Android each static takes one of the
+  process's 128 pthread keys. Once a thread's teardown starts destroying the struct no field is
+  reachable (`with` panics, `try_with` returns `None`), so a `Drop` path uses `try_with`. App and
+  plugin code that needs per-thread state without a key declares `frust::thread_slot!` statics of
+  `frust::ThreadSlot<T>`. The input clock of the root dispatch in flight is one such field of
+  `CoreLocals` (`event_input_time`), published by a save/restore guard per dispatch and read through
+  `EventCtx::input_time`.
 - A tracked signal write wakes the shell via the process-wide `FrameWaker`, triggering the next
   rebuild.
 
@@ -36,8 +37,11 @@ per-thread state.
 - **Effects (`use_effect`).** `use_effect(deps, effect)` called in `Component::init` of a hosted
   component registers a dirty flag and a closure over `&mut State` with `frust-core::effects`
   (`register_effect`); a `RepaintScope` tracks `deps`, and `effect` runs only when the value
-  differs from the last run. A write on the component's thread raises that thread's pending-result
-  flush; a write from another thread owes the registering thread its pass
+  differs from the last run, and once with the first value after the component's first build. An
+  effect that writes a signal its own `deps` read runs again until the value stops changing; each
+  frame bounds that to `MAX_PENDING_RESULT_FLUSH_PASSES` and carries the rest to the next frame
+  (`crates/frust/src/effect_glue.rs`). A write on the component's thread raises that thread's
+  pending-result flush; a write from another thread owes the registering thread its pass
   (`mark_effects_owed(thread)`) and wakes the frame loop, so a write from any thread runs the
   effect on the next frame. A ROOT component's `init` registers nothing (logged).
 

@@ -39,38 +39,11 @@ otherwise keep it in one structure (one `thread_local!` holding a struct or a ma
 and a per-crate breakdown, and with a budget exits 1 when the count is over it. The count is an
 upper bound for that library and ignores keys taken by non-Rust code. A debug Android build also logs
 `frust: pthread keys` lines with the keys in use and free at library load and after the first frame,
-and warns when fewer than 24 are free.
+and warns when fewer than 24 are free (the warning is on the after-first-frame line only, not at library load).
 
 **Evidence**: `scripts/ci/tls-key-count.sh`'s header; `examples/native-widgets-demo/src/pages/common.rs`'s
 `local_sig!` (the demo's page signals share one type-keyed map, now `frust::thread_slot!`'s, after which
 the demo no longer aborted on text-field focus); the OnePlus 9 (Android 15) chrome-additions row and the `Android (pthread keys)` row (2026-11-22) of `examples/native-widgets-demo/README.md` (every number above); `crates/frust/src/thread_slot.rs`; `crates/frust-shell-android/src/tls_keys.rs`; `crates/frust/tests/thread_local_budget.rs` and its per-crate lists (every `thread_local!` static listed, each list held to an Android-linked budget of one).
-
-### `android-overlays-opt-in-pending-device-leg` — Android overlays are off by default although the host passed its Pixel 5 and OnePlus 9 device legs
-
-**Observed**: the Android overlay host (frust paint above a native view on an opaque surface) runs
-only when `FRUST_OVERLAYS` is set (runtime env, compile-time `--define`, or the
-`FRUST_OVERLAY_SPIKE` alias; `media` selects the `setZOrderMediaOverlay` arm). With it unset the
-shell calls plain `ingest`, which never emits overlays, and the frame path is byte-identical to a
-build without them. The host itself passes its device legs: on a Pixel 5 (Android 14) and a
-OnePlus 9 (Android 15) the overlay draws above the native view with correct premultiplied alpha, is
-repainted within one frame of a slot remount or background-to-foreground, lets drags reach the
-native control, and leaves no leaked overlay `SurfaceView` after rapid toggles (present skew about
-0.5 ms average, at most 3.9 ms).
-
-**Applies to**: Android apps that composite frust content over a native view (native-widgets
-popovers and badges, video or camera controls over the picture) with the knob on.
-
-**Why accepted**: the default stays off until the flip is decided on its own. Every host requests
-a frame when an overlay layer or window is attached, resized or withdrawn, and withdrawing an
-overlay does not block the UI thread; the cost is described in
-`android-overlay-withdraw-after-return`.
-
-**Trigger for removal**: the default flips (or the knob is retired); see
-`android-overlay-withdraw-after-return` for the withdraw behaviour that flip depends on.
-
-**Evidence**: `crates/frust-shell-android/src/app/frame.rs`, `jni_glue.rs`, `overlay_state.rs`,
-`crates/frust-shell-common/src/overlay.rs`; SHELLS_ARCHITECTURE.md
-§ Native-view hosting.
 
 ### `android-overlay-withdraw-after-return` — An Android overlay withdrawn mid-frame is released after that frame
 
@@ -116,7 +89,8 @@ compositing path that does not need a surface per cut.
 
 **Observed**: importing an `AHardwareBuffer` as a `wgpu::Texture` needs a hand-opened Vulkan device,
 created only when `FRUST_ANDROID_HWBUFFER_IMPORT=1` or sysprop `debug.frust.hwbuffer_import` is set
-(`TierCaps::hwbuffer_import`). It imports RGBA8 buffers only and needs API 29 or later; with the
+(`TierCaps::hwbuffer_import`). It imports RGBA8 buffers only and needs API 26 or later (the video player hands it hardware
+buffers only on API 29 or later); with the
 knob off, no importer is installed and a native frame is refused, so producers fall back to a CPU
 copy. The `debug.frust.hwbuffer_import` property is honoured in release builds too, because the
 device legs run release builds; setting it needs adb or root and is device-wide. While the knob is
@@ -188,7 +162,7 @@ released only after every surface that bound it has moved on.
 ### `shell-ios-first-frame-above-goal` — the iOS split executor's first frame still lands above the 85 ms goal
 
 **Observed**: overlapping the render thread's GPU bring-up with the UI thread's font-preinit join
-(see [SHELLS_ARCHITECTURE.md](../SHELLS_ARCHITECTURE.md)'s iOS render-thread split) narrowed but did
+(see the iOS render-thread split in [ios-shell.md](../shells/ios-shell.md)) narrowed but did
 not close the gap: the iPhone SE's first frame lands 64-176 ms (median 100) on the published 2026-09-06
 pass in `benchmarks/RESULTS.md`, against a 110 ms pre-overlap baseline and an 85 ms goal (an
 earlier 12-launch probe on the same build read 89-115 ms against a 99 ms baseline). `TextContext::new`'s font preinit is bimodal — 51-65 ms on the fast path,
@@ -312,7 +286,7 @@ view, so interleaved content stays under a later native control, unlike
 **Trigger for removal**: overlay layers sized to their cut, and a `z_index`-aware slot stacking.
 
 **Evidence**: `crates/frust-shell-ios/platform/ios/FrustEmbedding/Sources/FrustEmbedding/FrustViewHost.swift`;
-`crates/frust-shell-macos/src/platform_view.rs`; SHELLS_ARCHITECTURE.md § Native-view hosting.
+`crates/frust-shell-macos/src/platform_view.rs`; `docs/shells/native-view-hosting.md` § Native-view hosting.
 
 ### `nv12-import-unsupported` — the Apple importer takes 32BGRA only
 
@@ -362,8 +336,9 @@ only at the end of its work, and the install follows that moment at once, so the
 before the install whatever thread starts them.
 
 **Applies to**: the Android shell's first frame after every surface install (launch, and a surface
-re-created after a destroy); iOS keeps the install-time pool with the same shape (`adapter_ready` 82
-ms there, not yet re-measured). Every later frame is unaffected; the warm-up worker creates the rest
+re-created after a destroy); iOS keeps the install-time pool with the same shape; there `adapter_ready` fell from 82 to 12
+ms and `first_encode_done → first_frame_presented` went from 6 to 8.5 ms, inside the 25 ms target
+(iPhone SE, re-measured 2026-10-20). Every later frame is unaffected; the warm-up worker creates the rest
 of the modules behind the first frame.
 
 **Why accepted**: the whole first frame is 57 / 106 ms earlier than before the change on the two
@@ -379,28 +354,3 @@ shader modules re-measure (2026-10-20)" under the OnePlus 9 and Pixel 5 S7 secti
 `crates/frust-gpu/src/shader.rs` (`ShaderLibrary::module`, created on first use),
 `crates/frust-gpu/src/pipeline.rs` (`PipelineCache::warm_up_shaders`),
 `crates/frust-engine/src/renderer.rs` (`first_frame_shaders`).
-
-### `tablet-input-device-checks-owed` — the tablet input work has not been walked on a device in full
-
-**Observed**: the contract tests pin the Swift and Kotlin source and the Rust routing. The Android
-key-first legs have run on a phone with a virtual hardware keyboard and injected keys (Android 14,
-Gboard, 2026-12-14): key capture, a declining capture and the stock field passed, and a Japanese
-layout took Enter and Escape during a composition. These device checks are still owed: the
-physical-keyboard key matrix on iPadOS (the iPad simulator covered part) and on a physical Android
-keyboard, including Command and Meta chords; a keyboard that passes Enter or Escape through while
-composing (the `left-enter` and `left-escape` routes); a focus move during a composition on both;
-mouse and trackpad hover, secondary click and scroll on both; the iPadOS hold-Command overlay (a
-chord fires once, a held chord auto-repeats, keypad Enter); and an Android shortcut-helper binding
-added at runtime.
-
-**Applies to**: the iOS and Android hardware-keyboard, mouse, focus-move and shortcut-list paths.
-
-**Why accepted**: no iPad with a keyboard and trackpad, or Android tablet with the same, has run
-them yet, and no Android keyboard that passes those keys through while composing has been found.
-
-**Trigger for removal**: the checks above run on an iPad and an Android device.
-
-**Evidence**: `crates/frust-shell-ios/tests/hardware_keys_contract.rs`,
-`mouse_pointer_contract.rs` and `shortcut_publish_contract.rs`;
-`crates/frust-shell-android/tests/mouse_pointer.rs` and `shortcut_publish.rs`; the gate record in
-[manual-tests-clipboard-keyboard.md](../shells/manual-tests-clipboard-keyboard.md).

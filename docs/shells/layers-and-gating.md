@@ -53,10 +53,10 @@ unconditionally. Platform FFI lives only in the concrete shells — `winit` + `a
 in `frust-shell-web`, and the per-OS desktop bindings below.
 
 **The three per-OS desktop crates depend only on `frust-shell-desktop`** plus `winit`, whatever
-narrow seam they push into or are handed (`frust-reactive` for macOS memory pressure and Quit,
-`frust-theme` for the Windows brightness hook, and on macOS `frust-shell-common` for the
-`ViewCommand` vocabulary its platform-view hook receives) and their own native bindings — never on
-each other, and nothing in the shared core depends on them.
+narrow seam they push into or are handed (`frust-reactive` for macOS memory pressure and Quit, and
+declared but unused by Windows, `frust-theme` for the Windows brightness hook, and on macOS
+`frust-shell-common` for the `ViewCommand` vocabulary its platform-view hook receives) and their own
+native bindings — never on each other, and nothing in the shared core depends on them.
 
 `frust-shell-macos` additionally depends on `frust-plugin`, to resolve a slot's `view_type` through
 the desktop view-factory registry: the **second shell → substrate edge** after

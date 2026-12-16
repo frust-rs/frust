@@ -52,7 +52,7 @@ rewrites when it relocates an image, so the slide always reads 0 and only an ima
 link-time base can be checked. A patch DLL the loader relocates anyway (its base already taken)
 fails the patch-anchor check: the patch is refused and the app restarts. lld-link refuses
 `/DYNAMICBASE:NO` on ARM machines (ARM64, ARM64EC, ARM64X, ARMNT), so an ARM line keeps ASLR and
-its patches are refused: ARM64 Windows never hot-patches. Bases above 4 GiB (patch 15 on) were not
+its patches are refused: ARM64 Windows never hot-patches. Bases at or above 4 GiB (patch 15 on) were not
 exercised.
 
 **Applies to**: Windows debug hot runs only: the fixed-base flags are added only by a hot run's fat
@@ -191,7 +191,7 @@ running app untouched. Anything a patch cannot carry prints `restart required: <
   `examples/hotpatch-spike/RESULTS.md` `## H5-01: path-dependency replay` (a pass-through
   `RUSTC_WRAPPER` rebuilds 0 of 27 canary units) and the canary's non-member crate.
 - *Budget*: patch images are never unloaded, so one process loads at most 64 patches or 96 MiB of
-  patch images by default, set by `frust.toml`'s `[hotpatch]` `patches`/`bytes` (`PatchBudget`).
+  patch images by default, set by `frust.toml`'s `[hotpatch]` `patches`/`bytes` (`Budget`).
 - *Protocol or outcome failure*: no `HotPatch` capability, a non-loopback endpoint, a failed
   devtools call, a refused patch, a reply lost after `apply_patch` (`PatchOutcomeUnknown`: the
   patch may be live), stale code still calling a replaced seam, an unmappable missed seam key, or
@@ -260,22 +260,3 @@ ms, 13.5% of 10861 ms; the PDB gate refused D2 and D4), `## Stage 4: iOS simulat
 `crates/frust-hotpatch/src/lib.rs` (wasm32 `compile_error!`); `crates/frust/src/lib.rs`
 (`pub fn run<C: Component>`); `crates/frust-reactive/src/runtime.rs` (`static RUNTIME`);
 `scripts/ci/hotpatch-canary.sh` (Linux and macOS canary).
-
-### `windows-smart-app-control-blocks-unsigned-binaries` — Smart App Control in Enforce mode can block freshly built binaries
-
-**Observed**: with Windows 11's Smart App Control in Enforce mode, a freshly built unsigned
-binary — a `cargo test` binary or a `frust`-scaffolded dev build alike — can be blocked from
-executing, surfacing as `os error 4551` rather than a normal test failure or launch error. (2026-09-24)
-
-**Applies to**: any Windows 11 host running Smart App Control in Enforce mode; both the workspace's
-own test binaries and a scaffolded app's dev/debug builds are unsigned by default.
-
-**Why accepted**: [`scripts/testing/tui-windows-gate.sh`](../../scripts/testing/tui-windows-gate.sh)'s
-per-crate test leg reports a blocked binary as BLOCKED rather than FAIL specifically because of
-this — the gate can only ask for Smart App Control to be off up front, not work around Enforce mode
-once it blocks a binary that was just built.
-
-**Evidence**: a Windows 11 Pro 26200 gate, 2026-09-24.
-
-**Trigger for removal**: signing dev builds by default, or `frust doctor` detecting Smart App
-Control's Enforce mode and warning up front.

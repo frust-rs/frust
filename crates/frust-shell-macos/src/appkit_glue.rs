@@ -49,8 +49,7 @@
 //! The observer method is called by AppKit, so a panic escaping it would
 //! unwind into an Objective-C frame — undefined behavior, not a bug (see
 //! `docs/CODE_STANDARDS.md`). The body is wrapped in `catch_unwind`, the
-//! `frust_shell_common::guard` contract applied locally (this crate does not
-//! depend on `frust-shell-common`).
+//! `frust_shell_common::guard` contract applied locally.
 //!
 //! # What this module deliberately does *not* do
 //!

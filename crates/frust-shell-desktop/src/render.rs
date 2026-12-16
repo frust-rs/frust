@@ -627,9 +627,8 @@ impl Drop for SplitExecutor {
     fn drop(&mut self) {
         // Drop the sender first: that signals the render loop's `wait_next` to
         // wake with a disconnection and exit. Then join so the render thread's
-        // final present + best-effort pipeline-cache persist complete, and its
-        // `Arc<Window>` is released, before the shell drops its own (so the
-        // window is destroyed on the main thread).
+        // final present completes, and its `Arc<Window>` is released, before
+        // the shell drops its own (so the window is destroyed on the main thread).
         self.sender.take();
         if let Some(join) = self.join.take() {
             log::info!("frust-shell-desktop: exit: joining the render thread");
@@ -1079,7 +1078,7 @@ fn render_frame(
     };
     let acquire_dur = acquire_start.elapsed();
 
-    // Submit span (blit + queue-submit + present).
+    // Submit span (record the planned frame's passes, queue-submit, present).
     let submit_start = Instant::now();
     let render_outcome = match acquire_outcome {
         Ok(AcquireOutcome::Acquired) => match overlays.as_mut() {

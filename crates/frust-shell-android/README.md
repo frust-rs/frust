@@ -6,7 +6,7 @@ On Android the crate composes the retained tree, scene, render and text crates w
 
 Applications do not depend on this crate directly. The Kotlin embedding under `platform/android/` in this crate hosts it, and `frust create` wires that up.
 
-Optional features: `perf-trace`, `devtools` and `gpu`, each forwarding to the matching feature of the crates below it. docs.rs builds this crate for `aarch64-linux-android`.
+Optional features: `perf-trace`, `devtools`, `gpu` and `hotpatch`, each forwarding to the matching feature of the crates below it. docs.rs builds this crate for `aarch64-linux-android`.
 
 Documentation and project home: <https://frust.dev>. Source: <https://github.com/frust-rs/frust>.
 

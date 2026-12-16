@@ -12,15 +12,15 @@ the frame root. Everything here is GPU-free — the tests compile a `Scene` and 
 
 | Thing | File | Symbols |
 |---|---|---|
-| The clip stack, both lowerings | `crates/frust-engine/src/compile/clip.rs` | `ClipStack` (≈106–130), `Entry::{Scissor, Mask}`, `push_rect`, `push_rounded`, `pop`, `clip_run` |
-| Rewriting a strip run under a scissor | same | `Clipped` (≈415–476), `spans` (≈478–519), `emit_split_solid`, `emit_masked` |
+| The clip stack, both lowerings | `crates/frust-engine/src/compile/clip.rs` | `ClipStack`, `Entry::{Scissor, Mask}`, `push_rect`, `push_rounded`, `push_path`, `pop`, `clip_run` |
+| Rewriting a strip run under a scissor | same | `Clipped`, `spans`, `emit_split_solid`, `emit_masked` |
 | Shared admission rule (fill fast path = clip scissor path) | `crates/frust-engine/src/compile/mod.rs` | `fast_rect`, `is_pixel_aligned` |
-| One bracket stack; layer lowering; snapshot emulation | `crates/frust-engine/src/compile/layers.rs` | `GroupStack`, `lower_layer`, `LayerLowering`, `layer_props`, `snapshot_correction`, `RetainedStack`, `RetainedBracket` |
-| The hoisted punch | `crates/frust-engine/src/compile/clear.rs` | `ClearPunch` (≈107–130), `StagedPunch` (≈138–144), `punch_rect` (≈155–166), `device_bounds` (≈175–185) |
+| One bracket stack; layer lowering; snapshot emulation | `crates/frust-engine/src/compile/layers.rs` | `GroupStack`, `lower_layer`, `LayerLowering`, `layer_props`, `retained_correction`, `RetainedStack`, `RetainedBracket` |
+| The hoisted punch | `crates/frust-engine/src/compile/clear.rs` | `ClearPunch`, `StagedPunch`, `punch_rect`, `device_bounds` |
 | The walk's bracket arms and helpers | `crates/frust-engine/src/compile/mod.rs` | `Command::PushClip` … `Command::PopRetained` arms, `open_layer`, `open_retained`, `close_group`, `close_open_groups`, `generate_punches` |
 | What the frame reports | same | `CompiledFrame::{clears, scissor_clips, mask_clips, clip_mask_strips, draws}` |
-| Up-front refusal | same | `check_geometry` (≈2234) |
-| Tests | `crates/frust-engine/tests/clips.rs` (24) · `crates/frust-engine/tests/layers.rs` (25) | plus unit tests in `clip.rs` (≈584–728), `layers.rs` (≈327–484), `clear.rs` (≈187–241) |
+| Up-front refusal | same | `check_scene`, `check_geometry` |
+| Tests | `crates/frust-engine/tests/clips.rs` · `crates/frust-engine/tests/layers.rs` | plus unit tests in `clip.rs`, `layers.rs` and `clear.rs` |
 
 ## 1. Clips never become a texture
 
@@ -49,7 +49,7 @@ clip nor underflow the mask context, which would panic on the frame path.
 ## 2. One bracket stack for clips, layers and retained brackets
 
 `GroupStack` is deliberately one stack, not three. The walk pushes a `Group` for every
-`PushClip`/`PushClipRounded`/`PushLayer` (and a `PushRetained`), and routes `PopClip` and
+`PushClip`/`PushClipRounded`/`PushClipPath`/`PushLayer` (and a `PushRetained`), and routes `PopClip` and
 `PopLayer` to the same `close_group` — so whichever pop arrives closes the innermost open bracket,
 and each `Group` remembers what to undo (`closes_clip`, `closes_layer`). `close_open_groups` shuts
 anything a frame left open at its end.
@@ -63,13 +63,13 @@ renders into a page and composites (lab 13). Either way the rectangle goes throu
 
 `RetainedStack` is the inline emulation of `PushRetained` — all a compiler with retention off does,
 and the lowering of a body the retained-page store refuses (see `cache::retained`): the
-outermost bracket installs `snapshot_correction(rect, scale, transform)` as an affine the walk
+outermost bracket installs `retained_correction(rect, scale, transform)` as an affine the walk
 composes as `root * correction` ahead of every inner command's own transform, and a sub-unity
 `alpha` opens a nested layer via `open_layer`. Inner brackets' `alpha`/`scale` are ignored; only
 their depth is tracked. The correction is `transform * scale_about(scale, rect.center()) *
 transform.inverse()` — a conjugation: undo the body's transform, scale about the rect centre in the
 body's own space, re-apply the transform — which is why the unit test
-`the_correction_conjugates_by_the_body_transform` (≈401–411) finds the body's centre unmoved under
+`the_correction_conjugates_by_the_body_transform` finds the body's centre unmoved under
 `correction * transform`. A singular transform yields the identity rather than infinities.
 
 With retention on, the outermost bracket is also recorded as a `RetainedBracket` (`open_retained`): its
@@ -92,13 +92,16 @@ at the root, under no clip, into the shared strip storage *past* every draw's ra
 `ClearPunch { strip_range, bounds: device_bounds(..), depth }`. `device_bounds` clamps to the `u16`
 grid rather than wrapping.
 
-Punches live in `CompiledFrame::clears`, not `draws()`. The renderer issues them as a
-destination-out pass (`dst · (1 − src.a)`); a target that disregards alpha skips that pass and reads
+Punches live in `CompiledFrame::clears`, not `draws()`. The renderer issues each as a
+destination-out pass (`dst · (1 − src.a)`) at the punch's own painter-order position: it cuts the
+surface round at the punch's depth, so what was recorded before the clear is erased and what was
+recorded after it lands on top (lab 13). The opaque strips are recorded once ahead of every round,
+so the punch also depth-tests against them. A target that disregards alpha skips the pass and reads
 the frame exactly as if the clear had never been recorded.
 
 ## 4. Bracket geometry is refused up front
 
-Before a strip is generated, `compile` walks every command through `check_geometry`: a clip's rect
+Before a strip is generated, `compile` runs `check_scene`, which walks every command through `check_geometry`: a clip's rect
 (and rounded radii), a layer's rect *and* alpha, a retained bracket's rect, alpha *and* scale, and a clear's
 rect are checked for finiteness on the same terms as a fill's, because each is lowered (a clip's
 rect decides scissor-vs-mask; an alpha decides isolation; a scale composes a transform). The three
@@ -112,7 +115,7 @@ README's note on `proptest_strips`.
 ### 12.1 — Scissor versus mask
 
 ```bash
-cargo test -p frust-engine --test clips      # 24 passed
+cargo test -p frust-engine --test clips
 ```
 
 Read `a_rotated_rectangular_clip_falls_back_to_a_mask` beside
@@ -123,11 +126,12 @@ shows half a pixel (`x0 = 12.5`) is enough. The pixel-aligned and rotated cases 
 
 ### 12.2 — Measure it yourself (scratch test, do not commit)
 
-Drop a throwaway `scratch_lab12.rs` into the crate's `tests/` directory that builds, on a 64×48 viewport,
-a full-viewport `fill_rect` wrapped in `push_transform(t); push_clip(r); … pop_clip(); pop_transform()`,
-compiles it with `SceneCompiler::new(64, 48).compile(&scene, Affine::IDENTITY, (64, 48))`, and prints
-`frame.strips.strips.len()`, `frame.strips.alphas.len()`, `scissor_clips`, `mask_clips`,
-`clip_mask_strips`. Run it with `--test scratch_lab12 -- --nocapture`. Measured on this tree:
+Drop a throwaway `scratch_lab12.rs` into the crate's `tests/` directory that builds, on a 64×48
+viewport, a full-viewport `fill_rect` wrapped in `push_transform(t); push_clip(r); … pop_clip();
+pop_transform()`, compiles it with `SceneCompiler::new(64, 48).compile(&scene, Affine::IDENTITY,
+(64, 48))`, and prints `frame.strips.strips.len()`, `frame.strips.alphas.len()`, `scissor_clips`,
+`mask_clips`, `clip_mask_strips`. Run it with `--test scratch_lab12 -- --nocapture`. Output recorded
+from an earlier run of this scratch test:
 
 | Case | strips | alphas | scissor | mask | mask strips |
 |---|---|---|---|---|---|
@@ -144,22 +148,22 @@ edges cut. The rotated clip pays a 19-strip mask *and* 640 coverage bytes on the
 ### 12.3 — Opacity decides isolation
 
 ```bash
-cargo test -p frust-engine --test layers     # 25 passed
-cargo test -p frust-engine --test schedule   # 33 passed
+cargo test -p frust-engine --test layers
+cargo test -p frust-engine --test schedule
 ```
 
 In `layers.rs`, `a_layer_at_full_opacity_is_its_clip_and_nothing_more` asserts
 `layered.recorder.layers.is_empty()`, coverage identical to a `push_clip` scene, and one round.
 At alpha < 1, `three_nested_translucent_layers_take_a_page_each` asserts
 `frame.recorder.layers.len() == 3` and four rounds, innermost first (opacities `[0.75, 0.5, 0.25]`).
-`a_snapshot_body_lowers_like_the_equivalent_transform_and_layer_pair` proves the inline emulation.
+`a_retained_body_lowers_like_the_equivalent_transform_and_layer_pair` proves the inline emulation.
 Bridge to lab 13: in `schedule.rs`, `a_depth_four_chain_alternates_page_groups_and_ends_at_the_surface`
 counts `rounds.len() == 5` for four nested layers — one page per level, plus the surface.
 
 ### 12.4 — A clear inside a layer lands at the root
 
 ```bash
-cargo test -p frust-engine --lib compile::clear   # 5 passed
+cargo test -p frust-engine --lib compile::clear
 ```
 
 `a_punch_is_confined_to_every_bracket_it_is_hoisted_past` shows the intersection;

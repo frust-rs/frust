@@ -57,7 +57,7 @@ background thread copies each file (a snapshot taken then, never a link) into
 tag `FrustShare` and shows no chooser; a chooser Android refuses because the app went to the background
 is silent. Copies are pruned by a later share after 24 hours. The plugin's Gradle module must be in
 the app (re-run the TUI's Add Plugin for `share` on an existing project); see
-`share-android-files-async-staging` in [LIMITATIONS.md](../../docs/LIMITATIONS.md).
+`share-android-files-async-staging` in [LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md).
 
 File sharing is device-tested on a Pixel 5 (Android 14), a Xiaomi 12 (Android 17), an iPhone 13 mini
 (iOS 27.2) and macOS.
@@ -79,7 +79,7 @@ no arrow. iPhone ignores the anchor.
 
 No `Info.plist` key or entitlement is needed.
 
-## Device gate checklist (sh-03)
+## Device gate checklist
 
 - [ ] Android (Pixel): chooser opens, text and subject arrive in the target app.
 - [ ] iPhone SE: activity sheet presents.
@@ -90,8 +90,8 @@ No `Info.plist` key or entitlement is needed.
 
 Manual-test surface: the playground's URL page
 (`examples/playground/src/pages/url_launcher.rs`, More -> URL). Desktop copies through
-[`frust-clipboard`](../clipboard/README.md); for maps links see
-[`frust-url-launcher`](../url-launcher/README.md)'s *Maps* section.
+[`frust-clipboard`](https://github.com/frust-rs/frust/blob/main/plugins/clipboard/README.md); for maps links see
+[`frust-url-launcher`](https://github.com/frust-rs/frust/blob/main/plugins/url-launcher/README.md)'s *Maps* section.
 
 ## License
 

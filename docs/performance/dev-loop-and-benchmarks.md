@@ -28,6 +28,6 @@ single-sided terminal-grid and IME-capability probes live in `examples/playgroun
 ```
 
 `benchmarks/PROTOCOL.md` is the published methodology; `benchmarks/RESULTS.md` is the filled record
-of actual device runs (never placeholder/projected numbers). **macOS `mktemp` caveat.**
-`harness/run.sh`'s `mktemp` only expands correctly under GNU mktemp — alias it to `gmktemp` (`brew
-install coreutils`) until fixed.
+of actual device runs (never placeholder/projected numbers).
+Every `mktemp` template in `benchmarks/harness` ends in
+`XXXXXX`, so the harness runs with BSD `mktemp` on macOS as well as GNU.

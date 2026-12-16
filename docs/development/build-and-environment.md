@@ -16,12 +16,14 @@ output.
 - A real Metal or Vulkan adapter for the GPU smoke gate (`frust-render`'s `--ignored` test);
   headless Vulkan needs no display server. Other hosts build and run the non-GPU suite.
 - **Android** (only for `frust run`/`build`/`create`'s Android output): `rustup target add
-  aarch64-linux-android`; `cargo install cargo-ndk`; JDK 17+ on `JAVA_HOME` (Android Studio's
-  bundled JBR auto-detected on macOS); `ANDROID_HOME`/`ANDROID_SDK_ROOT`, the pinned NDK
-  `28.2.13676358` under the SDK — `frust doctor` checks all of these (Rust targets only on macOS
-  hosts).
-- **iOS** (only for `frust run`/`build`/`create`'s iOS output; macOS host only): Xcode 26+ resolved
-  by `xcode-select -p`; `rustup target add aarch64-apple-ios-sim aarch64-apple-ios`. A booted
+  aarch64-linux-android armv7-linux-androideabi x86_64-linux-android` (the three `frust doctor`
+  requires); `cargo install cargo-ndk`; JDK 17+ on `JAVA_HOME` (Android Studio's bundled JBR
+  auto-detected on macOS); `ANDROID_HOME`/`ANDROID_SDK_ROOT`, the pinned NDK `28.2.13676358` under
+  the SDK (`FRUST_ANDROID_NDK_VERSION` names another) — `frust doctor` checks all of these. It
+  checks the Android Rust targets on every host and the iOS Rust targets on macOS hosts only.
+- **iOS** (only for `frust run`/`build`/`create`'s iOS output; macOS host only): Xcode 15 or newer
+  resolved by `xcode-select -p` (`frust doctor` fails below 15; the recorded device and benchmark
+  runs used Xcode 26); `rustup target add aarch64-apple-ios-sim aarch64-apple-ios`. A booted
   Simulator suffices for a debug `frust run`; a signed build needs a codesigning identity (`frust`
   auto-detects `DEVELOPMENT_TEAM`, or set `FRUST_IOS_TEAM`/`[ios] team`), and a physical iPhone run
   needs iOS 17+, unlocked/paired/trusted with Developer Mode on.
@@ -62,18 +64,20 @@ dependency's debug optimization the same way. Release-profile hardening, Android
 paired Frust-vs-Flutter benchmark suite and the recorded size/build-time baselines live in
 [PERFORMANCE_BASELINES.md](../PERFORMANCE_BASELINES.md).
 
-**No design-system cargo features.** `frust` carries `default = []` (only the tooling opt-ins
-`perf-trace`/`devtools`). The built-in design systems (`frust-glyph`/`frust-material`/
-`frust-cupertino`) are ordinary sibling plugin crates an app depends on beside `frust`, each
-installed via its own `install()` call (see *Run*'s design-system-install gate below). Those crates
-do carry one feature of their own: `frust-glyph`, `frust-material` and `frust-shadcn` each have
-`bundled-fonts`, default on — with `default-features = false` no font bytes are compiled in and
-`install()` registers none, so text falls back to the platform's system faces through the font
-oracle (Roboto on Android). `frust-beui` and `frust-cupertino` are unaffected. **Widget-authoring
-test fixtures.** `frust-widgets`' non-default `test-support` feature compiles in GPU-free container
-fixtures (`frust_widgets::test_support`) so an out-of-tree design system can test its own
-containers; the facade's `test-support` forwards `frust-core`'s (`PaintCtx::for_test`) and exposes
-`frust::testing`. Both are off in a normal app build.
+**No design-system cargo features.** `frust` carries `default = ["complex-scripts"]` (dictionary
+text segmentation; the tooling opt-ins `perf-trace`/`devtools` are off by default). The built-in
+design systems (`frust-glyph`/`frust-material`/ `frust-cupertino`) are ordinary sibling plugin
+crates an app depends on beside `frust`, each installed via its own `install()` call (see *Run*'s
+design-system-install gate below). Some of these crates carry features of their own: `frust-glyph`,
+`frust-material` and `frust-shadcn` each have `bundled-fonts`, default on — with `default-features =
+false` no font bytes are compiled in and `install()` registers none, so text falls back to the
+platform's system faces through the font oracle (Roboto on Android). `frust-glyph` also has the
+non-default `chat` feature (`frust_glyph::chat`), and `frust-beui` the non-default `gpu-effects`;
+`frust-cupertino` has none. **Widget-authoring test fixtures.** `frust-widgets`' non-default
+`test-support` feature compiles in GPU-free container fixtures (`frust_widgets::test_support`) so an
+out-of-tree design system can test its own containers; the facade's `test-support` forwards
+`frust-core`'s (`PaintCtx::for_test`) and exposes `frust::testing`. Both are off in a normal app
+build.
 
 ### Build Output Layout
 

@@ -30,8 +30,10 @@ reduce-motion behaviour.
   `set_detents` and `set_reduce_motion` (a bool on the controller: moves land at once). `advance`
   runs only while it settles, with the paint frame time; the release velocity is read on the raw
   input clock (`EventCtx::input_time`). Under rubber band `progress()` can exceed `1.0`. The
-  playground Sheet section is the in-tree consumer; the feel constants are untuned on devices
-  (`detent-feel-constants-untuned`, `detent-sheet-handle-only`).
+  playground Sheet section is the in-tree consumer; the feel constants (rubber-band resistance,
+  projection time) are community approximations that no device judgement has checked yet (the Sheet
+  section's manual checks in the playground README; `detent-sheet-handle-only` in
+  [LIMITATIONS.md](../LIMITATIONS.md)).
 
 ## Animated Size
 
@@ -49,6 +51,10 @@ other knobs.
   an axis moves; the child is laid out tight to the extent on animated axes and the parent
   relayouts its siblings. The `animated_size` test records the child laid out at most once per
   frame, exactly once per frame whose extent moved, and never at rest; it records no timing.
+- **A custom layout follows an animation** the same way: the widget advances its own controller in
+  `paint` and calls `PaintCtx::request_layout` while it moves, reading the value in `layout`
+  (`animation-and-time.md`). `PresenceWidget::driver()` hands out the `Presence` for inspection
+  only.
 - **Zero size:** at extent 0 the child stays mounted with its state, laid out at 0 and clipped; the
   box takes no pointer input and is left out of semantics and focus traversal while its area is
   zero, even for a child that overflows.

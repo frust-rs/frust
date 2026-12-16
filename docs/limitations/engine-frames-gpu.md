@@ -19,7 +19,11 @@ corner radius on an unbounded rect made `compile` never return, and a `NaN`
 stroke width cost ~420 ms/4.8 MB producing zero strips. There is no other
 renderer to fall back to, so a scene that emits non-finite geometry (a `NaN`
 dash pattern included) simply refuses that frame rather than drawing
-anything.
+anything: one non-finite value from app paint code refuses the whole frame, and the screen
+keeps the previous one (a plan-stage refusal, decided before the swapchain is acquired). Two
+exceptions: a frame planned again after the acquire (a resize or a changed target) presents a clear
+to the base colour on the direct path (see `engine-scheduler-skip-on-escalation`), and a new surface
+has no previous frame to keep.
 
 **Accepted because**: the inputs a refusal fires on are already erroneous
 (non-finite geometry describes nothing drawable); refusing loudly beats
@@ -55,8 +59,8 @@ semantics for non-finite input appears (none identified today).
 **Observed** (evidence: `crates/frust-engine/src/cache/images.rs`'s
 `fit_extent`/`minify` and `crates/frust-engine/tests/images.rs`): the engine's
 image path is atlas-resident, and a source larger than one atlas layer
-(tier-chosen per-layer extent — mobile 1024², `mobile_large` and desktop 2048² — overridable
-via `FRUST_ENGINE_ATLAS_SIZE`) is downscaled to fit with an aspect-preserving
+(tier-chosen per-layer extent — mobile 1024², `mobile_large` 2048² when the adapter allows it and
+1024² with 16 layers when it does not, desktop 2048² — overridable via `FRUST_ENGINE_ATLAS_SIZE`) is downscaled to fit with an aspect-preserving
 box filter at upload time, logged once per image. The filter averages
 sRGB-encoded premultiplied bytes — exact for a uniform-colour source, very
 slightly dark on high-contrast content.
@@ -231,8 +235,8 @@ gates, which already anticipate a wasm target for this crate):
 `PipelineCache::warm_up` normally spawns one background OS thread to compile
 a frame's variant descriptors ahead of first use, so a request still queued
 when needed is stolen and built inline rather than waited on (the
-"eager-steal" design `docs/RENDER_ARCHITECTURE.md`'s `frust-gpu::pipeline`
-row describes). `std::thread::Builder::spawn` returns `Err` wherever real OS
+"eager-steal" design the `frust-gpu::shader` + `frust-gpu::pipeline` row of
+`docs/render/gpu-pipelines-and-pools.md` describes). `std::thread::Builder::spawn` returns `Err` wherever real OS
 threads are unavailable — `wasm32-unknown-unknown` without the unstable
 `atomics`/`bulk-memory` target features and a Worker pool — and that path
 already falls back to draining the queue synchronously on the calling
@@ -242,7 +246,7 @@ silently skipping the work. **Measured** (evidence: `examples/web-spike/RESULTS.
 § 16.3, three cold runs per arm in Chrome): the first `submit` after bring-up —
 the one that pays this synchronous fallback — costs 10.2ms median on WebGPU and
 16.7ms median on WebGL2, against a 0.6-1.4ms steady-state `submit` on both
-backends once every variant is compiled — roughly 13-19x, once, not a per-frame
+backends once every variant is compiled — roughly 12-19x, once, not a per-frame
 cost. The console line this fallback prints (`frust-gpu: could not spawn the
 pipeline warm-up thread ...; building the listed variants inline`) is recorded
 verbatim in that section's transcripts.
@@ -256,27 +260,24 @@ correct by construction and measured cheap.
 `wasm32` a real background thread for this queue, if the measured cost above
 ever needs to shrink further.
 
-### `engine-scene-texture-always-blended` — an unhinted external texture is blended, and opacity is caller-asserted
+### `engine-scene-texture-always-blended` — a `ShaderQuad` and a texture-bus frame are always blended, with no way to state opacity
 
 **Observed** (evidence: `crates/frust-engine/src/compile/external.rs`,
-`crates/frust-engine/tests/scene_texture.rs`): the engine never reads a
-caller's texels. A `SceneTexture` bound with `SceneTextureHints::opaque` set
-(`EngineRenderer::bind_texture_with`, `ExternalFrame::bind_texture_with`)
-routes like an opaque image, but the claim is the caller's: an "opaque" texture
-with alpha below one occludes instead of blending. Every `ShaderQuad` draw and
-every `SceneTexture` bound without the hint (plain `bind_texture`, every
-texture-bus frame, `beui`'s 3D faces) still takes the blended painter-order
-path, paying the blend and forgoing depth occlusion of what lies beneath it.
-Inside an isolated layer (alpha below one) even an opaque-hinted texture
-blends offscreen, as an opaque image does.
+`crates/frust-engine/tests/scene_texture.rs`, `crates/frust-engine/src/effects/shader_quad.rs`'s
+`bind_texture`, `crates/frust-render/src/texture_bus.rs`): the engine never reads a caller's
+texels, so a `SceneTexture` is blended unless its binder asserts opacity through
+`SceneTextureHints::opaque` (`bind_texture_with`), which a pass can do. Two producers have no such
+statement: every `ShaderQuad` draw and every texture-bus frame bind through plain `bind_texture`.
+They take the blended painter-order path, paying the blend and forgoing depth occlusion of what
+lies beneath them, even when every texel is opaque. Inside an isolated layer (alpha below one)
+even an opaque-hinted texture blends offscreen, as an opaque image does.
 
-**Accepted because**: claiming opacity the engine cannot verify would let a
-translucent texture occlude what it should have blended over; the hint puts
-that claim with the one party that knows, and the default draws correctly.
+**Accepted because**: claiming opacity the engine cannot verify would let a translucent texture
+occlude what it should have blended over; the default draws correctly.
 
-**Trigger for removal**: `ShaderQuad` and the texture bus gaining an opacity
-statement of their own, or the engine verifying a texture's alpha. Colour-space
-handling stays deferred: texture bytes pass through unconverted, as before.
+**Trigger for removal**: `ShaderQuad` and the texture bus gaining an opacity statement of their
+own, or the engine verifying a texture's alpha. Colour-space handling stays deferred: texture
+bytes pass through unconverted.
 
 ### `engine-frame-clears-colour-unconditionally` — content painted into the target ahead of the frame keeps its depth and loses its pixels
 
@@ -312,51 +313,6 @@ app that requests nothing keeps the overlap.
 **Trigger for removal**: building the pre-init device with the request already known (or an
 asynchronous rebuild that does not block the first frame).
 
-### `external-pass-panic-isolation-dev-only` — a panicking `ExternalPass` is only isolated in a build that unwinds
-
-**Observed** (evidence: root `Cargo.toml`'s `[profile.release]` sets `panic = "abort"` (also recorded
-in `docs/PERFORMANCE_BASELINES.md`'s Release-profile hardening); `crates/frust-render/src/external_pass.rs`'s
-`run_external_passes` wraps each pass's `record` call in `catch_unwind`, reporting the first panic of
-an id at `warn!` and every later one at `debug!`, retiring the pass so each engine's drain
-unbinds it): `catch_unwind` keeps a panicking pass from taking the frame's encoder — and every sibling
-pass, and the scene recorded after it — down with it, but only when the binary can actually unwind.
-Under this workspace's `release` profile, `panic = "abort"` means the process is gone before
-`catch_unwind` (or any other guard) ever runs, so a panicking pass aborts the process exactly like any
-other release-build panic; the isolation this module provides is a debug/dev-build net, not a shipped
-guarantee.
-
-**Accepted because**: `panic = "abort"` is workspace-wide release-profile policy that predates this
-seam; the shipped contract stays "a pass must not panic," and `catch_unwind` exists to make that
-easier to debug during development, not to promise recovery in a release binary.
-
-**Trigger for removal**: none planned — only a workspace-wide move off `panic = "abort"` in
-`[profile.release]` would change this, and no such change is proposed.
-
-### `external-pass-bind-not-transactional-with-frame` — a refused engine frame still keeps every pass's `bind_texture` side effect
-
-**Observed** (evidence: `crates/frust-render/src/renderer.rs`'s `submit_impl`, both
-`RenderPath::EngineDirect` (~1234-1249) and `RenderPath::EngineDirectUnpremultiply` (~1360-1375) arms:
-on `EngineRenderer::encode_traced` returning `Err`, the arm returns `FrameOutcome::Skipped` and drops
-the encoder un-submitted, so nothing that frame's passes recorded ever reaches the GPU): the refusal
-variants are production-reachable, not test-only — `EngineError::AlphaCapacity`/`PaintCapacity` when a
-frame's coverage or paint data outgrows its GPU texture, `EngineError::SchedulerEscalation` when a
-layer shape exceeds what the scheduler serves (`crates/frust-engine/src/error.rs`). `run_external_passes`
-drains every registered pass, including its `ExternalFrame::bind_texture` calls, *before*
-`encode_traced` runs and can still refuse the frame; a bind is applied to the engine's
-`ExternalTextures` registry immediately, and `ExternalFrame::frame_index` has already advanced, so a
-refused frame leaves the registry holding a bind whose recorded GPU work was discarded with the
-dropped encoder — the pass's side effect and the frame it was recorded for are no longer the same
-frame from the registry's point of view.
-
-**Accepted because**: the engine's own shader-quad pre-pass shares this exact non-transactional
-shape (it also binds into the external-texture registry ahead of a frame that can still be refused),
-so this is an existing property of the seam rather than one `ExternalPass` introduces; a refused frame
-is followed by a retry on the next vsync, which re-runs every registered pass and re-applies its
-binds.
-
-**Trigger for removal**: staged binds applied only after a confirmed encode, or a pass-visible
-frame-outcome signal a pass can use to redo work a refusal discarded.
-
 ### `corner-insets-ios-26-only` — `WindowInsets::corner_insets` reports zero on all platforms except iPadOS 26+
 
 **Observed**: `WindowInsets::corner_insets` is non-zero only on iPadOS 26+ under the system window control. Android, desktop, web, and iOS < 26 always report zero (by construction: no other shell reads a corner region), so the Glyph and Material app bar shifts never fire there. The Glyph app bar and the Material `app_bar`/`search_app_bar` add the corner width on top of their side-inset padding (the sliver app bar shifts for corners but consumes no side inset), since corner widths are measured from the safe-area edge. Additionally, a bar hosted in a detail pane, sheet, dialog, or below other content cannot detect its window-space origin and still receives the window-wide corner values, causing over-shift; `corner_shift(false)` is exposed as the author's opt-out. Several bars do not honour corner insets at all: the `frust_cupertino::navbar`, `frust_material::selection_app_bar`'s contextual face, and shadcn/beUI header components.
@@ -383,7 +339,8 @@ frame-outcome signal a pass can use to redo work a refusal discarded.
 
 ### `engine-parallel-walk-power-unmeasured` — the parallel strip walk spawns helper threads per frame; its tails are measured, its power cost is not
 
-**Observed** (evidence: `docs/PERFORMANCE_BASELINES.md` § Engine close-out per device): `frust-engine::compile::parallel` spawns up to two
+**Observed** (evidence: the S1/S6 runs recorded on 2026-10-14, when the parallel walk landed;
+`docs/performance/engine-close-out.md` keeps only the governor drop): `frust-engine::compile::parallel` spawns up to two
 scoped helper threads inside every frame whose planned shape work reaches
 `DEFAULT_PARALLEL_MIN_COST` (8000; a spawn+join costs 127-135 us on the
 Pixel 4a), with no persistent pool. The threshold and the three-thread default
@@ -405,7 +362,7 @@ extra threads per frame on the little cores is unknown.
 goldens run with `FRUST_ENGINE_PARALLEL_MIN_COST=0` and `FRUST_ENGINE_NO_PARALLEL=1`
 alike), the median and the CPU-side tails improve on both phones, and
 `FRUST_ENGINE_NO_PARALLEL` is a one-variable revert documented in
-`RENDER_DEVELOPMENT.md`.
+`docs/render/engine-knobs.md`.
 
 **Trigger for removal**: a power/thermal A/B of the on and off arms (the thread
 policy measured neutral and the ADPF session ships opt-in, `android-adpf-opt-in-measured`, so

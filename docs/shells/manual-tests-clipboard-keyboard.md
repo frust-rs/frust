@@ -62,8 +62,8 @@ permission alert only while it is system-initiated).
 
 ## Hardware keyboard manual test (Android and iOS)
 
-A device gate for the mobile key path ([SHELLS_ARCHITECTURE.md](../SHELLS_ARCHITECTURE.md) §
-Cross-cutting host signals, Hardware keyboard) on `examples/playground`'s Shortcuts page: bare
+A device gate for the mobile key path ([hardware-keyboard.md](hardware-keyboard.md) §
+Cross-cutting host signals) on `examples/playground`'s Shortcuts page: bare
 `I`/`Z` counters, `Mod+K`/`Mod+B`/`F2`, and the Key probe, whose readouts and `playground-keys:` log
 lines (logcat, the Xcode console) show the last press and release, the keys held and the modifiers
 at the last pointer down. Rows live in its README. On Android, `adb shell setprop log.tag.frust-keys
@@ -99,8 +99,9 @@ keyboard took Enter, Shift+Enter and Escape itself (details in each leg). Comman
 were not tested. Not covered on Android: a keyboard that passes Enter or Escape through while
 composing (routes `left-enter`, `left-escape`), since the English layout did not compose in the
 stock field and the Japanese layout consumed both keys. Not run yet: the iOS Key capture and
-stock-field legs, the iOS overlay, iOS keys on a physical keyboard, focus move by Tab and a
-runtime-added binding.
+stock-field legs, the iOS overlay, iOS keys on a physical keyboard, Android keys on a physical
+keyboard (Command and Meta chords included), focus move by Tab, a focus move during a composition
+on both, and a runtime-added binding.
 
 - **`capture-handles`:** every key, bare and under Shift, Ctrl, Alt and Command, logs one `kd` (and
   one `ku` on release) and nothing else happens: no text, no editor action, no clipboard (Android's

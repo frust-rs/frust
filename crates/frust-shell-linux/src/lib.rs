@@ -2,7 +2,7 @@
 //! [`DesktopExtensions`](frust_shell_desktop::extensions::DesktopExtensions)
 //! seam.
 //!
-//! [`LinuxExtensions`] is this platform's implementation of the six-hook
+//! [`LinuxExtensions`] is this platform's implementation of that
 //! trait. Unlike `frust-shell-macos`/`-windows`, Linux has no native menu
 //! bar to build — the menu is widget-drawn — so this crate's native surface
 //! is deliberately thin: a Wayland `app_id`/X11 `WM_CLASS`

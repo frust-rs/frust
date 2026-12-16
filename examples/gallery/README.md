@@ -21,8 +21,8 @@ the resulting binary; see that crate's own README.md for the numbers.
 
 1. Pick a module for it. Base (framework-only, no design-system plugin)
    cases live under `src/base/`, one module per catalog category; a design
-   system's own cases get their own `src/<design>/` module as that design
-   system's case batch lands.
+   system's own cases live in its own module (`src/material.rs`,
+   `src/cupertino.rs`, `src/glyph.rs`, `src/shadcn.rs`, `src/beui.rs`).
 2. Write a `fn() -> frust_core::AnyView<()>` that builds the view tree for
    the case, wrapping the concrete `View` with `frust_core::any(..)`. Frame
    it with `base::framed` (or `base::framed_in` for a module recording at
@@ -42,9 +42,9 @@ the resulting binary; see that crate's own README.md for the numbers.
    specific reason to differ (e.g. `layout`'s roomier 480x320 frame, or an
    animation case pinning a later point on the timeline via `time_ms`).
    `base::cases()` concatenates `PARTS` — including `SINGLES` — once at
-   runtime, and `cases()` in [`src/lib.rs`](src/lib.rs) concatenates every
-   module's contribution (today just `base::cases()`; a new top-level module
-   adds itself there when it lands).
+   runtime, and `cases()` in [`src/lib.rs`](src/lib.rs) concatenates
+   `base::cases()` with each design-system module's `pub const CASES` slice
+   (`DESIGN_PARTS`); a new design-system module adds its slice there.
 
 `tests/registry.rs` enforces that every slug in the registry is unique and
 that every case's `build` constructor actually runs without panicking.

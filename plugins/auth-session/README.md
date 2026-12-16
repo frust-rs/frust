@@ -143,10 +143,9 @@ request means the domain association is missing or wrong**
 (`auth-session-apple-unassociated-https-reads-as-cancelled-v1`; the
 association itself has not been run on any device). Android (Chrome 159): the
 request is accepted and an Auth Tab opens; nothing is verified until a
-redirect reaches the https callback, which was not run. Below iOS 17.4 /
-macOS 14.4 an `https` callback is refused
-(`auth-session-https-callback-unverified-v1` in
-[LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md)).
+redirect reaches the https callback, which was not run (it is an open device
+check in the playground's gate checklist). Below iOS 17.4 / macOS 14.4 an
+`https` callback is refused with `AuthSessionError::HttpsCallbackUnsupported`.
 
 ### Cancel
 
@@ -246,8 +245,7 @@ The one-live-session slot (the same one [`AuthSession::start`] claims) is claime
   - This crate's deployment floor is iOS 15 (the workspace floor —
     [DEVELOPMENT.md](https://github.com/frust-rs/frust/blob/main/docs/DEVELOPMENT.md)'s Version-Pin Policy table);
     below iOS 17.4 the deprecated `-initWithURL:callbackURLScheme:completionHandler:`
-    initializer serves custom schemes (`auth-session-https-callback-unverified-v1`
-    in [LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md)).
+    initializer serves custom schemes, and an `https` callback is refused.
   - Starting a session before any window exists resolves
     `AuthSessionError::Platform("no window to present the authentication
     session over")` rather than presenting nothing.
@@ -255,15 +253,15 @@ The one-live-session slot (the same one [`AuthSession::start`] claims) is claime
     `prefersEphemeralWebBrowserSession` and is honoured strictly (not
     best-effort, unlike Android below).
 - **Android** (Auth Tab, Custom Tabs fallback): the browser the plugin picks
-  decides the path — Auth Tab when it supports it (Chrome 137+), Custom Tabs
-  otherwise. With Auth Tab the redirect returns as an activity result: it is
+  decides the path — Auth Tab when it supports it (Chrome 137+) and the
+  launching Activity is a `ComponentActivity`, Custom Tabs otherwise. With Auth Tab the redirect returns as an activity result: it is
   not also delivered as a deep link, an unrelated return to the app does not
   report `Cancelled`, `AuthCallback::Https` works (the host must serve Digital
   Asset Links), and a session that loses its launcher for good resolves
   `Cancelled`.
   - Needs this plugin's own Gradle module linked (§ 1) — a session on an app
-    that skips it resolves `AuthSessionError::Platform` naming `frust plugin
-    add auth-session`.
+    that skips it resolves `AuthSessionError::Platform`, saying the Gradle
+    module is not linked and pointing at the TUI's Add Plugin.
   - The tab launches from the currently resumed `Activity`; with none
     resumed the session resolves `AuthSessionError::Platform("no resumed
     Activity …")` rather than queuing.
@@ -285,9 +283,9 @@ The one-live-session slot (the same one [`AuthSession::start`] claims) is claime
     Custom Tab launches unpinned and the OS resolves it like any `VIEW` intent
     (a plain browser window). The module manifest's `<queries>` block is what
     makes those handlers visible under Android 11+ package-visibility rules.
-  - **`NoHandler`:** arises only when `CustomTabsIntent.launchUrl` raises
+  - **`NoHandler`:** arises only when the launch raises
     `ActivityNotFoundException` — no `VIEW` handler for the authorization URL
-    exists at all on the device (very rare; see kind 2 in § 5).
+    exists at all on the device (very rare).
   - `ephemeral` maps to `CustomTabsIntent.Builder#setEphemeralBrowsingEnabled`,
     advisory to the browser (a browser that doesn't support it opens a normal
     tab instead of refusing).
@@ -297,8 +295,8 @@ The one-live-session slot (the same one [`AuthSession::start`] claims) is claime
     app switch, a system event — resolves `Ok(Cancelled)`, exactly as a user
     dismissing the tab does, and a still-open Custom Tab is left for the user
     to close (`auth-session-android-resume-means-cancelled-v1` in
-    [LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md)). Error kind 4 (`Platform`,
-    "no resumed Activity") is launch-time only: no tab was ever opened.
+    [LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md)). The `Platform` error
+    "no resumed Activity" is launch-time only: no tab was ever opened.
   - **On the Custom Tabs path, attribution is by timing, not evidence.** The host stamps whichever
     callback-scheme `Intent` it observes with the generation of the session
     pending *now*; the generation never travels through the browser or the
@@ -366,7 +364,9 @@ On Linux and macOS, the authorization URL (its state parameter, PKCE code challe
 redirect listener's port) is handed to `xdg-open` or `open` as a command-line argument and is
 readable by other local users via `/proc/<pid>/cmdline` on Linux or `ps` on macOS. The S256 PKCE
 challenge does not reveal the verifier, so the authorization code exchange cannot be completed by
-a reader, but the `state` parameter itself is not secret from other users on a shared host.
+a reader, but the `state` parameter itself is not secret from other users on a shared host
+(`auth-session-loopback-url-in-launcher-argv-v1` in
+[LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md)).
 
 ---
 

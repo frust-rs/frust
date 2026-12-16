@@ -29,7 +29,7 @@ Add Plugin `library` option) the crate also lists the user's photos: `PhotoLibra
 `PhotoLibrary::assets(&AssetQuery)` (newest first, pages of at most 500) and
 `PhotoLibrary::thumbnail(&AssetId, &ThumbnailRequest)`, which returns straight-alpha RGBA8 ready for
 `ImageSource::from_rgba8`. The feature adds the Android media read permissions,
-`NSPhotoLibraryUsageDescription` and the `Photos` framework; request access with `frust-permissions`
+`NSPhotoLibraryUsageDescription` and the `Photos` and `ImageIO` frameworks; request access with `frust-permissions`
 (the `photos` feature), browsing never prompts. An app that browses only images (or only videos) uses the registry's `library-images` (`library-videos`) option with `permissions`' `photos-images` (`photos-videos`): on Android 13+ the app then declares only that `READ_MEDIA_*` line and the other type is not requested. Without the feature every call returns
 `PhotoError::FeatureDisabled`; desktop returns `Unsupported`.
 
@@ -42,15 +42,16 @@ Add Plugin `library` option) the crate also lists the user's photos: `PhotoLibra
 - Thumbnails are cached in memory (48 MiB; `set_thumbnail_cache_budget`, `clear_thumbnail_cache`). A hit
   skips the access check. The cache clears when `manage_limited_selection` succeeds and when access is
   denied; after any other selection change, or an edited or deleted asset, call `clear_thumbnail_cache`
-  (`photo-library-thumbnail-cache-staleness` in [LIMITATIONS.md](../../docs/LIMITATIONS.md)).
+  (`photo-library-thumbnail-cache-staleness` in [LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md)).
 - With `library` on iOS, picks carry `PickedItem::asset_id`, and a HEIC pick can be shown through
   `thumbnail`.
 - Every `Asset` carries `modified_unix_ms`, `is_favorite` and `burst_id`. `is_favorite` is `None` below
   Android API 30 and `burst_id` is always `None` on Android (`photo-library-android-asset-fields`).
   `AssetQuery::with_details()` also fills `file_name` (untrusted, display only), `size_bytes` (the
   original's size; Android fills it, iOS returns `None`), `raw` and `content_type`, which is
-  platform-shaped: a MIME type on Android, a uniform type identifier on iOS
-  (`photo-library-content-type-platform-shaped`). `Asset::mime_type()` gives a MIME type on both phones: it maps the
+  platform-shaped: a MIME type on Android, a uniform type identifier on iOS (`RawResource::content_type` is
+  shaped the same way, and on Android can be a generic MIME type when the platform does not know the RAW format).
+  `Asset::mime_type()` gives a MIME type on both phones: it maps the
   iOS identifiers in a fixed table and returns `None` for an identifier it does not know rather than guessing. They are off by default because on iOS each row then costs
   one resource lookup (Android reads them in the same query). An asset has no cloud or locally-available
   flag; an iCloud-only original shows as `NetworkRequired` when you ask for it
@@ -74,7 +75,7 @@ Add Plugin `library` option) the crate also lists the user's photos: `PhotoLibra
   a video included, gives an empty `ExifData`. On iOS Photos has no header-only read, so the call reads the
   whole local original into one in-memory buffer that ImageIO reads in place (`photo-library-ios-metadata-reads-original`); a read with no data for 30 s times out, an original over 256 MiB is `InvalidRequest`, and an iCloud-only original
   is `NetworkRequired` unless `MetadataOptions::allow_network(true)`. On Android GPS fields need
-  `ACCESS_MEDIA_LOCATION`. `MetadataOptions::cancel(token)` stops the read.
+  `ACCESS_MEDIA_LOCATION`. `MetadataOptions::cancel(token)` stops the read before it starts and discards its result after it ends; on Android the `ExifInterface` read itself cannot be interrupted, so a cancel during a slow provider stream still lets the read finish (the call returns `Cancelled`, and holds its thread until then).
 - iOS shows its own prompt while access is Limited; to silence it add the boolean key
   `PHPhotoLibraryPreventAutomaticLimitedAccessAlert` to `Info.plist` by hand
   (`photo-library-limited-alert-plist-manual`). Android pages cost a count and a sort per page
@@ -217,7 +218,7 @@ device. `size_bytes` stays `None` on iOS.
 `scan_folder` with `MediaFilter::Images` admits `dng`, `cr2`, `cr3`, `nef`, `arw`, `raf`, `orf` and
 `rw2` files, listed as images with their MIME types. The default destination is `<cache_dir>/frust-photo-library/originals`: `clear_pick_cache` leaves it
 alone and the plugin has no cleanup API (`photo-library-originals-no-cleanup` in
-[LIMITATIONS.md](../../docs/LIMITATIONS.md)). Export and save block, refuse the mobile UI thread and
+[LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md)). Export and save block, refuse the mobile UI thread and
 take no pick guard, so they run while a pick does.
 
 `PhotoLibrary::save(&SaveRequest)` (the `save` cargo and registry feature) files a local image or video
@@ -255,7 +256,7 @@ decodes it and deletes the exported file, even when the decode fails, is cancell
 - `DecodeOptions::new(max_dimension)` has no uncapped form: larger images are downscaled to fit, and zero is
   `PhotoError::InvalidRequest`. `.srgb()` converts to sRGB (Display P3 is kept for wide-gamut images otherwise);
   `.cancel(token)` is checked between stages, but a decode already running cannot be interrupted
-  (`photo-library-decode-not-interruptible` in [LIMITATIONS.md](../../docs/LIMITATIONS.md)).
+  (`photo-library-decode-not-interruptible` in [LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md)).
 - iOS and macOS use ImageIO and Android uses `ImageDecoder`; Linux and Windows return `Unsupported`, and so does
   an Android device with no decoder for the format, notably HEIF (`photo-library-decode-unsupported-desktop`,
   `photo-library-android-heif-device-optional`). A file truncated inside its pixel data decodes with the missing
@@ -492,7 +493,7 @@ frust::app!(Gallery);
   call's partial copies. A swipe-down or the picker's own Cancel returns an empty `Vec` instead. On Android
   a token cancelled while the system picker is still open returns at once, but the picker stays until the
   user closes it (`photo-library-android-cancel-cannot-dismiss-picker` in
-  [LIMITATIONS.md](../../docs/LIMITATIONS.md)).
+  [LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md)).
 - One pick runs at a time: a second call returns `PhotoError::Busy`, and so does `clear_pick_cache`
   during a pick. On mobile `pick` refuses the UI thread (`PhotoError::UiThread`).
 - On mobile each pick is a copy (`PickedItem::is_copy`) that grows the cache until

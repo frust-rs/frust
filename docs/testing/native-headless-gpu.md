@@ -63,13 +63,15 @@ NVIDIA documents `__VK_LAYER_NV_optimus=NVIDIA_only` as the way to restrict a Vu
 visible devices to NVIDIA GPUs in a PRIME configuration: [PRIME Render
 Offload](https://download.nvidia.com/XFree86/Linux-x86_64/495.44/README/primerenderoffload.html).
 
-`frust_render::HeadlessRenderer` (which `gpu_smoke` and every golden run now use) resolves its
-adapter via `wgpu::util::initialize_adapter_from_env_or_default`, so `WGPU_ADAPTER_NAME` works
-alongside `WGPU_BACKEND`/`VK_DRIVER_FILES` — on this dual-GPU host, `WGPU_ADAPTER_NAME=T400` is the
-standard pin. As a backstop, `FRUST_GOLDEN_EXPECT_ADAPTER` / `FRUST_GOLDEN_EXPECT_BACKEND` make a
-run fail before rendering when the resolved adapter or backend differs from the expectation, so a
-golden can never silently wear another adapter's label. ICD/layer isolation above remains available
-but is no longer required.
+`frust_render::HeadlessRenderer` (which `gpu_smoke` uses) and `EngineOracle` (which the goldens use)
+both render into a `frust_gpu::HeadlessTarget`, and each resolves its adapter via
+`wgpu::util::initialize_adapter_from_env_or_default` (`crates/frust-render/src/headless.rs`,
+`crates/frust-testing/src/oracle_engine.rs`), so `WGPU_ADAPTER_NAME` works alongside
+`WGPU_BACKEND`/`VK_DRIVER_FILES` — on this dual-GPU host, `WGPU_ADAPTER_NAME=T400` is the standard
+pin. As a backstop, `FRUST_GOLDEN_EXPECT_ADAPTER` / `FRUST_GOLDEN_EXPECT_BACKEND` make a run fail
+before rendering when the resolved adapter or backend differs from the expectation, so a golden can
+never silently wear another adapter's label. ICD/layer isolation above remains available but is no
+longer required.
 
 ### GPU Run Metadata
 
