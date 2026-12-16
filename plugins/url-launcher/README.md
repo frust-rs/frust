@@ -107,7 +107,7 @@ target origin.
 ## 5. Caveats
 
 - **`open_external` only opens `http`/`https` URLs.** The validator rejects
-  every other scheme outright (see §2). The one other entry point is
+  every other scheme outright (see §2). The only call that opens another scheme is
   `open_maps_native`, limited to four map schemes (see *Native map schemes*
   below); there is no escape hatch for a custom URL scheme or deep link in
   v1.

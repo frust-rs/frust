@@ -61,7 +61,7 @@ attached JVM thread: a Java-touching release uses the scoped attach
   backends already report on that thread, and the reason the plugin's reactive half writes an
   `RwSignal` straight from a listener. A listener may only write — a control call from inside a
   delivery is refused as `VideoError::Reentrant` rather than re-entering the backend mid-event.
-- A video session's lifetime is independent of the slot showing its picture, the same A6 contract
+- A video session's lifetime is independent of the slot showing its picture, the same contract
   `camera`'s preview holds: a slot scrolled away and back reattaches to the same player, and only
   closing (or dropping) the session releases it.
 
