@@ -30,7 +30,7 @@ not re-export it.
 > into your app, so there is nothing to keep in sync by hand; on iOS there is
 > nothing to add at all beyond the dependency.
 
-**Platform support:** Android, iOS and macOS. Other targets (desktop preview, web) have no native-control backend.
+**Platform support:** Android, iOS and macOS. Other targets (Linux, Windows and web) have no native-control backend.
 
 More about Frust: <https://frust.dev> and <https://github.com/frust-rs/frust>.
 
@@ -60,10 +60,9 @@ Material 3 app theme, which `frust plugin add` sets up (§3) — under a stock
 theme construction is logged and the slot stays empty, never a crash; under a
 Material 3 Expressive theme it draws separate pills with clipped labels). `native_stepper` is **iOS/iPadOS and macOS only**:
 Android's framework has no increment/decrement stepper control, so there (and
-on every desktop-preview host) the builder is resolved **at compile time** to
+on Linux, Windows and web) the builder is resolved **at compile time** to
 the same frust-drawn warning banner the translucency-refused fallback uses,
-naming the missing arm, rather than an empty slot; a composite stepper Android
-arm (two `ImageButton`s plus a `TextView`) is a follow-up plan.
+naming the missing arm, rather than an empty slot.
 `native_segmented` is controlled like `native_switch`:
 `.on_select(|index| …)` reports the *requested* segment, and the app confirms
 it by feeding `selected` back; `.momentary(true)` makes a tap flash its
@@ -364,10 +363,12 @@ and the frust-drawn bars show the bytes. A symbol alone draws nothing on
 Android (`native-chrome-android-bitmap-icons` in `docs/LIMITATIONS.md`).
 
 **Large title.** `.large_title(true)` shows the iOS large title, and on Android
-Material 3's medium collapsing top bar with the title and subtitle. On Android
-the bar collapses and expands from the `.scroll(controller)` state, animated:
-it snaps between the two heights rather than following the finger. The
-frust-drawn bars ignore it.
+Material 3's medium collapsing top bar with the title and subtitle. On iOS, with
+`.scroll(controller)` the large title stretches, collapses to the inline title and
+returns at the top as the body scrolls, and the scaffold keeps the body's expanded top
+padding while it collapses. On Android the bar collapses and expands from the
+`.scroll(controller)` state, animated: it snaps between the two heights rather than
+following the finger. The frust-drawn bars ignore it.
 
 **Search.** `.search(SearchSpec)` adds a search item to the top bar (it needs
 one: set a title or another top-bar item) and `.on_search(..)` hears each
@@ -404,7 +405,7 @@ native_scaffold(results(query.get()))
 |---|---|---|---|
 | Action badge | `UIBarButtonItem.badge`, iOS 26 and later, top bar only | Material badge, top bar and toolbar | a dot or a label |
 | Prominent action | `UIBarButtonItemStyle::Prominent` | tinted with the theme's primary colour | a primary-coloured pill |
-| Large title | the navigation bar's large title | medium collapsing bar, snaps on scroll | ignored |
+| Large title | the navigation bar's large title, following `.scroll` | medium collapsing bar, snaps on scroll | ignored |
 | `ToolbarStyle::Floating`, `primary_label` | ignored | floating toolbar, extended primary | one pill; the label is ignored |
 | Search field | a `UISearchController` on each page's navigation item | a search action that expands into a field across the top bar | a text-field row with a close button under the top bar |
 | `SearchPlacement` | `NavigationBar` asks for the integrated placement (iOS 16 and later) | no effect | no effect |
