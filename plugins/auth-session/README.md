@@ -253,8 +253,8 @@ The one-live-session slot (the same one [`AuthSession::start`] claims) is claime
     `prefersEphemeralWebBrowserSession` and is honoured strictly (not
     best-effort, unlike Android below).
 - **Android** (Auth Tab, Custom Tabs fallback): the browser the plugin picks
-  decides the path — Auth Tab when it supports it (Chrome 137+), Custom Tabs
-  otherwise. With Auth Tab the redirect returns as an activity result: it is
+  decides the path — Auth Tab when it supports it (Chrome 137+) and the
+  launching Activity is a `ComponentActivity`, Custom Tabs otherwise. With Auth Tab the redirect returns as an activity result: it is
   not also delivered as a deep link, an unrelated return to the app does not
   report `Cancelled`, `AuthCallback::Https` works (the host must serve Digital
   Asset Links), and a session that loses its launcher for good resolves
@@ -283,9 +283,9 @@ The one-live-session slot (the same one [`AuthSession::start`] claims) is claime
     Custom Tab launches unpinned and the OS resolves it like any `VIEW` intent
     (a plain browser window). The module manifest's `<queries>` block is what
     makes those handlers visible under Android 11+ package-visibility rules.
-  - **`NoHandler`:** arises only when `CustomTabsIntent.launchUrl` raises
+  - **`NoHandler`:** arises only when the launch raises
     `ActivityNotFoundException` — no `VIEW` handler for the authorization URL
-    exists at all on the device (very rare; see kind 2 in § 5).
+    exists at all on the device (very rare).
   - `ephemeral` maps to `CustomTabsIntent.Builder#setEphemeralBrowsingEnabled`,
     advisory to the browser (a browser that doesn't support it opens a normal
     tab instead of refusing).
@@ -295,8 +295,8 @@ The one-live-session slot (the same one [`AuthSession::start`] claims) is claime
     app switch, a system event — resolves `Ok(Cancelled)`, exactly as a user
     dismissing the tab does, and a still-open Custom Tab is left for the user
     to close (`auth-session-android-resume-means-cancelled-v1` in
-    [LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md)). Error kind 4 (`Platform`,
-    "no resumed Activity") is launch-time only: no tab was ever opened.
+    [LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md)). The `Platform` error
+    "no resumed Activity" is launch-time only: no tab was ever opened.
   - **On the Custom Tabs path, attribution is by timing, not evidence.** The host stamps whichever
     callback-scheme `Intent` it observes with the generation of the session
     pending *now*; the generation never travels through the browser or the

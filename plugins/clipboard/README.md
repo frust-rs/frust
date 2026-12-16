@@ -19,11 +19,8 @@ not re-export it.
 
 ```toml
 # app Cargo.toml — [dependencies]
-frust-clipboard = "0.6"  # in a checkout of the Frust repository: { path = "<frust>/plugins/clipboard" }
+frust-clipboard = "0.6"
 ```
-
-`<frust>` is the path to your frust checkout — derive it from the `frust = {
-path = "…" }` line the scaffold already wrote.
 
 ```rust
 use frust_clipboard::Clipboard;
@@ -55,10 +52,10 @@ hold to this one story.
 ## 2. Security
 
 `Clipboard::set_text` moves `text` into a **world-readable OS channel**:
-there is no permission gate on any of the three platforms, so any other app
-the user has granted clipboard access to (which, on desktop and pre-13
-Android, is implicitly every app) can read it back with its own clipboard
-API. Neither `set_text` nor `set_text_sensitive` encrypts the clipboard or
+there is no permission gate on any platform, so any other app that may read
+the clipboard (on desktop and Android 9 and earlier, every app; from Android 10,
+the focused app and the default keyboard) can read it back with its own
+clipboard API. Neither `set_text` nor `set_text_sensitive` encrypts the clipboard or
 stops a determined reader — both are plain-text writes; the difference is
 what each platform does to reduce *incidental* exposure.
 

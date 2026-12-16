@@ -32,12 +32,10 @@ dependency line:
 
 ```toml
 # app Cargo.toml — [dependencies]
-frust-secure-storage = "0.6"  # in a checkout of the Frust repository: { path = "<frust>/plugins/secure-storage" }
+frust-secure-storage = "0.6"
 ```
 
-`<frust>` is the path to your frust checkout — derive it from the `frust = {
-path = "…" }` line the scaffold already wrote. That's it: with just this line,
-plain stores work on every platform.
+That's it: with just this line, plain stores work on every platform.
 
 ```rust
 use frust_secure_storage::SecureStorage;
@@ -66,29 +64,25 @@ compile the module.
 
 ## 2. Biometric gate — extra setup, only when you use it
 
-A gated store is opened with `AuthPolicy::Required(AuthOptions { … })`:
+A gated store is opened with `AuthPolicy::Required(AuthOptions)`. `AuthOptions`,
+`PromptSpec` and `StoreOptions` are `#[non_exhaustive]`, so build each from its
+`Default` and assign the fields; a struct literal does not compile outside this
+crate.
 
 ```rust
-use frust_secure_storage::{
-    AuthOptions, AuthPolicy, PromptSpec, SecureStorage, StoreOptions,
-};
+use frust_secure_storage::{AuthOptions, AuthPolicy, SecureStorage, StoreOptions};
 
-let store = SecureStorage::open_with(
-    "credentials",
-    StoreOptions {
-        auth: AuthPolicy::Required(AuthOptions {
-            allow_device_credential: false,   // biometrics only (no PIN fallback)
-            invalidate_on_enrollment: true,   // safe default: re-enrollment voids the key
-            validity: None,                   // prompt on every gated call
-            prompt: PromptSpec {
-                title: "Unlock credentials".into(),
-                subtitle: "Authenticate to continue".into(),   // Android only
-                negative_button: "Cancel".into(),              // Android only
-            },
-        }),
-        ..Default::default()
-    },
-)?;
+let mut auth = AuthOptions::default();
+// Defaults: biometrics only (`allow_device_credential: false`), re-enrollment voids
+// the key (`invalidate_on_enrollment: true`), a prompt on every gated call
+// (`validity: None`).
+auth.prompt.title = "Unlock credentials".into();
+auth.prompt.subtitle = "Authenticate to continue".into();   // Android only
+auth.prompt.negative_button = "Cancel".into();               // Android only
+
+let mut options = StoreOptions::default();
+options.auth = AuthPolicy::Required(auth);
+let store = SecureStorage::open_with("credentials", options)?;
 ```
 
 Every `get`/`set` on a gated store then **blocks on the system biometric

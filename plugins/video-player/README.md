@@ -161,7 +161,11 @@ if let Some(view) = frust_video_player::api::video_texture_view(&handle, VideoFi
   decoders emit YUV; the importer is RGBA8-only) into an RGBA_8888 `ImageReader`. When the
   hardware-buffer importer is installed (`FRUST_ANDROID_HWBUFFER_IMPORT=1` or
   `debug.frust.hwbuffer_import`, default off) and the device runs API 29 or later, frames travel
-  as zero-copy `AHardwareBuffer`s; otherwise as a CPU copy. Device outcome: pending.
+  as zero-copy `AHardwareBuffer`s; otherwise as a CPU copy. Device record, 2026-10-16: on a
+  Pixel 5 and a OnePlus 9 (Android 15) texture output played correctly with the importer on and
+  off. On the OnePlus 9 the first-frame log line read `texture output via AHardwareBuffer
+  (zero-copy importer installed)` with it on and `via CPU copy` with it off, the picture identical.
+  The default stays off (`android-hwbuffer-import-opt-in` in `docs/LIMITATIONS.md`).
 - **iOS and macOS:** an `AVPlayerItemVideoOutput` producer (32BGRA, IOSurface-backed pixel buffers)
   hands frames on zero-copy when the Apple importer is installed (`frust_render::native_import::install`);
   no `AVPlayerLayer` is involved. **Windows, Linux, web:** no producer.
