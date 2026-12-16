@@ -30,7 +30,7 @@ terminal ink is dark under a light scheme by design.
 
 The opt-in `chat` feature adds `frust_glyph::chat`, a family for agent-conversation UIs. It is
 off by default: a default build compiles none of it and gains no dependency. Enable it with
-`frust-glyph = { version = "..", features = ["chat"] }`. The feature turns on three optional
+`frust-glyph = { version = "0.6", features = ["chat"] }`. The feature turns on three optional
 dependencies: `pulldown-cmark` (markdown parsing), `imara-diff` (line diffs) and `web-time`
 (the monotonic clock the countdown and animations read).
 

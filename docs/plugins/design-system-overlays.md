@@ -136,7 +136,16 @@ in a catalog.
   and Shift+Tab first, and the palette then consumes them to jump to the first enabled row of the
   next or previous group, wrapping; with fewer than two groups Tab is left to focus traversal.
   `on_select_with` replaces `on_select`, which is then never called, and reports the held
-  `Modifiers`; Enter activates the highlighted row under any modifier combination.
+  `Modifiers`; Enter activates the highlighted row under any modifier combination. The field's
+  own hook handles the navigation keys: unmodified ArrowUp and ArrowDown move the highlight
+  across enabled rows, wrapping; Home and End and PageUp and PageDown move it too and scroll it
+  into view. The panel is at most 72% of the available height by default
+  (`DEFAULT_MAX_HEIGHT_FRACTION`; `max_height` replaces it); rows past that scroll.
+
+- **Glyph tooltip hover.** Besides the long press, a mouse or trackpad pointer resting on the
+  target opens the bubble after 600 ms (`HOVER_DELAY`; `hover_delay` changes it). `.hover(false)`
+  turns it off. A touch never arms it. The bubble closes when the pointer leaves, on any press, on
+  a scroll and on Escape.
 
 - **Glyph secondary taps on `tab_chips` and `glyph_list_row`.** Only the `Up` of the same press
   fires `on_secondary_tap`: a newer pointer `Down` anywhere cancels a held secondary press. A

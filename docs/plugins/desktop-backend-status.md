@@ -18,7 +18,7 @@ Data Flow for how a plugin's desktop-lane `Contribution`s reach an assembled bun
 |--------|-----------------|--------|
 | `shared-preferences` | generic-desktop, macOS-native on macOS | NSUserDefaults (macOS, sharing the Apple arm with iOS) / a JSON file backend (Linux, Windows) |
 | `secure-storage` | generic-desktop, macOS-native on macOS | Keychain (macOS, sharing the Apple arm with iOS) / `keyring-core` + secret-service or Credential Manager (Linux, Windows); debug builds may opt into a plaintext JSON file under `data_dir()` instead, refused in release |
-| `camera` | macOS-native only | AVFoundation (macOS, sharing the Apple arm with iOS); no backend at all on Linux/Windows; no texture mode on desktop |
+| `camera` | macOS-native only | AVFoundation (macOS, sharing the Apple arm with iOS); no backend at all on Linux/Windows; the texture preview (`start_preview_texture`) is implemented for every Apple target, macOS included, and no record shows it run on a Mac (implemented, not run) |
 | `clipboard` | generic-desktop | `arboard` on macOS, Linux, and Windows alike — macOS shares this arm rather than its own Apple `UIPasteboard` one (UIKit-only) |
 | `haptics` | unavailable-by-design | no first-class OS API to route to, on macOS, Linux, or Windows |
 | `connectivity` | no-op | Linux/Windows (and web) never report; iOS and macOS share the `nw_path_monitor` arm |
