@@ -146,9 +146,9 @@ fn lab11() {
 }
 ```
 
-Run `cargo test -p frust-engine --test lab11_scratch -- --nocapture`. Recorded output from an
-earlier run of this scratch test (not re-run for this edit; add a loop printing each strip's `x`,
-`y`, `alpha_idx()`, `fill_gap()` for the dump):
+Run `cargo test -p frust-engine --test lab11_scratch -- --nocapture`. Output recorded from an
+earlier run of this scratch test (add a loop printing each strip's `x`, `y`, `alpha_idx()`,
+`fill_gap()` for the dump):
 
 | Rect | strips | alphas | `fast_rect_draws` |
 |---|---|---|---|

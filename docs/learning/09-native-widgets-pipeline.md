@@ -11,10 +11,10 @@ lab follows one control from a builder call to a tapped native view, then asks
 how React Native and Flutter answer the same question (very differently, and
 both answers cost more).
 
-Half of it runs on your laptop — runtime, differ and theme fold are host-tested
-with zero JNI/ObjC. The *visual* half needs a device or a Mac (see
-`docs/development/known-issues.md` for the Simulator/emulator caveats). Anchors below are
-symbols, not line numbers.
+Half of it runs on a desktop host: the differ and the theme fold are host-tested everywhere, and the
+runtime on Linux or Windows, all with zero JNI/ObjC. The *visual* half needs a device or a Mac (see
+`docs/development/known-issues.md` for the Simulator/emulator caveats). Anchors below are symbols,
+not line numbers.
 
 ## Where it lives
 
@@ -242,7 +242,7 @@ control**:
 | corner radius | `Button` (the plain style) |
 | text size | `Button`, `Label` |
 | typeface, from the `NativeTypefaces` theme extension a design system attaches (the Glyph baseline does); no extension ⇒ the platform's own face | `Button` (button face), `Label` and `Switch` (body face) |
-| accent ink and fill | `Button`, `Switch`, `Slider`, `ProgressBar`, plus `Spinner`, `Segmented`, `Stepper`, `DatePicker` and `TabBar` where the platform exposes the property |
+| accent ink and fill | `Button` (the fill on the plain style only), `Switch`, `Slider`, `ProgressBar`, plus `Spinner`, `Segmented`, `Stepper`, `DatePicker` and `TabBar` where the platform exposes the property |
 | explicit background | `Label`, `ProgressBar` (and the `TabBar`'s bar) only — an explicit fill would replace `Switch`/`Slider`'s ripple drawable |
 
 The mapping table in `api/theme.rs`'s module docs is canonical. `Image` folds `dark` and nothing
@@ -343,6 +343,9 @@ one-frame create-timing dance.
 cargo test -p frust-native-widgets --lib
 ```
 
+The runtime's tests compile only on a host with no platform arm (Linux or Windows): on macOS the
+AppKit arm replaces the host stand-ins they need, so run this lab there.
+
 Read two of those with the source open:
 `runtime::tests::unchanged_props_never_reach_the_platform` and
 `changed_props_apply_once_and_rebase_the_gate`. The test `NativeCtx` records
@@ -358,12 +361,13 @@ what a real device would spend an FFI crossing per control per frame on.
 cargo test -p frust-shell-common platform_view
 ```
 
-These are pure logic. Set `EPSILON_PX` to `0.0` and watch
-`sub_epsilon_rect_change_emits_nothing` fail — that's every sub-pixel scroll
-frame becoming a native-side `Update`. Set `DISPOSE_AFTER_MISSING_FRAMES` to `2`
-and `a_merely_culled_slot_is_never_disposed_by_the_retire_path` fails (the slot is
-disposed on its second missing frame instead of hidden first): you just made a
-scrolled-offscreen camera preview tear down and restart. Revert both.
+These are pure logic. Set `EPSILON_PX` to `0.0` and watch `sub_epsilon_rect_change_emits_nothing`
+fail — that's every sub-pixel scroll frame becoming a native-side `Update`. Set
+`DISPOSE_AFTER_MISSING_FRAMES` to `2` and
+`a_merely_culled_slot_is_never_disposed_by_the_retire_path` fails (its loop now runs a single
+missing frame, so the slot is never hidden). In the app, a slot missing for two frames is now hidden
+and disposed in the same batch: you just made a scrolled-offscreen camera preview tear down and
+restart. Revert both.
 
 ### 9.3 — Mode A vs Mode B, on a device
 

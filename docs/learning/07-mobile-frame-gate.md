@@ -7,16 +7,16 @@ decides `Run` or `Skip` from an OR-list of dirtiness signals, and a `Skip`
 does zero rebuild/layout/paint/encode work. This lab reads the gate, then
 flips its kill switch on a device and measures the difference.
 
-Requires a physical device for the fun parts. The iOS Simulator renders correctly:
-`frust-engine` needs neither `COMPUTE_SHADERS` nor `INDIRECT_EXECUTION`
-(`ENGINE_REQUIRED_DOWNLEVEL_FLAGS`, `crates/frust-render/src/tier.rs`, is deliberately empty), though
-its Metal validation misreports its own uniform-buffer alignment
-(`docs/development/known-issues.md`). An Apple-Silicon Android emulator's hardware GPU path
-crashes inside its gfxstream/MoltenVK Vulkan driver. `is_android_emulator` in
-`crates/frust-gpu/src/context.rs` detects the emulator and strips the `DEBUG`/`VALIDATION` instance
-flags, because the driver segfaulted in its debug-utils entry point during adapter enumeration;
-the hardware path still segfaults on `vkQueueSubmit`. A physical device, or booting with
-`-gpu swiftshader` (software Vulkan), sidesteps the crash (`docs/development/known-issues.md`).
+Requires a physical device for the fun parts. The iOS Simulator renders correctly: `frust-engine`
+needs neither `COMPUTE_SHADERS` nor `INDIRECT_EXECUTION` (`ENGINE_REQUIRED_DOWNLEVEL_FLAGS`,
+`crates/frust-render/src/tier.rs`, is deliberately empty), though its Metal validation misreports
+its own uniform-buffer alignment (`docs/development/known-issues.md`). An Apple-Silicon Android
+emulator's hardware GPU path crashes inside its gfxstream/MoltenVK Vulkan driver.
+`is_android_emulator` in `crates/frust-gpu/src/context.rs` detects the emulator, and
+`effective_instance_flags` strips the `DEBUG`/`VALIDATION` instance flags, because the driver
+segfaulted in its debug-utils entry point during adapter enumeration; the hardware path still
+segfaults on `vkQueueSubmit`. A physical device, or booting with `-gpu swiftshader` (software
+Vulkan), sidesteps the crash (`docs/development/known-issues.md`).
 
 ## Where it lives
 
@@ -32,20 +32,21 @@ the hardware path still segfaults on `vkQueueSubmit`. A physical device, or boot
 | `AppTree` type erasure (how a non-generic FFI handle drives any app) | `crates/frust-shell-common/src/app_tree.rs` |
 | `PointerResampler` + `FRUST_NO_RESAMPLE` | `crates/frust-shell-common/src/resample.rs` |
 
-The thirteen `FrameInputs` fields (read them with the doc comments
-on the `FrameInputs` struct): `signals_dirty`, `events_since_last_frame`,
-`pointer_capture_active`, `focus_or_ime_changed`, `last_needs_frame`,
-`last_needs_frame_paced_only`, `change_flags_pending`, `deferred_callbacks_pending`,
-`theme_or_appearance_changed`, `surface_changed_or_resized`, `a11y_action_performed`,
-`resumed_recently`, `repaint_owed` (a process-wide repaint request: alone it asks for a frame
-that only paints, with no rebuild or layout). Any `true` ⇒ `Run`, with one throttle: `decide_paced` (which both mobile shells call) skips a tick
-whose only cause is a paced loop (`last_needs_frame` with `last_needs_frame_paced_only`) until the
-theme's `cosmetic_loop_rate` interval has passed. Among the signals, `focus_or_ime_changed`, which is an **edge**
-(focus/IME session moved since the last tick), not a level: it forces one frame per transition
-but, unlike every other field, does not also disqualify pacing, so a steady focus session can
-still throttle to a paced loop's cadence (a blinking caret, say). The convention behind the rest
-(`docs/CODE_STANDARDS.md`): **a signal with no precise source defaults to
-must-run** — over-running wastes a frame; over-skipping drops real work.
+The thirteen `FrameInputs` fields (read them with the doc comments on the `FrameInputs` struct):
+`signals_dirty`, `events_since_last_frame`, `pointer_capture_active`, `focus_or_ime_changed`,
+`last_needs_frame`, `last_needs_frame_paced_only`, `change_flags_pending`,
+`deferred_callbacks_pending`, `theme_or_appearance_changed`, `surface_changed_or_resized`,
+`a11y_action_performed`, `resumed_recently`, `repaint_owed` (a process-wide repaint request: alone
+it asks for a frame that only paints, with no rebuild or layout). Any `true` ⇒ `Run`, with one
+throttle: `decide_paced` (which both mobile shells call) skips a tick whose only cause is a paced
+loop (`last_needs_frame` with `last_needs_frame_paced_only`) until its interval has passed: the
+longer of the theme's `cosmetic_loop_rate` cap and the interval the last paint requested
+(`FramePacing::effective_interval`). Among the signals, `focus_or_ime_changed` is an **edge**
+(focus/IME session moved since the last tick), not a level: it forces one frame per transition but,
+unlike every other field, does not also disqualify pacing, so a steady focus session can still
+throttle to a paced loop's cadence (a blinking caret, say). The convention behind the rest
+(`docs/CODE_STANDARDS.md`): **a signal with no precise source defaults to must-run** — over-running
+wastes a frame; over-skipping drops real work.
 
 Precision worth keeping: **both** platforms gate whole frames identically, and inside a
 `Run` both skip the layout pass unless `needs_layout || force_layout` (the `needs_layout`
@@ -118,8 +119,9 @@ the Kotlin `Choreographer.FrameCallback` in `FrustSurfaceView.kt`
 
 ## What to notice before moving on
 
-- `FrameStats.skipped` ties the gate to chapter 8's measurements: skips are
-  *recorded*, so benchmark idle numbers reflect gate behavior, not luck.
-- The theme/inset contracts from chapter 6 (`ChangeFlags::LAYOUT` forced on
-  theme/inset change) exist precisely so Android's layout-skip can be
-  aggressive without going stale.
+- `FrameStats.skipped` ties the gate to chapter 8's measurements on the inline path
+  (`FRUST_NO_RENDER_THREAD=1`): there skips are *recorded*, so idle numbers reflect gate behavior.
+  In the default render-thread split a skip never reaches the render thread's `FrameStats`, so
+  `skipped=` stays 0.
+- The theme/inset contracts (`ChangeFlags::LAYOUT` forced on theme/inset change) exist precisely so
+  Android's layout-skip can be aggressive without going stale.

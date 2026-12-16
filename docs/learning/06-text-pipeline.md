@@ -25,9 +25,10 @@ and only the cheap half re-runs when your window resizes.
 | Where render meets text: GlyphRun compilation into strips + glyph atlas | `crates/frust-engine/src/compile/mod.rs` (`compile_glyph_run`) |
 | A widget using all of it: `Text`  | `crates/frust-widgets/src/text.rs` |
 
-The purity rule holds here too: no `parley_engine` or `fontique` type is in
-`frust-text`'s public API (see the `lib.rs` exports); inside the crate only `shape/` names the shaping
-engine, and the font oracle names `fontique`. Widgets see `TextStyle` in, `GlyphRun` out.
+The purity rule holds here too: no `parley_engine` or `fontique` type is in `frust-text`'s public
+API (see the `lib.rs` exports); inside the crate only `shape/` names `parley_engine` or `fontique`
+(the font oracle replaced fontique's backends and mentions it only in comments). Widgets see
+`TextStyle` in, `GlyphRun` out.
 
 ## Experiments
 

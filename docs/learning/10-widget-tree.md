@@ -43,21 +43,22 @@ after lab 2 and before lab 3.
 
 2. **Why the root is `Box<dyn Widget>`, and where double boxing comes from.** The arena slot and
    every pass driver work on `&mut dyn Widget`. `RenderRoot<State, V>` keeps `prev_view: Option<V>`
-   typed. On the first build it stores the element with `WidgetPod::new_typed(id, element)` (in `rebuild_view`),
-   which records `core::any::type_name::<W>()`. `WidgetPod::new` takes an already-erased box and
-   records `ERASED_TYPE_NAME` instead. On every rebuild, the root gets the concrete element back with
-   `downcast_mut::<V::Element>()`. That downcast works because of `Widget: Any`.
-   `AnyView` uses the same trick one level down. `dyn_rebuild` downcasts the *previous view* to
-   `V`. If that succeeds, it rebuilds in place. If not, it tears down through the old view, builds
-   fresh, and returns `LAYOUT | PAINT`. `AnyView::Element` is `Box<dyn Widget>`, which is only
-   legal because of the blanket `impl Widget for Box<dyn Widget>`: it forwards every pass *and*
-   `type_name`. **The catch:** `build_child` stores `ChildPod::new(Box::new(view.build(ctx)))`. For a typed
-   view that is one box around the concrete widget. For an `AnyView` child, and for the child of a
+   typed. On the first build it stores the element with `WidgetPod::new_typed(id, element)` (in
+   `rebuild_view`), which records `core::any::type_name::<W>()`. `WidgetPod::new` takes an
+   already-erased box and records `ERASED_TYPE_NAME` instead. On every rebuild, the root gets the
+   concrete element back with `downcast_mut::<V::Element>()`. That downcast works because of
+   `Widget: Any`. `AnyView` uses the same trick one level down. `dyn_rebuild` downcasts the
+   *previous view* to `V`. If that succeeds, it rebuilds in place. If not, it tears down through the
+   old view, builds fresh, and returns `LAYOUT | PAINT`. `AnyView::Element` is `Box<dyn Widget>`,
+   which is only legal because of the blanket `impl Widget for Box<dyn Widget>`: it forwards every
+   pass *and* `type_name`. **The catch:** `build_child` stores
+   `ChildPod::new(Box::new(ctx.with_focus_link(false, |ctx| view.build(ctx))))`. For a typed view
+   that is one box around the concrete widget. For an `AnyView` child, and for the child of a
    `ComponentWidget` (built through `AnyView::new`), the element is itself a `Box<dyn Widget>`, so
-   the pod holds a `Box<Box<dyn Widget>>`. The outer box
-   lets a rebuild recover `&mut Box<dyn Widget>`, the type `AnyView::rebuild` needs to *replace*
-   the widget. The `new_typed` doc warns about the same trap: pass it an already-boxed widget and
-   it double-boxes, which breaks the downcast. To reach a concrete child behind an `AnyView`, you need **two hops**:
+   the pod holds a `Box<Box<dyn Widget>>`. The outer box lets a rebuild recover `&mut Box<dyn
+   Widget>`, the type `AnyView::rebuild` needs to *replace* the widget. The `new_typed` doc warns
+   about the same trap: pass it an already-boxed widget and it double-boxes, which breaks the
+   downcast. To reach a concrete child behind an `AnyView`, you need **two hops**:
 
    ```rust
    // component.rs's test helper `inner_widget` and authoring.rs's test helper `nest_in`

@@ -13,7 +13,7 @@ reader.
 |---|---|
 | `Widget` trait — `layout`/`paint`/`event`/`semantics` | `crates/frust-core/src/widget.rs` |
 | `PaintScene` — what `paint` records into; only `fill_rect` and `draw_text` are required | `crates/frust-core/src/widget.rs` |
-| Paint-assertion fakes — every test module declares its own private `RecordingScene` | e.g. the test module of `crates/frust-core/src/widget.rs`, `crates/frust-widgets/src/icon.rs` |
+| Paint-assertion fakes — there is no shared one; a test module declares its own private fake (often named `RecordingScene`) | e.g. the test module of `crates/frust-core/src/widget.rs`, `crates/frust-widgets/src/icon.rs` |
 | Smallest real paint impl: `IconWidget` (scaled path fill or strokes) | `crates/frust-widgets/src/icon.rs` |
 | Animation-driven repaint: `LoadingIndicatorWidget` | `plugins/material/src/loading_indicator.rs` |
 | Full custom canvas: the S1 bubble chart | `benchmarks/frust_bench/src/scenarios/s1_animation/chart.rs` |

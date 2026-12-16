@@ -1,9 +1,10 @@
 # Lab 13 — Schedule and passes
 
-**Concept:** Lab 4 stopped at "`EngineRenderer::encode` records the frame's passes". Between the
-compiled strips (lab 11) and the GPU sit a pure *scheduler* that decides how many render passes
-a frame needs, and a *frame walk* that records them — plus a few the scheduler never sees — into
-the caller's encoder. Learn both and every pass label in a GPU capture has a line of code behind it.
+**Concept:** Lab 4 stopped where `EngineRenderer::encode_prepared` records the frame's passes.
+Between the compiled strips (lab 11) and the GPU sit a pure *scheduler* that decides how many render
+passes a frame needs, and a *frame walk* that records them — plus a few the scheduler never sees —
+into the caller's encoder. Learn both and every pass label in a GPU capture has a line of code
+behind it.
 
 ## Where it lives
 

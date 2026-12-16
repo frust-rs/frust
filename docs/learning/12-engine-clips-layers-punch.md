@@ -126,11 +126,12 @@ shows half a pixel (`x0 = 12.5`) is enough. The pixel-aligned and rotated cases 
 
 ### 12.2 — Measure it yourself (scratch test, do not commit)
 
-Drop a throwaway `scratch_lab12.rs` into the crate's `tests/` directory that builds, on a 64×48 viewport,
-a full-viewport `fill_rect` wrapped in `push_transform(t); push_clip(r); … pop_clip(); pop_transform()`,
-compiles it with `SceneCompiler::new(64, 48).compile(&scene, Affine::IDENTITY, (64, 48))`, and prints
-`frame.strips.strips.len()`, `frame.strips.alphas.len()`, `scissor_clips`, `mask_clips`,
-`clip_mask_strips`. Run it with `--test scratch_lab12 -- --nocapture`. Recorded output from an earlier run of this scratch test (not re-run for this edit):
+Drop a throwaway `scratch_lab12.rs` into the crate's `tests/` directory that builds, on a 64×48
+viewport, a full-viewport `fill_rect` wrapped in `push_transform(t); push_clip(r); … pop_clip();
+pop_transform()`, compiles it with `SceneCompiler::new(64, 48).compile(&scene, Affine::IDENTITY,
+(64, 48))`, and prints `frame.strips.strips.len()`, `frame.strips.alphas.len()`, `scissor_clips`,
+`mask_clips`, `clip_mask_strips`. Run it with `--test scratch_lab12 -- --nocapture`. Output recorded
+from an earlier run of this scratch test:
 
 | Case | strips | alphas | scissor | mask | mask strips |
 |---|---|---|---|---|---|
