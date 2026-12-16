@@ -51,25 +51,26 @@ releases the session, so the root's cached focus/IME state can never outlive the
 described.
 
 **The holder has a generation too.** `focus_holder_epoch` (`RenderRoot::focus_holder_epoch`, on
-`AppTree`; never `0`) advances when a widget off the live focus chain takes the session, when a
-traversal step, a focus return or a `FocusHandle` request grants another stop, and when the session
-ends. It stands still through an edit, a caret tap and a re-claim from the live focus chain
-(`focus_epoch`, by contrast, moves on every honoured claim). That re-claim is the holder's own
-(unless the same handler released focus first, which makes it a new claim), or one by an ancestor of
-the holder or by the root widget: a dialog or sheet page claims focus on presses on its own chrome,
-and the field inside it must keep its input surface and its composition. Such a claim does change
-the node that holds focus for assistive technology, so it moves the semantics generation and not
-this one ([accessibility-and-introspection.md](accessibility-and-introspection.md)).
-`focus_holder_epoch` lets a shell tell a focus move between two editables that publish alike (same
-text, selection, content and keyboard type) from a change of the same field's state. **iOS** reads
-it as the `focusEpoch` key of the IME JSON (iOS only; the inactive sentinel carries `0`): a change
-while the surface stays active discards the composition without pushing it and reseeds the native
-mirror from Rust before any edit, with no keyboard resign or become cycle (the content or keyboard
-type changing takes that cycle); an unchanged epoch takes the composition-safe reconcile.
-**Android** reads it over JNI (`nativeFocusHolderEpoch`) in `pollImeAfterDispatch`: a change with
-the surface active drops the composition, forgets the dedup snapshot and restarts the input
-connection (`restartInput`) without showing the keyboard, and hides it when the new field suppresses
-it; the clipboard resolver stays bound to `focus_epoch`.
+`AppTree`; never `0`) advances when a widget off the live focus chain takes the session (a session
+starting included), when a traversal step, a focus return or a `FocusHandle` request grants another
+stop, and when the session ends. It stands still through an edit, a caret tap and a re-claim from
+the live focus chain (`focus_epoch`, by contrast, moves on every honoured claim). That re-claim is
+the holder's own (a handler that releases focus first makes no re-claim, and the generation moves),
+or one by an ancestor of the holder or by the root widget: a dialog or sheet page claims focus on
+presses on its own chrome, and the field inside it must keep its input surface and its composition.
+Such a claim does change the node that holds focus for assistive technology, so it moves the
+semantics generation and not this one
+([accessibility-and-introspection.md](accessibility-and-introspection.md)). `focus_holder_epoch`
+lets a shell tell a focus move between two editables that publish alike (same text, selection,
+content and keyboard type) from a change of the same field's state. **iOS** reads it as the
+`focusEpoch` key of the IME JSON (iOS only; the inactive sentinel carries `0`): a change while the
+surface stays active discards the composition without pushing it and reseeds the native mirror from
+Rust before any edit, with no keyboard resign or become cycle (the content or keyboard type changing
+takes that cycle); an unchanged epoch takes the composition-safe reconcile. **Android** reads it
+over JNI (`nativeFocusHolderEpoch`) in `pollImeAfterDispatch`: a change with the surface active
+drops the composition, forgets the dedup snapshot and restarts the input connection (`restartInput`)
+without showing the keyboard, and hides it when the new field suppresses it; the clipboard resolver
+stays bound to `focus_epoch`.
 
 **Programmatic focus.** A `FocusHandle` (`focus_handle.rs`, re-exported flat by the facade) records
 an intent from app code: `request()` or `release()`, the last call winning, safe from a handler, a

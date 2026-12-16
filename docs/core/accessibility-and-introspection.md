@@ -52,14 +52,13 @@ Read when: changing `perform_accessibility_action`, `SemanticsAction`, `WidgetTr
   focus claim changes: another widget takes the session, an ancestor of the holder or the root
   widget claims over it, a session starts or ends, or a focus return lands. An edit or the holder's
   own re-claim is no change of holder, so it does not move it on that account. A shell therefore
-  pushes the newly focused node to assistive technology at once. The condition differs from
-  `focus_holder_epoch`'s: an ancestor's press claim moves this generation and leaves that one alone,
-  while a holder that releases and claims again in one handler moves that one and leaves this one
-  alone (see [focus-and-ime.md](focus-and-ime.md)). The root widget's semantics read `has_focus`
-  while a session is active, so a focusable root widget can report its own focus. A widget whose
-  published geometry moves in paint or events, outside a rebuild, raises the refresh when that
-  motion comes to rest, not per frame: `DetentController` does when a drag, settle or placement
-  ends, and the scroll surfaces when a drag, fling or controller motion stops.
+  pushes the newly focused node to assistive technology at once. The condition is not
+  `focus_holder_epoch`'s: an ancestor's press claim moves this generation and leaves that one alone
+  (see [focus-and-ime.md](focus-and-ime.md)). The root widget's semantics read `has_focus` while a
+  session is active, so a focusable root widget can report its own focus. A widget whose published
+  geometry moves in paint or events, outside a rebuild, raises the refresh when that motion comes to
+  rest, not per frame: `DetentController` does when a drag, settle or placement ends, and the scroll
+  surfaces when a drag, fling or controller motion stops.
 
 ## Key Types
 
