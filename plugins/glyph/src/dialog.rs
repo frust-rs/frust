@@ -3039,6 +3039,110 @@ mod tests {
         );
     }
 
+    /// A non-dismissable dialog over a real field and one 80x36 action that counts its taps.
+    fn chrome_dialog(taps: &Rc<Cell<u32>>) -> GlyphDialogView<NavState> {
+        let taps = Rc::clone(taps);
+        glyph_dialog()
+            .title("New token")
+            .content(core_any::<NavState, _>(text_input(
+                String::new(),
+                |_s: &mut NavState, _v| {},
+            )))
+            .action(tap_action(80.0, 36.0, move |_s: &mut NavState| {
+                taps.set(taps.get() + 1)
+            }))
+            .dismissable(false)
+    }
+
+    /// The field's and the action's centers in [`chrome_dialog`], read off a bare mount: a
+    /// transparent page fills the window, so a navigator lays the panel out the same.
+    fn chrome_dialog_targets(area: Size) -> (Point, Point) {
+        let taps = Rc::new(Cell::new(0));
+        let mut root: RenderRoot<NavState, GlyphDialogView<NavState>> = RenderRoot::new();
+        let mut state = NavState::default();
+        let mut tcx = TextContext::new();
+        root.rebuild(&mut |_: &mut NavState| chrome_dialog(&taps), &mut state);
+        root.layout_with_text(area, &mut tcx as &mut dyn Any);
+        root.paint(&mut Recorder::default(), ft_ms(0.0));
+        root.paint(&mut Recorder::default(), ft_ms(400.0));
+        let w = dialog_widget(&root);
+        let center = |pod: &ChildPod| {
+            Point::new(
+                pod.origin().x + pod.size().width / 2.0,
+                pod.origin().y + pod.size().height / 2.0,
+            )
+        };
+        (
+            center(w.body.as_ref().expect("the field")),
+            center(w.actions.first().expect("one action")),
+        )
+    }
+
+    /// The shipped shape: pushed as a navigator page, the dialog's claim on a press on its own
+    /// chrome comes from its page's pod, an ancestor of the field's, not from the root widget.
+    /// That claim is from the live focus chain, so the field's keyboard surface stays up and the
+    /// focus holder generation stands, on an action and on the scrim alike.
+    #[test]
+    fn a_chrome_press_on_a_dialog_page_keeps_the_field_surface_and_holder() {
+        let area = Size::new(375.0, 667.0);
+        let (field, action) = chrome_dialog_targets(area);
+        let controller: NavigatorController<NavState> = NavigatorController::new();
+        let mut root: RenderRoot<NavState, NavigatorView<NavState>> = RenderRoot::new();
+        let mut app = app_page(&controller);
+        let mut state = NavState::default();
+        let mut tcx = TextContext::new();
+        let taps = Rc::new(Cell::new(0u32));
+        {
+            let taps = Rc::clone(&taps);
+            show_glyph_dialog(
+                &controller,
+                move || chrome_dialog(&taps),
+                |_s: &mut NavState, _r: PopResult| {},
+            );
+        }
+        // Settle the entrance; the last frame lands the dialog's focus-on-appear grant.
+        for ms in [0.0, 400.0, 416.0] {
+            root.rebuild(&mut app, &mut state);
+            root.layout_with_text(area, &mut tcx as &mut dyn Any);
+            root.paint(&mut Recorder::default(), ft_ms(ms));
+        }
+        assert!(root.is_focus_active(), "the dialog took the session");
+        let mut tap = |root: &mut RenderRoot<NavState, NavigatorView<NavState>>, at: Point| {
+            root.event(&mut state, &ev(PointerPhase::Down, at.x, at.y));
+            root.event(&mut state, &ev(PointerPhase::Up, at.x, at.y));
+        };
+
+        tap(&mut root, field);
+        let surface = root.ime_state();
+        assert!(
+            surface.is_some(),
+            "precondition: the field owns the surface"
+        );
+        let holder = root.focus_holder_epoch();
+
+        tap(&mut root, action);
+        assert_eq!(
+            taps.get(),
+            1,
+            "precondition: the press landed on the action"
+        );
+        assert_eq!(
+            root.ime_state(),
+            surface,
+            "an action press keeps the surface"
+        );
+        assert_eq!(root.focus_holder_epoch(), holder, "and the holder");
+
+        tap(&mut root, Point::new(5.0, 5.0));
+        assert_eq!(
+            controller.depth(),
+            2,
+            "the scrim does not dismiss this dialog"
+        );
+        assert_eq!(root.ime_state(), surface, "a scrim press keeps the surface");
+        assert_eq!(root.focus_holder_epoch(), holder, "and the holder");
+    }
+
     /// The dialog claims focus itself on a press that routes to an action, so
     /// the field's link is stranded with its raw flag still set (no router ends
     /// a link on a press that claims nothing through it). Tearing the field down

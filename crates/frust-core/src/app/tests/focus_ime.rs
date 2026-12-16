@@ -1151,7 +1151,10 @@ fn an_outside_tap_whose_up_an_overlay_consumes_does_not_blur() {
     );
 }
 
-// A claim by an ancestor of the focused field (a strip around it) is a holder change.
+// A claim by an ancestor of the focused field (a strip around it, or the root widget over it) is
+// a re-claim from the live chain, as a dialog's chrome makes under a field: the field keeps its
+// surface and the holder generation stands, while assistive technology is told the strip holds
+// focus now.
 
 /// A root holding one pod around a [`super::semantics::Strip`] over the field `0` makes.
 struct StripImeView(fn() -> Box<dyn crate::widget::Widget>);
@@ -1176,6 +1179,26 @@ impl View<ClickState> for StripImeView {
     }
 }
 
+/// A [`super::semantics::Strip`] as the root widget itself, over the field `0` makes.
+struct StripRootImeView(fn() -> Box<dyn crate::widget::Widget>);
+
+impl View<ClickState> for StripRootImeView {
+    type Element = super::semantics::Strip;
+    fn build(&self, _ctx: &mut BuildCtx<'_>) -> super::semantics::Strip {
+        super::semantics::Strip {
+            child: crate::widget::ChildPod::new((self.0)()),
+        }
+    }
+    fn rebuild(
+        &self,
+        _prev: &Self,
+        _element: &mut super::semantics::Strip,
+        _ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        ChangeFlags::NONE
+    }
+}
+
 fn strip_ime_root(
     field: fn() -> Box<dyn crate::widget::Widget>,
 ) -> (RenderRoot<ClickState, StripImeView>, ClickState) {
@@ -1186,37 +1209,78 @@ fn strip_ime_root(
     (root, state)
 }
 
-fn tap(root: &mut RenderRoot<ClickState, StripImeView>, state: &mut ClickState, y: f64) {
+fn tap<V: View<ClickState>>(root: &mut RenderRoot<ClickState, V>, state: &mut ClickState, y: f64) {
     root.event(state, &pointer(PointerPhase::Down, 10.0, y));
     root.event(state, &pointer(PointerPhase::Up, 10.0, y));
 }
 
-#[test]
-fn an_ancestor_claim_over_a_focused_field_drops_its_surface() {
-    let (mut root, mut state) = strip_ime_root(|| Box::new(ReclaimField { downs: 0 }));
-    tap(&mut root, &mut state, 10.0);
+/// Focus the field at the strip's top, then press the strip below it: the surface and the holder
+/// generation stand, and the semantics generation moves to name the strip.
+fn assert_strip_reclaim_keeps_the_field_surface<V: View<ClickState>>(
+    root: &mut RenderRoot<ClickState, V>,
+    state: &mut ClickState,
+) {
+    tap(root, state, 10.0);
     let surface = root.ime_state();
     assert!(surface.is_some(), "the field opened its surface");
     let (seen, holder) = (root.semantics_generation(), root.focus_holder_epoch());
 
-    // The field's own publish-nothing re-claim keeps everything.
-    tap(&mut root, &mut state, 10.0);
+    // The field's own publish-nothing re-claim keeps everything and tells nothing.
+    tap(root, state, 10.0);
     assert_eq!(root.ime_state(), surface, "the holder's re-claim keeps it");
     assert_eq!(root.focus_holder_epoch(), holder);
     assert!(root.semantics_if_changed(seen).is_none());
 
-    // The strip around it claims and publishes nothing: the field lost focus and its surface.
-    tap(&mut root, &mut state, 50.0);
+    // The strip around it claims from the live chain and publishes nothing.
+    tap(root, state, 50.0);
     assert!(root.is_focus_active());
     assert_eq!(
         root.ime_state(),
-        None,
-        "no surface for a field that lost focus"
+        surface,
+        "a live re-claim keeps the surface"
     );
-    assert_ne!(root.focus_holder_epoch(), holder);
-    assert!(root.semantics_if_changed(seen).is_some());
+    assert_eq!(
+        root.focus_holder_epoch(),
+        holder,
+        "and the holder generation"
+    );
+    assert_ne!(
+        root.semantics_generation(),
+        seen,
+        "but the focus node changed"
+    );
     root.paint(&mut RecordingScene::default(), FrameTime::ZERO);
-    assert_eq!(root.ime_state(), None, "nor after the paint");
+    let update = root.semantics_if_changed(seen).expect("the claim is told");
+    let focus = update.focus.expect("a focused node");
+    let label = update
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == focus)
+        .and_then(|(_, node)| node.label().map(str::to_string));
+    assert_eq!(label.as_deref(), Some("Strip"), "the strip holds focus now");
+    assert_eq!(
+        root.ime_state(),
+        surface,
+        "nor does the paint drop the surface"
+    );
+}
+
+#[test]
+fn an_ancestor_claim_over_a_focused_field_keeps_its_surface_and_holder_and_is_told() {
+    let (mut root, mut state) = strip_ime_root(|| Box::new(ReclaimField { downs: 0 }));
+    assert_strip_reclaim_keeps_the_field_surface(&mut root, &mut state);
+}
+
+#[test]
+fn a_root_widget_claim_over_a_focused_field_keeps_its_surface_and_holder_and_is_told() {
+    let mut root: RenderRoot<ClickState, StripRootImeView> = RenderRoot::new();
+    let mut state = ClickState::default();
+    root.rebuild(
+        &mut |_| StripRootImeView(|| Box::new(ReclaimField { downs: 0 })),
+        &mut state,
+    );
+    root.layout(Size::new(200.0, 200.0));
+    assert_strip_reclaim_keeps_the_field_surface(&mut root, &mut state);
 }
 
 /// A field whose first `Down` claims focus and publishes the surface; a later one publishes an
