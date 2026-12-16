@@ -36,24 +36,24 @@ resolution, or icon generation.
   configurations; scaffold calls the plugin entitlement writer's replace variant for this (a
   scaffold-to-plugin edge inside `frust-drive`), so `--overwrite` with another host rewrites it. The
   association files (`assetlinks.json`, `apple-app-site-association`) are the app owner's to host.
-  The rendered app depends on `frust-glyph` and calls `frust_glyph::install()` from `app!(setup = {
-  .. })`, so a freshly scaffolded app is Glyph-themed by default — swapping to Material/Cupertino,
-  or dropping a built-in design system entirely, is a manifest+setup-call edit the template's own
-  comments walk through (see [PLUGINS_ARCHITECTURE.md](../PLUGINS_ARCHITECTURE.md)'s Design-System
-  Plugins). `create --design-system` takes a separate path (`generate_design_system` /
-  `DesignSystemContext`) rendering `crates/frust-drive/templates/design-system/` instead — a plain
-  library crate with no platform manifest, so
-  `--deeplink-scheme`/`--deeplink-host`/`--deeplink-https-host`/`--arch` are rejected outright
-  rather than silently ignored; its README documents that the three built-ins are sibling plugin
-  crates, not `frust` cargo features, so there is no "never re-enable a catalog feature" rule left
-  to state — a design-system crate cannot turn one on by existing. The rendered app also ships a
-  `.cargo/config.toml` (a verbatim `template_manifest.json` entry) holding the Android link flags,
-  byte-identical to the repository root's copy and kept so by `profile_sync` — a generated project
-  sits outside any checkout, and with it beyond the reach of the root file Cargo would otherwise
-  have merged in (see [DEVELOPMENT.md](../DEVELOPMENT.md) § Build). The Android template's manifest
-  names the app-owned `@style/FrustAppTheme` on both the application and the activity;
-  `res/values/themes.xml` defines it over the platform `android:Theme.Material.NoActionBar`, and it
-  is the one style a plugin's theme-parent edit touches.
+  The rendered app depends on `frust-material` and calls `frust_material::install()` from
+  `app!(setup = { .. })`, so a freshly scaffolded app is Material-themed by default — swapping to
+  Glyph or Cupertino is a manifest+setup-call edit the template's own comments walk through (see
+  [PLUGINS_ARCHITECTURE.md](../PLUGINS_ARCHITECTURE.md)'s Design-System Plugins). `create
+  --design-system` takes a separate path (`generate_design_system` / `DesignSystemContext`)
+  rendering `crates/frust-drive/templates/design-system/` instead — a plain library crate with no
+  platform manifest, so `--deeplink-scheme`/`--deeplink-host`/`--deeplink-https-host`/`--arch` are
+  rejected outright rather than silently ignored; its README documents that the three built-ins are
+  sibling plugin crates, not `frust` cargo features, so there is no "never re-enable a catalog
+  feature" rule left to state — a design-system crate cannot turn one on by existing. The rendered
+  app also ships a `.cargo/config.toml` (a verbatim `template_manifest.json` entry) holding the
+  Android link flags, byte-identical to the repository root's copy and kept so by `profile_sync` — a
+  generated project sits outside any checkout, and with it beyond the reach of the root file Cargo
+  would otherwise have merged in (see [DEVELOPMENT.md](../DEVELOPMENT.md) § Build). The Android
+  template's manifest names the app-owned `@style/FrustAppTheme` on both the application and the
+  activity; `res/values/themes.xml` defines it over the platform
+  `android:Theme.Material.NoActionBar`, and it is the one style a plugin's theme-parent edit
+  touches.
 
 ## Key Types
 

@@ -37,5 +37,6 @@ scaffolding or the add-plugin dialog.
 
 - Add-plugin: a guided dialog lists the built-in plugins plus those the project's dependencies
   declare in their own package manifest (found once discovery returns), and drives `frust-drive`'s
-  plugin registry synchronously or via an ad-hoc session (see [CLI_ARCHITECTURE.md](../CLI_ARCHITECTURE.md) and
+  plugin registry synchronously or via an ad-hoc session (see
+  [CLI_ARCHITECTURE.md](../CLI_ARCHITECTURE.md) and
   [PLUGINS_ARCHITECTURE.md](../PLUGINS_ARCHITECTURE.md)).

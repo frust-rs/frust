@@ -9,7 +9,8 @@ canonical app entry point, and curates the view, widget and reactive vocabulary 
 underlying framework crates (`frust-core`, `frust-widgets`, `frust-reactive`, `frust-theme` and
 others).
 
-Status: pre-1.0; APIs may change between minor versions.
+Status: pre-1.0 and alpha. APIs may change between minor versions, and a patch release may carry
+breaking changes that its changelog lists.
 
 ## Platforms
 

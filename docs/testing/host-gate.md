@@ -79,7 +79,8 @@ cargo clippy -p frust-engine --features perf-trace --all-targets -- -D warnings
 module is `cfg(target_os = "ios")`), testing the `frust-perf ios-pace` line. A bare `cargo test -p
 frust-shell-ios --features perf-trace` builds and runs for the HOST target, where `app` compiles out
 — it executes none of these tests. These tests are compile-checked only, never executed by any gate
-in this repo: even the documented way to run an iOS-gated test host-side ([compile-and-manual-gates.md](../development/compile-and-manual-gates.md)'s
+in this repo: even the documented way to run an iOS-gated test host-side
+([compile-and-manual-gates.md](../development/compile-and-manual-gates.md)'s
 `CARGO_TARGET_..._RUNNER` note), `CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER="xcrun simctl spawn
 booted" cargo test --target aarch64-apple-ios-sim -p frust-shell-ios --features perf-trace --lib`,
 fails to LINK, not merely to run — `ffi_glue.rs`'s own `#[cfg(test)]` `macro_expansion` module

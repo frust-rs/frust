@@ -104,9 +104,10 @@ Known gaps are tracked by the comprehensive-testing feature plan:
   cross-unit DWARF reader), and the Windows `hotpatch-windows` job under § Required Host Gate;
   aggregate `ci-ok` is the required check). A change that touches only Markdown files or `docs/`
   skips that workflow: `.github/workflows/docs.yml` runs the commit-hygiene and documentation-budget
-  guards alone and reports the same `ci-ok`, so tests that read a Markdown file (template packaging, plugin package
-  conformance, doc-heading checks) run on the next code change; run `cargo test --workspace` locally
-  before editing a file one of them reads. `.github/workflows/android-smoke.yml` is manual dispatch
-  only and is not part of the required check; every run so far has failed before the emulator
-  starts (the pinned emulator action collides with the runner image's SDK directory).
+  guards alone and reports the same `ci-ok`, so tests that read a Markdown file (template packaging,
+  plugin package conformance, doc-heading checks) run on the next code change; run `cargo test
+  --workspace` locally before editing a file one of them reads.
+  `.github/workflows/android-smoke.yml` is manual dispatch only and is not part of the required
+  check; every run so far has failed before the emulator starts (the pinned emulator action collides
+  with the runner image's SDK directory).
 - Accessibility and several platform plugin paths remain manual physical-device gates.
