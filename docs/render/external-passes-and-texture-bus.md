@@ -67,7 +67,9 @@ CORE_ARCHITECTURE.md). `ExternalFrame` exposes only the frame's device, queue, e
 index — never its depth view or `set_depth_pre_cleared` — so a pass never shares the frame's depth
 attachment and never owes the depth-clear rule; its composite is blended unless the pass opts in
 with an `opaque` hint, which it alone vouches for: the engine never reads the texels, so an
-unhinted texture (and every `ShaderQuad`) pays the blend and occludes nothing beneath it.
+unhinted texture pays the blend and forgoes depth occlusion of what lies beneath it. A `ShaderQuad`
+and a texture-bus frame have no hint to give and are always blended
+(`engine-scene-texture-always-blended` in LIMITATIONS.md).
 
 The registry is process-wide, but binding state is per engine. Each engine has an
 `ExternalPassDrain` (a `drain_id` from a process counter, the `DeviceHandle` generation as

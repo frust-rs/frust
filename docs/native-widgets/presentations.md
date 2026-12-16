@@ -37,13 +37,14 @@ slot or an outcome.
   the `Presentation` future frees the slot but not the platform UI; a later request takes that
   displaced presentation down first, its outcome discarded, so two of a kind never show stacked (on
   iOS the newer one presents from the displaced one's dismissal completion).
-  One race is accepted: a successor that arrives while the user's swipe is still animating a
-  displaced sheet away resolves it at once (`DisplacedAction::ResolveAndContinue`), so the successor
-  can find UIKit mid-transition and resolve `PresentError::NoHost`, and if that swipe is then
-  cancelled the old sheet is back on screen with no live entry, removable only by another swipe.
-  A sheet's detent changes stream to `SheetSpec::on_detent`, and taps on the rows
-  `SheetSpec::on_row_tap` names stream to their listeners (Android `OUTCOME_ROW`, row key
-  `action<i>Event`) while the sheet stays up; neither is an outcome.
+  On iOS one race is accepted (`native-widgets-alert-drop-leaves-platform-ui` in LIMITATIONS.md):
+  a successor that arrives while the user's swipe is still animating a displaced sheet away
+  resolves it at once (`DisplacedAction::ResolveAndContinue`), so the successor can find UIKit
+  mid-transition and resolve `PresentError::NoHost`, and if that swipe is then cancelled the old
+  sheet is back on screen with no live entry, removable only by another swipe. A sheet's detent
+  changes stream to `SheetSpec::on_detent`, and taps on the rows `SheetSpec::on_row_tap` names
+  stream to their listeners (Android `OUTCOME_ROW`, row key `action<i>Event`) while the sheet
+  stays up; neither is an outcome.
 
   | Platform | Alert dismissal | Alert action mapping | Alert `style`/`anchor` |
   |----------|-----------------|----------------------|------------------------|

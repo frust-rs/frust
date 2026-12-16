@@ -132,6 +132,18 @@ the floating glass bar are `UITabBarController` features");
 
 **Evidence**: `plugins/native-widgets/platform/android/src/main/kotlin/dev/frust/nativewidgets/FrustNativePresenter.kt` (`AlertDialog.Builder(activity)`); `plugins/native-widgets/src/present/android_alert.rs` module doc. Seen on a Pixel 5 (Android 14, `7b299d189`, 2026-11-28): with the system in dark mode and the demo set to its light theme, the three-role alert is drawn dark over the light page (`examples/native-widgets-demo/README.md`, *Device status*).
 
+### `native-widgets-alert-drop-leaves-platform-ui` — on iOS a successor that displaces a sheet mid-swipe can get `NoHost`, and a cancelled swipe leaves a sheet nobody can answer
+
+**Observed**: dropping a `Presentation` frees its Busy slot but not the platform UI, and a later request takes the abandoned one down first (the public contract, stated in `present/mod.rs`'s module doc and the `show_native_alert` rustdoc). On iOS that hand-off has one accepted race: a successor request arriving while the user's swipe is still animating a displaced sheet away resolves it at once (`DisplacedAction::ResolveAndContinue`, `apple_host.rs`) without waiting for that animation, so the successor's own presentation attempt can find UIKit still mid-transition and resolve `PresentError::NoHost` instead of showing. If the user's swipe is then cancelled, the old sheet is back on screen with no live entry to answer it, and only another swipe removes it: a further programmatic `dismiss` cannot.
+
+**Applies to**: iOS/iPadOS apps that drop a sheet's future (or replace a sheet) while the user may be swiping it away.
+
+**Workaround**: dismiss a sheet through its handle (`dismiss`) before presenting its successor, rather than dropping its future.
+
+**Why accepted**: waiting for the platform's dismissal animation would block the successor on a transition the user controls; the race is narrow and the common path (dismiss, then present) is unaffected.
+
+**Evidence**: `plugins/native-widgets/src/present/apple_host.rs` (`DisplacedAction`, `displaced_action`, the `LivePresentation::dismiss` doc); `apple_alert.rs`'s and `apple_sheet.rs`'s `take_down`; the contract in `present/mod.rs`; `docs/native-widgets/presentations.md`.
+
 ### `native-sheet-ipad-regular-width-detents` — a page sheet in a regular-width iPad window ignores detents
 
 **Observed**: UIKit presents a page sheet in a regular-width iPad window as a centered form sheet at a fixed size, not at any of its configured detents; only an edge-attached presentation — compact width, or compact height with `prefersEdgeAttachedInCompactHeight` — rests at its detents. The arm configures `sheetPresentationController.detents` regardless (they take effect the moment the window turns compact — Slide Over, Split View) and never fakes parity between the two idioms.

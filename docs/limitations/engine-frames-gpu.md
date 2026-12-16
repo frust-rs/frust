@@ -2,6 +2,56 @@
 
 Frame refusal, scheduling, layers, wgpu backend quirks, external passes and window insets.
 
+### `engine-invalid-geometry-refusal` — the engine refuses a frame with non-finite geometry rather than drawing it
+
+**Observed** (evidence: `crates/frust-engine/tests/proptest_strips.rs`'s
+documented reproducer sites and the measured numbers recorded there):
+`frust-engine`'s `SceneCompiler::compile` validates every lowered
+command's geometry up front (rect extents, corner radii, path points, stroke
+width, dash on/off/phase must be finite — and an effective dash cycle must
+also be *normalizable*: its derived period `on + off` finite and positive with
+the phase reducible into it, since two individually finite lengths can
+overflow the period to `+inf` and spin kurbo's dash iterator forever) and
+refuses the frame with `EngineError::InvalidGeometry { command, kind }` otherwise (`command` is the offending command's index in the
+scene, `kind` its variant name; a filter layer refused while it is recorded reports `None` and `"PushLayer"`; a non-finite transform is
+`InvalidTransform` with the same fields), which `frust_engine::validate_scene` and `frust::testing::Tester` raise on the CPU — required for totality: a `NaN`
+corner radius on an unbounded rect made `compile` never return, and a `NaN`
+stroke width cost ~420 ms/4.8 MB producing zero strips. There is no other
+renderer to fall back to, so a scene that emits non-finite geometry (a `NaN`
+dash pattern included) simply refuses that frame rather than drawing
+anything: one non-finite value from app paint code refuses the whole frame, and the screen
+keeps the previous one (a plan-stage refusal, decided before the swapchain is acquired; see
+`engine-scheduler-skip-on-escalation`).
+
+**Accepted because**: the inputs a refusal fires on are already erroneous
+(non-finite geometry describes nothing drawable); refusing loudly beats
+hanging or panicking in kurbo. The up-front check cannot refuse finite values,
+so magnitude is bounded downstream instead: compile cost for a fill, clip
+mask, glyph outline, rounded rect or stroke is bounded for every finite input
+(`compile/cull.rs`; pinned by `curve_carrying_commands_at_extreme_magnitudes_compile_within_bounds`
+and `nested_scales_reaching_extreme_magnitudes_compile_within_bounds`). Output
+is exact to the flattening tolerance up to the device extent `cull.rs` states
+(about 9.3e27 pixels for a fill; a stroke's device reach about 3e10 pixels);
+past it a depth-capped piece is drawn as its chord, with error confined to
+that piece, and near `f32`'s range cost stays bounded but drawing is no longer
+faithful. A dashed stroke is bounded the same way: it is dashed whole only
+where the undashed stroke `fits_the_stroker` and no element exceeds
+`MAX_DASHES_PER_ELEMENT` (65 536) periods; otherwise it takes the bounded
+lowering, which dashes only the stretch that can reach the expanded viewport,
+the pattern's phase carried across the skipped length (to within
+`DASH_ARCLEN_RELATIVE_ACCURACY` of a piece's control-polygon length, which moves
+where dashes fall, not whether the stroke draws). There a run is stroked solid,
+losing the pattern's duty cycle, when the device period (period times the
+transform's largest singular value) is under `MIN_DEVICE_DASH_PERIOD` (0.5 px)
+or one of its spans is longer than `MAX_DASHES_PER_ELEMENT` periods; total dash
+work is bounded by the kept spans, a few per element, times that budget. An
+oversized stroke is expanded at a
+device-space tolerance, so its outline stays within 0.25 px of the exact outline
+under any affine until its device reach passes about 3e10 pixels.
+
+**Trigger for removal**: a widget-visible need for a drawn-anyway fallback
+semantics for non-finite input appears (none identified today).
+
 ### `engine-image-minify-to-fit` — an image wider than one atlas layer renders minified
 
 **Observed** (evidence: `crates/frust-engine/src/cache/images.rs`'s
@@ -207,6 +257,25 @@ correct by construction and measured cheap.
 **Trigger for removal**: a `SharedArrayBuffer`/Worker-backed pool that gives
 `wasm32` a real background thread for this queue, if the measured cost above
 ever needs to shrink further.
+
+### `engine-scene-texture-always-blended` — a `ShaderQuad` and a texture-bus frame are always blended, with no way to state opacity
+
+**Observed** (evidence: `crates/frust-engine/src/compile/external.rs`,
+`crates/frust-engine/tests/scene_texture.rs`, `crates/frust-engine/src/effects/shader_quad.rs`'s
+`bind_texture`, `crates/frust-render/src/texture_bus.rs`): the engine never reads a caller's
+texels, so a `SceneTexture` is blended unless its binder asserts opacity through
+`SceneTextureHints::opaque` (`bind_texture_with`), which a pass can do. Two producers have no such
+statement: every `ShaderQuad` draw and every texture-bus frame bind through plain `bind_texture`.
+They take the blended painter-order path, paying the blend and forgoing depth occlusion of what
+lies beneath them, even when every texel is opaque. Inside an isolated layer (alpha below one)
+even an opaque-hinted texture blends offscreen, as an opaque image does.
+
+**Accepted because**: claiming opacity the engine cannot verify would let a translucent texture
+occlude what it should have blended over; the default draws correctly.
+
+**Trigger for removal**: `ShaderQuad` and the texture bus gaining an opacity statement of their
+own, or the engine verifying a texture's alpha. Colour-space handling stays deferred: texture
+bytes pass through unconverted.
 
 ### `engine-frame-clears-colour-unconditionally` — content painted into the target ahead of the frame keeps its depth and loses its pixels
 
