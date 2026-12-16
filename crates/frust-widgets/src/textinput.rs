@@ -373,9 +373,10 @@
 //! it.
 //!
 //! Both mobile shells read it: Android's `FrustSurfaceView.kt` keeps the input
-//! connection for a suppressing field without showing the keyboard, and iOS's
-//! `FrustViewController.swift` and `FrustTextInput.swift` do the same. Everything
-//! above the seam publishes the hint, and a test pins it.
+//! connection for a suppressing field without showing the keyboard, and on iOS
+//! `FrustViewController.swift` reads it and `FrustView.swift` hands UIKit an empty
+//! `inputView` (and no Done bar) while it is set. Everything above the seam
+//! publishes the hint, and a test pins it.
 //!
 //! `enabled(false)` remains the stronger claim, unchanged: it refuses focus
 //! outright, so none of the above reaches a disabled field, and a field disabled
