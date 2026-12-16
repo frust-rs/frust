@@ -268,8 +268,8 @@ macOS device gate.
 | the manual recipe's own `index.html` | posts the same two height messages |
 
 The page `frust build web` stages does not read `?arm=webgl` (see the query table), so reproduce
-the WebGL2 row from the manual recipe. This run exercised only `Base` cases, so it did not show the blank `glyph/*` text fixed later
-(see the edge-density table).
+the WebGL2 row from the manual recipe. This run exercised only `Base` cases, so it did not show
+the blank `glyph/*` text fixed later (see the edge-density table).
 
 ### Milestones on a Linux rig (2026-09-07)
 
