@@ -417,7 +417,7 @@ so every native control renders *nothing*. `platform_view(…)`'s `debug_fill()`
 This experiment used to force the deleted `FRUST_NO_DIRECT_SURFACE` render-path knob to make an
 Android surface resolve non-translucent on a capable platform, watch every native control swap to
 the frust-drawn `placeholder` banner, and confirm logcat carried exactly one `translucency
-refused` warning. That knob and the render path it forced are gone (Phase 8) — the
+refused` warning. That knob and the render path it forced are gone — the
 `frust-engine` render path never itself refuses a translucent surface (stage 5 above). Refusal now
 depends only on a real platform fact — whether the compositor advertises a translucent alpha mode
 for the surface — which is not something to force on demand from a build flag; on a Pixel/iPhone

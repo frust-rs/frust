@@ -3,8 +3,9 @@
 This is the shared index — prerequisites, build/run/test gates, benchmarks, instrumentation, the
 version-pin *policy*, platform-support floors, known issues; the canonical test-tier, golden-image,
 headless GPU and Android emulator runbook is `docs/TESTING.md`. Per-unit device gates, template
-work, and the version-pin rows each unit owns live in its spoke (WIDGETS and NATIVE_WIDGETS have
-none — everything they need is here; AI's live in [AI_ARCHITECTURE.md](AI_ARCHITECTURE.md)):
+work, and the version-pin rows each unit owns live in its spoke (WIDGETS, NATIVE_WIDGETS and
+DEVTOOLS have none — everything they need is here; AI's live in
+[AI_ARCHITECTURE.md](AI_ARCHITECTURE.md)):
 
 | Unit | Development spoke | Holds |
 |------|-------------------|-------|
@@ -59,7 +60,7 @@ cargo build --workspace --locked \
 
 ## Instrumentation
 
-- [instrumentation.md](development/instrumentation.md) — every `FRUST_*` dial and the trace output. Read when tracing or switching a feature off.
+- [instrumentation.md](development/instrumentation.md) — the shell and frame-path `FRUST_*` dials and the trace output (engine dials: RENDER_DEVELOPMENT.md). Read when tracing or switching a feature off.
 
 ## Version-Pin Policy
 
@@ -88,7 +89,7 @@ since this toolchain has no Node; `apps/website/CONTRIBUTING.md` is the canonica
 install (`pnpm install --frozen-lockfile`), typecheck (`pnpm typecheck`), lint (`pnpm lint`), and
 build (`pnpm build`), each via `docker compose run --rm dev`. The production image is compose's
 `web` service: `docker compose up --build web` (serves `:8080`; image
-`ghcr.io/frust-rs/website:local`). Content is authored there and cites frust files at a pinned SHA;
+`ghcr.io/frust-rs/website:local`). Content is authored there and cites frust files at the SHA in its `SOURCE_REVISION` file;
 `docs/` here stays contributor documentation under `DOC_POLICY.md` budgets and is not mirrored.
 Brand assets: `docs/assets/branding/` (source of truth, copied by the site). API reference tree:
 `scripts/api-docs.sh` (rustdoc for the root workspace). Widget preview PNGs:

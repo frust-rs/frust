@@ -1,40 +1,36 @@
 # Lab 5 — Inside vello 0.9 (historical background — frust no longer depends on it)
 
-> **This chapter is external theory, not a description of frust's current renderer.** As of Phase
-> 8, `vello`/`vello_shaders`/`vello_encoding` were fully deleted from this workspace — `wgpu` is
-> now a frust-owned pin with nothing above it — and `frust-engine` (a sparse-strips renderer, no
-> compute pass at all) is the only renderer `frust-render` contains. See lab 4 for the current
-> architecture. This chapter stays because vello's all-compute design is still the clearest local
+> **This chapter is history and external theory, not a description of frust's current renderer.**
+> frust once rendered with `vello`. The `vello`, `vello_shaders` and `vello_encoding` crates are no
+> longer a dependency of this workspace — `wgpu` is a frust-owned pin with nothing above it — and
+> `frust-engine` (a sparse-strips renderer, no compute pass at all) is the only renderer
+> `frust-render` contains. See lab 4 for the
+> current architecture. This chapter stays because vello's all-compute design is still the clearest local
 > worked example of the GPU-pipeline theory chapters 4-5 used to teach; read it as background on a
 > *different* rendering architecture, not on this one.
 
-**Concept:** Below `render_to_texture` lies vello's all-compute pipeline: a
+**Concept:** In vello 0.9, below `render_to_texture` lies its all-compute pipeline: a
 chain of ~20 WGSL compute dispatches that flatten curves, sort work into
 16×16-pixel tiles, and rasterize per tile. You don't need the blog posts
-first — the pinned source, *including every shader*, was extracted on this
-machine by an earlier, unrelated build. Read it like any other dependency.
+first — the 0.9.0 source of the three crates, *including every shader*, is published on crates.io.
+Read it like any other dependency.
 
-## Where it lives (on this machine, not in this workspace's lockfile)
+## Where it lives (external crate sources, not in this repository)
 
-Registry root: `~/.cargo/registry/src/<index-hash>/` (the hash segment, e.g.
-`index.crates.io-1949cf8c6b5b557f`, is a per-machine registry-index id — yours will differ)
+Nothing in this workspace's `Cargo.lock` names the `vello` crate any more, so these sources are not
+fetched by a `frust` build. Download the 0.9.0 crates: in a scratch package (`cargo new scratch &&
+cd scratch`), run `cargo add vello@0.9.0` and then `cargo vendor`; the unpacked sources are under
+`vendor/`. The paths below are relative to each crate's root.
 
 | Crate | Path | What's in it |
 |---|---|---|
-| `vello-0.9.0` | `<registry>/vello-0.9.0/` | `src/scene.rs` (the API a vello caller feeds), `src/lib.rs` (`Renderer`, `RenderParams`) |
-| `vello_shaders-0.9.0` | `<registry>/vello_shaders-0.9.0/shader/` | **33 WGSL files** — the entire GPU pipeline, human-readable |
-| `vello_encoding-0.9.0` | `<registry>/vello_encoding-0.9.0/` | The binary scene format (`Encoding`) that `vello::Scene` accumulates |
-| `wgpu-29.0.4` | `<registry>/wgpu-29.0.4/` | The GPU abstraction underneath (this workspace is now pinned to 30.0.1 instead — see [RENDER_DEVELOPMENT.md](../RENDER_DEVELOPMENT.md)) |
+| `vello-0.9.0` | `vello-0.9.0/` | `src/scene.rs` (the API a vello caller feeds), `src/lib.rs` (`Renderer`, `RenderParams`) |
+| `vello_shaders-0.9.0` | `vello_shaders-0.9.0/shader/` | **33 WGSL files** (20 stage shaders plus 13 in `shared/`) — the entire GPU pipeline, human-readable |
+| `vello_encoding-0.9.0` | `vello_encoding-0.9.0/` | The binary scene format (`Encoding`) that `vello::Scene` accumulates |
 
-These are leftover from before Phase 8 — nothing in this workspace's `Cargo.lock` references
-`vello` any more, so a `cargo clean`-adjacent operation that prunes the registry cache will NOT
-bring them back on the next `frust` build. Fetch them by hand (`cargo add vello@0.9.0` in a
-scratch directory, or `cargo vendor`) if they are ever missing and you still want to read them.
-
-Verified ground truth worth knowing: `vello::Scene` is literally
-`struct Scene { encoding: Encoding }` (`vello-0.9.0/src/scene.rs` ≈44–49) —
-a vello caller's `fill()` call appends to a compact byte
-stream (path tags, transforms, draw tags), *not* an object tree. The GPU
+Verified ground truth worth knowing: `vello::Scene` holds one `Encoding` (plus an optional
+estimator behind the `bump_estimate` feature) — a vello caller's `fill()` call appends to a
+compact byte stream (path tags, transforms, draw tags), *not* an object tree. The GPU
 pipeline's input is that stream. (`frust-engine`'s own scene compiler, by
 contrast, walks `frust_scene::Scene::commands` directly into GPU strip data —
 no intermediate byte-stream encoding — see lab 4.)
@@ -80,8 +76,9 @@ guide is built on.
 
 ### 5.3 — Why vello 0.9 couldn't run on the iOS Simulator (and why frust's engine can)
 
-vello 0.9 required `DownlevelFlags::INDIRECT_EXECUTION`, which the Simulator's Apple2 Metal
-feature family never exposes. Find the *reason*: grep `vello-0.9.0/src/` for `indirect` — the
+vello 0.9's indirect dispatches need wgpu's `DownlevelFlags::INDIRECT_EXECUTION`, which the
+Simulator's Apple2 Metal feature family never exposes. Find the *reason*: grep `vello-0.9.0/src/`
+for `indirect` — the
 pipeline sizes several dispatches on the GPU (`*_setup.wgsl` stages writing indirect dispatch
 args), so the driver must support GPU-driven dispatch. A pipeline this dynamic can't pre-declare
 workgroup counts from the CPU. That's not trivia; it's the defining trait of an all-compute
@@ -91,13 +88,12 @@ renders correctly under it today.
 
 ### 5.4 — (Optional) Capture a real frame
 
-On this Mac, Xcode's Metal debugger can capture the S1 bubble scenario:
-`cargo build` in `benchmarks/frust_bench`, then Xcode → Debug → Debug
-Executable… → pick `target/debug/frustbench`, enable GPU Frame Capture
-(Metal), run, capture a frame — you'll see the compute dispatch chain above
-by name, with timings per stage. (On Linux/Android, RenderDoc plays the same
-role over Vulkan.) Optional because setup friction is real — but nothing
-cements the table above like seeing your own bubbles pass through it.
+On a Mac, Xcode's Metal debugger can capture the S1 bubble scenario: `cargo build` in
+`benchmarks/frust_bench`, then Xcode → Debug → Debug Executable… → pick
+`build/rust/debug/frustbench`, enable GPU Frame Capture (Metal), run, capture a frame. Today the
+capture shows frust-engine's strip passes (chapter 13), not the compute dispatch chain above; that
+chain appears only in a build of vello 0.9 itself. (On Linux/Android, RenderDoc plays the same
+role over Vulkan.) Optional because setup friction is real.
 
 ## When the theory will land (and only now)
 
@@ -115,8 +111,8 @@ in this order, and each will feel like documentation of code you know:
    literally `coarse.wgsl` → `fine.wgsl`
 
 This already happened here: upstream vello's transition to a *sparse strips* architecture
-(`vello_cpu`, and the vendored `vello_common`/`glifo` core `frust-engine` is built on) is exactly
-what replaced the all-compute pipeline this chapter describes. The stage table above no longer
-describes what runs in this repo — lab 4's compiler/scheduler/pipeline seam is the sparse-strips
+(`vello_cpu`, and the exact-pinned `vello_common`/`glifo` core `frust-engine` is built on) is
+exactly what replaced the all-compute pipeline this chapter describes. The stage table above
+no longer describes what runs in this repo — lab 4's compiler/scheduler/pipeline seam is the sparse-strips
 equivalent, and it is what the frust-side seams (chapters 1–4) were designed to stay stable
 across.

@@ -70,5 +70,4 @@ height once (a `SizedBox` at the window's own logical height, read from
 `frust::WindowMetrics`) and every page then either scrolls inside that slot or
 hosts overlays against it. `src/main.rs`'s module docs carry the full chain.
 
-See the project owner's task report (or `docs/DEVELOPMENT.md`) for the
-per-page desktop-gate checklist.
+No automated check covers these pages; the gate is a person walking each page in the window.

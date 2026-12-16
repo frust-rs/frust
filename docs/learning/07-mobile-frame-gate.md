@@ -21,35 +21,35 @@ outright (`docs/DEVELOPMENT.md` Known Issues).
 
 | Thing | File | Anchor |
 |---|---|---|
-| `FrameGate::decide` — the OR-list | `crates/frust-shell-common/src/frame_gate.rs` | ≈509 |
-| `FrameInputs` — all twelve signals | same | ≈216–330 |
+| `FrameGate::decide` — the OR-list | `crates/frust-shell-common/src/frame_gate.rs` | ≈571 |
+| `FrameInputs` — all thirteen signals | same | ≈237–355 |
 | Kill switch `FRUST_NO_FRAME_GATE` | same | ≈89 (const), ≈436 (`FrameGate::new`) |
 | Android entry: `nativeOnFrame` JNI → `app.frame()` | `crates/frust-shell-android/src/jni_glue.rs` → `.../app/frame.rs` | ≈1471 → ≈60 |
 | Android gate consult | `crates/frust-shell-android/src/app/frame.rs` | ≈311 |
-| Android **layout skip within a Run** (`needs_layout \|\| force_layout`) | same | ≈276 (`force_layout`), ≈422–428 |
+| Android **layout skip within a Run** (`needs_layout \|\| force_layout`) | same | ≈315 (`force_layout`), ≈515–521 |
 | iOS entry: `frust_render_frame` (from `CADisplayLink`, ns timestamp) | `crates/frust-shell-ios/src/lib.rs` → `ffi_glue.rs` → `app/frame.rs` | ≈202 → ≈1249 → ≈48 |
 | iOS gate consult (early-return skips the whole frame) | `crates/frust-shell-ios/src/app/frame.rs` | ≈260 |
 | iOS `FrameTime::from_nanos(timestamp_ns)` | same | ≈255 |
 | `AppTree` type erasure (how a non-generic FFI handle drives any app) | `crates/frust-shell-common/src/app_tree.rs` | ≈1–30 |
 | `PointerResampler` + `FRUST_NO_RESAMPLE` | `crates/frust-shell-common/src/resample.rs` | ≈54, ≈125 |
 
-The twelve `FrameInputs` fields (read them with the doc comments —
-`frame_gate.rs` ≈216–330): `signals_dirty`, `events_since_last_frame`,
+The thirteen `FrameInputs` fields (read them with the doc comments —
+`frame_gate.rs` ≈237–355): `signals_dirty`, `events_since_last_frame`,
 `pointer_capture_active`, `focus_or_ime_changed`, `last_needs_frame`,
 `last_needs_frame_paced_only`, `change_flags_pending`, `deferred_callbacks_pending`,
 `theme_or_appearance_changed`, `surface_changed_or_resized`, `a11y_action_performed`,
-`resumed_recently`. Any `true` ⇒ `Run` — except `focus_or_ime_changed`, which is an **edge**
+`resumed_recently`, `repaint_owed` (a process-wide repaint request: alone it asks for a frame
+that only paints, with no rebuild or layout). Any `true` ⇒ `Run` — except `focus_or_ime_changed`, which is an **edge**
 (focus/IME session moved since the last tick), not a level: it forces one frame per transition
 but, unlike every other field, does not also disqualify pacing, so a steady focus session can
 still throttle to a paced loop's cadence (a blinking caret, say). The convention behind the rest
 (`docs/CODE_STANDARDS.md`): **a signal with no precise source defaults to
 must-run** — over-running wastes a frame; over-skipping drops real work.
 
-Precision worth keeping: **both** platforms gate whole frames identically.
-The platform *difference* is inside a `Run`: Android additionally skips the
-layout pass unless `needs_layout || force_layout` (≈422–428); iOS currently
-relayouts on every `Run` (the finer skip isn't wired there yet). Don't
-conflate the two skips.
+Precision worth keeping: **both** platforms gate whole frames identically, and inside a
+`Run` both skip the layout pass unless `needs_layout || force_layout` (Android `frame.rs`
+≈515–521, iOS `frame.rs` ≈489). Don't conflate the two skips: the gate decides whether a frame
+runs at all, the layout skip decides whether a running frame lays out.
 
 ## Experiments
 
@@ -57,16 +57,17 @@ conflate the two skips.
 
 ```bash
 cd examples/huddle
-FRUST_TRACE=1 frust run -d <device-id>      # or: frust run --define FRUST_TRACE=1
+frust run -d <device-id> --define FRUST_TRACE=1     # `--profile` injects the define for you
 ```
 
-Leave the app idle: the periodic `frust-perf frame` summaries show
-`skipped=` climbing — those are gate `Skip`s counted by `FrameStats`.
+A phone has no host environment, so the dials are compile-time `--define`s here (a host
+`FRUST_TRACE=1` in front of `frust run` never reaches the app). Leave the app idle: the periodic
+`frust-perf frame` summaries show `skipped=` climbing — those are gate `Skip`s counted by `FrameStats`.
 Interact: skips pause (input, capture, animations all force `Run`). Now the
 control run:
 
 ```bash
-FRUST_TRACE=1 FRUST_NO_FRAME_GATE=1 frust run -d <device-id>
+frust run -d <device-id> --define FRUST_TRACE=1 --define FRUST_NO_FRAME_GATE=1
 ```
 
 Every tick runs. Compare idle `total_p50_ms` and skipped counts between the
@@ -93,7 +94,7 @@ requested) — the mobile gate just makes it stark.
 a huddle list normally, then with the kill switch:
 
 ```bash
-FRUST_NO_RESAMPLE=1 frust run -d <device-id>
+frust run -d <device-id> --define FRUST_NO_RESAMPLE=1
 ```
 
 Judder during slow drags is the raw, off-phase touch delivery the resampler

@@ -1,7 +1,7 @@
 # Doc Policy
 
 **Set by:** agent
-**Scale:** large (225,723 source LOC → 10 doc units, 3 stacks: Rust + Kotlin/Android + Swift/iOS)
+**Scale:** large (10 doc units, 3 stacks: Rust + Kotlin/Android + Swift/iOS)
 **Structure:** three levels. `CLAUDE.md` → `docs/ARCHITECTURE.md` → index docs (every
 `docs/<NAME>.md` that exists keeps its name and its level-2 headings) → topic files, one
 directory per unit (map below). Per-unit `<UNIT>_DEVELOPMENT.md` / `<UNIT>_CODE_STANDARDS.md`
@@ -59,9 +59,12 @@ spokes are index docs and follow the same rules. Units are re-derived when a uni
 
 ## Enforcement
 
-`scripts/ci/doc-budget.sh` checks the byte budgets above. Its allowlist is empty; adding a name
-needs a change to this policy. The wrap check skips a line that is a single unbreakable token (for
-example a long code span). It reads tracked files only, so stage new files before running it.
+`scripts/ci/doc-budget.sh` checks the byte budgets above, that every relative link resolves, that
+each topic file is linked from exactly one index, the wrap rule, and the limitations register's ids
+and entry count. Its allowlist is empty; adding a name needs a change to this policy. The wrap check
+skips the limitations register, table rows, fenced blocks, link-only lines, lines with a URL and a
+line that is a single unbreakable token (for example a long code span). It reads tracked files
+only, so stage new files before running it.
 
 ## Topic File Counts
 
@@ -97,7 +100,9 @@ Files per topic directory (`ls docs/<dir> | wc -l`):
 | `DEVTOOLS` | crates/frust-devtools, frust-devtools-protocol | A | `docs/devtools/` |
 | `GPU`/`ENGINE` | crates/frust-gpu, crates/frust-engine | – | – (inside `docs/render/`) |
 
-**Excluded** (consumers, not units — index line + own README only): examples/huddle, examples/shadertoy, examples/web-spike, examples/web-gallery, examples/glyph-catalog, examples/playground, examples/design-system-sample, examples/material3-demo, examples/beui-demo, examples/native-widgets-demo, examples/onnx-vision, examples/hotpatch-spike, testing/hotpatch-canary, editors/vscode-frust.
+**Excluded** (consumers, not units — index line + own README only): examples/huddle, examples/shadertoy, examples/web-spike, examples/web-gallery, examples/glyph-catalog, examples/playground, examples/design-system-sample, examples/material3-demo, examples/beui-demo, examples/native-widgets-demo, examples/onnx-vision, examples/hotpatch-spike, examples/shadcn-demo, examples/custom-titlebar, examples/gallery,
+benchmarks/frust_bench, testing/hotpatch-canary, editors/vscode-frust. `crates/frust-testing` (the
+golden and widget-snapshot harness) is not a unit either: it documents under `docs/testing/`.
 
 NATIVE_WIDGETS' pins/conventions ride PLUGINS' spokes (shared Apple FFI pins, one plugin charter).
 `AI`'s conventions ride `PLUGINS_CODE_STANDARDS.md` too (one plugin charter); its pins do not.

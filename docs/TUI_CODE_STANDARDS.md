@@ -13,12 +13,12 @@ additional for the workbench.
   mouse support is additive, never the sole path.
 - **Commands/keybindings have one registry**, `engine::palette::commands` — the palette and
   help overlay both render from it; never a parallel list.
-- **fdemon and fdemon-pro are F0X IT LLC's own products** — code may be copied and adapted
-  directly (not merely studied as a pattern). Adapt to frust-tui conventions and re-theme through
-  the TUI `Theme` — never import an fdemon palette constant or hardcoded color.
+- **Code from F0X IT LLC's own earlier terminal tools may be copied and adapted** directly (not
+  merely studied as a pattern). Adapt it to frust-tui conventions and re-theme it through the TUI
+  `Theme` — never import a foreign palette constant or hardcoded color.
 - **New TUI surfaces get a Part-B section of the TUI design workbook** before or alongside
-  implementation; shipped keybindings are reflected back into the workbook so it stays the
-  binding source of truth.
+  implementation; shipped keybindings are reflected back into the workbook. The workbook is not in
+  this repository; source comments cite its sections as `workbook §B<n>`.
 
 ## See Also
 

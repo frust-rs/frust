@@ -56,9 +56,10 @@ generated notes.
 
 ### New crates
 
-The tag run publishes every existing crate, then ends with exit 3 and a stderr block beginning `new
-crates (need a maintainer's first publish from the tag):`, naming each `<name>@<version>`. For each,
-from a `vX.Y.Z` checkout, the maintainer:
+The tag run publishes every existing crate; `publish-remaining.sh` then exits 3 with a stderr block
+beginning `new crates (need a maintainer's first publish from the tag):`, naming each
+`<name>@<version>`, and the `publish` job fails with an error annotation. For each, from a `vX.Y.Z`
+checkout, the maintainer:
 
 1. publishes it with `cargo publish -p <crate> --locked` (its dependencies are already on the
    index);

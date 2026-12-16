@@ -164,10 +164,12 @@ ActivityManager:I libc:F` by default; `--full-logcat` (or `ANDROID_SMOKE_FULL_LO
 unfiltered device-wide dump. A negative control (pointing the script at an APK built from a manifest
 that still names the legacy theme, which must fail leg "template") is documented in the script's
 header but not automated. `.github/workflows/android-smoke.yml` provisions an emulator
-(`workflow_dispatch` + nightly) and runs this script with `--target-platform
-android-x64 --full-logcat`, but is a delivered template, not part of this repository's required
-gates; GitHub registers a workflow only from the default branch (`main`), so it can be dispatched or
-scheduled only once it is on `main`.
+and runs this script with `--target-platform android-x64 --full-logcat`. It is manual only
+(`workflow_dispatch`, no schedule), a delivered template and not part of this repository's required
+gates. Every run so far has failed before the emulator starts: the pinned emulator action
+(v2.9.0) creates the SDK's `cmdline-tools` directory without checking for it, and the runner image
+already has one. GitHub registers a workflow only from the default branch (`main`), so it can be
+dispatched only once it is on `main`.
 
 ### Android Scenario Matrix
 

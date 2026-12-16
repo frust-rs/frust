@@ -17,14 +17,14 @@ contract belong in `examples/playground`, not here.
 |---|---|
 | `PROTOCOL.md` | The published methodology: device matrix, environmental controls, run counts, statistics, fairness gates, the exact raw-line formats both apps emit, and the S1–S8 scenario table. Read this first. |
 | `RESULTS.md` | Per-device × per-scenario results tables for the current renderer pass, a methodology-deviations section per device, the release app-size table, and the one-off renderer-transition (vello → frust-engine) comparison. Strictly Frust-vs-Flutter — engine-plan gate evidence lives in git history, not here. |
-| `frust_bench/` | The Frust bench app — a standalone Cargo package (own workspace, path-deps into `crates/*`), one binary implementing all eight scenarios behind a scenario driver, selected via launch arg/deep link. |
+| `frust_bench/` | The Frust bench app — a standalone Cargo package (own workspace, path-deps into `crates/*`), one binary implementing all eight scenarios behind a scenario driver, selected via a `frustbench://<id>` deep link or the `FRUST_BENCH_SCENARIO` env var. |
 | `flutter_bench/` | The Flutter bench app — idiomatic Flutter implementing the same eight scenarios, source published for scrutiny (see `PROTOCOL.md` §6's fairness gates). |
 | `harness/` | Shell/Python scripts: `matrix.sh` runs the whole S1–S8 matrix on one device unattended (device state, installs, interleaved `run.sh` blocks, sanity/retry, S7 extras, sanitized raw staging); `run.sh` drives one scenario N times on one app; `device_state.sh` is the Android fairness gate; `stats.py` is the ONE shared statistics script; `summarize.py` turns a raw tree into the `RESULTS.md` tables (+ JSON); `app_size.sh` measures release artifacts; `ab_matrix.sh` is the frust-only render-arm gate driver. |
 | `raw/` | Committed, sanitized raw per-run series backing every number in `RESULTS.md`: `raw/<device>/{frust_profile,flutter}/<sN>/run-NN.log` (+ Android `run-NN.pss_*.txt` meminfo snapshots, iOS S7 `run-NN.sysmon.txt` Instruments rows, `stats.txt`, S7 `coldstart.txt`/`cpuinfo.txt`). |
 
 ## Why this exists
 
-Frust's Rust-advantage narrative (see the parent plan's TL;DR/Background)
+Frust's Rust-advantage narrative
 makes specific, falsifiable claims about performance relative to Flutter —
 this suite is how those claims get measured rather than asserted. Every
 number published in `RESULTS.md` is reproducible by anyone with the same
@@ -57,7 +57,7 @@ iOS uses `--platform ios` with a signed `frust build ios --profile` app and one
 from its own directory for iteration:
 
 ```bash
-(cd benchmarks/frust_bench && cargo run -- --scenario s1)
+(cd benchmarks/frust_bench && FRUST_BENCH_SCENARIO=s1 cargo run)
 (cd benchmarks/flutter_bench && flutter run --profile)
 ```
 

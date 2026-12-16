@@ -14,8 +14,9 @@ Two destinations behind a Material 3 navigation bar:
   The recorded device run (OnePlus 9, Android 15, release build) peaked at 458 MB in a fresh
   process with all three sessions loaded, and 499 MB after 30 runs over two photos; the figure
   is that app's total peak RSS, not a per-session cost.
-- **Vision**: the bundled sample or a photo picked with the system picker, and three actions
-  driven by `VisionHandle`: Subject mask (a tinted alpha layer over the photo), Faces (boxes
+- **Vision**: the bundled sample (Sample) or a photo picked with the system picker (Pick photo),
+  a Photo only button that shows the photo without an overlay, and three actions driven by
+  `VisionHandle`: Subject mask (a tinted alpha layer over the photo), Faces (boxes
   and the five landmarks drawn over it) and Depth (a grayscale map, near is white). An action
   stays disabled, with a "download the model first" hint, until its model is in the store. The
   status line shows the shown task's `VisionHandle::last_run`: the execution provider that ran

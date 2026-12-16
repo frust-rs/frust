@@ -12,17 +12,17 @@ and only the cheap half re-runs when your window resizes.
 
 | Thing | File | Anchor |
 |---|---|---|
-| `TextContext::layout(text, style, max_width)` — the entry | `context.rs` | ≈378 |
+| `TextContext::layout(text, style, max_width)` — the entry | `context.rs` | ≈412 |
 | Font oracle — per-cluster OS fallback, one backend per OS (`apple.rs`, `fontconfig.rs`, …) | `oracle/mod.rs` | |
-| The shaping call: `ShapeContext::shape(oracle, text, style)` → width-independent `Shaped`, via `parley_engine` | `shape/mod.rs` | ≈303 |
-| Shape cache — 128-entry LRU (`DEFAULT_CAPACITY`), keyed `ShapeKey` (text + style) — **no width in the key** | `shape_cache.rs` | ≈31, ≈68, ≈241 |
-| `ShapeCacheStats { shapes, line_breaks, hits, evictions }` | `shape_cache.rs` ≈39; exposed by `shape_cache_stats` at `context.rs` ≈489 |
-| Line breaking over the shaped atoms (greedy), then `reorder`, `align`, truncation | `layout/break.rs` ≈87; `layout/reorder.rs`, `layout/align.rs`, `layout/truncate.rs` | |
-| `TextLayout::to_scene_runs()` — conversion to `GlyphRun`s + origin translate | `layout/mod.rs` | ≈503 |
+| The shaping call: `ShapeContext::shape(oracle, text, style)` → width-independent `Shaped`, via `parley_engine` | `shape/mod.rs` | ≈304 |
+| Shape cache — 128-entry LRU (`DEFAULT_CAPACITY`), keyed `ShapeKey` (text + style) — **no width in the key** | `shape_cache.rs` | ≈33, ≈72, ≈332 |
+| `ShapeCacheStats { shapes, line_breaks, hits, evictions }` | `shape_cache.rs` ≈41; exposed by `shape_cache_stats` at `context.rs` ≈677 |
+| Line breaking over the shaped atoms (greedy), then `reorder`, `align`, truncation | `layout/break.rs` ≈73; `layout/reorder.rs`, `layout/align.rs`, `layout/truncate.rs` | |
+| `TextLayout::to_scene_runs()` — conversion to `GlyphRun`s + origin translate | `layout/mod.rs` | ≈615 |
 | Layout → `frust_scene::GlyphRun` coordinate contract | `convert.rs` | |
-| `GlyphRun` → `glifo` lowering inside the engine | `crates/frust-engine/src/text/mod.rs` | `lower_glyph_run` ≈287 |
-| `TextEditor` (frust's own editing engine for `TextInput`/IME, over the same layout; no `PlainEditor`) | `editor/mod.rs` (+ `cursor.rs`, `selection.rs`, `compose.rs`) | ≈191 |
-| Where render meets text: GlyphRun compilation into strips + glyph atlas | `crates/frust-engine/src/compile/mod.rs` | `compile_glyph_run` ≈2020 |
+| `GlyphRun` → `glifo` lowering inside the engine | `crates/frust-engine/src/text/mod.rs` | `lower_glyph_run` ≈309 |
+| `TextEditor` (frust's own editing engine for `TextInput`/IME, over the same layout; no `PlainEditor`) | `editor/mod.rs` (+ `cursor.rs`, `selection.rs`, `compose.rs`) | ≈199 |
+| Where render meets text: GlyphRun compilation into strips + glyph atlas | `crates/frust-engine/src/compile/mod.rs` | `compile_glyph_run` ≈2217 |
 | A widget using all of it: `Text`  | `crates/frust-widgets/src/text.rs` | |
 
 The purity rule holds here too: no `parley_engine` or `fontique` type escapes

@@ -19,7 +19,7 @@ feature passthrough, `frust clean`, or the devtools client and metrics sampler.
 | `frust-drive::metrics` | Pure `/proc`/`/sys`/`adb` parsers plus a `MetricsSampler` background-thread stream, feeding `frust-tui`'s DevTools System/Network tabs and `frust-mcp`'s `metrics` tool (Linux desktop + Android only in v1, no build-feature gate). Honest about scope: network counters are namespace-wide (desktop) or device-wide (Android), never per-process — see [LIMITATIONS.md](../LIMITATIONS.md) |
 | `frust-drive` Android/iOS pipelines | The four platform pipelines: compile → install → launch/stream; `android_run::spawn_session` and the iOS pipelines' `spawn_session`/`spawn_physical_session` return the launched app's identity (`AndroidLaunch{stream, package}` / `IosLaunch`) so a caller can address that exact app later without re-deriving it — `frust-tui`'s `Supervisor` uses both to best-effort terminate the app on stop (see [TUI_ARCHITECTURE.md](../TUI_ARCHITECTURE.md)), and `frust-mcp`'s iOS-Simulator teardown uses `IosLaunch` the same way. Each resolves `identity` and hands the stated parts to the build (Android: `frust.applicationId`/`frust.appLabel` in `local.properties`, after checking the Gradle script reads them; iOS: `PRODUCT_BUNDLE_IDENTIFIER`/`FRUST_DISPLAY_NAME` on the `xcodebuild` line), refusing a flavor declared both natively and in `[flavors]`, then checks the built APK/`.app` against them (`check_built_identity`). Both `android_build` and `android_run` invoke `./gradlew` with a leading absolute `--project-cache-dir <project>/build/android/.gradle` (`BuildLayout::android_gradle_cache`) so a hand-run `./gradlew` from `android/` never shares state with the CLI's own build |
 | `frust-drive::desktop_run` | The workspace's single desktop-preview launch-plan construction site: `DesktopPlan` (program, argv, cwd, and child env together, since a `--profile` preview needs both `--features <key>/perf-trace` and `FRUST_TRACE=1`). The plan spells features with the app's facade key: every builder surfaces an unresolvable facade key as an error. Consumed by `frust-cli run`'s desktop fallback, `frust-tui`'s supervisor (reshaped into its own `LaunchPlan`), and `frust-mcp`'s `spawn_desktop_session` — no front-end resolves its own invocation |
-| `frust-drive::build_dirs` | `BuildLayout` — the single source of truth for every platform's project-relative output path under `build/` (Android/iOS/web/desktop); `CLEAN_DIRS`/`LEGACY_CLEAN_DIRS`, the directory lists `clean` removes. `frust build apk`/`frust run` pass `--project-cache-dir <project>/build/android/.gradle` to Gradle, so only a Gradle run Frust did not launch (Android Studio, a hand-run `./gradlew`) recreates `android/.gradle`; `frust clean` removes it wherever it reappears. Never resolves cargo's actual `target` dir itself — see [DEVELOPMENT.md](../DEVELOPMENT.md)'s Build Output Layout for the `CARGO_TARGET_DIR` precedence every pipeline resolves through `cargo metadata` instead |
+| `frust-drive::build_dirs` | `BuildLayout` — the single source of truth for every platform's project-relative output path under `build/` (Android/iOS/web/desktop); `CLEAN_DIRS`/`LEGACY_CLEAN_DIRS`, the directory lists `clean` removes. `frust build apk`/`frust run` pass `--project-cache-dir <project>/build/android/.gradle` to Gradle, so only a Gradle run Frust did not launch (Android Studio, a hand-run `./gradlew`) recreates `android/.gradle`; `frust clean` removes it wherever it reappears. Never resolves cargo's actual `target` dir itself — see [build-and-environment.md](../development/build-and-environment.md)'s Build Output Layout for the `CARGO_TARGET_DIR` precedence every pipeline resolves through `cargo metadata` instead |
 | `frust-drive::clean` | `run` — `cargo clean` then removes `CLEAN_DIRS` then `LEGACY_CLEAN_DIRS`, reporting a symlinked entry as unlinked (never followed) and an entry resolving outside the project as skipped; `CleanReport` carries whether `cargo clean` itself succeeded, which `frust-cli`/`frust-tui` map onto their own exit code/session outcome |
 
 ## Data Flow
@@ -43,25 +43,27 @@ feature passthrough, `frust clean`, or the devtools client and metrics sampler.
   — never inside `BuildInfo`'s mode/flavor/defines funnel. The app version is separate:
   `build_info::resolve_version` picks `--build-name`/`--build-number`, else `[app]
   version`/`build-number`, else the platform default (a `ResolvedVersion` recording each value's
-  `VersionSource`). On the four release lanes only, `extra_features()`'s output is charset-validated
-  (`feature_token_charset_ok`/ `validate_feature_token_charset`, cargo's own `[A-Za-z0-9_.-]+`,
-  optionally `<pkg>/`-prefixed; `crates/frust-cli/src/cli.rs`) and then refused outright if any
-  token would enable the in-app devtools listener (`refuse_devtools_features`,
-  `crates/frust-cli/src/commands/build.rs`; `is_devtools_token` matches `devtools`, `hotpatch` (it
-  implies devtools), any `*/devtools` or `*/hotpatch`, plus a one-level app alias via
-  `cargo_manifest::feature_enables_devtools` under `frust` or the cargo-resolved key, `?/` too,
-  failing closed to any key when cargo cannot resolve it) — release artifacts must keep the listener
-  compiled out (see [DEVTOOLS_ARCHITECTURE.md](../DEVTOOLS_ARCHITECTURE.md)'s Trust model);
-  debug/profile lanes and `frust run` skip both checks. The surviving list is threaded into
-  `frust-drive::cargo_manifest::resolve_release_features(.., extra)`, which appends it
-  strictly *after* the build mode's own `frust/perf-trace`+`frust/devtools`/`lean` selection.
+  `VersionSource`). On the four `build` lanes only (`apk`, `appbundle`, `ios`, `ipa`, in any build
+  mode), `extra_features()`'s output is charset-validated (`feature_token_charset_ok`/
+  `validate_feature_token_charset`, cargo's own `[A-Za-z0-9_.-]+`, optionally `<pkg>/`-prefixed;
+  `crates/frust-cli/src/cli.rs`) and then refused outright if any token would enable the in-app
+  devtools listener (`refuse_devtools_features`, `crates/frust-cli/src/commands/build.rs`;
+  `is_devtools_token` matches `devtools`, `hotpatch` (it implies devtools), any `*/devtools` or
+  `*/hotpatch`, plus a one-level app alias via `cargo_manifest::feature_enables_devtools` under
+  `frust` or the cargo-resolved key, `?/` too, failing closed to any key when cargo cannot resolve
+  it) — release artifacts must keep the listener compiled out (see
+  [DEVTOOLS_ARCHITECTURE.md](../DEVTOOLS_ARCHITECTURE.md)'s Trust model); `frust run` skips both
+  checks. The surviving list is threaded into
+  `frust-drive::cargo_manifest::resolve_release_features(.., extra)`, which appends it strictly
+  *after* the build mode's own `frust/perf-trace`+`frust/devtools`/`lean` selection.
   Debug/profile/hot builds spell the mode's features `<key>/perf-trace`, `<key>/devtools`,
   `<key>/hotpatch` (`<key>` from `frust-drive::facade_key`). Reaches `android_build` (base64
   `-Pfrust.cargoFeatures` CSV), `ios_build` (`FRUST_FEATURES` CSV; the shared step is
   `ios_build::resolve_features_b64`) — both carry the mapped names — `android_run`, `ios_run`, and
-  the desktop `cargo run` plan. `build macos|windows|linux` refuses it outright
-  (`reject_unplumbed_features`) — `desktop_build::build`'s entry point carries no parameter for it,
-  so silently dropping the flag would compile a bundle without the feature the caller asked for.
+  the desktop `cargo run` plan. `build macos|windows|linux|web` refuses it outright
+  (`reject_unplumbed_features`) — neither `desktop_build::build`'s entry point nor the web pipeline
+  carries a parameter for it, so silently dropping the flag would compile an artifact without the
+  feature the caller asked for.
 
 ## Key Types
 

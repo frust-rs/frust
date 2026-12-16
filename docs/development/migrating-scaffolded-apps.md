@@ -45,7 +45,7 @@ to it read-only, with a one-time warning), but migrating gets every artifact und
    from a fresh scaffold.
 5. `windows/build.rs`: read `build/desktop/windows/icon.ico`, not the project-root
    `windows/icon.ico`.
-6. `.gitignore`: track `/build` (keep `/target`).
+6. `.gitignore`: ignore `/build` (keep `/target`).
 7. Run `frust clean` once — it also removes the legacy paths (`android/app/build`, `android/build`,
    `android/.gradle`, `android/app/src/main/jniLibs`, `dist/`).
 
@@ -71,10 +71,10 @@ over, or edit by hand:
    with the registry form `frust = { package = "frust-ui", version = "<release>" }` and
    `frust-<plugin> = "<release>"`.
 2. `android/gradle.properties`: leave `frust.embedding.dir` to be refreshed by `frust run` or
-   `frust build -d android` (it remains a tracked machine path).
+   `frust build apk` (it remains a tracked machine path).
 3. `project.pbxproj`: set the `XCLocalSwiftPackageReference "FrustEmbedding"` `relativePath` to
-   `"FrustEmbedding"`, so the `ios/FrustEmbedding` symlink that `frust run`/`frust build -d ios`
-   creates resolves it.
+   `"FrustEmbedding"`, so the `ios/FrustEmbedding` symlink that `frust run -d <ios device>`/`frust
+   build ios` creates resolves it.
 4. `android/settings.gradle.kts`: copy the `frustLocalDir` helper block (the
    `frustLocalPropertiesFile`/`frustLocalProperties` vals and `fun frustLocalDir(key: String)`) from
    a freshly scaffolded 0.5.1+ project above the plugin blocks, then replace each plugin

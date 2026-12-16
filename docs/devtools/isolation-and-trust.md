@@ -22,8 +22,8 @@ fully decoupled from what it is inspecting. No tooling crate may depend on `frus
 `frust-devtools` may not depend on any tooling crate — the two sides meet only at the protocol leaf,
 never directly.
 
-**Tooling side.** `frust-drive` gains exactly one new dependency for this unit — the protocol leaf —
-preserving its no-framework-crate, no-tokio charter (`docs/CLI_ARCHITECTURE.md`). The client is
+**Tooling side.** `frust-drive`'s only devtools dependency is the protocol leaf, which keeps its
+no-framework-crate, no-tokio charter (`docs/CLI_ARCHITECTURE.md`). The client is
 `std::net::TcpStream` plus a background reader thread, mirroring `frust-drive`'s existing
 process-output threading idioms rather than pulling in an async runtime.
 
