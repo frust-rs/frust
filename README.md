@@ -155,8 +155,8 @@ crate, or commit `Cargo.lock` and read the Breaking block before `cargo update`.
 > `frust-engine`, the frust-owned strips-on-wgpu renderer, carries its own
 > named alpha-state gaps, notably:
 >
-> - Bitmap-strike color emoji (PNG/BGRA/Mask — e.g. Android's CBDT strikes)
->   do not render; COLR-format color emoji do.
+> - Some bitmap-strike color emoji do not render: non-PNG `sbix` records off iOS, non-PNG `EBDT`
+>   strikes, and BGRA and Mask strikes. PNG strikes and COLR color emoji do render.
 > - A per-corner blurred shadow/glow rounds to its largest corner rather
 >   than each corner independently.
 > - The glyph atlas is built on a cache upstream itself labels
