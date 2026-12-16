@@ -35,22 +35,14 @@
 //! `ButtonView::loading(true)` suppresses its own `on_press` (see
 //! `button.rs`'s module docs) as part of reporting disabled semantics while
 //! shown, so a button can never toggle itself back off by pressing it a
-//! second time — the loading demo is instead driven by a paired checkbox. A
-//! timed 2s auto-reset would be preferable but needs an async sleep
-//! primitive; `examples/huddle`'s toast auto-dismiss uses
-//! `clean_signals::time::sleep` under `frust::spawn`, but that crate is a
-//! sibling-checkout-only dependency this standalone example doesn't carry
-//! (and adding one is out of scope for this page) — so this page falls back
-//! to a manual toggle instead, which still exercises the same `.loading()`
-//! builder path interactively.
+//! second time — the loading demo is instead driven by a paired checkbox. A timed auto-reset
+//! would be possible with `frust::time::sleep`; the manual toggle is kept because it exercises
+//! the same `.loading()` builder path interactively.
 //!
-//! # Disabled state — no dedicated builder
+//! # Disabled state
 //!
-//! `ButtonView` has no `.enabled(false)`/disabled builder (checked directly
-//! against `button.rs`); `.loading(true)` is the *only* seam that suppresses
-//! interaction and reports disabled accessibility semantics, so it doubles as
-//! the disabled-look demo below, captioned honestly rather than presented as
-//! a dedicated disabled API.
+//! `ButtonView::disabled(true)` suppresses `on_press`, blocks focus and dims the button
+//! ([`disabled_demo_row`]).
 //!
 //! # `TextInputView::enabled(false)` / `.obscured(true)` and stretched button
 //! label alignment
@@ -199,7 +191,7 @@ impl Component for ButtonsFormsScreen {
             .child(loading_demo_row(loading))
             .child(spacer(16.0))
             .child(caption(
-                "Disabled look — ButtonView has no .enabled(false) seam; .loading(true) is the only disabled-semantics builder, so it doubles here.",
+                "Disabled — .disabled(true) dims the button, suppresses on_press and blocks focus.",
             ))
             .child(spacer(4.0))
             .child(disabled_demo_row())
@@ -243,13 +235,13 @@ impl Component for ButtonsFormsScreen {
                 .multiline(4))
             .child(spacer(12.0))
             .child(caption(
-                "Disabled vs enabled (.enabled(false) — task 07): both pre-filled so the dimmed chrome/content on the left is visible without typing; the disabled field also refuses focus.",
+                "Disabled vs enabled (.enabled(false)): both pre-filled so the dimmed chrome/content on the left is visible without typing; the disabled field also refuses focus.",
             ))
             .child(spacer(4.0))
             .child(disabled_vs_enabled_row(disabled_input_value, enabled_compare_value))
             .child(spacer(12.0))
             .child(caption(
-                "Obscured / password mode (.obscured(true) — task 07): pre-filled with real text, masked with bullets; the underlying value is untouched.",
+                "Obscured / password mode (.obscured(true)): pre-filled with real text, masked with bullets; the underlying value is untouched.",
             ))
             .child(spacer(4.0))
             .child(text_input(obscured_value, |s: &mut ButtonsFormsState, v: String| {
@@ -433,13 +425,11 @@ fn loading_demo_row(loading: bool) -> impl View<ButtonsFormsState> {
         .cross_axis(CrossAxisAlignment::Center)
 }
 
-/// The disabled-look demo: a Secondary button statically shown with
-/// `.loading(true)` (see the [module docs](self) on why no dedicated
-/// disabled builder exists).
+/// A Secondary button shown with `.disabled(true)`.
 fn disabled_demo_row() -> impl View<ButtonsFormsState> {
     button("Unavailable", |_: &mut ButtonsFormsState| {})
         .style(ButtonStyle::Secondary)
-        .loading(true)
+        .disabled(true)
 }
 
 /// Stretch-aware default from `ButtonView::label_alignment`: a

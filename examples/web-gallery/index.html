@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   frust-gallery web demo — the web shell's browser milestone gate vehicle,
-  and (as of this task) an embeddable one: `?case=`/`?theme=` routing plus
+  and an embeddable one: `?case=`/`?theme=` routing plus
   the iframe height-report contract a sibling preview host reads.
 
   This page carries no `<canvas>` of its own: `frust::web_app!` drives the
@@ -12,13 +12,12 @@
   contract are no longer this page's own script — they are
   `crates/frust-shell-web/platform/web/frust_web.js`'s `mount()`, the framework's own host-page glue
   (see that file's doc). This page imports it directly by its real relative
-  path rather than carrying a second copy: `mount()` is read-only evidence
-  here, outside this task's write scope, and duplicating it would drift the
+  path rather than carrying a second copy: duplicating it would drift the
   moment the framework's contract changes. This is one of the two embedding
-  routes the task named (`mount()` here, vs. letting `frust build web` stage
+  routes (`mount()` here, vs. letting `frust build web` stage
   the framework's own `crates/frust-shell-web/platform/web/index.html` verbatim) — see README.md's
-  "Embedding" section for why both routes are documented and which one this
-  task's own binary-size record was measured against.
+  "Embedding" section for why both routes are documented and which one the
+  binary-size record was measured against.
 
   Query parameters this app reads (see `src/main.rs`):
 
@@ -92,7 +91,7 @@
          `style.width`/`style.height` at creation, which always outranks a
          stylesheet rule regardless of specificity; verified empirically
          while building this very page, before `frust_web.js` existed to fix
-         it generally — see README.md's Milestone 6). `line-height: 0`
+         it generally — see README.md's resize finding). `line-height: 0`
          mirrors `crates/frust-shell-web/platform/web/index.html`'s own identical rule, avoiding a
          few stray pixels of inline-box descender space under the canvas. */
       #frust-host {
@@ -140,12 +139,10 @@
       // wgpu's own compiled-in default mask, `BROWSER_WEBGPU | GL`. Neither
       // `crates/frust-shell-web` (`src/render.rs`'s `RenderContext::new()`
       // call is unconditional — no `ContextOptions`/`?arm=` seam exists
-      // there) nor this app's own `write_files` (`Cargo.toml`,
-      // `src/main.rs`, this file) can select a `wgpu::Backends` value
-      // without editing `crates/frust-gpu`/`crates/frust-shell-web`, which
-      // is out of scope (see `src/main.rs`'s module doc and the card's own
-      // "no render-tier switch" instruction — this is a wgpu BACKEND choice,
-      // not a second renderer). A host PAGE has exactly one honest lever
+      // there) nor this app (`Cargo.toml`, `src/main.rs`, this
+      // file) can select a `wgpu::Backends` value without editing
+      // `crates/frust-gpu`/`crates/frust-shell-web` (this is a wgpu BACKEND
+      // choice, not a second renderer, and there is no render-tier switch). A host PAGE has exactly one honest lever
       // instead: wgpu's own WebGPU probe checks `navigator.gpu` before ever
       // asking it for an adapter, so removing that property before the wasm
       // module loads makes the probe find nothing and fall through to the
@@ -176,13 +173,13 @@
     </script>
     <script type="module">
       // `frust_web.js` is the framework's host-page glue (`crates/frust-shell-web/platform/web/
-      // frust_web.js` — read-only evidence for this task, see the header
+      // frust_web.js` — see the header
       // comment for why it is imported rather than copied). `mount()`
       // replaces this page's own former hand-rolled canvas-binding/resize
-      // script (the "Milestone 6" fix README.md records) with the general
+      // script (the resize fix README.md records) with the general
       // version of the identical technique, and additionally posts this
       // page's content height to `window.parent` — the iframe embedding
-      // contract this task adds — on canvas-ready, after `init()` settles,
+      // contract — on canvas-ready, after `init()` settles,
       // and on every `resize` event; see `frust_web.js`'s own
       // `postHeightToParent` doc. It also reports a load failure the same
       // way a Rust-side panic already is (`reportFailure`, into

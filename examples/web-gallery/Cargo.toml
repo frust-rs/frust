@@ -13,7 +13,7 @@ publish = false
 frust = { package = "frust-ui", path = "../../crates/frust" }
 frust-gallery = { path = "../gallery" }
 # Named so `src/main.rs`'s `register_design_system_fonts` can reach each `font_data()`; they add
-# no crate (`frust-gallery` already depends on them). Byte cost: README.md's `wasm32` section.
+# no crate (`frust-gallery` already depends on them). Byte cost: README.md's recorded results.
 frust-glyph = { path = "../../plugins/glyph" }
 frust-shadcn = { path = "../../plugins/shadcn" }
 frust-beui = { path = "../../plugins/beui" }

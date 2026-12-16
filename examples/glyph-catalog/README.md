@@ -34,15 +34,18 @@ transition:
 4. **Navigation** — a standalone tabs demo, segmented control, breadcrumb, two
    `glyph_nav_bar` strips (character glyphs vs. vector icons), a vertical
    `glyph_rail`, a chip tab strip (`tab_chips`), and avatars (with status dots
-   and corner badges).
+   and corner badges). Chips open a headed `glyph_menu` on a long press or a secondary click, and
+   the rail carries a secondary group.
 5. **Content** — cards, a stat-card grid, a list, section headers over list
-   rows, a sortable data table (`glyph_table`), a two-pane settings scaffold
+   rows, a picker list whose first two rows also open a headed menu on a long press or a
+   secondary click, a sortable data table (`glyph_table`), a two-pane settings scaffold
    (`glyph_two_pane`), an accordion, an empty state, a staggered terminal
    block, and a tooltip that also opens on a mouse hover.
 6. **Overlays** — a confirmation dialog, a live-filtered command palette, a
-   grouped keyboard-first palette, a `SlideUp` bottom sheet, and a side sheet
+   grouped keyboard-first palette, a Glyph modal bottom sheet, and a side sheet
    and a drawer, each pushed through the shared navigator; plus an inline
-   docked panel.
+   docked panel, the same panel pulled out by an edge-pan swipe from the leading edge, and two
+   `glyph_popover` tiles anchored to their own painted rect.
 7. **Motion** — all 11 reference motion demos (press feedback, toggle spring,
    tab indicator, accordion height, modal, bottom sheet, command palette,
    toast, staggered log reveal, a composable screen-transition picker, and a
@@ -64,10 +67,10 @@ transition:
     output, an edit diff, a new-file diff, a failure), three approval cards (one to answer,
     one that expires on its 30 s countdown, one answered elsewhere), a streamed markdown
     reply (a table, a task list, a code fence held open for a moment, a safe link, an unsafe
-    link, raw HTML and an image shown as text), notices, a usage meter and the composer. Controls: **Play turn**
-    sends the demo prompt, **Load 5,000 rows** installs a synthetic transcript to exercise
-    the virtualized list, **Restart** resets the transcript. Links and copies only raise a
-    toast. Unlike the other sections the page owns its scrolling (the shell gives it the
+    link, raw HTML and an image shown as text), notices, a usage meter and the composer.
+    Controls: **Play turn** sends the demo prompt, **Load 5,000 rows** installs a
+    synthetic transcript to exercise the virtualized list, **Restart** resets the transcript. Links
+    and copies only raise a toast. Unlike the other sections the page owns its scrolling (the shell gives it the
     bounded body rather than wrapping it in a `scroll_view`) and sits above the soft
     keyboard so the composer stays visible. Leaving the section restarts the transcript.
 11. **Workbench** — the workbench components composed into one tablet-style shell:
@@ -108,7 +111,8 @@ cargo build --locked && cargo test \
 ### Screenshots / visual gate
 
 No automated pixel-diff or headless-screencap tooling exists in this repo
-(the same convention `docs/DEVELOPMENT.md` documents for every other example);
+(the same convention [run-and-web](../../docs/development/run-and-web.md) documents for every
+other example);
 capturing one screenshot per section is therefore a **manual gate** for a
 person at a desk, not something a sandboxed, display-less CI
 run could produce:
@@ -167,8 +171,8 @@ with reason (see each page's own module docs for the full rationale).
 |---|---|
 | Primary / Secondary / Ghost / Danger / Icon | ✓ |
 | `.small()` | ✓ |
-| Loading demo | ✓ (checkbox-driven, not a timed auto-reset — no async-sleep primitive available without an out-of-scope dependency) |
-| Disabled state | N/A as a dedicated builder — `ButtonView` has no `.enabled(false)` seam; a statically-`.loading(true)` button stands in, captioned honestly |
+| Loading demo | ✓ (checkbox-driven, not a timed auto-reset) |
+| Disabled state | ✓ — `ButtonView::disabled(true)` |
 | Press feedback (0.96 scale) | ✓ (captioned; built into `Button` itself) |
 | Floating action button | ✓ — `frust_glyph::fab`: regular (46 px), `.mini(true)` (40 px) and `.disabled(true)`, each labelled; no-op presses |
 
@@ -239,7 +243,7 @@ with reason (see each page's own module docs for the full rationale).
 | Confirmation modal | ✓ |
 | Command palette (live filter) | ✓ |
 | Grouped palette (icons, detail, matches, key caps, disabled row, controlled highlight, preview, footer, empty state) | ✓ |
-| Bottom sheet (`SlideUp` push) | ✓ |
+| Bottom sheet (modal, own scrim) | ✓ — `frust_glyph::glyph_sheet` through `show_glyph_sheet` |
 | Side sheet and leading drawer | ✓ — `glyph_side_sheet` (360 px cap, footer; drawer with drag-to-close) |
 | Docked panel (Push / Overlay, either edge) | ✓ — `glyph_docked` |
 | Empty state | N/A here — owned by the Content section, not duplicated |
@@ -394,5 +398,5 @@ cross-checked against the actual widget source, and
 re-confirmed here against the merged tree). No cross-page code changes were
 needed; the full own-dir gate (`cargo build --locked && cargo
 test && cargo clippy --all-targets -- -D warnings && cargo fmt --check`)
-passes clean against all seven filled pages (see `tests/smoke.rs` for the
-automated per-page/per-size/per-brightness sweep).
+passed clean against the seven pages filled at the time (`tests/smoke.rs` now sweeps all eleven
+per size and brightness).

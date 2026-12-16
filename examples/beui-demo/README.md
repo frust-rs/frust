@@ -1,8 +1,9 @@
 # beui-demo
 
-The `frust-beui` design-system plugin's gallery: twenty pages that show
+The `frust-beui` design-system plugin's gallery: twenty-one pages that show
 every ported component interactively — a home page with the upstream
-attribution, a Content page for the phone-shaped parts, nine Motion pages (text effects, buttons, controls, selection,
+attribution, a Content page for the phone-shaped parts, a Simple screens page
+for the simplified-UI parts, nine Motion pages (text effects, buttons, controls, selection,
 overlays, navigation, surfaces, data, and the WGSL shader backgrounds), three
 Agents pages (chat primitives, agent-output panels, the assembled chat app
 over a mock streaming driver), four Blocks pages (command surfaces, morphing
@@ -48,17 +49,16 @@ cargo test \
 ## Nav shell
 
 This section is the wide shell, at a layout width of 720 logical px or more;
-"Phones" below covers the narrower one. The rail is `frust_beui::components::animated_sidebar` — the catalog's own
-motion-driven sidebar, collapsible via the top bar's
-Collapse/Expand button. `animated_sidebar` ports upstream's panel-and-menu,
+"Phones" below covers the narrower one. The rail is `frust_beui::components::animated_sidebar`
+— the catalog's own motion-driven sidebar, collapsible via the top bar's Collapse/Expand
+button. `animated_sidebar` ports upstream's panel-and-menu,
 not a labelled-group header slot (see that module's own doc comment), so this
 scaffold keeps the rail as one flat, springing list and folds each grouped
 page's section into its own label (`Motion · Text`, `Agents · Chat`, ...)
 rather than inventing a group-header widget here. `nav.rs`'s module docs carry
-the same note; the upgrade to a genuinely grouped rail is future work for
-whichever task next touches `animated_sidebar` itself.
+the same note.
 
-Twenty pages, in nav order:
+Twenty-one pages, in nav order:
 
 - **Home** — title, upstream attribution (MIT, rev
   `10c283e433a8f4f0ac0736684d4426ab612b9f55`), and a category-overview card
@@ -73,13 +73,16 @@ Twenty pages, in nav order:
   density between Comfortable and Touch (`frust_beui::theme_with_density`,
   pushed through `frust::set_app_theme` with the current brightness kept);
   the light/dark toggle keeps the chosen density.
+- **Simple screens** — the simplified-UI parts on one page that reads on a phone column and on
+  a wide window: a metrics switch (Comfortable, Touch, Large), the text steps, a card grid, a
+  form, a choice group, two disclosures, timelines and the status tints.
 - **Motion** (9 pages: `text`, `buttons`, `controls`, `selection`, `overlays`,
-  `navigation`, `surfaces`, `data`, `shader`) — the 41 motion components with
-  every registry variant, plus the five `shader_background` variants on the
+  `navigation`, `surfaces`, `data`, `shader`) — the motion components with
+  every registry variant, plus the `shader_background` variants on the
   engine's `ShaderQuad` seam.
-- **Agents** (3 pages: `primitives`, `panels`, `chat`) — the 17 agent
+- **Agents** (3 pages: `primitives`, `panels`, `chat`) — the agent
   components, headlined by the chat app over its mock streaming driver.
-- **Blocks** (4 pages: `command`, `morph`, `forms`, `showcase`) — the 22
+- **Blocks** (4 pages: `command`, `morph`, `forms`, `showcase`) — the
   blocks, each with the port's premise corrections in its caption.
 - **Theming** — the beUI palette across both brightnesses (`BEUI_LIGHT`,
   `BEUI_DARK`), a live light/dark toggle via `frust_beui`'s own
@@ -144,10 +147,10 @@ desktop window shows it too.
   theme rather than a state of their own, so they open on whichever density
   the app started with.
 
-Fifteen of the twenty pages still lay out wider than a 390 px phone in
-places (fixed-width stages, rows that do not wrap, wide specimens); the
-shell's own test records which ones. Content, Agents · Primitives,
-Agents · Panels, Blocks · Morph and Theming fit.
+Many pages still lay out wider than a 390 px phone in places (fixed-width
+stages, rows that do not wrap, wide specimens); the shell's own test
+(`WIDER_THAN_A_PHONE` in `src/lib.rs`) lists which ones. Content, Simple
+screens, the three Agents pages, Blocks · Morph and Theming fit.
 
 ## Device gates
 
@@ -233,7 +236,7 @@ with adb, not a finger.
 | 3. Text steps | OnePlus 9, Android 15 | PASS | Touch: 13, 15, 17, 19, 22, 26, 32 px, each line visibly larger. |
 | 4. Textarea | OnePlus 9, Android 15 | PASS | Empty: 3 lines, 100 dp. After ten lines typed with Enter: 8 lines, 220 dp, the first three scrolled out; the field's bottom edge sits on the keyboard's top. Seen and already filed: a drag that starts on any field (also the older Content page) focuses it and opens the keyboard. |
 | 5. Choice group | OnePlus 9, Android 15 | PASS | A tap on Express selects it and the readout follows; the three cards keep their rectangles. Hardware Up keys move the selection and wrap. |
-| 6. Disclosures | OnePlus 9, Android 15 | PASS at `fd5df8f21` | The two open and close independently. At `411d53efa` the accessibility tree did not follow a toggle until the page scrolled, fixed). |
+| 6. Disclosures | OnePlus 9, Android 15 | PASS at `fd5df8f21` | The two open and close independently. At `411d53efa` the accessibility tree did not follow a toggle until the page scrolled (fixed). |
 | 7. Timelines | OnePlus 9, Android 15 | PASS | Vertical: avatars leading, `Paid` and `On time` badges trailing. The three-step horizontal one fits at this width, so it stays a row; the vertical fallback was not triggered. |
 | 8. Tints | OnePlus 9, Android 15 | PASS | Light and dark: each notice row matches the alert and badge beside it. |
 | 9. Accessibility tree | OnePlus 9, Android 15 | PASS with two minors | Choice cards: `RadioButton` in a `RadioGroup`, checked follows, a Click selects. Disclosure header: a `Button` whose Click toggles; no expanded state reaches Android. Textarea: an editable `EditText`, but named by its placeholder, not `Notes`; the `Nickname` field has no name. Not run: TalkBack speech. |
