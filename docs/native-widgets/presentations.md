@@ -41,9 +41,9 @@ slot or an outcome.
   displaced sheet away resolves it at once (`DisplacedAction::ResolveAndContinue`), so the successor
   can find UIKit mid-transition and resolve `PresentError::NoHost`, and if that swipe is then
   cancelled the old sheet is back on screen with no live entry, removable only by another swipe.
-  A sheet's detent changes stream to `SheetSpec::on_detent`, and taps on the rows `SheetSpec::on_row_tap` names
-  stream to their listeners (Android `OUTCOME_ROW`, row key `action<i>Event`) while the sheet stays
-  up; neither is an outcome.
+  A sheet's detent changes stream to `SheetSpec::on_detent`, and taps on the rows
+  `SheetSpec::on_row_tap` names stream to their listeners (Android `OUTCOME_ROW`, row key
+  `action<i>Event`) while the sheet stays up; neither is an outcome.
 
   | Platform | Alert dismissal | Alert action mapping | Alert `style`/`anchor` |
   |----------|-----------------|----------------------|------------------------|
