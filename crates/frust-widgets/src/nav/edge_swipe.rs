@@ -268,8 +268,22 @@ impl<State: 'static> NavigatorWidget<State> {
                 ctx.request_redraw();
                 EventResult::Handled
             }
-            // A stray extra Down during a drive: swallow it (the navigator owns the
-            // stream), don't re-enter arming.
+            // A second pointer's press arrives as a contact event, never as a bare
+            // primary `Down`, so a primary `Down` while a drive is live means the
+            // gesture's `Up`/`Cancel` never came (a shell that sends nothing when
+            // the app is backgrounded mid-drag). Settle it as a cancel, or the
+            // swipe would hold the pre-swipe depth until some later release.
+            // The press itself is swallowed: the navigator owned the stream.
+            PointerPhase::Down if crate::authoring::presses(p) => {
+                self.settle_interactive(false, 0.0);
+                self.edge.active = false;
+                self.edge.armed = false;
+                self.edge.inner_claimed = false;
+                ctx.request_redraw();
+                EventResult::Handled
+            }
+            // Any other extra press (a secondary button): swallow it, don't
+            // re-enter arming.
             PointerPhase::Down => EventResult::Handled,
         }
     }

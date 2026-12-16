@@ -830,6 +830,13 @@ impl<State: 'static> NavigatorWidget<State> {
     /// steal, and the page it reveals stays unreachable, as before the swipe,
     /// until the commit. So a nested navigator on either claims no back press
     /// while this navigator's published state still counts the dragged page.
+    ///
+    /// **This differs from [`input_routed_pages`](Self::input_routed_pages) in
+    /// that window.** Input routing is a function of the stack alone, so it
+    /// still names the revealed page, and a stray pointer event reaches it;
+    /// reach is a back-press claim and must follow the published depth, which
+    /// still counts the dragged page. Reading routing here would let a nested
+    /// navigator on the revealed page claim a press the dragged page owns.
     fn publish_reach(&mut self) {
         let own = self.reachable();
         let routed = if self.swipe_undecided() {
@@ -1275,6 +1282,13 @@ impl<State: 'static> NavigatorWidget<State> {
     /// no input — and is therefore *not* in this set. Such a page's main tree
     /// stays out of both reaches; only the floats it keeps shown, which do take
     /// input, are published ([`painted_unrouted_pods`](Self::painted_unrouted_pods)).
+    ///
+    /// While a swipe is undecided this still names the page the swipe reveals,
+    /// because the dragged page is already out of `pages`. It is the set of
+    /// pages events are delivered to, and
+    /// [`publish_reach`](Self::publish_reach) deliberately reads `false` for
+    /// every page in that window: reach claims back presses, which the
+    /// dragged page still owns until the swipe is decided.
     fn input_routed_pages(&self) -> std::ops::Range<usize> {
         self.pages.len().saturating_sub(1)..self.pages.len()
     }
