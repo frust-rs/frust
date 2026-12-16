@@ -19,7 +19,8 @@ aggregate `ci-ok`).
   `frust-shell-common`'s `gpu` feature) may be reshaped in a patch, and a behaviour change to a
   published API may ship in a patch, when the CHANGELOG lists each under Breaking with its migration
   and the release summary names it.
-- The minimum supported Rust version is the workspace `rust-version`. While the project is in its
+- The minimum supported Rust version is the workspace `rust-version`, except `frust-onnx`, which
+  sets its own (its manifest `rust-version`). While the project is in its
   alpha (which ends with 0.7.0) a patch may raise it when the CHANGELOG lists the raise under
   Breaking and the release summary names it; from 0.7.0 on, raising it is a minor-version change.
   The pinned development toolchain in `rust-toolchain.toml` is a separate, newer setting.
@@ -40,7 +41,10 @@ aggregate `ci-ok`).
    each standalone one by running `cargo metadata --format-version 1 > /dev/null` inside its
    directory, then commit the lock files.
 5. The root `Cargo.lock`, refreshed by `cargo update -w` (or any `cargo build --workspace`).
-6. Check: `git grep -n '"<old version>"' -- '*Cargo.toml'` prints nothing, and every lock-file diff
+6. The pin examples that name the released version: the `version = "=0.6.8"` example in the
+   Versioning paragraph at the top of `CHANGELOG.md`, and the `frust-ui = "=0.6.8"` example in
+   `README.md`. Raise both to the new version.
+7. Check: `git grep -n '"<old version>"' -- '*Cargo.toml'` prints nothing, and every lock-file diff
    consists of frust `version` lines only — a third-party line in it is a pin change, not a bump.
 
 Members with `publish = false` (`frust-testing`, the demo and gallery packages) are never published.
@@ -72,7 +76,10 @@ Members with `publish = false` (`frust-testing`, the demo and gallery packages) 
 7. Edit the GitHub release's generated notes into a summary of the changes since the previous tag.
    The summary names every entry under the section's Breaking heading.
    Copy the notes from `CHANGELOG.md`'s section for the tag; the bump commit (step 3) moves the
-   Unreleased heading to the version.
+   Unreleased heading to the version. The release also carries the section's Known issues block:
+   copy it into the release notes beside the summary.
+8. After tagging, set the website's `SOURCE_REVISION` to the tag's commit
+   ([DEVELOPMENT.md](DEVELOPMENT.md) § Website).
 
 ## Publishing
 

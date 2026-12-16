@@ -78,8 +78,8 @@ not re-export; three builds compile it — `examples/native-widgets-demo`'s stan
 gates below, and the macOS compile gate's darwin check below. Separately, `frust-native-widgets`'
 own shared runtime/component/mount/demo-lifecycle host tests compile only on a host with **no**
 platform arm (`#[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]`) —
-so a macOS `cargo test --workspace` run silently skips roughly 50 of them (runtime 26, component 21,
-`api::mount` 3, demo 3), and Linux/Windows/web are what actually exercise that
+so a macOS `cargo test --workspace` run silently skips them (the runtime, component, `api::mount`
+and demo tests), and Linux/Windows/web are what actually exercise that
 dispatch/diff/lifecycle contract; see [TESTING.md](../TESTING.md). CI also builds the `gpu` arms:
 `cargo test -p frust-shell-common --features gpu` and `-p frust-ui --features gpu`, plus clippy
 (`--all-targets -- -D warnings`) for `frust-ui` and `frust-shell-desktop` with `--features gpu` and
