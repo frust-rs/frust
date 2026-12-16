@@ -152,7 +152,7 @@ pub(crate) struct CoreLocals {
     pub(crate) hover_claimant: Cell<Option<u64>>,
 
     /// The first pod to record this dispatch's focus claim: its inspect id and whether it held a
-    /// live link as the pass opened.
+    /// live link past its own release.
     pub(crate) focus_claimant: Cell<Option<(u64, bool)>>,
 
     /// The focus session as `(root, live epoch, claim epoch)`; the claim epoch is a dispatch's

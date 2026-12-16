@@ -2218,7 +2218,9 @@ fn a_tab_that_lands_on_the_only_stop_again_leaves_the_generation() {
     assert!(root.semantics_if_changed(seen).is_none());
 }
 
-// A claim by an ancestor of the holder: a strip whose panel holds a focused button.
+// A claim by an ancestor of the holder: a strip whose panel holds a focused button. It re-claims
+// from the live chain, so the holder generation stands, as on main; the semantics generation
+// moves, as the strip, not the button, holds focus for assistive technology now.
 
 /// A focusable strip over one child pod at its top: a press inside the child goes to it, any
 /// other press claims focus for the strip; focus-routed input follows the live link.
@@ -2311,7 +2313,8 @@ fn press<V: View<()>>(root: &mut RenderRoot<(), V>, x: f64, y: f64) {
     }
 }
 
-/// Press the button, then the strip around it: the strip's claim is told with it as focus.
+/// Press the button, then the strip around it: the holder generation stands, and the strip's
+/// claim is told with it as focus.
 fn assert_strip_takes_focus_from_the_button(root: &mut RenderRoot<(), RoutedView>, at: Point) {
     press(root, at.x + 10.0, at.y + 10.0);
     root.paint(&mut RecordingScene::default(), FrameTime::ZERO);
@@ -2321,22 +2324,31 @@ fn assert_strip_takes_focus_from_the_button(root: &mut RenderRoot<(), RoutedView
 
     press(root, at.x + 10.0, at.y + 50.0);
     assert!(root.is_focus_active());
-    assert_ne!(root.focus_holder_epoch(), holder, "the strip holds it now");
+    assert_eq!(
+        root.focus_holder_epoch(),
+        holder,
+        "a claim from the live chain keeps the holder generation"
+    );
+    assert_ne!(
+        root.semantics_generation(),
+        seen,
+        "the strip holds focus now"
+    );
     root.paint(&mut RecordingScene::default(), FrameTime::ZERO);
     let update = root
         .semantics_if_changed(seen)
-        .expect("an ancestor's claim is a holder change");
+        .expect("an ancestor's claim is told");
     assert_eq!(update.focus, Some(node_labelled(&update, "Strip")));
 }
 
 #[test]
-fn an_ancestor_claim_over_the_holder_moves_the_generation_to_the_ancestor() {
+fn an_ancestor_claim_over_the_holder_keeps_the_holder_epoch_and_tells_the_ancestor() {
     let mut root = mounted(|| in_stack(button_strip()));
     assert_strip_takes_focus_from_the_button(&mut root, Point::ZERO);
 }
 
 #[test]
-fn the_root_widget_claiming_over_a_pod_holder_moves_the_generation() {
+fn the_root_widget_claiming_over_a_pod_holder_keeps_the_holder_epoch_and_is_told() {
     let mut root = mounted(|| Box::new(button_strip()));
     assert_strip_takes_focus_from_the_button(&mut root, Point::ZERO);
 }
@@ -2403,7 +2415,7 @@ impl crate::widget::Widget for StripFloat {
 }
 
 #[test]
-fn an_ancestor_claim_inside_a_floated_surface_moves_the_generation() {
+fn an_ancestor_claim_inside_a_floated_surface_keeps_the_holder_epoch_and_is_told() {
     let mut root = mounted(|| {
         in_stack(StripFloat {
             key: OverlayKey::next(),
@@ -2454,7 +2466,9 @@ fn a_grant_from_the_holder_to_its_ancestor_moves_the_holder_once() {
     assert_eq!(update.focus, Some(node_labelled(&update, "Strip")));
 }
 
-/// A focusable leaf whose press releases focus and claims it again in the one handler.
+/// A focusable leaf whose press releases focus and claims it again in the one handler. Its pod
+/// reads its link after the release, so as on main the claim is not from the live chain and the
+/// holder generation moves; the same widget holds focus, so nothing is told.
 struct RoundTripLeaf;
 
 impl crate::widget::Widget for RoundTripLeaf {
@@ -2478,13 +2492,13 @@ impl crate::widget::Widget for RoundTripLeaf {
 }
 
 #[test]
-fn a_release_and_reclaim_by_the_holder_in_one_handler_leaves_the_generation() {
+fn a_release_and_reclaim_by_the_holder_in_one_handler_moves_the_holder_epoch_and_tells_nothing() {
     let mut root = mounted(|| in_stack(RoundTripLeaf));
     press(&mut root, 10.0, 10.0);
     assert!(root.is_focus_active());
     let (seen, holder) = (root.semantics_generation(), root.focus_holder_epoch());
     press(&mut root, 10.0, 10.0);
     assert!(root.is_focus_active());
-    assert_eq!(root.focus_holder_epoch(), holder, "the same holder");
-    assert!(root.semantics_if_changed(seen).is_none());
+    assert_eq!(root.focus_holder_epoch(), holder + 1, "as on main, once");
+    assert!(root.semantics_if_changed(seen).is_none(), "the same widget");
 }

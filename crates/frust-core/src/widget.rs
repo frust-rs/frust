@@ -1841,8 +1841,8 @@ pub(crate) fn clear_focus_claimant() {
     thread_state::with(|t| t.focus_claimant.set(None));
 }
 
-/// Take the claim's first pod: its inspect id and whether it held a live link as the pass opened
-/// (`None`: no pod claimed, so the root widget did).
+/// Take the claim's first pod: its inspect id and whether it still held a live link past its
+/// own release (`None`: no pod claimed, so the root widget did).
 pub(crate) fn take_focus_claimant() -> Option<(u64, bool)> {
     thread_state::with(|t| t.focus_claimant.take())
 }
@@ -2500,17 +2500,17 @@ impl ChildPod {
                 thread_state::with(|t| t.hover_claimant.set(Some(id)));
             }
         }
-        // Bottom-up: the first pod here is the claimant's own. Its link is read before its own
-        // release below, so it is the one the pass opened with.
-        if focus_req && thread_state::with(|t| t.focus_claimant.get()).is_none() {
-            let claimant = (self.inspect_id().0, self.holds_live_focus());
-            thread_state::with(|t| t.focus_claimant.set(Some(claimant)));
-        }
         // A focus request wins over a release in one dispatch.
         if focus_rel {
             self.set_focused(false);
         }
         if focus_req {
+            // Bottom-up: the first pod here is the claimant's own. Its link is read after its own
+            // release, so a release and claim in one handler is not a claim from the live chain.
+            if thread_state::with(|t| t.focus_claimant.get()).is_none() {
+                let claimant = (self.inspect_id().0, self.holds_live_focus());
+                thread_state::with(|t| t.focus_claimant.set(Some(claimant)));
+            }
             self.set_focused(true);
         }
         ctx.absorb_child(fold);
