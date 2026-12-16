@@ -62,8 +62,8 @@ permission alert only while it is system-initiated).
 
 ## Hardware keyboard manual test (Android and iOS)
 
-A device gate for the mobile key path ([SHELLS_ARCHITECTURE.md](../SHELLS_ARCHITECTURE.md) §
-Cross-cutting host signals, Hardware keyboard) on `examples/playground`'s Shortcuts page: bare
+A device gate for the mobile key path ([hardware-keyboard.md](hardware-keyboard.md) §
+Cross-cutting host signals) on `examples/playground`'s Shortcuts page: bare
 `I`/`Z` counters, `Mod+K`/`Mod+B`/`F2`, and the Key probe, whose readouts and `playground-keys:` log
 lines (logcat, the Xcode console) show the last press and release, the keys held and the modifiers
 at the last pointer down. Rows live in its README. On Android, `adb shell setprop log.tag.frust-keys

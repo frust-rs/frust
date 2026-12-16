@@ -11,4 +11,4 @@ Applications do not normally depend on this crate directly; they reach it throug
 
 Licensed under either of Apache License, Version 2.0 (`LICENSE-APACHE`) or MIT license (`LICENSE-MIT`) at your option (SPDX: `MIT OR Apache-2.0`).
 
-This crate vendors material derived from the Vello project. The WGSL shaders in `shaders/` carry `Copyright the Vello Authors` and `SPDX-License-Identifier: Apache-2.0 OR MIT` headers, and are derived from `vello_sparse_shaders` 0.2.0. See the headers in those files.
+This crate vendors material derived from the Vello project. The WGSL shaders in `shaders/`, except Frust's own `unpremultiply.wgsl`, carry `Copyright the Vello Authors` and `SPDX-License-Identifier: Apache-2.0 OR MIT` headers, and are derived from `vello_sparse_shaders` 0.2.0. See the headers in those files.

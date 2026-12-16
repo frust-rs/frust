@@ -1,9 +1,7 @@
 //! The browser tier's bundled default face.
 //!
-//! `frust_text::TextContext::new` builds parley's `FontContext` from
-//! fontique's system-font source, which on `target_arch = "wasm32"` is a stub
-//! backend carrying an empty generic-family map (see that function's own
-//! docs). With nothing mapped, `frust_text::FontFamily::SystemUi` — the
+//! A browser exposes no system fonts to `frust-text`, whose font oracle has an
+//! empty backend on `target_arch = "wasm32"`. With nothing mapped, `frust_text::FontFamily::SystemUi` — the
 //! framework's default family — and any bare `frust_text::GenericSlot`
 //! resolve to no font at all and shape zero glyph runs, so default-family
 //! text is invisible until an app registers one itself.

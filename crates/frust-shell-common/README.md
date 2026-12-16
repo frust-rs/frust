@@ -5,8 +5,8 @@ duplicate: the type-erased `AppTree` that lets a native handle drive any app's
 state and logic, helpers for crossing an FFI boundary safely, the conversion of
 platform density and insets into logical window metrics, the theme override slot,
 frame-timing instrumentation, the skip-frame decision, pointer resampling and
-the UI-to-render-thread handoff. Optional features are `perf-trace`, `devtools`
-and `gpu`.
+the UI-to-render-thread handoff. Optional features are `perf-trace`, `devtools`,
+`gpu` and `hotpatch`.
 
 Applications do not depend on this crate directly; they reach it through the
 `frust` facade, and the platform shells (`frust-shell-desktop`,

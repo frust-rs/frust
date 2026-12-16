@@ -13,12 +13,13 @@ or running the size report.
 
 **Release-profile hardening.** `[profile.release]` (`lto = "fat"`, `codegen-units = 1`, `strip =
 "symbols"`, `panic = "abort"`, the global `opt-level` left at its default 3) is hand-synced
-across **eleven** manifests: root, `crates/frust-drive/templates/app/Cargo.toml.tmpl`,
-`examples/{huddle,glyph-catalog,material3-demo,beui-demo,playground,shadertoy,native-widgets-demo,web-gallery}`
-and `benchmarks/frust_bench`. The **ten**
-that build an Android artifact (the eleven minus the wasm-only `web-gallery`) additionally carry an
-identical `[profile.release.package.<crate>] opt-level = "z"` **cold set**: `naga`,
-`codespan-reporting`, `ash`, `gpu-allocator`, `serde_json`, `fontique`, `mio`, `image`, `png`.
+across the manifests `crates/frust-cli/tests/profile_sync.rs` lists: root,
+`crates/frust-drive/templates/app/Cargo.toml.tmpl`, the examples `huddle`, `glyph-catalog`,
+`material3-demo`, `beui-demo`, `onnx-vision`, `playground`, `shadertoy`, `native-widgets-demo` and
+`web-gallery`, and `benchmarks/frust_bench`. Every one of them that builds an Android artifact (all
+but the wasm-only `web-gallery`) additionally carries an identical
+`[profile.release.package.<crate>] opt-level = "z"` **cold set**: `naga`, `codespan-reporting`,
+`ash`, `gpu-allocator`, `serde_json`, `fontique`, `mio`, `image`, `png`.
 `frust-engine`, `frust-gpu`, `frust-render`, `frust-text`, `harfrust`, `skrifa`, `read-fonts` and
 `zune-jpeg` stay at 3. `jni` stays at 3 too: its IME, clipboard-drain and system-UI polls (once per
 frame, from `FrustSurfaceView.kt`'s `doFrame`) run in separate JNI entries after `nativeOnFrame`
@@ -41,10 +42,10 @@ shipping configuration. The global `opt-level` stays 3 because a whole-binary `"
 cleared the 5% bar against a render-stack CPU-perf carve-out (*Measuring* below); the cold set is
 gated on that same bar and clears it on a OnePlus 9 for the frame's own spans (see
 [RESULTS.md](../../benchmarks/RESULTS.md)'s cold-set note). `cargo test -p frust-cli --test
-profile_sync` keeps every mirror identical — three lists (dev overrides ×6, `[profile.release]`
-identity ×11, the Android cold set ×10) — and asserts the template's `.cargo/config.toml`
-`[target.*]` tables match the root's structurally (its extra `[build]` table is covered in *Build
-Output Layout* in [DEVELOPMENT.md](../DEVELOPMENT.md)).
+profile_sync` keeps every mirror identical — three lists (the dev overrides, the
+`[profile.release]` identity and the Android cold set) — and asserts the template's
+`.cargo/config.toml` `[target.*]` tables match the root's structurally (its extra `[build]` table is
+covered in *Build Output Layout* in [DEVELOPMENT.md](../DEVELOPMENT.md)).
 
 ## Android link flags
 

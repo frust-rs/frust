@@ -11,7 +11,7 @@ scale-gesture mapping, the iOS IME reconcile or the accessibility wrapper.
 ## Safe-area / keyboard / back manual test (Android + iOS)
 
 A device/emulator gate for the inset and back contracts (see
-[SHELLS_ARCHITECTURE.md](../SHELLS_ARCHITECTURE.md)'s cross-cutting host-signal flow), against an
+[lifecycle-and-signals.md](lifecycle-and-signals.md)), against an
 installed app (`frust run -d <device>`) — no CLI trigger like the deep-link gate above, so each is a
 person-driven check:
 
@@ -51,7 +51,7 @@ person-driven check:
 ## Pinch / pan-zoom manual test (Android + iOS + desktop)
 
 A device/emulator and desktop gate for the multi-contact pointer routing, touch ABI change, and
-desktop scale-gesture mapping (see [SHELLS_ARCHITECTURE.md](../SHELLS_ARCHITECTURE.md)'s Touch
+desktop scale-gesture mapping (see [input-and-pointer.md](input-and-pointer.md)'s Touch
 contacts and resampling / Desktop scale gestures), using `examples/playground`'s Graph page (the
 "Graph" section — a `pan_zoom`-wrapped `canvas`) as the vehicle.
 

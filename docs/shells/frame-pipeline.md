@@ -12,7 +12,7 @@ scheduling.
 
 | Module | Responsibility |
 |--------|-----------------|
-| Render-thread scheduling (`schedule_render_thread`, Android and iOS) | Each mobile `render_loop` starts by putting its thread in `frust_reactive::thread_policy`'s `Frame` class (Android: nice `min(inherited, -4)`, so the UI thread's inherited -10 is kept; iOS: `QOS_CLASS_USER_INTERACTIVE`); Android logs `thread_policy::runtime_policy_summary()` there. The background runtime keeps tokio's blocking-pool size (no cap, no thread-start hook) and lowers only blocking-pool threads, once each on their first job, inside the `spawn_blocking` facade (`Background`: nice reference + 10 / `QOS_CLASS_UTILITY`; idle keep-alive `BLOCKING_KEEP_ALIVE`, 10 s); its async workers keep what they inherit. `FRUST_NO_THREAD_TUNING` restores the fixed render-thread priority (Android's -4 written over the inherited value) and tokio's defaults; desktop and web schedule nothing |
+| Render-thread scheduling (`schedule_render_thread`, Android and iOS) | Each mobile `render_loop` starts by putting its thread in `frust_reactive::thread_policy`'s `Frame` class (Android: nice `min(inherited, -4)`, so the UI thread's inherited -10 is kept; iOS: `QOS_CLASS_USER_INTERACTIVE`); Android logs `thread_policy::runtime_policy_summary()` there. The background runtime keeps tokio's blocking-pool size (no cap, no thread-start hook) and lowers only blocking-pool threads, once each on their first job, inside the `spawn_blocking` facade (`Background`: nice reference + 10 / `QOS_CLASS_UTILITY`; idle keep-alive `BLOCKING_KEEP_ALIVE`, 10 s); its async workers keep what they inherit. `FRUST_NO_THREAD_TUNING` restores the fixed render-thread priority (Android's -4 written over the inherited value) and tokio's defaults; desktop and web have no render-thread step (the blocking-pool lowering is the platform shim's, so it applies on Linux and macOS desktops too) |
 
 ## Data Flow
 
@@ -39,17 +39,18 @@ size/scale change, iOS surface reinstall); the frame gate alone decides whether 
 `focus_or_ime_changed` is an *edge* (from a focus/IME generation counter, cached per handle,
 committed only on a frame that actually runs), not a level: a steady focus session neither forces a
 frame every tick nor blocks pacing, so a paced (`CosmeticLoop`) frame like a blinking caret
-throttles to the theme's `cosmetic_loop_rate` even while focused, while a focus/IME transition
-forces exactly one frame. `deferred_callbacks_pending` is the other run-forcing input, a peek at
-CORE's pending-result-flush flag so a Housekeeping flush owed with nothing else dirty still runs.
-`repaint_owed` (from the required `AppTree::repaint_pending`, gathered before the gate decides) is a
-run-forcing input too, and a disqualifier for `is_paced_only_frame`, so a repaint request is never
-held to the paced interval; `take_repaint_owed` drains once the frame is committed to run. When it
-is the sole input (`is_repaint_only_frame`) and no layout is forced, both shells run a **paint-only
-frame**: no tracked rebuild, change-flag drain, layout or pre-paint semantics publish, while
-presented-frames, the retained ledger, paint, the `needs_frame` latches and platform-view ingest
-still run, and semantics publish after paint whenever paint moved the semantics generation. There is
-no wake hook on mobile: the Choreographer/CADisplayLink tick every active frame.
+throttles to the theme's `cosmetic_loop_rate` even while focused, while a focus/IME transition owes
+exactly one frame (during a paced loop, the loop's next paced frame carries it).
+`deferred_callbacks_pending` is the other run-forcing input, a peek at CORE's pending-result-flush
+flag so a Housekeeping flush owed with nothing else dirty still runs. `repaint_owed` (from the
+required `AppTree::repaint_pending`, gathered before the gate decides) is a run-forcing input too,
+and a disqualifier for `is_paced_only_frame`, so a repaint request is never held to the paced
+interval; `take_repaint_owed` drains once the frame is committed to run. When it is the sole input
+(`is_repaint_only_frame`) and no layout is forced, both shells run a **paint-only frame**: no
+tracked rebuild, change-flag drain, layout or pre-paint semantics publish, while presented-frames,
+the retained ledger, paint, the `needs_frame` latches and platform-view ingest still run, and
+semantics publish after paint whenever paint moved the semantics generation. There is no wake hook
+on mobile: the Choreographer/CADisplayLink tick every active frame.
 
 **Per-request paced interval:** a paced request may name its own cadence
 (`PaintOutcome::paced_interval`, core's MIN-fold over the pass). Each mobile shell latches it for
