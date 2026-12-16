@@ -256,7 +256,7 @@ standalone workspace's own `.gitignore` already covers both (`efe979c5`).
 (`066e9c30`) — the `.gitignore` line was added separately because
 `.gitignore` was outside this task's own `write_files`.
 
-## Embedding (this task, g3-01)
+## Embedding
 
 This task's objective: make the gallery embeddable — `?case=`/`?theme=`
 routing (done; `?case=` already existed from w1-06, `?theme=` is new here)
@@ -334,7 +334,7 @@ page unchanged — additive, not a replacement, the identical discipline
 repository, a parallel card) must match** — see the query-parameter table
 above.
 
-## Browser verification (this task, g3-01)
+## Browser verification
 
 This Mac carries no automated WebDriver rig (the prior milestone evidence
 below was gathered from a Linux Docker container this task's host does not
