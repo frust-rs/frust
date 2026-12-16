@@ -4,9 +4,9 @@ A platform-independent camera API for frust apps — permission, live preview,
 still capture, and a YUV/BGRA image stream — CameraX on Android
 (`dev.frust.camera.FrustCameraHost`, driven over this plugin's own JNI
 surface) and AVFoundation on iOS (driven straight from Rust via
-`objc2-av-foundation`, no Swift camera glue). It is the first frust plugin
-whose preview renders as a **platform view** by default — Flutter's `camera`
-plugin is the API model; an opt-in texture preview (§2c) draws it as scene content.
+`objc2-av-foundation`, no Swift camera glue). Its preview renders as a
+**platform view** by default — Flutter's `camera` plugin is the API model; an
+opt-in texture preview (§2c) draws it as scene content.
 
 **Platform support:** Android (CameraX) and Apple targets (AVFoundation; the Apple module is compiled for iOS and macOS, and the preview is documented for iOS). On any other target, including Linux, Windows and web, calls fail with `CameraError::PlatformNotInitialized`.
 
@@ -114,7 +114,7 @@ or rename either class in this module.
 
 ### 2b. iOS setup — add the plugin's local Swift package
 
-The **first** frust plugin to ship as a Swift package (`plugins/camera/platform/ios`,
+The plugin ships as a Swift package (`plugins/camera/platform/ios`,
 product `FrustCamera`), added to your project as a second local package
 reference beside the embedding's `FrustEmbedding` — the same mechanism
 `Contribution::SwiftPackageRef` automates. The TUI Add Plugin dialog does
@@ -130,6 +130,16 @@ Info.plist — no plugin module can supply it):
 ```xml
 <key>NSCameraUsageDescription</key>
 <string>Take photos and record video.</string>
+```
+
+Add one line to the app crate's `src/lib.rs`, after the `frust::app!(...)`
+invocation. The Swift package calls an export that lives in this crate and
+nothing in Rust references, so release `lto = "fat"` can drop it and the iOS link then fails
+with `Undefined symbols: _frust_camera_session_handle`; the macro keeps it:
+
+```rust
+#[cfg(target_vendor = "apple")]
+frust_camera::ios_exports!();
 ```
 
 No other iOS wiring is needed: `plugins/camera/src/apple.rs` drives
@@ -450,10 +460,11 @@ manual test*.
   virtual camera and the iOS Simulator's camera are both limited stand-ins;
   a physical device is the only way to verify real preview/capture/stream
   behavior end to end (`docs/DEVELOPMENT.md`'s device-gate conventions).
-- **Permission timing.** `NeedsUi`/`Pending` (see `PermissionStatus`) reflect
-  that Android's permission dialog needs a live `Activity` — request
-  permission once a `platform_view` preview slot exists (and hence an
-  Activity is cached), not necessarily before `Camera::open`.
+- **Permission timing.** On Android the permission dialog needs a live
+  `Activity`: `PermissionStatus::NeedsUi` means none is cached yet, so request
+  permission once a `platform_view` preview slot exists (and hence an Activity is
+  cached), not necessarily before `Camera::open`. `Pending` means the system dialog
+  is showing and the resolved status arrives asynchronously.
 - **`ImageFormat::Bgra` is Apple-only.** CameraX's one packed-32-bit
   `ImageAnalysis` output is `RGBA_8888` (byte order `R,G,B,A`), so
   `start_image_stream` reports `CameraError::Platform` for `Bgra` on Android
@@ -499,7 +510,8 @@ manual test*.
 
 Everything in §1 and §2 — the Cargo.toml dependency, the `:frust-camera`
 Gradle include plus its app-module dependency, the `FrustCamera` Swift
-package reference, and the `NSCameraUsageDescription` plist key — is applied
+package reference, the `NSCameraUsageDescription` plist key and the
+`ios_exports!` line — is applied
 for you, idempotently, by the frust TUI's **Add Plugin** dialog (`frust tui` →
 Add Plugin → `camera`, no optional features in v1). This README is the manual
 contract that dialog encodes.
