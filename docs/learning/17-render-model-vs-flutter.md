@@ -43,7 +43,7 @@ docs.flutter.dev page. Frust paths are in this repository.
 | `BackdropBlur` has five limits; `PushClipPath` re-rasterizes its mask per push | `backdrop-blur-bound` |
 | No `NestedScrollView`, no reverse growth, no snapping or stretching headers | `sliver-v1-scope` |
 | `ScrollView` and `ListView` are not built on the sliver viewport | none (stated in the row) |
-| Overlays are off by default on Android although the host passes its device leg | `android-overlays-opt-in-pending-device-leg` |
+| Overlays are off by default although the hosts pass their device legs | `native-controls-frust-modal-under-native-views` |
 | An Android overlay covers every native view, including later slots | `android-overlays-cover-later-slots` |
 | Content an overlay cannot draw (retained pages, scene textures, backdrop blur) stays under the native view | `overlay-unservable-content-stays-on-main` |
 | Desktop hosts a native view in Mode A only | `desktop-platform-view-mode-a-only` |

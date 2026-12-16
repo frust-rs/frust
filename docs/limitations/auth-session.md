@@ -62,6 +62,18 @@ The auth-session plugin: Android Custom Tabs, loopback listener and https callba
 
 **Evidence**: `plugins/auth-session/src/loopback.rs`'s `accept_loop`/`serve`/`read_head` and its module doc's *Security* section; its tests `cancel_resolves_promptly_despite_a_silent_connection`, `timeout_resolves_promptly_despite_a_silent_connection`, `dropping_the_future_closes_the_port_promptly_despite_a_silent_connection`, `five_silent_clients_do_not_starve_a_later_request`.
 
+### `auth-session-loopback-url-in-launcher-argv-v1` — the authorization URL is briefly visible in another local user's process listing
+
+**Observed**: on Linux and macOS, `LoopbackSession::start` hands the full authorization URL (including `state` and `code_challenge`) to `frust-url-launcher`'s `open_external`, which passes it as a `Command` argument to `xdg-open`/`open` — readable by other local users through `/proc/<pid>/cmdline` on Linux or `ps` on macOS for the launcher process's short lifetime. The S256 `code_challenge` does not reveal the PKCE verifier, so a reader cannot complete the token exchange, but `state` is not secret from other users on a shared host.
+
+**Applies to**: Linux and macOS. Windows' `ShellExecuteW` arm does not spawn an argv-visible helper process.
+
+**Why accepted**: inherent to launching a browser by URL through an external opener; RFC 8252 already treats the authorization request URL as visible to the user agent. No part of this crate's threat model assumes privacy from other local users on a shared host.
+
+**Trigger for removal**: none anticipated; an app on a shared host should treat the signed-in identity as the trust boundary and surface it to the user after the exchange completes.
+
+**Evidence**: `plugins/url-launcher/src/desktop.rs`'s `open_external` (the `Command::new(program).arg(url)` call on the `xdg-open`/`open` arms); `plugins/auth-session/src/loopback.rs`'s `open_in_browser`/`start` (the `frust_url_launcher::UrlLauncher::open_external` call).
+
 ### `auth-session-android-cancel-leaves-tab-open` — a cancelled Android session's browser tab stays open
 
 **Observed**: `AuthSessionCancel::cancel` (from `AuthSession::start_with_cancel`) resolves the live session as `AuthSessionOutcome::Cancelled` exactly once and frees the one-session slot, but on Android the browser tab stays open until the user leaves it, on the Auth Tab path and the Custom Tabs path alike (OnePlus 9, Chrome 159: Cancel in 5 s resolves `Ok(Cancelled)` and the tab stays up): there is no platform API to close either, so the Kotlin host only forgets the pending session. A redirect the tab delivers afterwards finds no pending session and is dropped on the Rust side. On the Custom Tabs path a stale tab's late redirect can instead reach a NEWER pending session, because that path attributes a redirect by timing (`auth-session-android-callback-rides-intent-filter`); the caller's `state` check is mandatory there. On iOS/macOS the same call dismisses the `ASWebAuthenticationSession` sheet. A session started with plain `AuthSession::start`, or whose future is merely dropped, has no cancel at all and likewise leaves the Android tab (and the Apple sheet) up.

@@ -84,8 +84,10 @@ pending-edit reporting.
   it, the Cargo dependency and its Gradle module, asks for `Theme.Material3.DayNight.NoActionBar`;
   a manifest-described plugin sets it with the `theme-parent` key of its `android` table; when two
   installed plugins want different parents, the one kept is the installed plugin whose parent
-  `FrustAppTheme` already has, else the first installed manifest-described plugin by id, and the
-  other is reported pending naming both)
+  `FrustAppTheme` already has, and the other is reported pending naming both; only while
+  `FrustAppTheme` has no parent yet is the first installed manifest-described plugin by id kept; a
+  parent no installed plugin declares is the app's own, so none is kept and no conflict is
+  reported)
   is decided by the manifest's activity theme first: a `Theme.Material3`,
   `Theme.Material3Expressive` or `Theme.MaterialComponents` style is already satisfied; under
   `@style/FrustAppTheme` the parent is followed through the app's styles and rewritten when it is

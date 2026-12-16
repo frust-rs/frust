@@ -14,14 +14,14 @@ code comments can cite. When a limitation is fixed, delete its entry rather
 than marking it resolved-in-place — this file describes current-state gaps
 only.
 
-Entries: 404
+Entries: 408
 
 Entries live in one file per area under `docs/limitations/`, in their original order.
 
 | Area file | Entries | Scope |
 |-----------|--------:|-------|
-| [limitations/android-platform.md](limitations/android-platform.md) | 12 | Android thread-local budget, native overlays, texture-bus import and first-frame costs, plus Apple overlay limits. |
-| [limitations/auth-session.md](limitations/auth-session.md) | 7 | The auth-session plugin: Android Custom Tabs, loopback listener and https callbacks. |
+| [limitations/android-platform.md](limitations/android-platform.md) | 15 | Android thread-local budget, native overlays, texture-bus import and first-frame costs, plus Apple overlay limits. |
+| [limitations/auth-session.md](limitations/auth-session.md) | 8 | The auth-session plugin: Android Custom Tabs, loopback listener and https callbacks. |
 | [limitations/beui-components.md](limitations/beui-components.md) | 9 | Named gaps in the beUI component, agents and blocks catalogs: focus, consent, density, sidebar, modal back. |
 | [limitations/beui-gpu-fidelity.md](limitations/beui-gpu-fidelity.md) | 6 | Not-ported components, backdrop blur, per-character text, 3D approximations and gpu_fx fidelity. |
 | [limitations/camera-barcode-video.md](limitations/camera-barcode-video.md) | 12 | The camera, barcode and video plugins and hosted platform views on desktop. |

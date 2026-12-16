@@ -364,7 +364,9 @@ On Linux and macOS, the authorization URL (its state parameter, PKCE code challe
 redirect listener's port) is handed to `xdg-open` or `open` as a command-line argument and is
 readable by other local users via `/proc/<pid>/cmdline` on Linux or `ps` on macOS. The S256 PKCE
 challenge does not reveal the verifier, so the authorization code exchange cannot be completed by
-a reader, but the `state` parameter itself is not secret from other users on a shared host.
+a reader, but the `state` parameter itself is not secret from other users on a shared host
+(`auth-session-loopback-url-in-launcher-argv-v1` in
+[LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md)).
 
 ---
 

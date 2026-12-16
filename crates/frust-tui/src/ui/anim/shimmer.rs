@@ -17,8 +17,7 @@
 //! - **Ansi16**: [`shimmer_spans_flat_bold`] has no palette to sweep
 //!   through between two brand tokens, so it degrades to a flat `base`
 //!   foreground with `Modifier::BOLD` emphasis on characters near the head —
-//!   motion without color change. See `docs/LIMITATIONS.md`'s
-//!   `tui-shimmer-ansi16-degrade`.
+//!   motion without color change.
 //!
 //! [`shimmer_spans`]/[`shimmer_spans_indexed`]/[`shimmer_spans_flat_bold`]
 //! are intentionally **pure** color math with no `Theme` dependency (no
@@ -180,8 +179,7 @@ pub fn shimmer_spans_indexed(
 const SHIMMER_ANSI16_BOLD_THRESHOLD: f32 = 0.5;
 
 /// `Ansi16`'s degrade for [`shimmer_spans`]: there is no intermediate
-/// palette between two brand tokens at this depth (`docs/LIMITATIONS.md`'s
-/// `tui-shimmer-ansi16-degrade`), so every character stays a flat `base`
+/// palette between two brand tokens at this depth, so every character stays a flat `base`
 /// foreground and the sweep is expressed purely as `Modifier::BOLD` on
 /// characters within [`SHIMMER_ANSI16_BOLD_THRESHOLD`] of the head. Same
 /// head motion/timing as `shimmer_spans`. Empty `text` yields no spans.

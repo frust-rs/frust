@@ -140,6 +140,24 @@ its retiring frames only on its next poll.
 
 **Evidence**: `crates/frust-render/src/texture_bus.rs` module docs.
 
+### `texture-bus-second-surface-keeps-a-stale-view` — with two live engine-tier surfaces, only the first to drain takes a texture-bus source's new frame
+
+**Observed** (evidence: `crates/frust-render/src/texture_bus.rs`'s `SourcePass::record` calls the
+source closure once per `record`; `replace_shown` retires a replaced native hold behind one fence and
+then runs its release callback): each engine now clears its own binding when a registration is
+dropped (per-surface `ExternalPassDrain`), but a source's *frame* is still consumed by whichever
+surface drains first. Another surface's `record` sees no new frame and still holds a binding, so it
+keeps sampling the view it last bound until it is itself first to take a fresh frame — with one
+surface always draining first, never. For a native payload that view outlives the release callback,
+so the other engine samples a buffer already handed back to its producer.
+
+**Accepted because**: every shipping shell drives exactly one engine-tier surface
+(`desktop-single-window`; Android and iOS have one surface), so no second drain exists today.
+
+**Trigger for removal**: the first shell that keeps two engine-tier surfaces live at once; the fix is
+per-surface binding of the current shown view keyed by `ExternalFrame::drain_id`, with a native hold
+released only after every surface that bound it has moved on.
+
 ### `shell-ios-first-frame-above-goal` — the iOS split executor's first frame still lands above the 85 ms goal
 
 **Observed**: overlapping the render thread's GPU bring-up with the UI thread's font-preinit join
@@ -183,6 +201,40 @@ common launch-use-background cycle persists the full list.
 
 **Trigger for removal**: a persist on the first idle frame, the inline and desktop paths moved to
 the after-warm-up moment, per-surface ordering, or a bounded retry.
+
+### `android-adpf-opt-in-measured` — the opt-in Android performance-hint session covers one render thread per process
+
+**Observed**: the ADPF session (`FRUST_ADPF=1`, default off, API 33+) is one session per process,
+over the UI thread and one render thread, so a second `FrustSurfaceView`'s render thread is never in
+a session.
+
+**Applies to**: Android apps hosting more than one `FrustSurfaceView` with the opt-in set.
+
+**Why accepted**: the shell drives one `FrustSurfaceView` per process today, and the session is
+opt-in because no captured scene improved with hints on.
+
+**Trigger for removal**: a per-surface session, or removing the opt-in.
+
+**Evidence**: `crates/frust-shell-android/src/adpf.rs` module doc (*Shape*);
+`docs/PERFORMANCE_BASELINES.md` § Engine close-out per device.
+
+### `android-frame-sync-latch-per-process` — the per-frame JNI sync keeps one latch per process
+
+**Observed** (evidence: `crates/frust-shell-android/src/ffi_support.rs`'s `FrameSyncLatch`;
+`docs/PERFORMANCE_BASELINES.md` § Engine close-out per device): `nativeFrameSync` cut the per-frame
+JNI poll cost on an idle page from 166 to 36 us (Pixel 4a) and 140 to 30 us (OnePlus 9) by telling
+Kotlin which polls have anything to report. Its latch is process-wide and remembers one handle: a
+sync from a second `FrustSurfaceView` resets it, so two views alternating report every bit each
+frame (the gate stops saving anything), and a clipboard value one view drained but had not yet
+taken is dropped by that reset. A soft-keyboard typing pass with the gate on is recorded (Pixel 5,
+Android 14, `7b299d189`, 2026-11-28, `examples/playground/README.md`): words, backspaces, field
+switches and a caret move all stayed in step.
+
+**Accepted because**: the shell drives one `FrustSurfaceView` per process today, the IME bit is
+also raised on every IME-side input and on any published-state change, and `FRUST_NO_FRAME_SYNC=1`
+restores the ungated polls.
+
+**Trigger for removal**: a per-handle latch.
 
 ### `overlay-unservable-content-stays-on-main` — content the overlay engine cannot draw stays under the native view
 
