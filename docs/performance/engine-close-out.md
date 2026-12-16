@@ -70,10 +70,9 @@ depth-alpha LayerComposite variant (+32 / +5 ms Pixel 4a cold / seeded, +10 / +2
 warmed last. S1 steady state at 3708c199 is unchanged (Pixel 4a 11.24 / 13.56 vs 11.29 / 14.59,
 OnePlus 9 8.02 / 8.87 vs 7.94 / 8.77).
 
-Device-open split and fix (S7, 12 launches, medians, 2026-10-19/20; "before" is
-`main` at the split, "after" f2-01 `3658806f`, shader modules created on first use). Share
-= `shader_modules_ms` of the install gap (fresh install); `adapter_ready` is September -> before ->
-after:
+Device-open split and fix (S7, 12 launches, medians, 2026-10-19/20; "before" is `main` at the split,
+"after" the fix that creates shader modules on first use). Share = `shader_modules_ms` of the
+install gap (fresh install); `adapter_ready` is September -> before -> after:
 
 | Phone | share of gap | `adapter_ready` | `first_frame_presented` | enc -> presented |
 |---|---|---|---|---|

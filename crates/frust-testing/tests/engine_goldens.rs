@@ -1268,13 +1268,9 @@ fn no_scoped_case_shapes_against_a_host_font() {
 // `cpu` is committable after visual inspection of the promoted PNGs (a plain
 // CPU render, no GPU involved). The engine class this rig routes to promotes
 // under the SAME convention as the corpus gate above — `UPDATE_GOLDENS=1`,
-// and only on an adapter whose engine class is reviewed (`classified`) —
-// since p6-d1, the Mac verification round that took the reviewed promotion
-// step for `engine-metal-macos`'s filter baselines. p6-03b itself (the task
-// that authored this family on the T400) never promoted: its write scope
-// excluded `testing/goldens/engine-vulkan-nvidia-t400`, whose `filter-*`
-// baselines therefore remain unpromoted, recording artifacts, until a
-// reviewed T400 round deliberately takes the same step.
+// and only on an adapter whose engine class is reviewed (`classified`). Both
+// `engine-metal-macos` and `engine-vulkan-nvidia-t400` hold committed
+// `filter-*` baselines.
 
 use frust_engine::EngineDraw;
 use frust_engine::error::EngineError as FilterFamilyEngineError;
@@ -1849,12 +1845,9 @@ fn filter_family_matches_vello_cpu_and_its_goldens() {
     let mut harness = FilterEngineHarness::new(device, queue, caps);
 
     let update_cpu = update_goldens_enabled();
-    // Since p6-d1 (the Mac verification round, which took the reviewed
-    // promotion step this comment used to reserve), the engine class follows
-    // the same convention as the corpus gate above: `UPDATE_GOLDENS=1`, and
-    // only on an adapter whose engine class is reviewed. The T400's own
-    // filter baselines remain unpromoted until a reviewed T400 round
-    // deliberately sets `UPDATE_GOLDENS=1` and inspects what it writes.
+    // The engine class follows the same convention as the corpus gate above:
+    // `UPDATE_GOLDENS=1`, and only on an adapter whose engine class is
+    // reviewed.
     let update_engine = update_goldens_enabled() && classified;
 
     let mut failures: Vec<String> = Vec::new();

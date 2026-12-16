@@ -39,12 +39,12 @@ Read when: changing `SurfaceRenderer`, `choose_engine_render_path`, the present 
   direct-arm frames carrying a backdrop. `EngineDirect` renders straight into the acquired swapchain
   view, `RENDER_ATTACHMENT` only in whatever format the surface reports — no intermediate, no blit,
   plus a `Depth24Plus` attachment configured alongside the swapchain (both attachments are recreated
-  on resize, matched to the new extent). An `EngineError` from `encode` leaves the caller's encoder
-  untouched, so nothing is submitted and the acquired texture is dropped rather than presented: the
-  frame is `FrameOutcome::Skipped`, a `refused_frames` counter increments, and the previous frame's
-  swapchain content simply persists on screen. There is no fallback renderer — a refused frame is
-  never retried through anything else; the arm a surface takes is decided once at configure time
-  (only the backdrop root above is per frame).
+  on resize, matched to the new extent). A refusal at the plan stage acquires nothing; one found
+  while recording still submits and presents the acquired texture with its backstop (a base-colour
+  clear on the direct arm, the last frame re-converted on the straight-alpha arm). Either way the
+  frame is `FrameOutcome::Skipped` and the surface's `refused_frames` counter increments. There is
+  no fallback renderer — a refused frame is never retried through anything else; the arm a surface
+  takes is decided once at configure time (only the backdrop root above is per frame).
 
 - `SurfaceAlphaRequest` resolves the platform's compositing/alpha mode to pick the presentation
   path, feeding translucency state upstream to paint.
