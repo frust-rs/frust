@@ -31,11 +31,13 @@ Each module is a row in the Module Structure section of the topic file for its s
 
 Within CORE, dependencies form a strict internal chain: `frust-paths` and `frust-reactive` are
 leaves (no dependency on any other CORE crate); `frust-scene` depends only on `kurbo` and `peniko`;
-`frust-core` depends on `frust-scene` plus `tree_arena`, `kurbo`, `peniko`, `accesskit`, and
+`frust-core` depends on `frust-scene` plus `tree_arena`, `kurbo`, `peniko`, `accesskit`, `log` and
 `reactive_graph`, plus an optional edge to `frust-hotpatch` (feature `hotpatch`, opt-in and never
 default; the feature chain is in [SHELLS_ARCHITECTURE.md](SHELLS_ARCHITECTURE.md) § Layer
-Dependencies); the `frust` facade sits on top, depending on `frust-core`, `frust-reactive`, and
-(conditionally) the shell crates.
+Dependencies); the `frust` facade sits on top. It depends unconditionally on `frust-core`,
+`frust-widgets`, `frust-reactive`, `frust-render`, `frust-text`, `frust-theme`, `frust-scene`,
+`frust-paths`, `frust-shell-common`, `frust-shell-android` and `frust-shell-ios`, on the desktop and
+web shell crates per target, and on `frust-gpu` only under its `gpu` feature.
 
 `frust-core`'s dependency on `reactive_graph` is direct rather than routed through `frust-reactive`
 — the one CORE crate besides it touching the reactive library — keeping `frust-reactive` a true leaf
