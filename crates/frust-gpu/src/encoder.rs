@@ -50,8 +50,9 @@
 //! on an encoder of *its own*, submitted ahead of the scene pass, so its content
 //! is committed before the pass that samples it reads it (vello_hybrid
 //! render/wgpu/mod.rs:428-430). Neither touches this buffer or the caller's, and
-//! neither records a scene draw — which is why a caller must not read "the renderer issued a submit" as a contract
-//! violation on its own. Any submit that is not one of these is.
+//! neither records a scene draw — which is why a caller must not read "the
+//! renderer issued a submit" as a contract violation on its own. Any submit that
+//! is not one of these is.
 
 use crate::texture::RenderTarget;
 
