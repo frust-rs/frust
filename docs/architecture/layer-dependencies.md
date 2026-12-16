@@ -10,8 +10,8 @@ Read when: adding or changing a crate dependency edge, or checking which side of
 crate sits on.
 
 - **Scene-layer purity** — `frust-scene` and `frust-text` expose only `kurbo`/`peniko` types; `wgpu`
-  is confined to `frust-render`/`frust-gpu`/`frust-engine`. No widget or core code depends on a GPU
-  crate directly.
+  is confined to `frust-render`/`frust-gpu`/`frust-engine`, `frust-testing`'s engine oracle and the
+  facade's optional `gpu` seam below. No widget or core code depends on a GPU crate directly.
 - **`frust-reactive` is a leaf** — depends only on `reactive_graph`, `any_spawner`, `futures`,
   `log`, `tokio`, `libc` (Android/Linux/Apple) and `wasm-bindgen-futures`/`js-sys`/`web-sys` (wasm);
   nothing in core, scene, render, or a shell may appear in its dependency graph.
@@ -46,9 +46,11 @@ crate sits on.
 - **Facade/plugin boundary** — the `frust` facade never depends on or re-exports a plugin. Plugins
   (`frust-plugin` substrate, `native-widgets`, `clean-signals-frust`, and the five design-system
   plugins `frust-glyph`/`frust-material`/`frust-cupertino`/`frust-shadcn`/`frust-beui`) sit *beside*
-  the facade in an app's own dependency list, never inside it — `frust` itself carries `default =
-  []`, no catalog feature to toggle.
-- **GPU-substrate layer boundary** — `frust-gpu` depends on `wgpu`/`kurbo`/`peniko` only, and owns
+  the facade in an app's own dependency list, never inside it — `frust`'s only default feature is
+  `complex-scripts` (text segmentation), and it has no catalog feature to toggle.
+- **GPU-substrate layer boundary** — `frust-gpu` depends on no other frust crate: `wgpu`,
+  `kurbo`, `peniko`, `bytemuck`, `anyhow`, `log` and `web-time`, plus per-target import crates
+  (`ash`, `ndk-sys`, `android_system_properties` on Android; `objc2*` on Apple). It owns
   the device/surface foundation (adapter/device creation, surface lifecycle, pipeline-cache framing)
   that `frust-render` re-exports under its own names so no shell file has to know where any of it
   moved to; `frust-engine` depends on `frust-gpu` + `frust-scene` for the scene-to-strip compiler
@@ -83,4 +85,5 @@ frust-scene/frust-text ──► frust-core ──► frust-widgets/frust-theme 
 
 Desktop tier: `frust` target-gates all three of `frust-shell-{macos,windows,linux}` (each depends on
 `frust-shell-desktop`); `frust-shell-macos`/`frust-shell-windows` also pull `frust-reactive`, and
-`frust-shell-windows` additionally `frust-theme`.
+`frust-shell-windows` additionally `frust-theme`; `frust-shell-macos` also `frust-shell-common` and
+`frust-plugin`.

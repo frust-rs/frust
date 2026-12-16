@@ -36,7 +36,7 @@ Consumers of the framework, not units — each keeps its own README, not an ARCH
 
 | Example | What it shows |
 |---------|---------------|
-| `examples/huddle` | clean-signals clean-architecture showcase; the sole full example app |
+| `examples/huddle` | clean-signals clean-architecture showcase; standalone workspace |
 | `examples/shadertoy` | Fragment-shader effects showcase — `draw_shader` records a `Command::ShaderQuad`, rendered by the engine's shader-quad pre-pass (see [RENDER_ARCHITECTURE.md](RENDER_ARCHITECTURE.md)'s GPU Seam) |
 | `examples/glyph-catalog` | Glyph design-system showcase (theme only) |
 | `examples/playground` | Plugin functionality, platform views, responsiveness, and general testing showcase; a standalone workspace |
@@ -45,6 +45,11 @@ Consumers of the framework, not units — each keeps its own README, not an ARCH
 | `examples/shadcn-demo` | `frust-shadcn` catalog gallery (desktop-only); root-workspace member |
 | `examples/material3-demo` | `frust-material` catalog gallery — Material 3 Expressive design system; standalone workspace |
 | `examples/beui-demo` | `frust-beui` catalog gallery (20 pages), phone-capable with Android and iOS host projects; standalone workspace |
+| `examples/custom-titlebar` | Drawing your own window chrome with baseline widgets, `window_drag_region` and `WindowCommand`; root-workspace member |
+| `examples/gallery` | The shared widget case registry the widget-snapshot generator and `examples/web-gallery` read; a dev-only library, root-workspace member |
+| `examples/web-gallery` | The browser gallery app over that registry, entered through `web_app!`; standalone workspace |
+| `examples/web-spike` | Throwaway browser-shell spike, not a showcase; standalone workspace |
+| `examples/hotpatch-spike` | Throwaway hot-patch measurement app on the `hotpatch` feature; standalone workspace |
 | `examples/onnx-vision` | `frust-models` + `frust-onnx` reference app — download the catalog models, then subject mask, faces and depth on a sample or picked photo off the UI thread ([AI_ARCHITECTURE.md](AI_ARCHITECTURE.md)); Android and iOS host projects, standalone workspace |
 
 `benchmarks/` is separate from the examples above: flutter-vs-frust comparative benchmarking
