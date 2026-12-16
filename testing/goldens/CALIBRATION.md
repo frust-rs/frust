@@ -258,3 +258,17 @@ on one text-label row (y=828), light CPU pixels against dark engine pixels, a
 hinting-edge shift. The row now names 183, again with no margin. The next move
 of this case is a real change to investigate, not a flake: compare it with the
 `34ba0fd5` baseline (where the row still held at 174) before widening anything.
+
+## Metal page-material-home (2026-12-17)
+
+The Metal `page-material-home` golden was re-baselined. The previous picture
+dates from 2026-10-26, one day before a11d3d03e made the engine draw a run's
+variation coordinates and faux bold. Material button labels ask for the medium
+weight; the old picture shows them regular, the new one at the requested
+weight. 1906 px (0.1297%) differed, all inside the four "Hello" button labels,
+with no reflow. The T400 baseline, promoted after that change, already shows
+the heavier labels (158 px beyond 40 levels against the new Metal picture, 1285
+against the old one). The CPU golden still shows regular labels: the CPU arm
+draws no faux bold, so this case's CPU-vs-engine row covers that too. It is the
+only page case that draws a medium-weight label; the other pages pass empty
+ones.

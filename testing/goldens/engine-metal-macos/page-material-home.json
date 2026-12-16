@@ -3,12 +3,12 @@
   "adapter": "Apple M4",
   "driver": "",
   "os": "macos",
-  "frust_commit": "21791f708ac32aaf3ac9ebbfa7e4cac35fdc028e",
+  "frust_commit": "218ddef1846b3ab6357b45ea36b4e1ac30022c23",
   "case": "page-material-home",
   "tolerance": {
     "channel": 2,
     "alpha": 2,
     "diff_pixels": 0
   },
-  "timestamp": "2026-10-26T20:11:35Z"
+  "timestamp": "2026-12-16T22:16:27Z"
 }
