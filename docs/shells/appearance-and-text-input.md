@@ -91,9 +91,9 @@ sensor, the OS text-scale push, `ImeHints` mapping, the clipboard worker or a pa
   `autocomplete=new-password` on every secret overlay (a plain `off` is ignored on password inputs)
   and adds `data-1p-ignore` and `data-lpignore` when the flag is off; Android and desktop ignore
   it. It is a hint the platform may ignore. On iOS a secret field, or one with `suggestions` off,
-  gets the whole suppression set (autocorrect, spell check, smart punctuation and capitalisation off)
-  whatever its other flags say; `empty_backspace` keeps `hasText` true so
-  UIKit reports Backspace on an empty field. On web `autocorrect`, `autocapitalize` and
+  gets the whole suppression set (autocorrect, spell check, smart punctuation and capitalisation
+  off) whatever its other flags say; `empty_backspace` keeps `hasText` true so UIKit reports
+  Backspace on an empty field. On web `autocorrect`, `autocapitalize` and
   `spellcheck` are always off, and `inputmode=text` is set only when no keyboard type chooses
   one. Desktop reads `Password` from `secret`, `Terminal` (winit's name) when `autocorrect`,
   `suggestions` and `smart_punctuation` are all off, and `Normal` otherwise. Both mobile shells
