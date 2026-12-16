@@ -51,13 +51,14 @@ releases the session, so the root's cached focus/IME state can never outlive the
 described.
 
 **The holder has a generation too.** `focus_holder_epoch` (`RenderRoot::focus_holder_epoch`, on
-`AppTree`; never `0`) advances when another widget takes the session or a session starts or ends,
-and stands still through an edit, a caret tap and the holder's own re-claim, even one that follows
-its own release in the same pass (`focus_epoch`, by contrast, moves on every honoured claim). The
-holder is the widget that made the claim, so a claim by an ancestor of the holder, or by the root
-widget over a pod's session, is a holder change although the claimant sits on the live focus chain.
-The generation has one writer, moves at most once per event pass, and each move also moves the
-semantics generation ([accessibility-and-introspection.md](accessibility-and-introspection.md)). It
+`AppTree`; never `0`) advances when a widget off the live focus chain takes the session, when a
+traversal step lands on another stop, and when the session ends. It stands still through an edit, a
+caret tap and a re-claim from the live focus chain (`focus_epoch`, by contrast, moves on every
+honoured claim). That re-claim is the holder's own, or one by an ancestor of the holder or by the
+root widget: a dialog or sheet page claims focus on presses on its own chrome, and the field inside
+it must keep its input surface and its composition. Such a claim does change the node that holds
+focus for assistive technology, so it moves the semantics generation and not this one
+([accessibility-and-introspection.md](accessibility-and-introspection.md)). `focus_holder_epoch`
 lets a shell tell a focus move between two editables that publish alike (same text, selection,
 content and keyboard type) from a change of the same field's state. **iOS** reads it as the
 `focusEpoch` key of the IME JSON (iOS only; the inactive sentinel carries `0`): a change while the

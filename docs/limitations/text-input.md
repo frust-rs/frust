@@ -399,6 +399,21 @@ Android shortcut helper. `Insert` and `F13` to `F24` have no UIKit input and are
 **Evidence**: `crates/frust-shell-common/src/shortcut_publish.rs` module docs;
 `FrustViewController.swift` (key-command grouping comment).
 
+### `focus-holder-epoch-ancestor-claim-blind` — a focusable parent that is itself an editor taking focus from a child field does not restart input
+
+**Observed**: `focus_holder_epoch` moves when a different widget takes the session through a
+pointer claim, Tab traversal, a focus handle or a focus return. An enclosing widget that is itself
+an editor and claims focus from a child field does not advance it, so the shells do not restart
+the IME input or reseed the iOS mirror on that move.
+
+**Applies to**: a focusable ancestor that publishes its own IME state, on iOS and Android.
+
+**Why accepted**: counting an ancestor's claim as a holder change was built and reverted; no app
+nests editors that way today.
+
+**Evidence**: `crates/frust-core/src/app/session.rs` (`focus_holder_epoch`) and the
+`focus_holder_epoch_*` tests in `crates/frust-core/src/app/tests/focus_ime.rs`.
+
 ### `ime-ios-password-autofill-one-time-code` — on iOS, `password_autofill(false)` marks a secret field as a one-time code, the only mapping found to remove the Passwords button
 
 **Observed**: iOS shows its QuickType Passwords button on every secure text field, whatever

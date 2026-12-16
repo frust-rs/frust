@@ -20,11 +20,10 @@ ring, or a router.
   (pointer-sourced, so `KeyboardOnly` paints no ring) and the next Tab continues from there; a touch
   tap activates without claiming focus (the root still reads an unclaimed tap as a blur at its Up,
   so a plain sibling field blurs as before; a dialog or sheet that re-claims focus on its chrome
-  keeps a session, but on itself, so the field loses focus and its input surface). A custom widget
-  that claims focus on a press either publishes its `ImeState` in that pass or accepts that the
-  root drops the standing surface, unless it already holds focus itself (an ancestor of the holder
-  is another widget); a `TextInput` publishes on every primary press for that reason. None
-  paints a keyboard-focus visual (`baseline-controls-no-focus-visual` in
+  keeps the field's session and input surface). A custom widget that claims focus on a press either
+  publishes its `ImeState` in that pass or accepts that the root drops the standing surface, unless
+  the widget already held a live link; a `TextInput` publishes on every primary press for that
+  reason. None paints a keyboard-focus visual (`baseline-controls-no-focus-visual` in
   [LIMITATIONS.md](../LIMITATIONS.md)).
 
 - **A control that takes keyboard focus is a Tab stop only while it can act.** It answers
