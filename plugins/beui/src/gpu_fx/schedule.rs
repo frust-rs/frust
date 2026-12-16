@@ -55,9 +55,8 @@
 //!   no debug group is pushed.
 //! - **It binds only what is genuinely rendered.** `bind_texture` writes the
 //!   engine's registry immediately and survives a frame the engine later
-//!   refuses (`docs/LIMITATIONS.md`'s
-//!   `external-pass-bind-not-transactional-with-frame`), so the bind happens
-//!   after the draw is recorded, never before there is anything to sample.
+//!   refuses, so the bind happens after the draw is recorded, never before
+//!   there is anything to sample.
 //! - **It must not panic.** Panic isolation only exists in a build that
 //!   unwinds (a `panic = "abort"` profile, release's included, never unwinds;
 //!   see the `frust-render` `external_pass` module docs), so every path here is

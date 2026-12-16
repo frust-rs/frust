@@ -84,7 +84,7 @@ clock) drive drag capture and settle directly, with no dependency on `crate::phy
 or `ListView` either — it was ported after shadcn's carousel and made the identical v1 choice
 independently rather than adopting shadcn's engine or waiting on a shared one.
 
-**Applies to**: `frust-shadcn`'s `carousel()` and `frust_material`'s `carousel`/`extended_carousel`;
+**Applies to**: `frust-shadcn`'s `carousel()` and `frust_material`'s `carousel` (and `hero_carousel`/`contained_carousel`/`uncontained_carousel`);
 each one's feel (snap timing, flick threshold, settle curve) is tuned and tested independently of
 every other scroll surface in the framework — including each other — and neither can pick up a
 `ScrollPhysics` change, including `PageSnap` or `SnapPoints` (the snap physics they could now compose over),

@@ -64,7 +64,7 @@ The network image view and cache, the ONNX runtime plugin and the model store.
 
 ### `onnx-runtime-build-time-fetch` — `frust-onnx` downloads ONNX Runtime at build time on desktop, Android and iOS, and fails to link offline
 
-**Observed**: the desktop, Android, iOS device and arm64 iOS Simulator builds of `frust-onnx` fetch a prebuilt ONNX Runtime archive from the `ort` distribution CDN while building (about 10.7 MB on Linux), and cache it under the user cache directory. `cargo --offline`, `ORT_SKIP_DOWNLOAD` and `ORT_OFFLINE` skip the download and the cache lookup together, so the link fails even when the archive is already cached.
+**Observed**: the desktop, Android, iOS device and arm64 iOS Simulator builds of `frust-onnx` fetch a prebuilt ONNX Runtime archive from the `ort` distribution CDN while building (about 11 MB compressed for x86_64 Linux), and cache it under the user cache directory. `cargo --offline`, `ORT_SKIP_DOWNLOAD` and `ORT_OFFLINE` skip the download and the cache lookup together, so the link fails even when the archive is already cached.
 
 **Applies to**: any build of an app that depends on `frust-onnx` on a host that has never fetched the archive, including a clean CI runner and an air-gapped build machine.
 
@@ -106,7 +106,7 @@ The network image view and cache, the ONNX runtime plugin and the model store.
 
 ### `onnx-android-binary-size` — ONNX Runtime adds about 20 MB to an Android APK
 
-**Observed**: ONNX Runtime is linked statically into the app's native library on Android arm64, which added 20.4 MB to the APK (the example's release APK is 33.4 MB). The prebuilt Linux archive downloads at about 10.7 MB.
+**Observed**: ONNX Runtime is linked statically into the app's native library on Android arm64, which added 20.4 MB to the APK (the example's release APK is 33.4 MB). The prebuilt Linux archive downloads at about 11 MB compressed.
 
 **Applies to**: Android apps that depend on `frust-onnx`. Per-platform sizes for the other targets are not recorded.
 
@@ -178,7 +178,9 @@ The network image view and cache, the ONNX runtime plugin and the model store.
 
 **Observed**: the Android archive contains an NNAPI provider but `frust-onnx` registers neither NNAPI nor QNN, and XNNPACK is compiled into no build. `Accelerator::Auto` is CoreML on Apple for models whose inputs are all static in shape, and the CPU elsewhere. Measured on an Android 15 phone (release, CPU): subject mask 519 ms, faces 58 ms, depth 930 ms warm median, 458 MB resident with all three models loaded.
 
-**Applies to**: Android, and every desktop target (CPU only).
+**Applies to**: Android, Linux and Windows (CPU only). Apple-silicon macOS uses CoreML for
+static-shape models (`onnx-coreml-unverified`); Intel macOS takes the run-time route
+(`onnx-no-intel-mac-or-x86-ios-sim`).
 
 **Workaround**: none; an `Xnnpack` request is accepted but has no effect.
 

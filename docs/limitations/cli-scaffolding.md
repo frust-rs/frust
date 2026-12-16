@@ -2,11 +2,12 @@
 
 The frust CLI/TUI scaffolding, plugin add and manifest limits, build gaps and release-graph quirks.
 
-### `pbxproj-id-budget` — Xcode object-id minting is capped at 255 ids per prefix
+### `pbxproj-id-budget` — Xcode object-id minting is capped at 256 ids per prefix
 
 **Observed**: the scheme frust mints new Xcode project object ids under
-(`ABCDABCDABCDABCDABCD00NN`) allocates a two-hex-digit suffix — 255 ids,
-shared across **every** plugin's contributions in one generated app. Running
+(`ABCDABCDABCDABCDABCD00NN`) allocates a two-hex-digit suffix (`00`–`FF`, 256 values) upward from the highest one already in
+the file, so a fresh template (highest `…0033`) leaves 204 ids, three per Swift package — shared
+across **every** plugin's contributions in one generated app. Running
 out fails a plugin apply loudly (a named error) rather than silently
 corrupting or overwriting an id.
 
@@ -15,7 +16,7 @@ Plugin flow, specifically any `Contribution::SwiftPackageRef` (the six-site
 pbxproj applier a plugin's local Swift package reference goes through) — a
 project accumulating many plugin Swift packages over its lifetime.
 
-**Why accepted**: ample for the app template's own ids (~30) plus a handful
+**Why accepted**: ample for the app template's own ids (28) plus a handful
 of plugins in realistic use; failing loudly and leaving the file untouched
 was chosen over silently guessing at a wider scheme.
 
@@ -56,7 +57,7 @@ line, so adding a plugin that contributes a Maven repository is refused with a
 `dependencyResolutionManagement { repositories { ... } }`, after `mavenCentral()`, then re-run.
 
 **Applies to**: apps scaffolded before this change, adding a plugin whose registry entry carries a
-Maven repository. Only the app template and `examples/playground` carry the marker.
+Maven repository. Only the app template, `examples/playground` and `examples/onnx-vision` carry the marker.
 
 **Why accepted**: the add edits by anchor insertion and never rewrites app-owned Gradle, so a file
 without the anchor is refused rather than guessed at.
@@ -86,14 +87,14 @@ idempotent.
 **Why accepted**: each applier is idempotent and writes its own file from an in-memory edit, so a
 partial add is completed by a re-run; a project-wide pre-validation of every kind was not built.
 
-**Evidence**: `crates/frust-drive/src/plugin/apply.rs`'s `add_spec_with` (the checks precede the
-`Cargo.toml` write; `apply_contribution` runs the rest after it) and `plan_ios_entitlement`.
+**Evidence**: `crates/frust-drive/src/plugin/apply.rs`'s `prepare_add` and `add_entry_with` (the
+checks precede the `Cargo.toml` write; `apply_contribution` runs the rest after it) and `plan_ios_entitlement`.
 
 ### `plugin-manifest-no-desktop-macro-scaffold` — a manifest-declared plugin cannot contribute desktop entries, an app-crate macro or a scaffold file
 
 **Observed**: the `[package.metadata.frust.plugin]` schema has Android and iOS tables only (a Gradle
-module, permissions, Maven repositories; a Swift package, frameworks, `Info.plist` keys and arrays,
-entitlements) plus a Cargo feature per optional feature. It has no key for a macOS `Info.plist`
+module, permissions, Maven repositories, the shared C++ runtime and a theme parent; a Swift
+package, frameworks, libraries, `Info.plist` keys and arrays, entitlements) plus a Cargo feature per optional feature. It has no key for a macOS `Info.plist`
 entry, a macOS entitlement, a Linux desktop entry, a macro invocation in the app crate, or a file
 written into the app. An unknown key is an error that skips the whole plugin with a warning, so
 such a key cannot be added by hand either. A declared plugin therefore contributes nothing to
@@ -292,7 +293,7 @@ requirement.
 
 ### `android-release-internet-from-plugin-only` — a release scaffold declares `INTERNET` only when a plugin contributes it
 
-**Observed**: `frust create` declares `android.permission.INTERNET` only in the debug and profile manifests. A release build gets it from `frust plugin add models` or `frust plugin add onnx`; an app that downloads for another reason, or adds the dependency by hand, must write the line itself or its release downloads fail with `Operation not permitted`.
+**Observed**: `frust create` declares `android.permission.INTERNET` only in the debug and profile manifests. A release build gets it from `frust plugin add models` or `frust plugin add onnx`, which add the line to the app manifest, or from `video-player`, whose Android library manifest declares it; an app that downloads for another reason, or adds the dependency by hand, must write the line itself or its release downloads fail with `Operation not permitted`.
 
 **Applies to**: release builds on Android.
 
@@ -302,4 +303,5 @@ requirement.
 
 **Trigger for removal**: the scaffold declares it by option.
 
-**Evidence**: `plugins/models/README.md`, `plugins/onnx/README.md`; the `models` and `onnx` registry entries.
+**Evidence**: `plugins/models/README.md`, `plugins/onnx/README.md`; the `models` and `onnx` registry entries;
+`plugins/video-player/platform/android/src/main/AndroidManifest.xml`.

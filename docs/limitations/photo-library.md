@@ -158,11 +158,11 @@ Photo library behavior common to platforms or specific to iOS and desktop.
 
 ### `photo-library-originals-no-cleanup` — exported originals accumulate until the app removes them
 
-**Observed**: `export_original` writes into `<cache_dir>/frust-photo-library/originals` by default. `clear_pick_cache` does not touch it and the plugin has no cleanup API, so exports grow the directory until the app deletes them. On iOS a process kill during an export can also leave a hidden `.<name>.part` file in the destination. An Android save interrupted before publishing leaves a pending `MediaStore` row that MediaStore removes after its `DATE_EXPIRES`; the plugin runs no sweep.
+**Observed**: `export_original` writes into `<cache_dir>/frust-photo-library/originals` by default. `clear_pick_cache` does not touch it and the plugin has no cleanup API, so exports grow the directory until the app deletes them. A process kill during an export can also leave a hidden staging file in the destination: `.<name>.part` on iOS, `.export-<id>` on Android. An Android save interrupted before publishing leaves a pending `MediaStore` row that MediaStore removes after its `DATE_EXPIRES`; the plugin runs no sweep.
 
 **Applies to**: apps exporting many or large originals.
 
-**Workaround**: delete exported files (and stale `.part` files) in the destination yourself, or pass a `dest_dir` you manage.
+**Workaround**: delete exported files (and stale `.part` and `.export-` files) in the destination yourself, or pass a `dest_dir` you manage.
 
 **Why accepted**: the app decides how long an exported file must live, and a sweep could delete files it did not create.
 

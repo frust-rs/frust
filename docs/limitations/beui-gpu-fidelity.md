@@ -20,7 +20,7 @@ point it was found:
 - `smooth-scroll`/`scroll-to`'s Lenis provider is not ported at all — frust owns its own scroll
   physics (`crate::physics`, see WIDGETS_ARCHITECTURE.md) and a second physics engine bolted on top
   would fight it; `scroll_to` ports only the eased-value half (see
-  `scroll-view-no-external-offset-seam` below).
+  `scroll-view-no-external-offset-seam` in [scroll-physics.md](scroll-physics.md)).
 - `message_bubble` ships no `MessageBubbleCollapsible` (needs a line-cap-over-arbitrary-subtree or
   a mask brush, neither of which the framework's text stack exposes) and no `render`-slot/
   interactive bubble.
@@ -55,7 +55,7 @@ that shipped.
 `DEFERRED_VARIANTS`; `plugins/beui/src/components/scroll_animation.rs`,
 `plugins/beui/src/agents/message_bubble.rs`, `message_scroller.rs`, `prompt_input.rs`,
 `streaming_response.rs`, and `approval_card.rs` module docs' "Degradations" sections;
-`plugins/beui/src/components/button.rs:40-42`; `plugins/beui/src/blocks/knockout_bracket.rs:46`.
+`plugins/beui/src/components/button.rs:42-43`; `plugins/beui/src/blocks/knockout_bracket.rs:46`.
 
 ### `beui-backdrop-blur-degraded` — no blur filter anywhere in the port, catalog-wide
 
@@ -63,14 +63,16 @@ that shipped.
 a real backdrop blur (see `backdrop-blur-bound` for its limits), but `frust-beui` has not adopted
 them, and no layer-filter blur exists (`filter: blur(...)` on a widget's own content; the engine's
 internal filter passes are not exposed as a `frust_scene::Command`). Every one of upstream's
-`backdrop-filter`/`filter: blur(...)` effects therefore still degrades the same way catalog-wide: a frosted backdrop (drawer, bottom sheet, popover, morphing
+`backdrop-filter`/`filter: blur(...)` effects therefore still degrades the same way catalog-wide: a frosted backdrop (drawer, bottom sheet, morphing
 modal, center-morph modal, command palette, expandable action bar, project folder, wallet card,
 morphing search) becomes a flat wash with no blur behind it; a text/badge/number roll's blur half
 (animated badge, number ticker, action-swap's `Blur` variant, checkbox exit, tooltip, select item
 entrance, text-reveal/chromatic-reveal, preview rail entrance, adaptive stepper) is dropped and the
-opacity/scale/translate half is kept; and the one filter-driven merge effect — adaptive stepper's
-upstream `Liquid` gooey metaball surface (an SVG blur + contrast filter fusing three pills into one
-blob) — has no primitive to approximate at all, so each pill paints on its own instead.
+opacity/scale/translate half is kept; and the filter-driven merge effects — adaptive stepper's
+upstream `Liquid` surface, popover's gooey neck and loader's `metaballs` (each an SVG blur +
+contrast filter fusing shapes into one blob) — lose the soft fuse, since the scene has no filter
+primitive: adaptive stepper paints each pill on its own, popover keeps the neck's geometry as one
+hard-edged rounded rect, and loader draws an explicit capsule bridge between its two circles.
 `morphing_tabs` is not a blur casualty: upstream's `morphing-tabs.tsx` has no gooey SVG filter to begin with, so the port's analytic
 rounded-rect morph path is not a degradation of anything upstream actually did.
 
@@ -85,7 +87,7 @@ needed one); a layer-filter blur needs a scene-level `Command` that does not exi
 (`frust-engine::filters` already builds and schedules the passes internally), not something a
 facade-only plugin can add.
 
-**Evidence**: `plugins/beui/src/components/adaptive_stepper.rs`, `drawer.rs`, `bottom_sheet.rs`,
+**Evidence**: `plugins/beui/src/components/adaptive_stepper.rs`, `loader.rs`, `drawer.rs`, `bottom_sheet.rs`,
 `popover.rs`, `morphing_modal.rs`, `center_morph_modal.rs`, `theme_toggle.rs`,
 `components/animated_badge.rs`, `number.rs`, `action_swap.rs`, `checkbox.rs`, `tooltip.rs`,
 `select.rs`, `text_animation.rs`, `preview_rail.rs`; `plugins/beui/src/blocks/command_palette.rs`,
@@ -106,7 +108,7 @@ effect, not an implementation shortcut, and the module docs restrict its own use
 strings for exactly this reason — never body text.
 
 **Applies to**: `motion::chars::CharCells`/`CharCellsView` and every component built on it (the
-per-letter `action_swap` cascade, `text_animation`'s `Reveal`/`Cascade` arms, `citations`' cascade).
+per-letter `action_swap` cascade and `text_animation`'s `Reveal`/`Cascade` arms).
 
 **Why accepted**: the shaping compromise is structural — the effect requires independently
 transformable letters, and a single shaped run has none — and upstream (`inline-block` spans per
@@ -151,12 +153,11 @@ offers — that boundary is structural, not a scoping gap — and the 2D approxi
 on their own at the sizes and interaction distances these components are used at, which is why the
 3D surface stays an opt-in enhancement rather than becoming the default. Rig coverage is uneven:
 proven on Linux, an NVIDIA T400 over Vulkan, by `plugins/beui`'s own `#[ignore]`d GPU read-back
-tests (`gpu_fx::card3d`/`cylinder`/`fan`/`quad3d` test modules) and by a manual desktop pass of
-`examples/beui-demo`'s GPU Effects page on 2026-09-04 (every 3D pane live, the tilt face
-foreshortens on hover, the wallet switcher fans). Metal is expected to behave the same — the
+tests (`gpu_fx::card3d`/`cylinder`/`fan`/`quad3d` test modules);
+`examples/beui-demo/README.md` records the GPU Effects page's own run as owed. Metal is expected to behave the same — the
 substrate reaches the GPU only through `frust::gpu`, with no backend-specific code of its own — but
-unverified until a Mac runs it. beUI keeps acquisition closed on Android and iOS (its passes do not
-yet rebuild device-owned resources on a device change), so every gpu-effects variant renders its 2D
+unverified until a Mac runs it. beUI keeps acquisition closed on Android and iOS, where every shell
+publishes a device but its passes and target pool do not yet rebuild on a device change, so every gpu-effects variant renders its 2D
 path there.
 
 **Evidence**: `plugins/beui/src/components/tilt_card.rs`, `wheel_picker.rs`,
@@ -170,7 +171,8 @@ still cannot do"); `examples/beui-demo/README.md`'s
 
 **Trigger for removal**: the widget-subtree boundary is permanent (a new renderer capability,
 not a fix, would lift it) and stays out of scope for removal; the rig-coverage half closes once
-both mobile shells install a `DeviceHandle` and a Mac records a Metal pass of the GPU Effects page.
+`gpu_fx` rebuilds its passes and target pool on a device change, so `GpuFx::availability` stops
+answering `NoDevice` on Android and iOS, and a Mac records a Metal pass of the GPU Effects page.
 
 ### `beui-gpu-fx-face-fidelity` — every `gpu_fx` face is logical-resolution, square-cornered, and glare is a linear ramp
 

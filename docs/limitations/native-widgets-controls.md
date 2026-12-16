@@ -135,7 +135,7 @@ request takes that abandoned dialog down first and resolves its abandoned resolv
 the segmented control or the sheet (a macOS `NSPopover` arm is also follow-up); the compile-time
 refusal covers every such target uniformly. The Android embedding ships AndroidX and the plugin's
 Gradle module takes Material Components (`com.google.android.material:material`, the pin row in
-`docs/PLUGINS_DEVELOPMENT.md`), whose theme requirement is
+`docs/plugins/pins-native-widgets.md`), whose theme requirement is
 `native-chrome-android-material3-theme-required`.
 
 **Evidence**: `plugins/native-widgets/src/controls/mod.rs`'s kind tables and their source-scanning
@@ -220,7 +220,8 @@ Frust parts page
 (OnePlus 9, Android 15) the eight native switches stayed on top of the open bottom sheet's scrim.
 
 **Applies to**: any frust paint recorded after a hosted native view's slot (a modal, popover or
-scrim over native controls, or controls drawn over a video or camera picture), on every host that realises overlays only behind `FRUST_OVERLAYS` (Android, iOS, macOS).
+scrim over native controls, or controls drawn over a video or camera picture), on a Mode A surface (macOS always, Android by default, iOS when its host is opaque) while
+`FRUST_OVERLAYS` is off; a Mode B surface already shows frust paint above the native views.
 
 **Why accepted**: the overlay path is the one mechanism that can paint frust content above a native
 view, and it is opt-in while its cost and the Android ordering limit
@@ -230,7 +231,8 @@ or sheet, a pushed page, or a modal over a page with no native controls.
 **Trigger for removal**: overlays on by default, or a modal path that hides the slots under it.
 
 **Evidence**: `examples/native-widgets-demo/README.md`, the 2026-12-14 Frust parts table, row 5
-(and its re-check paragraph, which leaves row 5 unchanged); `docs/native-widgets/composition-modes.md`
+(and its re-check paragraph, which leaves row 5 unchanged) and the iPhone 13 mini Mode B table of
+2026-12-15, row 5, where no native switch is drawn over the sheet; `docs/native-widgets/composition-modes.md`
 (Overlays).
 
 ### `native-views-under-paint-transform` — native views, input shields and IME rects inside content drawn under a paint-only scene transform publish untransformed rects
