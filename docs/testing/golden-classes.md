@@ -24,11 +24,11 @@ Store independent baselines for:
   `engine-unclassified` staging class — it renders and probes every ignored run but records nothing
   to compare against.
 - `engine-metal-macos/`: the Mac M4 rig's engine class — baselines promoted across the
-  unit/widget/page/text corpus and, since the p6-d1 verification round, the filter family too.
-- Phase 3 cases `unit-clip-path-star`, `unit-clip-path-concave` and `unit-backdrop-blur` have
+  unit/widget/page/text corpus and the filter family.
+- The cases `unit-clip-path-star`, `unit-clip-path-concave` and `unit-backdrop-blur` have
   `cpu/`, `engine-metal-macos/` and `engine-vulkan-nvidia-t400/` baselines. The backdrop case
   compares with the clip rim eroded (the CPU oracle blurs its own canvas, exact for device σ <= 2).
-  `wasm_goldens.rs` carries no row for these three yet — drift deferred, not fixed here.
+  `wasm_goldens.rs` carries no row for these three.
 - Stroke-style and fill-rule cases `unit-stroke-caps-joins` (caps, joins, miter limit) and
   `unit-fill-even-odd` have `cpu/`, `engine-metal-macos/` and `engine-vulkan-nvidia-t400/` baselines
   (the CPU oracle renders both); each engine class matches `cpu/` at 0 px.
@@ -42,8 +42,9 @@ Store independent baselines for:
   same P1 bar `engine-vulkan-nvidia-t400/`/`engine-metal-macos/` are. The one residual upstream
   constraint is wgpu-hal's GLES binding of a one-layer array texture as plain 2D, hence the
   two-layer atlas floor.
-- `android-emulator-api36-host/`: composed Android screenshots using host GPU.
-- `android-emulator-api36-swiftshader/`: diagnostic software-GPU screenshots.
+- `android-emulator-api36-host/`: composed Android screenshots using host GPU (no baseline is
+  committed yet).
+- `android-emulator-api36-swiftshader/`: diagnostic software-GPU screenshots (none committed yet).
 - Physical-device families only when a stable, owned device is part of the release fleet; never
   pretend one device represents every Android GPU/OEM.
 
