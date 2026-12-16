@@ -16,9 +16,10 @@ platform value.
   JVM-/Swift-owned stack frames — a panic crossing the FFI boundary is undefined behavior, not a
   bug. `run_guarded_thread` is `guard`'s whole-thread-body counterpart: every render-thread `spawn`
   closure routes through it, so a caught panic exits cleanly and drains any orphaned `Ack` instead
-  of poisoning shared state. `frust-shell-macos` and `frust-shell-windows` depend on neither
-  `frust-shell-common` nor each other, so their native-callback boundaries can't route through
-  `guard`; each applies the same contract locally — `appkit_glue`'s AppKit notification callback
+  of poisoning shared state. `frust-shell-windows` depends on neither `frust-shell-common` nor
+  `frust-shell-macos`, and `frust-shell-macos` uses `frust-shell-common` only for the platform-view
+  `ViewCommand` type, so their native-callback boundaries do not route through `guard`; each
+  applies the same contract locally — `appkit_glue`'s AppKit notification callback
   hand-rolls its own `catch_unwind` around the observer body, as do macOS's muda menu handlers. The
   one exception is `frust-shell-windows`' muda handler, panic-free by construction: an infallible
   mutex-guarded queue push plus a redraw request. Texture release callbacks
