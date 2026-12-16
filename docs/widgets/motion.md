@@ -30,8 +30,10 @@ reduce-motion behaviour.
   `set_detents` and `set_reduce_motion` (a bool on the controller: moves land at once). `advance`
   runs only while it settles, with the paint frame time; the release velocity is read on the raw
   input clock (`EventCtx::input_time`). Under rubber band `progress()` can exceed `1.0`. The
-  playground Sheet section is the in-tree consumer; the feel constants are untuned on devices
-  (`detent-feel-constants-untuned`, `detent-sheet-handle-only`).
+  playground Sheet section is the in-tree consumer; the feel constants (rubber-band resistance,
+  projection time) are community approximations that no device judgement has checked yet (the Sheet
+  section's manual checks in the playground README; `detent-sheet-handle-only` in
+  [LIMITATIONS.md](../LIMITATIONS.md)).
 
 ## Animated Size
 

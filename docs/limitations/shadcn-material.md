@@ -37,6 +37,20 @@ upstream-parity requirement forcing it into v1.
 **Evidence**: `plugins/shadcn/src/components/select.rs` module docs ("No type-ahead" and
 `SELECT_MAX_HEIGHT`).
 
+### `shadcn-radio-group-rejected-arrow-not-announced` — a radio group whose app rejects the value an arrow key reports does not tell assistive technology the focused item moved
+
+**Observed**: an arrow key in `frust_shadcn::radio_group` moves the group's internal roving item at once (`focused_item`, which the focus ring and the semantics focus read) and only *reports* the next value through `on_value_change`; the group never writes its own `value`. The arrow arm asks for a redraw and nothing more: it requests no rebuild of its own and no `request_semantics_refresh`. If the app accepts the value, the rebuild republishes the tree with the new selection and focus; if it rejects the value, nothing rebuilds, the ring has moved on the next paint, and the published tree can keep naming the previous item as focused until another pass republishes it. Read from the code; no screen reader was run against it.
+
+**Applies to**: apps that veto or clamp the value a `radio_group` reports on an arrow key (a disabled-by-state choice, a confirm step), for assistive-technology users on every platform with an accessibility adapter.
+
+**Workaround**: accept the reported value, or mark the item `disabled` so the arrow skips it.
+
+**Why accepted**: the group is a controlled component whose reports are requests; republishing the semantics focus on a rejected request needs the arm to raise a semantics refresh, which the catalog has not done.
+
+**Trigger for removal**: the arrow arm raises `request_semantics_refresh`, or the semantics focus is read from state the app confirmed.
+
+**Evidence**: (2026-12-16) `plugins/shadcn/src/components/radio_group.rs` (`event`, the arrow arm: `focused_item = next`, `request_redraw`, `request_value`; `semantics`, which reads `focused_item`); `crates/frust-core/src/repaint.rs` (`request_semantics_refresh`).
+
 ### `shadcn-control-ladder-under-touch-floor` — every shadcn control height sits below the 44px tap-target floor
 
 **Observed**: `frust-shadcn`'s entire control-height ladder — `HEIGHT_XS`/`HEIGHT_SM`/
@@ -147,6 +161,20 @@ plugin/framework follow-up work with no caller forcing it in yet.
 **Evidence**: `plugins/shadcn/src/components/table.rs`'s header/footer type (`Vec<String>`);
 `plugins/shadcn/src/components/button.rs`'s `ButtonView::label: String` field.
 
+### `shadcn-controls-no-tab-stop` — most shadcn controls that take a press are not Tab stops
+
+**Observed**: only `button`, `checkbox`, `radio_group`, `slider` and `switch` answer `Widget::is_focusable` in `plugins/shadcn/src`, and the text-based fields (`input`, `textarea`, `input_group`) are stops through the baseline `TextInput` they wrap. The other interactive shadcn widgets own their press, paint a focus ring and claim focus on a `Down` (`ctx.request_focus()`), but answer no `is_focusable` and hold no focusable child, so Tab and Shift+Tab never stop on them: `select`, `toggle`, `toggle_group`, `tabs`, `accordion`, `collapsible`, `carousel`, `input_otp`, `resizable`, `pagination`, `native_select`, `context_menu` and the link `badge`. A keyboard user cannot reach one by Tab; a mouse or touch press focuses it, and `accordion` and `collapsible` then toggle on Space or Enter while they hold focus. The module docs of `input_otp` and `resizable` call the control "one tab stop", meaning one focus target, which the missing `is_focusable` contradicts. `sidebar`, `command` and `questionnaire` compose a shadcn button or text input and are stops only through those children; `combobox`, `dropdown_menu` and `popover` take their trigger from the caller and were not checked.
+
+**Applies to**: keyboard-only desktop and web users of the controls above.
+
+**Workaround**: none in the catalog; a trigger built from a shadcn `button` (a popover or dropdown-menu trigger the app supplies) is a stop.
+
+**Why accepted**: the catalog's charter is desktop-first and mobile-friendly, and per-control opt-ins (an `is_focusable` that is true while enabled, a key arm that activates on Space or Enter, and `PaintCtx::is_focused_for_ring` for the ring) are catalog work no caller has forced yet.
+
+**Trigger for removal**: each control answers `is_focusable` while enabled and activates from the keyboard.
+
+**Evidence**: (2026-12-16) `git grep 'fn is_focusable' plugins/shadcn/src` finds `components/{button,checkbox,radio_group,slider,switch}.rs` only (the `request_focus` calls sit in the listed components' `event` arms); `plugins/shadcn/src/components/accordion.rs` module docs ("Focus and keyboard"); read from the code, no device observation.
+
 ### `shadcn-components-not-ported` — six upstream shadcn/ui components are not portable as-is, one is deferred
 
 **Observed**: the shadcn/ui v4 registry sweep behind this catalog found seven components with no
@@ -212,54 +240,6 @@ narrowed.
 
 **Evidence**: `plugins/material/src/tokens/metrics.rs` (module doc's two-layer
 model description and the single-`ShadowSpec` `elevation_level` constructor).
-
-### `material-textfield-filled-wash-unpaintable` — the filled text field's `surfaceContainerHighest` container wash cannot be painted
-
-**Observed**: `frust_material::text_field`'s filled variant is meant to fill
-its container with the `surfaceContainerHighest` role per the M3 reference,
-but the widget only paints decoration around the baseline
-`frust::TextInputView` it wraps, and that baseline field draws its own opaque
-background (the theme's `surface` role) with no transparency seam to override
-or suppress it — a wash painted only in the gutters the child's rounded rect
-misses would leave a visible two-tone seam instead. The filled and outlined
-variants therefore differ only by their stroke (bottom indicator vs full
-outline), not by their container fill.
-
-**Applies to**: any app using `frust_material`'s filled text field expecting
-the reference `surfaceContainerHighest` tint; the container reads as
-`surface` instead.
-
-**Why accepted**: closing the gap needs a transparency seam on the baseline
-`TextInputView`'s background paint — a `frust-widgets` change, not something
-the port took on. The same class of gap already exists
-for `frust_shadcn::input`'s `dark:bg-input/30` wash, so it isn't
-material-specific.
-
-**Evidence**: `plugins/material/src/text_field.rs` module doc's "Container
-fill: a documented fidelity gap" section.
-
-### `material-modal-staged-dismiss-private-to-host` — the full-screen dialog's header close button dismisses without the staged exit ramp
-
-**Observed**: `frust_material::overlay::modal`'s staged-exit machine (scrim tap, Escape, close
-button, drag, Android back all reverse-ramp before the app's dismissal fires) is reachable from
-caller-built content through `ModalDismiss`, installed via `.dismiss_handle(handle)`; every
-`overlay::modal` family forwards it (`side_sheet`, all three `dialog` variants, `date_picker`,
-`time_picker`, `bottom_sheet`, `search`'s full-screen view and `navigation_drawer`). The one
-content-owned close that does not use it is `full_screen_dialog`'s leading header close button: it
-fires the dialog's `on_dismiss` directly, which `show_overlay_modal` wires to
-`NavigatorController::pop()`, so it dismisses **unstaged**, with no slide-down ramp, even when a
-handle is installed. Escape and an Android back press on the same dialog still take the staged
-exit; the header's trailing action takes it through the handle.
-
-**Applies to**: `frust_material::dialog::full_screen_dialog`'s header close button only.
-
-**Why accepted**: the close affordance predates the handle and is the family's documented unstaged
-exit; routing it through the handle is small follow-up work, not a new design problem.
-
-**Evidence**: `plugins/material/src/overlay/modal.rs`'s `ModalDismiss` type and its "App-initiated
-dismiss" module-doc section; `plugins/material/src/dialog.rs` (module doc, "The full-screen
-header's close button dismisses unstaged"; `FullScreenDialogView::dismiss_handle`, whose doc says
-the close affordance is not routed through it; `close_view` built from `on_dismiss`).
 
 ### `material-refresh-no-hold-offset-during-refresh` — `ScrollView` has no seam to pin scroll position while a pull-to-refresh is in flight
 
@@ -342,13 +322,15 @@ theme_config_page.rs`'s `toggles` (the disabled "Dynamic color" row and its supp
 `examples/material3-demo/src/theme/settings.rs` module doc ("Dynamic (device-sourced) coloring is
 not modelled at all").
 
-### `material-no-focus-traversal` — no material control is a Tab stop, so focus does not return to a material opener
+### `material-no-focus-traversal` — no material control except its text fields is a Tab stop, so focus does not return to a material opener
 
 **Observed**: the catalog ports per-widget focus **visuals** throughout (state-layer focus rings
 and outlines, gated on `PaintCtx::has_focus`). The framework has root Tab/Shift+Tab traversal over
 `Widget::is_focusable` stops ([CORE_ARCHITECTURE.md](../CORE_ARCHITECTURE.md)'s Keyboard Shortcuts and
-Traversal), but no `frust_material` control answers `is_focusable`, so Tab never stops on a
-material control and a control's focus arrives only through its own claim from a `Down`.
+Traversal), but no `frust_material` control answers `is_focusable` except through the baseline
+`TextInput` it wraps (the `text_field` and the search view's field are Tab stops), so Tab never stops
+on a button, split button, slider or any other material control and such a control's focus arrives
+only through its own claim from a `Down`.
 `button/mod.rs` and `split_button.rs` record the gap as an "Honest limitation" (wording that
 predates the root walk; the catalog's missing opt-ins are what keep it true); `slider/mod.rs`'s
 thumb ring is ported and painted, but nothing focuses a slider for the same reason. The overlay
@@ -357,8 +339,8 @@ returns focus on close only to an opener that is a Tab stop: after a dialog, a s
 menu opened from a material button closes, focus lands nowhere (seen at a macOS gate with
 synthetic input).
 
-**Applies to**: every interactive `frust_material` component, and every material overlay opened
-from one. Module docs call the traversal gap out explicitly for buttons, split button and sliders.
+**Applies to**: every interactive `frust_material` component except the text fields, and every
+material overlay opened from one. Module docs call the traversal gap out explicitly for buttons, split button and sliders.
 
 **Why accepted / fix direction**: per-control catalog work — each control answers `is_focusable`,
 activates on a bare Space/Enter while focused, and reads its ring through

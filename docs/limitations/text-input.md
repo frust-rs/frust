@@ -1,68 +1,19 @@
 # Limitations: Text input and keyboard
 
-IME, keyboard avoidance, text fields, selection toolbar, shortcuts and text scale.
+IME, keyboard avoidance, text fields, focus after a dialog or sheet press, selection toolbar,
+shortcuts and text scale.
 
-### `ime-ios-content-type-unverified` — on iOS, a Return-key focus move and the Mode B sibling case of the IME path are not device-verified
+### `ime-ios-sibling-control-focus-retake` — on iOS, a touch elsewhere on the frust surface makes the IME reconciler try to take first responder back from a hosted sibling control
 
-**Observed**: `FrustViewController.swift`'s IME reconcile path is Swift-only,
-so no workspace gate compiles or runs it: the traits of a secret field (secure
-entry, and the password or one-time-code content type that `password_autofill` picks), the per-frame
-`syncImeFocus()` call from `renderFrame`, and the bounded
-`becomeFirstResponder()` retry (`imeFocusSatisfied`). A device run covers
-most of it (2026-11-28, iPhone 13 mini, iOS 27.2, the playground Forms page
-built from `7b299d189`, XCUITest-driven, a third-party keyboard active):
+**Observed**: nothing on the Swift side can observe why first responder was resigned, so `FrustViewController.swift`'s per-frame `becomeFirstResponder()` retry is bounded (`imeFocusRetryLimit`) and a touch on the frust surface re-arms it (`imeFocusSatisfied`) while the surface is not first responder. When a Mode B sibling native control holds first responder, a touch elsewhere on the frust surface therefore re-arms the retry and the reconciler tries to take focus back: Rust cannot learn that the sibling took it and still reports its own field as active. A touch inside the hosted slot never reaches `onTouch` (`FrustView.hitTest` returns `nil` there), so it does not re-arm it. This is read from the code; no device run has had a hosted native control beside a frust field.
 
-- Moving focus from a normal field to the password field with the keyboard up
-  swaps in the system keyboard. Its prediction bar holds only the Passwords
-  key, Dictate is disabled, the field holds exactly the three characters
-  typed (as bullets), and they appear nowhere else in the accessibility
-  snapshot.
-- Text typed in one normal field does not carry into the next: one character
-  typed in the second field leaves it holding only that character.
-- A focus request made from a button handler (`FocusHandle::request`) raises
-  the keyboard, scrolls the field into view, and typing reaches it.
-- A keyboard dismissed by a downward drag stays down. A tap on the field
-  brings it back, also after a tap on plain text in between.
-- A tap inside the focused field followed by a drag dismissal leaves the
-  keyboard down.
+**Applies to**: iOS only; a frust text field active beside a hosted sibling native control (Mode B).
 
-The mirror re-seed across a focus move between editables (the composition ends and the
-mirror is reseeded, so the first field's text cannot reach the second) is implemented and pinned by
-contract tests; its device check is owed.
+**Why accepted**: the verified device runs cover the path apps use (recorded in `examples/playground/README.md`, *Forms* rows); the case needs a fixture with a hosted native control beside a field, and the Swift side has no signal for the reason first responder was resigned.
 
-Not run: a focus move made by the keyboard's Return or Next key with no touch
-on the surface (the page's fields have no focus wiring; Return on a
-single-line field submits and focus stays), and a Mode B sibling native
-control holding first responder. The per-frame reconcile costs one
-`frust_ime_state_json` FFI call and one JSON parse per display-link tick; that
-cost is not measured.
+**Trigger for removal**: a device run of a hosted native control beside a field that shows no focus fight, or a resign reason the reconciler can read.
 
-**Residual limitation, accepted**: nothing on the Swift side can observe why
-first responder was resigned, so the retry is bounded and a touch on the frust
-surface re-arms it while the surface is not first responder. When a Mode B
-sibling control holds first responder, a touch elsewhere on the frust surface
-therefore re-arms the retry and the reconciler tries to take focus back: Rust
-cannot learn that the sibling took it and still reports its own field as
-active. A touch inside the hosted slot never reaches `onTouch`
-(`FrustView.hitTest` returns `nil` there).
-
-**Applies to**: iOS only: the `FrustEmbedding` IME surface
-(`FrustViewController.swift`, `FrustView.swift`, `FrustTextInput.swift`).
-
-**Why accepted**: the verified runs cover the path apps use. The two open
-cases need a fixture with Return-to-next wiring and a hosted native control
-beside a field. The keyboard-type mapping and the Done bar for the
-Return-less pads (`FrustView.swift`) built with Xcode on 2026-12-01 but have
-not been walked on an iPhone either: the playground Forms page's Numeric
-entry fields (N1 to N8) are owed an iPhone run
-([gate records](../shells/gate-records-text-and-modal.md)).
-
-**Trigger for removal**: both open cases run on a device, and the Numeric
-entry fields run on an iPhone.
-
-**Evidence**: the run above, recorded in `examples/playground/README.md`
-(*Forms* rows); two partial runs on the same phone, 2026-11-12, recorded in
-[SHELLS_DEVELOPMENT.md](../SHELLS_DEVELOPMENT.md) under the safe-area / keyboard / back gate.
+**Evidence**: `crates/frust-shell-ios/platform/ios/FrustEmbedding/Sources/FrustEmbedding/FrustViewController.swift` (`imeFocusSatisfied`, `imeFocusRetryCount`, `syncImeFocus` docs); `FrustView.swift` (`hitTest`, `interactiveSlotHitTest`); the legs owed are in [manual-tests-mobile-ui.md](../shells/manual-tests-mobile-ui.md) (*iOS IME reconcile legs owed*).
 
 ### `keyboard-avoidance-opt-in-vertical-scrollview-only` — keeping a focused field above the soft keyboard is opt-in and covers a vertical `ScrollView` only
 
@@ -195,33 +146,6 @@ table ("This baseline never localises its own four labels");
 **Trigger for removal**: a locale seam the widget tier can read, or a localised builder shipped by
 each design system — which closes it for that catalog's apps only, not for the baseline.
 
-### `text-input-read-only-not-copyable` — a read-only field cannot be selected from or copied
-
-**Observed**: `TextInputView::read_only(true)` makes a field non-interactive through the same focus
-gate `enabled(false)` uses — it never takes focus — and a field that never holds focus never
-receives a selection gesture, an `EditCommand` or a toolbar. So a read-only field's text cannot be
-selected, copied, or read out verb-by-verb by an assistive client, even though it is live,
-undimmed and visually ordinary. Material 3 and Apple's HIG both keep a read-only field focusable
-and copyable; this widget deliberately does not, and says so in place.
-
-**Applies to**: every `frust::TextInputView` with `read_only(true)` on every platform, and every
-design-system field wrapping one (`frust_material::text_field` and the shadcn/beUI equivalents
-inherit it). A `enabled(false)` field is not covered: it is meant to be inert.
-
-**Why accepted**: read-only reuses the focus gate rather than growing a parallel one, which is what
-keeps "interactive?" and "dimmed?" independent and makes a field turned read-only while focused
-release exactly like one turned disabled. A copyable read-only field needs a third state —
-focusable and selectable, but refusing every mutation — threaded through that same gate and through
-every handler that reads it, which is a design rather than a flag.
-
-**Evidence**: `crates/frust-widgets/src/textinput.rs`'s "Read-only mode" section and
-`TextInputWidget::interactive` (`enabled && !read_only`), plus that module's clipboard-verb section
-("a read-only field cannot be copied from — Material 3 and the HIG would keep it focusable, and
-this widget deliberately does not").
-
-**Trigger for removal**: a focusable-but-immutable mode on the field, gating mutation instead of
-focus.
-
 ### `textinput-no-text-decoration` — a text field draws no underline or line-through
 
 **Observed**: `TextStyle.decoration` (underline, line-through) is painted only by `TextView`. A
@@ -280,25 +204,6 @@ included — so a web build running in a browser on a Mac binds and labels Ctrl 
 **Trigger for removal**: a runtime `Mod` resolution on web.
 
 **Evidence**: `crates/frust-core/src/shortcuts.rs` (`Chord::parse`, `Chord::display`).
-
-### `baseline-controls-no-focus-visual` — baseline controls paint no keyboard-focus cue
-
-**Observed**: the baseline `Button`, `Checkbox`, `Radio` and `Slider` are Tab stops and answer the
-keyboard while focused, but none paints a ring or any other keyboard-focus cue, so tabbing across a
-row of them shows nothing moving (a focused `TextInput`'s own border is the only visible stop); each does publish its focused semantics node to assistive technology, so only the visual cue is missing).
-
-**Applies to**: `frust_widgets`' baseline `Button`, `Checkbox`, `Radio` and `Slider`; design-system
-controls paint their own (`frust_shadcn::button` reads `PaintCtx::is_focused_for_ring`).
-
-**Why accepted**: the baseline set carries no design language to draw a ring in;
-`PaintCtx::is_focused_for_ring` is the hook a catalog reads today.
-
-**Trigger for removal**: a baseline keyboard-focus visual read through `is_focused_for_ring`.
-
-**Evidence**: `crates/frust-widgets/src/{button,checkbox,radio,slider}.rs` (no `is_focused_for_ring`
-read in `paint`); the Shortcuts gate row in `examples/playground/README.md` ("the baseline controls
-paint no keyboard-focus ring"); a macOS gate with synthetic input (macOS 27.2.1): on the playground
-Shortcuts page `frust::set_focus_ring_policy` cycles every policy and no control draws a ring in any.
 
 ### `text-scale-partial-coverage` — the OS text scale reaches only theme-driven, default-sized text
 
@@ -413,6 +318,20 @@ nests editors that way today.
 
 **Evidence**: `crates/frust-core/src/app/session.rs` (`focus_holder_epoch`) and the
 `focus_holder_epoch_*` tests in `crates/frust-core/src/app/tests/focus_ime.rs`.
+
+### `dialog-chrome-press-strands-field-keys` — after a press on a dialog's or sheet's own chrome, the field inside keeps its keyboard but typed keys no longer reach it
+
+**Observed**: a Glyph `dialog` and a Material bottom `sheet` re-claim focus on every pointer `Down` anywhere in them (`ctx.request_focus()`), so the root never reads a chrome press as a blur. When that claim comes from the live focus chain (a press on an action, the handle or the scrim of a pushed page), the root keeps the field's published `ImeState` and does not advance `focus_holder_epoch` (`commit_pointer`, `resolve_focus_session` in `crates/frust-core/src/app/dispatch.rs`), so the soft keyboard and the IME surface stay up. The claim restamps the focus session for the dialog or sheet only: the field's pod link is stranded, still flagged but no longer live (`holds_live_focus()` is false). Key and IME events are focus-routed and reach only a pod that holds live focus, so a typed character goes to the dialog or sheet page, which ignores it (the Glyph dialog and the Material sheet route everything but Escape to a content slot that no longer holds the link), and not to the field. It lasts until the field is tapped again. A Glyph dialog's press on dead panel space (padding, title, gaps) is different: it ends the session and the keyboard retracts. Read from the code and its headless tests; no device observation.
+
+**Applies to**: a text field in the content of a `frust_glyph::dialog` or a `frust_material` bottom sheet, after a press on the host's chrome; the code shows it wherever the shell publishes the field's `ImeState` and routes key and IME events through the focus path (the soft keyboard stays up on Android, iOS and web, and a hardware keyboard's keys are misrouted the same way on every platform). Other hosts that re-claim focus on every `Down` (`frust_glyph::sheet` and `side_sheet`, the Cupertino `alert_dialog` and `action_sheet`) were not traced.
+
+**Workaround**: tap the field again before typing; a dead-space press in a Glyph dialog ends the session and the keyboard instead.
+
+**Why accepted**: the re-claim keeps a chrome press from blurring the session (see `focus-holder-epoch-ancestor-claim-blind`: counting an ancestor's claim as a holder change was built and reverted, and a dialog's own chrome relies on the present rule), and the field's input surface was kept deliberately so an action tap does not retract the keyboard.
+
+**Trigger for removal**: a chrome press hands the key route back to the field it took the session from, or retracts the keyboard.
+
+**Evidence**: (2026-12-16) `plugins/glyph/src/dialog.rs` (`event`; tests `a_chrome_press_on_a_dialog_page_keeps_the_field_surface_and_holder`, `dropping_a_field_the_dialog_took_the_session_from_releases_nothing`, which asserts the stranded link); `plugins/material/src/sheet.rs` (`event`, tests `a_second_down_on_chrome_keeps_the_root_focus_session`, `a_handle_press_on_a_sheet_page_keeps_the_field_surface_and_holder`); `crates/frust-core/src/app/dispatch.rs` (`commit_pointer`, `resolve_focus_session`); `crates/frust-core/src/widget.rs` (`ChildPod::holds_live_focus`).
 
 ### `ime-ios-password-autofill-one-time-code` — on iOS, `password_autofill(false)` marks a secret field as a one-time code, the only mapping found to remove the Passwords button
 

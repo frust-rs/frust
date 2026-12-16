@@ -72,28 +72,6 @@ shifts.
 tuple impls), `crates/frust-widgets/tests/builders.rs` (tuple == `vec![any(..)]`
 == fluent equivalence, `Option` slot drop).
 
-### `viewseq-arity-12` — a flat tuple of more than 12 views is not a child sequence
-
-**Observed**: `ViewSeq<State, M>` is implemented for tuples of 1 to 12
-elements. A 13-element tuple fails to compile with the trait's
-`#[diagnostic::on_unimplemented]` note naming the accepted shapes (a `View`, a
-tuple of up to 12 views, an array, a `Vec`, an `Option`, or `views(iter)`);
-nesting — `((a, b, c), (d, ..))` — flattens in order and has no limit.
-
-**Applies to**: hand-written tuple children and the codemod's rule T6, which
-leaves a fully erased list of more than 12 elements as a `vec![any(..), ..]`
-(listed as `T6-arity`, not rewritten). Two such lists exist in
-`examples/shadcn-demo` (`pages/primitives.rs`, `pages/data_table.rs`).
-
-**Why not fixed**: the impls are macro-generated per arity; 12 matches the
-standard library's tuple-trait convention and keeps compile time flat, while
-nesting already gives unbounded width.
-
-**Workaround**: nest tuples, or use a `Vec<V>` when the elements share a type.
-
-**Evidence**: `crates/frust-core/src/view.rs` (`compile_fail,E0277` doc test
-for the 13-tuple), `scripts/codemod/frust_any_codemod.py` (`T6-arity` bucket).
-
 ### `keyed-list-all-or-nothing-debug-only` — a mixed keyed/unkeyed list is caught by a `debug_assert` only, and the erasure codemod skips some sites
 
 **Observed**: a `FlexView` / `column()` / `row()` child list must be all-keyed
@@ -125,37 +103,6 @@ fixed by hand, and its one silent-risk case is compiler-caught.
 **Evidence**: `docs/WIDGETS_CODE_STANDARDS.md` (keyed-list rule),
 `crates/frust-widgets/src/authoring.rs` (`rebuild_children`'s `debug_assert`), and
 `scripts/codemod/frust_any_codemod.py` (its skipped sites).
-
-### `nav-swipe-depth-staleness` — `depth()`/`can_pop()`/`back_interest()` run eager, the route-state observable runs conservative, for the same in-flight interactive swipe
-
-**Observed**: from the left-edge steal (`begin_interactive_pop`) to the settle-frame publish,
-`NavigatorController::depth()`/`can_pop()`/`back_interest()` and the route-state observable
-(`route_stack()`/`RouteObserver`) diverge in opposite directions rather than both lagging alike.
-`begin_interactive_pop` pops the page out of the retained stack immediately, at steal, before the
-drag paints a frame; `NavigatorView::rebuild`'s trailing `publish_state()` call is unconditional,
-so every drag frame republishes `depth`/`can_pop`/`back_interest` against that already-popped
-count — EAGER, ahead of the commit. The route-state observable's own publish is gated on the
-transition's `interactive` flag and returns early while the drag holds, so it keeps reporting the
-pre-swipe stack — CONSERVATIVE, behind the commit — until the settle-frame publish. Unbounded in
-wall time because a finger can hold; a cancelled swipe makes the lagging observable's read
-retroactively correct rather than something to retract.
-
-**Applies to**: any consumer reading `depth`/`can_pop`/`back_interest`/the route-state observable
-while an edge-swipe pop is in flight, in any app using the baseline `Navigator`/`Router`.
-
-**Why accepted, not fixed**: the eager side has a real, non-cosmetic cost — at depth 2, a held
-swipe already publishes `compute_back_interest(1, Pop) == false`, so a back press read mid-drag
-claims no interest and escapes to the platform (activity finish on Android) even though releasing
-below the commit point restores the page. A fix needs `depth`/`can_pop`/`back_interest` to also
-gate on the transition's `interactive` flag the way the route-state observable's publish already
-does — real follow-up work, not something dismissed as harmless. The route-state observable
-itself was deliberately designed to publish only on settle (a committed-mutation contract, not a
-live drag readout); frame-accurate drag chrome already has `NavigatorController::transition()`
-(`is_pop`/`progress`/`interactive`) for that window. This is a pre-existing `depth`/`can_pop`/
-`back_interest` gap the new observable documents rather than fixes.
-
-**Evidence**: `crates/frust-widgets/src/nav/route_state.rs` module docs' Staleness contract;
-`crates/frust-widgets/src/nav/navigator.rs`'s `depth`/`can_pop`/`back_interest` doc comments.
 
 ### `nav-back-wiring-order-case9` — an inner navigator's explicit `BackHandler`, wired before its outer host exists, loses the innermost-first tie-break
 
@@ -254,33 +201,19 @@ apps rely on to leave nothing below a finished flow.
 
 **Evidence**: `crates/frust/src/testing/text.rs` (module docs), `crates/frust-core/src/tree.rs` (`InspectDetail::Clip`).
 
-### `testing-back-press-shared-per-thread` — two Testers on one thread share one Back press
+### `back-press-per-thread-under-test-support` — the `test-support` feature makes the Back source per-thread for the whole build, and two Testers on one thread share it
 
-**Observed**: under the `test-support` feature a Back press is delivered to the back consumers on the thread that pushed it, so parallel tests on separate threads no longer see each other's presses. Two `Tester`s built on one thread still share the counter and the handles-back flag: a press pushed for one is seen by the other.
+**Observed**: with the `test-support` feature of `frust-reactive` enabled, the Back counter and the handles-back flag are thread-local for every consumer in that build, not only for tests. A Back press is delivered to the back consumers on the thread that pushed it, so parallel tests on separate threads no longer see each other's presses. The source is keyed by thread, not by Tester, and a Tester does not own it: two `Tester`s built on one thread still share the counter and the handles-back flag, so a press pushed for one is seen by the other. Cargo feature unification enables the feature for the whole build graph, so a binary built with it on (a test-support dev build of an app) reads a flag a shell thread wrote on another thread as `false`.
 
-**Applies to**: a test that builds more than one `Tester` on a thread and pushes a Back press.
+**Applies to**: a test that builds more than one `Tester` on a thread and pushes a Back press; builds that enable `test-support` outside a test harness, and a shell that pushes a press or polls the flag from a thread other than the UI thread under such a build.
 
-**Workaround**: keep one live Tester per thread when a test pushes a Back press, or drop the first before building the second.
-
-**Why accepted**: the source is keyed by thread, not by Tester, and a Tester does not own it.
-
-**Trigger for removal**: each Tester owns its Back source.
-
-**Evidence**: `crates/frust-reactive/src/back.rs` (`push_back_press` docs and the `test-support` thread-locals).
-
-### `back-press-per-thread-under-test-support` — the `test-support` feature makes the Back source per-thread for the whole build
-
-**Observed**: with the `test-support` feature of `frust-reactive` enabled, the Back counter and the handles-back flag are thread-local for every consumer in that build, not only for tests. Cargo feature unification enables it for the whole build graph, so a binary built with it on (a test-support dev build of an app) reads a flag a shell thread wrote on another thread as `false`.
-
-**Applies to**: builds that enable `test-support` outside a test harness; a shell that pushes a press or polls the flag from a thread other than the UI thread under such a build.
-
-**Workaround**: keep `test-support` to dev-dependencies and test builds.
+**Workaround**: keep one live Tester per thread when a test pushes a Back press, or drop the first before building the second; keep `test-support` to dev-dependencies and test builds.
 
 **Why accepted**: a thread-local source is what makes parallel tests independent; a release build does not enable the feature.
 
-**Trigger for removal**: the per-thread source is selected at runtime rather than by feature.
+**Trigger for removal**: each Tester owns its Back source, or the per-thread source is selected at runtime rather than by feature.
 
-**Evidence**: `crates/frust-reactive/src/back.rs` (`COUNTER_HERE`, `HANDLES_BACK_HERE`).
+**Evidence**: `crates/frust-reactive/src/back.rs` (`push_back_press` docs, `COUNTER_HERE`, `HANDLES_BACK_HERE` and the `test-support` thread-locals).
 
 ### `animation-driven-custom-layout-unsupported` — no supported way to drive a custom layout from an animation value
 

@@ -135,7 +135,7 @@ exist. Under `test-support` a lifecycle or memory-pressure push reaches only the
 on the pushing thread, so parallel tests do not see each other's pushes. The same holds for a Back
 press: `push_back_press` and the handles-back flag are per thread for the whole build, so a press
 reaches only the Testers on the pushing thread (two Testers on one thread still share it,
-`testing-back-press-shared-per-thread` in [LIMITATIONS.md](../LIMITATIONS.md)).
+`back-press-per-thread-under-test-support` in [LIMITATIONS.md](../LIMITATIONS.md)).
 `tester.semantics().focus_id()` reports focus only for widgets that publish it (`TextInput` today);
 for anything else it returns the root node.
 

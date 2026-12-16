@@ -48,7 +48,11 @@ release past the last offset or before the first stays put. Wheel input is a phy
 hard clamp offered to the content under the pointer first — the innermost surface that can move
 takes the notch, one at its pushed edge passes it outward (`ScrollSurface::route_wheel`). A release
 carries interrupted momentum forward only when it plainly continues it (Flutter's
-`ScrollDragController.end`).
+`ScrollDragController.end`). The physics' `min_fling_velocity`/`max_fling_velocity` bound the
+generic simulation driver only: a release below the minimum that the physics declines
+(`Bouncing`'s is 100 px/s) falls through to the legacy fling path, which stops at its own pinned
+`FLING_STOP` (30 px/s), so a release between the two still glides, on the legacy curve; pinned by
+`default_min_fling_gate_is_one_hundred` in `scroll.rs`.
 
 Each drag `Move` hands the physics that move's raw delta against the live position (a path-dependent
 mapping). The core accumulates the boundary-rejected excess as its own edge-pull state, so
@@ -112,7 +116,10 @@ and its own scroll claim speaks for the content. One limit: a flagged scroll tha
 direction still hides the content's own-axis claim, so a same-axis control inside it and an
 opted-in detector both drag in the yielded direction. A surface whose own scroll report is
 unregistered (nothing to scroll, or a physics that refuses drags) hands a nested same-axis scroll's
-report up to the scroll claim above it. This limit and the rest of the opt-in's gaps are in
+report up to the scroll claim above it, with no detector involved, so a long scroll around such a
+surface around a long scroll defers to the innermost one, and a drag the inner scroll cannot consume
+(a finger-up drag at its end) moves the enclosing scroll; the tests cover `Clamping` physics on all
+three surfaces only (`nested_scroll_report.rs`). This limit and the rest of the opt-in's gaps are in
 [limitations/scroll-physics.md](../limitations/scroll-physics.md).
 
 **Long-press follow-ups.** With any of `on_long_press_move_update`, `on_long_press_end` or

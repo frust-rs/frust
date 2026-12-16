@@ -452,8 +452,9 @@ Linux spawn-and-reap and no-handler behaviour is covered by both this crate's
 own unit tests and the on-host device gate above; the Windows `ShellExecuteW`
 arm's browser-out leg has run against a real registered handler (previous
 subsection). Still unrun: the macOS `open` arm in any form, and the Windows
-arm's `SE_ERR_*` error mapping — file a LIMITATIONS entry for macOS if one
-does not already exist.
+arm's `SE_ERR_*` error mapping. The register's
+`url-launcher-desktop-no-association-unobservable` entry already names macOS, from the code and
+not from a macOS run.
 
 [`open_external`]: https://docs.rs/frust-url-launcher/latest/frust_url_launcher/struct.UrlLauncher.html#method.open_external
 

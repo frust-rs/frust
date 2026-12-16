@@ -19,24 +19,6 @@ cut makes the tap and the semantics node real and leaves keyboard traversal for 
 
 **Evidence**: (2026-11-22) `crates/frust-widgets/src/rich_text.rs` (module docs: "with no focus stop of its own"); headless tests in `crates/frust-widgets/tests/rich_text_spans.rs`. Code and headless tests.
 
-### `rich-text-link-past-reported-width-untappable` — a link painted outside the widget's width by an aligned line cannot be tapped
-
-**Observed**: link fragments come from the paragraph's layout geometry, but a press reaches the widget only inside its
-reported box. When an aligned line (centre or end alignment within a wider wrap width) paints a link past the width the
-widget reports, the part of the link outside that box receives no press, so a tap there does not fire `on_link`.
-
-**Applies to**: `rich_text` with `.align(..)` other than start whose reported width is narrower than the width its lines
-are aligned in.
-
-**Workaround**: keep link text on start-aligned lines, or give the block the full width it aligns in.
-
-**Why accepted**: the box a press is tested against is the widget's own, shared with every other gesture of the block; widening
-it for links alone is a layout change, not a hit-test one.
-
-**Trigger for removal**: a reported size that covers aligned lines, or a link hit test that is not clipped to it.
-
-**Evidence**: (2026-11-22) established from the code path (`inside` in `crates/frust-widgets/src/rich_text.rs` against the laid-out size) and a Phase review finding; not observed on a device.
-
 ### `rich-text-handle-knob-outside-last-line` — on a block's last line a selection handle's knob lies outside the hit area
 
 **Observed**: a selection handle is a stem along the caret plus a knob hanging below the line, with a hit area wider than
@@ -72,23 +54,6 @@ build; `TextInput` has the same absence.
 **Trigger for removal**: text-run semantics for the paragraph and a published selection.
 
 **Evidence**: (2026-11-22) `crates/frust-widgets/src/rich_text.rs` ("Selection" section: "The selected range itself is not published"). Code and headless tests.
-
-### `rich-text-selectable-tap-keeps-field-focus` — a tap on a selectable block does not end a text field's focus
-
-**Observed**: a press on a selectable `rich_text` block keeps another widget's focus session (`EventCtx::keep_focus`), so
-a tap or a scroll on the block leaves a focused text field's caret and soft keyboard up. Only a gesture that selects moves
-focus to the block. Tapping selectable text is therefore not a way to dismiss the keyboard.
-
-**Applies to**: a screen with a text field and a `selectable` block (a chat with a composer and message text).
-
-**Workaround**: dismiss through a non-selectable area, the field's own submit or an explicit blur.
-
-**Why accepted**: this is deliberate: scrolling or tapping a message must not take the keyboard away from a composer; the
-cost is that the same tap cannot also dismiss it.
-
-**Trigger for removal**: a ruling that a tap with no selection outcome should end the focus session.
-
-**Evidence**: (2026-11-22) `crates/frust-widgets/src/rich_text.rs` ("Selection" section, focus paragraph); `crates/frust-widgets/tests/rich_text_selection.rs`. Headless tests only.
 
 ### `rich-text-selection-single-block-no-autoscroll` — selection stops at one block and a drag does not autoscroll
 
@@ -222,17 +187,17 @@ selection's rows alive; autoscroll needs the same scope to know the surface to m
 
 ### `glyph-chat-hidden-character-filter-incomplete` — the chat hidden-character filters miss some invisible characters
 
-**Observed**: two filters replace hidden characters in agent-supplied text with `?`: control characters (other than newline and tab), bidi embeddings, overrides and isolates, `U+200B`, `U+200E`, `U+200F` and `U+FEFF`. The body filter covers approval-card text only (title, detail, option labels) and passes `U+200C`, `U+200D` and a CR followed by LF; the URL filter covers markdown link labels and shown URLs and also replaces `U+200C`, `U+200D` and every CR. Markdown and message body prose goes through neither filter. Other invisible characters pass through both filters: `U+2060` to `U+2064`, `U+00AD`, `U+061C`, `U+180E`, the variation selectors and the tag characters, so two link labels can still differ by an invisible character. A URL written inside an approval detail goes through the body filter, not the URL one.
+**Observed**: two filters replace hidden characters in agent-supplied text with `?`. The body filter replaces control characters (other than newline and tab), bidi embeddings, overrides and isolates, `U+200B`, `U+200E`, `U+200F`, `U+2060` to `U+2064`, `U+FEFF`, `U+00AD`, `U+061C`, `U+180E` and the tag characters (apart from the three flag sequences of England, Scotland and Wales). It covers approval-card text only (title, detail, option labels), and passes `U+200C`, `U+200D`, the variation selectors and a CR followed by LF. The URL filter covers markdown link labels and shown URLs and also replaces `U+200C`, `U+200D`, the variation selectors and every CR. Markdown and message body prose goes through neither filter. Default-ignorable characters outside both lists still pass through both, for example `U+034F`, the Hangul fillers (`U+115F`, `U+1160`, `U+3164`, `U+FFA0`), so two link labels can still differ by an invisible character. A URL written inside an approval detail goes through the body filter, not the URL one.
 
 **Applies to**: `approval_card`, links in `markdown` and `message_row`, and (unfiltered) their body prose.
 
 **Workaround**: strip other invisible characters from untrusted text before building the view.
 
-**Why accepted**: the filters cover the characters that reorder or hide the text a user reads; a full Unicode default-ignorable table is not carried.
+**Why accepted**: the filters cover the characters that reorder or hide the text a user reads; the joiners and variation selectors stay in body text because emoji sequences and presentation need them; a full Unicode default-ignorable table is not carried.
 
-**Trigger for removal**: both filters cover the remaining default-ignorable code points (the body filter still passing emoji joiners and CRLF).
+**Trigger for removal**: both filters cover the remaining default-ignorable code points and the markdown body goes through the body filter (the body filter still passing emoji joiners and CRLF).
 
-**Evidence**: (2026-11-22, revised 2026-11-27) `plugins/glyph/src/chat/style.rs` (`is_hidden_char`, `display_text` for body text, `display_url_text` and `is_hidden_url_char` for link labels and shown URLs). Code and headless tests.
+**Evidence**: (2026-11-22, revised 2026-12-16) `plugins/glyph/src/chat/style.rs` (`is_hidden_char`, `display_text` for body text, `display_url_text` and `is_hidden_url_char` for link labels and shown URLs); `plugins/glyph/src/chat/markdown.rs` module docs ("body text is not filtered here"). Code and headless tests.
 
 ### `glyph-table-scope` — the Glyph data table has no horizontal scrolling, column resizing, multi-select or built-in editing
 
@@ -245,17 +210,3 @@ selection's rows alive; autoscroll needs the same scope to know the surface to m
 **Why accepted**: v1 covers sortable, selectable, virtualized lists such as a process table.
 
 **Evidence**: (2026-12-09) `plugins/glyph/src/table.rs` module docs ("Not built: horizontal scrolling, resizing or reordering"); `GlyphTableView::selected` takes one index.
-
-### `glyph-search-field-text-size-fixed` — the Glyph search field's text size cannot be set independently of its style
-
-**Observed**: the typed text and placeholder use the theme's monospace family at `text_input`'s default size. `text_input` offers no size setter that keeps the themed ink (`text_style` is all-or-nothing), so the field has no size builder.
-
-**Applies to**: `glyph_search_field` in dense layouts that want smaller text.
-
-**Workaround**: none; `height` and `corner_radius` change the box only.
-
-**Why accepted**: setting a size would fix the text colour, losing the theme.
-
-**Trigger for removal**: a size-only setter on the framework text input.
-
-**Evidence**: (2026-12-09) `plugins/glyph/src/search_field.rs` module docs ("Text").

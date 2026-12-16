@@ -74,18 +74,6 @@ Connectivity, device info, app lifecycle, permissions, background tasks, timers 
 
 **Evidence**: `plugins/device-info/src/noop.rs`.
 
-### `app-lifecycle-ui-thread-callbacks` — lifecycle callbacks run on the UI thread, inside the platform callback
-
-**Observed**: every `AppLifecycleListener` callback runs synchronously on the UI thread, inside the shell's platform callback (`onPause`, `applicationDidEnterBackground`, a winit event). A callback that blocks stalls that platform callback and the UI thread with it. A panic is caught and logged, and the remaining callbacks still run.
-
-**Applies to**: every app that registers an `AppLifecycleListener`.
-
-**Workaround**: inside a callback, hand the work off (a channel send, `spawn`) and return. `on_exit_requested` is answered on the spot, so decide there and hand slow work off.
-
-**Why accepted**: the platform callback that delivers a lifecycle step returns to the OS only after the app has run it, and a close or Quit that asked for an exit must be decided before it returns. A deferred answer, as Flutter's `Future` allows, cannot meet that.
-
-**Evidence**: `crates/frust-reactive/src/app_lifecycle.rs` (module docs *Thread contract*; `request_app_exit`).
-
 ### `app-lifecycle-exit-request-desktop-only` — the exit request is asked only for a desktop close and the macOS and Windows Quit
 
 **Observed**: `on_exit_requested` is asked for a desktop window close (including `WindowCommand::RequestClose`) and for the macOS and Windows menu Quit. It is never asked on Android, iOS or web. It is also not asked for a macOS Dock Quit, logout or shutdown, or a force quit: those reach the platform's application delegate, which does not route through the request. The answer is synchronous, unlike Flutter's `Future`.
@@ -286,20 +274,6 @@ service stopped, no ANR. `am force-stop`, `cmd activity stop-app` and `kill -9` 
 shows the guard works, not that it was needed. Notification display was not observed: the test app does not declare
 `POST_NOTIFICATIONS`, so none can appear on API 33+. API 29-33 and a start after the grace period were not exercised.
 `plugins/background-task`.
-
-### `a11y-wrapper-phone-exposure-unverified` — the `semantics(child)` wrapper is checked in the phones' accessibility trees only; what VoiceOver and TalkBack speak is not observed
-
-**Observed**: the wrapper's nodes reach the platform accessibility tree on both phones. A `uiautomator` dump on Android and an XCUITest accessibility snapshot on iOS of the playground's A11y page each show one element for a heading, a labelled image, a merged cell (label and value), a button tile and a labelled group with its two children, and none for a hidden subtree; on iOS an accessibility tap on the tile runs its handler. Not observed on either phone: what the screen reader speaks, the hint, and the heading trait (neither tool reports them); on Android, activating a tappable wrapper through the accessibility action; on either phone, stepping an adjustable wrapper (`on_increment` and its siblings) with TalkBack or VoiceOver.
-
-**Applies to**: apps that rely on `semantics(child)`, `TextView::heading` or `ImageView::label` for screen-reader users on Android and iOS.
-
-**Workaround**: check the screen with VoiceOver and TalkBack before relying on the heading level or the hint; prefer a widget's own semantics where it has one.
-
-**Why accepted**: the trees are verified on both phones; a spoken pass has not been recorded yet, and the entry stays until it is.
-
-**Trigger for removal**: a recorded VoiceOver pass and a TalkBack spoken pass over a screen using the wrapper.
-
-**Evidence**: (2026-11-12) `uiautomator` dumps on a Pixel 4a (Android 16) and a OnePlus 9 (Android 15) and an XCUITest snapshot on an iPhone 13 mini (iOS 27.2), recorded in `examples/playground/README.md`; the headless tests of `crates/frust-widgets/src/semantics.rs`.
 
 ### `a11y-click-is-positional` — an accessibility tap action lands at the centre of the node for widgets that do not answer it
 

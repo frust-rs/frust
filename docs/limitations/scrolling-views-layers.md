@@ -22,9 +22,21 @@ work the keyed design exists to avoid.
 **Trigger for removal**: a two-sided correction that does not re-key every item (see the
 `list_view.rs` module doc, *Cache hygiene*), or a device report of the jump in a real app.
 
-**Evidence**: `crates/frust-widgets/src/list_view.rs:157-164` (module doc, "Two acknowledged gaps");
-`docs/WIDGETS_ARCHITECTURE.md` *Virtualized ListView* (keyed-list re-anchoring paragraph) and
-*Slivers and the viewport* (correction-based anchoring).
+**Evidence**: `crates/frust-widgets/src/list_view.rs` (module doc, *Cache hygiene*, the "Two acknowledged
+gaps" paragraph); [widgets/list-view.md](../widgets/list-view.md) (*Two row-identity models*) and
+[widgets/slivers.md](../widgets/slivers.md) (*Correction-based anchoring*).
+
+### `list-view-removed-offscreen-row-keeps-height-entry` — a row removed outside a keyed `ListView`'s materialised window keeps its measured height entry
+
+**Observed**: a keyed variable-extent `ListView` (`.estimated_item_extent(px)`) records each visited row's measured height by key. A row removed from the data while it lies outside the materialised window keeps its entry: noticing it would mean re-keying all `item_count` items, the O(N) work the keyed design exists to avoid. The measured cache is bounded only by the keys a session has visited (one `f64` and an index per visited row), and an LRU cap is a named deferral. The module docs say the gap costs accuracy in an already-estimated total, never a misattached measurement.
+
+**Applies to**: keyed `ListView`s in variable-extent mode whose rows are removed while scrolled well away from them, for example a long transcript pruned at its far end.
+
+**Why accepted**: finding the removed row costs a pass over every key on each reconciled frame; a row that leaves while it is in or near the window is dropped by the departing-row probe, so only far removals are affected.
+
+**Trigger for removal**: an LRU cap on the measured cache, or a removal probe that does not re-key every item.
+
+**Evidence**: (2026-12-16) `crates/frust-widgets/src/list_view.rs` module docs (*Cache hygiene*: "Two acknowledged gaps", the visited-key bound and the LRU deferral); read from the docs and the code, not a device observation.
 
 ### `sliver-v1-scope` — the sliver viewport ships a deliberately narrow v1
 
@@ -57,7 +69,7 @@ real consumer asks.
 **Trigger for removal**: each bullet is deleted when it lands, the entry when the last one does.
 
 **Evidence**: `crates/frust-widgets/src/viewport.rs`, `crates/frust-widgets/src/slivers/` module
-docs; `docs/WIDGETS_ARCHITECTURE.md` *Slivers and the viewport*.
+docs; [widgets/slivers.md](../widgets/slivers.md).
 
 ### `retained-pages-budget-refusals` — a retained page is a budgeted, refusable cache; every refusal paints plain
 

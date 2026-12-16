@@ -97,8 +97,10 @@ sensor, the OS text-scale push, `ImeHints` mapping, the clipboard worker or a pa
   reconcile the platform's IME mirror on a per-frame poll behind a divergence guard. The iOS
   text-input view reports no text to accessibility (the field's node, masked for a password, is
   the source). The Swift half is device-checked for password-field traits and a programmatic focus
-  move; a Return-key focus move is not —
-  [LIMITATIONS.md](../LIMITATIONS.md) `ime-ios-content-type-unverified`.
+  move; a Return-key focus move is not (owed in
+  [manual-tests-mobile-ui.md](manual-tests-mobile-ui.md)), and a hosted sibling
+  control beside a field is `ime-ios-sibling-control-focus-retake` in
+  [LIMITATIONS.md](../LIMITATIONS.md).
 - **Android editor report:** `FrustSurfaceView.onCheckIsTextEditor()` returns whether a frust field
   is active (`imeActive`, set by the IME poll before the connection restarts), not `true`. The view
   keeps Android focus at all times for hardware keys, and an idle view reporting as an editor makes
