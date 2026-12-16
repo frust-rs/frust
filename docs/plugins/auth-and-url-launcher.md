@@ -43,4 +43,4 @@ above still holds two levels deep.
 | Type | Purpose |
 |------|---------|
 | `UrlLauncher` / `UrlLauncherError` | External-browser launch entry point and its error enum (`InvalidUrl`, `PlatformNotInitialized`, `NoHandler`, `Platform`) |
-| `AuthSession` / `AuthSessionRequest` / `AuthSessionOutcome` / `AuthSessionError` | Auth-user-agent entry point, its request (https URL, an `AuthCallback` of a custom scheme or a claimed `https` host and path, ephemeral), the two outcomes, and the error enum (`InvalidUrl`, `Busy`, `PlatformNotInitialized`, `NoHandler`, `TimedOut`, `Platform`) |
+| `AuthSession` / `AuthSessionRequest` / `AuthSessionOutcome` / `AuthSessionError` | Auth-user-agent entry point, its request (https URL, an `AuthCallback` of a custom scheme or a claimed `https` host and path, ephemeral), the two outcomes, and the error enum (`InvalidUrl`, `Busy`, `PlatformNotInitialized`, `NoHandler`, `TimedOut`, `Platform`, `HttpsCallbackUnsupported`) |
