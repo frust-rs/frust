@@ -234,8 +234,8 @@ test (`PingFangSC` Light and Semibold drawn at their coordinates) pins that the 
 
 ### `text-hinted-faux-bold-unhintable-face` — a faux-bold request on a face skrifa cannot hint is almost invisible when text is hinted
 
-**Observed**: on the hinted tier (an adapter for which `hint_text = !is_mobile_tier(caps)` holds, see
-`engine-text-hinting-policy`) a face whose hinting program `skrifa` rejects is drawn by `glifo` at
+**Observed**: on the hinted tier (an adapter that is not mobile-tier, for which `for_caps`
+sets `hint_text`; see `engine-text-hinting-policy`) a face whose hinting program `skrifa` rejects is drawn by `glifo` at
 `unitsPerEm`, while the faux-bold stroke is computed in device pixels, so the stroke comes out about 1/64 of the
 intended width. Every bundled face hints at every engine size; the unhintable set is two macOS system faces.
 

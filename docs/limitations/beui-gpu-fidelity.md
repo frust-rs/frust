@@ -70,8 +70,9 @@ morphing search) becomes a flat wash with no blur behind it; a text/badge/number
 entrance, text-reveal/chromatic-reveal, preview rail entrance, adaptive stepper) is dropped and the
 opacity/scale/translate half is kept; and the filter-driven merge effects — adaptive stepper's
 upstream `Liquid` surface, popover's gooey neck and loader's `metaballs` (each an SVG blur +
-contrast filter fusing shapes into one blob) — have no primitive to approximate, so each shape
-paints on its own (popover keeps the neck's geometry as one hard-edged rounded rect).
+contrast filter fusing shapes into one blob) — lose the soft fuse, since the scene has no filter
+primitive: adaptive stepper paints each pill on its own, popover keeps the neck's geometry as one
+hard-edged rounded rect, and loader draws an explicit capsule bridge between its two circles.
 `morphing_tabs` is not a blur casualty: upstream's `morphing-tabs.tsx` has no gooey SVG filter to begin with, so the port's analytic
 rounded-rect morph path is not a degradation of anything upstream actually did.
 
@@ -152,8 +153,8 @@ offers — that boundary is structural, not a scoping gap — and the 2D approxi
 on their own at the sizes and interaction distances these components are used at, which is why the
 3D surface stays an opt-in enhancement rather than becoming the default. Rig coverage is uneven:
 proven on Linux, an NVIDIA T400 over Vulkan, by `plugins/beui`'s own `#[ignore]`d GPU read-back
-tests (`gpu_fx::card3d`/`cylinder`/`fan`/`quad3d` test modules); no run of
-`examples/beui-demo`'s GPU Effects page is recorded. Metal is expected to behave the same — the
+tests (`gpu_fx::card3d`/`cylinder`/`fan`/`quad3d` test modules);
+`examples/beui-demo/README.md` records the GPU Effects page's own run as owed. Metal is expected to behave the same — the
 substrate reaches the GPU only through `frust::gpu`, with no backend-specific code of its own — but
 unverified until a Mac runs it. beUI keeps acquisition closed on Android and iOS, where every shell
 publishes a device but its passes and target pool do not yet rebuild on a device change, so every gpu-effects variant renders its 2D

@@ -117,7 +117,8 @@ device) is a real current instance of this, not a hypothetical one — a `Camera
 from app `State` on this quit route leaves the camera device unreleased by any Rust-side cleanup.
 Both routes were observed live on real hardware. A later fix would route termination through
 `appkit_glue`'s `applicationShouldTerminate:` (`NSApplication.TerminateReply.terminateLater`, run
-the graceful shutdown, then `terminateNow`) instead of the current predefined action.
+the graceful shutdown, then `terminateNow`) instead of the current
+immediate `terminate:` call.
 
 **Evidence**: `plugins/camera/src/apple.rs` (`AppleSession`'s `Drop`, module doc's macOS-shares-the-Apple-arm
 note). Runtime confirmation on a MacBook:
@@ -278,8 +279,8 @@ exit that hangs or drags can sit in either with no cause given. Each wait now lo
 `exit: shell returned`; a render thread still running after 2 s adds one `warn`, `exit: still
 waiting for the render thread after 2000 ms`, and the wait carries on. The lines say where the time
 went, not why the render thread or the clipboard manager is slow. They are never written on macOS
-when the app quits through Cmd+Q or the menu's Quit item, which ends the process without returning
-from the loop (see `desktop-macos-quit-skips-executor-drop`).
+when the app quits through Cmd+Q, the menu's Quit item, Dock Quit or logout, which end the process
+without returning from the loop (see `desktop-macos-quit-skips-executor-drop`).
 
 **Applies to**: Linux, Windows and macOS apps that exit by closing the window, or by a quit that
 returns from the event loop.
