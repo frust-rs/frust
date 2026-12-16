@@ -30,7 +30,7 @@ gain `group`, `ImeContentType` is replaced by `ImeHints`, `TransitionSpec` is `#
 flag, `ScaleEvent` gains `rotation_delta`, `AppTree` gains two required methods, `KeyVerdict` gains
 `LeftToPlatform`, `frust_shell_common::hardware_key` drops `KeyRoute` and `route_press`, the web
 shell's IME glue takes `ImeHints`, the Android and iOS IME state JSON carries hint flags,
-`frust-drive`'s Android theme parent is an owned string, `frust-tui`'s engine messages and effects
+`frust-drive`'s Android theme parent fields change type, `frust-tui`'s engine messages and effects
 gain variants, beUI `TimelineStep` takes a state parameter and drops `Clone`, `PartialEq` and `Eq`,
 and the beUI animated badge loses `FILL_ALPHA` and `BORDER_ALPHA`. Behaviour changes to published
 APIs: an `Either` flip in an unkeyed list cancels only its own slot, `show_glyph_dialog` runs the
@@ -145,7 +145,8 @@ refused, and an import and a download of one model id exclude each other.
 - On Android and iOS every hardware key is offered to the widget tree before the platform text
   system, a focused text field included. In 0.6.8 the platform text input kept typing, Enter,
   Backspace, Delete, the clipboard and select-all chords and (on iOS) the caret keys while a field
-  was focused, and the tree never saw them. A handled press is consumed; a declined one falls back
+  was focused, and the tree got none of them as keys (Android's Enter came as the field's editor
+  action). A handled press is consumed; a declined one falls back
   to the keyboard app or UIKit (on Android, after that, to the edit command for Ctrl+C/X/V/A or the
   text fallback), and a declined Enter in a focused field, bare or modified, reaches the field once
   (on Android it is consumed and no editor action follows). The stock `text_input` leaves typing,
