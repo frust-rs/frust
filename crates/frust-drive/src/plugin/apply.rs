@@ -2314,7 +2314,7 @@ pub(super) fn android_theme_parent(
     let rewrite = match style_parent(&src, APP_THEME_STYLE) {
         None => return Ok(ThemeParent::NoAppTheme),
         Some(None) => true,
-        Some(Some(current)) if current == parent => false,
+        Some(Some(current)) if normalise_style(current) == normalise_style(parent) => false,
         Some(Some(current)) => style_ancestry(&src, APP_THEME_STYLE, current) == Ancestry::Platform,
     };
     if !rewrite {
@@ -2326,11 +2326,70 @@ pub(super) fn android_theme_parent(
     })
 }
 
+/// A style reference in the one form the two sources can be compared in: the
+/// name without a leading `@style/` (a manifest declares `X`, `themes.xml`
+/// may spell `@style/X`).
+pub(super) fn normalise_style(name: &str) -> &str {
+    name.strip_prefix("@style/").unwrap_or(name)
+}
+
+/// What `FrustAppTheme`'s parent in an app is, as far as deciding which
+/// plugin's declared parent "is kept" goes ([`app_theme_parent_state`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum AppThemeParentState {
+    /// No plugin parent is written: the app has no `android/`, its activity
+    /// theme is itself an accepted Material theme, or it has no defined
+    /// `FrustAppTheme`.
+    Unmanaged,
+    /// `FrustAppTheme` has no parent or one leading to a platform theme: the
+    /// next [`AndroidThemeParent`](Contribution::AndroidThemeParent) applied
+    /// is written.
+    Unset,
+    /// `FrustAppTheme`'s parent is this accepted Material theme (normalised).
+    Material(String),
+    /// `FrustAppTheme`'s parent is an app-owned style that does not lead to a
+    /// platform theme: the app's own choice, never overwritten.
+    AppOwned,
+}
+
+/// The [`AppThemeParentState`] of the app at `project_root`, judged exactly
+/// as [`android_theme_parent`] judges it. Reads only.
+pub(super) fn app_theme_parent_state(
+    project_root: &Path,
+) -> Result<AppThemeParentState, PluginAddError> {
+    if !project_root.join(ANDROID_DIR_REL).is_dir() {
+        return Ok(AppThemeParentState::Unmanaged);
+    }
+    let manifest = read_required(&project_root.join(MANIFEST_REL), MANIFEST_REL)?;
+    match activity_theme(&manifest).as_deref() {
+        Some(theme) if theme.strip_prefix("@style/") == Some(APP_THEME_STYLE) => {}
+        _ => return Ok(AppThemeParentState::Unmanaged),
+    }
+    let themes_path = project_root.join(THEMES_REL);
+    if !themes_path.is_file() {
+        return Ok(AppThemeParentState::Unmanaged);
+    }
+    let src = read_required(&themes_path, THEMES_REL)?;
+    Ok(match style_parent(&src, APP_THEME_STYLE) {
+        None => AppThemeParentState::Unmanaged,
+        Some(None) => AppThemeParentState::Unset,
+        Some(Some(current)) => {
+            if is_accepted_material_theme(current) {
+                AppThemeParentState::Material(normalise_style(current).to_string())
+            } else if style_ancestry(&src, APP_THEME_STYLE, current) == Ancestry::Platform {
+                AppThemeParentState::Unset
+            } else {
+                AppThemeParentState::AppOwned
+            }
+        }
+    })
+}
+
 /// The refusal of a [`ThemeParent::NoAppTheme`] app, naming plugin `plugin`.
-pub(super) fn android_app_theme_missing(plugin: &str, parent: &'static str) -> PluginAddError {
+pub(super) fn android_app_theme_missing(plugin: &str, parent: &str) -> PluginAddError {
     PluginAddError::AndroidAppThemeMissing {
         plugin: plugin.into(),
-        parent,
+        parent: parent.into(),
     }
 }
 
@@ -2339,7 +2398,7 @@ pub(super) fn android_app_theme_missing(plugin: &str, parent: &'static str) -> P
 fn apply_android_theme_parent(
     project_root: &Path,
     plugin: &str,
-    parent: &'static str,
+    parent: &str,
 ) -> Result<AddOutcome, PluginAddError> {
     match android_theme_parent(project_root, parent)? {
         ThemeParent::Satisfied => Ok(AddOutcome::AlreadyPresent),
@@ -8357,7 +8416,7 @@ mod tests {
             matches!(
                 &err,
                 PluginAddError::AndroidAppThemeMissing { plugin, parent }
-                    if &**plugin == "native-widgets" && *parent == M3_PARENT
+                    if &**plugin == "native-widgets" && **parent == *M3_PARENT
             ),
             "{err:?}"
         );

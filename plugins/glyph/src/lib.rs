@@ -63,7 +63,7 @@
 //! # Namespace
 //!
 //! Every catalog module is re-exported wholesale from this root, so app code
-//! names one flat namespace — `frust_glyph::GlyphBadge`,
+//! names one flat namespace — `frust_glyph::badge()`,
 //! `frust_glyph::show_glyph_dialog`, `frust_glyph::baseline()` — alongside the
 //! `frust::*` baseline widgets a Glyph screen composes with.
 //!

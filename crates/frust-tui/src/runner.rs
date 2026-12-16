@@ -33,6 +33,7 @@ use frust_drive::hotpatch::session::{
 use frust_drive::hotpatch::watch::{WatchSet, changed_since};
 use frust_drive::ios_build::{self, IosArtifact};
 use frust_drive::ios_run;
+use frust_drive::plugin::PluginCatalog;
 use frust_drive::process::{ProcessRunner, RealProcessRunner, StreamHandle};
 use frust_drive::scaffold::{self, TemplateContext};
 use frust_mcp::SharedBackend;
@@ -765,11 +766,18 @@ fn apply_effect(effect: Option<Effect>, ctx: &mut EffectCtx<'_>) {
             let id = next_adhoc_session_id(next_adhoc_id);
             launch_bootstrap_fix_session(program, args, label, id, tx.clone());
         }
+        Some(Effect::DiscoverPlugins { project_root }) => {
+            // No arch card or registry card is sibling-gated (see
+            // `ProbeCleanSignals`), so answer that probe here too.
+            let _ = tx.send(Message::CleanSignalsProbed(true));
+            spawn_discover_plugins(project_root, tx.clone());
+        }
         Some(Effect::AddPlugin {
             project_root,
             id,
+            catalog,
             features,
-        }) => spawn_add_plugin(project_root, id, features, tx.clone()),
+        }) => spawn_add_plugin(project_root, id, catalog, features, tx.clone()),
         // The bridge only *spawns* and *signals* here: the `adb forward`, the
         // TCP connect, the handshake and the frame-stats pump all run on its
         // own thread, and a teardown's wait is handed to `spawn_teardown`
@@ -1338,25 +1346,52 @@ fn session_state(id: SessionId, state: SessionState) -> Message {
     })
 }
 
-/// Apply a registry plugin's contributions to `project_root` off the UI thread
-/// via [`frust_drive::plugin::add_plugin`] (format-preserving file edits, so
+/// Apply a catalog plugin's contributions to `project_root` off the UI thread
+/// via [`frust_drive::plugin::add_plugin_from`] over `catalog` — the catalog
+/// the dialog showed, so a plugin a dependency declares applies (format-preserving file edits, so
 /// cheap), posting [`Message::AddPluginSucceeded`] with the per-edit report, or
 /// [`Message::AddPluginFailed`] with the typed error rendered — the Add Plugin
 /// dialog's apply step.
 fn spawn_add_plugin(
     project_root: PathBuf,
     id: String,
+    catalog: PluginCatalog,
     features: Vec<String>,
     tx: UnboundedSender<Message>,
 ) {
     tokio::task::spawn_blocking(move || {
         let feature_refs: Vec<&str> = features.iter().map(String::as_str).collect();
-        let msg = match frust_drive::plugin::add_plugin(&project_root, &id, &feature_refs) {
-            Ok(report) => Message::AddPluginSucceeded(report),
-            Err(e) => Message::AddPluginFailed(e.to_string()),
-        };
+        let msg =
+            match frust_drive::plugin::add_plugin_from(&project_root, &catalog, &id, &feature_refs)
+            {
+                Ok(report) => Message::AddPluginSucceeded(report),
+                Err(e) => Message::AddPluginFailed(e.to_string()),
+            };
         let _ = tx.send(msg);
     });
+}
+
+/// Discover the plugins `project_root`'s dependencies declare off the UI thread
+/// (`cargo metadata` runs), posting [`Message::AddPluginDiscovered`]. A failed
+/// discovery posts the built-in catalog and one warning.
+fn spawn_discover_plugins(project_root: PathBuf, tx: UnboundedSender<Message>) {
+    tokio::task::spawn_blocking(move || {
+        let _ = tx.send(discover_plugins(&RealProcessRunner, project_root));
+    });
+}
+
+/// The [`Message::AddPluginDiscovered`] for `project_root`, read through
+/// `runner` — the same call the command line makes.
+fn discover_plugins(runner: &dyn ProcessRunner, project_root: PathBuf) -> Message {
+    let found = frust_drive::plugin::project_catalog_or_built_in(
+        &frust_drive::packages::CargoLocator::new(runner),
+        &project_root,
+    );
+    Message::AddPluginDiscovered {
+        project_root,
+        catalog: found.catalog,
+        warnings: found.warnings.iter().map(ToString::to_string).collect(),
+    }
 }
 
 /// Scaffold a new project off the UI thread via
@@ -3192,6 +3227,53 @@ fn drain_hot_child(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn discover_plugins_yields_the_card_a_dependency_declares() {
+        use std::fs;
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../frust-drive/tests/fixtures/external-plugin")
+            .canonicalize()
+            .expect("fixture dir");
+        let dir = std::env::temp_dir().join(format!("frust-tui-discover-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/lib.rs"), "").unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"discover-app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+                 [dependencies]\nfrust-ext-plugin-fixture = {{ path = {:?} }}\n",
+                fixture.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let Message::AddPluginDiscovered {
+            catalog, warnings, ..
+        } = discover_plugins(&RealProcessRunner, dir.clone())
+        else {
+            panic!("expected AddPluginDiscovered");
+        };
+        let _ = fs::remove_dir_all(&dir);
+        assert!(catalog.find("ext-fixture").is_some(), "{warnings:?}");
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_failed_discovery_falls_back_to_the_built_in_catalog_with_one_warning() {
+        let dir = std::env::temp_dir().join(format!("frust-tui-nodiscover-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "not a manifest [").unwrap();
+        let Message::AddPluginDiscovered {
+            catalog, warnings, ..
+        } = discover_plugins(&RealProcessRunner, dir.clone())
+        else {
+            panic!("expected AddPluginDiscovered");
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(catalog, PluginCatalog::built_in());
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+    }
+
     use super::*;
     use crossterm::event::{KeyEvent, MouseEvent};
     use frust_drive::build_info::{BuildArgs, BuildInfo, BuildMode};

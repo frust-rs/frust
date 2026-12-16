@@ -43,6 +43,7 @@ mod drag_claim;
 mod edge_pan;
 pub mod either;
 mod flex;
+mod focus_ring;
 mod gesture;
 mod glass_surface;
 mod grid;
@@ -549,5 +550,76 @@ mod focus_test_support {
         root.paint(&mut DiscardScene, FrameTime::ZERO);
         assert_eq!(node_of(&root).1, None, "a tap on empty space clears focus");
         assert_eq!(root.focus_info(), None);
+    }
+
+    /// Records the keyboard-focus rings a paint draws: each 2 px unthemed-accent `stroke_path`.
+    #[derive(Default)]
+    struct RingRecorder {
+        rings: usize,
+    }
+
+    impl frust_core::PaintScene for RingRecorder {
+        fn fill_rect(&mut self, _o: Point, _s: Size, _c: peniko::Color) {}
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+        fn stroke_path(
+            &mut self,
+            _o: Point,
+            _p: &kurbo::BezPath,
+            width: f64,
+            brush: &peniko::Brush,
+        ) {
+            let accent = peniko::Color::from_rgb8(0x3B, 0x82, 0xF6);
+            if width == 2.0 && matches!(brush, peniko::Brush::Solid(c) if *c == accent) {
+                self.rings += 1;
+            }
+        }
+    }
+
+    /// Assert the keyboard-focus ring contract of a baseline control: after Tab the scene holds
+    /// one ring, after a pointer press it holds none (the default policy), and after Tab moves on
+    /// to the next stop it is gone. `build` returns the root column; the control under test must be
+    /// the first Tab stop and fill the top-left corner. The control's own paint must draw no other
+    /// 2 px accent stroke while unselected.
+    pub(crate) fn assert_ring_follows_keyboard_focus(
+        mut build: impl FnMut(&mut ()) -> FlexView<()>,
+    ) {
+        let tab = InputEvent::Key(KeyEvent {
+            key: Key::Named(NamedKey::Tab),
+            modifiers: Modifiers::default(),
+            repeat: false,
+        });
+        let rings = |root: &mut RenderRoot<(), FlexView<()>>| {
+            let mut rec = RingRecorder::default();
+            root.paint(&mut rec, FrameTime::ZERO);
+            rec.rings
+        };
+        let fresh = |build: &mut dyn FnMut(&mut ()) -> FlexView<()>| {
+            let mut build = build;
+            let mut root: RenderRoot<(), FlexView<()>> = RenderRoot::new();
+            let mut tcx = frust_text::TextContext::new();
+            root.rebuild(&mut build, &mut ());
+            root.layout_with_text(Size::new(200.0, 200.0), &mut tcx as &mut dyn Any);
+            root
+        };
+
+        let mut root = fresh(&mut build);
+        assert_eq!(rings(&mut root), 0, "an unfocused control draws no ring");
+        root.event(&mut (), &tab);
+        assert_eq!(rings(&mut root), 1, "Tab shows the ring");
+        root.event(&mut (), &tab);
+        assert_eq!(rings(&mut root), 0, "the ring is gone once Tab moves on");
+
+        let mut root = fresh(&mut build);
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            root.event(
+                &mut (),
+                &InputEvent::Pointer(PointerEvent {
+                    phase,
+                    position: Point::new(6.0, 6.0),
+                    button: PointerButton::Primary,
+                }),
+            );
+        }
+        assert_eq!(rings(&mut root), 0, "a pointer press shows no ring");
     }
 }

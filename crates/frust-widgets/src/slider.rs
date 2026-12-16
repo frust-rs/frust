@@ -394,6 +394,18 @@ impl Widget for SliderWidget {
                 thumb_fill,
             );
         }
+        let diam = if is_cupertino(theme) {
+            CUPERTINO_THUMB
+        } else {
+            THUMB
+        };
+        crate::focus_ring::paint(
+            ctx,
+            scene,
+            Point::new(thumb_x - diam / 2.0, mid_y - diam / 2.0),
+            Size::new(diam, diam),
+            diam / 2.0,
+        );
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
@@ -1311,5 +1323,14 @@ mod tests {
             Role::Slider,
             |_: &mut ()| crate::column().child(slider(0.5, |_: &mut (), _| {})),
         );
+    }
+
+    #[test]
+    fn keyboard_focus_draws_a_ring_that_a_press_does_not() {
+        crate::focus_test_support::assert_ring_follows_keyboard_focus(|_: &mut ()| {
+            crate::column()
+                .child(slider(0.5, |_: &mut (), _| {}))
+                .child(crate::text_input("", |_: &mut (), _| {}))
+        });
     }
 }

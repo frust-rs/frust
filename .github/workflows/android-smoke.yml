@@ -70,6 +70,13 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      # The runner image's SDK has a cmdline-tools directory the emulator action cannot
+      # reuse: it tries to create it and stops before adb exists (`spawn adb ENOENT`).
+      # This sets up an SDK of its own, with the command-line tools and adb on PATH.
+      # One repair attempt; if the nightly is still red, drop the schedule and keep dispatch.
+      - name: Set up the Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
       - name: Cache Cargo registry
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:

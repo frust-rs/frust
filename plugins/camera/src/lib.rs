@@ -379,6 +379,18 @@ pub enum CameraError {
     #[error("the camera session is closed")]
     SessionClosed,
 
+    /// **Android only.** [`CameraSession::take_picture`] was called while an
+    /// earlier call on the same session is still waiting for its photo. The
+    /// call is refused immediately and the running capture is left
+    /// untouched, so its caller still gets its own result. Retry once the
+    /// earlier call has returned (a double-tap on a capture button is the
+    /// usual cause: ignore or debounce the second tap).
+    ///
+    /// Apple never reports this: each capture there has its own delegate, so
+    /// overlapping captures are allowed.
+    #[error("a capture is already in flight on this camera session")]
+    CaptureInFlight,
+
     /// A **blocking** call (the module doc's *Blocking API* table:
     /// [`Camera::request_permission`], [`CameraSession::take_picture`]) was
     /// made on the platform's UI thread, where parking on a platform answer
@@ -635,8 +647,16 @@ impl CameraSession {
     /// to a timed-out capture can never resolve a later one. `Ok(())`
     /// therefore means **this** call's photo was written to `path`.
     ///
+    /// **Overlapping captures.** On Android a session runs one capture at a
+    /// time: a second call made while an earlier one is still waiting is
+    /// refused at once with [`CameraError::CaptureInFlight`], and the
+    /// earlier call is not disturbed. Apple allows overlapping captures (each
+    /// has its own delegate), so there the second call proceeds.
+    ///
     /// # Errors
     /// [`CameraError::UiThread`] when called on the platform's UI thread;
+    /// [`CameraError::CaptureInFlight`] on Android while another capture on
+    /// this session has not yet returned;
     /// [`CameraError::SessionClosed`] after [`Self::close`];
     /// [`CameraError::Io`] if `path` can't be written;
     /// [`CameraError::Platform`] if the platform refuses the capture, reports
@@ -1628,6 +1648,33 @@ mod stream_error_tests {
 /// below rather than only asserted in a doc comment.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod capture {
+    use crate::CameraError;
+
+    /// Releases an armed request when dropped, so the slot is freed on every
+    /// way out of the awaiting call: success, failure, timeout, an early
+    /// error, session close, and a panic during the wait. `release` is the
+    /// caller's way to reach the slot (the Android backend locks its session
+    /// table inside it).
+    pub(crate) struct ReleaseOnDrop<F: FnMut(i64)> {
+        request_id: i64,
+        release: F,
+    }
+
+    impl<F: FnMut(i64)> ReleaseOnDrop<F> {
+        pub(crate) fn new(request_id: i64, release: F) -> Self {
+            Self {
+                request_id,
+                release,
+            }
+        }
+    }
+
+    impl<F: FnMut(i64)> Drop for ReleaseOnDrop<F> {
+        fn drop(&mut self) {
+            (self.release)(self.request_id);
+        }
+    }
+
     /// One session's in-flight still capture: the request id the blocked
     /// caller is waiting for, plus the completion that has landed **for that
     /// request**.
@@ -1645,18 +1692,34 @@ mod capture {
     }
 
     impl CaptureSlot {
-        /// Mint the next request id and arm the wait on it, discarding any
-        /// previous request's state: that caller has either already read its
-        /// outcome or given up at its deadline, so its completion is stale by
-        /// definition.
-        pub(crate) fn arm(&mut self) -> i64 {
+        /// Mint the next request id and arm the wait on it.
+        ///
+        /// Refuses with [`CameraError::CaptureInFlight`] while an earlier
+        /// request is awaited and not yet [released](Self::release), leaving
+        /// that request untouched. Every way out of the awaiting call must
+        /// release (see [`ReleaseOnDrop`]).
+        pub(crate) fn arm(&mut self) -> Result<i64, CameraError> {
+            if self.awaited.is_some() {
+                return Err(CameraError::CaptureInFlight);
+            }
             // `wrapping_add` rather than `+`: an overflow panic near an FFI
             // boundary is worse than a wrap that needs 2^63 captures in one
             // session to reach.
             self.last_request_id = self.last_request_id.wrapping_add(1);
             self.awaited = Some(self.last_request_id);
             self.outcome = None;
-            self.last_request_id
+            Ok(self.last_request_id)
+        }
+
+        /// End the wait on `request_id`, freeing the slot for the next
+        /// [`Self::arm`]. A completion arriving afterwards (a timed-out
+        /// request's late answer) is dropped by [`Self::deliver`]. A no-op
+        /// when `request_id` is not the awaited one.
+        pub(crate) fn release(&mut self, request_id: i64) {
+            if self.awaited == Some(request_id) {
+                self.awaited = None;
+                self.outcome = None;
+            }
         }
 
         /// Record `request_id`'s completion.
@@ -1676,7 +1739,7 @@ mod capture {
 
         /// The completion for `request_id`: `Some(ok)` once it has landed,
         /// `None` while it is still outstanding — and `None` forever for a
-        /// request some later [`Self::arm`] superseded.
+        /// request that was released.
         pub(crate) fn outcome(&self, request_id: i64) -> Option<bool> {
             if self.awaited == Some(request_id) {
                 self.outcome
@@ -1689,8 +1752,10 @@ mod capture {
 
 #[cfg(test)]
 mod tests {
-    use super::capture::CaptureSlot;
+    use super::CameraError;
+    use super::capture::{CaptureSlot, ReleaseOnDrop};
     use super::pack_rgba_rows;
+    use std::sync::Mutex;
 
     #[test]
     fn packed_rows_pass_through_unchanged() {
@@ -1717,7 +1782,7 @@ mod tests {
     #[test]
     fn a_completion_resolves_its_own_request() {
         let mut slot = CaptureSlot::default();
-        let request = slot.arm();
+        let request = slot.arm().unwrap();
 
         assert_eq!(slot.outcome(request), None, "outstanding before delivery");
         assert!(
@@ -1730,44 +1795,127 @@ mod tests {
     #[test]
     fn a_failed_completion_is_reported_as_such() {
         let mut slot = CaptureSlot::default();
-        let request = slot.arm();
+        let request = slot.arm().unwrap();
 
         assert!(slot.deliver(request, false));
         assert_eq!(slot.outcome(request), Some(false));
     }
 
-    /// The review's root cause C, as a test: capture #1 times out, capture #2
-    /// arms, then #1's completion finally arrives. It must NOT resolve #2.
     #[test]
-    fn a_late_completion_never_resolves_the_request_that_superseded_it() {
+    fn a_second_arm_is_refused_while_the_first_waits() {
         let mut slot = CaptureSlot::default();
-        let timed_out = slot.arm();
-        let in_flight = slot.arm();
+        let first = slot.arm().unwrap();
+
+        assert!(matches!(slot.arm(), Err(CameraError::CaptureInFlight)));
+
+        // The refusal left the running capture untouched.
+        assert_eq!(slot.outcome(first), None);
+        assert!(slot.deliver(first, true));
+        assert_eq!(slot.outcome(first), Some(true));
+        assert!(
+            matches!(slot.arm(), Err(CameraError::CaptureInFlight)),
+            "still held until released, even after the outcome landed"
+        );
+    }
+
+    #[test]
+    fn arm_is_allowed_again_after_success() {
+        let mut slot = CaptureSlot::default();
+        let first = slot.arm().unwrap();
+        assert!(slot.deliver(first, true));
+        slot.release(first);
+
+        assert_eq!(slot.arm().unwrap(), 2);
+    }
+
+    #[test]
+    fn arm_is_allowed_again_after_failure() {
+        let mut slot = CaptureSlot::default();
+        let first = slot.arm().unwrap();
+        assert!(slot.deliver(first, false));
+        slot.release(first);
+
+        assert_eq!(slot.arm().unwrap(), 2);
+    }
+
+    #[test]
+    fn arm_is_allowed_again_after_timeout() {
+        let mut slot = CaptureSlot::default();
+        let first = slot.arm().unwrap();
+        // The deadline elapsed with no completion: the caller releases.
+        slot.release(first);
+
+        assert_eq!(slot.arm().unwrap(), 2);
+    }
+
+    /// Capture #1 times out and is released, capture #2 arms, then #1's
+    /// completion finally arrives. It must NOT resolve #2.
+    #[test]
+    fn a_late_completion_never_resolves_a_newer_request() {
+        let mut slot = CaptureSlot::default();
+        let timed_out = slot.arm().unwrap();
+        slot.release(timed_out);
+        let in_flight = slot.arm().unwrap();
         assert_ne!(timed_out, in_flight, "each request gets its own id");
 
         assert!(
             !slot.deliver(timed_out, true),
-            "a completion for the superseded request is dropped"
+            "a completion for the timed-out request is dropped"
         );
-        assert_eq!(
-            slot.outcome(in_flight),
-            None,
-            "the in-flight capture is still outstanding"
-        );
-        assert_eq!(
-            slot.outcome(timed_out),
-            None,
-            "and the superseded one can never settle either"
-        );
+        assert_eq!(slot.outcome(in_flight), None, "still outstanding");
+        assert_eq!(slot.outcome(timed_out), None);
 
-        // The real completion still resolves the in-flight request normally.
         assert!(slot.deliver(in_flight, true));
         assert_eq!(slot.outcome(in_flight), Some(true));
-        assert_eq!(
-            slot.outcome(timed_out),
-            None,
-            "the superseded request never reads the newer outcome"
-        );
+        assert_eq!(slot.outcome(timed_out), None);
+    }
+
+    #[test]
+    fn a_late_completion_with_nothing_armed_resolves_nothing() {
+        let mut slot = CaptureSlot::default();
+        let timed_out = slot.arm().unwrap();
+        slot.release(timed_out);
+
+        assert!(!slot.deliver(timed_out, true));
+        assert_eq!(slot.outcome(timed_out), None);
+    }
+
+    #[test]
+    fn releasing_a_stale_id_does_not_free_the_current_request() {
+        let mut slot = CaptureSlot::default();
+        let first = slot.arm().unwrap();
+        slot.release(first);
+        let second = slot.arm().unwrap();
+
+        slot.release(first);
+        assert!(matches!(slot.arm(), Err(CameraError::CaptureInFlight)));
+        assert!(slot.deliver(second, true));
+    }
+
+    #[test]
+    fn the_guard_releases_on_drop() {
+        let slot = Mutex::new(CaptureSlot::default());
+        let request = slot.lock().unwrap().arm().unwrap();
+        {
+            let _guard = ReleaseOnDrop::new(request, |id| slot.lock().unwrap().release(id));
+            assert!(matches!(
+                slot.lock().unwrap().arm(),
+                Err(CameraError::CaptureInFlight)
+            ));
+        }
+        assert!(slot.lock().unwrap().arm().is_ok());
+    }
+
+    #[test]
+    fn the_guard_releases_when_the_wait_panics() {
+        let slot = Mutex::new(CaptureSlot::default());
+        let request = slot.lock().unwrap().arm().unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = ReleaseOnDrop::new(request, |id| slot.lock().unwrap().release(id));
+            panic!("wait failed");
+        }));
+        assert!(result.is_err());
+        assert!(slot.lock().unwrap().arm().is_ok());
     }
 
     #[test]
@@ -1784,8 +1932,9 @@ mod tests {
     fn request_ids_are_unique_and_start_at_one() {
         let mut slot = CaptureSlot::default();
 
-        assert_eq!(slot.arm(), 1, "0 stays free as an FFI-side sentinel");
-        assert_eq!(slot.arm(), 2);
-        assert_eq!(slot.arm(), 3);
+        let first = slot.arm().unwrap();
+        assert_eq!(first, 1, "0 stays free as an FFI-side sentinel");
+        slot.release(first);
+        assert_eq!(slot.arm().unwrap(), 2);
     }
 }

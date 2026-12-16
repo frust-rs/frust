@@ -259,12 +259,19 @@ handled explicitly rather than left to hang or silently corrupt state:
   `Drop` runs, so there is no surviving handle left to strand in the first
   place; the guard's job is specifically the unwind case.
 
-All of the above assumes the recovery `ROLLBACK` itself succeeds. It is
-issued best-effort: if that statement also fails (an I/O error mid-rollback,
-disk full), the transaction can remain open on the handle with no taint
-recorded — a narrow, accepted residual documented in `docs/LIMITATIONS.md`
-(`db-rollback-failure-residual`). If you must be robust against that class
-of failure, drop the handle on any `transaction` error and open a fresh one.
+If the recovery `ROLLBACK` itself fails (an I/O error mid-rollback, disk
+full), the transaction call still returns its own original error, and the
+handle is marked as stuck in a failed transaction. The mark lives on the
+shared connection, so it covers every clone of an `Arc<Database>`. Every
+later call (`execute`, `query`, `transaction`, `schema_version`, `migrate`,
+`execute_batch`) first retries one `ROLLBACK`. If that succeeds, or the
+engine reports no open transaction, the mark clears and the call proceeds.
+If it fails too, the call runs nothing and returns
+`DatabaseError::FailedTransaction`. A handle in this state refuses every call
+until a retried `ROLLBACK` succeeds or the app opens the database again; drop
+the handle and open a fresh one.
+Bare calls never silently join the orphaned transaction, so no writes are
+lost that way.
 
 ---
 

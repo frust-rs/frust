@@ -278,7 +278,7 @@ const NATIVE_WIDGETS_BASE: &[Contribution] = &[
         rel_path: Cow::Borrowed("plugins/native-widgets/platform/android"),
     },
     Contribution::AndroidThemeParent {
-        parent: "Theme.Material3.DayNight.NoActionBar",
+        parent: Cow::Borrowed("Theme.Material3.DayNight.NoActionBar"),
     },
 ];
 
@@ -2022,7 +2022,7 @@ mod tests {
         assert_eq!(
             spec.base[2],
             Contribution::AndroidThemeParent {
-                parent: "Theme.Material3.DayNight.NoActionBar",
+                parent: Cow::Borrowed("Theme.Material3.DayNight.NoActionBar"),
             }
         );
         assert!(

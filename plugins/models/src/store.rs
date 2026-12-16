@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,45 @@ use crate::id::ModelId;
 
 const PART_SUFFIX: &str = ".part";
 const MANIFEST_SUFFIX: &str = ".frust-meta.json";
+/// Resume sidecar of a partial download: the validator that `If-Range` needs.
+const RESUME_SUFFIX: &str = ".part.frust-resume.json";
+
+/// Final paths of every file a running download or an import owns.
+static ACTIVE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Exclusive ownership of the final paths of one download or one import, released on drop
+/// (and so on every return and on a panic). The `.part` and resume sidecar of a claimed path
+/// belong to its holder.
+pub(crate) struct Claim(Vec<PathBuf>);
+
+impl Claim {
+    /// Claims every path, or none: [`ModelsError::Busy`] when one is held or named twice.
+    pub(crate) fn acquire(paths: impl Iterator<Item = PathBuf>) -> Result<Self, ModelsError> {
+        let paths: Vec<PathBuf> = paths.collect();
+        let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        for (i, path) in paths.iter().enumerate() {
+            if active.contains(path) || paths[..i].contains(path) {
+                return Err(ModelsError::Busy);
+            }
+        }
+        active.extend(paths.iter().cloned());
+        Ok(Self(paths))
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        active.retain(|p| !self.0.contains(p));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs once inside the next import on this thread, after the copy and before hashing.
+    static AFTER_COPY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 /// Where a stored file came from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +124,25 @@ fn now_unix() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Lowercase hex SHA-256 of the file at `path`, read in chunks.
+#[cfg(feature = "hub")]
+fn hash_file(path: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1024 * 1024];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(crate::download::to_hex(&hasher.finalize()))
+}
+
 impl ModelStore {
     /// Opens the store under the app data directory, creating it when missing.
     ///
@@ -127,6 +186,21 @@ impl ModelStore {
     /// Where the sidecar manifest of `id` lives.
     pub fn manifest_path_for(&self, id: &ModelId) -> PathBuf {
         with_suffix(self.path_for(id), MANIFEST_SUFFIX)
+    }
+
+    /// Where the resume sidecar of `id` lives: the validator of the response that started the
+    /// partial download. It is never a model, and `list` and `in_progress` skip it.
+    pub(crate) fn resume_path_for(&self, id: &ModelId) -> PathBuf {
+        with_suffix(self.path_for(id), RESUME_SUFFIX)
+    }
+
+    /// Deletes the resume sidecar of `id`. Missing is not an error.
+    pub(crate) fn remove_resume(&self, id: &ModelId) {
+        if let Err(err) = fs::remove_file(self.resume_path_for(id))
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("cannot remove resume sidecar of {}: {err}", id.path());
+        }
     }
 
     fn read_manifest(&self, id: &ModelId) -> Option<ModelManifest> {
@@ -176,7 +250,7 @@ impl ModelStore {
                 };
                 let Some(rel) = rel.to_str() else { continue };
                 let rel = rel.replace(std::path::MAIN_SEPARATOR, "/");
-                if rel.ends_with(MANIFEST_SUFFIX) {
+                if rel.ends_with(MANIFEST_SUFFIX) || rel.ends_with(RESUME_SUFFIX) {
                     continue;
                 }
                 let (rel, is_part) = match rel.strip_suffix(PART_SUFFIX) {
@@ -225,6 +299,7 @@ impl ModelStore {
             self.path_for(id),
             self.part_path_for(id),
             self.manifest_path_for(id),
+            self.resume_path_for(id),
         ] {
             match fs::remove_file(&path) {
                 Ok(()) => {}
@@ -242,30 +317,107 @@ impl ModelStore {
     }
 
     /// Copies `source` into the store as `id` and records an `Imported` manifest.
+    ///
+    /// With the `hub` feature the manifest also records the SHA-256 of the copied bytes, with
+    /// `verified` still `false`: nothing published was compared. Use
+    /// [`import_verified`](Self::import_verified) to check a digest you hold.
+    ///
+    /// Fails with [`ModelsError::Busy`], touching nothing, while a download or another import
+    /// targets `id`; the import holds `id` the same way until the file is stored.
     pub fn import(
         &self,
         source: &Path,
         id: &ModelId,
         licence: Option<String>,
     ) -> Result<LocalModel, ModelsError> {
+        let _claim = Claim::acquire(std::iter::once(self.path_for(id)))?;
+        let (size_bytes, sha256) = self.copy_to_part(source, id)?;
+        self.finalize_import(source, id, licence, size_bytes, sha256, false)
+    }
+
+    /// Copies `source` into the store as `id` only when the copied bytes hash to
+    /// `expected_sha256` (64 hex characters, either case), and records the digest with
+    /// `verified = true`.
+    ///
+    /// The copy is hashed, not the source, which can change while it is read. A malformed digest
+    /// is [`ModelsError::Storage`] before anything is copied. A mismatch deletes the copy, leaves
+    /// any model already stored as `id` untouched, and is [`HubError::Integrity`] (the error a
+    /// download with a wrong digest returns), so this method needs the `hub` feature. While a
+    /// download or another import targets `id` it fails with [`ModelsError::Busy`], like
+    /// [`import`](Self::import).
+    #[cfg(feature = "hub")]
+    pub fn import_verified(
+        &self,
+        source: &Path,
+        id: &ModelId,
+        licence: Option<String>,
+        expected_sha256: &str,
+    ) -> Result<LocalModel, ModelsError> {
+        let expected = expected_sha256.trim().to_ascii_lowercase();
+        if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ModelsError::Storage(
+                "expected sha256 must be 64 hex characters".into(),
+            ));
+        }
+        let _claim = Claim::acquire(std::iter::once(self.path_for(id)))?;
+        let (size_bytes, sha256) = self.copy_to_part(source, id)?;
+        let actual = sha256.unwrap_or_default();
+        if actual != expected {
+            let _ = fs::remove_file(self.part_path_for(id));
+            return Err(crate::error::HubError::Integrity { expected, actual }.into());
+        }
+        self.finalize_import(source, id, licence, size_bytes, Some(actual), true)
+    }
+
+    /// Copies `source` to the part file of `id`; returns its size and, with `hub`, its digest.
+    /// The caller holds the [`Claim`] on `id`.
+    fn copy_to_part(
+        &self,
+        source: &Path,
+        id: &ModelId,
+    ) -> Result<(u64, Option<String>), ModelsError> {
         let part = self.part_path_for(id);
         if let Some(parent) = part.parent() {
             fs::create_dir_all(parent)?;
         }
-        if let Err(err) = fs::copy(source, &part) {
+        // An earlier download's validator describes bytes this copy replaces.
+        self.remove_resume(id);
+        let copied = fs::copy(source, &part).and_then(|_| {
+            #[cfg(test)]
+            if let Some(hook) = AFTER_COPY.with(|h| h.borrow_mut().take()) {
+                hook();
+            }
+            let size = fs::metadata(&part)?.len();
+            #[cfg(feature = "hub")]
+            let digest = Some(hash_file(&part)?);
+            #[cfg(not(feature = "hub"))]
+            let digest = None;
+            Ok((size, digest))
+        });
+        copied.map_err(|err| {
             let _ = fs::remove_file(&part);
-            return Err(err.into());
-        }
-        let size_bytes = fs::metadata(&part)?.len();
+            err.into()
+        })
+    }
+
+    fn finalize_import(
+        &self,
+        source: &Path,
+        id: &ModelId,
+        licence: Option<String>,
+        size_bytes: u64,
+        sha256: Option<String>,
+        verified: bool,
+    ) -> Result<LocalModel, ModelsError> {
         let manifest = ModelManifest {
             source: ModelSource::Imported {
                 original_path: source.to_str().map(str::to_owned),
             },
             size_bytes,
-            sha256: None,
+            sha256,
             downloaded_at_unix: now_unix(),
             licence,
-            verified: false,
+            verified,
         };
         self.finalize_file(id, &manifest)
     }
@@ -301,6 +453,7 @@ impl ModelStore {
     ) -> Result<LocalModel, ModelsError> {
         let path = self.path_for(id);
         fs::rename(self.part_path_for(id), &path)?;
+        self.remove_resume(id);
         exclude_from_backup(&path);
         let json = serde_json::to_vec_pretty(manifest)
             .map_err(|err| ModelsError::Storage(format!("cannot encode manifest: {err}")))?;
@@ -312,5 +465,234 @@ impl ModelStore {
             size_bytes: size,
             manifest: Some(manifest.clone()),
         })
+    }
+}
+
+#[cfg(all(test, feature = "hub"))]
+mod import_tests {
+    use super::*;
+    use crate::error::HubError;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new() -> Self {
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir()
+                .join(format!("frust-models-import-{}-{n}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// SHA-256 of the ASCII bytes `abc`.
+    const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    fn setup(content: &[u8]) -> (Temp, ModelStore, PathBuf, ModelId) {
+        let tmp = Temp::new();
+        let store = ModelStore::with_root(tmp.0.join("store")).unwrap();
+        let source = tmp.0.join("source.onnx");
+        fs::write(&source, content).unwrap();
+        (tmp, store, source, "ns/repo/m.onnx".parse().unwrap())
+    }
+
+    #[test]
+    fn matching_digest_is_stored_verified_in_either_case() {
+        for digest in [ABC.to_owned(), ABC.to_ascii_uppercase()] {
+            let (_tmp, store, source, id) = setup(b"abc");
+            let model = store
+                .import_verified(&source, &id, Some("mit".into()), &digest)
+                .unwrap();
+            let manifest = model.manifest.unwrap();
+            assert_eq!(manifest.sha256.as_deref(), Some(ABC));
+            assert!(manifest.verified);
+            assert_eq!(manifest.licence.as_deref(), Some("mit"));
+            assert_eq!(fs::read(&model.path).unwrap(), b"abc");
+            assert!(store.in_progress().is_empty());
+        }
+    }
+
+    #[test]
+    fn mismatch_is_integrity_and_keeps_the_existing_model() {
+        let (_tmp, store, source, id) = setup(b"abc");
+        store.import(&source, &id, None).unwrap();
+        let other = source.with_file_name("other.onnx");
+        fs::write(&other, b"different").unwrap();
+        let err = store.import_verified(&other, &id, None, ABC).unwrap_err();
+        assert!(
+            matches!(err, ModelsError::Hub(HubError::Integrity { ref expected, .. }) if expected == ABC),
+            "{err:?}"
+        );
+        assert!(store.in_progress().is_empty());
+        let kept = store.get(&id).unwrap();
+        assert_eq!(fs::read(&kept.path).unwrap(), b"abc");
+        assert_eq!(kept.manifest.unwrap().sha256.as_deref(), Some(ABC));
+    }
+
+    #[test]
+    fn malformed_digest_is_refused_before_copying() {
+        let (_tmp, store, source, id) = setup(b"abc");
+        for bad in ["", "abc", &"g".repeat(64), &format!("{ABC}0")] {
+            let err = store.import_verified(&source, &id, None, bad).unwrap_err();
+            assert!(matches!(err, ModelsError::Storage(_)), "{bad}: {err:?}");
+        }
+        assert!(!store.part_path_for(&id).exists());
+        assert!(store.get(&id).is_none());
+    }
+
+    #[test]
+    fn plain_import_records_the_digest_but_stays_unverified() {
+        let (_tmp, store, source, id) = setup(b"abc");
+        let manifest = store.import(&source, &id, None).unwrap().manifest.unwrap();
+        assert_eq!(manifest.sha256.as_deref(), Some(ABC));
+        assert!(!manifest.verified);
+    }
+}
+
+#[cfg(test)]
+mod claim_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::rc::Rc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new() -> Self {
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir =
+                std::env::temp_dir().join(format!("frust-models-claim-{}-{n}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn setup(content: &[u8]) -> (Temp, ModelStore, PathBuf, ModelId) {
+        let tmp = Temp::new();
+        let store = ModelStore::with_root(tmp.0.join("store")).unwrap();
+        let source = tmp.0.join("source.onnx");
+        fs::write(&source, content).unwrap();
+        (tmp, store, source, "ns/repo/m.onnx".parse().unwrap())
+    }
+
+    /// Runs `hook` inside the next import on this thread, while it holds its claim.
+    fn during_next_import(hook: impl FnOnce() + 'static) {
+        AFTER_COPY.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    fn is_free(store: &ModelStore, id: &ModelId) -> bool {
+        Claim::acquire(std::iter::once(store.path_for(id))).is_ok()
+    }
+
+    #[test]
+    fn a_second_import_of_one_id_during_an_import_is_busy() {
+        let (_tmp, store, source, id) = setup(b"first");
+        let other = source.with_file_name("other.onnx");
+        fs::write(&other, b"second").unwrap();
+        let inner: Rc<RefCell<Option<Result<LocalModel, ModelsError>>>> = Rc::default();
+        let (s, i, out) = (store.clone(), id.clone(), inner.clone());
+        during_next_import(move || {
+            *out.borrow_mut() = Some(s.import(&other, &i, None));
+        });
+        let model = store.import(&source, &id, None).unwrap();
+        assert!(
+            matches!(*inner.borrow(), Some(Err(ModelsError::Busy))),
+            "{:?}",
+            inner.borrow()
+        );
+        assert_eq!(fs::read(&model.path).unwrap(), b"first");
+        assert_eq!(model.size_bytes, 5);
+        assert!(is_free(&store, &id));
+    }
+
+    #[test]
+    fn the_claim_is_free_after_success_a_copy_error_and_a_panic() {
+        let (tmp, store, source, id) = setup(b"abc");
+        store.import(&source, &id, None).unwrap();
+        assert!(is_free(&store, &id));
+
+        let missing = tmp.0.join("missing.onnx");
+        assert!(matches!(
+            store.import(&missing, &id, None),
+            Err(ModelsError::Io(_))
+        ));
+        assert!(is_free(&store, &id));
+
+        during_next_import(|| panic!("hook panics inside the import"));
+        let panicked = catch_unwind(AssertUnwindSafe(|| store.import(&source, &id, None)));
+        assert!(panicked.is_err());
+        assert!(is_free(&store, &id));
+        assert_eq!(
+            fs::read(store.import(&source, &id, None).unwrap().path).unwrap(),
+            b"abc"
+        );
+    }
+
+    #[cfg(feature = "hub")]
+    #[test]
+    fn the_claim_is_free_after_a_digest_mismatch() {
+        let (_tmp, store, source, id) = setup(b"abc");
+        let err = store
+            .import_verified(&source, &id, None, &"0".repeat(64))
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            ModelsError::Hub(crate::error::HubError::Integrity { .. })
+        ));
+        assert!(is_free(&store, &id));
+    }
+
+    #[cfg(feature = "hub")]
+    #[test]
+    fn a_download_started_during_an_import_is_busy() {
+        use crate::download::{DownloadRequest, DownloadSink, Downloader};
+        use crate::hub::HubClient;
+
+        /// SHA-256 of the ASCII bytes `abc`.
+        const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        for verified in [false, true] {
+            let (_tmp, store, source, id) = setup(b"abc");
+            let started: Rc<RefCell<Option<bool>>> = Rc::default();
+            let (s, i, out) = (store.clone(), id.clone(), started.clone());
+            during_next_import(move || {
+                // Refused before any connection: nothing listens on this loopback port.
+                let request =
+                    DownloadRequest::from_url("http://127.0.0.1:9/m.onnx", i, None, None).unwrap();
+                let sink: DownloadSink = std::sync::Arc::new(|_| {});
+                let client = HubClient::new().unwrap();
+                let busy = matches!(
+                    Downloader::start(&client, &s, request, sink),
+                    Err(ModelsError::Busy)
+                );
+                *out.borrow_mut() = Some(busy);
+            });
+            let model = if verified {
+                store.import_verified(&source, &id, None, ABC).unwrap()
+            } else {
+                store.import(&source, &id, None).unwrap()
+            };
+            assert_eq!(*started.borrow(), Some(true), "verified={verified}");
+            assert_eq!(fs::read(&model.path).unwrap(), b"abc");
+            assert!(is_free(&store, &id));
+        }
     }
 }

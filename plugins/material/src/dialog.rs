@@ -54,16 +54,15 @@
 //!   `icon` are optional and unexercised by any in-repo consumer; adding the
 //!   `icon == null` cross-axis-centering branch throughout the panel's layout
 //!   is deferred rather than carried speculatively.
-//! - **The full-screen header's close button dismisses unstaged.** The host's
-//!   staged exit ramp is driven by [`crate::overlay::modal::OverlayModalWidget::request_dismiss`],
-//!   a method private to that module — content (this file) has no reach into
-//!   it. The header's own close affordance (leading, per the reference —
+//! - **The full-screen header's close button stages its exit through the
+//!   handle.** The header's own close affordance (leading, per the reference —
 //!   unlike the host's own trailing-corner `close_button` chrome, which this
-//!   variant turns off) instead fires the same `on_dismiss` callback
-//!   [`crate::overlay::modal::show_overlay_modal`] wires to `controller.pop()`
-//!   directly — an immediate pop, skipping the slide-down ramp. Escape and an
-//!   Android back press still get the full staged exit (the host's own
-//!   paths); there is no scrim to tap (the panel is full-bleed).
+//!   variant turns off) requests the host's staged exit through the installed
+//!   [`ModalDismiss`] (`.dismiss_handle(handle)`), so it ramps out like Escape
+//!   and an Android back press, and the app's `on_dismiss` fires once at the
+//!   end of the ramp. With no handle installed it fires `on_dismiss` directly
+//!   — the host wires that to `controller.pop()`, an immediate pop with no
+//!   ramp. There is no scrim to tap (the panel is full-bleed).
 //! - **The selection list has no scroll physics.** The reference caps it at
 //!   `0.45 * viewport height` inside a `SingleChildScrollView`; this port has
 //!   no viewport reference available this deep in the content tree and does
@@ -1247,11 +1246,10 @@ impl<State: 'static> FullScreenDialogView<State> {
     }
 
     /// Install the app-triggered staged-dismiss handle, so the header's own
-    /// trailing action (a "Save") closes the dialog through the host's exit
-    /// ramp instead of a raw, unstaged `controller.pop()` — see
-    /// [`DialogView::dismiss_handle`]. The header's *close* affordance is not
-    /// routed through it: it fires `on_dismiss` directly (see
-    /// [`Self::dismissable`]), which is this family's own unstaged exit.
+    /// trailing action (a "Save") and its close affordance both close the
+    /// dialog through the host's exit ramp instead of a raw, unstaged
+    /// `controller.pop()` — see [`DialogView::dismiss_handle`]. Without a
+    /// handle the close affordance fires `on_dismiss` directly.
     pub fn dismiss_handle(mut self, dismiss: ModalDismiss) -> Self {
         self.dismiss_handle = Some(dismiss);
         self
@@ -1272,6 +1270,7 @@ impl<State: 'static> FullScreenDialogView<State> {
             body: self.body.clone(),
             action: self.action.clone(),
             on_dismiss: self.on_dismiss.clone(),
+            dismiss_handle: self.dismiss_handle.clone(),
             close_label: self.close_label.clone().unwrap_or_else(|| {
                 MaterialStrings::from_build_context()
                     .dialog_close_a11y
@@ -1321,9 +1320,7 @@ impl<State: 'static> OverlayModalContent<State> for FullScreenDialogView<State> 
 
     fn modal_dismissable(&self) -> bool {
         // The header's own close affordance always dismisses (see
-        // `FullScreenDialogView::dismissable`'s doc) — but that reaches
-        // `on_dismiss` directly rather than through the host's staged
-        // request-dismiss/back-signal path, so `dismissable` here still
+        // `FullScreenDialogView::dismissable`'s doc), so `dismissable` here
         // governs only Escape/back, matching every other variant.
         self.dismissable
     }
@@ -1350,6 +1347,9 @@ struct FullScreenPanelView<State: 'static> {
     body: Rc<AnyView<State>>,
     action: Option<Rc<AnyView<State>>>,
     on_dismiss: Option<OnDismiss<State>>,
+    /// The app's staged-dismiss handle; the close button requests through it
+    /// when installed.
+    dismiss_handle: Option<ModalDismiss>,
     /// The close affordance's accessible name, resolved at compose time
     /// (setter > ambient theme > English).
     close_label: String,
@@ -1365,14 +1365,18 @@ struct FullScreenPanelWidget {
 }
 
 /// Build the header close affordance's view — [`icon_button`] over
-/// [`crate::icons::CLOSE`], firing `on_dismiss` directly (see the module
+/// [`crate::icons::CLOSE`]: it requests the staged exit through `handle` when
+/// one is installed, and otherwise fires `on_dismiss` directly (see the module
 /// docs' *Deliberate v1 scope cuts*).
 fn close_view<State: 'static>(
     on_dismiss: Option<OnDismiss<State>>,
+    handle: Option<ModalDismiss>,
     label: &str,
 ) -> impl View<State> {
     icon_button(icon(crate::icons::CLOSE), move |state: &mut State| {
-        if let Some(on_dismiss) = &on_dismiss {
+        if let Some(handle) = &handle {
+            handle.dismiss();
+        } else if let Some(on_dismiss) = &on_dismiss {
             on_dismiss(state);
         }
     })
@@ -1398,7 +1402,11 @@ impl<State: 'static> View<State> for FullScreenPanelView<State> {
     fn build(&self, ctx: &mut BuildCtx<'_>) -> FullScreenPanelWidget {
         FullScreenPanelWidget {
             close: build_child(
-                &close_view::<State>(self.on_dismiss.clone(), &self.close_label),
+                &close_view::<State>(
+                    self.on_dismiss.clone(),
+                    self.dismiss_handle.clone(),
+                    &self.close_label,
+                ),
                 ctx,
             ),
             title: build_child(&header_title_view::<State>(&self.title), ctx),
@@ -1415,8 +1423,16 @@ impl<State: 'static> View<State> for FullScreenPanelView<State> {
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
         let mut flags = rebuild_child(
-            &close_view::<State>(prev.on_dismiss.clone(), &prev.close_label),
-            &close_view::<State>(self.on_dismiss.clone(), &self.close_label),
+            &close_view::<State>(
+                prev.on_dismiss.clone(),
+                prev.dismiss_handle.clone(),
+                &prev.close_label,
+            ),
+            &close_view::<State>(
+                self.on_dismiss.clone(),
+                self.dismiss_handle.clone(),
+                &self.close_label,
+            ),
             &mut element.close,
             ctx,
         );
@@ -1461,7 +1477,11 @@ impl<State: 'static> View<State> for FullScreenPanelView<State> {
 
     fn teardown(&self, element: &mut FullScreenPanelWidget, ctx: &mut BuildCtx<'_>) {
         teardown_child(
-            &close_view::<State>(self.on_dismiss.clone(), &self.close_label),
+            &close_view::<State>(
+                self.on_dismiss.clone(),
+                self.dismiss_handle.clone(),
+                &self.close_label,
+            ),
             &mut element.close,
             ctx,
         );
@@ -2058,6 +2078,64 @@ mod tests {
             dialog::<NavState>().compose().dismiss_handle.is_none(),
             "and none is invented for a variant that was handed none"
         );
+    }
+
+    /// The header close button's centre in the 400x600 window.
+    const CLOSE_AT: (f64, f64) = (24.0, 32.0);
+
+    /// Show a full-screen dialog with `handle` installed when given. The
+    /// navigator mount rewires `on_dismiss` to the page pop, so a pop shows up
+    /// as one entry in `results`.
+    fn show_recording_full_screen(h: &mut Harness, handle: Option<ModalDismiss>) {
+        show_full_screen_dialog(
+            &h.controller,
+            move || {
+                let view = full_screen_dialog("Edit", sized(200.0, 200.0));
+                match &handle {
+                    Some(handle) => view.dismiss_handle(handle.clone()),
+                    None => view,
+                }
+            },
+            |state: &mut NavState, result: PopResult| {
+                state.results.push(result.take::<bool>());
+            },
+        );
+        h.pass();
+        h.settle();
+    }
+
+    fn tap_close(h: &mut Harness) {
+        h.event(&ev(PointerPhase::Down, CLOSE_AT.0, CLOSE_AT.1));
+        h.event(&ev(PointerPhase::Up, CLOSE_AT.0, CLOSE_AT.1));
+        h.flush();
+    }
+
+    #[test]
+    fn the_full_screen_close_with_a_handle_runs_the_ramp_and_dismisses_once() {
+        let mut h = Harness::new();
+        show_recording_full_screen(&mut h, Some(ModalDismiss::new()));
+        assert_eq!(h.controller.depth(), 2);
+        tap_close(&mut h);
+        assert!(h.state.results.is_empty(), "still ramping out");
+        assert_eq!(h.controller.depth(), 2, "nothing popped during the ramp");
+        // A second press while the exit is staging must not stage another.
+        tap_close(&mut h);
+        h.settle_exit();
+        h.flush();
+        assert_eq!(h.state.results, vec![None], "dismissed exactly once");
+        assert_eq!(h.controller.depth(), 1);
+    }
+
+    #[test]
+    fn the_full_screen_close_without_a_handle_dismisses_at_once() {
+        let mut h = Harness::new();
+        show_recording_full_screen(&mut h, None);
+        tap_close(&mut h);
+        assert_eq!(h.state.results, vec![None], "popped at once, no ramp");
+        h.settle_exit();
+        h.flush();
+        assert_eq!(h.state.results, vec![None]);
+        assert_eq!(h.controller.depth(), 1);
     }
 
     // --- 3. Existing consumer compile shape (mirrors `examples/huddle`). ---
