@@ -26,8 +26,9 @@ adb shell am start -a android.intent.action.VIEW -d native-widgets-demo://sectio
 Run it with `false` (Mode A: overlays show the popover and badge over the native views) and, after a
 force-stop, with `true` (Mode B: the overlay ops are ignored and the main surface shows the same
 content). The "Interleaved" checkbox shows the known limit (`android-overlays-cover-later-slots`).
-Device outcome (Pixel 5): the overlay, rotation and Mode B legs pass; a newly attached or recreated
-overlay surface gets no frame while the app is idle (`android-overlays-opt-in-pending-device-leg`).
+Device outcome (Pixel 5, Android 14; OnePlus 9, Android 15): the overlay, rotation and Mode B legs
+pass, an overlay is repainted within one frame of a slot remount or background-to-foreground, and
+rapid toggles leave no overlay `SurfaceView` behind.
 
 ## Apple overlay manual test (macOS + iOS)
 

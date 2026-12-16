@@ -80,8 +80,12 @@ pending-edit reporting.
   references must be linked by the app. `Contribution::IosLibrary` (first used by `onnx`; a
   manifest's `libraries` key) appends `-l<name>` to the same lists. A manifest `libraries` name
   starting with `-` or `.` is refused. New apps are scaffolded at iOS 15.1.
-  `Contribution::AndroidThemeParent` (built-in only; `native-widgets`, whose three contributions are
-  it, the Cargo dependency and its Gradle module, asks for `Theme.Material3.DayNight.NoActionBar`)
+  `Contribution::AndroidThemeParent` (`native-widgets`, whose three contributions are
+  it, the Cargo dependency and its Gradle module, asks for `Theme.Material3.DayNight.NoActionBar`;
+  a manifest-described plugin sets it with the `theme-parent` key of its `android` table; when two
+  installed plugins want different parents, the one kept is the installed plugin whose parent
+  `FrustAppTheme` already has, else the first installed manifest-described plugin by id, and the
+  other is reported pending naming both)
   is decided by the manifest's activity theme first: a `Theme.Material3`,
   `Theme.Material3Expressive` or `Theme.MaterialComponents` style is already satisfied; under
   `@style/FrustAppTheme` the parent is followed through the app's styles and rewritten when it is

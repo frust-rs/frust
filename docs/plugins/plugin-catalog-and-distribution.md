@@ -47,7 +47,8 @@ the plugin catalog.
   replaces `com.apple.developer.associated-domains`, so a plugin contributing the same key is
   skipped); `MavenRepository` writes a group-filtered `exclusiveContent` block at the `//
   frust:plugin-repositories` marker of `android/settings.gradle.kts`, idempotent by url;
-  `AndroidThemeParent` (built-in only; `native-widgets`' Material 3 parent) sets the parent of the
+  `AndroidThemeParent` (`native-widgets`' Material 3 parent, or a manifest's `theme-parent`) sets
+  the parent of the
   app-owned `FrustAppTheme` style unless it already leads to a Material theme, and refuses an app
   whose activity uses neither a defined `FrustAppTheme` nor a Material theme
   ([CLI_ARCHITECTURE.md](../CLI_ARCHITECTURE.md)). A `PluginSpec`/`FeatureSpec` may state
