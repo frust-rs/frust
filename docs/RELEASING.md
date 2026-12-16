@@ -72,7 +72,7 @@ Members with `publish = false` (`frust-testing`, the demo and gallery packages) 
 5. Tag the bump commit: `git tag -a vX.Y.Z -m "Frust X.Y.Z"`, then `git push origin vX.Y.Z`.
 6. The tag runs `.github/workflows/release.yml`, which publishes and creates the GitHub release
    (see "First release and Trusted Publishing"). Watch the run; re-run a failed `publish` job.
-   If it ends with exit 3 naming new crates, do "New crates" below, then re-run the job.
+   If it fails naming new crates, do "New crates" below, then re-run the job.
 7. Edit the GitHub release's generated notes into a summary of the changes since the previous tag.
    The summary names every entry under the section's Breaking heading. Copy the notes from
    `CHANGELOG.md`'s section for the tag; the bump commit (step 3) moves the Unreleased heading to

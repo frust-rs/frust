@@ -45,7 +45,7 @@ to it read-only, with a one-time warning), but migrating gets every artifact und
    from a fresh scaffold.
 5. `windows/build.rs`: read `build/desktop/windows/icon.ico`, not the project-root
    `windows/icon.ico`.
-6. `.gitignore`: track `/build` (keep `/target`).
+6. `.gitignore`: ignore `/build` (keep `/target`).
 7. Run `frust clean` once — it also removes the legacy paths (`android/app/build`, `android/build`,
    `android/.gradle`, `android/app/src/main/jniLibs`, `dist/`).
 

@@ -44,25 +44,26 @@ feature passthrough, `frust clean`, or the devtools client and metrics sampler.
   `build_info::resolve_version` picks `--build-name`/`--build-number`, else `[app]
   version`/`build-number`, else the platform default (a `ResolvedVersion` recording each value's
   `VersionSource`). On the four `build` lanes only (`apk`, `appbundle`, `ios`, `ipa`, in any build
-  mode), `extra_features()`'s output is charset-validated
-  (`feature_token_charset_ok`/ `validate_feature_token_charset`, cargo's own `[A-Za-z0-9_.-]+`,
-  optionally `<pkg>/`-prefixed; `crates/frust-cli/src/cli.rs`) and then refused outright if any
-  token would enable the in-app devtools listener (`refuse_devtools_features`,
-  `crates/frust-cli/src/commands/build.rs`; `is_devtools_token` matches `devtools`, `hotpatch` (it
-  implies devtools), any `*/devtools` or `*/hotpatch`, plus a one-level app alias via
-  `cargo_manifest::feature_enables_devtools` under `frust` or the cargo-resolved key, `?/` too,
-  failing closed to any key when cargo cannot resolve it) — release artifacts must keep the listener
-  compiled out (see [DEVTOOLS_ARCHITECTURE.md](../DEVTOOLS_ARCHITECTURE.md)'s Trust model);
-  `frust run` skips both checks. The surviving list is threaded into
-  `frust-drive::cargo_manifest::resolve_release_features(.., extra)`, which appends it
-  strictly *after* the build mode's own `frust/perf-trace`+`frust/devtools`/`lean` selection.
+  mode), `extra_features()`'s output is charset-validated (`feature_token_charset_ok`/
+  `validate_feature_token_charset`, cargo's own `[A-Za-z0-9_.-]+`, optionally `<pkg>/`-prefixed;
+  `crates/frust-cli/src/cli.rs`) and then refused outright if any token would enable the in-app
+  devtools listener (`refuse_devtools_features`, `crates/frust-cli/src/commands/build.rs`;
+  `is_devtools_token` matches `devtools`, `hotpatch` (it implies devtools), any `*/devtools` or
+  `*/hotpatch`, plus a one-level app alias via `cargo_manifest::feature_enables_devtools` under
+  `frust` or the cargo-resolved key, `?/` too, failing closed to any key when cargo cannot resolve
+  it) — release artifacts must keep the listener compiled out (see
+  [DEVTOOLS_ARCHITECTURE.md](../DEVTOOLS_ARCHITECTURE.md)'s Trust model); `frust run` skips both
+  checks. The surviving list is threaded into
+  `frust-drive::cargo_manifest::resolve_release_features(.., extra)`, which appends it strictly
+  *after* the build mode's own `frust/perf-trace`+`frust/devtools`/`lean` selection.
   Debug/profile/hot builds spell the mode's features `<key>/perf-trace`, `<key>/devtools`,
   `<key>/hotpatch` (`<key>` from `frust-drive::facade_key`). Reaches `android_build` (base64
   `-Pfrust.cargoFeatures` CSV), `ios_build` (`FRUST_FEATURES` CSV; the shared step is
   `ios_build::resolve_features_b64`) — both carry the mapped names — `android_run`, `ios_run`, and
-  the desktop `cargo run` plan. `build macos|windows|linux` refuses it outright
-  (`reject_unplumbed_features`) — `desktop_build::build`'s entry point carries no parameter for it,
-  so silently dropping the flag would compile a bundle without the feature the caller asked for.
+  the desktop `cargo run` plan. `build macos|windows|linux|web` refuses it outright
+  (`reject_unplumbed_features`) — neither `desktop_build::build`'s entry point nor the web pipeline
+  carries a parameter for it, so silently dropping the flag would compile an artifact without the
+  feature the caller asked for.
 
 ## Key Types
 

@@ -38,14 +38,14 @@ excluded from it.
 Also run `scripts/ci/erasure-check.sh` (the any-erasure tripwire: no redundant `any()`, literal
 vec-list containers, homogeneous `vec![any(..), ..]` list arguments (T5), fully erased list
 arguments of a sequence API that should be tuples (T6), or single-erasure helpers still returning
-`AnyView` (T7); fix with `scripts/codemod/frust_any_codemod.py --write --t5 --t6 --t7`, or mark a
-site that must stay erased `// erasure: keep <why>` (with a reason; placements in
-[WIDGETS_CODE_STANDARDS.md](../WIDGETS_CODE_STANDARDS.md) § Erase at the API Boundary); the same
-command also runs rule U: any unmarked `any()` under `examples/` and `benchmarks/` fails
-(`examples/hotpatch-spike` excluded), while framework and plugin internals are not audited by U; the
-same command runs as a CI hygiene step). A change to the `hotpatch` feature, `frust-hotpatch` or the
-patch builder also runs `scripts/ci/hotpatch-feature-gate.sh` and `scripts/ci/hotpatch-canary.sh` —
-commands and what each proves in `docs/DEVELOPMENT.md` § Test.
+`AnyView` (T7); fix with `python3 -I scripts/codemod/frust_any_codemod.py --write --t5 --t6 --t7
+<paths>` then `cargo fmt`, or mark a site that must stay erased `// erasure: keep <why>` (with a
+reason; placements in [WIDGETS_CODE_STANDARDS.md](../WIDGETS_CODE_STANDARDS.md) § Erase at the API
+Boundary); the same command also runs rule U: any unmarked `any()` under `examples/` and
+`benchmarks/` fails (`examples/hotpatch-spike` excluded), while framework and plugin internals are
+not audited by U; the same command runs as a CI hygiene step). A change to the `hotpatch` feature,
+`frust-hotpatch` or the patch builder also runs `scripts/ci/hotpatch-feature-gate.sh` and
+`scripts/ci/hotpatch-canary.sh` — commands and what each proves in `docs/DEVELOPMENT.md` § Test.
 
 `frust-gpu` and `frust-engine` are plain dependencies of `frust-render` (not a cargo feature) —
 their host-only tests already ride the chain above; their real-GPU arms are separate, `--ignored`

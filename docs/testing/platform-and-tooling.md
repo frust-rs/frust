@@ -66,9 +66,9 @@ Use the owning test layer:
 - `frust-cli`: argument/dispatch tests, scaffold content tests, profile-sync tripwires, and ignored
   real Cargo/Gradle/Xcode build gates. Behaviour that only exists while the process is *dying* (the
   release-signing file's signal-time cleanup) is covered by spawning the compiled binary against a
-  faked toolchain — a stub `rustup`/`cargo`/`java` on `PATH` and a `gradlew` that sleeps — then
-  signalling its process group: real signals, no SDK, and fast enough to stay in the default gate
-  rather than behind `--ignored`.
+  faked toolchain — a stub `rustup`/`cargo` on `PATH`, a `JAVA_HOME` holding a stub `java`, and a
+  `gradlew` that sleeps — then signalling its process group: real signals, no SDK, and fast enough
+  to stay in the default gate rather than behind `--ignored`.
 - `frust-tui`: engine/update tests and terminal snapshots at normal, narrow, and minimum sizes;
   retain manual terminal restoration and live mouse/keyboard checks.
 - Templates: render, parse, and compile generated projects; Android and iOS host projects must

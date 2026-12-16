@@ -5,9 +5,10 @@ table, so a patch library built from edited code takes effect in a running proce
 restart. It is a frust-owned port of the [subsecond](https://crates.io/crates/subsecond) 0.7.10
 runtime and stays wire-compatible with `dx` (dioxus-cli) 0.7.10, which still builds the patches.
 
-The crate is published with the workspace so that `frust-core`'s optional dependency on it
-resolves from crates.io. It is reached only through `frust-core`'s opt-in `hotpatch` feature and is
-absent from every default dependency graph.
+The crate is published with the workspace so that `frust-core`'s optional dependency on it resolves
+from crates.io. It is reached only through the opt-in `hotpatch` features of `frust-core` (the
+jump-table seam) and `frust-shell-common` (the in-app apply), which the facade's own `hotpatch`
+feature enables, and is absent from every default dependency graph.
 
 ## Scope
 

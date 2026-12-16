@@ -21,8 +21,9 @@ cargo build --workspace --locked \
 
 `frust-drive`/`frust-tui` ride this gate automatically (root workspace members); so do the five
 design-system plugin crates (`plugins/{glyph,material,cupertino,shadcn,beui}`); `cargo fmt --check`
-is rustfmt's defaults (no `rustfmt.toml`). The root command builds default features only, so the
-`bundled-fonts`-off arm (frust-glyph/frust-material/frust-shadcn) and `complex-scripts`-off arm
+uses rustfmt's defaults apart from the root `rustfmt.toml`, which pins `edition` and `style_edition`
+to 2024 (the standalone workspaces inherit it). The root command builds default features only, so
+the `bundled-fonts`-off arm (frust-glyph/frust-material/frust-shadcn) and `complex-scripts`-off arm
 (frust-text; a per-crate `-p` run outside frust-text/frust-ui builds it without) are covered by:
 
 ```bash
@@ -32,9 +33,10 @@ cargo clippy -p frust-glyph -p frust-material -p frust-shadcn --no-default-featu
 
 `ScrollView`/`ListView`'s default scroll feel is platform-adaptive
 (`frust_widgets::physics::default_physics`): Android → Clamping+Stretch, every other host →
-Bouncing+Translate ([WIDGETS_ARCHITECTURE.md](../WIDGETS_ARCHITECTURE.md)). A host `cargo
-test --workspace` run therefore only exercises the non-Android (Bouncing) arm; the Android arm is
-`#[cfg(target_os = "android")]`-gated and compiles only under the Android compile gate below.
+Bouncing+Translate ([WIDGETS_ARCHITECTURE.md](../WIDGETS_ARCHITECTURE.md)). A host `cargo test
+--workspace` run therefore only exercises the non-Android (Bouncing) arm; the choice is a
+`cfg!(target_os = "android")` expression, so both arms compile on every host, but the Android arm
+runs only in an Android build.
 
 Additionally run:
 

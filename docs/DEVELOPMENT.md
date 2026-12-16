@@ -3,8 +3,9 @@
 This is the shared index — prerequisites, build/run/test gates, benchmarks, instrumentation, the
 version-pin *policy*, platform-support floors, known issues; the canonical test-tier, golden-image,
 headless GPU and Android emulator runbook is `docs/TESTING.md`. Per-unit device gates, template
-work, and the version-pin rows each unit owns live in its spoke (WIDGETS and NATIVE_WIDGETS have
-none — everything they need is here; AI's live in [AI_ARCHITECTURE.md](AI_ARCHITECTURE.md)):
+work, and the version-pin rows each unit owns live in its spoke (WIDGETS, NATIVE_WIDGETS and
+DEVTOOLS have none — everything they need is here; AI's live in
+[AI_ARCHITECTURE.md](AI_ARCHITECTURE.md)):
 
 | Unit | Development spoke | Holds |
 |------|-------------------|-------|

@@ -25,13 +25,14 @@ async, unlike `frust-drive`, and owns no runtime of its own — `serve`/`serve_e
 whatever runtime the caller (a standalone binary, or `frust-tui`'s own runtime) drives them from;
 every call it makes into `frust-drive` goes through `tokio::task::spawn_blocking`, never a runtime
 worker directly. Its own dependency surface is `frust-drive` + `frust-devtools-protocol` (the same
-sanctioned leaf) plus `rmcp`/`axum`/`tokio`/`tokio-util`/`base64`/`serde`/`log` — never
+sanctioned leaf) plus
+`rmcp`/`axum`/`tokio`/`tokio-util`/`base64`/`serde`/`serde_json`/`anyhow`/`log` — never
 `frust-devtools`, never a framework crate, not even as a dev-dependency (the tooling-isolation rule
 this widens is [ARCHITECTURE.md](../ARCHITECTURE.md)'s). Trust model: bound to `127.0.0.1` only,
 guarded by rmcp's default Host-header check and an Origin allowlist (a page on any loopback http
 origin is accepted; any other Origin gets 403), with **no MCP-level authentication** — any local
-process that can reach the port can connect and drive apps through it, a deliberate v1 stance
-(the devtools handshake token still protects the app-side service itself; see
+process that can reach the port can connect and drive apps through it, a deliberate v1 stance (the
+devtools handshake token still protects the app-side service itself; see
 [DEVTOOLS_ARCHITECTURE.md](../DEVTOOLS_ARCHITECTURE.md)).
 
 ## Key Types
