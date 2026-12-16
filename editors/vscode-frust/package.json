@@ -36,11 +36,6 @@
         "configurationAttributes": {
           "launch": {
             "properties": {
-              "projectRoot": {
-                "type": "string",
-                "description": "Path to the Frust project root. Defaults to the workspace folder.",
-                "default": "${workspaceFolder}"
-              },
               "device": {
                 "type": "string",
                 "description": "Target device ID to run/debug on. Defaults to the desktop preview when omitted."

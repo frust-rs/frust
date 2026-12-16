@@ -135,21 +135,30 @@ scripts/ci/web-smoke.sh --self-test    # exercise the log assertions on fixtures
 ```
 
 It builds this crate for `wasm32-unknown-unknown`, runs `wasm-bindgen` (exactly 0.2.128) into a
-temp dist with the framework host page, serves it on 127.0.0.1 and boots
-`index.html?case=button&theme=light&embed=1&log=info` twice (the second adds `&arm=webgl`) in
-headless Chrome, reading the console from `--enable-logging=stderr`. Both modes fail on a panic, a
-`RuntimeError`, a `[frust-web]` error line or a missing `wasm module initialized`. Lenient
-reports `no compatible GPU adapter` as a warning; strict also requires
-`frust: render surface online`. Exit codes: 0 pass, 1 assertion failure, 2 usage or toolchain
-error.
+temp dist with the framework host page, serves it on 127.0.0.1 and boots it twice in headless
+Chrome with `?case=button&theme=light&embed=1&log=info`, reading the console from
+`--enable-logging=stderr`. Both modes fail on a panic, a `RuntimeError`, a `[frust-web]` error line
+or a missing `wasm module initialized`. Lenient reports `no compatible GPU adapter` as a warning;
+strict also requires `frust: render surface online`. Exit codes: 0 pass, 1 assertion failure, 2
+usage or toolchain error.
+
+The two boots load pages the script writes into its own serve directory, beside links to the dist
+(which it never writes): copies of the framework's `index.html` with classic scripts inserted
+before the module script. Both log `[web-smoke] canvas context: <type>` for each canvas context
+created, which names the backend (`webgpu` or `webgl2`); a release build logs no backend line of
+its own. The `default` boot only reports the backend. The `webgl` boot first shadows
+`navigator.gpu` with an own `undefined` property, as this directory's `index.html` does for
+`?arm=webgl`, so wgpu takes its GL backend; it fails if a `webgpu` context appears and, strict, if
+no `webgl2` one does. The framework, the shell and the app have no backend choice.
 
 Which flags expose a headless GPU adapter differs per Chrome build, so each boot walks a ladder of
 flag sets (SwiftShader WebGL, SwiftShader GLES, SwiftShader Vulkan for WebGPU, bare WebGPU, none)
 until one logs `render surface online`; `FRUST_WEB_SMOKE_GPU_FLAGS="<flags>"` pins one set.
-`--no-sandbox` is passed only when `CI` is set or `FRUST_WEB_SMOKE_NO_SANDBOX=1`. The smoke proves
-boot and the first surface, not pixels; the `frust-testing` `webgl` golden gate stays the manual
-pixel gate. The framework page ignores `?arm=webgl`, so the second boot exercises the default arm
-again.
+`--no-sandbox` is passed only when `CI` is set or `FRUST_WEB_SMOKE_NO_SANDBOX=1`. Without `CHROME`
+the script looks for `google-chrome`, `google-chrome-stable`, `chromium` and `chromium-browser` on
+`PATH`, then the macOS `/Applications/Google Chrome.app` binary. The smoke proves boot, the first
+surface and the backend, not pixels; the `frust-testing` `webgl` golden gate stays the manual pixel
+gate.
 
 ## What does not work on the web
 
