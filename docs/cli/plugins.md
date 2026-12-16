@@ -37,7 +37,7 @@ pending-edit reporting.
   with a `min_ios`) and a registry value that can never apply is `InvalidContribution`. The built-in
   registry's thirty-two top-level entries include the five design-system plugins (`glyph`/
   `material`/`cupertino`/`shadcn`/`beui`) — the TUI's Add Plugin dialog lists the built-in registry
-  only, not manifest-described plugins. The newest are `models` (the Cargo dependency plus the app's
+  plus the plugins a project dependency declares in its own package manifest. The newest are `models` (the Cargo dependency plus the app's
   own `android.permission.INTERNET`, since the scaffold declares it only in its debug and profile
   manifests) and `onnx` (the dependency, `AndroidLibcxxShared`, the same permission, and on iOS
   `-lc++` as an `IosLibrary` plus the CoreML and Foundation frameworks; no Gradle module; it
@@ -80,8 +80,8 @@ pending-edit reporting.
   references must be linked by the app. `Contribution::IosLibrary` (first used by `onnx`; a
   manifest's `libraries` key) appends `-l<name>` to the same lists. A manifest `libraries` name
   starting with `-` or `.` is refused. New apps are scaffolded at iOS 15.1.
-  `Contribution::AndroidThemeParent` (`native-widgets`, whose three contributions are
-  it, the Cargo dependency and its Gradle module, asks for `Theme.Material3.DayNight.NoActionBar`;
+  `Contribution::AndroidThemeParent` (`native-widgets` carries one beside its Cargo dependency
+  and Gradle module and asks for `Theme.Material3.DayNight.NoActionBar`;
   a manifest-described plugin sets it with the `theme-parent` key of its `android` table; when two
   installed plugins want different parents, the one kept is the installed plugin whose parent
   `FrustAppTheme` already has, and the other is reported pending naming both; only while
