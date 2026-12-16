@@ -10,15 +10,15 @@ pipeline), not a choice between several. This lab reads the seams and then flips
 
 | Thing | File | Anchor |
 |---|---|---|
-| `RenderContext` — the wgpu instance/device, created lazily | `crates/frust-gpu/src/context.rs` | ≈136 |
+| `RenderContext` — the wgpu instance/device, created lazily | `crates/frust-gpu/src/context.rs` | ≈246 |
 | `ConfiguredSurface` / `SurfaceFactory` / surface lifecycle | `crates/frust-gpu/src/surface.rs`, `lifecycle.rs` | — |
 | Persisted pipeline-cache framing (`frame`/`unframe` + adapter fingerprint) | `crates/frust-gpu/src/pipeline_cache.rs` | ≈56/≈75 |
 | `choose_engine_render_path` — which of the two engine arms a surface takes | `crates/frust-render/src/context.rs` | ≈152 |
-| `create_engine_surface` — configures a surface, checks capability, picks the arm | `crates/frust-render/src/context.rs` | ≈480 |
+| `create_engine_surface` — configures a surface, checks capability, picks the arm | `crates/frust-render/src/context.rs` | ≈625 |
 | `engine_support`/`ENGINE_REQUIRED_DOWNLEVEL_FLAGS` — the (empty) capability gate | `crates/frust-render/src/tier.rs` | ≈113/≈50 |
-| `SurfaceRenderer::submit` — per-frame encode/present | `crates/frust-render/src/renderer.rs` | ≈1064 |
-| `SceneCompiler::compile` — `Scene` → `CompiledFrame` (strips/draws/paints) | `crates/frust-engine/src/compile/mod.rs` | ≈737 |
-| `EngineRenderer::encode`/`encode_traced`/`record_frame` — records the frame's rounds into the caller's encoder | `crates/frust-engine/src/renderer.rs` | ≈993/≈1036/≈1542 |
+| `SurfaceRenderer::submit` — per-frame encode/present | `crates/frust-render/src/renderer.rs` | ≈2054 |
+| `SceneCompiler::compile` — `Scene` → `CompiledFrame` (strips/draws/paints) | `crates/frust-engine/src/compile/mod.rs` | ≈1326 |
+| `EngineRenderer::encode`/`encode_traced`/`record_frame` — records the frame's rounds into the caller's encoder | `crates/frust-engine/src/renderer.rs` | ≈2079, ≈2127, ≈3166 |
 | `GpuStrip` — one strip's GPU-ready draw data | `crates/frust-engine/src/gpu/strips.rs` | ≈108 |
 
 ## The three ideas

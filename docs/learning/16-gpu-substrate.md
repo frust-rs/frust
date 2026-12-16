@@ -18,7 +18,7 @@ seams from above; this lab goes down into the substrate and runs its tests.
 | Thing | File | Anchor |
 |---|---|---|
 | `TierCaps::probe` (the only live-adapter read) / `fake`; `DownlevelProfile`, private `resolve` | `crates/frust-gpu/src/caps.rs` | ≈161 / ≈196; ≈42, ≈50 |
-| `RenderContext`, `DeviceHandle`, `decide_log_action`, `optional_device_features`, `required_features`, `effective_limits` | `crates/frust-gpu/src/context.rs` | ≈136, ≈90, ≈774, ≈691, ≈711, ≈660 |
+| `RenderContext`, `DeviceHandle`, `decide_log_action`, `optional_device_features`, `required_features`, `effective_limits` | `crates/frust-gpu/src/context.rs` | ≈246, ≈107, ≈1108, ≈1019, ≈1039, ≈988 |
 | `resolve_alpha_mode`, `select_surface_format`, `surface_config` | `crates/frust-gpu/src/surface.rs` | ≈90, ≈247, ≈287 |
 | `alpha_mode_is_straight_translucent`, `compositor_expects_premultiplied`; `SurfaceFactory` → `DetachedSurface` → `ConfiguredSurface` | `crates/frust-gpu/src/surface.rs` | ≈182, ≈226; ≈327, ≈366, ≈386 |
 | `SurfacePhase`, `next_phase`, `decide_acquire`, `FrameOutcome`, `AcquireOutcome` | `crates/frust-gpu/src/lifecycle.rs` | ≈52, ≈93, ≈158, ≈210, ≈252 |
@@ -29,7 +29,7 @@ seams from above; this lab goes down into the substrate and runs its tests.
 | `HostBuffer` (bump arena); `CommandBuffer` (the encoder contract) | `crates/frust-gpu/src/arena.rs`; `encoder.rs` | ≈148; ≈73 |
 | `HeadlessTarget::read_back`; `TimestampRing` (`pass_writes`, `abandon_frame`) | `crates/frust-gpu/src/headless.rs`; `diag.rs` | ≈94; ≈225, ≈442, ≈525 |
 | `lint_wgsl_dir`, `lint_pipeline_layout`, `check_limits_against_webgl2` | `crates/frust-gpu/src/lint.rs` | ≈59, ≈203, ≈293 |
-| `choose_engine_render_path` / `create_engine_surface` | `crates/frust-render/src/context.rs` | ≈152 / ≈480 |
+| `choose_engine_render_path` / `create_engine_surface` | `crates/frust-render/src/context.rs` | ≈163, ≈625 |
 | `engine_support`, `ENGINE_REQUIRED_DOWNLEVEL_FLAGS` | `crates/frust-render/src/tier.rs` | ≈113, ≈50 |
 | `SurfaceRenderer::submit_impl`; `ExternalPass` / `ExternalFrame` | `crates/frust-render/src/renderer.rs`; `external_pass.rs` | ≈1104; ≈144 / ≈180 |
 | `HeadlessRenderer` | `crates/frust-render/src/headless.rs` | ≈205 |

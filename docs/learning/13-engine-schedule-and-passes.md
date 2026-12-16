@@ -9,15 +9,15 @@ the caller's encoder. Learn both and every pass label in a GPU capture has a lin
 
 | Thing | File | Anchor |
 |---|---|---|
-| `Schedule::build` — recording → `Vec<Round>`; `make_room`, `cut_at` serve wide fans | `crates/frust-engine/src/schedule/mod.rs` | ≈458, ≈1022, ≈1069 |
-| `Round`, `RoundTarget`, `RoundOp`, `Composite`, `FilterPass`, `PageTarget` | `crates/frust-engine/src/schedule/mod.rs` | ≈250–400 |
-| `MAX_CHAIN_DEPTH`, `PING_PONG_GROUPS`, `MAX_SPILL_PAGES`, `MAX_LIVE_PAGES` | `crates/frust-engine/src/schedule/mod.rs` | ≈218–234 |
+| `Schedule::build` — recording → `Vec<Round>`; `make_room`, `cut_at` serve wide fans | `crates/frust-engine/src/schedule/mod.rs` | ≈807, ≈1687, ≈1740 |
+| `Round`, `RoundTarget`, `RoundOp`, `Composite`, `FilterPass`, `PageTarget` | `crates/frust-engine/src/schedule/mod.rs` | ≈652, ≈471 |
+| `MAX_CHAIN_DEPTH`, `PING_PONG_GROUPS`, `MAX_SPILL_PAGES`, `MAX_LIVE_PAGES` | `crates/frust-engine/src/schedule/mod.rs` | ≈324, ≈331 |
 | `PageParity` (`Even`, `Odd`, `Spill`, `SpillPool(SpillSlot)`) | `crates/frust-engine/src/schedule/pages.rs` | ≈180–195 |
-| `EngineRenderer::encode` → `encode_traced` → `record_frame` | `crates/frust-engine/src/renderer.rs` | ≈993, ≈1036, ≈1542 |
+| `EngineRenderer::encode` → `encode_traced` → `record_frame` | `crates/frust-engine/src/renderer.rs` | ≈2079, ≈2127, ≈3166 |
 | `depth_disabled` — the `FRUST_ENGINE_NO_DEPTH` switch | `crates/frust-engine/src/config.rs` | ≈59 |
-| `DEPTH_FORMAT`, `depth_state`, `EnginePipeline::ALL` (nine) | `crates/frust-engine/src/gpu/pipelines.rs` | ≈137, ≈452, ≈244 |
+| `DEPTH_FORMAT`, `depth_state`, `EnginePipeline::ALL` (nine) | `crates/frust-engine/src/gpu/pipelines.rs` | ≈197, ≈719, ≈421 |
 | `DEPTH_COMPARE`, `DepthAttachment` | `crates/frust-engine/src/gpu/depth.rs` | ≈69 |
-| `MODULES`, `HELPERS` — how WGSL is assembled | `crates/frust-engine/src/gpu/shader_src.rs` | ≈37, ≈113 |
+| `MODULES`, `HELPERS` — how WGSL is assembled | `crates/frust-engine/src/gpu/shader_src.rs` | ≈333, ≈77 |
 | `UnpremultiplyPass` — the present-side conversion | `crates/frust-engine/src/gpu/present.rs` | ≈79 |
 | `EngineSpan::ALL` — the four GPU spans | `crates/frust-engine/src/diag.rs` | ≈46–68 |
 | `EngineTarget`, `OutputAlpha` — the destination | `crates/frust-engine/src/lib.rs` | ≈61, ≈81 |

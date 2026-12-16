@@ -21,8 +21,8 @@ the mechanism working in this repo.
    `FRUST_TRACE=1 cargo run` teaches you more than a chapter of prose.
 3. Symbols are the contract, not the `≈line` numbers next to them: those are
    hints that **will drift**. Search for the named function/type if a line
-   number misses. Re-verified 2026-09-28 against the branch this file is
-   committed on.
+   number misses. The anchors in the "Where it lives" tables were
+   re-checked against the code on 2026-12-16; line numbers inside the prose may be older.
 4. Everything desktop-runnable works on this machine today. Device labs
    (chapter 7) need a physical Android/iOS device; the iOS Simulator renders
    correctly too, under `frust-engine` (`docs/DEVELOPMENT.md` → Known Issues).

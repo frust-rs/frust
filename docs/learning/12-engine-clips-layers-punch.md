@@ -15,7 +15,7 @@ the frame root. Everything here is GPU-free — the tests compile a `Scene` and 
 | The clip stack, both lowerings | `crates/frust-engine/src/compile/clip.rs` | `ClipStack` (≈106–130), `Entry::{Scissor, Mask}`, `push_rect`, `push_rounded`, `pop`, `clip_run` |
 | Rewriting a strip run under a scissor | same | `Clipped` (≈415–476), `spans` (≈478–519), `emit_split_solid`, `emit_masked` |
 | Shared admission rule (fill fast path = clip scissor path) | `crates/frust-engine/src/compile/mod.rs` | `fast_rect`, `is_pixel_aligned` |
-| One bracket stack; layer lowering; snapshot emulation | `crates/frust-engine/src/compile/layers.rs` | `GroupStack`, `lower_layer`, `LayerLowering`, `layer_props`, `snapshot_correction`, `RetainedStack`, `RetainedBracket` |
+| One bracket stack; layer lowering; snapshot emulation | `crates/frust-engine/src/compile/layers.rs` | `GroupStack`, `lower_layer`, `LayerLowering`, `layer_props`, `retained_correction`, `RetainedStack`, `RetainedBracket` |
 | The hoisted punch | `crates/frust-engine/src/compile/clear.rs` | `ClearPunch` (≈107–130), `StagedPunch` (≈138–144), `punch_rect` (≈155–166), `device_bounds` (≈175–185) |
 | The walk's bracket arms and helpers | `crates/frust-engine/src/compile/mod.rs` | `Command::PushClip` … `Command::PopRetained` arms, `open_layer`, `open_retained`, `close_group`, `close_open_groups`, `generate_punches` |
 | What the frame reports | same | `CompiledFrame::{clears, scissor_clips, mask_clips, clip_mask_strips, draws}` |
@@ -63,13 +63,13 @@ renders into a page and composites (lab 13). Either way the rectangle goes throu
 
 `RetainedStack` is the inline emulation of `PushRetained` — all a compiler with retention off does,
 and the lowering of a body the retained-page store refuses (see `cache::retained`): the
-outermost bracket installs `snapshot_correction(rect, scale, transform)` as an affine the walk
+outermost bracket installs `retained_correction(rect, scale, transform)` as an affine the walk
 composes as `root * correction` ahead of every inner command's own transform, and a sub-unity
 `alpha` opens a nested layer via `open_layer`. Inner brackets' `alpha`/`scale` are ignored; only
 their depth is tracked. The correction is `transform * scale_about(scale, rect.center()) *
 transform.inverse()` — a conjugation: undo the body's transform, scale about the rect centre in the
 body's own space, re-apply the transform — which is why the unit test
-`the_correction_conjugates_by_the_body_transform` (≈401–411) finds the body's centre unmoved under
+`the_correction_conjugates_by_the_body_transform` (≈594–606) finds the body's centre unmoved under
 `correction * transform`. A singular transform yields the identity rather than infinities.
 
 With retention on, the outermost bracket is also recorded as a `RetainedBracket` (`open_retained`): its

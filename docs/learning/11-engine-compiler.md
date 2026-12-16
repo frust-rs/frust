@@ -10,18 +10,18 @@ work, so every experiment here runs without a GPU.
 
 | Thing | File | Anchor |
 |---|---|---|
-| `SceneCompiler::compile` — `Scene` → `Result<CompiledFrame, EngineError>` | `crates/frust-engine/src/compile/mod.rs` | ≈737 |
+| `SceneCompiler::compile` — `Scene` → `Result<CompiledFrame, EngineError>` | `crates/frust-engine/src/compile/mod.rs` | ≈1326 |
 | `CompileSpans` — the six phases, documented in the order they run | `crates/frust-engine/src/compile/mod.rs` | ≈175–233 |
-| `CompiledFrame` (+ `draws()`, `strip_buf()`, `alphas()`) | `crates/frust-engine/src/compile/mod.rs` | ≈290, ≈425 |
-| `SceneCompiler::for_caps` — atlas budget + hinting from the device class | `crates/frust-engine/src/compile/mod.rs` | ≈530 |
-| `check_geometry` — the up-front finiteness sweep | `crates/frust-engine/src/compile/mod.rs` | ≈2234 |
-| `fast_rect` / `is_pixel_aligned` — fast-rectangle admission | `crates/frust-engine/src/compile/mod.rs` | ≈2372 |
-| `SceneCompiler::record` — one draw: strips, paint, `depth.advance()` | `crates/frust-engine/src/compile/mod.rs` | ≈1713 |
-| `dash_path` — dashes pre-expanded to a plain path (public parity seam) | `crates/frust-engine/src/compile/mod.rs` | ≈2419 |
+| `CompiledFrame` (+ `draws()`, `strip_buf()`, `alphas()`) | `crates/frust-engine/src/compile/mod.rs` | ≈357, ≈626 |
+| `SceneCompiler::for_caps` — atlas budget + hinting from the device class | `crates/frust-engine/src/compile/mod.rs` | ≈791 |
+| `check_geometry` — the up-front finiteness sweep | `crates/frust-engine/src/compile/mod.rs` | ≈3564 |
+| `fast_rect` / `is_pixel_aligned` — fast-rectangle admission | `crates/frust-engine/src/compile/mod.rs` | ≈3719 |
+| `SceneCompiler::record` — one draw: strips, paint, `depth.advance()` | `crates/frust-engine/src/compile/mod.rs` | ≈2655 |
+| `dash_path` — dashes pre-expanded to a plain path (public parity seam) | `crates/frust-engine/src/compile/mod.rs` | ≈3855 |
 | `EngineDraw`, `DepthCounter` | `crates/frust-engine/src/compile/draw.rs` | ≈30, ≈70 |
 | `GpuStrip`, `alpha_column`, `RECT_STRIP_FLAG` | `crates/frust-engine/src/gpu/strips.rs` | ≈108, ≈98, ≈23 |
 | Strip shader header + the depth → z mapping | `crates/frust-engine/shaders/strip.wgsl` | ≈8–15, ≈297 |
-| `composite_instance` — who actually emits `RECT_STRIP_FLAG` | `crates/frust-engine/src/renderer.rs` | ≈3132 |
+| `composite_instance` — who actually emits `RECT_STRIP_FLAG` | `crates/frust-engine/src/renderer.rs` | ≈6051 |
 | `EngineError` | `crates/frust-engine/src/error.rs` | ≈9 |
 | E17 scan (no `unwrap`, `expect(`, `panic!(` on the frame path) | `crates/frust-engine/tests/structure.rs` | ≈250 |
 

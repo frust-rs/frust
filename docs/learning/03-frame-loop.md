@@ -47,13 +47,13 @@ startup by the `FRUST_NO_RENDER_THREAD` kill switch
 
 - **`Split` (default):** a dedicated `frust-render` thread owns the
   `RenderContext`/`SurfaceRenderer` and runs `render_loop`
-  (`render.rs` ≈566), which calls `render_frame` (≈817) whenever a finished
+  (`render.rs` ≈680), which calls `render_frame` (≈1026) whenever a finished
   scene arrives across the UI→render channel.
 - **`Inline` (kill switch engaged):** `InlineExecutor::submit_frame`
-  (`render.rs` ≈342) calls the *same* `render_frame` (≈349) synchronously on
+  (`render.rs` ≈400) calls the *same* `render_frame` (≈1026) synchronously on
   the UI thread, right where `RedrawRequested` handed it the scene.
 
-Either way `render_frame` (`render.rs` ≈817) is the one place encode, acquire,
+Either way `render_frame` (`render.rs` ≈1026) is the one place encode, acquire,
 submit, and `frame_stats.record` happen — which is why the table above can
 point at one function no matter which executor is active.
 

@@ -11,17 +11,17 @@ decides — once per run, per frame — whether its glyphs are *sampled from the
 
 | Thing | File | Anchor |
 |---|---|---|
-| `lower_glyph_run` — one `GlyphRun` → one `glifo::GlyphRunBuilder`; returns `GlyphRunOutcome` | `crates/frust-engine/src/text/mod.rs` | ≈188–234 |
-| `glyph_atlas_policy`; `font_is_readable` (font gate); `font_has_color_glyphs` (COLR check) | `crates/frust-engine/src/text/mod.rs` | ≈262, ≈311, ≈399 |
-| `EngineTextBackend` / `EngineGlyphSink` — glifo's backend/sink pair; `GlyphRunOutcome` | `crates/frust-engine/src/text/backend.rs` | ≈691, ≈186, ≈124 |
-| `AtlasPolicy::classify_run` / `admit_run` / `would_overspend`; `RunRoute`, `OutlineReason` | `crates/frust-engine/src/text/atlas_policy.rs` | ≈1161, ≈1242, ≈1270; ≈650, ≈549 |
-| `device_font_size` / `absorbed_scale` / `quantize_font_size` | `crates/frust-engine/src/text/atlas_policy.rs` | ≈507, ≈482, ≈529 |
-| `glyph_texel_budget`, `glyph_texels_at`, `GLYPH_ATLAS_SHARE`, `SETTLE_FRAMES`, `MAX_CACHED_FONT_SIZE` | `crates/frust-engine/src/text/atlas_policy.rs` | ≈370, ≈414, ≈298, ≈258, ≈277 |
+| `lower_glyph_run` — one `GlyphRun` → one `glifo::GlyphRunBuilder`; returns `GlyphRunOutcome` | `crates/frust-engine/src/text/mod.rs` | ≈309 |
+| `glyph_atlas_policy`; `font_is_readable` (font gate); `font_has_color_glyphs` (COLR check) | `crates/frust-engine/src/text/mod.rs` | ≈668, ≈796, ≈897 |
+| `EngineTextBackend` / `EngineGlyphSink` — glifo's backend/sink pair; `GlyphRunOutcome` | `crates/frust-engine/src/text/backend.rs` | ≈1183, ≈348, ≈167 |
+| `AtlasPolicy::classify_run` / `admit_run` / `would_overspend`; `RunRoute`, `OutlineReason` | `crates/frust-engine/src/text/atlas_policy.rs` | ≈1944, ≈2088, ≈2246, ≈1126, ≈962 |
+| `device_font_size` / `absorbed_scale` / `quantize_font_size` | `crates/frust-engine/src/text/atlas_policy.rs` | ≈704, ≈679, ≈726 |
+| `glyph_texel_budget`, `glyph_texels_at`, `GLYPH_ATLAS_SHARE`, `SETTLE_FRAMES`, `MAX_CACHED_FONT_SIZE` | `crates/frust-engine/src/text/atlas_policy.rs` | ≈558, ≈602, ≈486, ≈324, ≈355 |
 | `ColorGlyph` — COLR clip/fill stream → one shape + brush per layer | `crates/frust-engine/src/text/color.rs` | ≈92 |
-| `SceneCompiler::for_caps` (hinting), `classify_runs`, `take_run_route`, `compile_glyph_run` | `crates/frust-engine/src/compile/mod.rs` | ≈530, ≈1413, ≈1489, ≈1514 |
+| `SceneCompiler::for_caps` (hinting), `classify_runs`, `take_run_route`, `compile_glyph_run` | `crates/frust-engine/src/compile/mod.rs` | ≈791, ≈1972, ≈2192, ≈2217 |
 | `CompileSpans` (`glyphs` is a subset of `walk`) | `crates/frust-engine/src/compile/mod.rs` | ≈207 |
-| `ENCODE_TRACE_COLUMNS` — the `frust-perf enc` line's fields | `crates/frust-engine/src/renderer.rs` | ≈374 |
-| `atlas_disabled` — reads `FRUST_ENGINE_NO_ATLAS` once per process | `crates/frust-engine/src/config.rs` | ≈74 |
+| `ENCODE_TRACE_COLUMNS` — the `frust-perf enc` line's fields | `crates/frust-engine/src/renderer.rs` | ≈503 |
+| `atlas_disabled` — reads `FRUST_ENGINE_NO_ATLAS` once per process | `crates/frust-engine/src/config.rs` | ≈210 |
 | The glifo pin: `glifo = { version = "=0.3.0", … }` | `Cargo.toml` (workspace) | ≈104 |
 
 

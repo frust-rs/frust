@@ -10,10 +10,10 @@ reader.
 
 | Thing | File | Anchor |
 |---|---|---|
-| `Widget` trait — `layout`/`paint`/`event`/`semantics` | `crates/frust-core/src/widget.rs` | ≈2015–2051 |
-| `RecordingScene` — GPU-free paint-assertion fake | `crates/frust-core/src/widget.rs` | ≈3102–3124 |
-| Smallest real paint impl: `Icon` (scaled `BezPath` fill) | `crates/frust-widgets/src/icon.rs` | ≈321–342 |
-| Animation-driven repaint: `LoadingIndicator` | `plugins/material/src/loading_indicator.rs` | ≈402, 419, 458 |
+| `Widget` trait — `layout`/`paint`/`event`/`semantics` | `crates/frust-core/src/widget.rs` | ≈1523, ≈1529 |
+| `RecordingScene` — GPU-free paint-assertion fake | `crates/frust-core/src/widget.rs` | ≈2767 |
+| Smallest real paint impl: `Icon` (scaled `BezPath` fill) | `crates/frust-widgets/src/icon.rs` | ≈659 |
+| Animation-driven repaint: `LoadingIndicator` | `plugins/material/src/loading_indicator.rs` | ≈281 |
 | Full custom canvas: the S1 bubble chart | `benchmarks/frust_bench/src/scenarios/s1_animation/chart.rs` | whole file |
 | Custom widgets in an *app* (escape hatch) | `examples/huddle/src/ui/{fill_box,swipeable,sheet,toast}.rs` | see `examples/huddle/Cargo.toml` ≈17–19 |
 

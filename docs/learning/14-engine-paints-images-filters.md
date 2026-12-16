@@ -14,20 +14,20 @@ texture, an offscreen shader target). This lab reads each resource and runs its 
 | `encode_brush` / `encode_image_command` / `encode_image` / `resolve_lut_request` | same file | ≈97–136, ≈181, ≈223–261, ≈312 |
 | `GpuEncodedImage` … `GpuEncodedPaint`, `lower_encoded_paint` | `crates/frust-engine/src/gpu/paint_texture.rs` | ≈25–150, ≈282 |
 | `PaintType`, `pack_paint_descriptor` (bits of `paint_and_rect_flag`) | `crates/frust-engine/src/gpu/strips.rs` | ≈50, ≈76 |
-| `pack_paint` / `resolve_paints` — solid inline vs. indexed record | `crates/frust-engine/src/renderer.rs` | ≈3223, ≈3453 |
+| `pack_paint` / `resolve_paints` — solid inline vs. indexed record | `crates/frust-engine/src/renderer.rs` | ≈6156, ≈6466 |
 | `GradientTextureLayout`, `CachedRamp`, `GradientCache` | `crates/frust-engine/src/cache/gradients.rs` | ≈39, ≈78, ≈106–366 |
-| `ImageResidency`, `ImageSkip`, `AtlasBudget`, `is_mobile_tier` | `crates/frust-engine/src/cache/images.rs` | ≈748, ≈231, ≈316, ≈513 |
+| `ImageResidency`, `ImageSkip`, `AtlasBudget`, `is_mobile_tier` | `crates/frust-engine/src/cache/images.rs` | ≈1131, ≈240, ≈325, ≈615 |
 | `MAX_UNSEEN_FRAMES`, `ATLAS_PADDING`, `MAX_ATLAS_LAYERS` | same file | ≈199, ≈209, ≈222 |
 | `allocate_under_pressure`, `plan_pressure_eviction`, `layer_admits` | same file | ≈1237, ≈1502, ≈1581 |
 | `atlas_texture_descriptor`, `AtlasArray`, `ensure_layers`, `lower_encoded_image` | `crates/frust-engine/src/gpu/atlas.rs` | ≈162, ≈231, ≈331, ≈548 |
 | `inflated_bounds`, `encode_blurred_rounded_rect` | `crates/frust-engine/src/compile/blur_rrect.rs` | ≈100, ≈123 |
-| `LayerFilter`, `served_filter`, `SERVED_EDGE_MODE`, `MAX_BLUR_SIGMA` | `crates/frust-engine/src/filters/mod.rs` | ≈103, ≈285, ≈96, ≈85 |
+| `LayerFilter`, `served_filter`, `SERVED_EDGE_MODE`, `MAX_BLUR_SIGMA` | `crates/frust-engine/src/filters/mod.rs` | ≈286, ≈477, ≈279, ≈268 |
 | `blur_passes` / `drop_shadow_passes` | `crates/frust-engine/src/filters/blur.rs` / `crates/frust-engine/src/filters/drop_shadow.rs` | ≈403 / ≈183 |
-| `ExternalExtents`, `ExternalSkip`, `encode_scene_texture` | `crates/frust-engine/src/compile/external.rs` | ≈50, ≈124, ≈169 |
-| `ExternalTextures`, `lower_encoded_external` | `crates/frust-engine/src/gpu/bindings.rs` | ≈51, ≈200 |
+| `ExternalExtents`, `ExternalSkip`, `encode_scene_texture` | `crates/frust-engine/src/compile/external.rs` | ≈112, ≈197, ≈240 |
+| `ExternalTextures`, `lower_encoded_external` | `crates/frust-engine/src/gpu/bindings.rs` | ≈208, ≈357 |
 | `ShaderQuadPass`, `frame_demands`, `culled_program_ids` | `crates/frust-engine/src/effects/shader_quad.rs` | ≈455, ≈296, ≈387 |
 | `ShaderEffects`, `quantized_target_key`, `MAX_TARGETS_PER_ID` | `crates/frust-gpu/src/effects.rs` | ≈313, ≈207, ≈185 |
-| `atlas_disabled`, `atlas_size`, `shader_effects_disabled` | `crates/frust-engine/src/config.rs` | ≈74, ≈154, ≈93 |
+| `atlas_disabled`, `atlas_size`, `shader_effects_disabled` | `crates/frust-engine/src/config.rs` | ≈210, ≈432, ≈343 |
 
 ## The five ideas
 

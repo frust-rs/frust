@@ -11,14 +11,14 @@ everything else plugs into. It is ~4 small files.
 
 | Thing | File | Anchor |
 |---|---|---|
-| `Scene` — `Vec<Command>` + a reusable `transform_stack: Vec<Affine>` | `crates/frust-scene/src/scene.rs` | ≈362–380 |
-| `Command` enum — **17 variants** | `crates/frust-scene/src/scene.rs` | ≈159–354 |
-| `SceneBuilder` — thin `&mut Scene` wrapper, all record methods | `crates/frust-scene/src/builder.rs` | ≈15–334 |
-| `GlyphRun` / `Glyph` / `FontHandle` | `crates/frust-scene/src/glyph.rs` | ≈16–60 |
-| `PaintScene` trait (what widgets see) | `crates/frust-core/src/widget.rs` | ≈50 |
-| `impl PaintScene for SceneBuilder` (the bridge) | `crates/frust-core/src/widget.rs` | ≈400 |
+| `Scene` — `Vec<Command>` + a reusable `transform_stack: Vec<Affine>` | `crates/frust-scene/src/scene.rs` | ≈596 |
+| `Command` enum — **20 variants** | `crates/frust-scene/src/scene.rs` | ≈284 |
+| `SceneBuilder` — thin `&mut Scene` wrapper, all record methods | `crates/frust-scene/src/builder.rs` | ≈15 |
+| `GlyphRun` / `Glyph` / `FontHandle` | `crates/frust-scene/src/glyph.rs` | ≈166, ≈155, ≈33 |
+| `PaintScene` trait (what widgets see) | `crates/frust-core/src/widget.rs` | ≈36 |
+| `impl PaintScene for SceneBuilder` (the bridge) | `crates/frust-core/src/widget.rs` | ≈239 |
 
-The 17 `Command` variants, verbatim, in enum order:
+The 20 `Command` variants, verbatim, in enum order:
 
 `FillRect{rect, brush, transform}` — fill an axis-aligned rectangle with a
 brush, under a transform ·
@@ -49,8 +49,8 @@ path (e.g. an arc), under a transform ·
 `ShaderQuad{program, dest, transform, time}` — a fragment-shader-filled rect
 (the shader-showcase pre-pass). It lowers through
 `crates/frust-engine/src/compile/mod.rs` — see `note_shader_quad_culled`
-(≈2060) for debug-level logging when the pre-pass deliberately culled it (the
-quad is off-screen), and `note_shader_quad_unrendered` (≈2020) for once-per-
+(≈3068) for debug-level logging when the pre-pass deliberately culled it (the
+quad is off-screen), and `note_shader_quad_unrendered` (≈3015) for once-per-
 process warning when the pre-pass never ran or the shader failed to compile.
 A resolved draw is always composited blended, never claimed opaque — see
 [14-engine-paints-images-filters.md](14-engine-paints-images-filters.md) ·
@@ -67,7 +67,7 @@ painted beneath `rect` ·
 `SceneTexture{id, dest, transform}` — draw an externally owned GPU texture,
 scaled to fill `dest`, under a transform; lowers through
 `crates/frust-engine/src/compile/external.rs`. An unregistered `id` draws
-nothing — see `note_unregistered` (≈218) for once-per-id warning (first
+nothing — see `note_unregistered` (≈307) for once-per-id warning (first
 sighting) then debug-level logging (later sightings)
 
 That's the entire drawing vocabulary of the framework. Every button, every
@@ -78,11 +78,11 @@ page transition, every emoji ends up as a sequence of these.
 1. **Commands are flat; the transform stack is capture-time.** There is no
    scene *graph*. `SceneBuilder::push_transform` pushes an `Affine` onto
    `Scene.transform_stack`; every record method calls `current_transform()`
-   (`builder.rs` ≈33) and bakes the *composed* transform into the command it
+   (`builder.rs` ≈39) and bakes the *composed* transform into the command it
    pushes. By the time a `Command` exists, the stack is irrelevant to it.
-   Read `fill_rect` (`builder.rs` ≈61–68) — it's 8 lines.
+   Read `fill_rect` (`builder.rs` ≈67) — it's 8 lines.
 2. **The `Scene` is an arena reused across frames.** `SceneBuilder::new`
-   resets the stack; the shell calls `Scene::reset()` (`scene.rs` ≈389) each
+   resets the stack; the shell calls `Scene::reset()` (`scene.rs` ≈623) each
    frame so the `Vec` allocations survive. Nothing is retained frame-to-frame
    at this layer — it's an immediate-mode log over a retained widget tree.
 
@@ -91,9 +91,9 @@ page transition, every emoji ends up as a sequence of these.
 ### 1.1 — Read the smallest test, then run it
 
 `fill_rect_uses_identity_transform_by_default`
-(`crates/frust-scene/src/builder.rs` ≈347–368) builds a `Scene`, records one
+(`crates/frust-scene/src/builder.rs` ≈431) builds a `Scene`, records one
 rect, and asserts the exact `Command`. Then
-`transform_stack_composes_for_fill_rect` (≈370–403) does the same under a
+`transform_stack_composes_for_fill_rect` (≈454–486) does the same under a
 two-level transform stack.
 
 ```bash

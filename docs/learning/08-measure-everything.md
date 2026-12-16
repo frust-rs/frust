@@ -29,12 +29,12 @@ so `--define FRUST_TRACE=1` at build and `FRUST_TRACE=1` at launch both work
 `first_rebuild_done`, `first_encode_done`, `first_frame_presented`.
 
 **Summary** (default), every ~2s of frames (`perf.rs` ≈383 the
-`FrameSummary` shape, `FrameStats::emit_log` ≈706): p50/p95/p99 totals, per-pass p95s
+`FrameSummary` shape, `FrameStats::emit_log` ≈765): p50/p95/p99 totals, per-pass p95s
 (`rebuild/layout/paint/encode/acquire/submit` — chapter 3's encode→acquire→submit
 split), 60Hz/120Hz budget-overrun counts, `skipped`.
 
 **Raw** (`FRUST_TRACE=1 FRUST_TRACE_RAW=1`), one line per frame, formatted at
-`perf.rs`'s `format_raw_frame_line` ≈806 (v3, 2026-07-22, split the old v2
+`perf.rs`'s `format_raw_frame_line` ≈877 (v3, 2026-07-22, split the old v2
 `present_us` into `acquire_us`+`submit_us`; see that function's doc comment for
 the full v1→v2→v3 history):
 
