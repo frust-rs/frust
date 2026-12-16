@@ -456,7 +456,7 @@ Instants render in a venue zone, not the device's, through `jiff`'s bundled tz d
 zone data is read, so DST is identical on every platform):
 
 ```rust
-use frust_i18n::fmt;
+use frust_i18n::fmt::{self, DateLength};
 
 fmt::zoned_civil(1_700_000_000, "Asia/Makassar")?;                    // 2023-11-15 06:13:20
 fmt::datetime_in_zone(&en, 1_700_000_000, "Asia/Makassar", DateLength::Medium)?;
@@ -479,6 +479,7 @@ format both ends and join them with a per-language separator (` – ` for en/es/
 `–` for zh). In a 12-hour locale a shared day period is kept only on the last end:
 
 ```rust
+// `t(h, m)` stands for a `CivilTime { hour: h, minute: m, second: 0 }`; `ja` is a `ja-JP` locale.
 fmt::time_range(&en, t(9, 0), t(11, 0), DateLength::Short)?;   // "9:00 – 11:00\u{202f}AM"
 fmt::time_range(&en, t(11, 0), t(13, 0), DateLength::Short)?;  // "11:00\u{202f}AM – 1:00\u{202f}PM"
 fmt::time_range(&ja, t(9, 0), t(11, 0), DateLength::Short)?;   // "9:00～11:00"
