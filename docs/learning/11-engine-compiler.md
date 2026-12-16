@@ -72,8 +72,9 @@ and `glifo` at `=0.3.0`). There is no `vello` crate in the graph — see lab 5.
    `fast_rect` finds the composed transform axis-aligned *and* all four device edges on whole
    pixels, `record` calls `vello_common`'s `generate_filled_rect_fast`, which writes ordinary
    strips directly, skipping flattening and tiling, and `fast_rect_draws` counts it. Bit 31 of
-   `paint_and_rect_flag` (`RECT_STRIP_FLAG`) marks a whole-rectangle instance, but today only
-   `renderer.rs`'s `composite_instance` (layer composites) emits one — a fast-rect fill does not.
+   `paint_and_rect_flag` (`RECT_STRIP_FLAG`) marks a whole-rectangle instance, but only
+   `renderer.rs`'s `composite_instance` (layer composites) and the glyph quads of lab 15 emit one —
+   a fast-rect fill does not.
    Dashes never reach the stroker either: `dash_path` expands them to a plain path first, and is
    `pub` so `frust-testing`'s CPU oracle can pin its own copy against it.
 4. **Depth is painter's order, and refusal is a value.** `record` stamps each draw with

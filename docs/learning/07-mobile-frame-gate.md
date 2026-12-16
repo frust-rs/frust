@@ -57,16 +57,17 @@ runs at all, the layout skip decides whether a running frame lays out.
 
 ```bash
 cd examples/huddle
-FRUST_TRACE=1 frust run -d <device-id>      # or: frust run --define FRUST_TRACE=1
+frust run -d <device-id> --define FRUST_TRACE=1     # `--profile` injects the define for you
 ```
 
-Leave the app idle: the periodic `frust-perf frame` summaries show
-`skipped=` climbing — those are gate `Skip`s counted by `FrameStats`.
+A phone has no host environment, so the dials are compile-time `--define`s here (a host
+`FRUST_TRACE=1` in front of `frust run` never reaches the app). Leave the app idle: the periodic
+`frust-perf frame` summaries show `skipped=` climbing — those are gate `Skip`s counted by `FrameStats`.
 Interact: skips pause (input, capture, animations all force `Run`). Now the
 control run:
 
 ```bash
-FRUST_TRACE=1 FRUST_NO_FRAME_GATE=1 frust run -d <device-id>
+frust run -d <device-id> --define FRUST_TRACE=1 --define FRUST_NO_FRAME_GATE=1
 ```
 
 Every tick runs. Compare idle `total_p50_ms` and skipped counts between the
@@ -93,7 +94,7 @@ requested) — the mobile gate just makes it stark.
 a huddle list normally, then with the kill switch:
 
 ```bash
-FRUST_NO_RESAMPLE=1 frust run -d <device-id>
+frust run -d <device-id> --define FRUST_NO_RESAMPLE=1
 ```
 
 Judder during slow drags is the raw, off-phase touch delivery the resampler

@@ -20,7 +20,7 @@ the frame root. Everything here is GPU-free — the tests compile a `Scene` and 
 | The walk's bracket arms and helpers | `crates/frust-engine/src/compile/mod.rs` | `Command::PushClip` … `Command::PopRetained` arms, `open_layer`, `open_retained`, `close_group`, `close_open_groups`, `generate_punches` |
 | What the frame reports | same | `CompiledFrame::{clears, scissor_clips, mask_clips, clip_mask_strips, draws}` |
 | Up-front refusal | same | `check_geometry` (≈2234) |
-| Tests | `crates/frust-engine/tests/clips.rs` (24) · `crates/frust-engine/tests/layers.rs` (25) | plus unit tests in `clip.rs` (≈584–728), `layers.rs` (≈327–484), `clear.rs` (≈187–241) |
+| Tests | `crates/frust-engine/tests/clips.rs` · `crates/frust-engine/tests/layers.rs` | plus unit tests in `clip.rs` (≈584–728), `layers.rs` (≈327–484), `clear.rs` (≈187–241) |
 
 ## 1. Clips never become a texture
 
@@ -92,8 +92,11 @@ at the root, under no clip, into the shared strip storage *past* every draw's ra
 `ClearPunch { strip_range, bounds: device_bounds(..), depth }`. `device_bounds` clamps to the `u16`
 grid rather than wrapping.
 
-Punches live in `CompiledFrame::clears`, not `draws()`. The renderer issues them as a
-destination-out pass (`dst · (1 − src.a)`); a target that disregards alpha skips that pass and reads
+Punches live in `CompiledFrame::clears`, not `draws()`. The renderer issues each as a
+destination-out pass (`dst · (1 − src.a)`) at the punch's own painter-order position: it cuts the
+surface round at the punch's depth, so what was recorded before the clear is erased and what was
+recorded after it lands on top (lab 13). The opaque strips are recorded once ahead of every round,
+so the punch also depth-tests against them. A target that disregards alpha skips the pass and reads
 the frame exactly as if the clear had never been recorded.
 
 ## 4. Bracket geometry is refused up front
@@ -112,7 +115,7 @@ README's note on `proptest_strips`.
 ### 12.1 — Scissor versus mask
 
 ```bash
-cargo test -p frust-engine --test clips      # 24 passed
+cargo test -p frust-engine --test clips
 ```
 
 Read `a_rotated_rectangular_clip_falls_back_to_a_mask` beside
@@ -144,8 +147,8 @@ edges cut. The rotated clip pays a 19-strip mask *and* 640 coverage bytes on the
 ### 12.3 — Opacity decides isolation
 
 ```bash
-cargo test -p frust-engine --test layers     # 25 passed
-cargo test -p frust-engine --test schedule   # 33 passed
+cargo test -p frust-engine --test layers
+cargo test -p frust-engine --test schedule
 ```
 
 In `layers.rs`, `a_layer_at_full_opacity_is_its_clip_and_nothing_more` asserts
@@ -159,7 +162,7 @@ counts `rounds.len() == 5` for four nested layers — one page per level, plus t
 ### 12.4 — A clear inside a layer lands at the root
 
 ```bash
-cargo test -p frust-engine --lib compile::clear   # 5 passed
+cargo test -p frust-engine --lib compile::clear
 ```
 
 `a_punch_is_confined_to_every_bracket_it_is_hoisted_past` shows the intersection;

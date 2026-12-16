@@ -47,8 +47,8 @@ request already uses the same `test_device_limits` derivation the GPU Substrate 
 describes, as do the seam suites, which also run on the Simulator with the same runner (`cargo
 test --target aarch64-apple-ios-sim -p frust-engine --test scene_texture --test shader_quad` plus
 `--test shared_encoder`, then `-p frust-gpu --test shared_encoder`, each with
-`-- --include-ignored`). Run recipe: [compile-and-manual-gates.md](../development/compile-and-manual-gates.md)'s
-Manual/gated tests.
+`-- --include-ignored`). Run recipe:
+[compile-and-manual-gates.md](../development/compile-and-manual-gates.md)'s Manual/gated tests.
 
 `docs/TESTING.md` is the canonical golden-image/oracle/class runbook; the commands above are the
 render-stack-specific reproduction recipes for the pins and knobs this spoke owns.

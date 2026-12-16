@@ -24,7 +24,8 @@ scaffold builds on any machine with no sibling checkout required.
 
 A generated app ships the `build/` root layout by construction — `.cargo/config.toml`'s `[build]
 target-dir = "build/rust"`, the Gradle build-directory redirect, the jniLibs source set, and the
-`.gitignore` entries all render pre-migrated; see [build-and-environment.md](../development/build-and-environment.md)'s Build Output
+`.gitignore` entries all render pre-migrated; see
+[build-and-environment.md](../development/build-and-environment.md)'s Build Output
 Layout for the shape and *Migrating an already-scaffolded app to the build/ layout* for a
 pre-existing app that predates it. `crates/frust-cli/tests/profile_sync.rs`'s
 `android_cargo_config_identical_between_root_and_template` test compares the template's
