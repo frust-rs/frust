@@ -2,6 +2,18 @@
 
 Hover, overlay portal, modal dismiss, drag and file drop, selection and its toolbar.
 
+### `catalog-input-timers-follow-time-scale` — some catalog input timers slow under a non-1.0 animation time scale
+
+**Observed**: `frust-widgets` times input on `PaintCtx::input_time()`, the raw shell clock, so long-press, double-tap windows, caret blink, velocity stamps and auto-scroll ignore `set_animation_time_scale`. Some catalog widgets still time input on `frame_time()`, the scaled animation clock, so under a scale other than 1.0 their gesture and dwell timing stretches or shrinks with the animation.
+
+**Applies to**: (a) input timers still on `frame_time()`: beui components/tooltip hover open delay, beui blocks/otp_input caret blink, glyph toast auto-dismiss hold, material snackbar auto-dismiss hold, and the material slider and range-slider haptic scheduler (borderline); (b) velocity and fling machinery that stores `last_frame_time`: material dismissible, carousel, sheet and overlay/modal; glyph sheet; shadcn message_scroller and overlay/modal; beui agents/message_scroller — only while the time scale is not 1.0 (a devtools `set_animation_time_scale` call or an app's own `set_animation_time_scale`).
+
+**Why accepted**: the scale is a debugging and test lever, default 1.0, and the affected timers behave correctly at 1.0; moving each remaining widget's input timers is a per-widget change that is not a framework gap.
+
+**Trigger for removal**: the listed catalogs read `input_time()` for their input timers and `frame_time()` only for animation drivers.
+
+**Evidence**: `crates/frust-core/src/widget.rs` (`PaintCtx::frame_time` / `input_time` docs); the `frame_time()` reads in the listed catalog widgets' input paths.
+
 ### `hover-window-leave-standing` — hover and press chrome and the cursor shape can outlive the state that caused them, until the next pointer `Move`
 
 **Observed**: nothing re-derives hover without a fresh uncaptured pointer `Move`. A `Down` that
@@ -70,27 +82,10 @@ seam declines six things, each named in its own source:
    shown, and a hand-written owner that does not call it publishes nothing for its pod. A show,
    hide or move reaches the tree one frame later. The catalogs' tooltip, rich tooltip and hover
    card owners and the beUI floating host all call it.
-   **The drag ghost is one such owner that does not call it.** `frust_widgets::drag::draggable()`
-   floats its ghost through the portal (`OverlayAnchor::Window`, band `Tooltip`, input `Transparent`)
-   and publishes nothing for it by choice, and `RenderRoot::inspect()`/`WidgetTree::inspect()` do not
-   reach it unless its owner visits it. The drag's semantics live on the in-tree
-   `Draggable`/`DragTarget` nodes instead (a `Role::Button` source labelled `"Draggable"` idle,
-   `"Dragging"` while a pointer session is live and `"Drop"` while its own keyboard session is; a
-   `Role::Group` target labelled `"accepts drop"`/`"drop target"`), so an assistive-technology user
-   never reaches the ghost itself, only the source and target it moves between; a second floated
-   node would be a duplicate read. The richer per-verb surface those nodes would ideally advertise
-   (`accesskit::Action::CustomAction` for `lift`/`drop`/`cancel` individually) is not offered:
-   neither node publishes a custom action, so none reaches them as a routed `InputEvent::Semantics`.
-   Both nodes' `Click` are genuine drop verbs: the target's own primary `Up` handler drops a live,
-   accepting *keyboard* session (a pointer session's `Up` belongs to the source that captured it and
-   passes through every ancestor target untouched), and the source answers a primary `Down` while it
-   drags its own keyboard session the way Enter/Space would (drop onto whatever is hovered, cancel
-   when nothing is), whether that `Down` is a real press or the synthesized half of
-   `perform_accessibility_action`'s `Down`+`Up` pair; idle, the same `Click` reaches the source as a
-   plain tap. The keyboard chord (Enter/Space to lift and drop, the arrows to cycle, Escape to
-   cancel) remains the primary assistive-technology path through the whole walk. This holds for every
-   `draggable()`/`drag_target()` consumer, `reorderable_list()` included, on every platform, since
-   the gap is in the shared overlay and accessibility-action seams.
+   The drag ghost is one such owner: `frust_widgets::drag::draggable()` floats it (`OverlayAnchor::Window`,
+   band `Tooltip`, input `Transparent`) without calling it, so it publishes no node and
+   `inspect()` does not reach it; the drag's semantics live on the in-tree source and target nodes
+   (see `drag-no-custom-accessibility-actions`).
 5. **Every overlay pointer event walks the whole tree.** A hit on a registered rect dispatches
    `InputEvent::Overlay` as a broadcast, and a broadcast is forwarded to every child
    unconditionally — no hit test, no capture fast path, no focus gate — so one press inside a
@@ -127,9 +122,10 @@ in-tree control and iOS (VoiceOver touch exploration) reports the float's contro
 float that the control's frame covers, every platform reports the in-tree control.
 
 **Applies to**: every caller of `frust::overlay_portal` or `frust::authoring::OverlaySlot` — today
-the baseline `TextInput`'s selection toolbar, the `frust_widgets::drag::draggable()` ghost,
-`frust_shadcn::tooltip`/`hover_card`,
-`frust_beui::tooltip`, and `frust_material::tooltip`/`rich_tooltip`. Item (3) applies to the three
+the baseline `TextInput`'s and selectable `rich_text`'s selection toolbars, the
+`frust_widgets::drag::draggable()` ghost, `frust_shadcn::tooltip`/`hover_card`,
+`frust_beui::tooltip`, `frust_material::tooltip`/`rich_tooltip`, and `frust_beui`'s anchored host
+when `floating` is on. Item (3) applies to the three
 catalogs' own hosts, which is where most floated surfaces still live.
 
 **Why accepted**: each is a seam the first callers do not need, and each is cheaper to add once a
@@ -138,11 +134,11 @@ behaviour riding on it — the catalog hosts work, and moving them is a port rat
 (5) is a real cost rather than a correctness gap: the walk happens per overlay pointer event, not
 per frame, and the broadcast is the only route that reaches an owner without knowing where it sits.
 
-**Evidence**: `crates/frust-core/src/overlay.rs`'s "Not in v1" section (focus trap, inspection,
+**Evidence**: `crates/frust-core/src/overlay.rs`'s "Not in v1" section (auto-focus, inspection,
 nesting), its declined-key paragraph and its per-pass registry contract;
 `crates/frust-core/src/app/session.rs`'s `trap_modal_focus` (the structural release a return later undoes);
 `crates/frust-core/src/app/dispatch.rs`'s `dispatch_declined_key` and `focus_stops`; `crates/frust-widgets/src/overlay.rs`'s
-own "Not in v1" section (semantics, hover, IME); `crates/frust-core/src/event/input.rs`'s
+own "Not in v1" section (hover, IME) and its "Semantics" section; `crates/frust-core/src/event/input.rs`'s
 `InputEvent::Overlay` routing contract (the broadcast); `plugins/shadcn/src/components/tooltip.rs`,
 `plugins/beui/src/components/tooltip.rs`, and `plugins/material/src/tooltip.rs` module docs (all
 titled "Riding the framework portal") against the six unported
@@ -151,14 +147,57 @@ docs: "Floating in the root overlay layer", "Accessibility of a floated panel", 
 costs");
 `plugins/material/src/tooltip.rs`'s `TooltipWidget`/`RichTooltipWidget` `semantics` methods and
 their pre-port use of `crate::overlay::anchored` (for item (4)'s regression above).
-`crates/frust-widgets/src/drag/draggable.rs`'s "Semantics" and "Ghost and source
-feedback" module-doc sections and `crates/frust-widgets/src/drag/target.rs`'s "Click-to-drop and
-semantics" section (for the drag ghost).
 
 **Trigger for removal**: per item — auto-focus for a modal pod, forwarding for IME and
 edit commands, the catalog hosts
 ported onto `OverlaySlot`, an overlay-aware semantics and inspection path, and a keyed dispatch
-that reaches an owner without a full walk, and the drag source and target publishing and answering custom `lift`/`drop`/`cancel` actions.
+that reaches an owner without a full walk.
+
+### `drag-no-custom-accessibility-actions` — the drag source and target publish no custom `lift`/`drop`/`cancel` actions, and the drag ghost publishes no node
+
+**Observed**: `frust_widgets::drag::draggable()` floats its ghost through the overlay portal
+(`OverlayAnchor::Window`, band `Tooltip`, input `Transparent`), which is v1's floated-pod scope
+(`overlay-portal-v1-scope` item 4): its owner does not call `OverlaySlot::semantics`, so the ghost
+publishes nothing by choice, and it is not reached by
+`RenderRoot::inspect()`/`WidgetTree::inspect()` unless its owner visits it (see
+`overlay-portal-v1-scope`'s item 4). The drag's actual semantics live on the in-tree
+`Draggable`/`DragTarget` nodes instead — a `Role::Button` source labelled `"Draggable"` idle,
+`"Dragging"` while a pointer session is live and `"Drop"` while its own keyboard session is, a
+`Role::Group` target labelled `"accepts drop"`/`"drop target"` — so an assistive-technology user
+never reaches the ghost itself, only the source and target it moves between. The richer per-verb
+surface those nodes would ideally advertise (`accesskit::Action::CustomAction` for
+`lift`/`drop`/`cancel` individually) is not offered: neither node publishes a custom action, so
+none reaches them as a routed `InputEvent::Semantics`.
+Both nodes' `Click` are genuine drop verbs, not mere activations: the target's own primary `Up`
+handler drops a live, accepting *keyboard* session (a pointer session's `Up` belongs to the
+source that captured it and passes through every ancestor target untouched), and the source
+answers a primary `Down` while it drags its own keyboard session exactly the way Enter/Space
+would — drop onto whatever is hovered, cancel when nothing is — whether that `Down` is a real
+press or the synthesized half of
+`perform_accessibility_action`'s `Down`+`Up` pair; no synthetic-origin marker is needed for either
+reading, since a real press on the lifted item is just as honest a "put it down". Idle, the same
+`Click` reaches the source as a plain tap instead, same as any other control. The keyboard chord
+(Enter/Space to lift and drop, the arrows to cycle, Escape to cancel) remains the primary
+assistive-technology path through the whole walk; `Click` on the source now reuses its drop/cancel
+half rather than only ever cancelling.
+
+**Applies to**: every `frust_widgets::drag::draggable()`/`drag_target()` consumer, including
+`reorderable_list()` (built on both) — every platform, since the missing actions are in
+`drag/draggable.rs` and `drag/target.rs`, which publish none (the core routes a `CustomAction` and
+`rich_text` already publishes some); nothing is per-shell.
+
+**Why accepted**: the ghost is a visual affordance only; the session's real state already has an
+accessible home on the source/target nodes, so publishing a second, floated accessibility node for
+the ghost would be a duplicate read rather than new information. A richer custom-action set is a
+change to the source and target widgets, which would publish the actions and answer them.
+
+**Evidence**: `crates/frust-widgets/src/drag/draggable.rs`'s "Semantics" and "Ghost and source
+feedback" module-doc sections; `crates/frust-widgets/src/drag/target.rs`'s "Click-to-drop and
+semantics" section; `crates/frust-core/src/overlay.rs`'s per-pass registry contract (no semantics,
+no `inspect()` visibility for any registered pod).
+
+**Trigger for removal**: the source and target publish and answer custom `lift`/`drop`/`cancel`
+actions.
 
 ### `drag-keyboard-cycle-visible-targets-only` — keyboard cycling only reaches a target visible in the latest paint pass
 
@@ -228,7 +267,7 @@ a floated overlay surface, on the desktop shells (the only shells that publish `
 
 **Why accepted**: a file drop is a hit-tested main-tree event by design, and no shipped floated
 surface hosts a file-drop target: the portal's current callers float tooltips, a hover card, the
-selection toolbar and a drag ghost.
+text selection toolbars, a drag ghost and beUI's opt-in floating panel; none hosts a file-drop target.
 
 **Evidence**: `crates/frust-core/src/app/dispatch.rs`'s file-drop handling and `route_overlay`
 (which passes `FileDrop` straight through); `crates/frust-core/src/event/input.rs`'s `FileDropEvent`.

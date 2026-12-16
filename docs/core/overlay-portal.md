@@ -33,7 +33,7 @@ there. A pod registered `Transparent`/`Tooltip` this way is painted last but nev
 the pointer riding under it still reaches whatever drop target or widget the main tree has
 underneath; `frust-widgets`' drag ghost rides exactly this combination, keeping its session's real
 semantics on the in-tree source/target nodes rather than the floated pod (see
-`overlay-portal-v1-scope` in [LIMITATIONS.md](../LIMITATIONS.md)).
+`drag-no-custom-accessibility-actions` in [LIMITATIONS.md](../LIMITATIONS.md)).
 
 **Root-routed.** Hit testing is bounds-gated, so the root tests the registered rects **first**,
 topmost band first, and on a hit dispatches `InputEvent::Overlay` as a broadcast in place of the
