@@ -619,7 +619,8 @@ use frust_onnx::{SessionOptions, VisionModels};
 struct State { vision: VisionHandle, photo: (Arc<[u8]>, u32, u32) }
 
 // in `init`:
-let models = VisionModels::new(frust_models::ModelStore::open()?, SessionOptions::default());
+let store = frust_models::ModelStore::open().expect("the app data directory is available");
+let models = VisionModels::new(store, SessionOptions::default());
 let vision = VisionHandle::new(models);
 
 // in `build`:
@@ -628,13 +629,14 @@ let status = match state.vision.status().get() {
     VisionStatus::Running(task) => format!("{task:?}..."),
     VisionStatus::Failed(message) => message,
 };
-let mask = state.vision.mask().get(); // Option<Arc<Plane>>
+let mask = state.vision.mask().get(); // Option<Arc<Plane>>, `None` until a result is ready
 column()
     .child(button("Cut out", |s: &mut State| {
         let (pixels, w, h) = s.photo.clone();
         s.vision.segment(pixels, w, h);
     }))
     .child(text(status))
+    .child(text(if mask.is_some() { "Mask ready" } else { "No mask yet" }))
 ```
 
 | Request (returns at once) | Result signal | Value |
