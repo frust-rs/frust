@@ -4,7 +4,7 @@ A platform-independent, **synchronous, pure-Rust local SQL database** for frust
 apps — an in-process SQLite store (the default `engine-sqlite` backend via
 `rusqlite`) or the in-process turso store (the optional `engine-turso`
 backend, an async engine bridged onto this crate's synchronous API). Unlike
-every other plugin under `plugins/`, this crate carries **no** `frust-plugin`
+the OS-capability plugins, this crate carries **no** `frust-plugin`
 dependency: it needs no JNI/platform handle, since both SQL engines reach
 on-disk storage directly through their own FFI/bindings rather than through an
 OS capability API. File compatibility is maintained across engines via a
@@ -34,7 +34,8 @@ needed** — local SQL storage requires no OS permission on any platform, and
 both the SQLite and turso backends are plain Rust-to-C FFI (or pure Rust, for
 turso) with no Kotlin/Swift glue to wire in. The frust TUI's **Add Plugin**
 dialog still lists this plugin (for a consistent workflow across every
-plugin), but all it applies is the Cargo dependency line above.
+plugin), but all it applies is the Cargo dependency line above, and the
+`engine-turso` feature if you pick it.
 
 ---
 
@@ -134,10 +135,11 @@ spawn_blocking(move || {
         ],
     )?;
 
-    // Or derive conversions from primitive types
+    // Or convert each primitive with `Value::from` (an array holds one type, so mixed
+    // parameters are `Value`s; an all-`&str` or all-`i64` array needs no conversion)
     db.execute(
         "INSERT INTO items (id, name, price) VALUES (?1, ?2, ?3)",
-        [42i64, "item", 19.99],
+        [Value::from(42i64), Value::from("item"), Value::from(19.99)],
     )?;
 
     // Empty tuple for no parameters
@@ -213,14 +215,16 @@ let db2 = Database::open("app")?;  // Same file, different connection
 let task1 = spawn_blocking(move || db1.query("SELECT * FROM notes", ()));
 let task2 = spawn_blocking(move || db2.query("SELECT * FROM items", ()));
 
-let (rows1, rows2) = tokio::join!(task1, task2);
+// Both closures are already running; awaiting them in turn costs no parallelism.
+let rows1 = task1.await??;
+let rows2 = task2.await??;
 ```
 
 **`engine-turso` does not get this parallelism.** Every `Database` handle
 routes its operations through one process-wide, single-threaded bridge
 (`src/turso.rs`'s module doc, *The bridge*) — however many turso handles an
 app opens onto the same file, their calls serialize/interleave on that one
-bridge thread rather than run in wall-clock parallel. The `tokio::join!`
+bridge thread rather than run in wall-clock parallel. The two-handle
 shape above still works and is still correct on turso — `db1` and `db2`
 are independent connections, each seeing the other's committed writes —
 but it buys correctness and visibility, not a faster read path. Do not

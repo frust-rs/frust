@@ -29,7 +29,7 @@ Add Plugin `library` option) the crate also lists the user's photos: `PhotoLibra
 `PhotoLibrary::assets(&AssetQuery)` (newest first, pages of at most 500) and
 `PhotoLibrary::thumbnail(&AssetId, &ThumbnailRequest)`, which returns straight-alpha RGBA8 ready for
 `ImageSource::from_rgba8`. The feature adds the Android media read permissions,
-`NSPhotoLibraryUsageDescription` and the `Photos` framework; request access with `frust-permissions`
+`NSPhotoLibraryUsageDescription` and the `Photos` and `ImageIO` frameworks; request access with `frust-permissions`
 (the `photos` feature), browsing never prompts. An app that browses only images (or only videos) uses the registry's `library-images` (`library-videos`) option with `permissions`' `photos-images` (`photos-videos`): on Android 13+ the app then declares only that `READ_MEDIA_*` line and the other type is not requested. Without the feature every call returns
 `PhotoError::FeatureDisabled`; desktop returns `Unsupported`.
 

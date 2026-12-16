@@ -72,8 +72,7 @@
 //! same `FrustNativePresenter` over `android_host`'s plumbing, its detents
 //! mapped onto `BottomSheetBehavior`'s half-expanded/expanded states
 //! ([`wire::sheet_state`]); **every other target** — this module's own
-//! `UnsupportedSheet` ([`PresentError::Unsupported`]; a macOS `NSPopover` arm
-//! is follow-up work).
+//! `UnsupportedSheet` ([`PresentError::Unsupported`]).
 //!
 //! `apple_host` holds what every Apple arm shares: host discovery, the
 //! main-queue hop and the live-presentation guard.

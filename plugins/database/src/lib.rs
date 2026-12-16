@@ -3,11 +3,11 @@
 //!
 //! # Charter: a pure-Rust plugin, no `frust-plugin`
 //!
-//! Unlike every other crate under `plugins/` (see `docs/ARCHITECTURE.md`'s
+//! Unlike the OS-capability crates under `plugins/` (see `docs/ARCHITECTURE.md`'s
 //! Module Structure / `docs/CODE_STANDARDS.md`'s Plugin Conventions), this
 //! crate depends on **no** `frust-plugin` — it needs no JNI/platform
 //! handle. Both SQL engines it can route to (`rusqlite`'s bundled SQLite
-//! today; a future `turso` async engine — see *Engines* below) reach
+//! and the optional `turso` — see *Engines* below) reach
 //! on-disk storage directly through their own FFI/bindings, never through
 //! an OS capability API a platform handle would gate. The crate's sole
 //! `frust-*` dependency is [`frust_paths`], for [`Database::open`]'s
@@ -103,10 +103,10 @@
 //! # v1 scope
 //!
 //! Positional parameters only ([`Value`] / [`IntoParams`]); no
-//! prepared-statement cache, no streaming cursors, no migrations — a plain
-//! `execute`/`query`/`transaction` surface. Future enhancements (not v1):
-//! named parameters, a statement cache, streaming query results, and a
-//! migration runner.
+//! prepared-statement cache, no streaming cursors — an
+//! `execute`/`query`/`transaction` surface with ordered migrations
+//! ([`Database::migrate`]). Future enhancements (not v1): named parameters, a
+//! statement cache and streaming query results.
 
 mod engine;
 
