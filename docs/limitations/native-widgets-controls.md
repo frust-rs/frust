@@ -209,42 +209,6 @@ range.
 
 **Workaround**: keep app-supplied bounds inside 1900-01-01..2100-12-31 where Android matters.
 
-### `native-widgets-android-component-listener-disarm` — releasing a `NativeComponent`'s `ListenerHandle` on Android disarms the listener object, not the view's interface
-
-**Observed**: Android's `View.setOn*Listener` setters each hold exactly one listener, replace it
-outright, and expose no getter — so a release can never confirm it still holds the listener it
-created, and nulling the interface could silently wipe a newer listener a later
-`ComponentCtx::attach_listener` call set on the same view. `ListenerHandle`'s Android `Drop` (and
-the equivalent explicit `ComponentCtx::detach_listener`) therefore never calls a `setOn*Listener`
-setter: it obtains a JNI env from the process VM, checks for a pending Java exception first
-(skipping the disarm and logging if one is pending, since no JNI call is safe with one pending), and
-otherwise calls `FrustNativeListener.disarm()` through `NativeCtx::disarm_listener` — flipping that
-one instance's `@Volatile armed` flag, which every overridden callback checks before reporting —
-then releases both global references regardless of the outcome. A disarmed instance is left set on
-the view: it stays there, inert, until a later `attach_listener` call replaces it or the view itself
-is destroyed. The one place nulling a listener interface remains is `android/ctx.rs`'s
-`unwind_partial_attach`, reached only from inside the same `attach_listener` call that just set
-those interfaces synchronously moments earlier — nothing else can have replaced them in between, so
-nulling is identity-safe there and nowhere else.
-
-**Applies to**: any `NativeComponent` implementor on Android calling `ComponentCtx::attach_listener`
-more than once for the same view, or relying on `detach_listener`/a handle's drop to stop a listener
-from ever firing again on the platform side. The disarm mechanism itself is exercised on a device
-gate, not by a host-only `cargo test` — the host arm's `ListenerInner` stand-in has no `armed` flag
-to disarm.
-
-**Why accepted**: the alternative — nulling the view's interface on release — is exactly the
-regression a review caught: it can wipe a newer listener a later attach already installed. The cost
-of disarming instead is one inert Java listener object per released handle, kept alive by the
-view's listener field — not by any JNI global reference, both of which the drop releases — until a
-later attach replaces it or the view is destroyed.
-
-**Evidence**: `plugins/native-widgets/src/component.rs` — `ListenerHandle`'s doc, the Android
-`ListenerInner` struct, and `impl Drop for ListenerHandle` under `target_os = "android"`;
-`plugins/native-widgets/src/android/ctx.rs`'s `disarm_listener` and `unwind_partial_attach`;
-`plugins/native-widgets/platform/android/src/main/kotlin/dev/frust/nativewidgets/FrustNativeListener.kt`'s
-class doc, `armed`, and `disarm()`.
-
 ### `native-controls-frust-modal-under-native-views` — a frust-drawn modal over native controls shows them through it unless `FRUST_OVERLAYS` is on
 
 **Observed**: a beUI `bottom_sheet`, dialog or scrim is frust paint, and a native control (a

@@ -12,9 +12,9 @@ Read when: changing the store layout, the Hub client, a download job or the down
 
 | Module | Responsibility |
 |--------|-----------------|
-| `store`, `id` | `ModelStore`: the file layout under `<data_dir>/frust-models`, one file per `namespace/name/path` `ModelId`, with a `.part` sidecar for a download in progress and a `.frust-meta.json` manifest beside each finished file; list, get, import, remove, partial and total sizes. Identifier rules keep every id inside the root and off the sidecar names |
+| `store`, `id` | `ModelStore`: the file layout under `<data_dir>/frust-models`, one file per `namespace/name/path` `ModelId`, with a `.part` file for a download in progress, a `.part.frust-resume.json` record of the version it belongs to, and a `.frust-meta.json` manifest beside each finished file; list, get, import (`import_verified`, behind the default `hub` feature, checks a digest you hold), remove, partial and total sizes; downloads and imports of one id exclude each other with `ModelsError::Busy`. Identifier rules keep every id inside the root and off the sidecar names |
 | `hub` (default `hub` feature) | `HubClient`: a blocking Hugging Face Hub client (search, repository listing with sizes and LFS digests, file URLs, bearer token sent only to the Hub origin) over `ureq` on rustls with the bundled Mozilla roots; it follows redirects itself and checks every hop |
-| `download` (`hub`) | `Downloader`: one job (one or more files, in order) on its own `frust-models-dl` thread, reporting `DownloadEvent`s to a sink; resume by `Range`, SHA-256 and size checks before a file moves into place, a size bound, cancel, one job per target file |
+| `download` (`hub`) | `Downloader`: one job (one or more files, in order) on its own `frust-models-dl` thread, reporting `DownloadEvent`s to a sink; resume by `Range` with the stored `ETag` or `Last-Modified` as `If-Range`, SHA-256 and size checks before a file moves into place, a size bound, cancel, one job per target file |
 | `apple` | Excludes the store and every finished file from iOS and macOS device backups (best effort) |
 | `api` (default `frust-api` feature) | `ModelList` and `DownloadTracker`: signals of the stored models and of one download's state and progress, the only code that names `frust` |
 

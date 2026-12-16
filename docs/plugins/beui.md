@@ -103,6 +103,6 @@ Read when: changing `frust-beui` components, its motion layer, `gpu_fx` or its o
   captions, avatars) keeps compositing un-perspectived under `Affine`, on top of the composited face
   — and the composite is always blended, never opaque (see
   [CORE_ARCHITECTURE.md](../CORE_ARCHITECTURE.md)'s `PaintScene` row and
-  `engine-scene-texture-always-blended` in [LIMITATIONS.md](../LIMITATIONS.md)).
+  [external-passes-and-texture-bus.md](../render/external-passes-and-texture-bus.md)).
   `examples/beui-demo`'s GPU Effects page is the reference consumer, pairing every opt-in's 2D and
   3D path side by side.

@@ -49,7 +49,7 @@
 //! keep one stable id. The composited result is *blended* unless the pass
 //! binds with [`ExternalFrame::bind_texture_with`] and asserts opacity — the
 //! engine never reads the caller's texels, so it cannot know
-//! (`docs/LIMITATIONS.md`'s `engine-scene-texture-always-blended`).
+//! (the same trade-off the engine's shader-quad pre-pass makes).
 //!
 //! Binding happens inside `record`, immediately — it does not wait for the
 //! frame to actually submit. So work a pass recorded is submitted only if the
@@ -123,8 +123,9 @@
 //! message saying the predecessor panicked after handing over. Either way the
 //! frame goes on to record the scene. This is the same no-panic posture the
 //! engine holds on the FFI boundary. It is a debug/dev net rather than a
-//! promise: the workspace's `release` profile is `panic = "abort"`, where the
-//! process is gone before any guard runs, so the shipped contract is still
+//! promise: a profile that sets `panic = "abort"` (this workspace's `release`
+//! profile and the `frust create` app template's both do) never unwinds, so the
+//! process is gone before any guard runs, and the shipped contract is still
 //! that a pass must not panic.
 //!
 //! # Who reaches this
@@ -149,8 +150,8 @@
 //! it. A second surface that had already snapshotted the registry before that
 //! retirement still records the pass once more for its in-flight frame. If
 //! that record panics too, the second panic is caught but not reported (the
-//! registration is already gone). Unwinding builds only (release is
-//! `panic = "abort"`); no memory-safety impact.
+//! registration is already gone). Unwinding builds only (a `panic = "abort"`
+//! profile never unwinds); no memory-safety impact.
 
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};

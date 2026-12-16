@@ -5,7 +5,7 @@ Host, emulator and Simulator limitations that are not Frust bugs, with workaroun
 Owning crates: `frust-gpu`, `frust-engine`, `frust-native-widgets`, `frust-shell-android`
 
 Read when: a crash or misrender on an Apple-Silicon emulator, the iOS Simulator, or macOS image
-decode.
+decode, or a freshly built binary that Windows refuses to run.
 
 ## Known Issues
 
@@ -47,6 +47,16 @@ view plus one warning instead of crashing (`plugins/native-widgets/src/controls/
 can look intermittent from an interactive shell that exports the variable globally. Fix: do not
 export `DYLD_LIBRARY_PATH` in a shell profile; scope it per-invocation, or strip it with `env -u
 DYLD_LIBRARY_PATH <cmd>`.
+
+### Windows Smart App Control blocks a freshly built unsigned binary
+
+With Windows 11's Smart App Control in Enforce mode, a freshly built unsigned binary (a `cargo test`
+binary or a `frust`-scaffolded dev build alike) can be blocked from executing, surfacing as
+`os error 4551` rather than a test failure or a launch error. Both the workspace's test binaries and
+a scaffolded app's debug builds are unsigned by default. Ask for Smart App Control to be off before
+building; nothing in the toolchain works around Enforce mode once it blocks a binary.
+`scripts/testing/tui-windows-gate.sh` reports a blocked binary as BLOCKED rather than FAIL for this
+reason. Observed on Windows 11 Pro 26200, 2026-09-24.
 
 ### Bitmap-strike color emoji: BGRA/Mask strikes and non-atlas routes
 

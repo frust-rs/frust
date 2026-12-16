@@ -160,20 +160,6 @@ The network image view and cache, the ONNX runtime plugin and the model store.
 
 **Evidence**: `plugins/onnx/src/accelerator.rs` (`Accelerator::Auto`); `plugins/onnx/README.md` (Sessions and accelerators, iOS packaging).
 
-### `onnx-macos-windows-unverified` — `frust-onnx` and `frust-models` have not been built or run on Windows
-
-**Observed**: on Apple-silicon macOS `frust-onnx` builds and runs (the Apple M4 measurements in `plugins/onnx/README.md`). The Windows (MSVC) builds of both plugins and of `examples/onnx-vision` were never built or run, and the Windows DirectML feature row is likewise unrun. The example's desktop legs on Linux, macOS and Windows have not been walked; only its Android leg of the device gate passed.
-
-**Applies to**: Windows desktop apps using these plugins, and the example's desktop legs.
-
-**Workaround**: none.
-
-**Why accepted**: no Windows machine ran them.
-
-**Trigger for removal**: a Windows gate records a build and a run, and the example's desktop legs are walked.
-
-**Evidence**: `plugins/onnx/Cargo.toml` target rows; `plugins/onnx/src/accelerator.rs` (the M4 measurements); the example's device gate covers Android only.
-
 ### `onnx-no-intel-mac-or-x86-ios-sim` — `frust-onnx` has no ONNX Runtime for Intel macOS or the x86_64 iOS Simulator
 
 **Observed**: `ort` ships no prebuilt archive for Intel macOS or the x86_64 iOS Simulator, so those targets take the run-time route: the crate compiles and every session returns `OnnxError::Runtime` unless the app ships its own library.
@@ -216,19 +202,19 @@ The network image view and cache, the ONNX runtime plugin and the model store.
 
 **Evidence**: `plugins/models/src/download.rs`.
 
-### `models-resume-without-validator` — a model download resume does not send an ETag or If-Range validator
+### `models-resume-without-validator` — a model download resume sends no `If-Range` when no validator is stored or the serving origin changed
 
-**Observed**: resume continues from the `.part` file with a `Range` request but does not send `If-Range`. If the file changed upstream between attempts, the server can answer the range from the new file. The final SHA-256 and size checks catch this for a model with a known digest, not for one without.
+**Observed**: a resume sends the stored strong `ETag` (else `Last-Modified`) as `If-Range`, but only to the origin that issued it, so a file replaced upstream restarts from zero. No `If-Range` is sent when no validator is stored (the server sent neither a strong `ETag` nor a `Last-Modified`), or when a validator is stored but the file is now served from another origin than the one that issued it (a CDN host change after a redirect): it is withheld and logged once at debug level. The resume then continues with a plain `Range` request and a changed file can be spliced onto the old bytes. For a download with a known SHA-256 the final digest check catches that; for one without, only the size check remains, so a change that keeps the size goes unnoticed.
 
-**Applies to**: interrupted downloads resumed after the upstream file changed, mainly Hub files addressed by a moving revision.
+**Applies to**: interrupted downloads of a file without a digest, from a server that sends no validator or serves the file from a different host between attempts.
 
-**Workaround**: address Hub files by a commit revision and give the download a SHA-256.
+**Workaround**: give the download a SHA-256, and address Hub files by a commit revision.
 
-**Why accepted**: the checks at the end of a download cover the pinned catalog models.
+**Why accepted**: with no usable validator there is nothing safe to send (a validator must not go to another host), and the checks at the end of a download cover the pinned catalog models.
 
-**Trigger for removal**: resume stores the validator and sends `If-Range`.
+**Trigger for removal**: none planned; a server that sends no validator cannot be protected by the client.
 
-**Evidence**: `plugins/models/src/download.rs`.
+**Evidence**: `plugins/models/src/download.rs` (`ResumeRecord`, `Validators::preferred`, the `If-Range` pair in `transfer`); `plugins/models/src/hub.rs` (`get_with_validator`'s origin filter and its debug log); `plugins/models/README.md` ("Resuming a file that changed upstream").
 
 ### `models-no-split-or-non-https-sources` — `frust-models` does not join split model files, and fetches only HTTPS or loopback HTTP
 
@@ -243,20 +229,6 @@ The network image view and cache, the ONNX runtime plugin and the model store.
 **Trigger for removal**: a consumer needs split models joined by the crate, or a non-loopback plain-HTTP source.
 
 **Evidence**: `plugins/models/README.md` ("Downloading": Requests and Redirects), `plugins/models/src/download.rs` (`DownloadRequest::from_url`), `plugins/models/src/hub.rs` (`check_hop`).
-
-### `models-user-installed-unverified` — a model imported by the user is stored without verification
-
-**Observed**: `ModelStore` imports a local file and records it with no SHA-256 check and `verified = false` in its manifest. The store cannot tell a corrupted or substituted file from a good one, and a session on a malformed model fails or misbehaves inside ONNX Runtime.
-
-**Applies to**: models added through import rather than downloaded with a known digest.
-
-**Workaround**: supply and compare the digest yourself before importing.
-
-**Why accepted**: an imported file has no expected digest to check against.
-
-**Trigger for removal**: an import path accepts an expected digest.
-
-**Evidence**: `plugins/models/src/store.rs` (manifest `verified` field).
 
 ### `onnx-face-detection-unverified` — face detection is unverified on real faces and stretches the input
 

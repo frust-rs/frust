@@ -19,7 +19,11 @@ corner radius on an unbounded rect made `compile` never return, and a `NaN`
 stroke width cost ~420 ms/4.8 MB producing zero strips. There is no other
 renderer to fall back to, so a scene that emits non-finite geometry (a `NaN`
 dash pattern included) simply refuses that frame rather than drawing
-anything.
+anything: one non-finite value from app paint code refuses the whole frame, and the screen
+keeps the previous one (a plan-stage refusal, decided before the swapchain is acquired). Two
+exceptions: a frame planned again after the acquire (a resize or a changed target) presents a clear
+to the base colour on the direct path (see `engine-scheduler-skip-on-escalation`), and a new surface
+has no previous frame to keep.
 
 **Accepted because**: the inputs a refusal fires on are already erroneous
 (non-finite geometry describes nothing drawable); refusing loudly beats
@@ -55,8 +59,8 @@ semantics for non-finite input appears (none identified today).
 **Observed** (evidence: `crates/frust-engine/src/cache/images.rs`'s
 `fit_extent`/`minify` and `crates/frust-engine/tests/images.rs`): the engine's
 image path is atlas-resident, and a source larger than one atlas layer
-(tier-chosen per-layer extent — mobile 1024², `mobile_large` and desktop 2048² — overridable
-via `FRUST_ENGINE_ATLAS_SIZE`) is downscaled to fit with an aspect-preserving
+(tier-chosen per-layer extent — mobile 1024², `mobile_large` 2048² when the adapter allows it and
+1024² with 16 layers when it does not, desktop 2048² — overridable via `FRUST_ENGINE_ATLAS_SIZE`) is downscaled to fit with an aspect-preserving
 box filter at upload time, logged once per image. The filter averages
 sRGB-encoded premultiplied bytes — exact for a uniform-colour source, very
 slightly dark on high-contrast content.
@@ -256,27 +260,24 @@ correct by construction and measured cheap.
 `wasm32` a real background thread for this queue, if the measured cost above
 ever needs to shrink further.
 
-### `engine-scene-texture-always-blended` — an unhinted external texture is blended, and opacity is caller-asserted
+### `engine-scene-texture-always-blended` — a `ShaderQuad` and a texture-bus frame are always blended, with no way to state opacity
 
 **Observed** (evidence: `crates/frust-engine/src/compile/external.rs`,
-`crates/frust-engine/tests/scene_texture.rs`): the engine never reads a
-caller's texels. A `SceneTexture` bound with `SceneTextureHints::opaque` set
-(`EngineRenderer::bind_texture_with`, `ExternalFrame::bind_texture_with`)
-routes like an opaque image, but the claim is the caller's: an "opaque" texture
-with alpha below one occludes instead of blending. Every `ShaderQuad` draw and
-every `SceneTexture` bound without the hint (plain `bind_texture`, every
-texture-bus frame, `beui`'s 3D faces) still takes the blended painter-order
-path, paying the blend and forgoing depth occlusion of what lies beneath it.
-Inside an isolated layer (alpha below one) even an opaque-hinted texture
-blends offscreen, as an opaque image does.
+`crates/frust-engine/tests/scene_texture.rs`, `crates/frust-engine/src/effects/shader_quad.rs`'s
+`bind_texture`, `crates/frust-render/src/texture_bus.rs`): the engine never reads a caller's
+texels, so a `SceneTexture` is blended unless its binder asserts opacity through
+`SceneTextureHints::opaque` (`bind_texture_with`), which a pass can do. Two producers have no such
+statement: every `ShaderQuad` draw and every texture-bus frame bind through plain `bind_texture`.
+They take the blended painter-order path, paying the blend and forgoing depth occlusion of what
+lies beneath them, even when every texel is opaque. Inside an isolated layer (alpha below one)
+even an opaque-hinted texture blends offscreen, as an opaque image does.
 
-**Accepted because**: claiming opacity the engine cannot verify would let a
-translucent texture occlude what it should have blended over; the hint puts
-that claim with the one party that knows, and the default draws correctly.
+**Accepted because**: claiming opacity the engine cannot verify would let a translucent texture
+occlude what it should have blended over; the default draws correctly.
 
-**Trigger for removal**: `ShaderQuad` and the texture bus gaining an opacity
-statement of their own, or the engine verifying a texture's alpha. Colour-space
-handling stays deferred: texture bytes pass through unconverted, as before.
+**Trigger for removal**: `ShaderQuad` and the texture bus gaining an opacity statement of their
+own, or the engine verifying a texture's alpha. Colour-space handling stays deferred: texture
+bytes pass through unconverted.
 
 ### `engine-frame-clears-colour-unconditionally` — content painted into the target ahead of the frame keeps its depth and loses its pixels
 
@@ -311,26 +312,6 @@ app that requests nothing keeps the overlap.
 
 **Trigger for removal**: building the pre-init device with the request already known (or an
 asynchronous rebuild that does not block the first frame).
-
-### `external-pass-panic-isolation-dev-only` — a panicking `ExternalPass` is only isolated in a build that unwinds
-
-**Observed** (evidence: root `Cargo.toml`'s `[profile.release]` sets `panic = "abort"` (also recorded
-in `docs/PERFORMANCE_BASELINES.md`'s Release-profile hardening); `crates/frust-render/src/external_pass.rs`'s
-`run_external_passes` wraps each pass's `record` call in `catch_unwind`, reporting the first panic of
-an id at `warn!` and every later one at `debug!`, retiring the pass so each engine's drain
-unbinds it): `catch_unwind` keeps a panicking pass from taking the frame's encoder — and every sibling
-pass, and the scene recorded after it — down with it, but only when the binary can actually unwind.
-Under this workspace's `release` profile, `panic = "abort"` means the process is gone before
-`catch_unwind` (or any other guard) ever runs, so a panicking pass aborts the process exactly like any
-other release-build panic; the isolation this module provides is a debug/dev-build net, not a shipped
-guarantee.
-
-**Accepted because**: `panic = "abort"` is workspace-wide release-profile policy that predates this
-seam; the shipped contract stays "a pass must not panic," and `catch_unwind` exists to make that
-easier to debug during development, not to promise recovery in a release binary.
-
-**Trigger for removal**: none planned — only a workspace-wide move off `panic = "abort"` in
-`[profile.release]` would change this, and no such change is proposed.
 
 ### `external-pass-bind-not-transactional-with-frame` — a refused engine frame still keeps every pass's `bind_texture` side effect
 
