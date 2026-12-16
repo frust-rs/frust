@@ -42,7 +42,7 @@ transition:
    (`glyph_two_pane`), an accordion, an empty state, a staggered terminal
    block, and a tooltip that also opens on a mouse hover.
 6. **Overlays** — a confirmation dialog, a live-filtered command palette, a
-   grouped keyboard-first palette, a `SlideUp` bottom sheet, and a side sheet
+   grouped keyboard-first palette, a Glyph modal bottom sheet, and a side sheet
    and a drawer, each pushed through the shared navigator; plus an inline
    docked panel, the same panel pulled out by an edge-pan swipe from the leading edge, and two
    `glyph_popover` tiles anchored to their own painted rect.
@@ -68,9 +68,9 @@ transition:
     one that expires on its 30 s countdown, one answered elsewhere), a streamed markdown
     reply (a table, a task list, a code fence held open for a moment, a safe link, an unsafe
     link, raw HTML and an image shown as text), notices, a usage meter and the composer.
-    Controls: **Play turn** sends the demo prompt, **Load 5,000 rows** installs a synthetic transcript to exercise
-    the virtualized list, **Restart** resets the transcript. Links and copies only raise a
-    toast. Unlike the other sections the page owns its scrolling (the shell gives it the
+    Controls: **Play turn** sends the demo prompt, **Load 5,000 rows** installs a
+    synthetic transcript to exercise the virtualized list, **Restart** resets the transcript. Links
+    and copies only raise a toast. Unlike the other sections the page owns its scrolling (the shell gives it the
     bounded body rather than wrapping it in a `scroll_view`) and sits above the soft
     keyboard so the composer stays visible. Leaving the section restarts the transcript.
 11. **Workbench** — the workbench components composed into one tablet-style shell:
@@ -172,7 +172,7 @@ with reason (see each page's own module docs for the full rationale).
 | Primary / Secondary / Ghost / Danger / Icon | ✓ |
 | `.small()` | ✓ |
 | Loading demo | ✓ (checkbox-driven, not a timed auto-reset) |
-| Disabled state | ✓ via `ButtonView::disabled(true)`, not yet demoed here; a statically-`.loading(true)` button stands in, captioned honestly |
+| Disabled state | ✓ — `ButtonView::disabled(true)` |
 | Press feedback (0.96 scale) | ✓ (captioned; built into `Button` itself) |
 | Floating action button | ✓ — `frust_glyph::fab`: regular (46 px), `.mini(true)` (40 px) and `.disabled(true)`, each labelled; no-op presses |
 
@@ -243,7 +243,7 @@ with reason (see each page's own module docs for the full rationale).
 | Confirmation modal | ✓ |
 | Command palette (live filter) | ✓ |
 | Grouped palette (icons, detail, matches, key caps, disabled row, controlled highlight, preview, footer, empty state) | ✓ |
-| Bottom sheet (`SlideUp` push) | ✓ |
+| Bottom sheet (modal, own scrim) | ✓ — `frust_glyph::glyph_sheet` through `show_glyph_sheet` |
 | Side sheet and leading drawer | ✓ — `glyph_side_sheet` (360 px cap, footer; drawer with drag-to-close) |
 | Docked panel (Push / Overlay, either edge) | ✓ — `glyph_docked` |
 | Empty state | N/A here — owned by the Content section, not duplicated |

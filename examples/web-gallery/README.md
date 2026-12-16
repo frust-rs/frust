@@ -154,7 +154,7 @@ again.
 ## What does not work on the web
 
 - **Text in the `Monospace`, `Serif` and `Emoji` generics resolves no glyph.** `wasm32` has no
-  system fonts (`fontique` 0.11.1 ships a dummy backend there), and the web shell maps only
+  system fonts (`fontique` ships a dummy backend there), and the web shell maps only
   `SystemUi` and `SansSerif`, to a bundled Inter Variable face
   (`crates/frust-shell-web/src/fonts.rs`). A named family in front of a generic is fine once
   somebody registers its faces. Register entry: `web-generic-family-partial-fallback` in

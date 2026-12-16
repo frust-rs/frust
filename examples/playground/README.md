@@ -38,7 +38,8 @@ The sections, in order:
    Mode B preview slot, lens switching, still capture, an image-stream readout,
    and a two-mode barcode scan strip (policy consumer shape / hand-timed
    `decode_frame` measurement rig) plus torch. A **Preview** toggle swaps the platform-view slot
-   for the preview drawn as a scene texture (a synthetic pattern when there is no camera).
+   for the preview drawn as a scene texture (a synthetic pattern when there is no camera session or
+   texture producer).
 3. **Layout** (Responsive) — `frust::WindowMetrics` driving a **structural** layout
    switch between a single scrolling column and a two-pane master/detail split
    at a named breakpoint; also displays a live readout of window-control

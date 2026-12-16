@@ -41,9 +41,8 @@
 //!
 //! # Disabled state
 //!
-//! `ButtonView::disabled(true)` suppresses `on_press`, blocks focus and dims the button. This page
-//! does not demo it: a statically-`.loading(true)` button stands in as the disabled look, captioned
-//! as such.
+//! `ButtonView::disabled(true)` suppresses `on_press`, blocks focus and dims the button
+//! ([`disabled_demo_row`]).
 //!
 //! # `TextInputView::enabled(false)` / `.obscured(true)` and stretched button
 //! label alignment
@@ -192,7 +191,7 @@ impl Component for ButtonsFormsScreen {
             .child(loading_demo_row(loading))
             .child(spacer(16.0))
             .child(caption(
-                "Disabled look — ButtonView has no .enabled(false) seam; .loading(true) is the only disabled-semantics builder, so it doubles here.",
+                "Disabled — .disabled(true) dims the button, suppresses on_press and blocks focus.",
             ))
             .child(spacer(4.0))
             .child(disabled_demo_row())
@@ -236,13 +235,13 @@ impl Component for ButtonsFormsScreen {
                 .multiline(4))
             .child(spacer(12.0))
             .child(caption(
-                "Disabled vs enabled (.enabled(false) — task 07): both pre-filled so the dimmed chrome/content on the left is visible without typing; the disabled field also refuses focus.",
+                "Disabled vs enabled (.enabled(false)): both pre-filled so the dimmed chrome/content on the left is visible without typing; the disabled field also refuses focus.",
             ))
             .child(spacer(4.0))
             .child(disabled_vs_enabled_row(disabled_input_value, enabled_compare_value))
             .child(spacer(12.0))
             .child(caption(
-                "Obscured / password mode (.obscured(true) — task 07): pre-filled with real text, masked with bullets; the underlying value is untouched.",
+                "Obscured / password mode (.obscured(true)): pre-filled with real text, masked with bullets; the underlying value is untouched.",
             ))
             .child(spacer(4.0))
             .child(text_input(obscured_value, |s: &mut ButtonsFormsState, v: String| {
@@ -426,13 +425,11 @@ fn loading_demo_row(loading: bool) -> impl View<ButtonsFormsState> {
         .cross_axis(CrossAxisAlignment::Center)
 }
 
-/// The disabled-look demo: a Secondary button statically shown with
-/// `.loading(true)` (see the [module docs](self); `ButtonView::disabled` exists
-/// but is not demoed here).
+/// A Secondary button shown with `.disabled(true)`.
 fn disabled_demo_row() -> impl View<ButtonsFormsState> {
     button("Unavailable", |_: &mut ButtonsFormsState| {})
         .style(ButtonStyle::Secondary)
-        .loading(true)
+        .disabled(true)
 }
 
 /// Stretch-aware default from `ButtonView::label_alignment`: a
