@@ -9,9 +9,11 @@
 //! later resume; a size or digest mismatch deletes it.
 //!
 //! A part file also gets a small resume sidecar holding the strong `ETag` (else the
-//! `Last-Modified`) of the response that began it, with the URL and the origin that answered.
-//! A resume sends it as `If-Range` to that origin only, so a file that changed upstream comes
-//! back whole as a `200` and restarts from zero. No stored validator: resume as before.
+//! `Last-Modified`) of the response that began it, or of the first `206` that extended a part
+//! without one, with the URL and the origin that answered. A resume sends it as `If-Range` to
+//! that origin only, so a file that changed upstream comes back whole as a `200` and restarts
+//! from zero. A sidecar of another URL means the part came from elsewhere: it restarts from
+//! zero too. No stored validator: resume as before.
 //!
 //! # Sink contract
 //!
@@ -23,9 +25,9 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -37,14 +39,11 @@ use ureq::http::Response;
 use crate::error::{HubError, ModelsError};
 use crate::hub::{HubClient, check_status, check_url, header, refuse_ui_thread};
 use crate::id::ModelId;
-use crate::store::{LocalModel, ModelManifest, ModelSource, ModelStore};
+use crate::store::{Claim, LocalModel, ModelManifest, ModelSource, ModelStore};
 
 const CHUNK: usize = 1024 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 const PROGRESS_BYTES: u64 = 1024 * 1024;
-
-/// Final paths of every file a running download owns.
-static ACTIVE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// Receives the events of one download; see the module's sink contract.
 pub type DownloadSink = Arc<dyn Fn(DownloadEvent) + Send + Sync>;
@@ -205,9 +204,9 @@ pub struct Downloader;
 impl Downloader {
     /// Starts `request` on a new `frust-models-dl` thread and returns at once.
     ///
-    /// Fails with [`ModelsError::Busy`] when another download already targets one of its files
-    /// (or the request names a file twice), and with [`HubError::InsecureUrl`] for a URL that is
-    /// neither `https://` nor loopback `http://`.
+    /// Fails with [`ModelsError::Busy`] when another download or an import already targets one
+    /// of its files (or the request names a file twice), and with [`HubError::InsecureUrl`] for
+    /// a URL that is neither `https://` nor loopback `http://`.
     pub fn start(
         client: &HubClient,
         store: &ModelStore,
@@ -277,30 +276,6 @@ impl DownloadHandle {
     }
 }
 
-/// Exclusive ownership of the final paths of one download.
-struct Claim(Vec<PathBuf>);
-
-impl Claim {
-    fn acquire(paths: impl Iterator<Item = PathBuf>) -> Result<Self, ModelsError> {
-        let paths: Vec<PathBuf> = paths.collect();
-        let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-        for (i, path) in paths.iter().enumerate() {
-            if active.contains(path) || paths[..i].contains(path) {
-                return Err(ModelsError::Busy);
-            }
-        }
-        active.extend(paths.iter().cloned());
-        Ok(Self(paths))
-    }
-}
-
-impl Drop for Claim {
-    fn drop(&mut self) {
-        let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-        active.retain(|p| !self.0.contains(p));
-    }
-}
-
 struct Progress {
     bytes: u64,
     totals: Vec<Option<u64>>,
@@ -318,6 +293,13 @@ impl Progress {
     fn known_total(&self) -> u64 {
         self.totals.iter().flatten().sum()
     }
+}
+
+/// The part file being filled, the hash of its bytes so far and its length.
+struct PartState<'a> {
+    file: &'a mut File,
+    hasher: &'a mut Sha256,
+    len: &'a mut u64,
 }
 
 struct Job {
@@ -358,29 +340,81 @@ fn content_range(value: &str) -> (Option<u64>, Option<u64>) {
     (start, total.trim().parse().ok())
 }
 
+/// The header a stored validator came from. Only validators of one kind are compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum ValidatorKind {
+    #[serde(rename = "etag")]
+    ETag,
+    #[serde(rename = "last_modified")]
+    LastModified,
+}
+
 /// The validator of the response that started a part file, kept beside it.
 #[derive(Debug, Serialize, Deserialize)]
 struct ResumeRecord {
-    /// The URL that was requested; a different URL discards the record.
+    /// The URL that was requested; a different URL means the part came from elsewhere.
     url: String,
     /// `scheme://host:port` of the response that served the bytes and gave the validator.
     origin: String,
     /// A strong `ETag`, else the `Last-Modified` value, verbatim.
     validator: String,
+    /// Which of the two `validator` is.
+    kind: ValidatorKind,
 }
 
-/// A strong `ETag` of `response`, else its `Last-Modified`. A weak tag (`W/...`) is not used:
+/// What the resume sidecar says about an existing part file.
+enum PartOrigin {
+    /// No readable record: resume without a validator.
+    Unknown,
+    /// The record of this URL.
+    Recorded(ResumeRecord),
+    /// A record of another URL: the part holds another file's bytes.
+    Foreign,
+}
+
+/// The strong `ETag` and the `Last-Modified` of a response. A weak tag (`W/...`) is not kept:
 /// it promises only equivalence, not the same bytes, and `If-Range` forbids it.
-fn strong_validator(response: &Response<Body>) -> Option<String> {
-    let usable = |v: &String| !v.trim().is_empty();
-    header(response, "etag")
-        .map(|v| v.trim().to_owned())
-        .filter(|v| usable(v) && !v.starts_with("W/") && !v.starts_with("w/"))
-        .or_else(|| {
-            header(response, "last-modified")
+struct Validators {
+    etag: Option<String>,
+    last_modified: Option<String>,
+}
+
+impl Validators {
+    fn of(response: &Response<Body>) -> Self {
+        let read = |name| {
+            header(response, name)
                 .map(|v| v.trim().to_owned())
-                .filter(usable)
-        })
+                .filter(|v| !v.is_empty())
+        };
+        Self {
+            etag: read("etag").filter(|v| !v.starts_with("W/") && !v.starts_with("w/")),
+            last_modified: read("last-modified"),
+        }
+    }
+
+    /// The one to store: the strong `ETag`, else the `Last-Modified`.
+    fn preferred(self) -> Option<(ValidatorKind, String)> {
+        match self {
+            Self {
+                etag: Some(tag), ..
+            } => Some((ValidatorKind::ETag, tag)),
+            Self {
+                last_modified: Some(date),
+                ..
+            } => Some((ValidatorKind::LastModified, date)),
+            _ => None,
+        }
+    }
+
+    /// Whether the response names other bytes than `record`: only a validator of the record's
+    /// kind is evidence, and a response without one proves nothing.
+    fn contradict(&self, record: &ResumeRecord) -> bool {
+        let same_kind = match record.kind {
+            ValidatorKind::ETag => &self.etag,
+            ValidatorKind::LastModified => &self.last_modified,
+        };
+        same_kind.as_ref().is_some_and(|v| *v != record.validator)
+    }
 }
 
 /// Errors after which the partial file cannot be resumed.
@@ -550,6 +584,17 @@ impl Job {
             .truncate(false)
             .open(part)?;
         let mut len = self.usable_part_len(item);
+        let mut resume = None;
+        if len > 0 {
+            match self.load_resume(item) {
+                PartOrigin::Recorded(record) => resume = Some(record),
+                PartOrigin::Unknown => {}
+                PartOrigin::Foreign => {
+                    p.bytes = p.bytes.saturating_sub(len);
+                    len = 0;
+                }
+            }
+        }
         if len == 0 {
             file.set_len(0)?;
             self.store.remove_resume(&item.id);
@@ -558,7 +603,12 @@ impl Job {
         self.hash_existing(&mut file, &mut hasher, len)?;
         file.seek(SeekFrom::Start(len))?;
         if !(len > 0 && item.size == Some(len)) {
-            self.transfer(index, item, &mut file, &mut hasher, &mut len, p)?;
+            let part = PartState {
+                file: &mut file,
+                hasher: &mut hasher,
+                len: &mut len,
+            };
+            self.transfer(index, item, part, resume, p)?;
         }
         self.emit_progress(p, index, true);
         (self.sink)(DownloadEvent::Verifying { file_index: index });
@@ -601,20 +651,17 @@ impl Job {
         Ok(())
     }
 
+    /// Requests the rest of the part, with `resume`'s validator when it has one, and copies
+    /// the body in; restarts from zero when the answer shows the part cannot be extended.
     fn transfer(
         &self,
         index: usize,
         item: &DownloadItem,
-        file: &mut File,
-        hasher: &mut Sha256,
-        len: &mut u64,
+        part: PartState<'_>,
+        mut resume: Option<ResumeRecord>,
         p: &mut Progress,
     ) -> Result<(), ModelsError> {
-        let mut resume = if *len > 0 {
-            self.load_resume(item)
-        } else {
-            None
-        };
+        let PartState { file, hasher, len } = part;
         for attempt in 1..=2 {
             let range_from = (*len > 0).then_some(*len);
             let if_range = resume
@@ -630,10 +677,10 @@ impl Job {
                 (206, Some(from)) => {
                     let (start, total) = range.unwrap_or((None, None));
                     // A server that ignored `If-Range` still names the file it served.
-                    let changed = resume.as_ref().is_some_and(|r| {
-                        origin == r.origin
-                            && strong_validator(&response).is_some_and(|v| v != r.validator)
-                    });
+                    let validators = Validators::of(&response);
+                    let changed = resume
+                        .as_ref()
+                        .is_some_and(|r| origin == r.origin && validators.contradict(r));
                     if start != Some(from) || changed {
                         if attempt == 2 {
                             return Err(unexpected(code, "content range does not match"));
@@ -642,13 +689,18 @@ impl Job {
                         Self::restart(file, hasher, len, p)?;
                         continue;
                     }
+                    if resume.is_none() {
+                        // Nothing protected the bytes already on disk; this response's
+                        // validator protects the ones that follow from a later break.
+                        self.save_resume(item, &origin, validators.preferred());
+                    }
                     total
                 }
                 (200, _) => {
                     if *len > 0 {
                         Self::restart(file, hasher, len, p)?;
                     }
-                    self.save_resume(item, &origin, strong_validator(&response));
+                    self.save_resume(item, &origin, Validators::of(&response).preferred());
                     header(&response, "content-length").and_then(|v| v.trim().parse().ok())
                 }
                 (416, Some(from)) => {
@@ -686,23 +738,33 @@ impl Job {
         Err(unexpected(0, "no usable response"))
     }
 
-    /// The stored validator of the part file of `item`, when it belongs to this URL. A record
-    /// that is unreadable or for another URL is deleted and resume goes ahead without one.
-    fn load_resume(&self, item: &DownloadItem) -> Option<ResumeRecord> {
-        let bytes = fs::read(self.store.resume_path_for(&item.id)).ok()?;
+    /// What the resume sidecar of `item` says about its part file. An unreadable record is
+    /// deleted and the part resumes without a validator; a record of another URL is
+    /// [`PartOrigin::Foreign`], and the caller discards the part with it.
+    fn load_resume(&self, item: &DownloadItem) -> PartOrigin {
+        let Ok(bytes) = fs::read(self.store.resume_path_for(&item.id)) else {
+            return PartOrigin::Unknown;
+        };
         match serde_json::from_slice::<ResumeRecord>(&bytes) {
-            Ok(record) if record.url == item.url => Some(record),
-            _ => {
+            Ok(record) if record.url == item.url => PartOrigin::Recorded(record),
+            Ok(_) => PartOrigin::Foreign,
+            Err(err) => {
+                log::debug!("ignoring unreadable resume sidecar of {}: {err}", item.id);
                 self.store.remove_resume(&item.id);
-                None
+                PartOrigin::Unknown
             }
         }
     }
 
-    /// Records the validator of the response that starts a part file; none to record removes
-    /// the sidecar so a stale one never meets a new part.
-    fn save_resume(&self, item: &DownloadItem, origin: &str, validator: Option<String>) {
-        let Some(validator) = validator else {
+    /// Records the validator of the response that starts or first extends a part file; none
+    /// to record removes the sidecar so a stale one never meets a new part.
+    fn save_resume(
+        &self,
+        item: &DownloadItem,
+        origin: &str,
+        validator: Option<(ValidatorKind, String)>,
+    ) {
+        let Some((kind, validator)) = validator else {
             self.store.remove_resume(&item.id);
             return;
         };
@@ -710,6 +772,7 @@ impl Job {
             url: item.url.clone(),
             origin: origin.to_owned(),
             validator,
+            kind,
         };
         let saved = serde_json::to_vec(&record)
             .map_err(std::io::Error::other)
@@ -834,7 +897,9 @@ mod tests {
         use std::collections::HashMap;
         use std::io::BufRead;
         use std::net::{SocketAddr, TcpListener, TcpStream};
+        use std::path::PathBuf;
         use std::sync::atomic::AtomicUsize;
+        use std::sync::{Mutex, Once};
 
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -1098,28 +1163,202 @@ mod tests {
             assert!(!sidecar.exists());
         }
 
+        fn write_record(store: &ModelStore, record: &ResumeRecord) {
+            fs::write(
+                store.resume_path_for(&id()),
+                serde_json::to_vec(record).unwrap(),
+            )
+            .unwrap();
+        }
+
+        fn stage_part(store: &ModelStore, bytes: &[u8]) {
+            let part = store.part_path_for(&id());
+            fs::create_dir_all(part.parent().unwrap()).unwrap();
+            fs::write(&part, bytes).unwrap();
+        }
+
+        fn origin_of(server: &Server) -> String {
+            format!("http://127.0.0.1:{}", server.addr.port())
+        }
+
         #[test]
-        fn a_changed_url_discards_the_sidecar() {
+        fn a_record_of_another_url_discards_the_part_and_restarts() {
             let tmp = Temp::new();
             let store = ModelStore::with_root(tmp.0.clone()).unwrap();
             let body = body_of(3, 2000);
             let server = fixture(body.clone(), Some("\"v1\""), None);
-            let part = store.part_path_for(&id());
-            fs::create_dir_all(part.parent().unwrap()).unwrap();
-            fs::write(&part, &body[..400]).unwrap();
-            let record = ResumeRecord {
-                url: format!("http://{}/other.onnx", server.addr),
-                origin: format!("http://127.0.0.1:{}", server.addr.port()),
-                validator: "\"v1\"".into(),
-            };
-            fs::write(
-                store.resume_path_for(&id()),
-                serde_json::to_vec(&record).unwrap(),
-            )
-            .unwrap();
-            download(&server, &store).unwrap();
-            assert_eq!(server.seen.lock().unwrap()[0].get("if-range"), None);
+            stage_part(&store, &body_of(77, 400));
+            write_record(
+                &store,
+                &ResumeRecord {
+                    url: format!("http://{}/other.onnx", server.addr),
+                    origin: origin_of(&server),
+                    validator: "\"v1\"".into(),
+                    kind: ValidatorKind::ETag,
+                },
+            );
+            let done = download(&server, &store).unwrap();
+            assert_eq!(fs::read(&done[0].path).unwrap(), body);
+            let seen = server.seen.lock().unwrap();
+            assert_eq!(seen[0].get("range"), None);
+            assert_eq!(seen[0].get("if-range"), None);
             assert!(!store.resume_path_for(&id()).exists());
+        }
+
+        #[test]
+        fn a_garbage_record_is_ignored_and_removed() {
+            let tmp = Temp::new();
+            let store = ModelStore::with_root(tmp.0.clone()).unwrap();
+            let body = body_of(5, 2000);
+            let server = fixture(body.clone(), None, None);
+            stage_part(&store, &body[..400]);
+            fs::write(store.resume_path_for(&id()), b"not a record").unwrap();
+            breaks_after(&server, 300);
+            assert!(download(&server, &store).is_err());
+            assert!(!store.resume_path_for(&id()).exists());
+            assert_eq!(store.in_progress(), vec![(id(), 700)]);
+            heals(&server);
+            let done = download(&server, &store).unwrap();
+            assert_eq!(fs::read(&done[0].path).unwrap(), body);
+            let seen = server.seen.lock().unwrap();
+            assert_eq!(seen[0].get("range").map(String::as_str), Some("bytes=400-"));
+            assert_eq!(seen[0].get("if-range"), None);
+        }
+
+        #[test]
+        fn a_resume_without_a_record_records_the_206_validator() {
+            let tmp = Temp::new();
+            let store = ModelStore::with_root(tmp.0.clone()).unwrap();
+            let body = body_of(4, 3000);
+            let server = fixture(body.clone(), Some("\"v1\""), None);
+            stage_part(&store, &body[..700]);
+            breaks_after(&server, 500);
+            assert!(download(&server, &store).is_err());
+            let record: ResumeRecord =
+                serde_json::from_slice(&fs::read(store.resume_path_for(&id())).unwrap()).unwrap();
+            assert_eq!(record.validator, "\"v1\"");
+            assert_eq!(record.kind, ValidatorKind::ETag);
+            let new_body = body_of(9, 3000);
+            {
+                let mut s = server.served.lock().unwrap();
+                s.body = new_body.clone();
+                s.etag = Some("\"v2\"".into());
+                s.truncate_to = None;
+            }
+            let done = download(&server, &store).unwrap();
+            assert_eq!(fs::read(&done[0].path).unwrap(), new_body);
+            let seen = server.seen.lock().unwrap();
+            assert_eq!(seen[1].get("if-range").map(String::as_str), Some("\"v1\""));
+        }
+
+        /// A stored `Last-Modified`, then a resume whose `206` (If-Range ignored) carries `etag`
+        /// and `last_modified`. Returns the requests the resume made and the stored bytes.
+        fn resume_after_last_modified(
+            etag: Option<&str>,
+            last_modified: Option<&str>,
+            new_body: Option<Vec<u8>>,
+        ) -> (usize, Vec<u8>) {
+            let tmp = Temp::new();
+            let store = ModelStore::with_root(tmp.0.clone()).unwrap();
+            let date = "Wed, 21 Oct 2026 07:28:00 GMT";
+            let server = fixture(body_of(6, 2000), None, Some(date));
+            server.served.lock().unwrap().honour_if_range = false;
+            breaks_after(&server, 500);
+            assert!(download(&server, &store).is_err());
+            {
+                let mut s = server.served.lock().unwrap();
+                s.etag = etag.map(str::to_owned);
+                s.last_modified = last_modified.map(str::to_owned);
+                if let Some(body) = new_body {
+                    s.body = body;
+                }
+                s.truncate_to = None;
+            }
+            let done = download(&server, &store).unwrap();
+            let seen = server.seen.lock().unwrap();
+            assert_eq!(seen[1].get("if-range").map(String::as_str), Some(date));
+            (seen.len() - 1, fs::read(&done[0].path).unwrap())
+        }
+
+        #[test]
+        fn a_stored_last_modified_is_compared_only_with_a_last_modified() {
+            let date = "Wed, 21 Oct 2026 07:28:00 GMT";
+            // Same date, and a strong tag the record never saw: no evidence, so it appends.
+            let (requests, bytes) = resume_after_last_modified(Some("\"x\""), Some(date), None);
+            assert_eq!((requests, bytes), (1, body_of(6, 2000)));
+            // A strong tag and no date: still no evidence.
+            let (requests, bytes) = resume_after_last_modified(Some("\"x\""), None, None);
+            assert_eq!((requests, bytes), (1, body_of(6, 2000)));
+            // Another date is evidence: it restarts and ends with the new file.
+            let later = "Thu, 22 Oct 2026 07:28:00 GMT";
+            let new_body = body_of(8, 2000);
+            let (requests, bytes) =
+                resume_after_last_modified(Some("\"x\""), Some(later), Some(new_body.clone()));
+            assert_eq!((requests, bytes), (2, new_body));
+        }
+
+        /// Debug lines this crate logged in this test binary, from any thread.
+        static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+        fn logged() -> std::sync::MutexGuard<'static, Vec<String>> {
+            LOGGED.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        struct Capture;
+
+        impl log::Log for Capture {
+            fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+                metadata.level() == log::Level::Debug
+                    && metadata.target().starts_with("frust_models")
+            }
+
+            fn log(&self, record: &log::Record<'_>) {
+                if self.enabled(record.metadata()) {
+                    logged().push(record.args().to_string());
+                }
+            }
+
+            fn flush(&self) {}
+        }
+
+        fn capture_logs() {
+            static INSTALL: Once = Once::new();
+            INSTALL.call_once(|| {
+                log::set_logger(&Capture).unwrap();
+                log::set_max_level(log::LevelFilter::Debug);
+            });
+        }
+
+        #[test]
+        fn a_validator_of_another_origin_is_withheld_and_logged_once() {
+            capture_logs();
+            let tmp = Temp::new();
+            let store = ModelStore::with_root(tmp.0.clone()).unwrap();
+            let body = body_of(2, 2000);
+            let server = fixture(body.clone(), Some("\"v1\""), None);
+            stage_part(&store, &body[..400]);
+            let stale = "http://127.0.0.1:1";
+            write_record(
+                &store,
+                &ResumeRecord {
+                    url: format!("http://{}/m.onnx", server.addr),
+                    origin: stale.into(),
+                    validator: "\"v1\"".into(),
+                    kind: ValidatorKind::ETag,
+                },
+            );
+            let done = download(&server, &store).unwrap();
+            assert_eq!(fs::read(&done[0].path).unwrap(), body);
+            let seen = server.seen.lock().unwrap();
+            assert_eq!(seen[0].get("range").map(String::as_str), Some("bytes=400-"));
+            assert_eq!(seen[0].get("if-range"), None);
+            let served_by = origin_of(&server);
+            let lines = logged().clone();
+            let withheld = lines
+                .iter()
+                .filter(|l| l.contains("If-Range not sent") && l.contains(&served_by))
+                .count();
+            assert_eq!(withheld, 1, "{lines:?}");
         }
 
         #[test]
