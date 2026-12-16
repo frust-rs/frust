@@ -19,7 +19,7 @@ output.
   aarch64-linux-android armv7-linux-androideabi x86_64-linux-android` (the three `frust doctor`
   requires); `cargo install cargo-ndk`; JDK 17+ on `JAVA_HOME` (Android Studio's
   bundled JBR auto-detected on macOS); `ANDROID_HOME`/`ANDROID_SDK_ROOT`, the pinned NDK
-  `28.2.13676358` under the SDK — `frust doctor` checks all of these. It checks the Android Rust
+  `28.2.13676358` under the SDK (`FRUST_ANDROID_NDK_VERSION` names another) — `frust doctor` checks all of these. It checks the Android Rust
   targets on every host and the iOS Rust targets on macOS hosts only.
 - **iOS** (only for `frust run`/`build`/`create`'s iOS output; macOS host only): Xcode 15 or newer resolved
   by `xcode-select -p` (`frust doctor` fails below 15; the recorded device and benchmark runs used
