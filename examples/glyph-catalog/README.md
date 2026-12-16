@@ -34,15 +34,18 @@ transition:
 4. **Navigation** — a standalone tabs demo, segmented control, breadcrumb, two
    `glyph_nav_bar` strips (character glyphs vs. vector icons), a vertical
    `glyph_rail`, a chip tab strip (`tab_chips`), and avatars (with status dots
-   and corner badges).
+   and corner badges). Chips open a headed `glyph_menu` on a long press or a secondary click, and
+   the rail carries a secondary group.
 5. **Content** — cards, a stat-card grid, a list, section headers over list
-   rows, a sortable data table (`glyph_table`), a two-pane settings scaffold
+   rows (the first two also open a headed menu on a long press or a secondary click), a
+   sortable data table (`glyph_table`), a two-pane settings scaffold
    (`glyph_two_pane`), an accordion, an empty state, a staggered terminal
    block, and a tooltip that also opens on a mouse hover.
 6. **Overlays** — a confirmation dialog, a live-filtered command palette, a
    grouped keyboard-first palette, a `SlideUp` bottom sheet, and a side sheet
    and a drawer, each pushed through the shared navigator; plus an inline
-   docked panel.
+   docked panel, the same panel pulled out by an edge-pan swipe from the leading edge, and two
+   `glyph_popover` tiles anchored to their own painted rect.
 7. **Motion** — all 11 reference motion demos (press feedback, toggle spring,
    tab indicator, accordion height, modal, bottom sheet, command palette,
    toast, staggered log reveal, a composable screen-transition picker, and a
@@ -108,7 +111,8 @@ cargo build --locked && cargo test \
 ### Screenshots / visual gate
 
 No automated pixel-diff or headless-screencap tooling exists in this repo
-(the same convention `docs/DEVELOPMENT.md` documents for every other example);
+(the same convention [run-and-web](../../docs/development/run-and-web.md) documents for every
+other example);
 capturing one screenshot per section is therefore a **manual gate** for a
 person at a desk, not something a sandboxed, display-less CI
 run could produce:
@@ -394,5 +398,5 @@ cross-checked against the actual widget source, and
 re-confirmed here against the merged tree). No cross-page code changes were
 needed; the full own-dir gate (`cargo build --locked && cargo
 test && cargo clippy --all-targets -- -D warnings && cargo fmt --check`)
-passes clean against all seven filled pages (see `tests/smoke.rs` for the
+passes clean against all eleven pages (see `tests/smoke.rs` for the
 automated per-page/per-size/per-brightness sweep).
