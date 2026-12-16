@@ -12,7 +12,7 @@ Read when: turning on frame tracing, a kill switch, or a diagnostic dial, or add
 
 | Variable | Purpose | Default |
 |---|---|---|
-| `FRUST_TRACE` | Enables `frust-perf` frame/startup logging (`frust-shell-common::perf`); requires a `perf-trace` build (debug/profile compile it in by default) — release compiles the instrumentation out entirely, no code or strings. Runtime env var; `frust run --profile`/`frust build --profile` auto-inject `--define FRUST_TRACE=1` unless already set — opt out with `--define FRUST_TRACE=0`. | off |
+| `FRUST_TRACE` | Enables `frust-perf` frame/startup logging (`frust-shell-common::perf`); requires a `perf-trace` build (`frust run`/`frust build` debug and profile modes compile it in; a plain `cargo run` needs `--features frust/perf-trace`) — release compiles the instrumentation out entirely, no code or strings. Runtime env var; `frust run --profile`/`frust build --profile` auto-inject `--define FRUST_TRACE=1` unless already set — opt out with `--define FRUST_TRACE=0`. | off |
 | `FRUST_DEVTOOLS` | Runtime kill switch for the in-app debug service (`frust-shell-common::devtools`, [DEVTOOLS_ARCHITECTURE.md](../DEVTOOLS_ARCHITECTURE.md)): setting it to `0` skips starting the service even in a `devtools`-featured build. Same compile-time-or-runtime shape as `FRUST_TRACE` (the feature gates compilation; the var gates only startup). | unset (service starts if compiled in) |
 | `FRUST_NO_FRAME_GATE` | Kill switch for the mobile whole-frame skip gate (`docs/SHELLS_ARCHITECTURE.md`'s `frame_gate` module) — forces every Choreographer/`CADisplayLink` tick to run, restoring pre-gate behavior. Same compile-time-or-runtime parsing as `FRUST_TRACE`. Reach for this first when diagnosing a suspected stuck-UI report. | off (gate active) |
 | `FRUST_NO_ANIM_PACING` | Kill switch for animation-loop pacing only (`docs/SHELLS_ARCHITECTURE.md`'s `frame_gate` module) — a paced (`TickClass::CosmeticLoop`) frame request runs on its vsync as before; the whole-frame skip gate (`FRUST_NO_FRAME_GATE` row above) stays active regardless. Same compile-time-or-runtime parsing as `FRUST_TRACE`. Narrower A/B valve than `FRUST_NO_FRAME_GATE` — reach for this when isolating pacing from skip-gate behavior. | off (pacing active) |
@@ -31,10 +31,11 @@ Read when: turning on frame tracing, a kill switch, or a diagnostic dial, or add
 | `FRUST_FIRST_FRAME_WARM_UP` | `steal` / `await` / `finish`: how every shell's first frame after a surface install meets the engine's pipeline warm-up; see [RENDER_DEVELOPMENT.md](../RENDER_DEVELOPMENT.md) § Instrumentation (render path). | `steal` |
 | `FRUST_NO_LAYOUT_SKIP` / `FRUST_LAYOUT_AUDIT` / `FRUST_NO_RETAINED_LAYERS` | Layout-skip kill switch / two-pass audit / retained-layers kill switch: [CORE_DEVELOPMENT.md](../CORE_DEVELOPMENT.md) § Layout-Skip and Retained-Layer Knobs | off / off / off |
 
-`FRUST_TRACE=1 (cd examples/huddle && cargo run)` prints a `frust-perf startup ...` line, then
-periodic `frust-perf frame ...` summaries; on a platform-view page it also emits a rate-limited
-`frust-perf platform-view tail depth=...` line from the Android scroll-sync tail, and one
-`frust-perf jni` line per 120 frames on Android (mean `nativeFrameSync` and poll cost).
+`(cd examples/huddle && FRUST_TRACE=1 cargo run --features frust/perf-trace)` prints a `frust-perf
+startup ...` line, then periodic `frust-perf frame ...` summaries; on a platform-view page it also
+emits a rate-limited `frust-perf platform-view tail depth=...` line from the Android scroll-sync
+tail, and one `frust-perf jni` line per 120 frames on Android (mean `nativeFrameSync` and poll
+cost).
 `frust-camera`'s backends separately `log::debug!` the platform's expected frame-rate range
 (`FRUST_LOG=debug`). `scripts/size-report.sh` size baselines:
 [PERFORMANCE_BASELINES.md](../PERFORMANCE_BASELINES.md) § Measuring.

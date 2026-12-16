@@ -8,22 +8,22 @@ work, so every experiment here runs without a GPU.
 
 ## Where it lives
 
-| Thing | File | Anchor |
-|---|---|---|
-| `SceneCompiler::compile` — `Scene` → `Result<CompiledFrame, EngineError>` | `crates/frust-engine/src/compile/mod.rs` | ≈1326 |
-| `CompileSpans` — the six phases, documented in the order they run | `crates/frust-engine/src/compile/mod.rs` | ≈175–233 |
-| `CompiledFrame` (+ `draws()`, `strip_buf()`, `alphas()`) | `crates/frust-engine/src/compile/mod.rs` | ≈357, ≈626 |
-| `SceneCompiler::for_caps` — atlas budget + hinting from the device class | `crates/frust-engine/src/compile/mod.rs` | ≈791 |
-| `check_geometry` — the up-front finiteness sweep | `crates/frust-engine/src/compile/mod.rs` | ≈3564 |
-| `fast_rect` / `is_pixel_aligned` — fast-rectangle admission | `crates/frust-engine/src/compile/mod.rs` | ≈3719 |
-| `SceneCompiler::record` — one draw: strips, paint, `depth.advance()` | `crates/frust-engine/src/compile/mod.rs` | ≈2655 |
-| `dash_path` — dashes pre-expanded to a plain path (public parity seam) | `crates/frust-engine/src/compile/mod.rs` | ≈3855 |
-| `EngineDraw`, `DepthCounter` | `crates/frust-engine/src/compile/draw.rs` | ≈30, ≈70 |
-| `GpuStrip`, `alpha_column`, `RECT_STRIP_FLAG` | `crates/frust-engine/src/gpu/strips.rs` | ≈108, ≈98, ≈23 |
-| Strip shader header + the depth → z mapping | `crates/frust-engine/shaders/strip.wgsl` | ≈8–15, ≈297 |
-| `composite_instance` — who actually emits `RECT_STRIP_FLAG` | `crates/frust-engine/src/renderer.rs` | ≈6051 |
-| `EngineError` | `crates/frust-engine/src/error.rs` | ≈9 |
-| E17 scan (no `unwrap`, `expect(`, `panic!(` on the frame path) | `crates/frust-engine/tests/structure.rs` | ≈250 |
+| Thing | File |
+|---|---|
+| `SceneCompiler::compile` — `Scene` → `Result<CompiledFrame, EngineError>` | `crates/frust-engine/src/compile/mod.rs` |
+| `CompileSpans` — the six phases, documented in the order they run | `crates/frust-engine/src/compile/mod.rs` |
+| `CompiledFrame` (+ `draws()`, `strip_buf()`, `alphas()`) | `crates/frust-engine/src/compile/mod.rs` |
+| `SceneCompiler::for_caps` — atlas budget + hinting from the device class | `crates/frust-engine/src/compile/mod.rs` |
+| `check_scene` / `check_geometry` — the up-front validation sweep (`validate_scene` is its public face) | `crates/frust-engine/src/compile/mod.rs` |
+| `fast_rect` / `is_pixel_aligned` — fast-rectangle admission | `crates/frust-engine/src/compile/mod.rs` |
+| `SceneCompiler::record` — one draw: strips, paint, `depth.advance()` | `crates/frust-engine/src/compile/mod.rs` |
+| `dash_path` — dashes pre-expanded to a plain path (public parity seam) | `crates/frust-engine/src/compile/mod.rs` |
+| `EngineDraw`, `DepthCounter` | `crates/frust-engine/src/compile/draw.rs` |
+| `GpuStrip`, `alpha_column`, `RECT_STRIP_FLAG` | `crates/frust-engine/src/gpu/strips.rs` |
+| Strip shader header + the depth → z mapping | `crates/frust-engine/shaders/strip.wgsl` |
+| `composite_instance` — a layer composite's rect instance (`RECT_STRIP_FLAG`) | `crates/frust-engine/src/renderer.rs` |
+| `EngineError` | `crates/frust-engine/src/error.rs` |
+| E17 scan (no `unwrap`, `expect(`, `panic!(` on the frame path) | `crates/frust-engine/tests/structure.rs` |
 
 `StripGenerator`, `StripStorage` and `Strip` are not frust code: they come from `vello_common`, the
 sparse-strips rasteriser core the engine keeps (root `Cargo.toml` pins `vello_common` at `=0.2.0`
@@ -32,13 +32,15 @@ and `glifo` at `=0.3.0`). There is no `vello` crate in the graph — see lab 5.
 ## The four ideas
 
 1. **Six phases, one refusal point.** The `CompileSpans` doc lists them in order:
-   **validate** (`check_geometry` over *every* command — rects, paths, glyph runs, and the
-   clip/layer/snapshot/clear brackets too — plus `check_finite` on each composed transform; the
-   frame is refused whole, before anything is recorded) → **prepare** (reset the strip generator,
+   **validate** (`check_scene`: the target size, `check_finite` on the root and on each composed transform,
+   `check_geometry` over *every* command — rects, paths, glyph runs, and the
+   clip/layer/retained/clear brackets too — a `DrawRetained` with retention off, and the backdrop
+   cap; the frame is refused whole, before anything is recorded) → **prepare** (reset the strip generator,
    clip/group/snapshot stacks and punches; age image residency and `glifo`'s prep cache) →
    **classify** (route every glyph run — atlas or outline — before any is drawn) → **admit** (close
    the glyph atlas's own frame) → **walk** (build the `CompiledFrame` record and a fresh
-   `DepthCounter`, then the command walk: strip generation plus paint encoding) → **finish** (close
+   `DepthCounter`, then the command walk: strip generation plus paint encoding, with some shape
+   commands generated on helper threads, `compile/parallel.rs`) → **finish** (close
    open groups, generate hole punches, age the glyph atlas, take the image plan). `for_caps` is
    where the device class enters: desktop-class adapters get hinted glyphs, mobile ones do not.
 2. **A sparse strip stores coverage only where it is needed.** `strip.wgsl` says it best:
@@ -109,11 +111,11 @@ and `glifo` at `=0.3.0`). There is no `vello` crate in the graph — see lab 5.
 cargo test -p frust-engine --test compile_rects_paths
 ```
 
-Expected: `27 passed`. Open `crates/frust-engine/tests/compile_rects_paths.rs` and read
+All pass. Open `crates/frust-engine/tests/compile_rects_paths.rs` and read
 `a_pixel_aligned_fill_rect_takes_the_fast_rectangle_path` (one draw, `fast_rect_draws == 1`), its
 two negatives (rotated; `20.5`-edged), `every_geometry_command_produces_strips` (its path cases take
 the general flatten-and-tile route) and `draws_carry_monotone_depths_from_the_back_most` (depths
-`[0, 1, 2, 3]`). `cargo test -p frust-engine --test compile_rects_paths fast_rectangle` runs 3.
+`[0, 1, 2, 3]`). `cargo test -p frust-engine --test compile_rects_paths fast_rectangle` runs just the fast-rectangle tests.
 
 ### 11.2 — Write your own: watch the fast path drop out
 
@@ -144,8 +146,9 @@ fn lab11() {
 }
 ```
 
-Run `cargo test -p frust-engine --test lab11_scratch -- --nocapture`. Observed at base
-`f1cebf5e` (add a loop printing each strip's `x`, `y`, `alpha_idx()`, `fill_gap()` for the dump):
+Run `cargo test -p frust-engine --test lab11_scratch -- --nocapture`. Recorded output from an
+earlier run of this scratch test (not re-run for this edit; add a loop printing each strip's `x`,
+`y`, `alpha_idx()`, `fill_gap()` for the dump):
 
 | Rect | strips | alphas | `fast_rect_draws` |
 |---|---|---|---|
@@ -179,7 +182,7 @@ than only the error class: `NaN rect: refused, InvalidGeometry at Some(0) (FillR
 and a filter layer refused while it is recorded reports `None` and `"PushLayer"`). Swap the
 `compile` call for `frust_engine::validate_scene(&scene, Affine::IDENTITY, (200, 200))` and it
 returns the same `Err` with nothing compiled.
-`cargo test -p frust-engine --test compile_rects_paths refused` runs the 5 refusal tests; read
+`cargo test -p frust-engine --test compile_rects_paths refused` runs the refusal tests; read
 `a_refused_frame_records_nothing_at_all` — a bad last command records nothing, and the compiler
 compiles the next frame cleanly.
 
@@ -190,13 +193,13 @@ cargo test -p frust-engine --test gpu_layouts
 cargo test -p frust-engine --test structure
 ```
 
-Expected: `23 passed`, then `6 passed`. In `gpu_layouts.rs` read
+Both pass. In `gpu_layouts.rs` read
 `gpu_strip_is_24_bytes_with_the_shader_field_order`,
 `a_strips_alpha_index_becomes_the_column_the_shader_addresses_coverage_by` (`alpha_idx` 3104 →
 column 776) and `a_rect_instance_carries_the_rect_flag_in_bit_31`. In `structure.rs`, read
 `e17_engine_render_paths_never_unwrap_expect_or_panic_outside_tests` and `production_lines`: the
 scan stops at each file's `#[cfg(test)]` or `mod tests` marker and skips comment lines, so tests may
-`unwrap()` freely and prose may name the needles. `--test structure e17` runs just those 2 tests.
+`unwrap()` freely and prose may name the needles. `--test structure e17` runs just the E17 tests.
 
 ## What to notice
 

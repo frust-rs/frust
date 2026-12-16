@@ -5,20 +5,21 @@ a renderer-agnostic display list — `frust_scene::Scene` — which is the stabl
 seam between the widget world and whatever backend renders it: `frust-engine`
 on wgpu in production, the CPU oracle in tests (`crates/frust-testing`), or a
 recording fake. If you understand this crate, you understand the contract
-everything else plugs into. It is ~4 small files.
+everything else plugs into. It is six small source files (`arc`, `builder`, `glyph`,
+`scene`, `shader`, `lib`), of which `scene.rs` and `builder.rs` carry the vocabulary.
 
 ## Where it lives
 
-| Thing | File | Anchor |
-|---|---|---|
-| `Scene` — `Vec<Command>` + a reusable `transform_stack: Vec<Affine>` | `crates/frust-scene/src/scene.rs` | ≈596 |
-| `Command` enum — **20 variants** | `crates/frust-scene/src/scene.rs` | ≈284 |
-| `SceneBuilder` — thin `&mut Scene` wrapper, all record methods | `crates/frust-scene/src/builder.rs` | ≈15 |
-| `GlyphRun` / `Glyph` / `FontHandle` | `crates/frust-scene/src/glyph.rs` | ≈166, ≈155, ≈33 |
-| `PaintScene` trait (what widgets see) | `crates/frust-core/src/widget.rs` | ≈36 |
-| `impl PaintScene for SceneBuilder` (the bridge) | `crates/frust-core/src/widget.rs` | ≈239 |
+| Thing | File |
+|---|---|
+| `Scene` — `Vec<Command>` + a reusable `transform_stack: Vec<Affine>` | `crates/frust-scene/src/scene.rs` |
+| `Command` enum — **20 variants** | `crates/frust-scene/src/scene.rs` |
+| `SceneBuilder` — thin `&mut Scene` wrapper, all record methods | `crates/frust-scene/src/builder.rs` |
+| `GlyphRun` / `Glyph` / `FontHandle` | `crates/frust-scene/src/glyph.rs` |
+| `PaintScene` trait (what widgets see) | `crates/frust-core/src/widget.rs` |
+| `impl PaintScene for SceneBuilder` (the bridge) | `crates/frust-core/src/widget.rs` |
 
-The 20 `Command` variants, verbatim, in enum order:
+The 20 `Command` variants, condensed from their doc comments, in enum order:
 
 `FillRect{rect, brush, transform}` — fill an axis-aligned rectangle with a
 brush, under a transform ·
@@ -32,7 +33,9 @@ backend's clip stack, under a transform; subsequent draws are clipped to it
 until the matching `PopClip` ·
 `PushClipRounded{rect, radii, transform}` — a rounded-corner clip popped by
 the same `PopClip` (an avatar/thumbnail mask; no separate rounded clip stack) ·
-`PopClip` — pop the most recently pushed clip ·
+`PushClipPath{path, transform}` — clip to an arbitrary outline (a coverage mask, popped by
+`PopClip`) ·
+`PopClip` — pop the most recently pushed clip, whichever of the three clip pushes opened it ·
 `Image{data, dest, transform}` — draw a decoded image, scaled to fill `dest`,
 under a transform ·
 `BlurredRoundedRect{rect, radii, std_dev, color, transform}` — draw a rounded
@@ -49,26 +52,28 @@ path (e.g. an arc), under a transform ·
 `ShaderQuad{program, dest, transform, time}` — a fragment-shader-filled rect
 (the shader-showcase pre-pass). It lowers through
 `crates/frust-engine/src/compile/mod.rs` — see `note_shader_quad_culled`
-(≈3068) for debug-level logging when the pre-pass deliberately culled it (the
-quad is off-screen), and `note_shader_quad_unrendered` (≈3015) for once-per-
-process warning when the pre-pass never ran or the shader failed to compile.
+for debug-level logging when the pre-pass deliberately culled it (the quad does
+not intersect the frame's target), and `note_shader_quad_unrendered` for a
+once-per-process warning when the pre-pass never ran or the shader failed to
+compile.
 A resolved draw is always composited blended, never claimed opaque — see
 [14-engine-paints-images-filters.md](14-engine-paints-images-filters.md) ·
 `PushRetained{key, rect, alpha, scale, transform}` — marks the start of a
 retainable bracket; `alpha`/`scale` are presentation parameters
 applied to the whole bracketed body, not baked into its own commands ·
 `PopRetained` — pop the most recently pushed retained bracket ·
-`DrawRetained{key, rect, alpha, scale, transform}` — composite the page the
-renderer kept for `key` instead of repainting the body (a renderer that cannot
-serve it refuses the frame) ·
-`PushClipPath{path, transform}` — clip to an arbitrary outline, popped by
-`PopClip` · `BackdropBlur{rect, radius, transform}` — blur what is already
-painted beneath `rect` ·
+`DrawRetained{key, rect, transform, alpha, scale}` — composite the page the
+renderer kept for `key` instead of repainting the body (a scene only holds one
+when the resident-key ledger said the key is resident; a renderer that does not
+retain treats it as an error) ·
 `SceneTexture{id, dest, transform}` — draw an externally owned GPU texture,
 scaled to fill `dest`, under a transform; lowers through
 `crates/frust-engine/src/compile/external.rs`. An unregistered `id` draws
-nothing — see `note_unregistered` (≈307) for once-per-id warning (first
-sighting) then debug-level logging (later sightings)
+nothing — see `note_unregistered` for a warning on the first sighting of an id,
+then debug-level logging ·
+`BackdropBlur{rect, radius, transform}` — blur what is already painted beneath
+`rect` (the frame's own target; the engine refuses a frame that records more
+than its configured cap, four by default)
 
 That's the entire drawing vocabulary of the framework. Every button, every
 page transition, every emoji ends up as a sequence of these.
@@ -78,12 +83,12 @@ page transition, every emoji ends up as a sequence of these.
 1. **Commands are flat; the transform stack is capture-time.** There is no
    scene *graph*. `SceneBuilder::push_transform` pushes an `Affine` onto
    `Scene.transform_stack`; every record method calls `current_transform()`
-   (`builder.rs` ≈39) and bakes the *composed* transform into the command it
+   and bakes the *composed* transform into the command it
    pushes. By the time a `Command` exists, the stack is irrelevant to it.
-   Read `fill_rect` (`builder.rs` ≈67) — it's 8 lines.
+   Read `SceneBuilder::fill_rect` in `builder.rs` — it's 8 lines.
 2. **The `Scene` is an arena reused across frames.** `SceneBuilder::new`
-   resets the stack; the shell calls `Scene::reset()` (`scene.rs` ≈623) each
-   frame so the `Vec` allocations survive. Nothing is retained frame-to-frame
+   resets the stack; the desktop shell calls `Scene::reset()` each
+   frame before painting so the `Vec` allocations survive. Nothing is retained frame-to-frame
    at this layer — it's an immediate-mode log over a retained widget tree.
 
 ## Experiments
@@ -91,10 +96,10 @@ page transition, every emoji ends up as a sequence of these.
 ### 1.1 — Read the smallest test, then run it
 
 `fill_rect_uses_identity_transform_by_default`
-(`crates/frust-scene/src/builder.rs` ≈431) builds a `Scene`, records one
+(in `crates/frust-scene/src/builder.rs`) builds a `Scene`, records one
 rect, and asserts the exact `Command`. Then
-`transform_stack_composes_for_fill_rect` (≈454–486) does the same under a
-two-level transform stack.
+`transform_stack_composes_for_fill_rect` does the same under a two-level
+transform stack and checks the pops.
 
 ```bash
 cargo test -p frust-scene
@@ -103,9 +108,14 @@ cargo test -p frust-scene
 ### 1.2 — Your own scene playground
 
 Add a scratch test at the bottom of `builder.rs` (or a new
-`crates/frust-scene/tests/playground.rs`):
+`crates/frust-scene/tests/playground.rs`; the `use` lines are needed only in
+the new file):
 
 ```rust
+use frust_scene::{Scene, SceneBuilder};
+use kurbo::{Affine, Rect};
+use peniko::{Brush, Color};
+
 #[test]
 fn playground() {
     let mut scene = Scene::new();
@@ -129,19 +139,22 @@ or keep it; it's your notebook.)
 
 The fastest way to demystify "what does a frame actually contain": in
 `crates/frust-shell-desktop/src/app_handler.rs`, right after the paint pass
-fills the scene (search for `RenderRoot::paint` / `scene.reset()` — chapter 3
-has exact anchors), temporarily add:
+fills the scene (search for `self.scene.reset()` and the `self.root.paint(&mut builder, …)`
+call just below it), temporarily add:
 
 ```rust
 log::info!("frame commands: {}", self.scene.commands().len());
 ```
 
-then `FRUST_LOG=info cargo run` in `benchmarks/frust_bench` (S1, the
-animation-storm scenario, runs by default). Watch the count: a play-area-
-derived bubble field × (gradient fill + stroke + 2 glyph runs) + HUD. Now
-pause the sim (Pause button) — does the count change? Why not? (Hint:
-painting is not gated on *change* at this layer; skipping is the shells' job
-— chapters 3 and 7.)
+then `(cd benchmarks/frust_bench && FRUST_LOG=info cargo run)` (S1, the
+animation-storm scenario, runs by default; the desktop logger reads `FRUST_LOG`).
+Watch the count: a play-area-derived bubble field × (gradient fill + stroke +
+2 glyph runs) + HUD. Now pause the sim (Pause button). The log goes quiet: a
+paused field paints statically and requests no frame, so the shell stops asking
+for one. Press Play again: is
+the first count after the pause different from the last one before it? Why not?
+(Hint: every painted frame records the whole display list; skipping frames is
+the shells' job — chapters 3 and 7.)
 
 ## What to notice before moving on
 
