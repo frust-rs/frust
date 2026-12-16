@@ -55,6 +55,23 @@ build; `TextInput` has the same absence.
 
 **Evidence**: (2026-11-22) `crates/frust-widgets/src/rich_text.rs` ("Selection" section: "The selected range itself is not published"). Code and headless tests.
 
+### `rich-text-selectable-tap-keeps-field-focus` — a tap on a selectable block does not end a text field's focus
+
+**Observed**: a press on a selectable `rich_text` block keeps another widget's focus session (`EventCtx::keep_focus`), so
+a tap or a scroll on the block leaves a focused text field's caret and soft keyboard up. Only a gesture that selects moves
+focus to the block. Tapping selectable text is therefore not a way to dismiss the keyboard.
+
+**Applies to**: a screen with a text field and a `selectable` block (a chat with a composer and message text).
+
+**Workaround**: dismiss through a non-selectable area, the field's own submit or an explicit blur.
+
+**Why accepted**: this is deliberate: scrolling or tapping a message must not take the keyboard away from a composer; the
+cost is that the same tap cannot also dismiss it.
+
+**Trigger for removal**: a ruling that a tap with no selection outcome should end the focus session.
+
+**Evidence**: (2026-11-22) `crates/frust-widgets/src/rich_text.rs` ("Selection" section, focus paragraph); `crates/frust-widgets/tests/rich_text_selection.rs`. Headless tests only.
+
 ### `rich-text-selection-single-block-no-autoscroll` — selection stops at one block and a drag does not autoscroll
 
 **Observed**: a selection lives inside one `rich_text` block, never across two (a drag past a block's edge clamps to its

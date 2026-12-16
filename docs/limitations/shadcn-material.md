@@ -39,7 +39,7 @@ upstream-parity requirement forcing it into v1.
 
 ### `shadcn-radio-group-rejected-arrow-not-announced` — a radio group whose app rejects the value an arrow key reports does not tell assistive technology the focused item moved
 
-**Observed**: an arrow key in `frust_shadcn::radio_group` moves the group's internal roving item at once (`focused_item`, which the focus ring and the semantics focus read) and only *reports* the next value through `on_value_change`; the group never writes its own `value`. The arrow arm asks for a redraw and nothing more: it requests no rebuild of its own and no `request_semantics_refresh`. If the app accepts the value, the rebuild republishes the tree with the new selection and focus; if it rejects the value, nothing rebuilds, the ring has moved on the next paint, and the published tree can keep naming the previous item as focused until another pass republishes it. Read from the code; no screen reader was run against it.
+**Observed**: an arrow key in `frust_shadcn::radio_group` moves the group's internal roving item at once (`focused_item`, which the focus ring and the semantics focus read) and only *reports* the next value through `on_value_change`; the group never writes its own `value`. The arrow arm asks for a redraw and reports the value; it raises no `request_semantics_refresh`. If the app accepts the value, the rebuild after the event adopts it, returns change flags and the tree is republished with the new selection and focus. If it rejects the value, that rebuild finds the group unchanged and the semantics generation does not move (a handled event and `request_redraw` never move it), so the ring moves on the next paint while the published tree keeps naming the previous item as focused until something else moves the generation: a rebuild with change flags elsewhere in the tree, a repaint or semantics refresh request, or a focus-holder change. Read from the code; no screen reader was run against it.
 
 **Applies to**: apps that veto or clamp the value a `radio_group` reports on an arrow key (a disabled-by-state choice, a confirm step), for assistive-technology users on every platform with an accessibility adapter.
 
@@ -49,7 +49,7 @@ upstream-parity requirement forcing it into v1.
 
 **Trigger for removal**: the arrow arm raises `request_semantics_refresh`, or the semantics focus is read from state the app confirmed.
 
-**Evidence**: (2026-12-16) `plugins/shadcn/src/components/radio_group.rs` (`event`, the arrow arm: `focused_item = next`, `request_redraw`, `request_value`; `semantics`, which reads `focused_item`); `crates/frust-core/src/repaint.rs` (`request_semantics_refresh`).
+**Evidence**: (2026-12-16) `plugins/shadcn/src/components/radio_group.rs` (`event`, the arrow arm: `focused_item = next`, `request_redraw`, `request_value`; `semantics`, which reads `focused_item`); `crates/frust-core/src/repaint.rs` (`request_semantics_refresh`); `crates/frust-core/src/app/rebuild.rs` and `app/semantics.rs` (`semantics_generation`).
 
 ### `shadcn-control-ladder-under-touch-floor` — every shadcn control height sits below the 44px tap-target floor
 
@@ -163,7 +163,7 @@ plugin/framework follow-up work with no caller forcing it in yet.
 
 ### `shadcn-controls-no-tab-stop` — most shadcn controls that take a press are not Tab stops
 
-**Observed**: only `button`, `checkbox`, `radio_group`, `slider` and `switch` answer `Widget::is_focusable` in `plugins/shadcn/src`, and the text-based fields (`input`, `textarea`, `input_group`) are stops through the baseline `TextInput` they wrap. The other interactive shadcn widgets own their press, paint a focus ring and claim focus on a `Down` (`ctx.request_focus()`), but answer no `is_focusable` and hold no focusable child, so Tab and Shift+Tab never stop on them: `select`, `toggle`, `toggle_group`, `tabs`, `accordion`, `collapsible`, `carousel`, `input_otp`, `resizable`, `pagination`, `native_select`, `context_menu` and the link `badge`. A keyboard user cannot reach one by Tab; a mouse or touch press focuses it, and `accordion` and `collapsible` then toggle on Space or Enter while they hold focus. The module docs of `input_otp` and `resizable` call the control "one tab stop", meaning one focus target, which the missing `is_focusable` contradicts. `sidebar`, `command` and `questionnaire` compose a shadcn button or text input and are stops only through those children; `combobox`, `dropdown_menu` and `popover` take their trigger from the caller and were not checked.
+**Observed**: only `button`, `checkbox`, `radio_group`, `slider` and `switch` answer `Widget::is_focusable` in `plugins/shadcn/src`, and `input`, `textarea` and the control inside `input_group` are stops through the baseline `TextInput` they wrap. The other interactive shadcn widgets own their press and claim focus on a `Down` (`ctx.request_focus()`), but answer no `is_focusable` and hold no focusable child, so Tab and Shift+Tab never stop on them: `select` and the `combobox_trigger` built on it, `toggle`, `toggle_group`, `tabs`, `accordion`, `collapsible`, `carousel`, `input_otp`, `resizable`, `pagination`, `native_select`, `context_menu`, the link `badge`, `input_group_button`, the `sidebar` trigger, `sidebar_menu_button` and menu action, and the choices and action buttons `questionnaire` paints itself. Most paint a focus ring while focused; `carousel` and `context_menu` paint none. A keyboard user cannot reach one by Tab; a mouse or touch press focuses it, and `accordion` and `collapsible` then toggle on Space or Enter while they hold focus. The module docs of `input_otp` and `resizable` call the control "one tab stop", meaning one focus target, which the missing `is_focusable` contradicts. `command` is a stop through its search field, and a `questionnaire` item with a free-text answer through that field. `popover_trigger` (popover, dropdown menu) adds no stop of its own: a trigger built from a shadcn `button` is one. Inside an open `dropdown_menu` the arrows and Enter work only after a press inside the list (its module docs, *Keyboard*).
 
 **Applies to**: keyboard-only desktop and web users of the controls above.
 
@@ -174,6 +174,18 @@ plugin/framework follow-up work with no caller forcing it in yet.
 **Trigger for removal**: each control answers `is_focusable` while enabled and activates from the keyboard.
 
 **Evidence**: (2026-12-16) `git grep 'fn is_focusable' plugins/shadcn/src` finds `components/{button,checkbox,radio_group,slider,switch}.rs` only (the `request_focus` calls sit in the listed components' `event` arms); `plugins/shadcn/src/components/accordion.rs` module docs ("Focus and keyboard"); read from the code, no device observation.
+
+### `shadcn-input-dark-fill-not-painted` — `frust_shadcn::input` does not paint shadcn's `dark:bg-input/30` wash
+
+**Observed**: `frust_shadcn::input` wraps the baseline `TextInput`, which resolves its own opaque background from the theme's `surface` role (shadcn `--background`) and offers no seam to override or suppress it, so the dark-mode `input`-tinted wash cannot show through. A dark-mode input reads as `surface`, not the upstream tint. The second wrapping gap, the disabled state dimming chrome (50%) and glyphs (38%) by different factors, is recorded in the same module doc.
+
+**Applies to**: `frust_shadcn::input` (and the fields built on it) in dark mode.
+
+**Why accepted**: closing the gap needs a transparency seam on the baseline `TextInputView`'s background paint, a `frust-widgets` change the plugin cannot make (the Material filled text field's wash was closed that way; see `plugins/material/src/text_field.rs`, *Container fill*). The checkbox and `input_otp` slots paint their own dark fill.
+
+**Trigger for removal**: the baseline field offers a background override or a transparent mode, and `input` paints the wash.
+
+**Evidence**: (2026-12-16) `plugins/shadcn/src/components/input.rs` module docs ("`dark:bg-input/30` is not painted").
 
 ### `shadcn-components-not-ported` — six upstream shadcn/ui components are not portable as-is, one is deferred
 

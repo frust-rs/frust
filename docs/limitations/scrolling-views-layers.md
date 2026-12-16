@@ -11,8 +11,9 @@ that frame, a visible jump. Any pending measured-anchor correction is discarded 
 committed into geometry it can no longer explain.
 
 **Applies to**: keyed `ListView` (`ListView::builder_keyed`) rows when one frame mutates both sides
-of the anchor row. Fixed for `sliver_list`, whose anchoring goes through `locate_key` (a scan of up
-to 64 items around the anchor) and the viewport's correction loop: a two-sided mutation is anchored
+of the anchor row. Fixed for `sliver_list`, whose anchoring goes through `locate_key` (a scan up to
+64 items, `KEY_SCAN_RADIUS`, either side of the anchor's previous index shifted by the frame's net
+count change) and the viewport's correction loop: a two-sided mutation is anchored
 exactly when the anchor row moved by no more than that radius.
 
 **Why accepted**: the cost is one frame's scroll position, never a misattached measurement or a
@@ -30,7 +31,7 @@ gaps" paragraph); [widgets/list-view.md](../widgets/list-view.md) (*Two row-iden
 
 **Observed**: a keyed variable-extent `ListView` (`.estimated_item_extent(px)`) records each visited row's measured height by key. A row removed from the data while it lies outside the materialised window keeps its entry: noticing it would mean re-keying all `item_count` items, the O(N) work the keyed design exists to avoid. The measured cache is bounded only by the keys a session has visited (one `f64` and an index per visited row), and an LRU cap is a named deferral. The module docs say the gap costs accuracy in an already-estimated total, never a misattached measurement.
 
-**Applies to**: keyed `ListView`s in variable-extent mode whose rows are removed while scrolled well away from them, for example a long transcript pruned at its far end.
+**Applies to**: keyed `ListView`s in variable-extent mode whose rows are removed while scrolled well away from them, for example a long transcript whose oldest rows are dropped while the reader is at the newest; a removal at the tail shrinks `item_count` and is reclaimed (`list_view.rs`, *Cache hygiene*).
 
 **Why accepted**: finding the removed row costs a pass over every key on each reconciled frame; a row that leaves while it is in or near the window is dropped by the departing-row probe, so only far removals are affected.
 
