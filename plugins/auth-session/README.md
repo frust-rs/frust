@@ -260,9 +260,8 @@ The one-live-session slot (the same one [`AuthSession::start`] claims) is claime
   Asset Links), and a session that loses its launcher for good resolves
   `Cancelled`.
   - Needs this plugin's own Gradle module linked (§ 1) — a session on an app
-    that skips it resolves
-`AuthSessionError::Platform`, saying the Gradle module is not linked and
-pointing at the TUI's Add Plugin.
+    that skips it resolves `AuthSessionError::Platform`, saying the Gradle
+    module is not linked and pointing at the TUI's Add Plugin.
   - The tab launches from the currently resumed `Activity`; with none
     resumed the session resolves `AuthSessionError::Platform("no resumed
     Activity …")` rather than queuing.

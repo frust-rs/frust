@@ -38,9 +38,9 @@ theme folding.
   9-12 and 14-17 for chrome (below; 13 is unused): `CLICK`, `TOGGLED`, `VALUE_CHANGED` (1-3, all
   three arms); `DRAG_START`/`DRAG_END` (4-5, Android and iOS only — AppKit target-action carries no
   gesture phase, and macOS never synthesizes one); `SELECTION` (6, the segmented control on all
-  three arms and the iOS tab bar); `DATE` (7, all three arms); `RESELECTED` (8, the iOS tab bar's tap on the tab
-  the app last confirmed); `CHROME_TAB`/`CHROME_ACTION`/`CHROME_MENU`/ `CHROME_BACK` (9-12, decoded
-  against the published chrome spec, not a slot);
+  three arms and the iOS tab bar); `DATE` (7, all three arms); `RESELECTED` (8, the iOS tab bar's
+  tap on the tab the app last confirmed); `CHROME_TAB`/`CHROME_ACTION`/`CHROME_MENU`/ `CHROME_BACK`
+  (9-12, decoded against the published chrome spec, not a slot);
   `CHROME_SEARCH_CHANGED`/`_SUBMITTED`/`_BEGAN`/`_ENDED` (14-17, the search field's, its text
   travelling beside the kind, never in `detail`). A Kotlin twin exists for every kind, emitted or
   not, so the two tables stay one append-only table.

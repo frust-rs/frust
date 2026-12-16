@@ -34,9 +34,9 @@ depends on `frust-url-launcher` (target-gated to `linux`/`windows`/`macos`) to o
 authorization URL in the system browser rather than re-implementing that launch itself. The charter
 above extends to cover it without bending: a plugin may depend on another `frust-*` crate only when
 that crate is itself a platform plugin whose only `frust-*` dependency is `frust-plugin` (never a
-framework crate), only target-gated to the targets where the capability is actually reused, and never forming
-a cycle — `url-launcher` depends on nothing but `frust-plugin` and FFI crates, so the leaf property
-above still holds two levels deep.
+framework crate), only target-gated to the targets where the capability is actually reused, and
+never forming a cycle — `url-launcher` depends on nothing but `frust-plugin` and FFI crates, so the
+leaf property above still holds two levels deep.
 
 ## Key Types
 
