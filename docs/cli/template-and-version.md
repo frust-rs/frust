@@ -24,7 +24,7 @@ scaffold builds on any machine with no sibling checkout required.
 
 A generated app ships the `build/` root layout by construction — `.cargo/config.toml`'s `[build]
 target-dir = "build/rust"`, the Gradle build-directory redirect, the jniLibs source set, and the
-`.gitignore` entries all render pre-migrated; see [DEVELOPMENT.md](../DEVELOPMENT.md)'s Build Output
+`.gitignore` entries all render pre-migrated; see [build-and-environment.md](../development/build-and-environment.md)'s Build Output
 Layout for the shape and *Migrating an already-scaffolded app to the build/ layout* for a
 pre-existing app that predates it. `crates/frust-cli/tests/profile_sync.rs`'s
 `android_cargo_config_identical_between_root_and_template` test compares the template's
@@ -48,7 +48,8 @@ checkout's embedding rebuilds without re-scaffolding. `frust create` runs the sy
 removes the redirected Gradle output.
 
 The scaffold's own end-to-end tests are `#[ignore]`d (`crates/frust-cli/tests`) and listed with the
-other manual/gated tests in [DEVELOPMENT.md](../DEVELOPMENT.md)'s Test section:
+other manual/gated tests in
+[compile-and-manual-gates.md](../development/compile-and-manual-gates.md):
 
 ```
 cargo test -p frust-cli --test create_e2e -- --ignored    # path mode (also build_e2e; create_ios on macOS)

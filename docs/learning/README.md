@@ -18,7 +18,8 @@ the mechanism working in this repo.
    the next uses: 1, 2, 10, 3, 4, 11, 12, 13, 14, 6, 15, 16, 5 (historical),
    7, 8, 9.
 2. Actually run the experiments. The whole premise is that
-   `FRUST_TRACE=1 cargo run` teaches you more than a chapter of prose.
+   `FRUST_TRACE=1 cargo run --features frust/perf-trace` teaches you more than a chapter
+   of prose.
 3. Symbols are the contract, not the `≈line` numbers next to them: those are
    hints that **will drift**. Search for the named function/type if a line
    number misses. The anchors in the "Where it lives" tables were
