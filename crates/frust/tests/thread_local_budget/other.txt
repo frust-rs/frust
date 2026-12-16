@@ -19,6 +19,7 @@ plugins/database/src/lib.rs TOKEN plugin
 plugins/material/src/dropdown/field.rs SEEN test
 plugins/material/src/dropdown/mod.rs SEEN test
 plugins/material/src/dropdown/panel.rs SEEN test
+plugins/models/src/store.rs AFTER_COPY test
 plugins/video-player/src/ios_view.rs PENDING apple
 plugins/video-player/src/macos_view.rs PENDING apple
 plugins/video-player/src/snapshot.rs DEFERRED plugin
