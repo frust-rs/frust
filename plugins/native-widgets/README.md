@@ -707,9 +707,6 @@ An app cannot add another native control from its own crate (§5, the
 frust-native-widgets = "0.6"
 ```
 
-`<frust>` is the path to your frust checkout — derive it from the `frust = {
-path = "…" }` line the scaffold already wrote.
-
 This is the **only** step iOS needs — see §4.
 
 ---

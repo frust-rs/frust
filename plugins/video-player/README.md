@@ -30,9 +30,6 @@ More about Frust: <https://frust.dev> and <https://github.com/frust-rs/frust>.
 frust-video-player = "0.6"
 ```
 
-`<frust>` is the path to your frust checkout — derive it from the `frust = {
-path = "…" }` line the scaffold already wrote.
-
 ```rust
 use frust_video_player::{PlayerOptions, VideoPlayer, VideoSource};
 

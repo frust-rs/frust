@@ -27,9 +27,7 @@ More about Frust: <https://frust.dev> and <https://github.com/frust-rs/frust>.
 frust-database = "0.6"
 ```
 
-`<frust>` is the path to your frust checkout — derive it from the `frust = {
-path = "…" }` line the scaffold already wrote. That's it: with just this line,
-SQLite-backed storage works on every platform.
+That's it: with just this line, SQLite-backed storage works on every platform.
 
 **No manifest, plist, permission, Gradle module, or Swift package is
 needed** — local SQL storage requires no OS permission on any platform, and

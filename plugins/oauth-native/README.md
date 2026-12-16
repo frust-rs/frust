@@ -27,8 +27,7 @@ frust-oauth-native = "0.6"
 frust-auth-session = "0.6"
 ```
 
-`<frust>` is the path to your frust checkout — derive it from the `frust = {
-path = "…" }` line the scaffold already wrote. This crate needs no manifest
+This crate needs no manifest
 permission, Info.plist key or Gradle module; `frust-auth-session` has its
 own setup (see its README).
 
