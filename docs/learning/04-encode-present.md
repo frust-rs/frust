@@ -16,7 +16,7 @@ pipeline), not a choice between several. This lab reads the seams and then flips
 | `choose_engine_render_path` — which of the two engine arms a surface takes | `crates/frust-render/src/context.rs` | ≈152 |
 | `create_engine_surface` — configures a surface, checks capability, picks the arm | `crates/frust-render/src/context.rs` | ≈625 |
 | `engine_support`/`ENGINE_REQUIRED_DOWNLEVEL_FLAGS` — the (empty) capability gate | `crates/frust-render/src/tier.rs` | ≈113/≈50 |
-| `SurfaceRenderer::submit` — per-frame encode/present | `crates/frust-render/src/renderer.rs` | ≈2054 |
+| `SurfaceRenderer::encode` / `acquire` / `submit` — per-frame plan, swapchain acquire, record and present | `crates/frust-render/src/renderer.rs` | ≈1615 / ≈1894 / ≈2054 |
 | `SceneCompiler::compile` — `Scene` → `CompiledFrame` (strips/draws/paints) | `crates/frust-engine/src/compile/mod.rs` | ≈1326 |
 | `EngineRenderer::encode`/`encode_traced`/`record_frame` — records the frame's rounds into the caller's encoder | `crates/frust-engine/src/renderer.rs` | ≈2079, ≈2127, ≈3166 |
 | `GpuStrip` — one strip's GPU-ready draw data | `crates/frust-engine/src/gpu/strips.rs` | ≈108 |
@@ -31,14 +31,16 @@ pipeline), not a choice between several. This lab reads the seams and then flips
    This is the scene-purity rule from lab 1, one layer further down.
 2. **There is no tier to flip any more.** The old CPU tier and classic (vello) tier are both
    gone; `frust-engine`'s strip pipeline is the only renderer `frust-render` contains, and it is
-   not a cargo feature. `SurfaceRenderer::submit` records the whole frame — compile, GPU passes,
-   `queue.submit` — in one caller-owned encoder, never opening a second one (two sanctioned
+   not a cargo feature. `SurfaceRenderer` splits the frame across three calls: `encode` compiles and plans it, `acquire`
+   takes the swapchain texture, and `submit` records the GPU passes and calls `queue.submit` in one
+   caller-owned encoder, never opening a second one (two sanctioned
    exceptions: growing the image atlas, and replaying a dirty glyph-atlas page, both strictly
    ahead of the scene pass).
 3. **A refused frame is not a crash — it's a value.** `SceneCompiler::compile` returns
    `Result<CompiledFrame, EngineError>`; malformed geometry (`NaN`/`inf`) refuses rather than
-   hangs. `EngineRenderer::encode` refusing anything mid-frame leaves the caller's encoder
-   untouched — nothing submits, and the previous frame's swapchain content simply persists. There
+   hangs. `EngineRenderer`'s plan stage (`prepare`, which `SurfaceRenderer::encode` calls) refuses a frame
+   before the swapchain texture is acquired, and a refusal in the recording stage leaves the caller's
+   encoder untouched — nothing submits, and the previous frame's swapchain content simply persists. There
    is no second renderer to retry through.
 
 ## Experiments
@@ -82,8 +84,9 @@ was already there.
 
 ## What to notice before moving on
 
-- `crates/frust-engine/src/renderer.rs`'s `EngineRenderer::encode` — the single function that
-  walks a `CompiledFrame` into GPU passes — is where this repo hands control to the strip
+- `crates/frust-engine/src/renderer.rs`'s `EngineRenderer::encode_prepared` (reached through
+  `encode` or `SurfaceRenderer::submit`), which calls `record_frame` to walk a `CompiledFrame` into
+  GPU passes, is where this repo hands control to the strip
   pipeline. Nine WGSL files live in `crates/frust-engine/shaders/`: five compile to runtime
   programs — `strip`, `clear`, `copy`, `filter`, `unpremultiply` — three are binding-free preludes
   (`helpers`, `filters_blur`, `filters_drop_shadow`) prepended to those at compile time, and the

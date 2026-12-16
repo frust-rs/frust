@@ -79,10 +79,13 @@ after lab 2 and before lab 3.
    `self.focused && self.focus_epoch == ctx.focus_epoch() && ctx.has_focus()` and bubbles frame
    requests up by tick class. `event_child` translates, dispatches, and *records*
    `active`/`focused` from what bubbles back. It does **not** route: its doc sends containers to
-   `route_event`/`route_event_single`. In order, they send broadcasts (`InputEvent::Housekeeping`,
-   `InputEvent::Overlay`) to every child, `Key`/`Ime` to the child that `holds_live_focus`, and a
-   pointer to the `is_active` child with no hit test; only then do they hit-test topmost-first. A
-   `Down` also runs the container-side blur sweep (`set_focused(false)`). `RenderRoot::event` only
+   `route_event`/`route_event_single`. In order, they send broadcasts (`InputEvent::is_broadcast`: `Housekeeping`, `Overlay`, shortcuts,
+   semantics actions, a file drop's end) to every child, focus-routed events (`is_focus_routed`:
+   `Key`, `KeyUp`, `Ime`, `EditCommand`) to the child that `holds_live_focus`, and a pointer to the
+   `is_active` child with no hit test; only then do they hit-test topmost-first. When a
+   hit-tested dispatch records a focus claim through a child, they end every other child's link
+   (`set_focused(false)`); a dispatch that claims nothing leaves every link alone, and the root
+   ends the session at a tap's `Up`. `RenderRoot::event` only
    pre-routes overlays (`route_overlay`, `dispatch.rs` ≈1548), advances the focus epoch, and calls the root widget.
 
 4. **`RenderRoot` drives, and `ChangeFlags` are a report, not a skip list.** `rebuild` calls
@@ -93,7 +96,8 @@ after lab 2 and before lab 3.
    flags into `pending`. `layout_with_text` passes down loose window `BoxConstraints`, a type-erased
    text context, the theme, and insets. `paint` paints the main tree, then the overlays. `inspect`
    (≈1151) returns an owned `InspectNode` snapshot.
-   **The rule people get wrong:** a View rebuild cascades to **every child, every frame**.
+   **The rule people get wrong:** a View rebuild cascades to **every child, every frame that
+   rebuilds** (a shell's paint-only frame, lab 3, skips the rebuild altogether).
    `rebuild_children_positional` rebuilds every common-index child whatever the flags say, and
    `docs/CORE_ARCHITECTURE.md` says "there is no per-component skipping". The flags are ORed upward
    purely as a **report**. Inside a run, the only pass they gate is the whole-tree
@@ -145,7 +149,7 @@ builds a plain `ChildPod` and lays it out loosely against `LayoutCtx::window_siz
 `paint`, and the registry is per pass (cleared when `RenderRoot::paint` opens it, drained after the
 main tree), so the owner re-registers every frame. It is **root-routed**: `event` hit-tests overlay
 rects first, then broadcasts `InputEvent::Overlay`. The floated pod sits behind an `Rc` that no
-container's blur sweep visits, so the root must ask the pod itself (`holds_live_focus`,
+container's focus-link sweep visits, so the root must ask the pod itself (`holds_live_focus`,
 `retire_stale_focus_link` in `paint_overlays` ≈322). That is why the stamps in idea 3 exist.
 
 ## Experiments
