@@ -71,9 +71,9 @@ over, or edit by hand:
    with the registry form `frust = { package = "frust-ui", version = "<release>" }` and
    `frust-<plugin> = "<release>"`.
 2. `android/gradle.properties`: leave `frust.embedding.dir` to be refreshed by `frust run` or
-   `frust build -d android` (it remains a tracked machine path).
+   `frust build apk` (it remains a tracked machine path).
 3. `project.pbxproj`: set the `XCLocalSwiftPackageReference "FrustEmbedding"` `relativePath` to
-   `"FrustEmbedding"`, so the `ios/FrustEmbedding` symlink that `frust run`/`frust build -d ios`
+   `"FrustEmbedding"`, so the `ios/FrustEmbedding` symlink that `frust run -d <ios device>`/`frust build ios`
    creates resolves it.
 4. `android/settings.gradle.kts`: copy the `frustLocalDir` helper block (the
    `frustLocalPropertiesFile`/`frustLocalProperties` vals and `fun frustLocalDir(key: String)`) from
