@@ -1357,7 +1357,6 @@ dependencies = [
 name = "frust-shell-windows"
 version = "0.6.8"
 dependencies = [
- "frust-reactive",
  "frust-shell-desktop",
  "frust-theme",
  "log",

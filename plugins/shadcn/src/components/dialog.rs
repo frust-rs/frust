@@ -138,7 +138,7 @@ impl<State: 'static> DialogView<State> {
     }
 
     /// Set the dismiss callback — a scrim tap, the close X, or Escape.
-    /// [`show_dialog`] wires this to `controller.pop()`.
+    /// [`show_dialog`] installs its own close, which removes the dialog's page.
     pub fn on_dismiss<F: Fn(&mut State) + 'static>(mut self, on_dismiss: F) -> Self {
         self.inner = self.inner.on_dismiss(on_dismiss);
         self

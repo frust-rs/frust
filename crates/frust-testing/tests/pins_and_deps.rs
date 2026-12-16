@@ -1,6 +1,6 @@
 //! Guards G5 and G7: the engine-core version pins stay exact, and the
-//! engine-tier LAYER boundary (`docs/ARCHITECTURE.md`'s Cross-Unit Layer
-//! Dependencies / `docs/RENDER_ARCHITECTURE.md`'s Layer Dependencies) stays a
+//! engine-tier LAYER boundary (`docs/architecture/layer-dependencies.md` /
+//! `docs/RENDER_ARCHITECTURE.md`'s Layer Dependencies) stays a
 //! one-way edge no manifest can reopen silently. "Engine-tier" here is the
 //! name of that layer rule — the `frust-engine`/`frust-gpu` tier of the
 //! dependency graph — never a cargo feature: the feature of that name was
@@ -223,7 +223,7 @@ fn assert_none_depend_on(manifest_path: &Path, forbidden: &[&str]) {
         assert!(
             !deps.contains(*name),
             "{}: [dependencies]/[build-dependencies] must not name `{name}` — the \
-             engine-tier layer boundary (docs/ARCHITECTURE.md's Cross-Unit Layer Dependencies) \
+             engine-tier layer boundary (docs/architecture/layer-dependencies.md) \
              is a one-way edge",
             relative.display()
         );

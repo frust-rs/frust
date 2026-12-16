@@ -14,8 +14,6 @@ readme = "README.md"
 [dependencies]
 # DesktopExtensions trait + winit core; unconditional since `frust-shell-desktop` compiles on every non-mobile host.
 frust-shell-desktop = { workspace = true }
-# Carried ahead of native menu handling (`push_menu_event`) so that work never touches this manifest.
-frust-reactive = { workspace = true }
 # `on_theme_brightness_changed` is typed in `frust_theme::Brightness`, which `frust-shell-desktop` does not re-export.
 frust-theme = { workspace = true }
 winit = { workspace = true }
