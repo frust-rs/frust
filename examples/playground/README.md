@@ -28,7 +28,7 @@ convention, applied to the shell itself):
 
 The sections, in order:
 
-1. **Platform Views** — the real `frust::platform_view` embedding contract: a
+1. **Platform** (Platform Views) — the real `frust::platform_view` embedding contract: a
    300×400 `dev.frust.DemoStreamFactory` Mode B slot with chrome overlapping
    its edges (an alpha-over-alpha fringing probe), a self-update proof strip,
    dispose/create + `updateParams` + multi-slot stress toggles, and enough
@@ -38,7 +38,7 @@ The sections, in order:
    Mode B preview slot, lens switching, still capture, an image-stream readout,
    and a two-mode barcode scan strip (policy consumer shape / hand-timed
    `decode_frame` measurement rig) plus torch.
-3. **Responsive** — `frust::WindowMetrics` driving a **structural** layout
+3. **Layout** (Responsive) — `frust::WindowMetrics` driving a **structural** layout
    switch between a single scrolling column and a two-pane master/detail split
    at a named breakpoint; also displays a live readout of window-control
    corner-insets (iPadOS 26+ windowed apps only; zero elsewhere) for gate
@@ -154,9 +154,8 @@ The sections, in order:
     buttons are disabled until it ends. Pick folder shows the folder's name and
     file count; Export file copies a generated text file to the place you choose.
     Open and export work on iOS and Android too (open copies the file into the
-    app); Save as stays desktop-only and shows "desktop only" elsewhere. Also a window card with the live
-    logical size
-    and the persisted-state file location
+    app); Save as stays desktop-only and shows "desktop only" elsewhere. Also a window card with
+    the live logical size and the persisted-state file location
     (`<data dir>/frust/window_state_<app>.txt`). A Window row adds Minimize,
     Maximize/Restore and Enter/Exit fullscreen buttons (they queue
     `WindowCommand`s for the shell) and a readout of the live `WindowState`
@@ -365,8 +364,8 @@ The sections, in order:
     - **Long-press drag.** A 260 px tall scroll view over a grid of 60 numbered cells (six
       columns, ten rows, about three viewports tall), with a status line (selected count,
       dragging yes/no, last offset from the press point, last window position). Steps: drag
-      a finger or the mouse quickly inside the grid (it scrolls, nothing is selected); press one cell and hold about
-      half a second (it turns selected, count 1, dragging yes); without lifting, drag across
+      a finger or the mouse quickly inside the grid (it scrolls, nothing is selected); press one
+      cell and hold about half a second (it turns selected, count 1, dragging yes); without lifting, drag across
       other cells (every crossed cell is selected, the offset follows the pointer, and the
       grid does not scroll even when the pointer is dragged vertically); release (dragging
       no, selection stays). A new long press starts a fresh selection. The grid does not
@@ -390,7 +389,14 @@ The sections, in order:
     with the run number and elapsed milliseconds; with the toggle on, the default error view
     (message and **Retry**), where Retry shows the splash and runs the task again. Deep link:
     `frustplay://section/gate`.
-27. **Sheet** — a resting bottom sheet driven by `frust::motion::DetentController`: a custom
+27. **Charts** — every `frust-charts` widget updating live from one background thread
+    that writes shared data handles every tick; the writes repaint without a rebuild, and a
+    `builds: N` / `samples: N` pair of labels is fresh only when something rebuilds the page. A
+    "Families" block shows a grouped bar, a radar, a donut, a gauge, a scatter and a candlestick
+    chart. Controls: **pause feed**, **inject gap** (two seconds of gaps), **dim** (stale-state
+    opacity 0.4), **open in page** (a navigator page with one live chart over the same handle),
+    and a chart under a gesture detector that counts taps.
+28. **Sheet** — a resting bottom sheet driven by `frust::motion::DetentController`: a custom
     widget (`pages/sheet.rs`) on three detents (Low a quarter, Mid 60 %, Full all of its
     extent) that never dismisses, has no scrim and moves only by its grab handle (a 48 px
     full-width strip; one adjustable accessibility node, "Sheet handle", whose Increment and
@@ -433,6 +439,23 @@ The sections, in order:
     11. Swap on: hold the sheet above Mid for 5 s, moving slightly — it never jumps when the set
         changes, and the release lands on a detent of the set live at that moment.
     12. Rotate mid-drag (where the device rotates) — the sheet stays under the finger.
+29. **Floats** — the fixture for an `overlay_portal` float while its page is covered by another
+    route. F1 (default), F2 (`keep_when_covered(true)`) and F3 (`visible_when`, driven by a
+    "Show F3" check box) each sit over a band of chips; **Open sheet** pushes a transparent
+    route and **Push opaque page** an opaque one. F1 is neither painted nor hit-tested while
+    covered, F2 stays drawn and tappable over the sheet, and F3's content is built once
+    (`F3 content builds` stays 1). A status block shows the taps per row and whether the page is
+    reachable.
+30. **Fade** — the page-fade gate: a lower route with a glass bar, and an upper route of five
+    widgets at opacity 0.7 (three glass controls and a large opaque block) pushed with a custom
+    600 ms transition. **Push fading page** fades the route in over the first 40 %; **Pop** keeps
+    it whole for the first half and fades it out over the last 300 ms. Both buttons are 72
+    logical px tall.
+31. **Pointer** — the by-hand pointer gate: a 240 by 160 rectangle with a resize-cursor handle in
+    each corner (`NwseResize` top-left and bottom-right, `NeswResize` the others), a drag area
+    inside it that shows `Grab` on hover and `Grabbing` during a pan, and a square under
+    `pinch_detector(..).rotation(true)` whose two-finger or trackpad rotation and scale
+    accumulate into readouts (**Reset** zeroes them).
 
 The Terminal fixtures live in [`fixtures/terminal/`](fixtures/terminal/README.md)
 (bytes + the deterministic generator that produced them, embedded with
@@ -503,7 +526,10 @@ detent swap. The feel of those motions is still a device check.
 
 The headless suite above proves the Graph page builds/lays out/paints and
 that the node-hit/selection math is correct; it cannot drive a real pointer,
-trackpad, or touchscreen. Rows marked OWED have not been run:
+trackpad, or touchscreen. Rows marked OWED have no recorded run. Read the Picker, Browse and
+Originals rows with care: [photo-library-and-images-gates](../../docs/plugins/photo-library-and-images-gates.md)
+records that manual test as run on an iPhone SE 2nd gen (iOS 26.7.1) and a Pixel 5 (Android 14)
+without per-step results, so those rows stay open until a step result lands here.
 
 | Gate | Platform | Status |
 |------|----------|--------|
@@ -611,34 +637,34 @@ trackpad, or touchscreen. Rows marked OWED have not been run:
 | Photos: Changes panel Check with a forged token answers Full rescan and stores a fresh token | iPhone | OWED (a forged value written into the app's preferences file was not picked up: the system's preferences cache kept the stored token) |
 | Photos: an edited photo's thumbnail refreshes after Check reports it | Pixel 5 (Android 14), 2026-11-11 | PASS (a photo overwritten in place reported `~1`, and its Browse cell showed the new picture once the cell was rebuilt) |
 | Photos: Android change token size on a real library | Pixel 5 (Android 14), 2026-11-11 | 73 bytes at 13 assets, 217 bytes at 156 assets; no large library measured |
-| Desktop page: Open file / Open files copy the picked file into the app and list its name | iPhone | OWED |
-| Desktop page: Open file / Open files copy the picked file into the app and list its name | Android device | OWED |
-| Desktop page: Export file writes the generated text file through Files / the system save dialog | iPhone | OWED |
-| Desktop page: Export file writes the generated text file through Files / the system save dialog | Android device | OWED |
-| Desktop page: Export file and Pick folder | macOS | OWED |
-| Desktop page: Export file and Pick folder | Windows | OWED |
+| Desktop page: Open file / Open files copy the picked file into the app and list its name | iPhone | PASSED 2026-11-09 (iPhone SE 2nd gen, iOS 26.7.1, profile build; recorded in [gate-records](../../docs/plugins/gate-records.md)) |
+| Desktop page: Open file / Open files copy the picked file into the app and list its name | Android device | PASSED 2026-11-09 (Pixel 5, Android 14, debug build; recorded in [gate-records](../../docs/plugins/gate-records.md)) |
+| Desktop page: Export file writes the generated text file through Files / the system save dialog | iPhone | PASSED 2026-11-09 (iPhone SE 2nd gen, iOS 26.7.1, profile build; recorded in [gate-records](../../docs/plugins/gate-records.md)) |
+| Desktop page: Export file writes the generated text file through Files / the system save dialog | Android device | PASSED 2026-11-09 (Pixel 5, Android 14, debug build; recorded in [gate-records](../../docs/plugins/gate-records.md)) |
+| Desktop page: Export file and Pick folder | macOS | PASSED 2026-11-09 (recorded in [gate-records](../../docs/plugins/gate-records.md)) |
+| Desktop page: Export file and Pick folder | Windows | PASSED 2026-11-09 (recorded in [gate-records](../../docs/plugins/gate-records.md)) |
 | Desktop page: Export file and Pick folder | Linux | OWED |
 | Desktop page: Pick folder shows the folder name and file count | iPhone | OWED |
 | Desktop page: Pick folder shows the folder name and file count | Android device | OWED |
 | Desktop page: Cancel while a dialog or an export runs reads `Cancelled` | iPhone | OWED |
-| Desktop page: Cancel while a dialog or an export runs reads `Cancelled` | Android device | OWED |
+| Desktop page: Cancel while a dialog or an export runs reads `Cancelled` | Android device | PASSED 2026-11-09 (Pixel 5, Android 14, debug build; recorded in [gate-records](../../docs/plugins/gate-records.md)), cancel during a load |
 | Desktop page: Cancel while a dialog or an export runs reads `Cancelled` | Desktop (macOS, Windows, Linux) | OWED |
-| Photos: Folders panel Pick folder, then relaunch restores the folder without asking | iPhone | OWED |
-| Photos: Folders panel Pick folder, then relaunch (and reboot) restores the folder without asking | Android device | OWED |
-| Photos: Folders panel Pick folder, then relaunch restores the folder | macOS | OWED |
-| Photos: Folders panel Pick folder, then relaunch restores the folder | Windows | OWED |
+| Photos: Folders panel Pick folder, then relaunch restores the folder without asking | iPhone | PASSED 2026-11-09 (iPhone SE 2nd gen, iOS 26.7.1, profile build; recorded in [gate-records](../../docs/plugins/gate-records.md)) |
+| Photos: Folders panel Pick folder, then relaunch (and reboot) restores the folder without asking | Android device | PASSED 2026-11-09 (Pixel 5, Android 14, debug build, force-stop and reboot; recorded in [gate-records](../../docs/plugins/gate-records.md)) |
+| Photos: Folders panel Pick folder, then relaunch restores the folder | macOS | PASSED 2026-11-09 (recorded in [gate-records](../../docs/plugins/gate-records.md)) |
+| Photos: Folders panel Pick folder, then relaunch restores the folder | Windows | PASSED 2026-11-09 (recorded in [gate-records](../../docs/plugins/gate-records.md)) |
 | Photos: Folders panel Pick folder, then relaunch restores the folder | Linux | OWED |
 | Photos: Folders panel after the folder is deleted or its grant revoked: "Pick folder again" message | iPhone | OWED |
-| Photos: Folders panel after the folder is deleted or its grant revoked: "Pick folder again" message | Android device | OWED |
-| Photos: Folders panel Scan (recursive toggle, Load more paging, first eight images decoded) | iPhone | OWED |
-| Photos: Folders panel Scan (recursive toggle, Load more paging, first eight images decoded) | Android device | OWED |
-| Photos: Folders panel Scan | macOS | OWED |
-| Photos: Folders panel Scan | Windows | OWED |
+| Photos: Folders panel after the folder is deleted or its grant revoked: "Pick folder again" message | Android device | PASSED 2026-11-09 (Pixel 5, Android 14, debug build, lost access; recorded in [gate-records](../../docs/plugins/gate-records.md)) |
+| Photos: Folders panel Scan (recursive toggle, Load more paging, first eight images decoded) | iPhone | PASSED 2026-11-09 (iPhone SE 2nd gen, iOS 26.7.1, profile build; recorded in [gate-records](../../docs/plugins/gate-records.md)), Scan |
+| Photos: Folders panel Scan (recursive toggle, Load more paging, first eight images decoded) | Android device | PASSED 2026-11-09 (Pixel 5, Android 14, debug build; recorded in [gate-records](../../docs/plugins/gate-records.md)), Scan |
+| Photos: Folders panel Scan | macOS | PASSED 2026-11-09 (recorded in [gate-records](../../docs/plugins/gate-records.md)) |
+| Photos: Folders panel Scan | Windows | PASSED 2026-11-09 (recorded in [gate-records](../../docs/plugins/gate-records.md)) |
 | Photos: Folders panel Scan | Linux | OWED |
-| Photos: Folders panel Release (token forgotten, Scan disabled) | iPhone | OWED |
+| Photos: Folders panel Release (token forgotten, Scan disabled) | iPhone | PASSED 2026-11-09 (iPhone SE 2nd gen, iOS 26.7.1, profile build; recorded in [gate-records](../../docs/plugins/gate-records.md)), Release |
 | Photos: Folders panel Release (token forgotten, Scan disabled) | Android device | OWED |
 | Photos: Folders panel Cancel during Pick folder and during a large Scan | iPhone | OWED |
-| Photos: Folders panel Cancel during Pick folder and during a large Scan | Android device | OWED |
+| Photos: Folders panel Cancel during Pick folder and during a large Scan | Android device | PASSED 2026-11-09 (Pixel 5, Android 14, debug build; recorded in [gate-records](../../docs/plugins/gate-records.md)), cancel during a load |
 | Photos: Folders panel Cancel during Pick folder and during a large Scan | Desktop (macOS, Windows, Linux) | OWED |
 | Accessibility: `uiautomator dump`, then tab navigation, 5 relaunches; dump, then rotation, 5 relaunches; control with no dump | OnePlus 9 (LE2115), Android 15 (API 35), 2026-11-11 | PASS (feature/accesskit-bump 6cca0f4d, profile build: 5 of 5 and 5 of 5 alive, every dump returned the page's nodes, crash buffer empty. Baseline on the same phone, main 546d1ec1 profile build: 0 of 5 and 0 of 5, each a SIGABRT with `called Result::unwrap() on an Err value: JavaException`; its no-dump control stayed alive) |
 | Accessibility: the same dump-then-navigate and dump-then-rotate legs | Pixel 4a (sunfish), Android 16 (API 36), 2026-11-11 | PASS (feature/accesskit-bump 6cca0f4d, profile build: 5 of 5 and 5 of 5 alive, every dump returned the page's nodes, crash buffer empty. No baseline run on this phone) |
