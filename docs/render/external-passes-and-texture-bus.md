@@ -35,10 +35,10 @@ across frames, and rebuild device-owned resources when `frust::gpu::device_gener
 `DeviceHandle::generation()` is process-wide, monotonic, non-zero and shared by clones; `is_lost()`
 latches on wgpu's device-lost callback and never clears (an ordinary drop does not fire it).
 `request_optional_features(Features)` (re-exported flat, with `requested_optional_features`;
-`frust-gpu` adds `missing_requested_features(&DeviceHandle)`, re-exported by `frust-render`) unions process-wide, never shrinks,
-and is adapter-conditioned: a feature the adapter lacks is left out and none can be required; limits
-are not opt-in. The headless renderer honours it too. Read the outcome with `with_context(|h|
-h.device.features())` or `frame.device().features()` inside a pass.
+`frust-gpu` adds `missing_requested_features(&DeviceHandle)`, re-exported by `frust-render`)
+unions process-wide, never shrinks, and is adapter-conditioned: a feature the adapter lacks is left
+out and none can be required; limits are not opt-in. The headless renderer honours it too. Read the
+outcome with `with_context(|h| h.device.features())` or `frame.device().features()` inside a pass.
 
 A pass records only into attachments it owns, so merely sharing the frame's encoder owes none of
 `frust-gpu::encoder`'s caller rules above; every externally bound texture the engine draws —

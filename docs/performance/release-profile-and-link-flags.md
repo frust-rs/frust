@@ -17,8 +17,9 @@ across the manifests `crates/frust-cli/tests/profile_sync.rs` lists: root,
 `crates/frust-drive/templates/app/Cargo.toml.tmpl`, the examples `huddle`, `glyph-catalog`,
 `material3-demo`, `beui-demo`, `onnx-vision`, `playground`, `shadertoy`, `native-widgets-demo` and
 `web-gallery`, and `benchmarks/frust_bench`. Every one of them that builds an Android artifact (all
-but the wasm-only `web-gallery`) additionally carries an identical `[profile.release.package.<crate>] opt-level = "z"` **cold set**: `naga`,
-`codespan-reporting`, `ash`, `gpu-allocator`, `serde_json`, `fontique`, `mio`, `image`, `png`.
+but the wasm-only `web-gallery`) additionally carries an identical
+`[profile.release.package.<crate>] opt-level = "z"` **cold set**: `naga`, `codespan-reporting`,
+`ash`, `gpu-allocator`, `serde_json`, `fontique`, `mio`, `image`, `png`.
 `frust-engine`, `frust-gpu`, `frust-render`, `frust-text`, `harfrust`, `skrifa`, `read-fonts` and
 `zune-jpeg` stay at 3. `jni` stays at 3 too: its IME, clipboard-drain and system-UI polls (once per
 frame, from `FrustSurfaceView.kt`'s `doFrame`) run in separate JNI entries after `nativeOnFrame`
@@ -42,9 +43,9 @@ cleared the 5% bar against a render-stack CPU-perf carve-out (*Measuring* below)
 gated on that same bar and clears it on a OnePlus 9 for the frame's own spans (see
 [RESULTS.md](../../benchmarks/RESULTS.md)'s cold-set note). `cargo test -p frust-cli --test
 profile_sync` keeps every mirror identical — three lists (the dev overrides, the
-`[profile.release]` identity and the Android cold set) — and asserts the template's `.cargo/config.toml`
-`[target.*]` tables match the root's structurally (its extra `[build]` table is covered in *Build
-Output Layout* in [DEVELOPMENT.md](../DEVELOPMENT.md)).
+`[profile.release]` identity and the Android cold set) — and asserts the template's
+`.cargo/config.toml` `[target.*]` tables match the root's structurally (its extra `[build]` table is
+covered in *Build Output Layout* in [DEVELOPMENT.md](../DEVELOPMENT.md)).
 
 ## Android link flags
 

@@ -52,11 +52,12 @@ sensor, the OS text-scale push, `ImeHints` mapping, the clipboard worker or a pa
   through `displayMetrics` / 16dp, so Android 14+ nonlinear curves count) after `nativeInit`, in
   `onResume` and `onConfigurationChanged` (`fontScale` in `android:configChanges` keeps the
   activity; the scaffold also lists `keyboard` and `navigation`, so attaching a hardware keyboard
-  does not recreate it either). iOS pushes the `UIFontMetrics` body ratio (`scaledValue(for: 17)/17`) at the surface
-  seed, on `appDidBecomeActive` and `UIContentSizeCategory.didChangeNotification`. Desktop and web
-  report none (1.0). Both mobile shells compose `Theme::with_text_scale` over
-  `Theme::authored_type_scale`, dedupe on their stored, clamped `os_text_scale`, and re-apply it on
-  every whole-theme install beside the reduce-motion floor.
+  does not recreate it either). iOS pushes the `UIFontMetrics` body ratio (`scaledValue(for:
+  17)/17`) at the surface seed, on `appDidBecomeActive` and
+  `UIContentSizeCategory.didChangeNotification`. Desktop and web report none (1.0). Both mobile
+  shells compose `Theme::with_text_scale` over `Theme::authored_type_scale`, dedupe on their stored,
+  clamped `os_text_scale`, and re-apply it on every whole-theme install beside the reduce-motion
+  floor.
 - **IME hints:** each focused widget publishes `ImeState::hints`, an `ImeHints` of independent
   bool flags (presets `DEFAULT`, `SECRET`, `EXACT`; [focus-and-ime.md](../core/focus-and-ime.md);
   non-exhaustive, built from a preset with the `with_*` methods),
