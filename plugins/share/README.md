@@ -79,7 +79,7 @@ no arrow. iPhone ignores the anchor.
 
 No `Info.plist` key or entitlement is needed.
 
-## Device gate checklist (sh-03)
+## Device gate checklist
 
 - [ ] Android (Pixel): chooser opens, text and subject arrive in the target app.
 - [ ] iPhone SE: activity sheet presents.

@@ -78,7 +78,7 @@ Originals panels below.
   source. On Android also read what MediaStore reports for a DNG (`adb shell content query --uri
   content://media/external/images/media --projection _display_name:mime_type:media_type`) and
   whether the system photo picker offers RAW files.
-  - **iPhone 13 mini (iOS 27.2.1), commit `271410ae7`, 2026-12-13**, limited access with the test
+  - **iPhone 13 mini (iOS 27.2.1), 2026-12-13**, limited access with the test
     assets selected. The DNGs and the pair were saved with `PHAssetCreationRequest` (the pair as a
     photo resource plus an alternate-photo resource). Each asset is one grid item, and every
     exported file is byte-identical to its source. Photos renamed the pair's RAW resource from
@@ -91,7 +91,7 @@ Originals panels below.
     | DNG on its own (Bayer) | RAW, badge | `IMG_1105.dng (com.adobe.raw-image)` | `IMG_1105.dng`, `image/x-adobe-dng`, 10290665 bytes | the same file |
     | ProRAW DNG (linear) | RAW, badge | `IMG_1361.DNG (com.adobe.raw-image)` | `IMG_1361.DNG`, `image/x-adobe-dng`, 29195592 bytes | the same file |
     | RAW+JPEG pair | JPEG, badge | `PAIR_0001.DNG (com.adobe.raw-image)` | `PAIR_0001.jpg`, `image/jpeg`, 718062 bytes | `PAIR_0001.DNG`, `image/x-adobe-dng`, 10290665 bytes |
-  - **Pixel 5 (Android 14), commit `9a5caf7d2`, 2026-12-13**, read access granted. The same files
+  - **Pixel 5 (Android 14), 2026-12-13**, read access granted. The same files
     were pushed with `adb push` and scanned: the two DNGs into `Pictures/`, and the pair as a JPEG
     in `DCIM/Camera/` plus a DNG of the same base name in `Pictures/Raw/`. MediaStore gives each DNG
     `mime_type=image/x-adobe-dng` and `media_type=1` (image). The pair is two grid items. The

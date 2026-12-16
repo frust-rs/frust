@@ -75,6 +75,15 @@ change on restore, so persist the restored grant's token again.
 `FileDialogError::AccessLost` means the token is no longer honoured (the folder
 is gone or the grant was revoked): ask the user again.
 
+`grant.display_name()` returns `Result<Option<String>, FileDialogError>`: the folder's name for
+showing to the user, never a path to join or look the folder up by. Where the grant has a
+`local_path()` (desktop and iOS) it is the path's last component, converted lossily, with no
+blocking, and `Ok(None)` only for a path with no file name, such as a filesystem root. On Android
+it is one blocking query for the tree root document's display name: it refuses the UI thread with
+`UiThread`, answers `Ok(None)` when the provider returns no row or no name, and fails with
+`AccessLost` once the grant is no longer honoured. A remote provider can be slow, so cache the
+result.
+
 `grant.entry(relative_path)` reopens one file whose relative path the app stored,
 without listing the folder. It takes the `/`-separated string a listing puts in
 `FolderEntry::relative_path` and returns `Ok(Some(entry))`, readable like a listed

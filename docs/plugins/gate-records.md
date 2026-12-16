@@ -29,8 +29,8 @@ Read when: checking what has run on which device, or what is still owed.
 
 The device record below predates the families and does not cover them.
 
-Device record, 2026-11-19 and 2026-11-20: Android at `053d69a3`, iPhone and macOS at `041d8b7b` (the
-only change between them is a heat-grid layout fix).
+Device record, 2026-11-19 and 2026-11-20: the Android build and the iPhone and macOS build differ
+only by a heat-grid layout fix.
 
 | Check | Pixel 4a, Android 16 (2.75x) | iPhone 13 mini, iOS 27.2 (3x) | macOS 27.0.1 (2x) |
 |-------|------------------------------|-------------------------------|-------------------|
