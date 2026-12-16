@@ -4412,7 +4412,11 @@ impl TextInputWidget {
                 node.set_custom_actions(offered);
             }
         });
-        if self.focused {
+        // Focus is reported from the pod's focus path (`has_focus`), the same
+        // source `paint` reads, not from `self.focused`: a traversal grant (Tab,
+        // or a focus return after a dialog closes) sets the path without this
+        // field's event arms ever seeing it. A disabled field never holds focus.
+        if ctx.has_focus() && self.focusable() {
             ctx.set_focused(id);
         }
         // The floated toolbar's buttons, as siblings right after the field's
@@ -8208,6 +8212,125 @@ mod tests {
         root.rebuild(logic, state);
         root.layout(Size::new(300.0, 200.0));
         root
+    }
+
+    /// A column of two fields: "first" (enabled per `first_enabled`, read-only
+    /// per `first_read_only`) above an enabled "second".
+    fn field_column(
+        state: &mut AppState,
+        first_enabled: bool,
+        first_read_only: bool,
+    ) -> crate::FlexView<AppState> {
+        let first = text_input(state.value.clone(), |s: &mut AppState, v: String| {
+            s.value = v;
+        })
+        .placeholder("first")
+        .enabled(first_enabled)
+        .read_only(first_read_only);
+        let second = text_input(String::new(), |s: &mut AppState, v: String| {
+            s.last_submit = v;
+        })
+        .placeholder("second");
+        crate::column().child(first).child(second)
+    }
+
+    /// The label of the node the semantics pass names as focused, if any.
+    fn semantics_focus_label(
+        root: &RenderRoot<AppState, crate::FlexView<AppState>>,
+    ) -> Option<String> {
+        let update = root.semantics();
+        let focus = update.focus?;
+        let (_, node) = update.nodes.iter().find(|(id, _)| *id == focus)?;
+        node.label().map(str::to_owned)
+    }
+
+    #[test]
+    fn a_field_reached_by_tab_is_the_semantics_focus_without_a_further_event() {
+        let mut state = AppState::default();
+        let mut root = RenderRoot::new();
+        root.rebuild(
+            &mut |s: &mut AppState| field_column(s, true, false),
+            &mut state,
+        );
+        root.layout(Size::new(300.0, 200.0));
+        assert_eq!(semantics_focus_label(&root), None, "nothing focused yet");
+
+        root.event(&mut state, &named(NamedKey::Tab, Modifiers::default()));
+        assert_eq!(
+            semantics_focus_label(&root).as_deref(),
+            Some("first"),
+            "Tab grants the first field; its semantics report the focus at once"
+        );
+    }
+
+    #[test]
+    fn tab_again_moves_the_semantics_focus_to_the_next_field() {
+        let mut state = AppState::default();
+        let mut root = RenderRoot::new();
+        root.rebuild(
+            &mut |s: &mut AppState| field_column(s, true, false),
+            &mut state,
+        );
+        root.layout(Size::new(300.0, 200.0));
+        root.event(&mut state, &named(NamedKey::Tab, Modifiers::default()));
+        root.event(&mut state, &named(NamedKey::Tab, Modifiers::default()));
+        assert_eq!(semantics_focus_label(&root).as_deref(), Some("second"));
+    }
+
+    #[test]
+    fn a_focused_field_rebuilt_disabled_reports_no_semantics_focus() {
+        let mut state = AppState::default();
+        let mut root = RenderRoot::new();
+        root.rebuild(
+            &mut |s: &mut AppState| field_column(s, true, false),
+            &mut state,
+        );
+        root.layout(Size::new(300.0, 200.0));
+        root.event(&mut state, &named(NamedKey::Tab, Modifiers::default()));
+        assert_eq!(semantics_focus_label(&root).as_deref(), Some("first"));
+
+        root.rebuild(
+            &mut |s: &mut AppState| field_column(s, false, false),
+            &mut state,
+        );
+        root.layout(Size::new(300.0, 200.0));
+        assert_eq!(
+            semantics_focus_label(&root),
+            None,
+            "a disabled field never holds focus, even before the next event"
+        );
+    }
+
+    #[test]
+    fn a_read_only_field_reports_focus_when_reached_by_tab_and_by_click() {
+        let mut state = AppState::default();
+        let mut root = RenderRoot::new();
+        root.rebuild(
+            &mut |s: &mut AppState| field_column(s, true, true),
+            &mut state,
+        );
+        root.layout(Size::new(300.0, 200.0));
+        root.event(&mut state, &named(NamedKey::Tab, Modifiers::default()));
+        assert_eq!(
+            semantics_focus_label(&root).as_deref(),
+            Some("first"),
+            "a read-only field reached by Tab reports focus"
+        );
+
+        let mut state = AppState::default();
+        let mut root = RenderRoot::new();
+        root.rebuild(
+            &mut |s: &mut AppState| field_column(s, true, true),
+            &mut state,
+        );
+        root.layout(Size::new(300.0, 200.0));
+        root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
+        root.event(&mut state, &pointer(PointerPhase::Up, 10.0, 10.0));
+        assert_eq!(
+            semantics_focus_label(&root).as_deref(),
+            Some("first"),
+            "a read-only field reached by click reports focus"
+        );
     }
 
     #[test]

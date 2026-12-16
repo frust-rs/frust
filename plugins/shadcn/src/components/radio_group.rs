@@ -37,9 +37,11 @@
 //!
 //! A radio group is one tab stop: focus lands on the group and one item inside it
 //! is the "current" one. That item index is retained
-//! ([`RadioGroupWidget::focused_item`]) — seeded from the selected value, moved by
+//! ([`RadioGroupWidget::focused_item`]) — seeded from the selected item, else the first enabled one, moved by
 //! a `Down` on an item or by an arrow key — and the focus ring paints on it while
-//! `PaintCtx::has_focus()` holds.
+//! `PaintCtx::is_focused_for_ring()` holds (keyboard focus, not a press). An enabled
+//! group is that one Tab stop and a Tab-focused group reports that same item as
+//! the semantics focus.
 //!
 //! Arrow keys **select as they move** (WAI-ARIA's radio-group pattern, which is
 //! Radix's behavior too): `ArrowDown`/`ArrowRight` report the next enabled
@@ -203,7 +205,7 @@ impl<State: 'static> View<State> for RadioGroupView<State> {
     type Element = RadioGroupWidget;
 
     fn build(&self, _ctx: &mut BuildCtx<'_>) -> RadioGroupWidget {
-        let focused_item = selected_index(&self.items, &self.value).unwrap_or(0);
+        let focused_item = seed_focus(&self.items, &self.value);
         RadioGroupWidget {
             value: self.value.clone(),
             items: self.items.clone(),
@@ -231,9 +233,7 @@ impl<State: 'static> View<State> for RadioGroupView<State> {
             // The app is the source of truth: adopt the confirmed value, and let
             // the roving focus follow it (that is where a keyboard user is).
             element.value = self.value.clone();
-            if let Some(index) = selected_index(&element.items, &element.value) {
-                element.focused_item = index;
-            }
+            element.focused_item = seed_focus(&element.items, &element.value);
             flags |= ChangeFlags::PAINT;
         }
         if prev.disabled != self.disabled {
@@ -246,6 +246,19 @@ impl<State: 'static> View<State> for RadioGroupView<State> {
         element.focused_item = element
             .focused_item
             .min(element.items.len().saturating_sub(1));
+        // A rebuild that disables the item the focus sits on re-seeds it; only a
+        // real move owes a frame.
+        if element
+            .items
+            .get(element.focused_item)
+            .is_some_and(|i| i.disabled)
+        {
+            let seeded = seed_focus(&element.items, &element.value);
+            if seeded != element.focused_item {
+                element.focused_item = seeded;
+                flags |= ChangeFlags::PAINT;
+            }
+        }
         flags
     }
 }
@@ -253,6 +266,17 @@ impl<State: 'static> View<State> for RadioGroupView<State> {
 /// The index of the item whose value equals `value`, if any.
 fn selected_index(items: &[RadioGroupItem], value: &str) -> Option<usize> {
     items.iter().position(|item| item.value == value)
+}
+
+/// Where the roving focus starts: the selected item if enabled, else the first
+/// enabled one, else the selected item or 0.
+fn seed_focus(items: &[RadioGroupItem], value: &str) -> usize {
+    let selected = selected_index(items, value);
+    selected
+        .filter(|index| !items[*index].disabled)
+        .or_else(|| items.iter().position(|item| !item.disabled))
+        .or(selected)
+        .unwrap_or(0)
 }
 
 /// The retained widget for a [`RadioGroupView`].
@@ -340,7 +364,7 @@ impl Widget for RadioGroupWidget {
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let theme = Theme::from_paint_ctx(ctx);
         let colors = resolve_colors(theme);
-        let group_focused = ctx.has_focus();
+        let group_focused = ctx.is_focused_for_ring();
         let ring_color = style::ring_color(None, theme);
         let selected = selected_index(&self.items, &self.value);
         let origin = ctx.origin();
@@ -354,7 +378,7 @@ impl Widget for RadioGroupWidget {
             let tint = |color: Color| style::disabled_tint(color, dimmed);
             let rect = Self::item_rect(index);
             let item_origin = Point::new(origin.x + rect.x0, origin.y + rect.y0);
-            let focused = group_focused && index == self.focused_item;
+            let focused = group_focused && index == self.focused_item && self.enabled(index);
 
             style::draw_shadow(
                 scene,
@@ -477,6 +501,9 @@ impl Widget for RadioGroupWidget {
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
         let selected = selected_index(&self.items, &self.value);
+        // The focus node is the item the ring and the keys use.
+        let focus_item = self.focused_item;
+        let group_focused = ctx.has_focus() && !self.disabled;
         ctx.push_container(
             Role::RadioGroup,
             |node| {
@@ -486,7 +513,7 @@ impl Widget for RadioGroupWidget {
             },
             |ctx| {
                 for (index, item) in self.items.iter().enumerate() {
-                    ctx.push_node(Role::RadioButton, |node| {
+                    let id = ctx.push_node(Role::RadioButton, |node| {
                         if let Some(label) = &item.label {
                             node.set_label(label.as_str());
                         }
@@ -497,9 +524,17 @@ impl Widget for RadioGroupWidget {
                             node.set_disabled();
                         }
                     });
+                    if group_focused && focus_item == index && self.enabled(index) {
+                        ctx.set_focused(id);
+                    }
                 }
             },
         );
+    }
+
+    /// One Tab stop for the whole group unless disabled; arrows move within it.
+    fn is_focusable(&self) -> bool {
+        !self.disabled && self.items.iter().any(|item| !item.disabled)
     }
 }
 
@@ -883,11 +918,19 @@ mod tests {
     }
 
     #[test]
-    fn the_focus_ring_lands_on_the_pressed_item_only() {
+    fn the_focus_ring_lands_on_the_roving_item_only_and_a_press_shows_none() {
         let mut h = Harness::new();
         assert_eq!(h.paint().strokes.len(), 3, "three rings, no focus ring");
 
         h.dispatch(&pointer(PointerPhase::Down, 8.0, item_y(1)));
+        h.dispatch(&pointer(PointerPhase::Up, 8.0, item_y(1)));
+        assert!(h.root.is_focus_active());
+        assert_eq!(h.paint().strokes.len(), 3, "no ring for a press");
+
+        // Tab, then an arrow, moves the roving item to the second one.
+        let mut h = Harness::new();
+        h.dispatch(&tab_key(false));
+        h.dispatch(&key(Key::Named(NamedKey::ArrowDown)));
         assert!(h.root.is_focus_active());
         let rec = h.paint();
         // Paint runs item by item, so the focused item's ring lands between its
@@ -943,5 +986,316 @@ mod tests {
         assert_eq!(buttons[1].1.is_selected(), Some(false));
         assert!(buttons[1].1.supports_action(Action::Click));
         assert!(buttons[2].1.is_disabled(), "the third item is disabled");
+    }
+
+    // ---- Tab traversal -----------------------------------------------------
+
+    fn tab_key(shift: bool) -> InputEvent {
+        InputEvent::Key(KeyEvent {
+            key: Key::Named(NamedKey::Tab),
+            modifiers: Modifiers {
+                shift,
+                ..Modifiers::default()
+            },
+            repeat: false,
+        })
+    }
+
+    /// Two radio groups in a column under a real root, to drive Tab.
+    struct TabRig {
+        root: frust_core::RenderRoot<Picked, frust::FlexView<Picked>>,
+        state: Picked,
+    }
+
+    impl TabRig {
+        fn new(first_disabled: bool) -> Self {
+            let mut rig = TabRig {
+                root: frust_core::RenderRoot::new(),
+                state: Picked::default(),
+            };
+            rig.root.set_theme(Box::new(crate::theme()));
+            let mut logic = move |_s: &mut Picked| {
+                frust::column()
+                    .child(
+                        radio_group::<Picked, _>(
+                            "default",
+                            items(),
+                            |s: &mut Picked, v: String| {
+                                s.last = Some(v);
+                                s.count += 1;
+                            },
+                        )
+                        .disabled(first_disabled),
+                    )
+                    .child(radio_group::<Picked, _>(
+                        "default",
+                        items(),
+                        |s: &mut Picked, v: String| {
+                            s.last = Some(v);
+                            s.count += 1;
+                        },
+                    ))
+            };
+            rig.root.rebuild(&mut logic, &mut rig.state);
+            rig.root.layout(Size::new(300.0, 300.0));
+            rig
+        }
+
+        fn tab(&mut self, shift: bool) -> EventOutcome {
+            self.root.event(&mut self.state, &tab_key(shift))
+        }
+
+        fn send(&mut self, event: InputEvent) {
+            self.root.event(&mut self.state, &event);
+        }
+
+        /// The focus-bearing node of each radio_group, in tree order, and the semantics focus.
+        fn nodes(
+            &self,
+        ) -> (
+            Vec<frust::accesskit::NodeId>,
+            Option<frust::accesskit::NodeId>,
+        ) {
+            let update = self.root.semantics();
+            let ids = update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == Role::RadioButton && n.is_selected() == Some(true))
+                .map(|(id, _)| *id)
+                .collect();
+            (ids, update.focus)
+        }
+    }
+
+    #[test]
+    fn tab_lands_on_the_radio_group_and_a_second_tab_moves_on() {
+        let mut rig = TabRig::new(false);
+        assert_eq!(rig.nodes().1, None, "nothing is focused before Tab");
+        rig.tab(false);
+        let (ids, focus) = rig.nodes();
+        assert_eq!(
+            focus,
+            Some(ids[0]),
+            "Tab from no focus names the first node"
+        );
+        rig.tab(false);
+        let (ids, focus) = rig.nodes();
+        assert_eq!(focus, Some(ids[1]), "the focused radio_group declines Tab");
+        rig.tab(true);
+        let (ids, focus) = rig.nodes();
+        assert_eq!(focus, Some(ids[0]), "Shift+Tab walks back");
+    }
+
+    #[test]
+    fn a_disabled_radio_group_is_skipped_by_tab() {
+        let mut rig = TabRig::new(true);
+        rig.tab(false);
+        let (ids, focus) = rig.nodes();
+        assert_eq!(
+            focus,
+            Some(ids[1]),
+            "Tab skips the disabled first radio_group"
+        );
+    }
+
+    #[test]
+    fn arrows_work_after_arriving_by_tab() {
+        let mut rig = TabRig::new(false);
+        rig.tab(false);
+        rig.send(key(Key::Named(NamedKey::ArrowDown)));
+        assert_eq!(rig.state.last.as_deref(), Some("comfortable"));
+        assert_eq!(rig.state.count, 1);
+    }
+
+    #[test]
+    fn with_nothing_selected_the_first_enabled_item_is_the_focus_node() {
+        let mut root = frust_core::RenderRoot::<Picked, frust::FlexView<Picked>>::new();
+        let mut state = Picked::default();
+        root.set_theme(Box::new(crate::theme()));
+        let mut logic = |_s: &mut Picked| {
+            let first_off = vec![radio_group_item("a").disabled(true), radio_group_item("b")];
+            frust::column().child(radio_group::<Picked, _>("", first_off, |_, _| {}))
+        };
+        root.rebuild(&mut logic, &mut state);
+        root.layout(Size::new(200.0, 200.0));
+        root.event(&mut state, &tab_key(false));
+        let update = root.semantics();
+        let buttons: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::RadioButton)
+            .map(|(id, _)| *id)
+            .collect();
+        assert_eq!(update.focus, Some(buttons[1]), "the first enabled item");
+    }
+
+    /// A one-group root with a settable item list, to drive rebuilds.
+    fn single_group_root(
+        items: Vec<RadioGroupItem>,
+        value: &str,
+    ) -> (
+        frust_core::RenderRoot<Picked, frust::FlexView<Picked>>,
+        Picked,
+    ) {
+        let mut root = frust_core::RenderRoot::<Picked, frust::FlexView<Picked>>::new();
+        let mut state = Picked::default();
+        root.set_theme(Box::new(crate::theme()));
+        let value = value.to_string();
+        let mut logic = move |_s: &mut Picked| {
+            frust::column().child(radio_group::<Picked, _>(
+                value.clone(),
+                items.clone(),
+                |s: &mut Picked, v: String| {
+                    s.last = Some(v);
+                    s.count += 1;
+                },
+            ))
+        };
+        root.rebuild(&mut logic, &mut state);
+        root.layout(Size::new(200.0, 200.0));
+        (root, state)
+    }
+
+    fn radio_ids(update: &SemanticsUpdate) -> Vec<frust::accesskit::NodeId> {
+        update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::RadioButton)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    #[test]
+    fn nothing_selected_with_item_zero_disabled_focus_ring_and_space_agree() {
+        let off_first = vec![
+            radio_group_item("a").disabled(true),
+            radio_group_item("b"),
+            radio_group_item("c"),
+        ];
+        let (mut root, mut state) = single_group_root(off_first, "");
+        root.event(&mut state, &tab_key(false));
+        let update = root.semantics();
+        let ids = radio_ids(&update);
+        assert_eq!(update.focus, Some(ids[1]), "focus node is item 1");
+        // The ring: a border stroke per item plus one focus ring, after item 1's.
+        let mut rec = Recorder::default();
+        root.paint(&mut rec, FrameTime::ZERO);
+        assert_eq!(rec.strokes.len(), 4);
+        let item_top = RADIO_SIZE + RADIO_GAP;
+        let (bbox, width, _) = rec.strokes[2];
+        assert_eq!(width, style::FOCUS_RING_WIDTH);
+        assert!(bbox.y0 < item_top && bbox.y1 > item_top + RADIO_SIZE);
+        root.event(&mut state, &key(Key::Character(" ".into())));
+        assert_eq!(state.last.as_deref(), Some("b"), "Space acts on item 1");
+    }
+
+    #[test]
+    fn an_arrow_the_app_does_not_accept_moves_the_focus_node_with_the_ring() {
+        let (mut root, mut state) = single_group_root(items(), "default");
+        root.event(&mut state, &tab_key(false));
+        root.event(&mut state, &key(Key::Named(NamedKey::ArrowDown)));
+        // The app never changed the value, yet the focus node follows the ring.
+        let update = root.semantics();
+        let ids = radio_ids(&update);
+        assert_eq!(update.focus, Some(ids[1]));
+    }
+
+    fn off_first() -> Vec<RadioGroupItem> {
+        vec![
+            radio_group_item("a").disabled(true),
+            radio_group_item("b"),
+            radio_group_item("c"),
+        ]
+    }
+
+    #[test]
+    fn a_disabled_selected_item_seeds_the_first_enabled_for_ring_semantics_and_space() {
+        let (mut root, mut state) = single_group_root(off_first(), "a");
+        root.event(&mut state, &tab_key(false));
+        let update = root.semantics();
+        let ids = radio_ids(&update);
+        assert_eq!(update.focus, Some(ids[1]), "focus node is item 1");
+        let mut rec = Recorder::default();
+        root.paint(&mut rec, FrameTime::ZERO);
+        assert_eq!(rec.strokes.len(), 4, "three borders and one ring");
+        let item_top = RADIO_SIZE + RADIO_GAP;
+        let (bbox, width, _) = rec.strokes[2];
+        assert_eq!(width, style::FOCUS_RING_WIDTH);
+        assert!(bbox.y0 < item_top && bbox.y1 > item_top + RADIO_SIZE);
+        root.event(&mut state, &key(Key::Character(" ".into())));
+        assert_eq!(state.last.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn an_unchanged_rebuild_with_a_disabled_selected_item_reports_no_change() {
+        let mut counter = 0u64;
+        let mk = || radio_group::<Picked, _>("a", off_first(), |_s: &mut Picked, _v: String| {});
+        let (prev, next) = (mk(), mk());
+        let mut w = View::<Picked>::build(&prev, &mut BuildCtx::new(&mut counter));
+        assert_eq!(w.focused_item, 1);
+        let flags = View::<Picked>::rebuild(&next, &prev, &mut w, &mut BuildCtx::new(&mut counter));
+        assert_eq!(flags, ChangeFlags::NONE);
+        assert_eq!(w.focused_item, 1);
+    }
+
+    #[test]
+    fn a_value_change_to_a_disabled_item_lands_the_focus_on_an_enabled_one() {
+        let mut counter = 0u64;
+        let prev = radio_group::<Picked, _>("c", off_first(), |_s: &mut Picked, _v: String| {});
+        let next = radio_group::<Picked, _>("a", off_first(), |_s: &mut Picked, _v: String| {});
+        let mut w = View::<Picked>::build(&prev, &mut BuildCtx::new(&mut counter));
+        assert_eq!(w.focused_item, 2);
+        View::<Picked>::rebuild(&next, &prev, &mut w, &mut BuildCtx::new(&mut counter));
+        assert_eq!(
+            w.focused_item, 1,
+            "the first enabled item, not the disabled one"
+        );
+    }
+
+    fn all_off() -> Vec<RadioGroupItem> {
+        vec![
+            radio_group_item("a").disabled(true),
+            radio_group_item("b").disabled(true),
+        ]
+    }
+
+    #[test]
+    fn with_every_item_disabled_the_group_is_no_tab_stop_and_paints_no_ring() {
+        let mut counter = 0u64;
+        let mk = || radio_group::<Picked, _>("a", all_off(), |_s: &mut Picked, _v: String| {});
+        let (prev, next) = (mk(), mk());
+        let mut w = View::<Picked>::build(&prev, &mut BuildCtx::new(&mut counter));
+        assert!(!Widget::is_focusable(&w));
+        let flags = View::<Picked>::rebuild(&next, &prev, &mut w, &mut BuildCtx::new(&mut counter));
+        assert_eq!(flags, ChangeFlags::NONE);
+
+        let (mut root, mut state) = single_group_root(all_off(), "a");
+        root.event(&mut state, &tab_key(false));
+        assert_eq!(root.semantics().focus, None);
+        let mut rec = Recorder::default();
+        root.paint(&mut rec, FrameTime::ZERO);
+        assert_eq!(rec.strokes.len(), 2, "borders only, no ring");
+    }
+
+    #[test]
+    fn a_rebuild_that_disables_the_focused_item_moves_the_focus() {
+        let mut w = widget("default");
+        w.focused_item = 1;
+        let mut next = view("default");
+        next.items = vec![
+            radio_group_item("default"),
+            radio_group_item("comfortable").disabled(true),
+            radio_group_item("compact"),
+        ];
+        let prev = view("default");
+        let mut counter = 0u64;
+        View::<Picked>::rebuild(&next, &prev, &mut w, &mut BuildCtx::new(&mut counter));
+        assert_eq!(w.focused_item, 0, "the selected item");
+        let mut w = widget("");
+        w.focused_item = 1;
+        next.value = String::new();
+        let prev = view("");
+        View::<Picked>::rebuild(&next, &prev, &mut w, &mut BuildCtx::new(&mut counter));
+        assert_eq!(w.focused_item, 0, "the first enabled item");
     }
 }

@@ -306,6 +306,13 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust_beui` `tabs`, `switch`, `select`, `combobox`, `multi_select`, `checkbox`, `radio`,
   `avatar`, `range_slider` and `theme_toggle` follow `BeuiMetrics`, so a touch or custom set sizes
   them (`checkbox`, `radio` and `switch` grow their hit box and keep their painted size).
+- The beUI `button`, `checkbox`, `radio`, `switch`, `range_slider`, `select` trigger and `tabs`
+  are Tab stops while enabled (a stateful `button` not while it is busy). Each reports itself as
+  the focused node to assistive technology and draws its ring for keyboard focus only. A focused
+  `button` fires on Enter and on Space, once per press. The `tabs` strip is one stop whose roving
+  trigger is always an enabled one, and Tab enters only the active panel.
+- The shadcn `checkbox`, `switch`, `slider` and `radio_group` are Tab stops while enabled, with the
+  same focus reporting and ring. The radio group is one stop whose roving item is an enabled one.
 
 ### Changed
 
@@ -368,6 +375,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust_beui::components::key_value::TimelineStep` and `TimelineView` gain a defaulted `State`
   type parameter, and `TimelineStep` no longer implements `Clone`, `PartialEq` or `Eq`, because it
   can hold views.
+- Tab order changes in an app that uses the beUI and shadcn controls named under Added: Tab now
+  stops on them, where before it passed over them. An overlay opened from one of those beUI controls
+  returns focus to that control when it closes, not to the field that had focus before. Check the
+  forms and overlays that mix these controls with text fields.
 
 ### Removed
 
@@ -442,6 +453,12 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - A page fading during a transition with many translucent children no longer drops its frames: the
   scheduler now serves the tree with a second, eager walk instead of refusing it, at the cost of
   extra render passes for the frame.
+- Moving focus from one widget to another reaches assistive technology at once. Before, a screen
+  reader could keep naming the previous widget until the next change to the tree. A focusable root
+  widget that holds focus is reported as the focused node as well.
+- `text_input` reports itself as the focused node whenever it holds focus, including after Tab or a
+  focus return. A disabled field never does; a read-only one does.
+- The shadcn `button` reports itself as the focused node while it holds focus.
 
 ## 0.6.8 — 2026-12-06
 

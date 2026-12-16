@@ -60,12 +60,12 @@
 //! - **No `aria-invalid` ring.** The invalid treatment belongs to `field`, which
 //!   owns validation state; this component has no error prop to key it off.
 //!
-//! # Focus is shown for a pointer press too
+//! # Focus
 //!
-//! CSS `:focus-visible` is keyboard-only; frust has no focus-visible heuristic
-//! (a `Down` claims focus, and `PaintCtx::has_focus` is the only paint-time
-//! read), so the ring appears after a click as well. Accepted catalog-wide
-//! rather than reinvented per component.
+//! An enabled checkbox is a Tab stop and reports its node as the semantics
+//! focus while focused. The ring reads [`PaintCtx::is_focused_for_ring`], so a
+//! press by mouse or finger shows none under the default policy (CSS
+//! `:focus-visible`); a press still takes focus.
 
 use std::rc::Rc;
 
@@ -349,7 +349,7 @@ impl Widget for CheckboxWidget {
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let theme = Theme::from_paint_ctx(ctx);
         let colors = resolve_colors(theme);
-        let focused = ctx.has_focus();
+        let focused = ctx.is_focused_for_ring();
         let origin = ctx.origin();
         let size = Size::new(CHECKBOX_SIZE, CHECKBOX_SIZE);
         let tint = |color: Color| style::disabled_tint(color, self.disabled);
@@ -488,7 +488,7 @@ impl Widget for CheckboxWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
-        ctx.push_node(Role::CheckBox, |node| {
+        let id = ctx.push_node(Role::CheckBox, |node| {
             if let Some(label) = &self.label {
                 node.set_label(label.as_str());
             }
@@ -503,6 +503,14 @@ impl Widget for CheckboxWidget {
                 node.add_action(Action::Click);
             }
         });
+        if ctx.has_focus() && !self.disabled {
+            ctx.set_focused(id);
+        }
+    }
+
+    /// A Tab stop unless disabled.
+    fn is_focusable(&self) -> bool {
+        !self.disabled
     }
 }
 
@@ -996,12 +1004,18 @@ mod tests {
     }
 
     #[test]
-    fn a_press_claims_focus_and_the_next_paint_shows_the_ring() {
+    fn a_press_claims_focus_but_shows_no_ring_while_tab_does() {
         let mut h = Harness::new(false);
         let resting = h.paint();
         assert_eq!(resting.strokes.len(), 1, "border only at rest");
 
         h.dispatch(&pointer(PointerPhase::Down, 8.0, 8.0));
+        h.dispatch(&pointer(PointerPhase::Up, 8.0, 8.0));
+        assert!(h.root.is_focus_active(), "a press still takes focus");
+        assert_eq!(h.paint().strokes.len(), 1, "no ring for a press");
+
+        let mut h = Harness::new(false);
+        h.dispatch(&tab_key(false));
         assert!(h.root.is_focus_active());
         let focused = h.paint();
         assert_eq!(focused.strokes.len(), 2, "border + focus ring");
@@ -1069,5 +1083,185 @@ mod tests {
             .expect("a Role::CheckBox node");
         assert_eq!(node.toggled(), Some(Toggled::Mixed), "aria-checked=mixed");
         assert!(node.supports_action(Action::Click));
+    }
+
+    // ---- Tab traversal -----------------------------------------------------
+
+    fn tab_key(shift: bool) -> InputEvent {
+        InputEvent::Key(KeyEvent {
+            key: Key::Named(NamedKey::Tab),
+            modifiers: Modifiers {
+                shift,
+                ..Modifiers::default()
+            },
+            repeat: false,
+        })
+    }
+
+    /// Two `checkbox`es in a column under a real root, to drive Tab.
+    struct TabRig {
+        root: frust_core::RenderRoot<Toggles, frust::FlexView<Toggles>>,
+        state: Toggles,
+    }
+
+    impl TabRig {
+        fn new(first_disabled: bool) -> Self {
+            let mut rig = TabRig {
+                root: frust_core::RenderRoot::new(),
+                state: Toggles::default(),
+            };
+            rig.root.set_theme(Box::new(crate::theme()));
+            let mut logic = move |_s: &mut Toggles| {
+                frust::column()
+                    .child(
+                        checkbox::<Toggles, _>(false, |s: &mut Toggles, v: bool| {
+                            s.last = Some(v);
+                            s.count += 1;
+                        })
+                        .disabled(first_disabled)
+                        .label("a"),
+                    )
+                    .child(
+                        checkbox::<Toggles, _>(false, |s: &mut Toggles, v: bool| {
+                            s.last = Some(v);
+                            s.count += 1;
+                        })
+                        .label("b"),
+                    )
+            };
+            rig.root.rebuild(&mut logic, &mut rig.state);
+            rig.root.layout(Size::new(300.0, 300.0));
+            rig
+        }
+
+        fn tab(&mut self, shift: bool) -> EventOutcome {
+            self.root.event(&mut self.state, &tab_key(shift))
+        }
+
+        fn send(&mut self, event: InputEvent) {
+            self.root.event(&mut self.state, &event);
+        }
+
+        /// The ids of every `CheckBox` node, in tree order, and the semantics focus.
+        fn nodes(
+            &self,
+        ) -> (
+            Vec<frust::accesskit::NodeId>,
+            Option<frust::accesskit::NodeId>,
+        ) {
+            let update = self.root.semantics();
+            let ids = update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == Role::CheckBox)
+                .map(|(id, _)| *id)
+                .collect();
+            (ids, update.focus)
+        }
+    }
+
+    #[test]
+    fn tab_lands_on_the_checkbox_and_a_second_tab_moves_on() {
+        let mut rig = TabRig::new(false);
+        assert_eq!(rig.nodes().1, None, "nothing is focused before Tab");
+        rig.tab(false);
+        let (ids, focus) = rig.nodes();
+        assert_eq!(
+            focus,
+            Some(ids[0]),
+            "Tab from no focus names the first node"
+        );
+        rig.tab(false);
+        let (ids, focus) = rig.nodes();
+        assert_eq!(focus, Some(ids[1]), "the focused checkbox declines Tab");
+        rig.tab(true);
+        let (ids, focus) = rig.nodes();
+        assert_eq!(focus, Some(ids[0]), "Shift+Tab walks back");
+    }
+
+    #[test]
+    fn a_disabled_checkbox_is_skipped_by_tab() {
+        let mut rig = TabRig::new(true);
+        rig.tab(false);
+        let (ids, focus) = rig.nodes();
+        assert_eq!(focus, Some(ids[1]), "Tab skips the disabled first checkbox");
+    }
+
+    #[test]
+    fn space_and_enter_work_after_arriving_by_tab() {
+        let mut rig = TabRig::new(false);
+        rig.tab(false);
+        rig.send(space());
+        assert_eq!((rig.state.count, rig.state.last), (1, Some(true)));
+        rig.send(InputEvent::Key(KeyEvent {
+            key: Key::Named(NamedKey::Enter),
+            modifiers: Modifiers::default(),
+            repeat: false,
+        }));
+        assert_eq!(rig.state.count, 2);
+    }
+
+    /// Tab walks every shadcn control in order, then Shift+Tab walks back.
+    #[test]
+    fn tab_walks_button_checkbox_switch_slider_radio_group_and_input_in_order() {
+        use crate::components::{
+            button::button, input::input, radio_group::radio_group, radio_group::radio_group_item,
+            slider::slider, switch::switch,
+        };
+        let mut root = frust_core::RenderRoot::<Toggles, frust::FlexView<Toggles>>::new();
+        let mut state = Toggles::default();
+        root.set_theme(Box::new(crate::theme()));
+        let mut logic = |_s: &mut Toggles| {
+            frust::column()
+                .child(button::<Toggles>("Go", |_| {}))
+                .child(checkbox::<Toggles, _>(false, |_, _| {}).label("c"))
+                .child(switch::<Toggles, _>(false, |_, _| {}).label("s"))
+                .child(slider::<Toggles, _>(vec![50.0], |_, _| {}).label("v"))
+                .child(radio_group::<Toggles, _>(
+                    "a",
+                    vec![
+                        radio_group_item("a").label("A"),
+                        radio_group_item("b").label("B"),
+                    ],
+                    |_, _| {},
+                ))
+                .child(input::<Toggles, _>("", |_, _| {}))
+        };
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = frust::authoring::text::TextContext::new();
+        root.layout_with_text(Size::new(300.0, 400.0), &mut tcx as &mut dyn Any);
+
+        let role_id = |root: &frust_core::RenderRoot<Toggles, frust::FlexView<Toggles>>, role| {
+            root.semantics()
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == role)
+                .map(|(id, _)| *id)
+                .expect("the control's node")
+        };
+        let roles = [
+            Role::Button,
+            Role::CheckBox,
+            Role::Switch,
+            Role::Slider,
+            Role::RadioButton,
+            Role::TextInput,
+        ];
+        let ids: Vec<_> = roles.iter().map(|r| role_id(&root, *r)).collect();
+        for id in &ids {
+            root.event(&mut state, &tab_key(false));
+            assert_eq!(root.semantics().focus, Some(*id), "forward order");
+        }
+        // Shift+Tab from the input, the last stop, visits every control back to
+        // the first, on the same root.
+        for id in ids[..5].iter().rev() {
+            root.event(&mut state, &tab_key(true));
+            assert_eq!(root.semantics().focus, Some(*id), "backward order");
+        }
+        // And forward again reaches the input.
+        for id in &ids[1..] {
+            root.event(&mut state, &tab_key(false));
+            assert_eq!(root.semantics().focus, Some(*id), "forward again");
+        }
     }
 }

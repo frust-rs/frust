@@ -1836,14 +1836,15 @@ pub(crate) fn take_hover_claimant() -> Option<u64> {
     thread_state::with(|t| t.hover_claimant.take())
 }
 
-/// Forget the recorded claimant liveness (called before a dispatch).
-pub(crate) fn clear_focus_req_from_live() {
-    thread_state::with(|t| t.focus_req_from_live.set(None));
+/// Forget the recorded focus claimant (called before a dispatch).
+pub(crate) fn clear_focus_claimant() {
+    thread_state::with(|t| t.focus_claimant.set(None));
 }
 
-/// Take whether the claim's first pod already held a live link (`None`: no pod claimed).
-pub(crate) fn take_focus_req_from_live() -> Option<bool> {
-    thread_state::with(|t| t.focus_req_from_live.take())
+/// Take the claim's first pod: its inspect id and whether it still held a live link past its
+/// own release (`None`: no pod claimed, so the root widget did).
+pub(crate) fn take_focus_claimant() -> Option<(u64, bool)> {
+    thread_state::with(|t| t.focus_claimant.take())
 }
 
 impl ChildPod {
@@ -2504,10 +2505,11 @@ impl ChildPod {
             self.set_focused(false);
         }
         if focus_req {
-            // Bottom-up: the first pod here is the claimant's own.
-            if thread_state::with(|t| t.focus_req_from_live.get()).is_none() {
-                let live = self.holds_live_focus();
-                thread_state::with(|t| t.focus_req_from_live.set(Some(live)));
+            // Bottom-up: the first pod here is the claimant's own. Its link is read after its own
+            // release, so a release and claim in one handler is not a claim from the live chain.
+            if thread_state::with(|t| t.focus_claimant.get()).is_none() {
+                let claimant = (self.inspect_id().0, self.holds_live_focus());
+                thread_state::with(|t| t.focus_claimant.set(Some(claimant)));
             }
             self.set_focused(true);
         }

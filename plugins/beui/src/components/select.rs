@@ -46,6 +46,9 @@
 //! The label registry collapses into the option list the app hands both halves;
 //! nothing registers anything at runtime.
 //!
+//! An enabled trigger is a Tab stop: `Enter` or `Space` reports the open
+//! toggle as a press does, and a keyboard focus paints a ring around it.
+//!
 //! # Floating
 //!
 //! `select(..).floating(true)` paints the panel in the render root's overlay
@@ -170,11 +173,11 @@ use crate::overlay::anchored::{
     AnchoredOverlayView, AnchoredOverlayWidget, OverlayAlign, OverlayAnchor, OverlayPlacement,
     OverlaySide, anchored, is_traversal_key,
 };
-use crate::press::{Lane, inside, is_activation_key, presses};
+use crate::press::{Lane, draw_focus_ring, inside, is_activation_key, presses};
 use crate::style;
 use crate::text::{LabelRun, ThemeTextType, label_style};
-use crate::tokens::BeuiMetrics;
 use crate::tokens::motion::{EASE_OUT, SPRING_LAYOUT, SPRING_PANEL};
+use crate::tokens::{BeuiMetrics, BeuiTokens};
 
 // ---- Metrics ---------------------------------------------------------------
 
@@ -192,6 +195,9 @@ pub const TRIGGER_RADIUS: f64 = style::RADIUS_XL;
 
 /// Horizontal padding inside the trigger, in logical px (`px-3`).
 pub const TRIGGER_PADDING_X: f64 = 12.0;
+
+/// Gap between the trigger and its keyboard focus ring.
+const RING_OFFSET: f64 = 2.0;
 
 /// Gap between the trigger's label and its chevron, in logical px (`gap-2`).
 pub const TRIGGER_GAP: f64 = style::GAP_MD;
@@ -754,6 +760,7 @@ impl Widget for SelectTriggerWidget {
         let stale = BeuiMetrics::resolve(theme) != self.metrics;
         let pad_x = padding_x(TRIGGER_PADDING_X, &self.metrics);
         let colors = panel_colors(theme);
+        let ring = BeuiTokens::resolve_ring(None, theme);
         let reduce = theme.is_some_and(|t| t.motion.reduce_motion);
         if stale {
             ctx.request_layout();
@@ -846,6 +853,10 @@ impl Widget for SelectTriggerWidget {
             CHEVRON_BOX,
         );
 
+        if !self.disabled && ctx.is_focused_for_ring() {
+            draw_focus_ring(scene, origin, size, TRIGGER_RADIUS, RING_OFFSET, ring);
+        }
+
         if layered {
             scene.pop_layer();
         }
@@ -933,7 +944,7 @@ impl Widget for SelectTriggerWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
-        ctx.push_node(Role::ComboBox, |node| {
+        let id = ctx.push_node(Role::ComboBox, |node| {
             node.set_label(self.shown());
             node.set_expanded(self.open);
             if self.disabled {
@@ -942,6 +953,13 @@ impl Widget for SelectTriggerWidget {
                 node.add_action(Action::Click);
             }
         });
+        if ctx.has_focus() && !self.disabled {
+            ctx.set_focused(id);
+        }
+    }
+
+    fn is_focusable(&self) -> bool {
+        !self.disabled
     }
 }
 
@@ -1635,6 +1653,7 @@ impl Widget for SelectPanelWidget {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::components::button::key_rig::{self, Rig};
     use frust::authoring::text::TextContext;
     use frust::authoring::{Key, KeyEvent, Modifiers, NamedKey, PointerButton, PointerEvent};
     use std::any::Any;
@@ -2046,6 +2065,58 @@ pub(crate) mod tests {
         assert_eq!(w.spin.value(), 1.0);
         let (_, _, radii, _) = rec.radii.first().copied().expect("the trigger filled");
         assert_eq!(radii.bottom_left, TRIGGER_RADIUS, "no gooey flattening");
+    }
+
+    // ---- The trigger as a Tab stop ----------------------------------------
+
+    /// A disabled trigger ahead of two enabled ones.
+    fn triggers(_: &mut App) -> frust::FlexView<App> {
+        frust::column::<App>()
+            .child(trigger_view(false, None).placeholder("Off").disabled(true))
+            .child(trigger_view(false, None))
+            .child(trigger_view(false, Some("Second")))
+    }
+
+    #[test]
+    fn tab_skips_a_disabled_trigger_lands_and_moves_on() {
+        let mut rig = Rig::new(App::default(), triggers);
+        rig.tab();
+        assert_eq!(rig.focused().as_deref(), Some("Pick one"));
+        rig.tab();
+        assert_eq!(rig.focused().as_deref(), Some("Second"));
+        let off = build::<App, _>(&trigger_view(false, None).disabled(true));
+        assert!(!off.is_focusable());
+    }
+
+    #[test]
+    fn enter_or_space_after_tab_reports_the_open_toggle() {
+        for key in [Key::Named(NamedKey::Enter), key_rig::space()] {
+            let mut rig = Rig::new(App::default(), triggers);
+            rig.tab();
+            rig.press(key.clone());
+            assert_eq!(rig.state.toggles, vec![true], "{key:?} opens");
+        }
+    }
+
+    #[test]
+    fn the_trigger_rings_on_keyboard_focus_only() {
+        let ring = BeuiTokens::resolve_ring(None, Some(&crate::theme()));
+        let ringed = |rig: &mut Rig<App>| {
+            let mut rec = Recorder::default();
+            rig.root.paint(&mut rec, FrameTime::ZERO);
+            rec.strokes.iter().filter(|(_, _, c)| *c == ring).count()
+        };
+        let mut rig = Rig::new(App::default(), triggers);
+        assert_eq!(ringed(&mut rig), 0, "no ring at rest");
+        rig.tab();
+        assert_eq!(ringed(&mut rig), 1, "one ring, on the focused trigger");
+
+        let mut rig = Rig::new(App::default(), triggers);
+        let y = TRIGGER_HEIGHT * 1.5;
+        rig.send(pointer(PointerPhase::Down, 20.0, y));
+        rig.send(pointer(PointerPhase::Up, 20.0, y));
+        assert_eq!(rig.state.toggles, vec![true], "the press landed");
+        assert_eq!(ringed(&mut rig), 0, "a press focus paints no ring");
     }
 
     // ---- The panel --------------------------------------------------------
@@ -3130,15 +3201,19 @@ pub(crate) mod tests {
             assert_near(washes[0], row, "the hover wash");
         }
 
-        /// And Tab leaves its trigger for the next stop with the panel open,
-        /// which stays open.
+        /// And Tab moves on with the panel open, which stays open: from the
+        /// panel (mounted after the form) traversal wraps to the trigger, a
+        /// Tab stop, and the next Tab leaves the trigger for `Next`.
         #[test]
-        fn tab_moves_on_from_a_default_selects_trigger_with_the_panel_open() {
+        fn tab_moves_on_from_a_default_selects_panel_and_trigger_with_the_panel_open() {
             let mut d = Driver::new(stack_inline);
             d.tap(d.trigger().center());
             d.tab(false);
-            assert_eq!(d.focused_label().as_deref(), Some("Next"));
+            assert_eq!(d.focused_label().as_deref(), Some("Select"));
             assert!(d.state.list_open, "an inline panel is not closed by Tab");
+            d.tab(false);
+            assert_eq!(d.focused_label().as_deref(), Some("Next"));
+            assert!(d.state.list_open, "nor by a Tab from its trigger");
         }
 
         /// A floated panel scopes traversal to itself while open, so Tab and

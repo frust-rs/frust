@@ -10,3 +10,6 @@ publish = false
 [dependencies]
 frust = { workspace = true, features = ["complex-scripts"] }
 frust-shadcn = { path = "../../plugins/shadcn" }
+
+[dev-dependencies]
+frust = { workspace = true, features = ["test-support"] }

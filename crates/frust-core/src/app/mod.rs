@@ -87,9 +87,8 @@ pub struct RenderRoot<State: 'static, V: View<State>> {
     window_size: Size,
     /// The contact whose `Down` claimed the live capture; only its own `Up`/`Cancel` clears it.
     capture_claimant: Option<PointerId>,
-    /// A press that found no focus claim on its path: its contact and `Down` position. It blurs
-    /// at that contact's `Up` unless dragged past the slop, cancelled or joined by a second
-    /// contact (see `commit_pointer`).
+    /// A press no focus claim met on its path: its contact and `Down` position. It blurs at its
+    /// `Up` unless dragged past its slop, cancelled or joined by another contact (`commit_pointer`).
     pending_blur: Option<(PointerId, kurbo::Point)>,
     /// Whether the live captor opted into the gesture's other contacts; `false` when uncaptured.
     capture_contacts: bool,
@@ -102,8 +101,12 @@ pub struct RenderRoot<State: 'static, V: View<State>> {
     focus_surface: Option<OverlayKey>,
     /// The live focus session's identity, stamped beside each pod's focus link; never `0`.
     focus_epoch: u64,
-    /// Moves when another widget takes the session or it ends, never on a holder's re-claim.
+    /// Moves when another stop takes the session or it ends; a live-chain re-claim keeps it.
     focus_holder_epoch: u64,
+    /// The claimant the live session committed: a pod's `inspect_id`, `0` for the root widget.
+    focus_holder: Option<u64>,
+    /// Open through a dispatch's delivery and commit: how many times the pass released.
+    holder_release: Option<u32>,
     /// The pod declined keys are forwarded to, with the `focus_epoch` it was recorded under.
     key_forward: Option<(OverlayKey, u64)>,
     /// The carrier id of this root's traversal grants (`widget::FocusGrant`); declared by no one.
@@ -231,6 +234,8 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             focus_surface: None,
             focus_epoch: 1,
             focus_holder_epoch: 1,
+            focus_holder: None,
+            holder_release: None,
             key_forward: None,
             focus_grant: ShortcutId::next(),
             keyboard_focus: false,

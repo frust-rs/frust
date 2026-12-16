@@ -52,7 +52,9 @@ in a catalog.
   every tooltip never do (a combobox or command search field takes typing after one press). A sheet
   dismisses on an Escape a Tab-focused control declines, not on one that only blurs a field. A bare
   Tab passes the three modal hosts' barrier only on a modal pushed as a page. Focus returns on close
-  only to an opener that is a Tab stop (`material-no-focus-traversal`, `beui-focus-and-keys` in
+  to the opener when it is a Tab stop (shadcn's `button`, `checkbox`, `switch`, `slider` and
+  `radio_group`; beUI's in [beui.md](beui.md)), or else to the last stop that held focus before it,
+  if any (`material-no-focus-traversal`, `beui-focus-and-keys` in
   [LIMITATIONS.md](../LIMITATIONS.md)).
 
 - **Both plugins' overlay hosts animate their exit, not just their entrance.** Each `modal` host

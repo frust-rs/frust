@@ -8,7 +8,7 @@ use std::rc::{Rc, Weak};
 
 use kurbo::Point;
 
-use super::{FocusRun, OverlayRoute, RenderRoot, advance_focus_epoch, advance_focus_epoch_past};
+use super::{FocusRun, OverlayRoute, RenderRoot, advance_focus_epoch_past};
 use crate::anim::FrameTime;
 use crate::event::{
     ContactFrame, ContactPass, EditCommand, EventCtx, EventOutcome, EventResult, FileDropEvent,
@@ -38,7 +38,8 @@ struct DispatchFrame {
     secondary: bool,
     live_focus_epoch: u64,
     candidate_focus_epoch: u64,
-    live_holder_epoch: u64,
+    /// The claimant the live session committed as the pass opened (`RenderRoot::focus_holder`).
+    holder_before: Option<u64>,
     focus_active_before: bool,
     /// Only an uncaptured `Move` may claim hover.
     hover_pass: bool,
@@ -71,6 +72,8 @@ struct RootDispatch {
     captured: bool,
     hover_claimed: bool,
     focus_req: bool,
+    /// The claim's first pod's `inspect_id`, or `ROOT_STOP` when the root widget claimed.
+    focus_claimant: u64,
     /// The claim came from a pod already on the live focus chain.
     focus_req_from_live: bool,
     focus_rel: bool,
@@ -389,6 +392,8 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         // `resolve_requests`, before the file-drop follow-up opens its own.
         let request_slot = RequestPass::enter();
         let forward_slot = KeyForwardPass::enter();
+        // Counts the pass's releases; closed by `resolve_focus_session`, which settles the holder.
+        self.holder_release = Some(0);
         let mut root = Self::dispatch_root(pod, &mut self.pending, &frame, state, event);
         // Release-then-commit: only a landing grant ends the old session (`traverse_focus`).
         if frame.grant && root.focus_req {
@@ -405,7 +410,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             self.release_focus_session();
             self.focus_returns.forget();
         }
-        self.resolve_focus_session(&frame, focus_claim_honoured, root.focus_req_from_live);
+        self.resolve_focus_session(&frame, focus_claim_honoured, &root);
         if focus_claim_honoured {
             self.commit_focus_target(event);
         }
@@ -479,7 +484,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             secondary,
             live_focus_epoch,
             candidate_focus_epoch,
-            live_holder_epoch: self.focus_holder_epoch,
+            holder_before: self.focus_holder.filter(|_| self.focus_active),
             focus_active_before: self.focus_active,
             hover_pass: is_move && self.capture_claimant.is_none(),
             hover_ends,
@@ -511,7 +516,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     ) -> RootDispatch {
         // The claimant pod this dispatch records, if any (see `hover_link`).
         crate::widget::clear_hover_claimant();
-        crate::widget::clear_focus_req_from_live();
+        crate::widget::clear_focus_claimant();
         let press = PressPass::open(frame.press_down && frame.focus_active_before);
         let state_any: &mut dyn Any = state;
         let mut ctx = EventCtx::new(state_any, pod.origin(), pod.size());
@@ -558,6 +563,9 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         drop(press);
         let left_to_platform = matches!(event, InputEvent::Key(_) | InputEvent::KeyUp(_))
             && ctx.is_key_left_to_platform();
+        // No pod recorded the claim: the root widget made it, re-claiming whenever a session stands.
+        let (focus_claimant, focus_req_from_live) =
+            crate::widget::take_focus_claimant().unwrap_or((ROOT_STOP, frame.focus_active_before));
         let handled = matches!(result, EventResult::Handled) && !left_to_platform;
         if handled && owned_slot.is_some() {
             note_action_handled();
@@ -573,9 +581,8 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             captured: ctx.is_pointer_captured(),
             hover_claimed: ctx.is_hover_claimed(),
             focus_req: ctx.is_focus_requested() && !kept_focus,
-            // A root-widget claim (no pod) re-claims whenever a session stands.
-            focus_req_from_live: crate::widget::take_focus_req_from_live()
-                .unwrap_or(frame.focus_active_before),
+            focus_claimant,
+            focus_req_from_live,
             focus_rel: ctx.is_focus_released(),
             kept_focus,
             // A kept press leaves the holder's surface exactly as it was.
@@ -893,26 +900,38 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
 
     /// Session resolution: an ended session strands everything (past the candidate); an honoured
     /// claim commits the candidate (outside a grant, clearing the keyboard flag); else the live
-    /// epoch stays. A claim by the live holder keeps the holder generation, any other moves it
-    /// once. Writes `focus_epoch` and `focus_holder_epoch`, publishes the session.
+    /// epoch stays. A claim from the live chain keeps the holder generation through the pass's
+    /// own releases, any other claim moves it at least once, and without a claim each release
+    /// moves it. Assistive technology is told when the claimant differs from the one the session
+    /// committed (an ancestor or the root widget re-claiming over the holder is one), or when the
+    /// pass released without a claim. Closes `holder_release`; writes `focus_epoch`,
+    /// `focus_holder` and `focus_holder_epoch`, publishes the session.
     fn resolve_focus_session(
         &mut self,
         frame: &DispatchFrame,
         focus_claim_honoured: bool,
-        from_live: bool,
+        root: &RootDispatch,
     ) {
         if focus_claim_honoured && !frame.grant {
             self.set_keyboard_focus(false);
         }
+        let released = self.holder_release.take().unwrap_or(0);
         let session_ended = frame.focus_active_before && !self.focus_active;
-        if focus_claim_honoured && !session_ended {
-            let live = frame.live_holder_epoch;
-            if from_live {
-                // The pass's own release (a grant's) does not move a holder that claims again.
-                self.focus_holder_epoch = live;
-            } else if self.focus_holder_epoch == live {
-                self.focus_holder_epoch = advance_focus_epoch(live);
-            }
+        let claimed = focus_claim_honoured && !session_ended;
+        let moves = match (claimed, root.focus_req_from_live) {
+            (true, true) => 0,
+            (true, false) => released.max(1),
+            (false, _) => released,
+        };
+        // The holder releasing and claiming again in one pass names the same widget.
+        let told = if claimed {
+            frame.holder_before != Some(root.focus_claimant)
+        } else {
+            released > 0
+        };
+        self.advance_focus_holder(moves, told);
+        if claimed {
+            self.focus_holder = Some(root.focus_claimant);
         }
         self.focus_epoch = if session_ended {
             advance_focus_epoch_past(frame.candidate_focus_epoch, self.burned_epoch)
@@ -1392,9 +1411,10 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         let root_is_target = stop.id == ROOT_STOP;
         let holder_epoch = self.focus_holder_epoch;
         let honoured = self.dispatch_pass(state, &delivery, Some(root_is_target)).1;
-        // An ancestor of the holder claims from the live chain, yet takes the session from it.
+        // An ancestor of the holder claims from the live chain, yet takes the session from it. The
+        // pass already told the change: the claimant is not the holder.
         if honoured && !stop.holder && self.focus_holder_epoch == holder_epoch {
-            self.focus_holder_epoch = advance_focus_epoch(holder_epoch);
+            self.advance_focus_holder(1, false);
         }
         honoured
     }

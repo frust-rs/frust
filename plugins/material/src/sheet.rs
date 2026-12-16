@@ -2518,6 +2518,53 @@ mod tests {
         );
     }
 
+    /// Hosted as an app hosts it — `show_bottom_sheet` over a navigator page —
+    /// the sheet's claim on a handle-strip press comes from its page's pod, an
+    /// ancestor of the field's. That claim is from the live focus chain, so
+    /// the field's keyboard surface stays up and the focus holder generation
+    /// stands.
+    #[test]
+    fn a_handle_press_on_a_sheet_page_keeps_the_field_surface_and_holder() {
+        let mut f = FocusFixture::new();
+        show_bottom_sheet(
+            &f.controller,
+            || {
+                bottom_sheet(frust::SizedBox(None, Some(200.0)).child(frust::text_input(
+                    String::new(),
+                    |_s: &mut NavState, _v: String| {},
+                )))
+            },
+            |_s: &mut NavState, _r: PopResult| {},
+        );
+        f.settle();
+        assert!(f.root.is_focus_active(), "the sheet took the session");
+
+        // The field (content spans y in [400, 600]), as in `field_sheet_logic`.
+        f.root
+            .event(&mut f.state, &ev(PointerPhase::Down, 200.0, 500.0));
+        f.root
+            .event(&mut f.state, &ev(PointerPhase::Up, 200.0, 500.0));
+        let surface = f.root.ime_state();
+        assert!(
+            surface.is_some(),
+            "precondition: the field owns the surface"
+        );
+        let holder = f.root.focus_holder_epoch();
+
+        let handle_y = 600.0 - 248.0 + 10.0;
+        f.root
+            .event(&mut f.state, &ev(PointerPhase::Down, 200.0, handle_y));
+        f.root
+            .event(&mut f.state, &ev(PointerPhase::Up, 200.0, handle_y));
+        assert_eq!(f.controller.depth(), 2, "a handle tap does not dismiss");
+        assert_eq!(
+            f.root.ime_state(),
+            surface,
+            "a handle press keeps the surface"
+        );
+        assert_eq!(f.root.focus_holder_epoch(), holder, "and the holder");
+    }
+
     /// A press on the sheet's own handle strip takes the session from a
     /// focused field without routing to it, so the field's link is stranded
     /// with its raw flag still set. That flag must not read as "content holds

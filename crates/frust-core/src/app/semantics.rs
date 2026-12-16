@@ -77,12 +77,13 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             },
             |ctx| {
                 if let Some(pod) = root_pod {
-                    // Mirrors `ChildPod::semantics_child`.
+                    // Mirrors `ChildPod::semantics_child`, with the root pod's live focus: it
+                    // sits on the session's chain whenever a session is active.
                     ctx.descend_into_pod(
                         root_widget_base,
                         pod.origin().to_vec2(),
                         pod.size(),
-                        false,
+                        self.focus_active,
                         |ctx| {
                             pod.widget().semantics(ctx);
                         },
@@ -109,9 +110,12 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
 
     /// The semantics dirty gate: bumped by a rebuild that returned change flags,
     /// a theme swap, an inset change, a paint honouring a repaint request
-    /// or a semantics refresh request ([`crate::repaint`]), and a paint that
-    /// drops a floated surface the previous paint registered. A shell records
-    /// the value it last pushed and compares ([`RenderRoot::semantics_if_changed`]).
+    /// or a semantics refresh request ([`crate::repaint`]), a paint that
+    /// drops a floated surface the previous paint registered, and a change of the widget holding
+    /// focus: another widget taking the session (an ancestor of the holder, or the root widget
+    /// over a pod, included), a session starting or ending, or a focus return landing. An edit,
+    /// the holder's own re-claim, or its release and re-claim in one pass leaves it alone. A
+    /// shell records the value it last pushed and compares ([`RenderRoot::semantics_if_changed`]).
     pub fn semantics_generation(&self) -> u64 {
         self.semantics_gen
     }
