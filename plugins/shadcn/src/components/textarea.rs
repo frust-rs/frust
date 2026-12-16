@@ -16,8 +16,10 @@
 //! (soft-wrap at the layout width, vertical growth per line, keep-caret-in-view
 //! scrolling past the cap), so nothing here forks a text engine — see
 //! [`crate::components::input`]'s module docs for the three builder seams that
-//! hide the baseline's own chrome, and for the two gaps wrapping implies
-//! (`dark:bg-input/30`, and the baseline's own 38% content dim).
+//! hand the baseline's chrome to this widget, for the interior fill it then
+//! paints (`dark:bg-input/30` in dark mode, the `surface` fill in light, none in
+//! dark for a `flush` textarea), and for the one gap wrapping implies (the
+//! baseline's own 38% content dim).
 //!
 //! **One deliberate divergence:** upstream's `field-sizing-content` grows the box
 //! with its content without an upper bound, while the baseline's multi-line mode
@@ -35,10 +37,9 @@ use frust::authoring::{
 };
 use frust::{FocusHandle, TextAlign, Theme, text_input};
 
-use crate::components::input::{FieldChrome, paint_field_border, resolve_field_border};
+use crate::components::input::{FieldChrome, field_fill, paint_field_border, resolve_field_border};
 use crate::hit::inside;
 use crate::style;
-use crate::tokens::ShadcnRadius;
 
 /// The field's minimum height: `min-h-16`.
 pub const MIN_HEIGHT: f64 = 64.0;
@@ -182,7 +183,7 @@ impl<State: 'static> TextareaView<State> {
         .enabled(!self.disabled)
         .padding(style::spacing(3.0), style::spacing(2.0))
         .border_width(0.0)
-        .corner_radius(ShadcnRadius::shadcn().md);
+        .chromeless();
         if let Some(align) = self.text_align {
             field = field.text_align(align);
         }
@@ -254,8 +255,8 @@ impl Widget for TextareaWidget {
         };
         // A minimum height of `min-h-16` on the child's own constraints is what
         // makes the baseline report at least that (it `constrain`s its
-        // content-derived height), so its opaque background always covers this
-        // widget's border box exactly.
+        // content-derived height), so its hit area always covers this widget's
+        // border box exactly.
         let child_bc = BoxConstraints::new(
             Size::new(width, MIN_HEIGHT.min(bc.max().height)),
             Size::new(width, bc.max().height),
@@ -274,6 +275,7 @@ impl Widget for TextareaWidget {
         let (origin, size) = (ctx.origin(), ctx.size());
         let theme = Theme::from_paint_ctx(ctx);
         let resolved = resolve_field_border(theme, chrome);
+        let fill = field_fill(theme, self.disabled, self.flush);
         if !self.flush {
             style::draw_shadow(
                 scene,
@@ -283,6 +285,9 @@ impl Widget for TextareaWidget {
                 style::SHADOW_XS,
                 theme,
             );
+        }
+        if let Some(fill) = fill {
+            scene.fill_rounded_rect(origin, size, resolved.radius, fill);
         }
         self.child.paint_child(ctx, scene);
         if !self.flush {
@@ -317,21 +322,27 @@ impl Widget for TextareaWidget {
 mod tests {
     use super::*;
     use crate::components::input::FALLBACK;
+    use crate::tokens::ShadcnRadius;
     use frust::authoring::text::TextContext;
     use frust::authoring::{Brush, Color, PointerButton, PointerEvent, Rect, Shape};
     use frust::{Brightness, FrameTime};
     use frust_core::RenderRoot;
     use std::any::Any;
 
-    /// A recording `PaintScene` for the border/ring strokes and the shadow.
+    /// A recording `PaintScene` for the interior fill, the border/ring strokes
+    /// and the shadow.
     #[derive(Default)]
     struct Recorder {
+        fills: Vec<(Size, f64, Color)>,
         strokes: Vec<(Rect, f64, Color)>,
         shadows: usize,
     }
 
     impl PaintScene for Recorder {
         fn fill_rect(&mut self, _origin: Point, _size: Size, _color: Color) {}
+        fn fill_rounded_rect(&mut self, _origin: Point, size: Size, radius: f64, color: Color) {
+            self.fills.push((size, radius, color));
+        }
         fn draw_text(&mut self, _origin: Point, _text: &str) {}
         fn stroke_path(
             &mut self,
@@ -598,6 +609,43 @@ mod tests {
         w.paint(&mut ctx, &mut rec);
         assert!(rec.strokes.is_empty());
         assert_eq!(rec.shadows, 0);
+    }
+
+    #[test]
+    fn the_interior_fill_is_the_light_surface_or_the_dark_input_wash() {
+        let box_size = Size::new(WINDOW.width, MIN_HEIGHT);
+        let mut h = Harness::new("");
+        assert_eq!(
+            h.paint().fills,
+            [(box_size, ShadcnRadius::shadcn().md, FALLBACK.background)],
+            "unthemed: the baseline's white, once"
+        );
+        for brightness in [Brightness::Light, Brightness::Dark] {
+            let theme = crate::theme().with_brightness(brightness);
+            h.root.set_theme(Box::new(theme.clone()));
+            h.pass();
+            let expected = match brightness {
+                Brightness::Light => theme.scheme().surface,
+                Brightness::Dark => style::scale_alpha(theme.scheme().outline_variant, 0.30),
+            };
+            assert_eq!(
+                h.paint().fills,
+                [(box_size, ShadcnRadius::shadcn().md, expected)],
+                "{brightness:?}: one fill inside the rounded rect"
+            );
+        }
+    }
+
+    #[test]
+    fn a_flush_textarea_leaves_the_dark_wash_to_its_group() {
+        let dark = crate::theme().with_brightness(Brightness::Dark);
+        let view: TextareaView<String> = textarea("", |_s: &mut String, _t| {}).flush(true);
+        let mut w = build(&view);
+        let size = layout(&mut w, WINDOW);
+        let mut rec = Recorder::default();
+        let mut ctx = PaintCtx::for_test(Point::ORIGIN, size, FrameTime::ZERO).with_theme(&dark);
+        w.paint(&mut ctx, &mut rec);
+        assert!(rec.fills.is_empty(), "dark:bg-transparent");
     }
 
     #[test]

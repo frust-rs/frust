@@ -503,6 +503,11 @@ refused, and an import and a download of one model id exclude each other.
   copy as verified only when its SHA-256 matches the expected digest, in either case. A mismatch
   deletes the copy, keeps any model already stored under the id and returns
   `HubError::Integrity`; a malformed digest is refused before copying.
+- `frust-secure-storage` option builders, so an app no longer assigns fields on a `Default`:
+  `AuthOptions::with_allow_device_credential`, `with_invalidate_on_enrollment`, `with_validity` and
+  `with_prompt`; `PromptSpec::new(title)` with `with_subtitle` and `with_negative_button`; and
+  `StoreOptions::with_accessibility` and `with_auth`. Each sets one field; the fields stay public
+  and the defaults are unchanged.
 
 ### Changed
 
@@ -596,6 +601,13 @@ refused, and an import and a download of one model id exclude each other.
   and the tag characters as `?`; the URL filter also replaces the variation selectors. Body text
   keeps emoji presentation and the England, Scotland and Wales flag tag sequences, and no other tag
   run.
+- The shadcn `input` and `textarea` paint upstream's `dark:bg-input/30` in a dark theme: the
+  `--input` token at 30 % over what is behind the field, halved when disabled, where they painted
+  the opaque `surface` role. An `input_group` paints the same wash behind its addons and control,
+  and a flush field inside it paints none of its own. Light themes are unchanged.
+- A shadcn `radio_group` whose app rejects the value an arrow key reports tells assistive
+  technology that focus moved to the new item. Before, the published tree kept naming the previous
+  item until something else in it changed.
 
 ## 0.6.8 — 2026-12-06
 

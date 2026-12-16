@@ -118,6 +118,10 @@ ahead of the outer navigator's own first `build`. `shell_route`'s nested-navigat
 page's builder, so it necessarily wires after the outer (enclosing) navigator already has a view —
 the pathological order cannot arise from `shell_route` alone.
 
+Not affected: sibling navigators under an `IndexedStack` (only the selected child is reachable, so no
+tie-break arises between siblings) and a `BackFallback` (it ranks after every navigator by role; wire
+order only orders fallbacks among themselves).
+
 **Why accepted, not fixed**: pinned by an `#[ignore]`d test
 (`wiring_order_does_not_flip_the_innermost_navigator_when_it_is_still_poppable`) as the acceptance
 criterion for a future ranking fix (nesting depth instead of birth order); not blocking because the
@@ -126,10 +130,6 @@ shipped `shell_route`/`navigator` composition produces.
 
 **Evidence**: `crates/frust/src/back_glue.rs`'s `#[ignore]`d test and its inline design-claim
 rationale (search `wiring_order_does_not_flip`).
-
-Not affected: sibling navigators under an `IndexedStack` (only the selected child is reachable, so no
-tie-break arises between siblings) and a `BackFallback` (it ranks after every navigator by role; wire
-order only orders fallbacks among themselves).
 
 ### `nav-go-undelivered-results` — a `go` discards a queued push on a shell the new chain does not cross
 

@@ -47,7 +47,10 @@
 //! Radix's behavior too): `ArrowDown`/`ArrowRight` report the next enabled
 //! value, `ArrowUp`/`ArrowLeft` the previous, wrapping at both ends, skipping
 //! disabled items. `Space`/`Enter` report the currently-focused item. Every one
-//! of those is a *report* — the group never writes its own `value`.
+//! of those is a *report* — the group never writes its own `value`. An arrow
+//! also raises [`frust::request_semantics_refresh`] once, so the published
+//! semantics focus follows the moved item even when the app rejects the value
+//! and the rebuild after it changes nothing.
 
 use std::rc::Rc;
 
@@ -435,6 +438,10 @@ impl Widget for RadioGroupWidget {
                     };
                     self.focused_item = next;
                     ctx.request_redraw();
+                    // The semantics focus reads `focused_item`. An app that
+                    // rejects the value rebuilds nothing, so without this the
+                    // published tree keeps naming the previous item.
+                    frust::request_semantics_refresh();
                     self.request_value(ctx, next);
                     return EventResult::Handled;
                 }
@@ -1198,6 +1205,126 @@ mod tests {
         let update = root.semantics();
         let ids = radio_ids(&update);
         assert_eq!(update.focus, Some(ids[1]));
+    }
+
+    /// A one-group root framed the way a shell frames it (rebuild, layout,
+    /// paint), whose app either adopts the value the group reports or keeps
+    /// `"default"`. Built Tab-focused, so the group publishes a focus node.
+    struct GateRig {
+        root: frust_core::RenderRoot<Picked, frust::FlexView<Picked>>,
+        state: Picked,
+        accept: bool,
+    }
+
+    impl GateRig {
+        fn new(accept: bool) -> Self {
+            let mut rig = GateRig {
+                root: frust_core::RenderRoot::new(),
+                state: Picked::default(),
+                accept,
+            };
+            rig.root.set_theme(Box::new(crate::theme()));
+            rig.frame();
+            rig.root.event(&mut rig.state, &tab_key(false));
+            rig.frame();
+            rig
+        }
+
+        fn frame(&mut self) -> ChangeFlags {
+            let accept = self.accept;
+            let mut logic = move |s: &mut Picked| {
+                let value = match (&s.last, accept) {
+                    (Some(last), true) => last.clone(),
+                    _ => "default".to_string(),
+                };
+                frust::column().child(radio_group::<Picked, _>(
+                    value,
+                    items(),
+                    |s: &mut Picked, v: String| {
+                        s.last = Some(v);
+                        s.count += 1;
+                    },
+                ))
+            };
+            let flags = self.root.rebuild(&mut logic, &mut self.state);
+            self.root.layout(Size::new(200.0, 200.0));
+            self.root.paint(&mut Recorder::default(), FrameTime::ZERO);
+            flags
+        }
+
+        fn arrow_down(&mut self) {
+            self.root
+                .event(&mut self.state, &key(Key::Named(NamedKey::ArrowDown)));
+        }
+    }
+
+    fn selected_ids(update: &SemanticsUpdate) -> Vec<frust::accesskit::NodeId> {
+        update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::RadioButton && n.is_selected() == Some(true))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    #[test]
+    fn a_rejected_arrow_still_republishes_the_tree_with_focus_on_the_new_item() {
+        let mut rig = GateRig::new(false);
+        let seen = rig.root.semantics_generation();
+        rig.arrow_down();
+        assert_eq!(rig.state.last.as_deref(), Some("comfortable"));
+        assert_eq!(
+            rig.frame(),
+            ChangeFlags::NONE,
+            "the app kept its value, so the rebuild changed nothing"
+        );
+        let update = rig
+            .root
+            .semantics_if_changed(seen)
+            .expect("the shell's generation gate lets the moved focus through");
+        let ids = radio_ids(&update);
+        assert_eq!(update.focus, Some(ids[1]), "the focus names the new item");
+        assert_eq!(
+            selected_ids(&update),
+            [ids[0]],
+            "the selection did not move"
+        );
+    }
+
+    #[test]
+    fn an_accepted_arrow_publishes_in_one_frame_and_owes_no_second() {
+        let mut rig = GateRig::new(true);
+        let seen = rig.root.semantics_generation();
+        let requested = frust_core::semantics_refresh_generation();
+        rig.arrow_down();
+        assert!(
+            frust_core::semantics_refresh_generation() > requested,
+            "the handled arrow raised a semantics refresh"
+        );
+        assert_ne!(rig.frame(), ChangeFlags::NONE, "the app adopted the value");
+        let update = rig
+            .root
+            .semantics_if_changed(seen)
+            .expect("the accepted arrow is published");
+        let ids = radio_ids(&update);
+        assert_eq!(update.focus, Some(ids[1]));
+        assert_eq!(selected_ids(&update), [ids[1]]);
+
+        // The refresh landed in the frame that adopted the value, so the next
+        // frame publishes nothing. Another test may raise a process-wide
+        // request in between; the check only holds when none did.
+        let seen = rig.root.semantics_generation();
+        let refresh = frust_core::semantics_refresh_generation();
+        let repaint = frust_core::repaint_generation();
+        rig.frame();
+        if frust_core::semantics_refresh_generation() == refresh
+            && frust_core::repaint_generation() == repaint
+        {
+            assert!(
+                rig.root.semantics_if_changed(seen).is_none(),
+                "no second publish for the same arrow"
+            );
+        }
     }
 
     fn off_first() -> Vec<RadioGroupItem> {

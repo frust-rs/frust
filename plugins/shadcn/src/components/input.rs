@@ -15,34 +15,42 @@
 //! single [`ChildPod`] holding a [`frust::TextInputView`] and paints shadcn's
 //! chrome around it. Every editing concern — the [`TextEditor`], IME/focus
 //! publication, the caret blink, selection, the controlled-value reconcile — stays
-//! the baseline's. Three builder seams make its own chrome disappear so this one
-//! can show:
+//! the baseline's. Three builder seams hand the chrome to this widget:
 //!
-//! - `border_width(0.0)` — the baseline draws its frame as a border-colored
-//!   rounded rect with the background inset by the border width, so a zero width
-//!   leaves only the background fill. That fill is what makes the field opaque,
-//!   which is why the border and the ring are painted **after** the child (a
-//!   stroke over the fill) while the shadow is painted before it.
-//! - `corner_radius` — baked from [`ShadcnRadius::md`] rather than re-resolved
-//!   per theme, because the seam is a view-time builder value and no `Theme` is
-//!   threaded into `View::build`. An app that swaps the radius scale on the theme
-//!   extension moves this widget's border but not the child's background corner;
-//!   the two agree for every shipped preset (the scale is
-//!   brightness-invariant and identical in all seven).
+//! - `chromeless()` — the baseline paints neither its frame nor its background,
+//!   so this widget paints the one interior fill itself, under the child, from
+//!   the theme resolved at paint time (*Interior fill* below), as the Material
+//!   filled text field does. Text, caret, selection, placeholder, hit area and
+//!   the content dim are unchanged; the accent focus border it also drops was
+//!   never visible at a zero border width.
+//! - `border_width(0.0)` — the baseline insets its text by the border width, so
+//!   a zero width leaves the glyphs on this widget's own padding. The shadow is
+//!   painted before the fill, the border and the ring after the child.
 //! - `padding(px-3, py-1)` — shadcn's own inner padding, so the caret and glyphs
 //!   sit where the class list puts them.
 //!
-//! Two fidelity gaps follow from wrapping rather than forking, both deliberate:
+//! # Interior fill
 //!
-//! - **`dark:bg-input/30` is not painted.** The baseline resolves its own
-//!   background from the theme's `surface` role (shadcn `--background`), and this
-//!   widget does not pass the dark-mode `input`-tinted wash through
-//!   `TextInputView::background`.
-//! - **Disabled dims by two different factors.** This widget's chrome uses
-//!   shadcn's [`style::DISABLED_OPACITY`] (50%); the child's glyphs/placeholder
-//!   keep the baseline's own M3-derived content multiplier (38%), since
-//!   `enabled(false)` is what makes the field inert and the dimming rides along
-//!   with it.
+//! Dark mode paints upstream's `dark:bg-input/30`: the `--input` token (the role
+//! [`input_border`] reads) at 30% of its own alpha over whatever is behind the
+//! field, dimmed by `disabled:opacity-50`. Light mode keeps the opaque `surface`
+//! fill (shadcn `--background`) the baseline painted before, undimmed, instead
+//! of upstream's `bg-transparent`: the two read the same on shadcn's
+//! `bg-background` page, and keeping it leaves the light look unchanged. Both
+//! use the theme's `rounded-md`, the radius the border strokes at. A
+//! [`flush`](InputView::flush) field paints the light fill but no dark wash
+//! (`InputGroupInput` is `dark:bg-transparent`); the
+//! [`input_group`](crate::input_group) around it paints that wash.
+//! [`crate::textarea`] paints the same fill. `command`'s search row (and so
+//! `combobox`'s panel) and `questionnaire`'s free-text answer wrap the baseline
+//! directly and keep its opaque `surface` fill.
+//!
+//! One fidelity gap follows from wrapping rather than forking, deliberately:
+//! **disabled dims by two different factors.** This widget's chrome uses
+//! shadcn's [`style::DISABLED_OPACITY`] (50%); the child's glyphs/placeholder
+//! keep the baseline's own M3-derived content multiplier (38%), since
+//! `enabled(false)` is what makes the field inert and the dimming rides along
+//! with it.
 //!
 //! # Text size and family
 //!
@@ -57,7 +65,6 @@
 //! `on_surface` resolution.
 //!
 //! [`TextEditor`]: frust::authoring::text::TextEditor
-//! [`ShadcnRadius::md`]: crate::ShadcnRadius::md
 
 use std::rc::Rc;
 
@@ -71,7 +78,7 @@ use frust::{FocusHandle, KeyboardType, TextAlign, Theme, text_input};
 
 use crate::hit::inside;
 use crate::style::{self, PATH_TOLERANCE};
-use crate::tokens::{ShadcnBase, ShadcnPalette, ShadcnRadius, ShadcnTokens};
+use crate::tokens::{ShadcnBase, ShadcnPalette, ShadcnTokens};
 
 /// Field width used when the incoming constraints are horizontally unbounded —
 /// the baseline field's own fallback, restated here because this widget resolves
@@ -83,6 +90,9 @@ const INVALID_RING_ALPHA_LIGHT: f32 = 0.20;
 /// Ring alpha for an invalid control in dark mode:
 /// `dark:aria-invalid:ring-destructive/40`.
 const INVALID_RING_ALPHA_DARK: f32 = 0.40;
+
+/// Alpha factor of the dark-mode field wash: `dark:bg-input/30`.
+const DARK_FILL_ALPHA: f32 = 0.30;
 
 /// The unthemed fallback token table: the `neutral` base preset's light-mode
 /// palette — the same tables [`theme()`](crate::theme) folds, so a pass with no
@@ -177,8 +187,9 @@ pub(crate) fn resolve_field_border(theme: Option<&Theme>, chrome: FieldChrome) -
 
 /// Paint a resolved form-control border and its ring.
 ///
-/// Called **after** the wrapped child has painted: the child's own background
-/// fill is opaque, so a border stroked before it would be covered.
+/// Called **after** the wrapped child has painted, so the stroke sits over
+/// anything the child fills (a baseline field that is not `chromeless` paints an
+/// opaque background).
 pub(crate) fn paint_field_border(
     scene: &mut dyn PaintScene,
     origin: Point,
@@ -232,6 +243,30 @@ pub(crate) fn paint_ring(
         style::FOCUS_RING_WIDTH,
         &Brush::Solid(color),
     );
+}
+
+/// The interior fill of a shadcn text field whose wrapped baseline is
+/// `chromeless`, painted under the child; `None` paints nothing.
+///
+/// Dark: `dark:bg-input/30`, the `--input` token at 30% of its own alpha, dimmed
+/// by `disabled:opacity-50`; a `flush` field paints none
+/// (`dark:bg-transparent`), its group paints the wash. Light: the `surface`
+/// role undimmed, the fill the baseline painted before (see the module docs).
+pub(crate) fn field_fill(theme: Option<&Theme>, disabled: bool, flush: bool) -> Option<Color> {
+    if style::is_dark(theme) {
+        (!flush).then(|| dark_field_wash(theme, disabled))
+    } else {
+        Some(theme.map_or(FALLBACK.background, |t| t.scheme().surface))
+    }
+}
+
+/// `dark:bg-input/30` under `disabled:opacity-50`: the wash a text field (or an
+/// input group around a flush one) paints in dark mode.
+pub(crate) fn dark_field_wash(theme: Option<&Theme>, disabled: bool) -> Color {
+    style::disabled_tint(
+        style::scale_alpha(input_border(theme), DARK_FILL_ALPHA),
+        disabled,
+    )
 }
 
 /// The corner radius a form control's chrome paints at: `rounded-md`.
@@ -405,7 +440,7 @@ impl<State: 'static> InputView<State> {
         .themed_family(ThemeTextType::BodyMedium)
         .padding(style::spacing(3.0), style::spacing(1.0))
         .border_width(0.0)
-        .corner_radius(ShadcnRadius::shadcn().md);
+        .chromeless();
         if let Some(on_submit) = self.on_submit.clone() {
             field = field.on_submit(move |state: &mut State, text| on_submit(state, text));
         }
@@ -483,8 +518,8 @@ impl Widget for InputWidget {
             UNBOUNDED_WIDTH
         };
         // Tight constraints are what pin the wrapped field to `h-9`: the baseline
-        // would otherwise report its own text-derived height, leaving its opaque
-        // background smaller than this widget's border box.
+        // would otherwise report its own text-derived height, leaving its hit
+        // area and its vertically centred text short of this widget's border box.
         let size = Size::new(width, style::HEIGHT_DEFAULT);
         self.child.layout_child(ctx, &BoxConstraints::tight(size));
         self.child.set_origin(Point::ORIGIN);
@@ -502,6 +537,7 @@ impl Widget for InputWidget {
         let (origin, size) = (ctx.origin(), ctx.size());
         let theme = Theme::from_paint_ctx(ctx);
         let resolved = resolve_field_border(theme, chrome);
+        let fill = field_fill(theme, self.disabled, self.flush);
         if !self.flush {
             style::draw_shadow(
                 scene,
@@ -511,6 +547,9 @@ impl Widget for InputWidget {
                 style::SHADOW_XS,
                 theme,
             );
+        }
+        if let Some(fill) = fill {
+            scene.fill_rounded_rect(origin, size, resolved.radius, fill);
         }
         self.child.paint_child(ctx, scene);
         if !self.flush {
@@ -549,6 +588,7 @@ impl Widget for InputWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tokens::ShadcnRadius;
     use frust::authoring::text::TextContext;
     use frust::authoring::{PointerButton, PointerEvent};
     use frust::{Brightness, FrameTime};
@@ -742,7 +782,7 @@ mod tests {
         let size = layout(&mut w, 200.0);
         assert_eq!(size, Size::new(200.0, style::HEIGHT_DEFAULT));
         // Tight constraints, so the baseline field reports exactly the border box
-        // and its opaque background covers it.
+        // and its hit area covers it.
         assert_eq!(w.child.size(), size);
         assert_eq!(w.child.origin(), Point::ORIGIN);
     }
@@ -788,14 +828,127 @@ mod tests {
             rec.shadows[0].2,
             ShadcnTokens::resolve_radius(None, Some(&theme)).md
         );
-        // The wrapped field's own background is the only rounded-rect fill whose
-        // color is a surface role — proof the baseline still paints the field.
-        assert!(
-            rec.rrects
-                .iter()
-                .any(|(_, _, _, c)| *c == theme.scheme().surface),
-            "the wrapped baseline field painted its background"
+        // The chromeless baseline paints no background, so the one rounded-rect
+        // fill is this widget's `dark:bg-input/30`, never the `surface` role.
+        assert_eq!(
+            rec.rrects.iter().map(|r| r.3).collect::<Vec<_>>(),
+            [style::scale_alpha(
+                theme.scheme().outline_variant,
+                DARK_FILL_ALPHA
+            )]
         );
+    }
+
+    /// The interior fill of a bare baseline field built with the seams this
+    /// widget used before it went chromeless (zero border, `rounded-md`), as
+    /// `(radius, color)`: the light look the shadcn fill keeps.
+    fn baseline_light_fill(themed: bool, enabled: bool) -> (f64, Color) {
+        let mut root: RenderRoot<String, frust::TextInputView<String>> = RenderRoot::new();
+        if themed {
+            root.set_theme(Box::new(crate::theme().with_brightness(Brightness::Light)));
+        }
+        let mut state = String::new();
+        let mut logic = move |s: &mut String| {
+            text_input(s.clone(), |s: &mut String, t| *s = t)
+                .enabled(enabled)
+                .border_width(0.0)
+                .corner_radius(ShadcnRadius::shadcn().md)
+        };
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(WINDOW, &mut tcx as &mut dyn Any);
+        let mut rec = Recorder::default();
+        root.paint(&mut rec, FrameTime::ZERO);
+        // The opaque path fills the border colour, then the background over it.
+        let (_, _, radius, color) = *rec.rrects.last().expect("the baseline painted a fill");
+        (radius, color)
+    }
+
+    #[test]
+    fn the_light_fill_is_the_one_the_baseline_painted_before() {
+        for themed in [false, true] {
+            for disabled in [false, true] {
+                let mut h = Harness::with(false, disabled);
+                if themed {
+                    h.theme(Brightness::Light);
+                }
+                let rec = h.paint();
+                let case = format!("themed {themed}, disabled {disabled}");
+                assert_eq!(rec.rrects.len(), 1, "one interior fill ({case})");
+                let (_, size, radius, color) = rec.rrects[0];
+                assert_eq!(size, Size::new(WINDOW.width, style::HEIGHT_DEFAULT));
+                assert_eq!(
+                    (radius, color),
+                    baseline_light_fill(themed, !disabled),
+                    "{case}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_dark_fill_is_the_input_token_at_30_percent_inside_the_rounded_rect() {
+        let dark = crate::theme().with_brightness(Brightness::Dark);
+        let input = dark.scheme().outline_variant;
+        let wash = style::scale_alpha(input, DARK_FILL_ALPHA);
+        assert!((wash.components[3] - input.components[3] * 0.30).abs() < 1e-6);
+
+        let mut h = Harness::new();
+        h.theme(Brightness::Dark);
+        let rec = h.paint();
+        assert_eq!(rec.rrects.len(), 1, "exactly one interior fill");
+        let (_, size, radius, color) = rec.rrects[0];
+        assert_eq!(size, Size::new(WINDOW.width, style::HEIGHT_DEFAULT));
+        assert_eq!(radius, field_radius(Some(&dark)), "rounded-md");
+        assert_eq!(color, wash, "dark:bg-input/30");
+        // The border still strokes the same rounded rect over it.
+        assert_eq!(rec.border().0.width(), size.width);
+
+        // Focus adds the ring but no second fill.
+        h.pointer(PointerPhase::Down, 40.0, 18.0);
+        h.pointer(PointerPhase::Up, 40.0, 18.0);
+        let rec = h.paint();
+        assert!(rec.ring().is_some());
+        assert_eq!(rec.rrects.iter().map(|r| r.3).collect::<Vec<_>>(), [wash]);
+    }
+
+    #[test]
+    fn a_disabled_dark_field_dims_its_wash_with_the_chrome() {
+        let dark = crate::theme().with_brightness(Brightness::Dark);
+        let wash = style::scale_alpha(dark.scheme().outline_variant, DARK_FILL_ALPHA);
+        let mut h = Harness::with(false, true);
+        h.theme(Brightness::Dark);
+        let rec = h.paint();
+        assert_eq!(
+            rec.rrects.iter().map(|r| r.3).collect::<Vec<_>>(),
+            [style::scale_alpha(wash, style::DISABLED_OPACITY)],
+            "disabled:opacity-50 over dark:bg-input/30"
+        );
+        assert_eq!(
+            rec.border().2,
+            style::scale_alpha(dark.scheme().outline_variant, style::DISABLED_OPACITY),
+            "the border dims as before"
+        );
+    }
+
+    #[test]
+    fn a_flush_field_paints_the_light_fill_but_leaves_the_dark_wash_to_its_group() {
+        let flush = |theme: Option<&Theme>| {
+            let view: InputView<String> = input("", |_s: &mut String, _t| {}).flush(true);
+            let mut w = build(&view);
+            let size = layout(&mut w, 200.0);
+            let mut rec = Recorder::default();
+            let mut ctx = PaintCtx::for_test(Point::ORIGIN, size, FrameTime::ZERO);
+            if let Some(theme) = theme {
+                ctx = ctx.with_theme(theme);
+            }
+            w.paint(&mut ctx, &mut rec);
+            rec.rrects.iter().map(|r| r.3).collect::<Vec<_>>()
+        };
+        let light = crate::theme().with_brightness(Brightness::Light);
+        assert_eq!(flush(Some(&light)), [light.scheme().surface]);
+        let dark = crate::theme().with_brightness(Brightness::Dark);
+        assert!(flush(Some(&dark)).is_empty(), "dark:bg-transparent");
     }
 
     #[test]
@@ -955,9 +1108,10 @@ mod tests {
         w.paint(&mut ctx, &mut rec);
         assert!(rec.strokes.is_empty(), "no border, no ring");
         assert!(rec.shadows.is_empty(), "no shadow-xs");
-        assert!(
-            !rec.rrects.is_empty(),
-            "the wrapped field still paints its background"
+        assert_eq!(
+            rec.rrects.iter().map(|r| r.3).collect::<Vec<_>>(),
+            [FALLBACK.background],
+            "the light interior fill, painted once"
         );
     }
 
