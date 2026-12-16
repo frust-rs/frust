@@ -1,7 +1,7 @@
 # frust-material-i18n
 
 Localized Material widget strings that follow the active
-[`frust-i18n`](../i18n) locale.
+[`frust-i18n`](https://github.com/frust-rs/frust/tree/main/plugins/i18n) locale.
 
 `frust-material` ships every label and accessibility string as a
 `MaterialStrings` theme extension (English by default) and, as a design-system

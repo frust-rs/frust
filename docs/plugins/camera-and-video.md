@@ -61,7 +61,7 @@ attached JVM thread: a Java-touching release uses the scoped attach
   backends already report on that thread, and the reason the plugin's reactive half writes an
   `RwSignal` straight from a listener. A listener may only write — a control call from inside a
   delivery is refused as `VideoError::Reentrant` rather than re-entering the backend mid-event.
-- A video session's lifetime is independent of the slot showing its picture, the same A6 contract
+- A video session's lifetime is independent of the slot showing its picture, the same contract
   `camera`'s preview holds: a slot scrolled away and back reattaches to the same player, and only
   closing (or dropping) the session releases it.
 
@@ -75,6 +75,6 @@ attached JVM thread: a Java-touching release uses the scoped attach
 
 | Type | Purpose |
 |------|---------|
-| `Camera` / `CameraSession` / `CameraError` / `ImageFrame` / `ImagePlane` | Camera entry point, an open session handle, its error enum (including `StreamBusy`, raised when the raw image stream and the barcode stream contend for the session's single stream claim), and the per-frame image-stream payload types |
+| `Camera` / `CameraSession` / `CameraError` / `ImageFrame` / `ImagePlane` | Camera entry point, an open session handle, its error enum (including `StreamBusy`, raised when the raw image stream and the barcode stream contend for the session's single stream claim, and, on Android only, `CaptureInFlight`, raised for a second `take_picture` while an earlier one waits), and the per-frame image-stream payload types |
 | `Barcode` / `BarcodeFormat` / `DetectionPolicy` | A decoded barcode/QR result; its symbology enum (`#[non_exhaustive]`, QR-only in v1); the emit-timing policy (`NoDuplicates`/`Throttled`/`Unrestricted`) for `CameraSession::start_barcode_stream` |
 | `VideoPlayer` / `PlayerSession` / `VideoSource` / `PlaybackState` / `PlayerEvent` / `VideoError` / `VideoPlayerHandle` | The video entry point (opens sessions, never blocks); the open session carrying the controls, a lock-free snapshot, the one-listener registration, and the `view_type`/`params_json` its native view attaches through; the file/bundled-asset/URL source enum; the frozen seven-state lifecycle; the listener's event enum; the typed error enum (`NotSupported`, `Reentrant`, `Closed`, and the host-reported failures); and the reactive handle pairing a session with the five tracked signals a `build` reads |

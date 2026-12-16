@@ -19,11 +19,8 @@ not re-export it.
 
 ```toml
 # app Cargo.toml — [dependencies]
-frust-clipboard = { path = "<frust>/plugins/clipboard" }  # or the crates.io release, e.g. version = "0.6"
+frust-clipboard = "0.6"
 ```
-
-`<frust>` is the path to your frust checkout — derive it from the `frust = {
-path = "…" }` line the scaffold already wrote.
 
 ```rust
 use frust_clipboard::Clipboard;
@@ -55,10 +52,10 @@ hold to this one story.
 ## 2. Security
 
 `Clipboard::set_text` moves `text` into a **world-readable OS channel**:
-there is no permission gate on any of the three platforms, so any other app
-the user has granted clipboard access to (which, on desktop and pre-13
-Android, is implicitly every app) can read it back with its own clipboard
-API. Neither `set_text` nor `set_text_sensitive` encrypts the clipboard or
+this crate adds no permission gate, so any other app that may read
+the clipboard (on desktop and Android 9 and earlier, every app; from Android 10,
+the focused app and the default keyboard) can read it back with its own
+clipboard API. Neither `set_text` nor `set_text_sensitive` encrypts the clipboard or
 stops a determined reader — both are plain-text writes; the difference is
 what each platform does to reduce *incidental* exposure.
 
@@ -104,10 +101,10 @@ slightly heavier iOS write path for content that isn't sensitive.
   documented Android privacy restriction against background apps snooping
   the clipboard, not a bug; there is no workaround (nor should there be).
   Writing (`set_text`) carries no such restriction.
-- **iOS 14+ paste banner.** The first time your app reads the pasteboard
-  after gaining focus, iOS shows a one-time system banner ("*App* pasted
-  from *Other App*") — a privacy notice, not an error, and not something
-  this crate can suppress. `UIPasteboard`'s `detectPatterns`/`detectValues`
+- **iOS paste notice.** When your app reads text another app copied, iOS 14
+  and 15 show a system banner ("*App* pasted from *Other App*"); from iOS 16
+  the system can ask the user to allow the paste first. Both are privacy
+  measures, not errors, and not something this crate can suppress. `UIPasteboard`'s `detectPatterns`/`detectValues`
   APIs exist to probe pasteboard content without triggering the banner, but
   are out of scope for this crate's plain `get_text`/`set_text` API.
 - **X11/Wayland clipboard lifetime (Linux desktop).** On X11 and Wayland the

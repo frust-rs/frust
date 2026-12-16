@@ -34,7 +34,7 @@ The **only** required Cargo step is the dependency line:
 
 ```toml
 # app Cargo.toml — [dependencies]
-frust-camera = { path = "<frust>/plugins/camera" }  # or the crates.io release, e.g. version = "0.6"
+frust-camera = "0.6"  # in a checkout of the Frust repository: { path = "<frust>/plugins/camera" }
 ```
 
 `<frust>` is the path to your frust checkout — derive it from the `frust = {
@@ -150,7 +150,11 @@ overlays apply). Without `frust-api` the crate depends on `frust-plugin` and FFI
   memory per frame (no zero-copy path: an analysis image cannot outlive its callback). A device
   that cannot bind it beside a running image stream logs the refusal and delivers no frames.
   Device outcome: pending.
-- **iOS and macOS:** pending the Apple producers (`preview_texture()` answers `None`).
+- **iOS and macOS:** a second `32BGRA` `AVCaptureVideoDataOutput` drops late frames and hands each
+  one on as a zero-copy `CVPixelBuffer` when the renderer has a `CVPixelBuffer` importer installed,
+  else as a swizzled RGBA copy. On iOS the frames are rotated upright and mirrored for the front
+  lens; on macOS they are neither rotated nor mirrored. A device may refuse the second output while an image stream
+  runs; the mailbox then stays empty. Implemented, not run: no device or Mac run is recorded.
   **Windows, Linux, web:** no camera backend.
 - **Gestures:** the platform-view gesture lead does not apply to a texture preview.
 

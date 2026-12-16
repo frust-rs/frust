@@ -94,15 +94,11 @@ pub(crate) const EVENT_KIND_VALUE_CHANGED: i32 = 3;
 pub(crate) const EVENT_KIND_DRAG_START: i32 = 4;
 /// `SeekBar.OnSeekBarChangeListener.onStopTrackingTouch` — `detail` unused.
 pub(crate) const EVENT_KIND_DRAG_END: i32 = 5;
-/// A segmented control's `ValueChanged` action (`UISegmentedControl` on iOS,
-/// `NSSegmentedControl`'s action on macOS) — `detail` packs the reported
+/// A segmented control's selection (`UISegmentedControl`'s `ValueChanged` on
+/// iOS, `NSSegmentedControl`'s action on macOS, `KIND_SELECTION` from
+/// `FrustNativeListener.reportSelection` on Android) — `detail` packs the reported
 /// segment index, see [`pack_index`]/[`unpack_index`].
-///
-/// **Appended, Apple-arm-only in this build.** Kotlin's `KIND_SELECTION`
-/// carries the same value so the two tables stay one table
-/// (`tests/kotlin_conformance.rs`), but no Android listener ever emits it:
-/// the segmented control has no Android arm yet (`crate::controls::segmented`'s
-/// module doc).
+/// `tests/kotlin_conformance.rs` holds the Kotlin value to this one.
 pub(crate) const EVENT_KIND_SELECTION: i32 = 6;
 /// A date picker's committed date change (`DatePicker.OnDateChangedListener`
 /// on Android, `UIDatePicker`'s `ValueChanged` action on iOS,

@@ -14,10 +14,10 @@ fire-and-forget, over Android `ACTION_VIEW`, iOS `openURL:options:completionHand
 opener — the launch half of an RFC 8252 OAuth round trip, whose completion returns through
 `frust::deep_links()`. Maps helpers: see the module table.
 
-and `plugins/oauth-native` (`frust-oauth-native`), a pure-Rust RFC 8252 native-client helper (PKCE
+`plugins/oauth-native` (`frust-oauth-native`) is a pure-Rust RFC 8252 native-client helper (PKCE
 S256, `state`, the authorization URL, callback and token-response parsing) with no HTTP client, no
-async, and no `frust-*` dependency at all — the tier's only crate with zero framework coupling —
-pairing with `auth-session`'s browser-tab/loopback transport;
+async, and no `frust-*` dependency at all. It pairs with `auth-session`'s browser-tab and loopback
+transport.
 
 ## Module Structure
 
@@ -33,14 +33,14 @@ pairing with `auth-session`'s browser-tab/loopback transport;
 depends on `frust-url-launcher` (target-gated to `linux`/`windows`/`macos`) to open the
 authorization URL in the system browser rather than re-implementing that launch itself. The charter
 above extends to cover it without bending: a plugin may depend on another `frust-*` crate only when
-that crate is itself a platform plugin with no `frust-*` dependency of its own (never a framework
-crate), only target-gated to the targets where the capability is actually reused, and never forming
-a cycle — `url-launcher` depends on nothing but `frust-plugin` and FFI crates, so the leaf property
-above still holds two levels deep.
+that crate is itself a platform plugin whose only `frust-*` dependency is `frust-plugin` (never a
+framework crate), only target-gated to the targets where the capability is actually reused, and
+never forming a cycle — `url-launcher` depends on nothing but `frust-plugin` and FFI crates, so the
+leaf property above still holds two levels deep.
 
 ## Key Types
 
 | Type | Purpose |
 |------|---------|
 | `UrlLauncher` / `UrlLauncherError` | External-browser launch entry point and its error enum (`InvalidUrl`, `PlatformNotInitialized`, `NoHandler`, `Platform`) |
-| `AuthSession` / `AuthSessionRequest` / `AuthSessionOutcome` / `AuthSessionError` | Auth-user-agent entry point, its request (https URL, callback scheme, ephemeral), the two outcomes, and the error enum (`InvalidUrl`, `Busy`, `PlatformNotInitialized`, `NoHandler`, `Platform`) |
+| `AuthSession` / `AuthSessionRequest` / `AuthSessionOutcome` / `AuthSessionError` | Auth-user-agent entry point, its request (https URL, an `AuthCallback` of a custom scheme or a claimed `https` host and path, ephemeral), the two outcomes, and the error enum (`InvalidUrl`, `Busy`, `PlatformNotInitialized`, `NoHandler`, `TimedOut`, `Platform`, `HttpsCallbackUnsupported`) |

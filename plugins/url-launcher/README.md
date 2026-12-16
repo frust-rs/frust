@@ -18,11 +18,8 @@ not re-export it.
 
 ```toml
 # app Cargo.toml — [dependencies]
-frust-url-launcher = { path = "<frust>/plugins/url-launcher" }  # or the crates.io release, e.g. version = "0.6"
+frust-url-launcher = "0.6"
 ```
-
-`<frust>` is the path to your frust checkout — derive it from the `frust = {
-path = "…" }` line the scaffold already wrote.
 
 ```rust
 use frust_url_launcher::UrlLauncher;
@@ -74,6 +71,12 @@ returns `Err(UrlLauncherError::InvalidUrl)` before any platform call.
   does not call `canOpenURL:` (it would need an `Info.plist`
   `LSApplicationQueriesSchemes` entry for no discriminating value, since
   every URL here is already `http`/`https`).
+- **macOS and Linux report only a missing opener.** `open_external` returns
+  `Err(NoHandler)` when `open`/`xdg-open` is not on `PATH`. When the opener
+  runs but finds nothing registered for the URL, it exits nonzero after the
+  call has returned `Ok(())`, so that failure is not reported
+  (`url-launcher-desktop-no-association-unobservable` in
+  [LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md)).
 - **Desktop has no deep-link callback.** `open`/`xdg-open`/`ShellExecuteW`
   hand the URL to the OS and return; there is no way for the launched
   browser to hand a result (an OAuth authorization code, say) back to this
@@ -103,9 +106,11 @@ target origin.
 
 ## 5. Caveats
 
-- **This plugin only opens `http`/`https` URLs.** The validator rejects
-  every other scheme outright (see §2) — there is no escape hatch for a
-  custom URL scheme or deep link in v1.
+- **`open_external` only opens `http`/`https` URLs.** The validator rejects
+  every other scheme outright (see §2). The only call that opens another scheme is
+  `open_maps_native`, limited to four map schemes (see *Native map schemes*
+  below); there is no escape hatch for a custom URL scheme or deep link in
+  v1.
 - **`frust create --overwrite` is a non-issue here.** There is no manifest,
   plist, or Gradle mutation for Add Plugin to re-apply — the Cargo
   dependency line is the entire integration surface.
@@ -499,7 +504,7 @@ Android 11+ package visibility for `geo:` is not yet verified on devices.
 
 Manual-test surface: the playground's URL page
 (`examples/playground/src/pages/url_launcher.rs`), whose Maps buttons exercise the helpers above.
-To share a maps link instead of opening it, see [`frust-share`](../share/README.md).
+To share a maps link instead of opening it, see [`frust-share`](https://github.com/frust-rs/frust/blob/main/plugins/share/README.md).
 
 Documentation: <https://frust.dev>. Source: <https://github.com/frust-rs/frust>.
 

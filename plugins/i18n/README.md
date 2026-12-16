@@ -74,9 +74,6 @@ and formatting are pure Rust, and `src/detect`'s platform reads (Android JNI `Lo
    frust-i18n = "0.6"
    ```
 
-   `<frust>` is the path to your frust checkout — derive it from the `frust = { path = "…" }`
-   line the scaffold already wrote.
-
 2. Create `locales/en/main.ftl` at your project root (alongside `Cargo.toml`):
 
    ```ftl

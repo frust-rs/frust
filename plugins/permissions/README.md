@@ -15,7 +15,8 @@ More about Frust: <https://frust.dev> and <https://github.com/frust-rs/frust>.
 | Platform | Backend |
 |---|---|
 | Android | runtime permissions through the plugin's host module |
-| iOS, macOS | `AVCaptureDevice` and `PHPhotoLibrary` authorization |
+| iOS | `AVCaptureDevice` and `PHPhotoLibrary` authorization |
+| macOS | `AVCaptureDevice` for camera and microphone; photos and media location answer `PermissionError::Unsupported` |
 | Linux, Windows, web | none: every call returns `PermissionError::Unsupported` |
 
 ## Add the dependency
