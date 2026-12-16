@@ -2,22 +2,6 @@
 
 Window, decoration, menu, installer and lifecycle limits of the macOS, Linux and Windows shells.
 
-### `desktop-shells-runtime-unverified` — the Linux desktop shell's Wayland `app_id` pairing is unverified
-
-**Observed**: the Linux desktop shell's window identity has been observed on X11 only (2026-09-13,
-KDE on Xorg, NVIDIA T400: `WM_CLASS` matched the app id, the `.desktop` entry paired via
-`StartupWMClass`, and `_NET_WM_ICON` rendered in the titlebar and taskbar). Under a Wayland session
-the `app_id` pairing with the `.desktop` entry has not been observed, so whether the compositor
-groups the window under the app's entry and icon is unconfirmed.
-
-**Applies to**: a Linux desktop app under a Wayland session.
-
-**Why accepted**: the call site was read against vendored winit source (0.30.13), and Wayland is a
-distinct winit backend for the `app_id` path that has not yet been run for this pairing.
-
-**Evidence**: the Linux row of `docs/SHELLS_DEVELOPMENT.md` § Per-OS desktop shell gate ("the Wayland
-`app_id` pairing is still owed").
-
 ### `desktop-decorations-creation-time-only` — the window frame style is fixed when the window is created
 
 **Observed**: `DesktopConfig::decorations` and `title_buttons` are read once, while the window
@@ -35,21 +19,6 @@ known use picks one style at startup.
 
 **Trigger for removal**: an app that needs a live switch, and a gate showing the switch is sound on
 each OS.
-
-### `desktop-macos-begin-resize-unsupported` — `BeginResize` is a no-op on macOS
-
-**Observed**: winit's `drag_resize_window` returns `NotSupported` on macOS, so the executor logs
-one warning and does nothing. AppKit keeps its own edge resizing on both decoration levels, which
-covers the use (the macOS decorations gate checked both).
-
-**Applies to**: macOS desktop apps using `window_drag_region(..).resize(edge)` or
-`WindowCommand::BeginResize`.
-
-**Why accepted**: the OS already resizes from the window edges; an app hides its resize strips on
-macOS and while maximized or fullscreen.
-
-**Evidence**: `crates/frust-shell-desktop/src/window_control.rs` (`execute`);
-`crates/frust-widgets/src/window_drag_region.rs` module docs.
 
 ### `desktop-title-buttons-macos-best-effort` — traffic-light placement under `NoTitleBar` is best effort
 
@@ -81,8 +50,8 @@ Windows gate saw no menu bar drawn, no space reserved, and nothing opening where
 **Why accepted**: an app that draws its own title bar draws its own menu there; keyboard access to
 the hidden `HMENU` is untested.
 
-**Evidence**: Windows row of the decorations gate (SHELLS_DEVELOPMENT.md § Decorations and window
-commands); `crates/frust-shell-windows/src/lib.rs` (`menu_on_undecorated` and its warning).
+**Evidence**: Windows row of the decorations gate (`docs/shells/manual-tests-desktop.md` § Decorations and
+window commands); `crates/frust-shell-windows/src/lib.rs` (`menu_on_undecorated` and its warning).
 
 **Trigger for removal**: the shell skips the `HMENU` when undecorated, or the combination is
 documented as unsupported in the API.
@@ -97,8 +66,8 @@ compositor hides the surface); restoring is the compositor's, not the app's.
 
 **Why accepted**: a protocol limit, not a frust gap; X11, Windows and macOS report it.
 
-**Evidence**: Linux Wayland row of the decorations gate (SHELLS_DEVELOPMENT.md § Decorations and
-window commands); `crates/frust-shell-desktop/src/window_control.rs` (`is_minimized`).
+**Evidence**: Linux Wayland row of the decorations gate (`docs/shells/manual-tests-desktop.md` § Decorations
+and window commands); `crates/frust-shell-desktop/src/window_control.rs` (`is_minimized`).
 
 ### `desktop-macos-reopen-gap-already-active` — Dock-click reopen does not re-show an already-active hidden window
 

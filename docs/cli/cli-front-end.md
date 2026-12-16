@@ -70,10 +70,10 @@ rather than inheriting the terminal, so raw child output can't garble a caller's
   help and exits 2 (exit code 2 is preserved; help content is unchanged — only the stream moved,
   from stderr to stdout). The both-streams gate is deliberately conservative: `frust tui
   </dev/null` is refused, a pty-allocating harness (`ssh -t`, `docker run -it`, `expect`) passes it
-  and opens the interactive TUI, and there is no environment escape valve. The two non-interactive refusals deliberately differ in **exit code**, not
-  just wording — bare `frust` → help on stdout + exit 2; explicit `frust tui` → error on stderr +
-  exit 1. `dispatch` then builds the one `RealProcessRunner` and injects it into every handler — no
-  handler ever shells out directly.
+  and opens the interactive TUI, and there is no environment escape valve. The two non-interactive
+  refusals deliberately differ in **exit code**, not just wording — bare `frust` → help on stdout +
+  exit 2; explicit `frust tui` → error on stderr + exit 1. `dispatch` then builds the one
+  `RealProcessRunner` and injects it into every handler — no handler ever shells out directly.
 
 - `tui` (explicit subcommand, or the bare-`frust` default above): `Command::Tui` hands off entirely
   to `frust-tui`'s own async runtime (see [TUI_ARCHITECTURE.md](../TUI_ARCHITECTURE.md)), which may
