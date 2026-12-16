@@ -136,8 +136,9 @@ on the pushing thread, so parallel tests do not see each other's pushes. The sam
 press: `push_back_press` and the handles-back flag are per thread for the whole build, so a press
 reaches only the Testers on the pushing thread (two Testers on one thread still share it,
 `back-press-per-thread-under-test-support` in [LIMITATIONS.md](../LIMITATIONS.md)).
-`tester.semantics().focus_id()` reports focus only for widgets that publish it (`TextInput` today);
-for anything else it returns the root node.
+`tester.semantics().focus_id()` reports focus only for widgets that publish it (`TextInput`,
+`Button`, `Checkbox`, `Slider` and a selectable `RichText`); for anything else it returns the root
+node.
 
 ### Reading the current route in a test
 

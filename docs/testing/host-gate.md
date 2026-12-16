@@ -79,7 +79,7 @@ cargo clippy -p frust-engine --features perf-trace --all-targets -- -D warnings
 module is `cfg(target_os = "ios")`), testing the `frust-perf ios-pace` line. A bare `cargo test -p
 frust-shell-ios --features perf-trace` builds and runs for the HOST target, where `app` compiles out
 — it executes none of these tests. These tests are compile-checked only, never executed by any gate
-in this repo: even the documented way to run an iOS-gated test host-side (`docs/DEVELOPMENT.md`'s
+in this repo: even the documented way to run an iOS-gated test host-side ([compile-and-manual-gates.md](../development/compile-and-manual-gates.md)'s
 `CARGO_TARGET_..._RUNNER` note), `CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER="xcrun simctl spawn
 booted" cargo test --target aarch64-apple-ios-sim -p frust-shell-ios --features perf-trace --lib`,
 fails to LINK, not merely to run — `ffi_glue.rs`'s own `#[cfg(test)]` `macro_expansion` module
@@ -94,8 +94,8 @@ cargo check --target aarch64-apple-ios-sim -p frust-shell-ios --features perf-tr
 ```
 
 The iOS clippy line below is the same shape — a compile check, not an assertion gate — and currently
-reports 19 known pre-existing errors (18× `not_unsafe_ptr_arg_deref` on C-ABI exports, 1×
-`let_unit_value`); a change must add zero new ones:
+reports known pre-existing errors (`not_unsafe_ptr_arg_deref` on the C-ABI exports and one
+`let_unit_value`); a change must add no new ones:
 
 ```bash
 cargo clippy -p frust-shell-ios --all-targets --features perf-trace --target aarch64-apple-ios -- -D warnings
@@ -125,7 +125,7 @@ cargo test -p frust-drive --lib -- hotpatch::pe hotpatch::pdb_layout hotpatch::f
 cargo test -p frust-devtools --features hotpatch
 ```
 
-The filter is deliberate: a full `cargo test -p frust-drive --lib` on a Windows host has 5
-pre-existing `hotpatch::` failures outside those modules, tracked as act_000001a12096ed6445DWzpgI.
+The filter is deliberate: a full `cargo test -p frust-drive --lib` on a Windows host has known
+pre-existing `hotpatch::` failures outside those modules.
 
 Target compile gates and slow ignored scaffold/build tests remain listed in `docs/DEVELOPMENT.md`.

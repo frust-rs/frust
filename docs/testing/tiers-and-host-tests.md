@@ -17,7 +17,7 @@ running the suite on Windows.
 | T2 | `vello_cpu`, no GPU | Deterministic raster goldens and reference output | Every visual change |
 | T3 | Native Vulkan/Metal GPU, no display | Real `frust-engine`/wgpu encode, shader, texture, and readback behavior | GPU runner; every visual/render change |
 | T4 | Desktop window or virtual display | Surface lifecycle, DPI, IME, wake/redraw, presentation | Relevant changes; scheduled smoke |
-| T5 | Android emulator | APK/ABI/JNI, `ANativeWindow`, Vulkan/gfxstream, lifecycle, input, screenshots | Relevant changes; nightly full matrix |
+| T5 | Android emulator | APK/ABI/JNI, `ANativeWindow`, Vulkan/gfxstream, lifecycle, input, screenshots | Relevant changes; run by hand (the smoke workflow is manual only and has not yet passed, see the emulator lab) |
 | T6 | Physical Android/iOS | Driver/OEM behavior, biometrics, accessibility, refresh rate, thermal/performance | Release candidate and platform changes |
 | T7 | Tooling and packaging | CLI, drive cores, TUI, scaffolds, Gradle/Xcode, plugin mutation; the hot-patch feature gate and canary (`scripts/ci/hotpatch-{feature-gate,canary}.sh`, fixture `testing/hotpatch-canary`) | Every relevant change |
 | T8 | Non-functional | Performance, startup, memory, fuzzing, sanitizers, coverage, dependency policy | Scheduled and release gates |
@@ -53,8 +53,7 @@ only when a change touches `Cargo.lock`, `Cargo.toml`, `rust-toolchain.toml`, `f
 
 A full `cargo test --workspace` on a Windows x64 MSVC host passes (the root workspace; the
 standalone workspaces keep their own gates). CI covers Windows only through `hotpatch-windows` and
-`text-oracle-windows`, so this run is manual. It surfaced 18 failures in 8 suites, fixed in
-2f2832c1c and 651d30a1d:
+`text-oracle-windows`, so this run is manual. It surfaced 18 failures in 8 suites, since fixed:
 
 - 11 tests carried Unix assumptions: path separators, the `\\?\` verbatim prefix, Java-properties
   colon escaping, JSON-escaped paths in fake `cargo metadata`, case-insensitive environment names,

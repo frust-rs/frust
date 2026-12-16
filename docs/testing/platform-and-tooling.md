@@ -24,7 +24,7 @@ details; a hold binding ends on its key's release, through auto-repeat and acros
 diagonal shapes, `NwseResize` and `NeswResize`, and a drag area that shows Grab on hover, the arrow
 while a press is armed and Grabbing once the drag starts); and wheel chords map as
 SHELLS_ARCHITECTURE.md's Desktop scale gestures and Modifiers bullets say. Synthetic input has
-passed it on macOS desktop, Chrome and Safari; Windows and Linux are not yet checked.
+passed it on macOS desktop, Chrome and Safari; Windows and Linux have no recorded run.
 
 Pointer leave and overlay focus have one too: hover tint clears, a tooltip closes and the cursor
 resets to the arrow when the pointer leaves the window (desktop and the web canvas); a slider drag
@@ -33,17 +33,17 @@ on Escape with no click, Tab stays inside a pushed modal, a shortcut behind a di
 a tooltip never takes focus, and an idle open dialog costs no CPU. Synthetic CGEvent input has
 passed it on macOS 27.2.1 and Chrome 158; focus returns to the opener only where the opener is a Tab
 stop (see LIMITATIONS.md), the file-drop hover highlight needs a hand drag and is unchecked, and
-Windows and Linux are not yet checked.
+Windows and Linux have no recorded run.
 
 ### iOS
 
 Linux can only run host logic and Android target gates. macOS must run iOS compile/scaffold gates.
 The Simulator's Metal feature set (`Apple2`) renders correctly under `frust-engine`, which needs
 neither `COMPUTE_SHADERS` nor `INDIRECT_EXECUTION` — the pair the deleted vello-classic tier
-required and this GPU lacks (`docs/DEVELOPMENT.md`'s iOS Simulator Known Issue). `frust-testing`'s
+required and this GPU lacks ([known-issues.md](../development/known-issues.md)'s iOS Simulator entry). `frust-testing`'s
 `#[cfg(target_os = "ios")]` suite (`crates/frust-testing/tests/ios_sim.rs`, gate
 `engine-p6-ios-simulator-renders`, re-verified on wgpu 30.0.1 by
-`engine-p8-wgpu30-ios-simulator-renders`; recipe in `docs/DEVELOPMENT.md`'s Manual/gated tests)
+`engine-p8-wgpu30-ios-simulator-renders`; recipe in [compile-and-manual-gates.md](../development/compile-and-manual-gates.md))
 drives `EngineRenderer` directly against the booted Simulator's own adapter and compares seven
 unit-corpus cases against the embedded `testing/goldens/cpu/` baseline (compiled in via
 `include_bytes!`, since the Simulator process has no filesystem path back to this checkout) — this

@@ -71,7 +71,7 @@ The repository already contains substantial non-pixel coverage:
   behavior kept as explicit hardware gates.
 - `plugins/native-widgets`: the shared runtime/component/`api::mount`/demo-lifecycle dispatch, diff,
   and lifecycle contract is host-tested through a per-platform stand-in context/view pair, but that
-  stand-in — and the roughly 50 tests built against it (runtime 26, component 21, mount 3, demo 3) —
+  stand-in — and the runtime, component, mount and demo tests built against it —
   is `#[cfg]`-compiled only on a host with **no** platform arm at all (`not(any(target_os =
   "android", target_os = "ios", target_os = "macos"))`); each platform arm swaps in its own real
   context/view types instead. So `cargo test --workspace` on a macOS runner exercises none of that
@@ -103,9 +103,10 @@ Known gaps are tracked by the comprehensive-testing feature plan:
   `hotpatch-feature-gate` and macOS/Linux `hotpatch-canary` jobs (the Linux one covers the ELF
   cross-unit DWARF reader), and the Windows `hotpatch-windows` job under § Required Host Gate;
   aggregate `ci-ok` is the required check). A change that touches only Markdown files or `docs/`
-  skips that workflow: `.github/workflows/docs.yml` runs the commit-hygiene guard alone and reports
-  the same `ci-ok`, so tests that read a Markdown file (template packaging, plugin package
+  skips that workflow: `.github/workflows/docs.yml` runs the commit-hygiene and documentation-budget
+  guards alone and reports the same `ci-ok`, so tests that read a Markdown file (template packaging, plugin package
   conformance, doc-heading checks) run on the next code change; run `cargo test --workspace` locally
-  before editing a file one of them reads. `.github/workflows/android-smoke.yml` runs on a schedule
-  or manual dispatch and is not part of the required check.
+  before editing a file one of them reads. `.github/workflows/android-smoke.yml` is manual dispatch
+  only and is not part of the required check; every run so far has failed before the emulator
+  starts (the pinned emulator action collides with the runner image's SDK directory).
 - Accessibility and several platform plugin paths remain manual physical-device gates.
