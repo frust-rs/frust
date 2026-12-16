@@ -240,18 +240,6 @@ Photo library behavior common to platforms or specific to iOS and desktop.
 
 **Evidence**: (2026-11-11) `plugins/photo-library/src/apple_metadata.rs` (*Byte ceiling and memory*, *Inactivity deadline and cancel*, `INACTIVITY_TIMEOUT`, `MAX_ORIGINAL_BYTES`); `plugins/photo-library/src/apple_decode.rs` (`exif_from_data`); `plugins/photo-library/src/lib.rs` (`asset_metadata` rustdoc). Memory and time not measured on a device.
 
-### `photo-library-content-type-platform-shaped` — `Asset::content_type` is a MIME type on Android and a type identifier on iOS
-
-**Observed**: with `AssetQuery::with_details`, `content_type` is a MIME type such as `image/jpeg` on Android and a uniform type identifier such as `public.heic` on iOS. The raw field is not interchangeable between the two; `Asset::mime_type()` converts through a fixed table and gives `None` for an identifier it does not list. `RawResource::content_type` is shaped the same way: a uniform type identifier such as `com.adobe.raw-image` on iOS, a MIME type on Android that can be a generic one when the platform does not know the RAW format. `file_name` is the platform's original name and is untrusted.
-
-**Applies to**: apps that branch on the type of an asset on both platforms.
-
-**Workaround**: call `Asset::mime_type()`, which returns a MIME type on both phones (an iOS identifier outside its fixed table gives `None`, as does a missing `content_type`), or classify by `Asset::kind` and the file extension.
-
-**Why accepted**: each platform's own identifier is lossless, so the raw field stays as is; the mapping table is a convenience that answers `None` rather than guess.
-
-**Evidence**: (2026-11-11) `plugins/photo-library/src/library.rs` (`Asset::content_type`, `Asset::mime_type`); `plugins/photo-library/src/apple_originals.rs` (`primary_names`); `plugins/photo-library/src/android_library.rs` (`assets_from`); `RawResource` in `plugins/photo-library/src/library.rs`. Not run on a device; the iPhone RAW gate (2026-12-13) read `com.adobe.raw-image` on iOS.
-
 ### `photo-library-ios-no-size-bytes` — `Asset::size_bytes` is `None` on iOS
 
 **Observed**: `AssetQuery::with_details()` fills `Asset::size_bytes` on Android from `MediaStore`; on iOS it stays `None`, as it does on desktop. A size of zero or less from the platform also reads as `None`.

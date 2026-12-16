@@ -49,8 +49,9 @@ Add Plugin `library` option) the crate also lists the user's photos: `PhotoLibra
   Android API 30 and `burst_id` is always `None` on Android (`photo-library-android-asset-fields`).
   `AssetQuery::with_details()` also fills `file_name` (untrusted, display only), `size_bytes` (the
   original's size; Android fills it, iOS returns `None`), `raw` and `content_type`, which is
-  platform-shaped: a MIME type on Android, a uniform type identifier on iOS
-  (`photo-library-content-type-platform-shaped`). `Asset::mime_type()` gives a MIME type on both phones: it maps the
+  platform-shaped: a MIME type on Android, a uniform type identifier on iOS (`RawResource::content_type` is
+  shaped the same way, and on Android can be a generic MIME type when the platform does not know the RAW format).
+  `Asset::mime_type()` gives a MIME type on both phones: it maps the
   iOS identifiers in a fixed table and returns `None` for an identifier it does not know rather than guessing. They are off by default because on iOS each row then costs
   one resource lookup (Android reads them in the same query). An asset has no cloud or locally-available
   flag; an iCloud-only original shows as `NetworkRequired` when you ask for it
@@ -74,7 +75,7 @@ Add Plugin `library` option) the crate also lists the user's photos: `PhotoLibra
   a video included, gives an empty `ExifData`. On iOS Photos has no header-only read, so the call reads the
   whole local original into one in-memory buffer that ImageIO reads in place (`photo-library-ios-metadata-reads-original`); a read with no data for 30 s times out, an original over 256 MiB is `InvalidRequest`, and an iCloud-only original
   is `NetworkRequired` unless `MetadataOptions::allow_network(true)`. On Android GPS fields need
-  `ACCESS_MEDIA_LOCATION`. `MetadataOptions::cancel(token)` stops the read.
+  `ACCESS_MEDIA_LOCATION`. `MetadataOptions::cancel(token)` stops the read before it starts and discards its result after it ends; on Android the `ExifInterface` read itself cannot be interrupted, so a cancel during a slow provider stream still lets the read finish (the call returns `Cancelled`, and holds its thread until then).
 - iOS shows its own prompt while access is Limited; to silence it add the boolean key
   `PHPhotoLibraryPreventAutomaticLimitedAccessAlert` to `Info.plist` by hand
   (`photo-library-limited-alert-plist-manual`). Android pages cost a count and a sort per page

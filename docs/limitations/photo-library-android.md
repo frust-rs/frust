@@ -126,18 +126,6 @@ Media location has no user-facing switch on Android 14: it is granted along with
 
 **Evidence**: (2026-11-11) `plugins/photo-library/src/android_decode.rs` (*Errors*); `plugins/photo-library/platform/android/src/main/kotlin/dev/frust/photolibrary/ImageDecodeHost.kt` (*Missing decoders*). No Android device has run this feature yet.
 
-### `photo-library-android-metadata-not-cancellable` — an Android `asset_metadata` cancel does not interrupt the `ExifInterface` read
-
-**Observed**: the cancel token is checked before the Kotlin host call and once after it, not during. `AssetMetadataHost.read` opens the stream and runs `ExifInterface` to the end, so a slow provider stream is read in full; if the token was cancelled meanwhile, the result is discarded and the call returns `PhotoError::Cancelled`.
-
-**Applies to**: Android; apps that cancel metadata reads as views go away while the provider is slow (for example a cloud-backed `MediaStore` item).
-
-**Workaround**: none needed for correctness; the wasted work is bounded by one metadata read per such cancel, and the caller's thread is held until it ends.
-
-**Why accepted**: `ExifInterface` over a stream exposes no interruption point, and the result is correct either way.
-
-**Evidence**: (2026-11-11) `plugins/photo-library/src/android_metadata.rs` (`asset_metadata`); `plugins/photo-library/src/android.rs` (`asset_metadata` arm); `plugins/photo-library/platform/android/src/main/kotlin/dev/frust/photolibrary/AssetMetadataHost.kt` (`read`). Code paths only; not run on a device.
-
 ### `photo-library-android-asset-fields` — `is_favorite` is unknown below API 30 and `burst_id` is never set on Android
 
 **Observed**: `Asset::is_favorite` is `None` below Android API 30, where `MediaStore` has no favourite column, and `Asset::burst_id` is always `None` on Android, which has no burst identifier. iOS fills both.
@@ -151,15 +139,3 @@ Media location has no user-facing switch on Android 14: it is granted along with
 **Trigger for removal**: a `MediaStore` burst identifier, or dropping API 29 support.
 
 **Evidence**: (2026-11-11) `plugins/photo-library/src/android_library.rs` (`assets_from`); `plugins/photo-library/src/library.rs` (`favorite_from_code`); `plugins/photo-library/platform/android/src/main/kotlin/dev/frust/photolibrary/MediaStoreBrowser.kt` (`FAVORITE_UNKNOWN`). Not run on a device.
-
-### `photo-library-android-thumbnail-early-cancel` — an Android thumbnail cancel that lands before the host starts the load does not stop it
-
-**Observed**: `thumbnail_shared` cancels an Android load through a `CancellationSignal` the Kotlin host registers under the request id. A cancel that arrives before the host has registered the signal finds nothing to fire, so that one load runs to its end and its pixels are dropped. The call still returns `PhotoError::Cancelled` (the token is checked on both sides of the host call), and nothing is cached. A cancel during the load stops it only where `MediaStore` honours the signal.
-
-**Applies to**: Android; apps that cancel thumbnail loads as cells leave the screen, in a fast fling.
-
-**Workaround**: none needed for correctness; the wasted work is bounded by one thumbnail per such cancel.
-
-**Why accepted**: the signal exists only once the host call is under way, and the result is correct either way.
-
-**Evidence**: (2026-11-11) `plugins/photo-library/src/android_library.rs` (module docs, `thumbnail`, `cancel_thumbnail`); `plugins/photo-library/platform/android/src/main/kotlin/dev/frust/photolibrary/MediaStoreBrowser.kt` (`cancelThumbnail`). Not run on a device.
