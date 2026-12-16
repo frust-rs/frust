@@ -14,10 +14,10 @@ fire-and-forget, over Android `ACTION_VIEW`, iOS `openURL:options:completionHand
 opener — the launch half of an RFC 8252 OAuth round trip, whose completion returns through
 `frust::deep_links()`. Maps helpers: see the module table.
 
-and `plugins/oauth-native` (`frust-oauth-native`), a pure-Rust RFC 8252 native-client helper (PKCE
+`plugins/oauth-native` (`frust-oauth-native`) is a pure-Rust RFC 8252 native-client helper (PKCE
 S256, `state`, the authorization URL, callback and token-response parsing) with no HTTP client, no
-async, and no `frust-*` dependency at all — the tier's only crate with zero framework coupling —
-pairing with `auth-session`'s browser-tab/loopback transport;
+async, and no `frust-*` dependency at all. It pairs with `auth-session`'s browser-tab and loopback
+transport.
 
 ## Module Structure
 
@@ -43,4 +43,4 @@ above still holds two levels deep.
 | Type | Purpose |
 |------|---------|
 | `UrlLauncher` / `UrlLauncherError` | External-browser launch entry point and its error enum (`InvalidUrl`, `PlatformNotInitialized`, `NoHandler`, `Platform`) |
-| `AuthSession` / `AuthSessionRequest` / `AuthSessionOutcome` / `AuthSessionError` | Auth-user-agent entry point, its request (https URL, callback scheme, ephemeral), the two outcomes, and the error enum (`InvalidUrl`, `Busy`, `PlatformNotInitialized`, `NoHandler`, `Platform`) |
+| `AuthSession` / `AuthSessionRequest` / `AuthSessionOutcome` / `AuthSessionError` | Auth-user-agent entry point, its request (https URL, an `AuthCallback` of a custom scheme or a claimed `https` host and path, ephemeral), the two outcomes, and the error enum (`InvalidUrl`, `Busy`, `PlatformNotInitialized`, `NoHandler`, `TimedOut`, `Platform`) |

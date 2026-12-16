@@ -31,6 +31,7 @@ and any failure, and always on desktop. It never fails the pick.
 
 ## Layer Dependencies
 
-`photo-library` a third, `frust-file-dialogs`, gated to desktop, Android and iOS (its picker on
-desktop, `scan_folder` on all three), with no crate edge to `permissions` (system pickers need no
-grant; browsing only shares its asked-flag key contract);
+`photo-library` depends on `frust-paths`, on `frust-plugin` and `jni` on Android only, and on the
+plugin `frust-file-dialogs`, gated off wasm (its picker on desktop, `scan_folder` on desktop,
+Android and iOS). It has no crate edge to `permissions`: system pickers need no grant, and browsing
+only shares its asked-flag key contract.

@@ -34,12 +34,12 @@ honoured. It can be slow for a remote provider, so cache the result.
 
 ## Layer Dependencies
 
-`share` adds a second such edge, `frust-clipboard`, desktop-gated (`macos`/`linux`/`windows`) for
-its copy fallback;
+`share` depends on the plugin `frust-clipboard`, desktop-gated (`macos`/`linux`/`windows`) for its
+copy fallback.
 
 `file-dialogs` depends on `frust-plugin` for the JNI environment on Android only (`jni` there; the
 `objc2` family on iOS; `rfd` only under the desktop `target_os` cfg, since it needs no platform
-handle) and on no other `frust-*` crate;
+handle) and on no other `frust-*` crate.
 
 ## Key Types
 
