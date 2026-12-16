@@ -152,7 +152,7 @@ In `layers.rs`, `a_layer_at_full_opacity_is_its_clip_and_nothing_more` asserts
 `layered.recorder.layers.is_empty()`, coverage identical to a `push_clip` scene, and one round.
 At alpha < 1, `three_nested_translucent_layers_take_a_page_each` asserts
 `frame.recorder.layers.len() == 3` and four rounds, innermost first (opacities `[0.75, 0.5, 0.25]`).
-`a_snapshot_body_lowers_like_the_equivalent_transform_and_layer_pair` proves the inline emulation.
+`a_retained_body_lowers_like_the_equivalent_transform_and_layer_pair` proves the inline emulation.
 Bridge to lab 13: in `schedule.rs`, `a_depth_four_chain_alternates_page_groups_and_ends_at_the_surface`
 counts `rounds.len() == 5` for four nested layers — one page per level, plus the surface.
 

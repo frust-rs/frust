@@ -165,13 +165,14 @@ root is in the arena; pod ids start at `ChildPod::INSPECT_ID_BASE` = 2^48), and 
 ```bash
 cargo test -p frust-widgets --lib -- rebuild_child_clears_active_on_type_swap \
   a_truncated_focused_child_marks_the_focus_orphan a_keyed_type_swap_marks_only_on_a_live_chain \
-  the_focus_chain_composes_through_nested_containers a_cleared_tail_marks_only_on_a_live_chain \
+  the_focus_chain_composes_through_nested_containers a_swap_with_a_grow_clears_the_shifted_pods \
   focus_on_child_survives_append_after
 ```
 
 6 pass. The first four pin the swap and orphan arms; the clearing rule itself is in the last
-two. In `a_cleared_tail_marks_only_on_a_live_chain`, index 0 swaps, so the clearing starts at 0, and
-`assert!(!pods[1].is_focused(), "the cleared tail drops the flag")` shows the tail being cleared.
+two. In `a_swap_with_a_grow_clears_the_shifted_pods`, index 0 swaps, so the clearing starts at 0, and
+`assert!(!pods[1].is_focused(), "the shifted pod's focus is cleared")` shows the pods after the
+swap being cleared.
 `flex.rs`'s `focus_on_child_survives_append_after` is the other half: a pod before the first swap
 keeps its link. In `the_focus_chain_composes_through_nested_containers`, the two `drop_inner_leaf` calls use
 the same leaf flag with a different outer link and get opposite marks.
