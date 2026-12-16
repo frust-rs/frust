@@ -4,35 +4,37 @@
 the instance/device, configures swapchains, runs the surface lifecycle, and hands out shaders,
 pipelines, pooled textures and a per-frame upload arena. It knows nothing about scenes or strips.
 Its organising rule (the crate doc in `lib.rs`): **one function probes a live adapter's
-capabilities**, and every decision above it is a pure function over plain values, testable GPU-free. `frust-render`
+capabilities**, and every decision above it is a pure function over plain values, testable GPU-free.
+`frust-render`
 sits on top and makes the few routing decisions that are the renderer's business. Lab 4 read these
 seams from above; this lab goes down into the substrate and runs its tests.
 
-> **Two `TierCaps`.** `frust_gpu::TierCaps` (`crates/frust-gpu/src/caps.rs`) is the probed record
-> this lab is about; `frust_render::TierCaps` (`crates/frust-render/src/tier.rs`, root re-export) is
-> a different two-field struct (`downlevel_flags`, `adapter_name`) feeding only `engine_support`
-> (an open minor finding). A bare `TierCaps` here means the `frust-gpu` one.
+> **`TierCaps` and `EngineCaps`.** `frust_gpu::TierCaps` (`crates/frust-gpu/src/caps.rs`) is the
+> probed record this lab is about. `frust_render::EngineCaps` (`crates/frust-render/src/tier.rs`) is
+> a different two-field struct (`downlevel_flags`, `adapter_name`) feeding only `engine_support`;
+> its old name, `frust_render::TierCaps`, survives as a deprecated alias that 0.7 removes. A bare
+> `TierCaps` here means the `frust-gpu` one.
 
 ## Where it lives
 
-| Thing | File | Anchor |
-|---|---|---|
-| `TierCaps::probe` (the only live-adapter read) / `fake`; `DownlevelProfile`, private `resolve` | `crates/frust-gpu/src/caps.rs` | ≈161 / ≈196; ≈42, ≈50 |
-| `RenderContext`, `DeviceHandle`, `decide_log_action`, `optional_device_features`, `required_features`, `effective_limits` | `crates/frust-gpu/src/context.rs` | ≈246, ≈107, ≈1108, ≈1019, ≈1039, ≈988 |
-| `resolve_alpha_mode`, `select_surface_format`, `surface_config` | `crates/frust-gpu/src/surface.rs` | ≈90, ≈247, ≈287 |
-| `alpha_mode_is_straight_translucent`, `compositor_expects_premultiplied`; `SurfaceFactory` → `DetachedSurface` → `ConfiguredSurface` | `crates/frust-gpu/src/surface.rs` | ≈182, ≈226; ≈327, ≈366, ≈386 |
-| `SurfacePhase`, `next_phase`, `decide_acquire`, `FrameOutcome`, `AcquireOutcome` | `crates/frust-gpu/src/lifecycle.rs` | ≈52, ≈93, ≈158, ≈210, ≈252 |
-| `create_android_surface` / `create_metal_surface` (unsafe) | `crates/frust-gpu/src/lifecycle.rs` | ≈290 / ≈334 |
-| `ShaderLibrary::insert_wgsl`; `RenderPipelineDesc`, `AxisTable`, `PipelineCache::get_or_create` / `warm_up` | `crates/frust-gpu/src/shader.rs`; `pipeline.rs` | ≈61, ≈83; ≈165, ≈251, ≈867 / ≈893 |
-| `adapter_cache_key`, `frame`, `unframe` | `crates/frust-gpu/src/pipeline_cache.rs` | ≈43, ≈56, ≈75 |
-| `TexturePool`, `quantize_extent`, `effective_usage` | `crates/frust-gpu/src/pool.rs` | ≈244, ≈399, ≈424 |
-| `HostBuffer` (bump arena); `CommandBuffer` (the encoder contract) | `crates/frust-gpu/src/arena.rs`; `encoder.rs` | ≈148; ≈73 |
-| `HeadlessTarget::read_back`; `TimestampRing` (`pass_writes`, `abandon_frame`) | `crates/frust-gpu/src/headless.rs`; `diag.rs` | ≈94; ≈225, ≈442, ≈525 |
-| `lint_wgsl_dir`, `lint_pipeline_layout`, `check_limits_against_webgl2` | `crates/frust-gpu/src/lint.rs` | ≈59, ≈203, ≈293 |
-| `choose_engine_render_path` / `create_engine_surface` | `crates/frust-render/src/context.rs` | ≈163, ≈625 |
-| `engine_support`, `ENGINE_REQUIRED_DOWNLEVEL_FLAGS` | `crates/frust-render/src/tier.rs` | ≈113, ≈50 |
-| `SurfaceRenderer::submit_impl`; `ExternalPass` / `ExternalFrame` | `crates/frust-render/src/renderer.rs`; `external_pass.rs` | ≈1104; ≈144 / ≈180 |
-| `HeadlessRenderer` | `crates/frust-render/src/headless.rs` | ≈205 |
+| Thing | File |
+|---|---|
+| `TierCaps::probe` (the only live-adapter read) / `fake`; `DownlevelProfile`, private `resolve` | `crates/frust-gpu/src/caps.rs` |
+| `RenderContext`, `DeviceHandle`, `decide_log_action`, `optional_device_features`, `required_features`, `effective_limits` | `crates/frust-gpu/src/context.rs` |
+| `resolve_alpha_mode`, `select_surface_format`, `surface_config` | `crates/frust-gpu/src/surface.rs` |
+| `alpha_mode_is_straight_translucent`, `compositor_expects_premultiplied`; `SurfaceFactory` → `DetachedSurface` → `ConfiguredSurface` | `crates/frust-gpu/src/surface.rs` |
+| `SurfacePhase`, `next_phase`, `decide_acquire`, `FrameOutcome`, `AcquireOutcome` | `crates/frust-gpu/src/lifecycle.rs` |
+| `create_android_surface` / `create_metal_surface` (unsafe) | `crates/frust-gpu/src/lifecycle.rs` |
+| `ShaderLibrary::insert_wgsl`; `RenderPipelineDesc`, `AxisTable`, `PipelineCache::get_or_create` / `warm_up` | `crates/frust-gpu/src/shader.rs`; `pipeline.rs` |
+| `adapter_cache_key`, `frame`, `unframe` | `crates/frust-gpu/src/pipeline_cache.rs` |
+| `TexturePool`, `quantize_extent`, `effective_usage` | `crates/frust-gpu/src/pool.rs` |
+| `HostBuffer` (bump arena); `CommandBuffer` (the encoder contract) | `crates/frust-gpu/src/arena.rs`; `encoder.rs` |
+| `HeadlessTarget::read_back`; `TimestampRing` (`pass_writes`, `abandon_frame`) | `crates/frust-gpu/src/headless.rs`; `diag.rs` |
+| `lint_wgsl_dir`, `lint_pipeline_layout`, `check_limits_against_webgl2` | `crates/frust-gpu/src/lint.rs` |
+| `choose_engine_render_path` / `create_engine_surface` | `crates/frust-render/src/context.rs` |
+| `engine_support`, `EngineCaps`, `ENGINE_REQUIRED_DOWNLEVEL_FLAGS` | `crates/frust-render/src/tier.rs` |
+| `SurfaceRenderer::submit_impl`; `ExternalPass` / `ExternalFrame` | `crates/frust-render/src/renderer.rs`; `external_pass.rs` |
+| `HeadlessRenderer` | `crates/frust-render/src/headless.rs` |
 
 ## The five ideas
 
@@ -74,17 +76,20 @@ seams from above; this lab goes down into the substrate and runs its tests.
    moves only through `next_phase`, a total table that ignores the current phase: `Created` goes to
    `SurfaceReady`, `Destroyed` to `NoSurface`, `Lost` to `SurfaceLost`. `decide_acquire` maps an
    `AcquireStatus` and a consecutive-`Invalid` counter to an action; `Invalid` reconfigures up to
-   `MAX_INVALID_RECONFIGURES` (3) times, then gives up as `Lose`. `AcquireOutcome {Acquired,
+   `MAX_INVALID_RECONFIGURES` (3) times, then gives up as `Lose`. `decide_acquire_streaks` adds a
+   consecutive-`Transient` counter: a `Transient` acquire skips the frame until
+   `MAX_TRANSIENT_SKIPS` (3) in a row, then reconfigures. `AcquireOutcome {Acquired,
    Reconfigured, Lost, Skipped}` is the acquire half of the present seam, and `FrameOutcome
    {Rendered, Skipped, Redraw, SurfaceLost}` is what a shell reacts to. Raw pointers become surfaces
    only in `create_android_surface` (`ANativeWindow*`) and `create_metal_surface` (`CAMetalLayer*`,
-   Apple targets only). Each one isolates a single safety contract; the crate's other `unsafe fn` is
-   `RenderContext::create_pipeline_cache`.
+   Apple targets only). Each one isolates a single safety contract; the other `unsafe fn`s are
+   `RenderContext::create_pipeline_cache` and the platform-buffer imports under `import/`.
 4. **Nothing compiles on the frame; nothing allocates twice.**
    - Shaders and pipelines. `ShaderLibrary` is append-only, `insert_wgsl` is idempotent per name,
      and callers hold an opaque `ShaderId`. A `RenderPipelineDesc` packs into a `u64` key: program
-     16 b / format 12 b / blend 12 b / depth 12 b / `log2(sample_count)` 4 b. The wide axes are
-     interned through `AxisTable`, so distinct values never collide. When a request hits
+     16 b / format 12 b / blend 12 b / depth 12 b / `log2(sample_count)` 4 b / pipeline layout
+     8 b. The wide axes are interned through `AxisTable`, so distinct values never collide. When a
+     request hits
      `PipelineCache::get_or_create` for a variant still queued on `warm_up`'s worker, it **steals**
      the job and builds it inline (Impeller's `PerformJobEagerly`).
    - The driver cache. `frame` lays a blob out as `MAGIC · key_len · key · payload_len · payload`,
@@ -100,12 +105,12 @@ seams from above; this lab goes down into the substrate and runs its tests.
      submits, and holds no borrow past return. Whoever records first owns the depth clear, and
      later passes load (`LessEqual`, far plane 1.0). There are two sanctioned own-encoder submits,
      both committed ahead of the scene pass: growing the image atlas
-     (`AtlasArray::ensure_layers`, `crates/frust-engine/src/gpu/atlas.rs` ≈331–360) and replaying a
-     dirty glyph-atlas page — the same module's own doc comment (≈83–86) names both, calling the
-     growth copy "the same one `AtlasArray::ensure_layers` already takes" as its glyph-atlas
-     carve-out. `frust-gpu`'s `encoder.rs` doc comment (≈46–50) still calls glyph-atlas upload "the
-     one carve-out", singular — that line predates the image-atlas exception and is stale
-     (pre-existing), not something this lab restates as current.
+     (`AtlasArray::ensure_layers`, `crates/frust-engine/src/gpu/atlas.rs`) and replaying a dirty
+     glyph-atlas page — that module's own doc comment names both, calling the growth copy "the same
+     one `AtlasArray::ensure_layers` already takes" as its glyph-atlas carve-out. `frust-gpu`'s
+     `encoder.rs` doc comment still calls glyph-atlas upload "the one carve-out", singular: that
+     line predates the image-atlas exception and is stale, not something this lab restates as
+     current.
    - Readback and timing. `HeadlessTarget::read_back` strips wgpu's row padding. `TimestampRing`
      uses `timestamp_writes` at pass boundaries only, because in-pass timestamps are unavailable on
      tile-based mobile GPUs. It is inert without `TIMESTAMP_QUERY`, and `abandon_frame` handles a
@@ -132,21 +137,24 @@ seams from above; this lab goes down into the substrate and runs its tests.
    drains registered `ExternalPass`es (`run_external_passes`), handing each an `ExternalFrame`
    with the device, queue and the frame's own encoder, and records the scene after them in that
    same encoder; each engine's `ExternalPassDrain` first unbinds ids that left the registry.
-   `HeadlessRenderer` is the windowless version (it runs passes only through
-   `render_with_passes` or `render_draining_registry`), used for goldens and
-   `crates/frust-render/tests/gpu_smoke.rs`.
+   `HeadlessRenderer` is the windowless version (`render` drains nothing; passes run only through
+   `render_with_passes` or `render_draining_registry`), used by the crate's own pixel tests
+   (`crates/frust-render/tests/gpu_smoke.rs` and `headless_external_pass.rs`). The goldens go
+   through `frust-testing`'s `EngineOracle` instead.
 
 ## Experiments
 
 All GPU-free unless marked; set a per-worktree `CARGO_TARGET_DIR=<your-target-dir>` (any
-directory works; the worktree's separate cache avoids test-binary residency issues). A `--lib <name>` filter is a substring match (`surface` also picks
+directory works; the worktree's separate cache avoids test-binary residency issues). A `--lib
+<name>` filter is a substring match (`surface` also picks
 up lifecycle/lint/pipeline tests naming it), so read each result's module prefix.
 
 ### 16.1 — Caps without a GPU
 
-`cargo test -p frust-gpu --lib caps` passes 11 tests, with 1 ignored (the real-adapter test). Then
+`cargo test -p frust-gpu --lib caps` passes, with the real-adapter test ignored. Then
 write a scratch integration test that prints `TierCaps::fake` for both profiles. Put it in
-a new file under `crates/frust-gpu/tests/` and **delete it afterwards**. Real output at `f1cebf5e`:
+a new file under `crates/frust-gpu/tests/` and **delete it afterwards**. Output when this lab was
+written:
 
 ```text
 Full:   backend=Vulkan max_tex_2d=8192 resource_texture_dim=4096 atlas_format=Rgba8Unorm storage=true  ubo=65536
@@ -157,25 +165,26 @@ The 4096 cap only matters on `Full`, because WebGL2 is already under it.
 
 ### 16.2 — The Metal carve-out, proven
 
-`cargo test -p frust-gpu --lib surface` passes 23 tests. The proof is
+`cargo test -p frust-gpu --lib surface` passes. The proof is
 `surface::tests::compositor_expects_premultiplied_is_metal_post_multiplied_only`: it sweeps every
 `wgpu::Backend` × alpha mode and allows exactly one `true`.
 `the_truth_bug_only_ever_contradicts_a_straight_translucent_mode` pins that the carve-out only
 overrides a mode that was straight-translucent to begin with. The routing that consumes it is
-tested in `crates/frust-render/src/context.rs` by `metal_post_multiplied_skips_the_unpremultiply_arm`
+tested in `crates/frust-render/src/context.rs` by
+`metal_post_multiplied_skips_the_unpremultiply_arm`
 and `non_metal_post_multiplied_keeps_the_unpremultiply_arm`.
 
 ### 16.3 — Walk the lifecycle table
 
-`cargo test -p frust-gpu --lib lifecycle` passes 12 tests. Read `next_phase` first and notice that
+`cargo test -p frust-gpu --lib lifecycle` passes. Read `next_phase` first and notice that
 `_current` is unused, which is what makes the table total. Then read
 `invalid_reconfigures_under_the_cap` and `invalid_gives_up_at_the_cap` against `decide_acquire`, and
 the `invalid_streak_*` tests against `next_invalid_streak`.
 
 ### 16.4 — Key packing and a corrupted cache blob
 
-`cargo test -p frust-gpu --lib pipeline` passes 22 tests, with 2 ignored (GPU).
-`cargo test -p frust-gpu --test pipeline_cache` passes 10.
+`cargo test -p frust-gpu --lib pipeline` passes, with the GPU cases ignored.
+`cargo test -p frust-gpu --test pipeline_cache` passes.
 - `each_key_axis_is_its_own_variant` changes one axis at a time.
 - `an_unusable_sample_count_has_no_key_and_is_not_cached` gives `sample_count: 3` no key.
 - `a_render_thread_request_steals_a_queued_job_and_the_queue_skips_it` is the eager steal.
@@ -186,18 +195,19 @@ the `invalid_streak_*` tests against `next_invalid_streak`.
 
 ### 16.5 — Make the lint fire
 
-`cargo test -p frust-gpu --test downlevel_rules` passes 9 tests. Next, write a `.wgsl` file
+`cargo test -p frust-gpu --test downlevel_rules` passes. Next, write a `.wgsl` file
 containing `@compute @workgroup_size(64)` and `fn main() {}` into a **temp dir**, never under
-`crates/frust-engine/shaders/`. Pass it to `frust_gpu::lint_wgsl_dir` from a scratch test. Real
-result:
+`crates/frust-engine/shaders/`. Pass it to `frust_gpu::lint_wgsl_dir` from a scratch test and print
+the violation. Its rule is `E1`, its
+line `Some(1)`, and its message:
 
 ```text
-E1 line Some(1): scratch.wgsl — Compute shaders not allowed: rule E1 (no compute)
+Compute shaders not allowed: rule E1 (no compute)
 ```
 
 ### 16.6 — Quantisation and the bump arena
 
-`cargo test -p frust-gpu --test pool_and_arena` passes 10 tests, with 1 ignored (GPU).
+`cargo test -p frust-gpu --test pool_and_arena` passes, with one GPU case ignored.
 - `a_resize_storm_collapses_onto_few_pooled_textures` drives 400 resize frames and asserts that
   no more than 40 textures are created.
 - `the_keep_alive_window_is_what_costs_the_extra_allocations` prices the 60-frame window.
@@ -206,7 +216,7 @@ E1 line Some(1): scratch.wgsl — Compute shaders not allowed: rule E1 (no compu
 
 ### 16.7 — The downlevel adapter that passes
 
-`cargo test -p frust-render --lib tier` passes 4 tests. `a_downlevel_adapter_still_runs_the_engine`
+`cargo test -p frust-render --lib tier` passes. `a_downlevel_adapter_still_runs_the_engine`
 feeds three flag sets: `DownlevelFlags::empty()`, everything except `COMPUTE_SHADERS`, and
 everything except `INDIRECT_EXECUTION`. All three get `Ok`.
 `a_missing_required_flag_is_refused_by_name` keeps the refusal arm alive through
@@ -214,7 +224,7 @@ everything except `INDIRECT_EXECUTION`. All three get `Ok`.
 
 ### 16.8 — OPTIONAL (GPU): the real thing
 
-`cargo test -p frust-render --test gpu_smoke -- --ignored` passed 4 tests on a desktop GPU. It
+`cargo test -p frust-render --test gpu_smoke -- --ignored` runs on a desktop GPU. It
 renders through `HeadlessRenderer`, and `unaligned_width_reads_back_without_row_padding` checks
 `read_back`'s padding strip. `(cd benchmarks/frust_bench && FRUST_ENGINE_DOWNLEVEL=1 cargo run)`
 runs the whole app with `TierCaps::probe` clamped to WebGL2 (not run for this lab).
@@ -223,6 +233,7 @@ runs the whole app with `TierCaps::probe` clamped to WebGL2 (not run for this la
 
 - Count `crates/frust-gpu/src` functions taking a `wgpu::Adapter`/`Device` against those taking
   plain values: the pure ones hold the policy, and every experiment above ran them GPU-free.
-- `choose_engine_render_path` runs once per surface, not per frame; a per-frame alpha branch is a bug.
+- `choose_engine_render_path` runs once per surface, not per frame; a per-frame alpha branch is a
+  bug.
 - The E-numbers are a design vocabulary, not a checklist the code fully implements. Trust
   `lint.rs` and `structure.rs` over any prose that says "E1–E18".
