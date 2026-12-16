@@ -34,8 +34,7 @@
 //! premultiplied factors (`One`/`OneMinusSrcAlpha`), so what the target holds
 //! is premultiplied colour — the convention every paint in an engine frame
 //! travels in, and what an externally bound texture is unconditionally
-//! composited as (`docs/LIMITATIONS.md`'s
-//! `engine-scene-texture-always-blended`). Every [`QuadFace`] colour is
+//! composited as (an unhinted texture is blended). Every [`QuadFace`] colour is
 //! premultiplied on the way into the uniform buffer, in one place, so a face
 //! author never has to think about it; a [`QuadFace::Texture`] view is
 //! assumed already premultiplied, which is what an engine-produced texture
@@ -55,8 +54,8 @@
 //! # No panics
 //!
 //! [`Quad3dRenderer::record`] runs inside an `ExternalPass`, where a panic is
-//! only caught in a build that unwinds (`docs/LIMITATIONS.md`'s
-//! `external-pass-panic-isolation-dev-only`). Every path here is total: a
+//! only caught in a build that unwinds (release is `panic = "abort"`; see
+//! the `frust-render` `external_pass` module docs). Every path here is total: a
 //! non-finite transform is dropped, an empty scene records nothing, and no
 //! indexing is unchecked.
 

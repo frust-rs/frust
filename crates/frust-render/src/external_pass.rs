@@ -49,7 +49,7 @@
 //! keep one stable id. The composited result is *blended* unless the pass
 //! binds with [`ExternalFrame::bind_texture_with`] and asserts opacity — the
 //! engine never reads the caller's texels, so it cannot know
-//! (`docs/LIMITATIONS.md`'s `engine-scene-texture-always-blended`).
+//! (the same trade-off the engine's shader-quad pre-pass makes).
 //!
 //! Binding happens inside `record`, immediately — it does not wait for the
 //! frame to actually submit. So work a pass recorded is submitted only if the

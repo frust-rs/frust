@@ -1395,8 +1395,7 @@ pub mod authoring {
 ///   registered here.
 /// - **The result is composited blended unless you say otherwise.** The
 ///   engine does not read the caller's texels, so it cannot know they are
-///   opaque and blends by default (`docs/LIMITATIONS.md`'s
-///   `engine-scene-texture-always-blended`). A pass that guarantees alpha is
+///   opaque and blends by default. A pass that guarantees alpha is
 ///   one everywhere in the view it binds opts in through
 ///   [`ExternalFrame::bind_texture_with`] and
 ///   [`gpu::SceneTextureHints::assume_opaque`]; the engine takes that on trust, and

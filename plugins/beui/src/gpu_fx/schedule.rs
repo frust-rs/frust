@@ -59,8 +59,8 @@
 //!   `external-pass-bind-not-transactional-with-frame`), so the bind happens
 //!   after the draw is recorded, never before there is anything to sample.
 //! - **It must not panic.** Panic isolation only exists in a build that
-//!   unwinds (`docs/LIMITATIONS.md`'s
-//!   `external-pass-panic-isolation-dev-only`), so every path here is total.
+//!   unwinds (release is `panic = "abort"`; see the `frust-render`
+//!   `external_pass` module docs), so every path here is total.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
