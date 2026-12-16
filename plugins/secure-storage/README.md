@@ -65,25 +65,29 @@ compile the module.
 ## 2. Biometric gate — extra setup, only when you use it
 
 A gated store is opened with `AuthPolicy::Required(AuthOptions)`. `AuthOptions`,
-`PromptSpec` and `StoreOptions` are `#[non_exhaustive]`, so build each from its
-`Default` and assign the fields; a struct literal does not compile outside this
-crate.
+`PromptSpec` and `StoreOptions` are `#[non_exhaustive]`, so a struct literal does
+not compile outside this crate: start from `Default` (or `PromptSpec::new(title)`)
+and chain the `with_*` methods, each of which sets one field.
 
 ```rust
-use frust_secure_storage::{AuthOptions, AuthPolicy, SecureStorage, StoreOptions};
+use frust_secure_storage::{AuthOptions, AuthPolicy, PromptSpec, SecureStorage, StoreOptions};
 
-let mut auth = AuthOptions::default();
+let prompt = PromptSpec::new("Unlock credentials")
+    .with_subtitle("Authenticate to continue")   // Android only
+    .with_negative_button("Cancel");             // Android only
 // Defaults: biometrics only (`allow_device_credential: false`), re-enrollment voids
 // the key (`invalidate_on_enrollment: true`), a prompt on every gated call
-// (`validity: None`).
-auth.prompt.title = "Unlock credentials".into();
-auth.prompt.subtitle = "Authenticate to continue".into();   // Android only
-auth.prompt.negative_button = "Cancel".into();               // Android only
+// (`validity: None`). `with_allow_device_credential`, `with_invalidate_on_enrollment`
+// and `with_validity` change them.
+let auth = AuthOptions::default().with_prompt(prompt);
 
-let mut options = StoreOptions::default();
-options.auth = AuthPolicy::Required(auth);
+let options = StoreOptions::default().with_auth(AuthPolicy::Required(auth));
 let store = SecureStorage::open_with("credentials", options)?;
 ```
+
+`StoreOptions::with_accessibility(Accessibility::AfterFirstUnlock)` makes a store
+readable while the device is locked after its first unlock (the default is
+`WhenUnlocked`).
 
 Every `get`/`set` on a gated store then **blocks on the system biometric
 prompt**. That requires the platform additions below.
@@ -194,8 +198,8 @@ prompt) — safe to call anywhere to decide whether to offer a gated flow.
 - **Biometric re-enrollment invalidates the key.** With the default
   `invalidate_on_enrollment: true`, adding/removing a fingerprint or face voids
   the store's key; the next read returns `KeyInvalidated`. Recovery is to
-  `remove` and `set` the affected entries. Set `invalidate_on_enrollment:
-  false` to opt out (weaker posture).
+  `remove` and `set` the affected entries. Build the options with
+  `.with_invalidate_on_enrollment(false)` to opt out (weaker posture).
 - **Physical device required.** The iOS Simulator cannot render the biometric
   prompt and the Android emulator needs an enrolled fingerprint; the gate is a
   physical-device feature.

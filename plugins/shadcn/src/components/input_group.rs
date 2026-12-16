@@ -4,7 +4,7 @@
 //! Source: `apps/v4/registry/new-york-v4/ui/input-group.tsx` (shadcn/ui v4, rev
 //! `d4fc45b1fbabfccb7a6a4333d8004cf19481caa9`, retrieved 2026-08-17). The group
 //! itself is `relative flex w-full items-center rounded-md border border-input
-//! shadow-xs h-9 has-[>textarea]:h-auto`, plus four alignment blocks
+//! dark:bg-input/30 shadow-xs h-9 has-[>textarea]:h-auto`, plus four alignment blocks
 //! (`has-[>[data-align=block-start]]:h-auto …:flex-col`) and two state blocks
 //! that are the *same* border/ring treatment `input.tsx` carries — which is why
 //! this module paints its chrome through [`crate::components::input`]'s
@@ -29,6 +29,12 @@
 //! (`border-0 shadow-none focus-visible:ring-0`). Any other view works as the
 //! control too — the group only lays out and rings whatever it is handed.
 //!
+//! In dark mode the group paints `dark:bg-input/30` under its children, the same
+//! wash [`crate::input`] paints, and a flush control paints none of its own
+//! (`dark:bg-transparent`), so addons and control share one tinted surface. In
+//! light mode the group paints no fill and a flush control keeps its opaque
+//! `surface` fill.
+//!
 //! **One gap:** upstream's addon has an `onClick` that focuses the inner input.
 //! Focus is requested by a widget for *itself* and bubbles up as a path, so a
 //! parent has no seam to focus a child pod on its behalf; clicking an addon here
@@ -46,7 +52,9 @@ use frust::authoring::{
 };
 use frust::{TextView, Theme, text};
 
-use crate::components::input::{FALLBACK, FieldChrome, paint_field_border, resolve_field_border};
+use crate::components::input::{
+    FALLBACK, FieldChrome, dark_field_wash, paint_field_border, resolve_field_border,
+};
 use crate::hit::{inside, presses};
 use crate::style;
 use crate::tokens::ShadcnTokens;
@@ -421,6 +429,10 @@ impl Widget for InputGroupWidget {
             style::SHADOW_XS,
             theme,
         );
+        if style::is_dark(theme) {
+            let wash = dark_field_wash(theme, self.disabled);
+            scene.fill_rounded_rect(origin, size, resolved.radius, wash);
+        }
         for pod in &mut self.children {
             pod.paint_child(ctx, scene);
         }
@@ -712,6 +724,7 @@ impl Widget for InputGroupButtonWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::input::field_radius;
     use frust::authoring::text::TextContext;
     use frust::authoring::{Brush, Color, Key, PointerButton, PointerEvent, Rect, Shape};
     use frust::{Brightness, FrameTime};
@@ -964,6 +977,32 @@ mod tests {
             1,
             "the flush control contributes no border of its own"
         );
+    }
+
+    #[test]
+    fn a_dark_group_paints_the_input_wash_once_and_its_flush_control_none() {
+        let mut h = Harness::new(false, false);
+        h.theme(Brightness::Dark);
+        let dark = crate::theme().with_brightness(Brightness::Dark);
+        let wash = style::scale_alpha(dark.scheme().outline_variant, 0.30);
+        let rec = h.paint();
+        let fills: Vec<_> = rec.rrects.iter().map(|r| (r.1, r.2, r.3)).collect();
+        assert_eq!(
+            fills,
+            [(
+                Size::new(WINDOW.width, style::HEIGHT_DEFAULT),
+                field_radius(Some(&dark)),
+                wash
+            )],
+            "dark:bg-input/30 over the whole group, nothing from the control"
+        );
+
+        // Light: the group paints no fill; the flush control keeps `surface`.
+        h.theme(Brightness::Light);
+        let light = crate::theme().with_brightness(Brightness::Light);
+        let rec = h.paint();
+        assert!(!rec.has_fill(style::scale_alpha(light.scheme().outline_variant, 0.30)));
+        assert!(rec.has_fill(light.scheme().surface));
     }
 
     #[test]

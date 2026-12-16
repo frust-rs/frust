@@ -38,20 +38,6 @@ upstream-parity requirement forcing it into v1.
 **Evidence**: `plugins/shadcn/src/components/select.rs` module docs ("No type-ahead" and
 `SELECT_MAX_HEIGHT`).
 
-### `shadcn-radio-group-rejected-arrow-not-announced` — a radio group whose app rejects the value an arrow key reports does not tell assistive technology the focused item moved
-
-**Observed**: an arrow key in `frust_shadcn::radio_group` moves the group's internal roving item at once (`focused_item`, which the focus ring and the semantics focus read) and only *reports* the next value through `on_value_change`; the group never writes its own `value`. The arrow arm asks for a redraw and reports the value; it raises no `request_semantics_refresh`. If the app accepts the value, the rebuild after the event adopts it, returns change flags and the tree is republished with the new selection and focus. If it rejects the value, that rebuild finds the group unchanged and the semantics generation does not move (a handled event and `request_redraw` never move it), so the ring moves on the next paint while the published tree keeps naming the previous item as focused until something else moves the generation: a rebuild with change flags elsewhere in the tree, a repaint or semantics refresh request, or a focus-holder change. Read from the code; no screen reader was run against it.
-
-**Applies to**: apps that veto or clamp the value a `radio_group` reports on an arrow key (a disabled-by-state choice, a confirm step), for assistive-technology users on every platform with an accessibility adapter.
-
-**Workaround**: accept the reported value, or mark the item `disabled` so the arrow skips it.
-
-**Why accepted**: the group is a controlled component whose reports are requests; republishing the semantics focus on a rejected request needs the arm to raise a semantics refresh, which the catalog has not done.
-
-**Trigger for removal**: the arrow arm raises `request_semantics_refresh`, or the semantics focus is read from state the app confirmed.
-
-**Evidence**: (2026-12-16) `plugins/shadcn/src/components/radio_group.rs` (`event`, the arrow arm: `focused_item = next`, `request_redraw`, `request_value`; `semantics`, which reads `focused_item`); `crates/frust-core/src/repaint.rs` (`request_semantics_refresh`); `crates/frust-core/src/app/rebuild.rs` and `app/semantics.rs` (`semantics_generation`).
-
 ### `shadcn-control-ladder-under-touch-floor` — every shadcn control height sits below the 44px tap-target floor
 
 **Observed**: `frust-shadcn`'s entire control-height ladder — `HEIGHT_XS`/`HEIGHT_SM`/
@@ -177,18 +163,6 @@ plugin/framework follow-up work with no caller forcing it in yet.
 **Trigger for removal**: each control answers `is_focusable` while enabled and activates from the keyboard.
 
 **Evidence**: (2026-12-16) `git grep 'fn is_focusable' plugins/shadcn/src` finds `components/{button,checkbox,radio_group,slider,switch}.rs` only (the `request_focus` calls sit in the listed components' `event` arms); `plugins/shadcn/src/components/accordion.rs` module docs ("Focus and keyboard"); read from the code, no device observation.
-
-### `shadcn-input-dark-fill-not-painted` — `frust_shadcn::input` does not paint shadcn's `dark:bg-input/30` wash
-
-**Observed**: `frust_shadcn::input` wraps the baseline `TextInput` and leaves its background at the theme's `surface` role (shadcn `--background`): it sets neither `TextInputView::background` (which honours a translucent colour) nor `chromeless`, so the dark-mode `input`-tinted wash is not painted and a dark-mode input reads as `surface`, not the upstream tint. The second wrapping gap, the disabled state dimming chrome (50%) and glyphs (38%) by different factors, is recorded in the component's module doc.
-
-**Applies to**: `frust_shadcn::input` (and the fields built on it) in dark mode.
-
-**Why accepted**: catalog work no caller has forced: the input would pass the dark wash through `TextInputView::background`, or go `chromeless` and paint the fill itself as the Material filled text field does (`plugins/material/src/text_field.rs`, *Container fill*). The checkbox and `input_otp` slots paint their own dark fill.
-
-**Trigger for removal**: `input` paints the wash.
-
-**Evidence**: (2026-12-16) `plugins/shadcn/src/components/input.rs` module docs ("`dark:bg-input/30` is not painted"); `crates/frust-widgets/src/textinput.rs` (`TextInputView::background`, `chromeless`).
 
 ### `shadcn-components-not-ported` — six upstream shadcn/ui components are not portable as-is, one is deferred
 
