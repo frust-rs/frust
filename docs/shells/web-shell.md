@@ -17,6 +17,7 @@ browser gate vehicle.
 | `frust-shell-web::render` | The single-thread inline frame executor (`WebFrameExecutor`) over the wgpu surface: swapchain reconciliation, encode/acquire/submit, and the cold-page adapter-retry bring-up |
 | `frust-shell-web::input` | `TouchTracker` — maps every winit touch `id` to a per-sequence slot and emits `InputEvent::PointerContact` for each contact, the mobile shells' multi-contact model; the one input mapping with no `frust-shell-desktop` twin |
 | `frust-shell-web::ime` | The hidden-`<input>` overlay bridging real browser composition into `ImeEvent::Compose`/`Commit`, and the canvas re-dispatch that keeps plain typing on winit's existing key path — see Cross-cutting host signals below |
+| `frust-shell-web::fonts` | `install_default_fonts` registers the bundled Inter variable face as the `SystemUi`/`SansSerif` generic fallback, because the system-font backend has no generic-family map on `wasm32`; `Monospace`, `Serif` and `Emoji` stay unmapped |
 | `frust-shell-web::logging` | Routes the `log` facade to the browser console (`console_log`/`console_error_panic_hook`), idempotent against the facade's own install, plus a `?log=` query-param level knob |
 
 ## Data Flow
@@ -50,7 +51,9 @@ evidence.
   moves rebuilds the element, since a browser reads `type` only when it first classifies one.
   The `inputmode` is `none` when the soft keyboard is suppressed, else numeric, decimal, tel, email
   or url by `KeyboardType`; the two signed kinds use `text`, since the numeric and decimal pads
-  have no minus key. `type` and `autocomplete` do not change.
+  have no minus key. A plain text field gets `inputmode="text"` only when its hints refuse
+  suggestions. A secret field also gets `autocomplete="new-password"`, and the keyboard type changes
+  neither `type` nor `autocomplete`.
   Composition is an explicit three-state session, because an *empty*
   `compositionend` is not reliably a cancel: the preedit is held one signal longer and resolved as a
   commit when an `input` follows, as a clear otherwise. winit's key listeners stay on the canvas, so
