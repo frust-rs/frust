@@ -114,17 +114,23 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         self.focus_epoch
     }
 
-    /// The single writer of `focus_holder_epoch`: a value that really changed also bumps
-    /// `semantics_gen`, since a screen reader owes a focus move even when no node changed.
-    pub(super) fn set_focus_holder_epoch(&mut self, epoch: u64) {
-        if self.focus_holder_epoch != epoch {
-            self.focus_holder_epoch = epoch;
+    /// The single writer of `focus_holder_epoch`: advance it `moves` times. `told` bumps
+    /// `semantics_gen` once, since a screen reader owes a focus move even when no node changed;
+    /// the caller decides it, because the widget it names can change while the generation stays
+    /// (an ancestor's re-claim) and stay while the generation moves (a release and re-claim).
+    pub(super) fn advance_focus_holder(&mut self, moves: u32, told: bool) {
+        for _ in 0..moves {
+            self.focus_holder_epoch = advance_focus_epoch(self.focus_holder_epoch);
+        }
+        if told {
             self.semantics_gen = self.semantics_gen.wrapping_add(1);
         }
     }
 
-    /// The focus holder's generation: it moves when a different widget takes the session or the
-    /// session ends, never on an edit or the holder's own re-claim. Never `0`.
+    /// The focus holder's generation: it moves when a widget off the live focus chain takes the
+    /// session, a traversal step lands on another stop, or the session ends; never on an edit or
+    /// a re-claim from the live chain (the holder's own, or an ancestor's, as a dialog's chrome
+    /// does under a focused field). Never `0`.
     pub fn focus_holder_epoch(&self) -> u64 {
         self.focus_holder_epoch
     }
@@ -154,10 +160,10 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     pub(super) fn release_focus_session(&mut self) {
         self.set_keyboard_focus(false);
         if self.focus_active || self.ime_state.is_some() {
-            // Inside a dispatch the pass end moves the holder once (`resolve_focus_session`).
+            // Inside a dispatch the pass end settles the holder (`resolve_focus_session`).
             match self.holder_release.as_mut() {
-                Some(released) => *released = true,
-                None => self.set_focus_holder_epoch(advance_focus_epoch(self.focus_holder_epoch)),
+                Some(released) => *released += 1,
+                None => self.advance_focus_holder(1, true),
             }
         }
         self.focus_holder = None;

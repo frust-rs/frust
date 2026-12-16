@@ -101,12 +101,12 @@ pub struct RenderRoot<State: 'static, V: View<State>> {
     focus_surface: Option<OverlayKey>,
     /// The live focus session's identity, stamped beside each pod's focus link; never `0`.
     focus_epoch: u64,
-    /// Moves when another widget takes the session or it ends, never on a holder's re-claim.
+    /// Moves when another stop takes the session or it ends; a live-chain re-claim keeps it.
     focus_holder_epoch: u64,
     /// The claimant the live session committed: a pod's `inspect_id`, `0` for the root widget.
     focus_holder: Option<u64>,
-    /// Open through a dispatch's delivery and commit: whether the pass released the session.
-    holder_release: Option<bool>,
+    /// Open through a dispatch's delivery and commit: how many times the pass released.
+    holder_release: Option<u32>,
     /// The pod declined keys are forwarded to, with the `focus_epoch` it was recorded under.
     key_forward: Option<(OverlayKey, u64)>,
     /// The carrier id of this root's traversal grants (`widget::FocusGrant`); declared by no one.
