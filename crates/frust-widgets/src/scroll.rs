@@ -59,9 +59,8 @@
 //! offset would put it, and no layout pass reads the pull or the intensity
 //! derived from it. It is an affine approximation of Android 12's overscroll
 //! *shader* — the same approximation Flutter's non-Impeller
-//! `StretchingOverscrollIndicator` makes — so roughly 60–70% of the real
-//! effect: a whole-viewport scale cannot reproduce the shader's per-pixel
-//! falloff, and Android's own release spring (ω = 24.657, ζ = 0.98) is not
+//! `StretchingOverscrollIndicator` makes: a whole-viewport scale cannot reproduce the shader's
+//! per-pixel falloff, and Android's own release spring (ω = 24.657, ζ = 0.98) is not
 //! ported either — the stretch decays on the same release settle the
 //! displacement rides. Both are accepted approximations, for
 //! `docs/LIMITATIONS.md`'s register rather than a fix here.

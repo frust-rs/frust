@@ -372,14 +372,10 @@
 //! with no on-screen keyboard of its own (desktop/winit) has nothing to do for
 //! it.
 //!
-//! **No shell reads it yet.** `active` alone still drives the platform keyboard
-//! on both mobile shells, and neither `ime_state_to_json` puts this field on the
-//! wire at all, so it cannot reach Kotlin or Swift even in principle. Until each
-//! shell is taught the hint, tapping a read-only field on Android or iOS raises
-//! the soft keyboard — where before this field took no focus, it raised nothing.
-//! That is a known, tracked gap in the shells, not a contract this module is
-//! quietly failing to keep: everything above the seam publishes the hint
-//! correctly, and a test pins it.
+//! Both mobile shells read it: Android's `FrustSurfaceView.kt` keeps the input
+//! connection for a suppressing field without showing the keyboard, and iOS's
+//! `FrustViewController.swift` and `FrustTextInput.swift` do the same. Everything
+//! above the seam publishes the hint, and a test pins it.
 //!
 //! `enabled(false)` remains the stronger claim, unchanged: it refuses focus
 //! outright, so none of the above reaches a disabled field, and a field disabled
