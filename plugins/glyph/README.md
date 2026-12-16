@@ -14,7 +14,7 @@ only). The workbench set for editor- and console-style shells adds a navigation 
 a two-pane settings layout (`glyph_two_pane`), key caps (`glyph_kbd`) and menu shortcuts, count
 pills and status dots, an avatar status and corner badge, action alerts (`alert_with`), typed
 toasts (`toast_host_with`), a docked panel (`glyph_docked`), a side sheet that can be a leading
-drawer, a keyboard-first command palette and tooltips that open on hover. The bundled monospace
+drawer, an anchored popover (`glyph_popover`), a keyboard-first command palette and tooltips that open on hover. The bundled monospace
 fonts are behind the default-on `bundled-fonts` feature.
 
 It is built on the `frust` facade's public `authoring` surface only. Applications
