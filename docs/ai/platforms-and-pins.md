@@ -30,8 +30,8 @@ and the UI-thread checks (Android Looper, Apple main thread). On Android a relea
 `android.permission.INTERNET` in the main manifest, which `frust plugin add models` and `frust
 plugin add onnx` write (`android-release-internet-from-plugin-only`). Limitation ids above are
 entries in [LIMITATIONS.md](../LIMITATIONS.md); its `models-*` and `onnx-*` entries list the
-remaining gaps (no free-space check, no resume validator, no verification of imported files, face
-detection unverified on a real face).
+remaining gaps (no free-space check, no `If-Range` where a server sends no validator, no split-file
+join, face detection unverified on a real face).
 
 ## Native Runtime and Pins
 
