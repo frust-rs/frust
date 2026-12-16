@@ -23,8 +23,8 @@ channel.
 
 A scoped future or `frust::time::Timer` started in a component's event handler is bound to that
 component and stops when the component is removed (see
-[CORE_ARCHITECTURE.md](../CORE_ARCHITECTURE.md), "Contexts are visible inside both build and event
-passes"). Work that must outlive a page is started under a longer-lived owner or with
+[app-lifecycle-and-window.md](app-lifecycle-and-window.md), "Contexts are visible inside both build
+and event passes"). Work that must outlive a page is started under a longer-lived owner or with
 `frust::spawn`.
 
 A timer armed from a call chain whose ambient owner is incidental (a controller- or app-lifetime

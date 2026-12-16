@@ -47,9 +47,9 @@ Read when: adding or touching an `unsafe` block, an `unsafe impl Send`, or a `# 
     `extern` static), `removeObserver` in `Drop`, `Retained::retain` in `window_is_zoomed`, and the
     memory-pressure source's `DispatchSource::new` and `set_event_handler_with_block`; plus
     `title_buttons`.
-  - `frust-shell-windows`'s `win32_glue` module — three `SAFETY`-noted sites:
-    `SetCurrentProcessExplicitAppUserModelID`, `TranslateAcceleratorW` in the accelerator hook, and
-    muda's `Menu::init_for_hwnd`.
+  - `frust-shell-windows`'s `win32_glue` module — four `SAFETY`-noted sites:
+    `SetCurrentProcessExplicitAppUserModelID`, `TranslateAcceleratorW` in the accelerator hook,
+    muda's `Menu::init_for_hwnd`, and `post_close`'s `PostMessageW(WM_CLOSE)`.
   - `frust-plugin`'s `android` module — rebuilds the raw `JavaVM`/`jobject` handles from
     `ndk-context`, scoped `AttachGuard` per call.
   - `frust-shared-preferences`'s `apple` backend — two `setObject:forKey:` calls;
@@ -70,6 +70,12 @@ Read when: adding or touching an `unsafe` block, an `unsafe impl Send`, or a `# 
     fetch and enumeration, keyed archiving, the `define_class!` change observer with its
     `Send`/`Sync` impls, the cloud-identifier mapping; `apple_library`'s fetch-result `Snapshot`
     wrapper (`Send`/`Sync`, read-only use).
+  - `frust-file-dialogs`' `ios`/`ios_bookmark` backends — the `define_class!` picker delegate,
+    `msg_send!` calls, `new_unchecked()` and the security-scoped bookmark resolve; its `android`
+    holds JNI `#[unsafe(no_mangle)]` exports. `frust-connectivity`'s `apple` backend — the
+    `nw_path_monitor_*` `extern` block and path reads (`SAFETY`-noted), and JNI exports on
+    Android. `frust-device-info`'s `apple` (`sysctl`, `os_proc_available_memory`) and `windows`
+    (`GlobalMemoryStatusEx`) reads.
   - `frust-url-launcher`'s `apple` backend (`new_unchecked()`, one `openURL:` call; `desktop`:
     `ShellExecuteW`) and `frust-haptics`'s (`new_unchecked()`).
   - `frust-models`' `apple` module — one `SAFETY`-noted `setResourceValue_forKey_error` (backup
@@ -95,6 +101,9 @@ Read when: adding or touching an `unsafe` block, an `unsafe impl Send`, or a `# 
     checked downcast, `CGPath::apply`'s `extern "C-unwind"` callback, and `unsafe impl Send + Sync
     for CtFace` (read-only; SAFETY names every call, cites Apple's Core Text thread-safety
     statement; `Sync` stays).
+  - `frust-engine`'s `text/apple_raster.rs` (Apple-gated, reached on iOS only) — the CoreText
+    glyph lookup, count and bounds reads, the `CGBitmapContext` draw (`CTFontDrawGlyphs`) and the
+    read of its pixel buffer; each block `SAFETY`-noted.
   - `frust-gpu`'s `create_pipeline_cache` — one call building a `wgpu::PipelineCache` from a
     validated blob.
   - `frust-reactive`'s private `thread_policy::sys` — `gettid`/`getpriority`/`setpriority` (Linux)

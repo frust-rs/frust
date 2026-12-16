@@ -12,7 +12,7 @@ or hit-testing.
 
 | Module | Responsibility |
 |--------|-----------------|
-| `frust-core::event` / `animation` / `semantics` | Input/gesture routing, animation curve vocabulary, window insets (incl. window-control corners), and pull-based accesskit semantics (`RenderRoot::focus_info` -> `FocusInfo`, `SemanticsCtx::has_focus`: baseline Button, Checkbox, Radio and Slider publish their focused node; `SemanticsAction`, a platform action routed to the widget that published its target — see Data Flow's Accessibility actions). `event/` splits into `pointer`, `key`, `ime`, `input`, `flags`, `pass`, `contact` and `ctx` |
+| `frust-core::event` / `animation` / `semantics` | Input/gesture routing, animation curve vocabulary, window insets (incl. window-control corners), and pull-based accesskit semantics (`RenderRoot::focus_info` -> `FocusInfo`, `SemanticsCtx::has_focus`: baseline Button, Checkbox, Radio, Slider, TextInput and a selectable `RichText` publish their focused node through `SemanticsCtx::set_focused`, as do the design-system controls that take keyboard focus; `SemanticsAction`, a platform action routed to the widget that published its target — see Data Flow's Accessibility actions). `event/` splits into `pointer`, `key`, `ime`, `input`, `flags`, `pass`, `contact` and `ctx` |
 
 ## Data Flow
 

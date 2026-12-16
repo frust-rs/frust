@@ -83,7 +83,8 @@ else on the snap offset it rests on; a tail rest past the last offset or before 
 position. Sized for tens of items: no virtualisation, settled-item callback or right-to-left order.
 
 **Forwarding wrappers** forward `Widget::as_sliver`: `Either`/`EitherOf3..8`, `hero`, `shield`,
-`auto_scroll_zone`, `GestureDetector`, plus `AnyView`/component boundaries (CORE). Others are boxes.
+`auto_scroll_zone`, `GestureDetector`, `shortcuts`, plus `AnyView`/component boundaries (CORE).
+Others are boxes.
 
 **Reference surface and limits.** The playground Slivers page composes a pinned `sliver_app_bar`, a
 floating header, `sliver_list`, `sliver_grid` and `sliver_fill_remaining` under a

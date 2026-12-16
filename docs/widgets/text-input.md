@@ -15,10 +15,11 @@ long-press** selects the word under the press and opens the bar (the only one a 
 has); a **double-tap** selects the word and deliberately opens nothing, since a bar over a word the
 user is about to type over is in the way; a **tap inside an existing selection** keeps it and
 toggles the bar on the release, so a drag starting inside a selection is still an ordinary caret
-drag; a **secondary press** claims focus, moves no caret and toggles the bar (desktop only — no
-mobile shell delivers `Secondary`). Everything else puts the bar away: any text change, a blur or
-focus release, a scroll, Escape, any primary `Down`, and any applied verb. `Cancel` is the one
-exception, touching neither selection nor bar, per the never-mutate-on-cancel convention.
+drag; a **secondary press** claims focus, moves no caret and toggles the bar (only a mouse or
+trackpad sends it: on desktop, and on Android and iOS; a finger never does). Everything else puts
+the bar away: any text change, a blur or focus release, a scroll, Escape, any primary `Down`, and
+any applied verb. `Cancel` is the one exception, touching neither selection nor bar, per the
+never-mutate-on-cancel convention.
 
 The verbs arrive two ways and converge on one handler. A shell dispatches an
 `InputEvent::EditCommand` (a platform edit menu, a hardware clipboard key, a chord it decoded
@@ -65,6 +66,11 @@ and a disabled field dimming the override; `.chromeless()` paints no fill or bor
 selection, caret and placeholder paint as before, and the box model (padding, border width) is
 unchanged, so toggling it never moves the text. Chromeless also removes the accent focus ring, so
 the app must draw its own focus cue; the other two setters are ignored while it is set.
+
+`.text_size(px)` sets only the size of the typed text and the placeholder. Ink and family resolve as
+they would without the call (the theme's `on_surface` unless a `text_style` sets a colour; the
+declared or themed family), the size follows the theme's text scale, and it wins over a `text_style`
+size in either call order. A non-finite or non-positive value is ignored.
 
 ## Read-only Text Fields
 

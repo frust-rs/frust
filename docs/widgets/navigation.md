@@ -11,7 +11,7 @@ observation.
 
 | Module | Responsibility |
 |--------|-----------------|
-| `frust-widgets::nav` | Imperative page-stack navigator, declarative router, and shared-element hero transitions — internally split across six private `nav/*.rs` files (stack core, ambient-context idioms, options/callbacks, controller, view constructors, edge-swipe driver); single public path via `navigator.rs`'s re-exports. A `TransitionSpec`'s `pop_timing` (programmatic and staged pops; ignored under reduce motion; the edge-swipe settle keeps its spring) times a pop; `hero(..).corner_radius(..)` rounds a hero (declared per endpoint, capped, interpolated, clipped in screen space). A page's transition resolves `Router::push_with` options, then `Route::transition`, then the navigator default (all collapse under reduce motion). `PushOptions::barrier`/`barrier_dismissible` give a page a route-owned scrim painted under it: never moved by the page's transition, alpha following the route's eased progress (instant under `TransitionSpec::NONE`); an unhandled press and release that lands on no content (layout wrappers are transparent) dismisses through the page's `BackPolicy`, and taps are ignored while a transition is in flight |
+| `frust-widgets::nav` | Imperative page-stack navigator, declarative router, and shared-element hero transitions — internally split across `navigator.rs` (stack core) and five private `nav/*.rs` files (ambient-context idioms, options/callbacks, controller, view constructors, edge-swipe driver); single public path via `navigator.rs`'s re-exports. A `TransitionSpec`'s `pop_timing` (programmatic and staged pops; ignored under reduce motion; the edge-swipe settle keeps its spring) times a pop; `hero(..).corner_radius(..)` rounds a hero (declared per endpoint, capped, interpolated, clipped in screen space). A flying hero's endpoint is handed `HeroDirective::Morph { dest, radius }` (build it with `HeroDirective::morph`; `radius` is unscaled, 0 means no clip) and its twin `Suppress`. A page's transition resolves `Router::push_with` options, then `Route::transition`, then the navigator default (all collapse under reduce motion). `PushOptions::barrier`/`barrier_dismissible` give a page a route-owned scrim painted under it: never moved by the page's transition, alpha following the route's eased progress (instant under `TransitionSpec::NONE`); an unhandled press and release that lands on no content (layout wrappers are transparent) dismisses through the page's `BackPolicy`, and taps are ignored while a transition is in flight |
 
 ## Data Flow
 
@@ -28,6 +28,15 @@ observation.
     captured with the rect, one paint late; a rounded hero clips at rest outside a navigator too.
     Under `ReducedCrossfade` (resolved from reduce motion or chosen) heroes do not fly; each
     crossfades with its page.
+  - **Held edge swipe:** from the steal until its settle finalizes, the dragged page is out of the
+    page list but may still be restored, so published reads count it. `depth()`, `can_pop` and
+    back interest keep their pre-swipe values (a back press while the finger holds is claimed,
+    not sent to the platform), and the route stack waits too. `pop()`, `request_back()` and
+    `pop_page` target the dragged page: a `Pop` completes the swipe and pops nothing beneath it.
+    `PageReach` follows the published depth, so the revealed page is unreachable, while
+    `input_routed_pages()` already names it; the two differ until the commit. A new primary
+    press while the drive is live means the release never came: it settles the swipe as a
+    cancel and is swallowed (`nav/edge_swipe.rs`, `nav/navigator.rs`).
   - **Retained pages:** each page carries a `RetainedBoundary` (`PageEntry.boundary`; the switcher's
     `child_boundary`/ `exiting_boundary`). A page **at rest paints plain**; only a programmatic
     transition's progress-0 seed frame records the leaving page and the transition frames draw it
@@ -67,8 +76,9 @@ observation.
     result given for a page already removed is dropped. `has_page` does not see a push still queued.
     A host that removes its page later than it decided to (a staged exit) must pop by token,
     never with a bare `pop()`, which would remove whatever is on top by then.
-  - **RouteNavigator:** an `Arc<Mutex<Vec<NavRequest>>>` handle with no closures or reactive types
-    (`Send + Sync`, any thread); its requests wake the shell and apply in the next rebuild.
+  - **RouteNavigator:** a cloneable `Arc` handle over a `Mutex<Vec<NavRequest>>` queue, the shell's
+    waker and the last location, holding no page or reactive type (`Send + Sync`, any thread); its
+    requests wake the shell and apply in the next rebuild.
   - **Route params:** Query parameters merge **under** path captures (a capture wins);
     `path_for_name` round-trips unused params as query.
   - **Route-state observable (R-B1):** `NavigatorController::route_stack()`/`route_generation()`
