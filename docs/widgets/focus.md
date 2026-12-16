@@ -20,11 +20,18 @@ ring, or a router.
   (pointer-sourced, so `KeyboardOnly` paints no ring) and the next Tab continues from there; a touch
   tap activates without claiming focus (the root still reads an unclaimed tap as a blur at its Up,
   so a plain sibling field blurs as before; a dialog or sheet that re-claims focus on its chrome
-  keeps the field's session). A custom widget that claims focus on a press either publishes its
-  `ImeState` in that pass or accepts that the root drops the standing surface, unless the widget
-  already held a live link; a `TextInput` publishes on every primary press for that reason. None
-  paints a keyboard-focus visual (`baseline-controls-no-focus-visual` in
+  keeps the field's session and input surface). A custom widget that claims focus on a press either
+  publishes its `ImeState` in that pass or accepts that the root drops the standing surface, unless
+  the widget already held a live link; a `TextInput` publishes on every primary press for that
+  reason. None paints a keyboard-focus visual (`baseline-controls-no-focus-visual` in
   [LIMITATIONS.md](../LIMITATIONS.md)).
+
+- **A control that takes keyboard focus is a Tab stop only while it can act.** It answers
+  `is_focusable` while enabled, declines Tab and every key it does not use so traversal moves on,
+  calls `SemanticsCtx::set_focused` on its node when `has_focus` (so a control reached by Tab or a
+  focus return is the focused node at once), and draws its ring under
+  `PaintCtx::is_focused_for_ring` (a text field keeps `has_focus`, below). A group that is one stop
+  with a roving item keeps that item on an enabled one and is no stop when none is enabled.
 
 - **A container that paints only some children narrows `visit_focus_children` and forwards
   `Shortcut`/`Key` only to those.** `NavigatorWidget` visits its Current page and routes keys to its
