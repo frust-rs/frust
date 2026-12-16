@@ -13,6 +13,37 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ## Unreleased
 
+A patch release (the 0.6.x line continues) about phones and tablets and the design systems built on
+Frust: hardware keys reach the widget tree before the platform text system, keyboard assistance is a
+set of independent hint flags, a mouse or trackpad on iOS and Android arrives as a mouse, and
+shortcuts reach the iPadOS and Android shortcut overlays. It adds the Glyph workbench components,
+the beUI parts for simple phone screens, nested drag arbitration, rounded hero flights, a frame
+scheduler that serves fading pages it used to refuse, and Tab stops on the beUI and shadcn form
+controls. The minimum supported Rust version is unchanged at 1.89 (`frust-onnx` alone needs 1.92),
+and no crate is new.
+
+The release has thirty-seven source and behaviour breaks, each listed under Breaking with its
+migration. Source breaks: `MenuItemSpec` gains `Edit`, Glyph `MenuItem` and `PaletteItem` gain
+fields, `BannerVariant` gains `Info`, `MenuEntry` gains `Header`, `ShortcutDecl` and `ShortcutHint`
+gain `group`, `ImeContentType` is replaced by `ImeHints`, `TransitionSpec` is `#[non_exhaustive]`,
+`HeroDirective::Morph` gains `radius`, the perf records and devtools `FrameStats` gain the refused
+flag, `ScaleEvent` gains `rotation_delta`, `AppTree` gains two required methods, `KeyVerdict` gains
+`LeftToPlatform`, `frust_shell_common::hardware_key` drops `KeyRoute` and `route_press`, the web
+shell's IME glue takes `ImeHints`, the Android and iOS IME state JSON carries hint flags,
+`frust-drive`'s Android theme parent fields change type, `frust-tui`'s engine messages and effects
+gain variants, beUI `TimelineStep` takes a state parameter and drops `Clone`, `PartialEq` and `Eq`,
+and the beUI animated badge loses `FILL_ALPHA` and `BORDER_ALPHA`. Behaviour changes to published
+APIs: an `Either` flip in an unkeyed list cancels only its own slot, `show_glyph_dialog` runs the
+caller's `on_close` after removing its page, every hardware key on Android and iOS goes to the tree
+first and Alt is a chord there, a soft Backspace with nothing to delete arrives as a key, a mouse on
+iOS and Android arrives as a mouse, the Glyph command palette takes the navigation keys, Glyph
+tooltips open on hover, overlay content gets every `Housekeeping` pass, macOS takes the desktop GPU
+tier, heroes do not fly under `ReducedCrossfade`, the `Tester` fails a frame the scheduler would
+refuse, the beUI status colours are solid tints, beUI controls follow `BeuiMetrics` sizes, the beUI,
+shadcn and Glyph controls named below are Tab stops, a database handle stuck in a failed transaction
+refuses use, a second Android capture is refused, model ids with a reserved suffix in any case are
+refused, and an import and a download of one model id exclude each other.
+
 ### Breaking
 
 - An unkeyed child list (`column`, `row`, `stack` and every container built on the same reconciler)
@@ -43,25 +74,19 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `ShortcutDecl` and `ShortcutHint` gain the public field `group: Option<String>`. A struct literal
   of either no longer compiles. Migration: add `group: None`, or name the group (see
   `ShortcutsView::group` under Added).
-- The `Terminal` hardware-key mode is removed: on Android and iOS every hardware key is offered to
-  the widget tree first, so a widget that wants hardware keys handles them. No key is left to the
-  platform by IME hints, and an Alt (Option) character press is a chord carrying its base
-  character on every shell (`Alt+B` reads as `b`). `ImeState::alt_is_meta` is removed; a field
-  that wants the platform to type an Alt character must decline that chord. Migration: drop
-  `alt_is_meta` from every `ImeState` literal.
 - `ImeContentType` is replaced by `ImeHints`, carried on `ImeState::hints` (the field
   `content_type` is gone). `ImeHints` is a set of independent bool flags (`secret`, `autocorrect`,
-  `suggestions`, `learning`, `smart_punctuation`, `autocapitalize`, `empty_backspace`) with the
-  presets `ImeHints::DEFAULT`, `ImeHints::SECRET` and `ImeHints::EXACT`. `ImeHints` is
-  non-exhaustive and is built from a preset with the `with_*` methods, so a struct expression of
-  it does not compile outside the crate. A match on `ImeContentType` or a struct literal of
-  `ImeState` no longer compiles. Migration: `Normal` is `ImeHints::DEFAULT`; `Password` is
-  `ImeHints::SECRET`; `NoSuggestions` is
+  `suggestions`, `learning`, `smart_punctuation`, `autocapitalize`, `empty_backspace`,
+  `password_autofill`) with the presets `ImeHints::DEFAULT`, `ImeHints::SECRET` and
+  `ImeHints::EXACT`. `ImeHints` is non-exhaustive and is built from a preset with the `with_*`
+  methods, so a struct expression of it does not compile outside the crate. A match on
+  `ImeContentType` or a struct literal of `ImeState` no longer compiles. Migration: `Normal` is
+  `ImeHints::DEFAULT`; `Password` is `ImeHints::SECRET`; `NoSuggestions` is
   `ImeHints::DEFAULT.with_autocorrect(false).with_suggestions(false).with_learning(false)`;
-  `Terminal` is `ImeHints::EXACT`. A
-  `text_input` publishes these through its setters (see Added), and `obscured(true)` still makes
-  a secret field. `secret` turns every assistance flag off on every platform, whatever the other
-  flags say (`ImeHints::effective` gives the flags a shell applies).
+  `Terminal` is `ImeHints::EXACT`. A `text_input` publishes these through its setters (see Added),
+  and `obscured(true)` still makes a secret field. `secret` turns every assistance flag off on
+  every platform, whatever the other flags say (`ImeHints::effective` gives the flags a shell
+  applies).
 - `TransitionSpec` is `#[non_exhaustive]` and gains the public field `pop_timing: Option<Timing>`.
   A struct literal or struct-update of it no longer compiles outside the crate. Migration: build
   specs with `TransitionSpec::new` and the other constructors, and set a pop timing with
@@ -70,79 +95,229 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   a pattern adds `..` (`Morph { dest, radius, .. }`), and code that built the variant calls
   `HeroDirective::morph(dest, radius)`.
 - `frust_shell_common::perf::FramePasses` and `RenderSpans` gain the public field `refused: bool`,
-  and the devtools wire `FrameStats` gains `refused: bool`. A struct literal of any of them no
-  longer compiles. Migration: add `refused: false`, or `..Default::default()` for the first two.
-  `FrameStats` omits the field from its JSON when false and reads it as false when absent, so the
-  protocol version is unchanged and older peers interoperate.
+  `frust_shell_common::perf::FrameSummary` gains `refused_frames: u64`, and the devtools wire
+  `FrameStats` gains `refused: bool`. A struct literal of any of them no longer compiles.
+  Migration: add `refused: false` or `refused_frames: 0`, or `..Default::default()` for the first
+  two. `FrameStats` omits the field from its JSON when false and reads it as false when absent, so
+  the protocol version is unchanged and older peers interoperate.
 - `ScaleEvent` gains the public field `rotation_delta: f64` (radians, positive clockwise on
   screen, `0.0` where the source has none), and `OverlayEventKind::Scale` gains the same field. A
   struct literal or an exhaustive pattern of either no longer compiles. Migration: add
   `rotation_delta: 0.0`, or `..` in a pattern.
 - The `frust_shell_common::AppTree` trait gains two required methods, `set_platform_text_input`
   and `key_left_to_platform`. A custom implementation no longer compiles. Migration: delegate both
-  to the `RenderRoot` methods of the same names.
+  to the `RenderRoot` methods of the same names. It also gains `focus_holder_epoch`,
+  `pointer_left` and `shortcut_hints`, which have defaults.
 - `frust_shell_common::hardware_key::KeyVerdict` gains the variant `LeftToPlatform` (code 3): the
   tree saw the press and the focused widget left it to the platform text system. An exhaustive
   `match` on it no longer compiles. Migration: add an arm, handled like `Delivered` unless the host
   has a rule of its own for it.
+- `frust_shell_common::hardware_key` drops `KeyRoute` and `route_press`, and `resolve_key` loses
+  its `editable_focused` argument: `HardwareKeys::dispatch` offers every resolved press to the tree
+  (see the hardware-key entry below). This is embedder glue. Migration: a host that routed presses
+  with `route_press` sends each through `HardwareKeys::dispatch` and leaves to the platform a press
+  answered `KeyVerdict::LeftToPlatform`; a call of `resolve_key` drops the last argument.
+- `frust-shell-web`'s IME glue takes `ImeHints`: `ime::OverlayHint` has the field `hints` in place
+  of `content_type`, `ime::published_content_type` is replaced by `ime::published_hints`, and
+  `ime::overlay_attributes` takes `ImeHints` as its first argument. Migration: read and pass
+  `ImeHints` (see the `ImeHints` entry for the old values).
+- The IME state JSON the Android shell hands its Kotlin side (`nativeImeState`) and the iOS shell
+  hands Swift (`frust_ime_state_json`) carries eight boolean keys (`secret`, `autocorrect`,
+  `suggestions`, `learning`, `smartPunctuation`, `autocapitalize`, `emptyBackspace`,
+  `passwordAutofill`) in place of the `contentType` string. The bundled Kotlin and Swift read the
+  new keys. Migration: a host with its own copy of that native code reads the flags.
+- `frust-drive`: `Contribution::AndroidThemeParent`'s `parent` is a `Cow<'static, str>` and
+  `PluginAddError::AndroidAppThemeMissing`'s `parent` is a `Box<str>`, so a manifest can name the
+  parent at run time (see Added). A pattern or literal that used them as `&'static str` no longer
+  compiles. Migration: build the contribution with `parent: "…".into()`, and read either field
+  with `&*parent` or `parent.as_ref()`.
+- `frust-tui`: the engine's `Message` gains `AddPluginDiscovered`, its `Effect` gains
+  `DiscoverPlugins`, `Effect::AddPlugin` gains the field `catalog`, and `AddPluginDialog` gains the
+  public fields `catalog` and `warnings`. Neither enum is `#[non_exhaustive]`, so an exhaustive
+  `match` or a struct literal no longer compiles. Migration: add the arms and fields.
+- `frust_beui::components::key_value::TimelineStep` and `TimelineView` gain a defaulted `State`
+  type parameter, and `TimelineStep` no longer implements `Clone`, `PartialEq` or `Eq`, because it
+  can hold views; `timeline` is generic over `State`. Migration: build a step again where it was
+  cloned, and compare the values the step was built from rather than the step.
+- `frust_beui::components::animated_badge::FILL_ALPHA` and `BORDER_ALPHA` are removed; the animated
+  badge's fill and border come from `tint`. Migration: use `frust_beui::tint(theme, tone)` for the
+  badge's colours.
+- On Android and iOS every hardware key is offered to the widget tree before the platform text
+  system, a focused text field included. In 0.6.8 the platform text input kept typing, Enter,
+  Backspace, Delete, the clipboard and select-all chords and (on iOS) the caret keys while a field
+  was focused, and the tree got none of them as keys (Android's Enter came as the field's editor
+  action). A handled press is consumed; a declined one falls back
+  to the keyboard app or UIKit (on Android, after that, to the edit command for Ctrl+C/X/V/A or the
+  text fallback), and a declined Enter in a focused field, bare or modified, reaches the field once
+  (on Android it is consumed and no editor action follows). The stock `text_input` leaves typing,
+  Backspace and Delete, the platform edit chords and (on iOS) the caret keys to the platform, and
+  handles hardware Enter itself at the first offer; an `on_key` hook that returns `Handled` wins.
+  While a composition is live it leaves every key to the platform: on Android an Enter the keyboard
+  app does not consume ends the composition and then submits (or inserts a newline in a multi-line
+  field), and a bare Escape the keyboard app passes on is consumed, never read as Back. A press the
+  field leaves to the platform reaches no binding, menu item, modal Escape or Tab traversal around
+  it and answers `KeyVerdict::LeftToPlatform`. On Android and iOS an Alt (Option) character press
+  is a chord carrying its base character (`Alt+B` reads as `b`), a focused field included; in 0.6.8
+  it typed the Option character there. Migration: an `on_key` hook on a field returns `Ignored` for
+  every key it does not act on, or the field stops typing those keys; a custom editable calls
+  `EventCtx::leave_key_to_platform` for the keys the platform should type (see Added); a field that
+  wants the platform to type an Alt character declines that chord.
+- A soft-keyboard backspace with nothing to delete (no selection, no composing or marked text, caret
+  at 0) is delivered to the focused widget as a Backspace key press and release on iOS and Android,
+  the first one after composing text was deleted included, where before it was dropped. On iOS
+  `hasText` stays true for a field with `ImeHints::empty_backspace`. Migration: a field whose key
+  handling acts on Backspace now also runs for this press; check one that assumed a hardware
+  keyboard.
+- Mouse and trackpad input from the iOS and Android shells: hover, secondary and middle click and
+  scroll reach the app as mouse input, where before a pointer was read as a finger. Finger and
+  stylus touches keep their path. Android cancels mouse buttons still held when the surface is
+  destroyed, so the tree keeps no pointer capture from them. Migration: an existing iOS app adds
+  the Info.plist key `UIApplicationSupportsIndirectInputEvents` (`true`) for iPadOS clicks to
+  arrive (the app template and the playground set it), and code that read a mouse as a touch
+  handles mouse input.
+- The Glyph command palette takes ArrowUp and ArrowDown (wrapping), Home and End, PageUp and
+  PageDown and Enter while its field has focus, and a hovered row is highlighted; with two or more
+  groups it takes Tab and Shift+Tab to jump between groups, where before it left them to focus
+  traversal. Home and End move the highlight, not the caret. The panel stops at 72% of the area's
+  height (`DEFAULT_MAX_HEIGHT_FRACTION`) and its rows scroll. Migration: an app that relied on these
+  keys reaching the field or the focus traversal handles them in the palette's `on_key` hook (see
+  Added), which runs first; set `max_height` for another cap.
+- Glyph tooltips also open when a mouse pointer rests on the target (`HOVER_DELAY`, 600 ms, by
+  default); a long press still opens them. Migration: `.hover(false)` keeps a tooltip to the long
+  press.
+- Overlay content receives every `Housekeeping` pass, whether or not its surface is shown; before,
+  only while a focus notice was open. Deferred work inside floated content (`use_effect` effects,
+  pending results) now drains while the surface is hidden. Migration: a widget inside floated
+  content that acts on `InputEvent::Housekeeping` must not assume its surface is shown.
+- On macOS an Apple-family adapter that is not downlevel-clamped takes the engine's desktop tier, so
+  GPU memory use rises. The image atlas becomes 2048-square with eight layers (128 MiB; it was
+  1024-square with four layers, 16 MiB, or 2048-square with four layers, 64 MiB on the large tier),
+  and the retained-page budget becomes 256 MiB (it was 32 MiB or 64 MiB). iOS keeps the mobile
+  tiers. Migration: none in code; budget for the larger allocation on macOS.
+- Under `PageTransition::ReducedCrossfade`, heroes shared by two pages no longer fly: each
+  crossfades with its page. The navigator keeps only the resolved preset, so this also holds when
+  an app picks `ReducedCrossfade` itself with reduce motion off. Migration: an app that wants hero
+  flights picks another preset.
+- The `Tester` fails a test whose frame the engine's scheduler would refuse (a layer shape it does
+  not serve, say), where before only `validate_scene`'s checks applied. The check cannot see the
+  adapter's texture ceiling, retained-page residency or refusals raised while encoding on a device.
+  Migration: a test that produces such a frame on purpose opts out with
+  `TesterOptions::allow_refused_frames(true)`.
+- The beUI `alert`, `status_badge` and `animated_badge` paint from the shared status tint. Their
+  fills are now solid mixes of the tone's hue into the surface (14 %) and their borders a 34 % mix,
+  where before they were alpha washes of the hue over whatever lay behind. Their ink steps toward
+  `on_surface` until it reaches 4.5:1 against the fill. The badges' Info hue now follows the
+  accent (`primary_container`), as the alert's already did, where it was `primary`. Migration:
+  regenerate golden images of these parts.
+- The beUI `tabs`, `switch`, `select`, `combobox`, `multi_select`, `checkbox`, `radio`, `avatar`,
+  `range_slider` and `theme_toggle` take their sizes from the theme's `BeuiMetrics`, so under the
+  touch set or an app's own metrics they size differently than in 0.6.8: `checkbox`, `radio` and
+  `switch` grow their laid-out box and hit box to the touch floor and keep their painted size, tab
+  triggers grow their hit box (a press inside a trigger's painted box still selects that tab, and in
+  the grown margins only an enabled tab takes it), and select popup rows clear the floor. The
+  comfortable set has no touch floor. Migration: check layouts that hold these controls under
+  `Density::Touch`, or attach metrics of your own with `theme_with_metrics`.
+- Tab order changes in an app that uses the beUI, shadcn and Glyph controls named under Added: Tab
+  now stops on them, where before it passed over them. An overlay opened from one of those beUI
+  controls returns focus to that control when it closes, not to the field that had focus before.
+  The beUI `checkbox`, `radio`, `switch` and `range_slider` and the shadcn controls draw their focus
+  ring for keyboard focus only, where a pointer press drew it before. Migration: check the forms and
+  overlays that mix these controls with text fields.
+- A `frust-database` handle whose recovery `ROLLBACK` failed (an I/O error mid-rollback, disk full)
+  is marked as stuck in a failed transaction, on the shared connection, so every clone of an
+  `Arc<Database>` sees it. Every later call (`execute`, `query`, `transaction`, `schema_version`,
+  `migrate`, `execute_batch`) first retries one `ROLLBACK`; if that succeeds, or the engine reports
+  no open transaction, the mark clears and the call proceeds, and otherwise the call runs nothing
+  and returns the new `DatabaseError::FailedTransaction`. In 0.6.8 the transaction stayed open with
+  no mark, and later bare calls joined it and lost their writes when the handle dropped. The failing
+  `transaction` call still returns its own error. Migration: on `DatabaseError::FailedTransaction`
+  drop the handle and open the database again.
+- On Android a second `CameraSession::take_picture` on a session while an earlier one is still
+  waiting returns the new `CameraError::CaptureInFlight` at once and leaves the first call alone.
+  In 0.6.8 the second call superseded the first, which then timed out after 15 s although its photo
+  might be on disk. Apple is unchanged: overlapping captures proceed. Migration: debounce or ignore
+  the second tap; the session takes a capture again once the first call returns.
+- `frust-models` refuses more model ids with `ModelsError::InvalidModelId`: a component ending in
+  `.part.frust-resume.json` (the new resume sidecar), and the reserved suffixes `.part`,
+  `.frust-meta.json` and `.part.frust-resume.json` are matched without regard to ASCII case, so
+  `model.PART` is refused too. The store sits on case-insensitive file systems on Apple platforms.
+  Migration: rename a model id that ends in one of these suffixes in any case.
+- `ModelStore::import` holds the same per-id claim as `Downloader::start`, from before the copy
+  until the file is stored, so an import while a download or another import of the same id runs
+  returns `ModelsError::Busy` and touches nothing, and a download of an id being imported does too.
+  In 0.6.8 an import ran alongside a download of the same id. Migration: retry the import once the
+  download has finished, or cancel the download first.
 
 ### Added
 
+- `text_input` setters `autocorrect`, `suggestions`, `keyboard_learning`, `smart_punctuation`,
+  `autocapitalize` and `password_autofill` (each takes a bool, default `true`) and
+  `ime_hints(ImeHints)`, which sets every keyboard-behaviour flag at once. `obscured(true)` makes
+  the field secret and overrides them; `ime_hints` never does, since an unobscured field publishes
+  `secret` false.
 - The `password_autofill` keyboard hint flag (`ImeHints::password_autofill`, default on, with
   `with_password_autofill`) and its setters on `text_input` and the beUI input: `false` marks an
   obscured field as a masked value that is not an account password. iOS then gives the field the
-  one-time-code content type, which removes the Passwords QuickType button; web keeps `autocomplete=new-password` and adds `data-1p-ignore` and `data-lpignore`;
-  Android and desktop ignore it.
-- `ActionAvatar` (`Initials` or `Image`) and `ActionItem::avatar`: a native-scaffold action drawn
-  as a circle at the leading avatar's size.
-- `PullToRefreshView::scroll_offset`, and the native-widgets demo's Frust parts page, which puts
-  pull-to-refresh, native switches, a bottom sheet, a masked field and a bottom action bar inside
-  `native_scaffold`.
-- `text_input` setters `autocorrect`, `suggestions`, `keyboard_learning`, `smart_punctuation` and
-  `autocapitalize` (each takes a bool, default `true`) and `ime_hints(ImeHints)`, which sets every
-  keyboard-behaviour flag at once. `obscured(true)` makes the field secret and overrides them;
-  `ime_hints` never does, since an unobscured field publishes `secret` false.
+  one-time-code content type, which removes the Passwords QuickType button; web keeps
+  `autocomplete=new-password` and adds `data-1p-ignore` and `data-lpignore`; Android and desktop
+  ignore it. The default behaves as 0.6.8 did.
+- `text_input(..).text_size(f32)` overrides only the size of the typed text and placeholder,
+  keeps the themed ink and family, follows the theme's text scale, and wins over a `text_style`
+  size when both are set. `glyph_search_field` passes it through.
 - `EventCtx::leave_key_to_platform`: a widget handling a `Key` or `KeyUp` marks the press as the
   platform text system's before returning `Ignored`. No ancestor, shortcut, menu item or focus
   traversal then acts on it, its release is left too, the dispatch stays unhandled, and
-  `RenderRoot::key_left_to_platform` reads it back. A custom editable on Android and iOS uses it.
+  `RenderRoot::key_left_to_platform` reads it back. `EventCtx::platform_text_input()` reads the
+  host's text system (`PlatformTextInput`). A custom editable on Android and iOS uses them.
+- `ActionAvatar` (`Initials` or `Image`) and `ActionItem::avatar`: a native-scaffold action drawn
+  as a circle at the leading avatar's size.
+- `PullToRefreshView::scroll_offset`: with the offset piped, a downward drag over a scrolled-down
+  `ScrollView` scrolls instead of starting a refresh. The native-widgets demo's Frust parts page
+  puts pull-to-refresh, native switches, a bottom sheet, a masked field and a bottom action bar
+  inside `native_scaffold`.
 - `GestureDetector::on_secondary_tap` with `SecondaryTapDetails`: a secondary (right) button
   release inside the bounds, with the local position and modifiers; no pointer capture. It fires
-  only for the `Up` of the press that recorded it.
+  only for the `Up` of the press that recorded it. `SecondaryTapDetails::new(local_position,
+  modifiers)` builds the details, so a design system that recognises a secondary tap itself can
+  hand them to its own callbacks.
 - `EventCtx::pointer_press_seq()`, a per-thread count of pointer `Down`s of any button or contact,
   for a gesture that acts on `Up` only while no newer `Down` came between.
-- `CommandPaletteView::on_key` (a key hook ahead of the palette) and `on_select_with` (selection
-  that reports the held modifiers).
+- `CommandPaletteView::on_key`, a key hook ahead of the palette that also runs on the first key
+  after a composition ends, and `on_select_with`, selection that reports the held modifiers.
 - `on_long_press` and `on_secondary_tap` on Glyph `tab_chips` and `glyph_list_row`. A chip's
   `on_secondary_tap` takes `|state, index, details: SecondaryTapDetails|` and a row's takes
   `|state, details: SecondaryTapDetails|`; `details.local_position` is in the widget's own
-  coordinates (the strip for a chip, the row for a row), not window space.
+  coordinates (the strip for a chip, the row for a row), not window space. A long press fires at
+  its threshold on desktop, and a chorded right-click during a held primary press cancels the
+  press rather than selecting a chip or pressing a row.
 - `frust::authoring::place_with_side`: `place` that also returns the `OverlaySide` a flipped
   overlay landed on. `place` is unchanged. The Glyph popover places through it.
 - `TextInputWidget::is_composing()`, and `TextInputWidget` is exported from the `frust` facade.
-- `SecondaryTapDetails::new(local_position, modifiers)`, so a design system that recognises a
-  secondary tap itself can hand the details to its own callbacks.
 - `GlyphDockedView::progress(Option<f64>)`, a controlled open extent for a finger-following drawer
-  wired to `edge_pan`.
+  wired to `edge_pan`; clearing a held progress animates from the extent last shown, also after a
+  row-width change.
 - `glyph_popover` and `show_glyph_popover`: a free-content popover anchored to a window-space
-  rect, with flip and clamp placement and an animated exit.
+  rect, with flip and clamp placement and an animated exit, which starts from the current enter
+  progress when the popover is closed while opening.
+- `show_glyph_menu_with(controller, anchor, entries, configure, on_result)`: `show_glyph_menu` with
+  a hook that adjusts the built `GlyphMenuView` (for example `max_width`) before it is pushed. The
+  helper's own dismissal is attached after the hook and wins.
 - `SegmentedControlView::counts`, a count pill after each segment label.
 - `menu_header` and `MenuEntry::Header`, a non-interactive title row in a Glyph menu.
 - `secondary`, `secondary_selected` and `on_secondary_select` on `glyph_rail`, a second group of
-  tiles pinned at the bottom with its own selection.
-- Mouse and trackpad input from the iOS and Android shells: hover, secondary and middle click and
-  scroll reach the app as mouse input, where before a pointer was read as a finger. Finger and
-  stylus touches keep their path. An existing iOS app must add the Info.plist key
-  `UIApplicationSupportsIndirectInputEvents` (`true`) for iPadOS clicks to arrive; the app
-  template and the playground set it.
+  tiles pinned at the bottom with its own selection; an app-selected secondary tile is revealed
+  when the group flows.
 - `ShortcutsView::group(name)` names the group of every chord binding added after it on that
   builder, and hint lists carry it as `ShortcutHint::group`. Menu items are not grouped.
 - Registered shortcuts are published to the iPadOS hold-Command overlay and to Android's
   keyboard-shortcut helper. iPadOS shows a group as a `Group: ` prefix on the title.
 - `RenderRoot::focus_holder_epoch()` and `AppTree::focus_holder_epoch()`: a generation that moves
-  when a different widget takes the focus session or the session ends, and stands still for an edit
-  or a re-claim by the live holder. `focus_epoch` keeps its meaning. The mobile shells key their
-  input restart on it.
+  when a widget off the live focus chain takes the focus session, when traversal, a focus return
+  or a `FocusHandle` request grants another stop, and when the session ends. It stands still for an
+  edit and for a re-claim from the live focus chain, which is the holder's own or one by an ancestor
+  of the holder or the root widget, so a dialog page claiming focus on its own chrome keeps the
+  field's input surface. `focus_epoch` keeps its meaning. The mobile shells key their input restart
+  on it.
 - `edge_pan(child)`, a screen-edge pan detector: a drag that starts in a thin zone along one edge
   of the child and travels inward reports start, update, end and cancel, with `.edge`, `.zone`,
   `.extent` and `.enabled`. It exports `EdgePanEdge`, `EdgePanUpdate` and `EdgePanEnd`.
@@ -207,8 +382,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `set_menu_item_enabled(id, enabled)` and `set_menu_item_label(id, label)` change a native menu
   item at runtime by its id, for example on a language change. A change is applied before the next
   input reads the menu and after the frame's rebuild. Restating an item's current value owes no
-  frame. A role item keeps its platform text. `push_menu_event(id)` drives a menu activation in a
-  test under `test-support`.
+  frame. A role item keeps its platform text. The facade re-exports `push_menu_event(id)` under
+  `test-support`, so a test can drive a menu activation.
 - Desktop exit-path logs in `frust-shell-desktop`, at info level: `exit: event loop returned`,
   `exit: clipboard shutdown took N ms`, `exit: joining the render thread`, `exit: render thread
   joined after N ms` and `exit: shell returned`. If the render thread is still running after 2 s,
@@ -217,9 +392,6 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - Navigator `PageToken`, `PushOptions::token` and `NavigatorController::pop_page`,
   `pop_page_with_result` and `has_page`: a page marked with a token is removed by identity, wherever
   it sits in the stack when the pop is applied.
-- A soft-keyboard backspace with nothing to delete (no selection, no composing or marked text, caret
-  at 0) is delivered to the focused widget as a Backspace key press and release on iOS and Android,
-  and `hasText` stays true for a field with `ImeHints::empty_backspace` on iOS.
 - `ScrollView::shrink_wrap`, `FlexChild::loose` and `ContainerView::fill_brush`.
 - Glyph `glyph_list_row` and `GlyphListItem::selected`; accordion `leading`, `count` and `trailing`;
   tag `leading` and `secondary`; dialog `title_trailing` and `semantics_label`; stat_card
@@ -255,7 +427,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   axis on the same press, and a vertical or pan drag also stands down for a scroll below that can
   take its vertical direction, flagged with `yield_drag_at_edge` or not. A claimant on the other
   axis never blocks it: a vertical sheet around a vertical slider leaves the drag to the slider,
-  and around a horizontal slider it behaves as before.
+  and around a horizontal slider it behaves as before. Under an opted-in detector, a scroll whose
+  content fits (and is at rest) leaves the press to a control inside it that claimed the scroll's
+  own axis, on any physics, so a short `Bouncing` or `RubberBand` scroll holding a slider does not
+  rubber-band for that press; without an opted-in detector above, a fitting scroll still takes it.
 - `claim_drag(DragAxes)` declares, from a custom widget's pointer-down, the drag axes it will take
   (`DragAxes::NONE`, `HORIZONTAL`, `VERTICAL`, `BOTH`), exported from `frust_widgets`, `frust` and
   `frust::authoring`. Only `GestureDetector`, `pan_zoom` and the core, Material, shadcn and beUI
@@ -286,8 +461,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `TextLayout::aligned_to(width)`, a copy of a layout with its lines aligned across `width`
   instead of the break width.
 - `grid()` (`GridView`) in `frust-widgets`: a non-scrolling grid of equal columns chosen from
-  `min_column_width`, with `max_columns`, `gap`, `column_gap`, `row_gap` and `stretch_rows`. Under an
-  unbounded width it keeps columns of `min_column_width` (or the widest child) and wraps at
+  `min_column_width`, with `max_columns`, `gap`, `column_gap`, `row_gap` and `stretch_rows`. Under
+  an unbounded width it keeps columns of `min_column_width` (or the widest child) and wraps at
   `max_columns`.
 - `frust_beui::theme_with_metrics` and `install_with_metrics`: attach an app's own `BeuiMetrics`
   instead of a `Density` preset, for example larger sizes on a large desktop display.
@@ -298,14 +473,12 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `on_surface` cannot).
 - `frust_beui::components::input::textarea`: a multi-line form of the beUI input.
 - `frust_beui::components::disclosure`: a header that shows or hides its content, with its own open
-  flag or a controlled one.
+  flag or a controlled one. The header answers an accessibility Click itself, so a VoiceOver double
+  tap on a plain header opens and closes it.
 - `frust_beui::components::choice_group` with `choice_card`: a single-select group of described
   cards, with radio-group arrow keys and optional equal columns.
 - `frust_beui` timeline: `TimelineView::horizontal`, `TimelineStep::leading` and
   `TimelineStep::trailing`, and a step's detail line published as its accessibility description.
-- `frust_beui` `tabs`, `switch`, `select`, `combobox`, `multi_select`, `checkbox`, `radio`,
-  `avatar`, `range_slider` and `theme_toggle` follow `BeuiMetrics`, so a touch or custom set sizes
-  them (`checkbox`, `radio` and `switch` grow their hit box and keep their painted size).
 - The beUI `button`, `checkbox`, `radio`, `switch`, `range_slider`, `select` trigger and `tabs`
   are Tab stops while enabled (a stateful `button` not while it is busy). Each reports itself as
   the focused node to assistive technology and draws its ring for keyboard focus only. A focused
@@ -313,89 +486,36 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   trigger is always an enabled one, and Tab enters only the active panel.
 - The shadcn `checkbox`, `switch`, `slider` and `radio_group` are Tab stops while enabled, with the
   same focus reporting and ring. The radio group is one stop whose roving item is an enabled one.
+- The Glyph `fab` is a Tab stop while enabled: Enter or Space presses it once through its tap
+  callback, it reports its focus to assistive technology, and it draws a ring for keyboard focus.
+- A plugin manifest's `[package.metadata.frust.plugin.android]` table takes an optional
+  `theme-parent` key, the parent style of the app's `FrustAppTheme`, checked as a style name before
+  it reaches `themes.xml`. When installed plugins declare different parents, the kept one is the
+  plugin whose parent `FrustAppTheme` already has, and each other is reported pending, naming both;
+  a parent no installed plugin declares, or an activity theme that is itself an accepted Material
+  theme, is no conflict. With none applied yet, the first manifest-described plugin by id decides,
+  and `sync_plugins` applies plugins in id order.
+- The `frust-tui` Add Plugin dialog lists the plugins a project's dependencies declare as well as
+  the built-in ones. It opens at once on the built-in cards, discovers off the UI thread, merges
+  the result with the cursor and chosen features kept, shows discovery warnings, and adds a declared
+  plugin from that catalog.
+- `ModelStore::import_verified(source, id, licence, expected_sha256)` (feature `hub`) stores the
+  copy as verified only when its SHA-256 matches the expected digest, in either case. A mismatch
+  deletes the copy, keeps any model already stored under the id and returns
+  `HubError::Integrity`; a malformed digest is refused before copying.
 
 ### Changed
 
-- On Android and iOS every hardware key is offered to the widget tree before the platform text
-  system. A handled press is consumed; a declined one falls back to the keyboard app or UIKit (on
-  Android, after that, to the edit command for Ctrl+C/X/V/A or the text fallback), and a declined
-  Enter in a focused field, bare or modified, reaches the field once (on Android it is consumed
-  and no editor action follows). The stock `text_input` leaves typing, Backspace and Delete, the
-  platform edit chords and (on iOS) the caret keys to the platform, and handles hardware Enter
-  itself at the first offer; an `on_key` hook that returns `Handled` wins. While a composition is
-  live it leaves every key to the platform: on Android an Enter the keyboard app does not consume
-  ends the composition and then submits (or inserts a newline in a multi-line field), and a bare
-  Escape the keyboard app passes on is consumed, never read as Back. Widgets read the host through
-  `EventCtx::platform_text_input()`. A press the field leaves to the platform reaches no binding,
-  menu item, modal Escape or Tab traversal around it and answers `KeyVerdict::LeftToPlatform`.
-- With two or more groups the Glyph command palette now takes Tab and Shift+Tab to jump between
-  groups, where before it left them to focus traversal.
-- Under a detector that opted in with `defer_to_nested_drags()`, a scroll whose content fits (and
-  is at rest) no longer takes the press from a control inside it that claimed the scroll's own
-  axis, on any physics: the control drags and the detector stands down. This affects apps with an
-  opted-in detector around a short `Bouncing` or `RubberBand` scroll that holds a slider or drag
-  control, which no longer rubber-bands for that press. Without an opted-in detector above, a
-  fitting scroll still takes the press as before.
-- A scroll surface with nothing of its own to report (its content fits, or its physics refuses
-  drags) now hands up the report of a same-axis scroll nested inside it. An outer scroll therefore defers to that nested scroll for a
-  direction it can take, where before the outer scroll took the drag over and cancelled it, and a
-  detector opted in with `defer_to_nested_drags()` stands down for it. No detector is needed for
-  the first effect, so it changes default scroll-in-scroll behaviour.
-- Overlay content receives every `Housekeeping` pass, whether or not its surface is shown; before,
-  only while a focus notice was open. Deferred work inside floated content (`use_effect` effects,
-  pending results) now drains while the surface is hidden.
-- On macOS an Apple-family adapter that is not downlevel-clamped takes the engine's desktop tier, so
-  GPU memory use rises. The image atlas becomes 2048-square with eight layers (128 MiB; it was
-  1024-square with four layers, 16 MiB, or 2048-square with four layers, 64 MiB on the large tier),
-  and the retained-page budget becomes 256 MiB (it was 32 MiB or 64 MiB). iOS keeps the mobile
-  tiers.
-- The Material and beUI staged pop no longer refuses on a depth change: the depth guard and its
-  spring-back are gone, and the host removes its own page by token.
-- The Glyph command palette takes ArrowUp and ArrowDown (wrapping), Home and End, PageUp and
-  PageDown and Enter while its field has focus, and a hovered row is highlighted. Home and End move
-  the highlight, not the caret. The panel now stops at 72% of the area's height and its rows scroll.
-- Glyph tooltips also open when a mouse pointer rests on the target (600 ms by default); a long
-  press still opens them. `.hover(false)` turns the hover trigger off.
-- Under `PageTransition::ReducedCrossfade`, heroes shared by two pages no longer fly: each
-  crossfades with its page. The navigator keeps only the resolved preset, so this also holds when
-  an app picks `ReducedCrossfade` itself with reduce motion off.
-- The `Tester` fails a test whose frame the engine's scheduler would refuse (a layer shape it does
-  not serve, say), where before only `validate_scene`'s checks applied. A test that produces such a
-  frame on purpose opts out with `TesterOptions::allow_refused_frames(true)`. The check cannot see
-  the adapter's texture ceiling, retained-page residency or refusals raised while encoding on a
-  device.
-- A backdrop inside a layer below full opacity no longer counts toward the per-frame backdrop cap,
-  as the engine already drops it. The count can still run high, and refuse the frame, when a
-  retained body's layer brackets are unbalanced.
-- The beUI `alert`, `status_badge` and `animated_badge` paint from the shared status tint. Their
-  fills are now solid mixes of the tone's hue into the surface (14 %) and their borders a 34 % mix,
-  where before they were alpha washes of the hue over whatever lay behind. Their ink steps toward
-  `on_surface` until it reaches 4.5:1 against the fill. The badges' Info hue now follows the
-  accent (`primary_container`), as the alert's already did, where it was `primary`.
-- `frust_beui::components::key_value::TimelineStep` and `TimelineView` gain a defaulted `State`
-  type parameter, and `TimelineStep` no longer implements `Clone`, `PartialEq` or `Eq`, because it
-  can hold views.
-- Tab order changes in an app that uses the beUI and shadcn controls named under Added: Tab now
-  stops on them, where before it passed over them. An overlay opened from one of those beUI controls
-  returns focus to that control when it closes, not to the field that had focus before. Check the
-  forms and overlays that mix these controls with text fields.
-
-### Removed
-
-- `frust_beui::components::animated_badge::FILL_ALPHA` and `BORDER_ALPHA`; the animated badge's
-  fill and border come from `tint`.
+- With the `hub` feature, `ModelStore::import` records the SHA-256 of the copied bytes in the
+  model's manifest; the model stays unverified.
 
 ### Fixed
 
-- beUI `pull_to_refresh`: a downward drag over a scrolled-down `ScrollView` now scrolls when
-  `scroll_offset` is piped, instead of starting a refresh. Native views inside the pulled content
-  follow the pull.
-- beUI `pull_to_refresh` keeps its indicator below the top window inset that reaches it, so over a
-  full-bleed scroller under floating bars or a status bar it is no longer drawn under them.
+- beUI `pull_to_refresh`: native views inside the pulled content follow the pull, and the indicator
+  stays below the top window inset that reaches it, so over a full-bleed scroller under floating
+  bars or a status bar it is no longer drawn under them.
 - `native_scaffold`'s bottom edge fade no longer covers a frust bar pinned above the keyboard: while
   the body is resized for the keyboard, the fade uses the body's keyboard-adjusted bottom inset.
-- A beUI `disclosure` header answers an accessibility Click itself instead of relying on a
-  synthesized tap, so a VoiceOver double tap on a plain header opens and closes it.
 - On iOS, `native_scaffold(..).large_title(true)` with `.scroll(..)` now stretches, collapses to the
   inline title and returns at the top as the frust body scrolls, and the scaffold holds the body's
   top padding while it collapses so the content does not jump. Before, the title stayed large and
@@ -404,34 +524,19 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   parent that lets it shrink. Its lines were aligned across the offered maximum width, not the box
   it reports. An aligned text in such a parent now hugs its content; give it a width or align it
   with the parent to place it. `Justify` lines are stretched across the box as well.
-- A Glyph long press on `tab_chips` and `glyph_list_row` fires at its threshold on desktop, not on
-  the next input.
-- A chorded right-click during a held primary press no longer selects a Glyph tab chip or presses
-  a list row; it cancels the press.
-- The Glyph command palette's key hook runs on the first key after a composition ends.
-- `glyph_rail` reveals an app-selected secondary tile when the secondary group flows.
-- Clearing a held `GlyphDockedView::progress` after a row-width change animates from the extent
-  last shown and no longer jumps.
-- A Glyph popover, menu or dialog closed while it is opening exits from its current enter
-  progress and no longer jumps to full size; one closed before its first frame is removed with no
-  animation.
+- A Glyph menu or dialog closed while it is opening exits from its current enter progress and no
+  longer jumps to full size; one closed before its first frame is removed with no animation.
 - On Android, connecting or removing a hardware keyboard relaunched the activity and lost the
   app's state. New apps declare `keyboard` and `navigation` in `android:configChanges`; an existing
   app needs the same edit in its `AndroidManifest.xml`:
   `orientation|screenSize|keyboard|keyboardHidden|navigation|uiMode|fontScale`.
 - The Glyph command palette takes the keyboard when it is opened from code, even over a focused
   field, and draws its typed query in the theme's ink rather than a fixed light one.
-- On iOS, the first soft-keyboard backspace on an empty field after its composing text was
-  deleted was not delivered.
 - On iOS, moving focus from one editable to another during a composition could push the first
   field's text into the second; the composition now ends and the input mirror is reseeded on the
   move.
 - On Android, moving focus between two active fields holding identical text left the first field's
   composing region live on the second; input now restarts on the move.
-- On iOS, a hardware Enter or Backspace that the app declined on a focused field could be
-  delivered twice, once as a key event and once as the text input's Return or delete.
-- Android cancels mouse buttons still held when the surface is destroyed, so the tree no longer
-  keeps a pointer capture from them.
 - Accessibility bounds of content inside a `DetentController`-driven surface are published at the
   painted position once the surface settles, jumps, is placed or changes extent, and those of
   content inside a scroll surface once the scroll comes to rest. Before, assistive technology and
@@ -443,22 +548,54 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   and confirms it by size when the picker reports one, since the picker masks the display name;
   with no size it requires the display name to match. Cloud-only and document-provider items, other
   picker providers, a missing library permission, an unknown media type and a mismatch stay `None`.
-- A Glyph sheet, side sheet or dialog (and the shadcn, Material and beUI modal hosts) whose exit
-  completed after another page was pushed removed that newer page and left itself as an invisible
-  modal page. A Glyph sheet or side-sheet handle close and a Material `ModalDismiss` request made on
-  a still screen did nothing until the next unrelated frame. An exiting Glyph sheet, side sheet or
-  dialog no longer delivers input to its content.
+- A Glyph sheet, side sheet or dialog (and the shadcn, Material and beUI modal hosts and the
+  Material bottom sheet) whose exit completed after another page was pushed removed that newer page
+  and left itself as an invisible modal page; each now removes its own page by token. The Material
+  and beUI hosts used to refuse that pop and spring the panel back open, and now close. A Glyph
+  sheet or side-sheet handle close and a Material `ModalDismiss` request made on a still screen did
+  nothing until the next unrelated frame. An exiting Glyph sheet, side sheet or dialog no longer
+  delivers input to its content.
 - During a pop, a hero's destination is no longer empty once the leaving page has faded out: a hero
   paints in place on any frame where the page that would paint its morph is fully transparent.
 - A page fading during a transition with many translucent children no longer drops its frames: the
   scheduler now serves the tree with a second, eager walk instead of refusing it, at the cost of
   extra render passes for the frame.
+- A backdrop inside a layer below full opacity no longer counts toward the per-frame backdrop cap,
+  as the engine already drops it, so such a frame is no longer refused for it. The count can still
+  run high, and refuse the frame, when a retained body's layer brackets are unbalanced.
+- A scroll surface with nothing of its own to report (its content fits, or its physics refuses
+  drags) now hands up the report of a same-axis scroll nested inside it, so an outer scroll defers
+  to that nested scroll for a direction it can take, as the nested-scroll rule states. Before, the
+  outer scroll took the drag over and cancelled it.
 - Moving focus from one widget to another reaches assistive technology at once. Before, a screen
-  reader could keep naming the previous widget until the next change to the tree. A focusable root
-  widget that holds focus is reported as the focused node as well.
+  reader could keep naming the previous widget until the next change to the tree. A claim by an
+  ancestor of the focused widget (a dialog page claiming focus on a press on its own chrome) is
+  told as well, and the field inside keeps its input surface. A focusable root widget that holds
+  focus is reported as the focused node.
 - `text_input` reports itself as the focused node whenever it holds focus, including after Tab or a
   focus return. A disabled field never does; a read-only one does.
 - The shadcn `button` reports itself as the focused node while it holds focus.
+- The baseline `button`, `checkbox`, `radio` and `slider` draw the focus ring `FocusRingPolicy`
+  describes: a 2 px ring 2 px outside their shape (the slider rings its thumb) in the theme's
+  primary role, under the default policy for keyboard focus only. A disabled button draws none, and
+  layout is unchanged.
+- The Material filled text field paints its `surfaceContainerHighest` container, resolved from the
+  theme at paint time (4 % `onSurface` when disabled), as its docs say; the outlined variant is
+  unchanged. The Material full-screen dialog's header close button runs the staged exit, like
+  Escape and Back, and `on_dismiss` fires once at its end.
+- While an interactive edge swipe is undecided, the navigator publishes its depth, `can_pop`, back
+  interest and the top page's `can_pop` cell with the dragged page still counted, so a Back press
+  while the finger holds the swipe no longer leaves the app at depth 2. A Back press or a pop in
+  that window completes the swipe and pops nothing beneath it. A primary press that arrives while a
+  swipe is still live settles that swipe as a cancel, for a gesture whose end never arrived.
+- A `frust-models` download resumed from a part file sends the stored strong ETag (else
+  `Last-Modified`) as `If-Range`, only to the origin that served the bytes, so a file changed
+  upstream restarts from zero instead of being appended to. A part recorded for another URL is
+  discarded. The resume sidecar is removed with its part and never listed as a model.
+- The Glyph chat text filters show the hidden characters U+2060 to U+2064, U+00AD, U+061C, U+180E
+  and the tag characters as `?`; the URL filter also replaces the variation selectors. Body text
+  keeps emoji presentation and the England, Scotland and Wales flag tag sequences, and no other tag
+  run.
 
 ## 0.6.8 — 2026-12-06
 
