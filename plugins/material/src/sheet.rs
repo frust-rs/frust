@@ -17,7 +17,7 @@
 //! panel** (top corners extra-large 28dp, `surfaceContainerLow`, a centered
 //! drag handle **32dp wide × 4dp tall** in a 48dp touch target), pushed as a
 //! transparent navigator page via
-//! [`NavigatorController::push_transparent_for_result`]. [`show_bottom_sheet`]
+//! [`NavigatorController::push_with_options`]. [`show_bottom_sheet`]
 //! wraps the push.
 //!
 //! # Navigator-modal architecture
@@ -25,8 +25,8 @@
 //! Like [`mod@crate::dialog`], the scrim is part of *this* widget (the
 //! navigator provides none and routes input only to the top page), and the
 //! sheet is designed to be pushed as a transparent page over a static
-//! background. Dismissal is always `controller.pop()` — staged behind the exit
-//! spring on that path (see *Who owns the exit*) — wired to three gestures:
+//! background. Dismissal removes the sheet's own page by its token, staged behind the
+//! exit spring (see *Who owns the exit*), and is wired to three gestures:
 //!
 //! * a **scrim tap** (a press+release outside the panel) pops with an *empty*
 //!   [`PopResult`];
@@ -405,8 +405,8 @@ pub struct BottomSheetView<State: 'static> {
 }
 
 /// Wrap `content` in a modal bottom sheet. Chain
-/// [`BottomSheetView::on_dismiss`] to handle a dismiss gesture (usually a
-/// `controller.pop()` — [`show_bottom_sheet`] wires this for you).
+/// [`BottomSheetView::on_dismiss`] to handle a dismiss gesture ([`show_bottom_sheet`]
+/// wires one that removes the sheet's page).
 pub fn bottom_sheet<State: 'static, V: View<State>>(content: V) -> BottomSheetView<State> {
     BottomSheetView {
         content: any(content),
@@ -421,7 +421,7 @@ pub fn bottom_sheet<State: 'static, V: View<State>>(content: V) -> BottomSheetVi
 impl<State: 'static> BottomSheetView<State> {
     /// Set the dismiss callback — invoked with `&mut State` on a scrim tap or a
     /// handle drag release decided closed. [`show_bottom_sheet`] wires this to
-    /// `controller.pop()` automatically.
+    /// remove the sheet's own page.
     pub fn on_dismiss<F: Fn(&mut State) + 'static>(mut self, on_dismiss: F) -> Self {
         self.on_dismiss = Some(Rc::new(on_dismiss));
         self

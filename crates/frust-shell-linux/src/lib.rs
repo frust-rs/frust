@@ -4,7 +4,7 @@
 //!
 //! [`LinuxExtensions`] is this platform's implementation of that
 //! trait. Unlike `frust-shell-macos`/`-windows`, Linux has no native menu
-//! bar to build — the menu is widget-drawn — so this crate's native surface
+//! bar to build (a `MenuSpec` is ignored), so this crate's native surface
 //! is deliberately thin: a Wayland `app_id`/X11 `WM_CLASS`
 //! (`WindowAttributes::with_name`) and a window icon, both reachable through
 //! `winit`'s own cross-platform API rather than a GTK/X11 binding of its

@@ -945,8 +945,8 @@ impl<State: 'static> View<State> for DockedSearchViewView<State> {
 /// [`crate::overlay::modal`] host's shared
 /// [`show_overlay_modal`](crate::overlay::show_overlay_modal) push.
 ///
-/// The scrim tap, `Escape` and an Android back press are wired to
-/// `controller.pop()` for you, staged behind the host's exit ramp; the header's
+/// The scrim tap, `Escape` and an Android back press remove the view's own
+/// page for you, staged behind the host's exit ramp; the header's
 /// own back affordance takes the same staged exit through a
 /// [`ModalDismiss`] handle.
 pub fn show_search_view<State, B, R>(
