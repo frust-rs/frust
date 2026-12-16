@@ -53,16 +53,19 @@ model is identified by `namespace/name/path`; for Hugging Face files that is `au
 The file sits at `<root>/<namespace>/<name>/<path>`, and `path` may nest, for example
 `onnx/model.onnx`.
 
-Two sidecars sit next to each file:
+Up to three sidecars sit next to each file:
 
 - `<file>.part` is a download in progress. `ModelStore::in_progress` reports its size so a
   download can resume. Finishing renames it to the final name.
+- `<file>.part.frust-resume.json` records which version of the file a download in progress belongs
+  to, so a resume can tell that it changed upstream. It goes away with the `.part` file.
 - `<file>.frust-meta.json` is the manifest: source (Hub repo and revision, URL, or local import), size,
   optional SHA-256, store time, licence and whether the content was verified. A manifest that
   cannot be parsed is logged and treated as absent.
 
-Identifier components may not be empty, start with a dot, end in `.part` or `.frust-meta.json`, or contain
-`\`, `:` or control characters, so no identifier can name a sidecar or leave the root.
+Identifier components may not be empty, start with a dot, end in `.part`, `.frust-meta.json` or
+`.part.frust-resume.json` in any ASCII case (the file systems of Apple platforms ignore case), or
+contain `\`, `:` or control characters, so no identifier can name a sidecar or leave the root.
 
 On iOS and macOS the root and every finished file are excluded from device backups, since models
 are large and can be fetched again. This is best effort: a failure is logged and the file still
@@ -137,10 +140,11 @@ let request = DownloadRequest::from_url("https://example.com/model.onnx", id, So
   `Cancelled` or `Error`. The sink runs on that thread: hand events to the UI and return.
   `DownloadHandle::wait` returns the same outcome; a cancelled job returns
   `ModelsError::Cancelled`; it blocks, so call it off the UI thread. Only one job at a time may
-  target a given file (`ModelsError::Busy`).
+  target a given file, and not while an import of it runs (`ModelsError::Busy`).
 - **Resume and verification.** A file already stored with the expected SHA-256 is skipped. An
-  existing `.part` is hashed and the rest requested with `Range`; a server that ignores the
-  range sends the whole file and the download restarts from zero. Each file is hashed while it
+  existing `.part` is hashed and the rest requested with `Range`, plus `If-Range` when a
+  validator was stored (see below); a server that ignores the range, or that finds the file
+  changed, sends the whole file and the download restarts from zero. Each file is hashed while it
   is written, then its size and SHA-256 are checked before it is moved into place. A mismatch
   deletes the part and reports `HubError::SizeMismatch` or `HubError::Integrity`; a cancel or a
   network failure keeps it for the next attempt. When a later file of a bundle fails, the files
@@ -171,6 +175,45 @@ let request = DownloadRequest::from_url("https://example.com/model.onnx", id, So
   stay on `https://`, and a hop to plain `http://` is `HubError::InsecureUrl` unless the first URL
   and the hop are both on a loopback address. A listing's next page must be on the base URL's
   scheme, host and port, or the call fails with `HubError::CrossOriginPage`.
+
+### Resuming a file that changed upstream
+
+When a download writes a `.part` file it also writes `<file>.part.frust-resume.json` beside it:
+the URL, the origin that answered, and the strong `ETag` of that response, or its
+`Last-Modified` when there is no strong tag (a weak `W/` tag is never used). A resume sends it as
+`If-Range`, so a file replaced between attempts comes back whole and the download restarts from
+zero instead of splicing two versions together. A part found without a sidecar resumes as
+before, and the validator of that first `206` is then recorded, so a later break is covered. A
+server that ignores `If-Range` is caught too when its `206` carries a validator of the stored
+kind that differs (a stored `Last-Modified` is compared only with a `Last-Modified`, an `ETag`
+only with a strong `ETag`); a validator of the other kind is not evidence of a change. The sidecar
+belongs to its URL: one recorded for another URL means the part holds another file's bytes, so
+both are discarded and the download starts from zero. An unreadable sidecar is deleted and the
+part resumes without a validator. The sidecar is deleted when the file is stored or the part is
+discarded, and is not listed as a model.
+
+After a redirect (a Hub file served from a CDN) the validator is the one the serving origin sent,
+and it is sent only to that origin, never to another host. When the file is now served from
+another origin (the CDN host changed), no validator is sent and that is logged once at debug
+level. Such a resume is then protected by the expected SHA-256 alone: with a digest (every Hub
+file in LFS, or a `from_url` request given one) a spliced file fails the check and its part is
+deleted; without one, only the size check remains.
+
+## Importing a file
+
+`ModelStore::import` copies a local file in. The manifest records the SHA-256 of the copy and
+stays `verified: false`, because nothing published was compared. When you hold the expected
+digest, `ModelStore::import_verified(source, id, licence, expected_sha256)` hashes the copied
+bytes (not the source, which can change), compares case-insensitively, and on a match stores the
+file with `verified: true`. A mismatch deletes the copy, leaves any model already stored under
+that id untouched, and returns `HubError::Integrity`; a digest that is not 64 hex characters is
+refused before anything is copied. Both the recorded digest on `import` and `import_verified`
+need the default `hub` feature (it carries `sha2`); without it `import` records no digest.
+
+An import holds its id from before the copy until the file is stored, the way a download holds
+its files: while a download or another import targets the id, `import` and `import_verified`
+return `ModelsError::Busy` and touch nothing, and a download started during an import is
+`Busy` too. The hold ends on every outcome, a failure or a panic included.
 
 ## In a component
 

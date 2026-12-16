@@ -169,7 +169,7 @@ use jni::{Env, EnvUnowned, jni_sig, jni_str};
 
 use frust_plugin::texture::{TextureFrame, TextureSink};
 
-use crate::capture::CaptureSlot;
+use crate::capture::{CaptureSlot, ReleaseOnDrop};
 use crate::{
     CameraError, ImageFormat, ImageFrame, ImageFrameCallback, ImagePlane, Lens, PermissionStatus,
     Resolution, SessionBackend, StreamErrorSink, pack_rgba_rows,
@@ -1004,6 +1004,9 @@ impl SessionBackend for AndroidSession {
     /// # Errors
     /// [`CameraError::UiThread`] when called on the main `Looper` — refused
     /// before anything is armed (module doc's *Never on the UI thread*);
+    /// [`CameraError::CaptureInFlight`] while an earlier capture on this
+    /// session has not returned (refused at once; that capture is not
+    /// disturbed);
     /// [`CameraError::SessionClosed`] after [`Self::close`];
     /// [`CameraError::Io`] if `path` is not valid UTF-8 (it has to cross JNI
     /// as a Java `String`); [`CameraError::Platform`] if the host refuses the
@@ -1032,8 +1035,17 @@ impl SessionBackend for AndroidSession {
             let Some(state) = sessions.get_mut(&self.session_id) else {
                 return Err(CameraError::SessionClosed);
             };
-            state.capture.arm()
+            state.capture.arm()?
         };
+        // Free the slot on every way out below — success, failure, timeout, a
+        // JNI error, session close, a panic. Dropped after `await_capture`
+        // has released the session-table lock.
+        let session_id = self.session_id;
+        let _release = ReleaseOnDrop::new(request_id, move |id| {
+            if let Some(state) = lock(&SESSIONS).get_mut(&session_id) {
+                state.capture.release(id);
+            }
+        });
 
         let code = with_host(|env, class| {
             run_jni(env, "FrustCameraHost.takePicture", |env| {

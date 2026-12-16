@@ -151,6 +151,10 @@ impl EngineConn for SqliteConn {
         }
         Ok(out)
     }
+
+    fn in_transaction(&mut self) -> Result<bool, DatabaseError> {
+        Ok(!self.0.is_autocommit())
+    }
 }
 
 #[cfg(test)]
@@ -159,6 +163,39 @@ mod tests {
 
     fn open_memory() -> SqliteConn {
         open(Target::Memory).expect("in-memory open should succeed")
+    }
+
+    // --- in_transaction against the real engine ---------------------------
+
+    #[test]
+    fn in_transaction_follows_begin_commit_and_rollback() {
+        let mut conn = open_memory();
+        assert!(!conn.in_transaction().unwrap(), "false on a fresh handle");
+
+        conn.execute("BEGIN", &[]).unwrap();
+        assert!(conn.in_transaction().unwrap(), "true after BEGIN");
+        conn.execute("COMMIT", &[]).unwrap();
+        assert!(!conn.in_transaction().unwrap(), "false after COMMIT");
+
+        conn.execute("BEGIN", &[]).unwrap();
+        assert!(conn.in_transaction().unwrap());
+        conn.execute("ROLLBACK", &[]).unwrap();
+        assert!(!conn.in_transaction().unwrap(), "false after ROLLBACK");
+    }
+
+    #[test]
+    fn in_transaction_is_false_after_the_engine_rolled_back_itself() {
+        let mut conn = open_memory();
+        conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)", &[])
+            .unwrap();
+        conn.execute("INSERT INTO t (id) VALUES (1)", &[]).unwrap();
+        conn.execute("BEGIN", &[]).unwrap();
+        assert!(conn.in_transaction().unwrap());
+        // `OR ROLLBACK` makes the engine abort the whole transaction on the
+        // conflict, so the failed statement leaves nothing open.
+        conn.execute("INSERT OR ROLLBACK INTO t (id) VALUES (1)", &[])
+            .unwrap_err();
+        assert!(!conn.in_transaction().unwrap(), "the engine closed it");
     }
 
     // --- Open: in-memory ---------------------------------------------------

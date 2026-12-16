@@ -664,6 +664,40 @@ pub fn show_glyph_menu<State, B, R>(
     B: Fn() -> Vec<MenuEntry> + 'static,
     R: Fn(&mut State, PopResult) + 'static,
 {
+    show_glyph_menu_with(controller, anchor, entries, |menu| menu, on_result);
+}
+
+/// [`show_glyph_menu`] with a hook to adjust the built [`GlyphMenuView`]
+/// before it is pushed, for the settings the plain helper does not take, such
+/// as [`GlyphMenuView::max_width`]. `configure` runs each time the page is
+/// built, on the view [`glyph_menu`] returns for `anchor` and `entries()`.
+///
+/// The helper attaches its own dismissal (the result pop and the back-press
+/// signal) after `configure` returns, so it always wins: an `on_dismiss`
+/// that `configure` sets is replaced, and the menu still closes with its
+/// result.
+///
+/// ```ignore
+/// show_glyph_menu_with(
+///     &state.nav,
+///     anchor_rect,
+///     || vec![menu_item("A long command name")],
+///     |menu| menu.max_width(420.0),
+///     |state: &mut State, result: PopResult| { /* ... */ },
+/// );
+/// ```
+pub fn show_glyph_menu_with<State, B, C, R>(
+    controller: &NavigatorController<State>,
+    anchor: Rect,
+    entries: B,
+    configure: C,
+    on_result: R,
+) where
+    State: 'static,
+    B: Fn() -> Vec<MenuEntry> + 'static,
+    C: Fn(GlyphMenuView) -> GlyphMenuView + 'static,
+    R: Fn(&mut State, PopResult) + 'static,
+{
     let close_ctrl = controller.clone();
     let signal = Rc::new(Cell::new(0u64));
     let widget_signal = signal.clone();
@@ -675,10 +709,11 @@ pub fn show_glyph_menu<State, B, R>(
     controller.push_with_options(
         move || {
             let ctrl = close_ctrl.clone();
-            let mut view = glyph_menu(anchor, entries()).on_dismiss(move |result| match result {
-                Some(i) => ctrl.pop_with_result(PopResult::of(i)),
-                None => ctrl.pop(),
-            });
+            let mut view =
+                configure(glyph_menu(anchor, entries())).on_dismiss(move |result| match result {
+                    Some(i) => ctrl.pop_with_result(PopResult::of(i)),
+                    None => ctrl.pop(),
+                });
             view.dismiss_signal = Some(widget_signal.clone());
             any::<State, _>(view)
         },
@@ -2005,6 +2040,75 @@ mod tests {
             vec![None],
             "back request dismisses with no selection"
         );
+    }
+
+    /// Show a menu with a label wider than the default cap through `show`,
+    /// and return the widest painted rounded rect (the panel) and the state
+    /// after a scrim tap closes it.
+    fn shown_panel_width(
+        show: impl FnOnce(&NavigatorController<NavState>, Rect),
+    ) -> (f64, Vec<Option<usize>>) {
+        let controller: NavigatorController<NavState> = NavigatorController::new();
+        let mut root: RenderRoot<NavState, NavigatorView<NavState>> = RenderRoot::new();
+        let mut app = app_page(&controller);
+        let mut state = NavState::default();
+        let area = Size::new(400.0, 600.0);
+        root.rebuild(&mut app, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(area, &mut tcx as &mut dyn Any);
+
+        show(&controller, Rect::new(360.0, 10.0, 392.0, 42.0));
+        root.rebuild(&mut app, &mut state);
+        root.layout_with_text(area, &mut tcx as &mut dyn Any);
+        root.paint(&mut Recorder::default(), ft_ms(0.0));
+        let mut rec = Recorder::default();
+        root.paint(&mut rec, ft_ms(400.0));
+        let width = rec
+            .rrects
+            .iter()
+            .map(|(_, s, _, _)| s.width)
+            .fold(0.0, f64::max);
+
+        root.event(&mut state, &ev(PointerPhase::Down, 5.0, 300.0));
+        root.event(&mut state, &ev(PointerPhase::Up, 5.0, 300.0));
+        root.paint(&mut Recorder::default(), ft_ms(500.0));
+        root.paint(&mut Recorder::default(), ft_ms(800.0));
+        root.rebuild(&mut app, &mut state);
+        root.layout_with_text(area, &mut tcx as &mut dyn Any);
+        root.event(&mut state, &ev(PointerPhase::Move, 5.0, 300.0));
+        (width, state.results)
+    }
+
+    fn wide_items() -> Vec<MenuEntry> {
+        vec![menu_item(
+            "A command label that is much longer than the default panel cap allows",
+        )]
+    }
+
+    #[test]
+    fn show_glyph_menu_keeps_the_default_width_cap() {
+        let (width, _) = shown_panel_width(|c, anchor| {
+            show_glyph_menu(c, anchor, wide_items, |s: &mut NavState, r: PopResult| {
+                s.results.push(r.take::<usize>())
+            });
+        });
+        assert!(width <= MAX_WIDTH + 1e-6, "capped: {width}");
+    }
+
+    #[test]
+    fn show_glyph_menu_with_lays_out_wider_and_still_closes_with_its_result() {
+        let (width, results) = shown_panel_width(|c, anchor| {
+            show_glyph_menu_with(
+                c,
+                anchor,
+                wide_items,
+                // A dismissal set here must lose to the helper's own.
+                |menu| menu.max_width(380.0).on_dismiss(|_| {}),
+                |s: &mut NavState, r: PopResult| s.results.push(r.take::<usize>()),
+            );
+        });
+        assert!(width > MAX_WIDTH, "wider than the default cap: {width}");
+        assert_eq!(results, vec![None], "the helper's dismissal still pops");
     }
 
     // -- Focus on appear: no press needed --

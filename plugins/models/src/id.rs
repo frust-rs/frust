@@ -32,7 +32,13 @@ fn check_component(whole: &str, part: &str) -> Result<(), ModelsError> {
     if part == "." || part == ".." || part.starts_with('.') {
         return Err(invalid(whole, "component must not start with a dot"));
     }
-    if part.ends_with(".part") || part.ends_with(".frust-meta.json") {
+    // Case-blind: on Apple platforms the store sits on a case-insensitive file system, where
+    // `m.bin.PART` names the same file as the `.part` of `m.bin`.
+    let lower = part.to_ascii_lowercase();
+    if lower.ends_with(".part")
+        || lower.ends_with(".frust-meta.json")
+        || lower.ends_with(".part.frust-resume.json")
+    {
         return Err(invalid(whole, "component uses a reserved suffix"));
     }
     if part

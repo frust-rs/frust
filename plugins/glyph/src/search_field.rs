@@ -16,10 +16,11 @@
 //! focuses the input. Pressing the clear button, or a slot child, while the
 //! input holds focus keeps that focus.
 //!
-//! Text: the typed text and placeholder take the theme's monospace family at
-//! `text_input`'s default size. `text_input` offers no way to set a size
-//! without also fixing the text colour (`text_style` is all-or-nothing), so
-//! the themed ink is kept and the size is not reduced.
+//! Text: the typed text and placeholder take the theme's monospace family, the
+//! theme's ink and `text_input`'s default size. [`GlyphSearchFieldView::text_size`]
+//! sets only the size, for a dense layout; the ink and family keep resolving
+//! from the theme, and the size follows the user's text scale as the default
+//! does.
 
 use std::rc::Rc;
 
@@ -104,6 +105,7 @@ pub struct GlyphSearchFieldView<State: 'static> {
     enabled: bool,
     height: f64,
     corner_radius: f64,
+    text_size: Option<f32>,
     semantics_label: Option<String>,
 }
 
@@ -128,6 +130,7 @@ pub fn glyph_search_field<State: 'static>(
         enabled: true,
         height: DEFAULT_HEIGHT,
         corner_radius: DEFAULT_RADIUS,
+        text_size: None,
         semantics_label: None,
     }
 }
@@ -203,6 +206,16 @@ impl<State: 'static> GlyphSearchFieldView<State> {
         self
     }
 
+    /// The size of the typed text and placeholder, in logical px. Only the
+    /// size changes: the ink and the monospace family keep resolving from the
+    /// theme, and the size follows the text scale as the default does. Unset
+    /// keeps `text_input`'s default size. The box height does not shrink below
+    /// [`height`](Self::height).
+    pub fn text_size(mut self, size: f32) -> Self {
+        self.text_size = Some(size);
+        self
+    }
+
     /// The box height, in logical px (default 34). The box grows if the text
     /// or a slot view is taller.
     pub fn height(mut self, height: f64) -> Self {
@@ -243,6 +256,9 @@ impl<State: 'static> GlyphSearchFieldView<State> {
         .themed_mono_family()
         .enabled(self.enabled)
         .autofocus(self.autofocus);
+        if let Some(size) = self.text_size {
+            field = field.text_size(size);
+        }
         if let Some(label) = &self.semantics_label {
             field = field.label(label.clone());
         }
@@ -1002,6 +1018,29 @@ mod tests {
         assert!(bare.glyph_rect.is_none() && bare.leading.is_none());
         assert_eq!(bare.input.origin().x, PAD_X);
         assert_eq!(bare.input.size().width, WINDOW.width - PAD_X * 2.0);
+    }
+
+    #[test]
+    fn text_size_passes_through_to_the_input_and_default_is_unchanged() {
+        let default = layout_unrooted(&glyph_search_field::<()>("abc", |_, _| {}));
+        let small = layout_unrooted(&glyph_search_field::<()>("abc", |_, _| {}).text_size(8.0));
+        let large = layout_unrooted(&glyph_search_field::<()>("abc", |_, _| {}).text_size(40.0));
+        assert!(small.input.size().height < default.input.size().height);
+        assert!(large.input.size().height > default.input.size().height);
+        let unset = glyph_search_field::<()>("abc", |_, _| {});
+        assert!(unset.text_size.is_none(), "no size is passed by default");
+    }
+
+    #[test]
+    fn a_rebuild_that_changes_only_the_text_size_relayouts() {
+        let mut rig = Rig::new(None, |s: &mut S| {
+            let size = if s.value.is_empty() { 8.0 } else { 40.0 };
+            field(s).text_size(size)
+        });
+        let before = rig.widget().input.size().height;
+        rig.state.value = "x".into();
+        rig.pass();
+        assert!(rig.widget().input.size().height > before);
     }
 
     #[test]

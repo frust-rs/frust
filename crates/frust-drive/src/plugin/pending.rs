@@ -33,6 +33,9 @@ pub struct PendingContribution {
     pub contribution: Contribution,
     /// Which edit of `contribution` is missing.
     step: PendingStep,
+    /// For a [`PendingStep::ThemeParentConflict`] row, the plugin whose
+    /// parent is kept and that parent.
+    kept: Option<(String, String)>,
 }
 
 /// The edit of a contribution a [`PendingContribution`] row stands for.
@@ -47,6 +50,10 @@ enum PendingStep {
     /// activity does not use a defined `FrustAppTheme` and names no accepted
     /// Material theme, so the missing edits are the app's own.
     AppThemeMissing,
+    /// A [`Contribution::AndroidThemeParent`] another installed plugin
+    /// declared first with a different parent; the first stays, this one
+    /// is not applied.
+    ThemeParentConflict,
 }
 
 impl PendingContribution {
@@ -56,6 +63,15 @@ impl PendingContribution {
         match (&self.contribution, self.step) {
             (Contribution::SwiftPackageRef { package_name, .. }, PendingStep::GitignoreLink) => {
                 apply::gitignore_link_label(package_name)
+            }
+            (Contribution::AndroidThemeParent { parent }, PendingStep::ThemeParentConflict) => {
+                let (kept_plugin, kept_parent) = self.kept.clone().unwrap_or_default();
+                format!(
+                    "Android theme `FrustAppTheme` parent `{parent}` conflicts with `{kept_parent}` \
+                     from plugin `{kept_plugin}`, which is kept; plugin `{}` needs one of them \
+                     changed",
+                    self.plugin_id
+                )
             }
             _ => self.contribution.describe(),
         }
@@ -127,6 +143,7 @@ pub fn pending_contributions(
                 plugin_id: entry.spec.id.clone(),
                 contribution: contribution.clone(),
                 step,
+                kept: None,
             });
         }
         if let Contribution::SwiftPackageRef { package_name, .. } = contribution
@@ -137,10 +154,87 @@ pub fn pending_contributions(
                 plugin_id: entry.spec.id.clone(),
                 contribution: contribution.clone(),
                 step: PendingStep::GitignoreLink,
+                kept: None,
             });
         }
     }
     Ok(pending)
+}
+
+/// The Android theme parent `entry` declares for the project at
+/// `project_root`, if any (none when the app has no `android/`).
+fn declared_theme_parent<'e>(project_root: &Path, entry: &'e CatalogEntry) -> Option<&'e str> {
+    if !project_root.join(apply::ANDROID_DIR_REL).is_dir() {
+        return None;
+    }
+    entry.spec.base.iter().find_map(|c| match c {
+        Contribution::AndroidThemeParent { parent } => Some(&**parent),
+        _ => None,
+    })
+}
+
+/// The plugins of `catalog` in listing order: the built-in entries in
+/// catalog order, then the discovered ones by id. [`plugin_statuses`] lists
+/// in this order and [`sync_plugins`] applies the non-built-in tail of it.
+fn listing_order(catalog: &PluginCatalog) -> Vec<&CatalogEntry> {
+    let mut discovered: Vec<&CatalogEntry> = catalog
+        .iter()
+        .filter(|entry| !entry.is_built_in())
+        .collect();
+    discovered.sort_by(|a, b| a.spec.id.cmp(&b.spec.id));
+    catalog
+        .iter()
+        .filter(|entry| entry.is_built_in())
+        .chain(discovered)
+        .collect()
+}
+
+/// The row `entry` gets when another installed plugin of `catalog` is the one
+/// whose Android theme parent `FrustAppTheme` keeps and `entry` declares a
+/// different one: `entry`'s is not applied and is reported pending, naming
+/// both. The kept plugin is the installed one declaring the parent already
+/// in `themes.xml` (the first applied); none is kept when that parent is the
+/// app's own choice or no parent is written for the app. While nothing is
+/// applied yet it is the first installed manifest-described plugin in
+/// [`listing_order`] that declares one, the one [`sync_plugins`] applies
+/// first (a built-in is never applied by sync). Parents compare normalised
+/// ([`apply::normalise_style`]). `None` when `entry` declares no parent or
+/// is itself kept.
+fn theme_parent_conflict(
+    project_root: &Path,
+    catalog: &PluginCatalog,
+    installed: &BTreeSet<String>,
+    entry: &CatalogEntry,
+) -> Result<Option<PendingContribution>, PluginAddError> {
+    let Some(parent) = declared_theme_parent(project_root, entry) else {
+        return Ok(None);
+    };
+    let declaring: Vec<(&CatalogEntry, &str)> = listing_order(catalog)
+        .into_iter()
+        .filter(|other| installed.contains(&*other.spec.id))
+        .filter_map(|other| declared_theme_parent(project_root, other).map(|p| (other, p)))
+        .collect();
+    let kept = match apply::app_theme_parent_state(project_root)? {
+        apply::AppThemeParentState::Unmanaged | apply::AppThemeParentState::AppOwned => None,
+        apply::AppThemeParentState::Material(current) => declaring
+            .iter()
+            .find(|(_, p)| apply::normalise_style(p) == current),
+        apply::AppThemeParentState::Unset => {
+            declaring.iter().find(|(other, _)| !other.is_built_in())
+        }
+    };
+    Ok(kept.and_then(|&(other, kept_parent)| {
+        (other.spec.id != entry.spec.id
+            && apply::normalise_style(kept_parent) != apply::normalise_style(parent))
+        .then(|| PendingContribution {
+            plugin_id: entry.spec.id.clone(),
+            contribution: Contribution::AndroidThemeParent {
+                parent: Cow::Owned(parent.to_string()),
+            },
+            step: PendingStep::ThemeParentConflict,
+            kept: Some((other.spec.id.to_string(), kept_parent.to_string())),
+        })
+    }))
 }
 
 /// The platform directory a contribution edits a file under, if it edits
@@ -366,8 +460,11 @@ pub fn sync_plugins(
     catalog: &PluginCatalog,
 ) -> Result<SyncReport, PluginAddError> {
     let doc = apply::read_cargo_doc(project_root)?;
-    let entries: Vec<Cow<'_, CatalogEntry>> = catalog
-        .iter()
+    // Listing order, built-ins left out: the order a theme parent conflict is
+    // predicted in ([`theme_parent_conflict`]), the first plugin's parent
+    // being the one applied.
+    let entries: Vec<Cow<'_, CatalogEntry>> = listing_order(catalog)
+        .into_iter()
         .filter(|entry| !entry.is_built_in() && apply::entry_is_installed(entry, &doc))
         .map(|entry| for_project(project_root, entry))
         .collect();
@@ -494,22 +591,24 @@ pub fn plugin_statuses<'c>(
     catalog: &'c PluginCatalog,
 ) -> Result<Vec<(&'c CatalogEntry, PluginStatus)>, PluginAddError> {
     let installed = installed_plugin_ids(project_root, catalog)?;
-    let mut discovered: Vec<&CatalogEntry> = catalog
-        .iter()
-        .filter(|entry| !entry.is_built_in())
-        .collect();
-    discovered.sort_by(|a, b| a.spec.id.cmp(&b.spec.id));
-    Ok(catalog
-        .iter()
-        .filter(|entry| entry.is_built_in())
-        .chain(discovered)
+    Ok(listing_order(catalog)
+        .into_iter()
         .map(|entry| {
             let status = if !installed.contains(&*entry.spec.id) {
                 PluginStatus::NotInstalled
             } else {
                 match pending_contributions(project_root, entry, &[]) {
-                    Ok(pending) if pending.is_empty() => PluginStatus::Added,
-                    Ok(pending) => PluginStatus::Pending(pending.len()),
+                    Ok(mut pending) => {
+                        match theme_parent_conflict(project_root, catalog, &installed, entry) {
+                            Ok(conflict) => pending.extend(conflict),
+                            Err(err) => return (entry, PluginStatus::CheckFailed(err)),
+                        }
+                        if pending.is_empty() {
+                            PluginStatus::Added
+                        } else {
+                            PluginStatus::Pending(pending.len())
+                        }
+                    }
                     Err(err) => PluginStatus::CheckFailed(err),
                 }
             };
@@ -1783,13 +1882,285 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// A manifest declaring `parent` as the app theme parent.
+    fn theme_manifest(id: &str, parent: &str) -> String {
+        format!(
+            "[package.metadata.frust.plugin]\nid = \"{id}\"\nsummary = \"Theme\"\n\
+             [package.metadata.frust.plugin.android]\ntheme-parent = \"{parent}\"\n"
+        )
+    }
+
+    /// A manifest-declared parent is applied to the fixture app's
+    /// `themes.xml` exactly as the built-in one is, by the add and by sync.
+    #[test]
+    fn a_manifest_declared_theme_parent_rewrites_themes_xml_like_the_built_in() {
+        let root = temp_root("manifest-theme");
+        let built_in = scaffold_app(&root.join("built-in"));
+        apply::add_entry_with(&StubLocator::new(), &built_in, &theme_entry(), &[]).unwrap();
+
+        let app = scaffold_app(&root.join("manifest"));
+        let entry = plugin_entry(
+            &root,
+            "acme-theme",
+            "frust-acme-theme",
+            None,
+            &theme_manifest("acme-theme", "Theme.Material3.DayNight.NoActionBar"),
+        );
+        depend(&app, "frust-acme-theme = { path = \"../acme-theme\" }");
+        let pending = pending_contributions(&app, &entry, &[]).unwrap();
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        let catalog = catalog(vec![entry]);
+        let report = sync_plugins(&app, &catalog).unwrap();
+        assert!(report.changed());
+        assert_eq!(
+            read(&app, apply::THEMES_REL),
+            read(&built_in, apply::THEMES_REL)
+        );
+        assert!(!sync_plugins(&app, &catalog).unwrap().changed());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A manifest-declared parent is refused when the app has no
+    /// `FrustAppTheme`, before anything is written.
+    #[test]
+    fn a_manifest_declared_theme_parent_is_refused_without_the_app_theme() {
+        let root = temp_root("manifest-theme-refused");
+        let app = scaffold_app(&root);
+        let entry = plugin_entry(
+            &root,
+            "acme-theme",
+            "frust-acme-theme",
+            None,
+            &theme_manifest("acme-theme", "Theme.Material3.DayNight.NoActionBar"),
+        );
+        depend(&app, "frust-acme-theme = { path = \"../acme-theme\" }");
+        drop_app_theme(&app, "@android:style/Theme.Material.NoActionBar");
+        let rows = pending_contributions(&app, &entry, &[]).unwrap();
+        assert_eq!(rows[0].step, PendingStep::AppThemeMissing);
+        assert!(rows[0].manual_edits().is_some());
+        let before = snapshot(&app);
+        let catalog = catalog(vec![entry]);
+        assert!(matches!(
+            sync_plugins(&app, &catalog),
+            Err(PluginAddError::AndroidAppThemeMissing { .. })
+        ));
+        assert_eq!(snapshot(&app), before);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Two installed plugins declaring different parents: the first in
+    /// listing order stays applied, the second is pending naming both.
+    #[test]
+    fn two_different_theme_parents_keep_the_first_and_report_the_second_pending() {
+        let root = temp_root("theme-conflict");
+        let app = scaffold_app(&root);
+        let first = plugin_entry(
+            &root,
+            "acme-a",
+            "frust-acme-a",
+            None,
+            &theme_manifest("acme-a", "Theme.Material3.DayNight.NoActionBar"),
+        );
+        let second = plugin_entry(
+            &root,
+            "acme-b",
+            "frust-acme-b",
+            None,
+            &theme_manifest("acme-b", "Theme.MaterialComponents.DayNight.NoActionBar"),
+        );
+        depend(&app, "frust-acme-a = { path = \"../acme-a\" }");
+        depend(&app, "frust-acme-b = { path = \"../acme-b\" }");
+        let catalog = catalog(vec![second, first]);
+        sync_plugins(&app, &catalog).unwrap();
+        let themes = read(&app, apply::THEMES_REL);
+        assert!(
+            themes.contains("Theme.Material3.DayNight.NoActionBar"),
+            "{themes}"
+        );
+        assert!(!themes.contains("Theme.MaterialComponents"), "{themes}");
+
+        let statuses = plugin_statuses(&app, &catalog).unwrap();
+        let status = |id: &str| {
+            statuses
+                .iter()
+                .find(|(e, _)| &*e.spec.id == id)
+                .map(|(_, s)| s.to_string())
+                .unwrap()
+        };
+        assert_eq!(status("acme-a"), "added");
+        assert_eq!(status("acme-b"), "1 pending");
+
+        let installed = installed_plugin_ids(&app, &catalog).unwrap();
+        let entry = catalog.iter().find(|e| &*e.spec.id == "acme-b").unwrap();
+        let row = theme_parent_conflict(&app, &catalog, &installed, entry)
+            .unwrap()
+            .unwrap();
+        let text = row.describe();
+        for name in [
+            "acme-a",
+            "acme-b",
+            "Theme.Material3.DayNight.NoActionBar",
+            "Theme.MaterialComponents.DayNight.NoActionBar",
+        ] {
+            assert!(text.contains(name), "{text}");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    const M3: &str = "Theme.Material3.DayNight.NoActionBar";
+    const MC: &str = "Theme.MaterialComponents.DayNight.NoActionBar";
+
+    /// An app depending on the discovered plugins `acme-a` (parent `pa`) and
+    /// `acme-b` (parent `pb`), and its catalog.
+    fn theme_app(root: &Path, pa: &str, pb: &str) -> (PathBuf, PluginCatalog) {
+        let app = scaffold_app(root);
+        let a = plugin_entry(
+            root,
+            "acme-a",
+            "frust-acme-a",
+            None,
+            &theme_manifest("acme-a", pa),
+        );
+        let b = plugin_entry(
+            root,
+            "acme-b",
+            "frust-acme-b",
+            None,
+            &theme_manifest("acme-b", pb),
+        );
+        depend(&app, "frust-acme-a = { path = \"../acme-a\" }");
+        depend(&app, "frust-acme-b = { path = \"../acme-b\" }");
+        (app, catalog(vec![a, b]))
+    }
+
+    /// Adds only plugin `id` of `catalog` to the app, as an add would.
+    fn apply_one(app: &Path, catalog: &PluginCatalog, id: &str) {
+        let entry = catalog.find(id).unwrap();
+        apply::add_entry_with(&CatalogLocated, app, &for_project(app, entry), &[]).unwrap();
+    }
+
+    /// The conflict rows of every installed plugin: `(plugin, kept plugin)`.
+    fn conflicts(app: &Path, catalog: &PluginCatalog) -> Vec<(String, String)> {
+        let installed = installed_plugin_ids(app, catalog).unwrap();
+        catalog
+            .iter()
+            .filter(|e| installed.contains(&*e.spec.id))
+            .filter_map(|e| {
+                theme_parent_conflict(app, catalog, &installed, e)
+                    .unwrap()
+                    .map(|row| (e.spec.id.to_string(), row.kept.unwrap().0))
+            })
+            .collect()
+    }
+
+    fn app_parent(app: &Path) -> String {
+        let themes = read(app, apply::THEMES_REL);
+        let at = themes.find("FrustAppTheme").unwrap();
+        let rest = &themes[at..];
+        let start = rest.find("parent=\"").unwrap() + 8;
+        rest[start..start + rest[start..].find('"').unwrap()].to_string()
+    }
+
+    /// The higher-id plugin applied first keeps its parent; the report names
+    /// it as kept and the lower-id one as conflicting, as the file says.
+    #[test]
+    fn the_plugin_applied_first_is_the_kept_one_even_with_the_higher_id() {
+        let root = temp_root("theme-kept-high");
+        let (app, catalog) = theme_app(&root, M3, MC);
+        apply_one(&app, &catalog, "acme-b");
+        assert_eq!(app_parent(&app), MC);
+        assert_eq!(
+            conflicts(&app, &catalog),
+            [("acme-a".to_string(), "acme-b".to_string())]
+        );
+        // Sync cannot change it, and the report stays right.
+        sync_plugins(&app, &catalog).unwrap();
+        assert_eq!(app_parent(&app), MC);
+        assert_eq!(
+            conflicts(&app, &catalog),
+            [("acme-a".to_string(), "acme-b".to_string())]
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A discovered plugin applied first; the built-in installed after it is
+    /// the one reported as conflicting.
+    #[test]
+    fn a_discovered_plugin_applied_first_is_kept_over_the_built_in() {
+        let root = temp_root("theme-kept-built-in");
+        let (app, catalog) = theme_app(&root, MC, MC);
+        apply_one(&app, &catalog, "acme-a");
+        depend(&app, "frust-native-widgets = \"0.1\"");
+        assert_eq!(app_parent(&app), MC);
+        assert_eq!(
+            conflicts(&app, &catalog),
+            [("native-widgets".to_string(), "acme-a".to_string())]
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A Material parent the app chose itself, which two plugins declare
+    /// differently from: no conflict row for either.
+    #[test]
+    fn an_app_owned_material_parent_is_no_conflict() {
+        let root = temp_root("theme-app-owned");
+        let (app, catalog) = theme_app(&root, M3, "Theme.Material3.Light.NoActionBar");
+        let themes =
+            read(&app, apply::THEMES_REL).replace("android:Theme.Material.NoActionBar", MC);
+        fs::write(app.join(apply::THEMES_REL), themes).unwrap();
+        assert!(conflicts(&app, &catalog).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// An activity theme that is itself an accepted Material one: nothing is
+    /// written, so nothing conflicts.
+    #[test]
+    fn an_accepted_activity_theme_is_no_conflict() {
+        let root = temp_root("theme-activity");
+        let (app, catalog) = theme_app(&root, M3, MC);
+        drop_app_theme(&app, "@style/Theme.Material3.DayNight.NoActionBar");
+        assert!(conflicts(&app, &catalog).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Nothing applied yet: the prediction (the first discovered plugin by id,
+    /// never the built-in) is what sync then writes.
+    #[test]
+    fn before_anything_is_applied_the_status_predicts_what_sync_writes() {
+        let root = temp_root("theme-predict");
+        let (app, catalog) = theme_app(&root, MC, M3);
+        depend(&app, "frust-native-widgets = \"0.1\"");
+        let predicted = conflicts(&app, &catalog);
+        assert_eq!(
+            predicted,
+            [
+                ("native-widgets".to_string(), "acme-a".to_string()),
+                ("acme-b".to_string(), "acme-a".to_string()),
+            ]
+        );
+        sync_plugins(&app, &catalog).unwrap();
+        assert_eq!(app_parent(&app), MC);
+        assert_eq!(conflicts(&app, &catalog), predicted);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// `@style/X` and `X` are one style.
+    #[test]
+    fn the_two_spellings_of_a_style_compare_equal() {
+        let root = temp_root("theme-spelling");
+        let (app, catalog) = theme_app(&root, M3, &format!("@style/{M3}"));
+        apply_one(&app, &catalog, "acme-a");
+        assert!(conflicts(&app, &catalog).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
     /// A built-in entry carrying only a Material 3 theme parent.
     fn theme_entry() -> CatalogEntry {
         CatalogEntry::built_in(crate::plugin::PluginSpec {
             id: Cow::Borrowed("acme-theme"),
             crate_dir: Cow::Borrowed("acme-theme"),
             base: Cow::Owned(vec![Contribution::AndroidThemeParent {
-                parent: "Theme.Material3.DayNight.NoActionBar",
+                parent: Cow::Borrowed("Theme.Material3.DayNight.NoActionBar"),
             }]),
             ..crate::plugin::PluginSpec::DEFAULT
         })

@@ -8,6 +8,13 @@
 //! and the part is promoted with [`ModelStore::finalize_file`]. A cancel keeps the part for a
 //! later resume; a size or digest mismatch deletes it.
 //!
+//! A part file also gets a small resume sidecar holding the strong `ETag` (else the
+//! `Last-Modified`) of the response that began it, or of the first `206` that extended a part
+//! without one, with the URL and the origin that answered. A resume sends it as `If-Range` to
+//! that origin only, so a file that changed upstream comes back whole as a `200` and restarts
+//! from zero. A sidecar of another URL means the part came from elsewhere: it restarts from
+//! zero too. No stored validator: resume as before.
+//!
 //! # Sink contract
 //!
 //! The sink runs on the download thread, never the caller's and never the UI thread. Every
@@ -18,12 +25,13 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use ureq::Body;
 use ureq::http::Response;
@@ -31,14 +39,11 @@ use ureq::http::Response;
 use crate::error::{HubError, ModelsError};
 use crate::hub::{HubClient, check_status, check_url, header, refuse_ui_thread};
 use crate::id::ModelId;
-use crate::store::{LocalModel, ModelManifest, ModelSource, ModelStore};
+use crate::store::{Claim, LocalModel, ModelManifest, ModelSource, ModelStore};
 
 const CHUNK: usize = 1024 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 const PROGRESS_BYTES: u64 = 1024 * 1024;
-
-/// Final paths of every file a running download owns.
-static ACTIVE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// Receives the events of one download; see the module's sink contract.
 pub type DownloadSink = Arc<dyn Fn(DownloadEvent) + Send + Sync>;
@@ -199,9 +204,9 @@ pub struct Downloader;
 impl Downloader {
     /// Starts `request` on a new `frust-models-dl` thread and returns at once.
     ///
-    /// Fails with [`ModelsError::Busy`] when another download already targets one of its files
-    /// (or the request names a file twice), and with [`HubError::InsecureUrl`] for a URL that is
-    /// neither `https://` nor loopback `http://`.
+    /// Fails with [`ModelsError::Busy`] when another download or an import already targets one
+    /// of its files (or the request names a file twice), and with [`HubError::InsecureUrl`] for
+    /// a URL that is neither `https://` nor loopback `http://`.
     pub fn start(
         client: &HubClient,
         store: &ModelStore,
@@ -271,30 +276,6 @@ impl DownloadHandle {
     }
 }
 
-/// Exclusive ownership of the final paths of one download.
-struct Claim(Vec<PathBuf>);
-
-impl Claim {
-    fn acquire(paths: impl Iterator<Item = PathBuf>) -> Result<Self, ModelsError> {
-        let paths: Vec<PathBuf> = paths.collect();
-        let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-        for (i, path) in paths.iter().enumerate() {
-            if active.contains(path) || paths[..i].contains(path) {
-                return Err(ModelsError::Busy);
-            }
-        }
-        active.extend(paths.iter().cloned());
-        Ok(Self(paths))
-    }
-}
-
-impl Drop for Claim {
-    fn drop(&mut self) {
-        let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-        active.retain(|p| !self.0.contains(p));
-    }
-}
-
 struct Progress {
     bytes: u64,
     totals: Vec<Option<u64>>,
@@ -314,6 +295,13 @@ impl Progress {
     }
 }
 
+/// The part file being filled, the hash of its bytes so far and its length.
+struct PartState<'a> {
+    file: &'a mut File,
+    hasher: &'a mut Sha256,
+    len: &'a mut u64,
+}
+
 struct Job {
     client: HubClient,
     store: ModelStore,
@@ -328,7 +316,7 @@ fn now_unix() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn to_hex(bytes: &[u8]) -> String {
+pub(crate) fn to_hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {
@@ -350,6 +338,83 @@ fn content_range(value: &str) -> (Option<u64>, Option<u64>) {
         .split_once('-')
         .and_then(|(s, _)| s.trim().parse().ok());
     (start, total.trim().parse().ok())
+}
+
+/// The header a stored validator came from. Only validators of one kind are compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum ValidatorKind {
+    #[serde(rename = "etag")]
+    ETag,
+    #[serde(rename = "last_modified")]
+    LastModified,
+}
+
+/// The validator of the response that started a part file, kept beside it.
+#[derive(Debug, Serialize, Deserialize)]
+struct ResumeRecord {
+    /// The URL that was requested; a different URL means the part came from elsewhere.
+    url: String,
+    /// `scheme://host:port` of the response that served the bytes and gave the validator.
+    origin: String,
+    /// A strong `ETag`, else the `Last-Modified` value, verbatim.
+    validator: String,
+    /// Which of the two `validator` is.
+    kind: ValidatorKind,
+}
+
+/// What the resume sidecar says about an existing part file.
+enum PartOrigin {
+    /// No readable record: resume without a validator.
+    Unknown,
+    /// The record of this URL.
+    Recorded(ResumeRecord),
+    /// A record of another URL: the part holds another file's bytes.
+    Foreign,
+}
+
+/// The strong `ETag` and the `Last-Modified` of a response. A weak tag (`W/...`) is not kept:
+/// it promises only equivalence, not the same bytes, and `If-Range` forbids it.
+struct Validators {
+    etag: Option<String>,
+    last_modified: Option<String>,
+}
+
+impl Validators {
+    fn of(response: &Response<Body>) -> Self {
+        let read = |name| {
+            header(response, name)
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        };
+        Self {
+            etag: read("etag").filter(|v| !v.starts_with("W/") && !v.starts_with("w/")),
+            last_modified: read("last-modified"),
+        }
+    }
+
+    /// The one to store: the strong `ETag`, else the `Last-Modified`.
+    fn preferred(self) -> Option<(ValidatorKind, String)> {
+        match self {
+            Self {
+                etag: Some(tag), ..
+            } => Some((ValidatorKind::ETag, tag)),
+            Self {
+                last_modified: Some(date),
+                ..
+            } => Some((ValidatorKind::LastModified, date)),
+            _ => None,
+        }
+    }
+
+    /// Whether the response names other bytes than `record`: only a validator of the record's
+    /// kind is evidence, and a response without one proves nothing.
+    fn contradict(&self, record: &ResumeRecord) -> bool {
+        let same_kind = match record.kind {
+            ValidatorKind::ETag => &self.etag,
+            ValidatorKind::LastModified => &self.last_modified,
+        };
+        same_kind.as_ref().is_some_and(|v| *v != record.validator)
+    }
 }
 
 /// Errors after which the partial file cannot be resumed.
@@ -469,6 +534,7 @@ impl Job {
             Err(err) => {
                 if discards_part(&err) {
                     let _ = fs::remove_file(&part);
+                    self.store.remove_resume(&item.id);
                 }
                 return Err(err);
             }
@@ -486,6 +552,7 @@ impl Job {
         };
         if let Some(err) = mismatch {
             let _ = fs::remove_file(&part);
+            self.store.remove_resume(&item.id);
             return Err(err.into());
         }
         let manifest = ModelManifest {
@@ -517,14 +584,31 @@ impl Job {
             .truncate(false)
             .open(part)?;
         let mut len = self.usable_part_len(item);
+        let mut resume = None;
+        if len > 0 {
+            match self.load_resume(item) {
+                PartOrigin::Recorded(record) => resume = Some(record),
+                PartOrigin::Unknown => {}
+                PartOrigin::Foreign => {
+                    p.bytes = p.bytes.saturating_sub(len);
+                    len = 0;
+                }
+            }
+        }
         if len == 0 {
             file.set_len(0)?;
+            self.store.remove_resume(&item.id);
         }
         let mut hasher = Sha256::new();
         self.hash_existing(&mut file, &mut hasher, len)?;
         file.seek(SeekFrom::Start(len))?;
         if !(len > 0 && item.size == Some(len)) {
-            self.transfer(index, item, &mut file, &mut hasher, &mut len, p)?;
+            let part = PartState {
+                file: &mut file,
+                hasher: &mut hasher,
+                len: &mut len,
+            };
+            self.transfer(index, item, part, resume, p)?;
         }
         self.emit_progress(p, index, true);
         (self.sink)(DownloadEvent::Verifying { file_index: index });
@@ -567,29 +651,48 @@ impl Job {
         Ok(())
     }
 
+    /// Requests the rest of the part, with `resume`'s validator when it has one, and copies
+    /// the body in; restarts from zero when the answer shows the part cannot be extended.
     fn transfer(
         &self,
         index: usize,
         item: &DownloadItem,
-        file: &mut File,
-        hasher: &mut Sha256,
-        len: &mut u64,
+        part: PartState<'_>,
+        mut resume: Option<ResumeRecord>,
         p: &mut Progress,
     ) -> Result<(), ModelsError> {
+        let PartState { file, hasher, len } = part;
         for attempt in 1..=2 {
             let range_from = (*len > 0).then_some(*len);
-            let mut response = self.client.get(&item.url, &[], range_from)?;
+            let if_range = resume
+                .as_ref()
+                .filter(|_| range_from.is_some())
+                .map(|r| (r.origin.as_str(), r.validator.as_str()));
+            let (mut response, origin) =
+                self.client
+                    .get_with_validator(&item.url, &[], range_from, if_range)?;
             let code = response.status().as_u16();
             let range = header(&response, "content-range").map(|v| content_range(&v));
             let total = match (code, range_from) {
                 (206, Some(from)) => {
                     let (start, total) = range.unwrap_or((None, None));
-                    if start != Some(from) {
+                    // A server that ignored `If-Range` still names the file it served.
+                    let validators = Validators::of(&response);
+                    let changed = resume
+                        .as_ref()
+                        .is_some_and(|r| origin == r.origin && validators.contradict(r));
+                    if start != Some(from) || changed {
                         if attempt == 2 {
                             return Err(unexpected(code, "content range does not match"));
                         }
+                        self.drop_resume(item, &mut resume);
                         Self::restart(file, hasher, len, p)?;
                         continue;
+                    }
+                    if resume.is_none() {
+                        // Nothing protected the bytes already on disk; this response's
+                        // validator protects the ones that follow from a later break.
+                        self.save_resume(item, &origin, validators.preferred());
                     }
                     total
                 }
@@ -597,6 +700,7 @@ impl Job {
                     if *len > 0 {
                         Self::restart(file, hasher, len, p)?;
                     }
+                    self.save_resume(item, &origin, Validators::of(&response).preferred());
                     header(&response, "content-length").and_then(|v| v.trim().parse().ok())
                 }
                 (416, Some(from)) => {
@@ -607,6 +711,7 @@ impl Job {
                     if attempt == 2 {
                         return Err(unexpected(code, "range not satisfiable"));
                     }
+                    self.drop_resume(item, &mut resume);
                     Self::restart(file, hasher, len, p)?;
                     continue;
                 }
@@ -631,6 +736,58 @@ impl Job {
             return self.copy_body(index, response, file, hasher, len, p);
         }
         Err(unexpected(0, "no usable response"))
+    }
+
+    /// What the resume sidecar of `item` says about its part file. An unreadable record is
+    /// deleted and the part resumes without a validator; a record of another URL is
+    /// [`PartOrigin::Foreign`], and the caller discards the part with it.
+    fn load_resume(&self, item: &DownloadItem) -> PartOrigin {
+        let Ok(bytes) = fs::read(self.store.resume_path_for(&item.id)) else {
+            return PartOrigin::Unknown;
+        };
+        match serde_json::from_slice::<ResumeRecord>(&bytes) {
+            Ok(record) if record.url == item.url => PartOrigin::Recorded(record),
+            Ok(_) => PartOrigin::Foreign,
+            Err(err) => {
+                log::debug!("ignoring unreadable resume sidecar of {}: {err}", item.id);
+                self.store.remove_resume(&item.id);
+                PartOrigin::Unknown
+            }
+        }
+    }
+
+    /// Records the validator of the response that starts or first extends a part file; none
+    /// to record removes the sidecar so a stale one never meets a new part.
+    fn save_resume(
+        &self,
+        item: &DownloadItem,
+        origin: &str,
+        validator: Option<(ValidatorKind, String)>,
+    ) {
+        let Some((kind, validator)) = validator else {
+            self.store.remove_resume(&item.id);
+            return;
+        };
+        let record = ResumeRecord {
+            url: item.url.clone(),
+            origin: origin.to_owned(),
+            validator,
+            kind,
+        };
+        let saved = serde_json::to_vec(&record)
+            .map_err(std::io::Error::other)
+            .and_then(|json| {
+                frust_paths::atomic_write(&self.store.resume_path_for(&item.id), &json)
+            });
+        if let Err(err) = saved {
+            log::warn!("cannot write resume sidecar: {err}");
+            self.store.remove_resume(&item.id);
+        }
+    }
+
+    fn drop_resume(&self, item: &DownloadItem, resume: &mut Option<ResumeRecord>) {
+        self.store.remove_resume(&item.id);
+        *resume = None;
     }
 
     fn copy_body(
@@ -733,5 +890,493 @@ mod tests {
             Err(HubError::InsecureUrl)
         );
         assert_eq!(check_url("file:///etc/passwd"), Err(HubError::InsecureUrl));
+    }
+
+    mod resume {
+        use super::*;
+        use std::collections::HashMap;
+        use std::io::BufRead;
+        use std::net::{SocketAddr, TcpListener, TcpStream};
+        use std::path::PathBuf;
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::{Mutex, Once};
+
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+        struct Temp(PathBuf);
+
+        impl Temp {
+            fn new() -> Self {
+                let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+                let dir = std::env::temp_dir()
+                    .join(format!("frust-models-resume-{}-{n}", std::process::id()));
+                fs::create_dir_all(&dir).unwrap();
+                Self(dir)
+            }
+        }
+
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        type Headers = HashMap<String, String>;
+
+        /// What the loopback server knows about the one file it serves.
+        struct Served {
+            body: Vec<u8>,
+            etag: Option<String>,
+            last_modified: Option<String>,
+            /// Send only this many body bytes, then close (a transfer that breaks).
+            truncate_to: Option<usize>,
+            /// Answer `If-Range` as RFC 9110 says; when false, ignore it.
+            honour_if_range: bool,
+        }
+
+        struct Server {
+            addr: SocketAddr,
+            served: Arc<Mutex<Served>>,
+            seen: Arc<Mutex<Vec<Headers>>>,
+        }
+
+        fn body_of(seed: u8, len: usize) -> Vec<u8> {
+            (0..len).map(|i| (i as u8).wrapping_add(seed)).collect()
+        }
+
+        fn read_request(stream: &TcpStream) -> Option<Headers> {
+            let mut reader = std::io::BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).ok()?;
+            let mut headers = Headers::new();
+            loop {
+                line.clear();
+                reader.read_line(&mut line).ok()?;
+                let line = line.trim_end();
+                if line.is_empty() {
+                    return Some(headers);
+                }
+                let (k, v) = line.split_once(':')?;
+                headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+            }
+        }
+
+        fn serve(served: Served) -> Server {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let served = Arc::new(Mutex::new(served));
+            let seen: Arc<Mutex<Vec<Headers>>> = Arc::default();
+            let (state, log) = (served.clone(), seen.clone());
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { return };
+                    let Some(headers) = read_request(&stream) else {
+                        continue;
+                    };
+                    let s = state.lock().unwrap();
+                    let current = s.etag.clone().or_else(|| s.last_modified.clone());
+                    let mut from = headers
+                        .get("range")
+                        .and_then(|r| r.strip_prefix("bytes="))
+                        .and_then(|r| r.strip_suffix('-'))
+                        .and_then(|r| r.parse::<usize>().ok());
+                    if s.honour_if_range
+                        && let Some(v) = headers.get("if-range")
+                        && Some(v) != current.as_ref()
+                    {
+                        from = None;
+                    }
+                    let total = s.body.len();
+                    let (status, start) = match from {
+                        Some(f) if f < total => (
+                            format!(
+                                "206 Partial Content\r\nContent-Range: bytes {f}-{}/{total}",
+                                total - 1
+                            ),
+                            f,
+                        ),
+                        _ => ("200 OK".to_owned(), 0),
+                    };
+                    let mut head = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                        total - start
+                    );
+                    if let Some(e) = &s.etag {
+                        head.push_str(&format!("ETag: {e}\r\n"));
+                    }
+                    if let Some(m) = &s.last_modified {
+                        head.push_str(&format!("Last-Modified: {m}\r\n"));
+                    }
+                    head.push_str("\r\n");
+                    let body = &s.body[start..];
+                    let sent = s.truncate_to.map_or(body.len(), |t| t.min(body.len()));
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(&body[..sent]);
+                    drop(s);
+                    log.lock().unwrap().push(headers);
+                }
+            });
+            Server { addr, served, seen }
+        }
+
+        fn fixture(body: Vec<u8>, etag: Option<&str>, last_modified: Option<&str>) -> Server {
+            serve(Served {
+                body,
+                etag: etag.map(str::to_owned),
+                last_modified: last_modified.map(str::to_owned),
+                truncate_to: None,
+                honour_if_range: true,
+            })
+        }
+
+        fn download(server: &Server, store: &ModelStore) -> Result<Vec<LocalModel>, ModelsError> {
+            let url = format!("http://{}/m.onnx", server.addr);
+            let id: ModelId = "ns/repo/m.onnx".parse().unwrap();
+            let request = DownloadRequest::from_url(url, id, None, None).unwrap();
+            let sink: DownloadSink = Arc::new(|_| {});
+            let client = HubClient::new().unwrap();
+            Downloader::start(&client, store, request, sink)?.wait()
+        }
+
+        fn id() -> ModelId {
+            "ns/repo/m.onnx".parse().unwrap()
+        }
+
+        fn breaks_after(server: &Server, n: usize) {
+            server.served.lock().unwrap().truncate_to = Some(n);
+        }
+
+        fn heals(server: &Server) {
+            server.served.lock().unwrap().truncate_to = None;
+        }
+
+        #[test]
+        fn unchanged_file_resumes_with_if_range_and_appends() {
+            let tmp = Temp::new();
+            let store = ModelStore::with_root(tmp.0.clone()).unwrap();
+            let body = body_of(1, 3000);
+            let server = fixture(body.clone(), Some("\"v1\""), None);
+            breaks_after(&server, 1200);
+            assert!(download(&server, &store).is_err());
+            assert_eq!(store.in_progress(), vec![(id(), 1200)]);
+            heals(&server);
+            let done = download(&server, &store).unwrap();
+            assert_eq!(fs::read(&done[0].path).unwrap(), body);
+            let seen = server.seen.lock().unwrap();
+            assert_eq!(seen[0].get("if-range"), None);
+            assert_eq!(
+                seen[1].get("range").map(String::as_str),
+                Some("bytes=1200-")
+            );
+            assert_eq!(seen[1].get("if-range").map(String::as_str), Some("\"v1\""));
+            assert_eq!(seen.len(), 2);
+        }
+
+        #[test]
+        fn file_changed_between_attempts_restarts_and_ends_correct() {
+            for honour in [true, false] {
+                let tmp = Temp::new();
+                let store = ModelStore::with_root(tmp.0.clone()).unwrap();
+                let server = fixture(body_of(1, 3000), Some("\"v1\""), None);
+                server.served.lock().unwrap().honour_if_range = honour;
+                breaks_after(&server, 1000);
+                assert!(download(&server, &store).is_err());
+                let new_body = body_of(9, 3000);
+                {
+                    let mut s = server.served.lock().unwrap();
+                    s.body = new_body.clone();
+                    s.etag = Some("\"v2\"".into());
+                    s.truncate_to = None;
+                }
+                let done = download(&server, &store).unwrap();
+                assert_eq!(
+                    fs::read(&done[0].path).unwrap(),
+                    new_body,
+                    "honour={honour}"
+                );
+                assert_eq!(done[0].manifest.as_ref().unwrap().size_bytes, 3000);
+            }
+        }
+
+        #[test]
+        fn weak_etag_is_not_used_and_last_modified_is() {
+            let tmp = Temp::new();
+            let store = ModelStore::with_root(tmp.0.clone()).unwrap();
+            let server = fixture(body_of(1, 2000), Some("W/\"weak\""), None);
+            breaks_after(&server, 500);
+            assert!(download(&server, &store).is_err());
+            assert!(!store.resume_path_for(&id()).exists());
+            heals(&server);
+            download(&server, &store).unwrap();
+            assert_eq!(server.seen.lock().unwrap()[1].get("if-range"), None);
+
+            let tmp = Temp::new();
+            let store = ModelStore::with_root(tmp.0.clone()).unwrap();
+            let date = "Wed, 21 Oct 2026 07:28:00 GMT";
+            let server = fixture(body_of(1, 2000), Some("W/\"weak\""), Some(date));
+            breaks_after(&server, 500);
+            assert!(download(&server, &store).is_err());
+            heals(&server);
+            server.served.lock().unwrap().etag = None;
+            download(&server, &store).unwrap();
+            let seen = server.seen.lock().unwrap();
+            assert_eq!(seen[1].get("if-range").map(String::as_str), Some(date));
+        }
+
+        #[test]
+        fn no_stored_validator_resumes_as_before() {
+            let tmp = Temp::new();
+            let store = ModelStore::with_root(tmp.0.clone()).unwrap();
+            let body = body_of(2, 2000);
+            let server = fixture(body.clone(), None, None);
+            let part = store.part_path_for(&id());
+            fs::create_dir_all(part.parent().unwrap()).unwrap();
+            fs::write(&part, &body[..700]).unwrap();
+            let done = download(&server, &store).unwrap();
+            assert_eq!(fs::read(&done[0].path).unwrap(), body);
+            let seen = server.seen.lock().unwrap();
+            assert_eq!(seen[0].get("range").map(String::as_str), Some("bytes=700-"));
+            assert_eq!(seen[0].get("if-range"), None);
+        }
+
+        #[test]
+        fn sidecar_lifecycle() {
+            let tmp = Temp::new();
+            let store = ModelStore::with_root(tmp.0.clone()).unwrap();
+            let server = fixture(body_of(1, 2000), Some("\"v1\""), None);
+            breaks_after(&server, 600);
+            assert!(download(&server, &store).is_err());
+            let sidecar = store.resume_path_for(&id());
+            assert!(sidecar.exists());
+            // Ignored by the store's listing.
+            assert!(store.list().is_empty());
+            assert_eq!(store.in_progress(), vec![(id(), 600)]);
+            assert_eq!(store.total_bytes(), 0);
+            // Removed on finalise.
+            heals(&server);
+            download(&server, &store).unwrap();
+            assert!(!sidecar.exists());
+            assert_eq!(store.list().len(), 1);
+            // Removed with the model.
+            fs::write(&sidecar, "{}").unwrap();
+            store.remove(&id()).unwrap();
+            assert!(!sidecar.exists());
+        }
+
+        fn write_record(store: &ModelStore, record: &ResumeRecord) {
+            fs::write(
+                store.resume_path_for(&id()),
+                serde_json::to_vec(record).unwrap(),
+            )
+            .unwrap();
+        }
+
+        fn stage_part(store: &ModelStore, bytes: &[u8]) {
+            let part = store.part_path_for(&id());
+            fs::create_dir_all(part.parent().unwrap()).unwrap();
+            fs::write(&part, bytes).unwrap();
+        }
+
+        fn origin_of(server: &Server) -> String {
+            format!("http://127.0.0.1:{}", server.addr.port())
+        }
+
+        #[test]
+        fn a_record_of_another_url_discards_the_part_and_restarts() {
+            let tmp = Temp::new();
+            let store = ModelStore::with_root(tmp.0.clone()).unwrap();
+            let body = body_of(3, 2000);
+            let server = fixture(body.clone(), Some("\"v1\""), None);
+            stage_part(&store, &body_of(77, 400));
+            write_record(
+                &store,
+                &ResumeRecord {
+                    url: format!("http://{}/other.onnx", server.addr),
+                    origin: origin_of(&server),
+                    validator: "\"v1\"".into(),
+                    kind: ValidatorKind::ETag,
+                },
+            );
+            let done = download(&server, &store).unwrap();
+            assert_eq!(fs::read(&done[0].path).unwrap(), body);
+            let seen = server.seen.lock().unwrap();
+            assert_eq!(seen[0].get("range"), None);
+            assert_eq!(seen[0].get("if-range"), None);
+            assert!(!store.resume_path_for(&id()).exists());
+        }
+
+        #[test]
+        fn a_garbage_record_is_ignored_and_removed() {
+            let tmp = Temp::new();
+            let store = ModelStore::with_root(tmp.0.clone()).unwrap();
+            let body = body_of(5, 2000);
+            let server = fixture(body.clone(), None, None);
+            stage_part(&store, &body[..400]);
+            fs::write(store.resume_path_for(&id()), b"not a record").unwrap();
+            breaks_after(&server, 300);
+            assert!(download(&server, &store).is_err());
+            assert!(!store.resume_path_for(&id()).exists());
+            assert_eq!(store.in_progress(), vec![(id(), 700)]);
+            heals(&server);
+            let done = download(&server, &store).unwrap();
+            assert_eq!(fs::read(&done[0].path).unwrap(), body);
+            let seen = server.seen.lock().unwrap();
+            assert_eq!(seen[0].get("range").map(String::as_str), Some("bytes=400-"));
+            assert_eq!(seen[0].get("if-range"), None);
+        }
+
+        #[test]
+        fn a_resume_without_a_record_records_the_206_validator() {
+            let tmp = Temp::new();
+            let store = ModelStore::with_root(tmp.0.clone()).unwrap();
+            let body = body_of(4, 3000);
+            let server = fixture(body.clone(), Some("\"v1\""), None);
+            stage_part(&store, &body[..700]);
+            breaks_after(&server, 500);
+            assert!(download(&server, &store).is_err());
+            let record: ResumeRecord =
+                serde_json::from_slice(&fs::read(store.resume_path_for(&id())).unwrap()).unwrap();
+            assert_eq!(record.validator, "\"v1\"");
+            assert_eq!(record.kind, ValidatorKind::ETag);
+            let new_body = body_of(9, 3000);
+            {
+                let mut s = server.served.lock().unwrap();
+                s.body = new_body.clone();
+                s.etag = Some("\"v2\"".into());
+                s.truncate_to = None;
+            }
+            let done = download(&server, &store).unwrap();
+            assert_eq!(fs::read(&done[0].path).unwrap(), new_body);
+            let seen = server.seen.lock().unwrap();
+            assert_eq!(seen[1].get("if-range").map(String::as_str), Some("\"v1\""));
+        }
+
+        /// A stored `Last-Modified`, then a resume whose `206` (If-Range ignored) carries `etag`
+        /// and `last_modified`. Returns the requests the resume made and the stored bytes.
+        fn resume_after_last_modified(
+            etag: Option<&str>,
+            last_modified: Option<&str>,
+            new_body: Option<Vec<u8>>,
+        ) -> (usize, Vec<u8>) {
+            let tmp = Temp::new();
+            let store = ModelStore::with_root(tmp.0.clone()).unwrap();
+            let date = "Wed, 21 Oct 2026 07:28:00 GMT";
+            let server = fixture(body_of(6, 2000), None, Some(date));
+            server.served.lock().unwrap().honour_if_range = false;
+            breaks_after(&server, 500);
+            assert!(download(&server, &store).is_err());
+            {
+                let mut s = server.served.lock().unwrap();
+                s.etag = etag.map(str::to_owned);
+                s.last_modified = last_modified.map(str::to_owned);
+                if let Some(body) = new_body {
+                    s.body = body;
+                }
+                s.truncate_to = None;
+            }
+            let done = download(&server, &store).unwrap();
+            let seen = server.seen.lock().unwrap();
+            assert_eq!(seen[1].get("if-range").map(String::as_str), Some(date));
+            (seen.len() - 1, fs::read(&done[0].path).unwrap())
+        }
+
+        #[test]
+        fn a_stored_last_modified_is_compared_only_with_a_last_modified() {
+            let date = "Wed, 21 Oct 2026 07:28:00 GMT";
+            // Same date, and a strong tag the record never saw: no evidence, so it appends.
+            let (requests, bytes) = resume_after_last_modified(Some("\"x\""), Some(date), None);
+            assert_eq!((requests, bytes), (1, body_of(6, 2000)));
+            // A strong tag and no date: still no evidence.
+            let (requests, bytes) = resume_after_last_modified(Some("\"x\""), None, None);
+            assert_eq!((requests, bytes), (1, body_of(6, 2000)));
+            // Another date is evidence: it restarts and ends with the new file.
+            let later = "Thu, 22 Oct 2026 07:28:00 GMT";
+            let new_body = body_of(8, 2000);
+            let (requests, bytes) =
+                resume_after_last_modified(Some("\"x\""), Some(later), Some(new_body.clone()));
+            assert_eq!((requests, bytes), (2, new_body));
+        }
+
+        /// Debug lines this crate logged in this test binary, from any thread.
+        static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+        fn logged() -> std::sync::MutexGuard<'static, Vec<String>> {
+            LOGGED.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        struct Capture;
+
+        impl log::Log for Capture {
+            fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+                metadata.level() == log::Level::Debug
+                    && metadata.target().starts_with("frust_models")
+            }
+
+            fn log(&self, record: &log::Record<'_>) {
+                if self.enabled(record.metadata()) {
+                    logged().push(record.args().to_string());
+                }
+            }
+
+            fn flush(&self) {}
+        }
+
+        fn capture_logs() {
+            static INSTALL: Once = Once::new();
+            INSTALL.call_once(|| {
+                log::set_logger(&Capture).unwrap();
+                log::set_max_level(log::LevelFilter::Debug);
+            });
+        }
+
+        #[test]
+        fn a_validator_of_another_origin_is_withheld_and_logged_once() {
+            capture_logs();
+            let tmp = Temp::new();
+            let store = ModelStore::with_root(tmp.0.clone()).unwrap();
+            let body = body_of(2, 2000);
+            let server = fixture(body.clone(), Some("\"v1\""), None);
+            stage_part(&store, &body[..400]);
+            let stale = "http://127.0.0.1:1";
+            write_record(
+                &store,
+                &ResumeRecord {
+                    url: format!("http://{}/m.onnx", server.addr),
+                    origin: stale.into(),
+                    validator: "\"v1\"".into(),
+                    kind: ValidatorKind::ETag,
+                },
+            );
+            let done = download(&server, &store).unwrap();
+            assert_eq!(fs::read(&done[0].path).unwrap(), body);
+            let seen = server.seen.lock().unwrap();
+            assert_eq!(seen[0].get("range").map(String::as_str), Some("bytes=400-"));
+            assert_eq!(seen[0].get("if-range"), None);
+            let served_by = origin_of(&server);
+            let lines = logged().clone();
+            let withheld = lines
+                .iter()
+                .filter(|l| l.contains("If-Range not sent") && l.contains(&served_by))
+                .count();
+            assert_eq!(withheld, 1, "{lines:?}");
+        }
+
+        #[test]
+        fn a_discarded_part_takes_its_sidecar_with_it() {
+            let tmp = Temp::new();
+            let store = ModelStore::with_root(tmp.0.clone()).unwrap();
+            let server = fixture(body_of(1, 2000), Some("\"v1\""), None);
+            let url = format!("http://{}/m.onnx", server.addr);
+            let request = DownloadRequest::from_url(url, id(), Some("0".repeat(64)), None).unwrap();
+            let sink: DownloadSink = Arc::new(|_| {});
+            let client = HubClient::new().unwrap();
+            let err = Downloader::start(&client, &store, request, sink)
+                .unwrap()
+                .wait()
+                .unwrap_err();
+            assert!(matches!(err, ModelsError::Hub(HubError::Integrity { .. })));
+            assert!(!store.part_path_for(&id()).exists());
+            assert!(!store.resume_path_for(&id()).exists());
+        }
     }
 }

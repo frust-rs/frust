@@ -230,6 +230,7 @@ fn model_id_rejects_bad_input() {
         ("a", "b", "dir/.hidden"),
         ("a", "b", "m.bin.part"),
         ("a", "b", "m.bin.frust-meta.json"),
+        ("a", "b", "m.bin.part.frust-resume.json"),
         ("a", "b", "x\\y"),
         ("a", "b", "c:d"),
         ("a", "b", "x\0y"),
@@ -305,4 +306,31 @@ fn sidecar_suffixes_are_rejected() {
     for path in ["tokenizer.json.frust-meta.json", "onnx/m.bin.part"] {
         assert!(ModelId::hub("a/b", path).is_err(), "{path}");
     }
+}
+
+#[test]
+fn sidecar_suffixes_are_rejected_in_any_ascii_case() {
+    for path in [
+        "m.bin.PART",
+        "m.bin.Part",
+        "m.bin.FRUST-META.JSON",
+        "m.bin.frust-meta.Json",
+        "m.bin.PART.FRUST-RESUME.JSON",
+        "m.bin.part.Frust-Resume.json",
+        "onnx/m.bin.pArT",
+    ] {
+        assert!(
+            matches!(
+                ModelId::hub("a/b", path),
+                Err(ModelsError::InvalidModelId(_))
+            ),
+            "{path}"
+        );
+    }
+    for (ns, name) in [("A.PART", "b"), ("a", "B.Frust-Meta.json")] {
+        assert!(ModelId::new(ns, name, "m.bin").is_err(), "{ns}/{name}");
+    }
+    // A component that only contains a reserved word is still a model name.
+    assert!(ModelId::hub("a/b", "PART.bin").is_ok());
+    assert!(ModelId::hub("a/b", "m.partial").is_ok());
 }

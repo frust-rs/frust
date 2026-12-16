@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use frust_dap::ide_config::{ParentIde, WriteMode};
 use frust_drive::hotpatch::session::Outcome as HotOutcome;
+use frust_drive::plugin::PluginCatalog;
 
 use super::add_plugin::{AddPluginAdvance, AddPluginDialog};
 use super::bootstrap::BootstrapWizard;
@@ -115,6 +116,16 @@ pub enum Effect {
     /// on opening either the wizard or the dialog, and as the generic
     /// mechanism a future sibling-dependent registry entry would reuse.
     ProbeCleanSignals,
+    /// Discover, off-thread, the plugins `project_root`'s dependencies declare
+    /// (`cargo metadata` runs, so never on the UI thread), posting
+    /// [`Message::AddPluginDiscovered`] back — the Add Plugin dialog opens on
+    /// the built-in cards and merges them in. The runner also answers the
+    /// sibling probe ([`Effect::ProbeCleanSignals`]) the dialog's gated cards
+    /// wait on.
+    DiscoverPlugins {
+        /// The project the dialog is open on.
+        project_root: PathBuf,
+    },
     /// Scaffold a new project off-thread via `frust_drive::scaffold::generate`,
     /// posting [`Message::ScaffoldSucceeded`]/[`Message::ScaffoldFailed`] back.
     /// The runner resolves `directory` against the process cwd and fills the
@@ -168,15 +179,18 @@ pub enum Effect {
     /// just-completed `SidebarSplitter` drag (settings persistence,
     /// fulfilling `DragEnd`'s previously-deferred note).
     SaveSidebarWidth(u16),
-    /// Apply a registry plugin's contributions to `project_root` off-thread via
-    /// [`frust_drive::plugin::add_plugin`], posting
+    /// Apply a catalog plugin's contributions to `project_root` off-thread via
+    /// [`frust_drive::plugin::add_plugin_from`], posting
     /// [`Message::AddPluginSucceeded`]/[`Message::AddPluginFailed`] back — the
     /// Add Plugin dialog's apply step.
     AddPlugin {
         /// The generated project root the edits are applied to.
         project_root: PathBuf,
-        /// The registry plugin id (`"secure-storage"`, …).
+        /// The catalog plugin id (`"secure-storage"`, …).
         id: String,
+        /// The catalog `id` resolves against: the dialog's, so a plugin a
+        /// dependency declares applies like a built-in one.
+        catalog: PluginCatalog,
         /// The checked optional-feature ids.
         features: Vec<String>,
     },
@@ -869,6 +883,7 @@ pub fn update(state: &mut AppState, msg: Message) -> Outcome {
                     effect: Some(Effect::AddPlugin {
                         project_root: dialog.project_root.clone(),
                         id,
+                        catalog: dialog.catalog.clone(),
                         features,
                     }),
                 },
@@ -879,6 +894,18 @@ pub fn update(state: &mut AppState, msg: Message) -> Outcome {
                 AddPluginAdvance::Stepped | AddPluginAdvance::Blocked => Outcome::redraw(),
             },
             None => Outcome::idle(),
+        },
+        Message::AddPluginDiscovered {
+            project_root,
+            catalog,
+            warnings,
+        } => match state.add_plugin.as_mut() {
+            Some(dialog) if dialog.project_root == project_root => {
+                dialog.merge_discovered(catalog, warnings);
+                Outcome::redraw()
+            }
+            // Closed, or reopened for another project, since the request.
+            _ => Outcome::idle(),
         },
         Message::AddPluginSucceeded(report) => match state.add_plugin.as_mut() {
             Some(dialog) => {
@@ -2143,9 +2170,9 @@ fn open_project(state: &mut AppState, root: PathBuf) -> Outcome {
     }
 }
 
-/// Open the Add Plugin dialog for the active project and request the off-thread
-/// sibling probe that gates a facade-tier plugin card (shared with the create
-/// wizard's clean-signals gating). A no-op — with a warn toast — when no
+/// Open the Add Plugin dialog for the active project on the built-in cards and
+/// request the off-thread discovery of the plugins its dependencies declare
+/// (which also answers the sibling probe that gates a facade-tier card). A no-op — with a warn toast — when no
 /// project is open (the dialog edits a *generated* project; there's nothing to
 /// add to otherwise).
 fn open_add_plugin(state: &mut AppState) -> Outcome {
@@ -2162,10 +2189,10 @@ fn open_add_plugin(state: &mut AppState) -> Outcome {
             .push(ToastKind::Warn, "Open a project first to add a plugin");
         return Outcome::redraw();
     };
-    state.add_plugin = Some(AddPluginDialog::new(root));
+    state.add_plugin = Some(AddPluginDialog::new(root.clone()));
     Outcome {
         redraw: true,
-        effect: Some(Effect::ProbeCleanSignals),
+        effect: Some(Effect::DiscoverPlugins { project_root: root }),
     }
 }
 
@@ -6233,7 +6260,12 @@ mod tests {
         let mut st = workbench_with_project();
         let out = update(&mut st, Message::OpenAddPlugin);
         assert!(st.add_plugin.is_some());
-        assert_eq!(out.effect, Some(Effect::ProbeCleanSignals));
+        assert_eq!(
+            out.effect,
+            Some(Effect::DiscoverPlugins {
+                project_root: PathBuf::from("/tmp/huddle")
+            })
+        );
         // A second open is a no-op.
         assert!(!update(&mut st, Message::OpenAddPlugin).redraw);
         // Close dismisses it.
@@ -6265,6 +6297,132 @@ mod tests {
         assert!(entries.iter().all(|e| !e.sibling_gated && e.enabled));
     }
 
+    /// A catalog with one plugin a dependency declares, beside the built-ins.
+    fn catalog_with_declared_plugin() -> PluginCatalog {
+        use frust_drive::plugin::{CatalogEntry, DepSource, PluginOrigin, known_plugins};
+        let mut spec = known_plugins().remove(0);
+        spec.id = "ext-fixture".into();
+        spec.summary = "Fixture out-of-tree plugin".into();
+        let entry = CatalogEntry {
+            spec,
+            origin: PluginOrigin::Manifest {
+                package: "frust-ext-plugin-fixture".to_string(),
+                package_dir: PathBuf::from("/tmp/fixture"),
+                version: "0.1.0".to_string(),
+                source: DepSource::Path,
+            },
+        };
+        PluginCatalog::with_discovered(PluginCatalog::built_in(), vec![entry]).0
+    }
+
+    fn discovered(catalog: PluginCatalog, warnings: &[&str]) -> Message {
+        Message::AddPluginDiscovered {
+            project_root: PathBuf::from("/tmp/huddle"),
+            catalog,
+            warnings: warnings.iter().map(|w| w.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn discovery_adds_the_declared_plugin_card_and_warnings() {
+        let mut st = workbench_with_project();
+        update(&mut st, Message::OpenAddPlugin);
+        let built_in = st.add_plugin.as_ref().unwrap().entries.len();
+        let out = update(
+            &mut st,
+            discovered(catalog_with_declared_plugin(), &["warning: x"]),
+        );
+        assert!(out.redraw);
+        let d = st.add_plugin.as_ref().unwrap();
+        assert_eq!(d.entries.len(), built_in + 1);
+        let card = d.entries.last().unwrap();
+        assert_eq!(card.id, "ext-fixture");
+        assert!(card.enabled);
+        assert_eq!(d.warnings, vec!["warning: x".to_string()]);
+    }
+
+    #[test]
+    fn discovery_keeps_the_cursor_and_the_chosen_features() {
+        let mut st = workbench_with_project();
+        update(&mut st, Message::OpenAddPlugin);
+        let idx = st
+            .add_plugin
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .position(|e| e.id == "secure-storage")
+            .unwrap();
+        update(&mut st, Message::AddPluginSelectAt(idx));
+        update(&mut st, Message::AddPluginAdvance);
+        update(&mut st, Message::AddPluginToggleFeature);
+        update(&mut st, discovered(catalog_with_declared_plugin(), &[]));
+        let d = st.add_plugin.as_ref().unwrap();
+        assert_eq!(d.step, AddPluginStep::Options);
+        assert_eq!(d.selected_entry().unwrap().id, "secure-storage");
+        assert_eq!(d.selected_feature_ids(), vec!["biometric-gate".to_string()]);
+    }
+
+    #[test]
+    fn a_late_discovery_for_a_closed_or_another_dialog_is_ignored() {
+        let mut st = workbench_with_project();
+        update(&mut st, Message::OpenAddPlugin);
+        update(&mut st, Message::CloseAddPlugin);
+        let out = update(&mut st, discovered(catalog_with_declared_plugin(), &[]));
+        assert!(!out.redraw);
+        assert!(st.add_plugin.is_none());
+
+        // Reopened for another project: the first project's result is dropped.
+        st.project_root = Some(PathBuf::from("/tmp/other"));
+        update(&mut st, Message::OpenAddPlugin);
+        let before = st.add_plugin.clone();
+        let out = update(&mut st, discovered(catalog_with_declared_plugin(), &["w"]));
+        assert!(!out.redraw);
+        assert_eq!(st.add_plugin, before);
+    }
+
+    #[test]
+    fn a_failed_discovery_leaves_the_built_in_cards_and_one_warning() {
+        let mut st = workbench_with_project();
+        update(&mut st, Message::OpenAddPlugin);
+        let before = st.add_plugin.as_ref().unwrap().entries.clone();
+        update(
+            &mut st,
+            discovered(PluginCatalog::built_in(), &["warning: could not discover"]),
+        );
+        let d = st.add_plugin.as_ref().unwrap();
+        assert_eq!(d.entries, before);
+        assert_eq!(d.warnings.len(), 1);
+    }
+
+    #[test]
+    fn applying_a_declared_plugin_goes_through_the_discovered_catalog() {
+        let mut st = workbench_with_project();
+        update(&mut st, Message::OpenAddPlugin);
+        let catalog = catalog_with_declared_plugin();
+        update(&mut st, discovered(catalog.clone(), &[]));
+        let idx = st
+            .add_plugin
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .position(|e| e.id == "ext-fixture")
+            .unwrap();
+        update(&mut st, Message::AddPluginSelectAt(idx));
+        update(&mut st, Message::AddPluginAdvance);
+        let out = update(&mut st, Message::AddPluginAdvance);
+        assert_eq!(
+            out.effect,
+            Some(Effect::AddPlugin {
+                project_root: PathBuf::from("/tmp/huddle"),
+                id: "ext-fixture".to_string(),
+                catalog,
+                features: Vec::new(),
+            })
+        );
+    }
+
     #[test]
     fn add_plugin_advance_emits_the_apply_effect_with_selected_features() {
         let mut st = workbench_with_project();
@@ -6289,6 +6447,7 @@ mod tests {
             Some(Effect::AddPlugin {
                 project_root: PathBuf::from("/tmp/huddle"),
                 id: "secure-storage".to_string(),
+                catalog: PluginCatalog::built_in(),
                 features: vec!["biometric-gate".to_string()],
             })
         );

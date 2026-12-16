@@ -749,6 +749,9 @@ pub struct TextInputView<State: 'static> {
     /// glyph color resolves from the theme's `on_surface` role; an explicit
     /// style always wins (explicit > theme > black fallback).
     text_style_explicit: bool,
+    /// The size-only override of [`TextInputView::text_size`]. `None` keeps
+    /// the declared style's size.
+    text_size: Option<f32>,
     /// Where the content family resolves from at layout, when opted in via
     /// [`TextInputView::themed_family`] or [`TextInputView::themed_mono_family`].
     /// `None` keeps the declared style's family.
@@ -834,6 +837,7 @@ pub fn text_input<State: 'static, F: Fn(&mut State, String) + 'static>(
         label: String::new(),
         text_style: TextStyle::default(),
         text_style_explicit: false,
+        text_size: None,
         family_source: None,
         max_visible_lines: None,
         submit_on_enter: None,
@@ -1155,6 +1159,22 @@ impl<State: 'static> TextInputView<State> {
     pub fn text_style(mut self, text_style: TextStyle) -> Self {
         self.text_style = text_style;
         self.text_style_explicit = true;
+        self
+    }
+
+    /// Set only the size of the typed text and the placeholder, in logical px.
+    /// The ink and family keep resolving as without the call: the theme's
+    /// `on_surface` and the declared or themed family, so the colour still
+    /// follows a theme change. The size follows the theme's text scale, as the
+    /// default size does, and the caret, selection, placeholder, IME rect and
+    /// the field's intrinsic height all use the scaled size.
+    ///
+    /// Combined with [`text_style`](Self::text_style), `text_size` wins for
+    /// the size only, in either call order; the style's colour, family,
+    /// weight and spacing are kept. A non-finite or non-positive `size` is
+    /// ignored.
+    pub fn text_size(mut self, size: f32) -> Self {
+        self.text_size = (size.is_finite() && size > 0.0).then_some(size);
         self
     }
 
@@ -1492,6 +1512,8 @@ pub struct TextInputWidget {
     style: TextStyle,
     /// Whether the app set the content style explicitly — see [`TextInputView`].
     text_style_explicit: bool,
+    /// The size-only override — see [`TextInputView::text_size`].
+    text_size: Option<f32>,
     /// The opted-in themed family source — see [`TextInputView`].
     family_source: Option<FamilySource>,
     /// The style last installed on `editor` (the resolved effective style —
@@ -1854,7 +1876,21 @@ impl TextInputWidget {
         // A default-sized field follows the theme's text scale; an explicit
         // `.text_style(..)` size does not. The scaled size lands in
         // `applied_style`, so the field height, caret and placeholder follow it.
-        if !self.text_style_explicit
+        if let Some(size) = self.text_size {
+            // A size-only override replaces the size and still follows the text
+            // scale. Under an explicit style only the size is scaled, so that
+            // style's spacing and line height stay as declared.
+            style.size = size;
+            if let Some(theme) = theme {
+                if self.text_style_explicit {
+                    let mut probe = style.clone();
+                    crate::text::scale_default_size(&mut probe, theme.text_scale());
+                    style.size = probe.size;
+                } else {
+                    crate::text::scale_default_size(&mut style, theme.text_scale());
+                }
+            }
+        } else if !self.text_style_explicit
             && let Some(theme) = theme
         {
             crate::text::scale_default_size(&mut style, theme.text_scale());
@@ -2977,6 +3013,7 @@ impl<State: 'static> View<State> for TextInputView<State> {
             text_ctx,
             style: style.clone(),
             text_style_explicit: self.text_style_explicit,
+            text_size: self.text_size,
             family_source: self.family_source,
             applied_style: style,
             applied_locale_stamp: locale_stamp,
@@ -3203,6 +3240,11 @@ impl<State: 'static> View<State> for TextInputView<State> {
         {
             element.style = self.text_style.clone();
             element.text_style_explicit = self.text_style_explicit;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        // A changed size-only override re-resolves the size at the next layout.
+        if prev.text_size != self.text_size {
+            element.text_size = self.text_size;
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
         // A changed themed-family source re-resolves the family at the next
@@ -11764,6 +11806,71 @@ mod tests {
         let after = field_height(&mut root);
         assert!(after > before, "{before} -> {after}");
         assert_eq!(widget(&root).applied_style.size, 24.0);
+    }
+
+    #[test]
+    fn text_size_sets_the_size_and_keeps_the_themed_ink() {
+        let theme = scaled_theme(1.0);
+        let ink = theme.scheme().on_surface;
+        let mut root = themed_field("hi", Some(theme), |v| v.text_size(12.0));
+        let mut plain = themed_field("hi", Some(scaled_theme(1.0)), |v| v);
+        assert_eq!(widget(&root).applied_style.size, 12.0);
+        assert_eq!(widget(&root).applied_style.color, ink);
+        assert_eq!(painted_text_color(&mut root), ink);
+        assert!(field_height(&mut root) < field_height(&mut plain));
+        assert!(widget(&root).content_height() < widget(&plain).content_height());
+
+        let mut next = Theme::neutral();
+        next.brightness = frust_theme::Brightness::Dark;
+        let other = next.scheme().on_surface;
+        assert_ne!(other, ink, "fixture sanity: the swap must change the ink");
+        root.set_theme(Box::new(next));
+        root.layout(Size::new(600.0, 200.0));
+        assert_eq!(widget(&root).applied_style.size, 12.0);
+        assert_eq!(painted_text_color(&mut root), other);
+    }
+
+    #[test]
+    fn text_size_scales_with_the_text_scale() {
+        let mut one = themed_field("hi", Some(scaled_theme(1.0)), |v| v.text_size(12.0));
+        let mut big = themed_field("hi", Some(scaled_theme(1.5)), |v| v.text_size(12.0));
+        assert_eq!(widget(&one).applied_style.size, 12.0);
+        assert_eq!(widget(&big).applied_style.size, 18.0);
+        assert!(field_height(&mut big) > field_height(&mut one));
+    }
+
+    #[test]
+    fn text_size_wins_over_a_text_style_size_only() {
+        let custom = Color::from_rgb8(10, 20, 30);
+        for size_first in [false, true] {
+            let style = TextStyle::new(24.0, custom);
+            let mut root = themed_field("hi", Some(scaled_theme(1.0)), |v| {
+                if size_first {
+                    v.text_size(12.0).text_style(style.clone())
+                } else {
+                    v.text_style(style.clone()).text_size(12.0)
+                }
+            });
+            assert_eq!(widget(&root).applied_style.size, 12.0);
+            assert_eq!(painted_text_color(&mut root), custom);
+        }
+    }
+
+    #[test]
+    fn rebuild_that_changes_only_the_text_size_relayouts() {
+        fn logic(size: f32) -> impl FnMut(&mut AppState) -> TextInputView<AppState> {
+            move |s: &mut AppState| {
+                text_input(s.value.clone(), |_s: &mut AppState, _v: String| {}).text_size(size)
+            }
+        }
+        let mut state = AppState::default();
+        let mut root: RenderRoot<AppState, TextInputView<AppState>> = RenderRoot::new();
+        root.rebuild(&mut logic(12.0), &mut state);
+        let small = root.layout(Size::new(300.0, 200.0));
+        root.rebuild(&mut logic(30.0), &mut state);
+        let large = root.layout(Size::new(300.0, 200.0));
+        assert!(large.height > small.height, "{small:?} -> {large:?}");
+        assert_eq!(widget(&root).applied_style.size, 30.0);
     }
 
     #[test]
