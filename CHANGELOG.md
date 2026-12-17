@@ -7,11 +7,13 @@ from the section for the tag (see [docs/RELEASING.md](docs/RELEASING.md)).
 **Versioning.** Frust is pre-1.0 and in alpha. A 0.x.y patch may contain source-breaking and
 behaviour-changing entries. Every such entry is listed under Breaking in that release's section,
 with its migration, and named in the release summary. To avoid surprises, pin an exact version
-(`version = "=0.6.8"`, the version you tested) on the facade and on every frust plugin crate, which
+(`version = "=0.6.9"`, the version you tested) on the facade and on every frust plugin crate, which
 share one version. Or commit `Cargo.lock` and read the Breaking block before running
 `cargo update`. The full rule is in [docs/RELEASING.md](docs/RELEASING.md) § Versioning.
 
 ## Unreleased
+
+## 0.6.9 — 2026-12-17
 
 A patch release (the 0.6.x line continues) about phones and tablets and the design systems built on
 Frust: hardware keys reach the widget tree before the platform text system, keyboard assistance is a
@@ -611,6 +613,12 @@ refused, and an import and a download of one model id exclude each other.
 - A shadcn `radio_group` whose app rejects the value an arrow key reports tells assistive
   technology that focus moved to the new item. Before, the published tree kept naming the previous
   item until something else in it changed.
+- On macOS, Windows and Linux a radio button (the baseline, Glyph, Material, beUI and shadcn ones)
+  tells assistive technology whether it is selected. Those platforms read a radio's checked state,
+  which Frust did not set, so VoiceOver named the button and never said "selected".
+- The controls inside a closed beUI modal, drawer, bottom sheet, `command_palette` or
+  `morphing_search`, and inside a shadcn sidebar sub-menu hidden by the icon rail, are no longer
+  Tab stops. Before, Tab could move into a field nobody could see.
 
 ## 0.6.8 — 2026-12-06
 

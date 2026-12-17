@@ -306,12 +306,12 @@ which of the three cases the current run is in.
 
 The `gpu_fx` substrate itself is GPU-verified on Vulkan against a T400
 (`plugins/beui`'s own `#[ignore]`d cases — see that crate's `gpu_fx` module
-docs). This page's own run is owed: the dockur Linux desktop rig this gallery
-is otherwise verified on (a script kept outside this repository, which runs the release binary
-headless and captures a screenshot) has not yet run the `--features
-gpu-effects` build. Metal is expected to behave the same once a Mac runs it —
-the substrate reaches the GPU only through `frust::gpu`, which carries no
-backend-specific code of its own — but that run is owed too.
+docs). The page itself ran on Metal on 2026-12-17 (Apple M4, macOS 27.2, debug
+build with `--features gpu-effects`): it reports a reachable device, all five
+3D panes draw, the tilt card leans in perspective under the pointer and the
+wallet card's switcher opens. Read from screenshots; the projected edges are
+visibly stepped (`beui-gpu-fx-face-fidelity`). The Linux desktop rig has not
+run the `--features gpu-effects` build.
 
 ## Verifying it
 

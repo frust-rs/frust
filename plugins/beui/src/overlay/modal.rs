@@ -1452,6 +1452,14 @@ impl Widget for ModalWidget {
     }
 
     visit_children!(content);
+
+    /// The panel's controls are Tab stops only while the modal is open: a kept-mounted host that is
+    /// closed, or on its way out, holds nothing a user can see.
+    fn visit_focus_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
+        if self.open && !self.staged {
+            visitor(&self.content);
+        }
+    }
 }
 
 /// A modal component with the staged close and the back-press dismiss-signal
@@ -3660,6 +3668,42 @@ mod tests {
         h.drive_fields(1_000);
         assert_eq!(h.controller.depth(), 1);
         assert_eq!(h.typed(), Some("below"));
+    }
+
+    #[test]
+    fn a_closed_kept_mounted_modal_holds_no_tab_stop() {
+        let mut root: RenderRoot<FieldState, frust::StackView<FieldState>> = RenderRoot::new();
+        let mut tcx = TextContext::new();
+        let mut state = FieldState::default();
+        let mut logic = |s: &mut FieldState| {
+            let host = modal(field("inside"), ModalConfig::centered()).open(s.open);
+            frust::stack()
+                .child(frust::column().child(field("below")))
+                .child(host)
+        };
+        let mut tab = |root: &mut RenderRoot<_, _>, state: &mut FieldState, ms: u64| {
+            root.event(
+                state,
+                &InputEvent::Key(KeyEvent {
+                    key: Key::Named(NamedKey::Tab),
+                    modifiers: Modifiers::default(),
+                    repeat: false,
+                }),
+            );
+            root.rebuild(&mut logic, state);
+            root.layout_with_text(WINDOW, &mut tcx as &mut dyn Any);
+            root.paint(
+                &mut Recorder::default(),
+                FrameTime::from_nanos(ms * 1_000_000),
+            );
+        };
+        // The first Tab only builds the tree; the field below is its one stop,
+        // so every later Tab stays on it and none enters the hidden panel.
+        tab(&mut root, &mut state, 0);
+        for ms in [16, 32, 48] {
+            tab(&mut root, &mut state, ms);
+            assert_eq!(typed_into(&mut root, &mut state), Some("below"));
+        }
     }
 
     #[test]

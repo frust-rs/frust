@@ -32,13 +32,12 @@ window, synthetic mouse and keys. Results read from the page's status block, dum
 ## Modal dismiss and focus return manual test (desktop)
 
 **Windows: run 2026-11-15** on Windows 11 Pro 10.0.26200 at `0e5013f6`, input scripted, read from
-screenshots. **macOS: run 2026-11-15** on macOS 27.0.1 at `bf47e993`, same method plus VoiceOver
-read from its caption panel; `cargo clippy -p frust-shell-ios --target
-aarch64-apple-ios-sim --all-targets --locked -- -D warnings` and `cargo check -p frust-beui -p
-frust-shadcn --target aarch64-apple-ios` pass. **Linux: not run** (no desktop session on the Linux
-host). **Phones: not run**: neither demo has an Android or iOS host, so the Back cause, the shadcn
-back press playing the exit ramp and the soft keyboard on focus return wait for a demo that runs on
-phones.
+screenshots. **macOS: run 2026-12-17** (below), in place of the 2026-11-15 run; `cargo clippy -p
+frust-shell-ios --target aarch64-apple-ios-sim --all-targets --locked -- -D warnings` and `cargo
+check -p frust-beui -p frust-shadcn --target aarch64-apple-ios` pass. **Linux: not run** (no desktop
+session on the Linux host). **Phones: not run**: neither demo has an Android or iOS host, so the
+Back cause, the shadcn back press playing the exit ramp and the soft keyboard on focus return wait
+for a demo that runs on phones.
 
 - **shadcn, Windows: steps pass.** Veto keeps the dialog on Escape and on the backdrop; an empty
   draft closes it and focus returns to "Open dialog", with the ring after a keyboard open and
@@ -53,30 +52,30 @@ phones.
   button, nothing holds focus on close, with step 6's toggle on or off: the button takes focus on
   press but is not a traversal stop, so no return target is recorded. Tab does not reach the button,
   so the keyboard open in the demo's caption cannot be done.
-- **shadcn, macOS: steps pass, VoiceOver hears no focus.** The six steps behave as on Windows (Cmd+B
-  toggles the sidebar behind the kept dialog; after a kept backdrop press Tab leaves the dialog with
-  no ring to be seen; the section refreshes only when the page is revisited). With VoiceOver on
-  nothing is announced as focused: not the Composer, not "Open dialog" reached with Tab, not the
-  focus returned on close; no node reports `AXFocused` and the VoiceOver cursor stays put. Closing
-  with VO-Space on Discard does return focus to "Open dialog" (ring; Return re-opens). On the
-  Controls page Tab from an unfocused page reaches no checkbox, radio or slider; a clicked checkbox
-  takes the ring and Space, and Tab does not move on from it.
-- **beUI, macOS: veto and opt-in pass, focus return fails**, as on Windows: the readout shows
-  "Escape, kept", "Backdrop, kept", "Escape, dismissed" and "Backdrop, dismissed", step 5 passes,
-  and nothing holds focus after any close. After a kept Escape a backdrop press is kept without
-  changing the readout. Tab reaches only text fields, so neither "Open dialog" nor the Controls
-  page's checkbox, radio and slider take keyboard focus. VoiceOver announces a clicked text field
-  ("hi, edit text") but not one reached with Tab. VO-Space opens the dialog and closes it from
-  Discard; focus then returns nowhere and the VoiceOver cursor is left on the closed button's empty
-  rectangle. Each focused field scrolls the page about 66 px, so the page does scroll here.
-- **beUI, macOS re-walk after the fix: focus return passes.** The beUI button is no traversal stop,
-  so focus returns to the last stop that held it, the Composer: after Discard, and after Escape
-  following a click inside the panel, a typed letter lands in the Composer, reached by pointer or by
-  Tab; with step 6's toggle off nothing holds focus. Windows was not re-walked.
-- **2026-12-16 note:** when these runs were made the beUI `button`, `checkbox`, `radio`, `switch`,
-  `range_slider`, `select` trigger and `tabs`, and the shadcn `checkbox`, `switch`, `slider` and
-  `radio_group`, were not Tab stops. They are now, so the Tab, focus-return and VoiceOver results
-  above for those controls do not describe the current build. A new walk is owed; none has run.
+- **shadcn, macOS: PASS, run 2026-12-17** on the 0.6.9 release branch, macOS 27.2, input synthetic,
+  VoiceOver read from its caption panel (nobody listened). Controls page, from an unfocused page:
+  Tab stops on the checkbox, switch, radio group (one stop, on the selected item) and slider, skips
+  the disabled checkbox, wraps and walks back with Shift+Tab; the toggles, accordion, collapsible,
+  tabs and pagination are no stops (`shadcn-controls-no-tab-stop`). Space toggles, the arrows move
+  the radio selection and the slider, a clicked checkbox takes focus and Tab moves on from it.
+  Spoken: "Accept terms, checked, checkbox", "Airplane mode, off, switch", "Comfortable, selected,
+  radio button, 2 of 3", "40%, Volume, circular slider". Draft dialog: Tab to "Open dialog" and
+  Enter opens it, Tab enters the field, a draft keeps it open on Escape and on the backdrop, an
+  empty draft closes on Escape, and focus is back on "Open dialog" after Escape and after Discard.
+  The switches, the Composer text and the "last: ..." line update at once. Not run: steps 5 and 6.
+- **beUI, macOS: PASS after two fixes, same run.** Controls page: every enabled switch, checkbox,
+  radio, text field, button and range slider is a stop, in page order, and VoiceOver names each;
+  Space, Enter and the slider arrows work; each radio is its own stop and the arrows do not move the
+  selection. The select triggers are stops too. Draft dialog: Enter on "Open dialog" opens it, a
+  draft keeps it open on Escape, Discard closes it, focus returns to "Open dialog" and VoiceOver
+  says so. Tab does nothing inside the open dialog: a `Stack`-mounted modal swallows it by design.
+  Found and fixed in the run, then walked again: radios never spoke as selected (now "Pro — $12/mo,
+  selected, radio button"), and Tab entered the closed dialog's hidden field and button. Seen and
+  not changed: Tab does not scroll an off-screen control into view, focusing a text field scrolls
+  the page about 66 pt, and VoiceOver calls every slider "circular". Not run: the backdrop press and
+  steps 5 and 6.
+- The Windows results above are from 2026-11-15, before these controls became Tab stops, and were
+  not walked again.
 
 ## Keyboard type and field alignment manual test (Android + iOS)
 

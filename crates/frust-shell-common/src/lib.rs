@@ -97,7 +97,7 @@ mod system_ui;
 mod theme_default;
 mod theme_override;
 
-pub use a11y::{build_tree_update, tree_update_from_parts};
+pub use a11y::{build_tree_update, publish_radio_selection_as_checked, tree_update_from_parts};
 pub use app_tree::{AppTree, new_boxed_app, new_boxed_app_with};
 pub use ffi_support::{
     DISPLAY_FEATURE_STRIDE, WindowMetricsPublisher, display_features_from_pack, guard,

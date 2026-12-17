@@ -3115,9 +3115,13 @@ fn queue_menu_activations<State: 'static, V: View<State>>(
 /// root so the logical semantics bounds reach AccessKit in physical pixels (no
 /// transform at `scale == 1.0`). `scale` is winit's `Window::scale_factor`,
 /// which is always finite and strictly positive — the shared helper's
-/// sanitised-scale contract.
+/// sanitised-scale contract. A radio's selection goes out as its checked state,
+/// which is where the three desktop adapters read it.
 fn build_tree_update(update: &SemanticsUpdate, scale: f64) -> TreeUpdate {
     let mut tree_update = frust_shell_common::build_tree_update(update, scale);
+    for (_, node) in &mut tree_update.nodes {
+        frust_shell_common::publish_radio_selection_as_checked(node);
+    }
     strip_adjustable_string_values(&mut tree_update, cfg!(target_os = "macos"));
     tree_update
 }
@@ -4601,8 +4605,8 @@ mod tests {
     use frust_core::FrameTime;
     use frust_core::SemanticsUpdate;
     use frust_core::accesskit::{
-        Action, Affine as AccessKitAffine, Node, NodeId, Rect as AccessKitRect, Role, TreeId,
-        TreeInfo, TreeUpdate,
+        Action, Affine as AccessKitAffine, Node, NodeId, Rect as AccessKitRect, Role, Toggled,
+        TreeId, TreeInfo, TreeUpdate,
     };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -6275,6 +6279,24 @@ mod tests {
             },
             1.0,
         )
+    }
+
+    #[test]
+    fn a_radio_publishes_its_selection_as_checked() {
+        for role in [Role::RadioButton, Role::MenuItemRadio] {
+            for (selected, toggled) in [(true, Toggled::True), (false, Toggled::False)] {
+                let mut node = Node::new(role);
+                node.set_selected(selected);
+                let built = one_node_update(node);
+                assert_eq!(built.nodes[0].1.toggled(), Some(toggled));
+                assert_eq!(built.nodes[0].1.is_selected(), None);
+            }
+        }
+        let mut tab = Node::new(Role::Tab);
+        tab.set_selected(true);
+        let built = one_node_update(tab);
+        assert_eq!(built.nodes[0].1.is_selected(), Some(true));
+        assert_eq!(built.nodes[0].1.toggled(), None);
     }
 
     #[test]
