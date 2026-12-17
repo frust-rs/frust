@@ -19,7 +19,7 @@
 //! the stamped transform can never carry a `NaN`, infinite or zero factor.
 
 use frust_core::SemanticsUpdate;
-use frust_core::accesskit::{Affine, Node, NodeId, TreeId, TreeInfo, TreeUpdate};
+use frust_core::accesskit::{Affine, Node, NodeId, Role, Toggled, TreeId, TreeInfo, TreeUpdate};
 
 /// Assemble the accesskit [`TreeUpdate`] for one full semantics pass, with the
 /// root carrying `Affine::scale(scale)` (see the module docs' coordinate
@@ -59,6 +59,30 @@ pub fn tree_update_from_parts(
         tree: Some(TreeInfo::new(root)),
         tree_id: TreeId::ROOT,
         focus,
+    }
+}
+
+/// Publish a radio's `selected` value as `toggled` instead, for the adapters
+/// that read a radio's state from `toggled` alone.
+///
+/// Radios publish `Role::RadioButton` / `Role::MenuItemRadio` with `selected`
+/// only. The accesskit adapters for Android, Windows, Linux and macOS take a
+/// radio's checked state from `toggled`: without it Android reads
+/// checked=false, Windows offers no selection pattern, AT-SPI has no checked
+/// state and macOS publishes no value. `selected` is cleared, so a screen
+/// reader says the state once, as it does for a native radio. A node that
+/// already carries `toggled`, or has no `selected`, is left alone. The iOS
+/// adapter reads `selected`, so the iOS shell does not call this.
+pub fn publish_radio_selection_as_checked(node: &mut Node) {
+    if !matches!(node.role(), Role::RadioButton | Role::MenuItemRadio) {
+        return;
+    }
+    if node.toggled().is_some() {
+        return;
+    }
+    if let Some(selected) = node.is_selected() {
+        node.set_toggled(Toggled::from(selected));
+        node.clear_selected();
     }
 }
 

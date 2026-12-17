@@ -17,7 +17,9 @@ use frust_core::accesskit::{
     Action, ActionData, ActionHandler, ActionRequest, ActivationHandler, Node, NodeId, Role,
     Toggled, TreeId, TreeUpdate,
 };
-use frust_shell_common::{sanitize_scale, tree_update_from_parts};
+use frust_shell_common::{
+    publish_radio_selection_as_checked, sanitize_scale, tree_update_from_parts,
+};
 
 use super::AndroidAppHandle;
 use super::input::under_root_owner;
@@ -353,29 +355,6 @@ fn tree_update_from_semantics(update: SemanticsUpdate, scale: f64) -> TreeUpdate
         publish_radio_selection_as_checked(node);
     }
     tree_update_from_parts(nodes, update.root, focus, scale)
-}
-
-/// Android-only: publish a radio's `selected` value as `toggled` instead.
-///
-/// Radios publish `Role::RadioButton` / `Role::MenuItemRadio` with `selected`
-/// only, but `accesskit_android` 0.9.1 sets `checkable` and `checked` on the
-/// `AccessibilityNodeInfo` from `toggled` alone and maps `selected` to
-/// `setSelected`, so a selected radio would read checked=false. Setting
-/// `toggled` from `selected` makes it read checked=true, and `selected` is
-/// cleared so TalkBack says only "checked", as a native radio does.
-/// A node that already carries `toggled`, or has no `selected`, is left alone.
-/// iOS and macOS read `selected` correctly and never call this.
-fn publish_radio_selection_as_checked(node: &mut Node) {
-    if !matches!(node.role(), Role::RadioButton | Role::MenuItemRadio) {
-        return;
-    }
-    if node.toggled().is_some() {
-        return;
-    }
-    if let Some(selected) = node.is_selected() {
-        node.set_toggled(Toggled::from(selected));
-        node.clear_selected();
-    }
 }
 
 impl AndroidAppHandle {

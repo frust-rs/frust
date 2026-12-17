@@ -1379,6 +1379,13 @@ impl Widget for MorphingSearchWidget {
     }
 
     visit_children!(field);
+
+    /// The query field is a Tab stop only while the panel is open.
+    fn visit_focus_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
+        if self.config.open {
+            visitor(&self.field);
+        }
+    }
 }
 
 impl MorphingSearchWidget {

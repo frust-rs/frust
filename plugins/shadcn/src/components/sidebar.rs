@@ -1679,6 +1679,13 @@ impl Widget for SidebarMenuSubWidget {
     }
 
     visit_children!(child);
+
+    /// A sub-menu the icon rail hides holds no Tab stop.
+    fn visit_focus_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
+        if !self.hidden {
+            visitor(&self.child);
+        }
+    }
 }
 
 // ---- Trigger --------------------------------------------------------------

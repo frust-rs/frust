@@ -40,9 +40,11 @@ sensor, the OS text-scale push, `ImeHints` mapping, the clipboard worker or a pa
   lists none of: the host view arms it, a Focus probe on the node records which node it names, and
   the host returns the actions TalkBack lists; picking one reaches
   `AppTree::perform_accessibility_action` with `ActionData::CustomAction`.
-  The pinned adapter derives checked only from `toggled`, so the Android tree build sets `toggled`
-  from `selected` on a `RadioButton` or `MenuItemRadio` node that has no `toggled`, and clears
-  `selected`, so the radio reads as checked or not checked, as a native one does.
+  The pinned Android, macOS, Windows and AT-SPI adapters derive a radio's checked state only from
+  `toggled`, so the Android and desktop tree builds
+  (`frust_shell_common::publish_radio_selection_as_checked`) set `toggled` from `selected` on a
+  `RadioButton` or `MenuItemRadio` node that has no `toggled`, and clear `selected`, so the radio
+  reads as checked or not checked, as a native one does. iOS reads `selected` and is left alone.
 - **Reduced motion** has its own sensor: Android watches the animator duration scale
   (`ContentObserver` plus an `onResume` re-read), iOS the UIKit notification plus an activation
   re-read, desktop nothing. Delivery bypasses the theme-override path (which would latch an override

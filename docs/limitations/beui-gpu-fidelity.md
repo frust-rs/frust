@@ -154,9 +154,8 @@ on their own at the sizes and interaction distances these components are used at
 3D surface stays an opt-in enhancement rather than becoming the default. Rig coverage is uneven:
 proven on Linux, an NVIDIA T400 over Vulkan, by `plugins/beui`'s own `#[ignore]`d GPU read-back
 tests (`gpu_fx::card3d`/`cylinder`/`fan`/`quad3d` test modules);
-`examples/beui-demo/README.md` records the GPU Effects page's own run as owed. Metal is expected to behave the same — the
-substrate reaches the GPU only through `frust::gpu`, with no backend-specific code of its own — but
-unverified until a Mac runs it. beUI keeps acquisition closed on Android and iOS, where every shell
+on Metal, the GPU Effects page ran once on an Apple M4 (2026-12-17, read from screenshots); no
+desktop Linux or Windows run of the page is recorded. beUI keeps acquisition closed on Android and iOS, where every shell
 publishes a device but its passes and target pool do not yet rebuild on a device change, so every gpu-effects variant renders its 2D
 path there.
 
@@ -167,12 +166,12 @@ have", "The plate and its text disagree slightly at the horizon"; `cylinder_caro
 grows a wall it did not have"; `project_folder.rs`: "An overlapped caption stops being dimmed";
 `wallet_card.rs`: "A premise correction"); `plugins/beui/src/gpu_fx/mod.rs` module docs ("What it
 still cannot do"); `examples/beui-demo/README.md`'s
-"GPU Effects" section (T400 substrate coverage, Metal owed).
+"GPU Effects" section (T400 substrate coverage, the Metal run).
 
 **Trigger for removal**: the widget-subtree boundary is permanent (a new renderer capability,
 not a fix, would lift it) and stays out of scope for removal; the rig-coverage half closes once
 `gpu_fx` rebuilds its passes and target pool on a device change, so `GpuFx::availability` stops
-answering `NoDevice` on Android and iOS, and a Mac records a Metal pass of the GPU Effects page.
+answering `NoDevice` on Android and iOS.
 
 ### `beui-gpu-fx-face-fidelity` — every `gpu_fx` face is logical-resolution, square-cornered, and glare is a linear ramp
 

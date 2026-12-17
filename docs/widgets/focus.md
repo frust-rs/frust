@@ -36,11 +36,12 @@ ring, or a router.
   with a roving item keeps that item on an enabled one and is no stop when none is enabled.
 
 - **A container that paints only some children narrows `visit_focus_children` and forwards
-  `Shortcut`/`Key` only to those.** `NavigatorWidget` visits its Current page and routes keys to its
-  input-routed page(s), none while a transition runs; `IndexedStackWidget` takes its selected child,
-  a pattern switcher its incoming child (the frozen exiting one paints but never answers),
-  `Either`/`EitherOfN` its live arm, and `AnimatedOpacity` settled at opacity 0 answers no chord or
-  key. `Stack` paints every child, so every child receives them.
+  `Shortcut`/`Key` only to those.** A kept-mounted panel visits its content only while open.
+  `NavigatorWidget` visits its Current page and routes keys to its input-routed page(s), none while
+  a transition runs; `IndexedStackWidget` takes its selected child, a pattern switcher its incoming
+  child (the frozen exiting one paints but never answers), `Either`/`EitherOfN` its live arm, and
+  `AnimatedOpacity` settled at opacity 0 answers no chord or key. `Stack` paints every child, so
+  every child receives them.
 
 - **An overlay host takes focus as it appears through `AppearFocus`, never a hand-rolled request.**
   Hold one per host and call `AppearFocus::paint(ctx, open)` every paint before painting the content
