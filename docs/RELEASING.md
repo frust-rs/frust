@@ -41,8 +41,8 @@ aggregate `ci-ok`).
    each standalone one by running `cargo metadata --format-version 1 > /dev/null` inside its
    directory, then commit the lock files.
 5. The root `Cargo.lock`, refreshed by `cargo update -w` (or any `cargo build --workspace`).
-6. The pin examples that name the released version: the `version = "=0.6.8"` example in the
-   Versioning paragraph at the top of `CHANGELOG.md`, and the `frust-ui = "=0.6.8"` example in
+6. The pin examples that name the released version: the `version = "=0.6.9"` example in the
+   Versioning paragraph at the top of `CHANGELOG.md`, and the `frust-ui = "=0.6.9"` example in
    `README.md`. Raise both to the new version.
 7. Check: `git grep -n '"<old version>"' -- '*Cargo.toml'` prints nothing, and every lock-file diff
    consists of frust `version` lines only — a third-party line in it is a pin change, not a bump.
